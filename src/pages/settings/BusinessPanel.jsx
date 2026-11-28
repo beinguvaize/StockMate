@@ -6,12 +6,20 @@ import { Switch } from '../../components/documents/DocParts';
 import { PanelHead, Stack, SCard, FormRow, MaskedInput, fieldCls, useSaveState, SaveMsg } from './parts';
 import { businessFormFrom, withCountry } from './lib/settingsLib';
 import { rereadSaved } from './lib/reread';
+import BusinessDetailsCard from './BusinessAddress';
+import { hasAddressParts } from '../../lib/setupFlow';
 import { cn } from '../../lib/utils';
 
 /**
  * Business (approved settings-03): details, tax and compliance, banking and
  * country. One save for all four cards, through updateBusinessProfile, with
  * the same fields as before.
+ *
+ * The address (approved address-01 to 05): where the server keeps the parts
+ * (20261206, feature-detected from the profile row) it has its own read view
+ * and its own Save address, and "Save settings" no longer sends `address` --
+ * a stale line sent from here would clear the parts. Elsewhere (a server
+ * without the parts) the single field stays exactly as before.
  */
 
 const TAX_MODES = [
@@ -40,6 +48,7 @@ const SwitchLine = ({ checked, onChange, label, children }) => (
 
 export default function BusinessPanel() {
   const { currentTenantId, businessProfile, updateBusinessProfile } = useTenant();
+  const withParts = hasAddressParts(businessProfile);
   const [form, setForm] = useState(() => businessFormFrom(businessProfile));
   const dirty = useRef(false);
   const lastSent = useRef(null);
@@ -60,31 +69,45 @@ export default function BusinessPanel() {
 
   const onSave = async (e) => {
     e?.preventDefault?.();
-    lastSent.current = form;
-    const ok = await save.run(() => updateBusinessProfile(form), 'Saved.');
+    const payload = { ...form };
+    if (withParts) delete payload.address;
+    lastSent.current = payload;
+    const ok = await save.run(() => updateBusinessProfile(payload), 'Saved.');
     if (ok) dirty.current = false;
   };
+
+  const detailRows = (
+    <>
+      <FormRow label="Business name">
+        <input required className={cn(fieldCls, 'max-w-[380px] font-semibold')} aria-label="Business name"
+          value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="Business name" />
+      </FormRow>
+      <FormRow label="Phone and email">
+        <div className="grid max-w-[520px] grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <input className={fieldCls} aria-label="Contact phone" value={form.phone} onChange={(e) => set({ phone: e.target.value })} placeholder="Phone number" />
+          <input type="email" className={fieldCls} aria-label="Official email" value={form.email} onChange={(e) => set({ email: e.target.value })} placeholder="Email address" />
+        </div>
+      </FormRow>
+    </>
+  );
 
   return (
     <form onSubmit={onSave}>
       <PanelHead title="Business" sub="Shop name, contact, tax, bank and currency." />
       <Stack>
-        <SCard title="Business details" sub="Printed on every bill and invoice.">
-          <FormRow label="Business name">
-            <input required className={cn(fieldCls, 'max-w-[380px] font-semibold')} aria-label="Business name"
-              value={form.name} onChange={(e) => set({ name: e.target.value })} placeholder="Business name" />
-          </FormRow>
-          <FormRow label="Phone and email">
-            <div className="grid max-w-[520px] grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <input className={fieldCls} aria-label="Contact phone" value={form.phone} onChange={(e) => set({ phone: e.target.value })} placeholder="Phone number" />
-              <input type="email" className={fieldCls} aria-label="Official email" value={form.email} onChange={(e) => set({ email: e.target.value })} placeholder="Email address" />
-            </div>
-          </FormRow>
-          <FormRow label="Address">
-            <textarea rows={3} aria-label="Business address" value={form.address} onChange={(e) => set({ address: e.target.value })} placeholder="Full address"
-              className={cn(fieldCls, 'h-auto min-h-[64px] max-w-[380px] resize-none py-2 leading-[1.45]')} />
-          </FormRow>
-        </SCard>
+        {withParts ? (
+          <BusinessDetailsCard>
+            {detailRows}
+          </BusinessDetailsCard>
+        ) : (
+          <SCard title="Business details" sub="Printed on every bill and invoice.">
+            {detailRows}
+            <FormRow label="Address">
+              <textarea rows={3} aria-label="Business address" value={form.address} onChange={(e) => set({ address: e.target.value })} placeholder="Full address"
+                className={cn(fieldCls, 'h-auto min-h-[64px] max-w-[380px] resize-none py-2 leading-[1.45]')} />
+            </FormRow>
+          </SCard>
+        )}
 
         <SCard title="Tax and compliance" sub="GST details, how prices carry tax, e-invoicing and stock control.">
           <FormRow label="GSTIN and PAN" hint="PAN is shown masked.">

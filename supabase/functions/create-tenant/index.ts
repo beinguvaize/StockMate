@@ -37,6 +37,10 @@ serve(async (req) => {
       businessType = "RETAIL",
       phone = "",
       address = "",
+      // The five parts setup asked for (line1, area, landmark, city, pin).
+      // Stored beside the joined line when the database has the columns
+      // (20261206); the database derives `address` from them.
+      addressParts = null,
       state = "",
       stateCode = "",
     } = await req.json();
@@ -64,6 +68,23 @@ serve(async (req) => {
     const bizStateCode = /^\d{2}$/.test(String(stateCode || "").trim())
       ? String(stateCode).trim()
       : null;
+
+    // Parts: strings only, each capped. An empty part is no part. Nothing is
+    // invented here; the database checks them and derives the line.
+    const part = (v: unknown, max: number) => {
+      const t = String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+      return t || null;
+    };
+    const parts = addressParts && typeof addressParts === "object"
+      ? {
+          address_line1: part((addressParts as Record<string, unknown>).line1, 200),
+          address_area: part((addressParts as Record<string, unknown>).area, 120),
+          address_landmark: part((addressParts as Record<string, unknown>).landmark, 120),
+          address_city: part((addressParts as Record<string, unknown>).city, 80),
+          address_pin: part(String((addressParts as Record<string, unknown>).pin ?? "").replace(/\s/g, ""), 12),
+        }
+      : null;
+    const hasParts = !!parts && Object.values(parts).some(Boolean);
 
     // Vertical identity (Stage A). Guard to the allowed set; default RETAIL.
     const VALID_TYPES = ["RETAIL", "RESTAURANT", "SERVICES"];
@@ -126,23 +147,35 @@ serve(async (req) => {
     if (profileError) throw profileError;
 
     // 4. Initialize Business Profile
-    const { error: bizError } = await supabaseAdmin
+    const bizRow = {
+      id: crypto.randomUUID(), // Assuming text ID for profiles in this project
+      name: businessName,
+      tenant_id: tenant.id,
+      invoice_prefix: "INV",
+      invoice_counter: 1,
+      phone: bizPhone || null,
+      address: bizAddress || null,
+      state: bizState || null,
+      state_code: bizStateCode,
+      // New shops start on the new Modern invoice. Same value as
+      // DEFAULT_INVOICE_TEMPLATE in src/lib/printSettings.js; existing shops
+      // with no saved design keep LEGACY_INVOICE_TEMPLATE ('classic').
+      print_settings: { invoiceTemplate: "model-modern" },
+    };
+    let { error: bizError } = await supabaseAdmin
       .from("business_profile")
-      .insert({
-        id: crypto.randomUUID(), // Assuming text ID for profiles in this project
-        name: businessName,
-        tenant_id: tenant.id,
-        invoice_prefix: "INV",
-        invoice_counter: 1,
-        phone: bizPhone || null,
-        address: bizAddress || null,
-        state: bizState || null,
-        state_code: bizStateCode,
-        // New shops start on the new Modern invoice. Same value as
-        // DEFAULT_INVOICE_TEMPLATE in src/lib/printSettings.js; existing shops
-        // with no saved design keep LEGACY_INVOICE_TEMPLATE ('classic').
-        print_settings: { invoiceTemplate: "model-modern" },
-      });
+      .insert(hasParts ? { ...bizRow, ...parts } : bizRow);
+
+    // A database without the part columns (before 20261206) answers
+    // PGRST204 "column not found"; one with them refuses parts it cannot
+    // print (23514, e.g. a short PIN from an older setup screen). Either way
+    // the joined line is already in bizRow, so the shop is created exactly as
+    // before, without the parts, and Settings asks for them later. The reason
+    // is logged, not swallowed.
+    if (bizError && hasParts && (bizError.code === "PGRST204" || bizError.code === "23514")) {
+      console.warn("[create-tenant] address parts not stored, line only:", bizError.code, bizError.message);
+      ({ error: bizError } = await supabaseAdmin.from("business_profile").insert(bizRow));
+    }
 
     if (bizError) throw bizError;
 

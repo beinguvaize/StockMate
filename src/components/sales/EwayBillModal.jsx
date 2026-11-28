@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Download, CheckCircle2, ChevronDown } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import {
-  buildEwayJSON, downloadEwayJSON, validateEway, TRANSPORT_MODES, EWAY_THRESHOLD,
+  shopPincode, buildEwayJSON, downloadEwayJSON, validateEway, TRANSPORT_MODES, EWAY_THRESHOLD,
 } from '../../lib/ewayBill';
 import Dialog from '../ui/Dialog';
 import { Button } from '../ui/button';
@@ -27,7 +27,8 @@ const EwayBillModal = ({ invoice, business, client, onClose, onSaved }) => {
     vehicleNo: invoice.vehicle_no || '',
     transporterName: invoice.transport?.transporterName || '',
     transporterId: invoice.transport?.transporterId || '',
-    fromPincode: business?.pin_code || business?.pincode || '',
+    // The shop's PIN from its address parts (20261206) when it has them.
+    fromPincode: shopPincode(business),
     toPincode: client?.pin_code || client?.pincode || '',
     toPlace: client?.city || client?.state || '',
   });

@@ -7,7 +7,7 @@ import { goHref } from '../lib/nav';
 import { INDIAN_STATES, stateCodeFor } from '../lib/gstStates';
 import {
   SETUP_STEPS, SETUP_PLANS as PLANS, canContinue, canCreate, filterStates,
-  EMPTY_ADDRESS, joinAddress, addressErrors,
+  EMPTY_ADDRESS, joinAddress, addressErrors, partsForServer,
 } from '../lib/setupFlow';
 import { SetupFrame, StepBar, StepQ, StepNav, navBtn, BigOption, bigBoxCls } from '../components/auth/SetupParts';
 import { AuthNote, Hint, Icon, boxCls } from '../components/auth/AuthParts';
@@ -94,6 +94,9 @@ const TenantSetup = () => {
           businessType,
           phone: businessPhone.trim(),
           address: joinAddress(address),
+          // The parts themselves (20261206). An older create-tenant ignores
+          // the key; the joined line above is what it stores.
+          addressParts: partsForServer(address),
           state: businessState,
           stateCode: stateCodeFor(businessState),
         }),
@@ -239,8 +242,8 @@ const TenantSetup = () => {
           </>
         )}
 
-        {/* setup-05. One column holds the address, so the five parts are
-            joined in a fixed order when the shop is created (joinAddress). */}
+        {/* setup-05. The five parts are joined in a fixed order into the one
+            printed line (joinAddress), and sent as parts too. */}
         {step === 5 && (
           <>
             <StepQ title="Where is the shop?" sub="A GST invoice must show the address." />

@@ -251,6 +251,38 @@ const isModuleAllowed = (moduleKey) => {
     }
   };
 
+  // The shop address parts and state (20261206), through set_shop_address,
+  // which refuses in words and derives the printed line on the server.
+  const saveShopAddress = async (parts, { state, stateCode } = {}) => {
+    if (!currentTenantId) return { success: false, error: new Error('No shop is open.') };
+    // set_shop_address writes the caller's OWN shop (current_tenant_id()).
+    // A global admin viewing another shop would write their own, so refuse.
+    if (sessionStorage.getItem('nexus_impersonating') === 'true') {
+      return { success: false, error: new Error('The address cannot be changed while viewing another shop. Sign in as its owner.') };
+    }
+    try {
+      const { data, error } = await supabase.rpc('set_shop_address', {
+        p_line1: parts.line1, p_area: parts.area, p_landmark: parts.landmark,
+        p_city: parts.city, p_pin: parts.pin, p_state: state || '', p_state_code: stateCode || null,
+      });
+      if (error) return { success: false, error };
+      if (data) setBusinessProfile((prev) => ({ ...prev, ...data }));
+      return { success: true, data };
+    } catch (err) {
+      console.error('saveShopAddress threw:', err);
+      return { success: false, error: err };
+    }
+  };
+
+  // Read the profile row again (after a save that could not be confirmed).
+  const reloadBusinessProfile = async () => {
+    if (!currentTenantId) return null;
+    const { data, error } = await supabase.from('business_profile').select('*').eq('tenant_id', currentTenantId).maybeSingle();
+    if (error) throw error;
+    if (data) setBusinessProfile(data);
+    return data;
+  };
+
   const updateTenant = async (data) => {
     if (!currentTenantId) return { success: false };
     const { error } = await supabase.from('tenants').update(data).eq('id', currentTenantId);
@@ -281,6 +313,8 @@ const isModuleAllowed = (moduleKey) => {
     isModuleOn,
     t,
     updateBusinessProfile,
+    saveShopAddress,
+    reloadBusinessProfile,
     updateTenant,
     isMaintenance,
     setIsMaintenance,

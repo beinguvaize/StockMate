@@ -9,10 +9,12 @@ import { INDIAN_STATES } from './gstStates';
 export const SETUP_STEPS = ['Plan', 'Type', 'Name', 'Phone', 'Address', 'State'];
 
 /**
- * The address step (approved setup-05) asks for five parts. The shop has one
- * address column (business_profile.address, no city or PIN columns), so the
- * parts are joined into that one line. The parts themselves live only in
- * setup state, so Back and Continue show them exactly as typed.
+ * The address step (approved setup-05) asks for five parts. They are joined
+ * into business_profile.address, the one line every bill prints. Since
+ * 20261206 the parts are also stored beside it (address_line1, address_area,
+ * address_landmark, address_city, address_pin) and the database keeps the line
+ * in step with them (shop_address_line, which must give the same line as
+ * joinAddress below). A server without those columns stores the line only.
  */
 export const EMPTY_ADDRESS = Object.freeze({ line1: '', area: '', landmark: '', city: '', pin: '' });
 
@@ -55,6 +57,78 @@ export const addressErrors = (a = EMPTY_ADDRESS) => {
 };
 
 export const addressOk = (a) => Object.keys(addressErrors(a)).length === 0;
+
+/** The parts as the server stores them: tidy, empty as ''. */
+export const partsForServer = (a = EMPTY_ADDRESS) => ({
+  line1: tidy(a.line1), area: tidy(a.area), landmark: tidy(a.landmark),
+  city: tidy(a.city), pin: String(a.pin ?? '').replace(/\s/g, ''),
+});
+
+// ── After setup: the address in Settings (approved address-01 to 05) ─────────
+
+const PART_COLS = { line1: 'address_line1', area: 'address_area', landmark: 'address_landmark', city: 'address_city', pin: 'address_pin' };
+
+/**
+ * Does this server keep the parts? Feature-detected from the profile row
+ * itself (select * returns the columns only where they exist), so a database
+ * without 20261206 gets today's single field.
+ */
+export const hasAddressParts = (profile) => !!profile && Object.prototype.hasOwnProperty.call(profile, 'address_line1');
+
+const anyPart = (p) => Object.values(PART_COLS).some((c) => String(p?.[c] ?? '').trim());
+
+/**
+ * A shop with an address line and no parts: made before parts were kept, or
+ * last changed by an older app (which clears them). Its line is shown as it
+ * is, and the edit form puts it, unchanged, in the street line.
+ */
+export const isOlderShopAddress = (profile) =>
+  hasAddressParts(profile) && !anyPart(profile) && !!String(profile?.address ?? '').trim();
+
+/** The edit form's starting parts. Nothing is split or guessed from an old line. */
+export const addressFormFrom = (profile = {}) => {
+  if (anyPart(profile)) {
+    return Object.fromEntries(Object.entries(PART_COLS).map(([k, c]) => [k, String(profile?.[c] ?? '')]));
+  }
+  return { ...EMPTY_ADDRESS, line1: String(profile?.address ?? '') };
+};
+
+/**
+ * The read view, three lines as the bill prints the parts: street and area,
+ * the landmark (greyed), then city, PIN and state. Null when there are no
+ * parts (show the old line instead).
+ */
+export const addressReadLines = (profile = {}) => {
+  if (!anyPart(profile)) return null;
+  const a = addressFormFrom(profile);
+  const first = [tidy(a.line1), tidy(a.area)].filter(Boolean).join(', ');
+  const cityPin = [tidy(a.city), String(a.pin ?? '').trim()].filter(Boolean).join(' ');
+  const last = [cityPin, String(profile?.state ?? '').trim()].filter(Boolean).join(', ');
+  return { first, landmark: tidy(a.landmark), last };
+};
+
+/**
+ * The checks before Settings saves, in the words drawn for Settings
+ * (address-04). Same rules as setup's addressErrors.
+ */
+export const settingsAddressErrors = (a = EMPTY_ADDRESS) => {
+  const e = addressErrors(a);
+  if (e.city) e.city = 'Add the city. It prints on every bill.';
+  const pin = String(a.pin ?? '').trim();
+  if (e.pin && /^\d+$/.test(pin) && pin.length !== 6) e.pin = `PIN code must be 6 digits. This has ${pin.length}.`;
+  return e;
+};
+
+/**
+ * The footer line while editing. A dropped connection is never "Not saved"
+ * (it may have gone through); that case has its own line with Check again.
+ */
+export const addressFooterWords = ({ nErr = 0, failure = null } = {}) => {
+  if (nErr) return `Fix the ${nErr === 1 ? 'marked field' : `${nErr} marked fields`} to save.`;
+  if (failure?.kind === 'UNCONFIRMED') return 'Could not confirm the save. Check again';
+  if (failure) return 'Not saved. Reason shown above.';
+  return 'Only the address is saved here. Bills already made keep the old one.';
+};
 
 /**
  * May the person leave this step? The same fields the old single form
