@@ -167,6 +167,15 @@ export function purchaseTaxColumns(params = {}) {
 }
 
 /**
+ * The same tax as edit_purchase_bill's per-line jsonb keys. Empty for a line
+ * with no rate, which leaves the saved tax untouched on the server.
+ */
+export function lineTaxKeys(params = {}) {
+  const c = purchaseTaxColumns(params);
+  return Object.keys(c).length ? c : {};
+}
+
+/**
  * A product's GST rate for prefilling, or null. Only `taxRate`, the column a
  * sale snapshots. `tax_rate` defaults to 18 in the database, so reading it
  * would prefill a rate nobody chose.

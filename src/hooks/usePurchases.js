@@ -6,7 +6,7 @@ import { fetchAllPages } from '../lib/fetchAllPages';
 import { newSupplierPaymentId } from '../lib/bills';
 import { realtimeEnabled } from '../lib/realtime';
 import useRefetchOnFocus from './useRefetchOnFocus';
-import { taxColumnsFromProbe, purchaseTaxColumns } from '../lib/purchaseLineTax';
+import { taxColumnsFromProbe, purchaseTaxColumns, lineTaxKeys } from '../lib/purchaseLineTax';
 
 const PURCHASE_NUMERIC = ['quantity', 'total_amount', 'paid_amount', 'unit_price', 'tax'];
 const RETURN_NUMERIC   = ['quantity', 'total_amount', 'unit_price'];
@@ -288,6 +288,10 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
         total_amount: Number(l.total_amount) || 0,
         unit_cost:    l.unit_cost != null && l.unit_cost !== '' ? Number(l.unit_cost) : null,
         notes:        l.notes || null,
+        // The line's tax, as edit_purchase_bill reads it from the line. Sent
+        // only when the database stores it and the line has a rate; a line
+        // without one keeps whatever tax it was saved with.
+        ...(taxColumns === true ? lineTaxKeys(l.taxParams) : {}),
       })),
       p_user_id:      userId || null,
       p_account_id:   accountId || null,

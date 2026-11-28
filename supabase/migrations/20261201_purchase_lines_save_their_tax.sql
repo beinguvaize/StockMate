@@ -30,10 +30,7 @@
 --    The 12- and 13-argument signatures are dropped in this migration, or
 --    every call that omits the new ones would fail as "not unique".
 --
--- 3. edit_purchase (same signature) clears a line's saved tax when its
---    amount, product or supplier changes. A saved split that no longer
---    matches the line would be a wrong ITC claim; NULL is an honest "rate not
---    recorded" until the line is saved with tax again.
+-- 3. Editing a line keeps its tax: see 20261202_purchase_bill_edit_keeps_tax.
 --
 -- No trigger is added, so the app.restoring guard has nothing to cover.
 -- Backup / restore: export_shop_table selects * and restore_apply inserts
@@ -262,47 +259,5 @@ BEGIN
     RAISE EXCEPTION 'expected exactly one process_purchase, found % - overloads break every caller', v_n;
   END IF;
 END $chk$;
-
--- ── 3. edit_purchase clears tax that no longer fits the line ──────────────
---
--- Patched from the live definition (same on dev and production at the time
--- of writing, md5 d4c33f751213a1fa0eb24adbb452783d) rather than retyped.
--- Aborts if the SET list it extends is not there.
-
-DO $mig$
-DECLARE
-  v_def text;
-  v_new text;
-  v_old text := $x$         notes             = p_notes
-   WHERE id = p_purchase_id AND tenant_id = p_tenant_id;$x$;
-  v_clear text := $x$         notes             = p_notes,
-         -- A saved tax split that no longer matches the line is dropped:
-         -- the line reads "rate not recorded" until it is saved with tax.
-         taxable_amount = CASE WHEN total_amount IS DISTINCT FROM p_total_amount OR supplier_id IS DISTINCT FROM p_supplier_id OR linked_product_id IS DISTINCT FROM p_product_id THEN NULL ELSE taxable_amount END,
-         tax_rate       = CASE WHEN total_amount IS DISTINCT FROM p_total_amount OR supplier_id IS DISTINCT FROM p_supplier_id OR linked_product_id IS DISTINCT FROM p_product_id THEN NULL ELSE tax_rate END,
-         cgst_amount    = CASE WHEN total_amount IS DISTINCT FROM p_total_amount OR supplier_id IS DISTINCT FROM p_supplier_id OR linked_product_id IS DISTINCT FROM p_product_id THEN NULL ELSE cgst_amount END,
-         sgst_amount    = CASE WHEN total_amount IS DISTINCT FROM p_total_amount OR supplier_id IS DISTINCT FROM p_supplier_id OR linked_product_id IS DISTINCT FROM p_product_id THEN NULL ELSE sgst_amount END,
-         igst_amount    = CASE WHEN total_amount IS DISTINCT FROM p_total_amount OR supplier_id IS DISTINCT FROM p_supplier_id OR linked_product_id IS DISTINCT FROM p_product_id THEN NULL ELSE igst_amount END,
-         itc_eligible   = CASE WHEN total_amount IS DISTINCT FROM p_total_amount OR supplier_id IS DISTINCT FROM p_supplier_id OR linked_product_id IS DISTINCT FROM p_product_id THEN NULL ELSE itc_eligible END,
-         supplier_gstin = CASE WHEN total_amount IS DISTINCT FROM p_total_amount OR supplier_id IS DISTINCT FROM p_supplier_id OR linked_product_id IS DISTINCT FROM p_product_id THEN NULL ELSE supplier_gstin END
-   WHERE id = p_purchase_id AND tenant_id = p_tenant_id;$x$;
-BEGIN
-  SELECT pg_get_functiondef(p.oid) INTO v_def
-    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-   WHERE n.nspname = 'public' AND p.proname = 'edit_purchase'
-     AND pg_get_function_identity_arguments(p.oid) =
-       'p_purchase_id text, p_tenant_id uuid, p_product_id text, p_supplier_id text, p_quantity numeric, p_total_amount numeric, p_unit_cost numeric, p_payment_type text, p_date text, p_notes text, p_user_id text, p_account_id text';
-  IF v_def IS NULL THEN
-    RAISE EXCEPTION 'edit_purchase (12 args) not found - aborting';
-  END IF;
-  IF position('taxable_amount' in v_def) > 0 THEN
-    RETURN;  -- already patched
-  END IF;
-  IF position(v_old in v_def) = 0 THEN
-    RAISE EXCEPTION 'edit_purchase SET list not found - definition changed, aborting';
-  END IF;
-  v_new := replace(v_def, v_old, v_clear);
-  EXECUTE v_new;  -- CREATE OR REPLACE, same signature: grants, volatility and security kept
-END $mig$;
 
 NOTIFY pgrst, 'reload schema';

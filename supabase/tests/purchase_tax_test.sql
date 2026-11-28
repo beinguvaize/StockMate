@@ -1,7 +1,7 @@
 -- ==============================================================
 -- Purchase tax test: a purchase line saves its GST, and nothing else moves
 -- ==============================================================
--- Exercises 20261201_purchase_lines_save_their_tax.sql.
+-- Exercises 20261201_purchase_lines_save_their_tax.sql (+ 20261202 for case 7).
 --
 -- Cases
 --   1. OLD CALL     the call an old app makes (no tax parameters) writes
@@ -15,8 +15,8 @@
 --                   caller says eligible.
 --   6. REFUSED      incomplete tax, IGST with CGST, and tax that is not
 --                   rate x taxable are refused.
---   7. EDIT         edit_purchase with the same amount keeps the tax; a new
---                   amount clears it to "rate not recorded".
+--   7. EDIT         edit_purchase sending no tax keeps the saved tax, on the
+--                   same amount or a new one (20261202).
 --   8. ONE SIGNATURE exactly one process_purchase, not callable by anon.
 --
 -- Self-contained: a throwaway tenant inside BEGIN / ROLLBACK. Over MCP,
@@ -153,11 +153,11 @@ BEGIN
   END IF;
   PERFORM public.edit_purchase('PT-2', k_tenant, 'PT-P1', 'PT-S-KL', 10, 1300, NULL, 'CASH', CURRENT_DATE::text, 'new amount', k_user, NULL);
   SELECT * INTO r FROM public.purchases WHERE id = 'PT-2';
-  IF r.tax_rate IS NOT NULL OR r.taxable_amount IS NOT NULL OR r.cgst_amount IS NOT NULL OR r.sgst_amount IS NOT NULL
-     OR r.igst_amount IS NOT NULL OR r.itc_eligible IS NOT NULL OR r.supplier_gstin IS NOT NULL OR r.total_amount <> 1300 THEN
-    RAISE EXCEPTION 'EDIT: new amount should clear the tax, got %', to_jsonb(r);
+  -- An edit that sends no tax leaves the saved tax alone (20261202).
+  IF r.tax_rate IS DISTINCT FROM 18 OR r.cgst_amount IS DISTINCT FROM 90 OR r.itc_eligible IS NOT TRUE OR r.total_amount <> 1300 THEN
+    RAISE EXCEPTION 'EDIT: an edit with no tax should leave the saved tax, got %', to_jsonb(r);
   END IF;
-  RAISE NOTICE 'OK: edit keeps or clears tax';
+  RAISE NOTICE 'OK: edit without tax keeps the saved tax';
 
   -- 8. ONE SIGNATURE
   IF (SELECT count(*) FROM pg_proc WHERE proname = 'process_purchase' AND pronamespace = 'public'::regnamespace) <> 1 THEN

@@ -592,6 +592,8 @@ const PurchasesPage = () => {
             purchases={purchases}
             saving={billSaving}
             onCancel={() => setEditBillTarget(null)}
+            taxEnabled={taxColumns === true}
+            business={businessProfile}
             onSave={async (payload) => {
               setBillSaving(true);
               try {
@@ -631,6 +633,7 @@ const PurchasesPage = () => {
                     notes: l.notes,
                     bill_no: payload.billNo || null,
                     userId: currentUser?.id,
+                    taxParams: l.taxParams || undefined,
                   });
                   if (addErr) throw addErr;
 
