@@ -9,7 +9,7 @@ import { cn } from '../../../lib/utils';
 import {
   GST_PRESET_RATES, hasNoGstRate, gstRateOf, parseGstRate, gstLabel, filterGstRows, gstStrip,
   categoryCounts, toggleTick, headerTick, toggleTickShown, tickedProducts,
-  gstSavePlan, runGstPlan, stillTicked, failureHeading,
+  gstSavePlan, runGstPlanThenReread, rereadReason, stillTicked, failureHeading,
 } from '../../../lib/inventoryView';
 import { ProductAvatar, CheckBox, Notice, PillSelect } from './parts';
 
@@ -32,7 +32,7 @@ const inr = (n) => Number(n || 0).toLocaleString('en-IN');
 const money2 = (cur, n) => `${cur}${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 const GstRatesTab = ({
-  products = [], categories = [], canEdit = false, onWrite, onReread, onEdit,
+  products = [], categories = [], canEdit = false, onWrite, onRefresh, onEdit,
   queuedIsReal = false, currencySymbol = '₹',
 }) => {
   const [query, setQuery] = useState('');
@@ -46,7 +46,13 @@ const GstRatesTab = ({
   const [result, setResult] = useState(null);           // the last run (runGstPlan), shown until dismissed
   const [rowState, setRowState] = useState({});         // id -> { state, rate, reason } from runs on this visit
   const [keep, setKeep] = useState(() => new Set());    // rows set just now stay listed until the tab is left
+  const [rereadError, setRereadError] = useState(null); // the one re-read after a run failed: its reason
+  const [checking, setChecking] = useState(false);
   const searchRef = useRef(null);
+  // Set by Stop, or by leaving the tab mid-run: the rest are not written, and
+  // the run still ends with its one re-read.
+  const stopRef = useRef(false);
+  useEffect(() => () => { stopRef.current = true; }, []);
 
   // "/" jumps to search unless the user is typing in a field.
   useEffect(() => {
@@ -76,14 +82,18 @@ const GstRatesTab = ({
 
   const run = async (planToRun) => {
     if (!canEdit || busy || !planToRun || !onWrite) return;
+    stopRef.current = false;
+    setRereadError(null);
     setSaving({ done: 0, total: planToRun.items.length });
     let done = 0;
-    const out = await runGstPlan(planToRun, async (product, patch) => {
-      const res = await onWrite(product, patch);
+    // Each write skips the update path's own re-read; the run re-reads once.
+    const out = await runGstPlanThenReread(planToRun, async (product, patch) => {
+      const res = await onWrite(product, patch, { refresh: false });
       done += 1;
       setSaving({ done, total: planToRun.items.length });
       return res;
-    }, { queuedIsReal });
+    }, onRefresh, { queuedIsReal, shouldStop: () => stopRef.current });
+    setRereadError(out.rereadError ? rereadReason(out.rereadError) : null);
     setRowState((prev) => {
       const next = { ...prev };
       out.saved.forEach((p) => { next[p.id] = { state: 'saved', rate: out.rate }; });
@@ -99,7 +109,22 @@ const GstRatesTab = ({
     setConfirming(false);
   };
 
-  const failedItems = result ? [...result.rejected, ...result.unconfirmed] : [];
+  const checkAgain = async () => {
+    if (!onRefresh || checking) return;
+    setChecking(true);
+    try {
+      const r = await onRefresh();
+      setRereadError(r?.error ? rereadReason(r.error) : null);
+    } catch (err) {
+      setRereadError(rereadReason(err));
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const failedItems = result
+    ? [...result.rejected, ...result.unconfirmed, ...(result.notTried || []).map((item) => ({ item, reason: 'Not tried: the run was stopped before this product.' }))]
+    : [];
   const retry = () => {
     if (!result) return;
     const ids = new Set(failedItems.map((f) => f.item.id));
@@ -141,6 +166,17 @@ const GstRatesTab = ({
         </div>
       </div>
 
+      {rereadError && (
+        <div role="status" className="m-rise mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl bg-amber-soft px-3.5 py-[11px] text-[12.5px] text-amber-text">
+          <span className="min-w-0 flex-1">
+            <b className="font-tight font-semibold">The list could not be refreshed.</b>{' '}
+            The saves above stand as reported; the rates on screen may be out of date. {rereadError}
+          </span>
+          <button type="button" onClick={checkAgain} disabled={checking}
+            className="font-tight text-[12.5px] font-semibold underline underline-offset-2 disabled:opacity-50">{checking ? 'Checking…' : 'Check again'}</button>
+        </div>
+      )}
+
       {!canEdit && (
         <Notice tone="n" className="m-rise mb-3">You can see the rates. Changing a rate needs permission to edit products.</Notice>
       )}
@@ -148,7 +184,7 @@ const GstRatesTab = ({
       {/* The result of a run (gstrates-04), the bulk bar while rows are ticked (-02), or the tools (-01). */}
       {showResult ? (
         <ResultPanel result={result} failedItems={failedItems} busy={busy}
-          onRetry={retry} onReread={onReread} onDismiss={() => setResult(null)} />
+          onRetry={retry} onReread={onRefresh ? checkAgain : null} onDismiss={() => setResult(null)} />
       ) : canEdit && n > 0 ? (
         <div className="m-rise mb-3 flex flex-wrap items-center gap-3 rounded-[14px] bg-ink py-2.5 pr-3 pl-[18px] text-white shadow-[0_16px_34px_-18px_rgba(17,20,24,0.6)]">
           <b className="font-tight text-[13.5px] font-semibold tabular-nums">{inr(n)} selected</b>
@@ -313,7 +349,8 @@ const GstRatesTab = ({
       )}
 
       {confirming && plan && (
-        <ConfirmDialog plan={plan} saving={saving} onClose={() => { if (!busy) setConfirming(false); }} onConfirm={() => run(plan)} />
+        <ConfirmDialog plan={plan} saving={saving} onClose={() => { if (!busy) setConfirming(false); }}
+          onStop={() => { stopRef.current = true; }} onConfirm={() => run(plan)} />
       )}
     </div>
   );
@@ -353,7 +390,7 @@ function EmptyBox({ title, body, action, done = false }) {
 }
 
 /** Confirm (gstrates-03). */
-function ConfirmDialog({ plan, saving, onClose, onConfirm }) {
+function ConfirmDialog({ plan, saving, onClose, onStop, onConfirm }) {
   const n = plan.items.length;
   const label = gstLabel(plan.rate);
   const cats = categoryCounts(plan.items.map((i) => i.product));
@@ -363,7 +400,9 @@ function ConfirmDialog({ plan, saving, onClose, onConfirm }) {
       subtitle={`Every ticked product changes to ${label} GST.`} label="Confirm GST rate"
       footer={(
         <>
-          <Button variant="secondary" onClick={onClose} disabled={!!saving}>Cancel</Button>
+          {saving
+            ? <Button variant="secondary" onClick={onStop}>Stop</Button>
+            : <Button variant="secondary" onClick={onClose}>Cancel</Button>}
           <Button onClick={onConfirm} disabled={!!saving}>
             {saving ? `Saving ${inr(saving.done)} of ${inr(saving.total)}…` : `Set ${label} on ${inr(n)}`}
           </Button>

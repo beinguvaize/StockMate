@@ -52,6 +52,7 @@ const Inventory = () => {
     addProductWithOpeningStock,
     updateProduct,
     deleteProduct,
+    refreshProducts,
     adjustStock,
     transferStock,
   } = useInventory(currentTenantId);
@@ -184,8 +185,9 @@ const Inventory = () => {
     return res;
   };
   // Set GST rates: the product update path, one product at a time; the patch
-  // is { taxRate } and nothing else (lib/inventoryView gstSavePlan).
-  const writeGstRate = (p, patch) => updateProduct(p.id, patch);
+  // is { taxRate } and nothing else (lib/inventoryView gstSavePlan). The tab
+  // passes { refresh: false } and re-reads once at the end (refreshProducts).
+  const writeGstRate = (p, patch, opts) => updateProduct(p.id, patch, opts);
   const runDelete = async (list) => {
     const res = await applyEach(list, (p) => deleteProduct(p.id));
     const gone = new Set(res.done.map(p => p.id));
@@ -253,7 +255,7 @@ const Inventory = () => {
           categories={categoryOptions}
           canEdit={canEditProducts}
           onWrite={writeGstRate}
-          onReread={refetch}
+          onRefresh={refreshProducts}
           onEdit={canEditProducts ? openEdit : undefined}
           queuedIsReal={isElectron()}
           currencySymbol={businessProfile?.currencySymbol || '₹'}

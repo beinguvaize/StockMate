@@ -4,6 +4,7 @@ import {
   productPill, classifyMovement, filterMovements, dayMonth, priceListCounts, bulkEditPatch, applyEach, formSteps,
   hasNoGstRate, gstRateOf, parseGstRate, gstLabel, filterGstRows, countNoGstRate, GST_PRESET_RATES, gstStrip, categoryCounts,
   toggleTick, headerTick, toggleTickShown, tickedProducts, gstSavePlan, runGstPlan, stillTicked, failureHeading,
+  runGstPlanThenReread, rereadReason,
 } from './inventoryView';
 
 const P = (o) => ({ id: o.id || o.name, name: 'Item', stock: 0, costPrice: 0, sellingPrice: 0, ...o });
@@ -328,4 +329,85 @@ describe('GST rates screen', () => {
       expect(failureHeading({ rejected: [], unconfirmed: [] })).toBe('');
     });
   });
+
+describe('Set GST rates: one re-read per run', () => {
+  const items = Array.from({ length: 7 }, (_, i) => P({ id: `p${i}`, name: `Item ${i}`, taxRate: 0 }));
+  const counter = () => { const r = { n: 0 }; r.fn = async () => { r.n += 1; return { error: null }; }; return r; };
+
+  it('N products -> N writes and exactly one re-read, after the last write', async () => {
+    const log = [];
+    const reread = async () => { log.push('reread'); return { error: null }; };
+    const out = await runGstPlanThenReread(gstSavePlan(items, 18), async (p) => { log.push(p.id); return { error: null }; }, reread);
+    expect(log).toEqual([...items.map(p => p.id), 'reread']);
+    expect(out.saved).toHaveLength(7);
+    expect(out.rereadError).toBeNull();
+  });
+
+  it('re-reads once after a partial failure, and the failures keep their reasons', async () => {
+    const r = counter();
+    const out = await runGstPlanThenReread(gstSavePlan(items, 5), async (p) => {
+      if (p.id === 'p2') return { error: { message: 'permission denied for table products' } };
+      if (p.id === 'p4') return { error: new TypeError('Failed to fetch') };
+      return { error: null };
+    }, r.fn);
+    expect(r.n).toBe(1);
+    expect(out.saved).toHaveLength(5);
+    expect(out.rejected.map(f => [f.item.id, f.reason])).toEqual([['p2', 'permission denied for table products']]);
+    expect(out.unconfirmed.map(f => f.item.id)).toEqual(['p4']);
+  });
+
+  it('re-reads once when every write is refused, and when a write throws', async () => {
+    const r = counter();
+    await runGstPlanThenReread(gstSavePlan(items, 5), async () => ({ error: { message: 'no' } }), r.fn);
+    expect(r.n).toBe(1);
+    const r2 = counter();
+    const out = await runGstPlanThenReread(gstSavePlan(items.slice(0, 2), 5), async () => { throw new Error('boom'); }, r2.fn);
+    expect(r2.n).toBe(1);
+    expect(out.rejected.map(f => f.reason)).toEqual(['boom', 'boom']);
+  });
+
+  it('stopped part way (Stop, or the tab left): the rest are not written, still ticked, and one re-read', async () => {
+    const r = counter();
+    let stop = false;
+    const written = [];
+    const out = await runGstPlanThenReread(gstSavePlan(items, 12), async (p) => {
+      written.push(p.id);
+      if (p.id === 'p2') stop = true;
+      return { error: null };
+    }, r.fn, { shouldStop: () => stop });
+    expect(written).toEqual(['p0', 'p1', 'p2']);
+    expect(out.notTried.map(p => p.id)).toEqual(['p3', 'p4', 'p5', 'p6']);
+    expect(r.n).toBe(1);
+    expect([...stillTicked(out)]).toEqual(['p3', 'p4', 'p5', 'p6']);
+    expect(failureHeading(out)).toBe('4 not tried, stopped · still ticked, still Not set');
+  });
+
+  it('a failed re-read never turns a saved product into a failed one', async () => {
+    const out = await runGstPlanThenReread(gstSavePlan(items.slice(0, 3), 18), async () => ({ error: null }),
+      async () => ({ error: { message: 'canceling statement due to statement timeout' } }));
+    expect(out.saved).toHaveLength(3);
+    expect(out.rejected).toEqual([]);
+    expect(out.unconfirmed).toEqual([]);
+    expect(rereadReason(out.rereadError)).toBe('canceling statement due to statement timeout');
+    const thrown = await runGstPlanThenReread(gstSavePlan(items.slice(0, 1), 18), async () => ({ error: null }),
+      async () => { throw new TypeError('Failed to fetch'); });
+    expect(thrown.saved).toHaveLength(1);
+    expect(rereadReason(thrown.rereadError)).toBe('Failed to fetch');
+    expect(rereadReason({})).toBe('The server gave no reason.');
+  });
+
+  it('desktop: every product held in the outbox -> no re-read, as before', async () => {
+    const r = counter();
+    const out = await runGstPlanThenReread(gstSavePlan(items, 18), async () => ({ error: null, queued: true }), r.fn, { queuedIsReal: true });
+    expect(out.queued).toHaveLength(7);
+    expect(r.n).toBe(0);
+  });
+
+  it('web "queued" (nothing really queued) is unconfirmed and still re-reads once', async () => {
+    const r = counter();
+    const out = await runGstPlanThenReread(gstSavePlan(items.slice(0, 2), 18), async () => ({ error: null, queued: true }), r.fn);
+    expect(out.unconfirmed).toHaveLength(2);
+    expect(r.n).toBe(1);
+  });
+});
 });

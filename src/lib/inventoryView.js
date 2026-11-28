@@ -317,10 +317,12 @@ export function gstSavePlan(ticked = [], rawRate) {
  * { error: null, queued: true } although nothing is queued there; that is
  * counted as unconfirmed unless `queuedIsReal` (desktop).
  */
-export async function runGstPlan(plan, write, { queuedIsReal = false } = {}) {
-  const out = { rate: plan?.rate ?? null, saved: [], queued: [], rejected: [], unconfirmed: [] };
+export async function runGstPlan(plan, write, { queuedIsReal = false, shouldStop = null } = {}) {
+  const out = { rate: plan?.rate ?? null, saved: [], queued: [], rejected: [], unconfirmed: [], notTried: [], reachedServer: false };
   if (!plan) return out;
   for (const { product, patch } of plan.items) {
+    // Stopped (Cancel, or the tab was left): the rest are not written.
+    if (shouldStop && shouldStop()) { out.notTried.push(product); continue; }
     let res;
     try {
       res = await write(product, patch);
@@ -328,6 +330,7 @@ export async function runGstPlan(plan, write, { queuedIsReal = false } = {}) {
       res = { error };
     }
     if (res?.error) {
+      out.reachedServer = true;
       // PostgREST errors are plain objects; keep their words, and never let a
       // wordless one print as "[object Object]".
       const e = res.error;
@@ -336,18 +339,61 @@ export async function runGstPlan(plan, write, { queuedIsReal = false } = {}) {
       (f.maySaved ? out.unconfirmed : out.rejected).push({ item: product, error: res.error, reason: f.detail });
     } else if (res?.queued) {
       if (queuedIsReal) out.queued.push(product);
-      else out.unconfirmed.push({ item: product, error: null, reason: 'The connection dropped before the server answered.' });
+      else {
+        out.reachedServer = true;
+        out.unconfirmed.push({ item: product, error: null, reason: 'The connection dropped before the server answered.' });
+      }
     } else {
+      out.reachedServer = true;
       out.saved.push(product);
     }
   }
   return out;
 }
 
+/**
+ * A whole Set GST rates run: every write with `refresh: false` (the caller's
+ * `write` does that), then ONE re-read of the product list at the end, however
+ * the run ends: all saved, some refused, stopped part way, or a write that
+ * threw. The re-read is skipped only when no write went to the server (every
+ * product held in the desktop outbox, or none tried), which is how the desktop
+ * path behaved before: it never re-read.
+ *
+ * A failed re-read never turns a saved product into a failed one: it is
+ * reported on its own as `rereadError`.
+ */
+export async function runGstPlanThenReread(plan, write, reread, opts = {}) {
+  let out = { rate: plan?.rate ?? null, saved: [], queued: [], rejected: [], unconfirmed: [], notTried: [], reachedServer: false };
+  let crashed = null;
+  try {
+    out = await runGstPlan(plan, write, opts);
+  } catch (err) {
+    crashed = err;
+    out.reachedServer = true; // unknown: re-read to be safe
+  } finally {
+    out.rereadError = null;
+    if (out.reachedServer && typeof reread === 'function') {
+      try {
+        const r = await reread();
+        if (r?.error) out.rereadError = r.error;
+      } catch (err) {
+        out.rereadError = err;
+      }
+    }
+  }
+  if (crashed) throw crashed;
+  return out;
+}
+
+/** The re-read failure, in words. */
+export const rereadReason = (err) =>
+  String((typeof err === 'string' ? err : (err?.message || err?.details || err?.hint)) || 'The server gave no reason.');
+
 /** Ids still to tick after a run: everything that did not certainly save. */
 export const stillTicked = (out) => new Set([
   ...(out?.rejected || []).map((f) => f.item.id),
   ...(out?.unconfirmed || []).map((f) => f.item.id),
+  ...(out?.notTried || []).map((p) => p.id),
 ]);
 
 /**
@@ -357,11 +403,13 @@ export const stillTicked = (out) => new Set([
 export function failureHeading(out) {
   const rej = out?.rejected?.length || 0;
   const unc = out?.unconfirmed?.length || 0;
+  const skip = out?.notTried?.length || 0;
   const parts = [];
   if (rej) parts.push(`${rej} not saved`);
   if (unc) parts.push(`${unc} not confirmed, may have saved`);
+  if (skip) parts.push(`${skip} not tried, stopped`);
   if (!parts.length) return '';
-  const all = [...(out.rejected || []), ...(out.unconfirmed || [])].map((f) => f.item);
+  const all = [...(out.rejected || []), ...(out.unconfirmed || [])].map((f) => f.item).concat(out.notTried || []);
   const tail = all.every(hasNoGstRate) ? 'still ticked, still Not set' : 'still ticked';
   return `${parts.join(' · ')} · ${tail}`;
 }

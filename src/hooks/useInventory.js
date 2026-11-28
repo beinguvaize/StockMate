@@ -5,6 +5,7 @@ import { fetchWithCache, readCacheThenRevalidate, queueMutation, upsertCachedRow
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { realtimeEnabled } from '../lib/realtime';
 import { isMissingRpc, singleAddSplit } from '../lib/bulkRows';
+import { updateProductRow, rereadProducts } from '../lib/productUpdate';
 
 // Postgres `numeric` arrives as string over the wire (supabase-js preserves
 // precision). Mixing those with JS math causes subtle bugs: `0 + "100"` is
@@ -212,31 +213,20 @@ export const useInventory = (tenantId) => {
     return { data: { ...product, id, tenant_id: tenantId }, error: null };
   };
 
-  const update = async (id, updates) => {
-    // Strip immutable / server-managed columns so Postgres never rejects the UPDATE
-    const { id: _id, tenant_id: _tid, created_at: _ca, updated_at: _ua, ...safeUpdates } = updates;
-    // Desktop offline-first: queue + cache immediately.
-    if (isElectron()) {
-      const payload = { ...safeUpdates, id, tenant_id: tenantId };
-      await queueMutation({ table: 'products', type: 'update', payload });
-      await upsertCachedRow('products', payload);
-      setProducts(prev => prev.map(p => p.id === id ? normalizeRow({ ...p, ...safeUpdates }, NUMERIC_PRODUCT_COLS) : p));
-      return { error: null, queued: true };
-    }
-    const { error } = await restUpdate('products', safeUpdates, { id, tenant_id: tenantId });
-    if (!error) {
-      fetchInventory().catch(e => console.error('update product refetch error:', e));
-      return { error: null };
-    }
-    if (isOfflineError(error)) {
-      const payload = { ...safeUpdates, id, tenant_id: tenantId };
-      await queueMutation({ table: 'products', type: 'update', payload });
-      await upsertCachedRow('products', payload);
-      setProducts(prev => prev.map(p => p.id === id ? normalizeRow({ ...p, ...safeUpdates }, NUMERIC_PRODUCT_COLS) : p));
-      return { error: null, queued: true };
-    }
-    return { error };
-  };
+  // The product update path, unchanged; lib/productUpdate. `opts.refresh`
+  // false skips the re-read after a save (Set GST rates re-reads once itself).
+  const applyLocal = (id, safeUpdates) =>
+    setProducts(prev => prev.map(p => p.id === id ? normalizeRow({ ...p, ...safeUpdates }, NUMERIC_PRODUCT_COLS) : p));
+  const update = (id, updates, opts) => updateProductRow({
+    tenantId, isElectron, restUpdate, isOfflineError, queueMutation, upsertCachedRow, applyLocal,
+    refetch: fetchInventory,
+  }, id, updates, opts);
+
+  // One re-read of the product list that reports failure instead of blanking it.
+  const refreshProducts = () => rereadProducts({
+    readAll: () => fetchAllPages(() => supabase.from('products').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'products' }),
+    setRows: (rows) => setProducts(rows.map(r => normalizeRow(r, NUMERIC_PRODUCT_COLS))),
+  });
 
   const remove = async (id) => {
     const { error } = await restUpdate('products', { deleted_at: new Date().toISOString() }, { id, tenant_id: tenantId });
@@ -387,6 +377,7 @@ export const useInventory = (tenantId) => {
     // this, never updateProduct: cost belongs to recompute_product_cost.
     setSellingPrice: (id, sellingPrice) => update(id, { sellingPrice }),
     deleteProduct: remove,
+    refreshProducts,
     adjustStock,
     transferStock,
     addProductCategory,
