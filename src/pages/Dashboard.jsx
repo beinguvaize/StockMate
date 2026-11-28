@@ -611,7 +611,7 @@ const Dashboard = () => {
      value: salesError && !useKpi ? null : salesValue, failed: salesError && !useKpi,
      sub: compareSub({ kind: 'income', pct: salesError ? null : deltaPct(rangeSales, priorSales), failed: !!salesError }),
      cap: hasAnySale ? 'all bills, cash and credit' : 'your first sale shows here' },
-   { key: 'profit', label: `Profit ${rangeWord}`, to: '/reports',
+   { key: 'profit', label: `Profit ${rangeWord}`, to: '/reports?tab=BUSINESS',
      value: plError ? null : profitValue, failed: !!plError, loading: !pl && !plError,
      sub: plError ? null
        : cmp && !profitCmpWhole ? <><Badge tone="neutral">—</Badge><span className="text-mute">compares at end of day</span></>
@@ -859,7 +859,7 @@ const Dashboard = () => {
            </Table>
            <CardFooter>
              <span>Top {top.rows.length} of {plural(top.itemCount, 'item')} sold</span>
-             <SeeAll onClick={() => navigate('/reports')}>See all in Reports</SeeAll>
+             <SeeAll onClick={() => navigate('/reports?tab=BUSINESS')}>See all in Reports</SeeAll>
            </CardFooter>
          </>
        )}
