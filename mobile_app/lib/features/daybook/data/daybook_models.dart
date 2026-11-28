@@ -2,7 +2,17 @@ enum MethodKind { cash, bank, credit, other }
 
 MethodKind methodKindFromString(String? s) {
   final v = (s ?? '').toUpperCase();
-  if (['BANK', 'UPI', 'TRANSFER', 'NEFT', 'RTGS', 'CARD', 'CHEQUE'].contains(v)) return MethodKind.bank;
+  if ([
+    'BANK',
+    'UPI',
+    'TRANSFER',
+    'NEFT',
+    'RTGS',
+    'CARD',
+    'CHEQUE',
+  ].contains(v)) {
+    return MethodKind.bank;
+  }
   if (v == 'CREDIT') return MethodKind.credit;
   if (v == 'CASH') return MethodKind.cash;
   return MethodKind.other;
@@ -12,6 +22,9 @@ class DayBookRecord {
   final String id;
   final String tenantId;
   final String date;
+
+  /// The store this row is for; null or the all-stores id = all stores.
+  final String? locationId;
   final double openingBalance;
   final double closingBalance;
   final double totalSales;
@@ -22,17 +35,25 @@ class DayBookRecord {
   final DateTime? closedAt;
 
   DayBookRecord({
-    required this.id, required this.tenantId, required this.date,
-    required this.openingBalance, required this.closingBalance,
-    required this.totalSales, required this.totalExpenses,
-    this.physicalCash, this.variance,
-    required this.isClosed, this.closedAt,
+    required this.id,
+    required this.tenantId,
+    required this.date,
+    this.locationId,
+    required this.openingBalance,
+    required this.closingBalance,
+    required this.totalSales,
+    required this.totalExpenses,
+    this.physicalCash,
+    this.variance,
+    required this.isClosed,
+    this.closedAt,
   });
 
   factory DayBookRecord.fromMap(Map<String, dynamic> m) => DayBookRecord(
     id: m['id'] as String,
     tenantId: (m['tenant_id'] ?? '') as String,
     date: (m['date'] ?? '') as String,
+    locationId: m['location_id'] as String?,
     openingBalance: (m['opening_balance'] as num?)?.toDouble() ?? 0,
     closingBalance: (m['closing_balance'] as num?)?.toDouble() ?? 0,
     totalSales: (m['total_sales'] as num?)?.toDouble() ?? 0,
@@ -40,7 +61,9 @@ class DayBookRecord {
     physicalCash: (m['physical_cash'] as num?)?.toDouble(),
     variance: (m['variance'] as num?)?.toDouble(),
     isClosed: (m['is_closed'] as bool?) ?? false,
-    closedAt: m['closed_at'] != null ? DateTime.tryParse(m['closed_at'] as String) : null,
+    closedAt: m['closed_at'] != null
+        ? DateTime.tryParse(m['closed_at'] as String)
+        : null,
   );
 }
 
@@ -63,11 +86,33 @@ class DayBookEntry {
   final bool noCash;
 
   DayBookEntry({
-    required this.id, required this.type, required this.category,
-    required this.title, this.note, required this.method,
-    required this.methodLabel, required this.amount,
-    required this.createdAt, this.runningBalance = 0, this.noCash = false,
+    required this.id,
+    required this.type,
+    required this.category,
+    required this.title,
+    this.note,
+    required this.method,
+    required this.methodLabel,
+    required this.amount,
+    required this.createdAt,
+    this.runningBalance = 0,
+    this.noCash = false,
   });
+
+  DayBookEntry withRunning(double balance, {required bool noCash}) =>
+      DayBookEntry(
+        id: id,
+        type: type,
+        category: category,
+        title: title,
+        note: note,
+        method: method,
+        methodLabel: methodLabel,
+        amount: amount,
+        createdAt: createdAt,
+        runningBalance: balance,
+        noCash: noCash,
+      );
 }
 
 class DayBookLedger {
@@ -83,8 +128,14 @@ class DayBookLedger {
   final double totalExpenses;
 
   /// Expenses that moved money: [totalExpenses] less the ADVANCE / ADJUSTMENT
-  /// ones. This is the expense part of [cashOut].
+  /// ones; [cashExpenses] + [bankExpenses].
   final double moneyExpenses;
+
+  /// Expenses paid in cash: the expense part of [cashOut].
+  final double cashExpenses;
+
+  /// Expenses paid by bank, UPI, card...: not from the drawer.
+  final double bankExpenses;
 
   /// ADVANCE / ADJUSTMENT expenses: in [totalExpenses], not in [cashOut].
   final double nonCashExpenses;
@@ -92,6 +143,25 @@ class DayBookLedger {
   /// Staff advances in cash: paid back into the drawer, given out of it.
   final double advanceCashIn;
   final double advanceCashOut;
+
+  /// Staff advances through a bank or UPI: not in the drawer.
+  final double advanceBankIn;
+  final double advanceBankOut;
+
+  /// Supplier repayments (supplier_payments), cash and bank.
+  final double cashSupPay;
+  final double bankSupPay;
+
+  /// Money out of bank-type accounts: purchases, supplier payments,
+  /// expenses and advances paid that way.
+  final double bankOut;
+
+  /// Set when no opening was saved for the day and it was carried forward
+  /// from the last closed day (this date), replaying every day in between.
+  final String? carriedFrom;
+
+  /// The carried opening starts from a physical count, not a computed close.
+  final bool carriedCounted;
   final double cashPurchPaid;
   final double bankPurchPaid;
   final double totalPurchPaid;
@@ -120,12 +190,31 @@ class DayBookLedger {
   DayBookLedger({
     required this.date,
     required this.openingBal,
-    this.cashSales = 0, this.bankSales = 0, this.creditSales = 0,
-    this.cashCollect = 0, this.bankCollect = 0,
-    this.cashIn = 0, this.bankIn = 0,
-    this.totalExpenses = 0, this.moneyExpenses = 0, this.nonCashExpenses = 0,
-    this.advanceCashIn = 0, this.advanceCashOut = 0, this.cashPurchPaid = 0, this.bankPurchPaid = 0,
-    this.totalPurchPaid = 0, this.cashOut = 0,
+    this.cashSales = 0,
+    this.bankSales = 0,
+    this.creditSales = 0,
+    this.cashCollect = 0,
+    this.bankCollect = 0,
+    this.cashIn = 0,
+    this.bankIn = 0,
+    this.totalExpenses = 0,
+    this.moneyExpenses = 0,
+    this.nonCashExpenses = 0,
+    this.cashExpenses = 0,
+    this.bankExpenses = 0,
+    this.advanceCashIn = 0,
+    this.advanceCashOut = 0,
+    this.advanceBankIn = 0,
+    this.advanceBankOut = 0,
+    this.cashSupPay = 0,
+    this.bankSupPay = 0,
+    this.bankOut = 0,
+    this.carriedFrom,
+    this.carriedCounted = false,
+    this.cashPurchPaid = 0,
+    this.bankPurchPaid = 0,
+    this.totalPurchPaid = 0,
+    this.cashOut = 0,
     required this.closingBal,
     required this.isLocked,
     this.closedAt,
