@@ -85,7 +85,7 @@ const inWindow = (a, b, days = 3) => {
   return Math.abs((da - db) / 86400000) <= days;
 };
 
-const BankReconciliation = ({ tenantId, currentUserId, selectedDate, daySales = [], dayCollect = [], dayExpenses = [], className, style }) => {
+const BankReconciliation = ({ tenantId, currentUserId, selectedDate, daySales = [], dayCollect = [], dayExpenses = [], canEdit = false, className, style }) => {
   const [bankTx, setBankTx] = useState([]);
   const [loading, setLoading] = useState(false);
   const [msg, setMsg] = useState(null);
@@ -133,7 +133,7 @@ const BankReconciliation = ({ tenantId, currentUserId, selectedDate, daySales = 
   useEffect(() => { fetchBankTx(); }, [tenantId, selectedDate]);
 
   const autoMatch = async () => {
-    if (!bankTx.length) return;
+    if (!canEdit || !bankTx.length) return;
     let matched = 0;
     for (const tx of bankTx) {
       if (tx.matched_sale_id || tx.matched_payment_id || tx.matched_expense_id) continue;
@@ -164,7 +164,7 @@ const BankReconciliation = ({ tenantId, currentUserId, selectedDate, daySales = 
   };
 
   const handleImport = async (file) => {
-    if (!file) return;
+    if (!canEdit || !file) return;
     setLoading(true); setMsg(null);
     try {
       const text = await file.text();
@@ -213,6 +213,7 @@ const BankReconciliation = ({ tenantId, currentUserId, selectedDate, daySales = 
   };
 
   const setMatch = async (txId, candidate) => {
+    if (!canEdit) return;
     const patch = {
       matched_sale_id: null,
       matched_payment_id: null,
@@ -230,6 +231,7 @@ const BankReconciliation = ({ tenantId, currentUserId, selectedDate, daySales = 
   };
 
   const deleteTx = async (txId) => {
+    if (!canEdit) return;
     if (!confirm('Delete this statement line?')) return;
     const { error } = await supabase.from('bank_transactions').delete().eq('id', txId);
     if (error) { console.error('[bank-recon] delete failed', error); setMsg(`Could not delete the line: ${error.message || error}`); }
@@ -262,7 +264,7 @@ const BankReconciliation = ({ tenantId, currentUserId, selectedDate, daySales = 
     <Box className={className} style={style} flush
       title="Bank Reconciliation" sub="Match each bank/UPI line in DayBook against your bank statement."
       right={(
-        <div className="ml-auto flex items-center gap-2">
+        canEdit && <div className="ml-auto flex items-center gap-2">
           <input ref={fileRef} type="file" accept=".csv" hidden
             onChange={(e) => handleImport(e.target.files?.[0])} />
           <Button variant="outline" size="sm" onClick={() => fileRef.current?.click()} disabled={loading}>
@@ -294,7 +296,7 @@ const BankReconciliation = ({ tenantId, currentUserId, selectedDate, daySales = 
 
       {bankTx.length === 0 ? (
         <div className="border-t border-line px-5 py-7 text-center text-[13px] text-body">
-          {loading ? 'Loading…' : 'No statement lines yet. Click "Import CSV" to start.'}
+          {loading ? 'Loading…' : canEdit ? 'No statement lines yet. Click "Import CSV" to start.' : 'No statement lines yet.'}
         </div>
       ) : (
         <Table wrapperClassName="border-t border-line">
@@ -335,6 +337,7 @@ const BankReconciliation = ({ tenantId, currentUserId, selectedDate, daySales = 
                     <label className="relative inline-flex items-center">
                       <select
                         aria-label="Matched to"
+                        disabled={!canEdit}
                         value={matched || ''}
                         onChange={(e) => {
                           const val = e.target.value;
@@ -360,8 +363,10 @@ const BankReconciliation = ({ tenantId, currentUserId, selectedDate, daySales = 
                     )}
                   </TableCell>
                   <TableCell numeric>
-                    <Button variant="ghost" size="icon-sm" aria-label="Delete line" title="Delete" onClick={() => deleteTx(tx.id)}
-                      className="h-7 w-7 text-mute hover:text-bad-text"><X /></Button>
+                    {canEdit && (
+                      <Button variant="ghost" size="icon-sm" aria-label="Delete line" title="Delete" onClick={() => deleteTx(tx.id)}
+                        className="h-7 w-7 text-mute hover:text-bad-text"><X /></Button>
+                    )}
                   </TableCell>
                 </TableRow>
               );

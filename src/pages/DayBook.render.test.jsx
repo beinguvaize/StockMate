@@ -10,7 +10,7 @@ import { todayISOInAppTZ } from '../lib/utils';
  */
 const state = {};
 vi.mock('../lib/supabase', () => ({ supabase: { from: () => ({ select: () => ({ eq: () => ({ gte: () => ({ lte: () => ({ order: () => ({ limit: async () => ({ data: [] }) }) }) }) }) }) }) } }));
-vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ hasPermission: () => state.canEdit, currentUser: { id: 'u1' } }) }));
+vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ hasPermission: (m, a) => (typeof state.canEdit === 'function' ? state.canEdit(m, a) : state.canEdit), currentUser: { id: 'u1' } }) }));
 vi.mock('../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', businessProfile: { currencySymbol: '₹', name: 'Sample Shop' } }) }));
 vi.mock('../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification() {} }) }));
 vi.mock('../hooks/useInventory', () => ({ useInventory: () => ({ inventoryLocations: state.stores }) }));
@@ -66,11 +66,23 @@ describe('Day Book page', () => {
     expect(out).not.toContain('Save Opening Balance');
   });
 
-  it('is view-only without the finance permission', () => {
+  it('is view-only without the Day Book edit permission', () => {
     state.canEdit = false;
+    state.data = data({ dayBook: [{ id: 'DB-1', date: today, opening_balance: 1000 }] });
     const out = html();
     expect(out).toContain('View-only');
     expect(out).not.toContain('Save Opening Balance');
+    expect(out).not.toContain('Close &amp; Lock Day');
+    expect(out).not.toContain('Import CSV');
+    expect(out).not.toContain('Auto-match');
+  });
+
+  it('asks for the daybook edit permission, not finance', () => {
+    const asked = [];
+    state.canEdit = (m, a) => { asked.push(`${m}:${a}`); return true; };
+    html();
+    expect(asked).toContain('daybook:edit');
+    expect(asked).not.toContain('finance:edit');
   });
 
   it('offers the store picker only with more than one store', () => {
