@@ -4,6 +4,7 @@ import { normalizeNumericRows } from '../lib/numeric';
 import { isElectron, fetchWithCache } from '../lib/offline/hookAdapter';
 import { restRpc } from '../lib/supabase';
 import { vanSaleParams } from '../lib/vanSale';
+import { moveVanStock } from '../lib/vanStockMove';
 import { useAuth } from '../context/AuthContext';
 import { realtimeEnabled } from '../lib/realtime';
 import useRefetchOnFocus from './useRefetchOnFocus';
@@ -299,30 +300,12 @@ export const useOperations = (tenantId) => {
     return { success: true, error: null };
   };
 
-  // Moves each line from one location to another with transfer_inventory_atomic.
-  const moveStock = async (items, fromLocId, toLocId, note) => {
-    let transferred = 0;
-    const errors = [];
-    for (const { productId, quantity } of items) {
-      if (!quantity || quantity <= 0) continue;
-      const { error } = await supabase.rpc('transfer_inventory_atomic', {
-        p_product_id:       productId,
-        p_from_location_id: fromLocId,
-        p_to_location_id:   toLocId,
-        p_qty:              quantity,
-        p_tenant_id:        tenantId,
-        p_user_id:          currentUser?.id || null,
-        p_note:             note,
-      });
-      if (error) {
-        console.error('[useOperations] transfer_inventory_atomic failed:', productId, error);
-        errors.push(`Deduct error (${productId}): ${error.message}`);
-        continue;
-      }
-      transferred++;
-    }
-    return { transferred, errors };
-  };
+  // Moves each line with transfer_inventory_atomic, or, on a database that
+  // does not have it yet, the old adjust_inventory_atomic pair (vanStockMove).
+  const moveStock = (items, fromLocId, toLocId, note, reasons) =>
+    moveVanStock((name, params) => supabase.rpc(name, params), {
+      items, fromLocId, toLocId, tenantId, userId: currentUser?.id || null, note, reasons,
+    });
 
   // ── Load Van (Warehouse → Vehicle inventory transfer) ─────────────────
   // items: [{ productId, quantity }]
@@ -367,7 +350,9 @@ export const useOperations = (tenantId) => {
     //    adjust_inventory_atomic calls whose "rollback" was itself an
     //    unchecked third write. Errors keep the 'Deduct error (<id>): …'
     //    shape that vehiclesView.transferOutcome reads per line.
-    const { transferred, errors } = await moveStock(items, warehouseLocId, vehicleLocId, `Van load to vehicle ${vehicleId}`);
+    const { transferred, errors } = await moveStock(items, warehouseLocId, vehicleLocId, `Van load to vehicle ${vehicleId}`, {
+      out: `Van load to vehicle ${vehicleId}`, in: 'Van load from warehouse', rollback: 'Rollback failed van load',
+    });
     await fetchOperationsData();
     return { success: errors.length === 0, transferred, errors };
   };
@@ -397,7 +382,9 @@ export const useOperations = (tenantId) => {
     if (!warehouseLocId) return { success: false, transferred: 0, errors: ['No warehouse location found'] };
 
     // 3. One atomic server transfer per product (see loadVan).
-    const { transferred, errors } = await moveStock(items, vehicleLocId, warehouseLocId, `Van unload from vehicle ${vehicleId}`);
+    const { transferred, errors } = await moveStock(items, vehicleLocId, warehouseLocId, `Van unload from vehicle ${vehicleId}`, {
+      out: 'Van unload to warehouse', in: `Van unload from vehicle ${vehicleId}`, rollback: 'Rollback failed van unload',
+    });
     await fetchOperationsData();
     return { success: errors.length === 0, transferred, errors };
   };
