@@ -23,17 +23,10 @@ import DayBookHistory from '../components/daybook/DayBookHistory';
 import { Tile, Tiles, Box, Line, VarianceStrip, Banner, AmountField, money } from '../components/daybook/parts';
 import {
   ALL_STORES, buildDayLedger, varianceOf, varianceLook, dayPills, methodLabel, entryPill,
-  dayLabel, timeLabel, closedAtLabel,
+  dayLabel, timeLabel, closedAtLabel, shiftDay,
 } from '../lib/dayBookView';
 import { todayISOInAppTZ, cn } from '../lib/utils';
 
-// Kept exactly as before the redesign (see the report: in the shop's time
-// zone this steps by the UTC date, not the local one).
-const addDays = (dateStr, n) => {
-  const d = new Date(dateStr + 'T00:00:00');
-  d.setDate(d.getDate() + n);
-  return d.toISOString().slice(0, 10);
-};
 
 /**
  * Day Book (web redesign, approved mockups daybook-01 to 12).
@@ -50,10 +43,11 @@ const DayBook = () => {
   const { currentTenantId, businessProfile } = useTenant();
   const currentUserId = currentUser?.id || null;
   const [selectedDate, setSelectedDate] = useState(todayISOInAppTZ());
+  const [storeFilter,    setStoreFilter]   = useState(ALL_STORES);
   const {
-    sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, dayBook,
+    sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, dayBook, gap,
     loading: dbLoading, updateDayBook, getDayBookForDate, getPrevDayBook, refetch,
-  } = useDayBookData(currentTenantId, selectedDate);
+  } = useDayBookData(currentTenantId, selectedDate, storeFilter);
   const { addNotification } = useNotifications();
   const { inventoryLocations } = useInventory(currentTenantId);
 
@@ -63,7 +57,6 @@ const DayBook = () => {
   const today = todayISOInAppTZ();
   const { accounts, addTxn } = useAccounts(currentTenantId);
 
-  const [storeFilter,    setStoreFilter]   = useState(ALL_STORES);
   const [openingInput,   setOpeningInput]  = useState('');
   const [physicalCash,   setPhysicalCash]  = useState('');
   const [isSaving,       setIsSaving]      = useState(false);
@@ -77,13 +70,15 @@ const DayBook = () => {
   const prevRecord = getPrevDayBook(selectedDate, storeFilter);
   const ledger = useMemo(() => buildDayLedger({
     sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, dayBook,
-    selectedDate, storeFilter, record, prevRecord,
-  }), [sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, dayBook, selectedDate, storeFilter, record, prevRecord]);
+    selectedDate, storeFilter, record, prevRecord, gap,
+  }), [sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, dayBook, selectedDate, storeFilter, record, prevRecord, gap]);
 
   const isDeficit  = ledger.closingBal < 0;
   const variance   = varianceOf(physicalCash, ledger.closingBal);
   const isFuture   = selectedDate > today;
-  const canEdit    = hasPermission('finance', 'edit');
+  // Every Day Book write (opening, count, close, bank matches) needs the
+  // Day Book edit permission; the server enforces the same rule.
+  const canEdit    = hasPermission('daybook', 'edit');
 
   // Load saved physical cash when date changes
   React.useEffect(() => {
@@ -95,7 +90,7 @@ const DayBook = () => {
 
   // ── Actions (the same writes as before the redesign) ──────────────────────
   const handleSaveOpening = async () => {
-    if (isSaving || !openingInput) return;
+    if (!canEdit || isSaving || !openingInput) return;
     setIsSaving(true);
     setFailure(null);
     const { error } = await updateDayBook({
@@ -114,7 +109,7 @@ const DayBook = () => {
   };
 
   const handleUseYesterdayClosing = async () => {
-    if (!ledger.prevClosing) return;
+    if (!canEdit || !ledger.prevClosing) return;
     setIsSaving(true);
     setFailure(null);
     const { error } = await updateDayBook({
@@ -128,7 +123,7 @@ const DayBook = () => {
 
   const handleSavePhysicalCash = async () => {
     const pc = parseFloat(physicalCash);
-    if (isNaN(pc)) return;
+    if (!canEdit || isNaN(pc)) return;
     setFailure(null);
     const v = Math.round((pc - ledger.closingBal) * 100) / 100;
     const res = await updateDayBook({
@@ -142,7 +137,7 @@ const DayBook = () => {
   };
 
   const handleCloseDay = async (physicalCount, note) => {
-    if (isClosing) return;
+    if (!canEdit || isClosing) return;
     setIsClosing(true);
     setFailure(null);
     const pc  = typeof physicalCount === 'number' ? physicalCount : parseFloat(physicalCash);
@@ -233,14 +228,14 @@ const DayBook = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 no-print">
-          <Button variant="outline" size="icon" className="h-[34px] w-[34px]" aria-label="Previous day" onClick={() => setSelectedDate(d => addDays(d, -1))}><ChevronLeft /></Button>
+          <Button variant="outline" size="icon" className="h-[34px] w-[34px]" aria-label="Previous day" onClick={() => setSelectedDate(d => shiftDay(d, -1))}><ChevronLeft /></Button>
           <label className="inline-flex h-[34px] items-center gap-2 rounded-[10px] bg-surface px-3 text-[13px] text-ink shadow-[inset_0_0_0_1px_var(--color-line)] focus-within:shadow-[inset_0_0_0_2px_var(--color-ink)]">
             <Calendar size={14} className="text-mute" aria-hidden="true" />
             <input type="date" aria-label="Day" value={selectedDate} onChange={e => setSelectedDate(e.target.value)}
               className="bg-transparent tabular-nums outline-none" />
           </label>
           <Button variant="outline" size="icon" className="h-[34px] w-[34px]" aria-label="Next day" disabled={selectedDate >= today}
-            onClick={() => setSelectedDate(d => addDays(d, 1))}><ChevronRight /></Button>
+            onClick={() => setSelectedDate(d => shiftDay(d, 1))}><ChevronRight /></Button>
           {selectedDate !== today && <Button variant="outline" size="sm" onClick={() => setSelectedDate(today)}>Today</Button>}
           <Button variant="outline" size="sm" onClick={() => setShowHistory(true)}><History /> History</Button>
           <Button variant="dark" size="sm" onClick={() => setShowReport(true)}><FileText /> Report</Button>
@@ -417,7 +412,7 @@ const DayBook = () => {
                 <div className="mt-2 flex gap-2">
                   <AmountField cy={cy} className="min-w-0 flex-1" placeholder="Enter physical cash count" aria-label="Physical cash count"
                     value={physicalCash} onChange={e => setPhysicalCash(e.target.value)} />
-                  {variance !== null && !isFuture && (
+                  {variance !== null && !isFuture && canEdit && (
                     <Button variant="outline" size="sm" className="h-10" onClick={handleSavePhysicalCash}><Save /> Save Count</Button>
                   )}
                 </div>
@@ -445,6 +440,7 @@ const DayBook = () => {
         daySales={ledger.sales}
         dayCollect={ledger.collect}
         dayExpenses={ledger.expenses}
+        canEdit={canEdit}
       />
 
       {showCloseModal && (
@@ -462,10 +458,7 @@ const DayBook = () => {
       {showReport && (
         <DailyLedgerDetail
           date={selectedDate}
-          sales={ledger.sales}
-          expenses={ledger.expenses}
-          openingBalance={ledger.openingBal}
-          closingBalance={ledger.closingBal}
+          ledger={ledger}
           businessProfile={businessProfile}
           onClose={() => setShowReport(false)}
         />
