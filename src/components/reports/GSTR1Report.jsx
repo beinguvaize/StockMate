@@ -5,28 +5,22 @@ import useReportData from './useReportData';
 import { loadError } from '../../lib/reportsView';
 import PremiumReportView from './PremiumReportView';
 import ReportPeriodBar, { useReportPeriod } from './ReportPeriodBar';
-import { ReportButton } from './frame';
+import { ReportButton, Banner } from './frame';
 import {
   FileText, Users, Globe, ShoppingBag, Layers, BookOpen,
-  Building2, Hash, Receipt, Calendar, Tag, Download, ChevronDown, FileSpreadsheet, Share2
+  Building2, Hash, Receipt, Calendar, Tag, Download, ChevronDown, FileSpreadsheet, Share2, AlertTriangle
 } from 'lucide-react';
 import { formatINR, round2 } from '../../utils/financialCalculations';
-import { buildGSTR1, downloadGSTR1JSON, downloadGSTR1Excel, shareGSTWithCA } from '../../utils/gstReporting';
-
-// ── Helper: derive filing period string "MMYYYY" from today or selected month ──
-const currentFP = () => {
-  const now = new Date();
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const yyyy = now.getFullYear();
-  return `${mm}${yyyy}`;
-};
+import { buildGSTR1, downloadGSTR1JSON, downloadGSTR1Excel, shareGSTWithCA, rateLabel } from '../../utils/gstReporting';
+import { gstFetchWindow, keepInShopPeriod, invoiceDateOf, filingPeriod } from '../../lib/gstPeriod';
 
 // ── Export dropdown ──
-const ExportMenu = ({ gstr1, gstin }) => {
+// `fp` is the return period of the dates on screen ("MMYYYY"). It used to be
+// today's month whatever period was chosen.
+const ExportMenu = ({ gstr1, gstin, fp }) => {
   const [open, setOpen] = useState(false);
 
   const handlePortalJSON = () => {
-    const fp = currentFP();
     downloadGSTR1JSON(gstr1, {
       gstin: gstin || 'GSTIN_NOT_SET',
       fp,
@@ -47,7 +41,7 @@ const ExportMenu = ({ gstr1, gstin }) => {
     const url  = URL.createObjectURL(blob);
     const a    = document.createElement('a');
     a.href     = url;
-    a.download = `GSTR1_${label}_${currentFP()}.csv`;
+    a.download = `GSTR1_${label}_${fp}.csv`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -68,14 +62,14 @@ const ExportMenu = ({ gstr1, gstin }) => {
           <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />
           <div role="menu" className="menu-pop absolute right-0 top-10 z-20 w-64 rounded-[14px] bg-surface p-1.5 shadow-[0_0_0_1px_rgba(17,20,24,.06),0_18px_40px_-14px_rgba(17,20,24,.35)]">
             <div className={head}>Portal Upload</div>
-            <button data-card role="menuitem" onClick={() => { downloadGSTR1Excel(gstr1, { gstin: gstin || 'export', fp: currentFP() }); setOpen(false); }} className={item}>
+            <button data-card role="menuitem" onClick={() => { downloadGSTR1Excel(gstr1, { gstin: gstin || 'export', fp }); setOpen(false); }} className={item}>
               <span className={ico}><FileSpreadsheet size={14} /></span>
               <div>
                 <div className="font-tight text-[13px] font-semibold text-ink">Excel Workbook (Offline Tool)</div>
                 <div className="text-[11.5px] text-mute">b2b · b2cl · b2cs · hsn · docs sheets</div>
               </div>
             </button>
-            <button data-card role="menuitem" onClick={() => { shareGSTWithCA({ kind: 'GSTR-1', gstin, fp: currentFP(), totals: gstr1.totals || {} }); setOpen(false); }} className={item}>
+            <button data-card role="menuitem" onClick={() => { shareGSTWithCA({ kind: 'GSTR-1', gstin, fp, totals: gstr1.totals || {} }); setOpen(false); }} className={item}>
               <span className={ico}><Share2 size={14} /></span>
               <div>
                 <div className="font-tight text-[13px] font-semibold text-ink">Share with CA (WhatsApp)</div>
@@ -124,34 +118,40 @@ const GSTR1Report = () => {
 
   // Period scoping — GST returns are filed per period. Defaults to This Month.
   const period = useReportPeriod('THIS_MONTH');
-  const dateRange = { start: period.range.from, end: period.range.to };
+  const taxMode = businessProfile?.tax_mode || 'EXCLUSIVE';
+  // Asked one day wider each side, then kept by the shop's own day.
+  const dateRange = gstFetchWindow(period.range.from, period.range.to);
+  const fp = filingPeriod(period.range);
 
   const { data: salesRaw,    loading: l1, error: rdErr1, refetch: rdRe1 } = useReportData({ table: 'sales',    select: '*', dateColumn: 'date', filters: { dateRange } });
   // Voided and cancelled sales are not revenue and were being counted here.
-  const sales = useMemo(() => (salesRaw || []).filter(isCountableSale), [salesRaw]);
+  const sales = useMemo(() => keepInShopPeriod(salesRaw, period.range).filter(isCountableSale), [salesRaw, period.range]);
   const { data: clients,  loading: l2, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'clients',  select: '*', nullFilters: { deleted_at: null } });
   // Invoices have pre-computed cgst_amount/sgst_amount/igst_amount — use as primary source
-  const { data: invoices, loading: l3, error: rdErr3, refetch: rdRe3 } = useReportData({
+  const { data: invoicesRaw, loading: l3, error: rdErr3, refetch: rdRe3 } = useReportData({
     table: 'invoices',
     select: 'id, sale_id, client_id, client_name, invoice_number, invoice_date, date, taxable_amount, cgst_amount, sgst_amount, igst_amount, grand_total, is_interstate, items',
     dateColumn: 'date',
     filters: { dateRange },
   });
+  const invoices = useMemo(() => keepInShopPeriod(invoicesRaw, period.range, invoiceDateOf), [invoicesRaw, period.range]);
 
   const loading = l1 || l2 || l3;
 
   const gstr1 = useMemo(
-    () => buildGSTR1(sales, { businessState, clients, invoices }),
-    [sales, clients, invoices, businessState]
+    () => buildGSTR1(sales, { businessState, clients, invoices, taxMode }),
+    [sales, clients, invoices, businessState, taxMode]
   );
 
   // Shared KPIs for all tabs
   const kpis = useMemo(() => {
-    const taxTotal = gstr1.totals.cgst + gstr1.totals.sgst + gstr1.totals.igst;
+    // Rounded to the paisa and passed as money text: the KPI card printed a
+    // bare number for this label and lost the paise.
+    const taxTotal = round2(gstr1.totals.cgst + gstr1.totals.sgst + gstr1.totals.igst);
     return [
       { id: 'turnover', label: 'Total Turnover (Taxable)', value: gstr1.totals.taxable, trend: 0, trendDir: 'up', color: 'indigo',
         chartData: gstr1.hsn.slice(0, 6).map((h) => ({ value: h.taxable })) },
-      { id: 'tax', label: 'Total Tax Liability', value: taxTotal, trend: 0, trendDir: 'up', color: 'rose',
+      { id: 'tax', label: 'Total Tax Liability', value: formatINR(taxTotal), trend: 0, trendDir: 'up', color: 'rose',
         chartData: [{ value: gstr1.totals.cgst }, { value: gstr1.totals.sgst }, { value: gstr1.totals.igst }] },
       { id: 'invoices', label: 'Invoices', value: gstr1.totals.invoiceCount, trend: 0, trendDir: 'none', color: 'emerald', chartData: [] },
       { id: 'b2b', label: 'B2B Count', value: gstr1.b2b.length, trend: 0, trendDir: 'up', color: 'amber', chartData: [] },
@@ -183,7 +183,7 @@ const GSTR1Report = () => {
         render: (val) => <span className="text-[11.5px] font-semibold text-body">{val || '—'}</span> },
       { key: 'reverseCharge', label: 'RCM', width: 80, render: (val) => <span className="tabular-nums text-[11.5px]">{val}</span> },
       { key: 'invoiceType', label: 'Type', width: 110, render: (val) => <span className="text-[11.5px] font-semibold text-body">{val}</span> },
-      { key: 'taxRate', label: 'Rate %', align: 'right', width: 90, render: (val) => <span className="tabular-nums font-semibold">{val}%</span> },
+      { key: 'taxRate', label: 'Rate %', align: 'right', width: 90, render: (val, row) => <span className="tabular-nums font-semibold">{rateLabel(val, row?.rates)}</span> },
       { key: 'taxable', label: 'Taxable', type: 'currency', align: 'right', sortable: true, width: 140, render: (val) => formatINR(val) },
       { key: 'cgst', label: 'CGST', type: 'currency', align: 'right', width: 120, render: (val) => val > 0 ? <span className="font-semibold text-amber-text">{formatINR(val)}</span> : '—' },
       { key: 'sgst', label: 'SGST', type: 'currency', align: 'right', width: 120, render: (val) => val > 0 ? <span className="font-semibold text-info-text">{formatINR(val)}</span> : '—' },
@@ -220,7 +220,7 @@ const GSTR1Report = () => {
       { key: 'date', label: 'Date', type: 'date', sortable: true, width: 130 },
       { key: 'invoiceValue', label: 'Invoice Value', type: 'currency', align: 'right', sortable: true, width: 150, render: (val) => formatINR(val) },
       { key: 'placeOfSupply', label: 'Place of Supply', width: 180 },
-      { key: 'taxRate', label: 'Rate %', align: 'right', width: 90, render: (val) => `${val}%` },
+      { key: 'taxRate', label: 'Rate %', align: 'right', width: 90, render: (val, row) => rateLabel(val, row?.rates) },
       { key: 'taxable', label: 'Taxable', type: 'currency', align: 'right', width: 140, render: (val) => formatINR(val) },
       { key: 'igst', label: 'IGST', type: 'currency', align: 'right', width: 130, render: (val) => <span className="font-semibold text-bad-text">{formatINR(val)}</span> },
       { key: 'cess', label: 'Cess', type: 'currency', align: 'right', width: 100 },
@@ -258,7 +258,7 @@ const GSTR1Report = () => {
         ) },
       { key: 'state', label: 'State', sortable: true, width: 180,
         render: (val, row) => <span className="font-semibold text-ink">{row.stateCode ? `${row.stateCode} - ` : ''}{val}</span> },
-      { key: 'taxRate', label: 'Rate %', align: 'right', sortable: true, width: 100, render: (val) => <span className="tabular-nums font-semibold">{val}%</span> },
+      { key: 'taxRate', label: 'Rate %', align: 'right', sortable: true, width: 100, render: (val) => <span className="tabular-nums font-semibold">{rateLabel(val)}</span> },
       { key: 'invoices', label: 'Invoices', align: 'right', sortable: true, width: 110 },
       { key: 'taxable', label: 'Taxable', type: 'currency', align: 'right', sortable: true, width: 140, render: (val) => formatINR(val) },
       { key: 'cgst', label: 'CGST', type: 'currency', align: 'right', width: 120, render: (val) => val > 0 ? <span className="font-semibold text-amber-text">{formatINR(val)}</span> : '—' },
@@ -300,7 +300,7 @@ const GSTR1Report = () => {
         render: (val) => <span className="text-[11.5px] font-semibold text-body">{val || '—'}</span> },
       { key: 'uqc', label: 'UQC', width: 80, render: (val) => <span className="tabular-nums text-[11.5px] font-semibold">{val}</span> },
       { key: 'qty', label: 'Qty', align: 'right', sortable: true, width: 100, render: (val) => <span className="tabular-nums">{val}</span> },
-      { key: 'taxRate', label: 'Rate %', align: 'right', sortable: true, width: 90, render: (val) => `${val}%` },
+      { key: 'taxRate', label: 'Rate %', align: 'right', sortable: true, width: 90, render: (val) => rateLabel(val) },
       { key: 'taxable', label: 'Taxable', type: 'currency', align: 'right', sortable: true, width: 140, render: (val) => formatINR(val) },
       { key: 'cgst', label: 'CGST', type: 'currency', align: 'right', width: 120, render: (val) => val > 0 ? <span className="font-semibold text-amber-text">{formatINR(val)}</span> : '—' },
       { key: 'sgst', label: 'SGST', type: 'currency', align: 'right', width: 120, render: (val) => val > 0 ? <span className="font-semibold text-info-text">{formatINR(val)}</span> : '—' },
@@ -375,14 +375,22 @@ const GSTR1Report = () => {
             <small className="text-[12.5px] text-body tabular-nums">
               Total Turnover: <span className="font-semibold text-ink">{formatINR(gstr1.totals.taxable)}</span>
               {' · '}
-              Tax Liability: <span className="font-semibold text-bad-text">{formatINR(gstr1.totals.cgst + gstr1.totals.sgst + gstr1.totals.igst)}</span>
+              Tax Liability: <span className="font-semibold text-bad-text">{formatINR(round2(gstr1.totals.cgst + gstr1.totals.sgst + gstr1.totals.igst))}</span>
               {' · '}
               <span>{gstr1.totals.invoiceCount}</span> Invoices
               {businessGSTIN && <span> · GSTIN: {businessGSTIN}</span>}
             </small>
           </div>
-          <ExportMenu gstr1={gstr1} gstin={businessGSTIN} />
+          <ExportMenu gstr1={gstr1} gstin={businessGSTIN} fp={fp} />
         </div>
+      )}
+
+      {!gstLoadError && (gstr1.notRecorded.bills > 0 || gstr1.notRecorded.invoicesWithoutRate > 0) && (
+        <Banner tone="amber" icon={AlertTriangle}>
+          {gstr1.notRecorded.bills > 0 && <>GST rate not recorded on {gstr1.notRecorded.bills} bill{gstr1.notRecorded.bills === 1 ? '' : 's'} ({formatINR(gstr1.notRecorded.value)}). No tax is assumed: they are left out of every section below. </>}
+          {gstr1.notRecorded.invoicesWithoutRate > 0 && <>{gstr1.notRecorded.invoicesWithoutRate} invoice{gstr1.notRecorded.invoicesWithoutRate === 1 ? '' : 's'} carry saved tax but no rate per item; they show as "Not recorded" in the rate columns. </>}
+          Set the rate on those bills before filing.
+        </Banner>
       )}
 
       <PremiumReportView error={gstLoadError} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); }} title="GSTR-1" tabs={[b2bTab, b2clTab, b2csTab, hsnTab, docsTab]} />

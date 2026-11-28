@@ -148,3 +148,16 @@ describe('table helpers (moved from ReportTable)', () => {
     expect(recordsLine(8, 214, 'transactions')).toBe('8 of 214 transactions');
   });
 });
+
+describe('table search highlight takes the term literally', () => {
+  it('"(" and other pattern characters do not throw', async () => {
+    const { highlightParts, escapeRegExp } = await import('./reportsView');
+    expect(() => highlightParts('Cash (shop)', '(')).not.toThrow();
+    expect(highlightParts('Cash (shop)', '(')).toEqual(['Cash ', '(', 'shop)']);
+    expect(highlightParts('a+b', '+')).toEqual(['a', '+', 'b']);
+    expect(highlightParts('1.5 and 105', '1.5')).toEqual(['', '1.5', ' and 105']);
+    expect(highlightParts('ABC', 'b')).toEqual(['A', 'B', 'C']);
+    expect(highlightParts('x', '')).toEqual(['x']);
+    expect(escapeRegExp('[a]*')).toBe('\\[a\\]\\*');
+  });
+});

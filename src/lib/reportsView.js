@@ -129,6 +129,20 @@ export const kpiDisplay = (label, value, formatCurrency) => {
 
 /* ── Table search / sort / paging (moved from ReportTable, unchanged) ─────── */
 
+/** A search term as literal text inside a RegExp ("(" is not a group). */
+export const escapeRegExp = (s) => String(s ?? '').replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+
+/**
+ * Split text around each case-insensitive match of the search term, for the
+ * highlight. The term is literal text: typing "(" used to throw "Invalid
+ * regular expression" and take the whole report down.
+ */
+export function highlightParts(text, term) {
+  const str = String(text ?? '');
+  if (!term) return [str];
+  return str.split(new RegExp(`(${escapeRegExp(term)})`, 'gi'));
+}
+
 export function filterRows(data, search) {
   if (!search) return data;
   const lower = search.toLowerCase();

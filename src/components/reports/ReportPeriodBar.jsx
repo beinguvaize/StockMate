@@ -1,26 +1,17 @@
 import React, { useMemo, useState } from 'react';
 import { useLinkedRange } from '../../lib/linkedRange';
 import { Seg, DateField } from './frame';
+import { buildGstPresets } from '../../lib/gstPeriod';
 
 // Shared report period selector — preset pills (This Month / Last Month /
 // This FY / This Year / All Time) + a from/to date range. Lifted from the
 // P&L report so GST reports share the same theme + period scoping.
 // Indian financial year runs Apr 1 → Mar 31.
-
-const iso = (d) => d.toISOString().slice(0, 10);
-
-export const buildReportPresets = () => {
-  const now = new Date();
-  const y = now.getFullYear(), m = now.getMonth();
-  const fy = m >= 3 ? y : y - 1;
-  return [
-    { id: 'THIS_MONTH', label: 'This Month', from: iso(new Date(y, m, 1)), to: iso(new Date(y, m + 1, 0)) },
-    { id: 'LAST_MONTH', label: 'Last Month', from: iso(new Date(y, m - 1, 1)), to: iso(new Date(y, m, 0)) },
-    { id: 'THIS_FY', label: 'This FY', from: `${fy}-04-01`, to: `${fy + 1}-03-31` },
-    { id: 'THIS_YEAR', label: 'This Year', from: `${y}-01-01`, to: `${y}-12-31` },
-    { id: 'ALL', label: 'All Time', from: '2000-01-01', to: '2100-01-01' },
-  ];
-};
+//
+// The presets are the shop's own days (lib/gstPeriod). They used to be built
+// with toISOString(), which in India put "This Month" a day early at the start
+// and a day short at the end.
+export const buildReportPresets = () => buildGstPresets();
 
 // Hook: holds the active preset + {from,to} range. Defaults to the given
 // preset (This Month suits GST monthly returns).

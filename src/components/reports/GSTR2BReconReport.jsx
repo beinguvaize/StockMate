@@ -8,7 +8,8 @@ import { Eyebrow } from '../ui/FigureStrip';
 import { loadError } from '../../lib/reportsView';
 import { Upload, ShieldCheck, AlertTriangle, FileWarning } from 'lucide-react';
 import { formatINR, round2 } from '../../utils/financialCalculations';
-import { parseGSTR2B, reconcile2BInvoices } from '../../utils/gstReporting';
+import { parseGSTR2B, reconcile2BInvoices, buildBooksInvoices } from '../../utils/gstReporting';
+import { gstFetchWindow, keepInShopPeriod } from '../../lib/gstPeriod';
 
 /**
  * GSTR-2B Reconciliation
@@ -27,38 +28,19 @@ const GSTR2BReconReport = () => {
 
   // Period scoping — books should match the 2B return period being reconciled.
   const period = useReportPeriod('THIS_MONTH');
-  const dateRange = { start: period.range.from, end: period.range.to };
+  // Asked one day wider each side, then kept by the shop's own day.
+  const dateRange = gstFetchWindow(period.range.from, period.range.to);
 
   const { data: purchases, loading, error: purchErr, refetch: refetchPurch } = useReportData({ table: 'purchases', select: '*', dateColumn: 'date', filters: { dateRange } });
   const { data: suppliers, error: supErr, refetch: refetchSup } = useReportData({ table: 'suppliers', select: 'id, name, gstin' });
   const booksError = loadError(purchErr, supErr);
 
-  // Aggregate the purchase register (books) into invoices, keyed by supplier
-  // GSTIN + supplier bill number. Lines of one bill collapse into one invoice.
+  // The purchase register (books) as invoices, with each bill's SAVED tax.
+  // Bills with no saved tax are marked, never backed out at 18%.
   const booksInvoices = useMemo(() => {
     const home = String(businessProfile?.gst_no || businessProfile?.gstin || '').slice(0, 2);
-    const map = {};
-    let noBill = 0;
-    (purchases || []).forEach((p) => {
-      const sup = (suppliers || []).find(s => s.id === p.supplier_id) || {};
-      const gstin = String(sup.gstin || '').trim().toUpperCase();
-      if (!gstin) return; // unregistered supplier → no ITC, skip
-      const bill = String(p.bill_no || '').trim();
-      if (!bill) noBill += 1;
-      const key = `${gstin}|${bill || `__NOBILL_${p.id}`}`;   // no bill no → unique → never matches
-      const gross = Number(p.total_amount) || 0;
-      const taxable = gross / 1.18;            // register uses an 18% default split
-      const tax = gross - taxable;
-      const inter = gstin.slice(0, 2) !== home;
-      if (!map[key]) map[key] = { gstin, inum: bill, supplierName: sup.name || p.supplier_name || '', date: p.date || '', taxable: 0, igst: 0, cgst: 0, sgst: 0, itc: 0, hasBill: !!bill };
-      const r = map[key];
-      r.taxable += taxable; r.itc += tax;
-      if (inter) r.igst += tax; else { r.cgst += tax / 2; r.sgst += tax / 2; }
-    });
-    const arr = Object.values(map);
-    arr.forEach(r => ['taxable', 'igst', 'cgst', 'sgst', 'itc'].forEach(k => { r[k] = round2(r[k]); }));
-    return { arr, noBill };
-  }, [purchases, suppliers, businessProfile]);
+    return buildBooksInvoices(keepInShopPeriod(purchases, period.range), suppliers, home);
+  }, [purchases, suppliers, businessProfile, period.range]);
 
   const recon = useMemo(
     () => twoB ? reconcile2BInvoices(booksInvoices.arr, twoB.invoices) : null,
@@ -83,7 +65,7 @@ const GSTR2BReconReport = () => {
   const statusColor = (s) =>
     s === 'MATCHED' ? 'text-good-text'
     : s === 'MISMATCH' ? 'text-bad-text'
-    : s === 'MISSING IN 2B' ? 'text-amber-text'
+    : s === 'MISSING IN 2B' || s === 'RATE NOT RECORDED' ? 'text-amber-text'
     : 'text-info-text';
 
   const tab = recon ? {
@@ -162,6 +144,12 @@ const GSTR2BReconReport = () => {
           {sum.missingIn2B + sum.mismatch > 0 && (
             <Banner tone="amber" icon={AlertTriangle}>
               {formatINR(sum.atRiskItc)} of ITC may not be claimable yet — these invoices aren't in 2B or their values differ. Follow up before claiming.
+            </Banner>
+          )}
+
+          {booksInvoices.notRecorded > 0 && (
+            <Banner tone="amber" icon={FileWarning}>
+              {booksInvoices.notRecorded} purchase{booksInvoices.notRecorded > 1 ? 's have' : ' has'} no GST rate or amount recorded, so no ITC is counted for {booksInvoices.notRecorded > 1 ? 'them' : 'it'} (shown as "Rate not recorded"). Nothing is assumed at 18%.
             </Banner>
           )}
 
