@@ -576,8 +576,10 @@ const Dashboard = () => {
  const thisMonthName = now.toLocaleString('en-IN', { month: 'long' });
  const lastMonthName = new Date(now.getFullYear(), now.getMonth() - 1, 1).toLocaleString('en-IN', { month: 'long' });
  // Counted from the loaded products by the one rule (lib/stockLevels).
- // get_dashboard_kpis.low_stock_items counts stock < 50 for every product, a
- // different rule, so it is only the fallback when products failed to load.
+ // get_dashboard_kpis.low_stock_items counts stock < 50 for every product on
+ // production today; migration 20261130_dashboard_kpis_low_stock_shared_rule
+ // (dev only so far) makes it the Inventory page's "Low stock" (isLowStock,
+ // out of stock not included). Either way it is only the fallback here.
  const lowStockCount = invError ? (kpiData?.low_stock_items ?? 0) : lowStockProducts.length;
  const debtorCount = (clients || []).filter(c => (c.outstanding_balance || 0) > 0).length;
  const qtyOf = (item) => {
@@ -611,7 +613,7 @@ const Dashboard = () => {
      value: salesError && !useKpi ? null : salesValue, failed: salesError && !useKpi,
      sub: compareSub({ kind: 'income', pct: salesError ? null : deltaPct(rangeSales, priorSales), failed: !!salesError }),
      cap: hasAnySale ? 'all bills, cash and credit' : 'your first sale shows here' },
-   { key: 'profit', label: `Profit ${rangeWord}`, to: '/reports',
+   { key: 'profit', label: `Profit ${rangeWord}`, to: '/reports?tab=BUSINESS',
      value: plError ? null : profitValue, failed: !!plError, loading: !pl && !plError,
      sub: plError ? null
        : cmp && !profitCmpWhole ? <><Badge tone="neutral">—</Badge><span className="text-mute">compares at end of day</span></>
@@ -859,7 +861,7 @@ const Dashboard = () => {
            </Table>
            <CardFooter>
              <span>Top {top.rows.length} of {plural(top.itemCount, 'item')} sold</span>
-             <SeeAll onClick={() => navigate('/reports')}>See all in Reports</SeeAll>
+             <SeeAll onClick={() => navigate('/reports?tab=BUSINESS')}>See all in Reports</SeeAll>
            </CardFooter>
          </>
        )}

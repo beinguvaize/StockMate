@@ -30,7 +30,7 @@ vi.mock('../../context/TenantContext', () => ({ useTenant: () => ({ currentTenan
 vi.mock('../../hooks/useInventory', () => ({
   useInventory: () => ({
     products: PRODUCTS, productCategories: [], inventoryBalances: [], inventoryLocations: [{ id: 'L1', name: 'Main' }],
-    loading: false, refetch: () => {}, addProduct: async () => ({}), updateProduct: async () => ({}), deleteProduct: async () => ({}),
+    loading: false, refetch: () => {}, addProduct: async () => ({}), addProductWithOpeningStock: async () => ({}), updateProduct: async () => ({}), deleteProduct: async () => ({}),
     adjustStock: async () => ({}), transferStock: async () => ({}),
   }),
 }));

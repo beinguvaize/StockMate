@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import BusinessReport from '../components/reports/BusinessReport';
 import InventoryReport from '../components/reports/InventoryReport';
@@ -165,28 +165,32 @@ function ReportsHome({ grouped, total, onPick }) {
 }
 
 /**
- * Reports (web redesign, approved mockups reports-01 to 29). Opens on the
- * Business Report, as before; ?tab=ID opens that report in its own group.
- * "Reports" in the trail, or All reports, shows every report on one page.
+ * Reports (web redesign, approved mockups reports-01 to 29). /reports opens
+ * on the reports home (All reports); ?tab=ID opens that report in its own
+ * group (?tab=BUSINESS for the Business Report, which /reports used to show).
+ * "Reports" in the trail, or All reports, goes back to the home page.
  */
 const Reports = () => {
   const { hasPermission } = useAuth();
   const [searchParams] = useSearchParams();
+  const { key: navKey } = useLocation();
   const linkedTab = searchParams.get('tab');
   const [activeTab, setActiveTab] = useState('BUSINESS');
   const [activeGroup, setActiveGroup] = useState('OPERATIONAL');
-  const [home, setHome] = useState(false);
+  const [home, setHome] = useState(() => !linkedTab);
 
   const reports = useMemo(() => visibleReports(hasPermission, REPORT_CATALOGUE), [hasPermission]);
   const grouped = useMemo(() => groupReports(reports), [reports]);
 
   // ?tab=DAILY_SALES opens a report directly, in its own group. A report
   // this person cannot open is not in the list, so the link falls back.
+  // Plain /reports (the side menu, even when already here) shows the home.
   useEffect(() => {
     const linked = findReport(reports, linkedTab);
     if (linked) { setActiveGroup(linked.group); setActiveTab(linked.id); setHome(false); }
+    else if (!linkedTab) setHome(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [linkedTab]);
+  }, [linkedTab, navKey]);
 
   const visibleTabs = grouped[activeGroup] || [];
   const current = visibleTabs.find((t) => t.id === activeTab) || visibleTabs[0];

@@ -58,7 +58,7 @@ const ExpiryAlertCard = () => {
       data-card
       // In-app navigation. goHref() sets window.location and reloads the whole
       // SPA, which is right for an impersonation switch but heavy for a card.
-      onClick={() => navigate('/reports')}
+      onClick={() => navigate('/reports?tab=BUSINESS')}
       title="Open Reports, Expiry Tracking"
       className="m-press w-full min-w-0 text-left flex items-center gap-3 rounded-xl bg-amber-soft py-[11px] pl-3.5 pr-3 text-[13.5px]"
     >

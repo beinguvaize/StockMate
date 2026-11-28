@@ -4,6 +4,7 @@ import useRefetchOnFocus from './useRefetchOnFocus';
 import { fetchWithCache, readCacheThenRevalidate, queueMutation, upsertCachedRow, isOfflineError, isElectron } from '../lib/offline/hookAdapter';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { realtimeEnabled } from '../lib/realtime';
+import { isMissingRpc, singleAddSplit } from '../lib/bulkRows';
 
 // Postgres `numeric` arrives as string over the wire (supabase-js preserves
 // precision). Mixing those with JS math causes subtle bugs: `0 + "100"` is
@@ -160,6 +161,55 @@ export const useInventory = (tenantId) => {
       return { data: row, error: null, queued: true };
     }
     return { data: null, error };
+  };
+
+  // null = not tried yet; false = this database has no bulk_add_products
+  // (production until its migration ships), so addWithOpeningStock is add.
+  const serverAddRef = useRef(null);
+
+  /**
+   * The single Add item form. Creates the product through bulk_add_products
+   * with one row, so the opening stock goes in through adjust_inventory_atomic
+   * (inventory_balances row, movement, cost batch, recompute_product_cost)
+   * rather than products.stock written from the browser; then the form's
+   * other columns are written by an update (never stock or costPrice).
+   *
+   * Falls back to add(), exactly as before, when the function is absent
+   * (PostgREST refuses before running anything), on the desktop app (its
+   * offline queue replays inserts, not this call), or for a row outside the
+   * function's rules (singleAddSplit). Other callers still use add().
+   */
+  const addWithOpeningStock = async (product) => {
+    const id = product.id || `PROD-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
+    const split = singleAddSplit({ ...product, id, tenant_id: tenantId });
+    if (isElectron() || serverAddRef.current === false || !split) return add({ ...product, id });
+
+    const { data, error } = await restRpc('bulk_add_products', {
+      p_tenant_id: tenantId,
+      p_request_id: `ADD-${id}`,
+      p_rows: [split.rpcRow],
+    });
+    if (error && isMissingRpc(error)) {
+      serverAddRef.current = false;     // nothing ran; the old insert
+      return add({ ...product, id });
+    }
+    serverAddRef.current = true;
+    // A dropped answer may have committed: hand the error up as it is, so the
+    // form says it could not be confirmed and offers a re-read.
+    if (error) { console.error('[addProduct] bulk_add_products failed:', error); return { data: null, error }; }
+    const st = (data?.rows || []).find((r) => r.id === id);
+    if (!data?.ok || st?.status !== 'saved') {
+      return { data: null, error: new Error(st?.reason || 'The shop refused the item and gave no reason.') };
+    }
+    const { error: upErr } = await restUpdate('products', split.rest, { id, tenant_id: tenantId }, { expectRow: true });
+    fetchInventory().catch(e => console.error('add product refetch error:', e));
+    if (upErr) {
+      console.error('[addProduct] details update failed after create:', upErr);
+      return { data: null, error: new Error(
+        `The item was added with its opening stock, but its other details did not save (${upErr.message || upErr}). `
+        + 'Open it and edit it to finish. Do not add it again.') };
+    }
+    return { data: { ...product, id, tenant_id: tenantId }, error: null };
   };
 
   const update = async (id, updates) => {
@@ -331,6 +381,7 @@ export const useInventory = (tenantId) => {
     error, 
     refetch: fetchInventory, 
     addProduct: add, 
+    addProductWithOpeningStock: addWithOpeningStock,
     updateProduct: update, 
     // Writes the selling price and nothing else. The purchases screen gets
     // this, never updateProduct: cost belongs to recompute_product_cost.

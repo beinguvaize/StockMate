@@ -717,7 +717,7 @@ const BestSellers = ({ best, by, onBy, dateLabel }) => {
         ))}
         <div className="flex items-center justify-between pt-2.5 text-[12.5px] text-mute">
           <span>Top {best.rows.length} made {formatCurrency(best.shownValue)} of {formatCurrency(best.totalValue)}</span>
-          <button type="button" onClick={() => navigate('/reports')}
+          <button type="button" onClick={() => navigate('/reports?tab=BUSINESS')}
             className="font-tight text-[13px] font-semibold text-amber-text hover:underline underline-offset-4">All items</button>
         </div>
       </>
