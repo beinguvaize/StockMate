@@ -9,9 +9,10 @@ import { staffCreateSchema, passwordStrength } from '../lib/validation';
 import { effectivePlan } from '../lib/tenancy';
 import { cn } from '../lib/utils';
 import {
-  ROLE_TEMPLATES, blankForm, formFromUser, pickTemplate, togglePermission, visibleUsers,
+  templatesFor, seatsFull, blankForm, formFromUser, pickTemplate, togglePermission, visibleUsers,
   rolesOf, primaryRole, roleLabel, canOpenWords, userRowActions, initialsOf, avatarTone, seatNote, strengthWords,
 } from '../lib/usersView';
+import { canManageUsers } from '../lib/userPermissions';
 import Dialog from '../components/ui/Dialog';
 import OptionCard, { OptionGroup } from '../components/ui/OptionCard';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '../components/ui/table';
@@ -40,18 +41,19 @@ const Empty = ({ icon: Icon, title, children, action }) => (
   </div>
 );
 
-const Header = ({ onAdd }) => (
+const Header = ({ onAdd, seatsNote }) => (
   <div className="m-rise mb-[18px] flex flex-wrap items-start gap-3">
     <div className="min-w-0 flex-1">
       <h3 className="font-tight text-[20px] font-semibold tracking-[-0.01em] text-ink">Users &amp; roles</h3>
       <p className="mt-0.5 text-[13.5px] text-body">Who can sign in to this shop, and what each login can open and change.</p>
     </div>
     {onAdd && <Button onClick={onAdd}><Plus /> Add login</Button>}
+    {!onAdd && seatsNote && <span className="self-center text-[12.5px] font-semibold text-mute">{seatsNote}</span>}
   </div>
 );
 
 const Users = () => {
-  const { currentUser, hasPermission } = useAuth();
+  const { currentUser } = useAuth();
   const { currentTenantId, currentTenant, businessProfile } = useTenant();
   const { users: allUsers, addUser, updateUser, deleteUser, loading, refetch } = usePeople(currentTenantId);
   const { addNotification } = useNotifications();
@@ -59,6 +61,11 @@ const Users = () => {
   const users = visibleUsers(allUsers, currentUser);
   const shopName = businessProfile?.name || currentTenant?.name || 'this shop';
   const plan = currentTenant ? effectivePlan(currentTenant) : null;
+  // One rule for opening the page and for every button on it.
+  const canOpen = canManageUsers(currentUser, 'view');
+  const canChange = canManageUsers(currentUser, 'edit');
+  const full = seatsFull(users, plan);
+  const seatsFullMessage = () => `Every seat on this plan is in use (${seatNote(users, plan).words}). Deactivate a login or upgrade the plan first.`;
 
   const [isAdding, setIsAdding] = useState(false);
   const [editingUser, setEditingUser] = useState(null);
@@ -69,10 +76,14 @@ const Users = () => {
   const [confirmError, setConfirmError] = useState(null);
   const [busy, setBusy] = useState(false);
   const [rowFailure, setRowFailure] = useState(null);
+  const [seatBlock, setSeatBlock] = useState(null);   // refused before any write: every seat is in use
 
   const closeForm = () => { setIsAdding(false); setEditingUser(null); setFormError(null); };
-  const openAdd = () => { setEditingUser(null); setFormData(blankForm()); setFormError(null); setIsAdding(true); };
-  const openEdit = (user) => { setEditingUser(user); setFormData(formFromUser(user)); setFormError(null); setIsAdding(true); };
+  const openAdd = () => {
+    if (!canChange) return;
+    if (full) { setSeatBlock(seatsFullMessage()); return; }
+    setEditingUser(null); setFormData(blankForm()); setFormError(null); setIsAdding(true); };
+  const openEdit = (user) => { if (!canChange) return; setEditingUser(user); setFormData(formFromUser(user)); setFormError(null); setIsAdding(true); };
 
   // Body scroll lock while the form is open, as before.
   React.useEffect(() => {
@@ -82,8 +93,9 @@ const Users = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (isSaving) return;
+    if (isSaving || !canChange) return;
     setFormError(null);
+    if (!editingUser && full) { setFormError({ validation: seatsFullMessage() }); return; }
     setIsSaving(true);
 
     // auth.admin.createUser (bcrypt) can take 20-30s on a cold start.
@@ -127,12 +139,14 @@ const Users = () => {
 
   const activate = async (user) => {
     setRowFailure(null);
+    if (!canChange) return;
+    if (full) { setSeatBlock(seatsFullMessage()); return; }
     const err = await setStatus(user, 'ACTIVE');
     if (err) setRowFailure(err);
   };
 
   const runConfirm = async () => {
-    if (!confirm || busy) return;
+    if (!confirm || busy || !canChange) return;
     setBusy(true); setConfirmError(null);
     let err = null;
     try {
@@ -148,7 +162,7 @@ const Users = () => {
   };
   const closeConfirm = () => { if (!busy) { setConfirm(null); setConfirmError(null); } };
 
-  if (!hasPermission('MANAGE_USERS')) {
+  if (!canOpen) {
     return (
       <div className="flex flex-col pb-16">
         <Header />
@@ -168,7 +182,14 @@ const Users = () => {
 
   return (
     <div className="flex flex-col pb-16">
-      <Header onAdd={openAdd} />
+      <Header onAdd={canChange && !full ? openAdd : null} seatsNote={canChange && full ? 'Every seat is in use' : null} />
+
+      {seatBlock && (
+        <div role="alert" className="mb-3 flex items-start gap-2 rounded-[10px] bg-bad-soft px-3 py-2.5 text-[12.5px] text-bad-text">
+          <span className="flex-1">{seatBlock}</span>
+          <Button variant="secondary" size="icon-sm" aria-label="Dismiss" onClick={() => setSeatBlock(null)}><X /></Button>
+        </div>
+      )}
 
       {rowFailure && (
         <div className="mb-3 flex items-start gap-2">
@@ -249,7 +270,7 @@ const Users = () => {
 
       {loading && users.length === 0 ? (
         <div className="rounded-[14px] border border-line px-4 py-12 text-center text-[13px] text-mute">Loading logins…</div>
-      ) : others.length === 0 ? (
+      ) : others.length === 0 && canChange && !full ? (
         <div className={users.length ? 'mt-4' : ''}>
           <Empty icon={UsersIcon} title="No other logins yet"
             action={<Button variant="ghost" className="shadow-[inset_0_0_0_1px_var(--color-line)]" onClick={openAdd}><Plus /> Add the first login</Button>}>
@@ -303,7 +324,7 @@ const Users = () => {
             )}
             <Label>Role template</Label>
             <OptionGroup aria-label="Role template" className="gap-1.5">
-              {ROLE_TEMPLATES.map((t) => (
+              {templatesFor(currentUser).map((t) => (
                 <OptionCard key={t.id} title={t.label} hint={t.hint} selected={!!formData.roles?.includes(t.id)}
                   className="py-[9px]" onClick={() => setFormData((prev) => pickTemplate(prev, t.id))} />
               ))}

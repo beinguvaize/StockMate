@@ -8,6 +8,7 @@
  */
 import { DEFAULT_PERMISSIONS, MODULES_CONFIG } from './constants';
 import { PLANS } from './tenancy';
+import { canManageUsers, canTouchLogin, isOwnerLogin } from './userPermissions';
 
 /** The five templates, in the order the dialog lists them. */
 export const ROLE_TEMPLATES = [
@@ -115,7 +116,11 @@ export function canOpenWords(user) {
  */
 export function userRowActions(user, currentUser) {
   const isPlatform = rolesOf(user).includes('GLOBAL_ADMIN');
-  const canManage = !isPlatform || !!currentUser?.roles?.includes('GLOBAL_ADMIN');
+  // Buttons follow the Users permission (lib/userPermissions), and a login
+  // that is not the owner never manages an owner -- the server refuses both.
+  const canManage = (!isPlatform || !!currentUser?.roles?.includes('GLOBAL_ADMIN'))
+    && canManageUsers(currentUser, 'edit')
+    && canTouchLogin({ roles: rolesOf(user) }, currentUser);
   const isSelf = !!currentUser && user.id === currentUser.id;
   return {
     canManage,
@@ -153,4 +158,18 @@ export function seatNote(users, plan) {
 /** Password strength segments to light (0 to 4) and the word for them. */
 export function strengthWords(score) {
   return ['Very weak', 'Weak', 'Fair', 'Good', 'Strong'][Math.max(0, Math.min(4, score || 0))];
+}
+
+/** Templates this login may hand out: only the owner can make an owner. */
+export const templatesFor = (currentUser) =>
+  (isOwnerLogin(currentUser) ? ROLE_TEMPLATES : ROLE_TEMPLATES.filter((t) => t.id !== 'OWNER'));
+
+/**
+ * Seats are full when the active logins reach the plan's maxUsers (PLANS in
+ * lib/tenancy is the source of truth; -1 is no limit). Unknown plan: not
+ * enforced here. The server does not check this yet.
+ */
+export function seatsFull(users, plan) {
+  const { active, max } = seatNote(users, plan);
+  return typeof max === 'number' && max !== -1 && active >= max;
 }
