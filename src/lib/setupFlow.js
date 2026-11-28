@@ -9,8 +9,57 @@ import { INDIAN_STATES } from './gstStates';
 export const SETUP_STEPS = ['Plan', 'Type', 'Name', 'Phone', 'Address', 'State'];
 
 /**
+ * The address step (approved setup-05) asks for five parts. The shop has one
+ * address column (business_profile.address, no city or PIN columns), so the
+ * parts are joined into that one line. The parts themselves live only in
+ * setup state, so Back and Continue show them exactly as typed.
+ */
+export const EMPTY_ADDRESS = Object.freeze({ line1: '', area: '', landmark: '', city: '', pin: '' });
+
+/** create-tenant keeps the first 500 characters; refuse rather than cut. */
+export const ADDRESS_MAX = 500;
+
+// One line, no doubled commas: newlines and runs of spaces become one space,
+// and commas or spaces left at either end are dropped.
+const tidy = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().replace(/^[,\s]+|[,\s]+$/g, '');
+
+/**
+ * Fixed order, as an Indian address is written and as it prints on one line:
+ * "14, 2nd Cross, Jayanagar, Near the bus stop, Bengaluru - 560041".
+ * The landmark is left out when empty.
+ */
+export const joinAddress = (a = EMPTY_ADDRESS) => {
+  const city = tidy(a.city);
+  const pin = String(a.pin ?? '').trim();
+  const tail = [city, pin].filter(Boolean).join(' - ');
+  return [tidy(a.line1), tidy(a.area), tidy(a.landmark), tail].filter(Boolean).join(', ');
+};
+
+/**
+ * What is wrong with each part, as the words shown under the field. An empty
+ * object means the address may be saved.
+ */
+export const addressErrors = (a = EMPTY_ADDRESS) => {
+  const e = {};
+  if (!tidy(a.line1)) e.line1 = 'Enter the building or shop number and street.';
+  if (!tidy(a.area)) e.area = 'Enter the area or locality.';
+  if (!tidy(a.city)) e.city = 'Enter the city.';
+  const pin = String(a.pin ?? '').trim();
+  if (!pin) e.pin = 'Enter the 6-digit PIN code.';
+  else if (!/^\d+$/.test(pin)) e.pin = 'PIN code can have numbers only.';
+  else if (pin.length !== 6) e.pin = `PIN code must be 6 digits. This one has ${pin.length}.`;
+  if (!Object.keys(e).length && joinAddress(a).length > ADDRESS_MAX) {
+    e.line1 = `The address is too long to print. Keep it under ${ADDRESS_MAX} characters in all.`;
+  }
+  return e;
+};
+
+export const addressOk = (a) => Object.keys(addressErrors(a)).length === 0;
+
+/**
  * May the person leave this step? The same fields the old single form
- * required, one at a time: name, phone and address trimmed, a state picked.
+ * required, one at a time: name and phone trimmed, a valid address, a state
+ * picked.
  */
 export const canContinue = (step, f) => {
   switch (step) {
@@ -18,15 +67,15 @@ export const canContinue = (step, f) => {
     case 2: return !!f.businessType;
     case 3: return !!f.businessName?.trim();
     case 4: return !!f.businessPhone?.trim();
-    case 5: return !!f.businessAddress?.trim();
+    case 5: return addressOk(f.address);
     case 6: return !!f.businessState;
     default: return false;
   }
 };
 
-/** The old form's submit rule, unchanged: every field present. */
+/** Every field present, and the address valid. */
 export const canCreate = (f) =>
-  !!(f.businessName?.trim() && f.businessPhone?.trim() && f.businessAddress?.trim() && f.businessState);
+  !!(f.businessName?.trim() && f.businessPhone?.trim() && addressOk(f.address) && f.businessState);
 
 /** States whose name matches what was typed (case and spaces ignored). */
 export const filterStates = (query, list = INDIAN_STATES) => {
