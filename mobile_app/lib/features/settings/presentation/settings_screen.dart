@@ -245,7 +245,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                                               fontWeight: FontWeight.w600)),
                                       TextSpan(
                                           text:
-                                              'New bills and invoices print it.'),
+                                              'New bills and reprints show this address.'),
                                     ])
                                   : const TextSpan(
                                       text: 'Business details saved.',
