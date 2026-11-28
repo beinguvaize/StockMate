@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Search, X, ArrowLeftRight, Upload, Pencil, ChevronDown, ArrowUpRight } from 'lucide-react';
+import { Plus, Search, X, ArrowLeftRight, Upload, Pencil, ArrowUpRight } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../context/AuthContext';
 import { useTenant } from '../../context/TenantContext';
@@ -12,7 +12,7 @@ import { Button } from '../../components/ui/button';
 import { PageSkeleton } from '../../components/ui/States';
 import { cn } from '../../lib/utils';
 import {
-  filterProducts, inventoryKpis, stockBarParts, priceListCounts, bulkEditPatch, applyEach,
+  filterProducts, inventoryKpis, stockBarParts, priceListCounts, bulkEditPatch, applyEach, countNoGstRate,
 } from '../../lib/inventoryView';
 import StockTable from './components/StockTable';
 import AddItemModal from './components/AddItemModal';
@@ -22,7 +22,10 @@ import StockAdjustModal from './components/StockAdjustModal';
 import StockHistoryTab from './components/StockHistoryTab';
 import TransferStockModal from './components/TransferStockModal';
 import ItemDetailView from './components/ItemDetailView';
+import GstRatesTab from './components/GstRatesTab';
 import { BulkEditDialog, DeleteProductsDialog } from './components/BulkDialogs';
+import { PillSelect } from './components/parts';
+import { isElectron } from '../../lib/offline/hookAdapter';
 
 /**
  * Inventory (web redesign, approved inventory-01…16).
@@ -35,7 +38,9 @@ import { BulkEditDialog, DeleteProductsDialog } from './components/BulkDialogs';
  * figures are only ever read here.
  */
 const Inventory = () => {
-  const { currentUser, isOwner } = useAuth();
+  const { currentUser, isOwner, hasPermission } = useAuth();
+  // GST rates: the same right as editing a product (RLS can_write_inventory('edit')).
+  const canEditProducts = typeof hasPermission === 'function' ? !!hasPermission('inventory', 'edit') : !!isOwner;
   const { currentTenantId, businessProfile } = useTenant();
   const {
     products,
@@ -78,7 +83,7 @@ const Inventory = () => {
     return () => { cancelled = true; };
   }, [currentTenantId, products.length]);
 
-  const [tab, setTab] = useState('products');            // products | history | prices
+  const [tab, setTab] = useState('products');            // products | history | prices | gst
   const [form, setForm] = useState(null);                // null | { product: null | {...} }
   const [batchesFor, setBatchesFor] = useState(null);
   const [adjustingProduct, setAdjustingProduct] = useState(null);
@@ -137,6 +142,7 @@ const Inventory = () => {
   };
 
   const kpis = useMemo(() => inventoryKpis(products), [products]);
+  const noRateCount = useMemo(() => countNoGstRate(products), [products]);
   const plCounts = useMemo(() => priceListCounts(priceLists || []), [priceLists]);
 
   const getStock = (product) => {
@@ -177,6 +183,9 @@ const Inventory = () => {
     else setSelected(new Set(res.failed.map(f => f.item.id)));
     return res;
   };
+  // Set GST rates: the product update path, one product at a time; the patch
+  // is { taxRate } and nothing else (lib/inventoryView gstSavePlan).
+  const writeGstRate = (p, patch) => updateProduct(p.id, patch);
   const runDelete = async (list) => {
     const res = await applyEach(list, (p) => deleteProduct(p.id));
     const gone = new Set(res.done.map(p => p.id));
@@ -217,6 +226,7 @@ const Inventory = () => {
     { key: 'products', label: 'Products', count: products.length.toLocaleString('en-IN') },
     { key: 'history', label: 'Stock history' },
     { key: 'prices', label: 'Price lists', count: plCounts.total ? plCounts.total.toLocaleString('en-IN') : undefined },
+    { key: 'gst', label: 'GST rates', count: noRateCount ? noRateCount.toLocaleString('en-IN') : undefined, tag: 'New' },
   ];
 
   return (
@@ -236,6 +246,19 @@ const Inventory = () => {
       </div>
 
       {tab === 'history' && <StockHistoryTab tenantId={currentTenantId} products={products} />}
+
+      {tab === 'gst' && (
+        <GstRatesTab
+          products={products}
+          categories={categoryOptions}
+          canEdit={canEditProducts}
+          onWrite={writeGstRate}
+          onReread={refetch}
+          onEdit={canEditProducts ? openEdit : undefined}
+          queuedIsReal={isElectron()}
+          currencySymbol={businessProfile?.currencySymbol || '₹'}
+        />
+      )}
 
       {tab === 'prices' && (
         <PriceListsTab
@@ -459,22 +482,6 @@ function StripFigure({ label, value, valueCls, onClick, active = false, children
       <ArrowUpRight size={14} aria-hidden="true"
         className="absolute right-2.5 top-1 text-faint opacity-0 transition-opacity duration-(--dur-press) group-hover/fig:opacity-100" />
     </button>
-  );
-}
-
-/** "Category  All ⌄": a native select drawn as an outlined pill. */
-function PillSelect({ label, value, onChange, options }) {
-  const current = options.find(o => o.value === value)?.label ?? 'All';
-  return (
-    <label className="m-press relative inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-pill py-[7px] pr-3 pl-3.5 font-tight text-[13px] font-semibold text-ink-2 shadow-[inset_0_0_0_1px_var(--color-line)] hover:bg-tile focus-within:shadow-[inset_0_0_0_2px_var(--color-ink)]">
-      <em className="not-italic font-medium text-mute">{label}</em>
-      <span className="max-w-[160px] truncate">{current}</span>
-      <ChevronDown size={14} className="text-mute" aria-hidden="true" />
-      <select aria-label={label} value={value} onChange={e => onChange(e.target.value)}
-        className="absolute inset-0 cursor-pointer opacity-0">
-        {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-      </select>
-    </label>
   );
 }
 
