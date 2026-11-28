@@ -20,8 +20,16 @@ const html = (url = '/reports') => renderToStaticMarkup(<MemoryRouter initialEnt
 describe('Reports hub', () => {
   beforeEach(() => { state.perms = null; });
 
-  it('opens on the Business Report with the trail, chips and picker', () => {
+  it('/reports opens on the reports home, every report on one page', () => {
     const out = html();
+    expect(out).toContain('Search reports');
+    expect(out).toMatch(/All \d+ reports in one place/);
+    expect(out).not.toContain('Breadcrumb');
+    expect(out).toContain('Business Report');
+  });
+
+  it('?tab=BUSINESS opens the Business Report with the trail, chips and picker', () => {
+    const out = html('/reports?tab=BUSINESS');
     expect(out).toContain('Breadcrumb');
     expect(out).toContain('Business Report');
     expect(out).toContain('Operations');
@@ -33,7 +41,7 @@ describe('Reports hub', () => {
 
   it('drops groups the person cannot see', () => {
     state.perms = ['sales'];
-    const out = html();
+    const out = html('/reports?tab=BUSINESS');
     expect(out).toContain('Operations');
     expect(out).not.toContain('Accounting');
     expect(out).toMatch(/Operations<b[^>]*>6<\/b>/);

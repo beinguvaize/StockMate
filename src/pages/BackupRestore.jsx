@@ -7,9 +7,12 @@ import { supabase } from '../lib/supabase';
 import { useTenant } from '../context/TenantContext';
 import { useAuth } from '../context/AuthContext';
 import { useNotifications } from '../context/NotificationContext';
+import { inspectBackup, uploadPlan, describeRestoreError } from '../lib/backupFile';
+import { downloadShopBackup } from '../lib/takeShopBackup';
 import {
-  buildBackup, backupFileName, inspectBackup, uploadPlan, describeRestoreError, CHUNK_SIZE,
-} from '../lib/backupFile';
+  fetchBackupStatus, recordDownload, showFreshNotice, driveFileMark, driveLastMark, nextDriveRun, fmtBackupWhen,
+} from '../lib/backupStatus';
+import { FreshBackupNote } from '../components/backup/FreshBackupNotice';
 import {
   replacedGroups, restoreSteps, fmtSize, fmtWhen, pickedLine,
 } from '../lib/backupView';
@@ -17,7 +20,7 @@ import { isTransportFailure } from '../lib/writeOutcome';
 import { Button } from '../components/ui/button';
 import Dialog from '../components/ui/Dialog';
 import {
-  PanelHead, SCard, FormRow, Note, CheckNote, Progress, Steps, KV, SubHead, Bullets, fieldCls, redOutline,
+  PanelHead, SCard, FormRow, Note, CheckNote, Progress, Steps, KV, SubHead, Bullets, fieldCls, redOutline, OldFormat,
 } from '../components/backup/parts';
 import { cn } from '../lib/utils';
 
@@ -106,6 +109,11 @@ const BackupRestore = ({ inRail = false } = {}) => {
   const [driveBusy, setDriveBusy] = useState('');
   const [driveFiles, setDriveFiles] = useState(null);
   const [search, setSearch] = useSearchParams();
+  // backup_status(): null on a server without it, and then nothing below that
+  // depends on it is shown (backupnotice-01 to 04).
+  const [bstatus, setBstatus] = useState(null);
+  const [justSaved, setJustSaved] = useState(null);   // when this page's download finished
+  const [oldFile, setOldFile] = useState(null);       // { takenAt } of a chosen file restore refuses
 
   const shopName = currentTenant?.name || 'this shop';
 
@@ -116,6 +124,35 @@ const BackupRestore = ({ inRail = false } = {}) => {
   }, [currentTenantId, isOwner]);
 
   useEffect(() => { loadLast(); }, [loadLast]);
+
+  const loadStatus = useCallback(async () => {
+    if (!currentTenantId || !isOwner) return;
+    setBstatus(await fetchBackupStatus(supabase, currentTenantId));
+  }, [currentTenantId, isOwner]);
+
+  useEffect(() => { loadStatus(); }, [loadStatus]);
+
+  /**
+   * After the existing checks, ask the server whether TODAY's restore would
+   * take this file (the same rule restore_apply uses). A file it would refuse
+   * is stopped here, with the plain-words dialog, instead of after the
+   * upload. Only when the server has backup_status.
+   */
+  const checkAgainstRestore = async (result, parsed) => {
+    if (!bstatus || !parsed || typeof parsed !== 'object' || !parsed.tables || typeof parsed.tables !== 'object') return result;
+    if (!(parsed.format === 1 || parsed.format === 2)) return result;
+    const s = await fetchBackupStatus(supabase, currentTenantId, { tables: Object.keys(parsed.tables), format: parsed.format });
+    if (!s?.file || s.file.restorable) return result;
+    setOldFile({ takenAt: parsed.takenAt });
+    if (!result.ok) return result;
+    const missing = s.file.missing || [];
+    return {
+      ...result,
+      ok: false,
+      summary: null,
+      errors: [...result.errors, `This backup was saved before the last update and does not contain ${missing.slice(0, 4).join(', ')}${missing.length > 4 ? '…' : ''}, so it cannot be restored. Take a new backup and keep that one.`],
+    };
+  };
 
   // ── google drive ────────────────────────────────────────────────────────
   const loadDrive = useCallback(async () => {
@@ -174,7 +211,7 @@ const BackupRestore = ({ inRail = false } = {}) => {
     const parsed = await driveCall('download', { fileId: f.id });
     setOutcome(null);
     setConfirmText('');
-    setCheck({ ...inspectBackup(parsed, { tenantId: currentTenantId }), parsed });
+    setCheck({ ...(await checkAgainstRestore(inspectBackup(parsed, { tenantId: currentTenantId }), parsed)), parsed });
     setPicked({ name: f.name, size: Number(f.size) || 0, source: 'drive' });
     setDriveFiles(null);
   });
@@ -185,47 +222,22 @@ const BackupRestore = ({ inRail = false } = {}) => {
     setBusy('backup');
     setOutcome(null);
     try {
-      const { data: manifest, error: mErr } = await supabase.rpc('shop_backup_manifest', { p_tenant_id: currentTenantId });
-      if (mErr) throw mErr;
-
-      const tables = {};
-      let done = 0;
-      for (const m of manifest) {
-        done += 1;
-        setProgress(`Saving ${m.table}, ${done} of ${manifest.length} tables`);
-        setPct((done - 1) / manifest.length);
-        const rows = [];
-        // Paged by the server in primary-key order, so pages neither overlap
-        // nor skip, and no single call approaches the time limit.
-        for (let offset = 0; ; offset += CHUNK_SIZE) {
-          const { data, error } = await supabase.rpc('export_shop_table', {
-            p_tenant_id: currentTenantId, p_table: m.table, p_offset: offset, p_limit: CHUNK_SIZE,
-          });
-          if (error) throw error;
-          rows.push(...(data || []));
-          if (!data || data.length < CHUNK_SIZE) break;
-        }
-        tables[m.table] = rows;
-      }
-
-      const payload = buildBackup({
+      const { payload, rows, tableCount } = await downloadShopBackup({
+        supabase,
         tenantId: currentTenantId,
-        tenantName: currentTenant?.name || 'shop',
-        tables,
-        manifest,
-        appVersion: import.meta?.env?.VITE_APP_VERSION || '',
+        tenantName: currentTenant?.name,
+        onProgress: (label, fraction) => { setProgress(label); setPct(fraction); },
       });
-
-      const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = backupFileName(currentTenant?.name, new Date());
-      a.click();
-      URL.revokeObjectURL(url);
-
-      const rows = Object.values(payload.counts).reduce((x, y) => x + y, 0);
-      addNotification(`Backup saved: ${rows.toLocaleString('en-IN')} rows across ${manifest.length} tables`, 'success');
+      addNotification(`Backup saved: ${rows.toLocaleString('en-IN')} rows across ${tableCount} tables`, 'success');
+      // Note it, so the fresh-backup notice knows. The file is already saved.
+      // On a server without record_shop_backup this is a quiet no-op.
+      const rec = await recordDownload(supabase, currentTenantId, payload);
+      if (rec.ok) {
+        setJustSaved(new Date().toISOString());
+        await loadStatus();
+      } else if (rec.error) {
+        addNotification(`The backup was saved, but the app could not note it: ${rec.error.message || rec.error}`, 'error');
+      }
     } catch (err) {
       console.error('[backup] failed:', err);
       addNotification(`Backup failed: ${err.message || err}`, 'error');
@@ -246,7 +258,7 @@ const BackupRestore = ({ inRail = false } = {}) => {
     setPicked({ name: f.name, size: f.size, source: 'file' });
     try {
       const parsed = JSON.parse(await f.text());
-      setCheck({ ...inspectBackup(parsed, { tenantId: currentTenantId }), parsed });
+      setCheck({ ...(await checkAgainstRestore(inspectBackup(parsed, { tenantId: currentTenantId }), parsed)), parsed });
     } catch (err) {
       setCheck({ ok: false, errors: [`That file could not be read: ${err.message || err}`], warnings: [] });
     }
@@ -375,6 +387,16 @@ const BackupRestore = ({ inRail = false } = {}) => {
       <PanelHead title="Backup & restore" sub="A copy of this shop's books, in a file you keep, and the way back to it." />
       <div className="grid gap-4">
 
+        {showFreshNotice(bstatus) && busy !== 'backup' && (
+          <FreshBackupNote onDownload={takeBackup} busy={!!busy} testId="backup-fresh-notice" />
+        )}
+        {justSaved && bstatus && !bstatus.needs_fresh_backup && (
+          <Note tone="gr" icon={CheckCircle2} role="status" testId="backup-fresh-done" className="m-rise">
+            <b className="font-semibold">New backup saved {fmtBackupWhen(justSaved)}.</b>
+            {drive?.connected && drive.enabled !== false ? ' Drive will take a new backup tonight.' : ''}
+          </Note>
+        )}
+
         {outcome && (
           <Note
             testId="restore-outcome"
@@ -401,9 +423,21 @@ const BackupRestore = ({ inRail = false } = {}) => {
           sub="One file with the whole shop in it."
           pad
           footer={(
-            <Button onClick={takeBackup} disabled={!!busy} data-testid="backup-go">
-              {busy === 'backup' ? <>Saving…</> : <><Download /> Download backup</>}
-            </Button>
+            <>
+              {bstatus?.last_download_at && busy !== 'backup' && (
+                <span data-testid="backup-last-download"
+                  className={cn('mr-auto text-[12.5px]', justSaved ? 'font-semibold text-good-text' : 'text-body')}>
+                  Last downloaded: {fmtBackupWhen(bstatus.last_download_at)}
+                  {bstatus.last_download_restorable === false && <OldFormat full />}
+                </span>
+              )}
+              <Button onClick={takeBackup} disabled={!!busy} data-testid="backup-go"
+                variant={bstatus && justSaved ? 'outline' : 'default'}>
+                {busy === 'backup'
+                  ? <>Saving…</>
+                  : <><Download /> {!bstatus ? 'Download backup' : justSaved ? 'Download again' : 'Download now'}</>}
+              </Button>
+            </>
           )}
         >
           {busy === 'backup' ? (
@@ -458,10 +492,17 @@ const BackupRestore = ({ inRail = false } = {}) => {
                   {drive.last_status === 'error'
                     ? <span className="text-bad-text">Failed: {drive.last_error}</span>
                     : drive.last_backup_at
-                      ? <>{fmtWhen(drive.last_backup_at)} <span className="font-semibold text-good-text">· saved</span></>
+                      ? <>{fmtWhen(drive.last_backup_at)} {driveLastMark(drive, bstatus) === 'old'
+                        ? <OldFormat />
+                        : <span className="font-semibold text-good-text">· saved</span>}</>
                       : <span className="text-body">No backup yet. The first one runs tonight, or press Back up now.</span>}
                 </span>
               </FormRow>
+              {bstatus && !bstatus.needs_fresh_backup && drive.enabled !== false && driveLastMark(drive, bstatus) === 'old' && (
+                <FormRow label="Next backup" hint="The first one in the new format.">
+                  <span data-testid="drive-next">{nextDriveRun()}</span>
+                </FormRow>
+              )}
               {driveFiles && (
                 <div className="mb-3.5 grid gap-1.5" data-testid="drive-files">
                   {driveFiles.length === 0 && <p className="text-[13px] text-body">No backups in your Drive folder yet.</p>}
@@ -472,12 +513,20 @@ const BackupRestore = ({ inRail = false } = {}) => {
                     >
                       <span className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[10px] bg-tile text-ink-2"><FileJson size={16} aria-hidden="true" /></span>
                       <span className="min-w-0 flex-1">
-                        <b className="block font-tight text-[13.5px] font-semibold text-ink">{fmtWhen(f.createdTime)}</b>
+                        <b className={cn('block font-tight text-[13.5px] font-semibold', driveFileMark(f, bstatus) === 'old' ? 'text-body' : 'text-ink')}>
+                          {fmtWhen(f.createdTime)}
+                          {driveFileMark(f, bstatus) === 'old' && <OldFormat full />}
+                        </b>
                         <small className="block truncate text-[12px] text-mute">{fmtSize(f.size)} · {f.name}</small>
                       </span>
                       <span className="font-tight text-[13px] font-semibold text-amber-text">Check this one</span>
                     </button>
                   ))}
+                  {driveFiles.some((f) => driveFileMark(f, bstatus) === 'old') && (
+                    <p className="mt-1 text-[12px] text-mute" data-testid="drive-old-hint">
+                      Older backups stay in your Drive. They are kept, not deleted, but this version cannot restore them.
+                    </p>
+                  )}
                 </div>
               )}
             </SCard>
@@ -628,6 +677,41 @@ const BackupRestore = ({ inRail = false } = {}) => {
         <p className="text-[14px] text-ink-2">
           The shop goes back exactly as it was just before that {last?.source === 'UNDO' ? 'change' : 'restore'}.
           Anything entered since then is removed too.
+        </p>
+      </Dialog>
+
+      {/* A chosen file today's restore would refuse (backupnotice-04). */}
+      <Dialog
+        open={!!oldFile}
+        onClose={() => setOldFile(null)}
+        width={500}
+        label="This backup cannot be restored"
+        header={(
+          <div className="flex items-start gap-3">
+            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-amber-soft text-amber-text"><AlertTriangle size={19} aria-hidden="true" /></span>
+            <div>
+              <h3 className="font-tight text-[18px] font-semibold tracking-[-0.01em]">This backup cannot be restored</h3>
+              <p className="mt-0.5 text-[13px] text-body">
+                {fmtBackupWhen(oldFile?.takenAt) ? `Made ${fmtBackupWhen(oldFile?.takenAt)}, before the update` : 'Made before the update'}
+              </p>
+            </div>
+          </div>
+        )}
+        footer={(
+          <>
+            <Button variant="secondary" onClick={() => setOldFile(null)}>Close</Button>
+            <Button data-testid="old-file-download" disabled={!!busy} onClick={() => { setOldFile(null); takeBackup(); }}>Download new backup</Button>
+          </>
+        )}
+      >
+        <p className="text-[14px] text-ink-2">
+          A recent update changed how backups are saved. This file was saved the old way, so bookledger cannot read it any more.
+        </p>
+        <Note tone="gy" className="mt-3">
+          <b className="font-semibold">Nothing was changed.</b> The file was only checked. Your shop is exactly as it was.
+        </Note>
+        <p className="mt-3 text-[14px] text-ink-2">
+          Download a new backup now and keep that one. You can keep this old file too; it just cannot be restored.
         </p>
       </Dialog>
     </div>

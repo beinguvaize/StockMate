@@ -47,7 +47,16 @@ const NOTE = {
   am: 'bg-amber-soft text-[#7c3d06]',
   rd: 'bg-bad-soft text-[#991b1b]',
   gr: 'bg-good-soft text-[#0f6b31]',
+  gy: 'bg-well text-ink-2',
 };
+
+/** "Old format · cannot be restored" (backupnotice-02): a backup today's restore refuses. */
+export const OldFormat = ({ full = false }) => (
+  <span data-testid="old-format"
+    className="ml-2 inline-block whitespace-nowrap rounded-full bg-well px-2 py-0.5 align-[1px] font-tight text-[11px] font-semibold text-body">
+    {full ? 'Old format · cannot be restored' : 'Old format'}
+  </span>
+);
 export const Note = ({ tone = 'gr', icon: Icon, children, className, testId, role }) => (
   <div role={role} data-testid={testId} className={cn('flex items-start gap-2.5 rounded-xl px-3.5 py-[11px] text-[13px] leading-[1.45]', NOTE[tone], className)}>
     {Icon && <Icon size={17} className="mt-px shrink-0" aria-hidden="true" />}

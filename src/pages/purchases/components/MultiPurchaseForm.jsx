@@ -13,8 +13,11 @@ import { lineUnitCost, priceChanges, priceKeepingMargin } from '../lib/priceChan
 import { priceCheck } from '../lib/priceCheck';
 import PriceCheckDialog from './PriceCheckDialog';
 import { useFocusAfterDialog } from '../lib/useFocusAfterDialog';
+import { computePurchaseLineTax, purchaseTaxParams, productRate } from '../../../lib/purchaseLineTax';
 
 const inr = (n) => `₹${Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+// A product's GST rate as the text the rate field holds; blank when it has none.
+const rateText = (p) => { const r = productRate(p); return r === null ? '' : String(r); };
 
 /**
  * The step between "Save" and saving, shown only when the bill changes what
@@ -208,11 +211,15 @@ const emptyLine = () => ({
   unit_price:        '',
   total_amount:      '',
   expiry_date:       '',
+  tax_rate:          '',    // GST %, prefilled from the product, editable
+  taxTouched:        false, // once typed, a product change no longer overwrites it
   barcodeInput:      '',
   barcodeStatus:     null, // null | 'found' | 'not_found'
 });
 
-const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [], onSave, loading, onCreateProduct, initialProductId = null, onBack }) => {
+// taxEnabled: the database stores purchase tax (usePurchases.taxColumns).
+// When false the form is exactly what it was: no rate field, nothing sent.
+const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [], onSave, loading, onCreateProduct, initialProductId = null, onBack, taxEnabled = false, business = null }) => {
   const [header, setHeader] = useState({
     supplier_id:  '',
     location_id:  '',   // target warehouse
@@ -223,7 +230,9 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
     notes:        '',
   });
 
-  const [lines, setLines] = useState(() => [initialProductId ? { ...emptyLine(), linked_product_id: initialProductId } : emptyLine()]);
+  const [lines, setLines] = useState(() => [initialProductId
+    ? { ...emptyLine(), linked_product_id: initialProductId, tax_rate: rateText(products.find(p => p.id === initialProductId)) }
+    : emptyLine()]);
 
   // Quick-create state
   const [quickCreate, setQuickCreate] = useState(null); // { lineKey, barcode }
@@ -260,6 +269,10 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
     setLines(prev => prev.map(l => {
       if (l._key !== key) return l;
       const updated = { ...l, ...patch };
+      // A new product brings its own GST rate, unless one was typed already.
+      if ('linked_product_id' in patch && !('tax_rate' in patch) && !updated.taxTouched) {
+        updated.tax_rate = rateText(products.find(p => p.id === patch.linked_product_id));
+      }
       const q = parseFloat(updated.quantity);
       const u = parseFloat(updated.unit_price);
       const t = parseFloat(updated.total_amount);
@@ -317,6 +330,28 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
   // Grand total
   const grandTotal = useMemo(() =>
     lines.reduce((s, l) => s + (parseFloat(l.total_amount) || 0), 0), [lines]);
+
+  // GST per line, from the one shared rule. The amount is never changed by
+  // it: the line total is what is saved and what the stock costs.
+  const supplierGstin = suppliers.find((x) => x.id === header.supplier_id)?.gstin || '';
+  const lineTax = (l) => computePurchaseLineTax({
+    amount: parseFloat(l.total_amount) || 0, rate: l.tax_rate, business: business || {}, supplierGstin,
+  });
+  const taxSummary = useMemo(() => {
+    if (!taxEnabled) return null;
+    let tax = 0, itc = 0, onTop = 0, rated = 0, unrated = 0, interstate = false;
+    lines.forEach((l) => {
+      if (!l.linked_product_id || !(parseFloat(l.total_amount) > 0)) return;
+      const t = lineTax(l);
+      if (!t.recorded) { unrated += 1; return; }
+      rated += 1; tax += t.tax; onTop += t.taxOnTop;
+      if (t.itcEligible) itc += t.tax;
+      if (t.interstate) interstate = true;
+    });
+    return { tax, itc, onTop, rated, unrated, interstate };
+    // lineTax reads header.supplier_id and business through supplierGstin
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [taxEnabled, lines, supplierGstin, business]);
 
   // ── Quick-create product ─────────────────────────────────────────────────────
   const handleQuickCreate = async (productData) => {
@@ -403,6 +438,10 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
           unit_price:        qty > 0 ? total / qty : (parseFloat(l.unit_price) || 0),
           total_amount:      total,
           expiry_date:       l.expiry_date || null,
+          // Empty when tax is off or the line has no rate: saved as before.
+          taxParams:         taxEnabled ? purchaseTaxParams(computePurchaseLineTax({
+            amount: total, rate: l.tax_rate, business: business || {}, supplierGstin,
+          })) : undefined,
         };
       }),
     }); } catch (e) { saveState.fail(); throw e; }
@@ -641,12 +680,37 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
                           )}
                         </div>
 
-                        {/* Line total */}
-                        <input required type="number" min="0" step="0.01" placeholder="0.00" className={`${fieldSm} text-right`}
-                          aria-label="Line total" data-line-total={line._key}
-                          title="Type this or the price each — the other is worked out for you"
-                          value={line.total_amount}
-                          onChange={e => updateLine(line._key, { total_amount: e.target.value })} />
+                        {/* Line total, and its GST when the shop stores it */}
+                        <div>
+                          <input required type="number" min="0" step="0.01" placeholder="0.00" className={`${fieldSm} text-right`}
+                            aria-label="Line total" data-line-total={line._key}
+                            title="Type this or the price each — the other is worked out for you"
+                            value={line.total_amount}
+                            onChange={e => updateLine(line._key, { total_amount: e.target.value })} />
+                          {taxEnabled && (() => {
+                            const t = lineTax(line);
+                            return (
+                              <>
+                                <span className={`${sub} !pr-0.5 flex items-center justify-end gap-1 whitespace-nowrap`}>
+                                  <span>GST</span>
+                                  <input type="number" min="0" max="100" step="0.01" placeholder="—"
+                                    aria-label="GST rate, percent"
+                                    title="GST rate on this line. Filled from the product; change it to match the supplier's bill. Leave blank if the bill shows no rate."
+                                    className="h-6 w-[42px] rounded-md bg-well px-1 text-right text-[11.5px] tabular-nums text-ink outline-none focus:shadow-[inset_0_0_0_1.5px_var(--color-ink)]"
+                                    value={line.tax_rate}
+                                    onChange={e => updateLine(line._key, { tax_rate: e.target.value, taxTouched: true })} />
+                                  <span>%</span>
+                                </span>
+                                {t.recorded && parseFloat(line.total_amount) > 0 && (
+                                  <span data-testid="line-gst" className={`${sub} !mt-px !pr-0.5 text-right whitespace-nowrap tabular-nums`}
+                                    title={t.interstate ? `IGST ${inr(t.igst)}` : `CGST ${inr(t.cgst)} + SGST ${inr(t.sgst)}`}>
+                                    {t.inclusive ? 'incl. ' : '+ '}{inr(t.tax)}
+                                  </span>
+                                )}
+                              </>
+                            );
+                          })()}
+                        </div>
 
                         {/* Remove */}
                         <button type="button" onClick={() => removeLine(line._key)} disabled={lines.length === 1}
@@ -713,6 +777,31 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
             <div className="flex justify-between py-[3px] text-[13px] text-body">
               <span>Grand total</span><span className="font-tight font-medium tabular-nums text-ink-2">{inr(grandTotal)}</span>
             </div>
+            {taxSummary && taxSummary.rated > 0 && (
+              <div data-testid="bill-gst">
+                <div className="flex justify-between py-[3px] text-[13px] text-body">
+                  <span>{taxSummary.onTop > 0 ? 'GST on top' : 'GST included'}{taxSummary.interstate ? ' (IGST)' : ''}</span>
+                  <span className="font-tight font-medium tabular-nums text-ink-2">{inr(taxSummary.tax)}</span>
+                </div>
+                <div className="flex justify-between py-[3px] text-[13px] text-body">
+                  <span>Input tax credit</span>
+                  <span className="font-tight font-medium tabular-nums text-good-text">{inr(taxSummary.itc)}</span>
+                </div>
+                {taxSummary.itc < taxSummary.tax - 0.005 && (
+                  <p className="pt-0.5 text-[11.5px] leading-snug text-mute">
+                    {!supplierGstin ? 'No ITC: this supplier has no GSTIN on record.' : 'No ITC: the shop is not on regular GST.'}
+                  </p>
+                )}
+                {taxSummary.onTop > 0 && (
+                  <p className="pt-0.5 text-[11.5px] leading-snug text-mute">Prices are before GST. The GST is recorded for your returns but not added to the total above.</p>
+                )}
+              </div>
+            )}
+            {taxSummary && taxSummary.unrated > 0 && (
+              <p className="pt-1 text-[11.5px] leading-snug text-mute">
+                {taxSummary.unrated} line{taxSummary.unrated === 1 ? ' has' : 's have'} no GST rate, so no tax is saved for {taxSummary.unrated === 1 ? 'it' : 'them'}.
+              </p>
+            )}
             {paidTyped > 0 && grandTotal > 0 && (() => {
               const due = Math.max(0, grandTotal - paidTyped);
               return (

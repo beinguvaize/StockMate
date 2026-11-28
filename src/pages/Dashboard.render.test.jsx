@@ -32,6 +32,7 @@ vi.mock('../components/reports/usePLRanged', () => ({ default: (from) => (from ?
 vi.mock('../components/AppLayout', () => ({ DashboardQuickActions: () => null }));
 vi.mock('../components/BannerCarousel', () => ({ default: () => null }));
 vi.mock('../components/ExpiryAlertCard', () => ({ default: () => null }));
+vi.mock('../components/backup/FreshBackupNotice', () => ({ default: () => null }));
 vi.mock('../components/DailyRevenueTrendChart', () => ({ default: () => null }));
 
 // The unit-test runner uses the classic JSX transform; the app's build does not
