@@ -6,6 +6,7 @@ import { fetchAllPages } from '../lib/fetchAllPages';
 import { newSupplierPaymentId } from '../lib/bills';
 import { realtimeEnabled } from '../lib/realtime';
 import useRefetchOnFocus from './useRefetchOnFocus';
+import { taxColumnsFromProbe, purchaseTaxColumns, lineTaxKeys } from '../lib/purchaseLineTax';
 
 const PURCHASE_NUMERIC = ['quantity', 'total_amount', 'paid_amount', 'unit_price', 'tax'];
 const RETURN_NUMERIC   = ['quantity', 'total_amount', 'unit_price'];
@@ -119,7 +120,26 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     return () => { supabase.removeChannel(channel); };
   }, [tenantId]);
 
+  // Does this database store purchase tax (20261201)? Probed once per shop.
+  // Only a definite yes sends the tax parameters; production without the
+  // migration, or a probe that could not finish, saves exactly as before.
+  const [taxColumns, setTaxColumns] = useState(null);
+  useEffect(() => {
+    if (!tenantId) return undefined;
+    let live = true;
+    (async () => {
+      try {
+        const { error: probeErr } = await supabase.from('purchases').select('tax_rate', { head: true }).limit(1);
+        if (live) setTaxColumns(taxColumnsFromProbe(probeErr));
+      } catch {
+        if (live) setTaxColumns(null);
+      }
+    })();
+    return () => { live = false; };
+  }, [tenantId]);
+
   const add = async (purchase) => {
+    const taxParams = taxColumns === true ? (purchase.taxParams || {}) : {};
     const rpcParams = {
       p_id: purchase.id,
       p_product_id: purchase.linked_product_id,
@@ -138,6 +158,10 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
       // caller says nothing, and process_purchase then falls back to deciding
       // from payment_type exactly as it always did.
       p_paid_amount: purchase.paid_amount ?? null,
+      // The line's GST, worked out by computePurchaseLineTax. Empty unless the
+      // database has the columns and the line has a rate; ITC eligibility is
+      // decided again by the server.
+      ...taxParams,
     };
     // Desktop offline-first: queue the RPC immediately, never wait on network.
     if (isElectron()) {
@@ -155,6 +179,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
           paid_amount: purchase.paid_amount ?? null,
           date: purchase.date,
           notes: purchase.notes || null,
+          ...purchaseTaxColumns(taxParams),
           status: 'PENDING',
           created_at: new Date().toISOString(),
         };
@@ -183,6 +208,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
           paid_amount: purchase.paid_amount ?? null,
           date: purchase.date,
           notes: purchase.notes || null,
+          ...purchaseTaxColumns(taxParams),
           status: 'PENDING',
           created_at: new Date().toISOString(),
         };
@@ -262,6 +288,10 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
         total_amount: Number(l.total_amount) || 0,
         unit_cost:    l.unit_cost != null && l.unit_cost !== '' ? Number(l.unit_cost) : null,
         notes:        l.notes || null,
+        // The line's tax, as edit_purchase_bill reads it from the line. Sent
+        // only when the database stores it and the line has a rate; a line
+        // without one keeps whatever tax it was saved with.
+        ...(taxColumns === true ? lineTaxKeys(l.taxParams) : {}),
       })),
       p_user_id:      userId || null,
       p_account_id:   accountId || null,
@@ -442,5 +472,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     addReturn,
     paySupplier,
     payPurchase,
-    offsetCreditNote, deleteSupplierPayment, editSupplierPayment };
+    offsetCreditNote, deleteSupplierPayment, editSupplierPayment,
+    // true only when the database stores purchase tax (see the probe above)
+    taxColumns };
 };

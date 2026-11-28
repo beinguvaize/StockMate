@@ -6,6 +6,7 @@ import { useFocusAfterDialog } from '../lib/useFocusAfterDialog';
 import { AlertTriangle, Plus, X } from 'lucide-react';
 import { Button } from '../../../components/ui/button';
 import { lbl, field, fieldSm, footRow } from '../lib/ui';
+import { computePurchaseLineTax, purchaseTaxParams, productRate } from '../../../lib/purchaseLineTax';
 
 /**
  * Edit a whole bill: the header once, every line beneath it.
@@ -27,12 +28,18 @@ import { lbl, field, fieldSm, footRow } from '../lib/ui';
  * units have been sold, naming how many and telling the user to correct the
  * sales first — a better message than any check made here, and one fewer thing
  * to keep true in two places.
+ *
+ * GST (taxEnabled, i.e. the database stores purchase tax): each line shows its
+ * saved rate and sends its tax again, worked out by the same rule as entry
+ * (computePurchaseLineTax) from the edited amount and supplier. A line left
+ * with no rate sends no tax, and the server then leaves what it saved alone.
  */
+const rateText = (r) => (r === null || r === undefined || r === '' ? '' : String(r));
 const PAY_TYPES = ['CASH', 'CREDIT', 'BANK', 'UPI'];
 const PAY_LABEL = { CASH: 'Cash', CREDIT: 'Credit', BANK: 'Bank', UPI: 'UPI' };
 
 const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {}, payments = [],
-                       purchases = [], onSave, onCancel, saving }) => {
+                       purchases = [], onSave, onCancel, saving, taxEnabled = false, business = null }) => {
   const [date, setDate]         = useState(bill.date || '');
   const [supplierId, setSupId]  = useState(bill.supplier_id || '');
   const [payType, setPayType]   = useState((bill.payment_type || 'CASH').toUpperCase());
@@ -48,6 +55,7 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
     quantity: String(l.quantity ?? ''),
     total_amount: String(l.total_amount ?? ''),
     notes: l.notes || '',
+    tax_rate: rateText(l.tax_rate),
   })));
 
   // Keyed by id for saved lines; a new line has no id yet, so it carries a
@@ -55,7 +63,17 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
   // id is what tells the save handler this line has to be inserted.
   const keyOf = (l) => l.id || l.__key;
   const setLine = (key, field, value) =>
-    setLines(prev => prev.map(l => (keyOf(l) === key ? { ...l, [field]: value } : l)));
+    setLines(prev => prev.map(l => {
+      if (keyOf(l) !== key) return l;
+      const next = { ...l, [field]: value };
+      // A NEW line takes its product's rate until one is typed. A saved line
+      // keeps the rate it was saved with.
+      if (field === 'linked_product_id' && !l.id && !l.taxTouched) {
+        next.tax_rate = rateText(productRate(products.find(p2 => p2.id === value)));
+      }
+      if (field === 'tax_rate') next.taxTouched = true;
+      return next;
+    }));
 
   const addLine = () => setLines(prev => [...prev, {
     id: null,
@@ -64,6 +82,7 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
     quantity: '',
     total_amount: '',
     notes: '',
+    tax_rate: rateText(productRate(products[0])),
   }]);
 
   // Only an unsaved line can be dropped here. Removing a SAVED line is a
@@ -89,6 +108,9 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
   const payNum = parseFloat(paidNow) || 0;
 
   const isCredit = ['CREDIT', 'UDHAAR', 'POST-CAPITAL'].includes(payType);
+  const cols = taxEnabled
+    ? 'grid-cols-[minmax(0,1fr)_72px_100px_70px_26px]'
+    : 'grid-cols-[minmax(0,1fr)_84px_110px_26px]';
   // Paying more than the bill still owes is not a part payment; it is an
   // on-account advance, and that belongs on the supplier, not on this bill.
   const payTooMuch = payNum > stillDue + 0.005;
@@ -123,6 +145,11 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
     save();
   };
 
+  const supplierGstin = suppliers.find(s2 => s2.id === supplierId)?.gstin || '';
+  const lineTax = (l) => computePurchaseLineTax({
+    amount: parseFloat(l.total_amount) || 0, rate: l.tax_rate, business: business || {}, supplierGstin,
+  });
+
   const save = () => {
     setPriceFlags(null);
     onSave({
@@ -144,6 +171,8 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
           ? (parseFloat(l.total_amount) || 0) / parseFloat(l.quantity)
           : 0,
         notes: l.notes,
+        // Empty with tax off or no rate on the line: the saved tax is kept.
+        taxParams: taxEnabled ? purchaseTaxParams(lineTax(l)) : undefined,
       })),
     });
   };
@@ -182,14 +211,15 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
       </p>
 
       {/* Lines */}
-      <div className="grid grid-cols-[minmax(0,1fr)_84px_110px_26px] items-center gap-2 pb-1.5 pt-1">
+      <div className={`grid ${cols} items-center gap-2 pb-1.5 pt-1`}>
         <span className="font-tight text-[12px] font-semibold text-mute">Product</span>
         <span className="text-right font-tight text-[12px] font-semibold text-mute">Qty</span>
         <span className="text-right font-tight text-[12px] font-semibold text-mute">Amount</span>
+        {taxEnabled && <span className="text-right font-tight text-[12px] font-semibold text-mute">GST %</span>}
         <span />
       </div>
       {lines.map(l => (
-        <div key={keyOf(l)} className={`grid grid-cols-[minmax(0,1fr)_84px_110px_26px] items-center gap-2 border-t border-sep py-2 ${
+        <div key={keyOf(l)} className={`grid ${cols} items-center gap-2 border-t border-sep py-2 ${
           l.id ? '' : '-mx-2.5 rounded-[10px] border-t-transparent bg-[#FFF9F0] px-2.5'}`}>
           <div className="min-w-0">
             {/* Changing the product rewrites which batch the stock came from.
@@ -220,6 +250,24 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
             aria-label="Amount" data-line-total={keyOf(l)}
             onChange={e => setLine(keyOf(l), 'total_amount', e.target.value)}
             className={`${fieldSm} self-start text-right`} />
+          {taxEnabled && (() => {
+            const t = lineTax(l);
+            return (
+              <div className="self-start">
+                <input type="number" step="0.01" min="0" max="100" value={l.tax_rate} placeholder="—"
+                  aria-label="GST rate, percent"
+                  title="GST rate on this line, as saved. Change it to match the supplier's bill."
+                  onChange={e => setLine(keyOf(l), 'tax_rate', e.target.value)}
+                  className={`${fieldSm} text-right`} />
+                {t.recorded && parseFloat(l.total_amount) > 0 && (
+                  <small className="mt-[3px] block text-right text-[11px] text-mute tabular-nums"
+                    title={t.interstate ? `IGST ${formatCurrency(t.igst)}` : `CGST ${formatCurrency(t.cgst)} + SGST ${formatCurrency(t.sgst)}`}>
+                    {t.inclusive ? 'incl. ' : '+ '}{formatCurrency(t.tax)}
+                  </small>
+                )}
+              </div>
+            );
+          })()}
           {l.id ? <span /> : (
             <button type="button" onClick={() => dropNewLine(keyOf(l))}
               aria-label="Remove this new line"

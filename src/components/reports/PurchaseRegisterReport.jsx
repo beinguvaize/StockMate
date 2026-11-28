@@ -37,7 +37,8 @@ const PurchaseRegisterReport = () => {
     return {
       ...p,
       _supplier: p.supplier_name || sup.name || 'Direct',
-      _gstin: sup.gstin || '—',
+      // The GSTIN saved on the bill first, then the supplier's current one.
+      _gstin: p.supplier_gstin || sup.gstin || '—',
       _taxable: t.taxable,
       _taxRate: t.recorded ? (t.taxRate ?? '—') : 'Not recorded',
       _recorded: t.recorded,
