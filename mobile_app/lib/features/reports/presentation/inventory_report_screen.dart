@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
+import 'package:mobile_app/core/utils/stock_levels.dart';
 import 'package:mobile_app/features/reports/data/report_params.dart';
 import 'package:mobile_app/features/reports/data/report_providers.dart';
 import 'package:mobile_app/features/reports/presentation/widgets/report_widgets.dart';
@@ -29,7 +30,6 @@ class InventoryReportScreen extends ConsumerStatefulWidget {
 
 class _InventoryReportScreenState
     extends ConsumerState<InventoryReportScreen> {
-  static const double _lowThreshold = 5.0;
   int _tab = 0;
 
   double _stock(Map<String, dynamic> p) =>
@@ -38,9 +38,11 @@ class _InventoryReportScreenState
       (p['costPrice'] as num?)?.toDouble() ?? 0;
   double _sell(Map<String, dynamic> p) =>
       (p['sellingPrice'] as num?)?.toDouble() ?? 0;
-  bool _low(Map<String, dynamic> p) =>
-      _stock(p) <=
-      ((p['lowStockThreshold'] as num?)?.toDouble() ?? _lowThreshold);
+  // At or below the product's own reorder level (10 if none); RAW and
+  // SERVICE never low. Same rule as Inventory and web lib/stockLevels.
+  bool _low(Map<String, dynamic> p) => StockLevels.needsRestock(_stock(p),
+      threshold: StockLevels.ownReorderLevel(p),
+      productType: p['product_type'] as String?);
 
   @override
   Widget build(BuildContext context) {

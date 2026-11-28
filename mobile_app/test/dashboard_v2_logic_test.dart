@@ -170,13 +170,13 @@ void main() {
   group('reorderSoon', () {
     test('out first, then lowest; counts cover everything', () {
       final r = reorderSoon([
-        (id: '1', name: 'Parle-G', stock: 2),
-        (id: '2', name: 'Atta', stock: 0),
-        (id: '3', name: 'Rice', stock: 500),
-        (id: '4', name: 'Butter', stock: 3),
-        (id: '5', name: 'Oil', stock: -1),
-        (id: '6', name: 'Salt', stock: 10),
-        (id: '7', name: 'Tea', stock: 11),
+        (id: '1', name: 'Parle-G', stock: 2, reorderAt: null, productType: null),
+        (id: '2', name: 'Atta', stock: 0, reorderAt: null, productType: null),
+        (id: '3', name: 'Rice', stock: 500, reorderAt: null, productType: null),
+        (id: '4', name: 'Butter', stock: 3, reorderAt: null, productType: null),
+        (id: '5', name: 'Oil', stock: -1, reorderAt: null, productType: null),
+        (id: '6', name: 'Salt', stock: 10, reorderAt: null, productType: null),
+        (id: '7', name: 'Tea', stock: 11, reorderAt: null, productType: null),
       ]);
       expect(r.out, 2);
       expect(r.low, 3);
@@ -184,8 +184,19 @@ void main() {
       expect(r.top.first.isOut, isTrue);
     });
 
+    test('each product\'s own reorder level; a service is never low', () {
+      final r = reorderSoon([
+        (id: '1', name: 'Rice', stock: 15, reorderAt: 20, productType: null),
+        (id: '2', name: 'Salt', stock: 4, reorderAt: 3, productType: null),
+        (id: '3', name: 'Repair', stock: 0, reorderAt: null, productType: 'SERVICE'),
+        (id: '4', name: 'Resin', stock: 0, reorderAt: null, productType: 'RAW'),
+      ]);
+      expect(r.top.map((e) => e.name), ['Rice']);
+      expect(r.out + r.low, 1);
+    });
+
     test('healthy shop has nothing to reorder', () {
-      final r = reorderSoon([(id: '1', name: 'Rice', stock: 500)]);
+      final r = reorderSoon([(id: '1', name: 'Rice', stock: 500, reorderAt: null, productType: null)]);
       expect(r.top, isEmpty);
       expect(r.out + r.low, 0);
     });

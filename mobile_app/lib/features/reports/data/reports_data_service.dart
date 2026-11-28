@@ -87,7 +87,7 @@ class ReportsDataService {
   }) async {
     final data = await supabase
         .from('products')
-        .select('id, sku, name, category, stock, costPrice, sellingPrice, lowStockThreshold, unit, created_at').isFilter('deleted_at', null)
+        .select('id, sku, name, category, stock, costPrice, sellingPrice, lowStockThreshold, product_type, unit, created_at').isFilter('deleted_at', null)
         .eq('tenant_id', tenantId);
     return List<Map<String, dynamic>>.from(data as List);
   }

@@ -157,7 +157,14 @@ class _DashboardHomeState extends ConsumerState<DashboardHome>
     final reorder = products == null
         ? null
         : reorderSoon([
-            for (final p in products) (id: p.id, name: p.name, stock: p.stock)
+            for (final p in products)
+              (
+                id: p.id,
+                name: p.name,
+                stock: p.stock,
+                reorderAt: p.lowStockThreshold,
+                productType: p.productType,
+              )
           ]);
     final sellers = recent == null ? const <BestSeller>[] : bestSellersToday(recent, now);
 

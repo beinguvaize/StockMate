@@ -212,16 +212,16 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen> {
       0,
       (sum, p) => sum + p.stock * p.costPrice,
     );
-    final lowCount = all.where((p) => StockLevels.isLow(p.stock)).length;
-    final outCount = all.where((p) => StockLevels.isOutOfStock(p.stock)).length;
+    final lowCount = all.where((p) => p.stockLow).length;
+    final outCount = all.where((p) => p.stockOut).length;
     final okCount = all.length - lowCount - outCount;
     final counts = [all.length, lowCount, outCount];
 
     final productsAsync = ref.watch(filteredProductsProvider);
     final products =
         _sorted((productsAsync.valueOrNull ?? const <Product>[]).where((p) {
-      if (_filterIndex == 1) return StockLevels.isLow(p.stock);
-      if (_filterIndex == 2) return StockLevels.isOutOfStock(p.stock);
+      if (_filterIndex == 1) return p.stockLow;
+      if (_filterIndex == 2) return p.stockOut;
       return true;
     }).toList());
 
@@ -559,8 +559,8 @@ class _ProductRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final stock = product.stock;
-    final isOut = StockLevels.isOutOfStock(stock);
-    final isLow = StockLevels.isLow(stock);
+    final isOut = product.stockOut;
+    final isLow = product.stockLow;
     final unit = (product.unit ?? '').toLowerCase();
     final double? marginPct = product.sellingPrice > 0
         ? (product.sellingPrice - product.costPrice) / product.sellingPrice * 100
@@ -749,8 +749,9 @@ class _ProductDetailSheetState extends ConsumerState<_ProductDetailSheet> {
             productId: widget.product.id,
           );
           final billed = cached.where((b) => b['purchase_id'] != null).toList();
-          if (billed.isNotEmpty)
+          if (billed.isNotEmpty) {
             lastBatch = billed.last; // cache is oldest-first
+          }
         }
       } catch (_) {
         /* no last price — fall back to the saved cost as before */
@@ -858,8 +859,8 @@ class _ProductDetailSheetState extends ConsumerState<_ProductDetailSheet> {
   @override
   Widget build(BuildContext context) {
     final p = widget.product;
-    final isOut = StockLevels.isOutOfStock(p.stock);
-    final isLow = StockLevels.isLow(p.stock);
+    final isOut = p.stockOut;
+    final isLow = p.stockLow;
     final statusColor = isOut
         ? Bl.red
         : isLow
@@ -974,7 +975,7 @@ class _ProductDetailSheetState extends ConsumerState<_ProductDetailSheet> {
                 ),
               ),
             ),
-            Text('Alert below ${StockLevels.defaultThreshold.toInt()}',
+            Text('Alert at ${_qty(p.reorderAt)} or less',
                 style: Bl.inter(12.5,
                     w: FontWeight.w500, c: const Color(0xFF7A8088))),
           ],
@@ -983,7 +984,7 @@ class _ProductDetailSheetState extends ConsumerState<_ProductDetailSheet> {
         ClipRRect(
           borderRadius: BorderRadius.circular(3),
           child: LinearProgressIndicator(
-            value: stockLevelFraction(p.stock),
+            value: stockLevelFraction(p.stock, reorder: p.reorderAt),
             minHeight: 6,
             backgroundColor: const Color(0xFFEFEEEC),
             color: statusColor,

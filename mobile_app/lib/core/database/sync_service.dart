@@ -857,6 +857,8 @@ class SyncService {
               cessRate: Value((item['cess_rate'] ?? 0).toDouble()),
               hsnCode: Value(item['hsn_code']),
               image: Value(item['image']),
+              lowStockThreshold: Value((item['lowStockThreshold'] as num?)?.toDouble()),
+              productType: Value(item['product_type'] as String?),
             ),
             mode: InsertMode.insertOrReplace,
           );

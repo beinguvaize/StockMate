@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:mobile_app/core/utils/stock_levels.dart';
 import 'package:mobile_app/core/utils/units.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/semantics.dart';
@@ -1074,7 +1075,7 @@ class _ProductCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isLow = product.stock > 0 && product.stock <= 10;
+    final isLow = product.stockLow; // its own reorder level, as Inventory
     final isOut = product.stock <= 0;
     final inCart = qty > 0;
     final tint = _tints[product.name.hashCode.abs() % _tints.length];
@@ -1381,7 +1382,7 @@ class _ProductDetailSheetState extends State<_ProductDetailSheet> {
   @override
   Widget build(BuildContext context) {
     final p = widget.product;
-    final isLow = p.stock > 0 && p.stock <= 10;
+    final isLow = p.stockLow; // its own reorder level, as Inventory
     final frac = allowsFraction(p.unit);
     final stockText = p.stock.toStringAsFixed(p.stock % 1 == 0 ? 0 : 1);
     final sub = !_alt ? subQtyLabel(_qty, p.unit) : null;

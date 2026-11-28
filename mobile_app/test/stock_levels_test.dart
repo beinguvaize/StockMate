@@ -71,4 +71,37 @@ void main() {
       }
     });
   });
+
+  // Mirrors web src/lib/stockLevels.test.js.
+  group('web rule: the product\'s own reorder level', () {
+    test('own level from any of its column names; 10 when none', () {
+      expect(StockLevels.ownReorderLevel({'lowStockThreshold': '8'}), 8);
+      expect(StockLevels.ownReorderLevel({'low_stock_threshold': 4}), 4);
+      expect(StockLevels.ownReorderLevel({'reorder_level': 25}), 25);
+      expect(StockLevels.ownReorderLevel({'lowStockThreshold': 0}), 0);
+      expect(StockLevels.ownReorderLevel({}), isNull);
+      expect(StockLevels.ownReorderLevel({'lowStockThreshold': null}), isNull);
+      expect(StockLevels.ownReorderLevel({'lowStockThreshold': ''}), isNull);
+      expect(StockLevels.defaultThreshold, 10);
+    });
+    test('low is above 0 and at or below the own level', () {
+      expect(StockLevels.isLow(20, threshold: 20), isTrue);
+      expect(StockLevels.isLow(12, threshold: 20), isTrue);
+      expect(StockLevels.isLow(21, threshold: 20), isFalse);
+      expect(StockLevels.isLow(0, threshold: 20), isFalse);
+      expect(StockLevels.isLow(4, threshold: 3), isFalse);
+    });
+    test('needs restock is low or out', () {
+      expect(StockLevels.needsRestock(0, threshold: 20), isTrue);
+      expect(StockLevels.needsRestock(20, threshold: 20), isTrue);
+      expect(StockLevels.needsRestock(20.5, threshold: 20), isFalse);
+    });
+    test('a service or raw material is never low or out', () {
+      expect(StockLevels.needsRestock(0, productType: 'SERVICE'), isFalse);
+      expect(StockLevels.isLow(1, productType: 'SERVICE'), isFalse);
+      expect(StockLevels.isOutOfStock(0, productType: 'SERVICE'), isFalse);
+      expect(StockLevels.needsRestock(0, productType: 'RAW'), isFalse);
+      expect(StockLevels.needsRestock(0, productType: 'STANDARD'), isTrue);
+    });
+  });
 }

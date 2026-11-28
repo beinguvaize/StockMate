@@ -260,14 +260,15 @@ final telemetryProvider = FutureProvider<DashboardMetrics>((ref) async {
 
       try {
         final pData = await supabase.from('products')
-            .select('stock, lowStockThreshold').isFilter('deleted_at', null).eq('tenant_id', tenantId);
+            .select('stock, lowStockThreshold, product_type').isFilter('deleted_at', null).eq('tenant_id', tenantId);
         productsCount = pData.length;
         for (var p in pData) {
           // int.tryParse('42.5') is null, fell back to 0, and reported a full
           // shelf as low stock. Stock is a REAL column. See StockLevels.
           final st = StockLevels.parse(p['stock']);
           final threshold = (p['lowStockThreshold'] as num?)?.toDouble();
-          if (StockLevels.needsRestock(st, threshold: threshold)) {
+          if (StockLevels.needsRestock(st,
+              threshold: threshold, productType: p['product_type'] as String?)) {
             lowStockCount++;
           }
         }

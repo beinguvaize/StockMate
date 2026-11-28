@@ -1,3 +1,5 @@
+import 'package:mobile_app/core/database/database.dart' show Product;
+
 /// One definition of "low stock" for the whole app.
 ///
 /// There were three, and they disagreed on live data. On FUTURE DISPO's 69
@@ -18,14 +20,35 @@
 class StockLevels {
   StockLevels._();
 
+  // Same rule as web src/lib/stockLevels.js (owner approved): a product is
+  // low when its stock is at or below its OWN reorder level, 10 when it has
+  // none. RAW materials and SERVICES are never low or out (web
+  // lib/productTypes isStocked). The Drift products table carries both since
+  // schema v7 (lowStockThreshold, productType).
+
   /// Used when a product carries no threshold of its own.
-  ///
-  /// Mobile always lands here today: the local Drift `products` table has no
-  /// `lowStockThreshold` column, so the per-product value a shopkeeper sets in
-  /// Add Product never reaches the cached row. Reports reads Supabase directly
-  /// and does honour it. Closing that gap needs a Drift migration plus a sync
-  /// field, which is why this constant is documented rather than hidden.
   static const double defaultThreshold = 10;
+
+  /// The product's own reorder level from a row (any of web's spellings),
+  /// or null when it has none.
+  static double? ownReorderLevel(Map<String, dynamic> p) {
+    for (final k in const [
+      'reorderLevel', 'reorder_level', 'lowStockThreshold',
+      'low_stock_threshold', 'minStock', 'min_stock',
+    ]) {
+      final v = p[k];
+      if (v == null || (v is String && v.trim().isEmpty)) continue;
+      final d = v is num ? v.toDouble() : double.tryParse('$v');
+      if (d != null && d.isFinite) return d;
+    }
+    return null;
+  }
+
+  /// Something that can run out: not a RAW material, not a SERVICE.
+  static bool isStocked(String? productType) {
+    final t = (productType ?? '').trim().toUpperCase();
+    return t != 'RAW' && t != 'SERVICE';
+  }
 
   /// Parses a stock value that may arrive as a double, an int, or a string
   /// from Supabase. Never silently becomes 0 for a fractional quantity.
@@ -35,18 +58,31 @@ class StockLevels {
     return double.tryParse(raw.toString()) ?? 0;
   }
 
-  static bool isOutOfStock(double stock) => stock <= 0;
+  /// Stock at or below 0. Pass [productType] to leave RAW / SERVICE out.
+  static bool isOutOfStock(double stock, {String? productType}) =>
+      isStocked(productType) && stock <= 0;
 
-  /// On the shelf, but at or under the threshold. Excludes zero, which is its
-  /// own state and is counted separately.
-  static bool isLow(double stock, {double? threshold}) =>
-      stock > 0 && stock <= (threshold ?? defaultThreshold);
+  /// On the shelf, but at or under the product's reorder level. Excludes
+  /// zero, which is its own state and is counted separately.
+  static bool isLow(double stock, {double? threshold, String? productType}) =>
+      isStocked(productType) && stock > 0 && stock <= (threshold ?? defaultThreshold);
 
   /// Anything the shopkeeper has to do something about -- low OR out. This is
   /// what a single "Low stock" badge means when there is only one number.
-  static bool needsRestock(double stock, {double? threshold}) =>
-      stock <= (threshold ?? defaultThreshold);
+  static bool needsRestock(double stock, {double? threshold, String? productType}) =>
+      isStocked(productType) && stock <= (threshold ?? defaultThreshold);
 
-  static bool isHealthy(double stock, {double? threshold}) =>
-      !needsRestock(stock, threshold: threshold);
+  static bool isHealthy(double stock, {double? threshold, String? productType}) =>
+      !needsRestock(stock, threshold: threshold, productType: productType);
+}
+
+/// The rule applied to a cached product: its own reorder level and type.
+extension ProductStockLevel on Product {
+  /// The level low stock is judged at: the product's own, else 10.
+  double get reorderAt => lowStockThreshold ?? StockLevels.defaultThreshold;
+  bool get stockOut => StockLevels.isOutOfStock(stock, productType: productType);
+  bool get stockLow =>
+      StockLevels.isLow(stock, threshold: lowStockThreshold, productType: productType);
+  bool get stockNeedsRestock =>
+      StockLevels.needsRestock(stock, threshold: lowStockThreshold, productType: productType);
 }

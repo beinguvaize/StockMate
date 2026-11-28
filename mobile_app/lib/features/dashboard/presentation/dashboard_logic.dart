@@ -200,13 +200,16 @@ class ReorderItem {
 
 /// Same rule as Inventory (StockLevels.needsRestock). Out of stock first, then
 /// the lowest remaining, so the emptiest shelf is read first.
+/// [products] carry each one's own reorder level (null = 10) and type
+/// (RAW / SERVICE are never low), as web lib/stockLevels.
 ({int out, int low, List<ReorderItem> top}) reorderSoon(
-  Iterable<({String id, String name, double stock})> products, {
+  Iterable<({String id, String name, double stock, double? reorderAt, String? productType})> products, {
   int limit = 3,
 }) {
   final need = <ReorderItem>[
     for (final p in products)
-      if (StockLevels.needsRestock(p.stock)) ReorderItem(p.id, p.name, p.stock),
+      if (StockLevels.needsRestock(p.stock, threshold: p.reorderAt, productType: p.productType))
+        ReorderItem(p.id, p.name, p.stock),
   ]..sort((a, b) {
       if (a.isOut != b.isOut) return a.isOut ? -1 : 1;
       final c = a.stock.compareTo(b.stock);

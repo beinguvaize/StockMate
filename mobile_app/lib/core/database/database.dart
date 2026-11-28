@@ -58,6 +58,11 @@ class Products extends Table {
   TextColumn get hsnCode => text().nullable()();
   TextColumn get image => text().nullable()();
   DateTimeColumn get updatedAt => dateTime().nullable()();
+  // The product's own reorder level (products."lowStockThreshold") and what
+  // it is (product_type: STANDARD, RAW, SERVICE). Low stock is judged
+  // against the first, and RAW / SERVICE are never low (StockLevels).
+  RealColumn get lowStockThreshold => real().nullable()();
+  TextColumn get productType => text().nullable()();
 
   @override
   Set<Column> get primaryKey => {id};
@@ -426,10 +431,10 @@ class AppDatabase extends _$AppDatabase {
   /// Open against a supplied executor. Exists so migrations can be tested
   /// against a database that already holds an older schema — a fresh install
   /// exercises onCreate and proves nothing about upgrading a real device.
-  AppDatabase.connect(QueryExecutor e) : super(e);
+  AppDatabase.connect(super.e);
 
   @override
-  int get schemaVersion => 6;
+  int get schemaVersion => 7;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -478,6 +483,12 @@ class AppDatabase extends _$AppDatabase {
         await m.addColumn(expenses, expenses.createdAt);
         await m.addColumn(purchases, purchases.paymentType);
         await m.addColumn(purchases, purchases.createdAt);
+      }
+      if (from < 7) {
+        // Filled by the next product pull; null until then reads as the
+        // default reorder level of 10 and a stocked product, as before.
+        await m.addColumn(products, products.lowStockThreshold);
+        await m.addColumn(products, products.productType);
       }
     },
   );

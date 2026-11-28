@@ -84,7 +84,7 @@ void main() {
 
     // Force the migration to run (Drift is lazy until the first query).
     final version = await db.customSelect('PRAGMA user_version').getSingle();
-    expect(version.data['user_version'], 6, reason: 'schema should now report v6');
+    expect(version.data['user_version'], 7, reason: 'schema should now report the current version');
 
     final names = (await db
             .customSelect("SELECT name FROM sqlite_master WHERE type = 'table'")
@@ -106,6 +106,8 @@ void main() {
     expect(await cols('sales'), containsAll(['created_at', 'customer_info_json']));
     expect(await cols('expenses'), contains('created_at'));
     expect(await cols('purchases'), containsAll(['payment_type', 'created_at']));
+    // v7: the product's own reorder level and its type, for low stock.
+    expect(await cols('products'), containsAll(['low_stock_threshold', 'product_type']));
 
     // A row that existed before the upgrade must read back through the new
     // nullable column rather than erroring.
@@ -118,6 +120,10 @@ void main() {
         variables: [Variable.withString('P1')]).getSingle();
     expect(kept.data['name'], 'Pre-existing item');
     expect(kept.data['stock'], 42);
+    final p1 = await db.customSelect(
+        "SELECT low_stock_threshold, product_type FROM products WHERE id = 'P1'").getSingle();
+    expect(p1.data['low_stock_threshold'], isNull);
+    expect(p1.data['product_type'], isNull);
 
     // And the new tables must be writable, not just present.
     await db.customStatement(

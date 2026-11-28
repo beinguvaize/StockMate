@@ -71,6 +71,8 @@ class ProductRepository {
             cessRate: Value(product.cessRate),
             hsnCode: Value(product.hsnCode),
             image: Value(product.image),
+            lowStockThreshold: Value(product.lowStockThreshold),
+            productType: Value(product.productType),
           ),
           mode: InsertMode.insertOrReplace,
         );
