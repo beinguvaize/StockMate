@@ -1,13 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import {
   SETUP_STEPS, SETUP_PLANS, canContinue, canCreate, filterStates, planLabel, welcomeIncludes,
-  ONBOARD_STEPS, rowState,
+  ONBOARD_STEPS, rowState, EMPTY_ADDRESS, ADDRESS_MAX, joinAddress, addressErrors, addressOk,
 } from './setupFlow';
 import { PLANS as TENANCY_PLANS } from './tenancy';
 
 const full = {
   plan: 'GROWTH', businessType: 'RETAIL', businessName: 'Test Shop', businessPhone: '90000 00000',
-  businessAddress: '1 Test Road', businessState: 'Kerala',
+  address: { line1: '1 Test Road', area: 'Test Nagar', landmark: '', city: 'Test City', pin: '600001' },
+  businessState: 'Kerala',
 };
 
 describe('setup steps', () => {
@@ -19,7 +20,9 @@ describe('setup steps', () => {
     expect(canContinue(3, { ...full, businessName: '   ' })).toBe(false);
     expect(canContinue(3, full)).toBe(true);
     expect(canContinue(4, { ...full, businessPhone: '' })).toBe(false);
-    expect(canContinue(5, { ...full, businessAddress: ' \n ' })).toBe(false);
+    expect(canContinue(5, { ...full, address: { ...full.address, line1: ' \n ' } })).toBe(false);
+    expect(canContinue(5, { ...full, address: { ...full.address, pin: '60001' } })).toBe(false);
+    expect(canContinue(5, full)).toBe(true);
     expect(canContinue(6, { ...full, businessState: '' })).toBe(false);
     expect(canContinue(1, full)).toBe(true);
     expect(canContinue(2, full)).toBe(true);
@@ -28,9 +31,11 @@ describe('setup steps', () => {
 
   it('creates only with every field present, as the old form did', () => {
     expect(canCreate(full)).toBe(true);
-    for (const k of ['businessName', 'businessPhone', 'businessAddress', 'businessState']) {
+    for (const k of ['businessName', 'businessPhone', 'businessState']) {
       expect(canCreate({ ...full, [k]: '' })).toBe(false);
     }
+    expect(canCreate({ ...full, address: EMPTY_ADDRESS })).toBe(false);
+    expect(canCreate({ ...full, address: undefined })).toBe(false);
     expect(canCreate({ ...full, businessName: '  ' })).toBe(false);
   });
 });
@@ -82,5 +87,65 @@ describe('first-day checklist', () => {
     expect(rowState(1, 2, done, 'product')).toBe('skipped');
     expect(rowState(2, 2, done, 'client')).toBe('now');
     expect(rowState(3, 2, done, 'sale')).toBe('next');
+  });
+});
+
+describe('address step', () => {
+  const a = { line1: '14, 2nd Cross', area: 'Jayanagar', landmark: 'Near the bus stop', city: 'Bengaluru', pin: '560041' };
+
+  it('joins the five parts in a fixed order on one line', () => {
+    expect(joinAddress(a)).toBe('14, 2nd Cross, Jayanagar, Near the bus stop, Bengaluru - 560041');
+  });
+
+  it('leaves out an empty landmark without a doubled comma', () => {
+    expect(joinAddress({ ...a, landmark: '   ' })).toBe('14, 2nd Cross, Jayanagar, Bengaluru - 560041');
+  });
+
+  it('tidies spaces, newlines and stray commas at the ends of a part', () => {
+    expect(joinAddress({ ...a, line1: '  14,  2nd\nCross, ', area: ',Jayanagar ,', landmark: '' }))
+      .toBe('14, 2nd Cross, Jayanagar, Bengaluru - 560041');
+  });
+
+  it('joins nothing to an empty string', () => {
+    expect(joinAddress(EMPTY_ADDRESS)).toBe('');
+    expect(joinAddress()).toBe('');
+  });
+
+  it('accepts a full address, landmark or not', () => {
+    expect(addressErrors(a)).toEqual({});
+    expect(addressOk({ ...a, landmark: '' })).toBe(true);
+  });
+
+  it('needs the street, area and city, with a plain message for each', () => {
+    const e = addressErrors({ ...EMPTY_ADDRESS, pin: '560041' });
+    expect(e).toEqual({
+      line1: 'Enter the building or shop number and street.',
+      area: 'Enter the area or locality.',
+      city: 'Enter the city.',
+    });
+    expect(addressErrors({ ...a, city: ' \n ' }).city).toBe('Enter the city.');
+  });
+
+  it('needs a PIN of exactly six digits, numbers only', () => {
+    expect(addressErrors({ ...a, pin: '' }).pin).toBe('Enter the 6-digit PIN code.');
+    expect(addressErrors({ ...a, pin: '56004' }).pin).toBe('PIN code must be 6 digits. This one has 5.');
+    expect(addressErrors({ ...a, pin: '5600411' }).pin).toBe('PIN code must be 6 digits. This one has 7.');
+    expect(addressErrors({ ...a, pin: '56004A' }).pin).toBe('PIN code can have numbers only.');
+    expect(addressErrors({ ...a, pin: '560 041' }).pin).toBe('PIN code can have numbers only.');
+    expect(addressErrors({ ...a, pin: '-56004' }).pin).toBe('PIN code can have numbers only.');
+    expect(addressErrors({ ...a, pin: '５６００４１' }).pin).toBe('PIN code can have numbers only.');
+    expect(addressErrors({ ...a, pin: ' 560041 ' })).toEqual({});
+  });
+
+  it('refuses an address longer than the server keeps, instead of cutting it', () => {
+    const long = { ...a, line1: 'x'.repeat(ADDRESS_MAX) };
+    expect(addressOk(long)).toBe(false);
+    expect(addressErrors(long).line1).toMatch(/too long/);
+  });
+
+  it('does not change the parts it is given', () => {
+    const copy = { ...a, line1: ' 14 ' };
+    joinAddress(copy); addressErrors(copy);
+    expect(copy.line1).toBe(' 14 ');
   });
 });

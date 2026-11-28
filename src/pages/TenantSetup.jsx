@@ -5,9 +5,12 @@ import { Store, UtensilsCrossed, CalendarDays, Check, X, Search } from 'lucide-r
 import { useAuth } from '../context/AuthContext';
 import { goHref } from '../lib/nav';
 import { INDIAN_STATES, stateCodeFor } from '../lib/gstStates';
-import { SETUP_STEPS, SETUP_PLANS as PLANS, canContinue, canCreate, filterStates } from '../lib/setupFlow';
+import {
+  SETUP_STEPS, SETUP_PLANS as PLANS, canContinue, canCreate, filterStates,
+  EMPTY_ADDRESS, joinAddress, addressErrors,
+} from '../lib/setupFlow';
 import { SetupFrame, StepBar, StepQ, StepNav, navBtn, BigOption, bigBoxCls } from '../components/auth/SetupParts';
-import { AuthNote, Hint, Icon } from '../components/auth/AuthParts';
+import { AuthNote, Hint, Icon, boxCls } from '../components/auth/AuthParts';
 import { cn } from '../lib/utils';
 
 const BUSINESS_TYPES = [
@@ -17,6 +20,23 @@ const BUSINESS_TYPES = [
 ];
 
 const TRUST = ['60-day free trial', 'No card needed', 'Change plan any time'];
+
+/** setup-05 field: label (optional tag on the right), 50px box, the error under it. */
+function AddrField({ id, label, optional, error, className, inputClassName, ...props }) {
+  return (
+    <div className={cn('mb-3.5', className)}>
+      <label htmlFor={id} className="mb-1.5 flex items-baseline justify-between font-tight text-[12.5px] font-semibold text-ink-2">
+        {label}
+        {optional && <span className="font-inter text-[12px] font-medium text-mute">Optional</span>}
+      </label>
+      <div className={cn(boxCls(!!error), 'h-[50px]')}>
+        <input id={id} aria-invalid={error ? true : undefined} aria-describedby={error ? `${id}-err` : undefined}
+          className={cn('min-w-0 flex-1 bg-transparent text-[15px] text-ink outline-none placeholder:text-mute', inputClassName)} {...props} />
+      </div>
+      {error && <p id={`${id}-err`} className="mt-1 text-[12px] text-bad-text">{error}</p>}
+    </div>
+  );
+}
 
 /**
  * First-time shop setup (approved setup-01 to 08): one question per step,
@@ -29,7 +49,9 @@ const TenantSetup = () => {
   const [businessType, setBusinessType] = useState('RETAIL'); // industry / vertical
   const [businessName, setBusinessName] = useState('');
   const [businessPhone, setBusinessPhone] = useState('');
-  const [businessAddress, setBusinessAddress] = useState('');
+  // The five parts as typed; joined into the one address column only when sent.
+  const [address, setAddress] = useState(EMPTY_ADDRESS);
+  const [addrTried, setAddrTried] = useState(false); // show messages after the first Continue
   const [businessState, setBusinessState] = useState('');
   const [stateQuery, setStateQuery] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -71,12 +93,13 @@ const TenantSetup = () => {
           plan: selectedPlan,
           businessType,
           phone: businessPhone.trim(),
-          address: businessAddress.trim(),
+          address: joinAddress(address),
           state: businessState,
           stateCode: stateCodeFor(businessState),
         }),
       });
-      const data = await res.json();
+      // A gateway error page is not JSON; keep the status as the reason.
+      const data = await res.json().catch(() => null);
       if (res.status === 401) {
         // Session JWT rejected by the edge function. Most often this means
         // the cached supabase session was issued by a different project.
@@ -98,16 +121,27 @@ const TenantSetup = () => {
   };
 
   const activePlan = PLANS.find(p => p.id === selectedPlan);
-  const form = { plan: selectedPlan, businessType, businessName, businessPhone, businessAddress, businessState };
+  const form = { plan: selectedPlan, businessType, businessName, businessPhone, address, businessState };
   const total = SETUP_STEPS.length;
-  const next = () => { if (canContinue(step, form)) setStep((n) => Math.min(total, n + 1)); };
+  const addrErr = addrTried ? addressErrors(address) : {};
+  const setAddr = (k) => (e) => setAddress((a) => ({ ...a, [k]: e.target.value }));
+  const next = (e) => {
+    if (step === 5 && !canContinue(5, form)) {
+      // Say what is wrong and put the cursor on the first field that needs it.
+      setAddrTried(true);
+      const first = ['line1', 'area', 'city', 'pin'].find((k) => addressErrors(address)[k]);
+      if (first) e?.currentTarget?.querySelector?.(`#addr-${first}`)?.focus();
+      return;
+    }
+    if (canContinue(step, form)) setStep((n) => Math.min(total, n + 1));
+  };
   const back = () => { setError(null); setStep((n) => Math.max(1, n - 1)); };
 
   // Enter on a step moves on; on the last step it creates the shop.
   const onSubmit = (e) => {
     if (step === total) return handleSetup(e);
     e.preventDefault();
-    next();
+    next(e);
     return undefined;
   };
 
@@ -205,17 +239,26 @@ const TenantSetup = () => {
           </>
         )}
 
-        {/* setup-05 */}
+        {/* setup-05. One column holds the address, so the five parts are
+            joined in a fixed order when the shop is created (joinAddress). */}
         {step === 5 && (
           <>
             <StepQ title="Where is the shop?" sub="A GST invoice must show the address." />
-            <div className={cn(bigBoxCls, 'items-start py-3.5')}>
-              <textarea aria-label="Business address" value={businessAddress} onChange={(e) => setBusinessAddress(e.target.value)}
-                rows={3} placeholder="Street, area, city and PIN code" required disabled={isLoading} autoFocus
-                className="min-w-0 flex-1 resize-none bg-transparent leading-[1.5] outline-none placeholder:text-mute" />
+            <AddrField id="addr-line1" label="Building / shop no. and street" value={address.line1} onChange={setAddr('line1')}
+              error={addrErr.line1} autoComplete="address-line1" disabled={isLoading} autoFocus />
+            <AddrField id="addr-area" label="Area / locality" value={address.area} onChange={setAddr('area')}
+              error={addrErr.area} autoComplete="address-line2" disabled={isLoading} />
+            <AddrField id="addr-landmark" label="Landmark" optional value={address.landmark} onChange={setAddr('landmark')}
+              placeholder="Near a temple, school or bus stop" disabled={isLoading} />
+            <div className="grid grid-cols-[1fr_140px] items-start gap-3.5 sm:grid-cols-[1fr_200px]">
+              <AddrField id="addr-city" label="City" className="mb-0" value={address.city} onChange={setAddr('city')}
+                error={addrErr.city} autoComplete="address-level2" disabled={isLoading} />
+              <AddrField id="addr-pin" label="PIN code" className="mb-0" value={address.pin} onChange={setAddr('pin')}
+                error={addrErr.pin} inputMode="numeric" autoComplete="postal-code" disabled={isLoading}
+                inputClassName="tabular-nums tracking-[.04em]" />
             </div>
-            <Hint className="mt-2">Street, area, city and PIN code.</Hint>
-            <StepNav left={backBtn} right={continueBtn} />
+            <Hint className="mt-1.5 text-right">6 digits, numbers only.</Hint>
+            <StepNav left={backBtn} right={<button type="submit" className={navBtn('pri')}>Continue</button>} />
           </>
         )}
 
