@@ -14,6 +14,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
+import 'package:mobile_app/core/supabase/client.dart';
 import 'package:ota_update/ota_update.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -212,6 +213,13 @@ class AutoUpdater {
   /// In verbose mode the user always sees a toast describing the result.
   Future<void> checkForUpdate(BuildContext context, {bool verbose = false}) async {
     if (_checking) return;
+    // A TEST build (dev database, .test app id) must never fetch or install
+    // the real release: that APK would replace nothing (different id) but
+    // would put a production app on a tester's phone.
+    if (SupabaseConfig.isTestBuild) {
+      if (verbose) _toast(context, 'Updates are off in the TEST build.');
+      return;
+    }
     if (!Platform.isAndroid) {
       if (verbose) _toast(context, 'Auto-update is Android-only for now.');
       return;

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:mobile_app/core/design/launch_logo.dart';
+import 'package:mobile_app/core/design/test_build_banner.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
@@ -246,6 +247,10 @@ class _LedgrAppState extends ConsumerState<LedgrApp> with WidgetsBindingObserver
         ),
       ),
       home: const AuthGateScreen(),
+      // TEST build only: a red strip over every screen (dev database).
+      builder: SupabaseConfig.isTestBuild
+          ? (context, child) => TestDataBanner(child: child ?? const SizedBox())
+          : null,
     );
   }
 }

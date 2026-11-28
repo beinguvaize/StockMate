@@ -37,6 +37,7 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        manifestPlaceholders["appLabel"] = "bookledger"
     }
 
     signingConfigs {
@@ -63,6 +64,17 @@ android {
                 signingConfigs.getByName("debug")
             isMinifyEnabled = false
             isShrinkResources = false
+        }
+        // TEST build = `flutter build apk --profile` (AOT, debug-signed: the
+        // Flutter plugin creates profile with initWith(debug)). It installs
+        // BESIDE the real app under its own id and name. The release build
+        // above is untouched. configureEach because the plugin creates
+        // "profile" itself, so it may not exist yet when this runs.
+        configureEach {
+            if (name == "profile") {
+                applicationIdSuffix = ".test"
+                manifestPlaceholders["appLabel"] = "bookledger TEST"
+            }
         }
     }
 }
