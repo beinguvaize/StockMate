@@ -4,6 +4,7 @@ import useRefetchOnFocus from '../hooks/useRefetchOnFocus';
 import { useDashboardKpis } from '../hooks/useDashboardKpis';
 import BannerCarousel from '../components/BannerCarousel';
 import ExpiryAlertCard from '../components/ExpiryAlertCard';
+import DashboardBackupNotice from '../components/backup/FreshBackupNotice';
 import { useTenant } from '../context/TenantContext';
 import { supabase } from '../lib/supabase';
 import { isElectron } from '../lib/offline/hookAdapter';
@@ -661,6 +662,9 @@ const Dashboard = () => {
  <div className="flex flex-col">
    {/* Quick actions sit in the top bar from lg; below that, here. */}
    <DashboardQuickActions className="lg:hidden mb-4" />
+
+   {/* Owners only, and only when the server says no backup can be restored. */}
+   <DashboardBackupNotice />
 
    {showSetup && (
      <SetupGuide setup={setup} onHide={hideSetup} onStep={(st) => navigate(st.to)} />

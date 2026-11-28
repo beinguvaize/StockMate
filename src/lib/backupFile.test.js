@@ -227,7 +227,12 @@ describe('the restore screen', () => {
 
   it('takes the table list from the server, never from a list in code', () => {
     // A list in code is how the first version covered 28 of 91 tables.
-    expect(PAGE).toMatch(/rpc\('shop_backup_manifest'/);
-    expect(PAGE).not.toMatch(/SOURCE_TABLES|DERIVED_TABLES|ALL_BACKUP_TABLES/);
+    // The backup itself lives in lib/takeShopBackup.js, shared with the
+    // Dashboard's fresh-backup notice, so both make the same file.
+    const TAKE = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'takeShopBackup.js'), 'utf8');
+    expect(PAGE).toMatch(/downloadShopBackup\(/);
+    expect(TAKE).toMatch(/rpc\('shop_backup_manifest'/);
+    expect(TAKE).toMatch(/rpc\('export_shop_table'/);
+    expect(PAGE + TAKE).not.toMatch(/SOURCE_TABLES|DERIVED_TABLES|ALL_BACKUP_TABLES/);
   });
 });

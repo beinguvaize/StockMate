@@ -37,6 +37,14 @@ describe('Backup and restore page', () => {
     expect(out).not.toContain('Restore this backup');
   });
 
+  it('shows nothing new before the server answers (production has no backup_status)', () => {
+    const out = html();
+    expect(out).not.toContain('Download a new backup');
+    expect(out).not.toContain('Old format');
+    expect(out).not.toContain('Last downloaded');
+    expect(out).not.toContain('This backup cannot be restored');
+  });
+
   it('refuses anyone but the owner', () => {
     state.owner = false;
     const out = html();
