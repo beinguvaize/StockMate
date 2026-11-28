@@ -5,7 +5,7 @@ import {
   ArrowUpDown, Share2, Copy, ExternalLink,
 } from 'lucide-react';
 import { cn } from '../../lib/utils';
-import { filterRows, sortRows, nextSort, pageRows, pageCount, recordsLine } from '../../lib/reportsView';
+import { filterRows, sortRows, nextSort, pageRows, pageCount, recordsLine, highlightParts } from '../../lib/reportsView';
 import { ReportButton, EmptyBlock, LoadingRows } from './frame';
 
 /**
@@ -99,10 +99,11 @@ const ReportTable = ({
     document.addEventListener('mouseup', onResizeEnd);
   };
 
-  // Search highlight, as before (the search text is used as a pattern).
+  // Search highlight. The search text is matched literally (highlightParts
+  // escapes it), so "(" or "+" no longer crash the table.
   const highlightMatch = (text) => {
     if (!localSearch || !text) return text;
-    const parts = String(text).split(new RegExp(`(${localSearch})`, 'gi'));
+    const parts = highlightParts(text, localSearch);
     return parts.map((part, i) => (part.toLowerCase() === localSearch.toLowerCase()
       ? <mark key={i} className="rounded-[3px] bg-amber-soft px-px text-ink">{part}</mark>
       : part));
