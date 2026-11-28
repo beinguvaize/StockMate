@@ -1,4 +1,5 @@
 import 'package:mobile_app/features/clients_suppliers/data/party_aging.dart';
+import 'package:mobile_app/features/clients_suppliers/data/supplier_owed.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:drift/drift.dart' show OrderingTerm;
@@ -79,60 +80,56 @@ final suppliersProvider = FutureProvider<List<Supplier>>((ref) async {
   }
 });
 
-/// What each supplier is still owed, derived from the bills.
+/// What the shop owes each supplier: the supplier ledger's closing balance,
+/// the one figure web uses everywhere (src/lib/supplierOwed.js, ported in
+/// data/supplier_owed.dart). Every bill, less what was paid at it and every
+/// later payment, less purchase returns, less money paid on account.
+/// Purchases, returns and payments with no supplier_id are matched by the
+/// supplier's name, as web does. Below 0 is money paid in advance.
 ///
-/// `suppliers.balance` is a cached aggregate and it has drifted from the
-/// transactions before: HASSAN KOUSER read Rs 36,400 against Rs 34,010 of
-/// actual open bills, because a payment larger than the amount owed was clamped
-/// at zero and the surplus thrown away. The web app has always derived this
-/// figure from the bills; mobile reading the column is why the two surfaces
-/// showed different numbers for the same supplier.
+/// It used to be `SUM(max(total - paid, 0)) - on-account payments` by
+/// supplier_id only, so returns and name-only bills were missing and the
+/// phone and web showed different "You owe" for the same supplier.
 ///
-///   outstanding = SUM(max(total - paid, 0)) - money paid but not yet on a bill
-///
-/// which is the same invariant the database now maintains.
-///
-/// Returns null when it cannot be computed (offline, or the query failed).
-/// Callers fall back to the stored column in that case -- it is the best thing
-/// available without a network, and `supplier_payments` is not cached locally
-/// so advances cannot be subtracted offline.
+/// Returns null when it cannot be computed (offline, or a read failed).
+/// Callers fall back to the stored column then: supplier_payments is not
+/// cached locally, so the ledger cannot be built offline.
 final supplierOutstandingProvider =
     FutureProvider<Map<String, double>?>((ref) async {
   final ctx = await ref.watch(tenantContextProvider.future);
   if (ctx == null) return null;
 
-  try {
-    final out = <String, double>{};
-
-    final bills = await supabase
-        .from('purchases')
-        .select('supplier_id, total_amount, paid_amount')
-        .eq('tenant_id', ctx.tenantId)
-        .isFilter('deleted_at', null)
-        .limit(10000);
-    for (final row in (bills as List)) {
-      final sid = row['supplier_id'] as String?;
-      if (sid == null) continue;
-      final due = ((row['total_amount'] as num?)?.toDouble() ?? 0) -
-                  ((row['paid_amount'] as num?)?.toDouble() ?? 0);
-      if (due > 0) out[sid] = (out[sid] ?? 0) + due;
+  Future<List<Map<String, dynamic>>> all(String table, String sel) async {
+    const page = 1000;
+    final out = <Map<String, dynamic>>[];
+    for (var from = 0;; from += page) {
+      final rows = await supabase
+          .from(table)
+          .select(sel)
+          .eq('tenant_id', ctx.tenantId)
+          .isFilter('deleted_at', null)
+          .order('id')
+          .range(from, from + page - 1);
+      out.addAll((rows as List).cast<Map<String, dynamic>>());
+      if (rows.length < page) break;
     }
-
-    // Money already paid that is not tied to a bill reduces what is owed.
-    final advances = await supabase
-        .from('supplier_payments')
-        .select('supplier_id, amount')
-        .eq('tenant_id', ctx.tenantId)
-        .isFilter('deleted_at', null)
-        .isFilter('purchase_id', null)
-        .limit(10000);
-    for (final row in (advances as List)) {
-      final sid = row['supplier_id'] as String?;
-      if (sid == null) continue;
-      out[sid] = (out[sid] ?? 0) - ((row['amount'] as num?)?.toDouble() ?? 0);
-    }
-
     return out;
+  }
+
+  try {
+    final r = await Future.wait([
+      all('suppliers', 'id, name'),
+      all('purchases',
+          'id, bill_id, supplier_id, supplier_name, date, created_at, payment_type, total_amount, paid_amount'),
+      all('purchase_returns', 'id, supplier_id, supplier_name, date, total_amount'),
+      all('supplier_payments', 'id, supplier_id, supplier_name, purchase_id, date, created_at, amount'),
+    ]);
+    return closingBySupplier(
+      [for (final s in r[0]) (id: s['id'] as String, name: s['name'] as String?)],
+      purchases: r[1],
+      purchaseReturns: r[2],
+      supplierPayments: r[3],
+    );
   } catch (e) {
     debugPrint('[supplierOutstanding] falling back to suppliers.balance: $e');
     return null;
