@@ -6,7 +6,7 @@ import { isElectron as isDesktopApp, loadBootstrap, isGraceValid, isSubscription
 import { sendLoginOtp, verifyLoginOtp, formatPhone, toE164 } from '../lib/phoneAuth';
 import {
   AuthShell, AuthTitle, AuthMark, AuthField, AuthInput, PasswordInput, PhonePrefix, AuthNote,
-  AuthButton, OrRule, BackLink, AuthLink, Swap, Hint, OtpBoxes, Icon,
+  AuthButton, OrRule, GoogleG, BackLink, AuthLink, Swap, Hint, OtpBoxes, Icon,
 } from '../components/auth/AuthParts';
 
 const Login = () => {
@@ -272,9 +272,8 @@ const Login = () => {
   );
 
   const googleButton = (
-    <AuthButton variant="alt" onClick={handleGoogleSignIn} disabled={loading || googleLoading} busy={googleLoading}
-      className={mode === 'login' ? 'mt-2' : ''}>
-      {!googleLoading && <Icon.google />}Continue with Google
+    <AuthButton variant="gg" onClick={handleGoogleSignIn} disabled={loading || googleLoading} busy={googleLoading}>
+      {!googleLoading && <GoogleG />}Continue with Google
     </AuthButton>
   );
 
@@ -319,11 +318,11 @@ const Login = () => {
           </AuthField>
           {error && <AuthNote tone="rd">{error}</AuthNote>}
           <AuthButton type="submit" disabled={loading || googleLoading}>Sign in</AuthButton>
-          <OrRule />
           {/* Passwords are the main way people get locked out of this app. A number
               they already have on WhatsApp is the fallback. */}
-          <AuthButton variant="alt" onClick={goPhoneMode}><Icon.whatsapp />Sign in with WhatsApp</AuthButton>
+          <AuthButton variant="wa" onClick={goPhoneMode}><Icon.chat />Sign in with WhatsApp</AuthButton>
         </form>
+        <OrRule />
         {googleButton}
         <Swap>New to bookledger? <AuthLink onClick={() => { setMode('signup'); clearMsgs(); }}>Create an account</AuthLink></Swap>
       </>

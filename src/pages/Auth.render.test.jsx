@@ -51,7 +51,21 @@ describe('sign-in screens', () => {
     expect(out).toContain('Sign in with WhatsApp');
     expect(out).toContain('Continue with Google');
     expect(out).toContain('Create an account');
-    expect(out).toContain('Inventory, billing and reports, built for Indian shops.');
+    // Side panel = the phone login's stacked logo and caption (approved redraw).
+    expect(out).toContain('Business Management Suite');
+    expect(out).toMatch(/<img[^>]+src="[^"]*logo[^"]*\.png"/);
+    expect(out).not.toContain('Inventory, billing and reports, built for Indian shops.');
+    // WhatsApp sits right under Sign in; Google follows "or continue with".
+    const iSignIn = out.indexOf('>Sign in</button>');
+    const iWa = out.indexOf('Sign in with WhatsApp');
+    const iOr = out.indexOf('or continue with');
+    const iGoogle = out.indexOf('Continue with Google');
+    expect(iSignIn).toBeGreaterThan(-1);
+    expect(iSignIn).toBeLessThan(iWa);
+    expect(iWa).toBeLessThan(iOr);
+    expect(iOr).toBeLessThan(iGoogle);
+    // Phone-style 10px corners on the action, WhatsApp and Google buttons.
+    expect((out.match(/rounded-\[10px\]/g) || []).length).toBeGreaterThanOrEqual(3);
   });
 
   it('the register page signs in and signs up in the same look', () => {
@@ -59,6 +73,9 @@ describe('sign-in screens', () => {
     expect(out).toContain('Welcome back');
     expect(out).toMatch(/type="password"/);
     expect(out).toContain('Continue with Google');
+    expect(out).toContain('or continue with');
+    // No WhatsApp here: this page has no phone sign-in path.
+    expect(out).not.toContain('Sign in with WhatsApp');
   });
 
   it('reset page asks for the email link when there is no recovery session', () => {

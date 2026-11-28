@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { cn } from '../../lib/utils';
+import loginArt from '../../../mobile_app/assets/images/logo.png';
 
 /**
  * Shared pieces of the sign-in screens (approved auth-01 to 14): the split
@@ -9,6 +10,9 @@ import { cn } from '../../lib/utils';
  */
 
 export const LOGO_SRC = `${import.meta.env.BASE_URL}logo-clear.png`;
+// The phone login's stacked logo. Imported from the phone app's own asset so
+// the two can never drift apart.
+export const LOGIN_ART_SRC = loginArt;
 
 const Svg = ({ children, className, size = 17 }) => (
   <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.9"
@@ -27,6 +31,12 @@ export const Icon = {
   lock: (p) => <Svg {...p}><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V8a4 4 0 018 0v3" /></Svg>,
   back: (p) => <Svg {...p}><path d="M14 6l-6 6 6 6" /></Svg>,
   whatsapp: (p) => <Svg {...p}><path d="M12 3a9 9 0 00-7.8 13.4L3 21l4.7-1.2A9 9 0 1012 3z" /><path d="M8.8 8.5c.3 2.9 3.2 6 6.6 6.6l1.1-1.4-2-1-1 .9c-1.1-.5-2.2-1.6-2.7-2.7l.9-1-1-2z" /></Svg>,
+  // The phone's WhatsApp button glyph: a filled chat bubble.
+  chat: ({ className, size = 18 }) => (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="currentColor" aria-hidden="true" className={cn('shrink-0', className)}>
+      <path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H6l-2 2V4h16v12z" />
+    </svg>
+  ),
   google: (p) => <Svg {...p}><circle cx="12" cy="12" r="9" /><path d="M12 12h8M16.5 7.5A6 6 0 1018 12" /></Svg>,
   search: (p) => <Svg {...p}><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></Svg>,
   spinner: ({ className }) => (
@@ -37,27 +47,27 @@ export const Icon = {
   ),
 };
 
-/** Split page: grey brand panel on the left (wide screens), the form on the right. */
+/**
+ * Split page: on wide screens the side panel carries the phone login's
+ * stacked logo and "Business Management Suite" on the phone's warm canvas;
+ * the form sits on the right. Narrow screens show the same logo, smaller,
+ * above the form.
+ */
 export function AuthShell({ children, onLogoClick }) {
   return (
     <div className="grid min-h-screen bg-white font-inter text-ink lg:grid-cols-[minmax(420px,600px)_1fr]">
-      <aside className="hidden flex-col bg-frame px-12 py-10 lg:flex">
-        <img src={LOGO_SRC} alt="bookledger" onClick={onLogoClick}
-          className="h-[30px] w-auto self-start select-none" draggable="false" />
-        <div className="my-auto max-w-[420px]">
-          <h1 className="font-tight text-[34px] font-semibold leading-[1.12] tracking-[-0.03em] text-ink">
-            Inventory, billing and reports, built for Indian shops.
-          </h1>
-          <p className="mt-3 text-[15px] leading-[1.5] text-body">
-            Sign in on the web, the phone or the desktop app. Your books are the same on all three.
-          </p>
+      <aside className="hidden flex-col items-center bg-[#FBFAF8] px-12 py-10 shadow-[inset_-1px_0_0_#E8E2D9] lg:flex">
+        <div className="my-auto flex flex-col items-center">
+          <img src={LOGIN_ART_SRC} alt="bookledger" onClick={onLogoClick}
+            className="h-[168px] w-auto select-none" draggable="false" />
+          <p className="mt-5 text-[15px] font-medium leading-[1.4] text-[#44505E]">Business Management Suite</p>
         </div>
-        <div className="text-[12px] text-mute">© 2026 bookledger</div>
+        <div className="self-start text-[12px] text-mute">© 2026 bookledger</div>
       </aside>
       <main className="flex flex-col items-center justify-center px-4 py-12 sm:px-12">
-        {/* The logo still shows on a narrow screen, where the brand panel is hidden. */}
-        <img src={LOGO_SRC} alt="bookledger" onClick={onLogoClick}
-          className="mb-8 h-[26px] w-auto select-none lg:hidden" draggable="false" />
+        {/* The logo still shows on a narrow screen, where the side panel is hidden. */}
+        <img src={LOGIN_ART_SRC} alt="bookledger" onClick={onLogoClick}
+          className="mb-8 h-[84px] w-auto select-none lg:hidden" draggable="false" />
         <div className="m-rise w-full max-w-[400px]">{children}</div>
       </main>
     </div>
@@ -152,13 +162,25 @@ export function AuthNote({ tone = 'gy', children, className, role }) {
   );
 }
 
-/** Full-width 48px button: amber primary, white outlined alternative. */
+/**
+ * Full-width button. `pri` is the amber action (48px, 10px corners), `alt` the
+ * white outlined pill (Back to sign in, Sign out). `wa` and `gg` are the
+ * phone login's WhatsApp and Google buttons: white, warm hairline, 10px
+ * corners, 50 and 52px tall.
+ */
+const BTN = {
+  pri: 'h-12 rounded-[10px] bg-amber text-white hover:bg-amber-hover',
+  alt: 'h-12 rounded-pill bg-white text-ink shadow-[inset_0_0_0_1px_var(--color-line)] hover:bg-tile',
+  wa: 'mt-3 h-[50px] rounded-[10px] bg-white text-[#192937] shadow-[inset_0_0_0_1px_#E8E2D9] hover:bg-[#FBFAF8]',
+  gg: 'mt-0 h-[52px] gap-2.5 rounded-[10px] bg-white text-[#192937] shadow-[inset_0_0_0_1px_#E8E2D9] hover:bg-[#FBFAF8]',
+};
+
 export function AuthButton({ variant = 'pri', className, children, busy, ...props }) {
   return (
     <button type="button" {...props}
       className={cn(
-        'm-press mt-1.5 flex h-12 w-full items-center justify-center gap-2 rounded-pill font-tight text-[15px] font-semibold disabled:cursor-not-allowed disabled:opacity-50',
-        variant === 'pri' ? 'bg-amber text-white hover:bg-amber-hover' : 'bg-white text-ink shadow-[inset_0_0_0_1px_var(--color-line)] hover:bg-tile',
+        'm-press mt-1.5 flex w-full items-center justify-center gap-2 font-tight text-[15px] font-semibold disabled:cursor-not-allowed disabled:opacity-50',
+        BTN[variant] || BTN.pri,
         className,
       )}>
       {busy && <Icon.spinner />}
@@ -167,9 +189,16 @@ export function AuthButton({ variant = 'pri', className, children, busy, ...prop
   );
 }
 
+/** The Google "G" as the phone draws it: bold blue letter, no badge. */
+export const GoogleG = () => (
+  <span aria-hidden="true" style={{ fontFamily: 'Arial, sans-serif' }}
+    className="text-[18px] font-black leading-[1.2] text-[#4285F4]">G</span>
+);
+
+/** "or continue with", lowercase, between hairlines (the phone's divider). */
 export const OrRule = () => (
-  <div className="mb-3 mt-[18px] flex items-center gap-3 font-tight text-[11px] font-semibold uppercase tracking-[0.07em] text-mute before:h-px before:flex-1 before:bg-line after:h-px after:flex-1 after:bg-line">
-    or
+  <div className="my-5 flex items-center gap-3 text-[13px] text-mute before:h-px before:flex-1 before:bg-line after:h-px after:flex-1 after:bg-line">
+    or continue with
   </div>
 );
 

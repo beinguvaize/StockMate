@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import {
   AuthShell, AuthTitle, AuthMark, AuthField, AuthInput, PasswordInput, AuthNote,
-  AuthButton, OrRule, AuthLink, Swap, Hint, Icon,
+  AuthButton, OrRule, GoogleG, AuthLink, Swap, Hint, Icon,
 } from '../components/auth/AuthParts';
 
 const SaaSLogin = () => {
@@ -78,9 +78,8 @@ const SaaSLogin = () => {
   const pwBad = !!error && /password/i.test(error);
 
   const google = (
-    <AuthButton variant="alt" onClick={handleGoogleSignIn} disabled={googleLoading || loading} busy={googleLoading}
-      className={mode === 'login' ? 'mt-2' : ''}>
-      {!googleLoading && <Icon.google />}Continue with Google
+    <AuthButton variant="gg" onClick={handleGoogleSignIn} disabled={googleLoading || loading} busy={googleLoading}>
+      {!googleLoading && <GoogleG />}Continue with Google
     </AuthButton>
   );
 
