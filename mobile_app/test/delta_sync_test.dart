@@ -14,102 +14,8 @@ import 'package:mobile_app/core/database/database.dart';
 import 'package:mobile_app/core/database/delta_sync.dart';
 import 'package:mobile_app/core/database/realtime_sync.dart';
 
-const t = 'T1';
-const t2 = 'T2';
+import 'support/fake_delta_server.dart';
 
-class FakeServer implements DeltaRemote {
-  /// Server clock, microseconds. Starts 28 Nov 2026 10:00 UTC.
-  int now = DateTime.utc(2026, 11, 28, 10).microsecondsSinceEpoch;
-  int? restoredAt;
-  final Map<String, Map<String, Map<String, dynamic>>> tables = {};
-  int requests = 0, rows = 0, fulls = 0, deltas = 0, probes = 0;
-
-  void tick(Duration d) => now += d.inMicroseconds;
-
-  Map<String, Map<String, dynamic>> _t(String table) => tables.putIfAbsent(table, () => {});
-
-  /// Write a row as the database would: updated_at = the server clock, unless
-  /// [at] gives an older transaction start (a late commit).
-  void write(String table, String id, Map<String, dynamic> fields,
-      {String tenant = t, int? at, bool delete = false}) {
-    final old = _t(table)[id];
-    final row = <String, dynamic>{
-      ...?old,
-      'id': id,
-      'tenant_id': tenant,
-      'created_at': old?['created_at'] ?? microsIso(at ?? now),
-      ...fields,
-      'updated_at': microsIso(at ?? now),
-      if (delete) 'deleted_at': microsIso(at ?? now),
-    };
-    _t(table)[id] = row;
-  }
-
-  int _u(Map<String, dynamic> r) => serverMicros(r['updated_at'])!;
-
-  Iterable<Map<String, dynamic>> _of(String table, String tenant) =>
-      _t(table).values.where((r) => r['tenant_id'] == tenant);
-
-  @override
-  Future<Map<String, dynamic>> probe(String tenantId, Map<String, dynamic> since) async {
-    requests++;
-    probes++;
-    final out = <String, dynamic>{};
-    for (final s in DeltaSpec.all) {
-      if (!since.containsKey(s.table)) continue;
-      final from = serverMicros(since[s.table])!;
-      final rs = _of(s.table, tenantId).toList();
-      out[s.table] = {
-        'c': min(1000, rs.where((r) => _u(r) > from).length),
-        'm': rs.isEmpty ? null : microsIso(rs.map(_u).reduce(max)),
-      };
-    }
-    if (since.containsKey('_signals')) {
-      for (final s in signalTables) {
-        final rs = _of(s, tenantId).toList();
-        out[s] = {'m': rs.isEmpty ? null : microsIso(rs.map(_u).reduce(max)), 'n': rs.length};
-      }
-    }
-    return {
-      'now': microsIso(now),
-      'restored_at': restoredAt == null ? null : microsIso(restoredAt!),
-      't': out,
-    };
-  }
-
-  List<Map<String, dynamic>> _page(List<Map<String, dynamic>> l, int from, int to) {
-    final page = l.skip(from).take(to - from + 1).map((r) => Map<String, dynamic>.from(r)).toList();
-    requests++;
-    rows += page.length;
-    return page;
-  }
-
-  @override
-  Future<List<Map<String, dynamic>>> changed(
-      DeltaSpec spec, String tenantId, String sinceIso, int from, int to) async {
-    deltas++;
-    final s = serverMicros(sinceIso)!;
-    final l = _of(spec.table, tenantId).where((r) => _u(r) > s).toList()
-      ..sort((a, b) {
-        final c = _u(a).compareTo(_u(b));
-        return c != 0 ? c : (a['id'] as String).compareTo(b['id'] as String);
-      });
-    return _page(l, from, to);
-  }
-
-  @override
-  Future<List<Map<String, dynamic>>> full(
-      DeltaSpec spec, String tenantId, int from, int to) async {
-    fulls++;
-    final l = _of(spec.table, tenantId).where((r) => r['deleted_at'] == null).toList();
-    if (spec.sortCol != null) {
-      l.sort((a, b) => serverMicros(b[spec.sortCol])!.compareTo(serverMicros(a[spec.sortCol])!));
-    } else {
-      l.sort((a, b) => (a['id'] as String).compareTo(b['id'] as String));
-    }
-    return _page(l, from, to);
-  }
-}
 
 void main() {
   late AppDatabase db;
@@ -481,8 +387,8 @@ void main() {
     }
     // Opening the dashboard loads every list once (not counted: both before
     // and after pay it).
-    for (final s in DeltaSpec.all) {
-      await sync.syncOne(t, s.table);
+    for (final s in DeltaSpec.lists) {
+      await sync.syncOne(t, s.key);
     }
 
     Future<(int, int)> idle({required bool healthy}) async {

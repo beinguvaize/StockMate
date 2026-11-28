@@ -23,6 +23,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'package:mobile_app/core/database/delta_sync.dart';
+import 'package:mobile_app/core/database/mirror_tables.dart';
+import 'package:mobile_app/main.dart' show syncServiceProvider;
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/auth/data/auth_provider.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
@@ -41,6 +43,13 @@ Duration nextBackstopDelay({required bool realtimeHealthy, required Random rando
   return Duration(milliseconds: (base.inMilliseconds * factor).round());
 }
 
+/// Whether coming back to the app should sync. [away] null: the app was
+/// never in the background (only inactive: a dialog, the notification
+/// shade), so no. A cold start syncs from [RealtimeSync.start], not here.
+@visibleForTesting
+bool shouldSyncOnResume(Duration? away) =>
+    away != null && away >= RealtimeSync.resumeQuietFor;
+
 /// Which screens a backstop round has to refresh. Names, so it can be tested
 /// without providers: sales, clients, products, expenses, telemetry.
 @visibleForTesting
@@ -48,11 +57,17 @@ Set<String> screensToRefresh(RoundResult r, {required bool dayRolled}) {
   if (r.restored) {
     return {'sales', 'clients', 'products', 'expenses', 'telemetry'};
   }
-  final out = <String>{...r.changed};
-  // The dashboard figures read sales, clients, products and expenses, and the
-  // signal tables (purchases, day book, staff, trips); "today" moves at
+  final tables = r.changedTables;
+  final out = tables.intersection(const {'sales', 'clients', 'products', 'expenses'});
+  // The dashboard figures read sales, clients, products, expenses, purchases,
+  // the day book and staff, and the signal tables; "today" moves at
   // midnight even when nothing was written.
-  if (r.changed.isNotEmpty || r.signalsChanged || dayRolled) out.add('telemetry');
+  const dashboard = {
+    'sales', 'clients', 'products', 'expenses', 'purchases', 'day_book', 'employees'
+  };
+  if (tables.any(dashboard.contains) || r.signalsChanged || dayRolled) {
+    out.add('telemetry');
+  }
   // The period totals (sales_period_summary) read sales only.
   if (dayRolled) out.add('sales');
   return out;
@@ -82,6 +97,8 @@ class RealtimeSync {
   bool             _paused = false;
   String?          _day;
   DateTime?        _dueAt;
+  DateTime?        _pausedAt;
+  Future<void>     _ready = Future.value();
 
   static const Duration healthyInterval = Duration(minutes: 5);
   static const Duration downInterval = Duration(seconds: 60);
@@ -95,7 +112,7 @@ class RealtimeSync {
 
     // A different shop from the one this phone last synced: reload it in
     // full rather than trust watermarks from an earlier visit.
-    unawaited(_checkShopSwitch(tenantId));
+    _ready = _checkShopSwitch(tenantId);
     _ref.read(deltaSyncProvider).onRestored = _legacyRefresh;
 
     final channel = supabase.channel('tenant-realtime-$tenantId');
@@ -247,13 +264,62 @@ class RealtimeSync {
   void _legacyRefresh() =>
       _invalidate(const {'sales', 'clients', 'products', 'expenses', 'telemetry'});
 
-  /// Coming back to the app: catch up (changed rows only) and restart the
-  /// timer. Safe to call before a tenant is started.
-  void refreshAll() {
-    if (_tenantId == null) return;
+  /// Away for less than this: coming back does nothing.
+  static const Duration resumeQuietFor = Duration(seconds: 30);
+
+  /// Coming back to the app. Away less than [resumeQuietFor]: nothing is
+  /// fetched. Otherwise one probe covers the screens' lists and the 18-table
+  /// offline cache, and only what moved is fetched. Returns whether it synced.
+  bool resume() {
+    final pausedAt = _pausedAt;
+    _pausedAt = null;
     _paused = false;
-    unawaited(backstop());
+    if (_tenantId == null) return false;
     _schedule();
+    if (!shouldSyncOnResume(pausedAt == null ? null : DateTime.now().difference(pausedAt))) {
+      return false;
+    }
+    unawaited(syncOfflineCache());
+    return true;
+  }
+
+  /// The offline cache (mirror_tables.dart) and every loaded list, in one
+  /// round. Replaces the old 18-table full pullSync; falls back to it, per
+  /// table, on a server whose probe cannot answer.
+  Future<void> syncOfflineCache() async {
+    // A shop switch forgets its watermarks first, so this round is full.
+    await _ready;
+    final tenant = _tenantId;
+    if (tenant == null) return;
+    final today = _today();
+    final dayRolled = _day != today;
+    _day = today;
+    final delta = _ref.read(deltaSyncProvider);
+    final legacy = _ref.read(syncServiceProvider);
+    if (delta.unsupported) {
+      await legacy.pullSync();
+      _legacyRefresh();
+      return;
+    }
+    try {
+      final r = await delta.sync(tenant,
+          tables: {for (final m in mirrorSpecs) m.key}, loaded: true, signals: true);
+      if (_tenantId != tenant) return;
+      for (final k in r.unprobed) {
+        await legacy.pullTable(DeltaSpec.byKey(k)!.table);
+      }
+      _invalidate(r.unprobed.isEmpty
+          ? screensToRefresh(r, dayRolled: dayRolled)
+          : const {'sales', 'clients', 'products', 'expenses', 'telemetry'});
+      debugPrint('[sync-meter] resume requests=${SyncMeter.requests} rows=${SyncMeter.rows} '
+          'changed=${r.changed} unprobed=${r.unprobed}');
+    } on DeltaUnsupported {
+      await legacy.pullSync();
+      _legacyRefresh();
+    } catch (e) {
+      // Offline: the cache keeps what it holds; the outbox is untouched.
+      debugPrint('[realtime] resume sync failed: $e');
+    }
   }
 
   /// Pull-to-refresh: reload every list in full.
@@ -262,11 +328,13 @@ class RealtimeSync {
     if (tenant == null) return;
     _ref.read(deltaSyncProvider).requestFull(tenant);
     _legacyRefresh();
+    unawaited(syncOfflineCache());
   }
 
   /// The app went to the background: no rounds until it comes back.
   void pause() {
     _paused = true;
+    _pausedAt ??= DateTime.now();
     _backstopTimer?.cancel();
     _backstopTimer = null;
   }

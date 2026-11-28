@@ -52,7 +52,8 @@ Future<void> main() async {
   final container = ProviderContainer();
   // Fire-and-forget background sync — do NOT await here.
   unawaited(container.read(syncServiceProvider).sync());
-  unawaited(container.read(syncServiceProvider).pullSync());
+  // The offline cache is brought up to date once the shop is known
+  // (realtimeSync.syncOfflineCache below), fetching only what changed.
 
   runApp(
     UncontrolledProviderScope(
@@ -95,10 +96,10 @@ class _LedgrAppState extends ConsumerState<LedgrApp> with WidgetsBindingObserver
         // Forced: coming back to the app is when a cashier expects the
         // morning's offline bills to go, not after a backoff timer.
         ref.read(syncServiceProvider).sync(force: true);
-        ref.read(syncServiceProvider).pullSync();
         // Catch up on anything missed while backgrounded (the websocket may
-        // have dropped): one probe, then only the rows that changed.
-        ref.read(realtimeSyncProvider).refreshAll();
+        // have dropped): one probe for the lists and the 18-table offline
+        // cache, then only the rows that changed. Away < 30 s: nothing.
+        ref.read(realtimeSyncProvider).resume();
       } catch (_) {/* ignore — providers may not be ready before login */}
     }
   }
@@ -368,7 +369,7 @@ class _TenantGateState extends ConsumerState<_TenantGate> {
           if (!mounted) return;
           ref.read(realtimeSyncProvider).start(ctx.tenantId);
           // ignore: unawaited_futures
-          ref.read(syncServiceProvider).pullSync();
+          ref.read(realtimeSyncProvider).syncOfflineCache();
           // ignore: unawaited_futures
           ref.read(syncServiceProvider).sync();
           // Check GitHub Releases for a newer APK and prompt if found.

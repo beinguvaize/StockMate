@@ -35,8 +35,7 @@ import 'package:supabase_flutter/supabase_flutter.dart'
     show PostgrestException;
 
 import 'package:mobile_app/core/database/database.dart';
-import 'package:mobile_app/core/database/sync_service.dart'
-    show productFromServer;
+import 'package:mobile_app/core/database/mirror_tables.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/main.dart' show databaseProvider;
 
@@ -56,15 +55,69 @@ class SyncMeter {
   }
 }
 
-enum DeltaSink { json, products }
+/// Where a mirrored table's rows live locally (mirror_tables.dart).
+class MirrorOps {
+  const MirrorOps(this.table, this.build, {this.localKey = 'id'});
+  final TableInfo Function(AppDatabase db) table;
+  final Insertable Function(Map<String, dynamic> row) build;
+
+  /// The local primary key column: 'id', or 'tenant_id' for the one-row
+  /// business profile.
+  final String localKey;
+
+  Future<void> upsert(AppDatabase db, Map<String, dynamic> row) =>
+      db.into(table(db)).insert(build(row), mode: InsertMode.insertOrReplace);
+
+  Future<void> remove(AppDatabase db, String id, String tenant) async {
+    final t = table(db);
+    await db.customStatement(
+        'DELETE FROM ${t.actualTableName} WHERE $localKey = ?',
+        [localKey == 'tenant_id' ? tenant : id]);
+    db.notifyUpdates({TableUpdate.onTable(t, kind: UpdateKind.delete)});
+  }
+}
 
 /// One synced table: what to select, how the screen orders it, how many it
-/// shows.
+/// shows, and where the rows go.
 class DeltaSpec {
   const DeltaSpec(this.table, this.cols,
-      {this.sortCol, this.limit, this.sink = DeltaSink.json});
+      {String? key,
+      this.sortCol,
+      this.limit,
+      this.mirror,
+      this.hardDelete = false,
+      this.liveGt})
+      : _key = key;
 
+  /// The server table.
   final String table;
+  final String? _key;
+
+  /// The name its watermark and rows are kept under. One server table can be
+  /// synced twice under two keys: a screen's list and the offline cache.
+  String get key => _key ?? table;
+
+  /// null: rows are kept as JSON in sync_rows for a screen's list. Otherwise
+  /// they are written into this Drift table.
+  final MirrorOps? mirror;
+
+  /// The table has no soft delete, so deletions come as tombstones.
+  final bool hardDelete;
+
+  /// A row is held only while this column is above this value
+  /// (product_batches: lots with stock left).
+  final (String, num)? liveGt;
+
+  bool isLive(Map<String, dynamic> row) {
+    if (row['deleted_at'] != null) return false;
+    final g = liveGt;
+    if (g == null) return true;
+    final v = row[g.$1];
+    return (v is num ? v : num.tryParse('$v') ?? 0) > g.$2;
+  }
+
+  /// A capped screen list must not come up short after deletions.
+  bool get refills => mirror == null && limit != null;
 
   /// Only the columns the phone reads, plus updated_at and deleted_at, which
   /// the merge needs. If the server lacks one (dev and production differ),
@@ -77,7 +130,6 @@ class DeltaSpec {
 
   /// The screen shows this many, newest first (the old `.limit()`).
   final int? limit;
-  final DeltaSink sink;
 
   static const sales = DeltaSpec(
     'sales',
@@ -99,7 +151,7 @@ class DeltaSpec {
     'id,tenant_id,name,sku,category,unit,secondary_unit,conversion_factor,'
         'costPrice,sellingPrice,stock,taxRate,cess_rate,hsn_code,image,'
         'lowStockThreshold,product_type,updated_at,deleted_at',
-    sink: DeltaSink.products,
+    mirror: productsMirror,
   );
   static const expenses = DeltaSpec(
     'expenses',
@@ -110,10 +162,18 @@ class DeltaSpec {
     limit: 100,
   );
 
-  static const all = [sales, clients, products, expenses];
-  static DeltaSpec? byName(String t) {
+  /// The screens' lists.
+  static const lists = [sales, clients, products, expenses];
+
+  /// Every key: the lists plus the 18-table offline cache (products is both).
+  static final List<DeltaSpec> all = [
+    ...lists,
+    ...mirrorSpecs.where((m) => !lists.any((l) => l.key == m.key)),
+  ];
+
+  static DeltaSpec? byKey(String k) {
     for (final s in all) {
-      if (s.table == t) return s;
+      if (s.key == k) return s;
     }
     return null;
   }
@@ -206,11 +266,12 @@ class SupabaseDeltaRemote implements DeltaRemote {
   Future<List<Map<String, dynamic>>> full(
           DeltaSpec spec, String tenantId, int from, int to) =>
       _withCols(spec, (cols) {
-        final q = supabase
+        var q = supabase
             .from(spec.table)
             .select(cols)
             .eq('tenant_id', tenantId)
             .isFilter('deleted_at', null);
+        if (spec.liveGt != null) q = q.gt(spec.liveGt!.$1, spec.liveGt!.$2);
         return spec.sortCol != null
             ? q.order(spec.sortCol!, ascending: false).range(from, to)
             : q.order('id', ascending: true).range(from, to);
@@ -338,7 +399,7 @@ class DeltaStore {
         'ORDER BY sort DESC, id DESC${spec.limit != null ? ' LIMIT ${spec.limit}' : ''}',
         variables: [
           Variable.withString(tenant),
-          Variable.withString(spec.table),
+          Variable.withString(spec.key),
           Variable.withInt(mark?.boundary ?? _minSort),
         ]).get();
     return [
@@ -365,25 +426,21 @@ class DeltaStore {
   ///
   /// [snapshot]: these are ALL the live rows (a full reload), so rows held but
   /// absent are gone from the server -- dropped, unless a local write is on
-  /// them.
+  /// them. A capped offline cache (newest 500) keeps its older rows, as the
+  /// old full pull did.
   Future<int> apply(String tenant, DeltaSpec spec, List<Map<String, dynamic>> rows,
       {bool snapshot = false}) async {
     var changed = 0;
+    final m = spec.mirror;
     await db.transaction(() async {
-      final held = <String, (int, bool, bool)>{};
-      for (final r in await db.customSelect(
-          'SELECT id, upd, dirty, live FROM sync_rows WHERE tenant_id = ? AND tbl = ?',
-          variables: [Variable.withString(tenant), Variable.withString(spec.table)]).get()) {
-        held[r.read<String>('id')] =
-            (r.read<int>('upd'), r.read<int>('dirty') == 1, r.read<int>('live') == 1);
-      }
+      final held = await _held(tenant, spec.key);
       final seen = <String>{};
       for (final row in rows) {
         final id = row['id']?.toString();
         if (id == null) continue;
         seen.add(id);
         final upd = serverMicros(row['updated_at']) ?? 0;
-        final live = row['deleted_at'] == null;
+        final live = spec.isLive(row);
         final h = held[id];
         if (!shouldApply(heldUpd: h?.$1, heldDirty: h?.$2 ?? false, heldLive: h?.$3,
             incomingUpd: upd, incomingLive: live)) {
@@ -393,33 +450,63 @@ class DeltaStore {
         await db.customStatement(
             'INSERT OR REPLACE INTO sync_rows (tenant_id, tbl, id, upd, sort, live, dirty, json) '
             'VALUES (?, ?, ?, ?, ?, ?, 0, ?)',
-            [tenant, spec.table, id, upd,
+            [tenant, spec.key, id, upd,
               spec.sortCol == null ? 0 : (serverMicros(row[spec.sortCol]) ?? 0),
               live ? 1 : 0,
-              spec.sink == DeltaSink.json && live ? jsonEncode(row) : null]);
-        if (spec.sink == DeltaSink.products) {
+              m == null && live ? jsonEncode(row) : null]);
+        if (m != null) {
           if (live) {
-            await db.into(db.products).insert(productFromServer(row),
-                mode: InsertMode.insertOrReplace);
+            await m.upsert(db, row);
           } else {
-            await (db.delete(db.products)..where((t) => t.id.equals(id))).go();
+            await m.remove(db, id, tenant);
           }
         }
       }
-      if (snapshot) {
+      if (snapshot && !(m != null && spec.limit != null)) {
         for (final e in held.entries) {
           if (seen.contains(e.key) || e.value.$2) continue;
           if (e.value.$3) changed++;
-          await db.customStatement(
-              'DELETE FROM sync_rows WHERE tenant_id = ? AND tbl = ? AND id = ?',
-              [tenant, spec.table, e.key]);
-          if (spec.sink == DeltaSink.products) {
-            await (db.delete(db.products)..where((t) => t.id.equals(e.key))).go();
-          }
+          await _drop(tenant, spec, e.key);
         }
       }
     });
     return changed;
+  }
+
+  /// Hard deletes, as [id, deleted_at] pairs from the probe. A row is dropped
+  /// only if what the phone holds is older than the delete: one deleted and
+  /// written again under the same id stays.
+  Future<int> applyTombstones(String tenant, DeltaSpec spec, List<dynamic> pairs) async {
+    if (pairs.isEmpty) return 0;
+    var changed = 0;
+    await db.transaction(() async {
+      final held = await _held(tenant, spec.key);
+      for (final p in pairs) {
+        if (p is! List || p.isEmpty) continue;
+        final id = p[0].toString();
+        final at = p.length > 1 ? serverMicros(p[1]) : null;
+        final h = held[id];
+        if (h != null && at != null && h.$1 >= at) continue;
+        if (h == null || h.$3) changed++;
+        await _drop(tenant, spec, id);
+      }
+    });
+    return changed;
+  }
+
+  Future<Map<String, (int, bool, bool)>> _held(String tenant, String key) async => {
+        for (final r in await db.customSelect(
+            'SELECT id, upd, dirty, live FROM sync_rows WHERE tenant_id = ? AND tbl = ?',
+            variables: [Variable.withString(tenant), Variable.withString(key)]).get())
+          r.read<String>('id'):
+              (r.read<int>('upd'), r.read<int>('dirty') == 1, r.read<int>('live') == 1),
+      };
+
+  Future<void> _drop(String tenant, DeltaSpec spec, String id) async {
+    await db.customStatement(
+        'DELETE FROM sync_rows WHERE tenant_id = ? AND tbl = ? AND id = ?',
+        [tenant, spec.key, id]);
+    await spec.mirror?.remove(db, id, tenant);
   }
 }
 
@@ -443,10 +530,24 @@ bool shouldApply({
 // ── the engine ──────────────────────────────────────────────────────────────
 
 class RoundResult {
-  RoundResult({required this.changed, this.signalsChanged = false, this.restored = false});
+  RoundResult(
+      {required this.changed,
+      this.signalsChanged = false,
+      this.restored = false,
+      this.unprobed = const {}});
+
+  /// Keys whose held rows changed.
   final Set<String> changed;
   final bool signalsChanged;
   final bool restored;
+
+  /// Keys the server's probe did not answer (an older probe): the caller
+  /// fetches those the old way. Their watermarks were left alone.
+  final Set<String> unprobed;
+
+  /// The server tables behind [changed].
+  Set<String> get changedTables =>
+      {for (final k in changed) DeltaSpec.byKey(k)?.table ?? k};
 }
 
 class _Pending {
@@ -502,7 +603,7 @@ class DeltaSync {
 
   /// Pull-to-refresh: the next round for these tables reloads in full.
   void requestFull(String tenant, [Iterable<String>? tables]) {
-    for (final t in tables ?? DeltaSpec.all.map((s) => s.table)) {
+    for (final t in tables ?? DeltaSpec.all.map((s) => s.key)) {
       _forceFull.add('$tenant|$t');
     }
   }
@@ -510,17 +611,23 @@ class DeltaSync {
   /// Bring [tables] up to date (null: every table already loaded). Requests
   /// made while a round is waiting to start join it; one made while a round
   /// runs gets the next, so a caller always sees changes made before it asked.
+  ///
+  /// [loaded]: also every table already loaded, besides [tables].
   Future<RoundResult> sync(String tenant,
-      {Set<String>? tables, bool signals = false, Set<String> full = const {}}) {
+      {Set<String>? tables,
+      bool loaded = false,
+      bool signals = false,
+      Set<String> full = const {}}) {
     if (unsupported) {
       return Future.error(const DeltaUnsupported('probe unavailable'));
     }
     final w = _waiting[tenant];
     if (w != null) {
       w.merge(tables, signals, full);
+      if (loaded) w.loadedOnly = true;
       return w.completer.future;
     }
-    final p = _Pending(tables ?? {}, tables == null, signals, full);
+    final p = _Pending(tables ?? {}, tables == null || loaded, signals, full);
     _waiting[tenant] = p;
     _tail = _tail.then((_) async {
       if (identical(_waiting[tenant], p)) _waiting.remove(tenant);
@@ -539,17 +646,18 @@ class DeltaSync {
   /// Sync one table and return what the screen shows. Null when the server
   /// has no probe (caller uses its old full fetch). Throws when offline.
   Future<List<Map<String, dynamic>>?> listOrNull(String tenant, DeltaSpec spec) async {
-    if (!await syncOne(tenant, spec.table)) return null;
-    final m = (await store.marks(tenant))[spec.table];
+    if (!await syncOne(tenant, spec.key)) return null;
+    final m = (await store.marks(tenant))[spec.key];
     return store.read(tenant, spec, m);
   }
 
-  /// False when the server has no probe. Throws when offline.
-  Future<bool> syncOne(String tenant, String table) async {
+  /// False when the server has no probe (or not for this key). Throws when
+  /// offline.
+  Future<bool> syncOne(String tenant, String key) async {
     if (unsupported) return false;
     try {
-      await sync(tenant, tables: {table});
-      return true;
+      final r = await sync(tenant, tables: {key});
+      return !r.unprobed.contains(key);
     } on DeltaUnsupported {
       return false;
     }
@@ -571,11 +679,14 @@ class DeltaSync {
     var marks = await store.marks(tenant);
     final tables = <String>{
       ...req.tables,
-      if (req.loadedOnly) ...marks.keys.where((k) => DeltaSpec.byName(k) != null),
+      if (req.loadedOnly) ...marks.keys.where((k) => DeltaSpec.byKey(k) != null),
     };
     final since = <String, dynamic>{
-      for (final t in tables)
-        if (marks[t]?.since != null) t: microsIso(marks[t]!.since!),
+      for (final k in tables)
+        if (marks[k]?.since != null)
+          k: k == DeltaSpec.byKey(k)!.table
+              ? microsIso(marks[k]!.since!)
+              : {'t': DeltaSpec.byKey(k)!.table, 's': microsIso(marks[k]!.since!)},
       if (req.signals) '_signals': true,
     };
 
@@ -592,17 +703,18 @@ class DeltaSync {
         (probeMark.meta?['restored_at'] as int?) != restoredAt;
     if (restored) {
       // Every list the phone holds reloads in this round, whoever asked.
-      tables.addAll(marks.keys.where((k) => DeltaSpec.byName(k) != null));
+      tables.addAll(marks.keys.where((k) => DeltaSpec.byKey(k) != null));
       await store.forgetTenant(tenant, keepProbe: true);
       marks = await store.marks(tenant);
     }
 
     final changed = <String>{};
-    for (final t in tables) {
-      final spec = DeltaSpec.byName(t)!;
-      final m = marks[t];
-      final wantFull = req.full.contains(t) ||
-          _forceFull.remove('$tenant|$t') ||
+    final unprobed = <String>{};
+    for (final k in tables) {
+      final spec = DeltaSpec.byKey(k)!;
+      final m = marks[k];
+      final wantFull = req.full.contains(k) ||
+          _forceFull.remove('$tenant|$k') ||
           m == null ||
           m.since == null ||
           m.cols != spec.cols ||
@@ -610,21 +722,38 @@ class DeltaSync {
           await _needsRefill(tenant, spec, m);
       if (wantFull) {
         await _fullLoad(tenant, spec, now);
-        changed.add(t);
+        changed.add(k);
         continue;
       }
-      final a = (answers[t] as Map?)?.cast<String, dynamic>() ?? const {};
+      final a = (answers[k] as Map?)?.cast<String, dynamic>();
+      if (a == null) {
+        // An older probe that does not know this table. Never read that as
+        // "nothing changed": the caller fetches it the old way.
+        unprobed.add(k);
+        continue;
+      }
+      if (spec.hardDelete && a['dx'] == true) {
+        // More deletions than the probe lists: reload rather than guess.
+        await _fullLoad(tenant, spec, now);
+        changed.add(k);
+        continue;
+      }
       final c = (a['c'] as num?)?.toInt() ?? 0;
       final serverMax = serverMicros(a['m']);
+      var moved = false;
       if (c > 0) {
-        final (n, localMax) = await store.windowStats(tenant, t, m.since!);
+        final (n, localMax) = await store.windowStats(tenant, k, m.since!);
         if (n != c || localMax != serverMax) {
           final rows = await _pageChanged(tenant, spec, m.since!);
-          if (await store.apply(tenant, spec, rows) > 0) changed.add(t);
+          if (await store.apply(tenant, spec, rows) > 0) moved = true;
         }
       }
+      if (spec.hardDelete && a['d'] is List) {
+        if (await store.applyTombstones(tenant, spec, a['d'] as List) > 0) moved = true;
+      }
+      if (moved) changed.add(k);
       m.since = max(m.since!, now - overlap.inMicroseconds);
-      await store.putMark(tenant, t, m);
+      await store.putMark(tenant, k, m);
     }
 
     // Dashboard-only tables: refetch the figures when (newest, count) moves.
@@ -645,14 +774,18 @@ class DeltaSync {
     });
 
     if (restored) onRestored?.call();
-    return RoundResult(changed: changed, signalsChanged: signalsChanged, restored: restored);
+    return RoundResult(
+        changed: changed,
+        signalsChanged: signalsChanged,
+        restored: restored,
+        unprobed: unprobed);
   }
 
   /// Deletions have eaten into a capped list: the rows just past the cap are
   /// not held, so the list would come up short. Reload it.
   Future<bool> _needsRefill(String tenant, DeltaSpec spec, DeltaMark m) async {
-    if (spec.limit == null || m.boundary == null) return false;
-    final n = await store.liveAbove(tenant, spec.table, m.boundary);
+    if (!spec.refills || m.boundary == null) return false;
+    final n = await store.liveAbove(tenant, spec.key, m.boundary);
     return n < spec.limit! && n < (m.complete0 ?? 0);
   }
 
@@ -672,9 +805,11 @@ class DeltaSync {
     final rows = <Map<String, dynamic>>[];
     int? boundary;
     if (spec.limit != null) {
-      final want = spec.limit! + _capMargin;
+      // A screen list takes a margin past its cap so a few deletions do not
+      // leave it short; the offline cache takes exactly what the old pull did.
+      final want = spec.limit! + (spec.refills ? _capMargin : 0);
       rows.addAll(await remote.full(spec, tenant, 0, want - 1));
-      if (rows.length >= want) {
+      if (spec.refills && rows.length >= want) {
         boundary = serverMicros(rows.last[spec.sortCol]) ?? 0;
       }
     } else {
@@ -687,13 +822,13 @@ class DeltaSync {
     await store.apply(tenant, spec, rows, snapshot: true);
     await store.putMark(
         tenant,
-        spec.table,
+        spec.key,
         DeltaMark(
           since: now - overlap.inMicroseconds,
           lastFull: now,
           cols: spec.cols,
           boundary: boundary,
-          complete0: boundary == null ? null : await store.liveAbove(tenant, spec.table, boundary),
+          complete0: boundary == null ? null : await store.liveAbove(tenant, spec.key, boundary),
         ));
   }
 }
