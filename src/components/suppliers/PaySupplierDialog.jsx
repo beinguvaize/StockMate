@@ -1,11 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Banknote, Landmark, Smartphone, ScrollText, MoreHorizontal } from 'lucide-react';
 import Dialog from '../ui/Dialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import OptionCard from '../ui/OptionCard';
 import { todayISOInAppTZ } from '../../lib/utils';
-import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { payOutcome } from './payOutcome';
+import { newSupplierPaymentId } from '../../lib/bills';
 import { fmtDate } from '../../pages/purchases/lib/register';
 import { Label, Msg, money, rupees } from './parts';
 
@@ -18,6 +19,15 @@ import { Label, Msg, money, rupees } from './parts';
  * advance), and a line is `payPurchase` (settle_purchase_payment). The
  * Cash/Bank posting is done by the database trigger on the payment row; this
  * dialog writes nothing else.
+ *
+ * Retry safety (whole-supplier payment): the dialog makes ONE payment id when it
+ * opens and sends that same id on every press until the payment succeeds or
+ * the dialog closes. The server pays once per id, so pressing Pay again after
+ * a dropped connection cannot pay twice. While the outcome is unconfirmed the
+ * fields are locked, so a retry is the identical payment, never a changed one
+ * that the server would silently treat as already done.
+ * Line payments (payPurchase / settle_purchase_payment) have no such guard yet,
+ * so for them an unconfirmed result offers only the re-check.
  *
  * Nothing here previews how the amount will land on the bills: that needs the
  * server's own allocation, and a browser copy of it could disagree.
@@ -46,6 +56,9 @@ export default function PaySupplierDialog({
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);           // { tone, text }
   const [unconfirmed, setUnconfirmed] = useState(false);
+  // One id per payment attempt: made when the dialog opens, reused on every
+  // retry, dropped when the dialog closes.
+  const attemptId = useRef(null);
 
   useEffect(() => {
     if (!open) return;
@@ -53,6 +66,7 @@ export default function PaySupplierDialog({
     setMethod('CASH'); setRef(''); setNote('');
     setDate(todayISOInAppTZ());
     setBusy(false); setMsg(null); setUnconfirmed(false);
+    attemptId.current = newSupplierPaymentId();
   }, [open, prefill, target?.id]);
 
   const amt = Number(amount);
@@ -71,21 +85,18 @@ export default function PaySupplierDialog({
     try {
       res = target
         ? await payPurchase({ supplierId, purchaseId: target.id, amount: amt, ...common })
-        : await paySupplier({ supplierId, amount: amt, ...common });
+        : await paySupplier({ id: attemptId.current, supplierId, amount: amt, ...common });
     } catch (e) {
       res = { error: e };
     }
     setBusy(false);
     if (res?.error) {
       console.error('[suppliers] payment failed:', res.error);
-      const f = classifyWriteFailure(res.error, { noun: 'payment' });
-      if (f.maySaved) {
-        // The request may have reached the server. Paying again could pay twice.
-        setUnconfirmed(true);
-        setMsg({ tone: 'warn', text: `${f.title}. It may have been saved. Check the ledger before paying again. (${f.detail})` });
-      } else {
-        setMsg({ tone: 'bad', text: `${f.title}: ${f.detail}` });
-      }
+      // Transport failure: may have saved, never "Not saved". Rejection: the
+      // server's own reason, and nothing was written for this id.
+      const o = payOutcome(res.error, { line: !!target });
+      setUnconfirmed(o.unconfirmed);
+      setMsg({ tone: o.tone, text: o.text });
       return;
     }
     onPaid?.({ amount: amt, method, queued: !!res?.queued });
@@ -128,7 +139,7 @@ export default function PaySupplierDialog({
       <div className="relative">
         <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-tight text-[16px] font-semibold text-mute">{cur || '₹'}</span>
         <Input id="pay-amount" type="number" min="0" step="0.01" inputMode="decimal" autoFocus value={amount}
-          onChange={(e) => setAmount(e.target.value)}
+          onChange={(e) => setAmount(e.target.value)} disabled={unconfirmed}
           placeholder={target ? String(Math.round(lineDue)) : owed ? String(Math.round(owed.amount)) : ''}
           className="h-[46px] pl-8 font-tight text-[18px] font-semibold" />
       </div>
@@ -141,7 +152,7 @@ export default function PaySupplierDialog({
       <Label className="mt-3.5">Method</Label>
       <div role="radiogroup" aria-label="Method" className="grid grid-cols-5 gap-2">
         {METHODS.map(([m, label, Icon]) => (
-          <OptionCard key={m} selected={method === m} onClick={() => setMethod(m)} icon={<Icon />} title={label}
+          <OptionCard key={m} selected={method === m} onClick={() => { if (!unconfirmed) setMethod(m); }} icon={<Icon />} title={label}
             className="flex-col justify-center gap-[5px] px-1 py-2.5 text-center [&_b]:text-[12.5px]" />
         ))}
       </div>
@@ -149,15 +160,15 @@ export default function PaySupplierDialog({
       <div className="mt-3.5 grid grid-cols-2 gap-3">
         <div>
           <Label htmlFor="pay-date">Date</Label>
-          <Input id="pay-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          <Input id="pay-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} disabled={unconfirmed} />
         </div>
         <div>
           <Label htmlFor="pay-ref">Reference no.</Label>
-          <Input id="pay-ref" value={ref} onChange={(e) => setRef(e.target.value)} placeholder="UPI or cheque no." />
+          <Input id="pay-ref" value={ref} onChange={(e) => setRef(e.target.value)} placeholder="UPI or cheque no." disabled={unconfirmed} />
         </div>
         <div className="col-span-2">
           <Label htmlFor="pay-note">Note</Label>
-          <Input id="pay-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional" />
+          <Input id="pay-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional" disabled={unconfirmed} />
         </div>
       </div>
 
@@ -166,7 +177,12 @@ export default function PaySupplierDialog({
       <div className="mt-5 flex gap-2">
         <Button variant="secondary" onClick={close} disabled={busy} className="shrink-0 px-[18px]">Cancel</Button>
         {unconfirmed ? (
-          <Button className="flex-1" onClick={recheck} disabled={busy}>{busy ? 'Checking…' : 'Reload and check'}</Button>
+          <>
+            {!target && (
+              <Button variant="secondary" className="shrink-0" onClick={submit} disabled={busy}>Try again</Button>
+            )}
+            <Button className="flex-1" onClick={recheck} disabled={busy}>{busy ? 'Checking…' : 'Reload and check'}</Button>
+          </>
         ) : (
           <Button className="flex-1 tabular-nums" onClick={submit} disabled={busy || !(amt > 0)}>
             {busy ? 'Saving…' : `Pay ${Number.isInteger(amt || 0) ? rupees(amt || 0, cur) : money(amt, cur)}`}
