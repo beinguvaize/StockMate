@@ -5,7 +5,9 @@
  *
  * MOVED, NOT REWRITTEN. Each function below is the expression the builder
  * computed inline before the redesign, lifted out word for word so the page
- * and its tests share one copy. documentTotals.test.js pins the figures for a
+ * and its tests share one copy. One deliberate change since (28 Nov 2026):
+ * a document without GST now takes line discounts off its total, as a GST
+ * document always did (estimateGrandTotal, panelTotal). documentTotals.test.js pins the figures for a
  * few fixed carts; if one of those changes, the money on a saved document
  * changed with it.
  */
@@ -28,13 +30,20 @@ export const documentFinalTotal = (gst, charges, billDiscount) =>
 /** What a sales invoice says was paid now. */
 export const documentPaidNow = (markPaid, finalTotal, received) => (markPaid ? finalTotal : (Number(received) || 0));
 
-/** grand_total of a quotation, proforma or delivery challan (estimates row). */
+/**
+ * grand_total of a quotation, proforma or delivery challan (estimates row).
+ * Without GST the base is gst.taxable: line totals AFTER line discounts, the
+ * same per-line figure a GST document is built on (documentGst runs tax mode
+ * NONE, so no tax is added). It used to be gst.subtotal, the figure BEFORE
+ * line discounts, so a line discount never came off. With no line discount
+ * taxable equals subtotal, so those documents do not move. GST path unchanged.
+ */
 export const estimateGrandTotal = (gstOn, gst, finalTotal, charges, billDiscount) =>
-  (gstOn ? finalTotal : (Number(gst.subtotal) + (Number(charges) || 0) - (Number(billDiscount) || 0)));
+  (gstOn ? finalTotal : (Number(gst.taxable) + (Number(charges) || 0) - (Number(billDiscount) || 0)));
 
-/** The Total the totals panel shows. */
+/** The Total the totals panel shows (same base as estimateGrandTotal without GST). */
 export const panelTotal = (gst, gstOn, charges, billDiscount) => {
-  const base = gstOn ? Number(gst.grandTotal) || 0 : Number(gst.subtotal) || 0;
+  const base = gstOn ? Number(gst.grandTotal) || 0 : Number(gst.taxable) || 0;
   return Math.max(0, base + (Number(charges) || 0) - (Number(billDiscount) || 0));
 };
 
