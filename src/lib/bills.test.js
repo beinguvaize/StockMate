@@ -7,7 +7,7 @@
 // mis-bill rather than surfacing weeks later as a wrong payable.
 
 import { describe, it, expect } from 'vitest';
-import { groupPurchasesIntoBills, filterBills, buildSupplierLedger, dueOf, paidOf, isCreditType } from './bills';
+import { groupPurchasesIntoBills, filterBills, buildSupplierLedger, dueOf, paidOf, isCreditType, paymentRoot, paymentRootResolver, newSupplierPaymentId } from './bills';
 
 const row = (o) => ({
   id: o.id,
@@ -378,5 +378,72 @@ describe('groupPurchasesIntoBills — bill_id is the bill', () => {
     ]);
     // The live HASSAN bill: 3 lines, Rs 35,685.
     expect(bills[0].total).toBeCloseTo(35685, 2);
+  });
+});
+
+describe('newSupplierPaymentId', () => {
+  it('is SUPP- plus base36, upper case', () => {
+    expect(newSupplierPaymentId(1700000000000, () => 0)).toMatch(/^SUPP-[0-9A-Z]+$/);
+  });
+
+  it('is its own root, so delete and the ledger never mistake it for a slice', () => {
+    for (const r of [0, 0.01, 0.5, 0.9999]) {
+      const id = newSupplierPaymentId(1700000000000, () => r);
+      expect(paymentRoot(id)).toBe(id);
+    }
+    // Even a clock that reads all digits in base 36.
+    const id = newSupplierPaymentId(35, () => 0);
+    expect(paymentRoot(id)).toBe(id);
+  });
+
+  it('differs between two attempts in the same millisecond', () => {
+    const seq = [0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9];
+    let i = 0;
+    const rand = () => seq[i++ % seq.length];
+    expect(newSupplierPaymentId(1700000000000, rand)).not.toBe(newSupplierPaymentId(1700000000000, rand));
+  });
+});
+
+describe('paymentRootResolver', () => {
+  const at = '2026-11-01T10:00:00Z';
+  it('keeps two bill payments from one millisecond apart (old SUPP-<ms>-<n> ids)', () => {
+    const rootOf = paymentRootResolver([
+      { id: 'SUPP-T-12', supplier_id: 's', created_at: at },
+      { id: 'SUPP-T-845', supplier_id: 's', created_at: at },
+    ]);
+    expect(rootOf('SUPP-T-12')).toBe('SUPP-T-12');
+    expect(rootOf('SUPP-T-845')).toBe('SUPP-T-845');
+  });
+
+  it('groups slices of one settle call, not a later payment that only looks like one', () => {
+    const rootOf = paymentRootResolver([
+      { id: 'SUPP-H', supplier_id: 's', created_at: at },
+      { id: 'SUPP-H-1', supplier_id: 's', created_at: at },
+      { id: 'SUPP-H-7', supplier_id: 's', created_at: '2026-11-01T10:00:00.123Z' },
+      { id: 'SUPP-H-2', supplier_id: 'other', created_at: at },
+    ]);
+    expect(rootOf('SUPP-H-1')).toBe('SUPP-H');
+    expect(rootOf('SUPP-H-7')).toBe('SUPP-H-7');
+    expect(rootOf('SUPP-H-2')).toBe('SUPP-H-2');
+  });
+
+  it('climbs an advance allocation to its handover', () => {
+    const rootOf = paymentRootResolver([
+      { id: 'SUPP-A', supplier_id: 's', created_at: at },
+      { id: 'SUPP-A-1-APP0', supplier_id: 's', created_at: '2026-11-05T00:00:00Z' },
+    ]);
+    // SUPP-A-1 (the used-up advance) is soft-deleted and not in the list.
+    expect(rootOf('SUPP-A-1-APP0')).toBe('SUPP-A');
+  });
+
+  it('ledger shows two same-millisecond bill payments as two payments', () => {
+    const bills = groupPurchasesIntoBills([
+      { id: 'P1', supplier_id: 's', date: '2026-11-01', created_at: at, payment_type: 'CREDIT', total_amount: 1000, paid_amount: 500 },
+    ]);
+    const rows = buildSupplierLedger({ bills, payments: [
+      { id: 'SUPP-T-12', supplier_id: 's', created_at: at, date: '2026-11-02', amount: 300, purchase_id: 'P1' },
+      { id: 'SUPP-T-845', supplier_id: 's', created_at: '2026-11-02T00:00:00.001Z', date: '2026-11-02', amount: 200, purchase_id: 'P1' },
+    ] });
+    expect(rows.filter(r => r.kind === 'PAY')).toHaveLength(2);
   });
 });

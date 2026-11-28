@@ -28,7 +28,7 @@ serve(async (req) => {
 
     const { data: adminProfile } = await supabaseAdmin
       .from("users")
-      .select("tenant_id, roles")
+      .select("tenant_id, roles, permissions, status, deleted_at")
       .eq("id", caller.id)
       .single();
 
@@ -36,9 +36,40 @@ serve(async (req) => {
 
     const { email, password, name, roles, permissions, tenant_id: requestedTenantId } = await req.json();
 
+    // Who may create a login: the owner, a platform admin, or a login whose
+    // own public.users row switches Users edit on -- the same rule as
+    // public.can_manage_users() and the web (src/lib/userPermissions.js).
+    // This function writes with the service role, so RLS does not stop it;
+    // before this check ANY signed-in member could create a login, even an
+    // owner. Read from public.users, never from user_metadata.
+    const callerRoles: string[] = adminProfile.roles || [];
+    const isGlobalAdmin = callerRoles.includes('GLOBAL_ADMIN');
+    const isOwner = isGlobalAdmin || callerRoles.includes('OWNER');
+    const usersEdit = adminProfile.permissions?.users?.edit === true
+      && !adminProfile.deleted_at
+      && (adminProfile.status ?? 'ACTIVE') === 'ACTIVE';
+    if (!isOwner && !usersEdit) {
+      return new Response(
+        JSON.stringify({ error: "Your login does not have the Users permission. Ask the owner." }),
+        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+    const requestedRoles: string[] = Array.isArray(roles) ? roles : [];
+    if (requestedRoles.includes('GLOBAL_ADMIN') && !isGlobalAdmin) {
+      return new Response(
+        JSON.stringify({ error: "A platform admin is not created from here." }),
+        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+    if (requestedRoles.includes('OWNER') && !isOwner) {
+      return new Response(
+        JSON.stringify({ error: "Only the owner can create another owner." }),
+        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
     // Determine target tenant: Default to caller's tenant, but allow override if GLOBAL_ADMIN
     let targetTenantId = adminProfile.tenant_id;
-    const isGlobalAdmin = (adminProfile.roles || []).includes('GLOBAL_ADMIN');
     
     if (isGlobalAdmin && requestedTenantId) {
       targetTenantId = requestedTenantId;

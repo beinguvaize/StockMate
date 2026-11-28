@@ -1365,6 +1365,30 @@ body {
     background: transparent !important;
   }
 
+  /* A report sheet laid over the page (DailyLedgerDetail renders into
+     body as .print-sheet): print the sheet alone, not the page behind it,
+     and let it run across pages instead of one clipped fixed screen. */
+  body:has(> .print-sheet) > :not(.print-sheet) {
+    display: none !important;
+  }
+  .print-sheet {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    background: #fff !important;
+    animation: none !important;
+  }
+  .print-sheet .print-sheet-scroll {
+    overflow: visible !important;
+    padding: 0 !important;
+  }
+  .print-sheet .print-sheet-scroll > * {
+    margin: 0 !important;
+    max-width: none !important;
+    box-shadow: none !important;
+    animation: none !important;
+  }
+
   /* Page margins */
   @page {
     margin: 14mm 10mm;

@@ -10,6 +10,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { fetchWithCache } from '../lib/offline/hookAdapter';
 import { supabase } from '../lib/supabase';
 import useRefetchOnFocus from './useRefetchOnFocus';
+import { carryAnchor } from '../lib/dayBook';
 
 const ALL_STORES = '00000000-0000-0000-0000-000000000000';
 
@@ -35,30 +36,44 @@ const SEL_SUPPLIERPAY = 'id, tenant_id, deleted_at, date, amount, payment_method
 // select silently matches nothing offline (selectFilterAgreement.test.js).
 const SEL_SALETXN = 'id, tenant_id, date, direction, amount, mode, ref_type, ref_id, note, location_id';
 
-export function useDayBookData(tenantId, selectedDate) {
+export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) {
   const [sales, setSales]                     = useState([]);
   const [expenses, setExpenses]               = useState([]);
-  const [advanceMoves, setAdvanceMoves]       = useState([]);
   const [purchases, setPurchases]             = useState([]);
   const [clientPayments, setClientPayments]   = useState([]);
   const [supplierPayments, setSupplierPayments] = useState([]);
   const [saleReceipts, setSaleReceipts]       = useState([]); // ledger rows for sales, by day received
+  const [advanceMoves, setAdvanceMoves]       = useState([]); // staff advance money (account_transactions)
   const [dayBook, setDayBook]                 = useState([]); // day_book records (for lookups)
+  // Money rows of the days between the drawer's last count and selectedDate,
+  // so a carried opening adds every one of them (not only days with a row).
+  const [gap, setGap]                         = useState({});
   const [loading, setLoading]                 = useState(false);
   const fetchRef = useRef(null);
   const firstLoad = useRef(true);
 
-  // day_book records — small table, fetched in full for opening/closing lookups.
+  // day_book records — one row per day per store, fetched in FULL: History's
+  // "All-Time" figures and the carried opening's anchor both need every row.
+  // It used to stop at 90 rows, so "All-Time" meant the last 90 records.
+  // Paged because PostgREST caps a single response.
   const fetchDayBookRecords = useCallback(async () => {
-    if (!tenantId) return;
+    if (!tenantId) return [];
     // day_book has a deleted_at and neither read honoured it, so a deleted day
     // stayed in the ledger and went on supplying its opening balance — the
     // delete looked like it worked and changed nothing.
-    const { data } = await supabase
-      .from('day_book').select('*').eq('tenant_id', tenantId)
-      .is('deleted_at', null)
-      .order('date', { ascending: false }).limit(90);
-    setDayBook(data || []);
+    const PAGE = 1000;
+    const all = [];
+    for (let from = 0; ; from += PAGE) {
+      const { data, error } = await supabase
+        .from('day_book').select('*').eq('tenant_id', tenantId)
+        .is('deleted_at', null)
+        .order('date', { ascending: false }).range(from, from + PAGE - 1);
+      if (error) { console.error('[daybook] day_book read failed', error); break; }
+      all.push(...(data || []));
+      if (!data || data.length < PAGE) break;
+    }
+    setDayBook(all);
+    return all;
   }, [tenantId]);
 
   const fetchDay = useCallback(async () => {
@@ -77,43 +92,66 @@ export function useDayBookData(tenantId, selectedDate) {
       // undefined, every row was discarded, and the DayBook showed "no
       // transactions" on days that had them -- 7 Aug had 2 sales and 3 supplier
       // payments and rendered empty. Guarded by a test.
-      const forDay = (rows) => (rows || []).filter(r =>
-        r && r.tenant_id === tenantId
-          && String(r.date || '').slice(0, 10) === selectedDate
-          && !r.deleted_at);
+      const keep = (test) => (rows) => (rows || []).filter(r =>
+        r && r.tenant_id === tenantId && test(String(r.date || '').slice(0, 10)) && !r.deleted_at);
+      // account_transactions has no deleted_at (selectFilterAgreement.test.js).
+      const keepTxn = (test) => (rows) => (rows || []).filter(r => r && test(String(r.date || '').slice(0, 10)));
 
-      const [sRes, eRes, pRes, cpRes, spRes, stRes] = await Promise.all([
-        fetchWithCache('sales', () => supabase.from('sales').select(SEL_SALES).is('deleted_at', null).eq('tenant_id', tenantId).eq('date', selectedDate)),
-        fetchWithCache('expenses', () => supabase.from('expenses').select(SEL_EXPENSE).is('deleted_at', null).eq('tenant_id', tenantId).eq('date', selectedDate)),
-        fetchWithCache('purchases', () => supabase.from('purchases').select(SEL_PURCHASE).is('deleted_at', null).eq('tenant_id', tenantId).eq('date', selectedDate)),
-        fetchWithCache('client_payments', () => supabase.from('client_payments').select(SEL_CLIENTPAY).is('deleted_at', null).eq('tenant_id', tenantId).eq('date', selectedDate)),
-        fetchWithCache('supplier_payments', () => supabase.from('supplier_payments').select(SEL_SUPPLIERPAY).eq('tenant_id', tenantId).eq('date', selectedDate).is('deleted_at', null)),
-        fetchWithCache('account_transactions', () => supabase.from('account_transactions').select(SEL_SALETXN).eq('tenant_id', tenantId).eq('date', selectedDate).eq('ref_type', 'SALE')),
+      // One read of every money table for the dates `on` picks: `q` narrows
+      // the server query, `test` the same range again over cached rows.
+      const readRows = async (q, test) => {
+        const [sRes, eRes, pRes, cpRes, spRes, stRes, advRes] = await Promise.all([
+          fetchWithCache('sales', () => q(supabase.from('sales').select(SEL_SALES).is('deleted_at', null).eq('tenant_id', tenantId))),
+          fetchWithCache('expenses', () => q(supabase.from('expenses').select(SEL_EXPENSE).is('deleted_at', null).eq('tenant_id', tenantId))),
+          fetchWithCache('purchases', () => q(supabase.from('purchases').select(SEL_PURCHASE).is('deleted_at', null).eq('tenant_id', tenantId))),
+          fetchWithCache('client_payments', () => q(supabase.from('client_payments').select(SEL_CLIENTPAY).is('deleted_at', null).eq('tenant_id', tenantId))),
+          fetchWithCache('supplier_payments', () => q(supabase.from('supplier_payments').select(SEL_SUPPLIERPAY).eq('tenant_id', tenantId).is('deleted_at', null))),
+          fetchWithCache('account_transactions', () => q(supabase.from('account_transactions').select(SEL_SALETXN).eq('tenant_id', tenantId).eq('ref_type', 'SALE'))),
+          // Staff advances given (OUT) and paid back (IN): money moves with no
+          // expense row. Read directly: the cache adapter keys by table and
+          // already holds the SALE rows above. A shop without advances has none.
+          q(supabase.from('account_transactions').select(SEL_SALETXN).eq('tenant_id', tenantId).eq('ref_type', 'STAFF_ADVANCE'))
+            .then((r) => { if (r.error) console.error('useDayBookData: staff advances not read:', r.error); return r; },
+              (err) => { console.error('useDayBookData: staff advances not read:', err); return { data: [] }; }),
+        ]);
+        const k = keep(test);
+        return {
+          sales: k(sRes.data), expenses: k(eRes.data), purchases: k(pRes.data),
+          clientPayments: k(cpRes.data), supplierPayments: k(spRes.data),
+          saleReceipts: keepTxn(test)(stRes.data).filter(r => r.tenant_id === tenantId && r.ref_type === 'SALE'),
+          advanceMoves: keepTxn(test)(advRes?.data).filter(r => r.tenant_id === tenantId && r.ref_type === 'STAFF_ADVANCE'),
+        };
+      };
+
+      const books = await fetchDayBookRecords();
+      const drawer = (books || []).filter(d => (d.location_id || ALL_STORES) === (locationId || ALL_STORES));
+      const anchor = carryAnchor(selectedDate, drawer);
+      const from = anchor ? String(anchor.date).slice(0, 10) : null;
+
+      const [day, between] = await Promise.all([
+        readRows((b) => b.eq('date', selectedDate), (d) => d === selectedDate),
+        from
+          ? readRows((b) => b.gt('date', from).lt('date', selectedDate), (d) => d > from && d < selectedDate)
+          : Promise.resolve({}),
       ]);
-      // Staff advances given (OUT) and paid back (IN) are money moves with no
-      // expense row. A shop without advances simply has none. Read on its own:
-      // the cache adapter keys by table and already holds the SALE rows above.
-      const advRes = await supabase.from('account_transactions').select(SEL_SALETXN)
-        .eq('tenant_id', tenantId).eq('date', selectedDate).eq('ref_type', 'STAFF_ADVANCE');
-      if (advRes.error) console.error('useDayBookData: staff advances not read:', advRes.error);
-      setAdvanceMoves((advRes.data || []).filter(r => r.date === selectedDate));
-      setSales(forDay(sRes.data));
-      setExpenses(forDay(eRes.data));
-      setPurchases(forDay(pRes.data));
-      setClientPayments(forDay(cpRes.data));
-      setSupplierPayments(forDay(spRes.data));
-      setSaleReceipts((stRes.data || []).filter(r => r.date === selectedDate));
-      await fetchDayBookRecords();
+      setSales(day.sales);
+      setExpenses(day.expenses);
+      setPurchases(day.purchases);
+      setClientPayments(day.clientPayments);
+      setSupplierPayments(day.supplierPayments);
+      setSaleReceipts(day.saleReceipts);
+      setAdvanceMoves(day.advanceMoves);
+      setGap(between);
     } catch (err) {
       console.error('useDayBookData error:', err);
     } finally {
       setLoading(false);
       firstLoad.current = false;
     }
-  }, [tenantId, selectedDate, fetchDayBookRecords]);
+  }, [tenantId, selectedDate, locationId, fetchDayBookRecords]);
 
   fetchRef.current = fetchDay;
-  useEffect(() => { fetchRef.current?.(); }, [tenantId, selectedDate]);
+  useEffect(() => { fetchRef.current?.(); }, [tenantId, selectedDate, locationId]);
   useRefetchOnFocus(fetchDay);
 
   const getDayBookForDate = (date, locationId = ALL_STORES) =>
@@ -143,7 +181,7 @@ export function useDayBookData(tenantId, selectedDate) {
   };
 
   return {
-    sales, expenses, purchases, clientPayments, supplierPayments, saleReceipts, advanceMoves, dayBook,
+    sales, expenses, purchases, clientPayments, supplierPayments, saleReceipts, advanceMoves, dayBook, gap,
     loading,
     refetch: fetchDay,
     updateDayBook, getDayBookForDate, getPrevDayBook,

@@ -3,6 +3,8 @@ import { supabase } from '../lib/supabase';
 import { normalizeNumericRows } from '../lib/numeric';
 import { isElectron, fetchWithCache } from '../lib/offline/hookAdapter';
 import { restRpc } from '../lib/supabase';
+import { vanSaleParams } from '../lib/vanSale';
+import { moveVanStock } from '../lib/vanStockMove';
 import { useAuth } from '../context/AuthContext';
 import { realtimeEnabled } from '../lib/realtime';
 import useRefetchOnFocus from './useRefetchOnFocus';
@@ -276,32 +278,19 @@ export const useOperations = (tenantId) => {
   // batches and write the movement log itself -- which is why the separate
   // adjust_inventory_atomic loop is gone rather than kept alongside: it would
   // have deducted the same units a second time.
-  const recordVanSale = async (routeId, vehicleLocId, { clientName, items, totalAmount, paymentMethod, vehicleId }) => {
+  const recordVanSale = async (routeId, vehicleLocId, { clientId, items, totalAmount, paymentMethod }) => {
     if (!currentUser?.id) return { success: false, error: new Error('recordVanSale: not authenticated') };
     const today = new Date().toISOString().split('T')[0];
-    const saleId = crypto.randomUUID();
 
-    const { error: rpcError } = await restRpc('process_sale', {
-      p_id: saleId,
-      p_shop_id: null,
-      // `id` is the key every server-side reader uses. `rate` matches the POS
-      // so reports aggregate the two kinds of sale together.
-      p_items: (items || []).map(i => ({
-        id: i.productId,
-        name: i.productName,
-        quantity: i.quantity,
-        rate: i.sellingPrice,
-      })),
-      p_total_amount: totalAmount,
-      p_payment_method: paymentMethod || 'CASH',
-      p_payment_status: 'PAID',
-      p_date: today,
-      p_user_id: currentUser.id,
-      p_tenant_id: tenantId || null,
-      p_location_id: vehicleLocId || null,
-      p_route_id: routeId || null,
-      p_source_app: 'WEB',
+    // The chosen client and, for CREDIT, PENDING with nothing paid -- the same
+    // values the phone's van sale sends. See lib/vanSale.js.
+    const built = vanSaleParams({
+      saleId: crypto.randomUUID(), clientId, items, totalAmount, paymentMethod,
+      date: today, userId: currentUser.id, tenantId, vehicleLocId, routeId,
     });
+    if (built.error) return { success: false, error: built.error };
+
+    const { error: rpcError } = await restRpc('process_sale', built.params);
     if (rpcError) {
       console.error('recordVanSale process_sale error:', rpcError);
       return { success: false, error: rpcError };
@@ -310,6 +299,13 @@ export const useOperations = (tenantId) => {
     await fetchOperationsData();
     return { success: true, error: null };
   };
+
+  // Moves each line with transfer_inventory_atomic, or, on a database that
+  // does not have it yet, the old adjust_inventory_atomic pair (vanStockMove).
+  const moveStock = (items, fromLocId, toLocId, note, reasons) =>
+    moveVanStock((name, params) => supabase.rpc(name, params), {
+      items, fromLocId, toLocId, tenantId, userId: currentUser?.id || null, note, reasons,
+    });
 
   // ── Load Van (Warehouse → Vehicle inventory transfer) ─────────────────
   // items: [{ productId, quantity }]
@@ -347,47 +343,16 @@ export const useOperations = (tenantId) => {
     const warehouseLocId = whRows?.[0]?.id;
     if (!warehouseLocId) return { success: false, transferred: 0, errors: ['No warehouse location found'] };
 
-    // 3. Transfer each product: deduct warehouse + add vehicle
-    let transferred = 0;
-    const errors = [];
-
-    for (const { productId, quantity } of items) {
-      if (!quantity || quantity <= 0) continue;
-
-      // Deduct from warehouse
-      const { error: deductErr } = await supabase.rpc('adjust_inventory_atomic', {
-        p_product_id:  productId,
-        p_location_id: warehouseLocId,
-        p_amount:       -quantity,
-        p_reason:      `Van load to vehicle ${vehicleId}`,
-        p_tenant_id:   tenantId,
-      });
-      if (deductErr) { errors.push(`Deduct error (${productId}): ${deductErr.message}`); continue; }
-
-      // Add to vehicle
-      const { error: addErr } = await supabase.rpc('adjust_inventory_atomic', {
-        p_product_id:  productId,
-        p_location_id: vehicleLocId,
-        p_amount:       +quantity,
-        p_reason:      `Van load from warehouse`,
-        p_tenant_id:   tenantId,
-      });
-      if (addErr) {
-        // Rollback deduct
-        await supabase.rpc('adjust_inventory_atomic', {
-          p_product_id:  productId,
-          p_location_id: warehouseLocId,
-          p_amount:       +quantity,
-          p_reason:      'Rollback failed van load',
-          p_tenant_id:   tenantId,
-        });
-        errors.push(`Add error (${productId}): ${addErr.message}`);
-        continue;
-      }
-
-      transferred++;
-    }
-
+    // 3. One server call per product: transfer_inventory_atomic takes it out
+    //    of the warehouse and puts it on the van in a single transaction,
+    //    locks the source row, and refuses (TRANSFER_SHORT) instead of
+    //    clamping the warehouse at zero. It replaces two browser-side
+    //    adjust_inventory_atomic calls whose "rollback" was itself an
+    //    unchecked third write. Errors keep the 'Deduct error (<id>): …'
+    //    shape that vehiclesView.transferOutcome reads per line.
+    const { transferred, errors } = await moveStock(items, warehouseLocId, vehicleLocId, `Van load to vehicle ${vehicleId}`, {
+      out: `Van load to vehicle ${vehicleId}`, in: 'Van load from warehouse', rollback: 'Rollback failed van load',
+    });
     await fetchOperationsData();
     return { success: errors.length === 0, transferred, errors };
   };
@@ -416,42 +381,10 @@ export const useOperations = (tenantId) => {
     const warehouseLocId = whRows?.[0]?.id;
     if (!warehouseLocId) return { success: false, transferred: 0, errors: ['No warehouse location found'] };
 
-    // 3. Transfer each product: deduct vehicle + add warehouse
-    let transferred = 0;
-    const errors = [];
-    for (const { productId, quantity } of items) {
-      if (!quantity || quantity <= 0) continue;
-
-      const { error: deductErr } = await supabase.rpc('adjust_inventory_atomic', {
-        p_product_id:  productId,
-        p_location_id: vehicleLocId,
-        p_amount:      -quantity,
-        p_reason:      `Van unload to warehouse`,
-        p_tenant_id:   tenantId,
-      });
-      if (deductErr) { errors.push(`Deduct error (${productId}): ${deductErr.message}`); continue; }
-
-      const { error: addErr } = await supabase.rpc('adjust_inventory_atomic', {
-        p_product_id:  productId,
-        p_location_id: warehouseLocId,
-        p_amount:      +quantity,
-        p_reason:      `Van unload from vehicle ${vehicleId}`,
-        p_tenant_id:   tenantId,
-      });
-      if (addErr) {
-        await supabase.rpc('adjust_inventory_atomic', {
-          p_product_id:  productId,
-          p_location_id: vehicleLocId,
-          p_amount:      +quantity,
-          p_reason:      'Rollback failed van unload',
-          p_tenant_id:   tenantId,
-        });
-        errors.push(`Add error (${productId}): ${addErr.message}`);
-        continue;
-      }
-      transferred++;
-    }
-
+    // 3. One atomic server transfer per product (see loadVan).
+    const { transferred, errors } = await moveStock(items, vehicleLocId, warehouseLocId, `Van unload from vehicle ${vehicleId}`, {
+      out: 'Van unload to warehouse', in: `Van unload from vehicle ${vehicleId}`, rollback: 'Rollback failed van unload',
+    });
     await fetchOperationsData();
     return { success: errors.length === 0, transferred, errors };
   };
