@@ -127,7 +127,7 @@ export const addressFooterWords = ({ nErr = 0, failure = null } = {}) => {
   if (nErr) return `Fix the ${nErr === 1 ? 'marked field' : `${nErr} marked fields`} to save.`;
   if (failure?.kind === 'UNCONFIRMED') return 'Could not confirm the save. Check again';
   if (failure) return 'Not saved. Reason shown above.';
-  return 'Only the address is saved here. Bills already made keep the old one.';
+  return 'Only the address is saved here. New bills and reprints show this address.';
 };
 
 /**

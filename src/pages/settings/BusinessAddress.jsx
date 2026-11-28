@@ -161,7 +161,7 @@ export default function BusinessDetailsCard({ children, startEditing = false }) 
       <Button onClick={save} disabled={busy}>{busy ? 'Saving…' : (refused || failure?.kind === 'NOT_HELD') ? 'Try again' : 'Save address'}</Button>
     </>
   ) : saved ? (
-    <span className="mr-auto text-[12.5px] font-semibold text-[#12803b]" role="status">Address saved. New bills and invoices print it.</span>
+    <span className="mr-auto text-[12.5px] font-semibold text-[#12803b]" role="status">Address saved. New bills and reprints show this address.</span>
   ) : null;
   const card = (row) => (
     <SCard title="Business details" sub="Printed on every bill and invoice." footer={footer} testId="business-details">

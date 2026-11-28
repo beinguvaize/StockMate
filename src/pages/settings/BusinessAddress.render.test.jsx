@@ -99,6 +99,6 @@ describe('what the footer says (address-04)', () => {
     expect(dropped.kind).toBe('UNCONFIRMED');
     expect(w({ failure: { kind: dropped.kind } })).toBe('Could not confirm the save. Check again');
     expect(w({ failure: { kind: dropped.kind } })).not.toMatch(/Not saved/);
-    expect(w({})).toBe('Only the address is saved here. Bills already made keep the old one.');
+    expect(w({})).toBe('Only the address is saved here. New bills and reprints show this address.');
   });
 });
