@@ -58,11 +58,15 @@ class DayBookEntry {
   final DateTime createdAt;
   double runningBalance;
 
+  /// Listed, but no money left or came into the drawer: an ADVANCE or
+  /// ADJUSTMENT expense, or a staff advance moved through a bank or UPI.
+  final bool noCash;
+
   DayBookEntry({
     required this.id, required this.type, required this.category,
     required this.title, this.note, required this.method,
     required this.methodLabel, required this.amount,
-    required this.createdAt, this.runningBalance = 0,
+    required this.createdAt, this.runningBalance = 0, this.noCash = false,
   });
 }
 
@@ -77,6 +81,17 @@ class DayBookLedger {
   final double cashIn;
   final double bankIn;
   final double totalExpenses;
+
+  /// Expenses that moved money: [totalExpenses] less the ADVANCE / ADJUSTMENT
+  /// ones. This is the expense part of [cashOut].
+  final double moneyExpenses;
+
+  /// ADVANCE / ADJUSTMENT expenses: in [totalExpenses], not in [cashOut].
+  final double nonCashExpenses;
+
+  /// Staff advances in cash: paid back into the drawer, given out of it.
+  final double advanceCashIn;
+  final double advanceCashOut;
   final double cashPurchPaid;
   final double bankPurchPaid;
   final double totalPurchPaid;
@@ -108,7 +123,8 @@ class DayBookLedger {
     this.cashSales = 0, this.bankSales = 0, this.creditSales = 0,
     this.cashCollect = 0, this.bankCollect = 0,
     this.cashIn = 0, this.bankIn = 0,
-    this.totalExpenses = 0, this.cashPurchPaid = 0, this.bankPurchPaid = 0,
+    this.totalExpenses = 0, this.moneyExpenses = 0, this.nonCashExpenses = 0,
+    this.advanceCashIn = 0, this.advanceCashOut = 0, this.cashPurchPaid = 0, this.bankPurchPaid = 0,
     this.totalPurchPaid = 0, this.cashOut = 0,
     required this.closingBal,
     required this.isLocked,

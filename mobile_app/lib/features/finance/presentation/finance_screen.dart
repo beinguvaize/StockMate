@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/utils/money.dart';
+import 'package:mobile_app/core/utils/non_cash_expenses.dart';
 import 'package:mobile_app/features/finance/data/models/expense.dart';
 import 'package:mobile_app/features/finance/presentation/add_expense_screen.dart';
 import 'package:mobile_app/features/finance/presentation/providers/finance_provider.dart';
@@ -196,6 +197,7 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
     final note = (e.note ?? '').trim();
     final category = e.category ?? 'Uncategorized';
     final method = expenseMethodLabel(e.paymentMethod);
+    final locked = lockedExpenseLabel(method: e.paymentMethod, id: e.id);
     return Semantics(
       button: true,
       label:
@@ -230,6 +232,7 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
                     Text(
                         [
                           if (note.isNotEmpty) category,
+                          if (locked != null) '$locked · no money moved',
                           if (method.isNotEmpty) method,
                           if (e.claimableItc > 0)
                             'ITC ${Money.inr(e.claimableItc)}',
@@ -256,6 +259,10 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
     final note = (expense.note ?? '').trim();
     final category = expense.category ?? 'Uncategorized';
     final method = expenseMethodLabel(expense.paymentMethod);
+    // Written by the server for a staff advance or a stock write-off: it
+    // moved no money and is changed only where it came from.
+    final locked =
+        lockedExpenseLabel(method: expense.paymentMethod, id: expense.id);
 
     Widget row(String label, String value) => Container(
           padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 10),
@@ -315,7 +322,15 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
           if (expense.claimableItc > 0)
             row('GST claimed (ITC)', Money.inr(expense.claimableItc)),
           if (expense.excludeFromPl) row('Counts in profit', 'No'),
+          if (locked != null) row('Money moved', 'None'),
           const SizedBox(height: 14),
+          if (locked != null)
+            Text(
+                '$locked. This entry is kept by '
+                '${locked == 'Stock write-off' ? 'the stock write-off' : 'Payroll'}'
+                ' and cannot be edited or deleted here.',
+                style: Bl.inter(12.5, c: _grey, h: 1.4))
+          else
           Row(
             children: [
               Semantics(

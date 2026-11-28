@@ -498,6 +498,8 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
           children: [
             _kv('Cash sales', Money.inr(ledger.cashSales)),
             _kv('Cash collections', Money.inr(ledger.cashCollect)),
+            if (ledger.advanceCashIn > 0)
+              _kv('Staff advances paid back', Money.inr(ledger.advanceCashIn)),
             _kv('Bank / UPI sales · not in the drawer',
                 Money.inr(ledger.bankSales),
                 muted: true),
@@ -515,7 +517,13 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
         padding: const EdgeInsets.symmetric(horizontal: 18),
         child: Column(
           children: [
-            _kv('Expenses', Money.inr(ledger.totalExpenses)),
+            _kv('Expenses', Money.inr(ledger.moneyExpenses)),
+            if (ledger.advanceCashOut > 0)
+              _kv('Staff advances given', Money.inr(ledger.advanceCashOut)),
+            if (ledger.nonCashExpenses > 0)
+              _kv('Advance and write-off expenses · no money moved',
+                  Money.inr(ledger.nonCashExpenses),
+                  muted: true),
             _kv('Cash purchases', Money.inr(ledger.cashPurchPaid)),
             _kv('Bank purchases · not from the drawer',
                 Money.inr(ledger.bankPurchPaid),
@@ -692,7 +700,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
   Widget _entryRow(DayBookEntry e) {
     final credit = e.type == EntryType.creditSale;
     final income = e.type == EntryType.income;
-    final color = credit
+    final color = credit || e.noCash
         ? Bl.body
         : income
             ? _greenDeep
