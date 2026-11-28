@@ -44,7 +44,7 @@ const Inventory = () => {
     inventoryLocations,
     loading,
     refetch,
-    addProduct,
+    addProductWithOpeningStock,
     updateProduct,
     deleteProduct,
     adjustStock,
@@ -160,7 +160,9 @@ const Inventory = () => {
       const { error } = await updateProduct(form.product.id, data);
       return { error };
     }
-    const { error } = await addProduct(data);
+    // Create goes through bulk_add_products when this database has it, so the
+    // opening stock is a real balance + cost batch (useInventory).
+    const { error } = await addProductWithOpeningStock(data);
     return { error };
   };
 

@@ -120,3 +120,38 @@ export function recheckStatuses(sent, found, notes = {}) {
   for (const { r, id } of sent) out[r] = found.has(id) ? { state: 'saved', note: notes[r] } : null;
   return out;
 }
+
+/**
+ * The single "Add item" form through bulk_add_products (one row), so its
+ * opening stock goes in through adjust_inventory_atomic (balance row, cost
+ * batch, recompute_product_cost) instead of products.stock from the browser.
+ *
+ * Returns { rpcRow, rest } or null. rpcRow is what bulk_add_products creates
+ * the product from; rest is every other column the form saves, written by an
+ * update straight after (never stock or costPrice: the database owns both).
+ * null = the row is outside bulk_add_products' rules although single create
+ * accepts it (no cost price on a service, no selling price on a RAW item, a
+ * fractional figure the function would refuse...): the caller keeps the old
+ * insert for it, so nothing that saves today stops saving.
+ */
+export function singleAddSplit(row) {
+  if (!row || typeof row !== 'object') return null;
+  const name = String(row.name ?? '').trim();
+  const sell = Number(row.sellingPrice);
+  const cost = Number(row.costPrice);
+  const stock = Number(row.stock ?? 0);
+  const tax = Number(row.taxRate ?? 0);
+  if (!row.id || !name) return null;
+  if (!(Number.isFinite(sell) && sell > 0) || !(Number.isFinite(cost) && cost > 0)) return null;
+  if (!Number.isFinite(stock) || stock < 0) return null;
+  if (!Number.isFinite(tax) || tax < 0 || tax > 100) return null;
+  const rpcRow = {
+    id: row.id, name, category: row.category ?? null,
+    sellingPrice: sell, costPrice: cost, stock, taxRate: tax,
+    unit: row.unit ?? null, hsn_code: row.hsn_code ?? null, barcode: row.barcode ?? null,
+  };
+  const {
+    id: _id, tenant_id: _t, created_at: _c, updated_at: _u, stock: _s, costPrice: _cp, ...rest
+  } = row;
+  return { rpcRow, rest };
+}

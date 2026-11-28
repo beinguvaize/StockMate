@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { maskGstin, plainLabel, rowErrors, rowOutcome, summarize, needsLook, isLocked, isMissingRpc, rpcRowStatuses, recheckStatuses } from './bulkRows';
+import { maskGstin, plainLabel, rowErrors, rowOutcome, summarize, needsLook, isLocked, isMissingRpc, rpcRowStatuses, recheckStatuses, singleAddSplit } from './bulkRows';
 import { defaultMapping, applyMapping, mappingProblems } from './importMapping';
 import { isTransportFailure } from './writeOutcome';
 
@@ -121,5 +121,30 @@ describe('import column matching', () => {
   it('names required fields left without a column', () => {
     expect(mappingProblems({ 'Item Name': 'name', 'Sale Price': '' }, cols)).toEqual(['Selling Price']);
     expect(mappingProblems({ 'Item Name': 'name', 'Sale Price': 'sellingPrice' }, cols)).toEqual([]);
+  });
+});
+
+describe('singleAddSplit (the single Add item form through bulk_add_products)', () => {
+  const row = {
+    id: 'PROD-1', tenant_id: 't1', name: ' Rice 5kg ', category: 'Grocery', sellingPrice: 320, costPrice: 280,
+    stock: 12, taxRate: 5, unit: 'bag', hsn_code: '1006', barcode: '890', lowStockThreshold: 10,
+    product_type: 'STANDARD', wholesale_price: 300,
+  };
+  it('sends the opening figures to the function and every other column to the update', () => {
+    const s = singleAddSplit(row);
+    expect(s.rpcRow).toEqual({ id: 'PROD-1', name: 'Rice 5kg', category: 'Grocery', sellingPrice: 320, costPrice: 280, stock: 12, taxRate: 5, unit: 'bag', hsn_code: '1006', barcode: '890' });
+    expect(s.rest).toMatchObject({ name: ' Rice 5kg ', lowStockThreshold: 10, product_type: 'STANDARD', wholesale_price: 300 });
+    for (const k of ['id', 'tenant_id', 'stock', 'costPrice']) expect(s.rest).not.toHaveProperty(k);
+  });
+  it('leaves rows the function would refuse to the old insert', () => {
+    expect(singleAddSplit({ ...row, costPrice: 0, stock: 0 })).toBeNull();      // a service
+    expect(singleAddSplit({ ...row, sellingPrice: 0 })).toBeNull();             // a RAW item
+    expect(singleAddSplit({ ...row, name: '  ' })).toBeNull();
+    expect(singleAddSplit({ ...row, stock: -1 })).toBeNull();
+    expect(singleAddSplit({ ...row, taxRate: 101 })).toBeNull();
+    expect(singleAddSplit({ ...row, id: undefined })).toBeNull();
+  });
+  it('no opening stock still goes through the function (it writes the balance row)', () => {
+    expect(singleAddSplit({ ...row, stock: 0 }).rpcRow.stock).toBe(0);
   });
 });
