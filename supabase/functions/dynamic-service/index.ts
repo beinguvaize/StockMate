@@ -18,13 +18,17 @@ serve(async (req) => {
       { auth: { persistSession: false } }
     );
 
-    // Get the caller's profile to find their tenant_id
-    const authHeader = req.headers.get("Authorization")!;
-    const { data: { user: caller }, error: callerError } = await supabaseAdmin.auth.getUser(
-      authHeader.replace("Bearer ", "")
+    // No usable token (missing header, or the bare anon key) -> 401, never a
+    // service-role write.
+    const token = (req.headers.get("Authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
+    const unauthorized = () => new Response(
+      JSON.stringify({ error: "Unauthorized" }),
+      { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
+    if (!token) return unauthorized();
+    const { data: { user: caller }, error: callerError } = await supabaseAdmin.auth.getUser(token);
 
-    if (callerError || !caller) throw new Error("Unauthorized");
+    if (callerError || !caller) return unauthorized();
 
     const { data: adminProfile } = await supabaseAdmin
       .from("users")
@@ -32,7 +36,22 @@ serve(async (req) => {
       .eq("id", caller.id)
       .single();
 
-    if (!adminProfile?.tenant_id) throw new Error("Admin must belong to a tenant");
+    // Production v14 fell back to the REQUESTED tenant_id when the caller had
+    // no public.users row or no tenant, so any auth user could write a login
+    // (any roles) into any shop. No row, or no tenant, is refused here; only
+    // a platform admin may name a tenant.
+    if (!adminProfile) {
+      return new Response(
+        JSON.stringify({ error: "Your login has no profile in this shop." }),
+        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+    if (!adminProfile.tenant_id && !(adminProfile.roles || []).includes('GLOBAL_ADMIN')) {
+      return new Response(
+        JSON.stringify({ error: "Your login does not belong to a shop." }),
+        { status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
 
     const { email, password, name, roles, permissions, tenant_id: requestedTenantId } = await req.json();
 
@@ -74,6 +93,12 @@ serve(async (req) => {
     if (isGlobalAdmin && requestedTenantId) {
       targetTenantId = requestedTenantId;
     }
+    if (!targetTenantId) {
+      return new Response(
+        JSON.stringify({ error: "Cannot determine target tenant." }),
+        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
 
     if (!email || !password || !name) {
       return new Response(
@@ -99,17 +124,8 @@ serve(async (req) => {
 
     const userId = authData.user.id;
 
-    // Step 2: Create profile in public.profiles (source of truth for RLS)
-    await supabaseAdmin.from("profiles").upsert({
-      id: userId,
-      email,
-      name,
-      roles: roles || ["STAFF"],
-      status: "ACTIVE",
-      tenant_id: targetTenantId
-    });
-
-    // Step 3: Upsert into legacy public.users (for frontend compatibility)
+    // Step 2: Upsert into public.users. (Production v14 writes only this
+    // table; the old public.profiles write is not part of the live function.)
     const { error: profileError } = await supabaseAdmin.from("users").upsert({
       id: userId,
       email,
@@ -118,7 +134,7 @@ serve(async (req) => {
       permissions: permissions || {},
       status: "ACTIVE",
       tenant_id: targetTenantId
-    });
+    }, { onConflict: "id" });
 
     if (profileError) {
       console.error("Profile save error:", profileError);
