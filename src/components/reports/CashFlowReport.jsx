@@ -9,6 +9,7 @@ import {
   Building2, Droplets, TrendingUp, Calendar
 } from 'lucide-react';
 import { formatINR, round2 } from '../../utils/financialCalculations';
+import { supplierCashOut, addSupplierOutByMonth } from './supplierCashOut';
 
 /**
  * Cash Flow Statement (Indirect Method)
@@ -27,10 +28,13 @@ const CashFlowReport = () => {
   const sales = useMemo(() => (salesRaw || []).filter(isCountableSale), [salesRaw]);
   const { data: expenses, loading: l2, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'expenses', select: 'amount, category, date', dateColumn: 'date', filters: win.filters });
   const { data: payroll, loading: l3, error: rdErr3, refetch: rdRe3 } = useReportData({ table: 'payroll', select: 'amount, processed_at', dateColumn: 'processed_at', filters: win.filters });
-  const { data: purchases, loading: l4, error: rdErr4, refetch: rdRe4 } = useReportData({ table: 'purchases', select: 'id, date, total_amount, paid_amount, payment_type', dateColumn: 'date', filters: win.filters });
+  // Money handed to suppliers, from the cash/bank ledger (supplierCashOut.js):
+  // bills paid at the counter and later supplier payments, as posted.
+  const { data: billOut, loading: l4, error: rdErr4, refetch: rdRe4 } = useReportData({ table: 'account_transactions', select: 'id, date, direction, amount, ref_type', dateColumn: 'date', filters: win.filters, params: { ref_type: 'PURCHASE', direction: 'OUT' } });
+  const { data: payOut, loading: l6, error: rdErr6, refetch: rdRe6 } = useReportData({ table: 'account_transactions', select: 'id, date, direction, amount, ref_type', dateColumn: 'date', filters: win.filters, params: { ref_type: 'SUPPLIER_PAYMENT', direction: 'OUT' } });
   const { data: vehicles, loading: l5, error: rdErr5, refetch: rdRe5 } = useReportData({ table: 'vehicles', select: '*' });
 
-  const loading = l1 || l2 || l3 || l4 || l5;
+  const loading = l1 || l2 || l3 || l4 || l5 || l6;
 
   const cashFlow = useMemo(() => {
     // --- Operating inflows ---
@@ -52,9 +56,8 @@ const CashFlowReport = () => {
     const totalExpenses = expenses.reduce((a, e) => a + (Number(e.amount) || 0), 0);
     const totalPayroll = payroll.reduce((a, p) => a + (Number(p.amount) || 0), 0);
 
-    const paidPurchases = purchases
-      .filter((p) => p.payment_status === 'PAID' || p.paid === true)
-      .reduce((a, p) => a + (Number(p.total_amount ?? p.amount) || 0), 0);
+    const supplierTxns = [...(billOut || []), ...(payOut || [])];
+    const paidPurchases = supplierCashOut(supplierTxns);
 
     // --- Investing ---
     const vehiclePurchases = vehicles.reduce((a, v) => a + (Number(v.book_value ?? v.cost ?? 0)), 0);
@@ -88,6 +91,8 @@ const CashFlowReport = () => {
       const k = getKey(p.processed_at);
       if (monthly[k]) monthly[k].Outflow += Number(p.amount) || 0;
     });
+    // Supplier money out, the same rows as the statement line above.
+    addSupplierOutByMonth(monthly, supplierTxns, getKey);
     Object.values(monthly).forEach((m) => { m.Net = round2(m.Inflow - m.Outflow); });
 
     // --- Build the statement ---
@@ -134,7 +139,7 @@ const CashFlowReport = () => {
       monthly: Object.values(monthly),
       creditSales: round2(creditSales),
     };
-  }, [sales, expenses, payroll, purchases, vehicles]);
+  }, [sales, expenses, payroll, billOut, payOut, vehicles]);
 
   const kpis = [
     {
@@ -230,7 +235,7 @@ const CashFlowReport = () => {
     ],
   };
 
-  return <PremiumReportView error={loadError(rdErr1, rdErr2, rdErr3, rdErr4, rdErr5)} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); rdRe4(); rdRe5(); }} dateWindow={win} title="Cash Flow" tabs={[cashTab]} />;
+  return <PremiumReportView error={loadError(rdErr1, rdErr2, rdErr3, rdErr4, rdErr5, rdErr6)} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); rdRe4(); rdRe5(); rdRe6(); }} dateWindow={win} title="Cash Flow" tabs={[cashTab]} />;
 };
 
 export default CashFlowReport;

@@ -3,6 +3,7 @@ import useReportData from './useReportData';
 import { loadError } from '../../lib/reportsView';
 import PremiumReportView from './PremiumReportView';
 import { parseLocalDate } from '../../lib/utils';
+import { billOutstanding, SETTLED } from './apAgingFigures';
 import {
   AlertTriangle, Truck, Phone, Calendar, DollarSign,
   Clock, FileWarning, Package, Receipt,
@@ -69,6 +70,8 @@ const APAgingReport = () => {
 
     const rows = purchases
       .filter(isCreditPurchase)
+      // Only what is still unpaid is aged; a settled bill drops out.
+      .filter((p) => billOutstanding(p) > SETTLED)
       .map((p) => {
         const supplier = suppliers.find((s) => s.id === p.supplier_id);
         const purchaseDate = p.date;
@@ -78,7 +81,7 @@ const APAgingReport = () => {
           : null;
         const daysOverdue = impliedDue ? daysBetween(impliedDue) : null;
         const bucket = getAgingBucket(daysOverdue);
-        const amount = Number(p.total_amount) || 0;
+        const amount = billOutstanding(p);
 
         return {
           id: p.id,
