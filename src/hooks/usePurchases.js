@@ -6,7 +6,7 @@ import { fetchAllPages } from '../lib/fetchAllPages';
 import { newSupplierPaymentId } from '../lib/bills';
 import { realtimeEnabled } from '../lib/realtime';
 import useRefetchOnFocus from './useRefetchOnFocus';
-import { taxColumnsFromProbe, purchaseTaxColumns, lineTaxKeys } from '../lib/purchaseLineTax';
+import { taxColumnsFromProbe, purchaseTaxColumns, gatedPurchaseTaxParams, gatedLineTaxKeys } from '../lib/purchaseLineTax';
 
 const PURCHASE_NUMERIC = ['quantity', 'total_amount', 'paid_amount', 'unit_price', 'tax'];
 const RETURN_NUMERIC   = ['quantity', 'total_amount', 'unit_price'];
@@ -139,7 +139,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   }, [tenantId]);
 
   const add = async (purchase) => {
-    const taxParams = taxColumns === true ? (purchase.taxParams || {}) : {};
+    const taxParams = gatedPurchaseTaxParams(taxColumns, purchase.taxParams);
     const rpcParams = {
       p_id: purchase.id,
       p_product_id: purchase.linked_product_id,
@@ -291,7 +291,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
         // The line's tax, as edit_purchase_bill reads it from the line. Sent
         // only when the database stores it and the line has a rate; a line
         // without one keeps whatever tax it was saved with.
-        ...(taxColumns === true ? lineTaxKeys(l.taxParams) : {}),
+        ...gatedLineTaxKeys(taxColumns, l.taxParams),
       })),
       p_user_id:      userId || null,
       p_account_id:   accountId || null,

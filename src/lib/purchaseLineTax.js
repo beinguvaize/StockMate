@@ -181,3 +181,19 @@ export function lineTaxKeys(params = {}) {
  * would prefill a rate nobody chose.
  */
 export const productRate = (product) => lineRate(product?.taxRate);
+
+/**
+ * The gate usePurchases applies before a save. Only a definite yes from the
+ * column probe sends tax: against a database without 20261201 (or before the
+ * probe answers) process_purchase is called with exactly the old argument
+ * list, because PostgREST matches a function by its named parameters and a
+ * call carrying p_tax_rate etc. would find no function and fail.
+ */
+export function gatedPurchaseTaxParams(taxColumns, taxParams) {
+  return taxColumns === true ? (taxParams || {}) : {};
+}
+
+/** The same gate for one edit_purchase_bill line. */
+export function gatedLineTaxKeys(taxColumns, taxParams) {
+  return taxColumns === true ? lineTaxKeys(taxParams) : {};
+}
