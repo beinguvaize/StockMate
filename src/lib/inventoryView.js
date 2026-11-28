@@ -1,3 +1,4 @@
+import { classifyWriteFailure } from './writeOutcome';
 /**
  * Inventory screen helpers (web redesign, approved inventory-01…16).
  * ==========================================================================
@@ -181,6 +182,188 @@ export function bulkEditPatch(product = {}, patch = {}) {
   if (patch.sellPrice !== '' && patch.sellPrice != null) updates.sellingPrice = Number(patch.sellPrice);
   if (patch.gstRate !== '' && patch.gstRate != null) updates.taxRate = Number(patch.gstRate);
   return updates;
+}
+
+/**
+ * GST rates screen (approved gstrates-01…05).
+ *
+ * ONE STATE FOR "NOT SET" AND "0%". Products are created with taxRate 0, so a
+ * product nobody has rated and one the owner chose to keep at 0% are stored
+ * identically. The drawing separates them ("Not set" vs "0% exempt"); the data
+ * cannot, and inventing a client-side marker would make the web and the phone
+ * disagree. So 0, blank and anything unreadable are all "not set" here, and the
+ * screen says "Not set or 0%" where it counts them. Separating the two needs a
+ * nullable taxRate (blank = not set) on the products table first.
+ */
+export const GST_PRESET_RATES = [0, 5, 12, 18, 28];
+const STRIP_SLABS = [5, 12, 18, 28];
+
+export const hasNoGstRate = (p = {}) => {
+  const r = p?.taxRate;
+  return r === null || r === undefined || r === '' || !Number.isFinite(Number(r)) || Number(r) === 0;
+};
+
+/** The product's rate as a number, or null when it is "not set" (0 / blank). */
+export const gstRateOf = (p = {}) => (hasNoGstRate(p) ? null : Number(p.taxRate));
+
+/** A rate typed or picked on the screen: 0-100 with up to 2 decimals, else null. */
+export function parseGstRate(raw) {
+  if (raw === null || raw === undefined || String(raw).trim() === '') return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0 || n > 100) return null;
+  return Math.round(n * 100) / 100;
+}
+
+/** "18%", "0.25%". */
+export const gstLabel = (rate) => `${Number(rate).toLocaleString('en-IN', { maximumFractionDigits: 2 })}%`;
+
+const catName = (p) => p?.category || 'Uncategorised';
+const byCategoryThenName = (a, b) =>
+  catName(a).localeCompare(catName(b)) || String(a.name || '').localeCompare(String(b.name || ''));
+
+/**
+ * The rows the table shows. `show` is UNSET (not set or 0%) or ALL. Products in
+ * `keep` stay listed whatever the filter, so a row set just now does not vanish
+ * from the "Not set" list under the user (gstrates-04). Sorted by category,
+ * then name, as drawn.
+ */
+export function filterGstRows(products = [], { query = '', category = '', show = 'UNSET', keep = null } = {}) {
+  const q = String(query || '').trim().toLowerCase();
+  return products.filter((p) => {
+    if (category && p.category !== category) return false;
+    if (q && !`${p.name || ''} ${p.sku || ''} ${p.barcode || ''}`.toLowerCase().includes(q)) return false;
+    if (show === 'UNSET' && !hasNoGstRate(p) && !(keep && keep.has(p.id))) return false;
+    return true;
+  }).sort(byCategoryThenName);
+}
+
+export const countNoGstRate = (products = []) => products.filter(hasNoGstRate).length;
+
+/**
+ * The strip: how many are not set (or 0%), how many have a rate, and the split
+ * of the rated ones by slab. Rates off the four slabs (3%, 0.25%) are "other".
+ */
+export function gstStrip(products = []) {
+  const unset = countNoGstRate(products);
+  const mix = STRIP_SLABS.map((rate) => ({ rate, count: 0 }));
+  let other = 0;
+  products.forEach((p) => {
+    const r = gstRateOf(p);
+    if (r === null) return;
+    const slot = mix.find((m) => m.rate === r);
+    if (slot) slot.count += 1; else other += 1;
+  });
+  return { total: products.length, unset, set: products.length - unset, mix, other };
+}
+
+/** How many of `list` fall in each category, most first (dialog chips, result note). */
+export function categoryCounts(list = []) {
+  const m = new Map();
+  list.forEach((p) => m.set(catName(p), (m.get(catName(p)) || 0) + 1));
+  return [...m.entries()].map(([category, count]) => ({ category, count }))
+    .sort((a, b) => b.count - a.count || a.category.localeCompare(b.category));
+}
+
+/* ── Selection ─────────────────────────────────────────────────────────── */
+
+export function toggleTick(selected, id) {
+  const n = new Set(selected);
+  if (n.has(id)) n.delete(id); else n.add(id);
+  return n;
+}
+
+/** The header box: 'all' when every shown row is ticked, 'some', or 'none'. */
+export function headerTick(selected, rows = []) {
+  if (!rows.length) return 'none';
+  const on = rows.filter((p) => selected.has(p.id)).length;
+  return on === 0 ? 'none' : on === rows.length ? 'all' : 'some';
+}
+
+/** Header click: untick the shown rows when all are ticked, otherwise tick them. Others stay as they are. */
+export function toggleTickShown(selected, rows = []) {
+  const n = new Set(selected);
+  if (headerTick(selected, rows) === 'all') rows.forEach((p) => n.delete(p.id));
+  else rows.forEach((p) => n.add(p.id));
+  return n;
+}
+
+/** The ticked products that still exist, in list order. A deleted product drops out. */
+export const tickedProducts = (products = [], selected = new Set()) =>
+  products.filter((p) => selected.has(p.id)).sort(byCategoryThenName);
+
+/* ── Save ──────────────────────────────────────────────────────────────── */
+
+/**
+ * What Apply will write: one product update per ticked product, and the patch
+ * is taxRate alone (no stock, cost, price or cess). Null when there is nothing
+ * to do or the rate is not a rate.
+ */
+export function gstSavePlan(ticked = [], rawRate) {
+  const rate = parseGstRate(rawRate);
+  if (rate === null || !ticked.length) return null;
+  return { rate, items: ticked.map((product) => ({ product, patch: { taxRate: rate } })) };
+}
+
+/**
+ * Run the plan through `write(product, patch)` (the product update path), one
+ * product at a time, and sort every outcome:
+ *
+ *   saved       the server answered yes
+ *   queued      desktop only: held in this computer's outbox, sent at sync
+ *   rejected    the server answered no: not saved, with its own reason
+ *   unconfirmed the connection failed: it MAY have saved, so never "Not saved"
+ *
+ * useInventory.update answers a transport failure on the web with
+ * { error: null, queued: true } although nothing is queued there; that is
+ * counted as unconfirmed unless `queuedIsReal` (desktop).
+ */
+export async function runGstPlan(plan, write, { queuedIsReal = false } = {}) {
+  const out = { rate: plan?.rate ?? null, saved: [], queued: [], rejected: [], unconfirmed: [] };
+  if (!plan) return out;
+  for (const { product, patch } of plan.items) {
+    let res;
+    try {
+      res = await write(product, patch);
+    } catch (error) {
+      res = { error };
+    }
+    if (res?.error) {
+      // PostgREST errors are plain objects; keep their words, and never let a
+      // wordless one print as "[object Object]".
+      const e = res.error;
+      const words = typeof e === 'string' ? e : (e?.message || e?.details || e?.hint || '');
+      const f = classifyWriteFailure(words ? { message: String(words) } : '', { noun: 'rate' });
+      (f.maySaved ? out.unconfirmed : out.rejected).push({ item: product, error: res.error, reason: f.detail });
+    } else if (res?.queued) {
+      if (queuedIsReal) out.queued.push(product);
+      else out.unconfirmed.push({ item: product, error: null, reason: 'The connection dropped before the server answered.' });
+    } else {
+      out.saved.push(product);
+    }
+  }
+  return out;
+}
+
+/** Ids still to tick after a run: everything that did not certainly save. */
+export const stillTicked = (out) => new Set([
+  ...(out?.rejected || []).map((f) => f.item.id),
+  ...(out?.unconfirmed || []).map((f) => f.item.id),
+]);
+
+/**
+ * The red box's heading. Rejected and unconfirmed are said apart, because only
+ * a rejection is known not to have saved.
+ */
+export function failureHeading(out) {
+  const rej = out?.rejected?.length || 0;
+  const unc = out?.unconfirmed?.length || 0;
+  const parts = [];
+  if (rej) parts.push(`${rej} not saved`);
+  if (unc) parts.push(`${unc} not confirmed, may have saved`);
+  if (!parts.length) return '';
+  const all = [...(out.rejected || []), ...(out.unconfirmed || [])].map((f) => f.item);
+  const tail = all.every(hasNoGstRate) ? 'still ticked, still Not set' : 'still ticked';
+  return `${parts.join(' · ')} · ${tail}`;
 }
 
 /**

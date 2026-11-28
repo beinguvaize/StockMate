@@ -40,12 +40,15 @@ globalThis.React = React;
 const { default: Inventory } = await import('./index.jsx');
 const { default: AddItemModal } = await import('./components/AddItemModal.jsx');
 const { default: PriceListsTab } = await import('./components/PriceListsTab.jsx');
+const { default: GstRatesTab } = await import('./components/GstRatesTab.jsx');
 
 const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 
 describe('inventory renders', () => {
   it('shows the tabs, the strip, the chips and the grouped rows', () => {
     const t = text(renderToStaticMarkup(<MemoryRouter><Inventory /></MemoryRouter>));
+    // No product in the fixture has a rate: the GST tab says how many, tagged New.
+    expect(t).toContain('GST rates 3 New');
     for (const s of ['Products', 'Stock history', 'Price lists', 'Bulk import', 'Add product',
       'Stock value at cost', 'Retail value', 'Low stock', 'Out of stock', '1 in, 1 low, 1 out',
       'Category', 'Staples', 'Oil', 'Test Rice 1 kg', 'RICE-1', 'Showing 3 of 3 products']) {
@@ -85,5 +88,44 @@ describe('inventory renders', () => {
     expect(t).toContain('Test Rice 1 kg');
     expect(t).toContain('1 break');
     expect(t).toContain('Add price break');
+  });
+
+  it('GST rates: strip, chips, legend and rows of the "not set" list (gstrates-01)', () => {
+    const list = [...PRODUCTS.slice(0, 2), { ...PRODUCTS[2], taxRate: 18 }];
+    const html = renderToStaticMarkup(
+      <GstRatesTab products={list} categories={['Oil', 'Staples']} canEdit onWrite={async () => ({ error: null })} onEdit={() => {}} />,
+    );
+    const t = text(html);
+    expect(html).toContain('placeholder="Search name, SKU or barcode"');
+    for (const s of ['Not set or 0%', 'products have no rate above 0% · purchases prefill 0%', 'Rate set',
+      '5% 0', '18% 1', 'All 3', 'Category All', 'no rate chosen, or 0%',
+      'Product', 'Sell price', 'GST rate', 'Test Rice 1 kg', 'RICE-1', 'Staples', '₹60.00', 'Not set',
+      'Showing 2 products not set or at 0% · 1 category', 'Tick rows, pick a rate, apply · press / to search']) {
+      expect(t).toContain(s);
+    }
+    // The drawn "Exempt" chip and tile are not built: the data cannot tell exempt from not set.
+    expect(t).not.toContain('Exempt');
+    // "Not set or 0%" is the default filter, so the rated oil is not listed.
+    expect(t).not.toContain('Test Oil 1 L');
+    // No rows ticked yet: no bulk bar.
+    expect(t).not.toContain('Set GST to');
+  });
+
+  it('GST rates without edit permission: rates shown, no tick boxes, says why', () => {
+    const html = renderToStaticMarkup(<GstRatesTab products={PRODUCTS} categories={[]} canEdit={false} onWrite={async () => ({})} />);
+    const t = text(html);
+    expect(t).toContain('Changing a rate needs permission to edit products');
+    expect(html).not.toContain('role="checkbox"');
+    expect(t).not.toContain('Tick rows');
+  });
+
+  it('GST rates when every product has a rate (gstrates-05)', () => {
+    const list = PRODUCTS.map((p, i) => ({ ...p, taxRate: [5, 12, 3][i] }));
+    const t = text(renderToStaticMarkup(<GstRatesTab products={list} categories={[]} canEdit onWrite={async () => ({})} />));
+    for (const s of ['every product has a rate above 0%', 'Every product has a GST rate',
+      'All 3 products have a rate above 0%', 'Show all 3 products', 'No products without a rate',
+      'Use All to change a rate that is already set', 'Other 1']) {
+      expect(t).toContain(s);
+    }
   });
 });

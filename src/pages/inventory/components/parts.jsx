@@ -1,5 +1,5 @@
 import React from 'react';
-import { Check, Minus } from 'lucide-react';
+import { Check, Minus, ChevronDown } from 'lucide-react';
 import { cn } from '../../../lib/utils';
 import { initials, avatarTone } from '../../../lib/inventoryView';
 
@@ -119,3 +119,19 @@ export const BASide = ({ label, value, unit }) => (
     <small className="block text-[11.5px] text-mute">{unit}</small>
   </>
 );
+
+/** "Category  All ⌄": a native select drawn as an outlined pill. */
+export function PillSelect({ label, value, onChange, options }) {
+  const current = options.find(o => o.value === value)?.label ?? 'All';
+  return (
+    <label className="m-press relative inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-pill py-[7px] pr-3 pl-3.5 font-tight text-[13px] font-semibold text-ink-2 shadow-[inset_0_0_0_1px_var(--color-line)] hover:bg-tile focus-within:shadow-[inset_0_0_0_2px_var(--color-ink)]">
+      <em className="not-italic font-medium text-mute">{label}</em>
+      <span className="max-w-[160px] truncate">{current}</span>
+      <ChevronDown size={14} className="text-mute" aria-hidden="true" />
+      <select aria-label={label} value={value} onChange={e => onChange(e.target.value)}
+        className="absolute inset-0 cursor-pointer opacity-0">
+        {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+      </select>
+    </label>
+  );
+}

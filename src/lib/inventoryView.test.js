@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import {
   reorderOf, statusOf, filterProducts, inventoryKpis, stockBarParts, initials, avatarTone,
   productPill, classifyMovement, filterMovements, dayMonth, priceListCounts, bulkEditPatch, applyEach, formSteps,
+  hasNoGstRate, gstRateOf, parseGstRate, gstLabel, filterGstRows, countNoGstRate, GST_PRESET_RATES, gstStrip, categoryCounts,
+  toggleTick, headerTick, toggleTickShown, tickedProducts, gstSavePlan, runGstPlan, stillTicked, failureHeading,
 } from './inventoryView';
 
 const P = (o) => ({ id: o.id || o.name, name: 'Item', stock: 0, costPrice: 0, sellingPrice: 0, ...o });
@@ -159,5 +161,171 @@ describe('formSteps', () => {
     expect(s.map((x) => x.state)).toEqual(['done', 'done', 'done', 'optional']);
     const t = formSteps({ name: '', sku: '' }, { pricingError: 'Cost price is required', hasPhoto: true });
     expect(t.map((x) => x.state)).toEqual(['todo', 'todo', 'done', 'done']);
+  });
+});
+
+describe('GST rates screen', () => {
+  const list = [
+    P({ id: 'a', name: 'Rice', category: 'Staples', taxRate: 0 }),
+    P({ id: 'b', name: 'Soap', category: 'Care', taxRate: 18 }),
+    P({ id: 'c', name: 'Salt', category: 'Staples', taxRate: null }),
+    P({ id: 'd', name: 'Oil', category: 'Staples', taxRate: 5, sku: 'OIL-1' }),
+    P({ id: 'e', name: 'Gold', category: 'Care', taxRate: 3 }),
+  ];
+
+  it('0, blank and unreadable are one state, "not set"; any other rate is set', () => {
+    expect(hasNoGstRate({ taxRate: 0 })).toBe(true);
+    expect(hasNoGstRate({ taxRate: '0' })).toBe(true);
+    expect(hasNoGstRate({ taxRate: null })).toBe(true);
+    expect(hasNoGstRate({})).toBe(true);
+    expect(hasNoGstRate({ taxRate: '' })).toBe(true);
+    expect(hasNoGstRate({ taxRate: 'x' })).toBe(true);
+    expect(hasNoGstRate({ taxRate: 5 })).toBe(false);
+    expect(hasNoGstRate({ taxRate: '0.25' })).toBe(false);
+    expect(gstRateOf({ taxRate: '18' })).toBe(18);
+    expect(gstRateOf({ taxRate: 0 })).toBeNull();
+    expect(countNoGstRate(list)).toBe(2);
+  });
+
+  it('offers the five slabs and labels rates', () => {
+    expect(GST_PRESET_RATES).toEqual([0, 5, 12, 18, 28]);
+    expect(gstLabel(18)).toBe('18%');
+    expect(gstLabel(0.25)).toBe('0.25%');
+  });
+
+  it('a custom rate is 0 to 100, two decimals', () => {
+    expect(parseGstRate('3')).toBe(3);
+    expect(parseGstRate('0')).toBe(0);
+    expect(parseGstRate('0.255')).toBe(0.26);
+    expect(parseGstRate('')).toBeNull();
+    expect(parseGstRate(null)).toBeNull();
+    expect(parseGstRate('-1')).toBeNull();
+    expect(parseGstRate('101')).toBeNull();
+    expect(parseGstRate('abc')).toBeNull();
+  });
+
+  it('filters by not set, category and search, sorted by category then name', () => {
+    expect(filterGstRows(list).map(p => p.id)).toEqual(['a', 'c']);
+    expect(filterGstRows(list, { show: 'ALL' }).map(p => p.id)).toEqual(['e', 'b', 'd', 'a', 'c']);
+    expect(filterGstRows(list, { show: 'ALL', category: 'Staples' }).map(p => p.id)).toEqual(['d', 'a', 'c']);
+    expect(filterGstRows(list, { category: 'Staples', query: 'sal' }).map(p => p.id)).toEqual(['c']);
+    expect(filterGstRows(list, { show: 'ALL', query: 'oil-1' }).map(p => p.id)).toEqual(['d']);
+  });
+
+  it('a row set just now stays in the "not set" list while it is kept', () => {
+    const after = list.map(p => (p.id === 'a' ? { ...p, taxRate: 18 } : p));
+    expect(filterGstRows(after).map(p => p.id)).toEqual(['c']);
+    expect(filterGstRows(after, { keep: new Set(['a']) }).map(p => p.id)).toEqual(['a', 'c']);
+    // Kept rows still obey search and category.
+    expect(filterGstRows(after, { keep: new Set(['a']), query: 'salt' }).map(p => p.id)).toEqual(['c']);
+  });
+
+  it('the strip: not set, rate set, and the split by slab with other rates apart', () => {
+    const s = gstStrip(list);
+    expect(s).toMatchObject({ total: 5, unset: 2, set: 3, other: 1 });
+    expect(s.mix).toEqual([{ rate: 5, count: 1 }, { rate: 12, count: 0 }, { rate: 18, count: 1 }, { rate: 28, count: 0 }]);
+    expect(gstStrip([])).toMatchObject({ total: 0, unset: 0, set: 0 });
+  });
+
+  it('category counts: most first, then by name; blank is Uncategorised', () => {
+    expect(categoryCounts([...list, P({ id: 'f', name: 'X' })])).toEqual([
+      { category: 'Staples', count: 3 }, { category: 'Care', count: 2 }, { category: 'Uncategorised', count: 1 },
+    ]);
+  });
+
+  describe('selection', () => {
+    it('ticks and unticks one row', () => {
+      const s1 = toggleTick(new Set(), 'a');
+      expect([...s1]).toEqual(['a']);
+      expect([...toggleTick(s1, 'a')]).toEqual([]);
+    });
+    it('the header box reads none, some or all of the rows shown', () => {
+      const rows = filterGstRows(list); // a, c
+      expect(headerTick(new Set(), rows)).toBe('none');
+      expect(headerTick(new Set(['a']), rows)).toBe('some');
+      expect(headerTick(new Set(['a', 'c', 'b']), rows)).toBe('all');
+      expect(headerTick(new Set(['a']), [])).toBe('none');
+    });
+    it('the header click ticks the shown rows and leaves hidden ticks alone', () => {
+      const rows = filterGstRows(list); // a, c
+      const s = toggleTickShown(new Set(['b']), rows);
+      expect([...s].sort()).toEqual(['a', 'b', 'c']);
+      // All shown ticked: untick only those shown.
+      expect([...toggleTickShown(s, rows)]).toEqual(['b']);
+    });
+    it('a ticked product that no longer exists drops out', () => {
+      expect(tickedProducts(list, new Set(['c', 'gone', 'a'])).map(p => p.id)).toEqual(['a', 'c']);
+    });
+  });
+
+  describe('save plan', () => {
+    it('one update per ticked product, and the patch is taxRate alone', () => {
+      const plan = gstSavePlan(list.slice(0, 2), '18');
+      expect(plan.rate).toBe(18);
+      expect(plan.items.map(i => [i.product.id, i.patch])).toEqual([['a', { taxRate: 18 }], ['b', { taxRate: 18 }]]);
+      expect(Object.keys(plan.items[0].patch)).toEqual(['taxRate']);
+    });
+    it('0% is a real choice; nothing ticked or no rate means no plan', () => {
+      expect(gstSavePlan(list.slice(0, 1), 0).rate).toBe(0);
+      expect(gstSavePlan([], 18)).toBeNull();
+      expect(gstSavePlan(list, null)).toBeNull();
+      expect(gstSavePlan(list, '150')).toBeNull();
+    });
+  });
+
+  describe('running the plan and reporting', () => {
+    const plan = () => gstSavePlan(list.slice(0, 4), 12);
+
+    it('writes in turn and sorts saved, refused and unconfirmed, each with the real reason', async () => {
+      const calls = [];
+      const out = await runGstPlan(plan(), async (p, patch) => {
+        calls.push([p.id, patch]);
+        if (p.id === 'b') return { error: { message: 'new row violates row-level security policy for table "products"' } };
+        if (p.id === 'c') return { error: new TypeError('Failed to fetch') };
+        if (p.id === 'd') throw new Error('duplicate key value violates unique constraint');
+        return { error: null };
+      });
+      expect(calls).toEqual([['a', { taxRate: 12 }], ['b', { taxRate: 12 }], ['c', { taxRate: 12 }], ['d', { taxRate: 12 }]]);
+      expect(out.rate).toBe(12);
+      expect(out.saved.map(p => p.id)).toEqual(['a']);
+      expect(out.rejected.map(f => [f.item.id, f.reason])).toEqual([
+        ['b', 'new row violates row-level security policy for table "products"'],
+        ['d', 'duplicate key value violates unique constraint'],
+      ]);
+      // A dropped connection may have committed: never filed as "not saved".
+      expect(out.unconfirmed.map(f => [f.item.id, f.reason])).toEqual([['c', 'Failed to fetch']]);
+      expect([...stillTicked(out)].sort()).toEqual(['b', 'c', 'd']);
+    });
+
+    it('a refusal with no words still says the server gave no reason', async () => {
+      const out = await runGstPlan(gstSavePlan(list.slice(0, 1), 5), async () => ({ error: {} }));
+      expect(out.rejected[0].reason).toBe('The server refused it and gave no reason.');
+    });
+
+    it('"queued" on the web is unconfirmed (nothing is queued there); on desktop it is held', async () => {
+      const write = async () => ({ error: null, queued: true });
+      const web = await runGstPlan(gstSavePlan(list.slice(0, 1), 5), write);
+      expect(web.saved).toEqual([]);
+      expect(web.unconfirmed.map(f => f.item.id)).toEqual(['a']);
+      const desk = await runGstPlan(gstSavePlan(list.slice(0, 1), 5), write, { queuedIsReal: true });
+      expect(desk.queued.map(p => p.id)).toEqual(['a']);
+      expect(desk.unconfirmed).toEqual([]);
+      expect(stillTicked(desk).size).toBe(0);
+    });
+
+    it('no plan writes nothing', async () => {
+      let n = 0;
+      const out = await runGstPlan(null, async () => { n += 1; return {}; });
+      expect(n).toBe(0);
+      expect(out.saved).toEqual([]);
+    });
+
+    it('the heading says refused and unconfirmed apart, and "still Not set" only when true', () => {
+      const a = list[0]; const b = list[1]; const c = list[2];
+      expect(failureHeading({ rejected: [{ item: a }, { item: c }], unconfirmed: [] })).toBe('2 not saved · still ticked, still Not set');
+      expect(failureHeading({ rejected: [{ item: a }], unconfirmed: [{ item: b }] }))
+        .toBe('1 not saved · 1 not confirmed, may have saved · still ticked');
+      expect(failureHeading({ rejected: [], unconfirmed: [] })).toBe('');
+    });
   });
 });

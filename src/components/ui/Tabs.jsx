@@ -4,12 +4,12 @@ import { cn } from '../../lib/utils';
 /**
  * Underlined sub-tabs (web redesign): Inter Tight labels, amber underline on
  * the open tab, optional count bubble.
- *   items: [{ key, label, count? }]
+ *   items: [{ key, label, count?, tag? }]   tag: a small blue label, e.g. "New"
  */
 export function Tabs({ items, value, onChange, className, ariaLabel }) {
   return (
     <div role="tablist" aria-label={ariaLabel} className={cn('flex items-end gap-[22px] border-b border-line', className)}>
-      {items.map(({ key, label, count }) => {
+      {items.map(({ key, label, count, tag }) => {
         const on = key === value;
         return (
           <button key={key} type="button" role="tab" aria-selected={on} onClick={() => onChange?.(key)}
@@ -18,6 +18,9 @@ export function Tabs({ items, value, onChange, className, ariaLabel }) {
             {label}
             {count !== undefined && count !== null && (
               <span className="ml-1.5 rounded-pill bg-well px-[7px] py-px text-[11.5px] text-mute tabular-nums">{count}</span>
+            )}
+            {tag && (
+              <span className="ml-1.5 inline-block rounded-pill bg-info-soft px-1.5 py-[3px] align-[2px] font-tight text-[9.5px] font-semibold uppercase leading-none tracking-[0.05em] text-info-text">{tag}</span>
             )}
           </button>
         );
