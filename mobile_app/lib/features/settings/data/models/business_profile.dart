@@ -22,6 +22,19 @@ class BusinessProfile {
   final String? billTitle;
   final String? taxMode;
 
+  /// The shop's state (decides CGST+SGST versus IGST) and its GST code.
+  final String? state;
+  final String? stateCode;
+
+  /// Address parts (20261206). [hasAddressParts] is whether this server's row
+  /// carries the columns at all; false on a server without them.
+  final bool hasAddressParts;
+  final String? addressLine1;
+  final String? addressArea;
+  final String? addressLandmark;
+  final String? addressCity;
+  final String? addressPin;
+
   BusinessProfile({
     required this.id,
     this.name,
@@ -45,6 +58,14 @@ class BusinessProfile {
     this.showDiscount,
     this.billTitle,
     this.taxMode,
+    this.state,
+    this.stateCode,
+    this.hasAddressParts = false,
+    this.addressLine1,
+    this.addressArea,
+    this.addressLandmark,
+    this.addressCity,
+    this.addressPin,
   });
 
   factory BusinessProfile.fromJson(Map<String, dynamic> json) {
@@ -71,6 +92,14 @@ class BusinessProfile {
       showDiscount: json['show_discount'] as bool?,
       billTitle: json['bill_title'] as String?,
       taxMode: json['tax_mode'] as String?,
+      state: json['state'] as String?,
+      stateCode: json['state_code'] as String?,
+      hasAddressParts: json.containsKey('address_line1'),
+      addressLine1: json['address_line1'] as String?,
+      addressArea: json['address_area'] as String?,
+      addressLandmark: json['address_landmark'] as String?,
+      addressCity: json['address_city'] as String?,
+      addressPin: json['address_pin'] as String?,
     );
   }
 }

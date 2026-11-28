@@ -8,7 +8,9 @@ import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/update/auto_updater.dart';
 import 'package:mobile_app/features/settings/data/models/business_profile.dart';
 import 'package:mobile_app/features/settings/data/backup_status.dart';
+import 'package:mobile_app/features/settings/data/shop_address.dart';
 import 'package:mobile_app/features/settings/presentation/backup_screen.dart';
+import 'package:mobile_app/features/settings/presentation/edit_business_screen.dart';
 import 'package:mobile_app/features/settings/presentation/invoice_template_screen.dart';
 import 'package:mobile_app/features/settings/presentation/providers/settings_provider.dart';
 import 'package:mobile_app/features/settings/presentation/sync_diagnostics_screen.dart';
@@ -33,20 +35,73 @@ class SettingsScreen extends ConsumerStatefulWidget {
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _pushNotificationsEnabled = false;
 
-  void _openEditProfile(BusinessProfile profile) {
-    showBlSheet<void>(
-      context: context,
-      builder: (_) => _EditBusinessProfileSheet(
-        profile: profile,
-        onSaved: () {
-          ref.invalidate(businessProfileProvider);
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-              content: Text('Business profile updated.'),
-              behavior: SnackBarBehavior.floating,
-            ));
-          }
-        },
+  /// What the last Edit business saved, for the banner (address-06).
+  EditBusinessResult? _saved;
+
+  Future<void> _openEditProfile(BusinessProfile profile) async {
+    final tenantId =
+        ref.read(tenantContextProvider).valueOrNull?.tenantId ?? profile.id;
+    final result = await Navigator.of(context).push<EditBusinessResult>(
+      MaterialPageRoute(
+        builder: (_) => EditBusinessScreen(
+          profile: profile,
+          tenantId: tenantId,
+          saver: SupabaseBusinessSaver(supabase),
+        ),
+      ),
+    );
+    if (result == null || !mounted) return;
+    ref.invalidate(businessProfileProvider);
+    setState(() => _saved = result);
+  }
+
+  /// Address, as drawn: the parts on three lines (landmark greyed), or an
+  /// older shop's one line with "City and PIN code not added".
+  Widget _addressFact(BusinessProfile profile) {
+    final lines = addressReadLines(profile);
+    final line = (profile.address ?? '').trim();
+    final valueStyle = Bl.tight(13.5, w: FontWeight.w600, ls: 0, h: 1.4);
+    final Widget value = lines != null
+        ? Text.rich(
+            TextSpan(children: [
+              TextSpan(text: lines.first),
+              if (lines.landmark.isNotEmpty)
+                TextSpan(
+                    text: '\n${lines.landmark}',
+                    style: valueStyle.copyWith(
+                        color: _grey, fontWeight: FontWeight.w500)),
+              if (lines.last.isNotEmpty) TextSpan(text: '\n${lines.last}'),
+            ]),
+            textAlign: TextAlign.right,
+            style: valueStyle)
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(line.isEmpty ? 'Not set' : line,
+                  textAlign: TextAlign.right, style: valueStyle),
+              if (profile.hasAddressParts && line.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text('City and PIN code not added',
+                      textAlign: TextAlign.right,
+                      style: Bl.inter(12, c: _grey)),
+                ),
+            ],
+          );
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 9),
+      decoration: const BoxDecoration(
+          border: Border(bottom: BorderSide(color: Color(0xFFECEBE9)))),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 84,
+            child: Text('Address',
+                style: Bl.inter(13, w: FontWeight.w500, c: _grey)),
+          ),
+          Expanded(child: value),
+        ],
       ),
     );
   }
@@ -166,6 +221,43 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               child: ListView(
                 padding: const EdgeInsets.only(bottom: 24),
                 children: [
+                  if (_saved != null)
+                    Container(
+                      margin: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 14, vertical: 12),
+                      decoration: BoxDecoration(
+                          color: Bl.greenSoft,
+                          borderRadius: BorderRadius.circular(14)),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Icon(Icons.check_circle_outline,
+                              size: 18, color: Color(0xFF0F6B31)),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text.rich(
+                              _saved == EditBusinessResult.address
+                                  ? const TextSpan(children: [
+                                      TextSpan(
+                                          text: 'Address saved. ',
+                                          style: TextStyle(
+                                              fontWeight: FontWeight.w600)),
+                                      TextSpan(
+                                          text:
+                                              'New bills and invoices print it.'),
+                                    ])
+                                  : const TextSpan(
+                                      text: 'Business details saved.',
+                                      style: TextStyle(
+                                          fontWeight: FontWeight.w600)),
+                              style: Bl.inter(13,
+                                  c: const Color(0xFF0F6B31), h: 1.45),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   Container(
                     margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                     padding: const EdgeInsets.fromLTRB(14, 14, 14, 6),
@@ -254,11 +346,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                                     ],
                                   ),
                                   const SizedBox(height: 8),
-                                  _fact(
-                                      'Address',
-                                      (profile.address ?? '').trim().isEmpty
-                                          ? 'Not set'
-                                          : profile.address!.trim()),
+                                  _addressFact(profile),
                                   _fact(
                                       'GSTIN',
                                       (profile.gstNo ?? '').trim().isEmpty
@@ -386,172 +474,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ],
         ),
       ),
-    );
-  }
-}
-
-// ── Edit business profile ────────────────────────────────────────────────────
-class _EditBusinessProfileSheet extends ConsumerStatefulWidget {
-  final BusinessProfile profile;
-  final VoidCallback onSaved;
-  const _EditBusinessProfileSheet(
-      {required this.profile, required this.onSaved});
-
-  @override
-  ConsumerState<_EditBusinessProfileSheet> createState() =>
-      _EditBusinessProfileSheetState();
-}
-
-class _EditBusinessProfileSheetState
-    extends ConsumerState<_EditBusinessProfileSheet> {
-  late final _nameCtrl = TextEditingController(text: widget.profile.name ?? '');
-  late final _gstinCtrl =
-      TextEditingController(text: widget.profile.gstNo ?? '');
-  late final _addressCtrl =
-      TextEditingController(text: widget.profile.address ?? '');
-  late final _phoneCtrl =
-      TextEditingController(text: widget.profile.phone ?? '');
-  late final _emailCtrl =
-      TextEditingController(text: widget.profile.email ?? '');
-  late final _currencyCtrl =
-      TextEditingController(text: widget.profile.currency ?? '');
-
-  bool _isSaving = false;
-  String? _error;
-
-  @override
-  void dispose() {
-    for (final c in [
-      _nameCtrl,
-      _gstinCtrl,
-      _addressCtrl,
-      _phoneCtrl,
-      _emailCtrl,
-      _currencyCtrl
-    ]) {
-      c.dispose();
-    }
-    super.dispose();
-  }
-
-  Future<void> _save() async {
-    if (_nameCtrl.text.trim().isEmpty) {
-      setState(() => _error = 'Business name is required.');
-      return;
-    }
-    setState(() {
-      _isSaving = true;
-      _error = null;
-    });
-
-    try {
-      final tenantCtx = ref.read(tenantContextProvider).valueOrNull;
-      final tenantId = tenantCtx?.tenantId;
-
-      final updates = <String, dynamic>{
-        'name': _nameCtrl.text.trim(),
-        'gst_no': _gstinCtrl.text.trim().isEmpty ? null : _gstinCtrl.text.trim(),
-        'address': _addressCtrl.text.trim().isEmpty ? null : _addressCtrl.text.trim(),
-        'phone': _phoneCtrl.text.trim().isEmpty ? null : _phoneCtrl.text.trim(),
-        'email': _emailCtrl.text.trim().isEmpty ? null : _emailCtrl.text.trim(),
-        'currency': _currencyCtrl.text.trim().isEmpty ? null : _currencyCtrl.text.trim(),
-      };
-
-      if (tenantId != null && tenantId.isNotEmpty) {
-        await supabase
-            .from('business_profile')
-            .update(updates)
-            .eq('tenant_id', tenantId);
-      } else {
-        // Fallback: update by record id
-        await supabase
-            .from('business_profile')
-            .update(updates)
-            .eq('id', widget.profile.id);
-      }
-
-      if (mounted) {
-        Navigator.of(context).pop();
-        widget.onSaved();
-      }
-    } catch (e) {
-      debugPrint('[settings] profile save failed: $e');
-      if (mounted) {
-        setState(() => _error =
-            'May not have saved. Check the profile before trying again. ($e)');
-      }
-    } finally {
-      if (mounted) setState(() => _isSaving = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const BlSheetTitle('Edit business profile', size: 16, divider: true),
-        BlField(
-          label: 'Business name',
-          hint: 'e.g. Sharma General Store',
-          controller: _nameCtrl,
-          capitalization: TextCapitalization.words,
-        ),
-        BlField(
-          label: 'GSTIN',
-          hint: 'e.g. 29ABCDE1234F1Z5',
-          controller: _gstinCtrl,
-          capitalization: TextCapitalization.characters,
-        ),
-        BlField(
-          label: 'Address',
-          hint: 'Street, City, State',
-          controller: _addressCtrl,
-          capitalization: TextCapitalization.words,
-        ),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              flex: 13,
-              child: BlField(
-                label: 'Phone',
-                hint: '98765 43210',
-                controller: _phoneCtrl,
-                keyboardType: TextInputType.phone,
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              flex: 9,
-              child: BlField(
-                label: 'Currency symbol',
-                hint: '₹',
-                controller: _currencyCtrl,
-              ),
-            ),
-          ],
-        ),
-        BlField(
-          label: 'Email',
-          hint: 'owner@shop.in',
-          controller: _emailCtrl,
-          keyboardType: TextInputType.emailAddress,
-        ),
-        if (_error != null)
-          Container(
-            margin: const EdgeInsets.only(top: 12),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-            decoration: BoxDecoration(
-                color: Bl.redSoft, borderRadius: BorderRadius.circular(12)),
-            child: Text(_error!,
-                style: Bl.inter(12.5, w: FontWeight.w500, c: Bl.redDeep)),
-          ),
-        const SizedBox(height: 16),
-        BlButton('Save changes',
-            loading: _isSaving, onTap: _isSaving ? null : _save),
-      ],
     );
   }
 }
