@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show Supabase;
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
+import 'package:mobile_app/features/clients_suppliers/data/collect_payment.dart';
 import 'package:mobile_app/features/clients_suppliers/data/party_aging.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
@@ -24,8 +26,9 @@ String groupIndian(String raw) {
   final whole = dot < 0 ? clean : clean.substring(0, dot);
   final rest = dot < 0 ? '' : clean.substring(dot);
   if (whole.length <= 3) return '$whole$rest';
-  final head = whole.substring(0, whole.length - 3).replaceAllMapped(
-      RegExp(r'(\d)(?=(\d{2})+$)'), (m) => '${m[1]},');
+  final head = whole
+      .substring(0, whole.length - 3)
+      .replaceAllMapped(RegExp(r'(\d)(?=(\d{2})+$)'), (m) => '${m[1]},');
   return '$head,${whole.substring(whole.length - 3)}$rest';
 }
 
@@ -35,12 +38,16 @@ class _AmountFormatter extends TextInputFormatter {
 
   @override
   TextEditingValue formatEditUpdate(
-      TextEditingValue oldValue, TextEditingValue newValue) {
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
     final clean = newValue.text.replaceAll(',', '');
     if (!_ok.hasMatch(clean)) return oldValue;
     final text = groupIndian(clean);
     return TextEditingValue(
-        text: text, selection: TextSelection.collapsed(offset: text.length));
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
   }
 }
 
@@ -51,7 +58,8 @@ class CashCollectionScreen extends ConsumerStatefulWidget {
   const CashCollectionScreen({super.key});
 
   @override
-  ConsumerState<CashCollectionScreen> createState() => _CashCollectionScreenState();
+  ConsumerState<CashCollectionScreen> createState() =>
+      _CashCollectionScreenState();
 }
 
 class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
@@ -88,7 +96,9 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
   }
 
   String _today() {
-    final now = DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
+    final now = DateTime.now().toUtc().add(
+      const Duration(hours: 5, minutes: 30),
+    );
     return '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
   }
 
@@ -101,7 +111,8 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
       double.tryParse(_amount.text.replaceAll(',', '').trim()) ?? 0;
 
   static String _plain(double v) => groupIndian(
-      v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2));
+    v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2),
+  );
 
   void _goTo(int i) {
     _index = i;
@@ -145,47 +156,59 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text('Confirm payment',
-              textAlign: TextAlign.center,
-              style: Bl.inter(13, w: FontWeight.w600, c: Bl.body)),
+          Text(
+            'Confirm payment',
+            textAlign: TextAlign.center,
+            style: Bl.inter(13, w: FontWeight.w600, c: Bl.body),
+          ),
           const SizedBox(height: 6),
-          Text(Money.inr(amount),
-              textAlign: TextAlign.center,
-              style: Bl.tight(34, w: FontWeight.w700, ls: -0.04, h: 1.1)),
+          Text(
+            Money.inr(amount),
+            textAlign: TextAlign.center,
+            style: Bl.tight(34, w: FontWeight.w700, ls: -0.04, h: 1.1),
+          ),
           const SizedBox(height: 4),
           Text(
-              'from ${client.name} · ${_methods.firstWhere((m) => m.$1 == method).$2}',
-              textAlign: TextAlign.center,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: Bl.inter(13, w: FontWeight.w500, c: _grey)),
+            'from ${client.name} · ${_methods.firstWhere((m) => m.$1 == method).$2}',
+            textAlign: TextAlign.center,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: Bl.inter(13, w: FontWeight.w500, c: _grey),
+          ),
           Container(
             margin: const EdgeInsets.only(top: 14),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
-                color: Bl.tile, borderRadius: BorderRadius.circular(12)),
+              color: Bl.tile,
+              borderRadius: BorderRadius.circular(12),
+            ),
             child: Column(
               children: [
                 _line('Owes now', Money.inr(owed)),
                 _line(
-                    amount > owed + 0.5
-                        ? 'Paid in advance after this'
-                        : 'Still due after this',
-                    Money.inr((owed - amount).abs()),
-                    color: _amberText),
+                  amount > owed + 0.5
+                      ? 'Paid in advance after this'
+                      : 'Still due after this',
+                  Money.inr((owed - amount).abs()),
+                  color: _amberText,
+                ),
               ],
             ),
           ),
           const SizedBox(height: 14),
-          BlSlide('Slide to confirm ${Money.inr(amount)}',
-              onConfirmed: () => Navigator.pop(ctx, true)),
+          BlSlide(
+            'Slide to confirm ${Money.inr(amount)}',
+            onConfirmed: () => Navigator.pop(ctx, true),
+          ),
           BlTap(
             onTap: () => Navigator.pop(ctx, false),
             child: Padding(
               padding: const EdgeInsets.only(top: 12, bottom: 2),
-              child: Text('Edit',
-                  textAlign: TextAlign.center,
-                  style: Bl.tight(14.5, w: FontWeight.w600, c: Bl.ink3)),
+              child: Text(
+                'Edit',
+                textAlign: TextAlign.center,
+                style: Bl.tight(14.5, w: FontWeight.w600, c: Bl.ink3),
+              ),
             ),
           ),
         ],
@@ -199,30 +222,32 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
     setState(() => _saving = true);
 
     try {
-      final paymentId = 'CP-${DateTime.now().millisecondsSinceEpoch}';
-      final payload = {
-        'id': paymentId,
-        'tenant_id': tenantCtx.tenantId,
-        'client_id': client.id,
-        'amount': amount,
-        'payment_method': method,
-        'date': _today(),
-      };
-
+      // One call, as web Collect Payment: the server spreads it oldest bill
+      // first and writes the receipt itself. The phone used to send a
+      // p_invoice_ids the function does not take, then upsert a receipt for
+      // the FULL amount over the one the server wrote.
       final svc = ref.read(syncServiceProvider);
-      await svc.rpcOnlineOrQueue('settle_client_payment', {
-        'p_id': paymentId,
-        'p_tenant_id': tenantCtx.tenantId,
-        'p_client_id': client.id,
-        'p_amount': amount,
-        'p_method': method,
-        'p_date': _today(),
-        'p_invoice_ids': <String>[],
-        'p_notes': null,
-      });
-
-      // Also upsert client_payments record for offline tracking
-      await svc.upsertOnlineOrQueue('client_payments', payload);
+      final queued = await svc.rpcOnlineOrQueue(
+        kSettleClientPayment,
+        settleClientPaymentParams(
+          id: 'CP-${DateTime.now().millisecondsSinceEpoch}',
+          tenantId: tenantCtx.tenantId,
+          clientId: client.id,
+          amount: amount,
+          date: _today(),
+          method: method,
+          recordedBy: Supabase.instance.client.auth.currentUser?.id,
+        ),
+      );
+      if (queued && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(collectDoneText(Money.inr(amount), queued: true)),
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 6),
+          ),
+        );
+      }
 
       _paid[client.id] = (_paid[client.id] ?? 0) + amount;
       ref.invalidate(collectableClientsProvider);
@@ -236,12 +261,13 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
       debugPrint('[cash collection] payment failed: $e');
       if (mounted) {
         setState(() => _saving = false);
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(
-              'May not have saved. Check Payment History before trying again. ($e)'),
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 8),
-        ));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(collectFailText(e)),
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 8),
+          ),
+        );
       }
     }
   }
@@ -252,9 +278,15 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
         child: Row(
           children: [
             Expanded(
-                child: Text(label,
-                    style: Bl.inter(13.5, w: FontWeight.w500, c: Bl.body))),
-            Text(value, style: Bl.tight(14, w: FontWeight.w600, c: color)),
+              child: Text(
+                label,
+                style: Bl.inter(13.5, w: FontWeight.w500, c: Bl.body),
+              ),
+            ),
+            Text(
+              value,
+              style: Bl.tight(14, w: FontWeight.w600, c: color),
+            ),
           ],
         ),
       );
@@ -262,8 +294,8 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
   Widget _agePill(int days) => days > 60
       ? BlStatusPill.red('$days days')
       : days > 30
-          ? BlStatusPill.yellow('$days days')
-          : BlStatusPill.green('$days days');
+      ? BlStatusPill.yellow('$days days')
+      : BlStatusPill.green('$days days');
 
   Widget _chip(String label, double value) {
     final on = (_entered - value).abs() < 0.005;
@@ -281,11 +313,18 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 14),
             alignment: Alignment.center,
             decoration: BoxDecoration(
-                color: on ? Bl.ink : Bl.wellSoft,
-                borderRadius: BorderRadius.circular(999)),
-            child: Text(label,
-                style: Bl.tight(13,
-                    w: FontWeight.w600, ls: 0, c: on ? Bl.white : Bl.ink3)),
+              color: on ? Bl.ink : Bl.wellSoft,
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              label,
+              style: Bl.tight(
+                13,
+                w: FontWeight.w600,
+                ls: 0,
+                c: on ? Bl.white : Bl.ink3,
+              ),
+            ),
           ),
         ),
       ),
@@ -317,14 +356,18 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
                         child: Container(
                           height: 4,
                           margin: EdgeInsets.only(
-                              right: i == q.length - 1 ? 0 : (q.length > 24 ? 1 : 5)),
+                            right: i == q.length - 1
+                                ? 0
+                                : (q.length > 24 ? 1 : 5),
+                          ),
                           decoration: BoxDecoration(
-                              color: i == _index
-                                  ? Bl.brand
-                                  : _paid.containsKey(q[i].id)
-                                      ? _green
-                                      : const Color(0xFFE9E8E6),
-                              borderRadius: BorderRadius.circular(2)),
+                            color: i == _index
+                                ? Bl.brand
+                                : _paid.containsKey(q[i].id)
+                                ? _green
+                                : const Color(0xFFE9E8E6),
+                            borderRadius: BorderRadius.circular(2),
+                          ),
                         ),
                       ),
                   ],
@@ -332,8 +375,10 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
                 const SizedBox(height: 8),
                 Row(
                   children: [
-                    Text('Client ${_index + 1} of ${q.length} · ',
-                        style: Bl.inter(12.5, w: FontWeight.w500, c: _grey)),
+                    Text(
+                      'Client ${_index + 1} of ${q.length} · ',
+                      style: Bl.inter(12.5, w: FontWeight.w500, c: _grey),
+                    ),
                     Semantics(
                       button: true,
                       label: 'See all clients',
@@ -342,16 +387,22 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
                         onTap: () => setState(() => _showAll = true),
                         child: Padding(
                           padding: const EdgeInsets.symmetric(vertical: 6),
-                          child: Text('see all',
-                              style: Bl.inter(12.5,
-                                  w: FontWeight.w600, c: _amberText)),
+                          child: Text(
+                            'see all',
+                            style: Bl.inter(
+                              12.5,
+                              w: FontWeight.w600,
+                              c: _amberText,
+                            ),
+                          ),
                         ),
                       ),
                     ),
                     const Spacer(),
-                    Text('${Money.inr(_sessionTotal)} collected',
-                        style: Bl.inter(12.5,
-                            w: FontWeight.w600, c: _greenDeep)),
+                    Text(
+                      '${Money.inr(_sessionTotal)} collected',
+                      style: Bl.inter(12.5, w: FontWeight.w600, c: _greenDeep),
+                    ),
                   ],
                 ),
               ],
@@ -362,11 +413,13 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
           const SizedBox(height: 10),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 18),
-            child: Text(client.name,
-                textAlign: TextAlign.center,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Bl.tight(20, w: FontWeight.w700, ls: -0.02)),
+            child: Text(
+              client.name,
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Bl.tight(20, w: FontWeight.w700, ls: -0.02),
+            ),
           ),
           const SizedBox(height: 4),
           Row(
@@ -378,31 +431,36 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
               ],
               Flexible(
                 child: Text(
-                    'owes ${Money.inr(owed)}${bills > 0 ? ' · $bills unpaid bill${bills == 1 ? '' : 's'}' : ''}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Bl.inter(12.5, c: _grey)),
+                  'owes ${Money.inr(owed)}${bills > 0 ? ' · $bills unpaid bill${bills == 1 ? '' : 's'}' : ''}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Bl.inter(12.5, c: _grey),
+                ),
               ),
             ],
           ),
           const SizedBox(height: 18),
-          Text('Receiving',
-              textAlign: TextAlign.center,
-              style: Bl.inter(12.5, w: FontWeight.w500, c: Bl.body)),
+          Text(
+            'Receiving',
+            textAlign: TextAlign.center,
+            style: Bl.inter(12.5, w: FontWeight.w500, c: Bl.body),
+          ),
           const SizedBox(height: 2),
           Center(
             child: Container(
               padding: const EdgeInsets.fromLTRB(10, 0, 10, 4),
               decoration: const BoxDecoration(
-                  border:
-                      Border(bottom: BorderSide(color: Bl.brand, width: 2))),
+                border: Border(bottom: BorderSide(color: Bl.brand, width: 2)),
+              ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.baseline,
                 textBaseline: TextBaseline.alphabetic,
                 children: [
-                  Text('₹',
-                      style: Bl.tight(28, w: FontWeight.w600, c: _grey)),
+                  Text(
+                    '₹',
+                    style: Bl.tight(28, w: FontWeight.w600, c: _grey),
+                  ),
                   IntrinsicWidth(
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(minWidth: 40),
@@ -410,12 +468,17 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
                         controller: _amount,
                         enabled: !_saving,
                         keyboardType: const TextInputType.numberWithOptions(
-                            decimal: true),
+                          decimal: true,
+                        ),
                         inputFormatters: [_AmountFormatter()],
                         textAlign: TextAlign.center,
                         cursorColor: Bl.brand,
-                        style: Bl.tight(46,
-                            w: FontWeight.w700, ls: -0.04, h: 1.1),
+                        style: Bl.tight(
+                          46,
+                          w: FontWeight.w700,
+                          ls: -0.04,
+                          h: 1.1,
+                        ),
                         decoration: InputDecoration(
                           isCollapsed: true,
                           filled: false,
@@ -424,11 +487,13 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
                           focusedBorder: InputBorder.none,
                           disabledBorder: InputBorder.none,
                           hintText: '0',
-                          hintStyle: Bl.tight(46,
-                              w: FontWeight.w700,
-                              ls: -0.04,
-                              h: 1.1,
-                              c: Bl.faint),
+                          hintStyle: Bl.tight(
+                            46,
+                            w: FontWeight.w700,
+                            ls: -0.04,
+                            h: 1.1,
+                            c: Bl.faint,
+                          ),
                         ),
                       ),
                     ),
@@ -443,7 +508,8 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 14),
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                  minWidth: MediaQuery.sizeOf(context).width - 28),
+                minWidth: MediaQuery.sizeOf(context).width - 28,
+              ),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
@@ -467,31 +533,37 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
                       label: _methods[i].$2,
                       excludeSemantics: true,
                       child: BlTap(
-                        onTap: () =>
-                            setState(() => _method = _methods[i].$1),
+                        onTap: () => setState(() => _method = _methods[i].$1),
                         child: Container(
                           height: 58,
                           decoration: BoxDecoration(
-                              color: _method == _methods[i].$1
-                                  ? Bl.brand
-                                  : Bl.wellSoft,
-                              borderRadius: BorderRadius.circular(14)),
+                            color: _method == _methods[i].$1
+                                ? Bl.brand
+                                : Bl.wellSoft,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
                           child: Column(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              BlIcon(_methods[i].$3,
-                                  size: 19,
-                                  color: _method == _methods[i].$1
-                                      ? Bl.white
-                                      : Bl.ink3),
+                              BlIcon(
+                                _methods[i].$3,
+                                size: 19,
+                                color: _method == _methods[i].$1
+                                    ? Bl.white
+                                    : Bl.ink3,
+                              ),
                               const SizedBox(height: 5),
-                              Text(_methods[i].$2,
-                                  style: Bl.tight(12.5,
-                                      w: FontWeight.w600,
-                                      ls: 0,
-                                      c: _method == _methods[i].$1
-                                          ? Bl.white
-                                          : Bl.ink3)),
+                              Text(
+                                _methods[i].$2,
+                                style: Bl.tight(
+                                  12.5,
+                                  w: FontWeight.w600,
+                                  ls: 0,
+                                  c: _method == _methods[i].$1
+                                      ? Bl.white
+                                      : Bl.ink3,
+                                ),
+                              ),
                             ],
                           ),
                         ),
@@ -506,19 +578,23 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
             margin: const EdgeInsets.fromLTRB(18, 12, 18, 0),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
             decoration: BoxDecoration(
-                color: Bl.tile, borderRadius: BorderRadius.circular(12)),
+              color: Bl.tile,
+              borderRadius: BorderRadius.circular(12),
+            ),
             child: Row(
               children: [
                 Expanded(
                   child: Text(
-                      amount > owed + 0.5
-                          ? 'Paid in advance after this'
-                          : 'Still due after this',
-                      style: Bl.inter(13, w: FontWeight.w500, c: Bl.body)),
+                    amount > owed + 0.5
+                        ? 'Paid in advance after this'
+                        : 'Still due after this',
+                    style: Bl.inter(13, w: FontWeight.w500, c: Bl.body),
+                  ),
                 ),
-                Text(Money.inr((owed - amount).abs()),
-                    style:
-                        Bl.tight(14, w: FontWeight.w600, c: _amberText)),
+                Text(
+                  Money.inr((owed - amount).abs()),
+                  style: Bl.tight(14, w: FontWeight.w600, c: _amberText),
+                ),
               ],
             ),
           ),
@@ -528,18 +604,22 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
               children: [
                 Expanded(
                   flex: 10,
-                  child: BlButton('Skip',
-                      kind: BlButtonKind.soft,
-                      onTap: _saving ? null : _advance),
+                  child: BlButton(
+                    'Skip',
+                    kind: BlButtonKind.soft,
+                    onTap: _saving ? null : _advance,
+                  ),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
                   flex: 17,
-                  child: BlButton('Record payment',
-                      loading: _saving,
-                      onTap: amount > 0 && !_saving
-                          ? () => _recordPayment(client)
-                          : null),
+                  child: BlButton(
+                    'Record payment',
+                    loading: _saving,
+                    onTap: amount > 0 && !_saving
+                        ? () => _recordPayment(client)
+                        : null,
+                  ),
                 ),
               ],
             ),
@@ -549,23 +629,29 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
               margin: const EdgeInsets.fromLTRB(18, 16, 18, 0),
               padding: const EdgeInsets.only(top: 12),
               decoration: const BoxDecoration(
-                  border: Border(top: BorderSide(color: Color(0xFFECEBE9)))),
+                border: Border(top: BorderSide(color: Color(0xFFECEBE9))),
+              ),
               child: Row(
                 children: [
-                  Text('Up next',
-                      style: Bl.inter(12.5, w: FontWeight.w500, c: _grey)),
+                  Text(
+                    'Up next',
+                    style: Bl.inter(12.5, w: FontWeight.w500, c: _grey),
+                  ),
                   const SizedBox(width: 10),
                   BlTintAvatar(q[next].name, size: 28),
                   const SizedBox(width: 10),
                   Expanded(
-                    child: Text(q[next].name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Bl.tight(13.5, w: FontWeight.w600)),
+                    child: Text(
+                      q[next].name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Bl.tight(13.5, w: FontWeight.w600),
+                    ),
                   ),
-                  Text(Money.inr(_owed(q[next])),
-                      style: Bl.tight(13.5,
-                          w: FontWeight.w600, c: Bl.redDeep)),
+                  Text(
+                    Money.inr(_owed(q[next])),
+                    style: Bl.tight(13.5, w: FontWeight.w600, c: Bl.redDeep),
+                  ),
                 ],
               ),
             ),
@@ -614,9 +700,11 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
             decoration: isNow
                 ? BoxDecoration(
                     borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: Bl.ink, width: 1.5))
+                    border: Border.all(color: Bl.ink, width: 1.5),
+                  )
                 : const BoxDecoration(
-                    border: Border(bottom: BorderSide(color: Bl.sep))),
+                    border: Border(bottom: BorderSide(color: Bl.sep)),
+                  ),
             child: Row(
               children: [
                 Container(
@@ -624,20 +712,29 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
                   height: 28,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
-                      color: paid != null
-                          ? _green
-                          : isNow
-                              ? Bl.ink
-                              : const Color(0xFFEFEEEC),
-                      shape: BoxShape.circle),
+                    color: paid != null
+                        ? _green
+                        : isNow
+                        ? Bl.ink
+                        : const Color(0xFFEFEEEC),
+                    shape: BoxShape.circle,
+                  ),
                   child: paid != null
-                      ? const BlIcon(BlIcons.check,
-                          size: 13, color: Bl.white, stroke: 3)
-                      : Text('${i + 1}',
-                          style: Bl.tight(12.5,
-                              w: FontWeight.w700,
-                              ls: 0,
-                              c: isNow ? Bl.white : Bl.body)),
+                      ? const BlIcon(
+                          BlIcons.check,
+                          size: 13,
+                          color: Bl.white,
+                          stroke: 3,
+                        )
+                      : Text(
+                          '${i + 1}',
+                          style: Bl.tight(
+                            12.5,
+                            w: FontWeight.w700,
+                            ls: 0,
+                            c: isNow ? Bl.white : Bl.body,
+                          ),
+                        ),
                 ),
                 const SizedBox(width: 10),
                 BlTintAvatar(c.name),
@@ -646,16 +743,20 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(c.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Bl.tight(14.5, w: FontWeight.w600)),
+                      Text(
+                        c.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Bl.tight(14.5, w: FontWeight.w600),
+                      ),
                       if (sub.isNotEmpty) ...[
                         const SizedBox(height: 1),
-                        Text(sub,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Bl.inter(12, c: _grey)),
+                        Text(
+                          sub,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Bl.inter(12, c: _grey),
+                        ),
                       ],
                     ],
                   ),
@@ -664,17 +765,27 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
-                    Text(Money.inr(paid ?? _owed(c)),
-                        style: Bl.tight(14.5,
-                            w: FontWeight.w600,
-                            c: paid != null ? _greenDeep : Bl.redDeep)),
+                    Text(
+                      Money.inr(paid ?? _owed(c)),
+                      style: Bl.tight(
+                        14.5,
+                        w: FontWeight.w600,
+                        c: paid != null ? _greenDeep : Bl.redDeep,
+                      ),
+                    ),
                     const SizedBox(height: 3),
                     if (paid != null)
                       BlStatusPill.green('Collected')
                     else if (isNow)
-                      Text('Now',
-                          style: Bl.tight(11.5,
-                              w: FontWeight.w600, ls: 0, c: _amberText))
+                      Text(
+                        'Now',
+                        style: Bl.tight(
+                          11.5,
+                          w: FontWeight.w600,
+                          ls: 0,
+                          c: _amberText,
+                        ),
+                      )
                     else
                       BlStatusPill.grey(i == next ? 'Next' : 'Waiting'),
                   ],
@@ -697,15 +808,21 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('Collected so far',
-                        style: Bl.inter(13, w: FontWeight.w500, c: Bl.body)),
+                    Text(
+                      'Collected so far',
+                      style: Bl.inter(13, w: FontWeight.w500, c: Bl.body),
+                    ),
                     const SizedBox(height: 6),
-                    Text(Money.inr(_sessionTotal),
-                        style: Bl.tight(36,
-                            w: FontWeight.w700,
-                            ls: -0.04,
-                            h: 1.05,
-                            c: _greenDeep)),
+                    Text(
+                      Money.inr(_sessionTotal),
+                      style: Bl.tight(
+                        36,
+                        w: FontWeight.w700,
+                        ls: -0.04,
+                        h: 1.05,
+                        c: _greenDeep,
+                      ),
+                    ),
                     const SizedBox(height: 14),
                     Row(
                       children: [
@@ -714,14 +831,16 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
                             child: Container(
                               height: 6,
                               margin: EdgeInsets.only(
-                                  right: i == q.length - 1
-                                      ? 0
-                                      : (q.length > 24 ? 1 : 4)),
+                                right: i == q.length - 1
+                                    ? 0
+                                    : (q.length > 24 ? 1 : 4),
+                              ),
                               decoration: BoxDecoration(
-                                  color: _paid.containsKey(q[i].id)
-                                      ? _green
-                                      : const Color(0xFFDDDCDA),
-                                  borderRadius: BorderRadius.circular(3)),
+                                color: _paid.containsKey(q[i].id)
+                                    ? _green
+                                    : const Color(0xFFDDDCDA),
+                                borderRadius: BorderRadius.circular(3),
+                              ),
                             ),
                           ),
                       ],
@@ -731,12 +850,14 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
                       children: [
                         Expanded(
                           child: Text(
-                              '$done of ${q.length} client${q.length == 1 ? '' : 's'} done',
-                              style: Bl.inter(12,
-                                  w: FontWeight.w500, c: Bl.body)),
+                            '$done of ${q.length} client${q.length == 1 ? '' : 's'} done',
+                            style: Bl.inter(12, w: FontWeight.w500, c: Bl.body),
+                          ),
                         ),
-                        Text('${Money.inr(left)} still to collect',
-                            style: Bl.tight(12.5, w: FontWeight.w600)),
+                        Text(
+                          '${Money.inr(left)} still to collect',
+                          style: Bl.tight(12.5, w: FontWeight.w600),
+                        ),
                       ],
                     ),
                   ],
@@ -747,21 +868,27 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
               if (!finished)
                 Container(
                   margin: const EdgeInsets.fromLTRB(18, 14, 18, 0),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 11,
+                  ),
                   decoration: BoxDecoration(
-                      color: Bl.tile, borderRadius: BorderRadius.circular(12)),
+                    color: Bl.tile,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
                   child: Row(
                     children: [
                       const BlIcon(
-                          '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
-                          size: 18,
-                          color: Bl.body),
+                        '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
+                        size: 18,
+                        color: Bl.body,
+                      ),
                       const SizedBox(width: 10),
                       Expanded(
                         child: Text(
-                            'Tap any client to collect from them next.',
-                            style: Bl.inter(12.5, c: Bl.body, h: 1.4)),
+                          'Tap any client to collect from them next.',
+                          style: Bl.inter(12.5, c: Bl.body, h: 1.4),
+                        ),
                       ),
                     ],
                   ),
@@ -778,7 +905,8 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
                       ? 'Back to ${q[_index].name}'
                       : 'Next: ${q[next!].name}',
                   onTap: () =>
-                      setState(() => _goTo(currentOpen ? _index : next!))),
+                      setState(() => _goTo(currentOpen ? _index : next!)),
+                ),
         ),
       ],
     );
@@ -791,12 +919,17 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
       final salesAsync = ref.watch(recentSalesProvider);
       final salesSettled = salesAsync.hasValue || salesAsync.hasError;
       if (clientsAsync.hasValue && salesSettled) {
-        _aging = clientAging(salesAsync.valueOrNull ?? const [], DateTime.now());
+        _aging = clientAging(
+          salesAsync.valueOrNull ?? const [],
+          DateTime.now(),
+        );
         // Oldest dues first; clients whose bills this phone does not hold go
         // last, biggest balance first.
-        _queue = [...clientsAsync.value!]..sort((a, b) {
-            final byAge = (_aging[b.id]?.oldestDays ?? -1)
-                .compareTo(_aging[a.id]?.oldestDays ?? -1);
+        _queue = [...clientsAsync.value!]
+          ..sort((a, b) {
+            final byAge = (_aging[b.id]?.oldestDays ?? -1).compareTo(
+              _aging[a.id]?.oldestDays ?? -1,
+            );
             return byAge != 0
                 ? byAge
                 : b.outstandingBalance.compareTo(a.outstandingBalance);
@@ -805,8 +938,9 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
       }
     }
     final q = _queue;
-    final loadError =
-        q == null ? ref.watch(collectableClientsProvider).error : null;
+    final loadError = q == null
+        ? ref.watch(collectableClientsProvider).error
+        : null;
 
     return PopScope(
       canPop: !_showAll || q == null || q.isEmpty || _paid.length == q.length,
@@ -828,26 +962,30 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
                         child: Padding(
                           padding: const EdgeInsets.all(24),
                           child: Text(
-                              'Could not load who owes you. Check your internet and try again. ($loadError)',
-                              textAlign: TextAlign.center,
-                              style: Bl.inter(13.5, c: Bl.redDeep, h: 1.5)),
+                            'Could not load who owes you. Check your internet and try again. ($loadError)',
+                            textAlign: TextAlign.center,
+                            style: Bl.inter(13.5, c: Bl.redDeep, h: 1.5),
+                          ),
                         ),
                       )
                     : q == null
                     ? const Center(
                         child: CircularProgressIndicator(
-                            color: Bl.amber, strokeWidth: 2))
+                          color: Bl.amber,
+                          strokeWidth: 2,
+                        ),
+                      )
                     : q.isEmpty
-                        ? const Center(
-                            child: BlEmpty(
-                              icon: BlIcons.check,
-                              title: 'Nobody owes you',
-                              message: 'Every client is settled.',
-                            ),
-                          )
-                        : _showAll
-                            ? _all(q)
-                            : _one(q),
+                    ? const Center(
+                        child: BlEmpty(
+                          icon: BlIcons.check,
+                          title: 'Nobody owes you',
+                          message: 'Every client is settled.',
+                        ),
+                      )
+                    : _showAll
+                    ? _all(q)
+                    : _one(q),
               ),
             ],
           ),
