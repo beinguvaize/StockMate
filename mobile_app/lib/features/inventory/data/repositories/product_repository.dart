@@ -2,6 +2,7 @@ import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:mobile_app/core/database/database.dart';
 import 'package:mobile_app/core/database/sync_service.dart';
+import 'package:mobile_app/core/utils/stock_levels.dart';
 
 class ProductRepository {
   final AppDatabase db;
@@ -31,6 +32,9 @@ class ProductRepository {
               ..where((t) => t.id.equals(it.productId)))
             .getSingleOrNull();
         if (row == null) continue;
+        // A service has no stock; the server writes no stock row for it
+        // (trg_skip_service_balance), so neither do we.
+        if (StockLevels.isService(row.productType)) continue;
         final newStock = (row.stock - it.qty).clamp(0.0, double.infinity);
         await (db.update(db.products)..where((t) => t.id.equals(it.productId)))
             .write(ProductsCompanion(stock: Value(newStock)));

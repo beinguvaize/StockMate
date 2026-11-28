@@ -50,6 +50,18 @@ class StockLevels {
     return t != 'RAW' && t != 'SERVICE';
   }
 
+  /// Labour, a repair, a tuition hour: priced, never counted.
+  static bool isService(String? productType) =>
+      (productType ?? '').trim().toUpperCase() == 'SERVICE';
+
+  /// How much the till may put on a bill. A SERVICE is unlimited, as on the
+  /// web till (InvoiceBuilder getAvailableStock returns Infinity) and on the
+  /// server (process_sale's negative-stock guard skips services and a trigger
+  /// drops their stock rows). Everything else is capped at its stock; RAW is
+  /// NOT exempt here, matching web.
+  static double sellable(double stock, {String? productType}) =>
+      isService(productType) ? double.infinity : stock;
+
   /// Parses a stock value that may arrive as a double, an int, or a string
   /// from Supabase. Never silently becomes 0 for a fractional quantity.
   static double parse(Object? raw) {
@@ -81,6 +93,11 @@ extension ProductStockLevel on Product {
   /// The level low stock is judged at: the product's own, else 10.
   double get reorderAt => lowStockThreshold ?? StockLevels.defaultThreshold;
   bool get stockOut => StockLevels.isOutOfStock(stock, productType: productType);
+  bool get isService => StockLevels.isService(productType);
+  /// The most this product can go on one bill (unlimited for a service).
+  double get sellableQty => StockLevels.sellable(stock, productType: productType);
+  /// The till greys it out: a non-service at or below 0 (web: `!isSvc && stock <= 0`).
+  bool get unsellable => !isService && stock <= 0;
   bool get stockLow =>
       StockLevels.isLow(stock, threshold: lowStockThreshold, productType: productType);
   bool get stockNeedsRestock =>

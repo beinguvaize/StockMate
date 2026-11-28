@@ -201,9 +201,10 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
         // stock.toInt() truncated 0.75 KG to 0 and made the item unsellable.
         final step = qtyStepButton(p.unit);
         final next = clampQty(_cart[i].quantity + step, p.unit);
-        if (!exceedsStock(next, p.stock)) _cart[i].quantity = next;
+        // A service has no stock, so no cap (web till does the same).
+        if (!exceedsStock(next, p.sellableQty)) _cart[i].quantity = next;
       } else {
-        if (p.stock > 0) {
+        if (!p.unsellable) {
           _cart.add(CartItem(product: p, quantity: clampQty(qtyStepButton(p.unit), p.unit)));
         }
       }
@@ -1076,7 +1077,7 @@ class _ProductCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isLow = product.stockLow; // its own reorder level, as Inventory
-    final isOut = product.stock <= 0;
+    final isOut = product.unsellable; // a service at 0 is still sellable
     final inCart = qty > 0;
     final tint = _tints[product.name.hashCode.abs() % _tints.length];
 
@@ -1119,7 +1120,9 @@ class _ProductCard extends StatelessWidget {
                   style: Bl.tight(13.5, w: FontWeight.w600, h: 1.25)),
               const SizedBox(height: 2),
               Text(
-                  '${product.stock.toStringAsFixed(product.stock % 1 == 0 ? 0 : 1)} in stock',
+                  product.isService
+                      ? 'Service'
+                      : '${product.stock.toStringAsFixed(product.stock % 1 == 0 ? 0 : 1)} in stock',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: Bl.inter(11.5, c: const Color(0xFF7A8088))),
@@ -1268,7 +1271,8 @@ class _ProductDetailSheetState extends State<_ProductDetailSheet> {
   double get _cost => widget.product.costPrice;
   bool get _belowCost => _cost > 0 && _price > 0 && _price <= _cost;
   // Was stock.toInt(), which truncated 0.75 KG of stock to 0.
-  double get _maxStock => widget.product.stock.toDouble();
+  // A service has no stock: unlimited, as on the web till.
+  double get _maxStock => widget.product.sellableQty;
 
   // One step = one whole alt unit (a packet = conv base) when selling by packet,
   // else the product's normal step.
@@ -1401,8 +1405,11 @@ class _ProductDetailSheetState extends State<_ProductDetailSheet> {
                   overflow: TextOverflow.ellipsis,
                   style: Bl.inter(12.5, c: const Color(0xFF7A8088))),
             ),
-            BlPill(isLow ? 'Low · $stockText' : 'In Stock · $stockText',
-                tone: isLow ? BlPillTone.warn : BlPillTone.good),
+            if (p.isService)
+              const BlPill('Service', tone: BlPillTone.neutral)
+            else
+              BlPill(isLow ? 'Low · $stockText' : 'In Stock · $stockText',
+                  tone: isLow ? BlPillTone.warn : BlPillTone.good),
           ],
         ),
         const SizedBox(height: 18),
