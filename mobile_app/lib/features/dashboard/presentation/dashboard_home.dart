@@ -18,6 +18,7 @@ import 'package:mobile_app/features/purchases/presentation/purchases_screen.dart
 import 'package:mobile_app/features/reports/presentation/reports_screen.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
 import 'package:mobile_app/features/sales/presentation/sale_type_sheet.dart';
+import 'package:mobile_app/features/settings/presentation/backup_screen.dart';
 import 'package:mobile_app/widgets/motion/motion_refresh.dart';
 
 import 'dashboard_logic.dart';
@@ -338,6 +339,8 @@ class _DashboardHomeState extends ConsumerState<DashboardHome>
                   padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
                   child: TrialBanner(daysLeft: ctx.trialDaysLeft),
                 ),
+              // Owners only, only when the server says so; hidden on failure.
+              if (ctx?.isOwner == true) const FreshBackupHomeCard(),
               const Padding(
                 padding: EdgeInsets.symmetric(horizontal: 14),
                 child: ExpiryAlertCard(),

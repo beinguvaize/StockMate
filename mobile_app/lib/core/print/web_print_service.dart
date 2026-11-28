@@ -34,6 +34,9 @@ class WebPrintService {
     defaultValue: 'https://app.bookledger.in',
   );
 
+  /// The web app this build talks to (also used to open web pages).
+  static String get baseUrl => _baseUrl;
+
   static Future<Uint8List?> renderReceiptPdf(String saleId, {double? tendered}) {
     final extra = tendered != null ? '?tendered=${tendered.toStringAsFixed(2)}' : '';
     return _render('/embed/receipt/$saleId$extra');

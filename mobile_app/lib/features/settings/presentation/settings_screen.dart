@@ -7,6 +7,8 @@ import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/update/auto_updater.dart';
 import 'package:mobile_app/features/settings/data/models/business_profile.dart';
+import 'package:mobile_app/features/settings/data/backup_status.dart';
+import 'package:mobile_app/features/settings/presentation/backup_screen.dart';
 import 'package:mobile_app/features/settings/presentation/invoice_template_screen.dart';
 import 'package:mobile_app/features/settings/presentation/providers/settings_provider.dart';
 import 'package:mobile_app/features/settings/presentation/sync_diagnostics_screen.dart';
@@ -151,6 +153,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     };
     const chevron =
         BlIcon(BlIcons.chevronRight, size: 16, color: Color(0xFFB8BCC2));
+    // Only once the server has answered for the owner (feature-detected).
+    final backup = ref.watch(backupStatusProvider).valueOrNull?.status;
 
     return Scaffold(
       backgroundColor: Bl.white,
@@ -317,6 +321,31 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         onTap: () => Navigator.of(context).push(
                           MaterialPageRoute(
                               builder: (_) => const InvoiceTemplateScreen()),
+                        ),
+                      ),
+                    ]),
+                  if (backup != null)
+                    _group('Data', [
+                      _row(
+                        icon: BlIcons.doc,
+                        title: 'Backup',
+                        sub: backup.needsFreshBackup
+                            ? 'Download a new backup on the web'
+                            : 'Taken and restored on the web',
+                        last: true,
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (backup.needsFreshBackup) ...[
+                              BlStatusPill.yellow('New backup needed'),
+                              const SizedBox(width: 6),
+                            ],
+                            chevron,
+                          ],
+                        ),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                              builder: (_) => const BackupScreen()),
                         ),
                       ),
                     ]),

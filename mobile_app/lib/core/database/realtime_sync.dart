@@ -32,6 +32,7 @@ import 'package:mobile_app/features/inventory/presentation/providers/inventory_p
 import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart';
 import 'package:mobile_app/features/finance/presentation/providers/finance_provider.dart';
 import 'package:mobile_app/features/dashboard/presentation/providers/telemetry_provider.dart';
+import 'package:mobile_app/features/settings/data/backup_status.dart';
 
 /// How long until the next backstop round.
 @visibleForTesting
@@ -280,6 +281,11 @@ class RealtimeSync {
       return false;
     }
     unawaited(syncOfflineCache());
+    // The backup notice rides the same pacing: one re-read per real resume,
+    // never on its own timer. A server without backup_status answers null.
+    try {
+      _ref.invalidate(backupStatusProvider);
+    } catch (_) {}
     return true;
   }
 
