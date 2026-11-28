@@ -3,6 +3,7 @@ import { supabase, restRpc, restUpdate, restInsert } from '../lib/supabase';
 import { normalizeNumericRows } from '../lib/numeric';
 import { fetchWithCache, queueMutation, upsertCachedRow, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
 import { fetchAllPages } from '../lib/fetchAllPages';
+import { newSupplierPaymentId } from '../lib/bills';
 import { realtimeEnabled } from '../lib/realtime';
 import useRefetchOnFocus from './useRefetchOnFocus';
 
@@ -306,10 +307,13 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     return { success: true };
   };
 
-  const paySupplier = async ({ supplierId, amount, method = 'CASH', date, referenceNo, note }) => {
+  // `id` is the attempt id: the Pay dialog makes one when it opens and passes
+  // the same one on every retry, and settle_supplier_payment pays once per id.
+  // Callers that pass none get a fresh id, as before.
+  const paySupplier = async ({ id: attemptId, supplierId, amount, method = 'CASH', date, referenceNo, note }) => {
     if (!supplierId)                  return { error: new Error('supplierId required') };
     if (!(Number(amount) > 0))        return { error: new Error('amount must be positive') };
-    const id = `SUPP-${Date.now().toString(36).toUpperCase()}`;
+    const id = attemptId || newSupplierPaymentId();
     const params = {
       p_id:           id,
       p_tenant_id:    tenantId,

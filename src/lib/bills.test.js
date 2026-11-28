@@ -7,7 +7,7 @@
 // mis-bill rather than surfacing weeks later as a wrong payable.
 
 import { describe, it, expect } from 'vitest';
-import { groupPurchasesIntoBills, filterBills, buildSupplierLedger, dueOf, paidOf, isCreditType } from './bills';
+import { groupPurchasesIntoBills, filterBills, buildSupplierLedger, dueOf, paidOf, isCreditType, paymentRoot, newSupplierPaymentId } from './bills';
 
 const row = (o) => ({
   id: o.id,
@@ -378,5 +378,28 @@ describe('groupPurchasesIntoBills — bill_id is the bill', () => {
     ]);
     // The live HASSAN bill: 3 lines, Rs 35,685.
     expect(bills[0].total).toBeCloseTo(35685, 2);
+  });
+});
+
+describe('newSupplierPaymentId', () => {
+  it('is SUPP- plus base36, upper case', () => {
+    expect(newSupplierPaymentId(1700000000000, () => 0)).toMatch(/^SUPP-[0-9A-Z]+$/);
+  });
+
+  it('is its own root, so delete and the ledger never mistake it for a slice', () => {
+    for (const r of [0, 0.01, 0.5, 0.9999]) {
+      const id = newSupplierPaymentId(1700000000000, () => r);
+      expect(paymentRoot(id)).toBe(id);
+    }
+    // Even a clock that reads all digits in base 36.
+    const id = newSupplierPaymentId(35, () => 0);
+    expect(paymentRoot(id)).toBe(id);
+  });
+
+  it('differs between two attempts in the same millisecond', () => {
+    const seq = [0.1, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8, 0.9];
+    let i = 0;
+    const rand = () => seq[i++ % seq.length];
+    expect(newSupplierPaymentId(1700000000000, rand)).not.toBe(newSupplierPaymentId(1700000000000, rand));
   });
 });

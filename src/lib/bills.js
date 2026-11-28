@@ -237,3 +237,24 @@ export function groupPurchasesIntoBills(rows = []) {
     };
   });
 }
+
+/**
+ * A fresh id for one supplier payment attempt.
+ *
+ * The Pay dialog makes ONE of these when it opens and sends it on every press
+ * until the payment succeeds or the dialog closes. settle_supplier_payment
+ * treats a repeated id as the same payment (it returns and writes nothing), so
+ * a second press after a dropped connection cannot pay twice.
+ *
+ * Shape: SUPP-<base36 time><letter + 3 base36 random>. Never ends in "-<digits>":
+ * paymentRoot() and delete_supplier_payment strip a trailing -N to find the
+ * root, so such an id would be mistaken for a slice of another payment. The
+ * random tail keeps two shops paying in the same millisecond apart.
+ */
+export function newSupplierPaymentId(now = Date.now(), rand = Math.random) {
+  // First tail character is a letter, so the id can never be all digits after
+  // the dash however the clock reads.
+  let tail = (10 + Math.floor(rand() * 26)).toString(36);
+  for (let i = 0; i < 3; i += 1) tail += Math.floor(rand() * 36).toString(36);
+  return `SUPP-${now.toString(36)}${tail}`.toUpperCase();
+}
