@@ -61,7 +61,8 @@ class ReportsDataService {
   }) async {
     final data = await supabase
         .from('purchases')
-        .select('id, date, supplier_id, supplier_name, quantity, total_amount, payment_type, notes').isFilter('deleted_at', null)
+        // paid_amount: "Money to Pay" ages what is still unpaid on a bill.
+        .select('id, date, supplier_id, supplier_name, quantity, total_amount, paid_amount, payment_type, notes').isFilter('deleted_at', null)
         .eq('tenant_id', tenantId)
         .gte('date', from)
         .lte('date', to);

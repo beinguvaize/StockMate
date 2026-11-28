@@ -109,6 +109,19 @@ PartyAging agingScaledTo(PartyAging aging, double owed) {
   );
 }
 
+/// What is still unpaid on one supplier bill row: its total less what has been
+/// paid against it, never below 0. The one rule for supplier ageing: the
+/// Suppliers screens (below) and the "Money to Pay" report both use it, and a
+/// row at or under [kSettled] is settled and aged nowhere.
+double supplierBillUnpaid(Map<String, dynamic> row) {
+  final d = ((row['total_amount'] as num?)?.toDouble() ?? 0) -
+      ((row['paid_amount'] as num?)?.toDouble() ?? 0);
+  return d > 0 ? d : 0;
+}
+
+/// Below this a bill is settled (rounding paise).
+const double kSettled = 0.01;
+
 /// Ageing of what is owed to each supplier, keyed by supplier id, from bill
 /// rows holding `supplier_id`, `total_amount`, `paid_amount` and `date`.
 Map<String, PartyAging> supplierAging(
@@ -117,8 +130,7 @@ Map<String, PartyAging> supplierAging(
   for (final row in bills) {
     final sid = row['supplier_id'] as String?;
     if (sid == null) continue;
-    final due = ((row['total_amount'] as num?)?.toDouble() ?? 0) -
-        ((row['paid_amount'] as num?)?.toDouble() ?? 0);
+    final due = supplierBillUnpaid(row);
     (accs[sid] ??= _Acc()).add(due, _daysSince(row['date'] as String?, now));
   }
   return {
