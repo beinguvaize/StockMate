@@ -19,6 +19,7 @@ import DataPanel from './DataPanel';
 import ApiPanel from './ApiPanel';
 import { SupportPanel, NoSettingsAccess } from './SupportPanel';
 import { cn } from '../../lib/utils';
+import { canManageUsers } from '../../lib/userPermissions';
 
 /**
  * Settings hub (approved settings-01 to 19): a grouped rail on the left and
@@ -75,10 +76,14 @@ export const tabFromSearch = (search) => {
 // initialTab: /users opens the hub on Users & roles, and /backup on Backup &
 // restore, so those pages sit in the rail as drawn (users-01 to 08).
 export default function SettingsHub({ initialTab } = {}) {
-  const { hasPermission } = useAuth();
+  const { hasPermission, currentUser } = useAuth();
+  // Users & roles follows the Users permission (lib/userPermissions): the rail
+  // item is hidden and the panel refused for a login without it.
+  const canUsers = canManageUsers(currentUser, 'view');
   const [active, setActive] = useState(() => (PANEL_IDS.has(initialTab) ? initialTab
     : tabFromSearch(typeof window !== 'undefined' ? window.location.search : '')));
-  const allowed = !NEEDS_PERMISSION.has(active) || hasPermission('MANAGE_SETTINGS');
+  // Users renders its own refusal from the same rule, so it is not gated here.
+  const allowed = active === 'users' || !NEEDS_PERMISSION.has(active) || hasPermission('MANAGE_SETTINGS');
   const Panel = PANELS[active];
 
   return (
@@ -90,7 +95,7 @@ export default function SettingsHub({ initialTab } = {}) {
               <div className={cn('hidden px-2.5 pb-1.5 font-tight text-[11px] font-semibold uppercase tracking-[0.07em] text-mute lg:block', gi === 0 ? 'pt-0.5' : 'pt-3.5')}>
                 {g.caption}
               </div>
-              {g.items.map(({ id, label, Icon, href }) => {
+              {g.items.filter(({ id }) => id !== 'users' || canUsers).map(({ id, label, Icon, href }) => {
                 const on = active === id;
                 const cls = cn('flex w-full items-center gap-2.5 whitespace-nowrap rounded-[10px] px-2.5 py-2 text-left font-tight text-[13.5px] transition-colors duration-(--dur-press)',
                   on ? 'bg-well font-semibold text-ink' : 'font-medium text-ink-2 hover:bg-tile');

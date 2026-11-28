@@ -26,6 +26,7 @@ it raises an exception naming the specific assertion that broke.
 | `ai_chat_test.sql` | AI chat read functions: STABLE, no tenant argument, no DML, anon refused; one shop cannot read another; a global admin gets their own tenant only; staff refused; voided and soft-deleted rows excluded; cache, quota and the on/off switch; both tables outside shop backups. Over MCP, swap the closing SELECT and ROLLBACK for a RAISE so the pass list shows and nothing can commit |
 | `daybook_write_permission_test.sql` | Day Book writes need `daybook.edit`: a view-only or INVENTORY login cannot write `day_book`, `bank_transactions` or a `DAY_CLOSE_VARIANCE` ledger row; other ledger rows stay writable; OWNER and CUSTOM-with-edit allowed. Over MCP, swap BEGIN/ROLLBACK for a closing RAISE |
 | `gl_posting_test.sql` | GL posts each event once on its own date: a payment never rewrites the sale journal; sales debit Receivables; ledger receipts, supplier payments and UPI purchases post to Cash; a real receipt replaces an inferred one |
+| `users_permission_test.sql` | Logins follow the Users permission: owner and a Custom login with `users.edit` may insert/update/delete logins; STAFF, view-only and no-Users logins are refused; a non-owner never touches or creates an owner; another tenant is unreachable; an inactive manager loses it; `can_manage_users()` is STABLE. Over MCP, swap the closing NOTICE for a RAISE |
 
 ## Conventions
 

@@ -50,11 +50,36 @@ describe('Users page', () => {
     expect(html()).toContain('No other logins yet');
   });
 
-  it('turns away a login without the permission, with no add button', () => {
-    state.perms = [];
+  it('turns away a STAFF login without the Users permission, with no add button', () => {
+    state.me = { id: 'u2', roles: ['STAFF'], status: 'ACTIVE', permissions: {} };
     const out = html();
     expect(out).toContain('Only the owner and admins manage logins');
     expect(out).not.toContain('Add login');
     expect(out).not.toContain('Counter Person');
+  });
+
+  it('lets a Custom login with Users in, with the buttons, but not on the owner', () => {
+    state.me = { id: 'u9', roles: ['CUSTOM'], status: 'ACTIVE', permissions: { users: { view: true, edit: true } } };
+    const out = html();
+    expect(out).toContain('Add login');
+    expect(out).toContain('Remove Counter Person');
+    expect(out).not.toContain('Remove Owner Person');
+    expect(out).not.toContain('Edit Owner Person');
+  });
+
+  it('Users view only: the list, no buttons', () => {
+    state.me = { id: 'u9', roles: ['CUSTOM'], status: 'ACTIVE', permissions: { users: { view: true, edit: false } } };
+    const out = html();
+    expect(out).toContain('Counter Person');
+    expect(out).not.toContain('Add login');
+    expect(out).not.toContain('Remove Counter Person');
+    expect(out).not.toContain('Deactivate');
+  });
+
+  it('every seat in use: no Add button', () => {
+    state.people = people(Array.from({ length: 5 }, (_, i) => ({ id: `p${i}`, name: `P${i}`, email: `p${i}@x.test`, roles: ['SALES'], status: 'ACTIVE' })));
+    const out = html();
+    expect(out).not.toContain('Add login');
+    expect(out).toContain('Every seat is in use');
   });
 });

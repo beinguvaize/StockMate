@@ -7,12 +7,13 @@ import { MemoryRouter } from 'react-router-dom';
 let perms = true;
 let owner = true;
 let plan = 'PRO';
+let me = { name: 'Test Owner', email: 'owner@example.test', roles: ['OWNER'] };
 
 vi.mock('../../lib/supabase', () => ({ supabase: { auth: { getUser: async () => ({ data: {} }) } }, uploadProductImage: async () => ({}) }));
 vi.mock('../../lib/askClient', () => ({ callAsk: async () => ({}), setAskEnabled: async () => ({}) }));
 vi.mock('../../context/AuthContext', () => ({
   useAuth: () => ({
-    currentUser: { name: 'Test Owner', email: 'owner@example.test', roles: ['OWNER'] },
+    currentUser: me,
     logout: () => {}, isOwner: owner, hasPermission: () => perms,
   }),
 }));
@@ -71,6 +72,15 @@ describe('Settings panels render', () => {
     const h = html(<SettingsHub initialTab="backup" />);
     expect(h).toContain('Backup page');
     expect(h).toContain('aria-label="Settings sections"');
+  });
+  it('hub: a STAFF login does not see Users & roles in the rail; Custom with Users does', () => {
+    perms = true;
+    const keep = me;
+    me = { name: 'Staff', roles: ['STAFF'], status: 'ACTIVE', permissions: {} };
+    expect(html(<SettingsHub />)).not.toContain('Users &amp; roles');
+    me = { name: 'Custom', roles: ['CUSTOM'], status: 'ACTIVE', permissions: { users: { view: true, edit: true } } };
+    expect(html(<SettingsHub />)).toContain('Users &amp; roles');
+    me = keep;
   });
   it('hub: /users opens Users & roles inside the rail', () => {
     perms = true;
