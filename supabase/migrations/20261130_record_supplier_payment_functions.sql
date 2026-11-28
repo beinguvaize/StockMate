@@ -22,7 +22,8 @@
 --
 -- Idempotent: running it on production changes nothing. NOTE that 20261130_supplier_payment_safe_to_retry
 -- (the replay guard) patches settle_supplier_payment after this file; re-running
--- this file alone later would strip that guard, so do not.
+-- this file alone later would strip that guard, so do not. Likewise
+-- 20261130_supplier_payment_delete_exact_family replaces delete_supplier_payment.
 
 CREATE OR REPLACE FUNCTION public.apply_supplier_advances(p_tenant_id uuid, p_supplier_id text)
  RETURNS numeric

@@ -5,6 +5,7 @@ import { Button } from '../../../components/ui/button';
 import { Eyebrow } from '../../../components/ui/FigureStrip';
 import { fmtDate } from '../lib/register';
 import { fieldSm } from '../lib/ui';
+import { paymentRootResolver } from '../../../lib/bills';
 
 const METHOD = { CASH: 'Cash', BANK: 'Bank', UPI: 'UPI', CHEQUE: 'Cheque', CARD: 'Card' };
 const ib = 'm-press grid h-[30px] w-[30px] place-items-center rounded-[9px] hover:bg-tile disabled:opacity-40';
@@ -39,6 +40,17 @@ const BillPaymentsModal = ({ bill, payments = [], onEdit, onDelete, onClose }) =
       .sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))),
     [payments, lineIds]);
 
+  // The other rows of the same handover. settle_supplier_payment can split one
+  // payment over several bills (SUPP-X, SUPP-X-1 ...); edit and delete reverse
+  // the whole handover on the server, so the numbers sent here must cover it.
+  const familyOf = useMemo(() => {
+    const live = (payments || []).filter(p => !p.deleted_at);
+    const rootOf = paymentRootResolver(live);
+    const groups = new Map();
+    live.forEach(p => { const r = rootOf(p); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(p); });
+    return (p) => groups.get(rootOf(p)) || [p];
+  }, [payments]);
+
   const paid = mine.reduce((s, p) => s + (Number(p.amount) || 0), 0);
   const due  = Math.max(0, (Number(bill.total) || 0) - paid);
 
@@ -47,7 +59,11 @@ const BillPaymentsModal = ({ bill, payments = [], onEdit, onDelete, onClose }) =
     const res = await fn();
     setBusy(null);
     if (res && res.success === false) {
-      setError(res.message || res.error?.message || 'That did not save. Nothing was changed.');
+      // The server's own reason, so a refusal says why instead of a guess.
+      const e = res.error || {};
+      const reason = res.message || e.message || (typeof e === 'string' ? e : '');
+      const extra = [e.details, e.hint].filter(Boolean).join(' ');
+      setError(reason ? `${reason}${extra ? ` (${extra})` : ''}` : 'That did not save. Nothing was changed.');
       return false;
     }
     return true;
@@ -56,13 +72,21 @@ const BillPaymentsModal = ({ bill, payments = [], onEdit, onDelete, onClose }) =
   const saveEdit = async (p) => {
     const amount = parseFloat(draft);
     if (!(amount > 0)) { setError('Enter an amount greater than zero.'); return; }
-    const ok = await run(() => onEdit(p.id, amount), p.id);
+    // The server re-pays the whole handover at the amount given, so keep the
+    // other bills' shares and change only this one.
+    const others = familyOf(p).filter(o => o.id !== p.id)
+      .reduce((s, o) => s + (Number(o.amount) || 0), 0);
+    const ok = await run(() => onEdit(p.id, Math.round((amount + others) * 100) / 100), p.id);
     if (ok) setEditing(null);
   };
 
   const remove = async (p) => {
+    const fam = familyOf(p);
+    const total = fam.reduce((s, o) => s + (Number(o.amount) || 0), 0);
     const ok = window.confirm(
-      `Delete this ${formatCurrency(p.amount)} payment?\n\n` +
+      (fam.length > 1
+        ? `This ${formatCurrency(p.amount)} is part of one ${formatCurrency(total)} payment split into ${fam.length} parts across bills. Deleting it removes the whole ${formatCurrency(total)}.\n\n`
+        : `Delete this ${formatCurrency(p.amount)} payment?\n\n`) +
       `The bill goes back to owing that much, and the supplier's balance rises by the same amount.`
     );
     if (!ok) return;
