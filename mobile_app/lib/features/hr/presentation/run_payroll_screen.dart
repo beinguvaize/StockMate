@@ -8,7 +8,9 @@ import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/core/utils/payroll_periods.dart' show describePeriod;
 import 'package:mobile_app/features/hr/data/models/employee.dart';
+import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/hr/data/pay_run.dart';
+import 'package:mobile_app/features/hr/data/staff_advances.dart';
 import 'package:mobile_app/features/hr/presentation/providers/hr_provider.dart';
 import 'package:mobile_app/features/hr/presentation/widgets/hr_widgets.dart';
 import 'package:uuid/uuid.dart';
@@ -18,6 +20,12 @@ import 'package:uuid/uuid.dart';
 /// Pick the days, see what each person is owed, slide to pay. Every figure on
 /// this screen comes from the server (the web's own rules); the save writes the
 /// run and its salary expenses together in the database.
+///
+/// Staff advances (canvas hr-adv-12, hr-adv-14), on a database that has them:
+/// each line shows the server's planned take-back; the menu on it (take as
+/// planned, skip this run, take it all) goes to the server for the figures
+/// and with the save (p_options). netPay is sent as earned; the database
+/// takes the advance as it saves.
 class RunPayrollScreen extends ConsumerStatefulWidget {
   const RunPayrollScreen({super.key});
 
@@ -39,6 +47,11 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
 
   final Set<String> _include = {};
   final Map<String, Map<String, num>> _adjust = {};
+
+  // Staff advances, per person: take nothing this run / take all owed.
+  final Set<String> _skipAdv = {};
+  final Set<String> _allAdv = {};
+  bool _advOn = false;
 
   PayRun? _run;
   bool _loading = true;
@@ -79,6 +92,8 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
   /// how someone gets paid twice.
   void _periodChanged() {
     _adjust.clear();
+    _skipAdv.clear();
+    _allAdv.clear();
     _runId = const Uuid().v4();
     _saveError = null;
     _load();
@@ -93,13 +108,8 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
     try {
       final ctx = await ref.read(tenantContextProvider.future);
       if (ctx == null) throw Exception('Could not tell which shop this is. Sign in again.');
-      final run = await fetchPayRun(
-        tenantId: ctx.tenantId,
-        from: isoDay(_start),
-        to: isoDay(_end),
-        includeOnLeave: _include,
-        adjustments: _adjust,
-      );
+      _advOn = await ref.read(advancesOnProvider.future);
+      final run = await _cost(ctx.tenantId);
       if (!mounted || seq != _seq) return run;
       setState(() {
         _run = run;
@@ -117,6 +127,34 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
     }
   }
 
+  Future<PayRun> _cost(String tenantId) => fetchPayRun(
+        tenantId: tenantId,
+        from: isoDay(_start),
+        to: isoDay(_end),
+        includeOnLeave: _include,
+        adjustments: _adjust,
+        skipAdvance: _advOn ? _skipAdv : const [],
+        recoverAll: _advOn ? _allAdv : const [],
+      );
+
+  /// 0 take as planned · 1 skip this run · 2 take all owed.
+  int _advMode(String id) => _skipAdv.contains(id)
+      ? 1
+      : _allAdv.contains(id)
+          ? 2
+          : 0;
+
+  void _setAdvMode(String id, int mode) {
+    if (_advMode(id) == mode) return;
+    setState(() {
+      _skipAdv.remove(id);
+      _allAdv.remove(id);
+      if (mode == 1) _skipAdv.add(id);
+      if (mode == 2) _allAdv.add(id);
+      _saveError = null;
+    });
+  }
+
   // ── Saving ───────────────────────────────────────────────────────────────
 
   Future<void> _slide() async {
@@ -131,20 +169,14 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
 
       // Cost it again at the moment of paying: another device may have run
       // payroll, or marked attendance, since this screen was opened.
-      final run = await fetchPayRun(
-        tenantId: ctx.tenantId,
-        from: isoDay(_start),
-        to: isoDay(_end),
-        includeOnLeave: _include,
-        adjustments: _adjust,
-      );
+      final run = await _cost(ctx.tenantId);
       if (!mounted) return;
       setState(() => _run = run);
       if (run.totalNet <= 0) {
         setState(() => _saving = false);
         return;
       }
-      if (run.mustConfirm) {
+      if (run.needsConfirming(run.items)) {
         final again = await _confirmPaidBefore(run);
         if (again != true) {
           if (mounted) setState(() => _saving = false);
@@ -158,21 +190,43 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
         period: run.period,
         paymentMethod: _method,
         lines: run.items,
+        options: _advOn
+            ? advanceOptions(skip: _skipAdv, recoverAll: _allAdv)
+            : null,
       );
       ref.invalidate(payrollRecordsProvider);
       ref.invalidate(monthPayRunProvider);
       ref.invalidate(employeesProvider);
+      if (_advOn) {
+        ref.invalidate(advanceBalancesProvider);
+        ref.invalidate(employeeAdvancesProvider);
+      }
       if (!mounted) return;
       final messenger = ScaffoldMessenger.of(context);
       Navigator.pop(context);
       messenger.showSnackBar(SnackBar(
         behavior: SnackBarBehavior.floating,
         content: Text(
-            'Paid ${Money.inr(run.totalNet)} to ${run.items.where((i) => i.netPay > 0).length} staff'),
+            'Paid ${Money.inr(_advOn ? run.handOver : run.totalNet)} to ${run.items.where((i) => i.netPay > 0).length} staff'),
       ));
     } catch (e) {
       debugPrint('[payroll] run save failed: $e');
       if (!mounted) return;
+      if (isAppUpdateRequired(e)) {
+        // This screen asked without advances and someone has one to take
+        // back. The database refused the whole run, so nothing was paid.
+        // Look again, then cost the run with the advances showing.
+        await detectAdvances(supabase, force: true);
+        ref.invalidate(advancesOnProvider);
+        if (!mounted) return;
+        setState(() {
+          _saving = false;
+          _saveError = 'Nothing was paid: someone in this run has a staff '
+              'advance to take back. The figures now show it; check them and slide again.';
+        });
+        _load();
+        return;
+      }
       setState(() {
         _saving = false;
         // A lost connection can fail AFTER the database saved. Never claim it
@@ -349,11 +403,13 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
 
   // ── Rows ─────────────────────────────────────────────────────────────────
 
-  Widget _lineRow(PayLine l) {
+  Widget _lineRow(PayLine l, AdvanceBalance? bal) {
     final note = payLineNote(l);
+    final adv = _advOn && l.owesAdvance;
+    final shown = adv ? l.netAfterAdvance : l.netPay;
     return Semantics(
       button: true,
-      label: '${l.name}, ${Money.inr(l.netPay)}',
+      label: '${l.name}, ${Money.inr(shown)}',
       excludeSemantics: true,
       child: BlTap(
         onTap: () => _openPerson(l),
@@ -374,6 +430,11 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
                         overflow: TextOverflow.ellipsis,
                         style: Bl.tight(14.5, w: FontWeight.w600)),
                     const SizedBox(height: 1),
+                    if (adv && l.advancePlanned > 0)
+                      Text(
+                          '${Money.inr(l.netPay)} − ${Money.inr(l.advancePlanned)} advance',
+                          style: Bl.inter(12, c: const Color(0xFF7A8088)))
+                    else
                     Text.rich(
                       TextSpan(children: [
                         TextSpan(text: note.text),
@@ -396,8 +457,26 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
                 ),
               ),
               const SizedBox(width: 8),
-              Text(Money.inr(l.netPay),
-                  style: Bl.tight(14.5, w: FontWeight.w600)),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(Money.inr(shown),
+                      style: Bl.tight(14.5, w: FontWeight.w600)),
+                  if (adv) ...[
+                    const SizedBox(height: 4),
+                    _AdvanceMenu(
+                      line: l,
+                      balance: bal,
+                      mode: _advMode(l.employeeId),
+                      enabled: !_saving,
+                      onChanged: (m) {
+                        _setAdvMode(l.employeeId, m);
+                        _load();
+                      },
+                    ),
+                  ],
+                ],
+              ),
               const SizedBox(width: 4),
               const BlIcon(BlIcons.chevronRight, size: 16, color: Bl.faint),
             ],
@@ -436,7 +515,7 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
                   const SizedBox(height: 2),
                   Text(
                       on
-                          ? 'In this run · ${Money.inr(l.netPay)}'
+                          ? 'In this run · ${Money.inr(_advOn ? l.netAfterAdvance : l.netPay)}'
                           : 'Not in this run · turn on to pay',
                       style: Bl.inter(12, c: const Color(0xFF7A8088))),
                 ],
@@ -488,6 +567,13 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
         tenantId: ctx.tenantId,
         marks: marks,
         marksError: marksError,
+        advancesOn: _advOn,
+        balance: _advOn
+            ? (ref.read(advanceBalancesProvider).valueOrNull ??
+                const <String, AdvanceBalance>{})[line.employeeId]
+            : null,
+        advMode: () => _advMode(line.employeeId),
+        onAdvMode: (m) => _setAdvMode(line.employeeId, m),
         onAdjust: (bonus, deductions) {
           if (bonus == 0 && deductions == 0) {
             _adjust.remove(line.employeeId);
@@ -514,6 +600,10 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
         ? const <PayLine>[]
         : run.items.where((l) => _include.contains(l.employeeId)).toList();
     final paying = run?.items.where((i) => i.netPay > 0).length ?? 0;
+    final balances = _advOn
+        ? (ref.watch(advanceBalancesProvider).valueOrNull ??
+            const <String, AdvanceBalance>{})
+        : const <String, AdvanceBalance>{};
 
     return Scaffold(
       backgroundColor: Bl.white,
@@ -636,7 +726,8 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
                       duration: const Duration(milliseconds: 150),
                       child: Column(
                         children: [
-                          for (final l in shown) _lineRow(l),
+                          for (final l in shown)
+                            _lineRow(l, balances[l.employeeId]),
                           for (final l in switchedIn) _onLeaveRow(l, true),
                           for (final l in run.held) _onLeaveRow(l, false),
                         ],
@@ -660,6 +751,23 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
                       PayError(_saveError!),
                       const SizedBox(height: 8),
                     ],
+                    if (_advOn && run.advancePlanned > 0)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(2, 0, 2, 6),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text('Advances taken back',
+                                  style: Bl.inter(12.5,
+                                      w: FontWeight.w500, c: Bl.body)),
+                            ),
+                            Text(Money.inr(run.advancePlanned),
+                                style: Bl.tight(14,
+                                    w: FontWeight.w600,
+                                    c: const Color(0xFF17663A))),
+                          ],
+                        ),
+                      ),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(2, 0, 2, 8),
                       child: Row(
@@ -668,7 +776,7 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
                             child: Text('To pay · $paying staff',
                                 style: Bl.inter(13, w: FontWeight.w500)),
                           ),
-                          Text(Money.inr(run.totalNet),
+                          Text(Money.inr(_advOn ? run.handOver : run.totalNet),
                               style:
                                   Bl.tight(20, w: FontWeight.w700, ls: -0.02)),
                         ],
@@ -706,6 +814,12 @@ class _OnePersonSheet extends StatefulWidget {
   final void Function(num bonus, num deductions) onAdjust;
   final Future<PayLine?> Function() reload;
 
+  // Staff advances (only on a database that has them).
+  final bool advancesOn;
+  final AdvanceBalance? balance;
+  final int Function() advMode;
+  final void Function(int mode) onAdvMode;
+
   const _OnePersonSheet({
     required this.line,
     required this.role,
@@ -717,6 +831,10 @@ class _OnePersonSheet extends StatefulWidget {
     required this.marksError,
     required this.onAdjust,
     required this.reload,
+    this.advancesOn = false,
+    this.balance,
+    required this.advMode,
+    required this.onAdvMode,
   });
 
   @override
@@ -1000,6 +1118,38 @@ class _OnePersonSheetState extends State<_OnePersonSheet> {
             ),
           ],
         ),
+        if (widget.advancesOn && l.owesAdvance) ...[
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              Expanded(
+                child: Text('Advances',
+                    style: Bl.tight(13, w: FontWeight.w600, c: Bl.ink3)),
+              ),
+              Text(
+                  '${widget.balance == null ? '' : '${widget.balance!.openAdvances} open · '}'
+                  '${Money.inr(l.advanceOutstanding)} left',
+                  style: Bl.inter(12, c: const Color(0xFF7A8088))),
+            ],
+          ),
+          const SizedBox(height: 6),
+          PayChoice(
+            labels: [
+              'Take ${Money.inr(widget.advMode() == 0 ? l.advancePlanned : (widget.balance?.duePerRun ?? l.advancePlanned))}',
+              'Skip this run',
+              'All ${Money.inr(l.advanceOutstanding)}',
+            ],
+            index: widget.advMode(),
+            onChanged: _busy
+                ? (_) {}
+                : (m) {
+                    if (m == widget.advMode()) return;
+                    widget.onAdvMode(m);
+                    setState(() => _busy = true);
+                    _recost();
+                  },
+          ),
+        ],
         const SizedBox(height: 12),
         AnimatedOpacity(
           opacity: _busy ? 0.45 : 1,
@@ -1024,7 +1174,15 @@ class _OnePersonSheetState extends State<_OnePersonSheet> {
                   PayFact('Already paid for these days',
                       '− ${Money.inr(l.alreadyPaid)}',
                       valueColor: const Color(0xFF17663A)),
-                PayFact('To pay', Money.inr(l.netPay), strong: true, last: true),
+                if (widget.advancesOn && l.owesAdvance) ...[
+                  PayFact('Earned', Money.inr(l.netPay)),
+                  PayFact('Advance taken back',
+                      '− ${Money.inr(l.advancePlanned)}',
+                      valueColor: const Color(0xFF17663A)),
+                  PayFact('To pay', Money.inr(l.netAfterAdvance),
+                      strong: true, last: true),
+                ] else
+                  PayFact('To pay', Money.inr(l.netPay), strong: true, last: true),
               ],
             ),
           ),
@@ -1036,6 +1194,112 @@ class _OnePersonSheetState extends State<_OnePersonSheet> {
         const SizedBox(height: 14),
         BlButton('Done', onTap: () => Navigator.pop(context)),
       ],
+    );
+  }
+}
+
+/// The chip on a pay line with an advance (canvas hr-adv-12, option A): what
+/// this run takes back, and a menu to take it as planned, skip it, or take
+/// everything owed. Every figure is the server's.
+class _AdvanceMenu extends StatelessWidget {
+  final PayLine line;
+  final AdvanceBalance? balance;
+  final int mode;
+  final bool enabled;
+  final ValueChanged<int> onChanged;
+  const _AdvanceMenu({
+    required this.line,
+    required this.balance,
+    required this.mode,
+    required this.enabled,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final l = line;
+    final split = l.advanceSplit;
+    final open = balance?.openAdvances ?? split.length;
+    final chip = mode == 1
+        ? 'Advance · skipped'
+        : 'Advance − ${Money.inr(l.advancePlanned)}';
+
+    PopupMenuEntry<int> item(int value, String title, String sub) =>
+        PopupMenuItem<int>(
+          value: value,
+          padding: EdgeInsets.zero,
+          child: Container(
+            width: 250,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+                color: value == mode ? Bl.wellSoft : null,
+                borderRadius: BorderRadius.circular(11)),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(title, style: Bl.tight(13.5, w: FontWeight.w600)),
+                      const SizedBox(height: 1),
+                      Text(sub,
+                          style: Bl.inter(11.5, c: const Color(0xFF7A8088))),
+                    ],
+                  ),
+                ),
+                if (value == mode)
+                  const BlIcon('<path d="M5 12l5 5 9-10"/>', size: 16),
+              ],
+            ),
+          ),
+        );
+
+    final planned = mode == 0
+        ? item(
+            0,
+            'Take back ${Money.inr(l.advancePlanned)}',
+            '${split.length > 1 ? '${split.map((x) => Money.inr(x.amount)).join(' + ')} ' : ''}'
+                'as planned · pays ${Money.inr(l.netAfterAdvance)}')
+        : item(
+            0,
+            'Take back as planned',
+            balance == null
+                ? 'The usual amount each pay run'
+                : '${Money.inr(balance!.duePerRun)} each pay run, if pay covers it');
+    final skip = item(1, 'Skip this run',
+        'Nothing taken back · pays ${Money.inr(l.netPay)}');
+    final all = item(
+        2,
+        'Take back all ${Money.inr(l.advanceOutstanding)}',
+        mode == 2
+            ? 'Clears ${open == 1 ? 'the advance' : 'all $open advances'} as far as pay covers · pays ${Money.inr(l.netAfterAdvance)}'
+            : 'Clears ${open == 1 ? 'the advance' : 'all $open advances'} as far as pay covers');
+
+    return PopupMenuButton<int>(
+      enabled: enabled,
+      tooltip: 'Advance for ${l.name}',
+      onSelected: onChanged,
+      color: Bl.white,
+      elevation: 8,
+      position: PopupMenuPosition.under,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      itemBuilder: (_) => [planned, skip, all],
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(8, 3, 6, 3),
+        decoration: BoxDecoration(
+            color: const Color(0xFFEEF0F2),
+            borderRadius: BorderRadius.circular(999)),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(chip,
+                style: Bl.tight(11, w: FontWeight.w600, ls: 0, c: const Color(0xFF3C434B))),
+            const SizedBox(width: 2),
+            const BlIcon('<path d="M6 9l6 6 6-6"/>',
+                size: 12, color: Color(0xFF3C434B)),
+          ],
+        ),
+      ),
     );
   }
 }

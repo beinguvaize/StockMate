@@ -41,6 +41,40 @@ class PayLine {
   int get leaveUsed => _n(raw['leaveUsed']).round();
   int get leaveAllowed => _n(raw['leaveAllowed']).round();
   bool get leaveExceeded => raw['leaveExceeded'] == true;
+
+  // ── Staff advances (only from a server that has them) ──
+  /// What this person still owes on advances.
+  double get advanceOutstanding => _n(raw['advanceOutstanding']);
+
+  /// What this run plans to take back (the server's preview; it works the
+  /// real figure out again under a lock when the run is saved).
+  double get advancePlanned => _n(raw['advancePlanned']);
+
+  /// What is handed over after the advance. [netPay] when there is none.
+  double get netAfterAdvance =>
+      raw.containsKey('netAfterAdvance') ? _n(raw['netAfterAdvance']) : netPay;
+
+  /// Which advances the planned take comes from, oldest first.
+  List<({String advanceId, double amount})> get advanceSplit =>
+      ((raw['advanceSplit'] as List?) ?? const [])
+          .map((e) => (
+                advanceId: '${(e as Map)['advanceId']}',
+                amount: _n(e['amount'])
+              ))
+          .toList();
+
+  bool get owesAdvance => advanceOutstanding > 0;
+
+  /// The server says this person would be paid twice for days already paid.
+  bool get needsConfirmation => raw['needsConfirmation'] == true;
+
+  // ── A saved line (History) ──
+  /// What was earned before the advance was taken (saved runs only).
+  double get earnedNet =>
+      raw.containsKey('earnedNet') ? _n(raw['earnedNet']) : netPay;
+
+  /// What the saved run took back against advances.
+  double get advanceRecovered => _n(raw['advanceRecovered']);
 }
 
 class EarlierRun {
@@ -65,6 +99,10 @@ class PayRun {
   /// True when saving would pay somebody twice for days already paid.
   final bool mustConfirm;
 
+  /// Whose lines would be paid twice. Null from an older server, which only
+  /// answers for the whole run ([mustConfirm]).
+  final List<String>? confirmEmployeeIds;
+
   const PayRun({
     required this.period,
     required this.from,
@@ -75,7 +113,23 @@ class PayRun {
     required this.totalNet,
     required this.earlierRuns,
     required this.mustConfirm,
+    this.confirmEmployeeIds,
   });
+
+  /// Do [lines] need "pay these days again"? Per person when the server
+  /// says whose; else the whole run's answer.
+  bool needsConfirming(Iterable<PayLine> lines) {
+    final ids = confirmEmployeeIds;
+    if (ids == null) return mustConfirm;
+    return lines.any((l) => l.needsConfirmation || ids.contains(l.employeeId));
+  }
+
+  /// The server's planned take-backs on the lines being paid, added up for
+  /// the footer. The server's figures, only summed for showing.
+  double get advancePlanned => items.fold(0, (t, i) => t + i.advancePlanned);
+
+  /// What is handed over, after advances, for the lines being paid.
+  double get handOver => items.fold(0, (t, i) => t + i.netAfterAdvance);
 
   double get alreadyPaid => items.fold(0, (t, i) => t + i.alreadyPaid);
 
@@ -103,6 +157,9 @@ class PayRun {
           .map((e) => EarlierRun('${(e as Map)['period']}', _n(e['total_net'])))
           .toList(),
       mustConfirm: j['must_confirm_already_paid'] == true,
+      confirmEmployeeIds: j['confirm_employee_ids'] is List
+          ? (j['confirm_employee_ids'] as List).map((e) => '$e').toList()
+          : null,
     );
   }
 }
@@ -134,6 +191,8 @@ Future<PayRun> fetchPayRun({
   required String to,
   Iterable<String> includeOnLeave = const [],
   Map<String, Map<String, num>> adjustments = const {},
+  Iterable<String> skipAdvance = const [],
+  Iterable<String> recoverAll = const [],
 }) async {
   final res = await supabase.functions.invoke('payroll-run', body: {
     'tenant_id': tenantId,
@@ -141,6 +200,10 @@ Future<PayRun> fetchPayRun({
     'to': to,
     'include_on_leave': includeOnLeave.toList(),
     'adjustments': adjustments,
+    // Staff advances, per person, for the planned take-back. Sent only when
+    // used; a server without advances ignores them.
+    if (skipAdvance.isNotEmpty) 'skip_advance': skipAdvance.toList(),
+    if (recoverAll.isNotEmpty) 'recover_all': recoverAll.toList(),
   });
   return PayRun.fromJson(Map<String, dynamic>.from(res.data as Map));
 }
@@ -148,12 +211,17 @@ Future<PayRun> fetchPayRun({
 /// Save a run. The database writes the run and one salary expense per person
 /// in a single step. Sending the same [runId] again returns the run already
 /// saved, so a retry after a lost reply cannot pay twice.
-Future<({int expenses, bool replayed})> savePayRun({
+///
+/// [options] is process_payroll_run's p_options, sent ONLY to a database with
+/// staff advances (staff_advances.advanceOptions). A database without them
+/// has no such parameter, so the call is then exactly as before.
+Future<({int expenses, bool replayed, double advanceRecovered})> savePayRun({
   required String tenantId,
   required String runId,
   required String period,
   required String paymentMethod,
   required List<PayLine> lines,
+  Map<String, dynamic>? options,
 }) async {
   final data = await supabase.rpc('process_payroll_run', params: {
     'p_tenant_id': tenantId,
@@ -162,11 +230,13 @@ Future<({int expenses, bool replayed})> savePayRun({
     'p_payment_method': paymentMethod,
     'p_items': lines.map((l) => l.raw).toList(),
     'p_processed_at': DateTime.now().toUtc().toIso8601String(),
+    'p_options': ?options,
   });
   final m = data is Map ? data : const {};
   return (
     expenses: _n(m['expenses']).round(),
-    replayed: m['replayed'] == true
+    replayed: m['replayed'] == true,
+    advanceRecovered: _n(m['advance_recovered']),
   );
 }
 

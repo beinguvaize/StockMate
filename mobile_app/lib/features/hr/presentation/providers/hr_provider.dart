@@ -5,6 +5,7 @@ import 'package:mobile_app/core/database/offline_reads.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/hr/data/models/employee.dart';
 import 'package:mobile_app/features/hr/data/pay_run.dart';
+import 'package:mobile_app/features/hr/data/staff_advances.dart';
 import 'package:mobile_app/main.dart' show databaseProvider;
 
 // Cache-first, matching clientsProvider: Supabase first, Drift cache on any
@@ -84,6 +85,10 @@ final payrollRecordsProvider = FutureProvider<List<Map<String, dynamic>>>((ref) 
         'pay_period_start': start,
         'pay_period_end': end,
         'paid_at': paidAt,
+        'run_id': run['id'],
+        'period': period,
+        // The saved line itself, for the payslip (earnedNet, advanceRecovered).
+        'item': item,
       });
     }
   }
@@ -160,4 +165,39 @@ Future<void> writeAttendance({
     if (!keepRate) 'custom_rate': customRate,
     'deleted_at': null,
   }, onConflict: 'tenant_id,employee_id,day');
+}
+
+// ── Staff advances ─────────────────────────────────────────────────────────
+
+/// Does this database have staff advances? False on one without them (today's
+/// production), and then nothing about advances shows anywhere.
+final advancesOnProvider = FutureProvider<bool>((ref) async {
+  final ctx = await ref.watch(tenantContextProvider.future);
+  if (ctx == null) return false;
+  return detectAdvances(supabase);
+});
+
+/// Everyone's advance balance, by employee id. Empty when the database has no
+/// advances. A failed read is an error (the screen says so), not "no advances".
+final advanceBalancesProvider =
+    FutureProvider<Map<String, AdvanceBalance>>((ref) async {
+  if (!await ref.watch(advancesOnProvider.future)) return const {};
+  final ctx = await ref.watch(tenantContextProvider.future);
+  if (ctx == null) return const {};
+  return fetchAdvanceBalances(supabase, ctx.tenantId);
+});
+
+/// One person's advances: balance, each advance, every event.
+final employeeAdvancesProvider =
+    FutureProvider.family<EmployeeAdvances, String>((ref, employeeId) async {
+  final ctx = await ref.watch(tenantContextProvider.future);
+  if (ctx == null) return const EmployeeAdvances();
+  return fetchEmployeeAdvances(supabase, ctx.tenantId, employeeId);
+});
+
+/// Refresh everything an advance write can change.
+void invalidateAdvances(WidgetRef ref, String employeeId) {
+  ref.invalidate(advanceBalancesProvider);
+  ref.invalidate(employeeAdvancesProvider(employeeId));
+  ref.invalidate(monthPayRunProvider);
 }

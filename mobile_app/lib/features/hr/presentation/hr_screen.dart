@@ -6,7 +6,9 @@ import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/hr/data/models/employee.dart';
 import 'package:mobile_app/features/hr/data/pay_run.dart';
+import 'package:mobile_app/features/hr/data/staff_advances.dart';
 import 'package:mobile_app/features/hr/presentation/add_employee_screen.dart';
+import 'package:mobile_app/features/hr/presentation/advances_screen.dart';
 import 'package:mobile_app/features/hr/presentation/providers/hr_provider.dart';
 import 'package:mobile_app/features/hr/presentation/run_payroll_screen.dart';
 import 'package:mobile_app/features/hr/presentation/widgets/hr_widgets.dart';
@@ -77,6 +79,10 @@ class _EmployeesTab extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final employees = ref.watch(employeesProvider);
     final month = ref.watch(monthPayRunProvider);
+    final advancesOn = ref.watch(advancesOnProvider).valueOrNull == true;
+    final balances = advancesOn
+        ? (ref.watch(advanceBalancesProvider).valueOrNull ?? const <String, AdvanceBalance>{})
+        : const <String, AdvanceBalance>{};
     final now = DateTime.now();
     final run = month.valueOrNull;
     final list = employees.valueOrNull ?? const <Employee>[];
@@ -88,6 +94,8 @@ class _EmployeesTab extends ConsumerWidget {
       onRefresh: () async {
         ref.invalidate(employeesProvider);
         ref.invalidate(monthPayRunProvider);
+        ref.invalidate(advancesOnProvider);
+        ref.invalidate(advanceBalancesProvider);
         await ref.read(employeesProvider.future).catchError((_) => <Employee>[]);
       },
       child: ListView(
@@ -106,6 +114,13 @@ class _EmployeesTab extends ConsumerWidget {
               (value: '$active', label: 'Active staff', color: null),
             ],
           ),
+          if (advancesOn && run != null && run.advancePlanned > 0)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 10, 18, 0),
+              child: Text(
+                  'Up to ${Money.inr(run.advancePlanned)} of advances comes back in this run',
+                  style: Bl.inter(12, w: FontWeight.w500, c: Bl.body)),
+            ),
           if (month.hasError && !month.isLoading)
             Padding(
               padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
@@ -221,6 +236,10 @@ class _EmployeesTab extends ConsumerWidget {
                                 ),
                                 const SizedBox(width: 6),
                                 StaffStatusPill(e.statusKey),
+                                if (balances[e.id]?.owes == true) ...[
+                                  const SizedBox(width: 4),
+                                  AdvancePill(e, balances[e.id]!),
+                                ],
                               ],
                             ),
                           ],
@@ -313,30 +332,81 @@ class _EmployeeSheetState extends ConsumerState<_EmployeeSheet> {
         }
         return;
       }
+      if (run.needsConfirming([line])) {
+        if (!mounted) return;
+        final again = await showBlDialog<bool>(
+          context: context,
+          title: 'Some of these days were paid before',
+          message:
+              'Paying again adds a second salary expense for the same days.',
+          actions: (c) => [
+            BlButton('Pay again anyway',
+                kind: BlButtonKind.danger, onTap: () => Navigator.pop(c, true)),
+            const SizedBox(height: 6),
+            BlButton('Cancel',
+                kind: BlButtonKind.soft, onTap: () => Navigator.pop(c, false)),
+          ],
+        );
+        if (again != true) {
+          if (mounted) setState(() => _busy = false);
+          return;
+        }
+      }
+      // A database with staff advances takes what is due from this pay as it
+      // saves; netPay goes as earned.
+      final advancesOn = await ref.read(advancesOnProvider.future);
       await savePayRun(
         tenantId: ctx.tenantId,
         runId: _runId,
         period: run.period,
         paymentMethod: how.toUpperCase(),
         lines: [line],
+        options: advancesOn ? advanceOptions() : null,
       );
       ref.invalidate(monthPayRunProvider);
       ref.invalidate(payrollRecordsProvider);
+      if (advancesOn) invalidateAdvances(ref, emp.id);
       if (!mounted) return;
       final messenger = ScaffoldMessenger.of(context);
       Navigator.pop(context);
       messenger.showSnackBar(SnackBar(
         behavior: SnackBarBehavior.floating,
-        content: Text('Paid ${Money.inr(line.netPay)} to ${emp.name ?? 'employee'}'),
+        content: Text(
+            'Paid ${Money.inr(line.netAfterAdvance)} to ${emp.name ?? 'employee'}'),
       ));
     } catch (e) {
       debugPrint('[payroll] single payment failed: $e');
       if (!mounted) return;
+      final update = isAppUpdateRequired(e);
+      if (update) {
+        // Asked without advances, and the server has one to take back: look
+        // again so the next slide sends it.
+        detectAdvances(supabase, force: true);
+        ref.invalidate(advancesOnProvider);
+        ref.invalidate(monthPayRunProvider);
+      }
       setState(() {
         _busy = false;
-        _error = 'May not have saved. Slide again: if it did go through, '
-            'they are not paid twice. (${payrollError(e)})';
+        _error = update
+            ? 'Nothing was paid: ${emp.name ?? 'they'} has a staff advance to take back. '
+                'The figures are being read again; slide once they show it.'
+            : 'May not have saved. Slide again: if it did go through, '
+                'they are not paid twice. (${payrollError(e)})';
       });
+    }
+  }
+
+  Future<void> _giveAdvance() async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final current = await ref.read(employeeAdvancesProvider(emp.id).future);
+      if (!mounted) return;
+      await showGiveAdvanceSheet(context, employee: emp, current: current);
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text(
+              'Could not read ${emp.name ?? 'their'} advances. They need a connection. (${payrollError(e)})')));
     }
   }
 
@@ -403,7 +473,13 @@ class _EmployeeSheetState extends ConsumerState<_EmployeeSheet> {
       if (s == 'HALF_DAY') worked += 0.5;
     }
     final dash = month.isLoading ? '…' : '—';
-    final toPay = line?.netPay ?? 0;
+    final advancesOn = ref.watch(advancesOnProvider).valueOrNull == true;
+    final AdvanceBalance? bal = advancesOn
+        ? (ref.watch(advanceBalancesProvider).valueOrNull ?? const {})[emp.id]
+        : null;
+    final owes = bal?.owes == true;
+    // What is handed over: after the advance the server plans to take.
+    final toPay = (advancesOn ? line?.netAfterAdvance : line?.netPay) ?? 0;
     final inactive = emp.statusKey == 'INACTIVE';
 
     return Column(
@@ -446,6 +522,15 @@ class _EmployeeSheetState extends ConsumerState<_EmployeeSheet> {
                       style: Bl.tight(17, w: FontWeight.w700, ls: -0.02)),
                   Text('to pay', style: Bl.inter(11.5, c: _grey)),
                 ],
+              )
+            else if (bal != null && (owes || bal.settled))
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(Money.inr(bal.outstanding),
+                      style: Bl.tight(17, w: FontWeight.w700, ls: -0.02)),
+                  Text('owes you', style: Bl.inter(11.5, c: _grey)),
+                ],
               ),
           ],
         ),
@@ -476,8 +561,21 @@ class _EmployeeSheetState extends ConsumerState<_EmployeeSheet> {
                 : '${line.sickDays} ${line.sickDays == 1 ? 'day' : 'days'}'),
         PayFact('Already paid', line == null ? dash : Money.inr(line.alreadyPaid),
             valueColor: (line?.alreadyPaid ?? 0) > 0 ? _paidGreen : null),
-        PayFact('Still to pay', line == null ? dash : Money.inr(toPay),
-            strong: true, last: true),
+        if (advancesOn && owes && !inactive) ...[
+          PayFact('Earned to pay', line == null ? dash : Money.inr(line.netPay)),
+          _AdvanceFact(employee: emp, balance: bal),
+          PayFact('To pay after advance', line == null ? dash : Money.inr(toPay),
+              strong: true, last: true),
+        ] else ...[
+          PayFact('Still to pay', line == null ? dash : Money.inr(toPay),
+              strong: true, last: !advancesOn),
+          if (advancesOn && !inactive)
+            _AdvanceFact(employee: emp, balance: bal),
+          if (advancesOn && inactive && bal?.settled == true)
+            PayFact('Advance', 'Settled · ${Money.inr(0)} owed',
+                valueColor: _paidGreen, last: true),
+        ],
+        if (advancesOn && inactive) SettleAdvanceBlock(employee: emp),
         if (month.hasError && !month.isLoading) ...[
           const SizedBox(height: 4),
           Text('Pay figures need a connection.',
@@ -492,8 +590,12 @@ class _EmployeeSheetState extends ConsumerState<_EmployeeSheet> {
           BlSlide(
             toPay > 0
                 ? 'Slide to mark ${Money.inr(toPay)} paid'
-                : 'Nothing to pay this month',
-            enabled: toPay > 0 && !_busy,
+                // All of this pay goes to the advance: the run still has to
+                // be saved, or the advance is never taken back.
+                : (line?.netPay ?? 0) > 0
+                    ? 'Slide to take ${Money.inr(line!.advancePlanned)} back from pay'
+                    : 'Nothing to pay this month',
+            enabled: (line?.netPay ?? 0) > 0 && !_busy,
             onConfirmed: _pay,
           ),
         const SizedBox(height: 8),
@@ -513,6 +615,14 @@ class _EmployeeSheetState extends ConsumerState<_EmployeeSheet> {
                                       AddEmployeeScreen(employee: emp)));
                         }),
             ),
+            if (advancesOn && !inactive) ...[
+              const SizedBox(width: 8),
+              Expanded(
+                child: BlButton('Give advance',
+                    kind: BlButtonKind.soft,
+                    onTap: _busy ? null : _giveAdvance),
+              ),
+            ],
             const SizedBox(width: 8),
             Expanded(
               child: BlButton('Delete',
@@ -972,7 +1082,14 @@ class _HistoryTab extends ConsumerWidget {
                 trailing: Money.inr(
                     groups[k]!.fold<double>(0, (t, r) => t + n(r['net_pay'])))),
             for (final r in groups[k]!)
-              Container(
+              BlTap(
+                onTap: () => showBlSheet<void>(
+                    context: context,
+                    builder: (_) => _PayslipSheet(
+                        record: r,
+                        title: periodOf(r),
+                        paidAgo: paidAgo(r['paid_at'] as String?, now))),
+                child: Container(
                 padding: const EdgeInsets.fromLTRB(18, 11, 18, 11),
                 decoration: const BoxDecoration(
                     border: Border(bottom: BorderSide(color: Bl.sep))),
@@ -992,7 +1109,9 @@ class _HistoryTab extends ConsumerWidget {
                           Text(
                               [
                                 periodOf(r),
-                                paidAgo(r['paid_at'] as String?, now)
+                                paidAgo(r['paid_at'] as String?, now),
+                                if (_recovered(r) > 0)
+                                  '${Money.inr(_recovered(r))} to advance',
                               ].where((s) => s.isNotEmpty).join(' · '),
                               style: Bl.inter(12, c: _grey)),
                         ],
@@ -1012,8 +1131,226 @@ class _HistoryTab extends ConsumerWidget {
                   ],
                 ),
               ),
+              ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+/// "Advance outstanding ₹5,000 ›" in the employee sheet; opens Advances.
+class _AdvanceFact extends StatelessWidget {
+  final Employee employee;
+  final AdvanceBalance? balance;
+  const _AdvanceFact({required this.employee, required this.balance});
+
+  @override
+  Widget build(BuildContext context) {
+    final b = balance;
+    final owes = b?.owes == true;
+    return Semantics(
+      button: true,
+      label: owes
+          ? 'Advance outstanding ${Money.inr(b!.outstanding)}. Open advances'
+          : 'Advances. Open',
+      excludeSemantics: true,
+      child: BlTap(
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => AdvancesScreen(employee: employee)),
+        ),
+        child: Container(
+          margin: const EdgeInsets.fromLTRB(0, 8, 0, 0),
+          padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+          decoration: BoxDecoration(
+            color: Bl.tile,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      owes ? 'Advance outstanding' : 'Advances',
+                      style: Bl.inter(13.5, c: Bl.body),
+                    ),
+                    const SizedBox(height: 1),
+                    Text(
+                      owes
+                          ? '${Money.inr(b!.duePerRun)} taken each pay run'
+                          : 'None owed',
+                      style: Bl.inter(12, c: _grey),
+                    ),
+                  ],
+                ),
+              ),
+              if (owes)
+                Text(
+                  Money.inr(b!.outstanding),
+                  style: Bl.tight(15, w: FontWeight.w700),
+                ),
+              const SizedBox(width: 4),
+              const BlIcon(BlIcons.chevronRight, size: 16, color: Bl.faint),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// What a saved line took back against advances (0 before advances).
+double _recovered(Map<String, dynamic> r) {
+  final item = r['item'];
+  if (item is! Map) return 0;
+  return PayLine(Map<String, dynamic>.from(item)).advanceRecovered;
+}
+
+/// One person's pay in one run (canvas hr-adv-15): what was earned, what was
+/// taken back against advances, what was handed over.
+class _PayslipSheet extends ConsumerWidget {
+  final Map<String, dynamic> record;
+  final String title;
+  final String paidAgo;
+  const _PayslipSheet({
+    required this.record,
+    required this.title,
+    required this.paidAgo,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final item = record['item'] is Map
+        ? Map<String, dynamic>.from(record['item'] as Map)
+        : <String, dynamic>{};
+    final l = PayLine(item);
+    final name = '${record['employee_name'] ?? 'Employee'}';
+    final note = payLineNote(PayLine({...item, 'alreadyPaid': 0}));
+    final empId = '${record['employee_id'] ?? ''}';
+    final runId = '${record['run_id'] ?? ''}';
+    final took = l.advanceRecovered > 0;
+    final advancesOn = ref.watch(advancesOnProvider).valueOrNull == true;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        BlSheetTitle(title.isEmpty ? 'Payslip' : 'Payslip $title', size: 17),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            BlTintAvatar(name, size: 44),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Bl.tight(17, w: FontWeight.w700, ls: -0.02),
+                  ),
+                  const SizedBox(height: 1),
+                  Text(
+                    [
+                      if (shortStamp(record['paid_at'] as String?).isNotEmpty)
+                        'Paid ${shortStamp(record['paid_at'] as String?)}'
+                      else
+                        'Paid $paidAgo',
+                    ].join(),
+                    style: Bl.inter(12, c: _grey),
+                  ),
+                ],
+              ),
+            ),
+            const BlStatusPill('Paid', fg: _paidGreen, bg: Color(0xFFE3F5EA)),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: Bl.tile,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Column(
+            children: [
+              PayFact(
+                note.cut == null ? note.text : '${note.text} · ${note.cut}',
+                Money.inr(l.basePay),
+              ),
+              if (l.bonus > 0) PayFact('Bonus', '+ ${Money.inr(l.bonus)}'),
+              if (l.deductions > 0)
+                PayFact('Deductions', '− ${Money.inr(l.deductions)}'),
+              if (l.statutoryTotal > 0)
+                PayFact('PF, ESI and tax', '− ${Money.inr(l.statutoryTotal)}'),
+              if (l.alreadyPaid > 0)
+                PayFact(
+                  'Already paid for these days',
+                  '− ${Money.inr(l.alreadyPaid)}',
+                ),
+              if (took) ...[
+                PayFact('Earned', Money.inr(l.earnedNet)),
+                PayFact(
+                  'Advance taken back',
+                  '− ${Money.inr(l.advanceRecovered)}',
+                  valueColor: _paidGreen,
+                ),
+              ],
+              PayFact('Paid', Money.inr(l.netPay), strong: true, last: true),
+            ],
+          ),
+        ),
+        if (took && advancesOn && empId.isNotEmpty && runId.isNotEmpty)
+          _RecoveryNote(employeeId: empId, runId: runId),
+        const SizedBox(height: 14),
+        BlButton('Done', onTap: () => Navigator.pop(context)),
+      ],
+    );
+  }
+}
+
+/// "Taken back from advances: ₹500 festival advance (2 Nov) and ₹1,000 bike
+/// repair (18 Nov). ₹3,500 still to take back."
+class _RecoveryNote extends ConsumerWidget {
+  final String employeeId;
+  final String runId;
+  const _RecoveryNote({required this.employeeId, required this.runId});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final data = ref.watch(employeeAdvancesProvider(employeeId)).valueOrNull;
+    if (data == null) return const SizedBox.shrink();
+    final parts =
+        data.history
+            .where((e) => e.event == 'RECOVERY' && e.payrollId == runId)
+            .toList()
+          ..sort(
+            (a, b) =>
+                (a.advanceGivenOn ?? '').compareTo(b.advanceGivenOn ?? ''),
+          );
+    if (parts.isEmpty) return const SizedBox.shrink();
+    final words = parts
+        .map(
+          (e) =>
+              '${Money.inr(e.amount)} ${(data.byId(e.advanceId)?.title ?? 'advance').toLowerCase()}'
+              '${e.advanceGivenOn != null ? ' (${shortDay(e.advanceGivenOn!)})' : ''}',
+        )
+        .toList();
+    final list = words.length == 1
+        ? words.first
+        : '${words.sublist(0, words.length - 1).join(', ')} and ${words.last}';
+    final left = data.balance?.outstanding ?? 0;
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Text(
+        'Taken back from advances: $list. '
+        '${left > 0 ? '${Money.inr(left)} still to take back now.' : 'Nothing left to take back now.'}',
+        style: Bl.inter(12.5, c: Bl.body, h: 1.45),
       ),
     );
   }
