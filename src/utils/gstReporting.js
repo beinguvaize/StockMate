@@ -208,6 +208,15 @@ export const buildTaxLinesFromSale = (sale, { businessState = '', clients = [], 
     notRecorded: notRecorded.lines > 0
       ? { value: round2(notRecorded.value), lines: notRecorded.lines, savedTax: round2(notRecorded.savedTax) }
       : null,
+    // A wholly unrated bill that still saved its tax amount: the taxable value
+    // that amount sits on, for GSTR-3B 3.1(a) (owner approved). The bill total
+    // less its saved tax when a total was saved; otherwise the line value, less
+    // the tax when prices include it.
+    savedTaxTaxable: notRecorded.lines > 0 && taxable === 0 && notRecorded.savedTax > 0
+      ? round2(directTotal > 0
+        ? directTotal - notRecorded.savedTax
+        : (mode === 'INCLUSIVE' ? notRecorded.value - notRecorded.savedTax : notRecorded.value))
+      : null,
     byRate: Object.values(byRate).map((r) => ({
       ...r,
       taxable: round2(r.taxable),
@@ -614,8 +623,13 @@ export const downloadGSTR1JSON = (gstr1, { gstin, fp, filename } = {}) => {
  *   2. else a saved total tax, split by `interstate`;
  *   3. else a saved rate, backed out of the bill total (which includes GST);
  *   4. else NOT RECORDED: no tax is claimed, the bill is counted separately.
- * The purchases table stores none of these today, so until it does every bill
- * lands in (4). The screens used to assume 18% here.
+ * process_purchase saves (1) on every line entered with a rate since
+ * 20261201; older lines have nothing and land in (4). The screens used to
+ * assume 18% here.
+ *
+ * `itcEligible` is the line's saved itc_eligible: false when the server
+ * decided no credit (composition or unregistered shop, supplier without a
+ * GSTIN), null when the line predates the column.
  */
 export const purchaseTax = (p, { interstate = false } = {}) => {
   const gross = Number(p.total_amount ?? p.amount) || 0;
@@ -629,6 +643,7 @@ export const purchaseTax = (p, { interstate = false } = {}) => {
     return {
       recorded, taxRate: rate, gross: round2(gross), taxable: round2(taxable),
       cgst: round2(cgst), sgst: round2(sgst), igst: round2(igst), tax: round2(tax),
+      itcEligible: p.itc_eligible === true ? true : p.itc_eligible === false ? false : null,
     };
   };
   if ([c, sg, ig].some((v) => v !== null && Number.isFinite(v))) return out(true, c || 0, sg || 0, ig || 0);
@@ -650,8 +665,39 @@ export const purchaseTax = (p, { interstate = false } = {}) => {
 export const buildGSTR3B = (sales = [], purchases = [], expenses = [], { businessState = '', clients = [], invoices = [], suppliers = [], taxMode = 'EXCLUSIVE' } = {}) => {
   const gstr1 = buildGSTR1(sales, { businessState, clients, invoices, taxMode });
 
-  // 3.1(a) Outward taxable supplies (other than zero/nil/exempted)
-  const taxableSupplies = gstr1.totals;
+  // 3.1(a) Outward taxable supplies (other than zero/nil/exempted).
+  // GSTR-1's rated figures, plus (owner approved) every bill that saved no
+  // rate but DID save its tax amount: that amount is filed as saved, split
+  // CGST+SGST or IGST by the bill's own place of supply, and counted so the
+  // owner can see how much of 3.1(a) came this way. Such a bill is not in
+  // GSTR-1's rate tables, so the GSTR-1 tie-out differs by exactly this.
+  const savedTaxBills = gstr1.lines.filter((l) => l.savedTaxTaxable !== null && l.savedTaxTaxable !== undefined);
+  const savedTax = { bills: 0, taxable: 0, igst: 0, cgst: 0, sgst: 0, value: 0 };
+  savedTaxBills.forEach((l) => {
+    const tax = l.notRecorded.savedTax;
+    savedTax.bills += 1;
+    savedTax.taxable += l.savedTaxTaxable;
+    savedTax.value += l.notRecorded.value;
+    if (l.isInterstate) savedTax.igst += tax;
+    else { const half = round2(tax / 2); savedTax.cgst += half; savedTax.sgst += round2(tax - half); }
+  });
+  ['taxable', 'igst', 'cgst', 'sgst', 'value'].forEach((k) => { savedTax[k] = round2(savedTax[k]); });
+  const taxableSupplies = {
+    ...gstr1.totals,
+    taxable: round2(gstr1.totals.taxable + savedTax.taxable),
+    igst: round2(gstr1.totals.igst + savedTax.igst),
+    cgst: round2(gstr1.totals.cgst + savedTax.cgst),
+    sgst: round2(gstr1.totals.sgst + savedTax.sgst),
+  };
+  // What is still outside 3.1(a): unrated bills with no saved tax either.
+  const salesNotRecorded = {
+    ...gstr1.notRecorded,
+    bills: gstr1.notRecorded.bills - savedTax.bills,
+    lines: gstr1.notRecorded.lines - savedTaxBills.reduce((a, l) => a + l.notRecorded.lines, 0),
+    value: round2(gstr1.notRecorded.value - savedTax.value),
+    savedTax: round2(gstr1.notRecorded.savedTax - savedTax.igst - savedTax.cgst - savedTax.sgst),
+    savedTaxIncluded: { bills: savedTax.bills, taxable: savedTax.taxable, tax: round2(savedTax.igst + savedTax.cgst + savedTax.sgst) },
+  };
 
   // 3.2 Inter-state supplies to unregistered / composition / UIN
   const interStateSupplies = gstr1.lines
@@ -676,6 +722,7 @@ export const buildGSTR3B = (sales = [], purchases = [], expenses = [], { busines
       .map((s) => s.id)
   );
   const itcByType = { centralTax: 0, stateTax: 0, integratedTax: 0, cess: 0 };
+  const ineligibleByType = { centralTax: 0, stateTax: 0, integratedTax: 0 };
   let ineligibleITC = 0;
   const itcNotRecorded = { bills: 0, value: 0 };
   purchases.forEach((p) => {
@@ -689,8 +736,13 @@ export const buildGSTR3B = (sales = [], purchases = [], expenses = [], { busines
     }
     const supplierRegistered =
       registeredSupplierIds.has(p.supplier_id) || hasValidGSTIN(p.supplier_gstin);
-    if (!supplierRegistered) {
+    // The server's saved verdict wins when there is one (a composition shop's
+    // registered supplier is still no credit); old lines fall back to GSTIN.
+    if (!supplierRegistered || t.itcEligible === false) {
       ineligibleITC += t.tax; // real cost, but not creditable
+      ineligibleByType.integratedTax += t.igst;
+      ineligibleByType.centralTax += t.cgst;
+      ineligibleByType.stateTax += t.sgst;
       return;
     }
     itcByType.integratedTax += t.igst;
@@ -726,12 +778,19 @@ export const buildGSTR3B = (sales = [], purchases = [], expenses = [], { busines
       { row: '(c) Other outward supplies (Nil rated, exempted)', taxable: 0, integratedTax: 0, centralTax: 0, stateTax: 0, cess: 0 },
       { row: '(d) Inward supplies liable to reverse charge', taxable: 0, integratedTax: 0, centralTax: 0, stateTax: 0, cess: 0 },
       { row: '(e) Non-GST outward supplies', taxable: 0, integratedTax: 0, centralTax: 0, stateTax: 0, cess: 0 },
-      // Not a return row: bills whose lines carry no saved rate. Their value
-      // is NOT in 3.1(a) and no tax is guessed for them.
-      ...(gstr1.notRecorded.bills > 0 ? [{
-        row: `Rate not recorded: ${gstr1.notRecorded.bills} bill${gstr1.notRecorded.bills === 1 ? '' : 's'}, not in 3.1(a)`,
-        taxable: gstr1.notRecorded.value, integratedTax: 0, centralTax: 0, stateTax: 0, cess: 0,
-        notRecorded: true, bills: gstr1.notRecorded.bills, savedTax: gstr1.notRecorded.savedTax,
+      // Not a return row: how much of (a) came from bills with no saved rate
+      // but a saved tax amount. Already inside (a); shown so it is visible.
+      ...(savedTax.bills > 0 ? [{
+        row: `In (a) from saved bill tax, no rate: ${savedTax.bills} bill${savedTax.bills === 1 ? '' : 's'}`,
+        taxable: savedTax.taxable, integratedTax: savedTax.igst, centralTax: savedTax.cgst, stateTax: savedTax.sgst, cess: 0,
+        info: true, savedTaxIncluded: true, bills: savedTax.bills,
+      }] : []),
+      // Not a return row: bills whose lines carry no saved rate and no saved
+      // tax. Their value is NOT in 3.1(a) and no tax is guessed for them.
+      ...(salesNotRecorded.bills > 0 ? [{
+        row: `Rate not recorded: ${salesNotRecorded.bills} bill${salesNotRecorded.bills === 1 ? '' : 's'}, not in 3.1(a)`,
+        taxable: salesNotRecorded.value, integratedTax: 0, centralTax: 0, stateTax: 0, cess: 0,
+        notRecorded: true, bills: salesNotRecorded.bills, savedTax: salesNotRecorded.savedTax,
       }] : []),
     ],
     // Section 3.2
@@ -741,7 +800,7 @@ export const buildGSTR3B = (sales = [], purchases = [], expenses = [], { busines
       { row: '(A) ITC Available (whether in full or part)', integratedTax: itcByType.integratedTax, centralTax: itcByType.centralTax, stateTax: itcByType.stateTax, cess: 0 },
       { row: '(B) ITC Reversed', integratedTax: 0, centralTax: 0, stateTax: 0, cess: 0 },
       { row: '(C) Net ITC Available', integratedTax: itcByType.integratedTax, centralTax: itcByType.centralTax, stateTax: itcByType.stateTax, cess: 0 },
-      { row: '(D) Ineligible ITC (unregistered suppliers)', integratedTax: 0, centralTax: round2(ineligibleITC / 2), stateTax: round2(ineligibleITC / 2), cess: 0 },
+      { row: '(D) Ineligible ITC (no GSTIN, or shop not on regular GST)', integratedTax: round2(ineligibleByType.integratedTax), centralTax: round2(ineligibleByType.centralTax), stateTax: round2(ineligibleByType.stateTax), cess: 0 },
       // Not a return row: purchases with no saved tax claim no ITC at all.
       ...(itcNotRecorded.bills > 0 ? [{
         row: `Rate not recorded: ${itcNotRecorded.bills} purchase${itcNotRecorded.bills === 1 ? '' : 's'}, no ITC taken`,
@@ -770,7 +829,7 @@ export const buildGSTR3B = (sales = [], purchases = [], expenses = [], { busines
       invoiceCount: taxableSupplies.invoiceCount,
     },
     // Counted, never taxed at a guess.
-    notRecorded: { sales: gstr1.notRecorded, purchases: itcNotRecorded },
+    notRecorded: { sales: salesNotRecorded, purchases: itcNotRecorded },
   };
 };
 
@@ -883,8 +942,10 @@ export const buildBooksInvoices = (purchases = [], suppliers = [], homeState = '
   let noBill = 0, notRecorded = 0;
   (purchases || []).forEach((p) => {
     const sup = (suppliers || []).find(s => s.id === p.supplier_id) || {};
-    const gstin = String(sup.gstin || '').trim().toUpperCase();
+    // The GSTIN saved on the bill first: it is what the supplier filed under.
+    const gstin = String(p.supplier_gstin || sup.gstin || '').trim().toUpperCase();
     if (!gstin) return; // unregistered supplier → no ITC, skip
+    if (p.itc_eligible === false) return; // saved as no credit → nothing to match
     const bill = String(p.bill_no || '').trim();
     if (!bill) noBill += 1;
     const key = `${gstin}|${bill || `__NOBILL_${p.id}`}`;   // no bill no → unique → never matches

@@ -160,9 +160,10 @@ const GSTR3BReport = () => {
     icon: <ArrowUpFromLine size={18} />,
     data: gstr3b.section3_1,
     loading,
-    // The "rate not recorded" row is information, not part of the return.
+    // The "rate not recorded" and "from saved bill tax" rows are information,
+    // not part of the return (the second is already inside row (a)).
     totals: (() => {
-      const rows = gstr3b.section3_1.filter((r) => !r.notRecorded);
+      const rows = gstr3b.section3_1.filter((r) => !r.notRecorded && !r.info);
       return {
         taxable: round2(rows.reduce((a, r) => a + r.taxable, 0)),
         integratedTax: round2(rows.reduce((a, r) => a + r.integratedTax, 0)),
@@ -372,6 +373,13 @@ const GSTR3BReport = () => {
           {nrSales.bills > 0 && nrPurch.bills > 0 && ' and'}
           {nrPurch.bills > 0 && <> {nrPurch.bills} purchase{nrPurch.bills === 1 ? '' : 's'} ({formatINR(nrPurch.value)})</>}.
           {' '}No tax is assumed for them: they are left out of 3.1(a) and ITC. Set the rate on those bills before filing.
+        </Banner>
+      )}
+      {!gstLoadError && nrSales.savedTaxIncluded?.bills > 0 && (
+        <Banner tone="amber" icon={AlertTriangle}>
+          {nrSales.savedTaxIncluded.bills} sale{nrSales.savedTaxIncluded.bills === 1 ? '' : 's'} with no GST rate but a saved tax amount
+          {' '}({formatINR(nrSales.savedTaxIncluded.tax)} tax on {formatINR(nrSales.savedTaxIncluded.taxable)}) {nrSales.savedTaxIncluded.bills === 1 ? 'is' : 'are'} counted in 3.1(a) as saved.
+          {' '}They are not in GSTR-1's rate tables, so the GSTR-1 tie-out differs by that much.
         </Banner>
       )}
 

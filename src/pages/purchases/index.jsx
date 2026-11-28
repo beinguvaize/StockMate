@@ -33,7 +33,7 @@ const PurchasesPage = () => {
   const { accounts: payAccounts = [] } = useAccounts(currentTenantId);
   const { currentUser } = useAuth();
   const { addNotification } = useNotifications();
-  const { purchases, purchaseReturns, suppliers, add: addPurchase, editPurchaseBill, supplierPayments, editSupplierPayment, deleteSupplierPayment, updateStatus: updatePurchaseStatus, remove: removePurchase, addReturn, payPurchase, loading: purLoading } = usePurchases(currentTenantId);
+  const { purchases, purchaseReturns, suppliers, add: addPurchase, editPurchaseBill, supplierPayments, editSupplierPayment, deleteSupplierPayment, updateStatus: updatePurchaseStatus, remove: removePurchase, addReturn, payPurchase, loading: purLoading, taxColumns } = usePurchases(currentTenantId);
   const { products, inventoryLocations, loading: prodLoading, addProduct, setSellingPrice } = useInventory(currentTenantId);
   const warehouses = (inventoryLocations || []).filter(l => l.type === 'WAREHOUSE');
 
@@ -286,6 +286,9 @@ const PurchasesPage = () => {
         bill_no:           header.bill_no || null,
         userId:            currentUser?.id,
         locationId:        header.location_id || null,
+        // The line's GST (computePurchaseLineTax). Sent only when the
+        // database stores it; see usePurchases.taxColumns.
+        taxParams:         item.taxParams || undefined,
       };
       const { error, queued } = await addPurchase(payload);
       if (queued && item.expiry_date) expiryMissed.push(`${productNameById[item.linked_product_id] || item.linked_product_id} (${fmtDate(item.expiry_date)})`);
@@ -468,6 +471,8 @@ const PurchasesPage = () => {
           onCreateProduct={handleCreateProduct}
           initialProductId={reorderId}
           onBack={() => { setShowAddModal(false); setReorderId(null); }}
+          taxEnabled={taxColumns === true}
+          business={businessProfile}
         />
       </div>
     );
