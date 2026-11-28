@@ -148,8 +148,9 @@ export function CompleteDialog({ open, onClose, card, data, money, setProducedQt
 
 /**
  * Edit quantity (mockup manufacturing-07): the planned number on a draft.
- * The same setProducedQty call as before; the materials on the draft stay
- * as they were saved.
+ * The page hands this setPlannedQty (set_production_order_qty), which also
+ * rescales the draft's saved materials from the bill of materials on the
+ * server, so completing consumes materials for the new quantity.
  */
 export function EditQtyDialog({ open, onClose, card, setProducedQty, onSaved, onReread }) {
   const planned = Number(card?.order?.qty_produced) || 0;

@@ -2,6 +2,10 @@ import { useState, useEffect, useCallback } from 'react';
 import { fetchWithCache } from '../lib/offline/hookAdapter';
 import { supabase } from '../lib/supabase';
 
+/** PostgREST's answer when an RPC is not on this database yet. */
+export const isMissingFunction = (error) =>
+  error?.code === 'PGRST202' || /could not find the function/i.test(String(error?.message || ''));
+
 /**
  * useManufacturing — BOM recipes + production orders + cost roll-up.
  */
@@ -159,10 +163,32 @@ export function useManufacturing(tenantId) {
     }
   };
 
+  // Planned quantity on a draft: the server changes it AND rescales the saved
+  // materials from the bill of materials (set_production_order_qty), in one
+  // transaction. complete_production_order consumes those saved rows, so a
+  // plain qty_produced update left a build edited from 10 to 4 taking 10
+  // builds' worth of material. Until the function is on a database, PostgREST
+  // answers PGRST202 and this falls back to the old update (materials not
+  // rescaled), so the edit itself still works.
+  const setPlannedQty = async (id, qty) => {
+    try {
+      const { data, error } = await supabase.rpc('set_production_order_qty', {
+        p_order_id: id, p_tenant_id: tenantId, p_qty: Number(qty),
+      });
+      if (error && isMissingFunction(error)) return setProducedQty(id, qty);
+      if (error) return { error };
+      if (data?.success === false) return { error: { message: data.error } };
+      await fetchAll();
+      return { error: null, rescaled: data?.materials_rescaled ?? 0 };
+    } catch (e) {
+      return { error: e };
+    }
+  };
+
   return {
     boms, bomComponents, orders, orderMaterials, orderCosts, loading, error,
     refetch: fetchAll,
     createBom, deleteBom,
-    createProductionOrder, completeOrder, deleteOrder, setProducedQty,
+    createProductionOrder, completeOrder, deleteOrder, setProducedQty, setPlannedQty,
   };
 }

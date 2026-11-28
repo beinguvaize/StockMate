@@ -35,7 +35,7 @@ export default function Manufacturing() {
   const mfg = useManufacturing(currentTenantId);
   const {
     boms, bomComponents, orders, orderMaterials, orderCosts, loading, error, refetch,
-    createBom, deleteBom, createProductionOrder, completeOrder, deleteOrder, setProducedQty,
+    createBom, deleteBom, createProductionOrder, completeOrder, deleteOrder, setProducedQty, setPlannedQty,
   } = mfg;
 
   const [tab, setTab] = useState('PRODUCTION');
@@ -133,8 +133,10 @@ export default function Manufacturing() {
         onEditQty={() => setDlg({ kind: 'qty', id: dlg.id })}
         onDone={(r, actual) => addNotification(completedText({ unitCost: r.unit_cost, planned: orderCard?.order?.qty_produced, actual, money }), 'success')} />
 
+      {/* The planned quantity rescales the draft's materials on the server
+          (set_production_order_qty); the actual-yield path above does not. */}
       <EditQtyDialog open={dlg?.kind === 'qty' && !!orderCard} onClose={close} card={orderCard}
-        setProducedQty={setProducedQty} onReread={refetch}
+        setProducedQty={setPlannedQty || setProducedQty} onReread={refetch}
         onSaved={() => addNotification('Quantity saved', 'success')} />
 
       <HoldConfirmDialog open={dlg?.kind === 'delOrder' && !!orderCard} onClose={close}
