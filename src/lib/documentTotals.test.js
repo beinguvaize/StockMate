@@ -42,10 +42,17 @@ const CARTS = {
       { qty: 24, rate: 145.5, disc: 2.5, taxRate: 5 },
     ],
     state: 'Karnataka', gstOn: false, mode: 'EXCLUSIVE', charges: '', disc: '100',
-    // Today a non-GST document's Total and saved grand_total come from the
-    // subtotal (before line discounts), so 6,752 while the GST engine's own
-    // grand total is 6,765. Pinned as it is; reported, not fixed here.
-    want: { taxable: 6764.7, cgst: 0, sgst: 0, igst: 0, roundOff: 0.3, grandTotal: 6765, final: 6665, est: 6752, shown: 6752 },
+    // Changed on purpose (28 Nov 2026). A non-GST document's Total and saved
+    // grand_total used to start from the subtotal, before line discounts:
+    // 6,852 - 100 = 6,752, ignoring the 2.5% off line 2. Now it is totalled
+    // from the lines after line discounts, as a GST document is: 6,764.70 - 100.
+    want: { taxable: 6764.7, cgst: 0, sgst: 0, igst: 0, roundOff: 0.3, grandTotal: 6765, final: 6665, est: 6664.7, shown: 6664.7 },
+  },
+  // Non-GST with no line discount: unchanged by the fix (taxable = subtotal).
+  nonGstNoLineDiscount: {
+    lines: [{ qty: 3, rate: 33.3, disc: 0, taxRate: 5 }],
+    state: 'Karnataka', gstOn: false, mode: 'EXCLUSIVE', charges: '20', disc: '10',
+    want: { taxable: 99.9, cgst: 0, sgst: 0, igst: 0, roundOff: 0.1, grandTotal: 100, final: 110, est: 109.9, shown: 109.9 },
   },
   discountAboveTotal: {
     lines: [{ qty: 1.5, rate: 99.99, disc: 0, taxRate: 12 }],

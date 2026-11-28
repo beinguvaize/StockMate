@@ -19,8 +19,16 @@ export const STAGES = [
   { id: 'INVOICED', label: 'Invoiced', tone: 'inv', next: null },
 ];
 export const CANCELLED = { id: 'CANCELLED', label: 'Cancelled', tone: 'can', next: null };
+/**
+ * There is no Picking step in the pipeline any more (Confirmed goes straight
+ * to Dispatched). An order already in Picking reads as Confirmed, whose next
+ * move, Dispatched, advance_order_status allows from Picking too.
+ */
+const PICKING_AS = STAGES.find((s) => s.id === 'CONFIRMED');
 /** Today's lookup: an unknown status reads as Draft. Cancelled has its own pill. */
-export const stageOf = (id) => (id === 'CANCELLED' ? CANCELLED : STAGES.find((s) => s.id === id) || STAGES[0]);
+export const stageOf = (id) => (id === 'CANCELLED' ? CANCELLED
+  : id === 'PICKING' ? PICKING_AS
+    : STAGES.find((s) => s.id === id) || STAGES[0]);
 
 export const TIER_LABELS = { RETAIL: 'Retail', WHOLESALE: 'Wholesale', DISTRIBUTOR: 'Distributor' };
 
@@ -112,7 +120,8 @@ export function orderActions(o = {}) {
     delivery: isInvoice && !['DISPATCHED', 'DELIVERED', 'INVOICED'].includes(o.status),
     viewInvoice: isInvoice,
     edit: !isInvoice && o.status === 'DRAFT',
-    cancel: !isInvoice && !['INVOICED', 'CANCELLED'].includes(o.status),
+    // advance_order_status refuses Delivered -> Cancelled, so it is not offered.
+    cancel: !isInvoice && !['DELIVERED', 'INVOICED', 'CANCELLED'].includes(o.status),
     remove: !isInvoice && ['DRAFT', 'CANCELLED'].includes(o.status),
     expand: items.length > 0,
   };

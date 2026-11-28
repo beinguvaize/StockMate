@@ -12,7 +12,12 @@ describe('stages', () => {
     expect(stageOf('DELIVERED').next).toBe('INVOICED');
     expect(stageOf('INVOICED').next).toBeNull();
     expect(stageOf('CANCELLED').label).toBe('Cancelled');
-    expect(stageOf('PICKING').id).toBe('DRAFT');
+    expect(stageOf('UNKNOWN').id).toBe('DRAFT');
+    expect(stageOf('CONFIRMED').next).toBe('DISPATCHED');
+  });
+  it('an order already in Picking reads Confirmed and moves on to Dispatched', () => {
+    expect(stageOf('PICKING').id).toBe('CONFIRMED');
+    expect(orderActions(ord('1', 'PICKING')).advance).toBe('DISPATCHED');
   });
   it('invoice stage from payment and delivery (unchanged)', () => {
     expect(invoiceToStage({ payment_status: 'PAID' })).toBe('INVOICED');
@@ -72,7 +77,7 @@ describe('actions', () => {
     expect(orderActions(ord('1', 'DRAFT', { items: [{}] }))).toMatchObject({ advance: 'CONFIRMED', convert: false, edit: true, cancel: true, remove: true, expand: true });
   });
   it('delivered: the advance is Convert to sale', () => {
-    expect(orderActions(ord('1', 'DELIVERED'))).toMatchObject({ advance: 'INVOICED', convert: true, edit: false, cancel: true, remove: false, expand: false });
+    expect(orderActions(ord('1', 'DELIVERED'))).toMatchObject({ advance: 'INVOICED', convert: true, edit: false, cancel: false, remove: false, expand: false });
   });
   it('invoiced: nothing but view; cancelled: delete only', () => {
     expect(orderActions(ord('1', 'INVOICED'))).toMatchObject({ advance: null, cancel: false, remove: false, edit: false });
@@ -102,5 +107,29 @@ describe('track, handoff and form', () => {
     expect(formProblem([])).toBe('Add at least one item.');
     expect(formProblem([{ productId: '' }])).toBe('Choose a product on every line.');
     expect(formProblem([{ productId: 'P1' }])).toBe('');
+  });
+});
+
+// The moves advance_order_status allows (supabase/migrations/
+// 20261128_advance_order_status_no_picking.sql). Every move the page offers,
+// and the till's "mark Invoiced" after a converted sale, must be one of them.
+const ALLOWED = {
+  DRAFT: ['CONFIRMED', 'CANCELLED'],
+  CONFIRMED: ['DISPATCHED', 'PICKING', 'CANCELLED'],
+  PICKING: ['DISPATCHED', 'CANCELLED'],
+  DISPATCHED: ['DELIVERED', 'CANCELLED'],
+  DELIVERED: ['INVOICED'],
+  INVOICED: [],
+  CANCELLED: ['DRAFT'],
+};
+describe('every offered move is one the server allows', () => {
+  Object.keys(ALLOWED).forEach((from) => {
+    it(from, () => {
+      const a = orderActions(ord('1', from));
+      if (a.advance) expect(ALLOWED[from]).toContain(a.advance);
+      if (a.cancel) expect(ALLOWED[from]).toContain('CANCELLED');
+      // Convert hands to the till, which then sends INVOICED.
+      if (a.convert) expect(ALLOWED[from]).toContain('INVOICED');
+    });
   });
 });
