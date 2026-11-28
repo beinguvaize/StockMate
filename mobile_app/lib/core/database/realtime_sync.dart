@@ -3,14 +3,26 @@
 // to the tenant being resolved.
 //
 // On INSERT/UPDATE/DELETE for a watched table we invalidate the matching
-// Riverpod provider so the next watch re-fetches.
+// Riverpod provider; the provider then fetches only the changed rows
+// (delta_sync.dart).
+//
+// The backstop: realtime can miss events (cellular networks drop the
+// websocket), so a timer asks the server whether anything changed. It used
+// to re-download every list every 60 s, about 5 s of database time per phone
+// per minute. Now each round is one probe call, and a list is fetched (only
+// its changed rows) and its screen refreshed only when the probe says it moved.
+//   realtime healthy: every ~5 min      realtime down: every ~60 s
+//   both jittered ±20 % so phones do not fire together
+//   no rounds while the app is in the background
 
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'package:mobile_app/core/database/delta_sync.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/auth/data/auth_provider.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
@@ -19,8 +31,35 @@ import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm
 import 'package:mobile_app/features/finance/presentation/providers/finance_provider.dart';
 import 'package:mobile_app/features/dashboard/presentation/providers/telemetry_provider.dart';
 
+/// How long until the next backstop round.
+@visibleForTesting
+Duration nextBackstopDelay({required bool realtimeHealthy, required Random random}) {
+  final base = realtimeHealthy
+      ? RealtimeSync.healthyInterval
+      : RealtimeSync.downInterval;
+  final factor = 0.8 + 0.4 * random.nextDouble();
+  return Duration(milliseconds: (base.inMilliseconds * factor).round());
+}
+
+/// Which screens a backstop round has to refresh. Names, so it can be tested
+/// without providers: sales, clients, products, expenses, telemetry.
+@visibleForTesting
+Set<String> screensToRefresh(RoundResult r, {required bool dayRolled}) {
+  if (r.restored) {
+    return {'sales', 'clients', 'products', 'expenses', 'telemetry'};
+  }
+  final out = <String>{...r.changed};
+  // The dashboard figures read sales, clients, products and expenses, and the
+  // signal tables (purchases, day book, staff, trips); "today" moves at
+  // midnight even when nothing was written.
+  if (r.changed.isNotEmpty || r.signalsChanged || dayRolled) out.add('telemetry');
+  // The period totals (sales_period_summary) read sales only.
+  if (dayRolled) out.add('sales');
+  return out;
+}
+
 class RealtimeSync {
-  RealtimeSync(this._ref);
+  RealtimeSync(this._ref, {Random? random}) : _random = random ?? Random();
 
   /// The PROVIDER's ref, which lives exactly as long as this object does.
   ///
@@ -33,22 +72,31 @@ class RealtimeSync {
   /// coming back did not replace the dead ref: it stayed broken until the app
   /// was restarted.
   final Ref _ref;
+  final Random _random;
 
   RealtimeChannel? _channel;
   String?          _tenantId;
   Timer?           _backstopTimer;
+  bool             _healthy = false;
+  bool             _everHealthy = false;
+  bool             _paused = false;
+  String?          _day;
+  DateTime?        _dueAt;
 
-  /// Cellular networks regularly drop the websocket, so realtime events
-  /// can be missed. This timer re-invalidates the key providers every
-  /// 60s as a safety net — the user sees fresh data without having to
-  /// back out of the current screen and return.
-  static const Duration _backstopInterval = Duration(seconds: 60);
+  static const Duration healthyInterval = Duration(minutes: 5);
+  static const Duration downInterval = Duration(seconds: 60);
 
   void start(String tenantId) {
     if (_tenantId == tenantId && _channel != null) return;
     stop();
     _tenantId = tenantId;
+    _day = _today();
     final ref = _ref;
+
+    // A different shop from the one this phone last synced: reload it in
+    // full rather than trust watermarks from an earlier visit.
+    unawaited(_checkShopSwitch(tenantId));
+    _ref.read(deltaSyncProvider).onRestored = _legacyRefresh;
 
     final channel = supabase.channel('tenant-realtime-$tenantId');
 
@@ -95,30 +143,132 @@ class RealtimeSync {
 
     channel.subscribe((status, error) {
       debugPrint('[realtime] channel status=$status error=$error');
+      final was = _healthy;
+      _healthy = status == RealtimeSubscribeStatus.subscribed;
+      if (_healthy == was) return;
+      if (_healthy && _everHealthy) {
+        // Back after a drop: events in the gap were missed. Catch up now.
+        unawaited(backstop());
+      }
+      _everHealthy = _everHealthy || _healthy;
+      _schedule(onlyIfSooner: true); // the interval depends on the channel's health
     });
 
     _channel = channel;
-
-    // Backstop poll — invalidates every 60s in case the websocket dropped
-    // and missed events. Cheap (no network until something `watch`es).
-    _backstopTimer?.cancel();
-    _backstopTimer = Timer.periodic(_backstopInterval, (_) => refreshAll());
+    _schedule();
   }
 
-  /// Force-refresh every provider the channel watches. Safe to call from
-  /// pull-to-refresh handlers and app-lifecycle resume.
-  void refreshAll() {
-    // Nothing is being watched until a tenant has been started.
-    if (_tenantId == null) return;
+  Future<void> _checkShopSwitch(String tenantId) async {
     try {
-      _ref.invalidate(productsProvider);
-      _ref.invalidate(clientsProvider);
-      _ref.invalidate(recentSalesProvider);
-      _ref.invalidate(expensesProvider);
-      _ref.invalidate(telemetryProvider);
+      final store = _ref.read(deltaSyncProvider).store;
+      final last = await store.activeTenant();
+      if (last == tenantId) return;
+      await store.setActiveTenant(tenantId);
+      // last == null: first start since sign-in or this update; nothing held
+      // can be stale, the providers are loading in full already.
+      if (last != null) {
+        await store.forgetTenant(tenantId);
+        _legacyRefresh();
+      }
     } catch (e) {
-      debugPrint('[realtime] refreshAll error: $e');
+      debugPrint('[realtime] shop switch check failed: $e');
     }
+  }
+
+  /// [onlyIfSooner]: a health change only ever brings the round forward, so
+  /// a flapping channel cannot keep pushing it back.
+  void _schedule({bool onlyIfSooner = false}) {
+    if (_paused || _tenantId == null) {
+      _backstopTimer?.cancel();
+      _backstopTimer = null;
+      return;
+    }
+    final d = nextBackstopDelay(realtimeHealthy: _healthy, random: _random);
+    final due = DateTime.now().add(d);
+    if (onlyIfSooner && _backstopTimer != null && _dueAt != null && !due.isBefore(_dueAt!)) {
+      return;
+    }
+    _backstopTimer?.cancel();
+    _dueAt = due;
+    _backstopTimer = Timer(d, () async {
+      _backstopTimer = null;
+      await backstop();
+      _schedule();
+    });
+  }
+
+  static String _today() {
+    final n = DateTime.now();
+    return '${n.year}-${n.month}-${n.day}';
+  }
+
+  /// One round: ask the server what changed, fetch only that, refresh only
+  /// the screens that show it.
+  Future<void> backstop() async {
+    final tenant = _tenantId;
+    if (tenant == null || _paused) return;
+    final today = _today();
+    final dayRolled = _day != today;
+    _day = today;
+    final delta = _ref.read(deltaSyncProvider);
+    if (delta.unsupported) {
+      _legacyRefresh();
+      return;
+    }
+    try {
+      final r = await delta.sync(tenant, signals: true);
+      if (_tenantId != tenant) return;
+      _invalidate(screensToRefresh(r, dayRolled: dayRolled));
+      debugPrint('[sync-meter] requests=${SyncMeter.requests} rows=${SyncMeter.rows} '
+          'changed=${r.changed} signals=${r.signalsChanged}');
+    } on DeltaUnsupported {
+      _legacyRefresh();
+    } catch (e) {
+      // Offline or the server busy: the screens keep what they show.
+      debugPrint('[realtime] backstop failed: $e');
+      if (dayRolled) _invalidate(const {'telemetry', 'sales'});
+    }
+  }
+
+  void _invalidate(Set<String> screens) {
+    try {
+      if (screens.contains('sales')) _ref.invalidate(recentSalesProvider);
+      if (screens.contains('clients')) _ref.invalidate(clientsProvider);
+      if (screens.contains('products')) _ref.invalidate(productsProvider);
+      if (screens.contains('expenses')) _ref.invalidate(expensesProvider);
+      if (screens.contains('telemetry')) _ref.invalidate(telemetryProvider);
+    } catch (e) {
+      debugPrint('[realtime] invalidate error: $e');
+    }
+  }
+
+  /// A server with no phone_sync_probe: the old behaviour (every screen
+  /// refetches), at the new, slower cadence.
+  void _legacyRefresh() =>
+      _invalidate(const {'sales', 'clients', 'products', 'expenses', 'telemetry'});
+
+  /// Coming back to the app: catch up (changed rows only) and restart the
+  /// timer. Safe to call before a tenant is started.
+  void refreshAll() {
+    if (_tenantId == null) return;
+    _paused = false;
+    unawaited(backstop());
+    _schedule();
+  }
+
+  /// Pull-to-refresh: reload every list in full.
+  void fullReload() {
+    final tenant = _tenantId;
+    if (tenant == null) return;
+    _ref.read(deltaSyncProvider).requestFull(tenant);
+    _legacyRefresh();
+  }
+
+  /// The app went to the background: no rounds until it comes back.
+  void pause() {
+    _paused = true;
+    _backstopTimer?.cancel();
+    _backstopTimer = null;
   }
 
   void stop() {
@@ -129,6 +279,8 @@ class RealtimeSync {
       _channel = null;
     }
     _tenantId = null;
+    _healthy = false;
+    _everHealthy = false;
   }
 }
 
@@ -139,7 +291,13 @@ final realtimeSyncProvider = Provider<RealtimeSync>((ref) {
   // the shop just left stayed open with its 60s timer running; and a sign-in
   // to the same shop then found it "already running" and never restarted it.
   ref.listen<String?>(userIdProvider, (previous, next) {
-    if (next == null) svc.stop();
+    if (next == null) {
+      svc.stop();
+      // The next sign-in starts from a full reload.
+      unawaited(ref.read(deltaSyncProvider).store.forgetAll().catchError((Object e) {
+        debugPrint('[realtime] forget watermarks failed: $e');
+      }));
+    }
   });
   ref.onDispose(svc.stop);
   return svc;

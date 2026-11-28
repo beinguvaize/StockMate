@@ -841,25 +841,7 @@ class SyncService {
         for (final item in data) {
           batch.insert(
             db.products,
-            ProductsCompanion.insert(
-              id: item['id'],
-              tenantId: item['tenant_id'],
-              name: item['name'],
-              sku: Value(item['sku']),
-              category: Value(item['category']),
-              unit: Value(item['unit']),
-              secondaryUnit: Value(item['secondary_unit'] as String?),
-              conversionFactor: Value((item['conversion_factor'] as num?)?.toDouble()),
-              costPrice: Value((item['costPrice'] ?? 0).toDouble()),
-              sellingPrice: Value((item['sellingPrice'] ?? 0).toDouble()),
-              stock: Value((item['stock'] ?? 0).toDouble()),
-              taxRate: Value((item['taxRate'] ?? 0).toDouble()),
-              cessRate: Value((item['cess_rate'] ?? 0).toDouble()),
-              hsnCode: Value(item['hsn_code']),
-              image: Value(item['image']),
-              lowStockThreshold: Value((item['lowStockThreshold'] as num?)?.toDouble()),
-              productType: Value(item['product_type'] as String?),
-            ),
+            productFromServer(item as Map<String, dynamic>),
             mode: InsertMode.insertOrReplace,
           );
         }
@@ -1461,3 +1443,26 @@ class SyncService {
     }
   }
 }
+
+/// A server products row as the local products table holds it. One mapping,
+/// shared by the full pull and the phone delta sync (delta_sync.dart).
+ProductsCompanion productFromServer(Map<String, dynamic> item) =>
+    ProductsCompanion.insert(
+      id: item['id'],
+      tenantId: item['tenant_id'],
+      name: item['name'],
+      sku: Value(item['sku']),
+      category: Value(item['category']),
+      unit: Value(item['unit']),
+      secondaryUnit: Value(item['secondary_unit'] as String?),
+      conversionFactor: Value((item['conversion_factor'] as num?)?.toDouble()),
+      costPrice: Value((item['costPrice'] ?? 0).toDouble()),
+      sellingPrice: Value((item['sellingPrice'] ?? 0).toDouble()),
+      stock: Value((item['stock'] ?? 0).toDouble()),
+      taxRate: Value((item['taxRate'] ?? 0).toDouble()),
+      cessRate: Value((item['cess_rate'] ?? 0).toDouble()),
+      hsnCode: Value(item['hsn_code']),
+      image: Value(item['image']),
+      lowStockThreshold: Value((item['lowStockThreshold'] as num?)?.toDouble()),
+      productType: Value(item['product_type'] as String?),
+    );

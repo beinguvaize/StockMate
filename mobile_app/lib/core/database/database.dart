@@ -434,12 +434,15 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.connect(super.e);
 
   @override
-  int get schemaVersion => 7;
+  int get schemaVersion => 8;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
     onCreate: (m) async {
       await m.createAll();
+      for (final sql in deltaSyncTablesSql) {
+        await customStatement(sql);
+      }
     },
     onUpgrade: (m, from, to) async {
       if (from < 2) {
@@ -490,9 +493,39 @@ class AppDatabase extends _$AppDatabase {
         await m.addColumn(products, products.lowStockThreshold);
         await m.addColumn(products, products.productType);
       }
+      if (from < 8) {
+        // Delta sync bookkeeping (delta_sync.dart). Empty on upgrade, so the
+        // first round after this update is a full reload of every table.
+        for (final sql in deltaSyncTablesSql) {
+          await customStatement(sql);
+        }
+      }
     },
   );
 }
+
+/// Delta sync bookkeeping, kept as plain SQL so it needs no code generation.
+///
+/// sync_rows: one row per server row the phone holds, per shop and table.
+///   upd   server updated_at in microseconds (the server's clock, never ours)
+///   sort  the list's order key (created_at, microseconds)
+///   live  0 once the server soft-deleted it (a tombstone)
+///   dirty 1 while a local write the server has not answered is on top
+///   json  the row as the server sent it (null for products: those live in
+///         the products table)
+/// sync_marks: per shop and table, the watermark and when it last reloaded.
+const deltaSyncTablesSql = <String>[
+  'CREATE TABLE IF NOT EXISTS sync_rows ('
+      'tenant_id TEXT NOT NULL, tbl TEXT NOT NULL, id TEXT NOT NULL, '
+      'upd INTEGER NOT NULL, sort INTEGER NOT NULL DEFAULT 0, '
+      'live INTEGER NOT NULL DEFAULT 1, dirty INTEGER NOT NULL DEFAULT 0, '
+      'json TEXT, PRIMARY KEY (tenant_id, tbl, id))',
+  'CREATE INDEX IF NOT EXISTS idx_sync_rows_sort ON sync_rows (tenant_id, tbl, live, sort)',
+  'CREATE TABLE IF NOT EXISTS sync_marks ('
+      'tenant_id TEXT NOT NULL, tbl TEXT NOT NULL, since INTEGER, '
+      'last_full INTEGER, cols TEXT, boundary INTEGER, complete0 INTEGER, '
+      'meta TEXT, PRIMARY KEY (tenant_id, tbl))',
+];
 
 LazyDatabase _openConnection() {
   return LazyDatabase(() async {

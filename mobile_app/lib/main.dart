@@ -86,15 +86,18 @@ class _LedgrAppState extends ConsumerState<LedgrApp> with WidgetsBindingObserver
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // When the user resumes the app after backgrounding (especially after
     // an offline trip), kick the sync engine. Cheap if queue is empty.
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      // No sync rounds while nobody is looking; resuming catches up.
+      try { ref.read(realtimeSyncProvider).pause(); } catch (_) {}
+    }
     if (state == AppLifecycleState.resumed) {
       try {
         // Forced: coming back to the app is when a cashier expects the
         // morning's offline bills to go, not after a backoff timer.
         ref.read(syncServiceProvider).sync(force: true);
         ref.read(syncServiceProvider).pullSync();
-        // Force-refresh every screen's data — covers the case where the
-        // realtime websocket dropped while backgrounded so events were
-        // missed (user opens app, sees stale data without re-navigating).
+        // Catch up on anything missed while backgrounded (the websocket may
+        // have dropped): one probe, then only the rows that changed.
         ref.read(realtimeSyncProvider).refreshAll();
       } catch (_) {/* ignore — providers may not be ready before login */}
     }

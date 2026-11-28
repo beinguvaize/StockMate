@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_app/core/database/delta_sync.dart';
+import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
@@ -396,6 +398,11 @@ class _CRMScreenState extends ConsumerState<CRMScreen> {
             Expanded(
               child: MotionRefresh(
                 onRefresh: () async {
+                  final tenant =
+                      ref.read(tenantContextProvider).valueOrNull?.tenantId;
+                  if (tenant != null) {
+                    ref.read(deltaSyncProvider).requestFull(tenant, const ['clients']);
+                  }
                   _refreshAll();
                   try {
                     await ref.read(clientsProvider.future);

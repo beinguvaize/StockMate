@@ -84,13 +84,16 @@ void main() {
 
     // Force the migration to run (Drift is lazy until the first query).
     final version = await db.customSelect('PRAGMA user_version').getSingle();
-    expect(version.data['user_version'], 7, reason: 'schema should now report the current version');
+    expect(version.data['user_version'], 8, reason: 'schema should now report the current version');
 
     final names = (await db
             .customSelect("SELECT name FROM sqlite_master WHERE type = 'table'")
             .get())
         .map((r) => r.data['name'] as String)
         .toSet();
+
+    // v8: delta sync bookkeeping, empty, so the first round reloads in full.
+    expect(names, containsAll(['sync_rows', 'sync_marks']));
 
     for (final t in _v6Tables) {
       expect(names, contains(t), reason: '$t should have been created by the v6 upgrade');

@@ -7,6 +7,7 @@ import 'package:mobile_app/core/widgets/barcode_scanner_screen.dart';
 import 'package:mobile_app/widgets/motion/motion_curves.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/database.dart';
+import 'package:mobile_app/core/database/delta_sync.dart';
 import 'package:mobile_app/core/database/offline_reads.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/theme/colors.dart';
@@ -460,6 +461,10 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen> {
         bottom: false,
         child: MotionRefresh(
           onRefresh: () async {
+            final tenant = ref.read(tenantContextProvider).valueOrNull?.tenantId;
+            if (tenant != null) {
+              ref.read(deltaSyncProvider).requestFull(tenant, const ['products']);
+            }
             ref.invalidate(productsProvider);
             await ref.read(productsProvider.future);
           },

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:drift/drift.dart' show OrderingTerm, OrderingMode, Expression, ComparableExpr, BooleanExpressionOperators;
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/core/database/delta_sync.dart';
 import 'package:mobile_app/core/database/unsynced_sales.dart';
 import 'package:mobile_app/core/database/offline_sales_ui.dart'
     show unsyncedSaleCountProvider, refusedJobCountProvider;
@@ -45,13 +46,12 @@ final recentSalesProvider = FutureProvider<List<Sale>>((ref) async {
   List<Map<String, dynamic>> base;
   var offline = false;
   try {
-    final response = await supabase
-        .from('sales')
-        .select().isFilter('deleted_at', null)
-        .eq('tenant_id', ctx.tenantId)
-        .order('created_at', ascending: false)
-        .limit(500);
-    base = (response as List).cast<Map<String, dynamic>>();
+    // Only the sales that changed since the last round come over the wire
+    // (delta_sync.dart). Null: the server has no probe yet, fetch as before.
+    base = await ref
+            .read(deltaSyncProvider)
+            .listOrNull(ctx.tenantId, DeltaSpec.sales) ??
+        await _legacyRecentSales(ctx.tenantId);
   } catch (e) {
     debugPrint('[recentSalesProvider] online failed, using Drift cache: $e');
     offline = true;
@@ -96,6 +96,18 @@ final recentSalesProvider = FutureProvider<List<Sale>>((ref) async {
   }
   return base.map(Sale.fromJson).toList();
 });
+
+Future<List<Map<String, dynamic>>> _legacyRecentSales(String tenantId) async {
+  final response = await supabase
+      .from('sales')
+      .select().isFilter('deleted_at', null)
+      .eq('tenant_id', tenantId)
+      .order('created_at', ascending: false)
+      .limit(500);
+  final rows = (response as List).cast<Map<String, dynamic>>();
+  SyncMeter.count(rows.length);
+  return rows;
+}
 
 // ── Sales history (phone Sales screen) ───────────────────────────────────────
 //

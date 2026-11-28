@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:mobile_app/core/database/database.dart';
+import 'package:mobile_app/core/database/delta_sync.dart' show DeltaStore;
 import 'package:mobile_app/core/database/sync_service.dart';
 import 'package:mobile_app/core/utils/stock_levels.dart';
 
@@ -38,6 +39,9 @@ class ProductRepository {
         final newStock = (row.stock - it.qty).clamp(0.0, double.infinity);
         await (db.update(db.products)..where((t) => t.id.equals(it.productId)))
             .write(ProductsCompanion(stock: Value(newStock)));
+        // The server copy from before this sale must not put the old stock
+        // back; only a newer one (after the sale) replaces it.
+        await DeltaStore(db).markDirty(row.tenantId, 'products', it.productId);
       } catch (_) {/* best-effort */}
     }
   }
@@ -134,6 +138,9 @@ class ProductRepository {
     // Local update for instant UI; the server value reconciles on next pull.
     await (db.update(db.products)..where((t) => t.id.equals(productId)))
         .write(ProductsCompanion(stock: Value(newStock)));
+    if (row != null) {
+      await DeltaStore(db).markDirty(row.tenantId, 'products', productId);
+    }
 
     if (delta == 0 || row?.tenantId == null) return;
 
@@ -173,6 +180,7 @@ class ProductRepository {
       hsnCode: Value(product.hsnCode),
       image: Value(product.image),
     ));
+    await DeltaStore(db).markDirty(product.tenantId, 'products', product.id);
 
     // 2. Sync Queue
     await syncService.queueMutation(

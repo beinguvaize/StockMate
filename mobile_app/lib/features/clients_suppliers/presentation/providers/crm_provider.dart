@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:drift/drift.dart' show OrderingTerm;
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/database/delta_sync.dart';
 import 'package:mobile_app/core/database/offline_reads.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/client.dart';
@@ -16,17 +17,31 @@ import 'package:mobile_app/features/sales/presentation/providers/sales_provider.
 // Tries Supabase first; on any network / server failure falls back to the
 // local Drift cache (populated by SyncService.pullSync()). UI stays usable
 // offline as long as a previous online session warmed the cache.
+/// The order the server gave (`order by name`): case-insensitive, then exact.
+int compareClientNames(Client a, Client b) {
+  final x = (a.name ?? '').toLowerCase(), y = (b.name ?? '').toLowerCase();
+  final c = x.compareTo(y);
+  return c != 0 ? c : (a.name ?? '').compareTo(b.name ?? '');
+}
+
 final clientsProvider = FutureProvider<List<Client>>((ref) async {
   final ctx = await ref.watch(tenantContextProvider.future);
   if (ctx == null) return [];
 
   try {
+    final held = await ref
+        .read(deltaSyncProvider)
+        .listOrNull(ctx.tenantId, DeltaSpec.clients);
+    if (held != null) {
+      return held.map(Client.fromJson).toList()..sort(compareClientNames);
+    }
     final response = await supabase
         .from('clients')
         .select().isFilter('deleted_at', null)
         .eq('tenant_id', ctx.tenantId)
         .order('name', ascending: true);
-    return (response as List).map((data) => Client.fromJson(data)).toList();
+    SyncMeter.count((response as List).length);
+    return response.map((data) => Client.fromJson(data)).toList();
   } catch (e) {
     debugPrint('[clientsProvider] online failed, using Drift cache: $e');
     final db = ref.read(databaseProvider);

@@ -4,6 +4,7 @@ import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/core/auth/feature_gate.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/database/realtime_sync.dart';
 import 'package:mobile_app/core/widgets/banner_carousel.dart';
 import 'package:mobile_app/core/widgets/expiry_alert_card.dart';
 import 'package:mobile_app/core/widgets/trial_banner.dart';
@@ -312,7 +313,11 @@ class _DashboardHomeState extends ConsumerState<DashboardHome>
     return ColoredBox(
       color: Bl.white,
       child: MotionRefresh(
-        onRefresh: _refresh,
+        onRefresh: () {
+          // Pull-to-refresh reloads every list in full, not just the changes.
+          ref.read(realtimeSyncProvider).fullReload();
+          return _refresh();
+        },
         child: SingleChildScrollView(
           physics: const BouncingScrollPhysics(
               parent: AlwaysScrollableScrollPhysics()),
