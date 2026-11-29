@@ -191,6 +191,19 @@ async function backupTenant(sb: ReturnType<typeof service>, tenantId: string) {
       console.error("[drive-backup] retention failed", tenantId, e);
     }
 
+    // Note that this backup exists and what it holds, so backup_status can say
+    // whether today's restore would take it (20261203_shop_backup_records.sql).
+    // The file is already safe in Drive: a failure here is logged and kept in
+    // last_error, never allowed to fail the backup itself.
+    const { error: recErr } = await sb.rpc("record_shop_backup", {
+      p_tenant_id: tenantId, p_kind: "drive", p_format: payload.format,
+      p_tables: Object.keys(tables), p_ref: file.id,
+    });
+    if (recErr) {
+      console.error("[drive-backup] could not record the backup", tenantId, recErr.message);
+      pruneNote += ` (the backup was saved but could not be noted: ${recErr.message})`;
+    }
+
     await sb.from("drive_backup_links").update({
       last_backup_at: new Date().toISOString(), last_status: "ok", last_error: pruneNote || null,
       last_file_id: file.id, last_size_bytes: Number(file.size ?? content.length), updated_at: new Date().toISOString(),

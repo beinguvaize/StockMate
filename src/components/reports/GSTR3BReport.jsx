@@ -2,20 +2,18 @@ import React, { useMemo } from 'react';
 import { isCountableSale } from './reportUtils';
 import { useTenant } from '../../context/TenantContext';
 import useReportData from './useReportData';
+import { loadError } from '../../lib/reportsView';
 import PremiumReportView from './PremiumReportView';
 import ReportPeriodBar, { useReportPeriod } from './ReportPeriodBar';
+import { ReportButton, Banner } from './frame';
 import {
   FileCheck, TrendingUp, Package, Globe, CheckCircle2,
   Landmark, Wallet, ArrowDownToLine, ArrowUpFromLine, Tag
 } from 'lucide-react';
 import { formatINR, round2 } from '../../utils/financialCalculations';
 import { buildGSTR3B, buildGSTR1, downloadGSTR3BJSON, downloadGSTR3BExcel, shareGSTWithCA, computeGstSetOff } from '../../utils/gstReporting';
-import { Download } from 'lucide-react';
-
-const fpNow = () => {
-  const now = new Date();
-  return `${String(now.getMonth() + 1).padStart(2, '0')}${now.getFullYear()}`;
-};
+import { Download, Share2, AlertTriangle } from 'lucide-react';
+import { gstFetchWindow, keepInShopPeriod, invoiceDateOf, filingPeriod } from '../../lib/gstPeriod';
 
 /**
  * GSTR-3B — Monthly Summary Return
@@ -33,30 +31,35 @@ const GSTR3BReport = () => {
 
   // Period scoping — GSTR-3B is a monthly return. Defaults to This Month.
   const period = useReportPeriod('THIS_MONTH');
-  const dateRange = { start: period.range.from, end: period.range.to };
+  const taxMode = businessProfile?.tax_mode || 'EXCLUSIVE';
+  // Asked one day wider each side, then kept by the shop's own day.
+  const dateRange = gstFetchWindow(period.range.from, period.range.to);
 
-  const { data: salesRaw,    loading: l1 } = useReportData({ table: 'sales',    select: '*', dateColumn: 'date', filters: { dateRange } });
+  const { data: salesRaw,    loading: l1, error: rdErr1, refetch: rdRe1 } = useReportData({ table: 'sales',    select: '*', dateColumn: 'date', filters: { dateRange } });
   // Voided and cancelled sales are not revenue and were being counted here.
-  const sales = useMemo(() => (salesRaw || []).filter(isCountableSale), [salesRaw]);
-  const { data: clients,  loading: l2 } = useReportData({ table: 'clients',  select: '*', nullFilters: { deleted_at: null } });
-  const { data: purchases,loading: l3 } = useReportData({ table: 'purchases',select: '*', dateColumn: 'date', filters: { dateRange } });
-  const { data: expenses, loading: l4 } = useReportData({ table: 'expenses', select: '*', dateColumn: 'date', filters: { dateRange } });
-  const { data: invoices, loading: l5 } = useReportData({
+  const sales = useMemo(() => keepInShopPeriod(salesRaw, period.range).filter(isCountableSale), [salesRaw, period.range]);
+  const { data: clients,  loading: l2, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'clients',  select: '*', nullFilters: { deleted_at: null } });
+  const { data: purchasesRaw, loading: l3, error: rdErr3, refetch: rdRe3 } = useReportData({ table: 'purchases',select: '*', dateColumn: 'date', filters: { dateRange } });
+  const purchases = useMemo(() => keepInShopPeriod(purchasesRaw, period.range), [purchasesRaw, period.range]);
+  const { data: expensesRaw, loading: l4, error: rdErr4, refetch: rdRe4 } = useReportData({ table: 'expenses', select: '*', dateColumn: 'date', filters: { dateRange } });
+  const expenses = useMemo(() => keepInShopPeriod(expensesRaw, period.range), [expensesRaw, period.range]);
+  const { data: invoicesRaw, loading: l5, error: rdErr5, refetch: rdRe5 } = useReportData({
     table: 'invoices',
     select: 'id, sale_id, client_id, client_name, invoice_number, invoice_date, date, taxable_amount, cgst_amount, sgst_amount, igst_amount, grand_total, is_interstate, items',
     dateColumn: 'date',
     filters: { dateRange },
   });
+  const invoices = useMemo(() => keepInShopPeriod(invoicesRaw, period.range, invoiceDateOf), [invoicesRaw, period.range]);
   // Suppliers — needed so ITC only counts GST-registered suppliers.
-  const { data: suppliers, loading: l6 } = useReportData({
+  const { data: suppliers, loading: l6, error: rdErr6, refetch: rdRe6 } = useReportData({
     table: 'suppliers', select: 'id, name, gstin', nullFilters: { deleted_at: null },
   });
 
   const loading = l1 || l2 || l3 || l4 || l5 || l6;
 
   const gstr3b = useMemo(
-    () => buildGSTR3B(sales, purchases, expenses, { businessState, clients, invoices, suppliers }),
-    [sales, purchases, expenses, clients, invoices, suppliers, businessState]
+    () => buildGSTR3B(sales, purchases, expenses, { businessState, clients, invoices, suppliers, taxMode }),
+    [sales, purchases, expenses, clients, invoices, suppliers, businessState, taxMode]
   );
 
   // Statutory credit set-off (Sec 49/49A/49B) → exact cash payable per head.
@@ -82,8 +85,8 @@ const GSTR3BReport = () => {
   // GSTR-1 ↔ GSTR-3B ↔ Books tie-out — the auditor's cross-check that the
   // outward tax filed in GSTR-1 agrees with GSTR-3B 3.1 and the books.
   const gstr1 = useMemo(
-    () => buildGSTR1(sales, { businessState, clients, invoices }),
-    [sales, businessState, clients, invoices]
+    () => buildGSTR1(sales, { businessState, clients, invoices, taxMode }),
+    [sales, businessState, clients, invoices, taxMode]
   );
   const tieoutRows = useMemo(() => {
     const out = gstr3b.section3_1?.[0] || {};
@@ -157,20 +160,25 @@ const GSTR3BReport = () => {
     icon: <ArrowUpFromLine size={18} />,
     data: gstr3b.section3_1,
     loading,
-    totals: {
-      taxable: round2(gstr3b.section3_1.reduce((a, r) => a + r.taxable, 0)),
-      integratedTax: round2(gstr3b.section3_1.reduce((a, r) => a + r.integratedTax, 0)),
-      centralTax: round2(gstr3b.section3_1.reduce((a, r) => a + r.centralTax, 0)),
-      stateTax: round2(gstr3b.section3_1.reduce((a, r) => a + r.stateTax, 0)),
-      cess: 0,
-    },
+    // The "rate not recorded" and "from saved bill tax" rows are information,
+    // not part of the return (the second is already inside row (a)).
+    totals: (() => {
+      const rows = gstr3b.section3_1.filter((r) => !r.notRecorded && !r.info);
+      return {
+        taxable: round2(rows.reduce((a, r) => a + r.taxable, 0)),
+        integratedTax: round2(rows.reduce((a, r) => a + r.integratedTax, 0)),
+        centralTax: round2(rows.reduce((a, r) => a + r.centralTax, 0)),
+        stateTax: round2(rows.reduce((a, r) => a + r.stateTax, 0)),
+        cess: 0,
+      };
+    })(),
     columns: [
       { key: 'row', label: 'Nature of Supply', width: 380,
-        render: (val) => <span className="font-semibold text-foreground uppercase tracking-tight text-[11px]">{val}</span> },
+        render: (val) => <span className="font-semibold text-ink uppercase tracking-tight text-[12px]">{val}</span> },
       { key: 'taxable', label: 'Total Taxable Value', type: 'currency', align: 'right', width: 170, render: (val) => formatINR(val) },
-      { key: 'integratedTax', label: 'IGST', type: 'currency', align: 'right', width: 140, render: (val) => val > 0 ? <span className="font-semibold text-rose-500">{formatINR(val)}</span> : '—' },
-      { key: 'centralTax', label: 'CGST', type: 'currency', align: 'right', width: 140, render: (val) => val > 0 ? <span className="font-semibold text-accent-signature">{formatINR(val)}</span> : '—' },
-      { key: 'stateTax', label: 'SGST/UTGST', type: 'currency', align: 'right', width: 140, render: (val) => val > 0 ? <span className="font-semibold text-sky-600">{formatINR(val)}</span> : '—' },
+      { key: 'integratedTax', label: 'IGST', type: 'currency', align: 'right', width: 140, render: (val) => val > 0 ? <span className="font-semibold text-bad-text">{formatINR(val)}</span> : '—' },
+      { key: 'centralTax', label: 'CGST', type: 'currency', align: 'right', width: 140, render: (val) => val > 0 ? <span className="font-semibold text-amber-text">{formatINR(val)}</span> : '—' },
+      { key: 'stateTax', label: 'SGST/UTGST', type: 'currency', align: 'right', width: 140, render: (val) => val > 0 ? <span className="font-semibold text-info-text">{formatINR(val)}</span> : '—' },
       { key: 'cess', label: 'Cess', type: 'currency', align: 'right', width: 100, render: (val) => val > 0 ? formatINR(val) : '—' },
     ],
     kpis,
@@ -189,11 +197,11 @@ const GSTR3BReport = () => {
     },
     columns: [
       { key: 'recipientType', label: 'Recipient Type', width: 180,
-        render: (val) => <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-[9px] font-semibold uppercase bg-accent-signature/10 text-accent-signature">{val}</span> },
+        render: (val) => <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-[12px] font-semibold uppercase bg-accent-signature/10 text-amber-text">{val}</span> },
       { key: 'placeOfSupply', label: 'Place of Supply', width: 220,
-        render: (val) => <span className="font-semibold text-foreground">{val}</span> },
+        render: (val) => <span className="font-semibold text-ink">{val}</span> },
       { key: 'taxable', label: 'Taxable Value', type: 'currency', align: 'right', sortable: true, width: 160, render: (val) => formatINR(val) },
-      { key: 'igst', label: 'IGST', type: 'currency', align: 'right', sortable: true, width: 140, render: (val) => <span className="font-semibold text-rose-500">{formatINR(val)}</span> },
+      { key: 'igst', label: 'IGST', type: 'currency', align: 'right', sortable: true, width: 140, render: (val) => <span className="font-semibold text-bad-text">{formatINR(val)}</span> },
     ],
     kpis,
     detailFields: [
@@ -218,10 +226,10 @@ const GSTR3BReport = () => {
     },
     columns: [
       { key: 'row', label: 'ITC Detail', width: 380,
-        render: (val) => <span className="font-semibold text-foreground uppercase tracking-tight text-[11px]">{val}</span> },
-      { key: 'integratedTax', label: 'IGST', type: 'currency', align: 'right', width: 150, render: (val) => val > 0 ? <span className="font-semibold text-rose-500">{formatINR(val)}</span> : '—' },
-      { key: 'centralTax', label: 'CGST', type: 'currency', align: 'right', width: 150, render: (val) => val > 0 ? <span className="font-semibold text-accent-signature">{formatINR(val)}</span> : '—' },
-      { key: 'stateTax', label: 'SGST/UTGST', type: 'currency', align: 'right', width: 150, render: (val) => val > 0 ? <span className="font-semibold text-sky-600">{formatINR(val)}</span> : '—' },
+        render: (val) => <span className="font-semibold text-ink uppercase tracking-tight text-[12px]">{val}</span> },
+      { key: 'integratedTax', label: 'IGST', type: 'currency', align: 'right', width: 150, render: (val) => val > 0 ? <span className="font-semibold text-bad-text">{formatINR(val)}</span> : '—' },
+      { key: 'centralTax', label: 'CGST', type: 'currency', align: 'right', width: 150, render: (val) => val > 0 ? <span className="font-semibold text-amber-text">{formatINR(val)}</span> : '—' },
+      { key: 'stateTax', label: 'SGST/UTGST', type: 'currency', align: 'right', width: 150, render: (val) => val > 0 ? <span className="font-semibold text-info-text">{formatINR(val)}</span> : '—' },
       { key: 'cess', label: 'Cess', type: 'currency', align: 'right', width: 100, render: (val) => val > 0 ? formatINR(val) : '—' },
     ],
     kpis,
@@ -241,10 +249,10 @@ const GSTR3BReport = () => {
     },
     columns: [
       { key: 'row', label: 'Description', width: 260,
-        render: (val) => <span className="font-semibold text-foreground uppercase tracking-tight text-[11px]">{val}</span> },
+        render: (val) => <span className="font-semibold text-ink uppercase tracking-tight text-[12px]">{val}</span> },
       { key: 'taxPayable', label: 'Tax Payable', type: 'currency', align: 'right', width: 170, render: (val) => <span className="font-semibold">{formatINR(val)}</span> },
-      { key: 'paidThroughITC', label: 'Paid via ITC', type: 'currency', align: 'right', width: 170, render: (val) => val > 0 ? <span className="font-semibold text-emerald-600">{formatINR(val)}</span> : '—' },
-      { key: 'paidInCash', label: 'Paid in Cash', type: 'currency', align: 'right', width: 170, render: (val) => val > 0 ? <span className="font-semibold text-accent-signature">{formatINR(val)}</span> : '—' },
+      { key: 'paidThroughITC', label: 'Paid via ITC', type: 'currency', align: 'right', width: 170, render: (val) => val > 0 ? <span className="font-semibold text-good-text">{formatINR(val)}</span> : '—' },
+      { key: 'paidInCash', label: 'Paid in Cash', type: 'currency', align: 'right', width: 170, render: (val) => val > 0 ? <span className="font-semibold text-amber-text">{formatINR(val)}</span> : '—' },
     ],
     kpis,
   };
@@ -263,13 +271,13 @@ const GSTR3BReport = () => {
     },
     columns: [
       { key: 'head', label: 'Tax Head', width: 320,
-        render: (val) => <span className="font-semibold text-foreground uppercase tracking-tight text-[11px]">{val}</span> },
+        render: (val) => <span className="font-semibold text-ink uppercase tracking-tight text-[12px]">{val}</span> },
       { key: 'liability', label: 'Output Liability', type: 'currency', align: 'right', width: 180,
         render: (val) => val > 0 ? <span className="font-semibold tabular-nums">{formatINR(val)}</span> : '—' },
       { key: 'viaItc', label: 'Set-off via ITC', type: 'currency', align: 'right', width: 180,
-        render: (val) => val > 0 ? <span className="font-semibold tabular-nums text-emerald-700">({formatINR(val)})</span> : '—' },
+        render: (val) => val > 0 ? <span className="font-semibold tabular-nums text-good-text">({formatINR(val)})</span> : '—' },
       { key: 'cash', label: 'Payable in Cash', type: 'currency', align: 'right', width: 180,
-        render: (val) => <span className={`font-semibold tabular-nums ${val > 0 ? 'text-accent-signature-hover' : 'text-emerald-700'}`}>{formatINR(val)}</span> },
+        render: (val) => <span className={`font-semibold tabular-nums ${val > 0 ? 'text-amber-text' : 'text-good-text'}`}>{formatINR(val)}</span> },
     ],
     kpis,
   };
@@ -287,15 +295,15 @@ const GSTR3BReport = () => {
     },
     columns: [
       { key: 'metric', label: 'Particular', width: 240,
-        render: (val) => <span className="font-semibold text-foreground uppercase tracking-tight text-[11px]">{val}</span> },
+        render: (val) => <span className="font-semibold text-ink uppercase tracking-tight text-[12px]">{val}</span> },
       { key: 'gstr1', label: 'GSTR-1', type: 'currency', align: 'right', width: 170,
         render: (val) => <span className="font-semibold tabular-nums">{formatINR(val)}</span> },
       { key: 'gstr3b', label: 'GSTR-3B (3.1)', type: 'currency', align: 'right', width: 170,
         render: (val) => <span className="font-semibold tabular-nums">{formatINR(val)}</span> },
       { key: 'variance', label: 'Variance', type: 'currency', align: 'right', width: 150,
-        render: (val) => <span className={`font-semibold tabular-nums ${Math.abs(val) < 1 ? 'text-emerald-700' : 'text-rose-600'}`}>{val < 0 ? `(${formatINR(Math.abs(val))})` : formatINR(val)}</span> },
+        render: (val) => <span className={`font-semibold tabular-nums ${Math.abs(val) < 1 ? 'text-good-text' : 'text-bad-text'}`}>{val < 0 ? `(${formatINR(Math.abs(val))})` : formatINR(val)}</span> },
       { key: 'status', label: 'Status', align: 'center', width: 120,
-        render: (val) => <span className={`font-semibold text-[10px] uppercase tracking-widest ${val === 'MATCHED' ? 'text-emerald-700' : 'text-rose-600'}`}>{val}</span> },
+        render: (val) => <span className={`font-semibold text-[11.5px] uppercase tracking-[0.07em] ${val === 'MATCHED' ? 'text-good-text' : 'text-bad-text'}`}>{val}</span> },
     ],
     kpis,
   };
@@ -316,71 +324,80 @@ const GSTR3BReport = () => {
     },
     columns: [
       { key: 'head', label: 'Tax Head', width: 240,
-        render: (val) => <span className="font-semibold text-foreground uppercase tracking-tight text-[11px]">{val}</span> },
+        render: (val) => <span className="font-semibold text-ink uppercase tracking-tight text-[12px]">{val}</span> },
       { key: 'opening',  label: 'Opening',  type: 'currency', align: 'right', width: 130,
-        render: (val) => <span className="tabular-nums text-muted-foreground">{formatINR(val)}</span> },
+        render: (val) => <span className="tabular-nums text-body">{formatINR(val)}</span> },
       { key: 'availed',  label: 'Availed',  type: 'currency', align: 'right', width: 140,
-        render: (val) => val > 0 ? <span className="font-semibold tabular-nums text-emerald-700">{formatINR(val)}</span> : '—' },
+        render: (val) => val > 0 ? <span className="font-semibold tabular-nums text-good-text">{formatINR(val)}</span> : '—' },
       { key: 'reversed', label: 'Reversed', type: 'currency', align: 'right', width: 140,
-        render: (val) => val > 0 ? <span className="font-semibold tabular-nums text-rose-600">({formatINR(val)})</span> : '—' },
+        render: (val) => val > 0 ? <span className="font-semibold tabular-nums text-bad-text">({formatINR(val)})</span> : '—' },
       { key: 'utilised', label: 'Utilised', type: 'currency', align: 'right', width: 140,
         render: (val) => val > 0 ? <span className="font-semibold tabular-nums">({formatINR(val)})</span> : '—' },
       { key: 'closing',  label: 'Closing Balance', type: 'currency', align: 'right', width: 160,
-        render: (val) => <span className="font-semibold tabular-nums text-foreground">{formatINR(val)}</span> },
+        render: (val) => <span className="font-semibold tabular-nums text-ink">{formatINR(val)}</span> },
     ],
     kpis,
   };
 
   const gstin = businessProfile?.gst_no || businessProfile?.gstin || '';
-  const exportBar = (
-    <div className="no-print flex justify-end gap-2 mb-3">
-      <button onClick={() => downloadGSTR3BExcel(gstr3b, { gstin, fp: fpNow() })}
-        className="flex items-center gap-1.5 px-3 py-2 rounded-pill bg-accent-signature hover:bg-accent-signature-hover text-white text-[11px] font-semibold transition-colors">
-        <Download size={13} /> Excel Summary
-      </button>
-      <button onClick={() => downloadGSTR3BJSON(gstr3b, { gstin, fp: fpNow() })}
-        className="flex items-center gap-1.5 px-3 py-2 rounded-pill bg-ink-primary text-white text-[11px] font-semibold hover:opacity-90 transition-colors">
-        <Download size={13} /> Portal JSON
-      </button>
-      <button onClick={() => shareGSTWithCA({ kind: 'GSTR-3B', gstin, fp: fpNow(), totals: { taxable: gstr3b.summary.totalTurnover, cgst: gstr3b.section3_1?.[0]?.centralTax, sgst: gstr3b.section3_1?.[0]?.stateTax, igst: gstr3b.section3_1?.[0]?.integratedTax } })}
-        className="flex items-center gap-1.5 px-3 py-2 rounded-pill bg-[#25D366] text-white text-[11px] font-semibold hover:opacity-90 transition-colors">
-        <Download size={13} /> Share with CA
-      </button>
+  const gstLoadError = loadError(rdErr1, rdErr2, rdErr3, rdErr4, rdErr5, rdErr6);
+  // Hidden while a load has failed: an export or a banner of zeros would
+  // read as a real return.
+  const fp = filingPeriod(period.range);
+  const nrSales = gstr3b.notRecorded?.sales || {};
+  const nrPurch = gstr3b.notRecorded?.purchases || {};
+  const exportBar = gstLoadError ? null : (
+    <div className="no-print mb-3.5 flex flex-wrap justify-end gap-2">
+      <ReportButton tone="ghost" icon={Download} onClick={() => downloadGSTR3BExcel(gstr3b, { gstin, fp })}>Excel Summary</ReportButton>
+      <ReportButton tone="dark" icon={Download} onClick={() => downloadGSTR3BJSON(gstr3b, { gstin, fp })}>Portal JSON</ReportButton>
+      <ReportButton tone="ghost" icon={Share2} onClick={() => shareGSTWithCA({ kind: 'GSTR-3B', gstin, fp, totals: { taxable: gstr3b.summary.totalTurnover, cgst: gstr3b.section3_1?.[0]?.centralTax, sgst: gstr3b.section3_1?.[0]?.stateTax, igst: gstr3b.section3_1?.[0]?.integratedTax } })}>
+        Share with CA
+      </ReportButton>
+    </div>
+  );
+  const fig = (label, value, cls) => (
+    <div>
+      <small className="block font-tight text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute">{label}</small>
+      <b className={`mt-0.5 block font-tight text-[15px] font-semibold tabular-nums ${cls}`}>{value}</b>
     </div>
   );
   return (
-    <>
-    {exportBar}
-    <div className="flex flex-col gap-4">
-      {/* Period selector — matches the P&L / accounting reports */}
+    <div>
+      {exportBar}
       <ReportPeriodBar {...period} />
 
-      {/* Compliance summary banner */}
-      <div className="no-print flex items-center gap-3 px-4 py-3 rounded-2xl border border-border/60 shadow-sm bg-emerald-50">
-        <CheckCircle2 className="text-emerald-600" size={20} />
-        <div className="flex-1 grid grid-cols-2 md:grid-cols-4 gap-4">
-          <div>
-            <div className="text-[9px] font-semibold uppercase tracking-widest text-muted-foreground">Taxable Turnover</div>
-            <div className="text-sm font-semibold text-foreground mt-0.5">{formatINR(gstr3b.summary.totalTurnover)}</div>
-          </div>
-          <div>
-            <div className="text-[9px] font-semibold uppercase tracking-widest text-muted-foreground">Gross Tax</div>
-            <div className="text-sm font-semibold text-rose-600 mt-0.5">{formatINR(gstr3b.summary.grossTax)}</div>
-          </div>
-          <div>
-            <div className="text-[9px] font-semibold uppercase tracking-widest text-muted-foreground">ITC Available</div>
-            <div className="text-sm font-semibold text-emerald-600 mt-0.5">{formatINR(gstr3b.summary.totalITC)}</div>
-          </div>
-          <div>
-            <div className="text-[9px] font-semibold uppercase tracking-widest text-muted-foreground">Net Payable</div>
-            <div className="text-sm font-semibold text-accent-signature mt-0.5">{formatINR(gstr3b.summary.netTaxDue)}</div>
+      {!gstLoadError && (nrSales.bills > 0 || nrPurch.bills > 0) && (
+        <Banner tone="amber" icon={AlertTriangle}>
+          GST rate not recorded on
+          {nrSales.bills > 0 && <> {nrSales.bills} sale{nrSales.bills === 1 ? '' : 's'} ({formatINR(nrSales.value)})</>}
+          {nrSales.bills > 0 && nrPurch.bills > 0 && ' and'}
+          {nrPurch.bills > 0 && <> {nrPurch.bills} purchase{nrPurch.bills === 1 ? '' : 's'} ({formatINR(nrPurch.value)})</>}.
+          {' '}No tax is assumed for them: they are left out of 3.1(a) and ITC. Set the rate on those bills before filing.
+        </Banner>
+      )}
+      {!gstLoadError && nrSales.savedTaxIncluded?.bills > 0 && (
+        <Banner tone="amber" icon={AlertTriangle}>
+          {nrSales.savedTaxIncluded.bills} sale{nrSales.savedTaxIncluded.bills === 1 ? '' : 's'} with no GST rate but a saved tax amount
+          {' '}({formatINR(nrSales.savedTaxIncluded.tax)} tax on {formatINR(nrSales.savedTaxIncluded.taxable)}) {nrSales.savedTaxIncluded.bills === 1 ? 'is' : 'are'} counted in 3.1(a) as saved.
+          {' '}They are not in GSTR-1's rate tables, so the GSTR-1 tie-out differs by that much.
+        </Banner>
+      )}
+
+      {/* Compliance summary banner (reports-21) */}
+      {!gstLoadError && (
+        <div className="no-print mb-4 flex items-center gap-3 rounded-[14px] border border-[#CDEBD8] bg-good-soft px-3.5 py-3">
+          <span className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[10px] bg-surface text-ink-2" aria-hidden="true"><CheckCircle2 size={17} /></span>
+          <div className="grid flex-1 grid-cols-2 gap-4 md:grid-cols-4">
+            {fig('Taxable Turnover', formatINR(gstr3b.summary.totalTurnover), 'text-ink')}
+            {fig('Gross Tax', formatINR(gstr3b.summary.grossTax), 'text-bad-text')}
+            {fig('ITC Available', formatINR(gstr3b.summary.totalITC), 'text-good-text')}
+            {fig('Net Payable', formatINR(gstr3b.summary.netTaxDue), 'text-amber-text')}
           </div>
         </div>
-      </div>
+      )}
 
-      <PremiumReportView title="GSTR-3B" tabs={[section3_1Tab, section3_2Tab, section4Tab, itcLedgerTab, setoffTab, section6_1Tab, tieoutTab]} />
+      <PremiumReportView error={gstLoadError} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); rdRe4(); rdRe5(); rdRe6(); }} title="GSTR-3B" tabs={[section3_1Tab, section3_2Tab, section4Tab, itcLedgerTab, setoffTab, section6_1Tab, tieoutTab]} />
     </div>
-    </>
   );
 };
 

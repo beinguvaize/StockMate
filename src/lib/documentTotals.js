@@ -1,0 +1,52 @@
+/**
+ * The document builder's totals (pages/documents/CreateDocument and the
+ * TotalsPanel in components/documents/DocParts).
+ * ==========================================================================
+ *
+ * MOVED, NOT REWRITTEN. Each function below is the expression the builder
+ * computed inline before the redesign, lifted out word for word so the page
+ * and its tests share one copy. One deliberate change since (28 Nov 2026):
+ * a document without GST now takes line discounts off its total and rounds it
+ * to the rupee, as a GST document always did (estimateGrandTotal, panelTotal). documentTotals.test.js pins the figures for a
+ * few fixed carts; if one of those changes, the money on a saved document
+ * changed with it.
+ */
+import { calculateGST } from './gstEngine';
+
+/** Live GST totals for the builder's lines (calculateGST, as the page called it). */
+export const documentGst = (lines, gstOn, businessState, partyState, taxMode) => calculateGST(
+  lines.map((l) => ({
+    qty: l.qty, rate: l.rate, discountPercent: l.disc,
+    taxRate: gstOn ? l.taxRate : 0, hsn_code: l.hsn,
+  })),
+  businessState, partyState || '',
+  { taxMode: gstOn ? taxMode : 'NONE' },
+);
+
+/** Final payable = line totals + extra charges − bill discount. */
+export const documentFinalTotal = (gst, charges, billDiscount) =>
+  Math.max(0, (Number(gst.grandTotal) || 0) + (Number(charges) || 0) - (Number(billDiscount) || 0));
+
+/** What a sales invoice says was paid now. */
+export const documentPaidNow = (markPaid, finalTotal, received) => (markPaid ? finalTotal : (Number(received) || 0));
+
+/**
+ * grand_total of a quotation, proforma or delivery challan (estimates row).
+ * Without GST (the delivery challan) the base is gst.grandTotal: the lines
+ * after line discounts (documentGst runs tax mode NONE, so no tax is added),
+ * rounded to the nearest rupee, with gst.roundOff the difference, exactly as
+ * an invoice is rounded. That is documentFinalTotal, the same figure a GST
+ * document saves. Before 28 Nov 2026 (later) a challan showed a Round off row
+ * but saved the unrounded gst.taxable; GST path unchanged.
+ */
+export const estimateGrandTotal = (gstOn, gst, finalTotal, charges, billDiscount) =>
+  (gstOn ? finalTotal : documentFinalTotal(gst, charges, billDiscount));
+
+/** The Total the totals panel shows: the rounded line total, with or without GST. */
+export const panelTotal = (gst, gstOn, charges, billDiscount) => documentFinalTotal(gst, charges, billDiscount);
+
+/** The Balance under Amount received on a sales invoice. */
+export const panelBalance = (total, received) => Math.max(0, total - (Number(received) || 0));
+
+/** One line's Amount cell (display only). */
+export const lineAmount = (l) => (Number(l.qty) || 0) * (Number(l.rate) || 0) * (1 - (Number(l.disc) || 0) / 100);
