@@ -5,6 +5,7 @@ import { Button } from '../ui/button';
 import { cn } from '../../lib/utils';
 import { money } from '../../lib/clientView';
 import { lineAmount, panelTotal, panelBalance } from '../../lib/documentTotals';
+import { nameBlur } from '../../lib/shopTextStyle';
 
 // Shared building blocks for the document builder (PartyPicker, DocItemGrid,
 // TotalsPanel). Extracted from CreateDocument so the same parts can power
@@ -49,7 +50,7 @@ export const PartyPicker = ({ label, party, clients = [], onChange, manual = fal
       <Eyebrow>{label}</Eyebrow>
       {manual && (
         <div className="mt-2.5 grid grid-cols-2 gap-2">
-          <input value={party?.name || ''} placeholder="Customer name" aria-label="Customer name"
+          <input onBlur={nameBlur} value={party?.name || ''} placeholder="Customer name" aria-label="Customer name"
             onChange={(e) => onChange({ ...(party || {}), name: e.target.value, manual: true })}
             className={cn(fieldCls, 'col-span-2 font-semibold')} />
           <input value={party?.gstin || ''} placeholder="GSTIN (optional)" aria-label="GSTIN"
@@ -156,7 +157,7 @@ export const DocItemGrid = ({ lines = [], products = [], gstOn = true, onAdd, on
                   <td className="px-2.5 py-2 text-mute">{i + 1}</td>
                   <td className="px-2.5 py-2 min-w-[160px]">
                     {manual
-                      ? <input value={l.name} onChange={(e) => onPatch(l.uid, { name: e.target.value })} placeholder="Item name" aria-label={`Item ${i + 1} name`} className={cn(cellCls, 'font-semibold text-ink')} />
+                      ? <input onBlur={nameBlur} value={l.name} onChange={(e) => onPatch(l.uid, { name: e.target.value })} placeholder="Item name" aria-label={`Item ${i + 1} name`} className={cn(cellCls, 'font-semibold text-ink')} />
                       : <b className="block truncate font-tight text-[13.5px] font-semibold text-ink">{l.name}</b>}
                   </td>
                   <td className="w-[96px] px-2.5 py-2"><input value={l.hsn} onChange={(e) => onPatch(l.uid, { hsn: e.target.value.replace(/[^0-9]/g, '') })} className={cellCls} placeholder="HSN" aria-label={`Item ${i + 1} HSN`} /></td>

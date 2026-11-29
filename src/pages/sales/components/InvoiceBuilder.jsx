@@ -31,6 +31,7 @@ import SaveButton, { useSaveStatus } from '../../../components/motion/SaveButton
 import RollingNumber from '../../../components/motion/RollingNumber';
 import FieldError, { useShake } from '../../../components/motion/FieldError';
 import { reorderLevel } from '../../../lib/stockLevels';
+import { nameBlur } from '../../../lib/shopTextStyle';
 
 // Restaurant modifier picker — choose options for a dish before it hits the cart.
 const ModifierSheet = ({ product, onCancel, onConfirm, currencySymbol = '₹' }) => {
@@ -1461,7 +1462,7 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
                       </button>
                     ))}
                   </div>
-                  <input value={newCust.name} onChange={e => setNewCust(n => ({ ...n, name: e.target.value }))}
+                  <input onBlur={nameBlur} value={newCust.name} onChange={e => setNewCust(n => ({ ...n, name: e.target.value }))}
                     placeholder="Customer name*" aria-label="Customer name"
                     className={fieldCls} />
                   <input value={newCust.phone} onChange={e => setNewCust(n => ({ ...n, phone: e.target.value }))}
@@ -1908,7 +1909,7 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
                         </button>
                       ) : null;
                     })()}
-                    <textarea
+                    <textarea onBlur={nameBlur}
                       id="co-del-address"
                       rows={2}
                       placeholder="Full delivery address"

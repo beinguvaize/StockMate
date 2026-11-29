@@ -3,6 +3,7 @@ import { fetchWithCache } from '../lib/offline/hookAdapter';
 import { supabase } from '../lib/supabase';
 import { normalizeNumericRows } from '../lib/numeric';
 import useRefetchOnFocus from './useRefetchOnFocus';
+import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 
 const EMPLOYEE_NUMERIC = ['daily_rate', 'days_worked', 'amount_paid', 'salary'];
 const PAYROLL_NUMERIC  = ['total_base', 'total_net', 'total_overtime', 'total_commission', 'total_bonus', 'total_deductions'];
@@ -19,7 +20,10 @@ const toPayrollRecord = (row) => ({
 });
 
 // Map camelCase form fields → snake_case DB columns
-const toEmployeeRow = (emp) => ({
+// The shop's Text style on the name (lib/shopTextStyle) rides the row mapper,
+// so add and edit both carry it.
+const toEmployeeRow = (emp) => caseRow(toEmployeeRowRaw(emp), NAME_FIELDS.employees);
+const toEmployeeRowRaw = (emp) => ({
   name:              emp.name              ?? null,
   email:             emp.email             ?? null,
   phone:             emp.phone             ?? null,

@@ -3,6 +3,7 @@ import { UNITS } from '../../../lib/constants';
 import Dialog from '../../../components/ui/Dialog';
 import { Button } from '../../../components/ui/button';
 import { lbl, field, footRow } from '../lib/ui';
+import { nameBlur } from '../../../lib/shopTextStyle';
 
 /**
  * Lightweight product-creation sheet — triggered when a scanned barcode
@@ -43,7 +44,7 @@ const QuickCreateProductModal = ({ barcode, initialName, onSave, onCancel, loadi
         <div className="grid grid-cols-2 gap-3">
           <label className="col-span-2 block">
             <span className={lbl}>Product name *</span>
-            <input required className={field} placeholder="e.g. Butter 500 g" autoFocus
+            <input onBlur={nameBlur} required className={field} placeholder="e.g. Butter 500 g" autoFocus
               value={form.name} onChange={e => set('name', e.target.value)} />
           </label>
           <label className="block">
@@ -69,7 +70,7 @@ const QuickCreateProductModal = ({ barcode, initialName, onSave, onCancel, loadi
           </label>
           <label className="block">
             <span className={lbl}>Category</span>
-            <input className={field} placeholder="e.g. Dairy, Beverages…"
+            <input onBlur={nameBlur} className={field} placeholder="e.g. Dairy, Beverages…"
               value={form.category} onChange={e => set('category', e.target.value)} />
           </label>
           {/* Barcode (pre-filled, editable) */}

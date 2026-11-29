@@ -151,7 +151,7 @@ const RecurringInvoicesModal = ({ tenantId, clients = [], onClose }) => {
         </div>
         {lines.map((l, i) => (
           <div key={i} className="mt-2 grid grid-cols-[1fr_58px_86px_70px_30px] items-center gap-2">
-            <Input value={l.name} placeholder="Item or service" aria-label={`Line ${i + 1} item`} onChange={e => setLine(i, { name: e.target.value })} className="h-[34px] text-[13px]" />
+            <Input cased value={l.name} placeholder="Item or service" aria-label={`Line ${i + 1} item`} onChange={e => setLine(i, { name: e.target.value })} className="h-[34px] text-[13px]" />
             <Input type="number" value={l.qty} min="0" aria-label={`Line ${i + 1} quantity`} onChange={e => setLine(i, { qty: e.target.value })} className="h-[34px] text-right text-[13px]" />
             <Input type="number" value={l.rate} min="0" aria-label={`Line ${i + 1} rate`} onChange={e => setLine(i, { rate: e.target.value })} className="h-[34px] text-right text-[13px]" />
             <Select value={l.taxRate} ariaLabel={`Line ${i + 1} GST`} onChange={e => setLine(i, { taxRate: e.target.value })}>

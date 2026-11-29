@@ -9,6 +9,7 @@ import {
   addressFooterWords, addressFormFrom, addressReadLines, isOlderShopAddress, partsForServer, settingsAddressErrors,
 } from '../../lib/setupFlow';
 import { cn } from '../../lib/utils';
+import { nameBlur } from '../../lib/shopTextStyle';
 
 /**
  * Business → Address, after setup (approved address-01 to 05).
@@ -215,27 +216,27 @@ export default function BusinessDetailsCard({ children, startEditing = false }) 
         <div>
           <Lbl htmlFor="adr-line1">Building / shop no. and street</Lbl>
           {older
-            ? <textarea id="adr-line1" ref={firstRef} rows={2} value={parts.line1} onChange={set('line1')} disabled={busy} {...aria('line1')}
+            ? <textarea id="adr-line1" onBlur={nameBlur} ref={firstRef} rows={2} value={parts.line1} onChange={set('line1')} disabled={busy} {...aria('line1')}
                 className={field('line1', 'h-auto min-h-[56px] resize-none py-[9px] leading-[1.45]')} autoComplete="address-line1" />
-            : <input id="adr-line1" ref={firstRef} value={parts.line1} onChange={set('line1')} placeholder={ph.line1} disabled={busy} {...aria('line1')}
+            : <input id="adr-line1" onBlur={nameBlur} ref={firstRef} value={parts.line1} onChange={set('line1')} placeholder={ph.line1} disabled={busy} {...aria('line1')}
                 className={field('line1')} autoComplete="address-line1" />}
           <Under id="adr-line1-err" error={errors.line1} />
         </div>
         <div>
           <Lbl htmlFor="adr-area">Area / locality</Lbl>
-          <input id="adr-area" value={parts.area} onChange={set('area')} placeholder={ph.area} disabled={busy} {...aria('area')}
+          <input onBlur={nameBlur} id="adr-area" value={parts.area} onChange={set('area')} placeholder={ph.area} disabled={busy} {...aria('area')}
             className={field('area')} autoComplete="address-line2" />
           <Under id="adr-area-err" error={errors.area} />
         </div>
         <div>
           <Lbl htmlFor="adr-landmark" optional>Landmark</Lbl>
-          <input id="adr-landmark" value={parts.landmark} onChange={set('landmark')} placeholder={ph.landmark} disabled={busy}
+          <input onBlur={nameBlur} id="adr-landmark" value={parts.landmark} onChange={set('landmark')} placeholder={ph.landmark} disabled={busy}
             className={field('landmark')} />
         </div>
         <div className="grid gap-2.5 sm:grid-cols-[minmax(0,1fr)_150px_minmax(0,1fr)]">
           <div>
             <Lbl htmlFor="adr-city">City</Lbl>
-            <input id="adr-city" value={parts.city} onChange={set('city')} placeholder={ph.city} disabled={busy} {...aria('city')}
+            <input onBlur={nameBlur} id="adr-city" value={parts.city} onChange={set('city')} placeholder={ph.city} disabled={busy} {...aria('city')}
               className={field('city')} autoComplete="address-level2" />
             <Under id="adr-city-err" error={errors.city} />
           </div>
