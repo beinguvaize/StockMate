@@ -107,7 +107,8 @@ describe('what the till says', () => {
 
   it('the POS returns before clearing the cart or printing when the message applies', () => {
     const here = dirname(fileURLToPath(import.meta.url));
-    const src = readFileSync(join(here, '..', 'pages', 'sales', 'components', 'InvoiceBuilder.jsx'), 'utf8');
+    const src = readFileSync(join(here, '..', 'pages', 'sales', 'components', 'InvoiceBuilder.jsx'), 'utf8')
+      .replace(/\r\n/g, '\n'); // a Windows checkout may hold CRLF
     const at = (needle) => { const i = src.indexOf(needle); expect(i).toBeGreaterThan(-1); return i; };
     const guard = at('const plain = saleFailureMessage(result);');
     const ret = src.indexOf('return;', guard);
