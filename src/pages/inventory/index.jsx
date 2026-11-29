@@ -39,8 +39,18 @@ import { isElectron } from '../../lib/offline/hookAdapter';
  */
 const Inventory = () => {
   const { currentUser, isOwner, hasPermission } = useAuth();
+  // The role matrix is the gate, not the OWNER flag. A STAFF user has view on
+  // inventory and nothing more, so every control that writes a product — add,
+  // import, edit, adjust, transfer, price lists, delete, and the bulk versions
+  // of each — is rendered only when the matrix allows that action. Gating on
+  // isOwner used to hide bulk edit from the INVENTORY role, which the matrix
+  // does grant inventory writes, while leaving Add product open to everyone.
+  const can = (action) => (typeof hasPermission === 'function' ? !!hasPermission('inventory', action) : !!isOwner);
+  const canCreate = can('create');
+  const canEdit = can('edit');
+  const canDelete = can('delete');
   // GST rates: the same right as editing a product (RLS can_write_inventory('edit')).
-  const canEditProducts = typeof hasPermission === 'function' ? !!hasPermission('inventory', 'edit') : !!isOwner;
+  const canEditProducts = canEdit;
   const { currentTenantId, businessProfile } = useTenant();
   const {
     products,
@@ -227,7 +237,9 @@ const Inventory = () => {
   const tabItems = [
     { key: 'products', label: 'Products', count: products.length.toLocaleString('en-IN') },
     { key: 'history', label: 'Stock history' },
-    { key: 'prices', label: 'Price lists', count: plCounts.total ? plCounts.total.toLocaleString('en-IN') : undefined },
+    // Price lists is a write surface throughout — there is no read-only view of
+    // it — so it is offered only to a user the matrix lets edit inventory.
+    ...(canEdit ? [{ key: 'prices', label: 'Price lists', count: plCounts.total ? plCounts.total.toLocaleString('en-IN') : undefined }] : []),
     { key: 'gst', label: 'GST rates', count: noRateCount ? noRateCount.toLocaleString('en-IN') : undefined, tag: 'New' },
   ];
 
@@ -238,11 +250,13 @@ const Inventory = () => {
           className="border-b-0 overflow-x-auto no-scrollbar" />
         {tab === 'products' && (
           <div className="ml-auto flex flex-wrap items-center gap-2 pb-1.5">
-            {inventoryLocations.length > 1 && (
+            {canEdit && inventoryLocations.length > 1 && (
               <Button variant="secondary" size="xs" className="h-8 px-3.5" onClick={() => setShowTransfer(true)}><ArrowLeftRight /> Transfer stock</Button>
             )}
-            <Button variant="secondary" size="xs" className="h-8 px-3.5" onClick={() => navigate('/bulk-add?type=products')}><Upload /> Bulk import</Button>
-            <Button size="xs" className="h-8 px-3.5" onClick={openAdd}><Plus /> Add product</Button>
+            {canCreate && (<>
+              <Button variant="secondary" size="xs" className="h-8 px-3.5" onClick={() => navigate('/bulk-add?type=products')}><Upload /> Bulk import</Button>
+              <Button size="xs" className="h-8 px-3.5" onClick={openAdd}><Plus /> Add product</Button>
+            </>)}
           </div>
         )}
       </div>
@@ -262,7 +276,7 @@ const Inventory = () => {
         />
       )}
 
-      {tab === 'prices' && (
+      {tab === 'prices' && canEdit && (
         <PriceListsTab
           products={products}
           priceLists={priceLists}
@@ -311,14 +325,18 @@ const Inventory = () => {
         </div>
 
         {/* Tools, or the bulk bar while products are ticked */}
-        {selectedProducts.length > 0 && isOwner ? (
+        {selectedProducts.length > 0 && (canEdit || canDelete) ? (
           <div className="m-rise mb-3 flex items-center gap-3 rounded-[14px] bg-ink py-2.5 pr-3 pl-[18px] text-white shadow-[0_16px_34px_-18px_rgba(17,20,24,0.6)]">
             <b className="font-tight text-[13.5px] font-semibold tabular-nums">{selectedProducts.length} selected</b>
             <button type="button" onClick={() => setSelected(new Set())}
               className="text-[12.5px] text-white/70 underline underline-offset-2 hover:text-white">Clear</button>
             <span className="flex-1" />
-            <Button size="xs" className="h-8 bg-white/10 px-3.5 text-white hover:bg-white/20" onClick={() => setBulkEditOpen(true)}><Pencil /> Bulk edit</Button>
-            <Button size="xs" className="h-8 bg-transparent px-3.5 text-[#FCA5A5] shadow-[inset_0_0_0_1px_rgba(252,165,165,0.45)] hover:bg-white/5" onClick={() => setDeleting(selectedProducts)}>Delete</Button>
+            {canEdit && (
+              <Button size="xs" className="h-8 bg-white/10 px-3.5 text-white hover:bg-white/20" onClick={() => setBulkEditOpen(true)}><Pencil /> Bulk edit</Button>
+            )}
+            {canDelete && (
+              <Button size="xs" className="h-8 bg-transparent px-3.5 text-[#FCA5A5] shadow-[inset_0_0_0_1px_rgba(252,165,165,0.45)] hover:bg-white/5" onClick={() => setDeleting(selectedProducts)}>Delete</Button>
+            )}
           </div>
         ) : (
           <div className="m-rise mb-3 flex flex-wrap items-center gap-2.5" style={{ '--i': 2 }}>
@@ -365,17 +383,17 @@ const Inventory = () => {
           products={filteredProducts}
           totalProducts={products.length}
           onClearFilters={clearAllFilters}
-          onAddProduct={openAdd}
+          onAddProduct={canCreate ? openAdd : null}
           inventoryBalances={balances}
           lastBuy={lastBuy}
           currencySymbol={cur}
           onView={(product, items) => setViewing({ product, items })}
-          onEdit={openEdit}
-          onDelete={(p) => setDeleting([p])}
-          onAdjust={isOwner ? (product) => setAdjustingProduct(product) : null}
+          onEdit={canEdit ? openEdit : null}
+          onDelete={canDelete ? (p) => setDeleting([p]) : null}
+          onAdjust={canEdit ? (product) => setAdjustingProduct(product) : null}
           onBatches={setBatchesFor}
           onPrintBarcode={() => navigate('/labels')}
-          selectable={!!isOwner}
+          selectable={canEdit || canDelete}
           selected={selected}
           onSelectedChange={setSelected}
         />
@@ -419,15 +437,15 @@ const Inventory = () => {
           tenantId={currentTenantId}
           currencySymbol={cur}
           onClose={() => setViewing(null)}
-          onEdit={openEdit}
-          onAdjust={isOwner ? (p) => { setViewing(null); setAdjustingProduct(p); } : null}
+          onEdit={canEdit ? openEdit : null}
+          onAdjust={canEdit ? (p) => { setViewing(null); setAdjustingProduct(p); } : null}
           onPrintBarcode={() => navigate('/labels')}
           onReorder={(p) => navigate(`/purchases?reorder=${encodeURIComponent(p.id)}`)}
           onBatches={(p) => setBatchesFor(p)}
-          onDelete={async (p) => {
+          onDelete={canDelete ? async (p) => {
             const res = await runDelete([p]);
             return res.failed[0] ? { error: res.failed[0].error } : { error: null };
-          }}
+          } : null}
           onReread={refetch}
         />
       )}

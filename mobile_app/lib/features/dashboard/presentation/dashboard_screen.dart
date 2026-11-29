@@ -132,8 +132,17 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                     tabs: tabs,
                     selected: selIdx,
                     onSelect: _switchTab,
+                    // The inventory plus writes a product, so it answers to
+                    // the role matrix and not just to which tab is open. A
+                    // STAFF user sees the Inventory tab (view is theirs) with
+                    // no way to add from it.
                     plusLabel: currentFeature == 'inventory'
-                        ? 'Add product'
+                        ? (canEdit('inventory',
+                                roles: ctx?.roles ?? const [],
+                                permissions: ctx?.permissions,
+                                action: 'create')
+                            ? 'Add product'
+                            : null)
                         : currentFeature == 'sales'
                             ? 'New sale'
                             : null,
