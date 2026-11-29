@@ -62,6 +62,28 @@ String _computeDueDateStr(String? iso) {
 
 // ─── Screen ───────────────────────────────────────────────────────────────────
 
+/// The client_payments row for money received against a credit bill from the
+/// bill screen. [pickedMethod] is what the person chose in the sheet (Cash,
+/// UPI, Bank), never the bill's own CREDIT.
+Map<String, dynamic> creditReceiptRow({
+  required String id,
+  required String tenantId,
+  required String clientId,
+  required double amount,
+  required String date,
+  required String pickedMethod,
+  String? recordedBy,
+}) =>
+    {
+      'id': id,
+      'tenant_id': tenantId,
+      'client_id': clientId,
+      'amount': amount,
+      'date': date,
+      'payment_method': pickedMethod,
+      'recorded_by': recordedBy,
+    };
+
 class InvoiceDetailScreen extends ConsumerWidget {
   final Invoice invoice;
   const InvoiceDetailScreen({super.key, required this.invoice});
@@ -840,10 +862,13 @@ class InvoiceDetailScreen extends ConsumerWidget {
             .eq('id', saleId)
             .maybeSingle();
 
-    final method = ((saleRow?['paymentMethod'] as String?) ?? '').toUpperCase();
+    // The SALE's method decides the path; the payment row records the method
+    // picked in the sheet ([method]). It used to be shadowed by the sale's
+    // method, so every receipt here was saved as CREDIT.
+    final saleMethod = ((saleRow?['paymentMethod'] as String?) ?? '').toUpperCase();
     final clientId = saleRow?['shopId'] as String?;
 
-    if (saleRow != null && method == 'CREDIT' && clientId != null) {
+    if (saleRow != null && saleMethod == 'CREDIT' && clientId != null) {
       // Credit sale with a registered client: record a
       // client payment — the DB replay allocates it FIFO,
       // posts Cash & Bank and recomputes outstanding.
@@ -851,15 +876,15 @@ class InvoiceDetailScreen extends ConsumerWidget {
       final resend = payId.sentBefore;
       payId.markSent();
       try {
-        await supabase.from('client_payments').insert({
-          'id': paymentId,
-          'tenant_id': saleRow['tenant_id'],
-          'client_id': clientId,
-          'amount': amt,
-          'date': DateTime.now().toIso8601String().substring(0, 10),
-          'payment_method': method,
-          'recorded_by': supabase.auth.currentUser?.id,
-        });
+        await supabase.from('client_payments').insert(creditReceiptRow(
+          id: paymentId,
+          tenantId: saleRow['tenant_id'] as String,
+          clientId: clientId,
+          amount: amt,
+          date: DateTime.now().toIso8601String().substring(0, 10),
+          pickedMethod: method,
+          recordedBy: supabase.auth.currentUser?.id,
+        ));
       } on PostgrestException catch (e) {
         // Our own id already there on a resend: the earlier try landed and
         // only its reply was lost. Recorded once; not an error.

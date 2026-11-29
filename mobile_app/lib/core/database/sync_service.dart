@@ -39,6 +39,7 @@ import 'dart:convert';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
+import 'package:mobile_app/core/database/rpc_params.dart';
 import 'package:mobile_app/core/database/database.dart';
 import 'package:mobile_app/core/database/sync_errors.dart';
 import 'package:mobile_app/core/supabase/client.dart';
@@ -646,8 +647,16 @@ class SyncService {
           if (name == null || name.isEmpty) {
             throw StateError('rpc job missing rpcName');
           }
+          // A job queued by an older version may carry a parameter the
+          // function never had (Collect sent p_invoice_ids). Sent as stored
+          // it is refused forever; the rest of the call is still right.
+          final dropped = unknownRpcParams(name, payload);
+          if (dropped.isNotEmpty) {
+            debugPrint('[sync] $name job=${job.id}: dropping $dropped (not a parameter)');
+          }
+          final params = fitToProduction(name, payload);
           try {
-            final answer = await transport.rpc(name, payload);
+            final answer = await transport.rpc(name, params);
             // A replay cannot tell "my earlier send landed" from "another
             // payment already used this id" (old CP-<ms> ids could clash
             // across shops). Logged so it can be found; see the report.
@@ -657,7 +666,7 @@ class SyncService {
           } catch (e) {
             // A duplicate key on the row this very job creates: the first
             // delivery landed and only its reply was lost. That is success.
-            if (await _landedBefore(name, e, payload)) {
+            if (await _landedBefore(name, e, params)) {
               debugPrint('[sync] $name already landed (replay hit its own key)');
               break;
             }

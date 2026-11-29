@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:mobile_app/core/database/rpc_params.dart';
 import 'package:mobile_app/core/utils/units.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/semantics.dart';
@@ -2914,16 +2915,16 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
       // Supabase writes with no queue (lost offline) AND hand-rolled the
       // allocation, racing the DB replay trigger.
       final queued = await container.read(syncServiceProvider).rpcOnlineOrQueue(
-        'settle_client_payment',
-        {
-          'p_id':          paymentId,
-          'p_tenant_id':   ctx.tenantId,
-          'p_client_id':   widget.client!.id,
-          'p_amount':      amount,
-          'p_date':        today,
-          'p_method':      _collectMethod,
-          'p_recorded_by': supabase.auth.currentUser?.id,
-        },
+        kSettleClientPayment,
+        settleClientPaymentParams(
+          id:         paymentId,
+          tenantId:   ctx.tenantId,
+          clientId:   widget.client!.id,
+          amount:     amount,
+          date:       today,
+          method:     _collectMethod,
+          recordedBy: supabase.auth.currentUser?.id,
+        ),
         onResult: (r) => answer = r,
       );
       if (!queued) {

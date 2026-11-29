@@ -9,6 +9,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:mobile_app/core/database/rpc_params.dart';
 import 'package:mobile_app/core/database/sync_service.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
@@ -54,6 +55,14 @@ class FakeSyncTransport implements SyncTransport {
   /// Every settle_client_payment that was actually APPLIED (not a duplicate).
   final settlements = <Map<String, dynamic>>[];
 
+  /// What is still open on the client's part-paid CASH bills. Like the
+  /// server, settle_client_payment puts money there first (raising those
+  /// bills) and writes a client_payments row only for the rest.
+  double openCashBills = 0;
+
+  /// client_payments rows the SERVER wrote: id -> amount.
+  final serverPaymentRows = <String, double>{};
+
   void goOnline() {
     online = true;
     _changes.add(true);
@@ -91,17 +100,29 @@ class FakeSyncTransport implements SyncTransport {
       return null;
     }
     if (name == 'settle_client_payment') {
+      // Production's exact parameter list: one unknown name and PostgREST
+      // finds no function at all.
+      final unknown = unknownRpcParams(name, params);
+      if (unknown.isNotEmpty) {
+        throw PostgrestException(
+            message: 'Could not find the function public.settle_client_payment '
+                'with parameter(s) $unknown in the schema cache',
+            code: 'PGRST202');
+      }
       if (!settled.add(id)) {
         return {'duplicate': true, 'allocated': 0, 'unallocated': 0,
             'cash_sale_portion': 0, 'payment_row_amount': 0};
       }
       settlements.add(Map<String, dynamic>.from(params));
+      final amt = ((params['p_amount'] ?? 0) as num).toDouble();
+      final cash = amt < openCashBills ? amt : openCashBills;
+      openCashBills -= cash;
+      if (amt - cash > 0) serverPaymentRows[id] = amt - cash;
       if (commitThenTimeout.remove(id)) {
         throw TimeoutException('reply lost after commit');
       }
-      final amt = params['p_amount'] ?? 0;
       return {'allocated': amt, 'unallocated': 0,
-          'cash_sale_portion': 0, 'payment_row_amount': amt};
+          'cash_sale_portion': cash, 'payment_row_amount': amt - cash};
     }
     if (name == 'process_purchase') {
       if (purchases.add(id)) {

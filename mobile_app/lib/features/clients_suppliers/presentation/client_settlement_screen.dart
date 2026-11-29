@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:mobile_app/core/database/rpc_params.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/database/offline_sales_ui.dart' show syncOnlineProvider;
 import 'package:mobile_app/core/errors/bl_error_card.dart';
@@ -288,18 +289,17 @@ class _ClientSettlementScreenState
         // web and desktop use; it inserts the audit row itself.
         sent = true;
         _payId.markSent();
-        final answer = await supabase.rpc('settle_client_payment', params: {
-          'p_id': paymentId,
-          'p_tenant_id': ctx.tenantId,
-          'p_client_id': widget.client.id,
-          'p_amount': amt,
-          'p_date': _date,
-          'p_method': _method,
-          'p_notes': _notesController.text.trim().isEmpty
-              ? null
-              : _notesController.text.trim(),
-          'p_recorded_by': supabase.auth.currentUser?.id,
-        });
+        final answer = await supabase.rpc(kSettleClientPayment,
+            params: settleClientPaymentParams(
+              id: paymentId,
+              tenantId: ctx.tenantId,
+              clientId: widget.client.id,
+              amount: amt,
+              date: _date,
+              method: _method,
+              notes: _notesController.text,
+              recordedBy: supabase.auth.currentUser?.id,
+            ));
         final what = readSettleAnswer(answer, resend: resend);
         if (what == SettleAnswer.notRecorded) {
           // Another payment already used this id: this money is NOT in the

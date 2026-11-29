@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/database/sync_errors.dart';
+import 'package:mobile_app/core/supabase/client.dart' show supabase;
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/ids.dart';
+import 'package:mobile_app/features/cash_collection/data/collect_client_payment.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/clients_suppliers/data/party_aging.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart';
@@ -203,38 +207,25 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
     setState(() => _saving = true);
 
     try {
-      final paymentId = _payId
-          .forAction('${client.id}|$amount|$method|${_today()}');
-      final resend = _payId.sentBefore;
-      _payId.markSent();
-      dynamic answer;
-      final payload = {
-        'id': paymentId,
-        'tenant_id': tenantCtx.tenantId,
-        'client_id': client.id,
-        'amount': amount,
-        'payment_method': method,
-        'date': _today(),
-      };
+      // One call, the eight parameters production's function takes. The
+      // server spreads the money oldest bill first and writes the
+      // client_payments row itself (only the part it did not put on a cash
+      // bill). The phone writes no payment row: it used to upsert one for
+      // the FULL amount over the server's, counting the cash-bill part twice.
+      final out = await collectClientPayment(
+        ref.read(syncServiceProvider),
+        _payId,
+        tenantId: tenantCtx.tenantId,
+        clientId: client.id,
+        amount: amount,
+        date: _today(),
+        method: method,
+        recordedBy: supabase.auth.currentUser?.id,
+      );
 
-      final svc = ref.read(syncServiceProvider);
-      await svc.rpcOnlineOrQueue('settle_client_payment', {
-        'p_id': paymentId,
-        'p_tenant_id': tenantCtx.tenantId,
-        'p_client_id': client.id,
-        'p_amount': amount,
-        'p_method': method,
-        'p_date': _today(),
-        'p_invoice_ids': <String>[],
-        'p_notes': null,
-      }, onResult: (r) => answer = r);
-
-      final what = readSettleAnswer(answer, resend: resend);
-      if (what == SettleAnswer.notRecorded) {
+      if (out.answer == SettleAnswer.notRecorded) {
         // Another payment already used this id: this money is NOT in the
-        // books, and its client_payments row must not be overwritten. Stay on
-        // this client; the next try gets a new id.
-        _payId.done();
+        // books. Stay on this client; the next try gets a new id.
         if (mounted) {
           setState(() => _saving = false);
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
@@ -246,17 +237,24 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
         return;
       }
 
-      // Also upsert client_payments record for offline tracking
-      await svc.upsertOnlineOrQueue('client_payments', payload);
-      _payId.done();
-      if (what == SettleAnswer.alreadyRecorded && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text(kSettleAlreadyRecorded),
+      if (mounted && (out.queued || out.answer == SettleAnswer.alreadyRecorded)) {
+        // Queued: kept on this phone with its id. If the reply was lost it
+        // may already have saved; the resend carries the same id, so it is
+        // counted once either way. Neither "saved" nor "not saved".
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(out.queued
+              ? '${Money.inr(amount)} kept on this phone and will be sent. If '
+                  'the connection dropped it may already have saved; it will '
+                  'not be counted twice.'
+              : kSettleAlreadyRecorded),
           behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 6),
         ));
       }
 
-      _paid[client.id] = (_paid[client.id] ?? 0) + amount;
+      // What the server took in, not what was typed.
+      final recorded = out.recorded;
+      _paid[client.id] = (_paid[client.id] ?? 0) + recorded;
       ref.invalidate(collectableClientsProvider);
       ref.invalidate(clientsProvider);
       ref.invalidate(clientPaymentsProvider);
@@ -268,9 +266,13 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
       debugPrint('[cash collection] payment failed: $e');
       if (mounted) {
         setState(() => _saving = false);
+        // A refusal is the server's answer: nothing saved, and it says why.
+        // Anything else may have saved, so it is never called "not saved".
+        final refused = classifyFailure(e) == FailureKind.refused;
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(
-              'May not have saved. Check Payment History before trying again. ($e)'),
+          content: Text(refused
+              ? 'Payment not saved: ${e is PostgrestException ? e.message : e}'
+              : 'May have saved. Check Payment History before trying again. ($e)'),
           behavior: SnackBarBehavior.floating,
           duration: const Duration(seconds: 8),
         ));
