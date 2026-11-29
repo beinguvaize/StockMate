@@ -46,6 +46,14 @@ class FakeSyncTransport implements SyncTransport {
   /// Purchase id -> the tenant that owns it.
   final purchaseTenant = <String, String>{};
 
+  /// settle_client_payment claims, keyed by p_id ONLY -- like the server's
+  /// processed_ops (fn, op_id), which has no shop in its key. A second call
+  /// with a claimed id answers {duplicate: true} and records nothing.
+  final settled = <String>{};
+
+  /// Every settle_client_payment that was actually APPLIED (not a duplicate).
+  final settlements = <Map<String, dynamic>>[];
+
   void goOnline() {
     online = true;
     _changes.add(true);
@@ -81,6 +89,19 @@ class FakeSyncTransport implements SyncTransport {
         throw TimeoutException('reply lost after commit');
       }
       return null;
+    }
+    if (name == 'settle_client_payment') {
+      if (!settled.add(id)) {
+        return {'duplicate': true, 'allocated': 0, 'unallocated': 0,
+            'cash_sale_portion': 0, 'payment_row_amount': 0};
+      }
+      settlements.add(Map<String, dynamic>.from(params));
+      if (commitThenTimeout.remove(id)) {
+        throw TimeoutException('reply lost after commit');
+      }
+      final amt = params['p_amount'] ?? 0;
+      return {'allocated': amt, 'unallocated': 0,
+          'cash_sale_portion': 0, 'payment_row_amount': amt};
     }
     if (name == 'process_purchase') {
       if (purchases.add(id)) {

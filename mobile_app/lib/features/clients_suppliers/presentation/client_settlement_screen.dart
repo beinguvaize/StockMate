@@ -5,6 +5,7 @@ import 'package:mobile_app/core/errors/bl_error_card.dart';
 import 'package:mobile_app/core/errors/error_capture.dart';
 import 'package:mobile_app/core/errors/error_codes.dart';
 import 'package:mobile_app/core/errors/error_report.dart';
+import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/clients_suppliers/data/party_aging.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -36,6 +37,9 @@ class _ClientSettlementScreenState
   String _method = 'CASH';
   Set<String> _selectedInvoiceIds = {};
   bool _isLoading = false;
+  // One payment id per payment, kept when the person presses Record again
+  // after a failure, so a send that landed is recognised, not paid twice.
+  final ActionId _payId = ActionId('CP');
 
   // The last failed save, shown as the outcome card. What was typed stays in
   // the fields; nothing here is cleared on failure.
@@ -167,6 +171,12 @@ class _ClientSettlementScreenState
     var sent = false;
     var writesOk = 0;
     String? tenantId;
+    final paymentId = _payId.forAction([
+      widget.client.id, amt, _method, _date, _notesController.text.trim(),
+      ...(_selectedInvoiceIds.toList()..sort()),
+    ].join('|'));
+    final resend = _payId.sentBefore;
+    var already = false;
     try {
       final ctx = await ref.read(tenantContextProvider.future);
       if (ctx == null) return;
@@ -257,8 +267,8 @@ class _ClientSettlementScreenState
         //    settle_client_payment RPC which inserts its own audit row.
         final auditAmount = amt - saleAllocated;
         if (auditAmount > 0.005) {
-          final paymentId = 'CP-${DateTime.now().millisecondsSinceEpoch}';
           sent = true;
+          _payId.markSent();
           await supabase.from('client_payments').insert({
             'id': paymentId,
             'client_id': widget.client.id,
@@ -277,8 +287,9 @@ class _ClientSettlementScreenState
         // credit AND part-paid cash/UPI, oldest first). Same implementation
         // web and desktop use; it inserts the audit row itself.
         sent = true;
-        await supabase.rpc('settle_client_payment', params: {
-          'p_id': 'CP-${DateTime.now().millisecondsSinceEpoch}',
+        _payId.markSent();
+        final answer = await supabase.rpc('settle_client_payment', params: {
+          'p_id': paymentId,
           'p_tenant_id': ctx.tenantId,
           'p_client_id': widget.client.id,
           'p_amount': amt,
@@ -289,7 +300,23 @@ class _ClientSettlementScreenState
               : _notesController.text.trim(),
           'p_recorded_by': supabase.auth.currentUser?.id,
         });
+        final what = readSettleAnswer(answer, resend: resend);
+        if (what == SettleAnswer.notRecorded) {
+          // Another payment already used this id: this money is NOT in the
+          // books. Say so and stay on the form; the next try gets a new id.
+          _payId.done();
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text(kSettleNotRecorded),
+              behavior: SnackBarBehavior.floating,
+              duration: Duration(seconds: 8),
+            ));
+          }
+          return;
+        }
+        already = what == SettleAnswer.alreadyRecorded;
       }
+      _payId.done();
 
       ref.invalidate(clientPaymentsProvider);
       ref.invalidate(clientPaymentsForClientProvider(widget.client.id));
@@ -299,7 +326,9 @@ class _ClientSettlementScreenState
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('${Money.inr(amt)} payment recorded'),
+            content: Text(already
+                ? kSettleAlreadyRecorded
+                : '${Money.inr(amt)} payment recorded'),
             behavior: SnackBarBehavior.floating,
           ),
         );

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
+import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/clients_suppliers/data/party_aging.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart';
@@ -69,6 +70,9 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
   int _index = 0;
   bool _showAll = false;
   bool _saving = false;
+  // One payment id per collection, kept when the person presses again after a
+  // failure, so a send that landed is recognised instead of paid twice.
+  final ActionId _payId = ActionId('CP');
   String _method = 'CASH';
   final _amount = TextEditingController();
   final Map<String, double> _paid = {};
@@ -199,7 +203,11 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
     setState(() => _saving = true);
 
     try {
-      final paymentId = 'CP-${DateTime.now().millisecondsSinceEpoch}';
+      final paymentId = _payId
+          .forAction('${client.id}|$amount|$method|${_today()}');
+      final resend = _payId.sentBefore;
+      _payId.markSent();
+      dynamic answer;
       final payload = {
         'id': paymentId,
         'tenant_id': tenantCtx.tenantId,
@@ -219,10 +227,34 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
         'p_date': _today(),
         'p_invoice_ids': <String>[],
         'p_notes': null,
-      });
+      }, onResult: (r) => answer = r);
+
+      final what = readSettleAnswer(answer, resend: resend);
+      if (what == SettleAnswer.notRecorded) {
+        // Another payment already used this id: this money is NOT in the
+        // books, and its client_payments row must not be overwritten. Stay on
+        // this client; the next try gets a new id.
+        _payId.done();
+        if (mounted) {
+          setState(() => _saving = false);
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text(kSettleNotRecorded),
+            behavior: SnackBarBehavior.floating,
+            duration: Duration(seconds: 8),
+          ));
+        }
+        return;
+      }
 
       // Also upsert client_payments record for offline tracking
       await svc.upsertOnlineOrQueue('client_payments', payload);
+      _payId.done();
+      if (what == SettleAnswer.alreadyRecorded && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text(kSettleAlreadyRecorded),
+          behavior: SnackBarBehavior.floating,
+        ));
+      }
 
       _paid[client.id] = (_paid[client.id] ?? 0) + amount;
       ref.invalidate(collectableClientsProvider);

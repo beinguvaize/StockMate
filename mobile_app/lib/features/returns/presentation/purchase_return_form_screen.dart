@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
+import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/inventory/presentation/providers/inventory_provider.dart' show productsProvider;
 import 'package:flutter/services.dart';
@@ -25,6 +26,8 @@ class _PurchaseReturnFormScreenState
   double _returnQty = 0;
   String _date = _todayStr();
   bool _isLoading = false;
+  // One PRN- id per return, resent unchanged on a retry of the same return.
+  final ActionId _returnId = ActionId('PRN');
 
   // ── Derived ────────────────────────────────────────────────────────────────
   double get unitPrice =>
@@ -129,8 +132,13 @@ class _PurchaseReturnFormScreenState
     setState(() => _isLoading = true);
     try {
       final totalAmt = _returnQty * unitPrice;
+      final id = _returnId.forAction([
+        widget.purchase.id, _returnQty, unitPrice, _date, _reason.text.trim(),
+      ].join('|'));
+      _returnId.markSent();
       final repo = ref.read(returnsRepositoryProvider);
       await repo.processPurchaseReturn(
+        id: id,
         tenantId: ctx.tenantId,
         purchaseId: widget.purchase.id,
         supplierId: null,
@@ -144,6 +152,7 @@ class _PurchaseReturnFormScreenState
         date: _date,
         locationId: null,
       );
+      _returnId.done();
 
       ref.invalidate(purchaseReturnsProvider(ctx.tenantId));
 

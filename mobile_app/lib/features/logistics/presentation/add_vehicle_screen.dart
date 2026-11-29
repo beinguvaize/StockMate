@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/features/logistics/data/models/vehicle.dart';
@@ -75,7 +76,7 @@ class _AddVehicleScreenState extends ConsumerState<AddVehicleScreen> {
       final payload = {
         'id': _isEditing
             ? widget.vehicle!.id
-            : 'VEH-${DateTime.now().millisecondsSinceEpoch}-${DateTime.now().microsecond}',
+            : newId('VEH'),
         'tenant_id': tenantCtx.tenantId,
         'name': _nameController.text.trim(),
         'plateNumber': _plateController.text.trim().toUpperCase(),
