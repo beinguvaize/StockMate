@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
@@ -60,6 +61,28 @@ String _computeDueDateStr(String? iso) {
 }
 
 // ─── Screen ───────────────────────────────────────────────────────────────────
+
+/// The client_payments row for money received against a credit bill from the
+/// bill screen. [pickedMethod] is what the person chose in the sheet (Cash,
+/// UPI, Bank), never the bill's own CREDIT.
+Map<String, dynamic> creditReceiptRow({
+  required String id,
+  required String tenantId,
+  required String clientId,
+  required double amount,
+  required String date,
+  required String pickedMethod,
+  String? recordedBy,
+}) =>
+    {
+      'id': id,
+      'tenant_id': tenantId,
+      'client_id': clientId,
+      'amount': amount,
+      'date': date,
+      'payment_method': pickedMethod,
+      'recorded_by': recordedBy,
+    };
 
 class InvoiceDetailScreen extends ConsumerWidget {
   final Invoice invoice;
@@ -666,8 +689,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
           // RLS hides from this user. id is NOT NULL with no default.
           final tenantId = ref.read(tenantContextProvider).valueOrNull?.tenantId;
           if (tenantId != null) {
-            final newClientId =
-                'CLI-${DateTime.now().millisecondsSinceEpoch}-${DateTime.now().microsecond}';
+            final newClientId = newId('CLI');
             final inserted = await supabase.from('clients').insert({
               'id':                newClientId,
               'tenant_id':         tenantId,
@@ -821,8 +843,9 @@ class InvoiceDetailScreen extends ConsumerWidget {
   }
 
   /// Writes one payment against this bill. Throws with the real reason when
-  /// the server refuses it.
-  Future<void> _writePayment(double amt, String method) async {
+  /// the server refuses it. [payId] lives as long as the payment sheet, so
+  /// pressing Record again for the same amount resends the same id.
+  Future<void> _writePayment(double amt, String method, ActionId payId) async {
     final supabase = Supabase.instance.client;
     // Resolve the underlying SALE — that's what the
     // outstanding + Cash & Bank triggers read. Updating only
@@ -839,22 +862,36 @@ class InvoiceDetailScreen extends ConsumerWidget {
             .eq('id', saleId)
             .maybeSingle();
 
-    final method = ((saleRow?['paymentMethod'] as String?) ?? '').toUpperCase();
+    // The SALE's method decides the path; the payment row records the method
+    // picked in the sheet ([method]). It used to be shadowed by the sale's
+    // method, so every receipt here was saved as CREDIT.
+    final saleMethod = ((saleRow?['paymentMethod'] as String?) ?? '').toUpperCase();
     final clientId = saleRow?['shopId'] as String?;
 
-    if (saleRow != null && method == 'CREDIT' && clientId != null) {
+    if (saleRow != null && saleMethod == 'CREDIT' && clientId != null) {
       // Credit sale with a registered client: record a
       // client payment — the DB replay allocates it FIFO,
       // posts Cash & Bank and recomputes outstanding.
-      await supabase.from('client_payments').insert({
-        'id': 'CP-${DateTime.now().millisecondsSinceEpoch}',
-        'tenant_id': saleRow['tenant_id'],
-        'client_id': clientId,
-        'amount': amt,
-        'date': DateTime.now().toIso8601String().substring(0, 10),
-        'payment_method': method,
-        'recorded_by': supabase.auth.currentUser?.id,
-      });
+      final paymentId = payId.forAction('$saleId|$amt|$method');
+      final resend = payId.sentBefore;
+      payId.markSent();
+      try {
+        await supabase.from('client_payments').insert(creditReceiptRow(
+          id: paymentId,
+          tenantId: saleRow['tenant_id'] as String,
+          clientId: clientId,
+          amount: amt,
+          date: DateTime.now().toIso8601String().substring(0, 10),
+          pickedMethod: method,
+          recordedBy: supabase.auth.currentUser?.id,
+        ));
+      } on PostgrestException catch (e) {
+        // Our own id already there on a resend: the earlier try landed and
+        // only its reply was lost. Recorded once; not an error.
+        if (!(resend && e.code == '23505')) rethrow;
+        debugPrint('[invoice] payment $paymentId already recorded');
+      }
+      payId.done();
     } else if (saleRow != null) {
       // Cash/UPI sale (or walk-in credit): bump the sale's
       // paid amount directly — the sale-ledger trigger
@@ -884,12 +921,13 @@ class InvoiceDetailScreen extends ConsumerWidget {
   }
 
   void _showPaymentSheet(BuildContext context, WidgetRef ref) {
+    final payId = ActionId('CP');
     showBlSheet(
       context: context,
       builder: (ctx) => _PaymentSheet(
         invoice: invoice,
         onRecord: (amt, method) async {
-          await _writePayment(amt, method);
+          await _writePayment(amt, method, payId);
           final paidInFull = (invoice.paidAmount + amt) >= invoice.grandTotal;
           if (!ctx.mounted) return;
           Navigator.pop(ctx);

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
@@ -123,7 +124,7 @@ class _AddClientScreenState extends ConsumerState<AddClientScreen> {
       final data = <String, dynamic>{
         'id': _isEdit
             ? widget.client!.id
-            : 'CLI-${DateTime.now().millisecondsSinceEpoch}-${DateTime.now().microsecond}',
+            : newId('CLI'),
         'tenant_id': tenantCtx.tenantId,
         'name':       name,
         'contact':    _contactController.text.trim(),

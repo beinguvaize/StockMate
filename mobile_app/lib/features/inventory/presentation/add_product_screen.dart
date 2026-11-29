@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
@@ -314,9 +315,7 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
         // (costPrice/sellingPrice/lowStockThreshold/taxRate/taxSlab); snake_case
         // keys 404 in the PostgREST schema cache (PGRST204). id is a text PK with
         // no default, so generate it the same way the web app does.
-        final id =
-            'PROD-${DateTime.now().millisecondsSinceEpoch}-'
-            '${(1000 + (DateTime.now().microsecond % 9000))}';
+        final id = newId('PROD');
         await supabase.from('products').insert({
           'id': id,
           'name': _nameController.text.trim(),

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
@@ -79,7 +80,7 @@ class _AddSupplierScreenState extends ConsumerState<AddSupplierScreen> {
       final data = <String, dynamic>{
         'id': _isEdit
             ? widget.supplier!.id
-            : 'SUP-${DateTime.now().millisecondsSinceEpoch}-${DateTime.now().microsecond}',
+            : newId('SUP'),
         'tenant_id':      tenantCtx.tenantId,
         'name':           _nameController.text.trim(),
         'contact_person': _contactController.text.trim(),

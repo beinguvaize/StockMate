@@ -39,6 +39,7 @@ import 'dart:convert';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
+import 'package:mobile_app/core/database/rpc_params.dart';
 import 'package:mobile_app/core/database/database.dart';
 import 'package:mobile_app/core/database/sync_errors.dart';
 import 'package:mobile_app/core/supabase/client.dart';
@@ -276,13 +277,36 @@ class SyncService {
         forceQueue: table == 'sales' ? _saleIsHeld(id) : null,
       );
 
-  Future<bool> rpcOnlineOrQueue(String name, Map<String, dynamic> params) {
+  /// [onResult] receives the server's answer when the call completed online
+  /// (never for a queued call). settle_client_payment answers
+  /// `{duplicate: true}` for an id it already had, which is only good news
+  /// when this phone really sent that id before.
+  Future<bool> rpcOnlineOrQueue(String name, Map<String, dynamic> params,
+      {void Function(dynamic result)? onResult}) {
     Future<int> queue() => queueMutation(
         targetTable: 'rpc:$name', action: 'rpc', rpcName: name, payload: params);
-    if (kUnsafeToResend.contains(name)) return _unsafeRpc(name, params, queue);
+    if (kUnsafeToResend.contains(name)) {
+      return _unsafeRpc(name, params, queue, onResult);
+    }
     // A follow-up of a refused sale waits behind it instead of racing ahead.
     return _onlineOrQueue(
-      () async => transport.rpc(name, params),
+      () async {
+        try {
+          // Not `onResult?.call(await ...)`: a null-aware call skips its
+          // argument, and the request would never be sent.
+          final answer = await transport.rpc(name, params);
+          onResult?.call(answer);
+        } catch (e) {
+          // Pressing Save again for the same purchase line resends its id.
+          // If the first send landed, that is the job's own key colliding:
+          // already saved, not a refusal (same check as the replay).
+          if (await _landedBefore(name, e, params)) {
+            debugPrint('[sync] $name already landed (resend hit its own key)');
+            return;
+          }
+          rethrow;
+        }
+      },
       queue,
       'rpc($name)',
       forceQueue: _followsHeldSale(name, params),
@@ -293,7 +317,8 @@ class SyncService {
   /// provably never left (offline, or the socket never connected); after
   /// anything ambiguous record it FAILED/Unconfirmed instead of resending.
   Future<bool> _unsafeRpc(
-      String name, Map<String, dynamic> params, Future<int> Function() queue) async {
+      String name, Map<String, dynamic> params, Future<int> Function() queue,
+      [void Function(dynamic result)? onResult]) async {
     Future<bool> unconfirmed(Object e) async {
       debugPrint('[sync] $name outcome unknown ($e) — parked as Unconfirmed');
       final id = await queue();
@@ -311,7 +336,8 @@ class SyncService {
       return true;
     }
     try {
-      await transport.rpc(name, params);
+      final answer = await transport.rpc(name, params);
+      onResult?.call(answer);
       return false;
     } catch (e) {
       final kind = classifyFailure(e);
@@ -621,12 +647,26 @@ class SyncService {
           if (name == null || name.isEmpty) {
             throw StateError('rpc job missing rpcName');
           }
+          // A job queued by an older version may carry a parameter the
+          // function never had (Collect sent p_invoice_ids). Sent as stored
+          // it is refused forever; the rest of the call is still right.
+          final dropped = unknownRpcParams(name, payload);
+          if (dropped.isNotEmpty) {
+            debugPrint('[sync] $name job=${job.id}: dropping $dropped (not a parameter)');
+          }
+          final params = fitToProduction(name, payload);
           try {
-            await transport.rpc(name, payload);
+            final answer = await transport.rpc(name, params);
+            // A replay cannot tell "my earlier send landed" from "another
+            // payment already used this id" (old CP-<ms> ids could clash
+            // across shops). Logged so it can be found; see the report.
+            if (answer is Map && answer['duplicate'] == true) {
+              debugPrint('[sync] $name ${payload['p_id']} answered duplicate on replay');
+            }
           } catch (e) {
             // A duplicate key on the row this very job creates: the first
             // delivery landed and only its reply was lost. That is success.
-            if (await _landedBefore(name, e, payload)) {
+            if (await _landedBefore(name, e, params)) {
               debugPrint('[sync] $name already landed (replay hit its own key)');
               break;
             }

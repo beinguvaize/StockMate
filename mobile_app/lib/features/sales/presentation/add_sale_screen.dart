@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:mobile_app/core/database/rpc_params.dart';
 import 'package:mobile_app/core/utils/units.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/semantics.dart';
@@ -10,6 +11,7 @@ import 'package:lucide_icons/lucide_icons.dart';
 import 'package:mobile_app/core/theme/colors.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
+import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/features/inventory/presentation/widgets/product_photo.dart';
 import 'package:mobile_app/features/inventory/presentation/providers/inventory_provider.dart';
 import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart';
@@ -17,7 +19,6 @@ import 'package:mobile_app/features/sales/presentation/providers/sales_provider.
 import 'package:mobile_app/features/sales/presentation/sales_view.dart' show methodLabel;
 import 'package:mobile_app/core/database/database.dart' hide Client, Sale, Invoice;
 import 'package:mobile_app/core/widgets/barcode_scanner_screen.dart';
-import 'package:uuid/uuid.dart';
 import 'package:drift/drift.dart' show OrderingTerm;
 import 'package:mobile_app/features/clients_suppliers/data/models/client.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/add_client_screen.dart';
@@ -72,9 +73,8 @@ final posStoresProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async
 });
 
 /// A new bill number: `SAL-` and 16 random hex digits. Made on the phone and
-/// final (see _submit for why 16).
-String newSaleId() =>
-    'SAL-${const Uuid().v4().replaceAll('-', '').substring(0, 16).toUpperCase()}';
+/// final (see _submit for why 16; core/utils/ids.dart for the source).
+String newSaleId() => newId('SAL');
 
 /// The customers cached on this phone for [tenantId], as the picker reads
 /// them. No tenant known means nobody: the cache can hold other shops' rows and
@@ -2654,6 +2654,9 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
   // For the "collect now" sub-form (no-excess path)
   late TextEditingController _collectCtrl;
   String _collectMethod = 'CASH';
+  // One payment id per collection, kept if the person presses again after a
+  // failure, so a send that landed is recognised instead of paid twice.
+  final ActionId _payId = ActionId('CP');
 
   @override
   void initState() {
@@ -2900,7 +2903,11 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
       final ctx = await container.read(tenantContextProvider.future);
       if (ctx == null) return false;
       final today = DateTime.now().toIso8601String().substring(0, 10);
-      final paymentId = 'CP-${DateTime.now().millisecondsSinceEpoch}';
+      final paymentId = _payId.forAction(
+          '${widget.client!.id}|$amount|$_collectMethod|$today');
+      final resend = _payId.sentBefore;
+      _payId.markSent();
+      dynamic answer;
       // One settled path: settle_client_payment does FIFO allocation across
       // unpaid credit sales, posts Cash & Bank, and recalcs outstanding —
       // server-side. Routed through the offline queue so a flaky connection
@@ -2908,17 +2915,34 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
       // Supabase writes with no queue (lost offline) AND hand-rolled the
       // allocation, racing the DB replay trigger.
       final queued = await container.read(syncServiceProvider).rpcOnlineOrQueue(
-        'settle_client_payment',
-        {
-          'p_id':          paymentId,
-          'p_tenant_id':   ctx.tenantId,
-          'p_client_id':   widget.client!.id,
-          'p_amount':      amount,
-          'p_date':        today,
-          'p_method':      _collectMethod,
-          'p_recorded_by': supabase.auth.currentUser?.id,
-        },
+        kSettleClientPayment,
+        settleClientPaymentParams(
+          id:         paymentId,
+          tenantId:   ctx.tenantId,
+          clientId:   widget.client!.id,
+          amount:     amount,
+          date:       today,
+          method:     _collectMethod,
+          recordedBy: supabase.auth.currentUser?.id,
+        ),
+        onResult: (r) => answer = r,
       );
+      if (!queued) {
+        switch (readSettleAnswer(answer, resend: resend)) {
+          case SettleAnswer.notRecorded:
+            // Another payment already used this id: this money is NOT in the
+            // books. Never shown as success; the next try gets a new id.
+            _payId.done();
+            _collectErr = 'Not recorded';
+            if (mounted) MotionToast.show(context, kSettleNotRecorded);
+            return false;
+          case SettleAnswer.alreadyRecorded:
+            if (mounted) MotionToast.show(context, kSettleAlreadyRecorded);
+          case SettleAnswer.recorded:
+            break;
+        }
+      }
+      _payId.done();
       if (mounted && queued) {
         MotionToast.show(context, 'Payment saved offline — will sync when online');
       }

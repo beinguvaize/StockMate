@@ -1,5 +1,6 @@
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
+import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/widgets/motion/motion_curves.dart' show motionDur;
 import 'package:flutter/services.dart';
@@ -409,7 +410,7 @@ class _AddExpenseScreenState extends ConsumerState<AddExpenseScreen> {
         }
       } else {
         // ── Add mode: insert new record via sync service ──
-        final id = 'EXP-${DateTime.now().millisecondsSinceEpoch}-${DateTime.now().microsecond}';
+        final id = newId('EXP');
         final row = {
           'id': id,
           'category': _selectedCategory,
