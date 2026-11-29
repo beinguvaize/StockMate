@@ -6,6 +6,7 @@ import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/supplier.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider;
+import 'package:mobile_app/core/utils/shop_text_style.dart';
 
 class AddSupplierScreen extends ConsumerStatefulWidget {
   final Supplier? supplier; // null = create, non-null = edit
@@ -82,11 +83,12 @@ class _AddSupplierScreenState extends ConsumerState<AddSupplierScreen> {
             ? widget.supplier!.id
             : newId('SUP'),
         'tenant_id':      tenantCtx.tenantId,
-        'name':           _nameController.text.trim(),
-        'contact_person': _contactController.text.trim(),
+        // Name-like fields in the shop's Text style before the row is sent.
+        'name':           caseName(_nameController.text.trim()),
+        'contact_person': caseName(_contactController.text.trim()),
         'phone':          _phoneController.text.trim(),
         'email':          _emailController.text.trim(),
-        'address':        _addressController.text.trim(),
+        'address':        caseName(_addressController.text.trim()),
         'notes':          _notesController.text.trim(),
       };
 
@@ -148,12 +150,14 @@ class _AddSupplierScreenState extends ConsumerState<AddSupplierScreen> {
                       ],
                     ),
                     BlField(
+                      cased: true,
                       label: 'Supplier / company name',
                       hint: 'e.g. ABC Wholesale Pvt Ltd',
                       controller: _nameController,
                       capitalization: TextCapitalization.words,
                     ),
                     BlField(
+                      cased: true,
                       label: 'Contact person',
                       hint: 'e.g. Ramesh Kumar',
                       controller: _contactController,
@@ -182,6 +186,7 @@ class _AddSupplierScreenState extends ConsumerState<AddSupplierScreen> {
                       ],
                     ),
                     BlField(
+                      cased: true,
                       label: 'Address',
                       hint: 'Full business address',
                       controller: _addressController,

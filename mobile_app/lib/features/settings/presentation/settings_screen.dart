@@ -12,6 +12,7 @@ import 'package:mobile_app/features/settings/presentation/providers/settings_pro
 import 'package:mobile_app/features/settings/presentation/sync_diagnostics_screen.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider;
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:mobile_app/core/utils/shop_text_style.dart';
 
 const _grey = Color(0xFF7A8088);
 
@@ -422,7 +423,7 @@ class _EditBusinessProfileSheetState
       final updates = <String, dynamic>{
         'name': _nameCtrl.text.trim(),
         'gst_no': _gstinCtrl.text.trim().isEmpty ? null : _gstinCtrl.text.trim(),
-        'address': _addressCtrl.text.trim().isEmpty ? null : _addressCtrl.text.trim(),
+        'address': _addressCtrl.text.trim().isEmpty ? null : caseName(_addressCtrl.text.trim()),
         'phone': _phoneCtrl.text.trim().isEmpty ? null : _phoneCtrl.text.trim(),
         'email': _emailCtrl.text.trim().isEmpty ? null : _emailCtrl.text.trim(),
         'currency': _currencyCtrl.text.trim().isEmpty ? null : _currencyCtrl.text.trim(),
@@ -476,6 +477,7 @@ class _EditBusinessProfileSheetState
           capitalization: TextCapitalization.characters,
         ),
         BlField(
+          cased: true,
           label: 'Address',
           hint: 'Street, City, State',
           controller: _addressCtrl,

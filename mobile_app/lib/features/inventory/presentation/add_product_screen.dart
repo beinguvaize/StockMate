@@ -13,6 +13,7 @@ import 'dart:io' show File;
 import 'package:image_picker/image_picker.dart' show XFile;
 import 'package:mobile_app/features/inventory/presentation/providers/inventory_provider.dart';
 import 'package:mobile_app/features/inventory/presentation/widgets/product_photo.dart';
+import 'package:mobile_app/core/utils/shop_text_style.dart';
 
 class AddProductScreen extends ConsumerStatefulWidget {
   final Product? product; // non-null = edit mode
@@ -272,17 +273,17 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
         photoProblem = '$e';
       }
     }
+    // Name and category in the shop's Text style, before the row is sent or
+    // queued (the blur already did this on screen; this is the safety net).
+    final name = caseName(_nameController.text.trim());
+    final category = caseName(_categoryController.text.trim());
     try {
       if (_isEditMode) {
         // Edit mode — update via repository (offline-first)
         final updated = widget.product!.copyWith(
-          name: _nameController.text.trim(),
+          name: name,
           sku: Value(_skuController.text.trim()),
-          category: Value(
-            _categoryController.text.trim().isEmpty
-                ? 'Other'
-                : _categoryController.text.trim(),
-          ),
+          category: Value(category.isEmpty ? 'Other' : category),
           unit: Value(_selectedUnit),
           costPrice: double.tryParse(_costController.text) ?? 0.0,
           sellingPrice: double.tryParse(_sellingController.text) ?? 0.0,
@@ -318,15 +319,13 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
         final id = newId('PROD');
         await supabase.from('products').insert({
           'id': id,
-          'name': _nameController.text.trim(),
+          'name': name,
           'sku': _skuController.text.trim(),
           'costPrice': double.tryParse(_costController.text) ?? 0.0,
           'sellingPrice': double.tryParse(_sellingController.text) ?? 0.0,
           'stock': double.tryParse(_stockController.text) ?? 0.0,
           'lowStockThreshold': double.tryParse(_alertController.text) ?? 10.0,
-          'category': _categoryController.text.trim().isEmpty
-              ? 'Other'
-              : _categoryController.text.trim(),
+          'category': category.isEmpty ? 'Other' : category,
           'unit': _selectedUnit,
           'taxRate': _taxRate,
           'taxSlab': _selectedTaxSlab,
@@ -436,6 +435,7 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
         children: [
           Text('New category', style: Bl.tight(16, w: FontWeight.w700)),
           BlField(
+            cased: true,
             label: 'Name',
             hint: 'e.g. Groceries',
             controller: ctrl,
@@ -464,7 +464,11 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
       ),
     );
     if (name != null && name.isNotEmpty && mounted) {
-      setState(() => _categoryController.text = name);
+      // The shop's Text style, and an existing category matched whatever its
+      // case ("dairy" picks "Dairy" instead of making a second one).
+      final cased = caseName(name);
+      final existing = known.where((k) => k.toLowerCase() == cased.toLowerCase());
+      setState(() => _categoryController.text = existing.isNotEmpty ? existing.first : cased);
     }
   }
 
@@ -495,6 +499,7 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
     const SizedBox(height: 2),
     _photoTile(),
     BlField(
+      cased: true,
       label: 'Product name',
       hint: 'e.g. Premium Basmati Rice',
       controller: _nameController,
