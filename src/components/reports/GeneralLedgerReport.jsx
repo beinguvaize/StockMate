@@ -6,6 +6,7 @@ import PremiumReportView from './PremiumReportView';
 import { BookOpen, TrendingUp, TrendingDown, Calendar, Receipt, Tag, Landmark } from 'lucide-react';
 import { formatINR, round2 } from '../../utils/financialCalculations';
 import { formatDate } from '../../lib/utils';
+import { purchaseGlLines } from '../../lib/glPurchaseLines';
 
 /**
  * General Ledger Report
@@ -149,29 +150,14 @@ const GeneralLedgerReport = () => {
     // Purchases
     purchases.forEach((p) => {
       const refId = (p.id || '').slice(0, 8).toUpperCase();
-      const amount = Number(p.total_amount ?? p.amount) || 0;
-      const isPaid = p.payment_status === 'PAID' || p.paid === true;
-
-      addEntry({
+      // Paid now -> Cr Cash & Bank, credit -> Cr Payables, decided from
+      // payment_type as gl_post_purchase_row does (lib/glPurchaseLines).
+      purchaseGlLines(p).forEach((line) => addEntry({
         date: p.date,
         reference: `PUR-${refId}`,
-        description: 'Inventory purchase',
-        account: 'Inventory',
-        accountCode: '1200',
-        debit: amount,
-        credit: 0,
         type: 'PURCHASE',
-      });
-      addEntry({
-        date: p.date,
-        reference: `PUR-${refId}`,
-        description: isPaid ? 'Paid purchase' : 'Credit purchase',
-        account: isPaid ? 'Cash & Bank' : 'Accounts Payable',
-        accountCode: isPaid ? '1000' : '2000',
-        debit: 0,
-        credit: amount,
-        type: 'PURCHASE',
-      });
+        ...line,
+      }));
     });
 
     // Sort newest first
