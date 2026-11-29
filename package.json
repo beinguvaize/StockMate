@@ -1,7 +1,7 @@
 {
   "name": "cashbook",
   "private": true,
-  "version": "1.6.21",
+  "version": "1.6.22",
   "type": "module",
   "engines": {
     "node": ">=20.0.0"
@@ -73,7 +73,7 @@
     "vitest": "^4.1.10",
     "wait-on": "^9.0.10"
   },
-  "description": "StockMate \u2014 inventory, sales and logistics management.",
+  "description": "StockMate — inventory, sales and logistics management.",
   "main": "electron/main.cjs",
   "keywords": [],
   "author": "",
