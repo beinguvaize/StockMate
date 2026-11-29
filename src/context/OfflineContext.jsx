@@ -39,6 +39,7 @@ const OfflineContext = createContext({
   pendingCount: 0,
   failedCount: 0,
   failedBills: 0,
+  keptOtherShop: 0,
   storagePersisted: null,
   syncNow: async () => {},
   autoSync: false,
@@ -64,6 +65,7 @@ export function OfflineProvider({ children }) {
   // button shows them until they are dealt with in Sync Diagnostics.
   const [failedCount, setFailedCount] = useState(0);
   const [failedBills, setFailedBills] = useState(0);
+  const [keptOtherShop, setKeptOtherShop] = useState(0);
   // navigator.storage.persist() result: true / false, null = not asked.
   const [storagePersisted, setStoragePersisted] = useState(null);
 
@@ -138,9 +140,12 @@ export function OfflineProvider({ children }) {
   const refreshPendingCount = useCallback(async () => {
     try {
       const sum = await outboxSummary();
-      setPendingCount(sum.total);
-      setFailedCount(sum.failed);
-      setFailedBills(sum.failedBills);
+      // This shop's own ops: the ones Sync Now will send. Another shop's kept
+      // ops are counted apart and never sent under this login.
+      setPendingCount(sum.mine);
+      setFailedCount(sum.mineFailed);
+      setFailedBills(sum.mineFailedBills);
+      setKeptOtherShop(sum.otherShop);
     } catch (err) {
       // Summary needs the database; fall back to the plain count.
       console.error('[OfflineContext] outbox summary failed:', err);
@@ -235,6 +240,7 @@ export function OfflineProvider({ children }) {
     pendingCount,
     failedCount,
     failedBills,
+    keptOtherShop,
     storagePersisted,
     refreshPendingCount,
     syncNow,
