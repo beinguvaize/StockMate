@@ -50,9 +50,11 @@ describe('payroll-run server function', () => {
       entryPoints: ['src/lib/payRunServer.js'], bundle: true, format: 'esm',
       platform: 'neutral', write: false,
     }).outputFiles[0].text;
+    const lf = (t) => t.replace(/\r\n/g, '\n');
     const shipped = readFileSync('supabase/functions/payroll-run/payRun.bundle.js', 'utf8');
     // If this fails: npm run build:payroll-fn, then deploy the function.
-    expect(shipped).toBe(fresh);
+    // Line endings are normalised: a Windows checkout may hold CRLF.
+    expect(lf(shipped)).toBe(lf(fresh));
   });
 
   it('costs a run exactly as the web does', async () => {
