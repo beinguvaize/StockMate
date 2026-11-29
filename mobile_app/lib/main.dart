@@ -22,6 +22,7 @@ import 'package:lucide_icons/lucide_icons.dart';
 import 'package:mobile_app/core/database/sync_service.dart';
 import 'package:mobile_app/core/errors/error_reporter.dart';
 import 'package:mobile_app/core/print/web_print_service.dart' show appNavigatorKey;
+import 'package:mobile_app/core/utils/shop_text_style.dart';
 
 // Providers
 final databaseProvider = Provider<AppDatabase>((ref) {
@@ -350,6 +351,9 @@ class _TenantGateState extends ConsumerState<_TenantGate> {
   @override
   Widget build(BuildContext context) {
     final tenantAsync = ref.watch(tenantContextProvider);
+    // The shop's Text style for name fields; loads beside the tenant and
+    // never holds the screen (lib/core/utils/shop_text_style.dart).
+    ref.watch(shopTextStyleProvider);
     // Watch userId — provider resolves null before session is ready on startup.
     // Only treat null ctx as "no business" when we KNOW userId is confirmed.
     final userId = ref.watch(userIdProvider);

@@ -15,6 +15,7 @@ import 'package:mobile_app/features/finance/data/models/expense.dart';
 import 'package:mobile_app/features/finance/presentation/providers/finance_provider.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider;
 import 'package:mobile_app/features/dashboard/presentation/providers/telemetry_provider.dart';
+import 'package:mobile_app/core/utils/shop_text_style.dart';
 
 class AddExpenseScreen extends ConsumerStatefulWidget {
   final Expense? expense; // non-null = edit mode
@@ -231,7 +232,7 @@ class _AddExpenseScreenState extends ConsumerState<AddExpenseScreen> {
   // ── Custom categories (parity with web settings.expense_categories) ──
   Future<void> _addCategoryDialog() async {
     final ctrl = TextEditingController();
-    final name = await showBlCustomDialog<String>(
+    final typed = await showBlCustomDialog<String>(
       context: context,
       builder: (ctx) => Column(
         mainAxisSize: MainAxisSize.min,
@@ -239,6 +240,7 @@ class _AddExpenseScreenState extends ConsumerState<AddExpenseScreen> {
         children: [
           Text('New category', style: Bl.tight(16, w: FontWeight.w700)),
           BlField(
+            cased: true,
             label: 'Name',
             hint: 'e.g. Packaging',
             controller: ctrl,
@@ -261,10 +263,19 @@ class _AddExpenseScreenState extends ConsumerState<AddExpenseScreen> {
         ],
       ),
     );
-    if (name == null || name.isEmpty) return;
+    if (typed == null || typed.isEmpty) return;
+    // The shop's Text style; a category already there in another case
+    // ("petrol" vs "Petrol") is picked instead of saved twice.
+    final name = caseName(typed);
+    final existing = ref.read(customExpenseCategoriesProvider).valueOrNull ?? [];
+    final known = [for (final c in _categories) c.$2, ...existing];
+    final same = known.where((c) => c.toLowerCase() == name.toLowerCase());
+    if (same.isNotEmpty) {
+      if (mounted) setState(() => _selectedCategory = same.first);
+      return;
+    }
     final ctx = await ref.read(tenantContextProvider.future);
     if (ctx == null) return;
-    final existing = ref.read(customExpenseCategoriesProvider).valueOrNull ?? [];
     try {
       await saveExpenseCategories(ref, ctx.tenantId, [...existing, name]);
     } catch (e) {

@@ -7,6 +7,7 @@ import 'package:mobile_app/features/logistics/data/models/vehicle.dart';
 import 'package:mobile_app/features/logistics/presentation/providers/logistics_provider.dart';
 import 'package:mobile_app/features/logistics/presentation/widgets/vehicle_picture.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider;
+import 'package:mobile_app/core/utils/shop_text_style.dart';
 
 /// "Add Vehicle" (canvas): pick the kind, name it, give it a plate, a usual
 /// driver and a status. The same screen edits a vehicle.
@@ -78,14 +79,16 @@ class _AddVehicleScreenState extends ConsumerState<AddVehicleScreen> {
             ? widget.vehicle!.id
             : newId('VEH'),
         'tenant_id': tenantCtx.tenantId,
-        'name': _nameController.text.trim(),
+        // Name and driver in the shop's Text style; the plate keeps its own
+        // upper-casing below.
+        'name': caseName(_nameController.text.trim()),
         'plateNumber': _plateController.text.trim().toUpperCase(),
         'status': _selectedStatus,
         // The vehicle's usual driver (vehicles."driverName", added
         // 20261126). Null when left empty, so a cleared field clears it.
         'driverName': _driverController.text.trim().isEmpty
             ? null
-            : _driverController.text.trim(),
+            : caseName(_driverController.text.trim()),
         'type': vehicleKindValue(_kind),
       };
 
@@ -177,6 +180,7 @@ class _AddVehicleScreenState extends ConsumerState<AddVehicleScreen> {
                       ],
                     ),
                     BlField(
+                      cased: true,
                       label: 'Vehicle name or model',
                       hint: 'e.g. Tata Ace 2023',
                       controller: _nameController,
@@ -189,6 +193,7 @@ class _AddVehicleScreenState extends ConsumerState<AddVehicleScreen> {
                       capitalization: TextCapitalization.characters,
                     ),
                     BlField(
+                      cased: true,
                       label: 'Driver (optional)',
                       hint: 'e.g. Suresh Patel',
                       controller: _driverController,
