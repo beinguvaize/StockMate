@@ -27,6 +27,16 @@ export const isValidVehicleNo = (v) =>
 export const EWAY_THRESHOLD = 50000;
 
 /**
+ * The shop's PIN and city: from its address parts (business_profile
+ * .address_pin / .address_city, 20261206) when present, else the older keys
+ * this form always looked for. '' when the shop has none.
+ */
+export const shopPincode = (business = {}) =>
+  String(business?.address_pin || business?.pin_code || business?.pincode || '');
+export const shopCity = (business = {}) =>
+  String(business?.address_city || business?.city || business?.place || business?.state || '');
+
+/**
  * Build the NIC bulk JSON for one invoice.
  * transport: { mode, distanceKm, vehicleNo, transporterId, transporterName,
  *              fromPincode, toPincode, toPlace }
@@ -67,9 +77,14 @@ export const buildEwayJSON = (invoice, business = {}, client = {}, transport = {
 
     fromGstin: business.gst_no || '',
     fromTrdName: business.name || '',
-    fromAddr1: (business.address || '').slice(0, 120),
-    fromPlace: (business.city || business.place || business.state || '').slice(0, 50),
-    fromPincode: Number(transport.fromPincode || business.pin_code || business.pincode || 0),
+    // With parts: building and street on line 1, area and landmark on line 2.
+    // Without: the one printed line, as before.
+    fromAddr1: (business.address_line1 || business.address || '').slice(0, 120),
+    fromAddr2: (business.address_line1
+      ? [business.address_area, business.address_landmark].filter(Boolean).join(', ')
+      : '').slice(0, 120),
+    fromPlace: shopCity(business).slice(0, 50),
+    fromPincode: Number(transport.fromPincode || shopPincode(business) || 0),
     fromStateCode: fromState,
     actualFromStateCode: fromState,
 

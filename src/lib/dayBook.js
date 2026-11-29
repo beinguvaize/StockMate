@@ -82,16 +82,24 @@ export function receivableOnDay(s = {}) {
  * Returns `null` when no closed day exists at all; the caller keeps the old
  * behaviour rather than inventing a position out of nothing.
  */
+/**
+ * The day a carried opening starts from: the most recent CLOSED day strictly
+ * before `selectedDate`. A counted day is the only thing worth trusting as a
+ * starting point. Pass the rows of ONE drawer (store); null when none.
+ */
+export function carryAnchor(selectedDate, dayBookRows = []) {
+  const target = day(selectedDate);
+  if (!target) return null;
+  return (dayBookRows || [])
+    .filter(r => r && r.is_closed && day(r.date) && day(r.date) < target)
+    .sort((a, b) => (day(a.date) < day(b.date) ? 1 : -1))[0] || null;
+}
+
 export function carriedOpening(selectedDate, dayBookRows = [], netByDay = {}) {
   const target = day(selectedDate);
   if (!target) return null;
 
-  // The most recent CLOSED day strictly before the one being viewed. A counted
-  // day is the only thing worth trusting as a starting point.
-  const anchor = (dayBookRows || [])
-    .filter(r => r && r.is_closed && day(r.date) && day(r.date) < target)
-    .sort((a, b) => (day(a.date) < day(b.date) ? 1 : -1))[0];
-
+  const anchor = carryAnchor(target, dayBookRows);
   if (!anchor) return null;
 
   const from = day(anchor.date);

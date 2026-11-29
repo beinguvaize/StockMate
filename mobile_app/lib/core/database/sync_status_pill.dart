@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider;
 import 'package:mobile_app/core/widgets/app_button.dart';
+import 'package:mobile_app/core/database/offline_sales_ui.dart';
 
 final pendingSyncCountProvider = StreamProvider<int>((ref) {
   final svc = ref.watch(syncServiceProvider);
@@ -66,13 +67,19 @@ class _SyncStatusPillState extends ConsumerState<SyncStatusPill> {
   @override
   Widget build(BuildContext context) {
     final pending = ref.watch(pendingSyncCountProvider).asData?.value ?? 0;
+    final refused = ref.watch(refusedJobCountProvider).asData?.value ?? 0;
     final conn = ref.watch(connectivityProvider).asData?.value;
     final offline = conn == ConnectivityResult.none;
 
     final Color fg;
     final String label;
 
-    if (offline) {
+    // Refused jobs outrank everything: each one is a sale or payment that is
+    // not in the books and will not get there without the owner.
+    if (refused > 0) {
+      fg = const Color(0xFFDC2626);
+      label = '$refused need${refused == 1 ? 's' : ''} attention';
+    } else if (offline) {
       fg = const Color(0xFFDC2626);
       label = pending > 0 ? 'Offline · $pending queued' : 'Offline';
     } else if (_syncing) {
@@ -82,41 +89,46 @@ class _SyncStatusPillState extends ConsumerState<SyncStatusPill> {
       fg = const Color(0xFFD97706);
       label = '$pending to sync';
     } else {
-      fg = const Color(0xFF16A34A);
+      fg = const Color(0xFF22C55E);
       label = 'Online';
     }
 
     return AppTappable(
    ripple: false,
-      onTap: () => _forceSync(offline, pending),
+      // With anything on the phone, open the list (Sync now lives there, and
+      // so do Retry / Discard for refused bills). Otherwise a plain flush.
+      onTap: () => (refused > 0 || pending > 0)
+          ? UnsyncedSalesSheet.show(context)
+          : _forceSync(offline, pending),
+      // Canvas `.sy`: grey pill, coloured dot, ink label. Vertical padding
+      // outside the pill keeps the tap area tall.
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            // Pulsing dot for offline/syncing, static for online
-            Container(
-              width: 7,
-              height: 7,
-              decoration: BoxDecoration(
-                color: fg,
-                shape: BoxShape.circle,
-                boxShadow: offline || pending > 0
-                    ? [BoxShadow(color: fg.withValues(alpha: 0.4), blurRadius: 4, spreadRadius: 1)]
-                    : null,
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+          decoration: BoxDecoration(
+            color: const Color(0xFFF1F1F1),
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 6,
+                height: 6,
+                decoration: BoxDecoration(color: fg, shape: BoxShape.circle),
               ),
-            ),
-            const SizedBox(width: 5),
-            Text(
-              label,
-              style: GoogleFonts.manrope(
-                fontSize: 13,
-                fontWeight: FontWeight.w500,
-                color: fg,
-                letterSpacing: 0.1,
+              const SizedBox(width: 5),
+              Text(
+                label,
+                style: GoogleFonts.interTight(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: const Color(0xFF111418),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
  );

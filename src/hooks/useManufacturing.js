@@ -2,6 +2,10 @@ import { useState, useEffect, useCallback } from 'react';
 import { fetchWithCache } from '../lib/offline/hookAdapter';
 import { supabase } from '../lib/supabase';
 
+/** PostgREST's answer when an RPC is not on this database yet. */
+export const isMissingFunction = (error) =>
+  error?.code === 'PGRST202' || /could not find the function/i.test(String(error?.message || ''));
+
 /**
  * useManufacturing — BOM recipes + production orders + cost roll-up.
  */
@@ -11,7 +15,8 @@ export function useManufacturing(tenantId) {
   const [orders, setOrders]               = useState([]);
   const [orderMaterials, setOrderMaterials] = useState([]);
   const [orderCosts, setOrderCosts]       = useState([]);
-  const [loading, setLoading]             = useState(false);
+  const [loading, setLoading]             = useState(!!tenantId);
+  const [error, setError]                 = useState(null);
 
   const fetchAll = useCallback(async () => {
     if (!tenantId) { return; }
@@ -34,8 +39,12 @@ export function useManufacturing(tenantId) {
         String(y.created_at || '').localeCompare(String(x.created_at || ''))));
       setOrderMaterials(live(om.data));
       setOrderCosts(live(oc.data));
+      setError(null);
     } catch (e) {
+      // A failed read used to leave the lists empty, which reads as "no
+      // orders yet". Keep the reason so the page can say it did not load.
       console.error('useManufacturing fetch error:', e);
+      setError(e);
     } finally {
       setLoading(false);
     }
@@ -68,9 +77,17 @@ export function useManufacturing(tenantId) {
     }
   };
 
+  // Deletes used to drop the server's answer; they now hand it back so the
+  // confirm box can say why. The write itself is unchanged.
   const deleteBom = async (id) => {
-    await supabase.from('bom').update({ deleted_at: new Date().toISOString() }).eq('id', id);
-    await fetchAll();
+    try {
+      const { error } = await supabase.from('bom').update({ deleted_at: new Date().toISOString() }).eq('id', id);
+      if (error) return { success: false, error };
+      await fetchAll();
+      return { success: true };
+    } catch (e) {
+      return { success: false, error: e };
+    }
   };
 
   // ── Production orders ───────────────────────────────────────────────
@@ -124,22 +141,54 @@ export function useManufacturing(tenantId) {
   };
 
   const deleteOrder = async (id) => {
-    await supabase.from('production_orders').update({ deleted_at: new Date().toISOString() }).eq('id', id);
-    await fetchAll();
+    try {
+      const { error } = await supabase.from('production_orders').update({ deleted_at: new Date().toISOString() }).eq('id', id);
+      if (error) return { success: false, error };
+      await fetchAll();
+      return { success: true };
+    } catch (e) {
+      return { success: false, error: e };
+    }
   };
 
   // Wastage/yield: set the actual produced qty before completing.
   const setProducedQty = async (id, qty) => {
-    const { error } = await supabase.from('production_orders')
-      .update({ qty_produced: Number(qty) }).eq('id', id).eq('tenant_id', tenantId);
-    if (!error) await fetchAll();
-    return { error };
+    try {
+      const { error } = await supabase.from('production_orders')
+        .update({ qty_produced: Number(qty) }).eq('id', id).eq('tenant_id', tenantId);
+      if (!error) await fetchAll();
+      return { error };
+    } catch (e) {
+      return { error: e };
+    }
+  };
+
+  // Planned quantity on a draft: the server changes it AND rescales the saved
+  // materials from the bill of materials (set_production_order_qty), in one
+  // transaction. complete_production_order consumes those saved rows, so a
+  // plain qty_produced update left a build edited from 10 to 4 taking 10
+  // builds' worth of material. Until the function is on a database, PostgREST
+  // answers PGRST202 and this falls back to the old update (materials not
+  // rescaled), so the edit itself still works.
+  const setPlannedQty = async (id, qty) => {
+    try {
+      const { data, error } = await supabase.rpc('set_production_order_qty', {
+        p_order_id: id, p_tenant_id: tenantId, p_qty: Number(qty),
+      });
+      if (error && isMissingFunction(error)) return setProducedQty(id, qty);
+      if (error) return { error };
+      if (data?.success === false) return { error: { message: data.error } };
+      await fetchAll();
+      return { error: null, rescaled: data?.materials_rescaled ?? 0 };
+    } catch (e) {
+      return { error: e };
+    }
   };
 
   return {
-    boms, bomComponents, orders, orderMaterials, orderCosts, loading,
+    boms, bomComponents, orders, orderMaterials, orderCosts, loading, error,
     refetch: fetchAll,
     createBom, deleteBom,
-    createProductionOrder, completeOrder, deleteOrder, setProducedQty,
+    createProductionOrder, completeOrder, deleteOrder, setProducedQty, setPlannedQty,
   };
 }
