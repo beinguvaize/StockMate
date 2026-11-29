@@ -9,7 +9,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { RefreshCw, Download, ArrowLeft, AlertTriangle, CheckCircle2, Loader2, Play } from 'lucide-react';
-import { allOps, removeOp, resetFailed } from '../lib/offline/outbox.js';
+import { allOps, removeOp, resetFailed, getActiveOwner, opBelongsTo, summariseOps } from '../lib/offline/outbox.js';
 import { syncNow } from '../lib/offline/syncEngine.js';
 import { supabase } from '../lib/supabase';
 
@@ -57,7 +57,12 @@ const SyncDiagnostics = () => {
   }, []);
 
   useEffect(() => { refresh(); }, [refresh]);
-  const failedJobs = jobs.filter((j) => j.status === 'FAILED');
+  // Ops kept for another shop (or one that cannot be told) are never sent
+  // under this login: counted on their own, and Replay is refused for them.
+  const owner = getActiveOwner();
+  const counts = summariseOps(jobs, owner);
+  const mineJobs = jobs.filter((j) => opBelongsTo(j, owner));
+  const failedJobs = mineJobs.filter((j) => j.status === 'FAILED');
   const failedBills = failedJobs.filter((j) => j.table === 'process_sale').length;
 
   if (!isElectron()) {
@@ -104,6 +109,10 @@ const SyncDiagnostics = () => {
   // Used when a job is stuck and the operator wants to confirm what the server
   // says. On success the op is removed from the outbox.
   const onReplay = async (op) => {
+    if (!opBelongsTo(op, getActiveOwner())) {
+      setStatus(`Job ${op.opId.slice(0, 8)} belongs to another shop. It is kept and is sent only when that shop signs in.`);
+      return;
+    }
     setReplaying((m) => ({ ...m, [op.opId]: true }));
     try {
       let res;
@@ -168,6 +177,15 @@ const SyncDiagnostics = () => {
             : <b>unknown on this computer.</b>}
       </div>
 
+      {counts.otherShop > 0 && (
+        <div className="mb-4 px-4 py-2 rounded-lg bg-amber-50 border border-amber-200 text-sm text-amber-800">
+          Kept for another shop: <b>{counts.otherShop}</b>
+          {counts.otherShopBills > 0 && <> ({counts.otherShopBills} bill{counts.otherShopBills === 1 ? '' : 's'})</>}.
+          {' '}{counts.otherShop === 1 ? 'It is' : 'They are'} not sent under this shop's sign-in and will be sent when that shop signs in again.
+          {' '}This shop's own: <b>{counts.mine}</b>.
+        </div>
+      )}
+
       {failedJobs.length > 0 && (
         <div className="mb-4 px-4 py-2 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700">
           {failedBills > 0 && <>{failedBills} bill{failedBills === 1 ? '' : 's'} </>}
@@ -194,6 +212,7 @@ const SyncDiagnostics = () => {
         <div className="space-y-2">
           {jobs.map((op) => {
             const s = op.status || 'PENDING';
+            const otherShop = !opBelongsTo(op, owner);
             return (
               <div key={op.opId} className="bg-white rounded-xl border border-black/8 p-4">
                 <div className="flex items-center justify-between mb-2">
@@ -201,12 +220,18 @@ const SyncDiagnostics = () => {
                     <span className={`px-2 py-0.5 rounded text-[10px] font-black tracking-widest border ${statusStyle(s)}`}>
                       {s}
                     </span>
+                    {otherShop && (
+                      <span className="px-2 py-0.5 rounded text-[10px] font-black tracking-widest border bg-amber-50 text-amber-800 border-amber-200">
+                        OTHER SHOP
+                      </span>
+                    )}
                     <span className="text-xs tabular-nums text-muted-foreground">#{op.opId.slice(0, 8)}</span>
                     <span className="text-xs text-muted-foreground">
                       {op.attempts || 0} attempt{op.attempts === 1 ? '' : 's'}
                     </span>
                   </div>
-                  <button onClick={() => onReplay(op)} disabled={!!replaying[op.opId]}
+                  <button onClick={() => onReplay(op)} disabled={!!replaying[op.opId] || otherShop}
+                    title={otherShop ? 'Belongs to another shop: sent when that shop signs in' : undefined}
                     className="flex items-center gap-1.5 px-2 py-1 rounded text-[11px] font-bold border border-black/10 hover:bg-canvas/40 disabled:opacity-40">
                     {replaying[op.opId] ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
                     Replay

@@ -151,7 +151,8 @@ describe('enqueue on a working database', () => {
     ]);
     await bumpAttempts(sale2, { status: 'FAILED', lastError: 'refused' });
     expect(sale1).toBeTruthy();
-    expect(await outboxSummary()).toEqual({ total: 3, failed: 1, bills: 2, failedBills: 1 });
+    // No shop signed in here, so none of them is "mine" (see shopSwitch.test.js).
+    expect(await outboxSummary()).toMatchObject({ total: 3, failed: 1, bills: 2, failedBills: 1, mine: 0, otherShop: 3 });
 
     const broken = await outboxWithDb(null);
     await expect(broken.outboxSummary()).rejects.toMatchObject({ code: 'LOCAL_WRITE_FAILED' });

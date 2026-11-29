@@ -8,6 +8,7 @@ const Router = (typeof window !== 'undefined' && window.electron?.isElectron)
   : BrowserRouter;
 import { useAuth } from './context/AuthContext';
 import { useTenant } from './context/TenantContext';
+import { useNotifications } from './context/NotificationContext';
 import AppLayout from './components/AppLayout';
 import AccountNotProvisioned from './components/AccountNotProvisioned';
 import { ProtectedRoute } from './components/ProtectedRoute';
@@ -177,6 +178,19 @@ const RootRedirect = () => {
   // (the amber site); the app root no longer renders an in-app landing page.
   return <Navigate to="/login" replace />;
 };
+
+// One notice after a shop switch when the previous shop's unsent work was kept
+// (lib/offline/shopSwitch.js). Persistent until dismissed: it is about bills.
+function ShopSwitchNotice() {
+  const { shopNotice, clearShopNotice } = useAuth();
+  const { addNotification } = useNotifications() || {};
+  React.useEffect(() => {
+    if (!shopNotice || !addNotification) return;
+    addNotification(shopNotice, 'warning', 0);
+    clearShopNotice();
+  }, [shopNotice, addNotification, clearShopNotice]);
+  return null;
+}
 
 function AppRoutes() {
   const { isOwner, hasRole, currentUser, logout, loading: authLoading } = useAuth();
@@ -406,6 +420,7 @@ function App() {
   return (
     <Router>
       <ErrorBoundary>
+        <ShopSwitchNotice />
         <AppRoutes />
       </ErrorBoundary>
       <TroubleshootListener />
