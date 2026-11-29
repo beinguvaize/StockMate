@@ -86,18 +86,31 @@ class _LedgrAppState extends ConsumerState<LedgrApp> with WidgetsBindingObserver
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Not in the foreground: the backstop stops re-downloading the lists.
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
+      try {
+        ref.read(realtimeSyncProvider).pause();
+      } catch (_) {/* ignore — providers may not be ready before login */}
+    }
     // When the user resumes the app after backgrounding (especially after
     // an offline trip), kick the sync engine. Cheap if queue is empty.
     if (state == AppLifecycleState.resumed) {
       try {
         // Forced: coming back to the app is when a cashier expects the
-        // morning's offline bills to go, not after a backoff timer.
+        // morning's offline bills to go, not after a backoff timer. Always,
+        // however short the time away: this sends, it does not download.
         ref.read(syncServiceProvider).sync(force: true);
-        ref.read(syncServiceProvider).pullSync();
-        // Force-refresh every screen's data — covers the case where the
-        // realtime websocket dropped while backgrounded so events were
-        // missed (user opens app, sees stale data without re-navigating).
-        ref.read(realtimeSyncProvider).refreshAll();
+        // One full refresh, only when away 30 s or more (a dialog, the
+        // notification shade or a quick app switch is not worth 18 tables).
+        if (ref.read(realtimeSyncProvider).resume()) {
+          ref.read(syncServiceProvider).pullSync();
+          // Force-refresh every screen's data — covers the case where the
+          // realtime websocket dropped while backgrounded so events were
+          // missed (user opens app, sees stale data without re-navigating).
+          ref.read(realtimeSyncProvider).refreshAll();
+        }
       } catch (_) {/* ignore — providers may not be ready before login */}
     }
   }

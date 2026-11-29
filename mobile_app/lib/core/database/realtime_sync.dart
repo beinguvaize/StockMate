@@ -5,12 +5,11 @@
 // On INSERT/UPDATE/DELETE for a watched table we invalidate the matching
 // Riverpod provider so the next watch re-fetches.
 
-import 'dart:async';
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'package:mobile_app/core/database/backstop_pacer.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/auth/data/auth_provider.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
@@ -20,7 +19,9 @@ import 'package:mobile_app/features/finance/presentation/providers/finance_provi
 import 'package:mobile_app/features/dashboard/presentation/providers/telemetry_provider.dart';
 
 class RealtimeSync {
-  RealtimeSync(this._ref);
+  RealtimeSync(this._ref) {
+    _pacer = BackstopPacer(onTick: refreshAll);
+  }
 
   /// The PROVIDER's ref, which lives exactly as long as this object does.
   ///
@@ -36,13 +37,13 @@ class RealtimeSync {
 
   RealtimeChannel? _channel;
   String?          _tenantId;
-  Timer?           _backstopTimer;
 
   /// Cellular networks regularly drop the websocket, so realtime events
-  /// can be missed. This timer re-invalidates the key providers every
-  /// 60s as a safety net — the user sees fresh data without having to
-  /// back out of the current screen and return.
-  static const Duration _backstopInterval = Duration(seconds: 60);
+  /// can be missed. The backstop re-invalidates the key providers as a
+  /// safety net: every ~5 min while the channel is connected, every ~60 s
+  /// while it is down, never while the app is in the background
+  /// (backstop_pacer.dart). It used to be every 60 s regardless.
+  late final BackstopPacer _pacer;
 
   void start(String tenantId) {
     if (_tenantId == tenantId && _channel != null) return;
@@ -93,17 +94,26 @@ class RealtimeSync {
       ref.invalidate(telemetryProvider);
     });
 
+    _channel = channel;
+    // Backstop: re-invalidates the lists in case the websocket dropped and
+    // missed events. No network until something `watch`es. Started before
+    // subscribing so the channel's first status lands on a running pacer.
+    _pacer.start();
     channel.subscribe((status, error) {
       debugPrint('[realtime] channel status=$status error=$error');
+      // A late callback from a channel already replaced must not touch the
+      // pacing of the current one.
+      if (!identical(_channel, channel)) return;
+      _pacer.setRealtimeHealthy(status == RealtimeSubscribeStatus.subscribed);
     });
-
-    _channel = channel;
-
-    // Backstop poll — invalidates every 60s in case the websocket dropped
-    // and missed events. Cheap (no network until something `watch`es).
-    _backstopTimer?.cancel();
-    _backstopTimer = Timer.periodic(_backstopInterval, (_) => refreshAll());
   }
+
+  /// The app left the foreground: no backstop rounds until it comes back.
+  void pause() => _pacer.background();
+
+  /// The app is back. Returns whether it was away 30 s or more, i.e. whether
+  /// the caller should run its one resume refresh.
+  bool resume() => _pacer.foreground();
 
   /// Force-refresh every provider the channel watches. Safe to call from
   /// pull-to-refresh handlers and app-lifecycle resume.
@@ -122,8 +132,7 @@ class RealtimeSync {
   }
 
   void stop() {
-    _backstopTimer?.cancel();
-    _backstopTimer = null;
+    _pacer.stop();
     if (_channel != null) {
       supabase.removeChannel(_channel!);
       _channel = null;
