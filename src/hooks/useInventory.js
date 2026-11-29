@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase, restInsert, restUpdate, restRpc } from '../lib/supabase';
 import useRefetchOnFocus from './useRefetchOnFocus';
-import { fetchWithCache, readCacheThenRevalidate, queueMutation, upsertCachedRow, isOfflineError, isElectron } from '../lib/offline/hookAdapter';
+import { fetchWithCache, readCacheThenRevalidate, queueFirst, queueAfterTransportFailure, upsertCachedRow, isOfflineError, isElectron } from '../lib/offline/hookAdapter';
+import { generateRef } from '../lib/utils';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { realtimeEnabled } from '../lib/realtime';
 import { isMissingRpc, singleAddSplit } from '../lib/bulkRows';
@@ -137,15 +138,18 @@ export const useInventory = (tenantId) => {
   }, [tenantId]);
 
   const add = async (product) => {
-    const id = product.id || `PROD-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
+    const id = product.id || generateRef('PROD');
     const { created_at: _ca, updated_at: _ua, ...safeProduct } = product;
     const row = { ...safeProduct, id, tenant_id: tenantId };
     // Desktop offline-first: queue + cache immediately, never wait on network.
     if (isElectron()) {
-      await queueMutation({ table: 'products', type: 'insert', payload: row });
-      await upsertCachedRow('products', row);
-      setProducts(prev => [...prev, normalizeRow(row, NUMERIC_PRODUCT_COLS)]);
-      return { data: row, error: null, queued: true };
+      const q = await queueFirst({ table: 'products', type: 'insert', payload: row }, 'addProduct');
+      if (q.stop) return q.stop;
+      if (q.queued) {
+        await upsertCachedRow('products', row);
+        setProducts(prev => [...prev, normalizeRow(row, NUMERIC_PRODUCT_COLS)]);
+        return { data: row, error: null, queued: true };
+      }
     }
     // Direct PostgREST insert — bypasses the supabase-js auth queue, which can
     // deadlock on a stuck token refresh and never fire the write at all
@@ -155,8 +159,7 @@ export const useInventory = (tenantId) => {
       fetchInventory().catch(e => console.error('add product refetch error:', e));
       return { data: row, error: null };
     }
-    if (isOfflineError(error)) {
-      await queueMutation({ table: 'products', type: 'insert', payload: row });
+    if (isOfflineError(error) && await queueAfterTransportFailure({ table: 'products', type: 'insert', payload: row }, 'addProduct')) {
       await upsertCachedRow('products', row);
       setProducts(prev => [...prev, normalizeRow(row, NUMERIC_PRODUCT_COLS)]);
       return { data: row, error: null, queued: true };
@@ -181,7 +184,7 @@ export const useInventory = (tenantId) => {
    * function's rules (singleAddSplit). Other callers still use add().
    */
   const addWithOpeningStock = async (product) => {
-    const id = product.id || `PROD-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
+    const id = product.id || generateRef('PROD');
     const split = singleAddSplit({ ...product, id, tenant_id: tenantId });
     if (isElectron() || serverAddRef.current === false || !split) return add({ ...product, id });
 
@@ -218,7 +221,7 @@ export const useInventory = (tenantId) => {
   const applyLocal = (id, safeUpdates) =>
     setProducts(prev => prev.map(p => p.id === id ? normalizeRow({ ...p, ...safeUpdates }, NUMERIC_PRODUCT_COLS) : p));
   const update = (id, updates, opts) => updateProductRow({
-    tenantId, isElectron, restUpdate, isOfflineError, queueMutation, upsertCachedRow, applyLocal,
+    tenantId, isElectron, restUpdate, isOfflineError, queueFirst, queueAfterTransportFailure, upsertCachedRow, applyLocal,
     refetch: fetchInventory,
   }, id, updates, opts);
 
@@ -253,19 +256,21 @@ export const useInventory = (tenantId) => {
     };
     // Desktop offline-first: queue the RPC + optimistic stock bump.
     if (isElectron()) {
-      await queueMutation({ table: 'adjust_inventory_atomic', type: 'rpc', payload: rpcPayload });
-      setProducts(prev => prev.map(p =>
-        p.id === productId ? { ...p, stock: (Number(p.stock) || 0) + delta } : p
-      ));
-      return { error: null, queued: true };
+      const q = await queueFirst({ table: 'adjust_inventory_atomic', type: 'rpc', payload: rpcPayload }, 'adjustStock');
+      if (q.stop) return q.stop;
+      if (q.queued) {
+        setProducts(prev => prev.map(p =>
+          p.id === productId ? { ...p, stock: (Number(p.stock) || 0) + delta } : p
+        ));
+        return { error: null, queued: true };
+      }
     }
     const { error } = await restRpc('adjust_inventory_atomic', rpcPayload);
     if (!error) {
       await fetchInventory();
       return { error: null };
     }
-    if (isOfflineError(error)) {
-      await queueMutation({ table: 'adjust_inventory_atomic', type: 'rpc', payload: rpcPayload });
+    if (isOfflineError(error) && await queueAfterTransportFailure({ table: 'adjust_inventory_atomic', type: 'rpc', payload: rpcPayload }, 'adjustStock')) {
       setProducts(prev => prev.map(p =>
         p.id === productId ? { ...p, stock: (Number(p.stock) || 0) + delta } : p
       ));

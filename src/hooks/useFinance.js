@@ -3,7 +3,7 @@ import { supabase, restInsert, restUpdate } from '../lib/supabase';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { normalizeNumericRows } from '../lib/numeric';
 import useRefetchOnFocus from './useRefetchOnFocus';
-import { queueMutation, upsertCachedRow, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
+import { queueFirst, queueAfterTransportFailure, upsertCachedRow, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
 
 const EXPENSE_NUMERIC       = ['amount'];
 const DAYBOOK_NUMERIC       = ['opening_balance', 'closing_balance', 'total_sales', 'total_expenses'];
@@ -117,20 +117,20 @@ export const useFinance = (tenantId) => {
     const row = { id, ...toDbRow(expense), tenant_id: tenantId };
     // Desktop offline-first: queue + cache immediately.
     if (isElectron()) {
-      await queueMutation({ table: 'expenses', type: 'insert', payload: row });
-      await upsertCachedRow('expenses', row);
-      setExpenses(prev => normalizeNumericRows([row, ...prev], EXPENSE_NUMERIC));
-      return { error: null, queued: true };
-    }
-    const { error } = await restInsert('expenses', row);
-    if (!error) { await fetchFinanceData(); return { error: null }; }
-    if (isOfflineError(error)) {
-      try {
-        await queueMutation({ table: 'expenses', type: 'insert', payload: row });
+      const q = await queueFirst({ table: 'expenses', type: 'insert', payload: row }, 'addExpense');
+      if (q.stop) return q.stop;
+      if (q.queued) {
         await upsertCachedRow('expenses', row);
         setExpenses(prev => normalizeNumericRows([row, ...prev], EXPENSE_NUMERIC));
         return { error: null, queued: true };
-      } catch (qErr) { console.error('addExpense queue error:', qErr); }
+      }
+    }
+    const { error } = await restInsert('expenses', row);
+    if (!error) { await fetchFinanceData(); return { error: null }; }
+    if (isOfflineError(error) && await queueAfterTransportFailure({ table: 'expenses', type: 'insert', payload: row }, 'addExpense')) {
+      await upsertCachedRow('expenses', row);
+      setExpenses(prev => normalizeNumericRows([row, ...prev], EXPENSE_NUMERIC));
+      return { error: null, queued: true };
     }
     return { error };
   };
@@ -139,10 +139,13 @@ export const useFinance = (tenantId) => {
     const { id, ...data } = expense;
     if (isElectron()) {
       const payload = { ...toDbRow(data), id, tenant_id: tenantId };
-      await queueMutation({ table: 'expenses', type: 'update', payload });
-      await upsertCachedRow('expenses', payload);
-      setExpenses(prev => normalizeNumericRows(prev.map(e => e.id === id ? { ...e, ...payload } : e), EXPENSE_NUMERIC));
-      return { error: null, queued: true };
+      const q = await queueFirst({ table: 'expenses', type: 'update', payload }, 'updateExpense');
+      if (q.stop) return q.stop;
+      if (q.queued) {
+        await upsertCachedRow('expenses', payload);
+        setExpenses(prev => normalizeNumericRows(prev.map(e => e.id === id ? { ...e, ...payload } : e), EXPENSE_NUMERIC));
+        return { error: null, queued: true };
+      }
     }
     const { error } = await restUpdate('expenses', toDbRow(data), { id, tenant_id: tenantId });
     if (!error) await fetchFinanceData();
@@ -151,9 +154,12 @@ export const useFinance = (tenantId) => {
 
   const deleteExpense = async (id) => {
     if (isElectron()) {
-      await queueMutation({ table: 'expenses', type: 'delete', payload: { id } });
-      setExpenses(prev => prev.filter(e => e.id !== id));
-      return { error: null, queued: true };
+      const q = await queueFirst({ table: 'expenses', type: 'delete', payload: { id } }, 'deleteExpense');
+      if (q.stop) return q.stop;
+      if (q.queued) {
+        setExpenses(prev => prev.filter(e => e.id !== id));
+        return { error: null, queued: true };
+      }
     }
     const { error } = await restUpdate('expenses', { deleted_at: new Date().toISOString() }, { id, tenant_id: tenantId });
     if (!error) await fetchFinanceData();

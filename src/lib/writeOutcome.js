@@ -38,6 +38,10 @@
  */
 export function isTransportFailure(err) {
   if (!err) return false;
+  // A local (IndexedDB) write that failed is not a transport failure, even
+  // while offline: nothing left this computer, so "Not saved" is the truth.
+  // See offline/outbox.js LocalWriteError.
+  if (err.code === 'LOCAL_WRITE_FAILED') return false;
   const msg = String(err.message || err).toLowerCase();
   if (
     msg.includes('network') ||

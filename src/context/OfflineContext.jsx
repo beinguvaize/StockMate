@@ -23,7 +23,8 @@ import {
   AUTO_SYNC_INTERVAL_MS,
 } from '../lib/offline/syncEngine.js';
 import { probeConnectivity } from '../lib/supabase.js';
-import { pendingCount as outboxPendingCount } from '../lib/offline/outbox.js';
+import { pendingCount as outboxPendingCount, outboxSummary } from '../lib/offline/outbox.js';
+import { persistStorage } from '../lib/offline/db.js';
 import { isElectron } from '../lib/offline/hookAdapter.js';
 import { localFirstEnabled } from '../lib/offline/mode.js';
 
@@ -36,6 +37,9 @@ const OfflineContext = createContext({
   syncing: false,
   lastSyncAt: null,
   pendingCount: 0,
+  failedCount: 0,
+  failedBills: 0,
+  storagePersisted: null,
   syncNow: async () => {},
   autoSync: false,
   setAutoSync: () => {},
@@ -55,6 +59,13 @@ export function OfflineProvider({ children }) {
   const [syncing, setSyncing] = useState(false);
   const [lastSyncAt, setLastSyncAt] = useState(null);
   const [pendingCount, setPendingCount] = useState(0);
+  // Ops the server has refused MAX attempts in a row (status FAILED). They
+  // stay in the outbox and will not go through on their own, so the sync
+  // button shows them until they are dealt with in Sync Diagnostics.
+  const [failedCount, setFailedCount] = useState(0);
+  const [failedBills, setFailedBills] = useState(0);
+  // navigator.storage.persist() result: true / false, null = not asked.
+  const [storagePersisted, setStoragePersisted] = useState(null);
 
   // Auto-sync preference persisted in localStorage. Desktop is offline-first
   // so auto-sync defaults ON there (every 10 min); web default stays OFF.
@@ -126,10 +137,14 @@ export function OfflineProvider({ children }) {
   // ── Refresh pending count helper ──
   const refreshPendingCount = useCallback(async () => {
     try {
-      const count = await outboxPendingCount();
-      setPendingCount(count);
+      const sum = await outboxSummary();
+      setPendingCount(sum.total);
+      setFailedCount(sum.failed);
+      setFailedBills(sum.failedBills);
     } catch (err) {
-      console.error('[OfflineContext] refreshPendingCount error:', err);
+      // Summary needs the database; fall back to the plain count.
+      console.error('[OfflineContext] outbox summary failed:', err);
+      try { setPendingCount(await outboxPendingCount()); } catch (_) { /* logged above */ }
     }
   }, []);
 
@@ -170,6 +185,19 @@ export function OfflineProvider({ children }) {
   // "is this desktop" with its own slightly different rule (no window.electron
   // check). It now asks the same gate as the hooks: a web tenant in the rollout
   // gets the engine, a tenant outside it gets exactly what it had before.
+  // Ask once, at startup, for storage the browser will not evict: the outbox
+  // holds bills that exist nowhere else yet. The answer is shown on Sync
+  // Diagnostics. Counts are refreshed on a timer so a bill queued (or failed)
+  // between syncs shows on the button without waiting for the next sync.
+  useEffect(() => {
+    if (!localFirstEnabled()) return undefined;
+    let cancelled = false;
+    persistStorage().then((ok) => { if (!cancelled) setStoragePersisted(!!ok); });
+    refreshPendingCount();
+    const iv = setInterval(refreshPendingCount, 10000);
+    return () => { cancelled = true; clearInterval(iv); };
+  }, [refreshPendingCount]);
+
   useEffect(() => {
     if (!localFirstEnabled()) return;
 
@@ -205,6 +233,10 @@ export function OfflineProvider({ children }) {
     syncing,
     lastSyncAt,
     pendingCount,
+    failedCount,
+    failedBills,
+    storagePersisted,
+    refreshPendingCount,
     syncNow,
     autoSync,
     setAutoSync,

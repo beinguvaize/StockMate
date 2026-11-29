@@ -9,7 +9,8 @@ import { Input } from '../../components/ui/input';
 import { Seg } from '../../components/documents/DocParts';
 import { classifyWriteFailure } from '../../lib/writeOutcome';
 import { duplicateInvoiceDraft } from '../../lib/duplicateInvoice';
-import { formatShortDateTime, todayISOInAppTZ } from '../../lib/utils';
+import { formatShortDateTime, todayISOInAppTZ, generateRef } from '../../lib/utils';
+import { saleFailureMessage } from '../sales/lib/saleSaveOutcome';
 import InvoiceTemplate from '../../components/invoice/InvoiceTemplate';
 import { useTenant } from '../../context/TenantContext';
 import { useNotifications } from '../../context/NotificationContext';
@@ -23,7 +24,9 @@ import { tierPrice } from '../../lib/priceResolver';
 import { collectionGoesToClientSettlement, clientSettlementBlocker, creditInvoiceTakesMoney, CREDIT_INVOICE_PAID_MSG } from '../../lib/documentLedger';
 import { PartyPicker, DocItemGrid, TotalsPanel, Field, SaveToast, inr } from '../../components/documents/DocParts';
 
-const genId = (p) => `${p}-${Date.now().toString(36).toUpperCase()}`;
+// Was `${p}-${time}` with no random part: two documents in one millisecond
+// shared an id. generateRef keeps the prefix and is collision-proof.
+const genId = (p) => generateRef(p);
 
 // ── Document-type registry ───────────────────────────────────────────────
 // One shell, many documents. Each entry tunes the header, number series,
@@ -183,7 +186,8 @@ const CreateDocument = () => {
           status: markPaid ? 'COMPLETED' : (paidNow > 0 ? 'PARTIAL' : 'PENDING'),
           paidAmount: paidNow, date, discount: Number(billDiscount) || 0, note: notes || null,
         });
-        if (res?.error) return fail(res.error.message);
+        // Not saved / could not confirm get the till's plain words.
+        if (res?.error) return fail(saleFailureMessage(res) || res.error.message);
         // No ledger write here: post_sale_to_ledger posted the paid amount
         // when process_sale inserted the sale.
         addNotification('Sales invoice saved', 'success');

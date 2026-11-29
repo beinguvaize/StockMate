@@ -498,9 +498,7 @@ const SalesPage = () => {
                 let clientId = form.client_id;
                 if (!clientId && form.name && form.gstin) {
                   try {
-                    const newId =
-                      'CLI-' + Date.now().toString(36).toUpperCase() +
-                      '-' + Math.random().toString(36).slice(2, 6).toUpperCase();
+                    const newId = generateRef('CLI');
                     const { data: ins, error: insErr } = await supabase
                       .from('clients')
                       .insert({

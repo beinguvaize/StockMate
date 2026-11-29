@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase, restRpc, restUpdate, restInsert } from '../lib/supabase';
 import { normalizeNumericRows } from '../lib/numeric';
-import { fetchWithCache, queueMutation, upsertCachedRow, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
+import { fetchWithCache, queueFirst, queueAfterTransportFailure, upsertCachedRow, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { newSupplierPaymentId } from '../lib/bills';
 import { editSupplierPaymentKeepingDetails } from '../lib/editSupplierPayment';
@@ -164,59 +164,46 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
       // decided again by the server.
       ...taxParams,
     };
+    // The row shown in lists while the purchase waits in the queue.
+    const showQueued = async () => {
+      const cachedRow = {
+        id: purchase.id,
+        tenant_id: tenantId,
+        linked_product_id: purchase.linked_product_id,
+        quantity: purchase.quantity,
+        total_amount: purchase.total_amount,
+        supplier_id: purchase.supplier_id || null,
+        supplier_name: purchase.supplier_name || null,
+        payment_type: purchase.payment_type,
+        paid_amount: purchase.paid_amount ?? null,
+        date: purchase.date,
+        notes: purchase.notes || null,
+        ...purchaseTaxColumns(taxParams),
+        status: 'PENDING',
+        created_at: new Date().toISOString(),
+      };
+      await upsertCachedRow('purchases', cachedRow);
+      setData(prev => normalizeNumericRows([cachedRow, ...prev], PURCHASE_NUMERIC));
+      return { success: true, queued: true };
+    };
+    const op = { table: 'process_purchase', type: 'rpc', payload: rpcParams };
+
     // Desktop offline-first: queue the RPC immediately, never wait on network.
+    // Local write failed: offline -> "Not saved"; online -> the server below.
     if (isElectron()) {
-      try {
-        await queueMutation({ table: 'process_purchase', type: 'rpc', payload: rpcParams });
-        const cachedRow = {
-          id: purchase.id,
-          tenant_id: tenantId,
-          linked_product_id: purchase.linked_product_id,
-          quantity: purchase.quantity,
-          total_amount: purchase.total_amount,
-          supplier_id: purchase.supplier_id || null,
-          supplier_name: purchase.supplier_name || null,
-          payment_type: purchase.payment_type,
-          paid_amount: purchase.paid_amount ?? null,
-          date: purchase.date,
-          notes: purchase.notes || null,
-          ...purchaseTaxColumns(taxParams),
-          status: 'PENDING',
-          created_at: new Date().toISOString(),
-        };
-        await upsertCachedRow('purchases', cachedRow);
-        setData(prev => normalizeNumericRows([cachedRow, ...prev], PURCHASE_NUMERIC));
-        return { success: true, queued: true };
-      } catch (qErr) { console.error('purchases add local-first queue error:', qErr); }
+      const q = await queueFirst(op, `addPurchase ${purchase.id}`);
+      if (q.stop) return q.stop;
+      if (q.queued) return showQueued();
     }
 
     const { error: rpcError } = await restRpc('process_purchase', rpcParams);
 
     if (!rpcError) { await fetchPurchases(); return { success: true }; }
 
-    if (isOfflineError(rpcError)) {
-      try {
-        await queueMutation({ table: 'process_purchase', type: 'rpc', payload: rpcParams });
-        const cachedRow = {
-          id: purchase.id,
-          tenant_id: tenantId,
-          linked_product_id: purchase.linked_product_id,
-          quantity: purchase.quantity,
-          total_amount: purchase.total_amount,
-          supplier_id: purchase.supplier_id || null,
-          supplier_name: purchase.supplier_name || null,
-          payment_type: purchase.payment_type,
-          paid_amount: purchase.paid_amount ?? null,
-          date: purchase.date,
-          notes: purchase.notes || null,
-          ...purchaseTaxColumns(taxParams),
-          status: 'PENDING',
-          created_at: new Date().toISOString(),
-        };
-        await upsertCachedRow('purchases', cachedRow);
-        setData(prev => normalizeNumericRows([cachedRow, ...prev], PURCHASE_NUMERIC));
-        return { success: true, queued: true };
-      } catch (qErr) { console.error('purchases add queue error:', qErr); }
+    // Server unreachable: queue for replay when possible; if not, the
+    // transport error goes back as is (the server may have committed it).
+    if (isOfflineError(rpcError) && await queueAfterTransportFailure(op, `addPurchase ${purchase.id}`)) {
+      return showQueued();
     }
     return { error: rpcError };
   };
@@ -357,9 +344,12 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     };
     // Desktop offline-first: queue the RPC.
     if (isElectron()) {
-      await queueMutation({ table: 'settle_supplier_payment', type: 'rpc', payload: params });
-      fetchPurchases();
-      return { success: true, id, queued: true };
+      const q = await queueFirst({ table: 'settle_supplier_payment', type: 'rpc', payload: params }, 'paySupplier');
+      if (q.stop) return { ...q.stop, id };
+      if (q.queued) {
+        fetchPurchases();
+        return { success: true, id, queued: true };
+      }
     }
     const { error } = await restRpc('settle_supplier_payment', params);
     if (error) return { error };
@@ -383,9 +373,12 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     };
     // Desktop offline-first: queue the RPC.
     if (isElectron()) {
-      await queueMutation({ table: 'settle_purchase_payment', type: 'rpc', payload: params });
-      fetchPurchases();
-      return { success: true, id, queued: true };
+      const q = await queueFirst({ table: 'settle_purchase_payment', type: 'rpc', payload: params }, 'payPurchase');
+      if (q.stop) return { ...q.stop, id };
+      if (q.queued) {
+        fetchPurchases();
+        return { success: true, id, queued: true };
+      }
     }
     const { error } = await restRpc('settle_purchase_payment', params);
     if (error) return { error };

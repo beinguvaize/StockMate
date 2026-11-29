@@ -8,6 +8,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { RefreshCw, WifiOff, CheckCircle2, AlertCircle, ChevronDown, Zap, Activity } from 'lucide-react';
 import { useOffline } from '../context/OfflineContext';
+import { failedLabel } from '../lib/offline/syncLabels';
 
 const isElectron = () => {
   if (typeof navigator === 'undefined') return false;
@@ -24,9 +25,8 @@ const fmtRelative = (iso) => {
 };
 
 const SyncStatusButton = () => {
-  if (!isElectron()) return null;
-
-  const { online, syncing, lastSyncAt, pendingCount, syncNow, autoSync, setAutoSync } = useOffline();
+  const { online, syncing, lastSyncAt, pendingCount, failedCount = 0, failedBills = 0, syncNow, autoSync, setAutoSync } = useOffline();
+  const notSent = failedLabel(failedCount, failedBills);
   const [menuOpen, setMenuOpen] = useState(false);
   const wrapperRef = useRef(null);
   const navigate = useNavigate();
@@ -40,12 +40,22 @@ const SyncStatusButton = () => {
     return () => document.removeEventListener('mousedown', onDoc);
   }, []);
 
+  // After the hooks: desktop-only, but hooks must run in the same order every render.
+  if (!isElectron()) return null;
+
   let StatusIcon = CheckCircle2;
   let statusColor = 'text-emerald-500';
   let statusBg = 'bg-emerald-50 border-emerald-200';
   let label = 'Synced';
 
-  if (!online) {
+  // Refused by the server and given up on: these will not send by themselves,
+  // so they win over every other state and stay until dealt with.
+  if (notSent) {
+    StatusIcon = AlertCircle;
+    statusColor = 'text-red-700';
+    statusBg = 'bg-red-50 border-red-200';
+    label = notSent;
+  } else if (!online) {
     StatusIcon = WifiOff;
     statusColor = 'text-muted-foreground';
     statusBg = 'bg-muted border-border';
@@ -107,6 +117,7 @@ const SyncStatusButton = () => {
           <div className="px-1 py-2 text-[10px] font-bold text-muted-foreground">
             <div>Status: {online ? 'Online' : 'Offline'}</div>
             <div>Pending: {pendingCount}</div>
+            {notSent && <div className="text-red-700">{notSent}: open Diagnostics to see why</div>}
             <div>Last sync: {fmtRelative(lastSyncAt)}</div>
           </div>
 

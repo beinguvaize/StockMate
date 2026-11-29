@@ -5,6 +5,8 @@
  *   desktop      queue + cache + optimistic state, no network, no re-read
  *   web, ok      PATCH, then re-read the inventory (fire and forget)
  *   web, offline queue + cache + optimistic state, { queued: true }
+ *                if it can be queued; otherwise the transport error as is
+ *   desktop, local write failed: offline -> "Not saved"; online -> the web path
  *   web, refused { error } with the server's words
  *
  * `refresh: false` (opt-in) skips the re-read after a successful PATCH, for a
@@ -14,26 +16,28 @@
  */
 export async function updateProductRow(deps, id, updates = {}, { refresh = true } = {}) {
   const {
-    tenantId, isElectron, restUpdate, isOfflineError, queueMutation, upsertCachedRow, applyLocal, refetch,
+    tenantId, isElectron, restUpdate, isOfflineError, queueFirst, queueAfterTransportFailure, upsertCachedRow, applyLocal, refetch,
   } = deps;
   // Strip immutable / server-managed columns so Postgres never rejects the UPDATE
   const { id: _id, tenant_id: _tid, created_at: _ca, updated_at: _ua, ...safeUpdates } = updates;
   // Desktop offline-first: queue + cache immediately.
   if (isElectron()) {
     const payload = { ...safeUpdates, id, tenant_id: tenantId };
-    await queueMutation({ table: 'products', type: 'update', payload });
-    await upsertCachedRow('products', payload);
-    applyLocal(id, safeUpdates);
-    return { error: null, queued: true };
+    const q = await queueFirst({ table: 'products', type: 'update', payload }, 'updateProduct');
+    if (q.stop) return q.stop;
+    if (q.queued) {
+      await upsertCachedRow('products', payload);
+      applyLocal(id, safeUpdates);
+      return { error: null, queued: true };
+    }
   }
   const { error } = await restUpdate('products', safeUpdates, { id, tenant_id: tenantId });
   if (!error) {
     if (refresh) refetch().catch(e => console.error('update product refetch error:', e));
     return { error: null };
   }
-  if (isOfflineError(error)) {
-    const payload = { ...safeUpdates, id, tenant_id: tenantId };
-    await queueMutation({ table: 'products', type: 'update', payload });
+  const payload = { ...safeUpdates, id, tenant_id: tenantId };
+  if (isOfflineError(error) && await queueAfterTransportFailure({ table: 'products', type: 'update', payload }, 'updateProduct')) {
     await upsertCachedRow('products', payload);
     applyLocal(id, safeUpdates);
     return { error: null, queued: true };

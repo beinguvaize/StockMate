@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase, restInsert, restUpdate, restRpc } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { normalizeNumericRows } from '../lib/numeric';
-import { fetchWithCache, queueMutation, upsertCachedRow, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
+import { fetchWithCache, queueFirst, queueAfterTransportFailure, upsertCachedRow, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { generateUUID } from '../lib/utils';
 
@@ -91,20 +91,20 @@ export const usePeople = (tenantId) => {
     const id = supplier.id || generateUUID();
     const row = { id, ...supplier, tenant_id: tenantId };
     if (isElectron()) {
-      await queueMutation({ table: 'suppliers', type: 'insert', payload: row });
-      await upsertCachedRow('suppliers', row);
-      setSuppliers(prev => normalizeNumericRows([row, ...prev], SUPPLIER_NUMERIC));
-      return { success: true, error: null, queued: true };
-    }
-    const { error } = await restInsert('suppliers', row);
-    if (!error) { await fetchPeopleData(); return { success: true, error: null }; }
-    if (isOfflineError(error)) {
-      try {
-        await queueMutation({ table: 'suppliers', type: 'insert', payload: row });
+      const q = await queueFirst({ table: 'suppliers', type: 'insert', payload: row }, 'addSupplier');
+      if (q.stop) return q.stop;
+      if (q.queued) {
         await upsertCachedRow('suppliers', row);
         setSuppliers(prev => normalizeNumericRows([row, ...prev], SUPPLIER_NUMERIC));
         return { success: true, error: null, queued: true };
-      } catch (qErr) { console.error('addSupplier queue error:', qErr); }
+      }
+    }
+    const { error } = await restInsert('suppliers', row);
+    if (!error) { await fetchPeopleData(); return { success: true, error: null }; }
+    if (isOfflineError(error) && await queueAfterTransportFailure({ table: 'suppliers', type: 'insert', payload: row }, 'addSupplier')) {
+      await upsertCachedRow('suppliers', row);
+      setSuppliers(prev => normalizeNumericRows([row, ...prev], SUPPLIER_NUMERIC));
+      return { success: true, error: null, queued: true };
     }
     return { success: false, error };
   };
@@ -112,9 +112,12 @@ export const usePeople = (tenantId) => {
   const updateSupplier = async (supplier) => {
     const { id, ...data } = supplier;
     if (isElectron()) {
-      await queueMutation({ table: 'suppliers', type: 'update', payload: { ...data, id } });
-      setSuppliers(prev => prev.map(x => x.id === id ? { ...x, ...data } : x));
-      return { success: true, error: null, queued: true };
+      const q = await queueFirst({ table: 'suppliers', type: 'update', payload: { ...data, id } }, 'updateSupplier');
+      if (q.stop) return q.stop;
+      if (q.queued) {
+        setSuppliers(prev => prev.map(x => x.id === id ? { ...x, ...data } : x));
+        return { success: true, error: null, queued: true };
+      }
     }
     const { error } = await restUpdate('suppliers', data, { id, tenant_id: tenantId });
     if (!error) await fetchPeopleData();
@@ -130,10 +133,13 @@ export const usePeople = (tenantId) => {
     const deleted_at = new Date().toISOString();
     // Same hole as deleteClient: add and edit queued on desktop, delete did not.
     if (isElectron()) {
-      await queueMutation({ table: 'suppliers', type: 'update', payload: { id, deleted_at } });
-      await upsertCachedRow('suppliers', { id, deleted_at });
-      setSuppliers(prev => prev.filter(x => x.id !== id));
-      return { success: true, error: null, queued: true };
+      const q = await queueFirst({ table: 'suppliers', type: 'update', payload: { id, deleted_at } }, 'deleteSupplier');
+      if (q.stop) return q.stop;
+      if (q.queued) {
+        await upsertCachedRow('suppliers', { id, deleted_at });
+        setSuppliers(prev => prev.filter(x => x.id !== id));
+        return { success: true, error: null, queued: true };
+      }
     }
     const { error } = await restUpdate('suppliers', { deleted_at }, { id, tenant_id: tenantId }, { expectRow: true });
     if (!error) await fetchPeopleData();
@@ -153,10 +159,13 @@ export const usePeople = (tenantId) => {
     const id = generateUUID();
     const row = { id, ...toClientRow(client), tenant_id: tenantId };
     if (isElectron()) {
-      await queueMutation({ table: 'clients', type: 'insert', payload: row });
-      await upsertCachedRow('clients', row);
-      setClients(prev => normalizeNumericRows([row, ...prev], CLIENT_NUMERIC));
-      return { success: true, error: null, queued: true, id };
+      const q = await queueFirst({ table: 'clients', type: 'insert', payload: row }, 'addClient');
+      if (q.stop) return q.stop;
+      if (q.queued) {
+        await upsertCachedRow('clients', row);
+        setClients(prev => normalizeNumericRows([row, ...prev], CLIENT_NUMERIC));
+        return { success: true, error: null, queued: true, id };
+      }
     }
     const { error } = await restInsert('clients', row);
     if (!error) {
@@ -164,13 +173,10 @@ export const usePeople = (tenantId) => {
       return { success: true, error: null, id };
     }
     console.error('addClient error:', error);
-    if (isOfflineError(error)) {
-      try {
-        await queueMutation({ table: 'clients', type: 'insert', payload: row });
-        await upsertCachedRow('clients', row);
-        setClients(prev => normalizeNumericRows([row, ...prev], CLIENT_NUMERIC));
-        return { success: true, error: null, queued: true, id };
-      } catch (qErr) { console.error('addClient queue error:', qErr); }
+    if (isOfflineError(error) && await queueAfterTransportFailure({ table: 'clients', type: 'insert', payload: row }, 'addClient')) {
+      await upsertCachedRow('clients', row);
+      setClients(prev => normalizeNumericRows([row, ...prev], CLIENT_NUMERIC));
+      return { success: true, error: null, queued: true, id };
     }
     return { success: false, error };
   };
@@ -179,9 +185,12 @@ export const usePeople = (tenantId) => {
     const { id, ...data } = client;
     if (isElectron()) {
       const payload = { ...toClientRow(data), id };
-      await queueMutation({ table: 'clients', type: 'update', payload });
-      setClients(prev => prev.map(x => x.id === id ? { ...x, ...payload } : x));
-      return { success: true, error: null, queued: true };
+      const q = await queueFirst({ table: 'clients', type: 'update', payload }, 'updateClient');
+      if (q.stop) return q.stop;
+      if (q.queued) {
+        setClients(prev => prev.map(x => x.id === id ? { ...x, ...payload } : x));
+        return { success: true, error: null, queued: true };
+      }
     }
     const { error } = await restUpdate('clients', toClientRow(data), { id, tenant_id: tenantId });
     if (error) console.error('updateClient error:', error);
@@ -206,10 +215,13 @@ export const usePeople = (tenantId) => {
     // PATCH failed, the caller discarded the error, and the client stayed on
     // screen. That is the SKYTECH report: two duplicates that would not delete.
     if (isElectron()) {
-      await queueMutation({ table: 'clients', type: 'update', payload: { id, deleted_at } });
-      await upsertCachedRow('clients', { id, deleted_at });
-      setClients(prev => prev.filter(c => c.id !== id));
-      return { success: true, error: null, queued: true };
+      const q = await queueFirst({ table: 'clients', type: 'update', payload: { id, deleted_at } }, 'deleteClient');
+      if (q.stop) return q.stop;
+      if (q.queued) {
+        await upsertCachedRow('clients', { id, deleted_at });
+        setClients(prev => prev.filter(c => c.id !== id));
+        return { success: true, error: null, queued: true };
+      }
     }
     // expectRow: a PATCH matching nothing answers 204 and would otherwise look
     // like a successful delete.
@@ -318,10 +330,13 @@ export const usePeople = (tenantId) => {
     // "removing" someone would only hide them while they kept signing in.
     const deleted_at = new Date().toISOString();
     if (isElectron()) {
-      await queueMutation({ table: 'users', type: 'delete', payload: { id: userId } });
-      await upsertCachedRow('users', { id: userId, deleted_at });
-      setUsers(prev => prev.filter(u => u.id !== userId));
-      return { success: true, error: null, queued: true };
+      const q = await queueFirst({ table: 'users', type: 'delete', payload: { id: userId } }, 'deleteUser');
+      if (q.stop) return q.stop;
+      if (q.queued) {
+        await upsertCachedRow('users', { id: userId, deleted_at });
+        setUsers(prev => prev.filter(u => u.id !== userId));
+        return { success: true, error: null, queued: true };
+      }
     }
     const { error } = await restUpdate('users', { deleted_at }, { id: userId, tenant_id: tenantId },
       { expectRow: true });
@@ -353,16 +368,23 @@ export const usePeople = (tenantId) => {
       // sync time AFTER any queued sale RPCs (outbox is FIFO), so allocation
       // sees the sale that may have just been made offline. The old JS
       // orchestration below would race the unsynced sale and allocate nothing.
+      // Local write failed: offline -> "Not saved"; online -> the server
+      // path below, exactly as the web runs it.
+      let queuedPayment = false;
       if (isElectron()) {
         const payId = generateUUID();
-        await queueMutation({
+        const q = await queueFirst({
           table: 'settle_client_payment', type: 'rpc',
           payload: {
             p_id: payId, p_tenant_id: tenantId, p_client_id: clientId,
             p_amount: Number(amount), p_date: date, p_method: paymentMethod,
             p_notes: notes || null, p_recorded_by: currentUser?.id || null,
           },
-        });
+        }, 'recordClientPayment');
+        if (q.stop) return q.stop;
+        queuedPayment = q.queued;
+      }
+      if (queuedPayment) {
         // Optimistic: reflect the collection on the client's balance locally —
         // BOTH React state and the IDB cache, otherwise an app reload/offline
         // read serves the stale cached balance and the number "jumps back".
@@ -532,11 +554,12 @@ export const usePeople = (tenantId) => {
       // payment that created it replays in that order and the reversal sees
       // the receipt it is reversing.
       if (isElectron()) {
-        await queueMutation({
+        const q = await queueFirst({
           table: 'delete_client_payment', type: 'rpc',
           payload: { p_tenant_id: tenantId, p_payment_id: paymentId },
-        });
-        return { success: true, queued: true };
+        }, 'deleteClientPayment');
+        if (q.stop) return q.stop;
+        if (q.queued) return { success: true, queued: true };
       }
       // One statement on the server. This used to soft-delete the receipt, then
       // re-read, recompute and write each affected sale in a loop from here --

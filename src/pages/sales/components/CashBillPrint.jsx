@@ -2,7 +2,7 @@ import React from 'react';
 import { useDialogClose } from '../../../hooks/useDialogClose';
 import { createPortal } from 'react-dom';
 import { Printer, X } from 'lucide-react';
-import { formatDate } from '../../../lib/utils';
+import { formatDate, refTail } from '../../../lib/utils';
 import { Editable, DEFAULT_DOC_TEXTS } from '../../../components/invoice/invoiceLayouts';
 import { useTenant } from '../../../context/TenantContext';
 
@@ -43,7 +43,8 @@ const CashBillPrint = ({ sale, business = {}, onClose, currencySymbol = '₹', p
   const total = Number(sale?.totalAmount ?? sale?.total_amount ?? subtotal);
   const discount = Math.max(0, subtotal - total);
   const qty = items.reduce((s, i) => s + Number(i.quantity || 0), 0);
-  const billNo = sale?.id ? String(sale.id).split('-').pop().toUpperCase() : '—';
+  // Last part of the sale id, same rule for old and new ids (lib/utils refTail).
+  const billNo = sale?.id ? refTail(sale.id) : '—';
   const date = formatDate(sale?.date);
   const pay = (sale?.paymentMethod || sale?.payment_method || 'CASH').toUpperCase();
 
