@@ -1,3 +1,4 @@
+import { caseFields } from './textCase';
 /**
  * The importer's "Match your columns" step, as pure functions.
  *
@@ -28,6 +29,13 @@ export function applyMapping(raw, mapping) {
     });
     return out;
   });
+}
+
+/** The mapped rows with the name-like columns (`keys`) in the shop's Text
+ *  style, so the preview shows what will be imported. Other columns, and
+ *  non-text cells, are left exactly as read. */
+export function caseImportRows(rows, keys, style) {
+  return rows.map((r) => caseFields(r, keys, style));
 }
 
 /** Labels of required fields no column feeds. */

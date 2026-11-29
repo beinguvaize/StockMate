@@ -352,7 +352,7 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <div className="md:col-span-2">
                 <Label htmlFor="it-name">Name</Label>
-                <Input id="it-name" required type="text" placeholder="Product name"
+                <Input cased id="it-name" required type="text" placeholder="Product name"
                   value={formData.name} onChange={e => set({ name: e.target.value })} />
               </div>
               <div>
@@ -370,7 +370,7 @@ const AddItemModal = ({ isOpen, onClose, onSave, editingProduct, productCategori
               </div>
               <div>
                 <Label htmlFor="it-cat">Category</Label>
-                <Input id="it-cat" list="category-suggestions" placeholder="Type or select category…"
+                <Input cased id="it-cat" list="category-suggestions" placeholder="Type or select category…"
                   value={formData.category} onChange={e => set({ category: e.target.value })} />
                 <datalist id="category-suggestions">
                   {(productCategories.length > 0 ? productCategories.map(pc => pc.name) : DEFAULT_CATEGORIES)

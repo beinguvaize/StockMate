@@ -10,6 +10,7 @@ import { todayISOInAppTZ, cn } from '../../lib/utils';
 import { recurringTemplateFor, scheduleLine, nextRun, WEEKDAYS } from '../../lib/recurring';
 import { dayMonth } from '../../lib/expenseList';
 import { Dot, Toggle, Seg, Label, Hint, rupees, rupeesPaise } from './parts';
+import { caseName } from '../../lib/shopTextStyle';
 
 /**
  * New / edit expense (expenses-03, 04, 05). A wide dialog in two columns:
@@ -370,8 +371,12 @@ function CategoryMenu({ value, categories, onPick, onClose, addExpenseCategory }
   const shown = categories.filter((c) => c.toLowerCase().includes(q.trim().toLowerCase()));
 
   const add = async () => {
-    const n = name.trim();
+    // The shop's Text style, and an existing category matched whatever its
+    // case ("petrol" picks "Petrol" instead of adding a second one).
+    const n = caseName(name.trim());
     if (!n || adding) return;
+    const existing = categories.find((c) => c.toLowerCase() === n.toLowerCase());
+    if (existing) { onPick(existing); return; }
     setAdding(true); setErr('');
     let error;
     try { ({ error } = (await addExpenseCategory?.(n)) || {}); } catch (e) { error = e; }
@@ -409,7 +414,7 @@ function CategoryMenu({ value, categories, onPick, onClose, addExpenseCategory }
         {shown.length === 0 && <p className="col-span-2 px-2.5 py-2 text-[12.5px] text-mute">No category by that name. Add it below.</p>}
       </div>
       <div className="mt-1.5 flex items-center gap-1.5 border-t border-sep px-1 pt-2 pb-0.5">
-        <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="New category" aria-label="New category"
+        <Input cased value={name} onChange={(e) => setName(e.target.value)} placeholder="New category" aria-label="New category"
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } }} className="h-[34px] flex-1" />
         <Button size="xs" onClick={add} disabled={!name.trim() || adding}>{adding ? 'Adding…' : 'Add'}</Button>
       </div>

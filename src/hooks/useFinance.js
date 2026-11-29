@@ -4,6 +4,7 @@ import { fetchAllPages } from '../lib/fetchAllPages';
 import { normalizeNumericRows } from '../lib/numeric';
 import useRefetchOnFocus from './useRefetchOnFocus';
 import { queueFirst, queueAfterTransportFailure, upsertCachedRow, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
+import { caseName } from '../lib/shopTextStyle';
 
 const EXPENSE_NUMERIC       = ['amount'];
 const DAYBOOK_NUMERIC       = ['opening_balance', 'closing_balance', 'total_sales', 'total_expenses'];
@@ -178,7 +179,9 @@ export const useFinance = (tenantId) => {
     if (!error) setCustomCategories(clean);
     return { error };
   };
-  const addExpenseCategory    = (name) => saveCategories([...customCategories, name]);
+  // Only the new name takes the shop's Text style; the saved ones are left
+  // as they are (no change to old records without the owner's approval).
+  const addExpenseCategory    = (name) => saveCategories([...customCategories, caseName(name)]);
   const deleteExpenseCategory = (name) => saveCategories(customCategories.filter(c => c !== name));
 
   // ── Recurring expense templates ────────────────────────────────────

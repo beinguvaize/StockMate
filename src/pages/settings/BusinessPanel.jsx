@@ -9,6 +9,8 @@ import { rereadSaved } from './lib/reread';
 import BusinessDetailsCard from './BusinessAddress';
 import { hasAddressParts } from '../../lib/setupFlow';
 import { cn } from '../../lib/utils';
+import { TEXT_STYLES } from '../../lib/textCase';
+import { nameBlur, saveShopTextStyle, useShopTextStyle } from '../../lib/shopTextStyle';
 
 /**
  * Business (approved settings-03): details, tax and compliance, banking and
@@ -61,6 +63,13 @@ export default function BusinessPanel() {
 
   const set = (patch) => { dirty.current = true; setForm((f) => ({ ...f, ...patch })); };
 
+  // Text style lives in the settings table, not business_profile; it rides
+  // the same Save so the page keeps one button.
+  // Until the owner picks one, the saved style shows (and follows a load).
+  const savedStyle = useShopTextStyle();
+  const [styleDraft, setStyleDraft] = useState(null);
+  const textStyle = styleDraft ?? savedStyle;
+
   const recheck = useCallback(
     () => rereadSaved({ table: 'business_profile', idCol: 'tenant_id', id: currentTenantId, sent: lastSent.current }),
     [currentTenantId],
@@ -72,8 +81,16 @@ export default function BusinessPanel() {
     const payload = { ...form };
     if (withParts) delete payload.address;
     lastSent.current = payload;
-    const ok = await save.run(() => updateBusinessProfile(payload), 'Saved.');
-    if (ok) dirty.current = false;
+    const ok = await save.run(async () => {
+      const res = await updateBusinessProfile(payload);
+      if (res?.error || res?.success === false) return res;
+      if (styleDraft && styleDraft !== savedStyle) {
+        const { error } = await saveShopTextStyle(currentTenantId, textStyle);
+        if (error) return { success: false, error: new Error(`Business details saved, but the text style did not: ${error.message || error}`) };
+      }
+      return res;
+    }, 'Saved.');
+    if (ok) { dirty.current = false; setStyleDraft(null); }
   };
 
   const detailRows = (
@@ -103,7 +120,7 @@ export default function BusinessPanel() {
           <SCard title="Business details" sub="Printed on every bill and invoice.">
             {detailRows}
             <FormRow label="Address">
-              <textarea rows={3} aria-label="Business address" value={form.address} onChange={(e) => set({ address: e.target.value })} placeholder="Full address"
+              <textarea onBlur={nameBlur} rows={3} aria-label="Business address" value={form.address} onChange={(e) => set({ address: e.target.value })} placeholder="Full address"
                 className={cn(fieldCls, 'h-auto min-h-[64px] max-w-[380px] resize-none py-2 leading-[1.45]')} />
             </FormRow>
           </SCard>
@@ -139,7 +156,7 @@ export default function BusinessPanel() {
         <SCard title="Banking and payments" sub="Printed on invoices so clients can pay you.">
           <FormRow label="Bank" hint="Account number is shown masked.">
             <div className="grid max-w-[520px] grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <input className={fieldCls} aria-label="Bank name" value={form.bank_name} onChange={(e) => set({ bank_name: e.target.value })} placeholder="Bank name" />
+              <input className={fieldCls} aria-label="Bank name" value={form.bank_name} onChange={(e) => set({ bank_name: e.target.value })} onBlur={nameBlur} placeholder="Bank name" />
               <MaskedInput group aria-label="Account number" value={form.account_no} onChange={(v) => set({ account_no: v })} placeholder="Account number" />
             </div>
           </FormRow>
@@ -166,6 +183,12 @@ export default function BusinessPanel() {
           <FormRow label="Currency">
             <select className={selectCls} aria-label="Currency" value={form.currency} onChange={(e) => set({ currency: e.target.value })}>
               {CURRENCIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+            </select>
+          </FormRow>
+          <FormRow label="Text style" hint="How names are written when typed or imported: items, clients, suppliers, staff, places. Email, phone, GSTIN, codes and notes are never changed. Old records stay as they are.">
+            <select className={selectCls} aria-label="Text style" value={textStyle}
+              onChange={(e) => setStyleDraft(e.target.value)}>
+              {TEXT_STYLES.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
             </select>
           </FormRow>
         </SCard>

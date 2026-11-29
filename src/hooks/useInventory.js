@@ -7,6 +7,7 @@ import { fetchAllPages } from '../lib/fetchAllPages';
 import { realtimeEnabled } from '../lib/realtime';
 import { isMissingRpc, singleAddSplit } from '../lib/bulkRows';
 import { updateProductRow, rereadProducts } from '../lib/productUpdate';
+import { caseName, caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 
 // Postgres `numeric` arrives as string over the wire (supabase-js preserves
 // precision). Mixing those with JS math causes subtle bugs: `0 + "100"` is
@@ -137,7 +138,10 @@ export const useInventory = (tenantId) => {
     return () => { supabase.removeChannel(channel); };
   }, [tenantId]);
 
-  const add = async (product) => {
+  const add = async (rawProduct) => {
+    // The shop's Text style on the name-like columns, before the insert or
+    // the offline queue entry (lib/shopTextStyle).
+    const product = caseRow(rawProduct, NAME_FIELDS.products);
     const id = product.id || generateRef('PROD');
     const { created_at: _ca, updated_at: _ua, ...safeProduct } = product;
     const row = { ...safeProduct, id, tenant_id: tenantId };
@@ -183,7 +187,8 @@ export const useInventory = (tenantId) => {
    * offline queue replays inserts, not this call), or for a row outside the
    * function's rules (singleAddSplit). Other callers still use add().
    */
-  const addWithOpeningStock = async (product) => {
+  const addWithOpeningStock = async (rawProduct) => {
+    const product = caseRow(rawProduct, NAME_FIELDS.products);
     const id = product.id || generateRef('PROD');
     const split = singleAddSplit({ ...product, id, tenant_id: tenantId });
     if (isElectron() || serverAddRef.current === false || !split) return add({ ...product, id });
@@ -223,7 +228,7 @@ export const useInventory = (tenantId) => {
   const update = (id, updates, opts) => updateProductRow({
     tenantId, isElectron, restUpdate, isOfflineError, queueFirst, queueAfterTransportFailure, upsertCachedRow, applyLocal,
     refetch: fetchInventory,
-  }, id, updates, opts);
+  }, id, caseRow(updates, NAME_FIELDS.products), opts);
 
   // One re-read of the product list that reports failure instead of blanking it.
   const refreshProducts = () => rereadProducts({
@@ -317,9 +322,10 @@ export const useInventory = (tenantId) => {
   // location a transfer needs.
   const addLocation = async ({ name, type = 'WAREHOUSE', address = '' }) => {
     const id = crypto.randomUUID();
+    // Name and address in the shop's Text style (lib/shopTextStyle).
     const { data, error } = await supabase
       .from('inventory_locations')
-      .insert([{ id, name, type, address, tenant_id: tenantId }])
+      .insert([{ id, name: caseName(name), type, address: caseName(address), tenant_id: tenantId }])
       .select()
       .single();
     if (!error) await fetchInventory();
@@ -329,7 +335,7 @@ export const useInventory = (tenantId) => {
   const updateLocation = async ({ id, name, type, address }) => {
     const { error } = await supabase
       .from('inventory_locations')
-      .update({ name, type, address })
+      .update({ name: caseName(name), type, address: caseName(address) })
       .eq('id', id)
       .eq('tenant_id', tenantId);
     if (!error) await fetchInventory();
@@ -348,14 +354,17 @@ export const useInventory = (tenantId) => {
     return { error };
   };
 
-  const addProductCategory = async (name) => {
+  // `asIs`: a name already used on products (Settings, "Import all") is added
+  // exactly as it is; a newly typed one takes the shop's Text style.
+  const addProductCategory = async (rawName, { asIs = false } = {}) => {
+    const name = asIs ? rawName : caseName(rawName);
     const { data: newCat, error } = await supabase.from('product_categories').insert([{ name, tenant_id: tenantId }]).select().single();
     if (!error) await fetchInventory();
     return { data: newCat, error };
   };
 
   const updateProductCategory = async (cat) => {
-    const { error } = await supabase.from('product_categories').update({ name: cat.name }).eq('id', cat.id).eq('tenant_id', tenantId);
+    const { error } = await supabase.from('product_categories').update({ name: caseName(cat.name) }).eq('id', cat.id).eq('tenant_id', tenantId);
     if (!error) await fetchInventory();
     return { error };
   };

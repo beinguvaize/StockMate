@@ -9,6 +9,7 @@ import WriteFailure from '../../components/invoices/WriteFailure';
 import { PanelHead, Stack, SCard, Note, IconBtn, TextLink, fieldCls } from './parts';
 import { countByCategory, expensesInCategory } from './lib/settingsLib';
 import { cn } from '../../lib/utils';
+import { caseName, nameBlur } from '../../lib/shopTextStyle';
 
 /**
  * Categories (approved settings-05 and 06): expense and product categories.
@@ -29,7 +30,7 @@ function AddRow({ placeholder, onAdd, busy }) {
   return (
     <div className="mb-3 mt-3.5 flex gap-2">
       <input className={fieldCls} value={v} placeholder={placeholder} aria-label={placeholder}
-        onChange={(e) => setV(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } }} />
+        onChange={(e) => setV(e.target.value)} onBlur={nameBlur} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } }} />
       <Button variant="dark" size="sm" className="h-9" onClick={go} disabled={busy || !v.trim()}><Plus aria-hidden="true" />Add</Button>
     </div>
   );
@@ -101,6 +102,22 @@ export default function CategoriesPanel() {
     } finally { setBusy(false); }
   };
 
+  // A name already in the list, whatever its case: "Milk" and "MILK" are one.
+  const taken = (list, name, except) => {
+    const key = caseName(String(name || '').trim()).toLowerCase();
+    return list.find((n) => n.toLowerCase() === key && n !== except);
+  };
+  const addExpense = (name) => {
+    const dup = taken(expenseCategories, name);
+    if (dup) { setExpErr(new Error(`"${dup}" is already an expense category.`)); return false; }
+    return attempt(() => addExpenseCategory(name), setExpErr);
+  };
+  const addProduct = (name) => {
+    const dup = taken(productCategories.map((c) => c.name || ''), name);
+    if (dup) { setProdErr(new Error(`"${dup}" is already a product category.`)); return false; }
+    return attempt(() => addProductCategory(name), setProdErr);
+  };
+
   const renameExpense = (oldName, next) => {
     setEditExp(null);
     const name = String(next || '').trim();
@@ -117,12 +134,15 @@ export default function CategoriesPanel() {
   const renameProduct = (cat, next) => {
     setEditProd(null);
     if (next === cat.name || !String(next || '').trim()) return;
+    const dup = taken(productCategories.map((c) => c.name || ''), next, cat.name);
+    if (dup) { setProdErr(new Error(`"${dup}" is already a product category.`)); return; }
     attempt(() => updateProductCategory({ id: cat.id, name: next }), setProdErr);
   };
 
   const importAll = async () => {
     for (const name of unmanaged) {
-      const ok = await attempt(() => addProductCategory(name), setProdErr);
+      // Names already on products: added as they are, not re-cased.
+      const ok = await attempt(() => addProductCategory(name, { asIs: true }), setProdErr);
       if (!ok) break;
     }
   };
@@ -145,7 +165,7 @@ export default function CategoriesPanel() {
       <PanelHead title="Categories" sub="Expense and product categories." />
       <Stack>
         <SCard title="Expense categories" sub="Used when logging an expense.">
-          <AddRow placeholder="New category" busy={busy} onAdd={(name) => attempt(() => addExpenseCategory(name), setExpErr)} />
+          <AddRow placeholder="New category" busy={busy} onAdd={addExpense} />
           {expErr && <WriteFailure error={expErr} noun="category change" onReread={() => { setExpErr(null); finance.refetch?.(); }} className="mb-3" />}
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {expenseCategories.map((cat) => (
@@ -159,7 +179,7 @@ export default function CategoriesPanel() {
         </SCard>
 
         <SCard title="Product categories" sub="Used on products, filters and reports.">
-          <AddRow placeholder="New category" busy={busy} onAdd={(name) => attempt(() => addProductCategory(name), setProdErr)} />
+          <AddRow placeholder="New category" busy={busy} onAdd={addProduct} />
           {prodErr && <WriteFailure error={prodErr} noun="category change" onReread={() => { setProdErr(null); inv.refetch?.(); }} className="mb-3" />}
           {unmanaged.length > 0 && (
             <Note tone="am" className="mb-3">
@@ -168,7 +188,7 @@ export default function CategoriesPanel() {
                 <React.Fragment key={c}>
                   {i > 0 && ', '}
                   <button type="button" className="font-semibold underline-offset-4 hover:underline" title="Add to the managed list"
-                    onClick={() => attempt(() => addProductCategory(c), setProdErr)}>{c}</button>
+                    onClick={() => attempt(() => addProductCategory(c, { asIs: true }), setProdErr)}>{c}</button>
                 </React.Fragment>
               ))}
               . Add them so they can be renamed or deleted.

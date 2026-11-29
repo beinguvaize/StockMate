@@ -8,6 +8,7 @@ import Dialog from '../../components/ui/Dialog';
 import WriteFailure from '../../components/invoices/WriteFailure';
 import { PanelHead, Stack, SCard, Note, Pill, IconBtn, TextLink, fieldCls } from './parts';
 import UpgradeDialog from './UpgradeDialog';
+import { nameBlur } from '../../lib/shopTextStyle';
 
 /**
  * Locations (approved settings-07, 08 and 17): branches that hold stock.
@@ -84,9 +85,9 @@ export default function LocationsPanel() {
                   {editing?.id === loc.id ? (
                     <>
                       <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row">
-                        <input className={fieldCls} aria-label="Branch name" value={editing.name}
+                        <input onBlur={nameBlur} className={fieldCls} aria-label="Branch name" value={editing.name}
                           onChange={(e) => setEditing((p) => ({ ...p, name: e.target.value }))} />
-                        <input className={fieldCls} aria-label="Address" placeholder="Address" value={editing.address || ''}
+                        <input onBlur={nameBlur} className={fieldCls} aria-label="Address" placeholder="Address" value={editing.address || ''}
                           onChange={(e) => setEditing((p) => ({ ...p, address: e.target.value }))} />
                       </div>
                       <Button variant="dark" size="xs" onClick={saveEdit} disabled={busy}>Save</Button>
@@ -109,8 +110,8 @@ export default function LocationsPanel() {
                 </div>
               ))}
               <div className="mb-3.5 mt-1 flex flex-col gap-2 sm:flex-row">
-                <input className={fieldCls} aria-label="Branch name" placeholder="Branch name, for example Kozhikode outlet" value={newName} onChange={(e) => setNewName(e.target.value)} />
-                <input className={fieldCls} aria-label="Address, optional" placeholder="Address, optional" value={newAddr} onChange={(e) => setNewAddr(e.target.value)} />
+                <input onBlur={nameBlur} className={fieldCls} aria-label="Branch name" placeholder="Branch name, for example Kozhikode outlet" value={newName} onChange={(e) => setNewName(e.target.value)} />
+                <input onBlur={nameBlur} className={fieldCls} aria-label="Address, optional" placeholder="Address, optional" value={newAddr} onChange={(e) => setNewAddr(e.target.value)} />
                 <Button variant="dark" size="sm" className="h-9" onClick={add} disabled={busy || !newName.trim()}><Plus aria-hidden="true" />Add</Button>
               </div>
             </>

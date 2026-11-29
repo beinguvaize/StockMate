@@ -3,6 +3,7 @@ import { supabase, restInsert, restUpdate } from '../lib/supabase';
 import { isElectron, queueFirst, upsertCachedRow, fetchWithCache } from '../lib/offline/hookAdapter';
 import { generateRef } from '../lib/utils';
 import { fetchAllPages } from '../lib/fetchAllPages';
+import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 
 // Resolve which account a payment lands in.
 // Pass an account ID directly (from dynamic POS buttons) → returns it as-is
@@ -132,7 +133,8 @@ export function useAccounts(tenantId) {
     return map;
   }, [accounts, txns]);
 
-  const createAccount = async (a) => {
+  const createAccount = async (rawAccount) => {
+    const a = caseRow(rawAccount, NAME_FIELDS.accounts);
     const isLoan = (a.type || 'BANK') === 'LOAN';
     const row = {
       id: genId('ACC'), tenant_id: tenantId,
@@ -163,7 +165,7 @@ export function useAccounts(tenantId) {
   };
 
   const updateAccount = async (id, patch) => {
-    const row = { ...patch, updated_at: new Date().toISOString() };
+    const row = { ...caseRow(patch, NAME_FIELDS.accounts), updated_at: new Date().toISOString() };
     if ('linked_bank_account_id' in row) row.linked_bank_account_id = row.linked_bank_account_id || null;
     if (isElectron()) {
       const q = await queueFirst({ table: 'accounts', type: 'update', payload: { ...row, id } }, 'updateAccount');
