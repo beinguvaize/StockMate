@@ -7,6 +7,8 @@ import { BookOpen, TrendingUp, TrendingDown, Calendar, Receipt, Tag, Landmark } 
 import { formatINR, round2 } from '../../utils/financialCalculations';
 import { formatDate } from '../../lib/utils';
 import { purchaseGlLines } from '../../lib/glPurchaseLines';
+import { supplierPaymentGlEntry, clientPaymentGlEntry } from '../../lib/glPaymentLines';
+import useGlPayments from './useGlPayments';
 
 /**
  * General Ledger Report
@@ -21,6 +23,8 @@ import { purchaseGlLines } from '../../lib/glPurchaseLines';
  *   EXPENSE       : DR Operating Expense     CR Cash
  *   PAYROLL       : DR Payroll Expense       CR Cash
  *   PURCHASE      : DR Inventory       CR Accounts Payable (or Cash)
+ *   SUPPLIER PAY  : DR Accounts Payable      CR Cash   (gl_post_supplier_payment_row)
+ *   CLIENT PAY    : DR Cash            CR Accounts Receivable (gl_post_client_payment_row)
  */
 const GeneralLedgerReport = () => {
   // Financial year to date by default. These queries were previously
@@ -31,7 +35,13 @@ const GeneralLedgerReport = () => {
   const { data: payroll, loading: l3, error: rdErr3, refetch: rdRe3 } = useReportData({ table: 'payroll', select: '*', dateColumn: 'processed_at', filters: win.filters });
   const { data: purchases, loading: l4, error: rdErr4, refetch: rdRe4 } = useReportData({ table: 'purchases', select: 'id, date, total_amount, paid_amount, supplier_name, payment_type', dateColumn: 'date', filters: win.filters });
 
-  const loading = l1 || l2 || l3 || l4;
+  // Money paid to suppliers and received from clients, as the server's GL
+  // posts it (lib/glPaymentLines). Without these Payables only ever grew and
+  // Receivables never came down. A failed read shows its error, never a
+  // ledger quietly missing payments.
+  const { supplierPayments, clientPayments, loading: l5, error: rdErr5, refetch: rdRe5 } = useGlPayments(win.filters?.dateRange);
+
+  const loading = l1 || l2 || l3 || l4 || l5;
 
   // Convert operational events to ledger entries
   const ledgerEntries = useMemo(() => {
@@ -160,9 +170,34 @@ const GeneralLedgerReport = () => {
       }));
     });
 
+    // Supplier payments: Dr Payables / Cr Cash, one journal per live row.
+    supplierPayments.forEach((sp) => {
+      const entry = supplierPaymentGlEntry(sp);
+      if (!entry) return;
+      entry.lines.forEach((line) => addEntry({
+        date: entry.date,
+        reference: `SPAY-${sp.id}`,
+        type: 'SUPPLIER_PAYMENT',
+        ...line,
+      }));
+    });
+
+    // Client payments: Dr Cash / Cr Receivables, one journal per live row.
+    clientPayments.forEach((cp) => {
+      const entry = clientPaymentGlEntry(cp);
+      if (!entry) return;
+      const refId = String(cp.id || '').slice(0, 8).toUpperCase();
+      entry.lines.forEach((line) => addEntry({
+        date: entry.date,
+        reference: `RCPT-${refId}`,
+        type: 'CLIENT_PAYMENT',
+        ...line,
+      }));
+    });
+
     // Sort newest first
     return entries.sort((a, b) => (b.date > a.date ? 1 : b.date < a.date ? -1 : 0));
-  }, [sales, expenses, payroll, purchases]);
+  }, [sales, expenses, payroll, purchases, supplierPayments, clientPayments]);
 
   // Account summary
   const accountSummary = useMemo(() => {
@@ -202,10 +237,12 @@ const GeneralLedgerReport = () => {
       EXPENSE: 'bg-bad-soft text-bad-text',
       PAYROLL: 'bg-accent-signature/10 text-amber-text',
       PURCHASE: 'bg-info-soft text-info-text',
+      SUPPLIER_PAYMENT: 'bg-info-soft text-info-text',
+      CLIENT_PAYMENT: 'bg-good-soft text-good-text',
     };
     return (
       <span className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-[12px] font-semibold uppercase ${colors[val] || 'bg-muted text-ink-2'}`}>
-        {val}
+        {String(val || '').replace(/_/g, ' ')}
       </span>
     );
   };
@@ -266,6 +303,8 @@ const GeneralLedgerReport = () => {
           { value: 'EXPENSE', label: 'Expense' },
           { value: 'PAYROLL', label: 'Payroll' },
           { value: 'PURCHASE', label: 'Purchase' },
+          { value: 'SUPPLIER_PAYMENT', label: 'Supplier payment' },
+          { value: 'CLIENT_PAYMENT', label: 'Client payment' },
         ],
       },
     ],
@@ -309,7 +348,7 @@ const GeneralLedgerReport = () => {
     ],
   };
 
-  return <PremiumReportView error={loadError(rdErr1, rdErr2, rdErr3, rdErr4)} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); rdRe4(); }} dateWindow={win} title="General Ledger" tabs={[journalTab, accountTab]} />;
+  return <PremiumReportView error={loadError(rdErr1, rdErr2, rdErr3, rdErr4, rdErr5)} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); rdRe4(); rdRe5(); }} dateWindow={win} title="General Ledger" tabs={[journalTab, accountTab]} />;
 };
 
 export default GeneralLedgerReport;
