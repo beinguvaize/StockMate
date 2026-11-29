@@ -10,7 +10,7 @@ import { applyMapping, defaultMapping, mappingProblems } from '../lib/importMapp
 import { Button } from '../components/ui/button';
 import { FilterPills } from '../components/ui/Tabs';
 import { Note, Eyebrow, IconTile, ProgressBar, downloadCsv } from '../components/tools/parts';
-import { cn } from '../lib/utils';
+import { cn, randomChars } from '../lib/utils';
 import {
   Upload, Download, Check, FileSpreadsheet, ArrowRight, ChevronDown, AlertTriangle, CheckCircle2,
 } from 'lucide-react';
@@ -52,12 +52,9 @@ const PRODUCT_COLS = [
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-const generateId = () => {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ0123456789';
-  let id = '';
-  for (let i = 0; i < 10; i++) id += chars[Math.floor(Math.random() * chars.length)];
-  return id;
-};
+// Same 10-character shape as before, drawn from crypto.getRandomValues
+// instead of Math.random.
+const generateId = () => randomChars(10, 'ABCDEFGHJKLMNPQRSTUVWXYZ0123456789');
 
 const buildTemplate = (cols, sheetName) => {
   const headers = cols.map(c => c.label);

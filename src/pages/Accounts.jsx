@@ -54,6 +54,8 @@ const Accounts = () => {
   const done = (res, word) => {
     if (res?.error) return res;
     addNotification(word, 'success');
+    // Part of the write did not land (payEMI's interest expense): say so.
+    if (res?.warning) addNotification(res.warning, 'warning', 15000);
     return res;
   };
 

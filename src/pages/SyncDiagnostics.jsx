@@ -34,12 +34,31 @@ const SyncDiagnostics = () => {
   const [status, setStatus]   = useState(null);
   const [replaying, setReplaying] = useState({}); // opId -> bool
 
+  // Whether the browser has promised not to evict this computer's storage
+  // (navigator.storage.persist(), asked once at startup in OfflineContext).
+  // null = cannot tell on this runtime.
+  const [persisted, setPersisted] = useState(null);
+  useEffect(() => {
+    let off = false;
+    (async () => {
+      try {
+        const v = await navigator.storage?.persisted?.();
+        if (!off) setPersisted(typeof v === 'boolean' ? v : null);
+      } catch (err) {
+        console.warn('[SyncDiagnostics] storage.persisted() failed:', err);
+      }
+    })();
+    return () => { off = true; };
+  }, []);
+
   const refresh = useCallback(async () => {
     const all = await allOps();
     setJobs(all);
   }, []);
 
   useEffect(() => { refresh(); }, [refresh]);
+  const failedJobs = jobs.filter((j) => j.status === 'FAILED');
+  const failedBills = failedJobs.filter((j) => j.table === 'process_sale').length;
 
   if (!isElectron()) {
     return (
@@ -139,6 +158,25 @@ const SyncDiagnostics = () => {
           </button>
         </div>
       </div>
+
+      <div className="mb-4 px-4 py-2 rounded-lg border border-black/8 text-sm text-ink-primary">
+        Storage on this computer:{' '}
+        {persisted === true
+          ? <b>kept (persistent). The browser will not clear it to free space.</b>
+          : persisted === false
+            ? <b className="text-red-700">not persistent. The browser may clear it when the disk is low, including bills not sent yet.</b>
+            : <b>unknown on this computer.</b>}
+      </div>
+
+      {failedJobs.length > 0 && (
+        <div className="mb-4 px-4 py-2 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700">
+          {failedBills > 0 && <>{failedBills} bill{failedBills === 1 ? '' : 's'} </>}
+          {failedBills > 0 && failedJobs.length > failedBills && <>and {failedJobs.length - failedBills} other change{failedJobs.length - failedBills === 1 ? '' : 's'} </>}
+          {failedBills === 0 && <>{failedJobs.length} change{failedJobs.length === 1 ? '' : 's'} </>}
+          could not be sent: the server refused {failedJobs.length === 1 ? 'it' : 'them'} (reason below).
+          {' '}{failedJobs.length === 1 ? 'It stays' : 'They stay'} on this computer until sent. Fix the reason and press Retry All, or Export JSON for support.
+        </div>
+      )}
 
       {status && (
         <div className="mb-4 px-4 py-2 rounded-lg bg-canvas/60 text-sm text-ink-primary">

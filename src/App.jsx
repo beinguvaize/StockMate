@@ -314,6 +314,22 @@ function TroubleshootListener() {
     return () => clearTimeout(t);
   }, [toast]);
 
+  // Typed confirmation for Clear Local Data when unsent work would be lost.
+  const [typedClear, setTypedClear] = React.useState(null);
+  const runClear = React.useCallback(async (typed) => {
+    const { guardedClearLocalData } = await import('./lib/offline/clearGuard.js');
+    const { outboxSummary, clearOps } = await import('./lib/offline/outbox.js');
+    const { clearAll } = await import('./lib/offline/cache.js');
+    const res = await guardedClearLocalData({
+      readSummary: outboxSummary,
+      confirmEmpty: (msg) => confirm(msg),
+      typed,
+      clear: async () => { await clearOps(); await clearAll(); },
+    });
+    if (res.cleared) { window.location.reload(); return; }
+    if (res.plan.kind === 'refuse') setToast({ msg: res.plan.message, tone: 'error' });
+  }, []);
+
   React.useEffect(() => {
     const api = typeof window !== 'undefined' ? window.electron?.troubleshoot : null;
     if (!api?.onAction) return;
@@ -326,23 +342,52 @@ function TroubleshootListener() {
         } else if (action === 'diagnostics') {
           navigate('/sync-diagnostics');
         } else if (action === 'reset-cache') {
-          const ok = confirm(
-            'Clear local data and re-download everything from the cloud?\n\n' +
-            'Unsynced offline changes will be lost. Use this only if the app shows wrong or stale numbers.'
-          );
-          if (!ok) return;
-          const { clearOps } = await import('./lib/offline/outbox.js');
-          const { clearAll } = await import('./lib/offline/cache.js');
-          await clearOps();
-          await clearAll();
-          window.location.reload();
+          // Guarded: an outbox holding unsent bills is never wiped on one OK.
+          // lib/offline/clearGuard.js decides; this is the only caller, and
+          // the Electron menu item reaches it through this listener.
+          const { clearLocalDataPlan } = await import('./lib/offline/clearGuard.js');
+          const { outboxSummary } = await import('./lib/offline/outbox.js');
+          let summary = null;
+          try { summary = await outboxSummary(); }
+          catch (err) { console.error('[troubleshoot] could not read the outbox:', err); }
+          const plan = clearLocalDataPlan(summary);
+          if (plan.kind === 'refuse') { setToast({ msg: plan.message, tone: 'error' }); return; }
+          if (plan.kind === 'typed') { setTypedClear({ message: plan.message, value: '' }); return; }
+          await runClear(undefined);
         }
       } catch (err) {
         setToast({ msg: 'Troubleshoot action failed: ' + (err?.message || err), tone: 'error' });
       }
     });
     return off;
-  }, [navigate]);
+  }, [navigate, runClear]);
+
+  if (typedClear) {
+    // Same word as lib/offline/clearGuard CLEAR_CONFIRM_WORD (re-checked there).
+    const ok = typedClear.value.trim() === 'DELETE';
+    return (
+      <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/40 px-4" role="dialog" aria-modal="true" aria-label="Clear local data">
+        <div className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl text-ink-primary">
+          <p className="text-[15px] font-semibold mb-2">Unsent work on this computer</p>
+          <p className="text-[13px] leading-relaxed mb-3">{typedClear.message}</p>
+          <input autoFocus value={typedClear.value}
+            onChange={(e) => setTypedClear((t) => ({ ...t, value: e.target.value }))}
+            className="w-full rounded-lg border border-black/20 px-3 py-2 text-[14px] mb-3" aria-label="Type DELETE to confirm" />
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setTypedClear(null)}
+              className="px-3 py-2 rounded-pill border border-black/15 text-[13px] font-medium">Keep them</button>
+            <button type="button" disabled={!ok}
+              onClick={async () => {
+                const v = typedClear.value; setTypedClear(null);
+                try { await runClear(v); }
+                catch (err) { setToast({ msg: 'Clear Local Data failed: ' + (err?.message || err), tone: 'error' }); }
+              }}
+              className="px-3 py-2 rounded-pill bg-[color:var(--color-neg)] text-white text-[13px] font-medium disabled:opacity-40">Delete and clear</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (!toast) return null;
   return (

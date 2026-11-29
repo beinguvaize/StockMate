@@ -9,7 +9,7 @@ import { useTenant } from '../context/TenantContext';
 import { normalizeHsn } from '../lib/hsn';
 import { isTransportFailure } from '../lib/writeOutcome';
 import { maskGstin, plainLabel, rowErrors, rowOutcome, summarize, needsLook, isLocked, isMissingRpc, rpcRowStatuses, recheckStatuses } from '../lib/bulkRows';
-import { cn } from '../lib/utils';
+import { cn, randomChars } from '../lib/utils';
 
 // Bulk Add — in-app spreadsheet (myBillBook-style). Type directly or paste
 // straight from Excel / Google Sheets (TSV clipboard): no file needed.
@@ -61,7 +61,9 @@ const ENTITIES = {
 };
 
 const EMPTY_ROWS = 20;
-const genId = (p) => `${p}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+// BULK-… is the server's idempotency key for a whole import: a repeat is
+// treated as the same import, so it must not repeat by chance.
+const genId = (p) => `${p}-${Date.now()}-${randomChars(10).toLowerCase()}`;
 const ID_PREFIX = { clients: 'CLI', suppliers: 'SUP', products: 'PROD' };
 // Every grid row carries its own id from the moment it exists, and keeps it
 // through every save attempt. A retry therefore names the same rows it named

@@ -51,7 +51,7 @@ describe('no browser ledger write for a sale or a payment in', () => {
       const text = readFileSync(f, 'utf8');
       if (/(restInsert|restUpsert)\(\s*['"]account_transactions['"]/.test(text)) offenders.push(rel(f));
       if (/from\(\s*['"]account_transactions['"]\s*\)[\s\S]{0,80}?\.(insert|upsert)\(/.test(text)) offenders.push(rel(f));
-      if (/queueMutation\(\s*\{\s*table:\s*['"]account_transactions['"]/.test(text)) offenders.push(rel(f));
+      if (/(queueMutations?|queueFirst|queueAfterTransportFailure)\(\s*\[?\s*\{\s*table:\s*['"]account_transactions['"]/.test(text)) offenders.push(rel(f));
     }
     expect(offenders).toEqual([]);
   });

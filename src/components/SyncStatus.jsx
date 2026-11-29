@@ -12,6 +12,7 @@ import React, { useState, useEffect } from 'react';
 import { RefreshCw, Wifi, WifiOff } from 'lucide-react';
 import { useOffline } from '../context/OfflineContext.jsx';
 import { useOfflineGrace } from '../lib/offline/useOfflineGrace.js';
+import { failedLabel } from '../lib/offline/syncLabels';
 import { Button } from './ui/button';
 
 function useRelativeTime(isoTs) {
@@ -40,7 +41,8 @@ function useRelativeTime(isoTs) {
 }
 
 export default function SyncStatus({ variant = 'pill' }) {
-  const { online, syncing, lastSyncAt, pendingCount, syncNow } = useOffline();
+  const { online, syncing, lastSyncAt, pendingCount, failedCount = 0, failedBills = 0, syncNow } = useOffline();
+  const notSent = failedLabel(failedCount, failedBills);
   const relTime = useRelativeTime(lastSyncAt);
   const grace = useOfflineGrace();
 
@@ -55,6 +57,11 @@ export default function SyncStatus({ variant = 'pill' }) {
           title={online ? 'Connected and syncing' : 'Working offline'} data-testid="sync-status">
           <span className={`size-[7px] rounded-pill shrink-0 ${syncing ? 'bg-amber animate-pulse' : online ? 'bg-good' : 'bg-faint'}`} />
           <span>{label}</span>
+          {notSent && (
+            <span className="rounded-pill bg-red-50 px-1.5 py-px font-tight text-[11px] font-semibold text-red-700 tabular-nums">
+              {notSent}
+            </span>
+          )}
           {pendingCount > 0 && (
             <span className="rounded-pill bg-amber-soft px-1.5 py-px font-tight text-[11px] font-semibold text-amber-text tabular-nums">
               {pendingCount > 99 ? '99+' : pendingCount} to send
@@ -62,6 +69,9 @@ export default function SyncStatus({ variant = 'pill' }) {
           )}
           <div className="absolute top-full right-0 mt-2 w-48 bg-surface rounded-lg border border-line shadow-xl p-3 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-[130]">
             <p className="font-tight text-[12px] font-semibold text-ink mb-1">{online ? 'Online' : 'Offline'}</p>
+            {notSent && (
+              <p className="text-[12px] text-red-700 mb-1">{notSent}. The server refused {failedCount === 1 ? 'it' : 'them'}: see Sync Diagnostics.</p>
+            )}
             {pendingCount > 0 && (
               <p className="text-[12px] text-amber-text mb-1">{pendingCount} change{pendingCount !== 1 ? 's' : ''} waiting to send</p>
             )}

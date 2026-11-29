@@ -2,9 +2,10 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { hydrateSales, hydrateInvoicesFromSales, SALE_ITEMS_EMBED } from '../lib/saleLines';
 import { supabase, restRpc, restUpdate, restInsert } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
-import { readCacheThenRevalidate, queueMutation, isOfflineError, decrementCachedStock, isElectron, upsertCachedRow } from '../lib/offline/hookAdapter';
+import { readCacheThenRevalidate, queueFirst, queueAfterTransportFailure, isOfflineError, decrementCachedStock, isElectron, upsertCachedRow } from '../lib/offline/hookAdapter';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { generateRef, todayISOInAppTZ } from '../lib/utils';
+import { sendSale } from '../lib/saleWrite';
 import useRefetchOnFocus from './useRefetchOnFocus';
 import { getPlanLimits } from '../lib/tenancy';
 import { monthBounds } from '../lib/reportPeriods';
@@ -300,79 +301,74 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
       };
 
       // Desktop is offline-first: never wait for the network at the counter.
-      // Queue the RPC + decrement cached stock immediately; the sync engine
-      // pushes it on the next auto/manual sync.
-      if (isElectron()) {
-        try {
-          await queueMutation({ table: 'process_sale', type: 'rpc', payload: rpcParams });
-          await decrementCachedStock(items);
-          const discountAmt = Number(sale.discount) || 0;
-          if (discountAmt > 0) {
-            await queueMutation({ table: 'sales', type: 'update', payload: { id, discount: discountAmt } });
-          }
-          // Optimistic sale row so lists/DayBook reflect it before sync.
-          const optimisticPaid = paidAmount ?? (paymentStatus === 'PAID' ? totalAmount : 0);
-          // The tender rides on the payload because the POS can no longer write
-          // it after the fact when the sale is queued -- there is no server row
-          // to update. Queue it as its own op and keep it on the cached row so a
-          // reprint before sync still shows what the customer actually handed
-          // over, not the capped paidAmount.
-          const tendered = sale.amountReceived == null ? null : Number(sale.amountReceived);
-          if (tendered != null && Number.isFinite(tendered)) {
-            await queueMutation({ table: 'sales', type: 'update', payload: { id, amount_received: tendered } });
-          }
-          await upsertCachedRow('sales', {
-            id, tenant_id: tenantId, shopId: clientId, items,
-            totalAmount, discount: Number(sale.discount) || 0,
-            paymentMethod: sale.paymentMethod || 'CASH', paymentStatus,
-            paidAmount: optimisticPaid,
-            amount_received: tendered,
-            date: sale.date || todayISOInAppTZ(), created_at: new Date().toISOString(),
-          });
-          // Credit/partial sale: bump the client's outstanding in state AND the
-          // IDB cache so the balance survives reloads/offline reads before sync.
-          const unpaid = Math.max(0, Number(totalAmount) - Number(optimisticPaid));
-          if (clientId && unpaid > 0) {
-            const curClient = clients.find(c => c.id === clientId);
-            if (curClient) {
-              const updated = { ...curClient, outstanding_balance: Number(curClient.outstanding_balance || 0) + unpaid };
-              await upsertCachedRow('clients', updated);
-              setClients(prev => prev.map(c => c.id === clientId ? updated : c));
-            }
-          }
-          fetchSales();
-          return { success: true, id, queued: true };
-        } catch (qErr) {
-          console.error('placeSale local-first queue error:', qErr);
-          // fall through to the online path as a last resort
-        }
-      }
+      // The sale and its follow-up updates are queued ALL OR NOTHING (one
+      // IndexedDB transaction, read back before we say so); the sync engine
+      // pushes them on the next auto/manual sync.
+      //
+      // If that local write fails: online -> send to the server below and
+      // report what the server says; offline -> "Not saved", and the POS keeps
+      // the bill on screen and does not print.
+      const discountAmt = Number(sale.discount) || 0;
+      // The tender rides on the payload because the POS can no longer write
+      // it after the fact when the sale is queued -- there is no server row
+      // to update. Queue it as its own op and keep it on the cached row so a
+      // reprint before sync still shows what the customer actually handed
+      // over, not the capped paidAmount.
+      const tendered = sale.amountReceived == null ? null : Number(sale.amountReceived);
+      const saleOps = [
+        { table: 'process_sale', type: 'rpc', payload: rpcParams },
+        discountAmt > 0 ? { table: 'sales', type: 'update', payload: { id, discount: discountAmt } } : null,
+        tendered != null && Number.isFinite(tendered)
+          ? { table: 'sales', type: 'update', payload: { id, amount_received: tendered } } : null,
+      ].filter(Boolean);
 
-      const { error: rpcError } = await restRpc('process_sale', rpcParams);
-
-      if (rpcError) {
-        // Web safety net: on a network error, queue the sale so the cashier
-        // doesn't lose the transaction (no-op on web where outbox is disabled).
-        if (isOfflineError(rpcError)) {
-          try {
-            await queueMutation({ table: 'process_sale', type: 'rpc', payload: rpcParams });
-            await decrementCachedStock(items);
-            return { success: true, id, queued: true };
-          } catch (qErr) {
-            console.error('placeSale queue error:', qErr);
+      const out = await sendSale(
+        { isElectron, queueFirst, queueAfterTransportFailure, restRpc, isOfflineError },
+        { id, rpcParams, saleOps },
+      );
+      if (out.kind === 'notSaved') return { ...out.stop, id, notSaved: true };
+      if (out.kind === 'queued') {
+        await decrementCachedStock(items);
+        // Optimistic sale row so lists/DayBook reflect it before sync.
+        const optimisticPaid = paidAmount ?? (paymentStatus === 'PAID' ? totalAmount : 0);
+        await upsertCachedRow('sales', {
+          id, tenant_id: tenantId, shopId: clientId, items,
+          totalAmount, discount: discountAmt,
+          paymentMethod: sale.paymentMethod || 'CASH', paymentStatus,
+          paidAmount: optimisticPaid,
+          amount_received: tendered,
+          date: sale.date || todayISOInAppTZ(), created_at: new Date().toISOString(),
+        });
+        // Credit/partial sale: bump the client's outstanding in state AND the
+        // IDB cache so the balance survives reloads/offline reads before sync.
+        const unpaid = Math.max(0, Number(totalAmount) - Number(optimisticPaid));
+        if (clientId && unpaid > 0) {
+          const curClient = clients.find(c => c.id === clientId);
+          if (curClient) {
+            const updated = { ...curClient, outstanding_balance: Number(curClient.outstanding_balance || 0) + unpaid };
+            await upsertCachedRow('clients', updated);
+            setClients(prev => prev.map(c => c.id === clientId ? updated : c));
           }
         }
-        console.error('placeSale RPC Error:', rpcError);
-        return { error: rpcError };
+        fetchSales();
+        return { success: true, id, queued: true };
       }
+      if (out.kind === 'queuedAfterDrop') {
+        await decrementCachedStock(items);
+        return { success: true, id, queued: true };
+      }
+      // The server may have recorded it: the POS says it could not confirm.
+      if (out.kind === 'unconfirmed') return { error: out.error, id, unconfirmed: true };
+      if (out.kind === 'rejected') return { error: out.error };
 
       // source_app is now persisted by process_sale itself — no follow-up update needed.
       // Discount is stored separately (process_sale takes the already-net total);
       // a tiny follow-up UPDATE records the discount amount for reporting/receipts.
-      const discountAmt = Number(sale.discount) || 0;
       if (discountAmt > 0) {
-        try { await restUpdate('sales', { discount: discountAmt }, { id }); }
-        catch (e) { console.warn('discount persist skipped:', e?.message); }
+        try {
+          const { error: dErr } = await restUpdate('sales', { discount: discountAmt }, { id });
+          if (dErr) console.error('placeSale: discount persist failed:', dErr);
+        } catch (e) { console.error('placeSale: discount persist threw:', e); }
       }
       fetchSales(); // fire-and-forget — don't block the checkout button reset
       return { success: true, id };
@@ -423,18 +419,19 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
         p_user_id:        currentUser.id,
         p_tenant_id:      tenantId || null,
       };
-      // Desktop offline-first: queue the edit RPC; sync engine replays it.
+      // Desktop offline-first: queue the edit RPC (+ discount) all or nothing;
+      // sync engine replays it. Local write failed: online -> server below,
+      // offline -> "Not saved".
       if (isElectron()) {
-        try {
-          await queueMutation({ table: 'edit_sale', type: 'rpc', payload: editParams });
-          const discountAmt = Number(sale.discount) || 0;
-          if (discountAmt > 0) {
-            await queueMutation({ table: 'sales', type: 'update', payload: { id, discount: discountAmt } });
-          }
+        const editDiscount = Number(sale.discount) || 0;
+        const q = await queueFirst([
+          { table: 'edit_sale', type: 'rpc', payload: editParams },
+          editDiscount > 0 ? { table: 'sales', type: 'update', payload: { id, discount: editDiscount } } : null,
+        ].filter(Boolean), `editSale ${id}`);
+        if (q.stop) return { ...q.stop, id, notSaved: true };
+        if (q.queued) {
           fetchSales();
           return { success: true, id, queued: true };
-        } catch (qErr) {
-          console.error('editSale local-first queue error:', qErr);
         }
       }
       const { error } = await restRpc('edit_sale', editParams);

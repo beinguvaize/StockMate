@@ -19,7 +19,7 @@
  */
 
 import { putRecords, getRecords } from './cache.js';
-import { enqueue, allOps } from './outbox.js';
+import { enqueueAll, allOps, LocalWriteError, isLocalWriteError } from './outbox.js';
 import { localFirstEnabled, isElectron as detectElectron } from './mode.js';
 import { isTransportFailure } from '../writeOutcome.js';
 
@@ -226,13 +226,98 @@ function scheduleSyncSoon() {
   }, 3000);
 }
 
+/**
+ * Queue one write. Returns the opId ONLY once the op is on disk and has been
+ * read back.
+ *
+ * THROWS LocalWriteError when it is not: local-first is off on this install
+ * (there is no outbox to put it in), there is no database, the add failed,
+ * the disk is full. It used to return null / a made-up opId in all of those
+ * cases and every caller then told the user the write was queued.
+ */
 export async function queueMutation({ table, type = 'insert', payload }) {
-  // No outbox unless this install bills locally. A server-first tab calling
-  // this would grow an IndexedDB nothing ever flushes.
-  if (!localFirstEnabled()) return null;
-  const opId = await enqueue({ table, type, payload });
-  scheduleSyncSoon();
+  const [opId] = await queueMutations([{ table, type, payload }]);
   return opId;
+}
+
+/**
+ * Queue several writes ALL OR NOTHING (one IndexedDB transaction). Used for a
+ * sale: the process_sale op and its follow-up updates either all go into the
+ * queue or none do.
+ * @throws {LocalWriteError}
+ */
+export async function queueMutations(ops) {
+  // No outbox unless this install bills locally. A server-first tab calling
+  // this would grow an IndexedDB nothing ever flushes -- so it refuses, loudly.
+  if (!localFirstEnabled()) {
+    console.error('[hookAdapter] queueMutation refused: local-first is off on this install', (ops || []).map((o) => o?.table));
+    throw new LocalWriteError('disabled');
+  }
+  const opIds = await enqueueAll(ops);
+  scheduleSyncSoon();
+  return opIds;
+}
+
+/** True only when the browser is sure there is no network. */
+const definitelyOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+
+/**
+ * The error a screen shows when a write was neither stored on this computer
+ * nor sent: the local write failed AND there is no connection. This is the one
+ * case where "Not saved" is certain -- nothing left the machine.
+ */
+export function notSavedOfflineError(localErr) {
+  const e = new LocalWriteError(localErr?.reason || 'write-failed', localErr?.cause || localErr);
+  e.offline = true;
+  e.message = `Not saved. ${localErr?.message || 'This computer could not store it.'} `
+    + 'There is no internet connection, so it could not be sent either.';
+  return e;
+}
+
+/**
+ * Desktop write path, step one: try to queue.
+ *
+ *   const q = await queueFirst(op | [ops], 'addExpense');
+ *   if (q.queued) { ...optimistic state...; return { queued: true } }
+ *   if (q.stop) return q.stop;      // offline: definitely not saved
+ *   // otherwise fall through to the existing server path
+ *
+ * - queued: the op(s) are on disk and read back.
+ * - stop:   the local write failed and the browser is offline. A ready-made
+ *           { success: false, error, data: null } for the caller to return.
+ * - neither: the local write failed but we are online. The caller sends the
+ *           write to the server instead and reports THAT result.
+ * Any non-local error (a bug, not a storage failure) is rethrown.
+ */
+export async function queueFirst(ops, label = 'write') {
+  try {
+    const opIds = await queueMutations(Array.isArray(ops) ? ops : [ops]);
+    return { queued: true, opIds, stop: null };
+  } catch (err) {
+    if (!isLocalWriteError(err)) throw err;
+    console.error(`[offline] ${label}: could not store on this computer (${err.reason}):`, err);
+    if (definitelyOffline()) {
+      const error = notSavedOfflineError(err);
+      return { queued: false, stop: { success: false, error, data: null }, error };
+    }
+    return { queued: false, stop: null, error: err };
+  }
+}
+
+/**
+ * Web path, after the server call failed with a transport error: try to keep
+ * the write for replay. Returns true when it is safely queued. On false the
+ * caller must return the ORIGINAL transport error (the server may have
+ * committed it: UNCONFIRMED, never "Not saved").
+ */
+export async function queueAfterTransportFailure(ops, label = 'write') {
+  try {
+    await queueMutations(Array.isArray(ops) ? ops : [ops]);
+    return true;
+  } catch (err) {
+    console.error(`[offline] ${label}: server unreachable and could not queue locally:`, err);
+    return false;
+  }
 }
 
 /**
@@ -241,7 +326,8 @@ export async function queueMutation({ table, type = 'insert', payload }) {
  * immediately, then pushed to supabase by the sync engine (auto every
  * 10 min, on the Sync Now button, or on reconnect). On web it simply
  * runs the provided online write so web behaviour is byte-for-byte
- * unchanged.
+ * unchanged. If the local write fails it sends online instead, or reports
+ * "Not saved" when offline -- never `queued` for something not on disk.
  *
  *   return localFirstWrite({
  *     table: 'expenses', type: 'insert', payload: row,
@@ -251,9 +337,13 @@ export async function queueMutation({ table, type = 'insert', payload }) {
  */
 export async function localFirstWrite({ table, type = 'insert', payload, cacheRow, onlineWrite }) {
   if (!localFirstEnabled()) return onlineWrite();
-  await enqueue({ table, type, payload });
+  const q = await queueFirst({ table, type, payload }, `localFirstWrite ${table}`);
+  if (q.stop) return q.stop;
+  if (!q.queued) return onlineWrite();
   if (cacheRow) {
-    try { await putRecords(table, [cacheRow]); } catch (_) {/* best-effort */}
+    try { await putRecords(table, [cacheRow]); } catch (err) {
+      console.warn(`[hookAdapter] optimistic cache write for ${table} failed (op is queued):`, err);
+    }
   }
   return { success: true, queued: true, error: null };
 }
