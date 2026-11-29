@@ -8,6 +8,7 @@ import { moveVanStock } from '../lib/vanStockMove';
 import { useAuth } from '../context/AuthContext';
 import { realtimeEnabled } from '../lib/realtime';
 import useRefetchOnFocus from './useRefetchOnFocus';
+import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 
 const MOVEMENT_NUMERIC = ['quantity'];
 
@@ -123,7 +124,8 @@ export const useOperations = (tenantId) => {
   }, [tenantId]);
 
   // ── Vehicles ────────────────────────────────────────────────────────
-  const addVehicle = async (vehicle) => {
+  const addVehicle = async (rawVehicle) => {
+    const vehicle = caseRow(rawVehicle, NAME_FIELDS.vehicles);
     const id = crypto.randomUUID();
     const { error } = await supabase.from('vehicles').insert({ id, ...vehicle, tenant_id: tenantId });
     if (!error) await fetchOperationsData();
@@ -131,7 +133,7 @@ export const useOperations = (tenantId) => {
   };
 
   const updateVehicle = async (vehicle) => {
-    const { id, ...data } = vehicle;
+    const { id, ...data } = caseRow(vehicle, NAME_FIELDS.vehicles);
     const { error } = await supabase.from('vehicles').update(data).eq('id', id).eq('tenant_id', tenantId);
     if (!error) await fetchOperationsData();
     return { success: !error, error };

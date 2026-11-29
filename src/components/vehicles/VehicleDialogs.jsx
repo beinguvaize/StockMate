@@ -12,6 +12,7 @@ import {
 } from '../../lib/vehiclesView';
 import { Field, inputCls, Note, Sec } from './parts';
 import { cn } from '../../lib/utils';
+import { nameBlur } from '../../lib/shopTextStyle';
 
 const Head = ({ tone, icon, title, sub }) => (
   <div className="flex items-center gap-3">
@@ -64,13 +65,13 @@ export function VehicleFormDialog({ vehicle, onSave, onClose, onReread }) {
       <form onSubmit={submit}>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field label="Vehicle name" req className="sm:col-span-2">
-            <input required className={inputCls()} placeholder="e.g. Delivery van 1" value={form.name} onChange={set('name')} autoFocus />
+            <input onBlur={nameBlur} required className={inputCls()} placeholder="e.g. Delivery van 1" value={form.name} onChange={set('name')} autoFocus />
           </Field>
           <Field label="Number plate" req><input required className={inputCls()} placeholder="e.g. KA 01 AB 1234" value={form.plate} onChange={set('plate')} /></Field>
           <Field label="Type">{sel('type', VEHICLE_TYPES, TYPE_LABEL)}</Field>
           <Field label="Status">{sel('status', VEHICLE_STATUSES, STATUS)}</Field>
           <Field label="Fuel">{sel('fuelType', FUEL_TYPES, FUEL_LABEL)}</Field>
-          <Field label="Usual driver (optional)"><input className={inputCls()} placeholder="e.g. Staff name" value={form.driverName} onChange={set('driverName')} /></Field>
+          <Field label="Usual driver (optional)"><input onBlur={nameBlur} className={inputCls()} placeholder="e.g. Staff name" value={form.driverName} onChange={set('driverName')} /></Field>
           <Field label="Capacity"><input type="number" min="0" className={inputCls()} placeholder="e.g. 100" value={form.capacity} onChange={set('capacity')} /></Field>
           <Field label="Colour"><input className={inputCls()} placeholder="e.g. White" value={form.color} onChange={set('color')} /></Field>
           <Field label="Year"><input type="number" min="1990" max="2099" className={inputCls()} placeholder="e.g. 2022" value={form.year} onChange={set('year')} /></Field>

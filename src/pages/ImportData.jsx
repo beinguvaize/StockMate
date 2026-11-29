@@ -6,7 +6,8 @@ import { restInsert, restRpc } from '../lib/supabase';
 import { normalizeHsn } from '../lib/hsn';
 import { resolveHeaders, ITEM_COLUMNS, PARTY_COLUMNS, SUPPLIER_COLUMNS } from '../lib/importSheet';
 import { isTransportFailure } from '../lib/writeOutcome';
-import { applyMapping, defaultMapping, mappingProblems } from '../lib/importMapping';
+import { applyMapping, caseImportRows, defaultMapping, mappingProblems } from '../lib/importMapping';
+import { getShopTextStyle } from '../lib/shopTextStyle';
 import { Button } from '../components/ui/button';
 import { FilterPills } from '../components/ui/Tabs';
 import { Note, Eyebrow, IconTile, ProgressBar, downloadCsv } from '../components/tools/parts';
@@ -37,6 +38,14 @@ const SUPPLIER_COLS = [
   { key: 'address',        label: 'Address',         required: false, type: 'string' },
   { key: 'notes',          label: 'Notes',           required: false, type: 'string' },
 ];
+
+// The columns cased at import (lib/shopTextStyle). Never phone, email, GSTIN,
+// HSN, barcode, unit, state or notes.
+const CASED_COLS = {
+  clients: ['name', 'address'],
+  suppliers: ['name', 'contact_person', 'address'],
+  products: ['name', 'category'],
+};
 
 const PRODUCT_COLS = [
   { key: 'name',         label: 'Name',          required: true,  type: 'string' },
@@ -249,7 +258,10 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
   });
 
   const checkRows = () => {
-    setValidated(validate(applyMapping(sheet.raw, sheet.mapping), cols));
+    // Name-like columns take the shop's Text style here, so the preview shows
+    // exactly what goes in (and the import below sends the same values).
+    const cased = caseImportRows(applyMapping(sheet.raw, sheet.mapping), CASED_COLS[type] || [], getShopTextStyle());
+    setValidated(validate(cased, cols));
     setStatus('previewing');
   };
 

@@ -112,13 +112,13 @@ export default function ClientForm({ client = null, addClient, updateClient, onC
       <div className="grid items-start gap-4 lg:grid-cols-[1fr_340px]">
         <div className="grid gap-3">
           <Section no="1" title="Client" sub="Who they are and how to reach them">
-            <Fl label="Business or client name *" full><Input required autoFocus value={f.name} onChange={set('name')} placeholder="Business or client name" /></Fl>
-            <Fl label="Contact person"><Input value={f.contact} onChange={set('contact')} placeholder="Person to ask for" /></Fl>
+            <Fl label="Business or client name *" full><Input cased required autoFocus value={f.name} onChange={set('name')} placeholder="Business or client name" /></Fl>
+            <Fl label="Contact person"><Input cased value={f.contact} onChange={set('contact')} placeholder="Person to ask for" /></Fl>
             <Fl label="Phone number"><Input type="tel" value={f.phone} onChange={set('phone')} placeholder="Mobile number" /></Fl>
             <Fl label="Email" full><Input type="email" value={f.email} onChange={set('email')} placeholder="billing@example.com" /></Fl>
           </Section>
           <Section no="2" title="Address" sub="Used on bills and for the place of supply">
-            <Fl label="Address" full><Input value={f.address} onChange={set('address')} placeholder="Shop, street, area, city" /></Fl>
+            <Fl label="Address" full><Input cased value={f.address} onChange={set('address')} placeholder="Shop, street, area, city" /></Fl>
             <Fl label="State">
               <select className={selCls} value={f.state} onChange={(e) => {
                 const sel = INDIAN_STATES.find((s) => s.name === e.target.value);

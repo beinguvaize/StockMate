@@ -5,6 +5,7 @@ import { normalizeNumericRows } from '../lib/numeric';
 import { fetchWithCache, queueFirst, queueAfterTransportFailure, upsertCachedRow, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { generateUUID } from '../lib/utils';
+import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 
 const DEFAULT_PERMISSIONS = {
   dashboard: { view: false, edit: false },
@@ -87,7 +88,8 @@ export const usePeople = (tenantId) => {
     fetchRef.current?.();
   }, [tenantId]);
 
-  const addSupplier = async (supplier) => {
+  const addSupplier = async (rawSupplier) => {
+    const supplier = caseRow(rawSupplier, NAME_FIELDS.suppliers);
     const id = supplier.id || generateUUID();
     const row = { id, ...supplier, tenant_id: tenantId };
     if (isElectron()) {
@@ -110,7 +112,7 @@ export const usePeople = (tenantId) => {
   };
 
   const updateSupplier = async (supplier) => {
-    const { id, ...data } = supplier;
+    const { id, ...data } = caseRow(supplier, NAME_FIELDS.suppliers);
     if (isElectron()) {
       const q = await queueFirst({ table: 'suppliers', type: 'update', payload: { ...data, id } }, 'updateSupplier');
       if (q.stop) return q.stop;
@@ -148,7 +150,9 @@ export const usePeople = (tenantId) => {
 
   // Strip unknown columns before insert/update
   // Passes through: client_type, price_tier, credit_days (new B2B fields)
-  const toClientRow = ({ status, ...rest }) => rest; // 'status' not in DB schema
+  // ...and the shop's Text style on the name-like columns (lib/shopTextStyle),
+  // applied before the insert, the update and the offline queue entry.
+  const toClientRow = ({ status, ...rest }) => caseRow(rest, NAME_FIELDS.clients); // 'status' not in DB schema
 
   /**
    * Returns the new client's `id` alongside success — booking an appointment
@@ -233,7 +237,8 @@ export const usePeople = (tenantId) => {
   // ── User management ───────────────────────────────────────────────
   // `onError`, when given, receives the failure instead of a browser alert,
   // so a screen can show the real reason in place. The calls are unchanged.
-  const addUser = async (userData, { onError } = {}) => {
+  const addUser = async (rawUserData, { onError } = {}) => {
+    const userData = caseRow(rawUserData, NAME_FIELDS.users);
     const newUser = {
       id: generateUUID(),
       name: userData.name,
@@ -302,7 +307,7 @@ export const usePeople = (tenantId) => {
     }
     const { error } = await supabase
       .from('users')
-      .upsert(updatedUser);
+      .upsert(caseRow(updatedUser, NAME_FIELDS.users));
     if (error) console.error('updateUser error:', error);
     else await fetchPeopleData();
     return { success: !error, error: error || null };

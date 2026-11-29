@@ -7,6 +7,7 @@ import { cacheClear as libCacheClear } from '../lib/cache';
 import { setAppTZ } from '../lib/utils';
 import { goHref } from '../lib/nav';
 import { configureLocalFirst } from '../lib/offline/mode';
+import { loadShopTextStyle, caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 
 // Reject a pending request after `ms` so a hung network call can never
 // freeze the app on the loading screen.
@@ -58,6 +59,12 @@ export const TenantProvider = ({ children }) => {
   useEffect(() => {
     const on = configureLocalFirst(currentTenantId);
     if (on) console.info('[offline] local-first billing is ON for this tenant');
+  }, [currentTenantId]);
+
+  // The shop's Text style (Proper Case by default) for name-like fields.
+  // loadShopTextStyle logs its own read failure and never throws a refusal.
+  useEffect(() => {
+    loadShopTextStyle(currentTenantId).catch((e) => console.error('[textStyle] load threw:', e));
   }, [currentTenantId]);
 
   // Depend only on user ID — not the full object — so that TOKEN_REFRESHED
@@ -253,7 +260,9 @@ const isModuleAllowed = (moduleKey) => {
 
   // The shop address parts and state (20261206), through set_shop_address,
   // which refuses in words and derives the printed line on the server.
-  const saveShopAddress = async (parts, { state, stateCode } = {}) => {
+  const saveShopAddress = async (rawParts, { state, stateCode } = {}) => {
+    // Street, area, landmark and city in the shop's Text style; PIN as typed.
+    const parts = caseRow(rawParts, NAME_FIELDS.address_parts);
     if (!currentTenantId) return { success: false, error: new Error('No shop is open.') };
     // set_shop_address writes the caller's OWN shop (current_tenant_id()).
     // A global admin viewing another shop would write their own, so refuse.
