@@ -34,29 +34,15 @@ class DashboardHome extends ConsumerStatefulWidget {
   ConsumerState<DashboardHome> createState() => _DashboardHomeState();
 }
 
-class _DashboardHomeState extends ConsumerState<DashboardHome>
-    with WidgetsBindingObserver {
+class _DashboardHomeState extends ConsumerState<DashboardHome> {
   int _periodIdx = 0;
 
   static const _periods = DashPeriod.values;
 
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    // Refresh dashboard data when the app returns to the foreground.
-    if (state == AppLifecycleState.resumed) _refresh();
-  }
+  // No refresh of its own on app resume: the app-level resume in main.dart
+  // already refreshes telemetry, sales, clients and products (everything
+  // this screen shows), and only after 30 s or more away. A second one here
+  // re-downloaded the dashboard on every return, however brief.
 
   // Re-fetch everything the screen shows. The period summaries follow
   // recentSalesProvider, so invalidating it refreshes them too.
