@@ -1,0 +1,66 @@
+/**
+ * "Pay now" on the Edit bill form: which saved lines the money goes to, and
+ * what to say when a payment fails.
+ * ==========================================================================
+ *
+ * The form's lines carry `id: null` for a line added in this edit; the page
+ * gives each one an id of its own when it inserts it (process_purchase saves
+ * under the id it is handed). The payment loop used to walk the FORM's lines,
+ * so an added line was paid with purchaseId null and the payment failed.
+ * It now walks the saved lines: kept lines by their id, added lines by the id
+ * they were saved under, in the form's order (oldest line first, as before).
+ *
+ * The money still moves on the server, one settle_purchase_payment per line
+ * (payPurchase); this only decides the slices, through the register's own
+ * allocatePayment.
+ */
+import { allocatePayment } from './register';
+import { classifyWriteFailure } from '../../../lib/writeOutcome';
+import { formatCurrency } from '../../../lib/utils';
+
+/**
+ * The bill's lines as saved, for allocatePayment.
+ * @param formLines     payload.lines from BillEditForm (id null = added line)
+ * @param originalLines the bill's lines before the edit (for paid_amount)
+ * @param addedIds      the ids the added lines were saved under, in the order
+ *                      they appear among the form's added lines
+ */
+export function savedBillLines(formLines = [], originalLines = [], addedIds = []) {
+  let k = 0;
+  const out = [];
+  for (const l of formLines) {
+    const id = l.id || addedIds[k++] || null;
+    if (!id) continue; // an added line that did not save: nothing to pay
+    const was = l.id ? originalLines.find((x) => x.id === l.id) : null;
+    out.push({
+      ...(was || {}),
+      id,
+      total_amount: Number(l.total_amount) || 0,
+      // A line added now was saved on credit with nothing paid.
+      paid_amount: was ? Number(was.paid_amount) || 0 : 0,
+    });
+  }
+  return out;
+}
+
+/** The slices to pay: [{ purchaseId, amount }], never past what a line owes. */
+export const billEditPaymentSlices = (formLines, originalLines, addedIds, amount) =>
+  allocatePayment(savedBillLines(formLines, originalLines, addedIds), amount);
+
+/**
+ * The message when a slice fails. The bill itself is already saved, so it is
+ * never "nothing was changed". A dropped connection may have recorded the
+ * slice, so that case says it could not be confirmed and that the bill has
+ * been read again from the server; a refusal gives the server's reason.
+ */
+export function billPaymentFailure(error, { done = 0, amount = 0 } = {}) {
+  const f = classifyWriteFailure(error, { noun: 'payment' });
+  const head = `The bill saved. ${done > 0.005 ? `${formatCurrency(done)} of ${formatCurrency(amount)} was recorded.` : 'The payment was not recorded.'}`;
+  if (f.maySaved) {
+    return {
+      maySaved: true,
+      text: `The bill saved. ${done > 0.005 ? `${formatCurrency(done)} of ${formatCurrency(amount)} was recorded; the rest ` : 'The payment '}could not be confirmed (${f.detail}). It may have been recorded: the bill has been read again, check it before paying again.`,
+    };
+  }
+  return { maySaved: false, text: `${head} The server refused it: ${f.detail}` };
+}

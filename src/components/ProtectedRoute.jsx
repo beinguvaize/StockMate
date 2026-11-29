@@ -6,6 +6,7 @@ import { ShieldAlert, Lock, Sparkles, Blocks } from 'lucide-react';
 import { getRequiredPlan, PLANS } from '../lib/tenancy';
 import { MODULE_META, VERTICAL_META } from '../lib/verticals';
 import { RBAC_MODULE_MAP } from '../lib/rbac';
+import { canManageUsers } from '../lib/userPermissions';
 
 export function ProtectedRoute({ children, requireGlobalAdmin = false, requireOwner = false }) {
   const { session, currentUser, hasPermission, isOwner, loading: authLoading } = useAuth();
@@ -231,8 +232,13 @@ export function ProtectedRoute({ children, requireGlobalAdmin = false, requireOw
    );
  }
 
- // RBAC permission guard
- if (rbacKey && !hasPermission(rbacKey, 'view')) {
+ // RBAC permission guard. Users follows its own rule (lib/userPermissions):
+ // STAFF's "view every module" does not open it; a Custom login with the
+ // Users switch on does.
+ const permitted = rbacKey === 'users'
+   ? canManageUsers(currentUser, 'view')
+   : hasPermission(rbacKey, 'view');
+ if (rbacKey && !permitted) {
  return (
  <div className="flex flex-col items-center justify-center min-h-[80vh] p-5 animate-in fade-in zoom-in duration-500">
  <div className="glass-panel max-w-[500px] w-full text-center p-6 border-red-500/10">

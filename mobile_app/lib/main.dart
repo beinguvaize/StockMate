@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:package_info_plus/package_info_plus.dart';
+import 'package:mobile_app/core/design/launch_logo.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
@@ -20,6 +20,7 @@ import 'package:mobile_app/features/shell/desktop_shell.dart';
 import 'package:lucide_icons/lucide_icons.dart';
 
 import 'package:mobile_app/core/database/sync_service.dart';
+import 'package:mobile_app/core/errors/error_reporter.dart';
 import 'package:mobile_app/core/print/web_print_service.dart' show appNavigatorKey;
 
 // Providers
@@ -30,7 +31,9 @@ final databaseProvider = Provider<AppDatabase>((ref) {
 });
 
 final syncServiceProvider = Provider<SyncService>((ref) {
-  return SyncService(ref.watch(databaseProvider));
+  final svc = SyncService(ref.watch(databaseProvider));
+  ref.onDispose(svc.dispose);
+  return svc;
 });
 
 Future<void> main() async {
@@ -50,6 +53,8 @@ Future<void> main() async {
   // Fire-and-forget background sync — do NOT await here.
   unawaited(container.read(syncServiceProvider).sync());
   unawaited(container.read(syncServiceProvider).pullSync());
+  // Send error-log rows that waited offline; and again on every reconnect.
+  ErrorReporter.instance.start();
 
   runApp(
     UncontrolledProviderScope(
@@ -85,7 +90,9 @@ class _LedgrAppState extends ConsumerState<LedgrApp> with WidgetsBindingObserver
     // an offline trip), kick the sync engine. Cheap if queue is empty.
     if (state == AppLifecycleState.resumed) {
       try {
-        ref.read(syncServiceProvider).sync();
+        // Forced: coming back to the app is when a cashier expects the
+        // morning's offline bills to go, not after a backoff timer.
+        ref.read(syncServiceProvider).sync(force: true);
         ref.read(syncServiceProvider).pullSync();
         // Force-refresh every screen's data — covers the case where the
         // realtime websocket dropped while backgrounded so events were
@@ -263,7 +270,12 @@ class AuthGateScreen extends ConsumerWidget {
         return const _TenantGate();
       },
       loading: () => const _SplashScreen(),
-      error: (_, _) => const LoginScreen(),
+      // sessionProvider no longer surfaces refresh errors, so this is only a
+      // provider that failed outright. Even then the question is whether a
+      // session is held, not whether something threw.
+      error: (_, _) => supabase.auth.currentSession != null
+          ? const _TenantGate()
+          : const LoginScreen(),
     );
   }
 }
@@ -298,11 +310,29 @@ class _TenantGateState extends ConsumerState<_TenantGate> {
   @override
   void dispose() {
     _timer?.cancel();
+    _launchTimer?.cancel();
     super.dispose();
   }
 
-  Widget get _dashboard =>
+  Widget get _shell =>
       _isDesktop ? const DesktopShell() : const DashboardScreen();
+
+  Timer? _launchTimer;
+
+  /// The shell, once the launch animation has played out. Loading is often
+  /// quicker than the animation; cutting it off halfway looks like a glitch.
+  Widget get _dashboard {
+    final left = LaunchLogo.remaining;
+    if (left == Duration.zero ||
+        MediaQuery.maybeDisableAnimationsOf(context) == true) {
+      return _shell;
+    }
+    _launchTimer ??= Timer(left + const Duration(milliseconds: 20), () {
+      _launchTimer = null;
+      if (mounted) setState(() {});
+    });
+    return const _SplashScreen();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -331,7 +361,7 @@ class _TenantGateState extends ConsumerState<_TenantGate> {
         _startedTenantId = ctx.tenantId;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
-          ref.read(realtimeSyncProvider).start(ctx.tenantId, ref);
+          ref.read(realtimeSyncProvider).start(ctx.tenantId);
           // ignore: unawaited_futures
           ref.read(syncServiceProvider).pullSync();
           // ignore: unawaited_futures
@@ -360,55 +390,10 @@ class _SplashScreen extends StatelessWidget {
   const _SplashScreen();
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.canvas,
-      body: SafeArea(
-        child: Stack(
-          children: [
-            const Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  // Logo — horizontally centered
-                  Image(
-                    image: AssetImage('assets/images/logo.png'),
-                    width: 180,
-                    fit: BoxFit.contain,
-                  ),
-                  SizedBox(height: 32),
-                  CircularProgressIndicator(color: AppColors.primary, strokeWidth: 2),
-                ],
-              ),
-            ),
-            // App version — pinned bottom-center, read from the build's pubspec.
-            Align(
-              alignment: Alignment.bottomCenter,
-              child: Padding(
-                padding: const EdgeInsets.only(bottom: 24),
-                child: FutureBuilder<PackageInfo>(
-                  future: PackageInfo.fromPlatform(),
-                  builder: (context, snap) {
-                    final v = snap.hasData
-                        ? 'v${snap.data!.version} (${snap.data!.buildNumber})'
-                        : '';
-                    return Text(
-                      v,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        color: AppColors.inkTertiary,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => const Scaffold(
+        backgroundColor: Colors.white,
+        body: Center(child: LaunchLogo()),
+      );
 }
 
 class _ContactAdminScreen extends ConsumerWidget {
@@ -495,7 +480,7 @@ class _TrialExpiredScreen extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               const Text(
-                'Your free trial has ended. Please upgrade your plan to continue using LedgrPro.',
+                'Your free trial has ended. Please upgrade your plan to continue using bookledger.',
                 textAlign: TextAlign.center,
                 style: TextStyle(color: AppColors.inkSecondary, fontSize: 14),
               ),

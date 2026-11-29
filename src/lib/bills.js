@@ -59,11 +59,50 @@ export function paymentRoot(id) {
   return String(id || '').replace(/-APP\d+$/, '').replace(/-\d+$/, '');
 }
 
+/**
+ * Root resolver that does not guess from the id alone.
+ *
+ * The string rule above cannot tell a slice SUPP-X-1 from a payment whose own
+ * id happens to end in -<digits> (payPurchase used SUPP-<time>-<0..999>), so two
+ * such payments in one millisecond read as one handover. This mirrors
+ * delete_supplier_payment (20261130_supplier_payment_delete_exact_family):
+ *   -APPn  is written only by apply_supplier_advances, so it always climbs;
+ *   -N     climbs only when the parent row is present for the same supplier
+ *          and was written in the same statement (same created_at), as
+ *          settle_supplier_payment's slices are. When the -N row itself is not
+ *          in the list (a fully used advance is soft-deleted), its -APPn child
+ *          climbs on the parent's presence alone: only the server makes those.
+ */
+export function paymentRootResolver(payments = []) {
+  const byId = new Map();
+  payments.forEach((p) => { if (p && p.id != null) byId.set(String(p.id), p); });
+  const at = (p) => String(p?.created_at || '');
+  return (idOrRow) => {
+    const self = typeof idOrRow === 'object' && idOrRow ? idOrRow : byId.get(String(idOrRow)) || { id: idOrRow };
+    let root = String(self.id || '');
+    let cur = self;
+    let viaApp = false;
+    if (/-APP\d+$/.test(root)) {
+      root = root.replace(/-APP\d+$/, '');
+      cur = byId.get(root) || null;
+      viaApp = true;
+    }
+    if (/-\d+$/.test(root)) {
+      const parentId = root.replace(/-\d+$/, '');
+      const parent = byId.get(parentId);
+      const sameSupplier = parent && String(parent.supplier_id ?? '') === String(self.supplier_id ?? '');
+      if (sameSupplier && (cur ? at(cur) === at(parent) : viaApp)) root = parentId;
+    }
+    return root;
+  };
+}
+
 export function buildSupplierLedger({
   bills = [], payments = [], returns = [], onAccountPayments = [],
 } = {}) {
   const rows = [];
   const linkedByRoot = new Map();
+  const rootOf = paymentRootResolver([...payments, ...onAccountPayments]);
 
   bills.forEach((b) => {
     const linked = payments.filter((p) => b.lines.some((l) => l.id === p.purchase_id));
@@ -85,7 +124,7 @@ export function buildSupplierLedger({
     // handover split across several bills is still ONE payment. Collect them
     // by root and emit them together below.
     linked.forEach((p) => {
-      const root = paymentRoot(p.id);
+      const root = rootOf(p);
       if (!linkedByRoot.has(root)) {
         linkedByRoot.set(root, { root, date: p.date, pay: p, credit: 0, allocations: [] });
       }
@@ -236,4 +275,26 @@ export function groupPurchasesIntoBills(rows = []) {
       due: Math.max(0, total - paid),
     };
   });
+}
+
+/**
+ * A fresh id for one supplier payment attempt.
+ *
+ * The Pay dialog makes ONE of these when it opens and sends it on every press
+ * until the payment succeeds or the dialog closes. settle_supplier_payment
+ * treats a repeated id as the same payment (it returns and writes nothing), so
+ * a second press after a dropped connection cannot pay twice.
+ *
+ * Shape: SUPP-<base36 time><letter + 3 base36 random>. Never ends in "-<digits>":
+ * a trailing -N is how settle_supplier_payment names its slices, so such an id
+ * would look like a slice of another payment. Used by paySupplier AND
+ * payPurchase (which until Nov 2026 made SUPP-<time>-<0..999>). The
+ * random tail keeps two shops paying in the same millisecond apart.
+ */
+export function newSupplierPaymentId(now = Date.now(), rand = Math.random) {
+  // First tail character is a letter, so the id can never be all digits after
+  // the dash however the clock reads.
+  let tail = (10 + Math.floor(rand() * 26)).toString(36);
+  for (let i = 0; i < 3; i += 1) tail += Math.floor(rand() * 36).toString(36);
+  return `SUPP-${now.toString(36)}${tail}`.toUpperCase();
 }

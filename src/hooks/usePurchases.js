@@ -3,8 +3,10 @@ import { supabase, restRpc, restUpdate, restInsert } from '../lib/supabase';
 import { normalizeNumericRows } from '../lib/numeric';
 import { fetchWithCache, queueMutation, upsertCachedRow, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
 import { fetchAllPages } from '../lib/fetchAllPages';
+import { newSupplierPaymentId } from '../lib/bills';
 import { realtimeEnabled } from '../lib/realtime';
 import useRefetchOnFocus from './useRefetchOnFocus';
+import { taxColumnsFromProbe, purchaseTaxColumns, gatedPurchaseTaxParams, gatedLineTaxKeys } from '../lib/purchaseLineTax';
 
 const PURCHASE_NUMERIC = ['quantity', 'total_amount', 'paid_amount', 'unit_price', 'tax'];
 const RETURN_NUMERIC   = ['quantity', 'total_amount', 'unit_price'];
@@ -118,7 +120,26 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     return () => { supabase.removeChannel(channel); };
   }, [tenantId]);
 
+  // Does this database store purchase tax (20261201)? Probed once per shop.
+  // Only a definite yes sends the tax parameters; production without the
+  // migration, or a probe that could not finish, saves exactly as before.
+  const [taxColumns, setTaxColumns] = useState(null);
+  useEffect(() => {
+    if (!tenantId) return undefined;
+    let live = true;
+    (async () => {
+      try {
+        const { error: probeErr } = await supabase.from('purchases').select('tax_rate', { head: true }).limit(1);
+        if (live) setTaxColumns(taxColumnsFromProbe(probeErr));
+      } catch {
+        if (live) setTaxColumns(null);
+      }
+    })();
+    return () => { live = false; };
+  }, [tenantId]);
+
   const add = async (purchase) => {
+    const taxParams = gatedPurchaseTaxParams(taxColumns, purchase.taxParams);
     const rpcParams = {
       p_id: purchase.id,
       p_product_id: purchase.linked_product_id,
@@ -137,6 +158,10 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
       // caller says nothing, and process_purchase then falls back to deciding
       // from payment_type exactly as it always did.
       p_paid_amount: purchase.paid_amount ?? null,
+      // The line's GST, worked out by computePurchaseLineTax. Empty unless the
+      // database has the columns and the line has a rate; ITC eligibility is
+      // decided again by the server.
+      ...taxParams,
     };
     // Desktop offline-first: queue the RPC immediately, never wait on network.
     if (isElectron()) {
@@ -154,6 +179,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
           paid_amount: purchase.paid_amount ?? null,
           date: purchase.date,
           notes: purchase.notes || null,
+          ...purchaseTaxColumns(taxParams),
           status: 'PENDING',
           created_at: new Date().toISOString(),
         };
@@ -182,6 +208,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
           paid_amount: purchase.paid_amount ?? null,
           date: purchase.date,
           notes: purchase.notes || null,
+          ...purchaseTaxColumns(taxParams),
           status: 'PENDING',
           created_at: new Date().toISOString(),
         };
@@ -261,6 +288,10 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
         total_amount: Number(l.total_amount) || 0,
         unit_cost:    l.unit_cost != null && l.unit_cost !== '' ? Number(l.unit_cost) : null,
         notes:        l.notes || null,
+        // The line's tax, as edit_purchase_bill reads it from the line. Sent
+        // only when the database stores it and the line has a rate; a line
+        // without one keeps whatever tax it was saved with.
+        ...gatedLineTaxKeys(taxColumns, l.taxParams),
       })),
       p_user_id:      userId || null,
       p_account_id:   accountId || null,
@@ -306,10 +337,13 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     return { success: true };
   };
 
-  const paySupplier = async ({ supplierId, amount, method = 'CASH', date, referenceNo, note }) => {
+  // `id` is the attempt id: the Pay dialog makes one when it opens and passes
+  // the same one on every retry, and settle_supplier_payment pays once per id.
+  // Callers that pass none get a fresh id, as before.
+  const paySupplier = async ({ id: attemptId, supplierId, amount, method = 'CASH', date, referenceNo, note }) => {
     if (!supplierId)                  return { error: new Error('supplierId required') };
     if (!(Number(amount) > 0))        return { error: new Error('amount must be positive') };
-    const id = `SUPP-${Date.now().toString(36).toUpperCase()}`;
+    const id = attemptId || newSupplierPaymentId();
     const params = {
       p_id:           id,
       p_tenant_id:    tenantId,
@@ -336,7 +370,10 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   const payPurchase = async ({ supplierId, purchaseId, amount, method = 'CASH', date, referenceNo, note }) => {
     if (!supplierId || !purchaseId)   return { error: new Error('supplierId + purchaseId required') };
     if (!(Number(amount) > 0))        return { error: new Error('amount must be positive') };
-    const id = `SUPP-${Date.now().toString(36).toUpperCase()}-${Math.floor(Math.random() * 1000)}`;
+    // Not SUPP-<time>-<n>: an id ending in -<digits> reads as a slice of
+    // SUPP-<time>, and two bill payments in one millisecond (offline queue, a
+    // multi-line pay loop) used to be deleted together.
+    const id = newSupplierPaymentId();
     const params = {
       p_id: id, p_tenant_id: tenantId, p_supplier_id: supplierId, p_purchase_id: purchaseId,
       p_amount: Number(amount), p_method: method,
@@ -371,7 +408,10 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   // balance rises by the same amount. Doing it here would be three writes with
   // no transaction, and a failure halfway leaves a bill part-settled against a
   // balance that matches nothing.
+  // `paymentId` is the exact row id the button was on; the server decides which
+  // other rows belong to the same handover (never by prefix alone).
   const deleteSupplierPayment = async (paymentId) => {
+    if (!paymentId) return { success: false, error: new Error('No payment id to delete') };
     const { data, error } = await supabase.rpc('delete_supplier_payment', {
       p_tenant_id: tenantId,
       p_payment_id: paymentId,
@@ -432,5 +472,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     addReturn,
     paySupplier,
     payPurchase,
-    offsetCreditNote, deleteSupplierPayment, editSupplierPayment };
+    offsetCreditNote, deleteSupplierPayment, editSupplierPayment,
+    // true only when the database stores purchase tax (see the probe above)
+    taxColumns };
 };
