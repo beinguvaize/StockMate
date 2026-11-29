@@ -9,7 +9,7 @@
  */
 
 import { supabase, restRpc, restInsert, restUpdate } from '../supabase.js';
-import { allOps, removeOp, bumpAttempts } from './outbox.js';
+import { allOps, removeOp, bumpAttempts, getActiveOwner, opBelongsTo } from './outbox.js';
 import { putRecords, getMeta, setMeta } from './cache.js';
 
 // Hard ceiling per network call during sync. supabase-js's auth queue can
@@ -95,11 +95,24 @@ function isNetworkError(err) {
 
 // ─── Push outbox → Supabase ──────────────────────────────────────────────────
 
+/**
+ * Send the signed-in shop's queued ops. An op that belongs to another shop
+ * (or to no known shop) is SKIPPED: not sent, not failed, not deleted. It is
+ * kept for when that shop signs in again. The owner is re-read per op so a
+ * sign-out mid-push stops sending at once.
+ *
+ * @returns {Promise<{ sent: number, skipped: number }>}
+ */
 export async function pushOutbox() {
-  if (!supabase) return;
+  const result = { sent: 0, skipped: 0 };
+  if (!supabase) return result;
   try {
     const ops = await allOps();
     for (const op of ops) {
+      if (!opBelongsTo(op, getActiveOwner())) {
+        result.skipped += 1;
+        continue;
+      }
       try {
         // rest* helpers hit PostgREST directly with their own timeout guard —
         // never the supabase-js auth queue (which can deadlock and hang sync).
@@ -122,6 +135,7 @@ export async function pushOutbox() {
         }
 
         await removeOp(op.opId);
+        result.sent += 1;
       } catch (err) {
         console.warn(`[offline/sync] push failed for op ${op.opId} (${op.type} ${op.table}):`, err);
 
@@ -153,6 +167,7 @@ export async function pushOutbox() {
   } catch (err) {
     console.error('[offline/sync] pushOutbox threw unexpectedly:', err);
   }
+  return result;
 }
 
 // ─── Pull deltas ← Supabase ──────────────────────────────────────────────────

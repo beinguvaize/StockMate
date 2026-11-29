@@ -14,7 +14,67 @@ const withTimeout = (promise, ms = 15000, label = 'request') =>
 
 const AuthContext = createContext();
 
+/**
+ * Every sign-in (restored session or fresh login): tag the outbox with the
+ * shop now signed in, and on a shop switch keep the previous shop's unsent
+ * work (lib/offline/shopSwitch.js). Returns the notice to show, or null.
+ * Never throws: a failure is logged and nothing is cleared.
+ */
+async function prepareShopForSignIn(profile) {
+  let outbox;
+  try {
+    outbox = await import('../lib/offline/outbox.js');
+  } catch (err) {
+    console.error('[auth] could not load the outbox module; nothing cleared:', err);
+    return null;
+  }
+  const ownerKey = outbox.ownerKeyFor(profile);
+  try {
+    const { localFirstEnabled, isElectron } = await import('../lib/offline/mode.js');
+    // Only where a local cache + outbox are in use. Elsewhere just record the
+    // owner, so a web op queued after a failed send is tagged too.
+    if (!(isElectron() || localFirstEnabled())) {
+      outbox.setActiveOwner(ownerKey);
+      return null;
+    }
+    const cache = await import('../lib/offline/cache.js');
+    const { handleShopSignIn } = await import('../lib/offline/shopSwitch.js');
+    const res = await handleShopSignIn({
+      tenantId: profile?.tenant_id || null,
+      ownerKey,
+      clearCache: true,
+      deps: {
+        getMeta: cache.getMeta,
+        setMeta: cache.setMeta,
+        clearAll: cache.clearAll,
+        readAllOpsStrict: outbox.readAllOpsStrict,
+        adoptUntaggedOps: outbox.adoptUntaggedOps,
+        setActiveOwner: outbox.setActiveOwner,
+        opBelongsTo: outbox.opBelongsTo,
+        isBillOp: outbox.isBillOp,
+      },
+    });
+    // The sync loop starts before sign-in resolves and skips every op while
+    // no shop is signed in, so send this shop's waiting ops now.
+    import('../lib/offline/syncEngine.js')
+      .then(({ syncNow }) => syncNow())
+      .catch((err) => console.error('[auth] sync after sign-in failed:', err));
+    return res.notice;
+  } catch (err) {
+    console.error('[auth] shop sign-in preparation failed; nothing cleared:', err);
+    outbox.setActiveOwner(ownerKey);
+    return null;
+  }
+}
+
 export const useAuth = () => useContext(AuthContext);
+
+/** No shop signed in: the sync engine sends nothing until the next sign-in. */
+function clearActiveOwner() {
+  import('../lib/offline/outbox.js')
+    .then((m) => m.setActiveOwner(null))
+    .catch((err) => console.error('[auth] could not clear the outbox owner:', err));
+}
 
 export const AuthProvider = ({ children }) => {
   const [currentUser, setCurrentUser] = useState(null);
@@ -23,6 +83,12 @@ export const AuthProvider = ({ children }) => {
   // Desktop offline past its grace window: keep the user + cache, show a lock screen.
   const [offlineLock, setOfflineLock] = useState(null);
   const tenantIdRef = React.useRef(null);
+  // Shown once by ShopSwitchNotice (App.jsx) through the notification stack.
+  const [shopNotice, setShopNotice] = useState(null);
+  const applyShopSignIn = async (profile) => {
+    const notice = await prepareShopForSignIn(profile);
+    if (notice) setShopNotice(notice);
+  };
 
   // Desktop: re-validate the plan with the server and restart the offline clock.
   // Skipped (not written as ACTIVE) when the tenant row cannot be read, so a
@@ -141,24 +207,10 @@ export const AuthProvider = ({ children }) => {
           // Merge session email into profile to ensure bypass logic always has the data
           const enrichedProfile = { ...profile, email: session.user.email };
 
-          // Desktop: the offline cache + outbox are keyed per app, NOT per
-          // tenant. If a different tenant logs in, wipe both — otherwise the
-          // UI serves the previous tenant's cached rows (numbers "flicker")
-          // and, far worse, the previous tenant's queued writes would replay
-          // under the new login.
-          if (isDesktop && enrichedProfile.tenant_id) {
-            try {
-              const { getMeta, setMeta, clearAll } = await import('../lib/offline/cache.js');
-              const prevTenant = await getMeta('cacheTenantId');
-              if (prevTenant && prevTenant !== enrichedProfile.tenant_id) {
-                console.info('[auth] tenant switch — clearing offline cache + outbox');
-                const { clearOps } = await import('../lib/offline/outbox.js');
-                await clearOps();
-                await clearAll(); // wipes records + meta (incl. bulkSync flag → fresh download)
-              }
-              await setMeta('cacheTenantId', enrichedProfile.tenant_id);
-            } catch (_) {/* cache guard is best-effort */}
-          }
+          // The offline cache + outbox are keyed per app, NOT per tenant. On a
+          // shop switch the old shop's cached rows are cleared, and its unsent
+          // ops are KEPT and never sent under this login (shopSwitch.js).
+          await applyShopSignIn(enrichedProfile);
 
           // Ensure bootstrap admins always have their roles in state even if DB is out of sync
           if (isSuperUser && !enrichedProfile.roles?.includes('GLOBAL_ADMIN')) {
@@ -274,6 +326,9 @@ export const AuthProvider = ({ children }) => {
             if (isSuperUser && !enrichedProfile.roles?.includes('GLOBAL_ADMIN')) {
               enrichedProfile.roles = [...(enrichedProfile.roles || []), 'GLOBAL_ADMIN', 'OWNER'];
             }
+            // A fresh login without a reload (sign out, other shop signs in)
+            // arrives here, not in initSession: same shop-switch handling.
+            await applyShopSignIn(enrichedProfile);
             setCurrentUser(enrichedProfile);
 
             // Desktop: write bootstrap snapshot on every fresh SIGNED_IN so
@@ -294,6 +349,7 @@ export const AuthProvider = ({ children }) => {
         }
       } else if (event === 'SIGNED_OUT') {
         setCurrentUser(null);
+        clearActiveOwner();
       }
     });
 
@@ -397,8 +453,32 @@ export const AuthProvider = ({ children }) => {
     return { success: true, user: data.user };
   };
 
-  const logout = async () => {
+  /**
+   * Sign out. When this shop has unsent work on this computer, asks first
+   * (nothing is deleted either way). Callers pass an onClick event or nothing;
+   * only `{ force: true }` skips the question.
+   * @returns {Promise<{ signedOut: boolean }>}
+   */
+  const logout = async (opts) => {
+    if (opts?.force !== true) {
+      try {
+        const { localFirstEnabled, isElectron } = await import('../lib/offline/mode.js');
+        if (isElectron() || localFirstEnabled()) {
+          const { outboxSummary } = await import('../lib/offline/outbox.js');
+          const { confirmSignOut } = await import('../lib/offline/shopSwitch.js');
+          const { proceed } = await confirmSignOut({
+            readSummary: () => outboxSummary(),
+            confirm: (msg) => window.confirm(msg),
+          });
+          if (!proceed) return { signedOut: false };
+        }
+      } catch (err) {
+        // The check itself broke. Signing out deletes nothing, so go on, loudly.
+        console.error('[auth] unsent-work check before sign-out failed:', err);
+      }
+    }
     await supabase.auth.signOut();
+    clearActiveOwner();
     setCurrentUser(null);
     // Impersonation must not outlive the session that started it.
     try {
@@ -410,6 +490,7 @@ export const AuthProvider = ({ children }) => {
       const { clearBootstrap, isElectron } = await import('../lib/offline/authGuard.js');
       if (isElectron()) await clearBootstrap();
     } catch (_) {/* ignore */}
+    return { signedOut: true };
   };
 
   const hasPermission = (moduleKey, action = 'view') => {
@@ -457,6 +538,8 @@ export const AuthProvider = ({ children }) => {
     session,
     loading,
     offlineLock,
+    shopNotice,
+    clearShopNotice: () => setShopNotice(null),
     login,
     logout,
     updateAvatar,
