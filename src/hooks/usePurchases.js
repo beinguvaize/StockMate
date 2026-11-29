@@ -4,6 +4,7 @@ import { normalizeNumericRows } from '../lib/numeric';
 import { fetchWithCache, queueMutation, upsertCachedRow, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { newSupplierPaymentId } from '../lib/bills';
+import { editSupplierPaymentKeepingDetails } from '../lib/editSupplierPayment';
 import { realtimeEnabled } from '../lib/realtime';
 import useRefetchOnFocus from './useRefetchOnFocus';
 import { taxColumnsFromProbe, purchaseTaxColumns, gatedPurchaseTaxParams, gatedLineTaxKeys } from '../lib/purchaseLineTax';
@@ -426,22 +427,13 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
 
   // Edit is reverse-then-reapply on the server, so the new amount is allocated
   // across open bills by the same FIFO rule that placed the original.
-  const editSupplierPayment = async (paymentId, { amount, method, date, reference_no, note } = {}) => {
-    const { data, error } = await supabase.rpc('edit_supplier_payment', {
-      p_tenant_id: tenantId,
-      p_payment_id: paymentId,
-      p_amount: Number(amount),
-      p_method: method ?? null,
-      p_date: date ?? null,
-      p_reference_no: reference_no ?? null,
-      p_note: note ?? null,
-    });
-    if (error) {
-      console.error('editSupplierPayment error:', error);
-      return { success: false, error };
-    }
+  // The reference and note the caller does not pass are kept as they are
+  // (lib/editSupplierPayment): the server does not carry them over itself.
+  const editSupplierPayment = async (paymentId, opts = {}) => {
+    const res = await editSupplierPaymentKeepingDetails(supabase, tenantId, paymentId, opts);
+    if (!res.success) return res;
     await fetchPurchases();
-    return { success: true, newId: data };
+    return res;
   };
 
   const offsetCreditNote = async (returnId) => {
