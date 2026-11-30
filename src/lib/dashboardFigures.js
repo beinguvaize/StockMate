@@ -11,6 +11,7 @@
  * Date's clock, so a browser in another timezone gets the same windows.
  */
 import { priorRange, pctChange } from '../components/reports/reportUtils';
+import { getAppTimezone } from './utils';
 
 const pad = (n) => String(n).padStart(2, '0');
 const ymdParts = (ymd) => ymd.split('-').map(Number);
@@ -20,9 +21,24 @@ const toYMDUTC = (d) => `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad
 export const addDays = (ymd, n) => { const d = fromYMD(ymd); d.setUTCDate(d.getUTCDate() + n); return toYMDUTC(d); };
 
 /** YYYY-MM-DD out of a row's date ("2026-05-15", "2026-05-15T10:00:00Z"). */
-export const ymdOf = (v) => {
+//
+// A string carrying a time AND a zone ("...T19:00:00Z", "...+05:30") is an
+// instant: its business date is the date in the shop's timezone, not the
+// first ten characters. "2026-12-29T19:00:00Z" is 00:30 on the 30th in
+// India. Plain dates and zone-less times are the shop's own clock already.
+// get_dashboard_kpis applies the same rule (20261230_dashboard_kpis_one_definition).
+const ZONED = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}.*(Z|[+-]\d{2}(:?\d{2})?)$/;
+const ymdInZone = (d, timeZone) => {
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+  } catch { return ''; }
+};
+export const ymdOf = (v, timeZone = getAppTimezone() || 'Asia/Kolkata') => {
   if (!v) return '';
-  if (typeof v === 'string') { const m = v.match(/^(\d{4}-\d{2}-\d{2})/); if (m) return m[1]; }
+  if (typeof v === 'string') {
+    if (ZONED.test(v)) { const d = new Date(v); if (!Number.isNaN(d.getTime())) return ymdInZone(d, timeZone); }
+    const m = v.match(/^(\d{4}-\d{2}-\d{2})/); if (m) return m[1];
+  }
   const d = v instanceof Date ? v : new Date(v);
   if (Number.isNaN(d.getTime())) return '';
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;

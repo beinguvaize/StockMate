@@ -32,6 +32,8 @@ import usePLRanged from '../components/reports/usePLRanged';
 import { useTopSellingItems } from '../hooks/useTopSellingItems';
 import { supplierOwedSummary } from '../lib/supplierOwed';
 import { needsRestock, reorderLevel } from '../lib/stockLevels';
+import { isCountableSale } from '../components/reports/reportUtils';
+import { activeRoutesOf } from '../lib/vehiclesView';
 import {
   periodRange, sumInRange, inRange, deltaPct, deltaTone, formatDelta,
   spanLabel, setupSteps, isNewShop,
@@ -354,12 +356,17 @@ const Dashboard = () => {
  const saleAmt = (s) => s.totalAmount || 0;
  const expAmt = (e) => e.amount || 0;
  const purAmt = (p) => p.total_cost || p.total_amount || 0;
- const rangeSales = useMemo(() => sumInRange(sales, range, saleAmt), [sales, range]);
+ // Sales figures count only bills that count as revenue (reportUtils
+ // isCountableSale: not voided, cancelled, failed or refunded) -- the rule
+ // get_dashboard_kpis.today_sales uses since 20261230, so Today's server
+ // figure and the pill under it, and every other period, agree.
+ const countableSales = useMemo(() => (sales || []).filter(isCountableSale), [sales]);
+ const rangeSales = useMemo(() => sumInRange(countableSales, range, saleAmt), [countableSales, range]);
  const rangeExpenses = useMemo(() => sumInRange(expenses, range, expAmt), [expenses, range]);
  const rangePurchases = useMemo(() => sumInRange(purchases, range, purAmt), [purchases, range]);
  // The same sums over the previous period, for the comparison pills. Both
  // sides of a comparison use the same rows and the same rule.
- const priorSales = useMemo(() => (cmp ? sumInPeriodComparison(sales, cmp, tz, saleAmt) : null), [sales, cmp, tz]);
+ const priorSales = useMemo(() => (cmp ? sumInPeriodComparison(countableSales, cmp, tz, saleAmt) : null), [countableSales, cmp, tz]);
  const priorExpenses = useMemo(() => (cmp ? sumInPeriodComparison(expenses, cmp, tz, expAmt) : null), [expenses, cmp, tz]);
  const priorPurchases = useMemo(() => (cmp ? sumInPeriodComparison(purchases, cmp, tz, purAmt) : null), [purchases, cmp, tz]);
 
@@ -593,11 +600,13 @@ const Dashboard = () => {
  const now = new Date();
  const thisMonthName = now.toLocaleString('en-IN', { month: 'long' });
  const lastMonthName = new Date(now.getFullYear(), now.getMonth() - 1, 1).toLocaleString('en-IN', { month: 'long' });
- // Counted from the loaded products by the one rule (lib/stockLevels).
- // get_dashboard_kpis.low_stock_items counts stock < 50 for every product on
- // production today; migration 20261130_dashboard_kpis_low_stock_shared_rule
- // (dev only so far) makes it the Inventory page's "Low stock" (isLowStock,
- // out of stock not included). Either way it is only the fallback here.
+ // Counted from the loaded products by the one rule (lib/stockLevels,
+ // needsRestock on the summed per-location balances). Since 20261230
+ // get_dashboard_kpis.low_stock_items counts exactly this, so the fallback
+ // used when the products could not be read is the same figure.
+ // Running trips: the Vehicles screen's rule (ACTIVE or IN_TRANSIT), not
+ // deleted -- what get_dashboard_kpis.active_trips counts since 20261230.
+ const runningTrips = activeRoutesOf((routes || []).filter(r => !r.deleted_at)).length;
  const lowStockCount = invError ? (kpiData?.low_stock_items ?? 0) : lowStockProducts.length;
  const debtorCount = (clients || []).filter(c => (c.outstanding_balance || 0) > 0).length;
  const qtyOf = (item) => {
@@ -896,7 +905,7 @@ const Dashboard = () => {
          <OpsRow label="Low stock items" onClick={() => navigate('/inventory')}
            value={lowStockCount > 0 ? <Badge tone="warn">{lowStockCount} need attention</Badge> : <Badge tone="good">All stocked</Badge>} />
          <OpsRow label="Active trips" sub={routes?.length ? `${routes.length} routes in all` : 'no routes yet'} onClick={() => navigate('/vehicles')}
-           value={<b className="font-tight text-[16px] font-semibold tabular-nums">{kpiData ? (kpiData.active_trips ?? (routes || []).filter(r => r.status === 'ACTIVE').length) : (routes || []).filter(r => r.status === 'ACTIVE').length}</b>} />
+           value={<b className="font-tight text-[16px] font-semibold tabular-nums">{kpiData ? (kpiData.active_trips ?? runningTrips) : runningTrips}</b>} />
          {efficiencyStats.map((stat) => (
            <OpsRow key={stat.label} label={stat.label}
              meter={stat.value}
