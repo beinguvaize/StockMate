@@ -1,11 +1,12 @@
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/foundation.dart';
 import 'package:drift/drift.dart' as drift;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/sync_status_pill.dart' show connectivityProvider;
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show SupabaseClient;
 import 'package:mobile_app/main.dart' show databaseProvider;
-import 'package:mobile_app/core/utils/stock_levels.dart';
 import 'package:mobile_app/features/dashboard/presentation/dashboard_logic.dart'
     show isCountableSale;
 
@@ -20,11 +21,6 @@ class DashboardMetrics {
   final double todayExpenses;
   final double todayPurchases;
   final double currentCashBalance;
-  final double outstandingCollections;
-  final double salariesPending;
-  final int totalProducts;
-  final int activeTrips;
-  final int lowStockItems;
   final List<DayTotals> weeklySales;
 
   /// Bills rung today, so the card can say "34 bills" and derive an average.
@@ -63,11 +59,6 @@ class DashboardMetrics {
     this.todayExpenses = 0,
     this.todayPurchases = 0,
     this.currentCashBalance = 0,
-    this.outstandingCollections = 0,
-    this.salariesPending = 0,
-    this.totalProducts = 0,
-    this.activeTrips = 0,
-    this.lowStockItems = 0,
     this.weeklySales = const [],
     this.todayBillCount = 0,
     this.hourlySales = const [],
@@ -137,6 +128,7 @@ List<double> _bucketByHour(Iterable<(DateTime?, double)> rows) {
 /// plain columns are used instead, so an older schema degrades to the previous
 /// behaviour rather than to an empty dashboard.
 Future<List<Map<String, dynamic>>> _countableSales(
+  SupabaseClient client,
   String cols,
   String tenantId,
   String from, {
@@ -144,7 +136,7 @@ Future<List<Map<String, dynamic>>> _countableSales(
   String? through,
 }) async {
   Future<List<Map<String, dynamic>>> run(String select) async {
-    var q = supabase
+    var q = client
         .from('sales')
         .select(select)
         .isFilter('deleted_at', null)
@@ -168,10 +160,171 @@ Future<List<Map<String, dynamic>>> _countableSales(
   }
 }
 
+/// How many dashboard reads may be in flight at once. Each request carries
+/// ~265 ms of fixed overhead, so one after another the six reads cost ~1.6 s
+/// of pure waiting; four at a time is two rounds (~0.5 s) without sending a
+/// small database a burst.
+const int kTelemetryConcurrency = 4;
+
+/// Runs [tasks] with at most [maxConcurrent] in flight. Every task runs even
+/// when another fails; each one is expected to handle its own error.
+@visibleForTesting
+Future<void> runBounded(List<Future<void> Function()> tasks, int maxConcurrent) async {
+  var next = 0;
+  Future<void> worker() async {
+    while (next < tasks.length) {
+      final task = tasks[next++];
+      await task();
+    }
+  }
+
+  final n = maxConcurrent < tasks.length ? maxConcurrent : tasks.length;
+  await Future.wait([for (var i = 0; i < n; i++) worker()]);
+}
+
+String _ymdOf(DateTime d) =>
+    '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+/// The online dashboard figures, read in parallel (bounded).
+///
+/// One read per figure group, each with its own error handling: a read that
+/// fails leaves only its own figures at zero (as before) and is logged, it
+/// never blanks the others. The customers' outstanding total is not read here:
+/// the dashboard sums it from clientsProvider, which it already loads for the
+/// "Money owed" list. Staff wages, product counts and active trips used to be
+/// read too, but no screen shows them.
+Future<DashboardMetrics> fetchOnlineMetrics(
+  SupabaseClient client,
+  String tenantId,
+  DateTime now, {
+  int maxConcurrent = kTelemetryConcurrency,
+}) async {
+  final today = DateTime(now.year, now.month, now.day);
+  final todayStr = _ymdOf(today);
+  final tomorrowStr = _ymdOf(today.add(const Duration(days: 1)));
+
+  double salesSum = 0, expensesSum = 0, purchasesSum = 0, cashBal = 0;
+  int billCount = 0, expenseCount = 0, purchaseCount = 0;
+  bool hasDayBook = false;
+  double yesterdaySoFar = 0;
+  List<double> hourly = const [];
+  final List<DayTotals> weekly = [];
+
+  Future<void> Function() guarded(String what, Future<void> Function() read) =>
+      () async {
+        try {
+          await read();
+        } catch (e) {
+          debugPrint('[telemetry] $what failed: $e');
+        }
+      };
+
+  await runBounded([
+    guarded('today sales', () async {
+      final salesData = await _countableSales(
+          client, 'totalAmount, created_at, sold_at', tenantId, todayStr,
+          before: tomorrowStr);
+      final rows = <(DateTime?, double)>[];
+      var sum = 0.0;
+      for (var s in salesData) {
+        final amount = double.tryParse(s['totalAmount']?.toString() ?? '0') ?? 0;
+        sum += amount;
+        rows.add((DateTime.tryParse((s['sold_at'] ?? s['created_at'])?.toString() ?? ''), amount));
+      }
+      salesSum = sum;
+      billCount = salesData.length;
+      hourly = _bucketByHour(rows);
+    }),
+    // Weekly sales
+    guarded('weekly sales', () async {
+      final Map<String, double> byDate = {};
+      for (int i = 6; i >= 0; i--) {
+        byDate[_ymdOf(today.subtract(Duration(days: i)))] = 0;
+      }
+      final fromStr = _ymdOf(today.subtract(const Duration(days: 6)));
+      final rawRows = await _countableSales(
+          client, 'date, totalAmount', tenantId, fromStr,
+          through: todayStr);
+      for (final row in rawRows) {
+        final key = row['date']?.toString() ?? '';
+        if (byDate.containsKey(key)) {
+          byDate[key] = (byDate[key] ?? 0) +
+              (double.tryParse(row['totalAmount']?.toString() ?? '0') ?? 0);
+        }
+      }
+      for (int i = 6; i >= 0; i--) {
+        final d = today.subtract(Duration(days: i));
+        weekly.add(DayTotals(date: d, amount: byDate[_ymdOf(d)] ?? 0));
+      }
+    }),
+    // Yesterday, up to this same clock time -- the only fair comparison.
+    guarded('yesterday sales', () async {
+      final yStr = _ymdOf(today.subtract(const Duration(days: 1)));
+      final yRows = await _countableSales(
+          client, 'totalAmount, created_at, sold_at', tenantId, yStr,
+          before: todayStr);
+      yesterdaySoFar = _takingsUpToNow(
+        yRows.map((r) => (
+          DateTime.tryParse((r['sold_at'] ?? r['created_at'])?.toString() ?? ''),
+          double.tryParse(r['totalAmount']?.toString() ?? '0') ?? 0,
+        )),
+        now,
+      );
+    }),
+    guarded('expenses', () async {
+      final expData = await client
+          .from('expenses').select('amount').isFilter('deleted_at', null)
+          .eq('tenant_id', tenantId).gte('date', todayStr).lt('date', tomorrowStr);
+      var sum = 0.0;
+      for (var e in expData) {
+        sum += double.tryParse(e['amount']?.toString() ?? '0') ?? 0;
+      }
+      expensesSum = sum;
+      expenseCount = expData.length;
+    }),
+    guarded('purchases', () async {
+      final pchData = await client
+          .from('purchases').select('total_amount').isFilter('deleted_at', null)
+          .eq('tenant_id', tenantId).gte('date', todayStr).lt('date', tomorrowStr);
+      var sum = 0.0;
+      for (var p in pchData) {
+        sum += double.tryParse(p['total_amount']?.toString() ?? '0') ?? 0;
+      }
+      purchasesSum = sum;
+      purchaseCount = pchData.length;
+    }),
+    guarded('day book', () async {
+      final dbData = await client.from('day_book').select('closing_balance')
+          .eq('tenant_id', tenantId).eq('date', todayStr).limit(1);
+      if (dbData.isNotEmpty) {
+        hasDayBook = true;
+        cashBal = double.tryParse(dbData[0]['closing_balance']?.toString() ?? '0') ?? 0;
+      }
+    }),
+  ], maxConcurrent);
+
+  return DashboardMetrics(
+    todaySales: salesSum,
+    todayExpenses: expensesSum,
+    todayPurchases: purchasesSum,
+    currentCashBalance: cashBal,
+    weeklySales: weekly,
+    todayBillCount: billCount,
+    hourlySales: hourly,
+    yesterdayToDate: yesterdaySoFar,
+    hasDayBook: hasDayBook,
+    expenseCount: expenseCount,
+    purchaseCount: purchaseCount,
+    fromCache: false,
+  );
+}
+
 final telemetryProvider = FutureProvider<DashboardMetrics>((ref) async {
-  // Watch connectivity — re-runs automatically when online/offline changes
-  final conn = ref.watch(connectivityProvider).asData?.value;
-  final isOnline = conn != ConnectivityResult.none;
+  // Re-run when the phone goes online <-> offline, and only then. Watching the
+  // raw value re-ran every read when the first connectivity answer arrived
+  // (loading -> wifi), though "online" had not changed.
+  final isOnline = ref.watch(connectivityProvider
+      .select((v) => v.asData?.value != ConnectivityResult.none));
 
   final ctx = await ref.watch(tenantContextProvider.future);
   if (ctx == null) return DashboardMetrics();
@@ -179,169 +332,14 @@ final telemetryProvider = FutureProvider<DashboardMetrics>((ref) async {
 
   final now = DateTime.now();
   final today = DateTime(now.year, now.month, now.day);
-  final todayStr = '${today.year}-${today.month.toString().padLeft(2, '0')}-${today.day.toString().padLeft(2, '0')}';
   final tomorrow = today.add(const Duration(days: 1));
-  final tomorrowStr = '${tomorrow.year}-${tomorrow.month.toString().padLeft(2, '0')}-${tomorrow.day.toString().padLeft(2, '0')}';
 
   // ── Try Supabase (online path) ─────────────────────────────────────────────
   if (isOnline) {
     try {
-      double salesSum = 0, expensesSum = 0, purchasesSum = 0;
-      double cashBal = 0, outstandingSum = 0, salariesDebt = 0;
-      int productsCount = 0, tripsCount = 0, lowStockCount = 0;
-      int billCount = 0;
-      int expenseCount = 0, purchaseCount = 0;
-      bool hasDayBook = false;
-      double yesterdaySoFar = 0;
-      List<double> hourly = const [];
-
-      try {
-        final salesData = (await _countableSales(
-                'totalAmount, created_at, sold_at', tenantId, todayStr,
-                before: tomorrowStr))
-            .toList();
-        final rows = <(DateTime?, double)>[];
-        for (var s in salesData) {
-          final amount = double.tryParse(s['totalAmount']?.toString() ?? '0') ?? 0;
-          salesSum += amount;
-          rows.add((DateTime.tryParse((s['sold_at'] ?? s['created_at'])?.toString() ?? ''), amount));
-        }
-        billCount = salesData.length;
-        hourly = _bucketByHour(rows);
-      } catch (_) {}
-
-      try {
-        final expData = await supabase
-            .from('expenses').select('amount').isFilter('deleted_at', null)
-            .eq('tenant_id', tenantId).gte('date', todayStr).lt('date', tomorrowStr);
-        expenseCount = expData.length;
-        for (var e in expData) {
-          expensesSum += double.tryParse(e['amount']?.toString() ?? '0') ?? 0;
-        }
-      } catch (_) {}
-
-      try {
-        final pchData = await supabase
-            .from('purchases').select('total_amount').isFilter('deleted_at', null)
-            .eq('tenant_id', tenantId).gte('date', todayStr).lt('date', tomorrowStr);
-        purchaseCount = pchData.length;
-        for (var p in pchData) {
-          purchasesSum += double.tryParse(p['total_amount']?.toString() ?? '0') ?? 0;
-        }
-      } catch (_) {}
-
-      try {
-        final dbData = await supabase.from('day_book').select('closing_balance')
-            .eq('tenant_id', tenantId).eq('date', todayStr).limit(1);
-        if (dbData.isNotEmpty) {
-          hasDayBook = true;
-          cashBal = double.tryParse(dbData[0]['closing_balance']?.toString() ?? '0') ?? 0;
-        }
-      } catch (_) {}
-
-      try {
-        final cpData = await supabase.from('clients').select('outstanding_balance').isFilter('deleted_at', null).eq('tenant_id', tenantId);
-        for (var c in cpData) {
-          outstandingSum += double.tryParse(c['outstanding_balance']?.toString() ?? '0') ?? 0;
-        }
-      } catch (_) {}
-
-      try {
-        final emData = await supabase.from('employees')
-            .select('daily_rate, days_worked, amount_paid').isFilter('deleted_at', null).eq('tenant_id', tenantId);
-        for (var e in emData) {
-          final rate = double.tryParse(e['daily_rate']?.toString() ?? '500') ?? 500;
-          final days = double.tryParse(e['days_worked']?.toString() ?? '0') ?? 0;
-          final paid = double.tryParse(e['amount_paid']?.toString() ?? '0') ?? 0;
-          final earned = rate * days;
-          if (earned > paid) salariesDebt += (earned - paid);
-        }
-      } catch (_) {}
-
-      try {
-        final pData = await supabase.from('products')
-            .select('stock, lowStockThreshold').isFilter('deleted_at', null).eq('tenant_id', tenantId);
-        productsCount = pData.length;
-        for (var p in pData) {
-          // int.tryParse('42.5') is null, fell back to 0, and reported a full
-          // shelf as low stock. Stock is a REAL column. See StockLevels.
-          final st = StockLevels.parse(p['stock']);
-          final threshold = (p['lowStockThreshold'] as num?)?.toDouble();
-          if (StockLevels.needsRestock(st, threshold: threshold)) {
-            lowStockCount++;
-          }
-        }
-      } catch (_) {}
-
-      try {
-        final rtData = await supabase.from('routes').select('id')
-            .eq('tenant_id', tenantId).eq('status', 'ACTIVE');
-        tripsCount = rtData.length;
-      } catch (_) {}
-
-      // Yesterday, up to this same clock time -- the only fair comparison.
-      try {
-        final y = today.subtract(const Duration(days: 1));
-        final yStr = '${y.year}-${y.month.toString().padLeft(2, '0')}-${y.day.toString().padLeft(2, '0')}';
-        final yRows = await _countableSales(
-            'totalAmount, created_at, sold_at', tenantId, yStr,
-            before: todayStr);
-        yesterdaySoFar = _takingsUpToNow(
-          yRows.map((r) => (
-            DateTime.tryParse((r['sold_at'] ?? r['created_at'])?.toString() ?? ''),
-            double.tryParse(r['totalAmount']?.toString() ?? '0') ?? 0,
-          )),
-          now,
-        );
-      } catch (_) {}
-
-      // Weekly sales
-      final List<DayTotals> weekly = [];
-      try {
-        final Map<String, double> byDate = {};
-        for (int i = 6; i >= 0; i--) {
-          final d = today.subtract(Duration(days: i));
-          final key = '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
-          byDate[key] = 0;
-        }
-        final sevenAgo = today.subtract(const Duration(days: 6));
-        final fromStr = '${sevenAgo.year}-${sevenAgo.month.toString().padLeft(2, '0')}-${sevenAgo.day.toString().padLeft(2, '0')}';
-        final rawRows = await _countableSales('date, totalAmount', tenantId, fromStr,
-            through: todayStr);
-        for (final row in rawRows) {
-          final key = row['date']?.toString() ?? '';
-          if (byDate.containsKey(key)) {
-            byDate[key] = (byDate[key] ?? 0) +
-                (double.tryParse(row['totalAmount']?.toString() ?? '0') ?? 0);
-          }
-        }
-        for (int i = 6; i >= 0; i--) {
-          final d = today.subtract(Duration(days: i));
-          final key = '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
-          weekly.add(DayTotals(date: d, amount: byDate[key] ?? 0));
-        }
-      } catch (_) {}
-
-      return DashboardMetrics(
-        todaySales: salesSum,
-        todayExpenses: expensesSum,
-        todayPurchases: purchasesSum,
-        currentCashBalance: cashBal,
-        outstandingCollections: outstandingSum,
-        salariesPending: salariesDebt,
-        totalProducts: productsCount,
-        activeTrips: tripsCount,
-        lowStockItems: lowStockCount,
-        weeklySales: weekly,
-        todayBillCount: billCount,
-        hourlySales: hourly,
-        yesterdayToDate: yesterdaySoFar,
-        hasDayBook: hasDayBook,
-        expenseCount: expenseCount,
-        purchaseCount: purchaseCount,
-        fromCache: false,
-      );
-    } catch (_) {
+      return await fetchOnlineMetrics(supabase, tenantId, now);
+    } catch (e) {
+      debugPrint('[telemetry] online read failed, using local DB: $e');
       // Fall through to local DB
     }
   }
@@ -373,18 +371,6 @@ final telemetryProvider = FutureProvider<DashboardMetrics>((ref) async {
               t.date.isSmallerThanValue(tomorrow)))
         .get();
     final expensesSum = todayExpRows.fold(0.0, (s, r) => s + r.amount);
-
-    // Products count from local DB
-    final allProducts = await (db.select(db.products)
-          ..where((t) => t.tenantId.equals(tenantId)))
-        .get();
-    final productsCount = allProducts.length;
-
-    // Outstanding from local clients
-    final allClients = await (db.select(db.clients)
-          ..where((t) => t.tenantId.equals(tenantId)))
-        .get();
-    final outstandingSum = allClients.fold(0.0, (s, c) => s + c.outstandingBalance);
 
     final yesterday = today.subtract(const Duration(days: 1));
     final yesterdayRows = await (db.select(db.sales)
@@ -427,8 +413,6 @@ final telemetryProvider = FutureProvider<DashboardMetrics>((ref) async {
     return DashboardMetrics(
       todaySales: salesSum,
       todayExpenses: expensesSum,
-      totalProducts: productsCount,
-      outstandingCollections: outstandingSum,
       weeklySales: weekly,
       todayBillCount: todaySalesRows.length,
       hourlySales: hourly,

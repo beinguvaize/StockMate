@@ -35,9 +35,13 @@ final topSellingQtyProvider = FutureProvider<Map<String, double>>((ref) async {
 // are laid over the top from the outbox, tagged pending / refused, so the
 // cashier never sees a sale "disappear" between ringing it and syncing it.
 final recentSalesProvider = FutureProvider<List<Sale>>((ref) async {
-  // Re-run when a queued sale is added, lands or is refused.
-  ref.watch(unsyncedSaleCountProvider.select((v) => v.valueOrNull));
-  ref.watch(refusedJobCountProvider.select((v) => v.valueOrNull));
+  // Re-run when a queued sale is added, lands or is refused. "Not counted
+  // yet" reads as 0: the count streams answer a moment after this starts, and
+  // treating that first 0 as a change re-sent the 500-row read (and every
+  // period total that follows it) on each open. The outbox is read below
+  // anyway, so the first answer carries nothing new unless it is non-zero.
+  ref.watch(unsyncedSaleCountProvider.select((v) => v.valueOrNull ?? 0));
+  ref.watch(refusedJobCountProvider.select((v) => v.valueOrNull ?? 0));
   final ctx = await ref.watch(tenantContextProvider.future);
   if (ctx == null) return [];
   final db = ref.read(databaseProvider);
@@ -112,10 +116,12 @@ typedef SalesHistoryQuery = ({String? from, String? to, int limit});
 final salesHistoryProvider =
     FutureProvider.family<List<Sale>, SalesHistoryQuery>((ref, q) async {
   // Follow every existing invalidation of the recent list (realtime, add sale,
-  // collect, void) and the outbox, so this screen never goes stale.
-  ref.watch(recentSalesProvider);
-  ref.watch(unsyncedSaleCountProvider.select((v) => v.valueOrNull));
-  ref.watch(refusedJobCountProvider.select((v) => v.valueOrNull));
+  // collect, void) and the outbox, so this screen never goes stale. `.future`
+  // fires once per reload of the recent list; watching its value also fired
+  // when that load FINISHED, which sent this read a second time.
+  ref.watch(recentSalesProvider.future).ignore();
+  ref.watch(unsyncedSaleCountProvider.select((v) => v.valueOrNull ?? 0));
+  ref.watch(refusedJobCountProvider.select((v) => v.valueOrNull ?? 0));
   final ctx = await ref.watch(tenantContextProvider.future);
   if (ctx == null) return [];
   final db = ref.read(databaseProvider);
@@ -213,7 +219,9 @@ final salesHistoryProvider =
 final salesPeriodSummaryProvider =
     FutureProvider.family<Map<String, dynamic>?, ({String? from, String? to})>(
         (ref, q) async {
-  ref.watch(recentSalesProvider);
+  // Once per reload of the recent list (see salesHistoryProvider): watching
+  // its value called sales_period_summary again when that load finished.
+  ref.watch(recentSalesProvider.future).ignore();
   final ctx = await ref.watch(tenantContextProvider.future);
   if (ctx == null) return null;
   try {

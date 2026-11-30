@@ -4,7 +4,7 @@
 // periodically re-reads every list in full. That used to happen every 60 s,
 // foreground or not, and one phone left open overnight was enough to stall the
 // smallest database. The pacing now:
-//   realtime connected: every ~5 min      realtime down: every ~60 s
+//   realtime connected: every ~10 min     realtime down: every ~60 s
 //   both jittered ±20 % so phones do not refresh in step
 //   no rounds while the app is not in the foreground
 //   coming back: one refresh, skipped when away for under 30 s
@@ -37,7 +37,7 @@ class BackstopPacer {
   })  : _random = random ?? Random(),
         _now = now ?? DateTime.now;
 
-  static const Duration healthyInterval = Duration(minutes: 5);
+  static const Duration healthyInterval = Duration(minutes: 10);
   static const Duration downInterval = Duration(seconds: 60);
   static const double jitter = 0.2;
 
@@ -80,7 +80,7 @@ class BackstopPacer {
   }
 
   /// The realtime channel's state changed.
-  ///  - first connect: nothing was missed; the next round moves out to ~5 min.
+  ///  - first connect: nothing was missed; the next round moves out to ~10 min.
   ///  - reconnect after a drop: events in the gap may be lost, so one
   ///    catch-up round now (unless one ran in the last 30 s).
   ///  - drop: the next round is brought forward to ~60 s, never pushed back.
