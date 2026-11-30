@@ -9,7 +9,8 @@ import {
  ResponsiveContainer 
 } from 'recharts';
 import { useTenant } from '../context/TenantContext';
-import { parseLocalDate } from '../lib/utils';
+import { todayISOInAppTZ } from '../lib/utils';
+import { last14Days } from '../lib/dashboardCharts';
 import { Card, CardHeader } from './ui/card';
 
 /**
@@ -21,51 +22,12 @@ import { Card, CardHeader } from './ui/card';
  * own useSales AND usePeople -- eight more requests on every Dashboard open,
  * the second reading staff only for a helper nothing called.
  */
-const DailyRevenueTrendChart = ({ sales = [], playing = false, className = '', style }) => {
+const DailyRevenueTrendChart = ({ sales = [], today = null, playing = false, className = '', style }) => {
  const { businessProfile } = useTenant();
  const currency = businessProfile?.currencySymbol || '₹';
 
- const data = useMemo(() => {
- const result = [];
- const now = new Date();
- 
- // Generate list for the last 14 days
- for (let i = 13; i >= 0; i--) {
- const d = new Date(now);
- d.setDate(now.getDate() - i);
- 
- // Format date for label (Mar 1, Mar 2...)
- const label = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric'});
- 
- // Get ISO date string (YYYY-MM-DD) for matching (though not used in new filter logic)
- const isoString = d.toISOString().split('T')[0];
- 
- // Group sales for this specific date
- const daySales = (sales || []).filter(o => {
- const oDate = parseLocalDate(o.date);
- return oDate.getFullYear() === d.getFullYear() &&
- oDate.getMonth() === d.getMonth() &&
- oDate.getDate() === d.getDate();
-});
-
-  const cash = daySales
-  .filter(o => o.paymentMethod?.toUpperCase() === 'CASH')
-  .reduce((sum, o) => sum + (o.totalAmount || 0), 0);
- 
-  const credit = daySales // Corrected from dayOrders to daySales
-  .filter(o => o.paymentMethod?.toUpperCase() === 'CREDIT')
-  .reduce((sum, o) => sum + (o.totalAmount || 0), 0);
- 
- result.push({
- date: label,
- cash,
- credit,
- total: cash + credit
-});
-}
- 
- return result;
-}, [sales]);
+ // Countable sales on the shop's business day, as the tiles (lib/dashboardCharts).
+ const data = useMemo(() => last14Days(sales, today || todayISOInAppTZ()), [sales, today]);
 
  const hasData = useMemo(() => {
  return data.some(d => d.total > 0);

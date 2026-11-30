@@ -41,6 +41,18 @@ for (let n = 0; n < 75; n++) {
     });
   }
 }
+// Bills that must NOT be summed (voided, cancelled) and one that must land on
+// today although its text says yesterday: 2026-11-28T19:00Z is 00:30 on the
+// 29th in India. Charts and tiles must agree on all three.
+sales.push(
+  { ...sales[0], id: 'SAL-VOID', totalAmount: '500', paidAmount: '500', paymentMethod: 'CASH', paymentStatus: 'PAID', shopId: null, customerName: null, invoice_id: null, voided_at: ts(0, 4) },
+  { ...sales[0], id: 'SAL-CANC', totalAmount: '700', paidAmount: '700', paymentMethod: 'CASH', paymentStatus: 'PAID', shopId: null, customerName: null, invoice_id: null, status: 'CANCELLED' },
+  { ...sales[0], id: 'SAL-ZONED', date: '2026-11-28T19:00:00.000Z', created_at: '2026-11-28T19:00:00.000Z', updated_at: '2026-11-28T19:00:00.000Z',
+    totalAmount: '90', paidAmount: '90', paymentMethod: 'CASH', paymentStatus: 'PAID', shopId: null, customerName: null, invoice_id: null },
+);
+// Today's countable bills: SAL-0-0 100 (credit), SAL-0-1 113, SAL-0-2 126,
+// SAL-ZONED 90 = 429. The fixed server (20261230) returns exactly this.
+const TODAY_SALES = 429;
 const clients = [1, 2, 3, 4, 5].map((i) => ({
   id: `C${i}`, tenant_id: T, name: `Client ${i}`, outstanding_balance: String(i * 1250), deleted_at: null, updated_at: ts(10),
 }));
@@ -80,7 +92,7 @@ const pg = fakePostgrest({
 }, {
   rpc: {
     get_dashboard_kpis: () => ({
-      today_sales: 1233, today_expenses: 40, today_purchases: 800, outstanding_collections: 18750,
+      today_sales: TODAY_SALES, today_expenses: 40, today_purchases: 800, outstanding_collections: 18750,
       total_products: 8, low_stock_items: 2, active_trips: 1,
     }),
     get_pl_ranged: (b) => ([{ revenue_net: 1000, cogs: 600, gross_profit: b.p_from === b.p_to ? 401 : 4021, net_profit: 300, expenses: 40 }]),
@@ -177,6 +189,21 @@ describe('Dashboard on open', () => {
     expect(text).toContain('Client 5');
     expect(text).toContain('[BarChart');
     expect(text).toMatchSnapshot('every figure on the Dashboard');
+
+    // A tile and a chart for the same day agree: the Sales tile (server
+    // figure), the last day of "Money in and out" and of the 14-day chart.
+    const chart = (name) => [...text.matchAll(new RegExp(`\\[${name} (\\[.*?\\])\\]`, 'g'))].map((m) => JSON.parse(m[1]));
+    expect(text).toContain(`Sales today₹${TODAY_SALES.toLocaleString('en-IN')}`);
+    expect(chart('LineChart')[0].at(-1).income).toBe(TODAY_SALES);
+    const fourteen = chart('BarChart').find((rows) => rows[0] && 'cash' in rows[0]);
+    expect(fourteen.at(-1).total).toBe(TODAY_SALES);
+    const week = chart('BarChart').find((rows) => rows[0] && 'prev' in rows[0]);
+    expect(week.find((r) => r.name === 'Sun').value).toBe(TODAY_SALES);   // 29 Nov 2026 is a Sunday
+    const month = chart('AreaChart')[0];
+    expect(month.find((r) => r.date === '29').thisMonth).toBe(TODAY_SALES);
+    // The voided and cancelled bills are still listed, marked, never summed.
+    expect(text).toContain('Sale to Walk-in · voided');
+    expect(text).toContain('Sale to Walk-in · cancelled');
 
     const reqs = pg.requests.map(describeRequest);
     // eslint-disable-next-line no-console
