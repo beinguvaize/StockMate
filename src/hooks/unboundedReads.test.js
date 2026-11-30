@@ -41,10 +41,6 @@ const MUST_PAGE = [
   ['useInventory.js', 'product_categories'],
   ['useInventory.js', 'inventory_balances'],
   ['useInventory.js', 'inventory_locations'],
-  ['useSales.js', 'sales'],
-  ['useSales.js', 'clients'],
-  ['useSales.js', 'invoices'],
-  ['useSales.js', 'sales_returns'],
   ['usePeople.js', 'clients'],
   ['usePeople.js', 'suppliers'],
   ['usePeople.js', 'employees'],
@@ -93,6 +89,14 @@ describe('whole-table reads are paged', () => {
         + `the thunk: fetchAllPages(() => supabase.from('${table}')…, { label: '${table}' }).`
       ).toBe(true);
     }
+  });
+
+  // useSales' full read moved to lib/salesStore.js, where each table's query
+  // is a named thunk handed to readCacheThenRevalidate. Same rule: paged.
+  it.each(['sales', 'clients', 'invoices', 'sales_returns'])('salesStore pages %s', (table) => {
+    const src = readFileSync(join(HOOKS_DIR, '..', 'lib', 'salesStore.js'), 'utf8');
+    expect(src).toMatch(new RegExp(`readCacheThenRevalidate\\('${table}', fullQueries\\.${table},`));
+    expect(src).toMatch(new RegExp(`\\n\\s*${table}: \\(\\) => fetchAllPages\\(\\(\\) => client\\.from\\('${table}'\\)`));
   });
 
   it('no listed hook has gone missing', () => {

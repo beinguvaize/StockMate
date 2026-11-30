@@ -3,7 +3,8 @@ import { supabase, restInsert, restUpdate } from '../lib/supabase';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { normalizeNumericRows } from '../lib/numeric';
 import useRefetchOnFocus from './useRefetchOnFocus';
-import { queueFirst, queueAfterTransportFailure, upsertCachedRow, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
+import { queueFirst, queueAfterTransportFailure, upsertCachedRow, upsertCachedRows, removeCachedRows, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
+import { readBackInto, byDateDesc } from '../lib/recordMerge';
 import { caseName } from '../lib/shopTextStyle';
 
 const EXPENSE_NUMERIC       = ['amount'];
@@ -93,6 +94,17 @@ export const useFinance = (tenantId) => {
 
   useRefetchOnFocus(fetchFinanceData);
 
+  // After this hook's own expense save: the one row, not the five tables
+  // fetchFinanceData reads (expenses, day book, payments, purchases, supplier
+  // payments + templates + settings). An expense write touches no other list
+  // here. Falls back to the full read if the read-back fails.
+  const reloadExpense = (id) => readBackInto({
+    client: supabase, table: 'expenses', tenantId, ids: [id],
+    setRows: setExpenses, prepare: (rows) => normalizeNumericRows(rows, EXPENSE_NUMERIC),
+    compare: byDateDesc, cache: { put: upsertCachedRows, remove: removeCachedRows },
+    onFail: fetchFinanceData,
+  });
+
   // Map form fields → DB columns
   const toDbRow = (expense) => ({
     category: expense.category ?? null,
@@ -127,7 +139,7 @@ export const useFinance = (tenantId) => {
       }
     }
     const { error } = await restInsert('expenses', row);
-    if (!error) { await fetchFinanceData(); return { error: null }; }
+    if (!error) { await reloadExpense(id); return { error: null }; }
     if (isOfflineError(error) && await queueAfterTransportFailure({ table: 'expenses', type: 'insert', payload: row }, 'addExpense')) {
       await upsertCachedRow('expenses', row);
       setExpenses(prev => normalizeNumericRows([row, ...prev], EXPENSE_NUMERIC));
@@ -149,7 +161,7 @@ export const useFinance = (tenantId) => {
       }
     }
     const { error } = await restUpdate('expenses', toDbRow(data), { id, tenant_id: tenantId });
-    if (!error) await fetchFinanceData();
+    if (!error) await reloadExpense(id);
     return { error };
   };
 
@@ -163,7 +175,7 @@ export const useFinance = (tenantId) => {
       }
     }
     const { error } = await restUpdate('expenses', { deleted_at: new Date().toISOString() }, { id, tenant_id: tenantId });
-    if (!error) await fetchFinanceData();
+    if (!error) await reloadExpense(id);
     return { error };
   };
 

@@ -22,7 +22,8 @@ import {
   getSyncing,
   AUTO_SYNC_INTERVAL_MS,
 } from '../lib/offline/syncEngine.js';
-import { probeConnectivity } from '../lib/supabase.js';
+import { probeConnectivity, CONNECTIVITY_CHECK_EVENT } from '../lib/supabase.js';
+import { createConnectivityMonitor } from '../lib/connectivityMonitor.js';
 import { pendingCount as outboxPendingCount, outboxSummary } from '../lib/offline/outbox.js';
 import { persistStorage } from '../lib/offline/db.js';
 import { isElectron } from '../lib/offline/hookAdapter.js';
@@ -95,45 +96,18 @@ export function OfflineProvider({ children }) {
   // online/offline events as triggers and confirm with a real reachability
   // probe. Require two consecutive probe failures before showing offline so
   // a single hiccup doesn't flip the badge; recover immediately on success.
+  //
+  // WHEN to probe lives in lib/connectivityMonitor.js: on focus, on network
+  // events, after a failed request, every 30 s while offline, every 5 min
+  // while in use, never while the tab is hidden. It was every 25 s, always.
   useEffect(() => {
-    let cancelled = false;
-    let fails = 0;
-    let inflight = false;
-
-    const check = async () => {
-      if (inflight) return;
-      inflight = true;
-      try {
-        const reachable = await probeConnectivity();
-        if (cancelled) return;
-        if (reachable) {
-          fails = 0;
-          setOnline(true);
-        } else {
-          fails += 1;
-          if (fails >= 2) setOnline(false);
-        }
-      } catch (_) {
-        /* probe never throws, but guard anyway */
-      } finally {
-        inflight = false;
-      }
-    };
-
-    check();
-    const onVis = () => { if (document.visibilityState === 'visible') check(); };
-    window.addEventListener('online', check);
-    window.addEventListener('offline', check);
-    document.addEventListener('visibilitychange', onVis);
-    const iv = setInterval(check, 25000);
-
-    return () => {
-      cancelled = true;
-      clearInterval(iv);
-      window.removeEventListener('online', check);
-      window.removeEventListener('offline', check);
-      document.removeEventListener('visibilitychange', onVis);
-    };
+    const monitor = createConnectivityMonitor({
+      probe: () => probeConnectivity(),
+      onChange: (isOnline) => setOnline(isOnline),
+      checkEvent: CONNECTIVITY_CHECK_EVENT,
+    });
+    monitor.start();
+    return () => monitor.stop();
   }, []);
 
   // ── Refresh pending count helper ──
