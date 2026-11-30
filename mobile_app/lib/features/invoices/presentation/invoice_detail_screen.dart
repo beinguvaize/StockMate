@@ -2,6 +2,9 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/sync/bill_guard.dart';
+import 'package:mobile_app/core/sync/bill_sender.dart';
+import 'package:mobile_app/core/sync/sync_strings.dart';
+import 'package:mobile_app/core/sync/sync_ui.dart' show waitingBillIdsProvider, minuteTickProvider, minutesUntil;
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
@@ -225,6 +228,18 @@ class InvoiceDetailScreen extends ConsumerWidget {
 
     final canReturn = invoice.items != null && invoice.items!.isNotEmpty;
 
+    // Waiting on this phone (send_bills_mode, sync-11): marked, Print and
+    // Share closed until it is on the server, with Send now. When the send
+    // lands the id leaves the set and this screen is back to normal.
+    final saleKey = invoice.saleId ?? invoice.id;
+    final waiting =
+        (ref.watch(waitingBillIdsProvider).valueOrNull ?? const <String>{})
+            .contains(saleKey);
+    final sendAt = waiting ? ref.watch(billSenderProvider).nextSendAt : null;
+    final now = waiting
+        ? (ref.watch(minuteTickProvider).valueOrNull ?? DateTime.now())
+        : DateTime.now();
+
     return Scaffold(
       backgroundColor: Bl.white,
       body: SafeArea(
@@ -232,20 +247,27 @@ class InvoiceDetailScreen extends ConsumerWidget {
           children: [
             BlBackHeader(
               title: invoice.displayNumber,
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  BlRoundButton(_shareIcon,
-                      label: isInv ? 'Share invoice' : 'Share receipt',
-                      onTap: () => isInv
-                          ? _share(context, profile)
-                          : _sharePosReceipt(context, profile)),
-                  BlRoundButton(_printIcon,
-                      label: isInv ? 'Print invoice' : 'Print receipt',
-                      onTap: () => isInv
-                          ? _print(context, profile)
-                          : _printPosReceipt(context, profile)),
-                ],
+              trailing: Opacity(
+                opacity: waiting ? 0.35 : 1,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    BlRoundButton(_shareIcon,
+                        label: isInv ? 'Share invoice' : 'Share receipt',
+                        onTap: waiting
+                            ? null
+                            : () => isInv
+                                ? _share(context, profile)
+                                : _sharePosReceipt(context, profile)),
+                    BlRoundButton(_printIcon,
+                        label: isInv ? 'Print invoice' : 'Print receipt',
+                        onTap: waiting
+                            ? null
+                            : () => isInv
+                                ? _print(context, profile)
+                                : _printPosReceipt(context, profile)),
+                  ],
+                ),
               ),
             ),
             Expanded(
@@ -270,6 +292,22 @@ class InvoiceDetailScreen extends ConsumerWidget {
                                     style: Bl.inter(13, w: FontWeight.w500)),
                               ),
                               const SizedBox(width: 8),
+                              if (waiting) ...[
+                                Container(
+                                  key: const Key('bill-not-sent-yet'),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 2),
+                                  decoration: BoxDecoration(
+                                      color: const Color(0xFFFFF1C9),
+                                      borderRadius: BorderRadius.circular(999)),
+                                  child: Text(SyncStrings.notSentYet,
+                                      style: Bl.tight(11,
+                                          w: FontWeight.w600,
+                                          ls: 0,
+                                          c: const Color(0xFF8A5A00))),
+                                ),
+                                const SizedBox(width: 8),
+                              ],
                               Container(
                                 padding: const EdgeInsets.symmetric(
                                     horizontal: 8, vertical: 2),
@@ -317,6 +355,11 @@ class InvoiceDetailScreen extends ConsumerWidget {
                         ],
                       ),
                     ),
+                    if (waiting)
+                      _WaitingBlock(
+                        minutes: sendAt == null ? null : minutesUntil(sendAt, now),
+                        onSend: () => ensureBillOnServer(context, saleKey),
+                      ),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
                       child: Row(
@@ -470,7 +513,9 @@ class InvoiceDetailScreen extends ConsumerWidget {
                             ? (irnStatus == 'FAILED' ? 'Retry' : 'Generate')
                             : null,
                       ),
-                    if (isSale && !hasLinked)
+                    if (isSale && !hasLinked && waiting)
+                      _linkRow('GST invoice', SyncStrings.gstAfterSend),
+                    if (isSale && !hasLinked && !waiting)
                       _linkRow('GST invoice',
                           'Issue a tax invoice for this sale',
                           onTap: () => _convertToInvoice(context, ref)),
@@ -486,7 +531,33 @@ class InvoiceDetailScreen extends ConsumerWidget {
                 ),
               ),
             ),
-            if (canReturn || !isPaid)
+            if (waiting)
+              Padding(
+                key: const Key('bill-waiting-dock'),
+                padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Opacity(
+                      opacity: 0.45,
+                      child: Row(children: [
+                        Expanded(
+                            child: BlButton(SyncStrings.print,
+                                kind: BlButtonKind.soft)),
+                        const SizedBox(width: 8),
+                        Expanded(
+                            child: BlButton(SyncStrings.share,
+                                kind: BlButtonKind.soft)),
+                      ]),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(SyncStrings.printShareLater,
+                        textAlign: TextAlign.center,
+                        style: Bl.inter(12, c: const Color(0xFF7A8088))),
+                  ],
+                ),
+              )
+            else if (canReturn || !isPaid)
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
                 child: Row(
@@ -2092,4 +2163,71 @@ String _qtyText(Object? q) {
   final v = q is num ? q.toDouble() : double.tryParse('$q');
   if (v == null) return '$q';
   return v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toString();
+}
+
+
+/// "Saved on this phone · Sends in M min" with Send now (sync-11).
+class _WaitingBlock extends StatefulWidget {
+  const _WaitingBlock({required this.minutes, required this.onSend});
+  final int? minutes;
+  final Future<bool> Function() onSend;
+
+  @override
+  State<_WaitingBlock> createState() => _WaitingBlockState();
+}
+
+class _WaitingBlockState extends State<_WaitingBlock> {
+  bool _sending = false;
+
+  static const _clock = '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>';
+
+  Future<void> _send() async {
+    setState(() => _sending = true);
+    try {
+      await widget.onSend();
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Container(
+        key: const Key('bill-waiting-block'),
+        margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+            color: const Color(0xFFFFF1C9), borderRadius: BorderRadius.circular(14)),
+        child: Row(children: [
+          const BlIcon(_clock, size: 16, color: Color(0xFF6B4E00)),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(SyncStrings.savedOnPhone,
+                  style: Bl.tight(13.5, w: FontWeight.w600, c: const Color(0xFF111418))),
+              Text(SyncStrings.sendsInSentence(widget.minutes),
+                  style: Bl.inter(12.5, c: const Color(0xFF6B4E00), h: 1.4)),
+            ]),
+          ),
+          const SizedBox(width: 10),
+          BlTap(
+            label: SyncStrings.sendNow,
+            onTap: _sending ? null : _send,
+            child: Container(
+              key: const Key('bill-send-now'),
+              height: 34,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                  color: const Color(0xFFE8890C), borderRadius: BorderRadius.circular(999)),
+              child: _sending
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  : Text(SyncStrings.sendNow,
+                      style: Bl.tight(13, w: FontWeight.w600, ls: 0, c: Colors.white)),
+            ),
+          ),
+        ]),
+      );
 }
