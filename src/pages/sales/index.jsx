@@ -29,6 +29,7 @@ import { readHandoff, saleIsConversion, markFailedWords } from '../../lib/conver
 import { classifyWriteFailure } from '../../lib/writeOutcome';
 import { useEstimates } from '../../hooks/useEstimates';
 import { useOrders } from '../../hooks/useOrders';
+import { markUnsaved } from '../../lib/unsavedWork';
 
 const SalesPage = () => {
   // Maximize window to full-screen in Electron (POS kiosk mode).
@@ -226,6 +227,9 @@ const SalesPage = () => {
   const [activeTab, setActiveTab] = useState('pos'); // 'tables' | 'pos' | 'history' | 'returns'
   // The builder's full-page checkout is open (the tabs step aside for it).
   const [checkoutOpen, setCheckoutOpen] = useState(false);
+  // The payment step is open: no update reload under it (lib/swUpdate.js).
+  useEffect(() => { markUnsaved('pos-checkout', checkoutOpen); }, [checkoutOpen]);
+  useEffect(() => () => markUnsaved('pos-checkout', false), []);
   const [printingSale, setPrintingSale] = useState(null);
   const [returnSale, setReturnSale] = useState(null);
   const [returnLoading, setReturnLoading] = useState(false);

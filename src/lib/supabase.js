@@ -92,6 +92,9 @@ const timedFetch = (input, init = {}) => requestShare.fetch(input, init);
 /** An explicit Refresh: the next reads go to the server, never join one in flight. */
 export const invalidateRequestShare = () => requestShare.invalidate();
 
+/** Saves sent and not yet answered (the update reload waits for these). */
+export const writesInFlight = () => requestShare.writesInFlight;
+
 export const supabase = isSupabaseConfigured
   ? createClient(url, key, {
       auth: {

@@ -61,6 +61,7 @@ export function isRead(input, init) {
 export function createRequestShare({ fetchImpl } = {}) {
   let pending = new Map();
   let joined = 0;
+  let writing = 0;
 
   const invalidate = () => { pending = new Map(); };
 
@@ -68,7 +69,8 @@ export function createRequestShare({ fetchImpl } = {}) {
     const method = methodOf(input, init);
     if (!isRead(input, init)) {
       invalidate();
-      return Promise.resolve(fetchImpl(input, init)).finally(invalidate);
+      writing += 1;
+      return Promise.resolve(fetchImpl(input, init)).finally(() => { writing -= 1; invalidate(); });
     }
     if (method !== 'GET' || init.signal) return fetchImpl(input, init);
     const key = requestKey(input, init);
@@ -88,5 +90,7 @@ export function createRequestShare({ fetchImpl } = {}) {
     invalidate,
     get pendingCount() { return pending.size; },
     get joinedCount() { return joined; },
+    /** Writes sent and not yet answered: a save in progress. */
+    get writesInFlight() { return writing; },
   };
 }

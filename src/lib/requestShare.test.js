@@ -94,3 +94,16 @@ describe('request share', () => {
     expect(isRead(`${U}/sales`, {})).toBe(true);
   });
 });
+
+describe('writes in flight', () => {
+  it('counts a save from send to answer', async () => {
+    const w = wire();
+    const s = createRequestShare({ fetchImpl: w.fetchImpl });
+    const save = s.fetch(`${U}/rpc/process_sale`, { method: 'POST' });
+    s.fetch(`${U}/clients`, {});
+    expect(s.writesInFlight).toBe(1);
+    w.calls[0].resolve(null);
+    await save;
+    expect(s.writesInFlight).toBe(0);
+  });
+});
