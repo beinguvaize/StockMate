@@ -9,6 +9,16 @@
  *   const { container, cleanup } = installMiniDom();
  */
 
+// react-dom reads `navigator` while its module loads, before any test code
+// runs. Node 21+ has a global one; Node 20 (the build machine) does not. This
+// module is imported before react-dom, so the stand-in is in place in time.
+if (typeof globalThis.navigator === 'undefined') {
+  Object.defineProperty(globalThis, 'navigator', {
+    value: { userAgent: 'node', platform: 'node', onLine: true, language: 'en' },
+    configurable: true, writable: true,
+  });
+}
+
 class Node {
   constructor(nodeType, nodeName, doc) {
     this.nodeType = nodeType;
