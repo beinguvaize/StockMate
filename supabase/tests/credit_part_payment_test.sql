@@ -27,6 +27,12 @@
 --      credit sale with a paid part is left as it was
 --   i  credit limit still sees what the bill adds
 --   j  restore guard: with app.restoring on, nothing re-derives
+--   k  one payment over six bills: each bill written once
+--   l  edit / delete a receipt after its bill was voided (real functions):
+--      the voided bill keeps VOIDED and takes no money
+--   m  edit_sale on a part-paid credit bill: new total, then a new client
+--   n  unvoid_sale on a part-paid credit bill: no free money
+--   o  sales return against a part-paid credit bill, then its reversal
 --
 -- GL: each payment row posts one account_transactions row (PAYMENT) and one
 -- PAYMENT journal Dr 1000 / Cr 1100; the replay's shuffling posts no cash-book
@@ -134,6 +140,7 @@ DECLARE
   u    uuid := gen_random_uuid();
   k    text;           -- id prefix for this run
   cA text; cB text; cC text; cD text; cE text; cF text; cG text; cH text; cI text; cJ text; cK text;
+  cL text; cM text; cM2 text; cN text; cO text;
   r    jsonb;
   j1   uuid; j2 uuid;
   n    int; n2 int;
@@ -151,9 +158,10 @@ BEGIN
   VALUES (k || 'CASH', t, 'Cash', 'CASH', 0, true);
   cA := k || 'CA'; cB := k || 'CB'; cC := k || 'CC'; cD := k || 'CD'; cE := k || 'CE'; cF := k || 'CF';
   cG := k || 'CG'; cH := k || 'CH'; cI := k || 'CI'; cJ := k || 'CJ'; cK := k || 'CK';
+  cL := k || 'CL'; cM := k || 'CM'; cM2 := k || 'CM2'; cN := k || 'CN'; cO := k || 'CO';
   INSERT INTO public.clients (id, tenant_id, name, credit_limit)
   SELECT x, t, 'pp client ' || right(x, 2), CASE WHEN x = cI THEN 500 ELSE 0 END
-    FROM unnest(ARRAY[cA, cB, cC, cD, cE, cF, cG, cH, cI, cJ, cK]) AS x;
+    FROM unnest(ARRAY[cA, cB, cC, cD, cE, cF, cG, cH, cI, cJ, cK, cL, cM, cM2, cN, cO]) AS x;
 
   CREATE TRIGGER zz_pp_count_sales AFTER INSERT OR UPDATE ON public.sales
     FOR EACH ROW EXECUTE FUNCTION pg_temp.pp_count();
@@ -325,6 +333,58 @@ BEGIN
   PERFORM pg_temp.eq('k client re-sums', n, 1);
   PERFORM pg_temp.client(cK, 0, 210, 1, 210);
   ok := ok || 'k: 6 bills (10..60) settled by one 210 payment: 6 bill writes, 1 re-sum, owes 0'::text;
+
+  -- l. edit / delete a receipt after its bill was voided, through the real
+  --    functions: the voided bill keeps VOIDED and takes no money
+  PERFORM pg_temp.sell(k || 'V1', cL, 100, 'CREDIT', 30, '2026-11-01');
+  PERFORM pg_temp.sell(k || 'V2', cL, 50, 'CREDIT', NULL, '2026-11-02');
+  PERFORM public.void_sale(k || 'V1', 'pp test', u);
+  PERFORM public.edit_client_payment(t, 'CP-' || k || 'V1', 40, NULL, NULL, NULL);
+  PERFORM pg_temp.bill(k || 'V1', 30, 'VOIDED');
+  PERFORM pg_temp.bill(k || 'V2', 40, 'PARTIAL');
+  PERFORM pg_temp.client(cL, 10, 40, 1, 40);
+  PERFORM public.delete_client_payment(t, 'CP-' || k || 'V1');
+  PERFORM pg_temp.bill(k || 'V1', 30, 'VOIDED');
+  PERFORM pg_temp.bill(k || 'V2', 0, 'UNPAID');
+  PERFORM pg_temp.client(cL, 50, 0, 0, 0);
+  ok := ok || 'l: void 100 (30 paid), edit receipt 30 -> 40: voided bill stays VOIDED, the 50 bill gets 40 (owes 10); delete -> 50 UNPAID (owes 50)'::text;
+
+  -- m. edit_sale on a part-paid credit bill: change the total, then the client
+  PERFORM pg_temp.sell(k || 'L1', cM, 200, 'CREDIT', 50, '2026-11-01');
+  PERFORM pg_temp.sell(k || 'L2', cM, 100, 'CREDIT', NULL, '2026-11-02');
+  PERFORM public.edit_sale(p_id => k || 'L1', p_items => '[]'::jsonb, p_total_amount => 150, p_payment_method => 'CREDIT',
+    p_payment_status => 'PARTIAL', p_paid_amount => 50, p_date => '2026-11-01', p_shop_id => cM, p_user_id => u, p_tenant_id => t);
+  PERFORM pg_temp.bill(k || 'L1', 50, 'PARTIAL');
+  PERFORM pg_temp.client(cM, 200, 50, 1, 50);
+  PERFORM public.edit_sale(p_id => k || 'L1', p_items => '[]'::jsonb, p_total_amount => 150, p_payment_method => 'CREDIT',
+    p_payment_status => 'PARTIAL', p_paid_amount => 50, p_date => '2026-11-01', p_shop_id => cM2, p_user_id => u, p_tenant_id => t);
+  PERFORM pg_temp.bill(k || 'L1', 0, 'UNPAID');
+  PERFORM pg_temp.bill(k || 'L2', 50, 'PARTIAL');
+  PERFORM pg_temp.client(cM, 50, 50, 1, 50);
+  PERFORM pg_temp.client(cM2, 150, 0, 0, 0);
+  ok := ok || 'm: edit_sale 200 (50 paid) -> 150: 50 PARTIAL, owes 200; moved to another client: the 50 stays with the payer (on its 100 bill, owes 50), new client owes 150'::text;
+
+  -- n. unvoid_sale on a part-paid credit bill: no free money
+  PERFORM pg_temp.sell(k || 'M1', cN, 100, 'CREDIT', 30, '2026-11-01');
+  PERFORM pg_temp.sell(k || 'M2', cN, 50, 'CREDIT', NULL, '2026-11-02');
+  PERFORM public.void_sale(k || 'M1', 'pp test', u);
+  PERFORM public.unvoid_sale(k || 'M1', NULL, u);
+  PERFORM pg_temp.bill(k || 'M1', 30, 'PARTIAL');
+  PERFORM pg_temp.bill(k || 'M2', 0, 'UNPAID');
+  PERFORM pg_temp.client(cN, 120, 30, 1, 30);
+  ok := ok || 'n: void then unvoid 100 (30 paid): back to 30 PARTIAL, not PAID; owes 120'::text;
+
+  -- o. a sales return against a part-paid credit bill, then its reversal.
+  --    Right after each call the balance is bills - payments - returns. (A
+  --    later re-sum ignores returns: a pre-existing gap, see the migration
+  --    report; not asserted here.)
+  PERFORM pg_temp.sell(k || 'N1', cO, 100, 'CREDIT', 30, '2026-11-01');
+  PERFORM public.process_sales_return(k || 'R1', t, k || 'N1', 'INV-' || k || 'N1', cO, 'pp client', '[]'::jsonb, 40, 'pp test', DATE '2026-11-03');
+  PERFORM pg_temp.bill(k || 'N1', 30, 'PARTIAL');
+  PERFORM pg_temp.client(cO, 30, 30, 1, 30);
+  PERFORM public.reverse_sales_return(k || 'R1', t);
+  PERFORM pg_temp.client(cO, 70, 30, 1, 30);
+  ok := ok || 'o: 100 (30 paid), return 40 -> owes 30; reversed -> owes 70; the 30 payment untouched'::text;
 
   RAISE EXCEPTION 'ALL OK (% checks): %', cardinality(ok), array_to_string(ok, ' || ');
 END

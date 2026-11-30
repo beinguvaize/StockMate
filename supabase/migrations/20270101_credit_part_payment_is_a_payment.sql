@@ -84,6 +84,8 @@
 --                                  cfa8e461c495eb1b8596b0653f5f56c9 (dev, comment only)
 --   settle_sale_payment            66433d8f58be460e309555ace5a71c9a (prod = dev)
 --   process_sale                   anchor must occur exactly once
+--   edit_client_payment            372c9edad1bf4c09409c7220213df7df (prod; section 5)
+--   delete_client_payment          1f39a632017af66eeb53eb4403139c23 (prod; section 5)
 
 DO $guard$
 DECLARE
@@ -444,3 +446,111 @@ BEGIN
   EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO authenticated, service_role', v_oid::regprocedure);
 END
 $ps$;
+
+-- ── 5. edit / delete a receipt: the trigger's replay is the only allocator ──
+-- Both used to run their own allocation loop AFTER the client_payments
+-- trigger had already run the replay. That loop included voided credit bills
+-- and wrote their status, so editing a receipt could put money on a voided
+-- bill (status VOIDED -> PARTIAL) and take it off a live one (test, 30 Nov
+-- 2026: void a 100 bill with 30 paid, edit the receipt to 40 -> the voided
+-- bill 40 PARTIAL, the live 50 bill 0 UNPAID). The loop and the trailing
+-- re-sum go; the UPDATE of client_payments fires the replay, which allocates
+-- and re-sums. Same signatures, same answers.
+--   edit_client_payment    372c9edad1bf4c09409c7220213df7df (prod; copied to dev)
+--   delete_client_payment  1f39a632017af66eeb53eb4403139c23 (prod; copied to dev)
+DO $guard2$
+DECLARE
+  r record;
+BEGIN
+  FOR r IN
+    SELECT * FROM (VALUES
+      ('public.edit_client_payment(uuid,text,numeric,text,date,text)', '372c9edad1bf4c09409c7220213df7df'),
+      ('public.delete_client_payment(uuid,text)',                      '1f39a632017af66eeb53eb4403139c23')
+    ) AS v(sig, want)
+  LOOP
+    IF md5(pg_get_functiondef(r.sig::regprocedure)) <> r.want
+       AND position('credit_part_payment_is_a_payment' IN pg_get_functiondef(r.sig::regprocedure)) = 0 THEN
+      RAISE EXCEPTION '% is not the body this migration was written against (md5 %). Aborting.',
+        r.sig, md5(pg_get_functiondef(r.sig::regprocedure));
+    END IF;
+  END LOOP;
+END
+$guard2$;
+
+CREATE OR REPLACE FUNCTION public.delete_client_payment(p_tenant_id uuid, p_payment_id text)
+ RETURNS numeric
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+-- credit_part_payment_is_a_payment (20270101)
+DECLARE
+  v_amount numeric;
+  v_client text;
+BEGIN
+  IF p_tenant_id <> public.current_tenant_id() AND NOT public.is_global_admin() THEN
+    RAISE EXCEPTION 'Access denied';
+  END IF;
+
+  SELECT amount, client_id INTO v_amount, v_client
+  FROM public.client_payments
+  WHERE id = p_payment_id AND tenant_id = p_tenant_id AND deleted_at IS NULL
+  FOR UPDATE;
+
+  IF v_amount IS NULL THEN
+    RAISE EXCEPTION 'Receipt % not found, or already deleted', p_payment_id;
+  END IF;
+
+  -- The client_payments triggers drop the cash-book row and the journal and
+  -- run the replay, which re-allocates the client's credit bills and re-sums.
+  UPDATE public.client_payments
+     SET deleted_at = now()
+   WHERE id = p_payment_id AND tenant_id = p_tenant_id;
+
+  RETURN v_amount;
+END $function$;
+
+CREATE OR REPLACE FUNCTION public.edit_client_payment(p_tenant_id uuid, p_payment_id text, p_amount numeric, p_method text DEFAULT NULL::text, p_date date DEFAULT NULL::date, p_notes text DEFAULT NULL::text)
+ RETURNS numeric
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+-- credit_part_payment_is_a_payment (20270101)
+DECLARE
+  v_client text;
+BEGIN
+  IF p_tenant_id <> public.current_tenant_id() AND NOT public.is_global_admin() THEN
+    RAISE EXCEPTION 'Access denied';
+  END IF;
+
+  IF p_amount IS NULL OR p_amount <= 0 THEN
+    RAISE EXCEPTION 'Amount must be positive';
+  END IF;
+
+  SELECT client_id INTO v_client
+  FROM public.client_payments
+  WHERE tenant_id = p_tenant_id AND id = p_payment_id AND deleted_at IS NULL
+  FOR UPDATE;
+
+  IF v_client IS NULL THEN
+    RAISE EXCEPTION 'Receipt % not found, or already deleted', p_payment_id;
+  END IF;
+
+  -- The client_payments triggers repost the cash-book row and the journal
+  -- and run the replay, which re-allocates the client's credit bills.
+  UPDATE public.client_payments
+     SET amount         = p_amount,
+         payment_method = COALESCE(p_method, payment_method),
+         date           = COALESCE(p_date::text, date),
+         notes          = COALESCE(p_notes, notes),
+         updated_at     = now()
+   WHERE id = p_payment_id AND tenant_id = p_tenant_id;
+
+  RETURN p_amount;
+END $function$;
+
+REVOKE ALL ON FUNCTION public.delete_client_payment(uuid,text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.delete_client_payment(uuid,text) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.edit_client_payment(uuid,text,numeric,text,date,text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.edit_client_payment(uuid,text,numeric,text,date,text) TO authenticated, service_role;
