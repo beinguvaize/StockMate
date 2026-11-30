@@ -48,3 +48,45 @@ Future<bool> ensureClientBillsOnServer(BuildContext context, String? clientId) =
 /// Every waiting bill on the server first.
 Future<bool> ensureAllBillsOnServer(BuildContext context) =>
     _run(context, (s) => s.ensureAllBillsSent());
+
+/// Before a client statement: that client's bills still waiting on this
+/// phone are sent first, one by one in the order made (each with the bills
+/// queued before it). Null when none are left waiting; otherwise the plain
+/// reason, and the statement must not be built (it would leave them out).
+Future<String?> sendClientBillsBeforeStatement(SyncService svc, String clientId) async {
+  final mine = [
+    for (final b in await svc.waitingBills())
+      if (b.clientId == clientId) b
+  ];
+  try {
+    for (final b in mine) {
+      await svc.ensureBillSent(b.saleId);
+    }
+    return null;
+  } on BillNotSentException catch (e) {
+    return e.reason;
+  }
+}
+
+/// The statement cannot be made yet: the reason, with Send now (or Try
+/// again after a refusal). True when the person wants another try.
+Future<bool> showStatementBillsNotSent(BuildContext context, String reason,
+        {bool refused = false}) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: const Key('statement-bills-not-sent'),
+        title: const Text('Bills not sent yet'),
+        content: Text('$reason\n\nThe statement would leave them out, so it is '
+            'not made until they are on the server.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false), child: const Text('Not now')),
+          TextButton(
+              key: const Key('statement-send-again'),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(refused ? 'Try again' : 'Send now')),
+        ],
+      ),
+    ) ==
+    true;

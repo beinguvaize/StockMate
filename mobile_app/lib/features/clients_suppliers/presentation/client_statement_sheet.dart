@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
+import 'package:mobile_app/core/sync/bill_guard.dart'
+    show sendClientBillsBeforeStatement, showStatementBillsNotSent;
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/clients_suppliers/data/client_products.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/client.dart';
@@ -196,7 +198,39 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
     ref.invalidate(clientsProvider);
   }
 
-  void _openPdf(List<_StatementRow> inRange, StatementWindow w) {
+  /// The rows and window of the last build, so a statement made after a
+  /// send uses the re-read figures.
+  List<_StatementRow>? _lastRows;
+  StatementWindow? _lastWindow;
+
+  Future<void> _openPdf(List<_StatementRow> inRange, StatementWindow w) async {
+    // Bills of this client still waiting on this phone (send_bills_mode) go
+    // first: a statement without them would be wrong and not say so.
+    final svc = ref.read(syncServiceProvider);
+    if ((await svc.waitingBills()).any((b) => b.clientId == client.id)) {
+      while (true) {
+        final reason = await sendClientBillsBeforeStatement(svc, client.id);
+        if (reason == null) break;
+        if (!mounted) return;
+        final again = await showStatementBillsNotSent(context, reason,
+            refused: reason.startsWith('The server refused'));
+        if (!again || !mounted) return;
+      }
+      _refresh();
+      try {
+        await Future.wait([
+          ref.read(saleReceiptsForClientProvider(client.id).future),
+          ref.read(clientPaymentsForClientProvider(client.id).future),
+          ref.read(recentSalesProvider.future),
+          ref.read(invoicesProvider.future),
+        ]);
+      } catch (_) {/* the build shows the error */}
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || _lastRows == null || _lastWindow == null) return;
+      inRange = _lastRows!;
+      w = _lastWindow!;
+    }
+    if (!mounted) return;
     final biz = ref.read(businessProfileProvider).valueOrNull;
     final tenant = ref.read(tenantContextProvider).valueOrNull?.tenant.name;
     final shop = (biz?.name ?? '').trim().isNotEmpty
@@ -586,6 +620,10 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
         if (_kind == 0 || (_kind == 2) == r.isPayment) r,
     ];
     final ready = !isLoading && error == null;
+    if (ready) {
+      _lastRows = inRange;
+      _lastWindow = window;
+    }
     final phone = (client.phone ?? '').trim();
     final credit = client.creditDays ?? 0;
 

@@ -3,6 +3,8 @@
 // the next refresh, and a write refused for someone who may not change shop
 // settings.
 
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
@@ -28,7 +30,29 @@ class FakeStore implements ShopSettingsStore {
   Future<void> write(String tenantId, String key, String value) async {
     if (writeError != null) throw writeError!;
     writes.add('$key=$value');
+    direct.add('$key=$value');
     rows[key] = value;
+  }
+
+  /// set_shop_setting: false = not on this server (production today).
+  bool rpcExists = true;
+  Object? rpcError;
+  int rpcCalls = 0;
+  final direct = <String>[];
+
+  @override
+  Future<dynamic> setViaRpc(String tenantId, String key, String value) async {
+    rpcCalls++;
+    if (!rpcExists) {
+      throw const PostgrestException(
+          message: 'Could not find the function public.set_shop_setting(p_key, p_tenant_id, p_value) in the schema cache',
+          code: 'PGRST202');
+    }
+    if (rpcError != null) throw rpcError!;
+    if (writeError != null) throw writeError!;
+    writes.add('$key=$value');
+    rows[key] = value;
+    return {'ok': true, 'key': key, 'value': value};
   }
 }
 
@@ -167,6 +191,60 @@ void main() {
           ShopSyncSettingsRepository(store).setSyncMode(ctxFor(['OWNER']), SyncMode.hour),
           throwsA(isA<SettingsWriteRefused>()
               .having((e) => e.reason, 'reason', contains('did not allow'))));
+    });
+
+    test('set_shop_setting: success goes through the server function', () async {
+      final store = FakeStore();
+      await ShopSyncSettingsRepository(store).setSyncMode(ctxFor(['OWNER']), SyncMode.hour);
+      expect(store.rpcCalls, 1);
+      expect(store.direct, isEmpty);
+      expect(store.writes, ['sync_mode=hour']);
+    });
+
+    test('set_shop_setting: forbidden shows the server sentence after the code', () async {
+      final store = FakeStore()
+        ..rpcError = const PostgrestException(
+            message: 'SHOP_SETTING_FORBIDDEN: Only the owner or someone allowed to change Settings can do this.',
+            code: 'P0001');
+      await expectLater(
+          ShopSyncSettingsRepository(store).setSendBillsMode(ctxFor(['OWNER']), SendBillsMode.hour),
+          throwsA(isA<SettingsWriteRefused>().having((e) => e.reason, 'reason',
+              'Only the owner or someone allowed to change Settings can do this.')));
+      expect(store.direct, isEmpty, reason: 'a refusal never falls back');
+    });
+
+    test('set_shop_setting missing: direct write once, remembered for the session', () async {
+      final store = FakeStore()..rpcExists = false;
+      final repo = ShopSyncSettingsRepository(store);
+      await repo.setSyncMode(ctxFor(['OWNER']), SyncMode.hour);
+      await repo.setSendBillsMode(ctxFor(['OWNER']), SendBillsMode.endOfDay);
+      expect(store.rpcCalls, 1, reason: 'not asked again this session');
+      expect(store.direct, ['sync_mode=hour', 'send_bills_mode=end_of_day']);
+      expect(repo.rpcMissing, isTrue);
+    });
+
+    test('lost reply: "could not confirm", never "not saved"; the setting is re-read', () async {
+      final store = FakeStore()..rpcError = TimeoutException('reply lost');
+      var reread = 0;
+      await expectLater(
+          ShopSyncSettingsRepository(store, onChanged: () => reread++)
+              .setSyncMode(ctxFor(['OWNER']), SyncMode.hour),
+          throwsA(isA<SettingsWriteUnconfirmed>()));
+      expect(reread, 1);
+      expect(SettingsWriteUnconfirmed.reason, contains('Could not confirm'));
+      expect(SettingsWriteUnconfirmed.reason.toLowerCase(), isNot(contains('not saved')));
+      // A 5xx from the gateway is the same: it may have committed.
+      store.rpcError = const PostgrestException(message: 'Bad gateway', code: '502');
+      await expectLater(
+          ShopSyncSettingsRepository(store).setSyncMode(ctxFor(['OWNER']), SyncMode.hour),
+          throwsA(isA<SettingsWriteUnconfirmed>()));
+    });
+
+    test('refusalText reads the sentence after any SHOP_SETTING_ code', () {
+      expect(refusalText('SHOP_SETTING_BAD_VALUE: That is not a choice.'), 'That is not a choice.');
+      expect(refusalText('SHOP_SETTING_UNKNOWN_KEY: No such setting.'), 'No such setting.');
+      expect(refusalText('SHOP_SETTING_FORBIDDEN:'), isNull);
+      expect(refusalText('something else'), isNull);
     });
 
     test('Live cannot be chosen while it is locked', () async {

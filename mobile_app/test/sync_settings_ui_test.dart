@@ -197,6 +197,29 @@ void main() {
       expect(store.writes, ['sync_mode=hour']);
     });
 
+    testUi('note at once: bills always saved to the server straight away', (tester) async {
+      await pump(tester, const SyncModeSheet(), base(owner));
+      expect(
+          find.textContaining(
+              'Your own bills are always saved to the server straight away. Pull down on any screen to get the latest at once.',
+              findRichText: true),
+          findsOneWidget);
+    });
+
+    testUi('note in a batch mode: saved on this phone, sent as set', (tester) async {
+      for (final m in [SendBillsMode.tenMinutes, SendBillsMode.hour, SendBillsMode.endOfDay]) {
+        await pump(tester, const SyncModeSheet(),
+            base(owner, settings: ShopSyncSettings(sendBillsMode: m)));
+        expect(
+            find.textContaining(
+                'Your own bills are saved on this phone at once and sent to the server as set in Send my bills. Pull down on any screen to get the latest at once.',
+                findRichText: true),
+            findsOneWidget);
+        expect(find.textContaining(SyncStrings.syncNoteBold, findRichText: true), findsNothing);
+        await tester.pumpWidget(const SizedBox());
+      }
+    });
+
     testUi('every hour: the amber line is shown', (tester) async {
       await pump(tester, const SyncModeSheet(),
           base(owner, settings: const ShopSyncSettings(storedSyncMode: SyncMode.hour)));

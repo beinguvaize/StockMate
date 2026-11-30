@@ -28,6 +28,8 @@ class SyncStrings {
       ' Check stock before promising a customer, or pull down to refresh.';
   static const syncNoteBold = 'Your own bills are always saved to the server straight away.';
   static const syncNoteRest = ' Pull down on any screen to get the latest at once.';
+  static const syncNoteBatchBold =
+      'Your own bills are saved on this phone at once and sent to the server as set in Send my bills.';
 
   static String syncLabel(SyncMode m) => switch (m) {
         SyncMode.live => live,

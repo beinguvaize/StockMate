@@ -142,6 +142,14 @@ Future<void> _apply(BuildContext context, WidgetRef ref,
     final ctx = ref.read(tenantContextProvider).valueOrNull ??
         await ref.read(tenantContextProvider.future);
     await write(ref.read(shopSyncSettingsRepositoryProvider), ctx);
+  } on SettingsWriteUnconfirmed {
+    if (context.mounted) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
+        key: Key('sync-setting-unconfirmed'),
+        content: Text(SettingsWriteUnconfirmed.reason),
+        behavior: SnackBarBehavior.floating,
+      ));
+    }
   } on SettingsWriteRefused catch (e) {
     if (context.mounted) {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
@@ -192,7 +200,11 @@ class SyncModeSheet extends ConsumerWidget {
                 style: _amberStyle.copyWith(fontWeight: FontWeight.w600)),
             TextSpan(text: SyncStrings.syncHourWarnRest, style: _amberStyle),
           ]))),
-        _note(SyncStrings.syncNoteBold, SyncStrings.syncNoteRest),
+        // True to the shop's Send my bills choice: batched bills are not
+        // on the server straight away.
+        _note(
+            s.holdsBills ? SyncStrings.syncNoteBatchBold : SyncStrings.syncNoteBold,
+            SyncStrings.syncNoteRest),
       ],
     );
   }

@@ -18,6 +18,8 @@ import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 import 'package:mobile_app/core/auth/feature_gate.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/backstop_pacer.dart';
+import 'package:mobile_app/core/database/sync_errors.dart'
+    show classifyFailure, FailureKind;
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/sync/sync_modes.dart';
 
@@ -37,7 +39,11 @@ PacingPlan pacingPlanFor(SyncMode m) => switch (m) {
 abstract class ShopSettingsStore {
   /// key → value for the given keys (missing keys absent).
   Future<Map<String, Object?>> read(String tenantId, List<String> keys);
+  /// The direct row write (before set_shop_setting existed).
   Future<void> write(String tenantId, String key, String value);
+
+  /// set_shop_setting: checks the role on the server, on any plan.
+  Future<dynamic> setViaRpc(String tenantId, String key, String value);
 }
 
 class SupabaseShopSettingsStore implements ShopSettingsStore {
@@ -60,6 +66,30 @@ class SupabaseShopSettingsStore implements ShopSettingsStore {
       .upsert({'key': key, 'value': value, 'tenant_id': tenantId},
           onConflict: 'key,tenant_id')
       .timeout(const Duration(seconds: 15));
+
+  @override
+  Future<dynamic> setViaRpc(String tenantId, String key, String value) => supabase
+      .rpc('set_shop_setting',
+          params: {'p_tenant_id': tenantId, 'p_key': key, 'p_value': value})
+      .timeout(const Duration(seconds: 15));
+}
+
+/// PostgREST / Postgres "that function does not exist" (the web's
+/// isMissingRpc): nothing ran, so the old write is safe.
+bool isMissingRpc(Object e) {
+  if (e is! PostgrestException) return false;
+  final code = e.code ?? '';
+  if (code == 'PGRST202' || code == '42883') return true;
+  return RegExp(r'could not find the function|function .* does not exist',
+          caseSensitive: false)
+      .hasMatch(e.message);
+}
+
+/// The sentence after a `SHOP_SETTING_…:` code, or null when there is none.
+String? refusalText(String message) {
+  final m = RegExp(r'SHOP_SETTING_[A-Z_]+:\s*(.*)', dotAll: true).firstMatch(message);
+  final t = m?.group(1)?.trim();
+  return t == null || t.isEmpty ? null : t;
 }
 
 final shopSettingsStoreProvider =
@@ -108,6 +138,16 @@ final shopSyncSettingsProvider = StreamProvider<ShopSyncSettings>((ref) async* {
 final currentShopSyncSettingsProvider = Provider<ShopSyncSettings>(
     (ref) => ref.watch(shopSyncSettingsProvider).valueOrNull ?? ShopSyncSettings.defaults);
 
+/// The change may or may not have been saved (the reply was lost). The
+/// screen re-reads the setting; never reported as "not saved".
+class SettingsWriteUnconfirmed implements Exception {
+  const SettingsWriteUnconfirmed();
+  static const reason =
+      'Could not confirm the change. Checking what the shop has now.';
+  @override
+  String toString() => reason;
+}
+
 /// A refused settings change, with the sentence to show.
 class SettingsWriteRefused implements Exception {
   const SettingsWriteRefused(this.reason);
@@ -140,17 +180,44 @@ class ShopSyncSettingsRepository {
   Future<void> setSendBillsMode(TenantContext? ctx, SendBillsMode mode) =>
       _write(ctx, sendBillsModeKey, sendBillsModeValue(mode));
 
+  /// set_shop_setting is not on this server (production until it ships):
+  /// remembered for the session after the first "function not found".
+  bool rpcMissing = false;
+
   Future<void> _write(TenantContext? ctx, String key, String value) async {
     if (ctx == null) throw const SettingsWriteRefused('No shop is open.');
     if (!canChangeShopSettings(ctx)) throw const SettingsWriteRefused(kNotAllowed);
     try {
-      await store.write(ctx.tenantId, key, value);
+      if (!rpcMissing) {
+        try {
+          await store.setViaRpc(ctx.tenantId, key, value);
+        } catch (e) {
+          if (!isMissingRpc(e)) rethrow;
+          debugPrint('[syncSettings] set_shop_setting not on this server; direct write');
+          rpcMissing = true;
+          await store.write(ctx.tenantId, key, value);
+        }
+      } else {
+        await store.write(ctx.tenantId, key, value);
+      }
     } on PostgrestException catch (e) {
+      if (classifyFailure(e) == FailureKind.transport) {
+        onChanged?.call(); // re-read what the shop has
+        throw const SettingsWriteUnconfirmed();
+      }
       debugPrint('[syncSettings] server refused $key=$value: $e');
+      final said = refusalText(e.message);
       final code = e.code ?? '';
-      throw SettingsWriteRefused(code == '42501'
-          ? 'The server did not allow this change for this shop. $kNotAllowed'
-          : 'The server did not save this change: ${e.message}');
+      throw SettingsWriteRefused(said ??
+          (e.message.contains('SHOP_SETTING_FORBIDDEN') || code == '42501'
+              ? 'The server did not allow this change for this shop. $kNotAllowed'
+              : 'The server did not save this change: ${e.message}'));
+    } catch (e) {
+      if (e is SettingsWriteRefused || e is SettingsWriteUnconfirmed) rethrow;
+      // Timeout, no route, reply lost: it may have landed.
+      debugPrint('[syncSettings] $key=$value outcome unknown: $e');
+      onChanged?.call();
+      throw const SettingsWriteUnconfirmed();
     }
     try {
       final prefs = await SharedPreferences.getInstance();
