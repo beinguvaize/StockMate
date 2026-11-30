@@ -1,0 +1,183 @@
+import React from 'react';
+import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
+import { installMiniDom } from '../test/miniDom.js';
+import { fakePostgrest } from '../lib/fakePostgrest.testutil.js';
+
+/**
+ * The Dashboard, mounted for real on a fake server.
+ *
+ * Every data hook runs exactly as in the app: its effects fire, it asks the
+ * (fake) PostgREST for its rows through the real supabase-js client, and the
+ * page computes its figures from what came back. Then two things are pinned:
+ *
+ *   1. EVERY figure on the page -- the tiles, the lists, the numbers each chart
+ *      is handed -- as one snapshot. A refactor of how the page loads its data
+ *      must leave this byte-for-byte unchanged for the same data.
+ *   2. The requests the page made on open, counted.
+ *
+ * Only presentation is stubbed: recharts (it needs layout) prints the data it
+ * was given instead of drawing it, and the quick-action nav is left out.
+ */
+
+const T = 'shop-a';
+const NOW = new Date('2026-11-29T12:00:00+05:30');   // a Sunday, midday in the shop
+const day = (n) => new Date(NOW.getTime() - n * 86400000).toISOString().slice(0, 10);
+const ts = (n, h = 10) => `${day(n)}T0${h % 10}:00:00+05:30`;
+
+const sales = [];
+for (let n = 0; n < 75; n++) {
+  for (let k = 0; k < 3; k++) {
+    const id = `SAL-${n}-${k}`;
+    const credit = (n + k) % 4 === 0;
+    sales.push({
+      id, tenant_id: T, date: day(n), created_at: ts(n, k + 1), updated_at: ts(n, k + 1), deleted_at: null,
+      totalAmount: String(100 + n * 7 + k * 13), subtotal: null, tax: '0', discount: '0',
+      totalCogs: String(60 + n * 4 + k * 5), paidAmount: credit ? '0' : String(100 + n * 7 + k * 13),
+      paymentMethod: credit ? 'CREDIT' : 'CASH', paymentStatus: credit ? 'PENDING' : 'PAID',
+      shopId: credit ? `C${(n % 5) + 1}` : null, customerName: credit ? `Client ${(n % 5) + 1}` : null,
+      invoice_id: credit ? `INV-${id}` : null, voided_at: n === 3 && k === 1 ? ts(3) : null,
+      items: [{ id: `P${(n + k) % 8}`, quantity: 1 + (k % 2), name: `Item ${(n + k) % 8}`, rate: 50 }],
+      sale_items: [{ line_no: 1, product_id: `P${(n + k) % 8}`, product_name: `Item ${(n + k) % 8}`, quantity: 1 + (k % 2), rate: 50 }],
+    });
+  }
+}
+const clients = [1, 2, 3, 4, 5].map((i) => ({
+  id: `C${i}`, tenant_id: T, name: `Client ${i}`, outstanding_balance: String(i * 1250), deleted_at: null, updated_at: ts(10),
+}));
+const invoices = sales.filter((s) => s.invoice_id).map((s) => ({
+  id: s.invoice_id, tenant_id: T, sale_id: s.id, client_id: s.shopId, grand_total: s.totalAmount, paid_amount: '0',
+  created_at: s.created_at, updated_at: s.updated_at, deleted_at: null, delivery_required: false, delivery_status: null, items: [],
+}));
+const suppliers = [1, 2, 3].map((i) => ({ id: `V${i}`, tenant_id: T, name: `Supplier ${i}`, deleted_at: null, opening_balance: '0' }));
+const purchases = Array.from({ length: 30 }, (_, n) => ({
+  id: `PUR-${n}`, tenant_id: T, supplier_id: `V${(n % 3) + 1}`, date: day(n * 2), created_at: ts(n * 2), deleted_at: null,
+  total_amount: String(800 + n * 25), paid_amount: String(n % 2 ? 800 + n * 25 : 300), payment_type: n % 2 ? 'CASH' : 'CREDIT',
+}));
+const supplierPayments = [{ id: 'SP1', tenant_id: T, supplier_id: 'V1', supplier_name: 'Supplier 1', amount: '400', payment_method: 'CASH', date: day(5), purchase_id: null, deleted_at: null, created_at: ts(5) }];
+const purchaseReturns = [{ id: 'PR1', tenant_id: T, supplier_id: 'V2', total_amount: '150', date: day(6), created_at: ts(6), deleted_at: null }];
+const expenses = Array.from({ length: 40 }, (_, n) => ({
+  id: `E${n}`, tenant_id: T, date: day(n), amount: String(40 + n * 3), category: ['Rent', 'Petrol', 'Food', 'Other'][n % 4],
+  payment_method: 'CASH', deleted_at: null, created_at: ts(n),
+}));
+const products = Array.from({ length: 8 }, (_, i) => ({
+  id: `P${i}`, tenant_id: T, name: `Item ${i}`, stock: String(i * 3), reorder_level: 5, deleted_at: null, type: 'GOODS', sellingPrice: '50', costPrice: '30',
+}));
+const balances = products.map((p, i) => ({ id: `B${i}`, tenant_id: T, product_id: p.id, location_id: 'L1', quantity: String(i * 3) }));
+const accounts = [{ id: 'A1', tenant_id: T, name: 'Cash', type: 'CASH', opening_balance: '1000', created_at: ts(80), deleted_at: null }];
+const accountTxns = Array.from({ length: 20 }, (_, n) => ({ id: `AT${n}`, tenant_id: T, account_id: 'A1', amount: String(100 + n), type: n % 3 ? 'IN' : 'OUT', date: day(n) }));
+const routes = [{ id: 'R1', tenant_id: T, status: 'COMPLETED', date: day(1) }, { id: 'R2', tenant_id: T, status: 'ACTIVE', date: day(0) }];
+const movementLog = Array.from({ length: 12 }, (_, n) => ({ id: `M${n}`, tenant_id: T, type: n % 2 ? 'OUT' : 'IN', quantity: String(n + 1), date: day(n), deleted_at: null }));
+const employees = [{ id: 'EMP1', tenant_id: T, name: 'Staff A', salary: '12000', status: 'ACTIVE', deleted_at: null }];
+const users = [{ id: 'u1', tenant_id: T, name: 'Owner', deleted_at: null }, { id: 'u2', tenant_id: T, name: 'Cashier', deleted_at: null }];
+const batches = [{ id: 'PB1', tenant_id: T, expiry_date: day(-10), qty_remaining: '4', unit_cost: '25' }];
+
+const pg = fakePostgrest({
+  sales, clients, invoices, sales_returns: [], suppliers, purchases, supplier_payments: supplierPayments,
+  purchase_returns: purchaseReturns, expenses, day_book: [], client_payments: [], recurring_expense_templates: [],
+  settings: [], products, product_categories: [], inventory_balances: balances, inventory_locations: [{ id: 'L1', tenant_id: T, name: 'Main', deleted_at: null }],
+  accounts, account_transactions: accountTxns, routes, movement_log: movementLog, vehicles: [], route_stops: [],
+  employees, users, product_batches: batches, banners: [], shop_backups: [],
+}, {
+  rpc: {
+    get_dashboard_kpis: () => ({
+      today_sales: 1233, today_expenses: 40, today_purchases: 800, outstanding_collections: 18750,
+      total_products: 8, low_stock_items: 2, active_trips: 1,
+    }),
+    get_pl_ranged: (b) => ([{ revenue_net: 1000, cogs: 600, gross_profit: b.p_from === b.p_to ? 401 : 4021, net_profit: 300, expenses: 40 }]),
+  },
+  other: {
+    '/functions/v1/payroll-run': () => ({ run: null }),
+  },
+});
+
+let dom;
+let container;
+let act;
+let root;
+let Dashboard;
+let MemoryRouter;
+
+beforeAll(async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(NOW);
+  dom = installMiniDom();
+  container = dom.container;
+  // Reduced motion: figures show their final value at once (CountUp).
+  globalThis.matchMedia = (q) => ({ matches: String(q).includes('reduce'), addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} });
+  localStorage.setItem('sm-auth-token', JSON.stringify({
+    access_token: 'test-token', refresh_token: 'r', token_type: 'bearer', expires_in: 3600,
+    expires_at: Math.floor(NOW.getTime() / 1000) + 10 * 365 * 86400, user: { id: 'u1', aud: 'authenticated' },
+  }));
+  vi.stubEnv('VITE_SUPABASE_URL', 'https://fake.supabase.co');
+  vi.stubEnv('VITE_SUPABASE_ANON_KEY', 'anon');
+  globalThis.fetch = pg.fetch;
+  globalThis.React = React;
+
+  vi.doMock('../context/TenantContext', () => ({
+    useTenant: () => ({ currentTenantId: T, currentTenant: { id: T, name: 'Shop A', plan: 'PRO' }, businessProfile: { currencySymbol: '₹', gst_no: 'X', state: 'KA' } }),
+  }));
+  vi.doMock('../context/AuthContext', () => ({ useAuth: () => ({ currentUser: { id: 'u1', roles: ['TENANT_ADMIN'] }, isOwner: true }) }));
+  vi.doMock('../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification: () => {}, notifications: [] }) }));
+  vi.doMock('../lib/realtime', () => ({ realtimeEnabled: () => false, default: () => false, LIVE_SURFACES: [] }));
+  vi.doMock('../components/AppLayout', () => ({ DashboardQuickActions: () => null }));
+  vi.doMock('recharts', () => {
+    const show = (name) => function Chart(props) {
+      return React.createElement('pre', null, `[${name} ${JSON.stringify(props.data ?? null)}]`);
+    };
+    const pass = ({ children }) => React.createElement(React.Fragment, null, children);
+    const none = () => null;
+    return {
+      ResponsiveContainer: pass, BarChart: show('BarChart'), AreaChart: show('AreaChart'), LineChart: show('LineChart'),
+      PieChart: show('PieChart'), Pie: show('Pie'), Bar: none, Area: none, Line: none, XAxis: none, YAxis: none,
+      CartesianGrid: none, Tooltip: none, Legend: none, Cell: none,
+    };
+  });
+
+  ({ act } = await import('react'));
+  const { createRoot } = await import('react-dom/client');
+  ({ MemoryRouter } = await import('react-router-dom'));
+  ({ default: Dashboard } = await import('./Dashboard.jsx'));
+  root = createRoot(container);
+});
+
+afterAll(() => {
+  try { act(() => root?.unmount()); } catch (_) { /* already gone */ }
+  dom?.cleanup();
+  vi.unstubAllEnvs();
+  vi.useRealTimers();
+});
+
+/** Let every effect, request and re-render finish: until the wire goes quiet. */
+async function settle() {
+  let last = -1; let quiet = 0;
+  for (let i = 0; i < 200 && quiet < 4; i++) {
+    // eslint-disable-next-line no-await-in-loop
+    await act(async () => { await new Promise((r) => setTimeout(r, 25)); });
+    if (pg.requests.length === last) quiet += 1; else { quiet = 0; last = pg.requests.length; }
+  }
+}
+
+const figures = () => container.textContent.replace(/\s+/g, ' ').trim();
+const describeRequest = (r) => {
+  const p = r.entries.filter(([k]) => k !== 'select').map(([k, v]) => `${k}=${v}`).sort().join('&');
+  return `${r.method} ${r.table}${p ? `?${p}` : ''}`;
+};
+
+describe('Dashboard on open', () => {
+  it('shows exactly these figures, from these requests', async () => {
+    await act(async () => { root.render(<MemoryRouter><Dashboard /></MemoryRouter>); });
+    await settle();
+
+    const text = figures();
+    // Sanity: the page really rendered from the data, not from empty lists.
+    expect(text).toContain('Sales today');
+    expect(text).toContain('Client 5');
+    expect(text).toContain('[BarChart');
+    expect(text).toMatchSnapshot('every figure on the Dashboard');
+
+    const reqs = pg.requests.map(describeRequest);
+    // eslint-disable-next-line no-console
+    console.log(`[dashboard] ${reqs.length} requests on open:\n  ${reqs.join('\n  ')}`);
+    expect(reqs).toMatchSnapshot('requests on open');
+  });
+});
