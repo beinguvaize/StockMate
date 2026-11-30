@@ -30,6 +30,7 @@
  */
 import { hydrateSale, hydrateInvoicesFromSales, SALE_ITEMS_EMBED } from './saleLines.js';
 import { fetchAllPages } from './fetchAllPages.js';
+import { fetchIdsThenRows } from './fetchIdsThenRows.js';
 import { isTransportFailure } from './writeOutcome.js';
 import {
   mergeRecords, advanceWatermark, sinceWatermark, createIdBatcher, createRecentWrites,
@@ -95,7 +96,9 @@ export function createSalesStore({
   const ownRows = new Map(); // table -> Map(id -> { row, at })
   const OWN_ROW_TTL_MS = 2 * 60_000;
 
-  const saleSelect = lean && !electron ? SALE_LEAN_COLS : `*, ${SALE_ITEMS_EMBED}`;
+  // The full row with its lines nested (every screen but the lean ones).
+  const nested = !(lean && !electron);
+  const saleSelect = nested ? `*, ${SALE_ITEMS_EMBED}` : SALE_LEAN_COLS;
 
   const set = (patch) => {
     if (disposed) return;
@@ -160,9 +163,23 @@ export function createSalesStore({
 
   // ── reads ──────────────────────────────────────────────────────────────
   const fullQueries = {
-    sales: () => fetchAllPages(() => client.from('sales').select(saleSelect)
-      .is('deleted_at', null).eq('tenant_id', tenantId)
-      .order('created_at', { ascending: false, nullsFirst: false }), { label: 'sales' }),
+    // The nested read is ids-in-order first, then the full rows by id with no
+    // ORDER BY (lib/fetchIdsThenRows.js): ordering the wide nested rows made
+    // Postgres sort ~4 MB and spill to disk on every open. The lean read has
+    // no blob and no nesting; ordered whole it sorts in memory, so it stays
+    // one query.
+    sales: () => (nested
+      ? fetchIdsThenRows({
+        listIds: () => client.from('sales').select('id')
+          .is('deleted_at', null).eq('tenant_id', tenantId)
+          .order('created_at', { ascending: false, nullsFirst: false }),
+        readRows: (ids) => client.from('sales').select(saleSelect)
+          .is('deleted_at', null).eq('tenant_id', tenantId).in('id', ids),
+        label: 'sales',
+      })
+      : fetchAllPages(() => client.from('sales').select(saleSelect)
+        .is('deleted_at', null).eq('tenant_id', tenantId)
+        .order('created_at', { ascending: false, nullsFirst: false }), { label: 'sales' })),
     // Paged like its siblings. Past 1000 customers the POS could not find
     // the client it was about to put a credit sale on.
     clients: () => fetchAllPages(() => client.from('clients').select('*')
@@ -374,9 +391,22 @@ export function createSalesStore({
       const changedQ = (table, select, key) => fetchAllPages(() => client.from(table).select(select)
         .eq('tenant_id', tenantId).gt('updated_at', since(key))
         .order('updated_at', { ascending: true }), { label: `${table} changes` });
+      // Same shape as the full read (so the merged list equals a fresh one),
+      // and for the same reason read ids first: a busy day's changed rows,
+      // nested and ordered, are the same wide sort.
+      const changedSales = () => (nested
+        ? fetchIdsThenRows({
+          listIds: () => client.from('sales').select('id')
+            .eq('tenant_id', tenantId).gt('updated_at', since('sales'))
+            .order('updated_at', { ascending: true }),
+          readRows: (ids) => client.from('sales').select(saleSelect)
+            .eq('tenant_id', tenantId).in('id', ids),
+          label: 'sales changes',
+        })
+        : changedQ('sales', saleSelect, 'sales'));
       try {
         const [sRes, iRes, cRes, rRes] = await Promise.all([
-          changedQ('sales', saleSelect, 'sales'),
+          changedSales(),
           changedQ('invoices', '*', 'invoices'),
           changedQ('clients', '*', 'clients'),
           fullQueries.sales_returns(),
