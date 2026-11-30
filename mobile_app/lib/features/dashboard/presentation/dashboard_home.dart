@@ -1,3 +1,4 @@
+import 'package:mobile_app/core/database/realtime_sync.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
@@ -47,6 +48,11 @@ class _DashboardHomeState extends ConsumerState<DashboardHome> {
   // Re-fetch everything the screen shows. The period summaries follow
   // recentSalesProvider, so invalidating it refreshes them too.
   Future<void> _refresh() async {
+    // Counts as this phone's refresh: the next timed one is a full
+    // interval away, and the header says "Updated just now".
+    try {
+      ref.read(realtimeSyncProvider).noteRefreshed();
+    } catch (_) {}
     ref.invalidate(telemetryProvider);
     ref.invalidate(recentSalesProvider);
     ref.invalidate(clientsProvider);
@@ -304,6 +310,7 @@ class _DashboardHomeState extends ConsumerState<DashboardHome> {
                 onMenu: () => Scaffold.of(context).openDrawer(),
                 onBell: () => showNotificationsSheet(context),
                 showingSavedFigures: m?.fromCache == true,
+                onRefresh: _refresh,
               ),
               if (ctx != null &&
                   ctx.tenant.status == 'TRIAL' &&

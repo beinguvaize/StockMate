@@ -79,7 +79,8 @@ class RealtimeSync {
       DateTime Function()? now,
       this.liveLocked = kLiveSyncLocked,
       void Function()? onRound})
-      : _connector = connector ?? const SupabaseRealtimeConnector() {
+      : _connector = connector ?? const SupabaseRealtimeConnector(),
+        _clock = now ?? DateTime.now {
     // [onRound]: tests count rounds instead of re-reading real providers.
     _pacer = BackstopPacer(
         onTick: onRound ?? refreshAll,
@@ -100,6 +101,11 @@ class RealtimeSync {
   /// was restarted.
   final Ref _ref;
   final RealtimeConnector _connector;
+  final DateTime Function() _clock;
+
+  /// When this phone last brought in the lists (start, a timed round, a
+  /// resume refresh, pull-to-refresh). The home line reads it.
+  final ValueNotifier<DateTime?> lastRefresh = ValueNotifier<DateTime?>(null);
 
   /// Live updates locked (the shipped value): a Live mode runs as
   /// ten_minutes. Tests pass false to cover the live path.
@@ -152,6 +158,7 @@ class RealtimeSync {
     if (_tenantId == tenantId) return;
     stop();
     _tenantId = tenantId;
+    lastRefresh.value = _clock(); // the lists load as the shop opens
     _run();
   }
 
@@ -202,7 +209,10 @@ class RealtimeSync {
   bool resume() => _pacer.foreground();
 
   /// A refresh the user asked for (pull-to-refresh): counts as a round.
-  void noteRefreshed() => _pacer.noteRound();
+  void noteRefreshed() {
+    _pacer.noteRound();
+    lastRefresh.value = _clock();
+  }
 
   /// Force-refresh every provider the channel watches. Safe to call from
   /// pull-to-refresh handlers and app-lifecycle resume. Also re-reads the
@@ -210,6 +220,7 @@ class RealtimeSync {
   void refreshAll() {
     // Nothing is being watched until a tenant has been started.
     if (_tenantId == null) return;
+    lastRefresh.value = _clock();
     try {
       _ref.invalidate(productsProvider);
       _ref.invalidate(clientsProvider);
