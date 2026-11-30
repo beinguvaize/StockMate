@@ -34,6 +34,7 @@ import { supplierOwedSummary } from '../lib/supplierOwed';
 import { needsRestock, reorderLevel } from '../lib/stockLevels';
 import { isCountableSale } from '../components/reports/reportUtils';
 import { activeRoutesOf } from '../lib/vehiclesView';
+import { weekBars, monthLines, cashVsCredit, moneyInOut, notCountedReason } from '../lib/dashboardCharts';
 import {
   periodRange, sumInRange, inRange, deltaPct, deltaTone, formatDelta,
   spanLabel, setupSteps, isNewShop,
@@ -42,7 +43,7 @@ import {
   minutesOfDay, periodComparison, sumInPeriodComparison, periodComparisonWords,
 } from '../lib/salesComparison';
 import { DashboardQuickActions } from '../components/AppLayout';
-import { todayISOInAppTZ, formatShortDateTime, parseLocalDate, getAppTimezone } from '../lib/utils';
+import { todayISOInAppTZ, formatShortDateTime, getAppTimezone } from '../lib/utils';
 import { realtimeEnabled } from '../lib/realtime';
 import {
  ResponsiveContainer,
@@ -417,83 +418,11 @@ const Dashboard = () => {
    [staffDue.rows]
  );
 
- // Chart 1: Daily Sales This Week
- const chart1Data = useMemo(() => {
- const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
- const orderedDays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
- const dayMap = {};       // this week
- const prevMap = {};      // previous week (same weekday)
- orderedDays.forEach(d => { dayMap[d] = 0; prevMap[d] = 0; });
- const now = new Date();
- const currentDay = now.getDay() === 0 ? 7 : now.getDay();
- const startOfWeek = new Date(now);
- startOfWeek.setDate(now.getDate() - currentDay + 1);
- startOfWeek.setHours(0,0,0,0);
- const endOfWeek = new Date(startOfWeek);
- endOfWeek.setDate(startOfWeek.getDate() + 6);
- endOfWeek.setHours(23,59,59,999);
- // Previous week window = this week shifted back 7 days.
- const startOfPrev = new Date(startOfWeek); startOfPrev.setDate(startOfWeek.getDate() - 7);
- const endOfPrev   = new Date(endOfWeek);   endOfPrev.setDate(endOfWeek.getDate() - 7);
-
- (sales || []).forEach(s => {
- if (!s.date) return;
- const d = new Date(s.date);
- const amt = (s.totalAmount || 0);
- if (d >= startOfWeek && d <= endOfWeek)      dayMap[days[d.getDay()]]  += amt;
- else if (d >= startOfPrev && d <= endOfPrev) prevMap[days[d.getDay()]] += amt;
-});
- return orderedDays.map(day => ({ name: day, value: dayMap[day], prev: prevMap[day] }));
-}, [sales]);
-
- // Chart 2: This Month vs Last Month
- const chart2Data = useMemo(() => {
- const data = [];
- const today = new Date();
- const daysInMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
- const thisMonthSales = {};
- const lastMonthSales = {};
- for(let i=1; i<=31; i++) { thisMonthSales[i] = 0; lastMonthSales[i] = 0;}
- (sales || []).forEach(s => {
- if(!s.date) return;
- const d = new Date(s.date);
- if (d.getMonth() === today.getMonth() && d.getFullYear() === today.getFullYear()) {
- thisMonthSales[d.getDate()] += (s.totalAmount || 0);
-} else {
- const lastMonth = new Date(today.getFullYear(), today.getMonth() - 1, 1);
- if (d.getMonth() === lastMonth.getMonth() && d.getFullYear() === lastMonth.getFullYear()) {
- lastMonthSales[d.getDate()] += (s.totalAmount || 0);
-}
-}
-});
- for(let i=1; i<=31; i++) {
- if (i <= daysInMonth || lastMonthSales[i] > 0) {
- data.push({ date: i.toString(), thisMonth: thisMonthSales[i], lastMonth: lastMonthSales[i]});
-}
-}
- return data;
-}, [sales]);
-
- // Chart 3: Cash vs Credit
- const chart3Data = useMemo(() => {
- let cash = 0;
- let credit = 0;
- (sales || []).filter(s => {
- const d = new Date(s.date);
- const today = new Date();
- return d.getMonth() === today.getMonth() && d.getFullYear() === today.getFullYear();
-}).forEach(s => {
- // Sales objects use `paymentMethod: 'Cash'/'Credit'`. Normalize to lowercase and
- // accept either convention to handle legacy rows.
- const method = (s.paymentMethod || s.payment_type || '').toString().toLowerCase();
- if (method === 'cash') cash += (s.totalAmount || 0);
- else credit += (s.totalAmount || 0);
-});
- return [
- { name: 'Cash Sales', value: cash, color: '#10B981'},
- { name: 'Credit Sales', value: credit, color: '#F59E0B'}
- ];
-}, [sales]);
+ // Charts: the tiles' rules (lib/dashboardCharts): countable sales only, on
+ // the shop's business day. A chart and a tile for the same day agree.
+ const chart1Data = useMemo(() => weekBars(sales, todayStr), [sales, todayStr]);
+ const chart2Data = useMemo(() => monthLines(sales, todayStr), [sales, todayStr]);
+ const chart3Data = useMemo(() => cashVsCredit(sales, todayStr), [sales, todayStr]);
 
  const chart3Total = chart3Data.reduce((acc, curr) => acc + curr.value, 0);
 
@@ -509,7 +438,12 @@ const Dashboard = () => {
  // Recent Transactions
  const recentTransactions = useMemo(() => {
  const txs = [];
- (sales || []).forEach(s => txs.push({ id: `sale-${s.id}`, time: s.date, type: 'Sale', desc: `Sale to ${s.customerName || 'Walk-in'}`, amount: s.totalAmount, isPositive: true}));
+ // Every bill is listed; one that does not count (voided, cancelled...) says
+ // so, and is kept out of every sum above.
+ (sales || []).forEach(s => {
+   const why = notCountedReason(s);
+   txs.push({ id: `sale-${s.id}`, time: s.date, type: 'Sale', desc: `Sale to ${s.customerName || 'Walk-in'}${why ? ` · ${why}` : ''}`, amount: s.totalAmount, isPositive: true });
+ });
  (expenses || []).forEach(e => txs.push({ id: `exp-${e.id}`, time: e.date, type: 'Expense', desc: e.description || e.category, amount: e.amount, isPositive: false}));
  return txs.sort((a, b) => (b.time > a.time ? 1 : b.time < a.time ? -1 : 0)).slice(0, 10);
 }, [sales, expenses]);
@@ -521,38 +455,8 @@ const Dashboard = () => {
  .slice(0, 5);
 }, [clients]);
 
- // Chart Data Preparation (Group by Date)
- const chartData = useMemo(() => {
- const dataMap = {};
-
- // Initialize last 7 days
- for(let i=6; i>=0; i--) {
- const d = new Date();
- d.setDate(d.getDate() - i);
- const dateStr = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric'});
- dataMap[dateStr] = { date: dateStr, income: 0, expense: 0};
-}
-
- // Process Sales (Income)
- (sales || []).forEach(s => {
- if (!s.date) return;
- const dateStr = parseLocalDate(s.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric'});
- if (dataMap[dateStr]) {
- dataMap[dateStr].income += (s.totalAmount || 0);
-}
-});
-
- // Process Expenses (Expense)
- (expenses || []).forEach(exp => {
- if (!exp.date) return;
- const dateStr = parseLocalDate(exp.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric'});
- if (dataMap[dateStr]) {
- dataMap[dateStr].expense += (exp.amount || 0);
-}
-});
-
- return Object.values(dataMap);
-}, [sales, expenses]);
+ // Money in and out, last 7 days (lib/dashboardCharts).
+ const chartData = useMemo(() => moneyInOut(sales, expenses, todayStr), [sales, expenses, todayStr]);
  const moneyInOutEmpty = chartData.every(d => !d.income && !d.expense);
 
  // Efficiency Metrics Calculation
@@ -783,7 +687,7 @@ const Dashboard = () => {
 
    {/* Charts, row 2 */}
    <div className="grid grid-cols-1 lg:grid-cols-[1.6fr_1fr] gap-5 mt-5">
-     <DailyRevenueTrendChart sales={sales} playing={playing} className="m-rise" style={{ '--i': 5 }} />
+     <DailyRevenueTrendChart sales={sales} today={todayStr} playing={playing} className="m-rise" style={{ '--i': 5 }} />
      <Card className="m-rise flex flex-col" style={{ '--i': 6 }}>
        <CardHeader title="How you were paid" aside="This month" />
        {salesError ? <LoadFailed what="Sales" onRetry={refetchSales} /> : chart3Total === 0 ? (
