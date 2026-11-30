@@ -46,7 +46,10 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
         ),
         readCacheThenRevalidate(
           'suppliers',
-          () => supabase.from('suppliers').select('*').is('deleted_at', null).eq('tenant_id', tenantId).is('deleted_at', null).order('name'),
+          // Paged, and asked exactly as usePeople asks it: on the Dashboard the
+          // two share one request (lib/requestShare.js). It was a bare select,
+          // so past 1000 suppliers the list stopped silently.
+          () => fetchAllPages(() => supabase.from('suppliers').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'suppliers' }),
           (rows) => setSuppliers(normalizeNumericRows(rows, SUPPLIER_NUMERIC)),
         ),
         withReturns

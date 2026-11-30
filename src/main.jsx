@@ -6,41 +6,35 @@ import { TenantProvider } from './context/TenantContext'
 import { NotificationProvider } from './context/NotificationContext'
 import { OfflineProvider } from './context/OfflineContext'
 import App from './App.jsx'
+import { swUpdater } from './lib/swUpdateInstance'
+import { isElectron } from './lib/offline/mode'
+import { writesInFlight } from './lib/supabase'
+import { getSyncing } from './lib/offline/syncEngine'
+import { hasUnsavedWork } from './lib/unsavedWork'
+
+// Any modal on screen: the shared Dialog and the native <dialog>.
+const dialogOpen = () => {
+  try { return !!document.querySelector('[role="dialog"], [aria-modal="true"], dialog[open]'); } catch { return false; }
+};
 
 // Chunk load failure = stale service worker after deploy. Reload forces SW to fetch fresh manifest.
 window.addEventListener('vite:preloadError', () => window.location.reload());
 
 // A deploy installs a new service worker, and skipWaiting/clientsClaim hand it
 // this page straight away -- but the JavaScript already running is still the
-// old build. Without this, a tab left open since before the deploy keeps
-// serving the previous version, and the first reload often shows it again
-// because the page loads from the precache before the new worker takes over.
-// The handler above only catches the harder failure, where a lazy chunk has
-// stopped existing.
-//
-// So reload on the handover -- but never under someone's hands. This is a
-// billing app; reloading a half-typed invoice to pick up a CSS change would
-// cost more than the stale build does. Wait until the tab is in the
-// background, which is exactly the case this is for: the window that has been
-// open since yesterday.
+// old build. lib/swUpdate.js decides when to reload onto the new one: at once
+// if it lands while the page is still opening and untouched, otherwise at the
+// next screen change or when the tab goes to the background -- never under a
+// cart, an open dialog, a half-typed form or a save in flight. This is a
+// billing app; reloading a bill to pick up a CSS change costs more than the
+// stale build does. The handler above only catches the harder failure, where
+// a lazy chunk has stopped existing.
 if ('serviceWorker' in navigator) {
-  // Null on a first visit. Then the handover below is the worker installing
-  // for the first time and there is nothing stale to replace.
-  const hadController = !!navigator.serviceWorker.controller;
-  let pending = false;
-
-  const reloadWhenHidden = () => {
-    if (document.hidden) { window.location.reload(); return; }
-    if (pending) return;
-    pending = true;
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) window.location.reload();
-    });
-  };
-
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!hadController) return;
-    reloadWhenHidden();
+  swUpdater.configure({
+    container: navigator.serviceWorker,
+    isElectron,
+    isSaving: () => writesInFlight() > 0 || getSyncing(),
+    isBusy: () => hasUnsavedWork() || dialogOpen() || writesInFlight() > 0 || getSyncing(),
   });
 }
 

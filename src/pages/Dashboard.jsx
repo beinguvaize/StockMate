@@ -6,7 +6,7 @@ import BannerCarousel from '../components/BannerCarousel';
 import ExpiryAlertCard from '../components/ExpiryAlertCard';
 import DashboardBackupNotice from '../components/backup/FreshBackupNotice';
 import { useTenant } from '../context/TenantContext';
-import { supabase } from '../lib/supabase';
+import { supabase, invalidateRequestShare } from '../lib/supabase';
 import { isElectron } from '../lib/offline/hookAdapter';
 import { useInventory } from '../hooks/useInventory';
 import { useSales } from '../hooks/useSales';
@@ -247,6 +247,8 @@ const SetupGuide = ({ setup, onStep, onHide }) => (
   </section>
 );
 
+const FINANCE_LISTS = ['expenses', 'dayBook'];
+
 const Dashboard = () => {
   // Entrance motion: blocks rise once per page open (CSS, .m-rise); charts
   // draw / grow once while this is true, then redraw in place on refresh.
@@ -257,12 +259,16 @@ const Dashboard = () => {
   // Returns and supplier payments are read for "You owe": it is the supplier
   // ledger's closing balance (lib/supplierOwed), which needs both.
   const { purchases, purchaseReturns, supplierPayments, suppliers, refetch: refetchPurchases, loading: purLoading, error: purError } = usePurchases(currentTenantId);
-  const { expenses, dayBook, refetch: refetchFinance, loading: finLoading, error: finError } = useFinance(currentTenantId);
+  // Only the two lists this page reads: payments, purchases (usePurchases has
+  // them), supplier payments, templates and settings were five more requests.
+  const { expenses, dayBook, refetch: refetchFinance, loading: finLoading, error: finError } = useFinance(currentTenantId, { only: FINANCE_LISTS });
   const { clients, employees, users, refetch: refetchPeople, loading: peopleLoading, error: peopleError } = usePeople(currentTenantId);
   // What staff are still owed this month, from attendance and pay runs.
   const staffDue = useStaffDues(currentTenantId, employees);
   const refetchStaffDue = staffDue.refetch;
-  const { routes, movementLog, refetch: refetchOps } = useOperations(currentTenantId);
+  // Routes and the movement log only: vehicles, delivery invoices and stops
+  // are the dispatch board's, three requests this page never read.
+  const { routes, movementLog, refetch: refetchOps } = useOperations(currentTenantId, { deliveries: false });
   const { accounts, balances: accountBalances, error: accountsError } = useAccounts(currentTenantId);
 
   const isLoading = invLoading || salesLoading || purLoading || finLoading;
@@ -307,13 +313,24 @@ const Dashboard = () => {
  const top = useTopSellingItems(currentTenantId, range, { limit: 5 });
  const refetchTop = top.refetch;
 
+  // The Refresh button: everything, from the server -- never a read that is
+  // already in flight (lib/requestShare.js).
   const refetchAll = useCallback(() => {
+    invalidateRequestShare();
     refetchInventory(); refetchSales(); refetchPurchases();
     refetchFinance(); refetchPeople(); refetchOps(); refetchStaffDue();
     fetchKpis(); refetchPl(); refetchPriorPl(); refetchTop();
   }, [refetchInventory, refetchSales, refetchPurchases, refetchFinance, refetchPeople, refetchOps, refetchStaffDue, fetchKpis, refetchPl, refetchPriorPl, refetchTop]);
 
-  useRefetchOnFocus(refetchAll, 15_000);
+  // Back to the tab: inventory, sales, purchases, finance, operations and
+  // staff dues each refresh themselves on focus (sales only what changed). This
+  // used to re-run ALL of them as well, every time, which doubled every focus
+  // refresh and turned the sales one back into a full download. Only the
+  // figures with no focus refresh of their own are re-read here.
+  const refetchUnwatched = useCallback(() => {
+    refetchPeople(); fetchKpis(); refetchPl(); refetchPriorPl(); refetchTop();
+  }, [refetchPeople, fetchKpis, refetchPl, refetchPriorPl, refetchTop]);
+  useRefetchOnFocus(refetchUnwatched, 15_000);
 
   // Realtime: auto-refresh dashboard when sales/expenses/payments change
   const refetchAllRef = useRef(refetchAll);
@@ -757,7 +774,7 @@ const Dashboard = () => {
 
    {/* Charts, row 2 */}
    <div className="grid grid-cols-1 lg:grid-cols-[1.6fr_1fr] gap-5 mt-5">
-     <DailyRevenueTrendChart playing={playing} className="m-rise" style={{ '--i': 5 }} />
+     <DailyRevenueTrendChart sales={sales} playing={playing} className="m-rise" style={{ '--i': 5 }} />
      <Card className="m-rise flex flex-col" style={{ '--i': 6 }}>
        <CardHeader title="How you were paid" aside="This month" />
        {salesError ? <LoadFailed what="Sales" onRetry={refetchSales} /> : chart3Total === 0 ? (

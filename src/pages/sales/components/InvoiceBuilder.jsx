@@ -32,6 +32,7 @@ import RollingNumber from '../../../components/motion/RollingNumber';
 import FieldError, { useShake } from '../../../components/motion/FieldError';
 import { reorderLevel } from '../../../lib/stockLevels';
 import { nameBlur } from '../../../lib/shopTextStyle';
+import { markUnsaved } from '../../../lib/unsavedWork';
 
 // Restaurant modifier picker — choose options for a dish before it hits the cart.
 const ModifierSheet = ({ product, onCancel, onConfirm, currencySymbol = '₹' }) => {
@@ -119,6 +120,10 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
   const { addNotification } = useNotifications();
   const { isOwner } = useAuth();
   const [cart, setCart] = useState(() => (Array.isArray(initialCart) ? initialCart : []));
+  // A cart with items is work a reload would throw away: the update watcher
+  // waits while it is there (lib/unsavedWork.js, lib/swUpdate.js).
+  useEffect(() => { markUnsaved('pos-cart', cart.length > 0); }, [cart.length]);
+  useEffect(() => () => markUnsaved('pos-cart', false), []);
   // Bound to a table tab → persist cart changes back to the open tab.
   useEffect(() => {
     if (onCartChange) onCartChange(cart);

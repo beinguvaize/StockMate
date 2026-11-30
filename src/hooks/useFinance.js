@@ -13,7 +13,17 @@ const CLIENT_PAYMENT_NUMERIC = ['amount'];
 const PURCHASE_NUMERIC      = ['total_amount', 'paid_amount'];
 const SUPPLIER_PAYMENT_NUMERIC = ['amount'];
 
-export const useFinance = (tenantId) => {
+/**
+ * `only`: the lists a screen actually reads, e.g. the Dashboard's
+ * ['expenses', 'dayBook']. Lists left out are never requested and stay [].
+ * Default: everything, exactly as before.
+ *
+ * Names: expenses, dayBook, clientPayments, purchases, supplierPayments,
+ * recurringTemplates, customCategories.
+ */
+export const useFinance = (tenantId, { only = null } = {}) => {
+  const onlyKey = only ? [...only].sort().join(',') : '';
+  const want = (k) => !onlyKey || onlyKey.split(',').includes(k);
   const [expenses,        setExpenses]       = useState([]);
   const [dayBook,         setDayBook]        = useState([]);
   const [clientPayments,  setClientPayments] = useState([]);
@@ -28,23 +38,24 @@ export const useFinance = (tenantId) => {
   const fetchFinanceData = useCallback(async () => {
     if (!tenantId) { setLoading(false); return; }
     try {
+      const skip = Promise.resolve([]);
       const [expCached, dbCached, cpCached, purCached] = await Promise.all([
-        readCacheThenRevalidate(
+        !want('expenses') ? skip : readCacheThenRevalidate(
           'expenses',
           () => fetchAllPages(() => supabase.from('expenses').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('date', { ascending: false }), { label: 'expenses' }),
           (rows) => setExpenses(normalizeNumericRows(rows, EXPENSE_NUMERIC)),
         ),
-        readCacheThenRevalidate(
+        !want('dayBook') ? skip : readCacheThenRevalidate(
           'day_book',
           () => supabase.from('day_book').select('*').eq('tenant_id', tenantId).is('deleted_at', null).order('date', { ascending: false }).limit(60),
           (rows) => setDayBook(normalizeNumericRows(rows, DAYBOOK_NUMERIC)),
         ),
-        readCacheThenRevalidate(
+        !want('clientPayments') ? skip : readCacheThenRevalidate(
           'client_payments',
           () => fetchAllPages(() => supabase.from('client_payments').select('id, amount, date, payment_method, notes, client_id, created_at').is('deleted_at', null).eq('tenant_id', tenantId).order('date', { ascending: false }), { label: 'client_payments' }),
           (rows) => setClientPayments(normalizeNumericRows(rows, CLIENT_PAYMENT_NUMERIC)),
         ),
-        readCacheThenRevalidate(
+        !want('purchases') ? skip : readCacheThenRevalidate(
           'purchases',
           () => fetchAllPages(() => supabase.from('purchases').select('id, total_amount, paid_amount, payment_type, date, supplier_id, created_at').is('deleted_at', null).eq('tenant_id', tenantId).order('date', { ascending: false }), { label: 'purchases (finance)' }),
           (rows) => setPurchases(normalizeNumericRows(rows, PURCHASE_NUMERIC)),
@@ -61,7 +72,7 @@ export const useFinance = (tenantId) => {
       initialLoadDone.current = true;
 
       // Supplier payments — cache-first so Day Book shows correct cash flows offline.
-      readCacheThenRevalidate(
+      if (want('supplierPayments')) readCacheThenRevalidate(
         'supplier_payments',
         () => supabase.from('supplier_payments')
           .select('id, supplier_id, supplier_name, amount, payment_method, date, purchase_id, created_at')
@@ -71,12 +82,12 @@ export const useFinance = (tenantId) => {
       ).then(cached => setSupplierPayments(normalizeNumericRows(cached, SUPPLIER_PAYMENT_NUMERIC)));
 
       // Recurring templates + settings: online-only, non-blocking.
-      supabase.from('recurring_expense_templates')
+      if (want('recurringTemplates')) supabase.from('recurring_expense_templates')
         .select('*').eq('tenant_id', tenantId).is('deleted_at', null)
         .order('created_at', { ascending: false })
         .then(({ data: tpls }) => setRecurringTemplates(normalizeNumericRows(tpls || [], EXPENSE_NUMERIC)));
 
-      supabase.from('settings').select('value')
+      if (want('customCategories')) supabase.from('settings').select('value')
         .eq('key', 'expense_categories').eq('tenant_id', tenantId).maybeSingle()
         .then(({ data: catSetting }) => {
           const arr = Array.isArray(catSetting?.value) ? catSetting.value : [];
@@ -88,7 +99,8 @@ export const useFinance = (tenantId) => {
       setLoading(false);
       initialLoadDone.current = true;
     }
-  }, [tenantId]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `want` reads onlyKey
+  }, [tenantId, onlyKey]);
 
   useEffect(() => { initialLoadDone.current = false; fetchFinanceData(); }, [fetchFinanceData]);
 

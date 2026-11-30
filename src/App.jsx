@@ -21,6 +21,7 @@ import ReportIssueButton from './components/ReportIssueButton';
 import Login   from './pages/Login';
 import ResetPassword from './pages/ResetPassword';
 import NoAccess from './pages/NoAccess';
+import { swUpdater } from './lib/swUpdateInstance';
 
 // ── Lazy (loaded only when route is visited) ─────────────────────────────────
 const Dashboard        = lazy(() => import('./pages/Dashboard'));
@@ -313,6 +314,19 @@ const FloatingChrome = () => {
   );
 };
 
+// A new build that arrived mid-session loads at the next screen change, when
+// nothing is busy (lib/swUpdate.js). Search and hash changes count: the Sales
+// tabs and Reports tabs are query strings.
+function UpdateOnScreenChange() {
+  const { pathname, search } = useLocation();
+  const first = React.useRef(true);
+  React.useEffect(() => {
+    if (first.current) { first.current = false; return; }
+    swUpdater.routeChanged();
+  }, [pathname, search]);
+  return null;
+}
+
 // Desktop Troubleshoot menu (Electron menu bar) → in-app actions.
 function TroubleshootListener() {
   const navigate = useNavigate();
@@ -425,6 +439,7 @@ function App() {
       </ErrorBoundary>
       <TroubleshootListener />
       <FloatingChrome />
+      <UpdateOnScreenChange />
     </Router>
   );
 }
