@@ -83,7 +83,7 @@ const SalesPage = () => {
     addNotification(`KOT #${data.ticket_no} sent to kitchen`, 'success');
     return true;
   };
-  const { sales, clients, invoices, salesReturns, placeSale, editSale, dispatchSale, createInvoice, updateInvoiceDelivery, deleteSale: removeSale, settleSale, processSalesReturn, reverseSalesReturn, convertSaleToInvoice, loading: salesLoading } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
+  const { sales, clients, invoices, salesReturns, placeSale, editSale, dispatchSale, createInvoice, updateInvoiceDelivery, deleteSale: removeSale, settleSale, processSalesReturn, reverseSalesReturn, convertSaleToInvoice, loading: salesLoading, stale: salesStale, refetch: refetchSales } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
 
   const handleReverseReturn = async (returnId) => {
     const { error } = await reverseSalesReturn(returnId);
@@ -184,7 +184,14 @@ const SalesPage = () => {
       });
     }
 
-    refetchInventory();
+    // Only the sold products' stock, from the server -- not the catalogue.
+    // A sale queued offline is not on the server yet: re-read the local copy
+    // exactly as before. A failed targeted read falls back to the full one.
+    if (result?.queued) refetchInventory();
+    else {
+      refreshStock((saleData.items || []).map((i) => i.productId || i.id))
+        .then((r) => { if (!r.ok) refetchInventory(); });
+    }
     return result;
   };
 
@@ -211,7 +218,7 @@ const SalesPage = () => {
     }
     return result;
   };
-  const { products, inventoryBalances, inventoryLocations, loading: productsLoading, refetch: refetchInventory } = useInventory(currentTenantId);
+  const { products, inventoryBalances, inventoryLocations, loading: productsLoading, refetch: refetchInventory, refreshStock } = useInventory(currentTenantId);
   // Stores where POS sales are rung (warehouses/branches, not vehicles).
   const posStores = (inventoryLocations || []).filter(l => (l.type || 'WAREHOUSE') !== 'VEHICLE' && !l.deleted_at);
   const { users: staff = [], recordClientPayment } = usePeople(currentTenantId);
@@ -388,6 +395,17 @@ const SalesPage = () => {
           value={activeTab}
           onChange={(k) => { if (k === 'tables') setActiveTable(null); setActiveTab(k); }}
         />
+      )}
+
+      {/* The save went through; reading it back did not. Say so, and offer
+          the full re-read, rather than leaving the list quietly behind. */}
+      {salesStale && !checkoutOpen && (
+        <div role="status" className="mb-3 flex items-center justify-between gap-3 rounded-xl border border-sep px-3.5 py-2.5 text-[12.5px] text-body">
+          <span>{salesStale}</span>
+          <button type="button" onClick={() => refetchSales()} className="shrink-0 font-semibold text-ink underline underline-offset-2">
+            Refresh
+          </button>
+        </div>
       )}
 
       <div>

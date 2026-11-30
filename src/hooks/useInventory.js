@@ -1,12 +1,13 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase, restInsert, restUpdate, restRpc } from '../lib/supabase';
 import useRefetchOnFocus from './useRefetchOnFocus';
-import { fetchWithCache, readCacheThenRevalidate, queueFirst, queueAfterTransportFailure, upsertCachedRow, isOfflineError, isElectron } from '../lib/offline/hookAdapter';
+import { fetchWithCache, readCacheThenRevalidate, queueFirst, queueAfterTransportFailure, upsertCachedRow, upsertCachedRows, isOfflineError, isElectron } from '../lib/offline/hookAdapter';
 import { generateRef } from '../lib/utils';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { realtimeEnabled } from '../lib/realtime';
 import { isMissingRpc, singleAddSplit } from '../lib/bulkRows';
 import { updateProductRow, rereadProducts } from '../lib/productUpdate';
+import { readStockFor, mergeStock } from '../lib/stockRefresh';
 import { caseName, caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 
 // Postgres `numeric` arrives as string over the wire (supabase-js preserves
@@ -230,6 +231,24 @@ export const useInventory = (tenantId) => {
     refetch: fetchInventory,
   }, id, caseRow(updates, NAME_FIELDS.products), opts);
 
+  // After a sale: the sold products' stock only (lib/stockRefresh.js). Never
+  // throws; { ok:false } lets the caller fall back to the full read.
+  const refreshStock = async (productIds = []) => {
+    try {
+      const res = await readStockFor({ client: supabase, tenantId, productIds });
+      if (!res.ids.length) return { ok: true };
+      const norm = { normProduct: (p) => normalizeRow(p, NUMERIC_PRODUCT_COLS), normBalance: (b) => normalizeRow(b, NUMERIC_BALANCE_COLS) };
+      setProducts((prev) => mergeStock({ products: prev, balances: [] }, res, norm).products);
+      setInventoryBalances((prev) => mergeStock({ products: [], balances: prev }, res, norm).balances);
+      await upsertCachedRows('products', res.products.filter((p) => !p.deleted_at));
+      await upsertCachedRows('inventory_balances', res.balances);
+      return { ok: true };
+    } catch (err) {
+      console.error('[useInventory] stock re-read after a sale failed:', err);
+      return { ok: false, error: err };
+    }
+  };
+
   // One re-read of the product list that reports failure instead of blanking it.
   const refreshProducts = () => rereadProducts({
     readAll: () => fetchAllPages(() => supabase.from('products').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'products' }),
@@ -392,6 +411,7 @@ export const useInventory = (tenantId) => {
     setSellingPrice: (id, sellingPrice) => update(id, { sellingPrice }),
     deleteProduct: remove,
     refreshProducts,
+    refreshStock,
     adjustStock,
     transferStock,
     addProductCategory,
