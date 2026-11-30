@@ -93,10 +93,21 @@ describe('whole-table reads are paged', () => {
 
   // useSales' full read moved to lib/salesStore.js, where each table's query
   // is a named thunk handed to readCacheThenRevalidate. Same rule: paged.
-  it.each(['sales', 'clients', 'invoices', 'sales_returns'])('salesStore pages %s', (table) => {
+  it.each(['clients', 'invoices', 'sales_returns'])('salesStore pages %s', (table) => {
     const src = readFileSync(join(HOOKS_DIR, '..', 'lib', 'salesStore.js'), 'utf8');
     expect(src).toMatch(new RegExp(`readCacheThenRevalidate\\('${table}', fullQueries\\.${table},`));
     expect(src).toMatch(new RegExp(`\\n\\s*${table}: \\(\\) => fetchAllPages\\(\\(\\) => client\\.from\\('${table}'\\)`));
+  });
+
+  // Sales: the nested read pages its ordered id list (fetchIdsThenRows runs it
+  // through fetchAllPages), the lean read pages the rows directly.
+  it('salesStore pages sales (both shapes)', () => {
+    const src = readFileSync(join(HOOKS_DIR, '..', 'lib', 'salesStore.js'), 'utf8');
+    expect(src).toMatch(/readCacheThenRevalidate\('sales', fullQueries\.sales,/);
+    expect(src).toMatch(/\n\s*sales: \(\) => \(nested\s*\?\s*fetchIdsThenRows\(\{\s*listIds: \(\) => client\.from\('sales'\)/);
+    expect(src).toMatch(/:\s*fetchAllPages\(\(\) => client\.from\('sales'\)\.select\(saleSelect\)/);
+    const helper = readFileSync(join(HOOKS_DIR, '..', 'lib', 'fetchIdsThenRows.js'), 'utf8');
+    expect(helper).toMatch(/await fetchAllPages\(listIds,/);
   });
 
   it('no listed hook has gone missing', () => {
