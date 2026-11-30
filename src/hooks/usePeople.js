@@ -2,7 +2,8 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase, restInsert, restUpdate, restRpc } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { normalizeNumericRows } from '../lib/numeric';
-import { fetchWithCache, queueFirst, queueAfterTransportFailure, upsertCachedRow, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
+import { fetchWithCache, queueFirst, queueAfterTransportFailure, upsertCachedRow, upsertCachedRows, removeCachedRows, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
+import { readBackInto, byName } from '../lib/recordMerge';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { generateUUID } from '../lib/utils';
 import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
@@ -88,6 +89,16 @@ export const usePeople = (tenantId) => {
     fetchRef.current?.();
   }, [tenantId]);
 
+  // After this hook's own client/supplier save: read back that one row, not
+  // clients + suppliers + employees + users. Falls back to the full read.
+  const reloadRow = (table, id) => readBackInto({
+    client: supabase, table, tenantId, ids: [id],
+    setRows: table === 'clients' ? setClients : setSuppliers,
+    prepare: (rows) => normalizeNumericRows(rows, table === 'clients' ? CLIENT_NUMERIC : SUPPLIER_NUMERIC),
+    compare: byName, cache: { put: upsertCachedRows, remove: removeCachedRows },
+    onFail: fetchPeopleData,
+  });
+
   const addSupplier = async (rawSupplier) => {
     const supplier = caseRow(rawSupplier, NAME_FIELDS.suppliers);
     const id = supplier.id || generateUUID();
@@ -102,7 +113,7 @@ export const usePeople = (tenantId) => {
       }
     }
     const { error } = await restInsert('suppliers', row);
-    if (!error) { await fetchPeopleData(); return { success: true, error: null }; }
+    if (!error) { await reloadRow('suppliers', id); return { success: true, error: null }; }
     if (isOfflineError(error) && await queueAfterTransportFailure({ table: 'suppliers', type: 'insert', payload: row }, 'addSupplier')) {
       await upsertCachedRow('suppliers', row);
       setSuppliers(prev => normalizeNumericRows([row, ...prev], SUPPLIER_NUMERIC));
@@ -122,7 +133,7 @@ export const usePeople = (tenantId) => {
       }
     }
     const { error } = await restUpdate('suppliers', data, { id, tenant_id: tenantId });
-    if (!error) await fetchPeopleData();
+    if (!error) await reloadRow('suppliers', id);
     return { success: !error, error };
   };
 
@@ -144,7 +155,7 @@ export const usePeople = (tenantId) => {
       }
     }
     const { error } = await restUpdate('suppliers', { deleted_at }, { id, tenant_id: tenantId }, { expectRow: true });
-    if (!error) await fetchPeopleData();
+    if (!error) await reloadRow('suppliers', id);
     return { success: !error, error };
   };
 
@@ -173,7 +184,7 @@ export const usePeople = (tenantId) => {
     }
     const { error } = await restInsert('clients', row);
     if (!error) {
-      fetchPeopleData().catch(e => console.error('addClient refetch error:', e));
+      reloadRow('clients', id);
       return { success: true, error: null, id };
     }
     console.error('addClient error:', error);
@@ -198,7 +209,7 @@ export const usePeople = (tenantId) => {
     }
     const { error } = await restUpdate('clients', toClientRow(data), { id, tenant_id: tenantId });
     if (error) console.error('updateClient error:', error);
-    else fetchPeopleData().catch(e => console.error('updateClient refetch error:', e));
+    else reloadRow('clients', id);
     return { success: !error, error };
   };
 
@@ -230,7 +241,7 @@ export const usePeople = (tenantId) => {
     // expectRow: a PATCH matching nothing answers 204 and would otherwise look
     // like a successful delete.
     const { error } = await restUpdate('clients', { deleted_at }, { id, tenant_id: tenantId }, { expectRow: true });
-    if (!error) fetchPeopleData().catch(e => console.error('deleteClient refetch error:', e));
+    if (!error) reloadRow('clients', id);
     return { success: !error, error };
   };
 
