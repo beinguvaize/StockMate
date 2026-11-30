@@ -1,3 +1,4 @@
+import 'package:mobile_app/core/sync/bill_guard.dart';
 import 'package:flutter/material.dart';
 import 'package:mobile_app/core/database/rpc_params.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
@@ -161,6 +162,10 @@ class _ClientSettlementScreenState
       );
       return;
     }
+    // A bill of this client still waiting on this phone (send_bills_mode)
+    // goes first: the payment is spread over the client's bills.
+    if (!await ensureClientBillsOnServer(context, widget.client.id)) return;
+    if (!mounted) return;
     setState(() {
       _isLoading = true;
       _failure = null;

@@ -1,3 +1,4 @@
+import 'package:mobile_app/core/sync/bill_guard.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -144,6 +145,10 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
       double.tryParse(_physicalCashController.text.trim());
 
   Future<void> _closeDay(DayBookLedger ledger, String date) async {
+    // The day's totals are the server's: bills still waiting on this phone
+    // (send_bills_mode) are sent first, or the day is not closed.
+    if (!await ensureAllBillsOnServer(context)) return;
+    if (!mounted) return;
     // What was typed is what gets recorded, saved or not: the dialog shows
     // the same verdict, so the owner sees it before locking.
     final counted = _counted ?? ledger.savedPhysicalCash;

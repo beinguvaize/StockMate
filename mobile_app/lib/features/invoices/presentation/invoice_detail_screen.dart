@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:mobile_app/core/utils/ids.dart';
+import 'package:mobile_app/core/sync/bill_guard.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
@@ -518,6 +519,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
   }
 
   Future<void> _share(BuildContext context, BusinessProfile? profile) async {
+    // A bill still waiting on this phone (send_bills_mode) is sent first.
+    if (!await ensureBillOnServer(context, invoice.saleId ?? invoice.id)) return;
     try {
       // Prefer web-rendered template for pixel parity. Fall back to local
       // pw builder if offscreen WebView fails (no session, dev env, etc.).
@@ -551,6 +554,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
   }
 
   Future<void> _print(BuildContext context, BusinessProfile? profile) async {
+    // A bill still waiting on this phone (send_bills_mode) is sent first.
+    if (!await ensureBillOnServer(context, invoice.saleId ?? invoice.id)) return;
     try {
       Uint8List? bytes;
       try {
@@ -585,6 +590,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
   }
 
   Future<void> _sharePosReceipt(BuildContext context, BusinessProfile? profile) async {
+    // A bill still waiting on this phone (send_bills_mode) is sent first.
+    if (!await ensureBillOnServer(context, invoice.saleId ?? invoice.id)) return;
     try {
       Uint8List? bytes;
       try {
@@ -618,6 +625,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
   }
 
   Future<void> _enqueueIrn(BuildContext context, WidgetRef ref) async {
+    // A bill still waiting on this phone (send_bills_mode) is sent first.
+    if (!await ensureBillOnServer(context, invoice.saleId ?? invoice.id)) return;
     try {
       final supabase = Supabase.instance.client;
       final userId = supabase.auth.currentUser?.id;
@@ -651,6 +660,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
   }
 
   Future<void> _convertToInvoice(BuildContext context, WidgetRef ref) async {
+    // A bill still waiting on this phone (send_bills_mode) is sent first.
+    if (!await ensureBillOnServer(context, invoice.saleId ?? invoice.id)) return;
     // Open form sheet to collect client info + GSTIN.
     // ANY sale (walk-in or named) can be converted — we collect everything
     // we need to issue a GST tax invoice at this moment.
@@ -753,6 +764,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
   }
 
   Future<void> _printPosReceipt(BuildContext context, BusinessProfile? profile) async {
+    // A bill still waiting on this phone (send_bills_mode) is sent first.
+    if (!await ensureBillOnServer(context, invoice.saleId ?? invoice.id)) return;
     try {
       Uint8List? bytes;
       try {
@@ -791,6 +804,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
   /// retry. On confirmed receipt we call unvoid_sale which re-decrements
   /// stock and marks the row PAID. Cashier doesn't need to re-enter items.
   Future<void> _retryUpiPayment(BuildContext context, WidgetRef ref, Invoice inv) async {
+    // A bill still waiting on this phone (send_bills_mode) is sent first.
+    if (!await ensureBillOnServer(context, invoice.saleId ?? invoice.id)) return;
     final supabase = sb.supabase;
     try {
       final profile = await ref.read(tenantProfileProvider.future);
@@ -920,7 +935,10 @@ class InvoiceDetailScreen extends ConsumerWidget {
     }
   }
 
-  void _showPaymentSheet(BuildContext context, WidgetRef ref) {
+  Future<void> _showPaymentSheet(BuildContext context, WidgetRef ref) async {
+    // A payment against a bill still waiting on this phone: send it first.
+    if (!await ensureBillOnServer(context, invoice.saleId ?? invoice.id)) return;
+    if (!context.mounted) return;
     final payId = ActionId('CP');
     showBlSheet(
       context: context,
