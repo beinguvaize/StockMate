@@ -46,20 +46,23 @@ export const usePeople = (tenantId) => {
     }
     try {
       // Cache-first reads — render immediately from IDB, refresh in background.
+      // clients and suppliers are asked EXACTLY as useSales / usePurchases ask
+      // them, so on a screen mounting both the two reads share one request
+      // (lib/requestShare.js). Keep the queries identical when editing.
       const [cliCached, supCached, empCached, userCached] = await Promise.all([
         readCacheThenRevalidate(
           'clients',
-          () => fetchAllPages(() => supabase.from('clients').select('*').is('deleted_at', null).eq('tenant_id', tenantId).is('deleted_at', null).order('name'), { label: 'clients' }),
+          () => fetchAllPages(() => supabase.from('clients').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'clients' }),
           (rows) => setClients(normalizeNumericRows(rows, CLIENT_NUMERIC)),
         ),
         readCacheThenRevalidate(
           'suppliers',
-          () => fetchAllPages(() => supabase.from('suppliers').select('*').is('deleted_at', null).eq('tenant_id', tenantId).is('deleted_at', null).order('name'), { label: 'suppliers' }),
+          () => fetchAllPages(() => supabase.from('suppliers').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'suppliers' }),
           (rows) => setSuppliers(normalizeNumericRows(rows, SUPPLIER_NUMERIC)),
         ),
         readCacheThenRevalidate(
           'employees',
-          () => fetchAllPages(() => supabase.from('employees').select('*').is('deleted_at', null).eq('tenant_id', tenantId).is('deleted_at', null).order('name'), { label: 'employees' }),
+          () => fetchAllPages(() => supabase.from('employees').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'employees' }),
           (rows) => setEmployees(normalizeNumericRows(rows, EMPLOYEE_NUMERIC)),
         ),
         readCacheThenRevalidate(

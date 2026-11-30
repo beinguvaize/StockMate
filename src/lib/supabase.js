@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { createRequestShare } from './requestShare';
 
 // --- Environment-driven configuration ---
 // Secrets live in Vercel/CI env vars or a local .env (gitignored) — never in source.
@@ -61,7 +62,7 @@ if (
 // and the page recovers on its own.
 const SUPABASE_FETCH_TIMEOUT_MS = 30000;
 
-const timedFetch = (input, init = {}) => {
+const rawTimedFetch = (input, init = {}) => {
   const ctrl = new AbortController();
   const timer = setTimeout(
     () => ctrl.abort(new DOMException('supabase request timed out', 'TimeoutError')),
@@ -81,6 +82,15 @@ const timedFetch = (input, init = {}) => {
     })
     .finally(() => clearTimeout(timer));
 };
+
+// Identical reads in flight at the same moment share one request; any write
+// drops the shares (lib/requestShare.js). Every request this module and
+// supabase-js make goes through here, so a save always invalidates.
+const requestShare = createRequestShare({ fetchImpl: rawTimedFetch });
+const timedFetch = (input, init = {}) => requestShare.fetch(input, init);
+
+/** An explicit Refresh: the next reads go to the server, never join one in flight. */
+export const invalidateRequestShare = () => requestShare.invalidate();
 
 export const supabase = isSupabaseConfigured
   ? createClient(url, key, {
@@ -307,6 +317,7 @@ export const restRpc = async (fn, params = {}) => {
 if (supabase && typeof window !== 'undefined') {
   // (1) Re-apply the fresh JWT to the realtime socket on every refresh/sign-in.
   supabase.auth.onAuthStateChange((event, session) => {
+    requestShare.invalidate();   // a different user/token: nothing in flight is theirs
     const token = session?.access_token;
     if (!token) return;
     if (event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN') {
