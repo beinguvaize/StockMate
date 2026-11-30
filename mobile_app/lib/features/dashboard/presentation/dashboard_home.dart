@@ -147,7 +147,10 @@ class _DashboardHomeState extends ConsumerState<DashboardHome> {
           ]);
     final sellers = recent == null ? const <BestSeller>[] : bestSellersToday(recent, now);
 
-    final owed = m?.outstandingCollections ?? 0;
+    // Summed from the clients list rather than read a second time.
+    final owed = clients == null
+        ? 0.0
+        : outstandingTotal(clients.map((c) => c.outstandingBalance));
     final actions = <DashAction>[
       DashAction(DashAction.newSale, Bl.amber, 'New sale', 'Bill a customer',
           () async {
@@ -173,10 +176,7 @@ class _DashboardHomeState extends ConsumerState<DashboardHome> {
         m != null && m.weeklySales.fold<double>(0, (a, d) => a + d.amount) > 0;
     final split = splitSegments(todaySummary.valueOrNull);
     final splitTotal = split.fold<double>(0, (a, e) => a + e.amount);
-    final duesTotal = debtors == null
-        ? 0.0
-        : (m?.outstandingCollections ??
-            debtors.top.fold<double>(0, (a, d) => a + d.owed));
+    final duesTotal = debtors == null ? 0.0 : owed;
 
     final blocks = <Widget>[
       DashPeriodPills(

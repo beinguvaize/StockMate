@@ -40,7 +40,7 @@ class RealtimeSync {
 
   /// Cellular networks regularly drop the websocket, so realtime events
   /// can be missed. The backstop re-invalidates the key providers as a
-  /// safety net: every ~5 min while the channel is connected, every ~60 s
+  /// safety net: every ~10 min while the channel is connected, every ~60 s
   /// while it is down, never while the app is in the background
   /// (backstop_pacer.dart). It used to be every 60 s regardless.
   late final BackstopPacer _pacer;

@@ -32,13 +32,13 @@ void main() {
   }
 
   group('nextBackstopDelay', () {
-    test('realtime up: 5 min ±20 %', () {
+    test('realtime up: 10 min ±20 %', () {
       expect(nextBackstopDelay(realtimeHealthy: true, random: _FixedRandom(0)),
-          const Duration(minutes: 4));
+          const Duration(minutes: 8));
       expect(nextBackstopDelay(realtimeHealthy: true, random: _FixedRandom(0.5)),
-          const Duration(minutes: 5));
+          const Duration(minutes: 10));
       expect(nextBackstopDelay(realtimeHealthy: true, random: _FixedRandom(0.999999)).inSeconds,
-          lessThanOrEqualTo(360));
+          lessThanOrEqualTo(720));
     });
 
     test('realtime down: 60 s ±20 %', () {
@@ -56,7 +56,7 @@ void main() {
       for (var i = 0; i < 2000; i++) {
         final u = nextBackstopDelay(realtimeHealthy: true, random: r).inMilliseconds;
         final d = nextBackstopDelay(realtimeHealthy: false, random: r).inMilliseconds;
-        expect(u, inInclusiveRange(240000, 360000));
+        expect(u, inInclusiveRange(480000, 720000));
         expect(d, inInclusiveRange(48000, 72000));
         up.add(u ~/ 10000);
       }
@@ -74,16 +74,16 @@ void main() {
   });
 
   group('BackstopPacer', () {
-    test('realtime up: ~5 min between rounds', () {
+    test('realtime up: ~10 min between rounds', () {
       fakeAsync((async) {
         final p = make(async, random: _FixedRandom(0.5));
         p.pacer.start();
         p.pacer.setRealtimeHealthy(true);
-        async.elapse(const Duration(minutes: 4, seconds: 59));
+        async.elapse(const Duration(minutes: 9, seconds: 59));
         expect(p.rounds, isEmpty);
         async.elapse(const Duration(seconds: 1));
-        expect(p.rounds, [const Duration(minutes: 5)]);
-        async.elapse(const Duration(minutes: 5));
+        expect(p.rounds, [const Duration(minutes: 10)]);
+        async.elapse(const Duration(minutes: 10));
         expect(p.rounds.length, 2);
       });
     });
@@ -152,7 +152,7 @@ void main() {
         async.elapse(const Duration(seconds: 29));
         expect(p.pacer.foreground(), isFalse);
         expect(p.pacer.isScheduled, isTrue);
-        async.elapse(const Duration(minutes: 5));
+        async.elapse(const Duration(minutes: 10));
         expect(p.rounds.length, 1);
       });
     });
@@ -167,7 +167,7 @@ void main() {
         expect(p.pacer.foreground(), isTrue);
         // Calling it again (a second resumed event) does not refresh twice.
         expect(p.pacer.foreground(), isFalse);
-        async.elapse(const Duration(minutes: 4, seconds: 59));
+        async.elapse(const Duration(minutes: 9, seconds: 59));
         expect(p.rounds, isEmpty);
         async.elapse(const Duration(seconds: 1));
         expect(p.rounds.length, 1);
@@ -210,26 +210,47 @@ void main() {
   group('request count, 10 idle minutes', () {
     // Before this change: Timer.periodic(60 s) => 10 full refreshes in 10 min,
     // foreground or not.
-    test('foreground, realtime up: at most 3 full refreshes (was 10)', () {
+    // 1.7.38: 5 min ±20 % allowed up to 3. 1.7.41: 10 min ±20 % (8-12 min),
+    // so the first round cannot come before minute 8 and the second before
+    // minute 16: at most 1 in 10 minutes.
+    test('foreground, realtime up: at most 1 full refresh (was 10, then 3)', () {
       for (final seed in List.generate(200, (i) => i)) {
         fakeAsync((async) {
           final p = make(async, random: Random(seed));
           p.pacer.start();
           p.pacer.setRealtimeHealthy(true);
           async.elapse(const Duration(minutes: 10));
-          expect(p.rounds.length, lessThanOrEqualTo(3), reason: 'seed $seed');
-          expect(p.rounds.length, greaterThanOrEqualTo(1), reason: 'seed $seed');
+          expect(p.rounds.length, lessThanOrEqualTo(1), reason: 'seed $seed');
         });
       }
     });
 
-    test('foreground, worst-case jitter: still at most 3', () {
+    test('foreground, worst-case jitter: exactly 1', () {
       fakeAsync((async) {
         final p = make(async, random: _FixedRandom(0));
         p.pacer.start();
         p.pacer.setRealtimeHealthy(true);
         async.elapse(const Duration(minutes: 10));
-        expect(p.rounds.length, 2); // 4 min, 8 min
+        expect(p.rounds, [const Duration(minutes: 8)]);
+      });
+    });
+
+    test('one idle foreground hour, realtime up: 5 to 7 full refreshes (was 10-15)', () {
+      for (final seed in List.generate(200, (i) => i)) {
+        fakeAsync((async) {
+          final p = make(async, random: Random(seed));
+          p.pacer.start();
+          p.pacer.setRealtimeHealthy(true);
+          async.elapse(const Duration(hours: 1));
+          expect(p.rounds.length, inInclusiveRange(5, 7), reason: 'seed $seed');
+        });
+      }
+      fakeAsync((async) {
+        final p = make(async, random: _FixedRandom(0));
+        p.pacer.start();
+        p.pacer.setRealtimeHealthy(true);
+        async.elapse(const Duration(hours: 1));
+        expect(p.rounds.length, 7); // every 8 min at the lowest jitter
       });
     });
 
