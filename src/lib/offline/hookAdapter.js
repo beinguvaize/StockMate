@@ -18,7 +18,7 @@
  *   replay when the user taps "Sync Now".
  */
 
-import { putRecords, getRecords } from './cache.js';
+import { putRecords, getRecords, removeRecord } from './cache.js';
 import { enqueueAll, allOps, LocalWriteError, isLocalWriteError } from './outbox.js';
 import { localFirstEnabled, isElectron as detectElectron } from './mode.js';
 import { isTransportFailure } from '../writeOutcome.js';
@@ -369,6 +369,29 @@ export const isOfflineError = isTransportFailure;
 export async function upsertCachedRow(table, row) {
   if (!localFirstEnabled() || !row || !row.id) return;
   try { await putRecords(table, [row]); } catch (_) {}
+}
+
+/**
+ * Merge server rows into the local cache (local-first installs only), and drop
+ * the ones the server says are gone. Used by the hooks that refresh just the
+ * records a save or a realtime event touched, so the cache stays the same as
+ * the screen without re-reading whole tables. Logged, never thrown: the rows
+ * are already on screen and the next full read rewrites the cache anyway.
+ */
+export async function upsertCachedRows(table, rows = []) {
+  if (!localFirstEnabled() || !rows?.length) return;
+  try { await putRecords(table, rows.filter((r) => r?.id)); } catch (err) {
+    console.warn(`[hookAdapter] cache merge for ${table} failed:`, err?.message || err);
+  }
+}
+
+export async function removeCachedRows(table, ids = []) {
+  if (!localFirstEnabled() || !ids?.length) return;
+  try {
+    for (const id of ids) await removeRecord(table, id);
+  } catch (err) {
+    console.warn(`[hookAdapter] cache remove for ${table} failed:`, err?.message || err);
+  }
 }
 
 export async function decrementCachedStock(items = []) {
