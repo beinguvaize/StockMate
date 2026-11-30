@@ -317,7 +317,12 @@ export function createSalesStore({
         saleIds.length ? readByIds('sales', saleSelect, saleIds) : null,
         invoiceIds.length ? readByIds('invoices', '*', invoiceIds) : null,
       ]);
-      const sales = throwIf(sRes); const invoices = throwIf(iRes);
+      let sales = throwIf(sRes); const invoices = throwIf(iRes);
+      // A payment allocated on another till changes the invoice AND its sale's
+      // paidAmount/status, but only invoices are subscribed: read the linked
+      // sales too (the full refetch this replaces did so by accident).
+      const linked = uniq(invoices.map((x) => x.sale_id)).filter((id) => !saleIds.includes(id));
+      if (linked.length) sales = sales.concat(throwIf(await readByIds('sales', saleSelect, linked)));
       // Money moved for these clients on the other till: their balances too.
       const cIds = uniq([...sales.map((x) => x.shopId), ...invoices.map((x) => x.client_id)]);
       const clients = cIds.length ? throwIf(await readByIds('clients', '*', cIds)) : [];
@@ -351,6 +356,8 @@ export function createSalesStore({
     }
     if (recent.has(row.id)) return;   // this tab's own write, already read back
     batcher.add(table, row.id);
+    // The invoice's sale, in the same batch when the payload names it.
+    if (table === 'invoices' && row.sale_id) batcher.add('sales', row.sale_id);
   };
 
   // ── focus ──────────────────────────────────────────────────────────────

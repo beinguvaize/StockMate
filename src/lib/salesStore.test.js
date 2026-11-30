@@ -164,17 +164,34 @@ describe('realtime: another till', () => {
     ctx.pg.upsert('invoices', { id: 'INV-1', paid_amount: '100', updated_at: '2026-11-29T09:00:00Z' });
     ctx.store.onRealtime('sales', ev('INSERT', { id: 'SAL-3001', tenant_id: A }));
     ctx.store.onRealtime('sales', ev('INSERT', { id: 'SAL-3002', tenant_id: A }));
-    ctx.store.onRealtime('invoices', ev('UPDATE', { id: 'INV-1', tenant_id: A }));
-    ctx.store.onRealtime('invoices', ev('UPDATE', { id: 'INV-1', tenant_id: A }));   // duplicate
+    ctx.store.onRealtime('invoices', ev('UPDATE', { id: 'INV-1', tenant_id: A, sale_id: 'SAL-1' }));
+    ctx.store.onRealtime('invoices', ev('UPDATE', { id: 'INV-1', tenant_id: A, sale_id: 'SAL-1' }));   // duplicate
     expect(ctx.pg.requests).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(400);
     await vi.runAllTimersAsync();
     const tables = ctx.pg.requests.map((r) => r.table).sort();
     expect(tables).toEqual(['clients', 'invoices', 'sales']);
-    expect(ctx.pg.requests.find((r) => r.table === 'sales').params.id).toBe('in.(SAL-3001,SAL-3002)');
+    expect(ctx.pg.requests.find((r) => r.table === 'sales').params.id).toBe('in.(SAL-3001,SAL-3002,SAL-1)');
     expect(ctx.pg.requests.some(isFullRead)).toBe(false);
     expect(ctx.store.state.sales.slice(0, 2).map((s) => s.id).sort()).toEqual(['SAL-3001', 'SAL-3002']);
     expect(ctx.store.state.invoices.find((i) => i.id === 'INV-1').paid_amount).toBe(100);
+  });
+
+  it("a payment on another till: the invoice event also refreshes its sale's paid amount", async () => {
+    ctx.pg.upsert('invoices', { id: 'INV-1', paid_amount: '100', updated_at: '2026-11-29T09:00:00Z' });
+    ctx.pg.upsert('sales', { id: 'SAL-1', paidAmount: '100', paymentStatus: 'PAID', updated_at: '2026-11-29T09:00:00Z' });
+    // Payload without sale_id (only the key changed): found from the invoice read.
+    ctx.store.onRealtime('invoices', { eventType: 'UPDATE', new: { id: 'INV-1', tenant_id: A } });
+    await vi.runAllTimersAsync();
+    expect(ctx.store.state.sales.find((x) => x.id === 'SAL-1').paymentStatus).toBe('PAID');
+    expect(ctx.pg.requests.map((r) => r.table)).toEqual(['invoices', 'sales', 'clients']);
+    // With sale_id in the payload it is read in the same round.
+    ctx.pg.reset();
+    ctx.pg.upsert('invoices', { id: 'INV-1', paid_amount: '90', updated_at: '2026-11-29T09:10:00Z' });
+    ctx.store.onRealtime('invoices', { eventType: 'UPDATE', new: { id: 'INV-1', tenant_id: A, sale_id: 'SAL-1' } });
+    await vi.runAllTimersAsync();
+    expect(ctx.pg.requests.map((r) => r.table).sort()).toEqual(['clients', 'invoices', 'sales']);
+    expect(ctx.pg.requests.some(isFullRead)).toBe(false);
   });
 
   it("this tab's own write echoing back costs nothing", async () => {
