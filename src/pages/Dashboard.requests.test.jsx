@@ -88,6 +88,9 @@ const pg = fakePostgrest({
   other: {
     '/functions/v1/payroll-run': () => ({ run: null }),
   },
+  // Every answer takes a moment, as on the wire: hooks mounting together
+  // are in flight together.
+  latencyMs: 40,
 });
 
 let dom;
@@ -179,5 +182,13 @@ describe('Dashboard on open', () => {
     // eslint-disable-next-line no-console
     console.log(`[dashboard] ${reqs.length} requests on open:\n  ${reqs.join('\n  ')}`);
     expect(reqs).toMatchSnapshot('requests on open');
+    // 48 before the Dashboard request work (commit b6669209, same data and
+    // latency; 49 with instant answers, payroll-run timing):
+    // a second useSales + usePeople in the 14-day chart, clients and
+    // suppliers read by two hooks each, five finance lists and three
+    // dispatch-board lists the page never shows, payroll-run three times.
+    expect(reqs).toHaveLength(28);
+    // Nothing is asked twice.
+    expect(new Set(reqs).size).toBe(reqs.length);
   });
 });

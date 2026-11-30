@@ -12,7 +12,7 @@
  * offset/limit paging supabase-js sends for .range(). An embedded
  * `sale_items(...)` select returns each sale's `sale_items` array as stored.
  */
-export function fakePostgrest(tables = {}, { rpc = {}, other = {} } = {}) {
+export function fakePostgrest(tables = {}, { rpc = {}, other = {}, latencyMs = 0 } = {}) {
   const db = {};
   for (const [t, rows] of Object.entries(tables)) db[t] = rows.map((r) => ({ ...r }));
   const requests = [];
@@ -108,6 +108,8 @@ export function fakePostgrest(tables = {}, { rpc = {}, other = {} } = {}) {
     rows = rows.slice(offset, offset + limit);
     const body = JSON.stringify(rows);
     req.bytes = body.length;
+    // A real request takes time; two screens asking together overlap.
+    if (latencyMs) await new Promise((r) => setTimeout(r, latencyMs));
     const hold = holds.find((h) => h.match(req));
     if (hold) { holds.splice(holds.indexOf(hold), 1); await hold.promise; }
     return new Response(body, {

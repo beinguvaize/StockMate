@@ -8,9 +8,7 @@ import {
  Tooltip, 
  ResponsiveContainer 
 } from 'recharts';
-import { useSales } from '../hooks/useSales';
 import { useTenant } from '../context/TenantContext';
-import { usePeople } from '../hooks/usePeople';
 import { parseLocalDate } from '../lib/utils';
 import { Card, CardHeader } from './ui/card';
 
@@ -18,20 +16,15 @@ import { Card, CardHeader } from './ui/card';
  * DailyRevenueTrendChart
  * A stacked bar chart showing Daily Cash vs Credit sales over the last 14 days.
  * Drawn in the web redesign's card (Dashboard, "Last 14 days").
+ *
+ * `sales` is the list the Dashboard already holds. The chart used to mount its
+ * own useSales AND usePeople -- eight more requests on every Dashboard open,
+ * the second reading staff only for a helper nothing called.
  */
-const DailyRevenueTrendChart = ({ playing = false, className = '', style }) => {
- const { currentTenantId, businessProfile } = useTenant();
- const { sales } = useSales(currentTenantId, { lean: true });
- const { employees } = usePeople(currentTenantId);
+const DailyRevenueTrendChart = ({ sales = [], playing = false, className = '', style }) => {
+ const { businessProfile } = useTenant();
  const currency = businessProfile?.currencySymbol || '₹';
 
- const getEmployeeName = (empId) => {
- // Note: 'employees' is not defined in this component's scope.
- // This function might be intended for a different context or requires 'employees' to be passed/fetched.
- const emp = employees.find(e => e.id === empId); 
- return emp ? emp.name : 'Unknown Driver';
-};
- 
  const data = useMemo(() => {
  const result = [];
  const now = new Date();

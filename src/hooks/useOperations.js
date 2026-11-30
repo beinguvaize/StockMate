@@ -12,7 +12,12 @@ import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 
 const MOVEMENT_NUMERIC = ['quantity'];
 
-export const useOperations = (tenantId) => {
+/**
+ * `deliveries: false` -- the screen reads routes and the movement log only
+ * (the Dashboard): vehicles, pending delivery invoices and route stops are not
+ * requested and stay []. Default: everything, as before.
+ */
+export const useOperations = (tenantId, { deliveries = true } = {}) => {
   const { currentUser } = useAuth();
   const [routes,           setRoutes]           = useState([]);
   const [routeStops,       setRouteStops]       = useState([]);
@@ -38,14 +43,15 @@ export const useOperations = (tenantId) => {
       const mine = (rows) => (rows || []).filter(r => r && r.tenant_id === tenantId);
       const byDateDesc = (a, b) => String(b.date || '').localeCompare(String(a.date || ''));
 
+      const none = Promise.resolve({ data: [] });
       const [rtRes, mvRes, vhRes, invRes, stRes] = await Promise.all([
         fetchWithCache('routes', () =>
           supabase.from('routes').select('*').eq('tenant_id', tenantId).order('date', { ascending: false })),
         fetchWithCache('movement_log', () =>
           supabase.from('movement_log').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('date', { ascending: false }).limit(200)),
-        fetchWithCache('vehicles', () =>
+        !deliveries ? none : fetchWithCache('vehicles', () =>
           supabase.from('vehicles').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name')),
-        fetchWithCache('invoices', () =>
+        !deliveries ? none : fetchWithCache('invoices', () =>
           supabase.from('invoices')
             // tenant_id is fetched because mine() filters on it. Without it every
             // row compares undefined and the delivery list comes back empty.
@@ -55,7 +61,7 @@ export const useOperations = (tenantId) => {
             .eq('delivery_required', true)
             .in('delivery_status', ['PENDING', 'IN_TRANSIT'])
             .order('created_at', { ascending: false })),
-        fetchWithCache('route_stops', () =>
+        !deliveries ? none : fetchWithCache('route_stops', () =>
           supabase.from('route_stops').select('*').eq('tenant_id', tenantId).order('sequence')),
       ]);
 
@@ -83,7 +89,7 @@ export const useOperations = (tenantId) => {
       setLoading(false);
       initialLoadDone.current = true;
     }
-  }, [tenantId]);
+  }, [tenantId, deliveries]);
 
   fetchRef.current = fetchOperationsData;
 
