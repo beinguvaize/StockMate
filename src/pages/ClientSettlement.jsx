@@ -24,6 +24,9 @@ import { METHODS } from '../components/clients/CollectPaymentDialog';
 import ClientForm from '../components/clients/ClientForm';
 import ReminderDialog from '../components/clients/ReminderDialog';
 import EditPaymentDialog from '../components/clients/EditPaymentDialog';
+import DeletePaymentDialog from '../components/clients/DeletePaymentDialog';
+import PaymentRowMenu from '../components/clients/PaymentRowMenu';
+import { paymentTargetFor, knownBalance } from '../components/clients/paymentActions';
 import StatementViewer, { RANGES } from '../components/clients/StatementViewer';
 
 /**
@@ -84,6 +87,7 @@ const ClientSettlement = () => {
   const [reminding, setReminding] = useState(false);
   const [viewing, setViewing] = useState(false);
   const [editTarget, setEditTarget] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
 
   // Payment history + collector names, resolved separately (no FK on recorded_by).
   const loadHistory = useCallback(async () => {
@@ -260,9 +264,13 @@ const ClientSettlement = () => {
   const unconfirmed = paymentFailure && classifyWriteFailure(paymentFailure).maySaved;
   const th = 'px-3 py-2.5 text-left font-tight text-[12px] font-semibold text-mute border-b border-line whitespace-nowrap';
   const td = 'px-3 py-2.5 border-b border-sep align-middle';
-  const methodOf = (rid) => {
-    const h = paymentHistory.find(x => x.id === rid);
-    return h ? (METHOD_LABEL[String(h.payment_method || 'CASH').toUpperCase()] || h.payment_method) : '';
+  const balance = knownBalance(client);
+  // What the page did before when the edit dialog finished, for edit and delete alike.
+  const paymentDone = (noun) => {
+    setEditTarget(null);
+    setDeleteTarget(null);
+    loadHistory();
+    addNotification(noun === 'delete' ? 'Payment deleted. The balance was worked out again.' : 'Payment changed. The balance was worked out again.', 'success');
   };
 
   return (
@@ -315,6 +323,7 @@ const ClientSettlement = () => {
                   <th className={th}>Date</th><th className={th}>Type</th><th className={th}>Reference</th>
                   <th className={cn(th, 'text-right')}>Billed</th><th className={cn(th, 'text-right')}>Received</th>
                   <th className={cn(th, 'text-right')}>{rowKind === 'ALL' ? 'Balance' : rowKind === 'PAYMENT' ? 'Paid so far' : 'Billed so far'}</th>
+                  <th className={cn(th, 'w-11 py-1.5 pl-0 pr-2')}><span className="sr-only">Actions</span></th>
                 </tr>
               </thead>
               <tbody>
@@ -323,7 +332,7 @@ const ClientSettlement = () => {
                 )}
 
                 {ledgerRowsView.length === 0 ? (
-                  <tr><td colSpan="6" className="py-16 text-center">
+                  <tr><td colSpan="7" className="py-16 text-center">
                     <div className="font-tight text-[14px] font-semibold">Nothing to show</div>
                     <div className="mt-1 text-[12.5px] text-mute">
                       {statementRows.length === 0 ? 'No bills or payments recorded yet.' : 'Try a wider period or another filter.'}
@@ -334,7 +343,8 @@ const ClientSettlement = () => {
                   const items = r.items || [];
                   const canOpen = !isPay && items.length > 0;
                   const open = expandedRow === r.id;
-                  const ownReceipt = isPay && paymentHistory.some(h => h.id === r.id);
+                  // Same gate the pencil had: a payment recorded against this client, and clients/edit.
+                  const payTarget = paymentTargetFor(r, paymentHistory, canEdit);
                   return (
                     <React.Fragment key={r.id}>
                       <tr className={cn(canOpen && 'cursor-pointer', '[&>td]:transition-colors hover:[&>td]:bg-tile', open && '[&>td]:bg-tile')}
@@ -346,13 +356,6 @@ const ClientSettlement = () => {
                             {canOpen && <ChevronRight size={13} className={cn('shrink-0 text-mute transition-transform', open && 'rotate-90')} />}
                             <span className="max-w-[240px] truncate">{r.description}</span>
                             {items.length > 0 && <Pill small>{items.length} item{items.length === 1 ? '' : 's'}</Pill>}
-                            {ownReceipt && canEdit && (
-                              <button type="button" title="Edit this payment" aria-label="Edit this payment"
-                                onClick={(e) => { e.stopPropagation(); setEditTarget({ id: r.id, amount: r.credit, date: r.date, method: methodOf(r.id) }); }}
-                                className="m-press grid h-6 w-6 shrink-0 place-items-center rounded-xl text-mute hover:bg-well hover:text-ink">
-                                <Pencil size={12} />
-                              </button>
-                            )}
                           </div>
                         </td>
                         <td className={cn(td, 'text-right tabular-nums')}>{r.debit > 0 ? money(r.debit, cur) : <span className="text-faint">none</span>}</td>
@@ -360,10 +363,13 @@ const ClientSettlement = () => {
                         <td className={cn(td, 'text-right font-tight font-semibold tabular-nums', rowKind !== 'ALL' && 'text-mute')}>
                           {rowKind === 'ALL' ? money(r.balance, cur) : money(runningShown.get(r.id) || 0, cur)}
                         </td>
+                        <td className={cn(td, 'w-11 py-1.5 pl-0 pr-2 text-right')}>
+                          {payTarget && <PaymentRowMenu target={payTarget} cur={cur} onEdit={setEditTarget} onDelete={setDeleteTarget} />}
+                        </td>
                       </tr>
                       {open && (
                         <tr>
-                          <td colSpan="6" className="border-b border-sep bg-tile px-5 py-3">
+                          <td colSpan="7" className="border-b border-sep bg-tile px-5 py-3">
                             <Eyebrow className="mb-2">Products on this bill</Eyebrow>
                             {items.map((it, i) => {
                               const qty = Number(it.quantity) || 0;
@@ -400,6 +406,7 @@ const ClientSettlement = () => {
                     <td className="border-t border-line px-3 py-3 text-right">{rowKind === 'SALE' ? money(shownTotal, cur) : ''}</td>
                     <td className="border-t border-line px-3 py-3 text-right text-good-text">{rowKind === 'PAYMENT' ? money(shownTotal, cur) : ''}</td>
                     <td className="border-t border-line px-3 py-3 text-right">{money(shownTotal, cur)}</td>
+                    <td className="border-t border-line" />
                   </tr>
                 </tfoot>
               )}
@@ -413,6 +420,7 @@ const ClientSettlement = () => {
                     <td className="border-t border-line px-3 py-3 text-right text-body">{money(ledgerTotals.debit, cur)}</td>
                     <td className="border-t border-line px-3 py-3 text-right text-body">{money(ledgerTotals.credit, cur)}</td>
                     <td className={cn('border-t border-line px-3 py-3 text-right', ledgerClosing > 0.01 ? 'text-bad-text' : 'text-good-text')}>{money(ledgerClosing, cur)}</td>
+                    <td className="border-t border-line" />
                   </tr>
                 </tfoot>
               )}
@@ -503,18 +511,21 @@ const ClientSettlement = () => {
       <StatementViewer open={viewing} client={client} business={businessProfile || {}} rows={statementRows} today={today}
         initialRange={range} cur={cur} onClose={() => setViewing(false)} />
 
-      {/* Editing a receipt updates it in place and replays the client's
-          allocations, so the outstanding balance follows without the receipt
-          disappearing from the statement. */}
-      <EditPaymentDialog target={editTarget} clientName={client.name} cur={cur}
-        editClientPayment={editClientPayment} deleteClientPayment={deleteClientPayment}
+      {/* Editing a payment updates it in place and replays the client's
+          allocations, so the outstanding balance follows without the payment
+          disappearing from the statement. Its Delete opens the same Delete
+          this payment? dialog as the row menu: one delete path. */}
+      <EditPaymentDialog target={editTarget} clientName={client.name} cur={cur} balance={balance}
+        editClientPayment={editClientPayment}
+        onAskDelete={(t) => { setEditTarget(null); setDeleteTarget(t); }}
         onClose={() => setEditTarget(null)}
         onReread={async () => { await Promise.all([refetch(), loadHistory()]); }}
-        onDone={(noun) => {
-          setEditTarget(null);
-          loadHistory();
-          addNotification(noun === 'delete' ? 'Payment deleted. The balance was worked out again.' : 'Payment changed. The balance was worked out again.', 'success');
-        }} />
+        onDone={paymentDone} />
+      <DeletePaymentDialog target={deleteTarget} clientName={client.name} cur={cur} balance={balance}
+        deleteClientPayment={deleteClientPayment}
+        onClose={() => setDeleteTarget(null)}
+        onReread={async () => { await Promise.all([refetch(), loadHistory()]); }}
+        onDone={paymentDone} />
     </div>
   );
 };
@@ -527,6 +538,7 @@ const BroughtForward = ({ date, hidden, amount, cur, td }) => (
       <small className="ml-2 text-[12px] text-mute">{hidden} earlier {hidden === 1 ? 'entry' : 'entries'} not shown</small>
     </td>
     <td className={cn(td, 'text-right font-tight font-semibold tabular-nums')}>{money(amount, cur)}</td>
+    <td className={td} />
   </tr>
 );
 
