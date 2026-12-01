@@ -524,8 +524,11 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
         </div>
       </div>
 
-      {/* Table, with the best sellers beside it from xl */}
-      <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_320px] gap-5 items-start">
+      {/* Table, with the best sellers beside it only where the table still
+          shows every column (bill numbers are 20 characters now; at xl the
+          Status and action columns were pushed out of view). Below that the
+          card sits under the table. */}
+      <div className="grid grid-cols-1 min-[1680px]:grid-cols-[minmax(0,1fr)_320px] gap-5 items-start">
       <div className="m-rise min-w-0" style={{ '--i': 4 }}>
       <Table>
         <TableHeader>
