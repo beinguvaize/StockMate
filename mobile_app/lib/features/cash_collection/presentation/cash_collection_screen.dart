@@ -1,6 +1,5 @@
 import 'package:mobile_app/core/sync/bill_guard.dart';
 import 'package:mobile_app/core/sync/open_read_gate.dart';
-import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
