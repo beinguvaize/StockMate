@@ -445,3 +445,45 @@ describe('an invoice whose sale is no longer loaded', () => {
     expect(rows[rows.length - 1].balance).toBe(600);
   });
 });
+
+describe('buildClientStatement — returns credited to the account (20270102)', () => {
+  const C = 'CLI-RET';
+  const who = { id: C, name: 'Return test client' };
+  const bill = (id, total, extra = {}) => ({
+    id, date: '2026-11-01', created_at: '2026-11-01T10:00:00Z', shopId: C, clientId: C,
+    totalAmount: total, paidAmount: 0, paymentMethod: 'CREDIT', paymentStatus: 'UNPAID', items: [], ...extra,
+  });
+  const ret = (id, saleId, amount, extra = {}) => ({
+    id, sale_id: saleId, client_id: C, total_amount: amount, date: '2026-11-10',
+    created_at: '2026-11-10T10:00:00Z', ...extra,
+  });
+
+  it('a live return is a credit row, so the closing balance matches the stored one', () => {
+    const rows = buildClientStatement({ client: who, sales: [bill('S-1', 100)], salesReturns: [ret('R-1', 'S-1', 40)] });
+    expect(closingBalance(rows)).toBeCloseTo(60, 2);
+    expect(rows.find((r) => r.id === 'R-1-return')).toMatchObject({ credit: 40, debit: 0, type: 'RETURN' });
+  });
+
+  it('a return larger than what is owed leaves a credit (negative balance), never lost', () => {
+    const rows = buildClientStatement({ client: who, sales: [bill('S-1', 30)], salesReturns: [ret('R-1', 'S-1', 40)] });
+    expect(closingBalance(rows)).toBeCloseTo(-10, 2);
+  });
+
+  it('skips a deleted return, another client\'s, and one whose bill was voided', () => {
+    const rows = buildClientStatement({
+      client: who,
+      sales: [bill('S-1', 100), bill('S-2', 50, { voided_at: '2026-11-11T00:00:00Z' })],
+      salesReturns: [
+        ret('R-del', 'S-1', 10, { deleted_at: '2026-11-11T00:00:00Z' }),
+        ret('R-other', 'S-1', 10, { client_id: 'SOMEONE-ELSE' }),
+        ret('R-void', 'S-2', 20),
+        ret('R-note', null, 5),
+      ],
+    });
+    expect(rows.filter((r) => r.type === 'RETURN').map((r) => r.id)).toEqual(['R-note-return']);
+  });
+
+  it('no returns passed: unchanged', () => {
+    expect(closingBalance(build({ salesReturns: [] }))).toBeCloseTo(206, 2);
+  });
+});
