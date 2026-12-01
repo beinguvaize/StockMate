@@ -1,4 +1,6 @@
 import 'package:mobile_app/core/sync/bill_guard.dart';
+import 'package:mobile_app/core/sync/open_read_gate.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -75,6 +77,8 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
   int _index = 0;
   bool _showAll = false;
   bool _saving = false;
+  // The one list read made when the screen opens.
+  final _openRead = OpenReadGate();
   // One payment id per collection, kept when the person presses again after a
   // failure, so a send that landed is recognised instead of paid twice.
   final ActionId _payId = ActionId('CP');
@@ -88,6 +92,55 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
   void initState() {
     super.initState();
     _amount.addListener(() => setState(() {}));
+    _refreshOnOpen();
+  }
+
+  /// One re-read of the list when the screen opens, so the amounts are the
+  /// server's and not a phone copy up to ten minutes old. If the list is not
+  /// loaded yet, the build's own first read IS the fresh one, so nothing more
+  /// is asked. The cached list stays on screen while this runs; a failed or
+  /// offline read leaves it and collecting as they were.
+  Future<void> _refreshOnOpen() async {
+    if (!_openRead.tryStart()) return;
+    final started = _openRead.token;
+    if (!ref.exists(collectableClientsProvider)) return;
+    try {
+      final fresh = await ref.refresh(collectableClientsProvider.future);
+      // A payment was taken meanwhile: its own re-read is newer.
+      if (!mounted || _saving || !_openRead.accepts(started)) return;
+      _applyFresh(fresh);
+    } catch (e) {
+      debugPrint('[cash collection] list read on open failed: $e');
+    }
+  }
+
+  /// New balances into the fixed round: same people, same order. Clients
+  /// already collected from keep their figure; one the server no longer lists
+  /// owes nothing now.
+  void _applyFresh(List<CollectableClient> fresh) {
+    final q = _queue;
+    if (q == null) return; // not built yet: it will be built from this data
+    final now = freshBalances(
+      {for (final c in q) c.id: c.outstandingBalance},
+      {for (final c in fresh) c.id: c.outstandingBalance},
+      _paid.keys.toSet(),
+    );
+    setState(() {
+      final untouched =
+          q.isNotEmpty && _amount.text == _plain(_owed(q[_index]));
+      _queue = [
+        for (final c in q)
+          CollectableClient(
+              id: c.id,
+              name: c.name,
+              outstandingBalance: now[c.id]!,
+              phone: c.phone),
+      ];
+      // Only touch the amount if the person has not typed their own.
+      if (untouched && _index < _queue!.length) {
+        _amount.text = _plain(_owed(_queue![_index]));
+      }
+    });
   }
 
   @override
@@ -209,6 +262,7 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
     if (!await ensureClientBillsOnServer(context, client.id)) return;
     if (!mounted) return;
 
+    _openRead.supersede();
     setState(() => _saving = true);
 
     try {
@@ -260,6 +314,7 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
       // What the server took in, not what was typed.
       final recorded = out.recorded;
       _paid[client.id] = (_paid[client.id] ?? 0) + recorded;
+      _openRead.supersede();
       ref.invalidate(collectableClientsProvider);
       ref.invalidate(clientsProvider);
       ref.invalidate(clientPaymentsProvider);
