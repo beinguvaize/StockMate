@@ -15,10 +15,11 @@ const ReportIssueButton = () => {
   const { currentTenantId } = useTenant();
   // Listing the tenant's own reports as well as submitting, so someone who
   // reported something can see what came of it. RLS returns their rows and,
-  // on them, only the notes marked for the customer.
-  const { submit, data: myReports, notes: myNotes } = useBugReports(currentTenantId);
-  const [showMine, setShowMine] = useState(false);
+  // on them, only the notes marked for the customer. Read when the panel
+  // opens, not on every page: nothing on the launcher button shows them.
   const [open, setOpen] = useState(false);
+  const { submit, data: myReports, notes: myNotes } = useBugReports(currentTenantId, { enabled: open });
+  const [showMine, setShowMine] = useState(false);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [severity, setSeverity] = useState('NORMAL');

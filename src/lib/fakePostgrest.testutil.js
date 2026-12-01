@@ -7,8 +7,8 @@
  *   ...
  *   pg.requests  // [{ method, table, params, url }]
  *
- * Understands only what the sales hooks use: eq / in / gt / is.null, `or` of
- * `in` lists, a one-column order (with Postgres' NULLS default), and the
+ * Understands only what the sales hooks use: eq / in / gt / is.null, like,
+ * `or` of `in` lists and of `and(...)` groups, a one-column order (with Postgres' NULLS default), and the
  * offset/limit paging supabase-js sends for .range(). An embedded
  * `sale_items(...)` select returns each sale's `sale_items` array as stored.
  */
@@ -35,7 +35,7 @@ export function fakePostgrest(tables = {}, { rpc = {}, other = {}, latencyMs = 0
       return Number(cell) > Number(unq(val));
     }
     if (op === 'is' && val === 'null') return cell == null;
-    if (op === 'not') return !test(row, col, val);
+    if (op === 'not') return cell != null && !test(row, col, val);   // SQL: NOT on NULL is not true
     if (op === 'neq') return String(cell) !== unq(val);
     const cmp = (a, b) => {
       const na = Number(a); const nb = Number(b);
@@ -45,17 +45,39 @@ export function fakePostgrest(tables = {}, { rpc = {}, other = {}, latencyMs = 0
     if (op === 'gte') return cell != null && cmp(cell, unq(val)) >= 0;
     if (op === 'lte') return cell != null && cmp(cell, unq(val)) <= 0;
     if (op === 'lt') return cell != null && cmp(cell, unq(val)) < 0;
+    if (op === 'like') {
+      if (cell == null) return false;
+      const re = new RegExp(`^${unq(val).replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/[*%]/g, '.*').replace(/_/g, '.')}$`, 's');
+      return re.test(String(cell));
+    }
     throw new Error(`fakePostgrest: unsupported filter ${col}=${expr}`);
   };
 
+  // Split "a,b(c,d),e" at top-level commas only.
+  const splitTop = (inner) => {
+    const out = []; let depth = 0; let cur = '';
+    for (const ch of inner) {
+      if (ch === '(') depth += 1;
+      if (ch === ')') depth -= 1;
+      if (ch === ',' && depth === 0) { out.push(cur); cur = ''; } else cur += ch;
+    }
+    if (cur) out.push(cur);
+    return out;
+  };
+  // One item of an or/and list: and(...), or(...), or col.op.value.
+  const itemMatch = (row, item) => {
+    const nested = item.match(/^(and|or)\((.*)\)$/s);
+    if (nested) {
+      const parts = splitTop(nested[2]);
+      return nested[1] === 'and' ? parts.every((p) => itemMatch(row, p)) : parts.some((p) => itemMatch(row, p));
+    }
+    const dot = item.indexOf('.');
+    return test(row, item.slice(0, dot), item.slice(dot + 1));
+  };
   const orMatch = (row, expr) => {
-    // or=(id.in.("a","b"),sale_id.in.("c"))
+    // or=(id.in.("a","b"),sale_id.in.("c")), or=(and(date.gte.x,date.lt.y),date.not.like.____-__-__*)
     const inner = expr.replace(/^\(|\)$/g, '');
-    const parts = inner.match(/[a-z_]+\.in\.\([^)]*\)/gi) || [];
-    return parts.some((p) => {
-      const [col, , ...rest] = p.split('.');
-      return test(row, col, `in.${rest.join('.')}`);
-    });
+    return splitTop(inner).some((p) => itemMatch(row, p));
   };
 
   const fetchImpl = async (input, init = {}) => {
