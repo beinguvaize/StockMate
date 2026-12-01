@@ -27,6 +27,13 @@ vi.mock('../hooks/usePeople', () => ({ usePeople: () => state.people }));
 vi.mock('../hooks/useStaffDues', () => ({ useStaffDues: () => state.staff }));
 vi.mock('../hooks/useOperations', () => ({ useOperations: () => ok({ routes: [], movementLog: [] }) }));
 vi.mock('../hooks/useAccounts', () => ({ useAccounts: () => ok({ accounts: [], balances: {} }) }));
+// The web's narrow reads: the period's rows and the two server balances.
+vi.mock('../hooks/useDashboardReads', () => ({
+  useWindowRows: (tenantId, table) => state.window[table],
+  useRecentRows: () => state.recent,
+  useDashboardBalances: () => state.balances,
+  useAfterFirstFigures: () => true,
+}));
 vi.mock('../hooks/useTopSellingItems', () => ({ useTopSellingItems: () => state.top }));
 vi.mock('../components/reports/usePLRanged', () => ({ default: (from) => (from ? state.pl : { pl: null, loading: true, error: null, refetch: () => {} }) }));
 vi.mock('../components/AppLayout', () => ({ DashboardQuickActions: () => null }));
@@ -51,8 +58,20 @@ const running = () => {
     kpis: { data: { today_sales: 1200, today_expenses: 90, today_purchases: 500, outstanding_collections: 700, total_products: 3, low_stock_items: 0 }, error: null, refetch: () => {} },
     inventory: ok({ products: [{ id: 'p1', name: 'Item A', stock: 5 }], inventoryBalances: [] }),
     sales: ok({ sales: [{ id: 's1', date: today, totalAmount: 1200 }, { id: 's0', date: '2025-01-01', totalAmount: 1000 }] }),
-    purchases: ok({ purchases: [{ supplier_id: 'v1', total_amount: 500, paid_amount: 0, date: today }], suppliers: [{ id: 'v1', name: 'Supplier One' }] }),
-    finance: ok({ expenses: [{ id: 'e1', date: today, amount: 90, category: 'Transport' }], dayBook: [] }),
+    // Desktop-only hooks: on the web they are handed no tenant and read nothing.
+    purchases: ok({ purchases: [], suppliers: [] }),
+    finance: ok({ expenses: [], dayBook: [] }),
+    window: {
+      expenses: ok({ rows: [{ id: 'e1', date: today, amount: 90, category: 'Transport' }] }),
+      purchases: ok({ rows: [{ id: 'pu1', date: today, total_amount: 500 }] }),
+    },
+    recent: ok({ rows: [{ id: 'e1', date: today, amount: 90, category: 'Transport' }] }),
+    // get_account_balances / get_supplier_owed, as the server answers them.
+    balances: {
+      cash: { value: 2500, source: 'accounts' }, cashError: null,
+      owed: { total: 500, count: 1, owing: [{ id: 'v1', name: 'Supplier One', owed: 500 }] }, owedError: null,
+      settled: true, refetch: () => {},
+    },
     people: ok({ clients: [{ id: 'c1', name: 'Client One', outstanding_balance: 700 }], employees: [], users: [{ id: 'u1' }, { id: 'u2' }] }),
     staff: { rows: [], total: 0, ready: true, error: null, refetch: () => {} },
     top: ok({ rows: [{ key: 'p1', name: 'Item A', qty: 2, value: 1200, rank: 1, share: 100 }], itemCount: 1 }),
@@ -92,7 +111,7 @@ describe('Dashboard renders', () => {
   });
 
   it('a failed read says so instead of showing zeros', () => {
-    state.purchases = ok({ purchases: [], suppliers: [], error: 'boom' });
+    state.balances = { ...state.balances, owed: null, owedError: 'boom' };
     state.pl = { pl: null, loading: false, error: 'boom', refetch: () => {} };
     state.top = ok({ rows: [], itemCount: 0, error: 'boom' });
     const t = text(render());
@@ -109,5 +128,43 @@ describe('Dashboard renders', () => {
     expect(tile).toContain('Could not load');
     expect(tile).not.toContain('₹0');
     expect(t).toContain('Salary dues');
+  });
+
+  it('Cash balance and You owe are the server\'s figures', () => {
+    const t = text(render());
+    expect(t).toContain('Cash balance ₹2,500 all cash and bank');
+    expect(t).toContain('You owe ₹500 to 1 supplier');
+    expect(t).toContain('Supplier One ₹500');
+    // Owed to you is get_dashboard_kpis.outstanding_collections.
+    expect(t).toContain('Owed to you ₹700');
+  });
+
+  it('a failed balance read shows the server\'s reason, never ₹0', () => {
+    state.balances = {
+      cash: null, cashError: 'permission denied for function get_account_balances',
+      owed: null, owedError: 'function get_supplier_owed(uuid) does not exist',
+      settled: true, refetch: () => {},
+    };
+    const t = text(render());
+    const cash = t.slice(t.indexOf('Cash balance'), t.indexOf('Owed to you'));
+    expect(cash).toContain('Could not load: permission denied for function get_account_balances');
+    expect(cash).not.toContain('₹0');
+    const owe = t.slice(t.indexOf('You owe'), t.indexOf('Salary pending'));
+    expect(owe).toContain('Could not load: function get_supplier_owed(uuid) does not exist');
+    expect(owe).not.toContain('₹0');
+    expect(t).toContain('Supplier bills could not be loaded function get_supplier_owed(uuid) does not exist');
+  });
+
+  it('while the balances and the period rows are read, the tiles show a dash, not a number', () => {
+    state.balances = { cash: null, cashError: null, owed: null, owedError: null, settled: false, refetch: () => {} };
+    state.kpis = { data: null, error: null, refetch: () => {} };
+    state.window = { expenses: { rows: null, loading: true, error: null, refetch: () => {} }, purchases: { rows: null, loading: true, error: null, refetch: () => {} } };
+    const t = text(render());
+    for (const [from, to] of [['Cash balance', 'Owed to you'], ['Owed to you', 'You owe'], ['You owe', 'Salary pending'],
+      ['Expenses today', 'Purchases today'], ['Purchases today', 'Right now']]) {
+      const tile = t.slice(t.indexOf(from), t.indexOf(to));
+      expect(tile).toContain('—');
+      expect(tile).not.toMatch(/₹\d/);
+    }
   });
 });

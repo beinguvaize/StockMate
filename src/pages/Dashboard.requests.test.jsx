@@ -2,6 +2,8 @@ import React from 'react';
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
 import { installMiniDom } from '../test/miniDom.js';
 import { fakePostgrest } from '../lib/fakePostgrest.testutil.js';
+import { supplierOwedSummary } from '../lib/supplierOwed.js';
+import { normalizeNumericRows } from '../lib/numeric.js';
 
 /**
  * The Dashboard, mounted for real on a fake server.
@@ -95,6 +97,28 @@ const pg = fakePostgrest({
       today_sales: TODAY_SALES, today_expenses: 40, today_purchases: 800, outstanding_collections: 18750,
       total_products: 8, low_stock_items: 2, active_trips: 1,
     }),
+    // The two server balances (20270103_dashboard_balance_reads). The fake
+    // answers with what the browser used to work out from the same rows
+    // (useAccounts.balances, lib/supplierOwed), so the figures on the page
+    // must come out byte-for-byte as before.
+    get_account_balances: (b, db) => {
+      const acc = db.accounts.filter((a) => a.tenant_id === b.p_tenant_id && !a.deleted_at);
+      const bal = Object.fromEntries(acc.map((a) => [a.id, Number(a.opening_balance) || 0]));
+      db.account_transactions.filter((t) => t.tenant_id === b.p_tenant_id).forEach((t) => {
+        if (bal[t.account_id] === undefined) return;
+        bal[t.account_id] += (t.direction === 'IN' ? 1 : -1) * (Number(t.amount) || 0);
+      });
+      return { account_count: acc.length, source: 'accounts', cash_balance: acc.filter((a) => a.type !== 'LOAN').reduce((s, a) => s + bal[a.id], 0) };
+    },
+    get_supplier_owed: (b, db) => {
+      const mine = (t) => db[t].filter((r) => r.tenant_id === b.p_tenant_id && !r.deleted_at);
+      const o = supplierOwedSummary(mine('suppliers'), {
+        purchases: normalizeNumericRows(mine('purchases'), ['total_amount', 'paid_amount']),
+        purchaseReturns: normalizeNumericRows(mine('purchase_returns'), ['total_amount']),
+        supplierPayments: mine('supplier_payments'),
+      });
+      return { total: o.total, advance: o.advance, count: o.count, owing: o.owing };
+    },
     get_pl_ranged: (b) => ([{ revenue_net: 1000, cogs: 600, gross_profit: b.p_from === b.p_to ? 401 : 4021, net_profit: 300, expenses: 40 }]),
   },
   other: {
@@ -210,11 +234,19 @@ describe('Dashboard on open', () => {
     console.log(`[dashboard] ${reqs.length} requests on open:\n  ${reqs.join('\n  ')}`);
     expect(reqs).toMatchSnapshot('requests on open');
     // 48 before the Dashboard request work (commit b6669209, same data and
-    // latency; 49 with instant answers, payroll-run timing):
-    // a second useSales + usePeople in the 14-day chart, clients and
-    // suppliers read by two hooks each, five finance lists and three
-    // dispatch-board lists the page never shows, payroll-run three times.
-    expect(reqs).toHaveLength(28);
+    // latency; 49 with instant answers, payroll-run timing); 28 after it.
+    // 24 with the start-up load work (web-fast-load): the whole-table
+    // purchases, purchase_returns, supplier_payments, suppliers, expenses,
+    // day_book, accounts and account_transactions reads and the purchases
+    // tax probe are gone; in their place the period's expenses and purchases
+    // (windowed), the 10 newest expenses, and the two balance RPCs. The
+    // three expiry reads are one. Fewer requests, and far fewer rows.
+    expect(reqs).toHaveLength(24);
+    // None of the whole-business reads is made.
+    for (const gone of ['GET account_transactions', 'GET accounts', 'GET supplier_payments', 'GET purchase_returns', 'GET day_book', 'GET suppliers']) {
+      expect(reqs.some((r) => r.startsWith(gone))).toBe(false);
+    }
+    expect(reqs.filter((r) => r.startsWith('GET product_batches'))).toHaveLength(1);
     // Nothing is asked twice.
     expect(new Set(reqs).size).toBe(reqs.length);
   });

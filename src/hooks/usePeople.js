@@ -28,7 +28,9 @@ const CLIENT_NUMERIC = ['outstanding_balance', 'credit_limit', 'credit_days'];
 const SUPPLIER_NUMERIC = ['balance', 'outstanding_balance'];
 const EMPLOYEE_NUMERIC = ['dailyRate', 'monthlySalary', 'balance'];
 
-export const usePeople = (tenantId) => {
+// `suppliers: false` skips the suppliers read for a screen that never shows
+// them (the web Dashboard: You owe comes from the server). Default: read.
+export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) => {
   const { currentUser } = useAuth();
   const [clients, setClients] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
@@ -55,11 +57,13 @@ export const usePeople = (tenantId) => {
           () => fetchAllPages(() => supabase.from('clients').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'clients' }),
           (rows) => setClients(normalizeNumericRows(rows, CLIENT_NUMERIC)),
         ),
-        readCacheThenRevalidate(
-          'suppliers',
-          () => fetchAllPages(() => supabase.from('suppliers').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'suppliers' }),
-          (rows) => setSuppliers(normalizeNumericRows(rows, SUPPLIER_NUMERIC)),
-        ),
+        withSuppliers
+          ? readCacheThenRevalidate(
+            'suppliers',
+            () => fetchAllPages(() => supabase.from('suppliers').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'suppliers' }),
+            (rows) => setSuppliers(normalizeNumericRows(rows, SUPPLIER_NUMERIC)),
+          )
+          : Promise.resolve([]),
         readCacheThenRevalidate(
           'employees',
           () => fetchAllPages(() => supabase.from('employees').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'employees' }),
@@ -83,7 +87,7 @@ export const usePeople = (tenantId) => {
       setLoading(false);
       initialLoadDone.current = true;
     }
-  }, [tenantId]);
+  }, [tenantId, withSuppliers]);
 
   fetchRef.current = fetchPeopleData;
 
