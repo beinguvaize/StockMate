@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { NO_FRESHNESS, NO_HOLD } from '../lib/moneyGate';
 import { useNavigate } from 'react-router-dom';
 import { Plus, Search, Upload, Users } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -21,6 +22,7 @@ import ClientList from '../components/clients/ClientList';
 import ClientPanel from '../components/clients/ClientPanel';
 import ClientForm from '../components/clients/ClientForm';
 import CollectPaymentDialog from '../components/clients/CollectPaymentDialog';
+import { RefreshBar, RefreshFailedStrip } from '../components/UpdatingState';
 import ReminderDialog from '../components/clients/ReminderDialog';
 import DeleteClientDialog from '../components/clients/DeleteClientDialog';
 
@@ -40,7 +42,7 @@ export default function Clients() {
   const { hasPermission } = useAuth();
   const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
-  const { clients, loading, error: peopleError, refetch, addClient, updateClient, deleteClient, recordClientPayment } = usePeople(currentTenantId);
+  const { clients, loading, error: peopleError, refetch, addClient, updateClient, deleteClient, recordClientPayment, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = usePeople(currentTenantId);
   const { sales } = useSales(currentTenantId, { lean: true });
   const cur = businessProfile?.currencySymbol || '₹';
   const today = todayISOInAppTZ();
@@ -134,6 +136,7 @@ export default function Clients() {
           sub={kpis.oldestName || 'nothing outstanding'} />
       </FigureStrip>
 
+      <RefreshFailedStrip f={freshness} what="the latest balances" />
       {peopleError && <ErrorBar action="Reload" onAction={refetch}>The client list could not be loaded: {peopleError}</ErrorBar>}
       {paymentsError && <ErrorBar action="Reload" onAction={loadPayments}>Payments could not be loaded, so Collected this month and last activity may be short: {paymentsError.message}</ErrorBar>}
 
@@ -158,6 +161,8 @@ export default function Clients() {
             {can.create && <Button size="sm" onClick={() => setForm({ client: null })}><Plus /> Add client</Button>}
           </div>
 
+          <div className="relative">
+          <RefreshBar on={freshness.updating} />
           <ClientList rows={shown} loading={loading} query={query} filter={filter} selectedId={panelId} cur={cur} can={can}
             onClearSearch={() => setQuery('')}
             onOpen={(c) => setPanelId(c.id)}
@@ -167,6 +172,7 @@ export default function Clients() {
             onNewSale={goSale}
             onEdit={(c) => setForm({ client: recordOf(c.id) })}
             onDelete={(c) => setDeleteId(c.id)} />
+          </div>
 
           <div className="m-rise mt-2.5 flex flex-wrap justify-between gap-2 px-1 text-[12.5px] text-mute" style={{ '--i': 4 }}>
             {filter === 'OWING' && <><span>{counts.OWING} client{counts.OWING === 1 ? '' : 's'} owe you · biggest first, then oldest</span>{settledCount > 0 && <span>{settledCount} settled client{settledCount === 1 ? '' : 's'} under All</span>}</>}
@@ -184,7 +190,7 @@ export default function Clients() {
         onEdit={(c) => { setPanelId(null); setForm({ client: recordOf(c.id) }); }}
         onDelete={doDelete} />
 
-      <CollectPaymentDialog client={collectId ? rowOf(collectId) : null} cur={cur} recordClientPayment={recordClientPayment}
+      <CollectPaymentDialog client={collectId ? rowOf(collectId) : null} cur={cur} recordClientPayment={recordClientPayment} hold={moneyHold}
         onClose={() => setCollectId(null)}
         onReread={async () => { await Promise.all([refetch(), loadPayments()]); }}
         onDone={({ amount, queued }) => {

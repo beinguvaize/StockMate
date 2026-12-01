@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { HeldButton } from '../UpdatingState';
 import Dialog from '../ui/Dialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -24,7 +25,7 @@ const failureText = (error, noun) => {
     : { tone: 'bad', message: `${f.title}: ${f.detail}` };
 };
 
-export function EditPaymentDialog({ open, target, onClose, cur = '₹', editSupplierPayment, onSaved }) {
+export function EditPaymentDialog({ open, target, onClose, cur = '₹', editSupplierPayment, onSaved, hold = null }) {
   const [amount, setAmount] = useState('');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
@@ -67,10 +68,13 @@ export function EditPaymentDialog({ open, target, onClose, cur = '₹', editSupp
       {msg && <Msg tone={msg.tone}>{msg.text}</Msg>}
       <div className="mt-5 flex gap-2">
         <Button variant="secondary" onClick={onClose} disabled={busy} className="shrink-0 px-[18px]">Cancel</Button>
-        <Button className="flex-1 tabular-nums" onClick={save} disabled={busy || !(next > 0)}>
-          {busy ? 'Saving…' : `Save · ${Number.isInteger(next) ? rupees(next, cur) : money(next, cur)}`}
-        </Button>
+        <HeldButton held={!!hold?.held} reason={hold?.reason} className="flex-1">
+          <Button className="w-full tabular-nums" onClick={save} disabled={busy || !(next > 0)}>
+            {busy ? 'Saving…' : `Save · ${Number.isInteger(next) ? rupees(next, cur) : money(next, cur)}`}
+          </Button>
+        </HeldButton>
       </div>
+      {hold?.held && <p className="mt-2 text-[12.5px] leading-snug text-body">{hold.reason}</p>}
     </Dialog>
   );
 }

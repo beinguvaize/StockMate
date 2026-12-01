@@ -26,6 +26,9 @@ import ReminderDialog from '../components/clients/ReminderDialog';
 import EditPaymentDialog from '../components/clients/EditPaymentDialog';
 import DeletePaymentDialog from '../components/clients/DeletePaymentDialog';
 import PaymentRowMenu from '../components/clients/PaymentRowMenu';
+import { HeldButton, RefreshBar, RefreshFailedStrip, SavedTag } from '../components/UpdatingState';
+import { holdGate, NO_FRESHNESS } from '../lib/moneyGate';
+import { savedTime } from '../lib/updatingView';
 import { paymentTargetFor, knownBalance } from '../components/clients/paymentActions';
 import StatementViewer, { RANGES } from '../components/clients/StatementViewer';
 
@@ -46,8 +49,12 @@ const ClientSettlement = () => {
   const { hasPermission } = useAuth();
   const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
-  const { clients, recordClientPayment, deleteClientPayment, editClientPayment, updateClient, addClient, refetch, loading: peoLoading } = usePeople(currentTenantId);
-  const { invoices, sales, salesReturns, loading: salesLoading, refetch: refetchSales } = useSales(currentTenantId);
+  const { clients, recordClientPayment, deleteClientPayment, editClientPayment, updateClient, addClient, refetch, loading: peoLoading, freshness: peopleFresh = NO_FRESHNESS } = usePeople(currentTenantId);
+  const { invoices, sales, salesReturns, loading: salesLoading, refetch: refetchSales, freshness: salesFresh = NO_FRESHNESS } = useSales(currentTenantId);
+  // The balance and the bills on screen: while either is a saved copy,
+  // recording, editing and deleting payments wait (lib/moneyGate).
+  const hold = holdGate(peopleFresh, salesFresh);
+  const freshView = peopleFresh?.savedCopy || peopleFresh?.error ? peopleFresh : salesFresh;
   const cur = businessProfile?.currencySymbol || '₹';
   const today = todayISOInAppTZ();
 
@@ -296,9 +303,11 @@ const ClientSettlement = () => {
 
       <SummaryStrip summary={summary} cur={cur} className="m-rise mb-[18px]" />
 
+      <RefreshFailedStrip f={freshView} what="the latest" />
       <div className="grid items-start gap-5 lg:grid-cols-[1fr_340px]">
         {/* ── The statement ── */}
-        <section className="m-rise min-w-0 overflow-hidden rounded-[14px] border border-line bg-surface" style={{ '--i': 2 }}>
+        <section className="relative m-rise min-w-0 overflow-hidden rounded-[14px] border border-line bg-surface" style={{ '--i': 2 }}>
+          <RefreshBar on={!!(peopleFresh?.updating || salesFresh?.updating)} />
           <div className="flex flex-wrap items-center gap-2 border-b border-sep p-3">
             <label className="relative w-[220px] max-w-full">
               <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-mute" />
@@ -364,7 +373,7 @@ const ClientSettlement = () => {
                           {rowKind === 'ALL' ? money(r.balance, cur) : money(runningShown.get(r.id) || 0, cur)}
                         </td>
                         <td className={cn(td, 'w-11 py-1.5 pl-0 pr-2 text-right')}>
-                          {payTarget && <PaymentRowMenu target={payTarget} cur={cur} onEdit={setEditTarget} onDelete={setDeleteTarget} />}
+                          {payTarget && <PaymentRowMenu target={payTarget} cur={cur} hold={hold} onEdit={setEditTarget} onDelete={setDeleteTarget} />}
                         </td>
                       </tr>
                       {open && (
@@ -431,10 +440,19 @@ const ClientSettlement = () => {
         {/* ── Owes you + Record a payment ── */}
         <div className="grid gap-3">
           <div className="m-rise rounded-[14px] border border-line bg-surface px-[18px] py-4" style={{ '--i': 2 }}>
-            <Eyebrow>{outstanding < 0 ? 'Advance' : 'Owes you'}</Eyebrow>
-            <b className={cn('mt-1.5 block font-tight text-[30px] font-semibold leading-[1.1] tracking-[-0.03em] tabular-nums', outstanding > 0 ? 'text-bad-text' : 'text-good-text')}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Eyebrow>{outstanding < 0 ? 'Advance' : 'Owes you'}</Eyebrow>
+              <SavedTag f={freshView} short />
+            </div>
+            <b className={cn('mt-1.5 block font-tight text-[30px] font-semibold leading-[1.1] tracking-[-0.03em] tabular-nums', outstanding > 0 ? 'text-bad-text' : 'text-good-text', hold.held && '!text-body')}>
               {money(Math.abs(outstanding), cur, { paise: 'always' })}
             </b>
+            {hold.held && (
+              <p className="mt-1.5 text-[12.5px] leading-snug text-body">
+                {freshView?.savedAt ? `As saved on this computer at ${savedTime(freshView.savedAt)}. ` : ''}
+                {hold.failed ? 'Not checked with the server since.' : 'Checking with the server.'}
+              </p>
+            )}
             <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-[13px]">
               <dt className="text-mute">Bills not fully paid</dt><dd className="m-0 text-right font-medium text-ink-2">{clientInvoices.length}</dd>
               <dt className="text-mute">Oldest bill</dt><dd className="m-0 text-right font-medium text-ink-2">{oldestAge != null ? ageWords(oldestAge) : 'none'}</dd>
@@ -489,14 +507,18 @@ const ClientSettlement = () => {
                 <small className="text-[12.5px] text-body">from {client.name}, dated {formatDate(paymentData.date)}</small>
                 <div className="mt-2.5 flex gap-2">
                   <Button variant="secondary" onClick={() => setConfirming(false)} disabled={isSubmitting} className="bg-surface">Edit</Button>
-                  <Button onClick={handleSubmit} disabled={isSubmitting} className="flex-1">{isSubmitting ? 'Saving…' : `Confirm ${money(amt, cur)}`}</Button>
+                  <HeldButton held={hold.held} reason={hold.reason} className="flex-1">
+                    <Button onClick={handleSubmit} disabled={isSubmitting} className="flex-1">{isSubmitting ? 'Saving…' : `Confirm ${money(amt, cur)}`}</Button>
+                  </HeldButton>
                 </div>
               </div>
             ) : (
-              <Button type="submit" size="lg" className="mt-3 w-full"
-                disabled={isSubmitting || !hasPermission('clients', 'edit') || success || unconfirmed}>
-                {Number.isFinite(amt) && amt > 0 ? `Record ${money(amt, cur)}` : 'Record payment'}
-              </Button>
+              <HeldButton held={hold.held} reason={hold.reason} inlineReason className="w-full">
+                <Button type="submit" size="lg" className="mt-3 w-full"
+                  disabled={isSubmitting || !hasPermission('clients', 'edit') || success || unconfirmed}>
+                  {Number.isFinite(amt) && amt > 0 ? `Record ${money(amt, cur)}` : 'Record payment'}
+                </Button>
+              </HeldButton>
             )}
           </form>
         </div>

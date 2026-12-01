@@ -1,5 +1,5 @@
 import React from 'react';
-import { MoreVertical, Pencil, Trash2 } from 'lucide-react';
+import { MoreVertical, Pencil, Trash2, Clock } from 'lucide-react';
 import { RowMenu, MenuItem } from '../ui/RowMenu';
 import { formatDate } from '../../lib/utils';
 import { money } from '../../lib/clientView';
@@ -10,7 +10,7 @@ import { money } from '../../lib/clientView';
  * click, Escape, scroll). Clicks are stopped here so the ⋮ and the menu,
  * which React bubbles through its portal, never expand or collapse the row.
  */
-export default function PaymentRowMenu({ target, cur = '₹', canDelete = true, onEdit, onDelete }) {
+export default function PaymentRowMenu({ target, cur = '₹', canDelete = true, onEdit, onDelete, hold = null }) {
   return (
     <span className="inline-flex" onClick={(e) => e.stopPropagation()}>
       <RowMenu width={200} label={`Payment of ${money(target.amount, cur)} on ${formatDate(target.date)}`}
@@ -22,7 +22,7 @@ export default function PaymentRowMenu({ target, cur = '₹', canDelete = true, 
             <MoreVertical size={16} />
           </button>
         )}>
-        {(close) => <PaymentMenuItems canDelete={canDelete} close={close} onEdit={() => onEdit?.(target)} onDelete={() => onDelete?.(target)} />}
+        {(close) => <PaymentMenuItems canDelete={canDelete} close={close} hold={hold} onEdit={() => onEdit?.(target)} onDelete={() => onDelete?.(target)} />}
       </RowMenu>
     </span>
   );
@@ -35,7 +35,11 @@ const focusFirst = (el) => { if (el) requestAnimationFrame(() => el.querySelecto
  * The menu's lines. The first takes focus when the menu opens and the arrow
  * keys move between them, so the menu works from the keyboard.
  */
-export function PaymentMenuItems({ canDelete = true, close, onEdit, onDelete }) {
+/**
+ * `hold` (lib/moneyGate): while the balance on screen is a saved copy, both
+ * lines stay visible, greyed, with a clock and the reason under them.
+ */
+export function PaymentMenuItems({ canDelete = true, close, onEdit, onDelete, hold = null }) {
   const onKeyDown = (e) => {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     const items = [...e.currentTarget.querySelectorAll('[role="menuitem"]:not([disabled])')];
@@ -46,8 +50,14 @@ export function PaymentMenuItems({ canDelete = true, close, onEdit, onDelete }) 
   };
   return (
     <div ref={focusFirst} onKeyDown={onKeyDown}>
-      <MenuItem icon={Pencil} onClick={() => { close(); onEdit(); }}>Edit payment</MenuItem>
-      {canDelete && <MenuItem icon={Trash2} danger onClick={() => { close(); onDelete(); }}>Delete payment</MenuItem>}
+      {hold?.held ? (<>
+        <MenuItem icon={Clock} disabled title={hold.reason}>Edit payment</MenuItem>
+        {canDelete && <MenuItem icon={Clock} disabled title={hold.reason}>Delete payment</MenuItem>}
+        <p className="mt-1 border-t border-sep px-3 pt-2 pb-2.5 text-[12px] leading-snug text-body">{hold.reason}</p>
+      </>) : (<>
+        <MenuItem icon={Pencil} onClick={() => { close(); onEdit(); }}>Edit payment</MenuItem>
+        {canDelete && <MenuItem icon={Trash2} danger onClick={() => { close(); onDelete(); }}>Delete payment</MenuItem>}
+      </>)}
     </div>
   );
 }

@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
+import { NO_FRESHNESS, NO_HOLD } from '../lib/moneyGate';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useTenant } from '../context/TenantContext';
 import { useNotifications } from '../context/NotificationContext';
 import { usePeople } from '../hooks/usePeople';
 import { usePurchases } from '../hooks/usePurchases';
+import { RefreshFailedStrip, SavedTag } from '../components/UpdatingState';
 import { useInventory } from '../hooks/useInventory';
 import { PageSkeleton } from '../components/ui/States';
 import { Button } from '../components/ui/button';
@@ -43,7 +45,7 @@ const SupplierLedger = () => {
   const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
   const { suppliers, loading: peoLoading } = usePeople(currentTenantId);
-  const { purchases, purchaseReturns, supplierPayments, paySupplier, payPurchase, offsetCreditNote, deleteSupplierPayment, editSupplierPayment, refetch, loading: purLoading } = usePurchases(currentTenantId);
+  const { purchases, purchaseReturns, supplierPayments, paySupplier, payPurchase, offsetCreditNote, deleteSupplierPayment, editSupplierPayment, refetch, loading: purLoading, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = usePurchases(currentTenantId);
   const [offsetting, setOffsetting] = useState(null);   // return id in flight
   const [offsetMsg, setOffsetMsg]   = useState(null);
   const { products, loading: invLoading } = useInventory(currentTenantId);
@@ -278,6 +280,8 @@ const SupplierLedger = () => {
 
   return (
     <div className="flex flex-col pb-16">
+      <RefreshFailedStrip f={freshness} what="the latest" />
+      {freshness.savedCopy && !freshness.error && <p className="mb-3"><SavedTag f={freshness} /></p>}
       {/* Header: back, name, pills, As of, Print statement, Record payment */}
       <div className="m-rise mb-[18px] flex flex-wrap items-center gap-3.5" style={{ '--i': 0 }}>
         <button type="button" onClick={() => navigate(-1)}
@@ -641,13 +645,13 @@ const SupplierLedger = () => {
         target={payTarget} bill={payTargetBill || (payTarget ? billById.get(payTarget.id) : null)}
         lineName={payTarget ? lineName(payTarget) : ''}
         owed={{ label: 'Amount due', amount: metrics.payable }} prefill={payPrefill}
-        cur={cur} paySupplier={paySupplier} payPurchase={payPurchase} onRecheck={refetch}
+        cur={cur} paySupplier={paySupplier} payPurchase={payPurchase} onRecheck={refetch} hold={moneyHold}
         onPaid={({ amount, queued }) => addNotification(queued
           ? `Payment of ${rupees(amount, cur)} saved on this computer; it will sync when you are online.`
           : `Paid ${rupees(amount, cur)} to ${supplier.name}.`, 'success')} />
 
       <EditPaymentDialog open={!!editTarget} target={editTarget} onClose={() => setEditTarget(null)} cur={cur}
-        editSupplierPayment={editSupplierPayment}
+        editSupplierPayment={editSupplierPayment} hold={moneyHold}
         onSaved={(n) => addNotification(`Payment changed to ${rupees(n, cur)}.`, 'success')} />
 
       <DeletePaymentDialog open={!!deleteTarget} target={deleteTarget} onClose={() => setDeleteTarget(null)} cur={cur}

@@ -14,6 +14,8 @@ import { useOffline } from '../context/OfflineContext.jsx';
 import { useOfflineGrace } from '../lib/offline/useOfflineGrace.js';
 import { failedLabel } from '../lib/offline/syncLabels';
 import { Button } from './ui/button';
+import { ReadStatusPill } from './UpdatingState';
+import { localFirstEnabled } from '../lib/offline/mode.js';
 
 function useRelativeTime(isoTs) {
   const [label, setLabel] = useState('');
@@ -49,6 +51,13 @@ export default function SyncStatus({ variant = 'pill' }) {
   // Web redesign top bar: a dot and one word ("Synced" / "Offline"), the
   // same state, tooltip and manual sync as the pill below. Replaces the old
   // dashboard "System Status" dot.
+  // Web (no outbox): the dot is the read status of what is on screen --
+  // Updating / Up to date / Not up to date (lib/tableStore). Offline still
+  // says Offline; desktop keeps its sync status below.
+  if (variant === 'bar' && online && !localFirstEnabled() && !pendingCount && !notSent) {
+    return <div className="flex items-center gap-2"><ReadStatusPill /></div>;
+  }
+
   if (variant === 'bar') {
     const label = syncing ? 'Syncing' : online ? 'Synced' : grace ? `Offline, ${grace.daysLeft} days left` : 'Offline';
     return (

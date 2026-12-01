@@ -27,3 +27,7 @@ export function holdGate(...freshnesses) {
 
 /** For hooks: a refusal in the { success, error } shape most writes return. */
 export const heldResult = (gate) => ({ success: false, error: gate.error, data: null, held: true });
+
+/** Defaults for a screen whose hook reports nothing (tests, desktop paths). */
+export const NO_HOLD = Object.freeze({ held: false, failed: false, reason: '', error: null });
+export const NO_FRESHNESS = Object.freeze({ savedCopy: false, updating: false, error: null, savedAt: null, freshIds: [], retry: () => {} });
