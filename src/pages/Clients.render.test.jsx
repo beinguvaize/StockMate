@@ -80,6 +80,13 @@ describe('Clients pages', () => {
     expect(out).toContain('Net 30 · limit ₹5,000');
   });
 
+  it('gives the ledger a quiet actions column and no pencil; sale rows get no ⋮', () => {
+    const out = html('/clients/settle/c1', <ClientSettlement />, '/clients/settle/:id');
+    expect(out).toContain('<span class="sr-only">Actions</span>');
+    expect(out).not.toContain('Edit this payment');
+    expect(out).not.toContain('Payment actions'); // only sales on this statement
+  });
+
   it('says so when the account page cannot find the client', () => {
     expect(html('/clients/settle/zz', <ClientSettlement />, '/clients/settle/:id')).toContain('Client not found');
   });
