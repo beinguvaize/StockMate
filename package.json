@@ -1,7 +1,7 @@
 {
   "name": "cashbook",
   "private": true,
-  "version": "1.6.25",
+  "version": "1.6.26",
   "type": "module",
   "engines": {
     "node": ">=20.0.0"
