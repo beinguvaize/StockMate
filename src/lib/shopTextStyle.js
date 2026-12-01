@@ -12,6 +12,7 @@
 import { useSyncExternalStore } from 'react';
 import { supabase } from './supabase';
 import { applyTextStyle, caseFields, normalizeTextStyle } from './textCase';
+import { isMissingRpc } from './backupStatus';
 
 export const TEXT_STYLE_KEY = 'text_style';
 const cacheKey = (tenantId) => `bl_text_style:${tenantId}`;
@@ -54,19 +55,60 @@ export const loadShopTextStyle = async (tenantId) => {
   setShopTextStyleLocal(style);
 };
 
-/** Save the shop's style. Returns { error } so the screen can say why. */
+/**
+ * The server's refusal in plain words: "SHOP_SETTING_FORBIDDEN: Only the shop
+ * owner can change this." reads "Only the shop owner can change this.". The
+ * stable code stays on the error as `reason`; anything else (a dropped
+ * connection included) is returned untouched, so lib/writeOutcome still
+ * tells "refused" from "could not confirm".
+ */
+export const plainShopSettingError = (error) => {
+  const msg = String(error?.message || '');
+  const m = /^(SHOP_SETTING_[A-Z_]+):\s*(.+)$/s.exec(msg);
+  if (!m) return error;
+  const plain = new Error(m[2].trim());
+  plain.reason = m[1];
+  plain.code = error.code;
+  plain.cause = error;
+  return plain;
+};
+
+/**
+ * Save the shop's style. Returns { error } so the screen can say why.
+ *
+ * Through set_shop_setting (20261231_shop_preferences_permission): the owner
+ * or a Settings-edit role, on any plan. A server without that function (it
+ * answers PGRST202 before running anything) gets today's direct save.
+ */
 export const saveShopTextStyle = async (tenantId, style) => {
   if (!tenantId) return { error: new Error('No shop is open.') };
   const value = normalizeTextStyle(style);
-  const { error } = await supabase.from('settings')
-    .upsert({ key: TEXT_STYLE_KEY, value, tenant_id: tenantId }, { onConflict: 'key,tenant_id' });
+  let { error } = await supabase.rpc('set_shop_setting',
+    { p_tenant_id: tenantId, p_key: TEXT_STYLE_KEY, p_value: value });
+  if (error && isMissingRpc(error)) {
+    ({ error } = await supabase.from('settings')
+      .upsert({ key: TEXT_STYLE_KEY, value, tenant_id: tenantId }, { onConflict: 'key,tenant_id' }));
+  }
   if (error) {
     console.error('[textStyle] save failed:', error);
-    return { error };
+    return { error: plainShopSettingError(error) };
   }
   writeCache(tenantId, value);
   setShopTextStyleLocal(value);
   return { error: null };
+};
+
+/**
+ * After a save the connection dropped on: read the row back. true = the
+ * server holds `style`, false = it does not; throws when the read fails.
+ */
+export const shopTextStyleSaved = async (tenantId, style) => {
+  const { data, error } = await supabase.from('settings').select('value')
+    .eq('key', TEXT_STYLE_KEY).eq('tenant_id', tenantId).maybeSingle();
+  if (error) throw error;
+  const saved = data?.value === normalizeTextStyle(style);
+  if (saved) { writeCache(tenantId, normalizeTextStyle(style)); setShopTextStyleLocal(style); }
+  return saved;
 };
 
 const subscribe = (l) => { listeners.add(l); return () => listeners.delete(l); };

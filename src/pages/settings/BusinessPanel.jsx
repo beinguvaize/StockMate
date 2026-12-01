@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTenant } from '../../context/TenantContext';
+import { useAuth } from '../../context/AuthContext';
 import { Button } from '../../components/ui/button';
 import OptionCard, { OptionGroup } from '../../components/ui/OptionCard';
 import { Switch } from '../../components/documents/DocParts';
@@ -10,7 +11,8 @@ import BusinessDetailsCard from './BusinessAddress';
 import { hasAddressParts } from '../../lib/setupFlow';
 import { cn } from '../../lib/utils';
 import { TEXT_STYLES } from '../../lib/textCase';
-import { nameBlur, saveShopTextStyle, useShopTextStyle } from '../../lib/shopTextStyle';
+import { nameBlur, saveShopTextStyle, shopTextStyleSaved, useShopTextStyle } from '../../lib/shopTextStyle';
+import { isTransportFailure } from '../../lib/writeOutcome';
 
 /**
  * Business (approved settings-03): details, tax and compliance, banking and
@@ -66,14 +68,22 @@ export default function BusinessPanel() {
   // Text style lives in the settings table, not business_profile; it rides
   // the same Save so the page keeps one button.
   // Until the owner picks one, the saved style shows (and follows a load).
+  // Only the owner or a role with Settings edit may change it -- the same
+  // rule the server applies in set_shop_setting -- so for anyone else the
+  // control is shown locked rather than failing on Save.
+  const auth = useAuth();
+  const canEditStyle = !!auth?.hasPermission?.('settings', 'edit');
   const savedStyle = useShopTextStyle();
   const [styleDraft, setStyleDraft] = useState(null);
   const textStyle = styleDraft ?? savedStyle;
+  const styleSent = useRef(null);
 
-  const recheck = useCallback(
-    () => rereadSaved({ table: 'business_profile', idCol: 'tenant_id', id: currentTenantId, sent: lastSent.current }),
-    [currentTenantId],
-  );
+  // "Check again" after a dropped connection looks at everything that was sent.
+  const recheck = useCallback(async () => {
+    const profileSaved = await rereadSaved({ table: 'business_profile', idCol: 'tenant_id', id: currentTenantId, sent: lastSent.current });
+    if (!profileSaved || !styleSent.current) return profileSaved;
+    return shopTextStyleSaved(currentTenantId, styleSent.current);
+  }, [currentTenantId]);
   const save = useSaveState({ recheck });
 
   const onSave = async (e) => {
@@ -81,12 +91,20 @@ export default function BusinessPanel() {
     const payload = { ...form };
     if (withParts) delete payload.address;
     lastSent.current = payload;
+    styleSent.current = canEditStyle && styleDraft && styleDraft !== savedStyle ? textStyle : null;
     const ok = await save.run(async () => {
       const res = await updateBusinessProfile(payload);
       if (res?.error || res?.success === false) return res;
-      if (styleDraft && styleDraft !== savedStyle) {
-        const { error } = await saveShopTextStyle(currentTenantId, textStyle);
-        if (error) return { success: false, error: new Error(`Business details saved, but the text style did not: ${error.message || error}`) };
+      if (styleSent.current) {
+        const { error } = await saveShopTextStyle(currentTenantId, styleSent.current);
+        if (error) {
+          const why = error.message || String(error);
+          // A dropped connection may have saved it: never say it did not.
+          const e = isTransportFailure(error)
+            ? Object.assign(new Error(`Business details saved. The text style could not be confirmed: ${why}`), { cause: error })
+            : Object.assign(new Error(`Business details saved, but the text style was not: ${why}`), { cause: error, reason: error.reason });
+          return { success: false, error: e };
+        }
       }
       return res;
     }, 'Saved.');
@@ -185,8 +203,10 @@ export default function BusinessPanel() {
               {CURRENCIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </select>
           </FormRow>
-          <FormRow label="Text style" hint="How names are written when typed or imported: items, clients, suppliers, staff, places. Email, phone, GSTIN, codes and notes are never changed. Old records stay as they are.">
-            <select className={selectCls} aria-label="Text style" value={textStyle}
+          <FormRow label="Text style" hint={canEditStyle
+            ? 'How names are written when typed or imported: items, clients, suppliers, staff, places. Email, phone, GSTIN, codes and notes are never changed. Old records stay as they are.'
+            : 'Only the shop owner can change this.'}>
+            <select className={selectCls} aria-label="Text style" value={textStyle} disabled={!canEditStyle}
               onChange={(e) => setStyleDraft(e.target.value)}>
               {TEXT_STYLES.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
             </select>
