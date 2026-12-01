@@ -14,7 +14,13 @@ const detectSourceApp = () => {
  * - submit(): any logged-in user (their tenant). RLS enforces tenant scope.
  * - list / update: global-admin only (RLS blocks others).
  */
-export const useBugReports = (tenantId, { adminMode = false } = {}) => {
+/*
+ * `enabled: false` (customers) reads nothing until it turns true: the
+ * Report-issue button mounts on every page, but its list of the user's own
+ * reports is only shown inside the panel, so it is read when the panel opens
+ * (and afresh each time it opens), not on every page load.
+ */
+export const useBugReports = (tenantId, { adminMode = false, enabled = true } = {}) => {
   const [data, setData]   = useState([]);
   const [notes, setNotes] = useState({});   // report_id -> note[]
   const [loading, setLoading] = useState(adminMode);
@@ -49,6 +55,7 @@ export const useBugReports = (tenantId, { adminMode = false } = {}) => {
   }, [adminMode, tenantId]);
 
   useEffect(() => {
+    if (!adminMode && !enabled) return undefined;
     fetchAll();
     if (!adminMode) return;
     // Realtime policy: see src/lib/realtime.js
@@ -58,7 +65,7 @@ export const useBugReports = (tenantId, { adminMode = false } = {}) => {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'bug_reports' }, () => fetchAll())
       .subscribe();
     return () => { supabase.removeChannel(ch); };
-  }, [adminMode, fetchAll]);
+  }, [adminMode, enabled, fetchAll]);
 
   const submit = async ({ title, description, severity = 'NORMAL' }) => {
     if (!title?.trim() || !description?.trim()) {

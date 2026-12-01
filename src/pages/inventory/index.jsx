@@ -26,6 +26,7 @@ import GstRatesTab from './components/GstRatesTab';
 import { BulkEditDialog, DeleteProductsDialog } from './components/BulkDialogs';
 import { PillSelect } from './components/parts';
 import { isElectron } from '../../lib/offline/hookAdapter';
+import { readLastBuyRates } from '../../lib/lastBuyRates';
 
 /**
  * Inventory (web redesign, approved inventory-01…16).
@@ -57,7 +58,8 @@ const Inventory = () => {
     transferStock,
   } = useInventory(currentTenantId);
 
-  const { priceLists, upsertPrice, deletePrice } = useOrders(currentTenantId);
+  // Price lists only: the orders list (up to 500 orders) is never shown here.
+  const { priceLists, upsertPrice, deletePrice } = useOrders(currentTenantId, { orders: false });
   const navigate = useNavigate();
   const [viewing, setViewing] = useState(null); // { product, items }
 
@@ -65,24 +67,16 @@ const Inventory = () => {
   // from products.costPrice (the weighted average of open batches): this is
   // today's restock cost, the number that answers "is my price above what it
   // now costs me to buy". Lean select — just the three columns needed.
+  // Read once per shop (it was keyed on products.length, so it ran again the
+  // moment the products arrived) and paged: a bare select stopped at 1,000
+  // batches, and a product whose newest batch fell past that showed no rate.
   const [lastBuy, setLastBuy] = useState({});
   useEffect(() => {
     if (!currentTenantId) return;
     let cancelled = false;
-    supabase
-      .from('product_batches')
-      .select('product_id, unit_cost, received_date')
-      .eq('tenant_id', currentTenantId)
-      .order('received_date', { ascending: false })
-      .then(({ data, error }) => {
-        if (cancelled || error || !data) return;
-        const m = {};
-        // First row per product = newest received = last buy.
-        data.forEach(b => { if (!(b.product_id in m)) m[b.product_id] = Number(b.unit_cost); });
-        setLastBuy(m);
-      });
+    readLastBuyRates(supabase, currentTenantId).then((m) => { if (!cancelled && m) setLastBuy(m); });
     return () => { cancelled = true; };
-  }, [currentTenantId, products.length]);
+  }, [currentTenantId]);
 
   const [tab, setTab] = useState('products');            // products | history | prices | gst
   const [form, setForm] = useState(null);                // null | { product: null | {...} }
