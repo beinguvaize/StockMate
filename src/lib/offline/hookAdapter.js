@@ -20,8 +20,9 @@
 
 import { putRecords, getRecords, removeRecord } from './cache.js';
 import { enqueueAll, allOps, LocalWriteError, isLocalWriteError } from './outbox.js';
-import { localFirstEnabled, isElectron as detectElectron } from './mode.js';
+import { localFirstEnabled, outboxEnabled, isElectron as detectElectron } from './mode.js';
 import { isTransportFailure } from '../writeOutcome.js';
+import { readStore } from '../readStore.js';
 
 /**
  * Cache-first read. Returns the cached snapshot SYNCHRONOUSLY from IDB so
@@ -38,8 +39,18 @@ import { isTransportFailure } from '../writeOutcome.js';
  *   );
  *   setProducts(cached);  // instant render
  */
-export async function readCacheThenRevalidate(table, queryFn, onRefresh) {
+export async function readCacheThenRevalidate(table, queryFn, onRefresh, opts = null) {
   if (!localFirstEnabled()) {
+    // The web's shared store (lib/tableStore.js): one copy per user, shop and
+    // list, reused by the next screen that opens and confirmed in the
+    // background. Only for callers that name their list and shop, only for
+    // the signed-in user's current shop, never for an online-only table.
+    if (opts?.key && opts?.tenantId && readStore.handles(opts.tenantId, table)) {
+      return readStore.read(opts.key, {
+        table, tenantId: opts.tenantId, fetch: queryFn, reuse: opts.reuse === true,
+        owner: opts.owner || null, onRefresh, delta: opts.delta || null,
+      });
+    }
     // Server-first: skip the cache and block until the network resolves, so
     // the hook contract is exactly what it was before any of this existed.
     // This is still the path for every web tenant not in the rollout.
@@ -249,7 +260,7 @@ export async function queueMutation({ table, type = 'insert', payload }) {
 export async function queueMutations(ops) {
   // No outbox unless this install bills locally. A server-first tab calling
   // this would grow an IndexedDB nothing ever flushes -- so it refuses, loudly.
-  if (!localFirstEnabled()) {
+  if (!outboxEnabled()) {
     console.error('[hookAdapter] queueMutation refused: local-first is off on this install', (ops || []).map((o) => o?.table));
     throw new LocalWriteError('disabled');
   }
@@ -336,7 +347,7 @@ export async function queueAfterTransportFailure(ops, label = 'write') {
  *   });
  */
 export async function localFirstWrite({ table, type = 'insert', payload, cacheRow, onlineWrite }) {
-  if (!localFirstEnabled()) return onlineWrite();
+  if (!outboxEnabled()) return onlineWrite();
   const q = await queueFirst({ table, type, payload }, `localFirstWrite ${table}`);
   if (q.stop) return q.stop;
   if (!q.queued) return onlineWrite();

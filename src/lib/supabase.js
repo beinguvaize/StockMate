@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { createRequestShare } from './requestShare';
+import { bumpWriteEpoch } from './writeEpoch';
 
 // --- Environment-driven configuration ---
 // Secrets live in Vercel/CI env vars or a local .env (gitignored) — never in source.
@@ -86,7 +87,7 @@ const rawTimedFetch = (input, init = {}) => {
 // Identical reads in flight at the same moment share one request; any write
 // drops the shares (lib/requestShare.js). Every request this module and
 // supabase-js make goes through here, so a save always invalidates.
-const requestShare = createRequestShare({ fetchImpl: rawTimedFetch });
+const requestShare = createRequestShare({ fetchImpl: rawTimedFetch, onWrite: bumpWriteEpoch });
 const timedFetch = (input, init = {}) => requestShare.fetch(input, init);
 
 /** An explicit Refresh: the next reads go to the server, never join one in flight. */

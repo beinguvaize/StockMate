@@ -1658,3 +1658,19 @@ body {
 .m-panel-left { animation: mPanelLeft var(--dur-dialog) var(--ease-out) backwards; }
 @keyframes mPanelLeft { from { transform: translateX(-100%); } }
 @media (prefers-reduced-motion: reduce) { .m-panel-left { animation: none !important; } }
+
+/* ── Saved copy on screen, getting the latest (approved boards updating-01..06).
+   App tokens only. The redesign tokens are fixed values, so every pair below
+   (amber-soft + amber-text, good-soft + good-text) reads the same in dark mode. */
+.upd-ring { width: 11px; height: 11px; border-radius: 9999px; border: 2px solid var(--color-amber-soft); border-top-color: var(--color-amber); box-sizing: border-box; flex: none; animation: updSpin .9s linear infinite; }
+.upd-ring.sm { width: 9px; height: 9px; border-width: 1.6px; border-top-color: var(--color-amber-text); }
+@keyframes updSpin { to { transform: rotate(360deg); } }
+.upd-bar { position: absolute; left: 0; right: 0; top: 0; height: 2px; overflow: hidden; border-radius: 8px 8px 0 0; z-index: 2; pointer-events: none; }
+.upd-bar > i { position: absolute; top: 0; left: -30%; height: 2px; width: 30%; background: var(--color-amber); border-radius: 2px; animation: updSlide 1.6s var(--ease-out, ease-out) infinite; }
+@keyframes updSlide { from { left: -30%; } to { left: 100%; } }
+.upd-fresh, .upd-fresh > td { background-color: var(--color-amber-soft) !important; transition: background-color 600ms var(--ease-out, ease-out); }
+@media (prefers-reduced-motion: reduce) {
+  .upd-ring { animation: none; border-color: var(--color-amber); }
+  .upd-bar > i { animation: none; left: 0; width: 100%; opacity: .35; }
+  .upd-fresh, .upd-fresh > td { transition: none; }
+}

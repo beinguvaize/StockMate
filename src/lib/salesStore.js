@@ -32,6 +32,7 @@ import { hydrateSale, hydrateInvoicesFromSales, SALE_ITEMS_EMBED } from './saleL
 import { fetchAllPages } from './fetchAllPages.js';
 import { fetchIdsThenRows } from './fetchIdsThenRows.js';
 import { isTransportFailure } from './writeOutcome.js';
+import { decide } from './syncProbe.js';
 import {
   mergeRecords, advanceWatermark, sinceWatermark, createIdBatcher, createRecentWrites,
   byCreatedDesc, byCreatedDescNullsFirst, byDateDesc, byName, WATERMARK_OVERLAP_MS,
@@ -72,12 +73,18 @@ const uniq = (xs) => [...new Set((xs || []).filter((x) => x != null && x !== '' 
  * @param {Function} deps.readCacheThenRevalidate  offline/hookAdapter's, injected
  * @param {{ put: Function, remove: Function }} [deps.cache]  local-first cache merge
  * @param {() => string} [deps.today]      the shop's calendar day (daily reconcile)
+ * @param {object} [deps.owner]            this screen, for the shared read store (web)
+ * @param {object} [deps.probe]            lib/syncProbe createProbeBatcher (web): a
+ *                                         return to the tab asks it first and reads
+ *                                         only the lists that moved
+ * @param {(restoredAt) => Promise<boolean>} [deps.learnRestore]  true = the shop was restored
  */
 export function createSalesStore({
   client, tenantId, lean = false, electron = false,
   readCacheThenRevalidate, cache = { put: async () => {}, remove: async () => {} },
   today = () => new Date().toISOString().slice(0, 10),
   now = () => Date.now(),
+  owner = null, probe = null, learnRestore = async () => false,
   batchMs = REALTIME_BATCH_MS,
   setTimer, clearTimer,
 } = {}) {
@@ -198,8 +205,22 @@ export function createSalesStore({
    * The full read. Replaces the lists (a full read is the reconcile: it is the
    * one way a hard delete elsewhere disappears from this screen).
    */
-  const loadAll = () => {
+  // Shared read store keys and how each list is patched from the probe. The
+  // lean and nested sales reads are different lists.
+  const shared = (reuse) => {
+    const opt = (key, delta) => ({ key, tenantId, reuse, owner, delta: delta ? { client, keep: (r) => !r.deleted_at, ...delta } : null });
+    return {
+      sales: opt(nested ? 'sales:nested' : 'sales:lean', { select: saleSelect, compare: byCreatedDesc }),
+      clients: opt('clients', { compare: byName }),
+      invoices: opt('invoices', { compare: byCreatedDescNullsFirst }),
+      sales_returns: opt('sales_returns'),
+    };
+  };
+
+  /** `opts.reuse`: a screen opening may reuse rows already read (web). */
+  const loadAll = (opts) => {
     if (fullInflight) return fullInflight;
+    const so = shared(opts?.reuse === true);
     fullInflight = (async () => {
       if (!tenantId) { set({ loading: false }); return; }
       set({ error: null });
@@ -223,10 +244,10 @@ export function createSalesStore({
       };
       try {
         const [sales, clients, invoices, returns] = await Promise.all([
-          readCacheThenRevalidate('sales', fullQueries.sales, replaceSales),
-          readCacheThenRevalidate('clients', fullQueries.clients, replaceClients),
-          readCacheThenRevalidate('invoices', fullQueries.invoices, replaceInvoices),
-          readCacheThenRevalidate('sales_returns', fullQueries.sales_returns, (fresh) => set({ salesReturns: fresh })),
+          readCacheThenRevalidate('sales', fullQueries.sales, replaceSales, so.sales),
+          readCacheThenRevalidate('clients', fullQueries.clients, replaceClients, so.clients),
+          readCacheThenRevalidate('invoices', fullQueries.invoices, replaceInvoices, so.invoices),
+          readCacheThenRevalidate('sales_returns', fullQueries.sales_returns, (fresh) => set({ salesReturns: fresh }), so.sales_returns),
         ]);
         if (disposed) return;
         replaceSales(sales);
@@ -388,6 +409,30 @@ export function createSalesStore({
     if (changedInflight) return changedInflight;
     changedInflight = (async () => {
       const since = (k) => sinceWatermark(marks[k], WATERMARK_OVERLAP_MS);
+      // Web: one probe call first (shared with every other screen's lists),
+      // then read only the lists that moved. A probe error, a restore, or an
+      // answer it cannot patch from falls back to the full read.
+      let moved = { sales: true, invoices: true, clients: true };
+      if (probe && !electron) {
+        try {
+          const ans = await probe.ask(tenantId, {
+            's.sales': { t: 'sales', s: since('sales') },
+            's.invoices': { t: 'invoices', s: since('invoices') },
+            's.clients': { t: 'clients', s: since('clients') },
+          }, client);
+          if (disposed) return;
+          if (await learnRestore(ans.restored_at)) { changedInflight = null; await loadAll(); return; }
+          const ds = { sales: decide(ans.t?.['s.sales'], 'sales'), invoices: decide(ans.t?.['s.invoices'], 'invoices'), clients: decide(ans.t?.['s.clients'], 'clients') };
+          if (Object.values(ds).some((d) => d.kind === 'full')) { changedInflight = null; await loadAll(); return; }
+          moved = { sales: ds.sales.kind === 'rows', invoices: ds.invoices.kind === 'rows', clients: ds.clients.kind === 'rows' };
+        } catch (err) {
+          console.warn('[useSales] change check failed; reading the lists whole:', err?.message || err);
+          changedInflight = null;
+          await loadAll();
+          return;
+        }
+      }
+      const none = Promise.resolve({ data: [], error: null });
       const changedQ = (table, select, key) => fetchAllPages(() => client.from(table).select(select)
         .eq('tenant_id', tenantId).gt('updated_at', since(key))
         .order('updated_at', { ascending: true }), { label: `${table} changes` });
@@ -406,9 +451,9 @@ export function createSalesStore({
         : changedQ('sales', saleSelect, 'sales'));
       try {
         const [sRes, iRes, cRes, rRes] = await Promise.all([
-          changedSales(),
-          changedQ('invoices', '*', 'invoices'),
-          changedQ('clients', '*', 'clients'),
+          moved.sales ? changedSales() : none,
+          moved.invoices ? changedQ('invoices', '*', 'invoices') : none,
+          moved.clients ? changedQ('clients', '*', 'clients') : none,
           fullQueries.sales_returns(),
         ]);
         const sales = throwIf(sRes); const invoices = throwIf(iRes);

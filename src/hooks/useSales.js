@@ -9,6 +9,9 @@ import { getPlanLimits } from '../lib/tenancy';
 import { monthBounds } from '../lib/reportPeriods';
 import { realtimeEnabled } from '../lib/realtime';
 import { createSalesStore } from '../lib/salesStore';
+import { readStore, sharedProbe } from '../lib/readStore';
+import { useFreshness, useReadOwner } from './useFreshness';
+import { holdGate, heldResult } from '../lib/moneyGate';
 
 // The reads, the merge rules and the column lists live in lib/salesStore.js.
 //
@@ -30,6 +33,8 @@ import { createSalesStore } from '../lib/salesStore';
 
 export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
   const { currentUser } = useAuth();
+  const owner = useReadOwner();
+  const web = !isElectron();
   const store = useMemo(() => createSalesStore({
     client: supabase,
     tenantId,
@@ -38,14 +43,24 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
     readCacheThenRevalidate,
     cache: { put: upsertCachedRows, remove: removeCachedRows },
     today: todayISOInAppTZ,
+    owner,
+    // Web: a return to the tab asks the shared probe first (lib/syncProbe).
+    probe: web && readStore.handles(tenantId, 'sales') ? sharedProbe : null,
+    learnRestore: (v) => (readStore.handles(tenantId, 'sales') ? readStore.learnRestore(v) : Promise.resolve(false)),
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- owner and web are stable
   }), [tenantId, lean]);
-  const [snap, setSnap] = useState(store.state);
+  // The snapshot remembers which store it came from: after a shop switch the
+  // first render already shows the new (empty) store, never the old shop's rows.
+  const [held, setSnap] = useState(() => ({ store, state: store.state }));
+  const snap = held.store === store ? held.state : store.state;
+  const freshness = useFreshness(tenantId, [lean && web ? 'sales:lean' : 'sales:nested', 'clients', 'invoices', 'sales_returns']);
+  const moneyGate = holdGate(freshness);
   const tabId = useRef(Math.random().toString(36).slice(2, 8));
 
   useEffect(() => {
-    setSnap(store.state);
-    const off = store.subscribe(setSnap);
-    store.loadAll();
+    setSnap({ store, state: store.state });
+    const off = store.subscribe((state) => setSnap({ store, state }));
+    store.loadAll({ reuse: true });
     // Unsubscribing the last listener disposes the store (deferred a tick so a
     // StrictMode re-mount keeps it). A disposed store drops late results and
     // never writes to the cache, so a shop switch cannot merge the old shop's
@@ -147,6 +162,7 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
   };
 
   const settlePayment = async (saleId, amount) => {
+    if (moneyGate.held) return heldResult(moneyGate);
      // ... logic to update paidAmount and status
      const { error } = await restRpc('settle_sale_payment', {
         p_sale_id: saleId,
@@ -172,6 +188,10 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
     // from another till could not be loaded: the list may be behind. The
     // screen shows it with a Refresh (refetch) action.
     stale,
+    // Saved copy / updating / refresh failed (hooks/useFreshness.js), and
+    // whether settling a payment is held because of it.
+    freshness,
+    moneyHold: moneyGate,
     refreshRecords,
     // Accepts a single sale object from the POS. Maps client-side sale shape
     // onto public.process_sale's actual RPC signature:

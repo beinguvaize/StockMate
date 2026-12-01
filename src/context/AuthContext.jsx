@@ -1,4 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
+import { clearReadStore } from '../lib/readStore';
+import { dropShell } from '../lib/shellCache';
 import { supabase } from '../lib/supabase';
 import { realtimeEnabled } from '../lib/realtime';
 
@@ -350,6 +352,9 @@ export const AuthProvider = ({ children }) => {
       } else if (event === 'SIGNED_OUT') {
         setCurrentUser(null);
         clearActiveOwner();
+        // The web's saved copies and shop shell belong to the user who left.
+        clearReadStore().catch((err) => console.error('[auth] clearing saved copies failed:', err));
+        dropShell();
       }
     });
 
@@ -479,6 +484,10 @@ export const AuthProvider = ({ children }) => {
     }
     await supabase.auth.signOut();
     clearActiveOwner();
+    // Saved copies of what this user read, and the saved shop shell: gone
+    // before the next person signs in on this device.
+    try { await clearReadStore(); } catch (err) { console.error('[auth] clearing saved copies failed:', err); }
+    dropShell();
     setCurrentUser(null);
     // Impersonation must not outlive the session that started it.
     try {

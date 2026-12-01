@@ -7,6 +7,11 @@ import { readBackInto, byName } from '../lib/recordMerge';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { generateUUID } from '../lib/utils';
 import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
+import { useFreshness, useReadOwner } from './useFreshness';
+import { holdGate, heldResult } from '../lib/moneyGate';
+
+const EMPTY = Object.freeze([]);
+const alive = (r) => !r.deleted_at;
 
 const DEFAULT_PERMISSIONS = {
   dashboard: { view: false, edit: false },
@@ -40,12 +45,22 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
   const [error, setError] = useState(null);
   const initialLoadDone = useRef(false);
   const fetchRef = useRef(null);
+  // Whose rows these are; empty lists until the current shop's land.
+  const [loadedFor, setLoadedFor] = useState(null);
+  const tenantRef = useRef(tenantId);
+  tenantRef.current = tenantId;
+  const owner = useReadOwner();
+  const peopleKeys = withSuppliers ? ['clients', 'suppliers', 'employees', 'users'] : ['clients', 'employees', 'users'];
+  const freshness = useFreshness(tenantId, peopleKeys);
 
-  const fetchPeopleData = useCallback(async () => {
+  const fetchPeopleData = useCallback(async (opts) => {
     if (!tenantId) {
       setLoading(false);
       return;
     }
+    const reuse = opts?.reuse === true;
+    const mine = (fn) => (rows) => { if (tenantRef.current === tenantId) fn(rows); };
+    const shared = (key) => ({ key, tenantId, reuse, owner, delta: { client: supabase, keep: alive, compare: byName } });
     try {
       // Cache-first reads — render immediately from IDB, refresh in background.
       // clients and suppliers are asked EXACTLY as useSales / usePurchases ask
@@ -55,27 +70,33 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
         readCacheThenRevalidate(
           'clients',
           () => fetchAllPages(() => supabase.from('clients').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'clients' }),
-          (rows) => setClients(normalizeNumericRows(rows, CLIENT_NUMERIC)),
+          mine((rows) => setClients(normalizeNumericRows(rows, CLIENT_NUMERIC))),
+          shared('clients'),
         ),
         withSuppliers
           ? readCacheThenRevalidate(
             'suppliers',
             () => fetchAllPages(() => supabase.from('suppliers').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'suppliers' }),
-            (rows) => setSuppliers(normalizeNumericRows(rows, SUPPLIER_NUMERIC)),
+            mine((rows) => setSuppliers(normalizeNumericRows(rows, SUPPLIER_NUMERIC))),
+            shared('suppliers'),
           )
           : Promise.resolve([]),
         readCacheThenRevalidate(
           'employees',
           () => fetchAllPages(() => supabase.from('employees').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'employees' }),
-          (rows) => setEmployees(normalizeNumericRows(rows, EMPLOYEE_NUMERIC)),
+          mine((rows) => setEmployees(normalizeNumericRows(rows, EMPLOYEE_NUMERIC))),
+          shared('employees'),
         ),
         readCacheThenRevalidate(
           'users',
           () => fetchAllPages(() => supabase.from('users').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'users' }),
-          (rows) => setUsers(rows),
+          mine((rows) => setUsers(rows)),
+          shared('users'),
         ),
       ]);
 
+      if (tenantRef.current !== tenantId) return;   // the shop changed meanwhile
+      setLoadedFor(tenantId);
       setClients(normalizeNumericRows(cliCached, CLIENT_NUMERIC));
       setSuppliers(normalizeNumericRows(supCached, SUPPLIER_NUMERIC));
       setEmployees(normalizeNumericRows(empCached, EMPLOYEE_NUMERIC));
@@ -87,14 +108,18 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
       setLoading(false);
       initialLoadDone.current = true;
     }
-  }, [tenantId, withSuppliers]);
+  }, [tenantId, withSuppliers, owner]);
 
   fetchRef.current = fetchPeopleData;
 
   useEffect(() => {
     initialLoadDone.current = false;
-    fetchRef.current?.();
+    fetchRef.current?.({ reuse: true });
   }, [tenantId]);
+
+  // Recording, editing or deleting a payment waits while a balance on screen
+  // is a saved copy (lib/moneyGate.js). Screens show the hold; this is the backstop.
+  const moneyGate = holdGate(freshness);
 
   // After this hook's own client/supplier save: read back that one row, not
   // clients + suppliers + employees + users. Falls back to the full read.
@@ -368,11 +393,14 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
     return { success: !error, error };
   };
 
+  const current = loadedFor === tenantId;
   return {
-    clients,
-    suppliers,
-    employees,
-    users,
+    clients: current ? clients : EMPTY,
+    suppliers: current ? suppliers : EMPTY,
+    employees: current ? employees : EMPTY,
+    users: current ? users : EMPTY,
+    freshness,
+    moneyHold: moneyGate,
     loading,
     error,
     refetch: fetchPeopleData,
@@ -387,6 +415,7 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
     deleteClient,
 
     recordClientPayment: async (clientId, amount, date, notes, invoiceIds, paymentMethod = 'CASH') => {
+      if (moneyGate.held) return heldResult(moneyGate);
       // Desktop offline-first: queue the server-side settle RPC. It runs at
       // sync time AFTER any queued sale RPCs (outbox is FIFO), so allocation
       // sees the sale that may have just been made offline. The old JS
@@ -555,6 +584,7 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
     // for the part not absorbed by a cash sale, so re-settling could apply the
     // money and leave no record of the receipt.
     editClientPayment: async (paymentId, { amount, method, date, notes } = {}) => {
+      if (moneyGate.held) return heldResult(moneyGate);
       const { data, error } = await supabase.rpc('edit_client_payment', {
         p_tenant_id: tenantId,
         p_payment_id: paymentId,
@@ -572,6 +602,7 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
     },
 
     deleteClientPayment: async (paymentId) => {
+      if (moneyGate.held) return heldResult(moneyGate);
       // Desktop offline-first: queue the same server-side RPC rather than
       // running it here. The outbox is FIFO, so a delete queued after the
       // payment that created it replays in that order and the reversal sees

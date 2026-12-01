@@ -7,6 +7,12 @@ import { newSupplierPaymentId } from '../lib/bills';
 import { editSupplierPaymentKeepingDetails } from '../lib/editSupplierPayment';
 import { realtimeEnabled } from '../lib/realtime';
 import useRefetchOnFocus from './useRefetchOnFocus';
+import { useFreshness, useReadOwner, focusRefresh } from './useFreshness';
+import { holdGate, heldResult } from '../lib/moneyGate';
+import { byCreatedDesc, byName } from '../lib/recordMerge';
+
+const EMPTY = Object.freeze([]);
+const alive = (r) => !r.deleted_at;
 import { taxColumnsFromProbe, purchaseTaxColumns, gatedPurchaseTaxParams, gatedLineTaxKeys } from '../lib/purchaseLineTax';
 
 const PURCHASE_NUMERIC = ['quantity', 'total_amount', 'paid_amount', 'unit_price', 'tax'];
@@ -27,12 +33,23 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   const tabId = useRef(Math.random().toString(36).slice(2, 8));
   const initialLoadDone = useRef(false);
   const fetchRef = useRef(null);
+  const [loadedFor, setLoadedFor] = useState(null);
+  const tenantRef = useRef(tenantId);
+  tenantRef.current = tenantId;
+  const owner = useReadOwner();
+  // purchase_returns (capped at 200) and supplier_payments (not covered by the
+  // change check) are re-read whole; purchases and suppliers are patched.
+  const purchaseKeys = ['purchases', 'suppliers', ...(withReturns ? ['purchase_returns'] : []), ...(withPayments ? ['supplier_payments'] : [])];
+  const freshness = useFreshness(tenantId, purchaseKeys);
 
-  const fetchPurchases = useCallback(async () => {
+  const fetchPurchases = useCallback(async (opts) => {
     if (!tenantId) {
       setLoading(false);
       return;
     }
+    const reuse = opts?.reuse === true;
+    const mine = (fn) => (rows) => { if (tenantRef.current === tenantId) fn(rows); };
+    const shared = (key, delta) => ({ key, tenantId, reuse, owner, delta: delta ? { client: supabase, keep: alive, ...delta } : null });
     setError(null);
     try {
       const [purCached, supCached, retCached] = await Promise.all([
@@ -42,7 +59,8 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
           // Purchases list could not show every bill it had and the page's own
           // totals covered the newest 200.
           () => fetchAllPages(() => supabase.from('purchases').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('created_at', { ascending: false, nullsFirst: false }), { label: 'purchases' }),
-          (rows) => setData(normalizeNumericRows(rows, PURCHASE_NUMERIC)),
+          mine((rows) => setData(normalizeNumericRows(rows, PURCHASE_NUMERIC))),
+          shared('purchases', { compare: byCreatedDesc }),
         ),
         readCacheThenRevalidate(
           'suppliers',
@@ -50,17 +68,21 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
           // two share one request (lib/requestShare.js). It was a bare select,
           // so past 1000 suppliers the list stopped silently.
           () => fetchAllPages(() => supabase.from('suppliers').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'suppliers' }),
-          (rows) => setSuppliers(normalizeNumericRows(rows, SUPPLIER_NUMERIC)),
+          mine((rows) => setSuppliers(normalizeNumericRows(rows, SUPPLIER_NUMERIC))),
+          shared('suppliers', { compare: byName }),
         ),
         withReturns
           ? readCacheThenRevalidate(
               'purchase_returns',
               () => supabase.from('purchase_returns').select('*').eq('tenant_id', tenantId).is('deleted_at', null).order('created_at', { ascending: false }).limit(200),
-              (rows) => setPurchaseReturns(normalizeNumericRows(rows, RETURN_NUMERIC)),
+              mine((rows) => setPurchaseReturns(normalizeNumericRows(rows, RETURN_NUMERIC))),
+              shared('purchase_returns'),
             )
           : Promise.resolve([]),
       ]);
 
+      if (tenantRef.current !== tenantId) return;   // the shop changed meanwhile
+      setLoadedFor(tenantId);
       setData(normalizeNumericRows(purCached, PURCHASE_NUMERIC));
       setSuppliers(normalizeNumericRows(supCached, SUPPLIER_NUMERIC));
       if (withReturns) setPurchaseReturns(normalizeNumericRows(retCached, RETURN_NUMERIC));
@@ -80,8 +102,9 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
           // a closing balance of Rs 3,420 against a real Rs 5,810.
           // Every sibling fetch above already filters it; this one did not.
           () => supabase.from('supplier_payments').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('date', { ascending: false }).limit(500),
-          (rows) => setSupplierPayments(rows),
-        ).then(cached => setSupplierPayments(cached));
+          mine((rows) => setSupplierPayments(rows)),
+          shared('supplier_payments'),
+        ).then(mine((cached) => setSupplierPayments(cached)));
       }
     } catch (err) {
       console.error("usePurchases Fetch Error:", err);
@@ -89,16 +112,22 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
       setLoading(false);
       initialLoadDone.current = true;
     }
-  }, [tenantId, withReturns, withPayments]);
+  }, [tenantId, withReturns, withPayments, owner]);
 
   fetchRef.current = fetchPurchases;
 
   useEffect(() => {
     initialLoadDone.current = false;
-    fetchRef.current?.();
+    fetchRef.current?.({ reuse: true });
   }, [tenantId]);
 
-  useRefetchOnFocus(fetchPurchases);
+  const purchaseKeyStr = purchaseKeys.join('|');
+  const onFocus = useCallback(() => focusRefresh(tenantId, purchaseKeyStr.split('|'), fetchPurchases), [tenantId, purchaseKeyStr, fetchPurchases]);
+  useRefetchOnFocus(onFocus);
+
+  // Paying a supplier, and editing or deleting a payment, wait while the
+  // figures on screen are a saved copy (lib/moneyGate.js).
+  const moneyGate = holdGate(freshness);
 
   // Auto-retry once after 4 s if initial fetch fails (handles DB cold-start)
   useEffect(() => {
@@ -332,6 +361,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   // the same one on every retry, and settle_supplier_payment pays once per id.
   // Callers that pass none get a fresh id, as before.
   const paySupplier = async ({ id: attemptId, supplierId, amount, method = 'CASH', date, referenceNo, note }) => {
+    if (moneyGate.held) return heldResult(moneyGate);
     if (!supplierId)                  return { error: new Error('supplierId required') };
     if (!(Number(amount) > 0))        return { error: new Error('amount must be positive') };
     const id = attemptId || newSupplierPaymentId();
@@ -362,6 +392,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
 
   // Pay a specific purchase (order). Links the payment + bumps paid_amount.
   const payPurchase = async ({ supplierId, purchaseId, amount, method = 'CASH', date, referenceNo, note }) => {
+    if (moneyGate.held) return heldResult(moneyGate);
     if (!supplierId || !purchaseId)   return { error: new Error('supplierId + purchaseId required') };
     if (!(Number(amount) > 0))        return { error: new Error('amount must be positive') };
     // Not SUPP-<time>-<n>: an id ending in -<digits> reads as a slice of
@@ -408,6 +439,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   // `paymentId` is the exact row id the button was on; the server decides which
   // other rows belong to the same handover (never by prefix alone).
   const deleteSupplierPayment = async (paymentId) => {
+    if (moneyGate.held) return heldResult(moneyGate);
     if (!paymentId) return { success: false, error: new Error('No payment id to delete') };
     const { data, error } = await supabase.rpc('delete_supplier_payment', {
       p_tenant_id: tenantId,
@@ -426,6 +458,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   // The reference and note the caller does not pass are kept as they are
   // (lib/editSupplierPayment): the server does not carry them over itself.
   const editSupplierPayment = async (paymentId, opts = {}) => {
+    if (moneyGate.held) return heldResult(moneyGate);
     const res = await editSupplierPaymentKeepingDetails(supabase, tenantId, paymentId, opts);
     if (!res.success) return res;
     await fetchPurchases();
@@ -433,6 +466,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   };
 
   const offsetCreditNote = async (returnId) => {
+    if (moneyGate.held) return heldResult(moneyGate);
     if (!returnId) return { error: new Error('returnId required') };
     const { data: applied, error } = await restRpc('offset_supplier_credit_note', {
       p_tenant_id: tenantId, p_return_id: returnId,
@@ -442,12 +476,15 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     return { success: true, applied: Number(applied) || 0 };
   };
 
+  const current = loadedFor === tenantId;
   return {
-    data,
-    purchases: data,
-    purchaseReturns,
-    supplierPayments,
-    suppliers,
+    data: current ? data : EMPTY,
+    purchases: current ? data : EMPTY,
+    purchaseReturns: current ? purchaseReturns : EMPTY,
+    supplierPayments: current ? supplierPayments : EMPTY,
+    suppliers: current ? suppliers : EMPTY,
+    freshness,
+    moneyHold: moneyGate,
     loading,
     error,
     refetch: fetchPurchases,

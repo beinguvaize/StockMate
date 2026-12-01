@@ -13,6 +13,7 @@ import { useSales } from '../hooks/useSales';
 import { usePurchases } from '../hooks/usePurchases';
 import { useFinance } from '../hooks/useFinance';
 import { usePeople } from '../hooks/usePeople';
+import { SavedTag } from '../components/UpdatingState';
 import { useStaffDues } from '../hooks/useStaffDues';
 import { useOperations } from '../hooks/useOperations';
 import { useAccounts } from '../hooks/useAccounts';
@@ -293,7 +294,7 @@ const Dashboard = () => {
 
   // Suppliers are not read here: You owe comes from the server (web) or from
   // usePurchases' own suppliers (desktop).
-  const { clients, employees, users, refetch: refetchPeople, loading: peopleLoading, error: peopleError } = usePeople(currentTenantId, PEOPLE_READ);
+  const { clients, employees, users, refetch: refetchPeople, loading: peopleLoading, error: peopleError, freshness: peopleFresh } = usePeople(currentTenantId, PEOPLE_READ);
   // What staff are still owed this month, from attendance and pay runs.
   const staffDue = useStaffDues(currentTenantId, employees);
   const refetchStaffDue = staffDue.refetch;
@@ -976,7 +977,8 @@ const Dashboard = () => {
      </Card>
 
      <Card className="m-rise flex flex-col" style={{ '--i': 8 }}>
-       <CardHeader title="Owed to you most" />
+       {/* Client balances can be a saved copy (lib/tableStore): tagged until confirmed. */}
+       <CardHeader title="Owed to you most" aside={peopleFresh?.savedCopy ? <SavedTag f={peopleFresh} /> : undefined} />
        {peopleError ? <LoadFailed what="Clients" onRetry={refetchPeople} /> : topDebtors.length === 0 ? (
          <EmptyNote title="Nobody owes you money">Clients who buy on credit show here</EmptyNote>
        ) : (

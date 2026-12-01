@@ -9,6 +9,14 @@ import { isMissingRpc, singleAddSplit } from '../lib/bulkRows';
 import { updateProductRow, rereadProducts } from '../lib/productUpdate';
 import { readStockFor, mergeStock } from '../lib/stockRefresh';
 import { caseName, caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
+import { useFreshness, useReadOwner, focusRefresh } from './useFreshness';
+import { holdGate } from '../lib/moneyGate';
+import { byName } from '../lib/recordMerge';
+
+// The lists this hook reads through the shared store (lib/tableStore.js).
+// Keys equal the table names: every screen reads them with the same query.
+const INVENTORY_KEYS = ['products', 'product_categories', 'inventory_balances', 'inventory_locations'];
+const EMPTY = Object.freeze([]);
 
 // Postgres `numeric` arrives as string over the wire (supabase-js preserves
 // precision). Mixing those with JS math causes subtle bugs: `0 + "100"` is
@@ -48,12 +56,24 @@ export const useInventory = (tenantId) => {
   const tabId = useRef(Math.random().toString(36).slice(2, 8));
   const initialLoadDone = useRef(false);
   const fetchRef = useRef(null);
+  // Whose rows the lists hold. Until the current shop's rows land, the hook
+  // hands out empty lists: a shop switch never shows another shop's rows.
+  const [loadedFor, setLoadedFor] = useState(null);
+  const tenantRef = useRef(tenantId);
+  tenantRef.current = tenantId;
+  const owner = useReadOwner();
+  const freshness = useFreshness(tenantId, INVENTORY_KEYS);
 
-  const fetchInventory = useCallback(async () => {
+  // `opts.reuse`: a screen opening may reuse rows already read (shared store).
+  // Every other call -- after a save, realtime, Refresh -- reads the server.
+  const fetchInventory = useCallback(async (opts) => {
     if (!tenantId) {
       setLoading(false);
       return;
     }
+    const reuse = opts?.reuse === true;
+    const mine = (fn) => (rows) => { if (tenantRef.current === tenantId) fn(rows); };
+    const shared = (key, delta) => ({ key, tenantId, reuse, owner, delta: delta ? { client: supabase, ...delta } : null });
 
     setError(null);
     try {
@@ -70,31 +90,37 @@ export const useInventory = (tenantId) => {
           // product 1001 does not resolve, and the cashier is told the shop does
           // not stock something that is on the shelf in front of them.
           () => fetchAllPages(() => supabase.from('products').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'products' }),
-          (rows) => setProducts(rows.map(r => normalizeRow(r, NUMERIC_PRODUCT_COLS))),
+          mine((rows) => setProducts(rows.map(r => normalizeRow(r, NUMERIC_PRODUCT_COLS)))),
+          shared('products', { keep: (r) => !r.deleted_at, compare: byName }),
         ),
         readCacheThenRevalidate(
           'product_categories',
           () => fetchAllPages(() => supabase.from('product_categories').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'product_categories' }),
-          (rows) => setProductCategories(rows),
+          mine((rows) => setProductCategories(rows)),
+          shared('product_categories'),
         ),
         readCacheThenRevalidate(
           'inventory_balances',
           // One row per product PER LOCATION, so this is the first read to pass
           // 1000 -- a 600-SKU shop with two stores is already over.
           () => fetchAllPages(() => supabase.from('inventory_balances').select('*').eq('tenant_id', tenantId), { label: 'inventory_balances' }),
-          (rows) => setInventoryBalances(rows.map(r => normalizeRow(r, NUMERIC_BALANCE_COLS))),
+          mine((rows) => setInventoryBalances(rows.map(r => normalizeRow(r, NUMERIC_BALANCE_COLS)))),
+          shared('inventory_balances', {}),
         ),
         readCacheThenRevalidate(
           'inventory_locations',
           () => fetchAllPages(() => supabase.from('inventory_locations').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'inventory_locations' }),
-          (rows) => setInventoryLocations(rows),
+          mine((rows) => setInventoryLocations(rows)),
+          shared('inventory_locations', { keep: (r) => !r.deleted_at, compare: byName }),
         ),
       ]);
 
+      if (tenantRef.current !== tenantId) return;   // the shop changed meanwhile
       setProducts(cachedProds.map(r => normalizeRow(r, NUMERIC_PRODUCT_COLS)));
       setProductCategories(cachedCats);
       setInventoryBalances(cachedBals.map(r => normalizeRow(r, NUMERIC_BALANCE_COLS)));
       setInventoryLocations(cachedLocs);
+      setLoadedFor(tenantId);
     } catch (err) {
       console.error("useInventory Fetch Error:", err);
       setError(err.message);
@@ -102,17 +128,19 @@ export const useInventory = (tenantId) => {
       setLoading(false);
       initialLoadDone.current = true;
     }
-  }, [tenantId]);
+  }, [tenantId, owner]);
 
   fetchRef.current = fetchInventory;
 
   useEffect(() => {
     initialLoadDone.current = false;
-    fetchRef.current?.();
+    fetchRef.current?.({ reuse: true });
   }, [tenantId]);
 
-  // Re-fetch when tab becomes visible after idle (handles stale data after lock-screen / sleep)
-  useRefetchOnFocus(fetchInventory);
+  // Back to the tab after idle: on the web, one change check for every list
+  // the probe covers (product_categories is read whole); desktop as before.
+  const onFocus = useCallback(() => focusRefresh(tenantId, INVENTORY_KEYS, fetchInventory), [tenantId, fetchInventory]);
+  useRefetchOnFocus(onFocus);
 
   // Auto-retry once after 4 s if initial fetch fails (handles DB cold-start)
   useEffect(() => {
@@ -261,7 +289,12 @@ export const useInventory = (tenantId) => {
     return { error };
   };
 
+  // Setting a quantity from the number on screen waits while that number is a
+  // saved copy (lib/moneyGate.js). The screens show the hold; this is the backstop.
+  const stockGate = holdGate(freshness);
+
   const adjustStock = async (productId, delta, reason, locationId, unitCost) => {
+    if (stockGate.held) return { error: stockGate.error, held: true };
     // Legacy support for AppContext RPC call logic
     const cost = Number(unitCost);
     const rpcPayload = {
@@ -315,6 +348,7 @@ export const useInventory = (tenantId) => {
   // `note` is what the user typed and becomes the reason on both movement_log
   // rows, which is the only record of WHY stock moved; `userId` is who did it.
   const transferStock = async (productId, fromLocId, toLocId, quantity, { note, userId } = {}) => {
+    if (stockGate.held) return { error: stockGate.error, held: true };
     const { error } = await supabase.rpc('transfer_inventory_atomic', {
       p_product_id: productId,
       p_from_location_id: fromLocId,
@@ -394,11 +428,16 @@ export const useInventory = (tenantId) => {
     return { error };
   };
 
-  return { 
-    products, 
-    productCategories, 
-    inventoryBalances, 
-    inventoryLocations,
+  const current = loadedFor === tenantId;
+  return {
+    products: current ? products : EMPTY,
+    productCategories: current ? productCategories : EMPTY,
+    inventoryBalances: current ? inventoryBalances : EMPTY,
+    inventoryLocations: current ? inventoryLocations : EMPTY,
+    // Saved copy / updating / refresh failed (hooks/useFreshness.js), and
+    // whether adjusting or moving stock is held because of it.
+    freshness,
+    stockHold: stockGate,
     MAIN_WAREHOUSE_ID,
     loading, 
     error, 
