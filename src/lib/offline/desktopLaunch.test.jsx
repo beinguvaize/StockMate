@@ -23,7 +23,7 @@ import { fakePostgrest } from '../fakePostgrest.testutil.js';
  *                  tables a third time, by the screen): 65 delta reads from
  *                  1970 (two passes; empty tables keep no watermark) -> 0.
  *   later launch   97 requests -> 61: two delta passes, one per sync call
- *                  (72 reads) -> one (36).
+ *                  (72 reads) -> one (36), run once the shop is signed in.
  */
 
 const T = 'shop-a';
@@ -114,8 +114,13 @@ async function launch({ withSplash }) {
   pg.reset();
   await act(async () => { root.render(null); });
   await act(async () => { root.render(<MemoryRouter><Dashboard /></MemoryRouter>); });
+  // A restored session: the owner lives in memory only, so nobody is signed
+  // in when the sync loop's first cycle starts (OfflineContext mounts first).
+  outbox.setActiveOwner(null);
   const loop = eng.syncNow();       // OfflineContext: startSync's immediate run
-  const signIn = eng.syncNow();     // AuthContext: prepareShopForSignIn
+  await new Promise((r) => setTimeout(r, 10));
+  outbox.setActiveOwner(T);         // AuthContext: prepareShopForSignIn ...
+  const signIn = eng.syncNow();     // ... then its own syncNow
   const splash = withSplash && !(await eng.isBulkSyncDone()) ? eng.bulkSync(T) : null;
   await settle();
   const bulk = splash ? await splash : null;
@@ -175,6 +180,59 @@ describe('a desktop launch, counted', () => {
     outbox.setActiveOwner(null);
   });
 
+  it('signed out when the first pull starts, signed in mid-cycle, follow-up sends nothing: the follow-up pulls', async () => {
+    outbox.setActiveOwner(null);
+    pg.reset();
+    // Who was signed in when each delta read left.
+    const askedAs = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = (input, init) => {
+      if (/updated_at=gt\./.test(String(typeof input === 'string' ? input : input.url))) askedAs.push(outbox.getActiveOwner());
+      return real(input, init);
+    };
+    try {
+      const release = pg.hold(() => true);    // hold whatever the first cycle asks
+      const first = eng.syncNow();
+      await new Promise((r) => setTimeout(r, 20));
+      outbox.setActiveOwner(T);
+      const second = eng.syncNow();
+      release();
+      await first; await second;
+    } finally {
+      globalThis.fetch = real;
+    }
+    // The signed-in shop got its pull: every delta read was asked as it.
+    expect(askedAs).toHaveLength(eng.SYNCED_TABLES.length);
+    expect(askedAs.every((o) => o === T)).toBe(true);
+  });
+
+  it('a pull that started as one shop and ended as another does not stand in for the follow-up', async () => {
+    outbox.setActiveOwner('owner-A');
+    pg.reset();
+    let switched = false;
+    const release = pg.hold((r) => isDelta(r));
+    const first = eng.syncNow();
+    await new Promise((r) => setTimeout(r, 20));
+    outbox.setActiveOwner('owner-B'); switched = true;
+    const second = eng.syncNow();
+    release();
+    await first; await second;
+    expect(switched).toBe(true);
+    expect(pg.requests.filter(isDelta)).toHaveLength(2 * eng.SYNCED_TABLES.length);
+  });
+
+  it('same shop throughout, follow-up sends nothing: the follow-up does not pull again', async () => {
+    outbox.setActiveOwner(T);
+    pg.reset();
+    const release = pg.hold((r) => isDelta(r));
+    const first = eng.syncNow();
+    await new Promise((r) => setTimeout(r, 20));
+    const second = eng.syncNow();
+    release();
+    await first; await second;
+    expect(pg.requests.filter(isDelta)).toHaveLength(eng.SYNCED_TABLES.length);
+  });
+
   it('pushOutbox counts what it sent', async () => {
     outbox.setActiveOwner('owner-1');
     await outbox.enqueue({ table: 'expenses', type: 'insert', payload: { id: 'E-NEW-2', tenant_id: T, amount: '9' } });
@@ -190,6 +248,7 @@ describe('bulkSync watermarks', () => {
     updated_at: new Date(NOW.getTime() - i * 60000).toISOString(),
   }));
   const newest = big[0].updated_at;
+  beforeAll(() => outbox.setActiveOwner(T));
 
   it('ends on the newest row of the whole table, so the next delta pull brings nothing again', async () => {
     await cache.clearAll();

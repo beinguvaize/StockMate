@@ -233,16 +233,29 @@ async function pullOne(table) {
 const bulkOwnsFirstFill = () => typeof window !== 'undefined' && !!window.electron?.isElectron;
 
 /**
- * @returns {Promise<{ ran: boolean, ok: boolean, failed: string[] }>}
- *   ran: false when nothing was asked (no client, or desktop's first fill is
- *   still bulkSync's). ok: every table was read. Failures are logged per
- *   table by pullOne and leave that table's watermark where it was.
+ * @returns {Promise<{ ran: boolean, ok: boolean, failed: string[], owner: string|null }>}
+ *   ran: false when nothing was asked (no client, no shop signed in yet, or
+ *   desktop's first fill is still bulkSync's). ok: every table was read.
+ *   owner: the signed-in shop for the WHOLE pull -- null when it was not set
+ *   at the start or changed before the end. Failures are logged per table by
+ *   pullOne and leave that table's watermark where it was.
  */
 export async function pullDeltas() {
-  if (!supabase) return { ran: false, ok: false, failed: [] };
+  if (!supabase) return { ran: false, ok: false, failed: [], owner: null };
+  // No shop signed in yet. The sync loop's first cycle starts before sign-in
+  // resolves (OfflineContext mounts first); a pull then would run under a
+  // session nobody has confirmed, and RLS answers a missing one with empty
+  // lists and no error. Sign-in sets the owner and calls syncNow itself
+  // (AuthContext prepareShopForSignIn), so the pull runs then, once, as
+  // that shop. Signed out: nothing to pull for.
+  const owner = getActiveOwner();
+  if (!owner) {
+    console.info('[offline/sync] delta pull skipped: no shop signed in yet');
+    return { ran: false, ok: true, failed: [], owner: null };
+  }
   if (bulkOwnsFirstFill() && !(await isBulkSyncDone())) {
     console.info('[offline/sync] delta pull skipped: the one-time download (bulkSync) has not finished on this computer yet');
-    return { ran: false, ok: true, failed: [] };
+    return { ran: false, ok: true, failed: [], owner: null };
   }
   const failed = [];
   for (let i = 0; i < SYNCED_TABLES.length; i += PULL_BATCH) {
@@ -250,7 +263,7 @@ export async function pullDeltas() {
     const results = await Promise.allSettled(batch.map(pullOne));
     results.forEach((r, k) => { if (r.status !== 'fulfilled' || r.value !== true) failed.push(batch[k]); });
   }
-  return { ran: true, ok: failed.length === 0, failed };
+  return { ran: true, ok: failed.length === 0, failed, owner: getActiveOwner() === owner ? owner : null };
 }
 
 // ─── Bulk pull-down (one-shot after first online sign-in) ────────────────────
@@ -360,15 +373,18 @@ let _followUp = false;
  * table: nothing changed from this computer since, so it would ask all the
  * same tables again for nothing. Every launch hit this -- the sync loop's
  * first cycle and the sign-in sync (AuthContext) arrive together. When the
- * follow-up DID send something, or the last pull missed a table, it pulls.
+ * follow-up DID send something, the last pull missed a table, or that pull
+ * did not run entirely as the shop signed in now, it pulls.
  */
 async function _cycle(prev = null) {
   isSyncing = true;
   try {
     const pushed = await pushOutbox();
-    const pullJustRan = !!(prev?.pull?.ran && prev.pull.ok);
+    // ...and only if that pull ran start to finish as the shop signed in NOW.
+    const pullJustRan = !!(prev?.pull?.ran && prev.pull.ok && prev.pull.owner
+      && prev.pull.owner === getActiveOwner());
     const pull = (prev && pullJustRan && !pushed?.sent)
-      ? { ran: false, ok: true, failed: [] }
+      ? { ran: false, ok: true, failed: [], owner: null, reusedPrev: true }
       : await pullDeltas();
     return { ts: new Date().toISOString(), pull };
   } catch (err) {
@@ -424,7 +440,7 @@ export async function syncNow() {
       // A skipped pull carries the earlier pull forward: a third cycle still
       // knows a complete pull ran moments ago.
       const next = await _cycle(last);
-      last = next.pull?.ran === false && last.pull?.ran ? { ...next, pull: last.pull } : next;
+      last = next.pull?.reusedPrev ? { ...next, pull: last.pull } : next;
     }
     return last.ts;
   });
