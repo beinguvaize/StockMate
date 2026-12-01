@@ -243,7 +243,7 @@ export function createTableStore({
     for (const e of entries.values()) {
       e.watermark = null;
       e.lastFull = null;
-      if (e.fetch && e.owners.size) { e.inflight = null; e.checking = null; background(e); }
+      if (e.fetch) { e.inflight = null; e.checking = null; background(e); }
     }
     return true;
   };
@@ -287,7 +287,9 @@ export function createTableStore({
         e.rows = merged.rows;
         noteChange(e, merged.upserted);
         e.savedAt = now();
-        e.watermark = advanceWatermark(e.watermark, rows);
+        // Next time ask from the server's own clock (less the overlap), as the
+        // phone does: the newest rows are not re-read on every return.
+        e.watermark = advanceWatermark(advanceWatermark(e.watermark, rows), [{ updated_at: ans.now }]);
         e.confirmedAt = now();
         e.confirmedEpoch = startEpoch;
         e.savedCopy = false;

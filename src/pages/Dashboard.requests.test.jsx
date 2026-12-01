@@ -75,8 +75,9 @@ const expenses = Array.from({ length: 40 }, (_, n) => ({
 }));
 const products = Array.from({ length: 8 }, (_, i) => ({
   id: `P${i}`, tenant_id: T, name: `Item ${i}`, stock: String(i * 3), reorder_level: 5, deleted_at: null, type: 'GOODS', sellingPrice: '50', costPrice: '30',
+  updated_at: ts(20),
 }));
-const balances = products.map((p, i) => ({ id: `B${i}`, tenant_id: T, product_id: p.id, location_id: 'L1', quantity: String(i * 3) }));
+const balances = products.map((p, i) => ({ id: `B${i}`, tenant_id: T, product_id: p.id, location_id: 'L1', quantity: String(i * 3), updated_at: ts(20) }));
 const accounts = [{ id: 'A1', tenant_id: T, name: 'Cash', type: 'CASH', opening_balance: '1000', created_at: ts(80), deleted_at: null }];
 const accountTxns = Array.from({ length: 20 }, (_, n) => ({ id: `AT${n}`, tenant_id: T, account_id: 'A1', amount: String(100 + n), type: n % 3 ? 'IN' : 'OUT', date: day(n) }));
 const routes = [{ id: 'R1', tenant_id: T, status: 'COMPLETED', date: day(1) }, { id: 'R2', tenant_id: T, status: 'ACTIVE', date: day(0) }];
@@ -88,7 +89,7 @@ const batches = [{ id: 'PB1', tenant_id: T, expiry_date: day(-10), qty_remaining
 const pg = fakePostgrest({
   sales, clients, invoices, sales_returns: [], suppliers, purchases, supplier_payments: supplierPayments,
   purchase_returns: purchaseReturns, expenses, day_book: [], client_payments: [], recurring_expense_templates: [],
-  settings: [], products, product_categories: [], inventory_balances: balances, inventory_locations: [{ id: 'L1', tenant_id: T, name: 'Main', deleted_at: null }],
+  settings: [], products, product_categories: [], inventory_balances: balances, inventory_locations: [{ id: 'L1', tenant_id: T, name: 'Main', deleted_at: null, updated_at: ts(30) }],
   accounts, account_transactions: accountTxns, routes, movement_log: movementLog, vehicles: [], route_stops: [],
   employees, users, product_batches: batches, banners: [], shop_backups: [],
 }, {
@@ -120,6 +121,18 @@ const pg = fakePostgrest({
       return { total: o.total, advance: o.advance, count: o.count, owing: o.owing };
     },
     get_pl_ranged: (b) => ([{ revenue_net: 1000, cogs: 600, gross_profit: b.p_from === b.p_to ? 401 : 4021, net_profit: 300, expenses: 40 }]),
+    // The phone's change probe (20261202_phone_resume_sync), as the server
+    // answers it: per key, rows with updated_at past the watermark.
+    phone_sync_probe: (b, db) => {
+      const t = {};
+      for (const [k, v] of Object.entries(b.p_since || {})) {
+        const table = typeof v === 'object' ? v.t : k;
+        const since = Date.parse(typeof v === 'object' ? v.s : v);
+        const mine = (db[table] || []).filter((r) => r.tenant_id === b.p_tenant_id);
+        t[k] = { c: mine.filter((r) => r.updated_at && Date.parse(r.updated_at) > since).length, m: null };
+      }
+      return { v: 2, now: new Date().toISOString(), restored_at: null, t };
+    },
   },
   other: {
     '/functions/v1/payroll-run': () => ({ run: null }),
@@ -249,5 +262,103 @@ describe('Dashboard on open', () => {
     expect(reqs.filter((r) => r.startsWith('GET product_batches'))).toHaveLength(1);
     // Nothing is asked twice.
     expect(new Set(reqs).size).toBe(reqs.length);
+  });
+});
+
+/**
+ * Landing on the Dashboard, then opening Inventory, then coming back to the
+ * tab after a minute away: counted without the shared read store (the old
+ * path, which is what an unset scope still runs) and with it.
+ */
+describe('Dashboard, then Inventory, then back to the tab', () => {
+  it('asks the server less with the shared store, for the same screens', async () => {
+    const { syncReadScope } = await import('../lib/readStore.js');
+    // The Inventory page's own reads, mounted as the page mounts them (the page
+    // itself needs <select> layout miniDom does not have): its data hook, its
+    // price lists, and the last purchase rates (pages/inventory/index.jsx).
+    const { useInventory } = await import('../hooks/useInventory.js');
+    const { useOrders } = await import('../hooks/useOrders.js');
+    const { readLastBuyRates } = await import('../lib/lastBuyRates.js');
+    const { supabase } = await import('../lib/supabase.js');
+    const Inventory = () => {
+      useInventory(T);
+      useOrders(T, { orders: false });
+      React.useEffect(() => { readLastBuyRates(supabase, T); }, []);
+      return null;
+    };
+    const list = () => pg.requests.map(describeRequest);
+    let clock = NOW.getTime();
+
+    const run = async (scoped) => {
+      await act(async () => { root.render(null); });
+      syncReadScope(null, null);                       // nothing held
+      if (scoped) syncReadScope('u1', T);
+      pg.reset();
+      await act(async () => { root.render(<MemoryRouter><Dashboard /></MemoryRouter>); });
+      await settle();
+      const dashboard = list();
+      pg.reset();
+      await act(async () => { root.render(<MemoryRouter><Inventory /></MemoryRouter>); });
+      await settle();
+      const inventory = list();
+      // Away for a minute and a half, then back.
+      pg.reset();
+      document.visibilityState = 'hidden';
+      document.dispatchEvent({ type: 'visibilitychange' });
+      clock += 90_000;
+      vi.setSystemTime(new Date(clock));
+      document.visibilityState = 'visible';
+      document.dispatchEvent({ type: 'visibilitychange' });
+      await settle();
+      const refocus = list();
+      // And once more: a quiet return after the lists were checked once.
+      pg.reset();
+      document.visibilityState = 'hidden';
+      document.dispatchEvent({ type: 'visibilitychange' });
+      clock += 90_000;
+      vi.setSystemTime(new Date(clock));
+      document.visibilityState = 'visible';
+      document.dispatchEvent({ type: 'visibilitychange' });
+      await settle();
+      const refocusAgain = list();
+      return { dashboard, inventory, refocus, refocusAgain };
+    };
+
+    const before = await run(false);
+    const after = await run(true);
+    console.log(`[requests] dashboard ${before.dashboard.length} -> ${after.dashboard.length}; `
+      + `then Inventory ${before.inventory.length} -> ${after.inventory.length}; `
+      + `back to the tab ${before.refocus.length} -> ${after.refocus.length}, `
+      + `again ${before.refocusAgain.length} -> ${after.refocusAgain.length}\n`
+      + `  Inventory after:\n    ${after.inventory.join('\n    ')}\n  refocus after:\n    ${after.refocus.join('\n    ')}\n  again after:\n    ${after.refocusAgain.join('\n    ')}`);
+
+    // Landing on the Dashboard is unchanged: nothing is held yet. (The expiry
+    // read is kept for a while per shop by lib/expiryAtRisk; the first run
+    // here still had it from the test above.)
+    const noExpiry = (xs) => xs.filter((r) => !r.startsWith('GET product_batches?expiry_date'));
+    expect(noExpiry(after.dashboard)).toEqual(noExpiry(before.dashboard));
+    expect(after.dashboard).toHaveLength(24);
+    // Opening Inventory reuses products, balances, locations and categories
+    // the Dashboard just read: none of those four is asked again.
+    for (const t of ['GET products?', 'GET inventory_balances?', 'GET inventory_locations?', 'GET product_categories?']) {
+      expect(before.inventory.some((r) => r.startsWith(t))).toBe(true);
+      expect(after.inventory.some((r) => r.startsWith(t))).toBe(false);
+    }
+    expect(after.inventory.length).toBeLessThan(before.inventory.length);
+    // Back to the tab: one change check for every list it covers, then only
+    // the lists that moved. The first return after a full read re-reads the
+    // newest rows once (the watermark comes from the rows); a quiet return
+    // after that reads nothing the probe covers.
+    expect(after.refocus.filter((r) => r === 'POST rpc/phone_sync_probe')).toHaveLength(1);
+    expect(after.refocusAgain.filter((r) => r === 'POST rpc/phone_sync_probe')).toHaveLength(1);
+    for (const t of ['GET products?', 'GET inventory_balances?', 'GET inventory_locations?']) {
+      expect(before.refocusAgain.some((r) => r.startsWith(t))).toBe(true);
+      expect(after.refocusAgain.some((r) => r.startsWith(t))).toBe(false);
+    }
+    expect(after.refocusAgain.length).toBeLessThan(before.refocusAgain.length);
+    expect({ before, after }).toMatchSnapshot('requests: dashboard, inventory, refocus');
+    await act(async () => { root.render(null); });
+    syncReadScope(null, null);
+    await settle();
   });
 });
