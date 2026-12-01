@@ -429,12 +429,15 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.connect(QueryExecutor e) : super(e);
 
   @override
-  int get schemaVersion => 6;
+  int get schemaVersion => 7;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
     onCreate: (m) async {
       await m.createAll();
+      for (final sql in deltaSyncTablesSql) {
+        await customStatement(sql);
+      }
     },
     onUpgrade: (m, from, to) async {
       if (from < 2) {
@@ -479,9 +482,44 @@ class AppDatabase extends _$AppDatabase {
         await m.addColumn(purchases, purchases.paymentType);
         await m.addColumn(purchases, purchases.createdAt);
       }
+      if (from < 7) {
+        // 1.7.43: delta sync bookkeeping (delta_sync.dart). Two new tables,
+        // nothing else touched: the offline queue (sync_mutations, waiting
+        // bills included) and every cache table stay as they are. Empty on
+        // upgrade, so the first round after this update reloads in full.
+        for (final sql in deltaSyncTablesSql) {
+          await customStatement(sql);
+        }
+      }
     },
   );
 }
+
+/// Delta sync bookkeeping, kept as plain SQL so it needs no code generation.
+///
+/// sync_rows: one row per server row the phone holds, per shop and key.
+///   upd   server updated_at in microseconds (the server's clock, never ours)
+///   sort  the list's order key (created_at / date, microseconds)
+///   live  0 once the server soft-deleted it (a tombstone)
+///   dirty when a local write was put on top (phone ms; 0 = none), which
+///         outranks the server copy of the same version for a few minutes
+///   json  the row as the server sent it (null for a mirrored table: those
+///         rows live in the offline cache table)
+/// sync_marks: per shop and key, the watermark, when it last reloaded in
+///   full and how many live rows it held then (a mismatch means the copy
+///   cannot be trusted and is reloaded).
+const deltaSyncTablesSql = <String>[
+  'CREATE TABLE IF NOT EXISTS sync_rows ('
+      'tenant_id TEXT NOT NULL, tbl TEXT NOT NULL, id TEXT NOT NULL, '
+      'upd INTEGER NOT NULL, sort INTEGER NOT NULL DEFAULT 0, '
+      'live INTEGER NOT NULL DEFAULT 1, dirty INTEGER NOT NULL DEFAULT 0, '
+      'json TEXT, PRIMARY KEY (tenant_id, tbl, id))',
+  'CREATE INDEX IF NOT EXISTS idx_sync_rows_sort ON sync_rows (tenant_id, tbl, live, sort)',
+  'CREATE TABLE IF NOT EXISTS sync_marks ('
+      'tenant_id TEXT NOT NULL, tbl TEXT NOT NULL, since INTEGER, '
+      'last_full INTEGER, cols TEXT, boundary INTEGER, complete0 INTEGER, '
+      'meta TEXT, PRIMARY KEY (tenant_id, tbl))',
+];
 
 LazyDatabase _openConnection() {
   return LazyDatabase(() async {

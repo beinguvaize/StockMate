@@ -54,7 +54,8 @@ Future<void> main() async {
   final container = ProviderContainer();
   // Fire-and-forget background sync — do NOT await here.
   unawaited(container.read(syncServiceProvider).sync());
-  unawaited(container.read(syncServiceProvider).pullSync());
+  // The offline cache is brought up to date once the shop is known
+  // (realtimeSync.syncNow in the tenant gate), fetching only what changed.
   // Send error-log rows that waited offline; and again on every reconnect.
   ErrorReporter.instance.start();
 
@@ -109,15 +110,12 @@ class _LedgrAppState extends ConsumerState<LedgrApp> with WidgetsBindingObserver
         // Waiting bills (send_bills_mode): sent now if their time ran out
         // while the app was away.
         ref.read(billSenderProvider).foreground();
-        // One full refresh, only when away 30 s or more (a dialog, the
-        // notification shade or a quick app switch is not worth 18 tables).
-        if (ref.read(realtimeSyncProvider).resume()) {
-          ref.read(syncServiceProvider).pullSync();
-          // Force-refresh every screen's data — covers the case where the
-          // realtime websocket dropped while backgrounded so events were
-          // missed (user opens app, sees stale data without re-navigating).
-          ref.read(realtimeSyncProvider).refreshAll();
-        }
+        // One refresh, only when away 30 s or more (a dialog, the
+        // notification shade or a quick app switch is not worth it), never
+        // in manual mode: one probe for the lists and the offline cache, then
+        // only the rows that changed, and only the screens that moved.
+        final rt = ref.read(realtimeSyncProvider);
+        if (rt.resume()) unawaited(rt.syncNow(cache: true));
       } catch (_) {/* ignore — providers may not be ready before login */}
     }
   }
@@ -387,8 +385,10 @@ class _TenantGateState extends ConsumerState<_TenantGate> {
           ref.read(realtimeSyncProvider).start(ctx.tenantId);
           // The shop's send_bills_mode timer (lib/core/sync/bill_sender.dart).
           ref.read(billSenderProvider);
+          // The lists and the offline cache: in full the first time for this
+          // shop, then only what changed.
           // ignore: unawaited_futures
-          ref.read(syncServiceProvider).pullSync();
+          ref.read(realtimeSyncProvider).syncNow(cache: true);
           // ignore: unawaited_futures
           ref.read(syncServiceProvider).sync();
           // Check GitHub Releases for a newer APK and prompt if found.
