@@ -50,15 +50,21 @@ export function requestKey(input, init = {}) {
 
 const methodOf = (input, init) => String(init?.method || (typeof input === 'object' && input?.method) || 'GET').toUpperCase();
 
-/** A read that must not invalidate: GET/HEAD, and the get_* report RPCs. */
+/**
+ * Read-only RPCs that are POSTed but change nothing: the get_* reports, the
+ * phone/web change probe (phone_sync_probe, STABLE) and the backup verdict.
+ */
+const READ_RPC = /\/rest\/v1\/rpc\/(get_[a-z0-9_]*|phone_sync_probe|backup_status)$/i;
+
+/** A read that must not invalidate: GET/HEAD, and the read-only RPCs above. */
 export function isRead(input, init) {
   const m = methodOf(input, init);
   if (m === 'GET' || m === 'HEAD') return true;
   const urlStr = typeof input === 'string' ? input : input?.url || '';
-  return m === 'POST' && /\/rest\/v1\/rpc\/get_[a-z0-9_]*$/i.test(urlStr.split('?')[0]);
+  return m === 'POST' && READ_RPC.test(urlStr.split('?')[0]);
 }
 
-export function createRequestShare({ fetchImpl } = {}) {
+export function createRequestShare({ fetchImpl, onWrite = null } = {}) {
   let pending = new Map();
   let joined = 0;
   let writing = 0;
@@ -70,7 +76,11 @@ export function createRequestShare({ fetchImpl } = {}) {
     if (!isRead(input, init)) {
       invalidate();
       writing += 1;
-      return Promise.resolve(fetchImpl(input, init)).finally(() => { writing -= 1; invalidate(); });
+      if (onWrite) onWrite();
+      return Promise.resolve(fetchImpl(input, init)).finally(() => {
+        writing -= 1; invalidate();
+        if (onWrite) onWrite();
+      });
     }
     if (method !== 'GET' || init.signal) return fetchImpl(input, init);
     const key = requestKey(input, init);
