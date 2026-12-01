@@ -6,9 +6,16 @@
 //   manual: no connection, no timed or resume refresh; pull-to-refresh and the
 //     refresh after the user's own writes still work.
 //   live (locked for now, kLiveSyncLocked): one realtime channel per tenant;
-//     on INSERT/UPDATE/DELETE for a watched table the matching provider is
-//     invalidated, with the 10 min / 60 s backstop. Kept so unlocking is a flag.
+//     an INSERT/UPDATE/DELETE on a watched table starts a round (debounced),
+//     with the 10 min / 60 s backstop. Kept so unlocking is a flag.
+//
+// Since 1.7.43 the mode still decides WHEN a round runs, and the delta sync
+// (delta_sync.dart) decides WHAT it fetches: one phone_sync_probe call for
+// every list and offline-cache table the phone holds, then only the changed
+// rows of the tables that moved, and only the screens whose data moved are
+// refreshed. An idle round is that one request.
 
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -16,6 +23,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'package:mobile_app/core/database/backstop_pacer.dart';
+import 'package:mobile_app/core/database/delta_sync.dart';
+import 'package:mobile_app/core/database/mirror_tables.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/sync/shop_sync_settings.dart';
 import 'package:mobile_app/features/auth/data/auth_provider.dart';
@@ -24,6 +33,32 @@ import 'package:mobile_app/features/inventory/presentation/providers/inventory_p
 import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart';
 import 'package:mobile_app/features/finance/presentation/providers/finance_provider.dart';
 import 'package:mobile_app/features/dashboard/presentation/providers/telemetry_provider.dart';
+import 'package:mobile_app/main.dart' show syncServiceProvider;
+
+/// Every screen a round can refresh.
+const kAllScreens = {'sales', 'clients', 'products', 'expenses', 'telemetry'};
+
+/// The offline cache keys (mirror_tables.dart), part of every round.
+final Set<String> kMirrorKeys = {for (final m in mirrorSpecs) m.key};
+
+/// Which screens a round has to refresh. Names, so it can be tested without
+/// providers: sales, clients, products, expenses, telemetry.
+@visibleForTesting
+Set<String> screensToRefresh(RoundResult r, {required bool dayRolled}) {
+  if (r.restored) return kAllScreens;
+  final tables = r.changedTables;
+  final out = tables.intersection(const {'sales', 'clients', 'products', 'expenses'});
+  // The home figures (telemetry_provider.dart) read sales, expenses,
+  // purchases and the day book; "today" moves at midnight even when nothing
+  // was written.
+  const dashboard = {'sales', 'expenses', 'purchases', 'day_book'};
+  if (tables.any(dashboard.contains) || r.signalsChanged || dayRolled) {
+    out.add('telemetry');
+  }
+  // The period totals follow the recent sales list.
+  if (dayRolled) out.add('sales');
+  return out;
+}
 
 /// Opens and closes the realtime channel. The default talks to Supabase;
 /// tests count calls on a fake to prove no connection is opened.
@@ -118,6 +153,19 @@ class RealtimeSync {
   /// The safety-net refresh (backstop_pacer.dart), paced by the sync mode.
   late final BackstopPacer _pacer;
 
+  /// The day the last round ran in, so "today" figures refresh at midnight.
+  String? _day;
+
+  /// When the shop's sync settings were last re-read.
+  DateTime? _settingsReadAt;
+
+  /// Another phone's change of sync mode lands within this. Not every round:
+  /// settings are not in the probe, and an idle round is one request.
+  static const settingsEvery = Duration(minutes: 45);
+
+  Timer? _liveDebounce;
+  static const liveDebounce = Duration(seconds: 1);
+
   SyncMode get mode => _mode;
   bool get hasRealtimeConnection => _channel != null;
   BackstopPacer get pacer => _pacer;
@@ -131,33 +179,20 @@ class RealtimeSync {
     'sales', 'invoices', 'products', 'clients', 'expenses', 'purchases'
   ];
 
+  /// Live: a change on a watched table starts the same delta round as the
+  /// timer (debounced, so a burst of events is one round).
   void _onChange(String table) {
-    final ref = _ref;
-    try {
-      switch (table) {
-        case 'sales':
-          ref.invalidate(recentSalesProvider);
-          ref.invalidate(telemetryProvider);
-        case 'invoices':
-        case 'purchases':
-          ref.invalidate(telemetryProvider);
-        case 'products':
-          ref.invalidate(productsProvider);
-        case 'clients':
-          ref.invalidate(clientsProvider);
-        case 'expenses':
-          ref.invalidate(expensesProvider);
-          ref.invalidate(telemetryProvider);
-      }
-    } catch (e) {
-      debugPrint('[realtime] invalidate error: $e');
-    }
+    _liveDebounce?.cancel();
+    _liveDebounce = Timer(liveDebounce, refreshAll);
   }
 
   void start(String tenantId) {
     if (_tenantId == tenantId) return;
     stop();
     _tenantId = tenantId;
+    _day = _today();
+    // Read as the shop opens (realtimeSyncProvider listens to it).
+    _settingsReadAt = _clock();
     lastRefresh.value = _clock(); // the lists load as the shop opens
     _run();
   }
@@ -214,26 +249,117 @@ class RealtimeSync {
     lastRefresh.value = _clock();
   }
 
-  /// Force-refresh every provider the channel watches. Safe to call from
-  /// pull-to-refresh handlers and app-lifecycle resume. Also re-reads the
-  /// shop's sync settings, so a change made on another phone lands here.
+  /// One round (the pacer's timed round, a live event). Safe to call before
+  /// a tenant is started.
   void refreshAll() {
-    // Nothing is being watched until a tenant has been started.
     if (_tenantId == null) return;
-    lastRefresh.value = _clock();
+    unawaited(syncNow());
+  }
+
+  String _today() {
+    final n = _clock();
+    return '${n.year}-${n.month}-${n.day}';
+  }
+
+  /// One round: a probe for every list and offline-cache table the phone
+  /// holds, then only the changed rows, then only the screens whose data
+  /// moved. Returns whether it reached the server. A failed round leaves
+  /// every list and the cache as they were (and every watermark where it
+  /// was), is logged, and does not move "Updated ..." on the home line.
+  ///
+  /// [cache]: the shop just opened or the app came back; on a server with no
+  /// probe this also runs the old full pull of the offline cache, as 1.7.42
+  /// did at those moments.
+  Future<bool> syncNow({bool cache = false}) async {
+    final tenant = _tenantId;
+    if (tenant == null) return false;
+    final today = _today();
+    final dayRolled = _day != null && _day != today;
+    _day = today;
+    final delta = _ref.read(deltaSyncProvider);
+    delta.onRestored ??= () => _invalidate(kAllScreens);
+    if (delta.unsupported) return _legacyRound(cache: cache);
     try {
-      _ref.invalidate(productsProvider);
-      _ref.invalidate(clientsProvider);
-      _ref.invalidate(recentSalesProvider);
-      _ref.invalidate(expensesProvider);
-      _ref.invalidate(telemetryProvider);
+      final r = await delta.sync(tenant, tables: kMirrorKeys, loaded: true, signals: true);
+      if (_tenantId != tenant) return false;
+      if (r.unprobed.isNotEmpty) {
+        // A server whose probe does not know these tables: the old full pull
+        // for them alone, and every screen re-reads.
+        final legacy = _ref.read(syncServiceProvider);
+        for (final k in r.unprobed) {
+          final spec = DeltaSpec.byKey(k);
+          if (spec != null && spec.mirror != null) await legacy.pullTable(spec.table);
+        }
+        _invalidate(kAllScreens);
+      } else {
+        _invalidate(screensToRefresh(r, dayRolled: dayRolled));
+      }
+      _maybeRereadSettings();
+      lastRefresh.value = _clock();
+      debugPrint('[sync-meter] requests=${SyncMeter.requests} rows=${SyncMeter.rows} '
+          'changed=${r.changed} signals=${r.signalsChanged}');
+      return true;
+    } on DeltaUnsupported {
+      return _legacyRound(cache: cache);
+    } on DeltaNetError catch (e) {
+      // Offline or the server busy: the screens keep what they show.
+      debugPrint('[sync] round failed, lists unchanged: ${e.cause}');
+      if (dayRolled) _invalidate(const {'telemetry', 'sales'});
+      return false;
+    } catch (e) {
+      // The local sync store cannot be used: refresh the old way so the
+      // lists are still current (each list then fetches in full).
+      debugPrint('[sync] local sync store failed, full refresh instead: $e');
+      return _legacyRound(cache: cache);
+    }
+  }
+
+  /// 1.7.42's round: every screen re-reads in full (the lists use their old
+  /// fetch when the delta sync cannot answer), plus the offline cache pull
+  /// at the moments 1.7.42 ran it.
+  Future<bool> _legacyRound({required bool cache}) async {
+    if (cache) {
+      try {
+        await _ref.read(syncServiceProvider).pullSync();
+      } catch (e) {
+        debugPrint('[sync] cache pull failed: $e');
+      }
+    }
+    _invalidate(kAllScreens);
+    _rereadSettings();
+    lastRefresh.value = _clock();
+    return true;
+  }
+
+  void _maybeRereadSettings() {
+    final at = _settingsReadAt;
+    if (at == null || _clock().difference(at) >= settingsEvery) _rereadSettings();
+  }
+
+  void _rereadSettings() {
+    _settingsReadAt = _clock();
+    try {
       _ref.invalidate(shopSyncSettingsProvider);
     } catch (e) {
-      debugPrint('[realtime] refreshAll error: $e');
+      debugPrint('[realtime] settings re-read error: $e');
+    }
+  }
+
+  void _invalidate(Set<String> screens) {
+    try {
+      if (screens.contains('sales')) _ref.invalidate(recentSalesProvider);
+      if (screens.contains('clients')) _ref.invalidate(clientsProvider);
+      if (screens.contains('products')) _ref.invalidate(productsProvider);
+      if (screens.contains('expenses')) _ref.invalidate(expensesProvider);
+      if (screens.contains('telemetry')) _ref.invalidate(telemetryProvider);
+    } catch (e) {
+      debugPrint('[realtime] invalidate error: $e');
     }
   }
 
   void stop() {
+    _liveDebounce?.cancel();
+    _liveDebounce = null;
     _pacer.stop();
     _closeChannel();
     _tenantId = null;
@@ -247,7 +373,18 @@ final realtimeSyncProvider = Provider<RealtimeSync>((ref) {
   // the shop just left stayed open with its 60s timer running; and a sign-in
   // to the same shop then found it "already running" and never restarted it.
   ref.listen<String?>(userIdProvider, (previous, next) {
-    if (next == null) svc.stop();
+    if (next == null) {
+      svc.stop();
+      // The next sign-in, to this shop or another, starts from a full
+      // reload; the rows are kept per shop and are never read for another.
+      try {
+        unawaited(ref.read(deltaSyncProvider).store.forgetAll().catchError((Object e) {
+          debugPrint('[realtime] forget watermarks failed: $e');
+        }));
+      } catch (e) {
+        debugPrint('[realtime] forget watermarks failed: $e');
+      }
+    }
   });
   // The shop's sync mode: applied as soon as it is known and whenever it
   // changes (another phone's change arrives with the next refresh).

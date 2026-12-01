@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:drift/drift.dart' show OrderingTerm, OrderingMode, Expression, ComparableExpr, BooleanExpressionOperators;
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/core/database/database.dart' show AppDatabase;
+import 'package:mobile_app/core/database/delta_sync.dart';
 import 'package:mobile_app/core/database/unsynced_sales.dart';
 import 'package:mobile_app/core/database/offline_sales_ui.dart'
     show unsyncedSaleCountProvider, refusedJobCountProvider;
@@ -48,42 +50,20 @@ final recentSalesProvider = FutureProvider<List<Sale>>((ref) async {
 
   List<Map<String, dynamic>> base;
   var offline = false;
+  final delta = ref.read(deltaSyncProvider);
   try {
-    final response = await supabase
-        .from('sales')
-        .select().isFilter('deleted_at', null)
-        .eq('tenant_id', ctx.tenantId)
-        .order('created_at', ascending: false)
-        .limit(500);
-    base = (response as List).cast<Map<String, dynamic>>();
+    // Only the sales that changed since the last round come over the wire
+    // (delta_sync.dart). Null: the old full fetch (no probe on the server, or
+    // the local copy cannot be read).
+    base = await delta.listOrNull(ctx.tenantId, DeltaSpec.sales) ??
+        await _legacyRecentSales(ctx.tenantId);
   } catch (e) {
-    debugPrint('[recentSalesProvider] online failed, using Drift cache: $e');
     offline = true;
-    final rows = await (db.select(db.sales)
-          ..where((t) => t.tenantId.equals(ctx.tenantId))
-          ..orderBy([
-            (t) => OrderingTerm(expression: t.date, mode: OrderingMode.desc),
-            (t) => OrderingTerm(expression: t.id,   mode: OrderingMode.desc),
-          ])
-          ..limit(500))
-        .get();
-    base = rows
-        .map((r) => <String, dynamic>{
-              'id': r.id,
-              'tenant_id': r.tenantId,
-              'shopId': r.clientId,
-              'paymentMethod': r.paymentMethod,
-              'paymentStatus': r.paymentStatus,
-              'subtotal': r.subtotal,
-              'tax': r.tax,
-              'totalAmount': r.totalAmount,
-              'paidAmount': r.paidAmount,
-              'date': r.date.toIso8601String().split('T').first,
-              'items': jsonDecode(r.itemsJson),
-              if (r.createdAt != null) 'created_at': r.createdAt!.toIso8601String(),
-              if (r.customerInfoJson != null) 'customerInfo': jsonDecode(r.customerInfoJson!),
-            })
-        .toList();
+    // The list as it was last synced, when the phone holds it complete.
+    final held = await delta.heldOrNull(ctx.tenantId, DeltaSpec.sales);
+    debugPrint('[recentSalesProvider] online failed, using '
+        '${held != null ? 'the synced copy' : 'Drift cache'}: $e');
+    base = held ?? await _driftRecentSales(db, ctx.tenantId);
   }
 
   try {
@@ -100,6 +80,47 @@ final recentSalesProvider = FutureProvider<List<Sale>>((ref) async {
   }
   return base.map(Sale.fromJson).toList();
 });
+
+/// 1.7.42's fetch: newest 500 by created_at.
+Future<List<Map<String, dynamic>>> _legacyRecentSales(String tenantId) async {
+  final response = await supabase
+      .from('sales')
+      .select().isFilter('deleted_at', null)
+      .eq('tenant_id', tenantId)
+      .order('created_at', ascending: false)
+      .limit(500);
+  final rows = (response as List).cast<Map<String, dynamic>>();
+  SyncMeter.count(rows.length);
+  return rows;
+}
+
+Future<List<Map<String, dynamic>>> _driftRecentSales(AppDatabase db, String tenantId) async {
+    final rows = await (db.select(db.sales)
+          ..where((t) => t.tenantId.equals(tenantId))
+          ..orderBy([
+            (t) => OrderingTerm(expression: t.date, mode: OrderingMode.desc),
+            (t) => OrderingTerm(expression: t.id,   mode: OrderingMode.desc),
+          ])
+          ..limit(500))
+        .get();
+    return rows
+        .map((r) => <String, dynamic>{
+              'id': r.id,
+              'tenant_id': r.tenantId,
+              'shopId': r.clientId,
+              'paymentMethod': r.paymentMethod,
+              'paymentStatus': r.paymentStatus,
+              'subtotal': r.subtotal,
+              'tax': r.tax,
+              'totalAmount': r.totalAmount,
+              'paidAmount': r.paidAmount,
+              'date': r.date.toIso8601String().split('T').first,
+              'items': jsonDecode(r.itemsJson),
+              if (r.createdAt != null) 'created_at': r.createdAt!.toIso8601String(),
+              if (r.customerInfoJson != null) 'customerInfo': jsonDecode(r.customerInfoJson!),
+            })
+        .toList();
+}
 
 // ── Sales history (phone Sales screen) ───────────────────────────────────────
 //

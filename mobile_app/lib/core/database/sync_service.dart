@@ -50,6 +50,7 @@ import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 import 'package:mobile_app/core/database/rpc_params.dart';
 import 'package:mobile_app/core/database/database.dart';
+import 'package:mobile_app/core/database/mirror_tables.dart';
 import 'package:mobile_app/core/database/sync_errors.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/sync/sync_modes.dart';
@@ -1088,6 +1089,32 @@ class SyncService {
     ]);
   }
 
+  /// The old full pull of one table. Used for a table the server's probe
+  /// cannot answer (a server older than the resume-sync migration).
+  Future<void> pullTable(String table) {
+    switch (table) {
+      case 'products': return _pullProducts();
+      case 'clients': return _pullClients();
+      case 'suppliers': return _pullSuppliers();
+      case 'invoices': return _pullInvoices();
+      case 'business_profile': return _pullBusinessProfile();
+      case 'sales': return _pullSales();
+      case 'expenses': return _pullExpenses();
+      case 'purchases': return _pullPurchases();
+      case 'day_book': return _pullDayBook();
+      case 'client_payments': return _pullClientPayments();
+      case 'employees': return _pullEmployees();
+      case 'inventory_locations': return _pullInventoryLocations();
+      case 'inventory_balances': return _pullInventoryBalances();
+      case 'product_batches': return _pullProductBatches();
+      case 'vehicles': return _pullVehicles();
+      case 'route_stops': return _pullRouteStops();
+      case 'purchase_returns': return _pullPurchaseReturns();
+      case 'users': return _pullUsers();
+    }
+    return Future.value();
+  }
+
   Future<void> _pullProducts() async {
     try {
       // Filter by current user's tenant. RLS already does this on the
@@ -1120,23 +1147,7 @@ class SyncService {
         for (final item in data) {
           batch.insert(
             db.products,
-            ProductsCompanion.insert(
-              id: item['id'],
-              tenantId: item['tenant_id'],
-              name: item['name'],
-              sku: Value(item['sku']),
-              category: Value(item['category']),
-              unit: Value(item['unit']),
-              secondaryUnit: Value(item['secondary_unit'] as String?),
-              conversionFactor: Value((item['conversion_factor'] as num?)?.toDouble()),
-              costPrice: Value((item['costPrice'] ?? 0).toDouble()),
-              sellingPrice: Value((item['sellingPrice'] ?? 0).toDouble()),
-              stock: Value((item['stock'] ?? 0).toDouble()),
-              taxRate: Value((item['taxRate'] ?? 0).toDouble()),
-              cessRate: Value((item['cess_rate'] ?? 0).toDouble()),
-              hsnCode: Value(item['hsn_code']),
-              image: Value(item['image']),
-            ),
+            productFromServer(item as Map<String, dynamic>),
             mode: InsertMode.insertOrReplace,
           );
         }
@@ -1157,17 +1168,7 @@ class SyncService {
         for (final item in data) {
           batch.insert(
             db.clients,
-            ClientsCompanion.insert(
-              id: item['id'] as String,
-              tenantId: item['tenant_id'] as String,
-              name: (item['name'] as String?) ?? '',
-              email:   Value(item['email']   as String?),
-              phone:   Value(item['phone']   as String?),
-              address: Value(item['address'] as String?),
-              balance: Value((item['balance'] ?? 0).toDouble()),
-              outstandingBalance:
-                  Value((item['outstanding_balance'] ?? 0).toDouble()),
-            ),
+            clientFromServer(item as Map<String, dynamic>),
             mode: InsertMode.insertOrReplace,
           );
         }
@@ -1189,25 +1190,7 @@ class SyncService {
         for (final item in data) {
           batch.insert(
             db.invoices,
-            InvoicesCompanion.insert(
-              id: item['id'] as String,
-              tenantId: item['tenant_id'] as String,
-              invoiceNumber: Value(item['invoice_number'] as String?),
-              clientId:      Value(item['client_id']      as String?),
-              clientName:    Value(item['client_name']    as String?),
-              saleId:        Value(item['sale_id']        as String?),
-              invoiceDate:   Value(item['invoice_date']?.toString()),
-              dueDate:       Value(item['due_date']?.toString()),
-              taxableAmount: Value((item['taxable_amount'] ?? 0).toDouble()),
-              grandTotal:    Value((item['grand_total']    ?? 0).toDouble()),
-              paidAmount:    Value((item['paid_amount']    ?? 0).toDouble()),
-              paymentStatus: Value(item['payment_status'] as String?),
-              irn:           Value(item['irn']            as String?),
-              irnStatus:     Value(item['irn_status']     as String?),
-              ackNo:         Value(item['ack_no']         as String?),
-              signedQr:      Value(item['signed_qr']      as String?),
-              itemsJson:     Value(item['items'] == null ? null : jsonEncode(item['items'])),
-            ),
+            invoiceFromServer(item as Map<String, dynamic>),
             mode: InsertMode.insertOrReplace,
           );
         }
@@ -1227,20 +1210,7 @@ class SyncService {
       if (data.isEmpty) return;
       final item = data.first as Map<String, dynamic>;
       await db.into(db.businessProfileLocal).insert(
-        BusinessProfileLocalCompanion.insert(
-          tenantId:        item['tenant_id'] as String,
-          name:            Value(item['name']            as String?),
-          address:         Value(item['address']         as String?),
-          phone:           Value(item['phone']           as String?),
-          email:           Value(item['email']           as String?),
-          currency:        Value(item['currency']        as String?),
-          gstNo:           Value(item['gst_no']          as String?),
-          panNo:           Value(item['pan_no']          as String?),
-          upiId:           Value(item['upi_id']          as String?),
-          invoiceTerms:    Value(item['invoice_terms']   as String?),
-          footerMessage:   const Value(null),
-          autoIrnEnabled:  const Value(false),
-        ),
+        businessProfileFromServer(item),
         mode: InsertMode.insertOrReplace,
       );
     } catch (e) {
@@ -1259,14 +1229,7 @@ class SyncService {
         for (final item in data) {
           batch.insert(
             db.suppliers,
-            SuppliersCompanion.insert(
-              id:            item['id'] as String,
-              tenantId:      item['tenant_id'] as String,
-              name:          (item['name'] as String?) ?? '',
-              contactPerson: Value(item['contact_person'] as String?),
-              phone:         Value(item['phone'] as String?),
-              balance:       Value((item['balance'] ?? 0).toDouble()),
-            ),
+            supplierFromServer(item as Map<String, dynamic>),
             mode: InsertMode.insertOrReplace,
           );
         }
@@ -1287,28 +1250,9 @@ class SyncService {
       final List<dynamic> data = response as List<dynamic>;
       await db.batch((batch) {
         for (final item in data) {
-          final rawDate = item['date'];
-          final date = rawDate is String
-              ? DateTime.tryParse(rawDate) ?? DateTime.now()
-              : (rawDate as DateTime? ?? DateTime.now());
           batch.insert(
             db.sales,
-            SalesCompanion.insert(
-              id:            item['id'] as String,
-              tenantId:      item['tenant_id'] as String,
-              clientId:      Value(item['shopId'] as String?),
-              paymentMethod: (item['paymentMethod'] as String?) ?? 'CASH',
-              paymentStatus: (item['paymentStatus'] as String?) ?? 'PAID',
-              subtotal:      (item['subtotal'] ?? 0).toDouble(),
-              tax:           (item['tax'] ?? 0).toDouble(),
-              totalAmount:   (item['totalAmount'] ?? 0).toDouble(),
-              paidAmount:    Value((item['paidAmount'] ?? 0).toDouble()),
-              date:          date,
-              itemsJson:     item['items'] == null ? '[]' : jsonEncode(item['items']),
-              // Billed time when known (see Sale.fromJson).
-              createdAt:     Value(_ts(item['sold_at'] ?? item['created_at'])),
-              customerInfoJson: Value(item['customerInfo'] == null ? null : jsonEncode(item['customerInfo'])),
-            ),
+            saleFromServer(item as Map<String, dynamic>),
             mode: InsertMode.insertOrReplace,
           );
         }
@@ -1328,21 +1272,9 @@ class SyncService {
       final List<dynamic> data = response as List<dynamic>;
       await db.batch((batch) {
         for (final item in data) {
-          final rawDate = item['date'];
-          final date = rawDate is String
-              ? DateTime.tryParse(rawDate) ?? DateTime.now()
-              : (rawDate as DateTime? ?? DateTime.now());
           batch.insert(
             db.expenses,
-            ExpensesCompanion.insert(
-              id:       item['id'] as String,
-              tenantId: item['tenant_id'] as String,
-              category: (item['category'] as String?) ?? '',
-              amount:   (item['amount'] ?? 0).toDouble(),
-              note:     Value(item['note'] as String?),
-              date:     date,
-              createdAt: Value(_ts(item['created_at'])),
-            ),
+            expenseFromServer(item as Map<String, dynamic>),
             mode: InsertMode.insertOrReplace,
           );
         }
@@ -1362,25 +1294,9 @@ class SyncService {
       final List<dynamic> data = response as List<dynamic>;
       await db.batch((batch) {
         for (final item in data) {
-          final rawDate = item['date'];
-          final date = rawDate is String
-              ? DateTime.tryParse(rawDate) ?? DateTime.now()
-              : (rawDate as DateTime? ?? DateTime.now());
           batch.insert(
             db.purchases,
-            PurchasesCompanion.insert(
-              id:          item['id'] as String,
-              tenantId:    item['tenant_id'] as String,
-              supplierId:  Value(item['supplier_id'] as String?),
-              // purchases.product_id was dropped server-side; it duplicated
-              // linked_product_id and drifted whenever a purchase was re-linked.
-              productId:   Value(item['linked_product_id'] as String?),
-              quantity:    (item['quantity'] ?? 0).toDouble(),
-              totalAmount: (item['total_amount'] ?? 0).toDouble(),
-              date:        date,
-              paymentType: Value(item['payment_type'] as String?),
-              createdAt:   Value(_ts(item['created_at'])),
-            ),
+            purchaseFromServer(item as Map<String, dynamic>),
             mode: InsertMode.insertOrReplace,
           );
         }
@@ -1399,8 +1315,6 @@ class SyncService {
   //
   // Helpers keep the ten methods honest about the two things that actually vary:
   // the query and the row mapping.
-
-  DateTime? _ts(dynamic v) => v == null ? null : DateTime.tryParse(v as String);
 
   /// PostgREST answers with at most this many rows per request, whatever the
   /// query asks for. A pull without a .range() loop therefore returns the first
@@ -1460,22 +1374,7 @@ class SyncService {
       if (data == null) return;
       await db.batch((batch) {
         for (final i in data) {
-          batch.insert(db.dayBookLocal, DayBookLocalCompanion.insert(
-            id: i['id'] as String,
-            tenantId: i['tenant_id'] as String,
-            date: i['date'] as String,
-            locationId: Value(i['location_id'] as String?),
-            openingBalance: Value((i['opening_balance'] as num?)?.toDouble()),
-            closingBalance: Value((i['closing_balance'] as num?)?.toDouble()),
-            totalSales: Value((i['total_sales'] as num?)?.toDouble()),
-            totalExpenses: Value((i['total_expenses'] as num?)?.toDouble()),
-            isClosed: Value((i['is_closed'] as bool?) ?? false),
-            closedAt: Value(_ts(i['closed_at'])),
-            closedBy: Value(i['closed_by'] as String?),
-            physicalCash: Value((i['physical_cash'] as num?)?.toDouble()),
-            variance: Value((i['variance'] as num?)?.toDouble()),
-            updatedAt: Value(_ts(i['updated_at'])),
-          ), mode: InsertMode.insertOrReplace);
+          batch.insert(db.dayBookLocal, dayBookFromServer(i as Map<String, dynamic>), mode: InsertMode.insertOrReplace);
         }
       });
     } catch (e) {
@@ -1490,17 +1389,7 @@ class SyncService {
       if (data == null) return;
       await db.batch((batch) {
         for (final i in data) {
-          batch.insert(db.clientPayments, ClientPaymentsCompanion.insert(
-            id: i['id'] as String,
-            tenantId: i['tenant_id'] as String,
-            clientId: Value(i['client_id'] as String?),
-            amount: Value((i['amount'] as num?)?.toDouble()),
-            date: Value(i['date'] as String?),
-            paymentMethod: Value(i['payment_method'] as String?),
-            notes: Value(i['notes'] as String?),
-            recordedBy: Value(i['recorded_by'] as String?),
-            updatedAt: Value(_ts(i['updated_at'])),
-          ), mode: InsertMode.insertOrReplace);
+          batch.insert(db.clientPayments, clientPaymentFromServer(i as Map<String, dynamic>), mode: InsertMode.insertOrReplace);
         }
       });
     } catch (e) {
@@ -1515,28 +1404,7 @@ class SyncService {
       if (data == null) return;
       await db.batch((batch) {
         for (final i in data) {
-          batch.insert(db.employees, EmployeesCompanion.insert(
-            id: i['id'] as String,
-            tenantId: i['tenant_id'] as String,
-            name: Value(i['name'] as String?),
-            role: Value(i['role'] as String?),
-            position: Value(i['position'] as String?),
-            department: Value(i['department'] as String?),
-            status: Value(i['status'] as String?),
-            payType: Value(i['pay_type'] as String?),
-            salary: Value((i['salary'] as num?)?.toDouble()),
-            dailyRate: Value((i['daily_rate'] as num?)?.toDouble()),
-            daysWorked: Value((i['days_worked'] as num?)?.toDouble()),
-            amountPaid: Value((i['amount_paid'] as num?)?.toDouble()),
-            phone: Value(i['phone'] as String?),
-            email: Value(i['email'] as String?),
-            bankAccount: Value(i['bank_account'] as String?),
-            employmentType: Value(i['employment_type'] as String?),
-            joiningDate: Value(i['joining_date'] as String?),
-            notes: Value(i['notes'] as String?),
-            userId: Value(i['user_id'] as String?),
-            updatedAt: Value(_ts(i['updated_at'])),
-          ), mode: InsertMode.insertOrReplace);
+          batch.insert(db.employees, employeeFromServer(i as Map<String, dynamic>), mode: InsertMode.insertOrReplace);
         }
       });
     } catch (e) {
@@ -1551,14 +1419,7 @@ class SyncService {
       if (data == null) return;
       await db.batch((batch) {
         for (final i in data) {
-          batch.insert(db.inventoryLocations, InventoryLocationsCompanion.insert(
-            id: i['id'] as String,
-            tenantId: i['tenant_id'] as String,
-            name: i['name'] as String,
-            type: i['type'] as String,
-            referenceId: Value(i['reference_id'] as String?),
-            updatedAt: Value(_ts(i['updated_at'])),
-          ), mode: InsertMode.insertOrReplace);
+          batch.insert(db.inventoryLocations, inventoryLocationFromServer(i as Map<String, dynamic>), mode: InsertMode.insertOrReplace);
         }
       });
     } catch (e) {
@@ -1573,14 +1434,7 @@ class SyncService {
       if (data == null) return;
       await db.batch((batch) {
         for (final i in data) {
-          batch.insert(db.inventoryBalances, InventoryBalancesCompanion.insert(
-            id: i['id'] as String,
-            tenantId: i['tenant_id'] as String,
-            productId: i['product_id'] as String,
-            locationId: Value(i['location_id'] as String?),
-            quantity: Value((i['quantity'] as num?)?.toDouble()),
-            updatedAt: Value(_ts(i['updated_at'])),
-          ), mode: InsertMode.insertOrReplace);
+          batch.insert(db.inventoryBalances, inventoryBalanceFromServer(i as Map<String, dynamic>), mode: InsertMode.insertOrReplace);
         }
       });
     } catch (e) {
@@ -1603,23 +1457,7 @@ class SyncService {
       final List<dynamic> data = res as List<dynamic>;
       await db.batch((batch) {
         for (final i in data) {
-          batch.insert(db.productBatches, ProductBatchesCompanion.insert(
-            id: i['id'] as String,
-            tenantId: i['tenant_id'] as String,
-            productId: i['product_id'] as String,
-            purchaseId: Value(i['purchase_id'] as String?),
-            supplierId: Value(i['supplier_id'] as String?),
-            warehouseId: Value(i['warehouse_id'] as String?),
-            receivedDate: Value(i['received_date'] as String?),
-            expiryDate: Value(i['expiry_date'] as String?),
-            unitCost: Value((i['unit_cost'] as num?)?.toDouble()),
-            qtyReceived: Value((i['qty_received'] as num?)?.toDouble()),
-            qtyRemaining: Value((i['qty_remaining'] as num?)?.toDouble()),
-            origin: Value(i['origin'] as String?),
-            costBasis: Value(i['cost_basis'] as String?),
-            note: Value(i['note'] as String?),
-            updatedAt: Value(_ts(i['updated_at'])),
-          ), mode: InsertMode.insertOrReplace);
+          batch.insert(db.productBatches, productBatchFromServer(i as Map<String, dynamic>), mode: InsertMode.insertOrReplace);
         }
       });
     } catch (e) {
@@ -1636,17 +1474,7 @@ class SyncService {
       if (data == null) return;
       await db.batch((batch) {
         for (final i in data) {
-          batch.insert(db.vehicles, VehiclesCompanion.insert(
-            id: i['id'] as String,
-            tenantId: i['tenant_id'] as String,
-            name: Value(i['name'] as String?),
-            plateNumber: Value(i['plateNumber'] as String?),
-            type: Value(i['type'] as String?),
-            status: Value(i['status'] as String?),
-            capacity: Value((i['capacity'] as num?)?.toDouble()),
-            fuelType: Value(i['fuelType'] as String?),
-            updatedAt: Value(_ts(i['updated_at'])),
-          ), mode: InsertMode.insertOrReplace);
+          batch.insert(db.vehicles, vehicleFromServer(i as Map<String, dynamic>), mode: InsertMode.insertOrReplace);
         }
       });
     } catch (e) {
@@ -1661,22 +1489,7 @@ class SyncService {
       if (data == null) return;
       await db.batch((batch) {
         for (final i in data) {
-          batch.insert(db.routeStops, RouteStopsCompanion.insert(
-            id: i['id'] as String,
-            tenantId: i['tenant_id'] as String,
-            routeId: i['route_id'] as String,
-            invoiceId: Value(i['invoice_id'] as String?),
-            clientId: Value(i['client_id'] as String?),
-            clientName: Value(i['client_name'] as String?),
-            sequence: Value((i['sequence'] as num?)?.toInt()),
-            status: Value(i['status'] as String?),
-            notes: Value(i['notes'] as String?),
-            cashCollected: Value((i['cash_collected'] as num?)?.toDouble()),
-            itemsDeliveredJson: Value(
-                i['items_delivered'] == null ? null : jsonEncode(i['items_delivered'])),
-            visitedAt: Value(_ts(i['visited_at'])),
-            updatedAt: Value(_ts(i['updated_at'])),
-          ), mode: InsertMode.insertOrReplace);
+          batch.insert(db.routeStops, routeStopFromServer(i as Map<String, dynamic>), mode: InsertMode.insertOrReplace);
         }
       });
     } catch (e) {
@@ -1691,21 +1504,7 @@ class SyncService {
       if (data == null) return;
       await db.batch((batch) {
         for (final i in data) {
-          batch.insert(db.purchaseReturns, PurchaseReturnsCompanion.insert(
-            id: i['id'] as String,
-            tenantId: i['tenant_id'] as String,
-            purchaseId: Value(i['purchase_id'] as String?),
-            supplierId: Value(i['supplier_id'] as String?),
-            supplierName: Value(i['supplier_name'] as String?),
-            productId: Value(i['product_id'] as String?),
-            productName: Value(i['product_name'] as String?),
-            quantity: Value((i['quantity'] as num?)?.toDouble()),
-            unitPrice: Value((i['unit_price'] as num?)?.toDouble()),
-            totalAmount: Value((i['total_amount'] as num?)?.toDouble()),
-            reason: Value(i['reason'] as String?),
-            date: Value(i['date'] as String?),
-            updatedAt: Value(_ts(i['updated_at'])),
-          ), mode: InsertMode.insertOrReplace);
+          batch.insert(db.purchaseReturns, purchaseReturnFromServer(i as Map<String, dynamic>), mode: InsertMode.insertOrReplace);
         }
       });
     } catch (e) {
@@ -1720,17 +1519,7 @@ class SyncService {
       if (data == null) return;
       await db.batch((batch) {
         for (final i in data) {
-          batch.insert(db.usersLocal, UsersLocalCompanion.insert(
-            id: i['id'] as String,
-            tenantId: i['tenant_id'] as String,
-            name: Value(i['name'] as String?),
-            email: Value(i['email'] as String?),
-            status: Value(i['status'] as String?),
-            avatarUrl: Value(i['avatar_url'] as String?),
-            rolesJson: Value(i['roles'] == null ? null : jsonEncode(i['roles'])),
-            permissionsJson: Value(i['permissions'] == null ? null : jsonEncode(i['permissions'])),
-            updatedAt: Value(_ts(i['updated_at'])),
-          ), mode: InsertMode.insertOrReplace);
+          batch.insert(db.usersLocal, userFromServer(i as Map<String, dynamic>), mode: InsertMode.insertOrReplace);
         }
       });
     } catch (e) {
