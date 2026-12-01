@@ -47,12 +47,30 @@ function setup({ sales = [], clients = [], invoices = [], returns = [], lean = f
 
 const many = (n) => Array.from({ length: n }, (_, i) => sale(i + 1));
 
-describe('opening the Sales area (the full read, unchanged)', () => {
-  it('reads every table whole, paged: 1,500 sales = 2 sales pages + 3 others', async () => {
+// A request that makes Postgres ORDER the wide nested sales rows -- the read
+// that spilled to disk on production (lib/fetchIdsThenRows.js).
+const sortsNestedSales = (r) => r.table === 'sales' && /sale_items\(/.test(r.params.select || '') && !!r.params.order;
+
+describe('opening the Sales area (the full read)', () => {
+  it('reads every table whole, paged: 1,500 sales = 2 ordered id pages + 6 unordered row batches + 3 others', async () => {
     const { pg, store } = setup({ sales: many(1500), clients: [clientRow('C1')], invoices: [invoice('INV-1', 'SAL-1')] });
     await store.loadAll();
     const byTable = pg.requests.reduce((m, r) => ({ ...m, [r.table]: (m[r.table] || 0) + 1 }), {});
-    expect(byTable).toEqual({ sales: 2, clients: 1, invoices: 1, sales_returns: 1 });
+    // Before: { sales: 2 } -- two pages of the nested rows, each sorted whole.
+    // After: the two ordered pages carry ids only; the nested rows come by id
+    // with no ORDER BY, at most 250 ids per request.
+    expect(byTable).toEqual({ sales: 8, clients: 1, invoices: 1, sales_returns: 1 });
+    const sales = pg.requests.filter((r) => r.table === 'sales');
+    expect(sales.filter((r) => r.params.select === 'id' && r.params.order === 'created_at.desc.nullslast')).toHaveLength(2);
+    const batches = sales.filter((r) => (r.params.id || '').startsWith('in.'));
+    expect(batches).toHaveLength(6);
+    for (const b of batches) {
+      expect(b.params.select).toMatch(/^\*,sale_items\(.*sale_item_serials\(serial\)\)$/);
+      expect(b.params.order).toBeUndefined();
+      expect(b.params.deleted_at).toBe('is.null');
+      expect(b.url.length).toBeLessThan(8000);
+    }
+    expect(pg.requests.some(sortsNestedSales)).toBe(false);
     expect(store.state.sales).toHaveLength(1500);
     // Newest first, numbers coerced, lines from sale_items.
     expect(store.state.sales[0].id).toBe('SAL-1500');
@@ -275,8 +293,14 @@ describe('back to the tab after 30 s', () => {
     try { await ctx.store.refreshChanged(); } finally { Date.now = real; }
 
     const byTable = Object.fromEntries(ctx.pg.requests.map((r) => [r.table, r]));
-    expect(ctx.pg.requests).toHaveLength(4);
-    expect(byTable.sales.params.updated_at).toBe('gt.2026-11-29T09:25:00.000Z');
+    // sales: the changed ids (ordered, narrow), then those rows by id (unordered).
+    expect(ctx.pg.requests).toHaveLength(5);
+    const salesReqs = ctx.pg.requests.filter((r) => r.table === 'sales');
+    expect(salesReqs[0].params.select).toBe('id');
+    expect(salesReqs[0].params.updated_at).toBe('gt.2026-11-29T09:25:00.000Z');
+    expect(salesReqs[1].params.id).toMatch(/^in\./);
+    expect(salesReqs[1].params.select).toMatch(/sale_items\(/);
+    expect(ctx.pg.requests.some(sortsNestedSales)).toBe(false);
     expect(byTable.invoices.params.updated_at).toMatch(/^gt\./);
     expect(byTable.clients.params.updated_at).toMatch(/^gt\./);
     expect(byTable.sales_returns).toBeTruthy();          // whole: hard deletes
@@ -318,8 +342,11 @@ describe('back to the tab after 30 s', () => {
 describe('the merged list equals a fresh full read', () => {
   it('after a save, an edit, a payment, a delete and a realtime insert, every figure matches', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    // SAL-1 sold two phones; its invoice (INV-SAL-1) prints their IMEIs.
+    const withSerials = { sale_items: [{ line_no: 1, product_id: 'PH1', product_name: 'Phone', quantity: 2, rate: 9000, sale_item_serials: [{ serial: 'IMEI-111' }, { serial: 'IMEI-222' }] }] };
     const ctx = setup({
-      sales: many(1200).map((s, i) => (i % 7 === 0 ? { ...s, shopId: 'C1', paidAmount: '20', paymentStatus: 'PARTIAL' } : s)),
+      sales: many(1200).map((s, i) => (i % 7 === 0 ? { ...s, shopId: 'C1', paidAmount: '20', paymentStatus: 'PARTIAL' } : s))
+        .map((s) => (s.id === 'SAL-1' ? { ...s, ...withSerials } : s)),
       clients: [clientRow('C1', { outstanding_balance: '5000' })],
       invoices: [invoice('INV-SAL-1', 'SAL-1')],
     });
@@ -356,6 +383,15 @@ describe('the merged list equals a fresh full read', () => {
     const unpaid = (xs) => xs.reduce((a, s) => a + Math.max(0, s.totalAmount - (s.paidAmount || 0)), 0);
     expect(today(ctx.store.state.sales)).toBe(today(fresh.store.state.sales));
     expect(unpaid(ctx.store.state.sales)).toBe(unpaid(fresh.store.state.sales));
+
+    // Serials survive every path, on the sale and on the invoice whose
+    // receipt prints them (POSReceipt reads invoice.items[].imeis).
+    for (const st of [ctx.store.state, fresh.store.state]) {
+      expect(st.sales.find((x) => x.id === 'SAL-1').items[0].imeis).toEqual(['IMEI-111', 'IMEI-222']);
+      expect(st.invoices.find((x) => x.id === 'INV-SAL-1').items[0].imeis).toEqual(['IMEI-111', 'IMEI-222']);
+    }
+    // And no read on either side sorted the wide nested rows.
+    expect([...ctx.pg.requests, ...fresh.pg.requests].some(sortsNestedSales)).toBe(false);
   });
 });
 

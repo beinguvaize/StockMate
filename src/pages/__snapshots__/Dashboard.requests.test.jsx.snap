@@ -29,7 +29,7 @@ exports[`Dashboard on open > shows exactly these figures, from these requests > 
   "GET accounts?deleted_at=is.null&limit=1000&offset=0&order=created_at.asc&tenant_id=eq.shop-a",
   "GET account_transactions?limit=1000&offset=0&order=date.desc&tenant_id=eq.shop-a",
   "POST rpc/get_dashboard_kpis",
-  "GET sales?date=gte.2026-11-29&date=lte.2026-11-29&deleted_at=is.null&limit=1000&offset=0&order=date.desc&tenant_id=eq.shop-a",
+  "GET sales?date=gte.2026-11-29&date=lte.2026-11-29&deleted_at=is.null&limit=251&tenant_id=eq.shop-a",
   "POST /functions/v1/payroll-run",
   "GET supplier_payments?deleted_at=is.null&limit=500&order=date.desc&tenant_id=eq.shop-a",
 ]

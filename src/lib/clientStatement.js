@@ -47,6 +47,7 @@ export function parseItems(v) {
  */
 export function buildClientStatement({
   client, sales = [], invoices = [], paymentHistory = [], saleReceipts = [],
+  salesReturns = [],
   includeSettled = false,
 } = {}) {
   if (!client) return [];
@@ -260,6 +261,28 @@ export function buildClientStatement({
         ));
       }
     });
+
+  // ── Returns credited to the account ───────────────────────────────────────
+  // The stored balance takes off every live return booked to this client
+  // (the GL credits Receivables for it), except one whose bill was later
+  // voided or deleted: the void already took the whole bill off. Without
+  // these rows the closing balance disagreed with the header by the returns.
+  const saleById = new Map((sales || []).map((s) => [String(s.id), s]));
+  (salesReturns || [])
+    .filter((r) => String(r.client_id ?? '') === cid && !r.deleted_at)
+    .filter((r) => {
+      const s = r.sale_id ? saleById.get(String(r.sale_id)) : null;
+      return !s || (!s.deleted_at && !s.voided_at);
+    })
+    .forEach((r) => rows.push({
+      id: `${r.id}-return`,
+      date: String(r.date || r.created_at || '').slice(0, 10),
+      created_at: r.created_at,
+      description: `Sales return${r.sale_id ? ` — Sale #${String(r.sale_id).split('-').pop()}` : ''}`,
+      debit: 0,
+      credit: num(r.total_amount),
+      type: 'RETURN',
+    }));
 
   // ── Receipts against the account ──────────────────────────────────────────
   (paymentHistory || []).forEach((p) => rows.push({
