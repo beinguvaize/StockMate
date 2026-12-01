@@ -20,6 +20,7 @@ import 'package:mobile_app/features/shell/desktop_shell.dart';
 import 'package:lucide_icons/lucide_icons.dart';
 
 import 'package:mobile_app/core/database/sync_service.dart';
+import 'package:mobile_app/core/sync/bill_sender.dart';
 import 'package:mobile_app/core/errors/error_reporter.dart';
 import 'package:mobile_app/core/print/web_print_service.dart' show appNavigatorKey;
 import 'package:mobile_app/core/utils/shop_text_style.dart';
@@ -93,6 +94,8 @@ class _LedgrAppState extends ConsumerState<LedgrApp> with WidgetsBindingObserver
         state == AppLifecycleState.paused) {
       try {
         ref.read(realtimeSyncProvider).pause();
+        // Waiting bills are only sent in the foreground.
+        ref.read(billSenderProvider).background();
       } catch (_) {/* ignore — providers may not be ready before login */}
     }
     // When the user resumes the app after backgrounding (especially after
@@ -103,6 +106,9 @@ class _LedgrAppState extends ConsumerState<LedgrApp> with WidgetsBindingObserver
         // morning's offline bills to go, not after a backoff timer. Always,
         // however short the time away: this sends, it does not download.
         ref.read(syncServiceProvider).sync(force: true);
+        // Waiting bills (send_bills_mode): sent now if their time ran out
+        // while the app was away.
+        ref.read(billSenderProvider).foreground();
         // One full refresh, only when away 30 s or more (a dialog, the
         // notification shade or a quick app switch is not worth 18 tables).
         if (ref.read(realtimeSyncProvider).resume()) {
@@ -379,6 +385,8 @@ class _TenantGateState extends ConsumerState<_TenantGate> {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
           ref.read(realtimeSyncProvider).start(ctx.tenantId);
+          // The shop's send_bills_mode timer (lib/core/sync/bill_sender.dart).
+          ref.read(billSenderProvider);
           // ignore: unawaited_futures
           ref.read(syncServiceProvider).pullSync();
           // ignore: unawaited_futures

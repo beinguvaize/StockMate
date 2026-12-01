@@ -22,6 +22,7 @@ import 'package:mobile_app/core/errors/error_capture.dart';
 import 'package:mobile_app/core/errors/error_codes.dart';
 import 'package:mobile_app/core/errors/error_report.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/core/sync/bill_sender.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider, databaseProvider;
 
@@ -133,6 +134,9 @@ class _UnsyncedSalesSheetState extends ConsumerState<UnsyncedSalesSheet> {
   Future<void> _syncNow() async {
     setState(() => _syncing = true);
     try {
+      // Bills waiting on purpose (send_bills_mode) go too: the cashier
+      // tapped Sync now. With nothing waiting this is the old forced sync.
+      await ref.read(billSenderProvider).flushNow();
       await ref.read(syncServiceProvider).sync(force: true);
     } finally {
       if (mounted) setState(() => _syncing = false);

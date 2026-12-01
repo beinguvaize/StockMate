@@ -1,3 +1,4 @@
+import 'package:mobile_app/core/sync/sync_ui.dart' show confirmBillsSentBeforeLeaving;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
@@ -561,7 +562,9 @@ class _AppDrawer extends ConsumerWidget {
                 leading:
                     const BlIcon(BlIcons.signOut, size: 16, color: Bl.redDeep),
                 onTap: () async {
-                  Navigator.pop(context);
+                  // Never with bills silently unsent (sync-12).
+                  if (!await confirmBillsSentBeforeLeaving(context, ref)) return;
+                  if (context.mounted) Navigator.pop(context);
                   await supabase.auth.signOut();
                 },
               ),

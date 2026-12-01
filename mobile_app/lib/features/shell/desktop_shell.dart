@@ -1,3 +1,4 @@
+import 'package:mobile_app/core/sync/sync_ui.dart' show confirmBillsSentBeforeLeaving;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons/lucide_icons.dart';
@@ -385,6 +386,8 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
                             InkWell(
                               borderRadius: BorderRadius.circular(8),
                               onTap: () async {
+                                // Never with bills silently unsent (sync-12).
+                                if (!await confirmBillsSentBeforeLeaving(context, ref)) return;
                                 await supabase.auth.signOut();
                                 if (context.mounted) {
                                   Navigator.of(context).pushReplacement(

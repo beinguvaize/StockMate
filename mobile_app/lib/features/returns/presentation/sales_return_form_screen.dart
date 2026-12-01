@@ -1,3 +1,4 @@
+import 'package:mobile_app/core/sync/bill_guard.dart';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -173,6 +174,12 @@ class _SalesReturnFormScreenState
   Future<void> _submit() async {
     final ctx = ref.read(tenantContextProvider).valueOrNull;
     if (ctx == null) return;
+    // A return of a bill still waiting on this phone: send the bill first.
+    if (!await ensureBillOnServer(
+        context, widget.invoice.saleId ?? widget.invoice.id)) {
+      return;
+    }
+    if (!mounted) return;
 
     setState(() => _isLoading = true);
     try {

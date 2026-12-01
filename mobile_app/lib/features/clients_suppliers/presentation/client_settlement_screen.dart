@@ -1,3 +1,5 @@
+import 'package:mobile_app/core/sync/bill_guard.dart';
+import 'package:mobile_app/core/sync/open_read_gate.dart';
 import 'package:flutter/material.dart';
 import 'package:mobile_app/core/database/rpc_params.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
@@ -49,12 +51,51 @@ class _ClientSettlementScreenState
   bool _checking = false;
   // The client's balance as just re-read from the server by "Check client".
   double? _checkedOutstanding;
+  // The one small balance read made when the screen opens, so the amount owed
+  // is the server's and not a phone copy up to ten minutes old.
+  final _openRead = OpenReadGate();
 
   static String _todayIso() {
     final now = DateTime.now();
     return '${now.year.toString().padLeft(4, '0')}-'
         '${now.month.toString().padLeft(2, '0')}-'
         '${now.day.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshOnOpen();
+  }
+
+  /// One read of this client's balance when the screen opens. Offline or
+  /// failing, the cached figure stays and collecting is not blocked. Not
+  /// reported as an error: nothing was lost, and "Check client" is still there.
+  Future<void> _refreshOnOpen() async {
+    if (!_openRead.tryStart()) return;
+    final started = _openRead.token;
+    try {
+      final ctx = await ref.read(tenantContextProvider.future);
+      if (ctx == null) return;
+      final owes = await _readOutstanding(ctx.tenantId);
+      // A save or a "Check client" got a newer figure while this was out.
+      if (!mounted || owes == null || !_openRead.accepts(started)) return;
+      setState(() => _checkedOutstanding = owes);
+    } catch (e) {
+      debugPrint('[collect payment] balance read on open failed: $e');
+    }
+  }
+
+  /// The client's balance as the SERVER holds it now: one row, one column.
+  Future<double?> _readOutstanding(String tenantId) async {
+    final row = await supabase
+        .from('clients')
+        .select('outstanding_balance')
+        .eq('id', widget.client.id)
+        .eq('tenant_id', tenantId)
+        .maybeSingle()
+        .timeout(const Duration(seconds: 10));
+    return (row?['outstanding_balance'] as num?)?.toDouble();
   }
 
   @override
@@ -161,6 +202,12 @@ class _ClientSettlementScreenState
       );
       return;
     }
+    // A bill of this client still waiting on this phone (send_bills_mode)
+    // goes first: the payment is spread over the client's bills.
+    if (!await ensureClientBillsOnServer(context, widget.client.id)) return;
+    if (!mounted) return;
+    // A save is starting: an open-read still in flight is now older than it.
+    _openRead.supersede();
     setState(() {
       _isLoading = true;
       _failure = null;
@@ -416,13 +463,7 @@ class _ClientSettlementScreenState
       final ctx = await ref.read(tenantContextProvider.future);
       if (ctx == null) return;
       tenantId = ctx.tenantId;
-      final row = await supabase
-          .from('clients')
-          .select('outstanding_balance')
-          .eq('id', widget.client.id)
-          .eq('tenant_id', ctx.tenantId)
-          .maybeSingle()
-          .timeout(const Duration(seconds: 10));
+      final owes = await _readOutstanding(ctx.tenantId);
       final pays = await supabase
           .from('client_payments')
           .select('id, date, amount, payment_method, created_at')
@@ -436,8 +477,8 @@ class _ClientSettlementScreenState
       ref.invalidate(clientPaymentsForClientProvider(widget.client.id));
       ref.invalidate(clientsProvider);
       ref.invalidate(invoicesProvider);
-      final owes = (row?['outstanding_balance'] as num?)?.toDouble();
       if (!mounted) return;
+      _openRead.supersede();
       setState(() => _checkedOutstanding = owes);
       await _showChecked(owes, (pays as List).cast<Map<String, dynamic>>());
     } catch (e, st) {

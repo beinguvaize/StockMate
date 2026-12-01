@@ -1,3 +1,4 @@
+import 'package:mobile_app/core/sync/sync_ui.dart' show confirmBillsSentBeforeLeaving, LeaveReason;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -144,6 +145,14 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
       double.tryParse(_physicalCashController.text.trim());
 
   Future<void> _closeDay(DayBookLedger ledger, String date) async {
+    // The day's totals are the server's: with bills still waiting on this
+    // phone (send_bills_mode) the owner is asked (sync-12). Not now keeps the
+    // day open; Send now closes only once every bill is confirmed sent.
+    if (!await confirmBillsSentBeforeLeaving(context, ref,
+        reason: LeaveReason.closeDay)) {
+      return;
+    }
+    if (!mounted) return;
     // What was typed is what gets recorded, saved or not: the dialog shows
     // the same verdict, so the owner sees it before locking.
     final counted = _counted ?? ledger.savedPhysicalCash;

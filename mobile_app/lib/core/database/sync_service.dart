@@ -31,6 +31,15 @@
 //     parked FAILED as "Unconfirmed" for the owner to check and never resent
 //     on their own.
 //
+//   • Waiting bills (send_bills_mode, 1.7.42). In a batch mode a sale is
+//     queued here on purpose, with its final id, as a PENDING job whose
+//     target_table is [SyncService.kWaitingSaleTable]. The worker skips it
+//     (and its follow-ups) until a flush releases it; nothing else waits
+//     behind it, so payments, expenses and the rest still go at once. A
+//     release only renames the target back to 'rpc:process_sale', so a crash
+//     at any point leaves either a waiting bill or an ordinary owed one, and
+//     the same p_id makes any resend a no-op on the server.
+//
 // Statuses: PENDING | PROCESSING | SUCCESS | FAILED (refused, needs the owner)
 //           | DISCARDED (owner acknowledged a refused job; kept for audit).
 
@@ -43,6 +52,7 @@ import 'package:mobile_app/core/database/rpc_params.dart';
 import 'package:mobile_app/core/database/database.dart';
 import 'package:mobile_app/core/database/sync_errors.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/core/sync/sync_modes.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 enum SyncAction { upsert, delete, rpc, update }
@@ -134,6 +144,43 @@ class SupabaseSyncTransport implements SyncTransport {
       .timeout(_netTimeout);
 }
 
+/// An action that needs a bill on the server could not get it there.
+class BillNotSentException implements Exception {
+  const BillNotSentException(this.reason, {this.refused = false});
+
+  /// The sentence to show.
+  final String reason;
+
+  /// The server refused the bill (as opposed to: it could not be sent).
+  final bool refused;
+
+  @override
+  String toString() => reason;
+}
+
+/// What one flush of waiting bills came to.
+class FlushResult {
+  const FlushResult({this.sent = 0, this.refused = 0, this.notSent = 0});
+  final int sent;
+  final int refused;
+
+  /// Not delivered (no internet): they stay waiting for the next send.
+  final int notSent;
+  bool get allSent => refused == 0 && notSent == 0;
+  @override
+  String toString() => 'FlushResult(sent: $sent, refused: $refused, notSent: $notSent)';
+}
+
+/// A bill waiting on this phone (send_bills_mode).
+class WaitingBill {
+  const WaitingBill(this.jobId, this.saleId, this.createdAt, this.total, this.clientId);
+  final int jobId;
+  final String saleId;
+  final DateTime createdAt;
+  final double total;
+  final String? clientId;
+}
+
 class SyncService {
   final AppDatabase db;
   final SyncTransport transport;
@@ -162,6 +209,14 @@ class SyncService {
   static const Map<String, String> kOwnKeyConstraint = {
     'process_purchase': 'purchases_pkey',
   };
+
+  /// target_table of a sale held on purpose (send_bills_mode). See header.
+  static const String kWaitingSaleTable = 'wait:process_sale';
+  static const String kSaleTable = 'rpc:process_sale';
+
+  /// The shop's send_bills_mode (set by BillSender from the settings).
+  /// at_once is 1.7.41's behaviour exactly.
+  SendBillsMode sendBillsMode = kDefaultSendBillsMode;
 
   StreamSubscription<bool>? _connSub;
   Timer? _ticker;
@@ -208,6 +263,155 @@ class SyncService {
       sync();
     }
     return id;
+  }
+
+  // ── Sales and send_bills_mode ───────────────────────────────────────────────
+
+  /// Save a sale made on this phone. at_once: exactly [rpcOnlineOrQueue].
+  /// A batch mode: kept on this phone as a waiting bill (durable, same id)
+  /// and sent by the next flush. Returns true when it was not sent now.
+  Future<bool> sendSale(Map<String, dynamic> params) async {
+    if (sendBillsMode == SendBillsMode.atOnce) {
+      return rpcOnlineOrQueue('process_sale', params);
+    }
+    await db.into(db.syncMutations).insert(SyncMutationsCompanion.insert(
+          targetTable: kWaitingSaleTable,
+          action: 'rpc',
+          payload: jsonEncode(params),
+          rpcName: const Value('process_sale'),
+        ));
+    debugPrint('[sync] sale ${params['p_id']} waiting (${sendBillsModeValue(sendBillsMode)})');
+    return true;
+  }
+
+  Future<List<SyncMutation>> _waitingJobs() => (db.select(db.syncMutations)
+        ..where((t) =>
+            t.targetTable.equals(kWaitingSaleTable) & t.status.isIn(JobStatus.owed))
+        ..orderBy([(t) => OrderingTerm(expression: t.id)]))
+      .get();
+
+  Future<Set<String>> _waitingSaleIds() async =>
+      {for (final r in await _waitingJobs()) if (_opIdOf(r) != null) _opIdOf(r)!};
+
+  /// Bills waiting on this phone, oldest first.
+  Future<List<WaitingBill>> waitingBills() async => [
+        for (final r in await _waitingJobs()) _billOf(r),
+      ];
+
+  WaitingBill _billOf(SyncMutation r) {
+    Map p = const {};
+    try {
+      p = jsonDecode(r.payload) as Map;
+    } catch (_) {}
+    return WaitingBill(r.id, (p['p_id'] ?? '').toString(), r.createdAt,
+        (p['p_total_amount'] as num?)?.toDouble() ?? 0, p['p_shop_id'] as String?);
+  }
+
+  static const _waitingSql = "SELECT COUNT(*) AS c FROM sync_mutations "
+      "WHERE target_table = '$kWaitingSaleTable' AND status IN ('PENDING','PROCESSING')";
+
+  Future<int> waitingBillCount() async =>
+      (await db.customSelect(_waitingSql).getSingle()).read<int>('c');
+
+  Stream<int> watchWaitingBillCount() => db
+      .customSelect(_waitingSql, readsFrom: {db.syncMutations})
+      .watchSingle()
+      .map((r) => r.read<int>('c'));
+
+  /// Sales the server refused (kept, never retried on their own), newest
+  /// first. The Sync diagnostics list shows them with their reason.
+  Future<List<SyncMutation>> refusedBills() => (db.select(db.syncMutations)
+        ..where((t) => t.rpcName.equals('process_sale') & t.status.equals(JobStatus.failed))
+        ..orderBy([(t) => OrderingTerm(expression: t.id, mode: OrderingMode.desc)]))
+      .get();
+
+  /// Send waiting bills now, in order: all of them, or those up to and
+  /// including job [upToJobId]. Waits for the result.
+  Future<FlushResult> flushWaitingBills({int? upToJobId}) async {
+    final released = <int>[];
+    await db.transaction(() async {
+      for (final j in await _waitingJobs()) {
+        if (upToJobId != null && j.id > upToJobId) break;
+        await (db.update(db.syncMutations)
+              ..where((t) => t.id.equals(j.id) & t.targetTable.equals(kWaitingSaleTable)))
+            .write(const SyncMutationsCompanion(targetTable: Value(kSaleTable)));
+        released.add(j.id);
+      }
+    });
+    await sync(force: true);
+    if (released.isEmpty) return const FlushResult();
+    // Not delivered (no internet): back to waiting, so the next send (timer,
+    // Send now, a guarded action) picks them up again in the same order.
+    await (db.update(db.syncMutations)
+          ..where((t) =>
+              t.id.isIn(released) &
+              t.status.equals(JobStatus.pending) &
+              t.targetTable.equals(kSaleTable)))
+        .write(const SyncMutationsCompanion(targetTable: Value(kWaitingSaleTable)));
+    final rows = await (db.select(db.syncMutations)..where((t) => t.id.isIn(released))).get();
+    var sent = 0, refused = 0, notSent = 0;
+    for (final r in rows) {
+      switch (r.status) {
+        case JobStatus.success:
+          sent++;
+        case JobStatus.failed:
+        case JobStatus.discarded:
+          refused++;
+        default:
+          notSent++;
+      }
+    }
+    return FlushResult(sent: sent, refused: refused, notSent: notSent);
+  }
+
+  static const kNotSentReason =
+      'This bill is still on this phone and could not be sent. '
+      'Check the internet and try again.';
+
+  /// Something needs bill [saleId] on the server (print, share, payment,
+  /// return, edit, void). If it is waiting on this phone, send it (and the
+  /// bills before it) and wait. Throws [BillNotSentException] with a plain
+  /// reason when that fails. A bill that is not waiting is left as it is.
+  Future<void> ensureBillSent(String saleId) async {
+    final job = (await _waitingJobs()).where((j) => _opIdOf(j) == saleId).firstOrNull;
+    if (job == null) return;
+    await flushWaitingBills(upToJobId: job.id);
+    await _checkSent([job.id]);
+  }
+
+  /// The same for every waiting bill of client [clientId] (a collection or a
+  /// statement for that client).
+  Future<void> ensureClientBillsSent(String? clientId) async {
+    if (clientId == null) return;
+    final jobs = [
+      for (final j in await _waitingJobs())
+        if (_billOf(j).clientId == clientId) j
+    ];
+    if (jobs.isEmpty) return;
+    await flushWaitingBills(upToJobId: jobs.last.id);
+    await _checkSent([for (final j in jobs) j.id]);
+  }
+
+  /// Every waiting bill (Close Day, sign-out, shop switch).
+  Future<void> ensureAllBillsSent() async {
+    final jobs = await _waitingJobs();
+    if (jobs.isEmpty) return;
+    await flushWaitingBills();
+    await _checkSent([for (final j in jobs) j.id]);
+  }
+
+  Future<void> _checkSent(List<int> ids) async {
+    final rows = await (db.select(db.syncMutations)..where((t) => t.id.isIn(ids))).get();
+    for (final r in rows) {
+      if (r.status == JobStatus.success) continue;
+      if (r.status == JobStatus.failed || r.status == JobStatus.discarded) {
+        throw BillNotSentException(
+            'The server refused bill ${_opIdOf(r)}: '
+            '${describeRefusal(r.lastError ?? '').reason}',
+            refused: true);
+      }
+      throw const BillNotSentException(kNotSentReason);
+    }
   }
 
   // ── Offline-first helpers ──────────────────────────────────────────────────
@@ -288,6 +492,17 @@ class SyncService {
     if (kUnsafeToResend.contains(name)) {
       return _unsafeRpc(name, params, queue, onResult);
     }
+    if (name == 'settle_client_payment') {
+      // The server spreads a payment over the client's bills: a bill still
+      // waiting on this phone must be there first.
+      return ensureClientBillsSent(params['p_client_id'] as String?)
+          .then((_) => _rpcOnline(name, params, queue, onResult));
+    }
+    return _rpcOnline(name, params, queue, onResult);
+  }
+
+  Future<bool> _rpcOnline(String name, Map<String, dynamic> params,
+      Future<int> Function() queue, void Function(dynamic result)? onResult) {
     // A follow-up of a refused sale waits behind it instead of racing ahead.
     return _onlineOrQueue(
       () async {
@@ -444,24 +659,39 @@ class SyncService {
     return {for (final r in rows) if (_opIdOf(r) != null) _opIdOf(r)!};
   }
 
-  Future<bool> _saleIsHeld(String saleId) async => (await _refusedSaleIds()).contains(saleId);
+  /// Refused, or waiting on this phone on purpose: its follow-ups queue
+  /// behind it instead of being sent ahead.
+  Future<bool> _saleIsHeld(String saleId) async =>
+      (await _refusedSaleIds()).contains(saleId) ||
+      (await _waitingSaleIds()).contains(saleId);
 
   Future<bool> _followsHeldSale(String rpcName, Map<String, dynamic> params) async {
     if (rpcName != 'void_sale') return false;
     return _saleIsHeld((params['p_id'] ?? '').toString());
   }
 
-  /// Owed follow-ups of refused sales: waiting on the owner, not the network.
+  /// Owed jobs that wait on the owner or on a flush, not on the network:
+  /// follow-ups of refused sales, waiting bills and their follow-ups.
   Future<Set<int>> _heldJobIds() async {
-    final refused = await _refusedSaleIds();
-    if (refused.isEmpty) return {};
+    final held = {...await _refusedSaleIds(), ...await _waitingSaleIds()};
+    if (held.isEmpty) return {};
     final owed = await (db.select(db.syncMutations)
           ..where((t) => t.status.isIn(JobStatus.owed)))
         .get();
     return {
       for (final r in owed)
-        if (refused.contains(_followedSale(r))) r.id
+        if (r.targetTable == kWaitingSaleTable || held.contains(_followedSale(r))) r.id
     };
+  }
+
+  Future<bool> _saleOwedBefore(String saleId, int jobId) async {
+    final rows = await (db.select(db.syncMutations)
+          ..where((t) =>
+              t.rpcName.equals('process_sale') &
+              t.status.isIn(JobStatus.owed) &
+              t.id.isSmallerThanValue(jobId)))
+        .get();
+    return rows.any((r) => _opIdOf(r) == saleId);
   }
 
   Future<void> _discardFollowUps(String? saleId, String reason) async {
@@ -563,8 +793,14 @@ class SyncService {
             ..limit(50))
           .get();
       if (batch.isEmpty) return;
+      final waiting = await _waitingSaleIds();
       for (final job in batch) {
         lastId = job.id;
+        // A waiting bill (send_bills_mode) and anything that follows it wait
+        // for a flush. Like a held follow-up, they hold nothing behind them.
+        if (job.targetTable == kWaitingSaleTable) continue;
+        final f = _followedSale(job);
+        if (f != null && waiting.contains(f)) continue;
         // Head of line: a job waiting on its timer holds everything after
         // it, or a later job (a collection) could overtake its sale.
         // A follow-up of a refused sale is held, not sent (it would update a
@@ -572,6 +808,9 @@ class SyncService {
         // is checked FIRST: it must never hold up the jobs behind it.
         final follows = _followedSale(job);
         if (follows != null && (await _refusedSaleIds()).contains(follows)) continue;
+        // Its sale is owed but behind us in this pass (it was re-queued by a
+        // Retry while the pass ran): wait for the next pass, sale first.
+        if (follows != null && await _saleOwedBefore(follows, job.id)) continue;
         if (!force && job.nextAttemptAt.isAfter(DateTime.now())) return;
         final failure = await _processJob(job);
         // The network (or the session) is gone for everyone, not just this

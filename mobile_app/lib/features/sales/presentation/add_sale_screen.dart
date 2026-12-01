@@ -1,3 +1,4 @@
+import 'package:mobile_app/core/database/sync_service.dart' show BillNotSentException;
 import 'package:flutter/material.dart';
 import 'package:mobile_app/core/database/rpc_params.dart';
 import 'package:mobile_app/core/utils/units.dart';
@@ -532,6 +533,8 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
         if (paidAmt != null) 'p_paid_amount': paidAmt,
       };
 
+      // send_bills_mode: at once (the default) is exactly the call below; a
+      // batch mode keeps the bill on this phone, same id, until the next send.
       // Offline-first: try direct RPC; on a transport failure (or while older
       // jobs are still owed) queue the SAME call with the same p_id. A
       // timeout may already have committed -- the replay guard makes the
@@ -539,7 +542,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       // "not saved". A server refusal is thrown and shown below.
       final sync = ref.read(syncServiceProvider);
       saleSent = true;
-      final queued = await sync.rpcOnlineOrQueue('process_sale', rpcParams);
+      final queued = await sync.sendSale(rpcParams);
       saleWritten = true;
       debugPrint(queued ? '[SALE] queued for offline sync' : '[SALE] RPC success');
 
@@ -2684,6 +2687,10 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
   // on mobile data), build the same slip locally instead of hard-failing —
   // see core/print/pos_receipt_pdf.dart, shared with invoice_detail_screen.
   Future<Uint8List> _receiptBytes() async {
+    // A bill waiting on this phone (send_bills_mode) is sent first; the web
+    // layout needs it on the server. If that fails, the print is refused.
+    final svcWait = ProviderScope.containerOf(context).read(syncServiceProvider);
+    await svcWait.ensureBillSent(widget.saleId);
     // The web layout needs the network AND the sale on the server. With
     // either missing, waiting 25s for the embed to time out only to fall
     // back anyway is dead time at the counter: print from this phone now.
@@ -2692,7 +2699,9 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
       final online = await svc.transport.isOnline();
       final stillQueued = widget.queued &&
           (await svc.findPendingRpc('process_sale', widget.saleId) != null ||
-              await svc.pendingCount() > 0);
+              // Bills waiting on purpose (send_bills_mode) do not make this
+              // one unsent; only bills owed to the network do.
+              await svc.pendingCount() - await svc.waitingBillCount() > 0);
       if (!online || stillQueued) return _offlineReceipt();
     }
     try {
@@ -2815,6 +2824,16 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
 
   String? get _tenantId => widget.localSale?['tenant_id'] as String?;
 
+  /// A bill waiting on this phone could not be sent first: say why.
+  void _billNotSent(BillNotSentException e) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      key: const Key('bill-not-sent'),
+      content: Text(e.reason),
+      duration: const Duration(seconds: 6),
+    ));
+  }
+
   /// APP-03: a print or share never changes the books. The sale is saved.
   Future<void> _showPrintFailure(Object e, StackTrace st, String action) async {
     final report = await captureError(e, st,
@@ -2840,6 +2859,8 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
       // own correct page size; the paper picker in the print dialog is the
       // place to choose the roll.
       await Printing.layoutPdf(onLayout: (_) async => bytes);
+    } on BillNotSentException catch (e) {
+      _billNotSent(e);
     } catch (e, st) {
       await _showPrintFailure(e, st, 'Print receipt');
     } finally {
@@ -2855,6 +2876,8 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
         bytes: bytes,
         filename: 'receipt_${widget.saleId}.pdf',
       );
+    } on BillNotSentException catch (e) {
+      _billNotSent(e);
     } catch (e, st) {
       await _showPrintFailure(e, st, 'Share receipt');
     } finally {
@@ -2947,6 +2970,12 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
         MotionToast.show(context, 'Payment saved offline — will sync when online');
       }
       return true;
+    } on BillNotSentException catch (e) {
+      // The bill this payment is for is waiting on this phone and could not
+      // be sent first: nothing was recorded.
+      _collectErr = 'Not sent';
+      if (mounted) MotionToast.show(context, e.reason);
+      return false;
     } catch (e, st) {
       // settle_client_payment is never resent blindly: a transport failure
       // is queued or parked as Unconfirmed, so what reaches here is mostly
