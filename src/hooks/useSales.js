@@ -62,6 +62,16 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
   // marks the list `stale` instead of un-saying the save.
   const refreshRecords = useCallback((ids) => store.refreshRecords(ids), [store]);
   const clientOfSale = (saleId) => data.find((s) => s.id === saleId)?.shopId ?? null;
+  // Money on a client's credit bill is a client payment, which the server
+  // spreads over that client's credit bills oldest first: a payment on one
+  // bill, or a part paid on a new one, can change an older open bill too.
+  // Read the client's open credit bills back, not just the one touched
+  // (capped so the read stays one short request).
+  const creditBillsOf = (clientId) => (clientId
+    ? data.filter((s) => s.shopId === clientId && !s.voided_at && !s.deleted_at
+        && String(s.paymentMethod || '').toUpperCase() === 'CREDIT'
+        && (Number(s.paidAmount) || 0) < (Number(s.totalAmount) || 0)).map((s) => s.id).slice(0, 200)
+    : []);
 
   // Back to the tab after 30 s: rows changed since the last read, not all rows.
   const onFocus = useCallback(() => { store.refreshChanged(); }, [store]);
@@ -143,7 +153,11 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
         p_amount: amount,
         p_tenant_id: tenantId
      });
-     if (!error) await refreshRecords({ saleIds: [saleId], invoiceSaleIds: [saleId], clientIds: [clientOfSale(saleId)] });
+     if (!error) {
+       const clientId = clientOfSale(saleId);
+       const ids = [...new Set([saleId, ...creditBillsOf(clientId)])];
+       await refreshRecords({ saleIds: ids, invoiceSaleIds: ids, clientIds: [clientId] });
+     }
      return { error };
   };
 
@@ -306,7 +320,9 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
       // not wait, and a failed read marks the list stale, never the sale.
       // process_sale writes an invoice only for a named client with money
       // outstanding, so a walk-in sale is ONE read.
-      refreshRecords({ saleIds: [id], invoiceSaleIds: clientId ? [id] : [], clientIds: [clientId] });
+      const others = String(sale.paymentMethod || '').toUpperCase() === 'CREDIT' ? creditBillsOf(clientId) : [];
+      const readIds = [...new Set([id, ...others])];
+      refreshRecords({ saleIds: readIds, invoiceSaleIds: clientId ? readIds : [], clientIds: [clientId] });
       return { success: true, id };
     },
     dispatchSale: async (saleId) => {

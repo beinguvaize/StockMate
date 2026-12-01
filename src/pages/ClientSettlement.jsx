@@ -44,7 +44,7 @@ const ClientSettlement = () => {
   const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
   const { clients, recordClientPayment, deleteClientPayment, editClientPayment, updateClient, addClient, refetch, loading: peoLoading } = usePeople(currentTenantId);
-  const { invoices, sales, loading: salesLoading, refetch: refetchSales } = useSales(currentTenantId);
+  const { invoices, sales, salesReturns, loading: salesLoading, refetch: refetchSales } = useSales(currentTenantId);
   const cur = businessProfile?.currencySymbol || '₹';
   const today = todayISOInAppTZ();
 
@@ -138,8 +138,8 @@ const ClientSettlement = () => {
   // Full statement ledger (src/lib/clientStatement.js). includeSettled: a paid
   // bill enters as a debit AND its payment, so the closing balance is unchanged.
   const statementRows = useMemo(
-    () => buildClientStatement({ client, sales, invoices, paymentHistory, saleReceipts, includeSettled: true }),
-    [client, sales, invoices, paymentHistory, saleReceipts]);
+    () => buildClientStatement({ client, sales, invoices, paymentHistory, saleReceipts, salesReturns, includeSettled: true }),
+    [client, sales, invoices, paymentHistory, saleReceipts, salesReturns]);
 
   // ── Period window, as before: a window plus a brought-forward row ──
   const rangeStart = useMemo(() => rangeStartFor(range, today), [range, today]);
