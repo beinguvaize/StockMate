@@ -6,6 +6,8 @@ import 'package:mobile_app/widgets/motion/motion_curves.dart';
 import 'package:mobile_app/core/database/sync_status_pill.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/auth/feature_gate.dart';
+import 'package:mobile_app/core/navigation/tab_back_scope.dart';
+import 'package:mobile_app/core/navigation/tab_history.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/crm_screen.dart';
 import 'package:mobile_app/features/daybook/presentation/daybook_screen.dart';
@@ -41,6 +43,7 @@ typedef _NavTab = ({String feature, String icon, String label, Widget tab});
 class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   int _selectedIndex = 0;
   final _scaffoldKey = GlobalKey<ScaffoldState>();
+  final _history = TabHistory();
 
   // Master tab list. `feature` is the RBAC key; '__menu__' is always shown.
   late final List<_NavTab> _allTabs = [
@@ -59,25 +62,39 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     ).toList();
   }
 
-  void _switchTab(int index) => setState(() => _selectedIndex = index);
+  List<_NavTab> _currentTabs() {
+    final ctx = ref.read(tenantContextProvider).value;
+    return _visibleTabs(ctx?.roles ?? [], ctx?.plan ?? 'FREE', ctx?.permissions);
+  }
+
+  /// Every tab change goes through here so the back history sees it.
+  void _goToIndex(int index, List<_NavTab> tabs) {
+    if (tabs.isEmpty) return;
+    final from = tabs[_selectedIndex.clamp(0, tabs.length - 1)].feature;
+    final to = tabs[index.clamp(0, tabs.length - 1)].feature;
+    _history.visit(from, to);
+    setState(() => _selectedIndex = index);
+  }
+
+  void _switchTab(int index) => _goToIndex(index, _currentTabs());
 
   // Jump to a tab by feature key (used by in-dashboard shortcuts).
-  void _switchToFeature(String feature) {
-    final ctx = ref.read(tenantContextProvider).value;
-    final visible = _visibleTabs(ctx?.roles ?? [], ctx?.plan ?? 'FREE', ctx?.permissions);
-    final idx = visible.indexWhere((t) => t.feature == feature);
-    if (idx >= 0) setState(() => _selectedIndex = idx);
-  }
+  void _switchToFeature(String feature) => _openTab(feature);
 
   /// For the drawer: go to the bottom-bar tab for [feature]. False when this
   /// user has no such tab.
   bool _openTab(String feature) {
-    final ctx = ref.read(tenantContextProvider).value;
-    final visible = _visibleTabs(ctx?.roles ?? [], ctx?.plan ?? 'FREE', ctx?.permissions);
+    final visible = _currentTabs();
     final idx = visible.indexWhere((t) => t.feature == feature);
     if (idx < 0) return false;
-    setState(() => _selectedIndex = idx);
+    _goToIndex(idx, visible);
     return true;
+  }
+
+  /// Back button: jump to a tab without recording it as a new visit.
+  void _backToFeature(String feature) {
+    final idx = _currentTabs().indexWhere((t) => t.feature == feature);
+    if (idx >= 0) setState(() => _selectedIndex = idx);
   }
 
   @override
@@ -88,10 +105,17 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final selIdx = tabs.isEmpty ? 0 : _selectedIndex.clamp(0, tabs.length - 1);
     final currentFeature = tabs.isEmpty ? '' : tabs[selIdx].feature;
 
-    return Scaffold(
+    return TabBackScope(
+      history: _history,
+      currentId: currentFeature,
+      visibleIds: tabs.map((t) => t.feature).toList(),
+      onGoTo: _backToFeature,
+      scaffoldKey: _scaffoldKey,
+      child: Scaffold(
       key: _scaffoldKey,
       backgroundColor: Bl.white,
       drawerScrimColor: Bl.shade,
+      onDrawerChanged: (_) => setState(() {}),
       drawer: _AppDrawer(onTab: _openTab),
       body: Column(
         children: [
@@ -146,6 +170,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           ),
         ],
       ),
+    ),
     );
   }
 
