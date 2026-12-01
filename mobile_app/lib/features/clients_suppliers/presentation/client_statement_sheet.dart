@@ -30,6 +30,15 @@ const _calendarIcon =
 const _greenDeep = Color(0xFF17663A);
 const _grey = Color(0xFF7A8088);
 
+/// Width of the trailing slot every statement row ends in.
+const double _slotW = 30;
+
+/// Vertical ⋮. With a 2px stroke, r .7 draws a solid dot 1.7 across.
+const _kebabIcon = '<circle cx="12" cy="5.5" r=".7"/>'
+    '<circle cx="12" cy="12" r=".7"/><circle cx="12" cy="18.5" r=".7"/>';
+const _editIcon = '<path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/>';
+const _trashIcon = '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>';
+
 // ─── Data model ───────────────────────────────────────────────────────────────
 class _StatementRow {
   final String date;
@@ -189,14 +198,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
       ? '${_short(_iso(_from))} – ${_short(_iso(_to), year: true)}'
       : '${_short(_iso(_from), year: true)} – ${_short(_iso(_to), year: true)}';
 
-  void _refresh() {
-    ref.invalidate(clientPaymentsForClientProvider(client.id));
-    ref.invalidate(clientPaymentsProvider);
-    ref.invalidate(saleReceiptsForClientProvider(client.id));
-    ref.invalidate(recentSalesProvider);
-    ref.invalidate(invoicesProvider);
-    ref.invalidate(clientsProvider);
-  }
+  void _refresh() => _invalidateAfterPaymentChange(ref, client.id);
 
   /// The rows and window of the last build, so a statement made after a
   /// send uses the re-read figures.
@@ -307,17 +309,95 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
         ),
       );
 
-  Widget _ledgerRow(_StatementRow row) {
+  /// The payment whose ⋮ menu is open, so its row is shaded while it is.
+  String? _menuOpenFor;
+
+  Future<void> _openPaymentMenu(
+      BuildContext anchor, ClientPayment payment, double? owedNow) async {
+    final box = anchor.findRenderObject() as RenderBox?;
+    final overlay =
+        Navigator.of(context).overlay?.context.findRenderObject() as RenderBox?;
+    if (box == null || overlay == null) return;
+    final topLeft = box.localToGlobal(Offset.zero, ancestor: overlay);
+    final bottom = box.localToGlobal(box.size.bottomRight(Offset.zero),
+        ancestor: overlay);
+    // A zero-height rect at the button's bottom edge: the menu opens just
+    // below it, right-aligned to it.
+    final position = RelativeRect.fromRect(
+        Rect.fromLTRB(topLeft.dx, bottom.dy - 4, bottom.dx, bottom.dy - 4),
+        Offset.zero & overlay.size);
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) == true;
+    setState(() => _menuOpenFor = payment.id);
+    final picked = await showMenu<String>(
+      context: context,
+      position: position,
+      color: Bl.white,
+      surfaceTintColor: Colors.transparent,
+      elevation: 8,
+      shadowColor: const Color(0x61111418),
+      constraints: const BoxConstraints.tightFor(width: 200),
+      menuPadding: const EdgeInsets.all(6),
+      shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: const BorderSide(color: Color(0xFFECEBE9))),
+      popUpAnimationStyle: reduce ? AnimationStyle.noAnimation : null,
+      semanticLabel: 'Payment of ${Money.inr(payment.amount)}',
+      items: [
+        _menuItem('edit', _editIcon, 'Edit payment', Bl.ink, Bl.ink3),
+        const PopupMenuDivider(height: 5),
+        _menuItem('delete', _trashIcon, 'Delete payment', Bl.redDeep,
+            Bl.redDeep),
+      ],
+    );
+    if (!mounted) return;
+    setState(() => _menuOpenFor = null);
+    if (picked == 'edit') {
+      await _openPaymentEditor(context, ref, payment,
+          clientName: client.name, owedNow: owedNow);
+    } else if (picked == 'delete') {
+      final deleted = await confirmDeletePayment(context, payment,
+          clientName: client.name, owedNow: owedNow);
+      if (deleted) _invalidateAfterPaymentChange(ref, payment.clientId);
+    }
+  }
+
+  static PopupMenuItem<String> _menuItem(
+          String value, String icon, String label, Color c, Color iconC) =>
+      PopupMenuItem<String>(
+        value: value,
+        height: 44,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        child: Row(
+          children: [
+            BlIcon(icon, size: 18, color: iconC),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Bl.tight(14, w: FontWeight.w600, c: c)),
+            ),
+          ],
+        ),
+      );
+
+  Widget _ledgerRow(_StatementRow row, double? owedNow) {
     final items = row.bill?.items?.length ?? 0;
+    final payment = row.payment;
+    final menuOpen = payment != null && _menuOpenFor == payment.id;
     final sub = [
       _short(row.date),
       if (row.isPayment && row.detail.isNotEmpty) row.detail,
       if (!row.isPayment && items > 0) '$items item${items == 1 ? '' : 's'}',
     ].join(' · ');
+    // Every row ends in the same 30-wide slot, so the amounts line up whether
+    // the row has a ⋮, a chevron or nothing. The ⋮ itself is laid over the
+    // slot (below) so pressing it does not press the whole row.
     final body = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
-      decoration: const BoxDecoration(
-          border: Border(bottom: BorderSide(color: Bl.sep))),
+      padding: const EdgeInsets.fromLTRB(18, 9, 6, 9),
+      decoration: BoxDecoration(
+          color: menuOpen ? Bl.tile : null,
+          border: const Border(bottom: BorderSide(color: Bl.sep))),
       child: Row(
         children: [
           Container(
@@ -366,10 +446,17 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
                   style: Bl.inter(11.5, c: _grey)),
             ],
           ),
+          const SizedBox(width: 4),
+          SizedBox(
+            width: _slotW,
+            child: row.bill != null
+                ? const BlIcon(BlIcons.chevronRight, size: 16, color: Bl.faint)
+                : null,
+          ),
         ],
       ),
     );
-    // A bill row opens the bill; a real receipt opens its editor. A credit
+    // A bill row opens the bill; a real payment opens its editor. A credit
     // worked out from a sale is not a record, so it opens nothing.
     if (row.bill != null) {
       return BlTap(
@@ -378,10 +465,49 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
         child: body,
       );
     }
-    if (row.payment != null) {
-      return BlTap(
-        onTap: () => _openPaymentEditor(context, ref, row.payment!),
-        child: body,
+    if (payment != null) {
+      return Stack(
+        children: [
+          BlTap(
+            onTap: () => _openPaymentEditor(context, ref, payment,
+                clientName: client.name, owedNow: owedNow),
+            child: body,
+          ),
+          // Full row height (54), so the tap target is taller than 44
+          // without making the row any taller.
+          Positioned(
+            right: 6,
+            top: 0,
+            bottom: 1,
+            width: _slotW,
+            child: Builder(
+              builder: (anchor) => Semantics(
+                container: true,
+                button: true,
+                label: 'Payment actions',
+                excludeSemantics: true,
+                child: GestureDetector(
+                  key: ValueKey('payment-actions-${payment.id}'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => _openPaymentMenu(anchor, payment, owedNow),
+                  child: Center(
+                    child: Container(
+                      width: _slotW,
+                      height: 44,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                          color: menuOpen ? const Color(0xFFE6E5E3) : null,
+                          borderRadius: BorderRadius.circular(999)),
+                      child: BlIcon(_kebabIcon,
+                          size: 18,
+                          color: menuOpen ? Bl.ink : const Color(0xFF5E646C)),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
       );
     }
     return body;
@@ -389,14 +515,16 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final owedNow = ref
+    // What the client owes today, only when it is actually known: the
+    // delete sheet shows "owes after" from this and must never guess it.
+    final knownOwed = ref
             .watch(clientsProvider)
             .valueOrNull
             ?.where((c) => c.id == client.id)
             .firstOrNull
             ?.outstandingBalance ??
-        client.outstandingBalance ??
-        0;
+        client.outstandingBalance;
+    final owedNow = knownOwed ?? 0;
     final invoicesAsync = ref.watch(invoicesProvider);
     final paymentsAsync = ref.watch(clientPaymentsForClientProvider(client.id));
     // One row per payment event, each with the date the money arrived. Empty
@@ -480,7 +608,11 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
               .map((c) => _StatementRow(
                     date: c.date,
                     title: 'Payment received',
-                    detail: c.collectedLater ? '$label · collected later' : label,
+                    // Not a payment record: say where it came from, since
+                    // it has no actions of its own.
+                    detail: c.collectedLater
+                        ? '$label · collected later'
+                        : '$label · paid at sale',
                     description: 'Payment · $label',
                     debit: 0,
                     credit: c.amount,
@@ -641,7 +773,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
             d == null ? key : '${_months[d.month - 1]} ${d.year}',
             trailing: '${net < 0 ? '−' : '+'} ${Money.inr(net.abs())}'));
       }
-      ledger.add(_ledgerRow(r));
+      ledger.add(_ledgerRow(r, knownOwed));
     }
 
     void collect() => Navigator.of(context)
@@ -902,7 +1034,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
   }
 }
 
-// ─── Receipt editor ───────────────────────────────────────────────────────────
+// ─── Payment editor ───────────────────────────────────────────────────────────
 //
 // Both actions go to the server as ONE statement each: edit_client_payment and
 // delete_client_payment. Neither is a table write from here.
@@ -917,25 +1049,244 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
 Future<void> _openPaymentEditor(
   BuildContext context,
   WidgetRef ref,
-  ClientPayment payment,
-) async {
+  ClientPayment payment, {
+  String? clientName,
+  double? owedNow,
+}) async {
   final changed = await showBlSheet<bool>(
     context: context,
-    builder: (_) => _PaymentEditorSheet(payment: payment),
+    builder: (_) => _PaymentEditorSheet(
+        payment: payment, clientName: clientName, owedNow: owedNow),
   );
-  if (changed == true) {
-    ref.invalidate(clientPaymentsForClientProvider(payment.clientId));
-    ref.invalidate(clientPaymentsProvider);
-    ref.invalidate(saleReceiptsForClientProvider(payment.clientId));
-    ref.invalidate(recentSalesProvider);
-    ref.invalidate(invoicesProvider);
-    ref.invalidate(clientsProvider);
+  if (changed == true) _invalidateAfterPaymentChange(ref, payment.clientId);
+}
+
+/// Everything an edited or deleted payment can change: the payment lists, the
+/// sales and bills it was spread over, and the client's balance. Edit, delete
+/// from the editor and delete from the row menu all refresh exactly this.
+void _invalidateAfterPaymentChange(WidgetRef ref, String clientId) {
+  ref.invalidate(clientPaymentsForClientProvider(clientId));
+  ref.invalidate(clientPaymentsProvider);
+  ref.invalidate(saleReceiptsForClientProvider(clientId));
+  ref.invalidate(recentSalesProvider);
+  ref.invalidate(invoicesProvider);
+  ref.invalidate(clientsProvider);
+}
+
+/// "18 Nov, 4:10 pm". The time comes from when the payment was recorded, and
+/// is shown only when that was the same day as the payment's own date; an
+/// edited date with the old recording time would be a time it never had.
+String _paymentWhen(ClientPayment p) {
+  final day = _short(p.date);
+  final at = p.createdAt?.toLocal();
+  if (at == null || _iso(at) != p.date) return day;
+  final h = at.hour % 12 == 0 ? 12 : at.hour % 12;
+  return '$day, $h:${at.minute.toString().padLeft(2, '0')} '
+      '${at.hour < 12 ? 'am' : 'pm'}';
+}
+
+/// The delete confirmation. Returns true once the payment is deleted (or
+/// queued to be). The ONE place delete_client_payment is called: the row
+/// menu and the editor's Delete button both come here.
+Future<bool> confirmDeletePayment(
+  BuildContext context,
+  ClientPayment payment, {
+  String? clientName,
+  double? owedNow,
+}) async =>
+    await showBlSheet<bool>(
+      context: context,
+      builder: (_) => _DeletePaymentSheet(
+          payment: payment, clientName: clientName, owedNow: owedNow),
+    ) ==
+    true;
+
+class _DeletePaymentSheet extends ConsumerStatefulWidget {
+  final ClientPayment payment;
+  final String? clientName;
+
+  /// What the client owes now, or null when the screen does not know it.
+  final double? owedNow;
+  const _DeletePaymentSheet(
+      {required this.payment, this.clientName, this.owedNow});
+
+  @override
+  ConsumerState<_DeletePaymentSheet> createState() =>
+      _DeletePaymentSheetState();
+}
+
+class _DeletePaymentSheetState extends ConsumerState<_DeletePaymentSheet> {
+  bool _busy = false;
+  String? _error;
+
+  ClientPayment get p => widget.payment;
+
+  Future<void> _delete() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final ctx = await ref.read(tenantContextProvider.future);
+      if (ctx == null) throw 'No tenant. Sign in again.';
+      final queued = await ref.read(syncServiceProvider).rpcOnlineOrQueue(
+        'delete_client_payment',
+        {'p_tenant_id': ctx.tenantId, 'p_payment_id': p.id},
+      );
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      Navigator.of(context).pop(true);
+      messenger?.showSnackBar(SnackBar(
+          content: Text(queued
+              ? 'Saved on this phone. It reverses when you are online.'
+              : 'Payment deleted.'),
+          behavior: SnackBarBehavior.floating));
+    } catch (e) {
+      // Never swallow the reason: the person needs it to decide what to do.
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error =
+              'May not have saved. Check the statement before trying again. ($e)';
+        });
+      }
+    }
+  }
+
+  Widget _detail(String label, Widget value, {bool last = false}) => Container(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        decoration: last
+            ? null
+            : const BoxDecoration(
+                border: Border(bottom: BorderSide(color: Color(0xFFECEBE9)))),
+        child: Row(
+          children: [
+            Text(label,
+                style: Bl.inter(13.5, w: FontWeight.w500, c: Bl.body)),
+            const SizedBox(width: 10),
+            Expanded(
+                child: Align(alignment: Alignment.centerRight, child: value)),
+          ],
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final cash = p.paymentMethod.toUpperCase() == 'CASH';
+    final method = _methodLabel(p.paymentMethod);
+    final methodWord = method == 'UPI' ? method : method.toLowerCase();
+    final name = (widget.clientName ?? '').trim();
+    final first = name.isEmpty ? '' : name.split(RegExp(r'\s+')).first;
+    final owed = widget.owedNow;
+    final after = owed == null ? null : owed + p.amount;
+    final amount = Money.inr(p.amount);
+    final valueStyle = Bl.tight(14, w: FontWeight.w600);
+    return PopScope(
+      canPop: !_busy,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SizedBox(height: 6),
+          Center(
+            child: Container(
+              width: 48,
+              height: 48,
+              alignment: Alignment.center,
+              decoration: const BoxDecoration(
+                  color: Bl.redSoft, shape: BoxShape.circle),
+              child: const BlIcon(_trashIcon, size: 20, color: Bl.redDeep),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Semantics(
+            header: true,
+            child: Text('Delete this payment?',
+                textAlign: TextAlign.center,
+                style: Bl.tight(19, w: FontWeight.w700, ls: -0.02, h: 1.25)),
+          ),
+          const SizedBox(height: 6),
+          Text(
+              'The $amount $methodWord payment from '
+              '${name.isEmpty ? 'this client' : name} is removed. Their bills '
+              'and balance are worked out again from the payments left, and '
+              'the ${cash ? 'entry in your cash book' : 'entry in your accounts'} '
+              'is removed too.',
+              textAlign: TextAlign.center,
+              style: Bl.inter(13.5, c: Bl.body, h: 1.45)),
+          Container(
+            margin: const EdgeInsets.only(top: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            decoration: BoxDecoration(
+                color: Bl.tile, borderRadius: BorderRadius.circular(12)),
+            child: Column(
+              children: [
+                _detail(
+                    'Payment',
+                    Text('$amount · $method · ${_paymentWhen(p)}',
+                        textAlign: TextAlign.right, style: valueStyle),
+                    last: after == null && !cash),
+                if (after != null)
+                  _detail(
+                      '${first.isEmpty ? 'Client' : first} owes after',
+                      Text.rich(
+                        TextSpan(children: [
+                          TextSpan(
+                              text: _owed(after),
+                              style: Bl.tight(14,
+                                  w: FontWeight.w600,
+                                  c: after > 0.5 ? Bl.redDeep : Bl.ink)),
+                          TextSpan(
+                              text: ' now ${_owed(owed!)}',
+                              style: Bl.inter(12,
+                                  w: FontWeight.w500, c: _grey)),
+                        ]),
+                        textAlign: TextAlign.right,
+                      ),
+                      last: !cash),
+                if (cash)
+                  _detail('Cash book',
+                      Text('− $amount entry removed',
+                          textAlign: TextAlign.right, style: valueStyle),
+                      last: true),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text('To bring it back, record the payment again.',
+              textAlign: TextAlign.center,
+              style: Bl.inter(12, w: FontWeight.w500, c: Bl.body, h: 1.45)),
+          if (_error != null)
+            Container(
+              margin: const EdgeInsets.only(top: 12),
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              decoration: BoxDecoration(
+                  color: Bl.redSoft, borderRadius: BorderRadius.circular(12)),
+              child: Text(_error!,
+                  style: Bl.inter(12.5, w: FontWeight.w500, c: Bl.redDeep)),
+            ),
+          const SizedBox(height: 14),
+          BlButton('Delete payment',
+              kind: BlButtonKind.danger,
+              loading: _busy,
+              onTap: _busy ? null : _delete),
+          const SizedBox(height: 8),
+          BlButton('Keep it',
+              kind: BlButtonKind.soft,
+              onTap: _busy ? null : () => Navigator.of(context).pop(false)),
+        ],
+      ),
+    );
   }
 }
 
 class _PaymentEditorSheet extends ConsumerStatefulWidget {
   final ClientPayment payment;
-  const _PaymentEditorSheet({required this.payment});
+  final String? clientName;
+  final double? owedNow;
+  const _PaymentEditorSheet(
+      {required this.payment, this.clientName, this.owedNow});
 
   @override
   ConsumerState<_PaymentEditorSheet> createState() => _PaymentEditorSheetState();
@@ -994,8 +1345,8 @@ class _PaymentEditorSheetState extends ConsumerState<_PaymentEditorSheet> {
       if (!mounted) return;
       Navigator.of(context).pop(true);
       _toast(context, queued
-          ? 'Saved on this phone. The receipt updates when you are online.'
-          : 'Receipt updated.');
+          ? 'Saved on this phone. The payment updates when you are online.'
+          : 'Payment updated.');
     } catch (e) {
       // Never swallow the reason: a bare "could not save" here hides a server
       // rejection that the person could act on.
@@ -1009,56 +1360,12 @@ class _PaymentEditorSheetState extends ConsumerState<_PaymentEditorSheet> {
     }
   }
 
+  /// The shared confirmation does the delete and shows its own errors; the
+  /// editor only closes once it is done.
   Future<void> _delete() async {
-    final ok = await showBlDialog<bool>(
-      context: context,
-      title: 'Delete this receipt?',
-      message:
-          'The ${Money.inr(widget.payment.amount)} comes back off this '
-          'customer’s account and their bills are re-settled from what is '
-          'left. This can be undone only by entering the receipt again.',
-      actions: (dctx) => [
-        Row(
-          children: [
-            Expanded(
-              child: BlButton('Keep it',
-                  kind: BlButtonKind.soft,
-                  onTap: () => Navigator.pop(dctx, false)),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: BlButton('Delete',
-                  kind: BlButtonKind.danger,
-                  onTap: () => Navigator.pop(dctx, true)),
-            ),
-          ],
-        ),
-      ],
-    );
-    if (ok != true) return;
-
-    setState(() { _busy = true; _error = null; });
-    try {
-      final ctx = await ref.read(tenantContextProvider.future);
-      if (ctx == null) throw 'No tenant. Sign in again.';
-      final queued = await ref.read(syncServiceProvider).rpcOnlineOrQueue(
-        'delete_client_payment',
-        {'p_tenant_id': ctx.tenantId, 'p_payment_id': widget.payment.id},
-      );
-      if (!mounted) return;
-      Navigator.of(context).pop(true);
-      _toast(context, queued
-          ? 'Saved on this phone. It reverses when you are online.'
-          : 'Receipt deleted.');
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _error =
-              'May not have saved. Check the statement before trying again. ($e)';
-        });
-      }
-    }
+    final deleted = await confirmDeletePayment(context, widget.payment,
+        clientName: widget.clientName, owedNow: widget.owedNow);
+    if (deleted && mounted) Navigator.of(context).pop(true);
   }
 
   static void _toast(BuildContext context, String msg) {
@@ -1089,7 +1396,7 @@ class _PaymentEditorSheetState extends ConsumerState<_PaymentEditorSheet> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const BlSheetTitle('Edit receipt', size: 16, divider: true),
+        const BlSheetTitle('Edit payment', size: 16, divider: true),
         const SizedBox(height: 4),
         IgnorePointer(
           ignoring: _busy,
