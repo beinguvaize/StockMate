@@ -59,12 +59,12 @@ describe('whole-table reads are paged', () => {
     const src = read(file);
     expect(src, `${file} is missing — update MUST_PAGE`).not.toBeNull();
 
-    // Only the CACHED WHOLE-TABLE reads, which is what the two cache helpers
-    // mark. Writes (`supabase.from('clients').update(...)`) and single-row
+    // Only the WHOLE-TABLE reads, which is what the two cache helpers and
+    // readFromServer (a figure that needs the internet) mark. Writes (`supabase.from('clients').update(...)`) and single-row
     // lookups are not what this is about, and matching every `.from()` in the
     // file caught those too.
     const opener = new RegExp(
-      `(fetchWithCache|readCacheThenRevalidate)\\(\\s*\\n?\\s*'${table}'\\s*,`, 'g');
+      `(fetchWithCache|readCacheThenRevalidate|readFromServer)\\(\\s*\\n?\\s*'${table}'\\s*,`, 'g');
     const hits = [...src.matchAll(opener)];
     expect(
       hits.length,

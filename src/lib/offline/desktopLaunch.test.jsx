@@ -28,6 +28,14 @@ import { fakePostgrest } from '../fakePostgrest.testutil.js';
  * Then the online-only tables left the sync (tiers.js neverStored): 36 synced
  * tables -> 29. First launch 62 -> 55, later launch 61 -> 54, a periodic
  * cycle 36 -> 29 requests. Every delta read now also carries the shop.
+ *
+ * Then "needs internet": movement_log and payroll left the sync (29 synced
+ * tables -> 27), the delta pull stopped asking for account_transactions,
+ * which has no updated_at and failed every cycle (27 -> 26 delta reads,
+ * tiers.js NO_DELTA), and the Dashboard stopped reading the Day Book for a
+ * cash fallback (one screen read fewer). First launch 55 -> 52 (bulk 29 ->
+ * 27, screen 26 -> 25), later launch 54 -> 50 (deltas 29 -> 26, screen 25 ->
+ * 24), a periodic cycle 29 -> 26 requests.
  */
 
 // These tests wait on real timers (settle() polls until the wire is quiet) and
@@ -168,16 +176,24 @@ describe('a desktop launch, counted', () => {
     expect(bulk.errors).toEqual([]);
     expect(reqs.filter(isDeltaFrom1970)).toHaveLength(0);   // was 36
     expect(reqs.filter(isDelta)).toHaveLength(0);
-    // 29 bulk reads + the screen's own (26 usually, one or two more when its
-    // tables are re-read after the download lands). Was 62 in all.
-    expect(screenReads(reqs).length).toBeGreaterThanOrEqual(26);
-    expect(screenReads(reqs).length).toBeLessThanOrEqual(28);
+    // 27 bulk reads + the screen's own (25 usually, one or two more when its
+    // tables are re-read after the download lands). Was 62 in all, then 55
+    // (29 + 26): the Day Book read for the cash fallback is gone.
+    expect(screenReads(reqs).length).toBeGreaterThanOrEqual(25);
+    expect(screenReads(reqs).length).toBeLessThanOrEqual(27);
+    expect(screenReads(reqs).some((r) => r.table === 'day_book')).toBe(false);
     // bulkSync: each synced table once (every one is under a page here).
     expect(reqs.filter(isBulk)).toHaveLength(eng.SYNCED_TABLES.length);
+    expect(eng.SYNCED_TABLES).toHaveLength(27);                // was 29: movement_log, payroll left
     // A table the Dashboard reads comes down twice (the download and the
     // screen), a table it does not read once. Both were one more.
     expect(rowReads('products')).toBe(2);
-    expect(rowReads('movement_log')).toBe(1);
+    // movement_log is not downloaded any more (it was once, by bulkSync). The
+    // Dashboard reads it from the server for Stock turnover, below the fold,
+    // which this launch does not reach.
+    expect(reqs.filter((r) => isBulk(r) && r.table === 'movement_log')).toHaveLength(0);
+    expect(rowReads('movement_log')).toBe(0);
+    expect(reqs.filter((r) => r.table === 'payroll')).toHaveLength(0);
     expect(await eng.isBulkSyncDone()).toBe(true);
   });
 
@@ -186,11 +202,12 @@ describe('a desktop launch, counted', () => {
     const deltas = reqs.filter(isDelta);
     console.log(`[desktop] later launch: ${reqs.length} requests, ${deltas.length} delta reads`);
     expect(reqs.filter(isBulk)).toHaveLength(0);
-    expect(deltas).toHaveLength(eng.SYNCED_TABLES.length);   // was 2 x 36
-    expect(eng.SYNCED_TABLES).toHaveLength(29);                // was 36: online-only tables left
-    // 29 delta reads + the screen's own (25 usually, up to two more). Was 61.
-    expect(screenReads(reqs).length).toBeGreaterThanOrEqual(25);
-    expect(screenReads(reqs).length).toBeLessThanOrEqual(27);
+    expect(deltas).toHaveLength(eng.DELTA_TABLES.length);    // was 2 x 36, then 29
+    expect(eng.DELTA_TABLES).toHaveLength(26);                 // 27 synced, less the ledger (no updated_at)
+    expect(deltas.some((r) => r.table === 'account_transactions')).toBe(false);
+    // 26 delta reads + the screen's own (24 usually, up to two more). Was 61, then 54.
+    expect(screenReads(reqs).length).toBeGreaterThanOrEqual(24);
+    expect(screenReads(reqs).length).toBeLessThanOrEqual(26);
     expect(deltas.every((r) => has(r, 'tenant_id', (v) => v === `eq.${T}`))).toBe(true);
     expect(deltas.every((r) => r.bytes <= 2)).toBe(true);     // nothing new on the server
     // The screen still reads its own tables: that read is its reconcile.
@@ -201,7 +218,7 @@ describe('a desktop launch, counted', () => {
     outbox.setActiveOwner(T);
     pg.reset();
     await eng.syncNow();
-    expect(pg.requests).toHaveLength(eng.SYNCED_TABLES.length);
+    expect(pg.requests).toHaveLength(eng.DELTA_TABLES.length);   // 26, was 29
     expect(pg.requests.every((r) => isDelta(r) && r.bytes <= 2)).toBe(true);
   });
 
@@ -217,7 +234,7 @@ describe('a desktop launch, counted', () => {
     release();
     await first; await second;
     expect(pg.requests.filter((r) => r.method === 'POST' && r.table === 'expenses')).toHaveLength(1);
-    expect(pg.requests.filter(isDelta)).toHaveLength(2 * eng.SYNCED_TABLES.length);
+    expect(pg.requests.filter(isDelta)).toHaveLength(2 * eng.DELTA_TABLES.length);
     expect(await outbox.allOps()).toEqual([]);
     outbox.setActiveOwner(null);
   });
@@ -244,7 +261,7 @@ describe('a desktop launch, counted', () => {
       globalThis.fetch = real;
     }
     // The signed-in shop got its pull: every delta read was asked as it.
-    expect(askedAs).toHaveLength(eng.SYNCED_TABLES.length);
+    expect(askedAs).toHaveLength(eng.DELTA_TABLES.length);
     expect(askedAs.every((o) => o === T)).toBe(true);
   });
 
@@ -260,7 +277,7 @@ describe('a desktop launch, counted', () => {
     release();
     await first; await second;
     expect(switched).toBe(true);
-    expect(pg.requests.filter(isDelta)).toHaveLength(2 * eng.SYNCED_TABLES.length);
+    expect(pg.requests.filter(isDelta)).toHaveLength(2 * eng.DELTA_TABLES.length);
   });
 
   it('same shop throughout, follow-up sends nothing: the follow-up does not pull again', async () => {
@@ -272,7 +289,7 @@ describe('a desktop launch, counted', () => {
     const second = eng.syncNow();
     release();
     await first; await second;
-    expect(pg.requests.filter(isDelta)).toHaveLength(eng.SYNCED_TABLES.length);
+    expect(pg.requests.filter(isDelta)).toHaveLength(eng.DELTA_TABLES.length);
   });
 
   it('pushOutbox counts what it sent', async () => {
@@ -301,36 +318,36 @@ describe('bulkSync watermarks', () => {
 
   it('ends on the newest row of the whole table, so the next delta pull brings nothing again', async () => {
     await cache.clearAll();
-    pg.db.movement_log = big.map((r) => ({ ...r }));
+    pg.db.vehicles = big.map((r) => ({ ...r }));
     pg.reset();
     const res = await eng.bulkSync(T);
     expect(res.errors).toEqual([]);
-    expect(pg.requests.filter((r) => r.table === 'movement_log')).toHaveLength(2);
-    expect(await cache.getMeta('lastSync:movement_log')).toBe(newest);   // was page 2's newest
+    expect(pg.requests.filter((r) => r.table === 'vehicles')).toHaveLength(2);
+    expect(await cache.getMeta('lastSync:vehicles')).toBe(newest);   // was page 2's newest
     pg.reset();
     await eng.pullDeltas();
-    const again = pg.requests.filter((r) => r.table === 'movement_log');
+    const again = pg.requests.filter((r) => r.table === 'vehicles');
     expect(again).toHaveLength(1);
     expect(again[0].bytes).toBe(2);                                       // was 1000 rows re-read
   });
 
   it('a table that fails part-way is reported and keeps no watermark', async () => {
     await cache.clearAll();
-    pg.db.movement_log = big.map((r) => ({ ...r }));
+    pg.db.vehicles = big.map((r) => ({ ...r }));
     const real = globalThis.fetch;
     globalThis.fetch = async (input, init) => {
       const u = String(typeof input === 'string' ? input : input.url);
-      if (u.includes('/movement_log?') && u.includes('offset=1000')) throw new TypeError('Failed to fetch');
+      if (u.includes('/vehicles?') && u.includes('offset=1000')) throw new TypeError('Failed to fetch');
       return real(input, init);
     };
     try {
       const res = await eng.bulkSync(T);
-      expect(res.errors.map((e) => e.table)).toEqual(['movement_log']);   // was silently "done"
-      expect(await cache.getMeta('lastSync:movement_log')).toBeUndefined();
+      expect(res.errors.map((e) => e.table)).toEqual(['vehicles']);   // was silently "done"
+      expect(await cache.getMeta('lastSync:vehicles')).toBeUndefined();
       // So the delta pull reads it from the start, and gets what page 2 missed.
       pg.reset();
       await eng.pullDeltas();
-      const pull = pg.requests.find((r) => r.table === 'movement_log' && isDelta(r));
+      const pull = pg.requests.find((r) => r.table === 'vehicles' && isDelta(r));
       expect(pull).toBeDefined();
       expect(pull.entries).toContainEqual(['updated_at', 'gt.1970-01-01T00:00:00.000Z']);
     } finally {

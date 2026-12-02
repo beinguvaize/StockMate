@@ -89,12 +89,17 @@ describe('offline reads', () => {
     expect(both).toEqual([]);
   });
 
-  it('useAccounts loads its balances from the cache, not just its writes', () => {
-    // The specific regression: reads were raw while writes were queued, so the
-    // desktop app reported no money at all.
+  it('useAccounts loads the accounts list from the cache; the ledger says when it needs the internet', () => {
+    // The original regression: reads were raw while writes were queued, so the
+    // desktop app reported no money at all. The accounts list (the till's
+    // payment buttons) still reads through the cache. The ledger is now read
+    // from the server only and a miss is SHOWN ("Needs internet" / "Did not
+    // load", lib/needsInternet) instead of a balance from a copy -- never a
+    // zero, which was the first bug.
     const src = read('useAccounts.js');
     expect(src).toMatch(/fetchWithCache\(\s*'accounts'/);
-    expect(src).toMatch(/fetchWithCache\(\s*'account_transactions'/);
+    expect(src).toMatch(/readFromServer\(\s*'account_transactions'/);
+    expect(src).toMatch(/setLedgerError\(e\)/);
   });
 
   it('useAccounts always clears its loading flag', () => {

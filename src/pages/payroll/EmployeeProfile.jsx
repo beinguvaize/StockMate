@@ -27,6 +27,10 @@ import EmployeeForm from '../../components/payroll/EmployeeForm';
 import PayOneDialog from '../../components/payroll/PayOneDialog';
 import ConfirmDialog from '../../components/payroll/ConfirmDialog';
 import PaySlip from '../../components/payroll/PaySlip';
+import { NeedsInternetBlock, NeedsInternetPage } from '../../components/ui/NeedsInternet';
+import { HeldButton } from '../../components/UpdatingState';
+import { useOnline, useOnReconnect } from '../../hooks/useNeedsInternet';
+import { WORDS, readState, unavailable } from '../../lib/needsInternet';
 import StatementPrint from '../../components/payroll/StatementPrint';
 import StatementTable, { YtdBlock } from '../../components/payroll/StatementTable';
 import { yearToDateLines, buildPayslip } from '../../lib/payslip';
@@ -47,6 +51,13 @@ import {
  * The page is in the URL (?tab=), so a deep link opens it. The old tab names
  * (OVERVIEW, STATEMENT, ATTENDANCE, PAYSLIPS, DETAILS) still land on the
  * matching sub-page.
+ *
+ * Pay needs the internet (approved offline-message board C): the month's
+ * line comes from the server, attendance too, and saved pay runs are not kept
+ * on this computer. Offline the four overview figures say "Needs internet"
+ * calmly instead of "—", a red bar or "has not been paid yet", and Pay now
+ * and Print statement are held. They fill in by themselves when the internet
+ * returns. Online but failed, each says "Did not load" with the reason.
  */
 const shiftMonth = (month, n) => {
   const [y, m] = month.split('-').map(Number);
@@ -67,9 +78,13 @@ export default function EmployeeProfile() {
   const { accounts = [] } = useAccounts(currentTenantId);
   const { users = [] } = usePeople(currentTenantId);
   const {
-    employees, payrollRecords, payrollPaymentMethods, loading, refetch,
+    employees, payrollRecords, payrollPaymentMethods, loading, refetch, recordsError, recordsLoading,
     addEmployee, updateEmployee, deleteEmployee, processPayroll,
   } = usePayroll(currentTenantId);
+  const online = useOnline();
+  // Saved pay runs: most recent pay, this year so far, payslips, statement.
+  const records = readState({ error: recordsError, loading: recordsLoading, online });
+  const recordsMissing = unavailable(records) || records === 'getting';
   const today = todayISOInAppTZ();
   const emp = useMemo(() => employees.find((e) => String(e.id) === String(employeeId)) || null, [employees, employeeId]);
 
@@ -102,11 +117,14 @@ export default function EmployeeProfile() {
     return [...(r?.items || []), ...(r?.held || [])].find((l) => String(l.employeeId) === String(employeeId)) || null;
   }, [monthRun.data, employeeId]);
   const failed = !!monthRun.error && !line;
+  // The month's line (still to pay): offline is not a fault.
+  const payState = readState({ error: failed ? monthRun.error : null, loading: failed && monthRun.loading, online });
+  const offline = !online;
 
   const accountFor = useCallback((mm) => accounts.find((a) => a.id === accountForMethod(accounts, mm))?.name || null, [accounts]);
-  const statement = useMemo(() => (line ? salaryStatement({
+  const statement = useMemo(() => (line && !recordsMissing ? salaryStatement({
     line, month, records: payrollRecords, methods: payrollPaymentMethods, accountFor, asOf: today,
-  }) : null), [line, month, payrollRecords, payrollPaymentMethods, accountFor, today]);
+  }) : null), [line, recordsMissing, month, payrollRecords, payrollPaymentMethods, accountFor, today]);
 
   // Year to date for the statement: the financial year's saved lines whose
   // period ends by the end of the month on screen.
@@ -138,6 +156,10 @@ export default function EmployeeProfile() {
       });
     return () => { alive = false; };
   }, [currentTenantId, employeeId, fy.from, fy.to, version]);
+
+  // The internet came back: the month's line and attendance are read again
+  // by themselves (the pay runs re-read in usePayroll).
+  useOnReconnect(() => { if (failed || att.error) setVersion((v) => v + 1); });
 
   const [form, setForm] = useState(false);
   const [pay, setPay] = useState(false);
@@ -231,10 +253,13 @@ export default function EmployeeProfile() {
           <div className="mb-[22px] flex flex-wrap items-center gap-2" role="toolbar" aria-label="Tasks">
             <span className="mr-1 font-tight text-[13px] font-semibold text-mute">Tasks</span>
             {inactive ? <Button size="sm" onClick={toggleActive}><UserCheck /> Mark active</Button>
+              : offline ? <HeldButton held reason={WORDS.pay.held}><Button size="sm">Pay now</Button></HeldButton>
               : failed ? <Button size="sm" onClick={monthRun.reload}>Try again</Button>
               : <Button size="sm" onClick={() => setPay(true)} disabled={!canPay}>{pending > 0 && !hidden ? `Pay now · ${inr(pending)}` : 'Pay now'}</Button>}
             {!inactive && <Button size="sm" variant="outline" onClick={() => navigate(attendanceLink)}><CalendarCheck /> Mark attendance</Button>}
-            <Button size="sm" variant="outline" onClick={() => setPrintStmt(true)} disabled={!statement}><Printer /> Print statement</Button>
+            {offline
+              ? <HeldButton held reason={WORDS.pay.held}><Button size="sm" variant="outline">Print statement</Button></HeldButton>
+              : <Button size="sm" variant="outline" onClick={() => setPrintStmt(true)} disabled={!statement}><Printer /> Print statement</Button>}
             <Button size="sm" variant="outline" onClick={() => setForm(true)}><Pencil /> Edit details</Button>
             <RowMenu label="More actions" trigger={({ ref, onClick, open }) => (
               <Button ref={ref} size="sm" variant="outline" aria-label="More actions" aria-haspopup="menu" aria-expanded={open} onClick={onClick}>···</Button>
@@ -259,7 +284,7 @@ export default function EmployeeProfile() {
             <p className="mb-1 text-[12px] text-mute">{hidden ? 'Every money figure on these pages is hidden until the eye is pressed again. Attendance and leave stay visible.' : 'Same figures as the staff list, Run payroll and the phone.'}</p>
           )}
 
-          {failed && (
+          {failed && payState !== 'offline' && payState !== 'getting' && (
             <div className="mt-2">
               <ErrorBar action="Try again" onAction={monthRun.reload}>
                 <b className="font-semibold">{first}’s pay figures could not be loaded.</b> Details are shown; days and pay are not, so nothing here reads as ₹0 owed. ({monthRun.error.message})
@@ -277,20 +302,26 @@ export default function EmployeeProfile() {
                 ]} />
             ) : page === 'overview' ? (
               <Overview emp={emp} m={m} hidden={hidden} onToggleHidden={toggleHidden} line={line} failed={failed} inactive={inactive}
+                payState={payState} records={records} recordsError={recordsError} onRetryRecords={refetch}
+                payError={monthRun.error} onRetryPay={monthRun.reload} online={online}
+                onRetryAtt={() => setVersion((v) => v + 1)}
                 monthName={mName} month={month} today={today} slips={slips} methods={payrollPaymentMethods} ytd={stmtYtd} att={att}
                 canPay={canPay} onPay={() => setPay(true)} onGo={go} onSlip={(r, item) => setSlip({ run: r, items: [item] })} />
             ) : page === 'pay' ? (
               <Card title={`${monthWords(month)}`} aside={<span className="text-[12px] text-mute">Same calculation as Run payroll and the phone</span>}>
                 {inactive ? <p className="py-6 text-center text-[13.5px] text-body">Inactive staff are left out of pay runs and the staff totals. Mark active brings {first} back into the next run.</p>
-                  : !statement ? (failed ? <p className="py-10 text-center text-mute">Pay breakdown not loaded</p> : <Skeleton className="h-40 w-full" />)
+                  : !statement ? (failed || recordsMissing ? <p className="py-10 text-center text-mute">Pay breakdown not loaded</p> : <Skeleton className="h-40 w-full" />)
                   : <Breakdown st={statement} m={m} />}
                 {line && <LeaveLine line={line} />}
               </Card>
             ) : page === 'statement' ? (
-              <StatementTab month={month} setMonth={setMonth} st={statement} failed={failed} inactive={inactive} name={emp.name}
+              <StatementTab month={month} setMonth={setMonth} st={statement} failed={failed || recordsMissing} inactive={inactive} name={emp.name}
                 ytd={stmtYtd} onPrint={() => setPrintStmt(true)} m={m} />
             ) : page === 'attendance' ? (
               <AttendanceView month={month} setMonth={setMonth} today={today} att={att} fy={fy} emp={emp} records={payrollRecords} />
+            ) : page === 'payslips' && recordsMissing ? (
+              <NeedsInternetPage state={records} error={recordsError} onRetry={refetch}
+                words={{ offlineTitle: WORDS.pay.historyTitle, offlineText: WORDS.pay.historyText, failedTitle: WORDS.pay.historyFailedTitle, failedText: WORDS.pay.historyFailedText }} />
             ) : page === 'payslips' ? (
               <PayslipsTab slips={slips} methods={payrollPaymentMethods} emp={emp} onOpen={(r, items) => setSlip({ run: r, items })} today={today} m={m} />
             ) : (
@@ -307,7 +338,7 @@ export default function EmployeeProfile() {
         onPaid={(l, mm, res) => { setVersion((v) => v + 1); addNotification(res?.replayed ? 'That payment was already saved by an earlier press; nothing was paid twice.' : `Paid ${inr(l.netPay)} to ${emp.name}.`, 'success'); }} />
       <ConfirmDialog open={del} onClose={() => setDel(false)} title={`Delete ${emp.name}?`}
         text="They leave the staff list and future pay runs. What they were already paid stays in Pay history and in Expenses."
-        bullets={[slips.find((s) => Number(s.item.netPay) > 0) ? `Last paid in the ${periodWords(slips.find((s) => Number(s.item.netPay) > 0).r.period)} run` : 'Never paid in a pay run',
+        bullets={[...(recordsMissing ? [] : [slips.find((s) => Number(s.item.netPay) > 0) ? `Last paid in the ${periodWords(slips.find((s) => Number(s.item.netPay) > 0).r.period)} run` : 'Never paid in a pay run']),
           'Their attendance stays on the days already marked', 'The record is kept, marked deleted, so past pay runs still name them']}
         confirmLabel="Delete employee"
         onConfirm={async () => {
@@ -389,7 +420,16 @@ const HideAmounts = ({ hidden, onToggle }) => (
 );
 
 /** One big-figure card (34). */
-function BigCard({ title, sub, fig, label, rows = [], link, onLink, money, hidden, onToggleHidden }) {
+function BigCard({ title, sub, fig, label, rows = [], link, onLink, money, hidden, onToggleHidden, ni = null }) {
+  if (ni) {
+    return (
+      <div className="border-b border-sep pt-[22px] pb-[26px]">
+        <h3 className="font-tight text-[16px] font-semibold">{title}</h3>
+        {sub && <div className="mt-[3px] text-[13px] text-body">{sub}</div>}
+        {ni}
+      </div>
+    );
+  }
   return (
     <div className="border-b border-sep pt-[22px] pb-[26px]">
       <h3 className="font-tight text-[16px] font-semibold">{title}</h3>
@@ -420,7 +460,8 @@ function BigCard({ title, sub, fig, label, rows = [], link, onLink, money, hidde
 }
 
 /** Overview (34): each card links to its page. */
-function Overview({ emp, m, hidden, onToggleHidden, line, failed, inactive, monthName, month, today, slips, methods, ytd, att, canPay, onPay, onGo, onSlip }) {
+function Overview({ emp, m, hidden, onToggleHidden, line, failed, inactive, monthName, month, today, slips, methods, ytd, att, canPay, onPay, onGo, onSlip,
+  payState = 'ok', records = 'ok', recordsError = null, onRetryRecords, payError = null, onRetryPay, online = true, onRetryAtt }) {
   const first = emp.name.split(' ')[0];
   const win = monthBounds(month);
   const upTo = today < win.to && today >= win.from ? today : win.to;
@@ -431,16 +472,25 @@ function Overview({ emp, m, hidden, onToggleHidden, line, failed, inactive, mont
   const unknown = inactive || failed;
   const pick = (v) => (inactive || failed ? '—' : line ? v : '…');
   const props = { hidden, onToggleHidden };
+  // Board C: a figure that needs the internet shows the calm state in place
+  // of its number (never "—", a zero or "has not been paid yet").
+  const miss = (st) => (unavailable(st) || st === 'getting' ? st : null);
+  const recordsNi = miss(records);
+  const payNi = inactive ? null : miss(payState);
+  // Attendance is read from the server too: offline it cannot come.
+  const attNi = att.error ? miss(readState({ error: att.error, online })) : !online && !att.loaded ? 'offline' : null;
   return (
     <div className="grid gap-x-12 gap-y-1 md:grid-cols-2">
       <BigCard {...props} money title="Most recent pay"
-        sub={latest ? [latest.r.processed_at ? `Paid ${dayWords(shopDay(latest.r.processed_at), { year: false })}` : null, methodLabel(methods[latest.r.id]) ? `by ${methodLabel(methods[latest.r.id])}` : null].filter(Boolean).join(' ') : 'No pay runs yet'}
+        ni={recordsNi && <NeedsInternetBlock state={recordsNi} text={WORDS.pay.lastPay} error={recordsError} onRetry={onRetryRecords} />}
+        sub={recordsNi ? 'Last pay run' : latest ? [latest.r.processed_at ? `Paid ${dayWords(shopDay(latest.r.processed_at), { year: false })}` : null, methodLabel(methods[latest.r.id]) ? `by ${methodLabel(methods[latest.r.id])}` : null].filter(Boolean).join(' ') : 'No pay runs yet'}
         fig={latestSlip ? m(latestSlip.netPay) : '—'}
         label={latest ? `Take-home pay, ${periodWords(latest.r.period)}` : `${first} has not been paid in a pay run yet`}
         rows={latestSlip ? [['Gross pay', m(latestSlip.grossEarnings)], ['Deductions', m(latestSlip.deductions)]] : []}
         link={latest ? 'View payslip' : null} onLink={() => latest && onSlip(latest.r, latest.item)} />
       <BigCard {...props} money title="Still to pay"
-        sub={inactive ? 'Inactive, not paid' : failed ? 'Pay figures not loaded' : `${monthName}, as on ${dayWords(upTo, { year: false })}`}
+        ni={payNi && <NeedsInternetBlock state={payNi} text={WORDS.pay.stillToPay} error={payError} onRetry={onRetryPay} />}
+        sub={payNi ? `${monthName}, as on ${dayWords(upTo, { year: false })}` : inactive ? 'Inactive, not paid' : failed ? 'Pay figures not loaded' : `${monthName}, as on ${dayWords(upTo, { year: false })}`}
         fig={pick(m(line?.netPay))}
         label={inactive ? `Mark active brings ${first} back into the next run` : `Owed to ${first} now`}
         rows={line && !unknown ? [
@@ -450,11 +500,13 @@ function Overview({ emp, m, hidden, onToggleHidden, line, failed, inactive, mont
         ] : []}
         link={canPay ? 'Pay now' : unknown ? null : `View ${monthName} pay`} onLink={() => (canPay ? onPay() : onGo('pay'))} />
       <BigCard {...props} money title="This year so far"
+        ni={recordsNi && <NeedsInternetBlock state={recordsNi} text={WORDS.pay.yearSoFar} error={recordsError} onRetry={onRetryRecords} />}
         sub={`FY ${ytd.fy.label} · April to ${dayWords(ytd.upTo, { year: false })}`}
         fig={m(ytd.ytd.net)} label="Net pay, year to date"
         rows={[['Gross pay', m(ytd.ytd.gross)], ['Deductions', m(ytd.ytd.deductionsTotal)]]}
         link="View salary statement" onLink={() => onGo('statement')} />
       <BigCard {...props} title="Attendance this month"
+        ni={attNi && <NeedsInternetBlock state={attNi} text={WORDS.pay.attendance} error={att.error} onRetry={onRetryAtt} />}
         sub={`${rangeWords(win.from, upTo, { year: false })}`}
         fig={att.error ? '—' : !att.loaded ? '…' : `${daysText(present)} ${present === 1 ? 'day' : 'days'}`}
         label={att.error ? 'Attendance not loaded' : 'Present'}

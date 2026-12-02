@@ -16,6 +16,7 @@ import { failedLabel } from '../lib/offline/syncLabels';
 import { Button } from './ui/button';
 import { ReadStatusPill } from './UpdatingState';
 import { localFirstEnabled } from '../lib/offline/mode.js';
+import { useRefillNote } from '../hooks/useNeedsInternet';
 
 function useRelativeTime(isoTs) {
   const [label, setLabel] = useState('');
@@ -47,6 +48,9 @@ export default function SyncStatus({ variant = 'pill' }) {
   const notSent = failedLabel(failedCount, failedBills);
   const relTime = useRelativeTime(lastSyncAt);
   const grace = useOfflineGrace();
+  // A "needs internet" figure just filled in again (board E): "Up to date ·
+  // cash balance updated" for about 3 s, then the usual dot.
+  const refill = useRefillNote();
 
   // Web redesign top bar: a dot and one word ("Synced" / "Offline"), the
   // same state, tooltip and manual sync as the pill below. Replaces the old
@@ -54,6 +58,18 @@ export default function SyncStatus({ variant = 'pill' }) {
   // Web (no outbox): the dot is the read status of what is on screen --
   // Updating / Up to date / Not up to date (lib/tableStore). Offline still
   // says Offline; desktop keeps its sync status below.
+  if (variant === 'bar' && refill && online && !pendingCount && !notSent && !syncing) {
+    return (
+      <div className="flex items-center gap-2">
+        <span role="status" data-testid="refill-note"
+          className="inline-flex items-center gap-[7px] whitespace-nowrap rounded-pill bg-good-soft py-[5px] pr-[11px] pl-[9px] text-[12.5px] font-medium text-good-text">
+          <span className="size-[7px] shrink-0 rounded-pill bg-good" aria-hidden="true" />
+          <b className="font-tight font-semibold">Up to date · {refill.text}</b>
+        </span>
+      </div>
+    );
+  }
+
   if (variant === 'bar' && online && !localFirstEnabled() && !pendingCount && !notSent) {
     return <div className="flex items-center gap-2"><ReadStatusPill /></div>;
   }
