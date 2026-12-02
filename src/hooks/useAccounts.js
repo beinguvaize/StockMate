@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase, restInsert, restUpdate } from '../lib/supabase';
-import { isElectron, queueFirst, upsertCachedRow, fetchWithCache } from '../lib/offline/hookAdapter';
+import { isElectron, queueFirst, upsertCachedRow, fetchWithCache, readFromServer } from '../lib/offline/hookAdapter';
+import { useOnReconnect } from './useNeedsInternet';
 import { generateRef } from '../lib/utils';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
@@ -76,49 +77,63 @@ export function useAccounts(tenantId) {
   const [txns, setTxns] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  // The ledger (account_transactions) is read apart from the accounts list,
+  // and only from the server (lib/needsInternet). Every balance is a sum over
+  // it, so a stale or missing copy gives a confident wrong figure: the screens
+  // that show a balance show "Needs internet" / "Did not load" instead
+  // (ledgerError), with the real reason. The ACCOUNTS list still comes from
+  // this computer's copy: the till builds its payment buttons from it, and a
+  // ledger that cannot be read must never take those away (it used to: one
+  // Promise.all, so a failed ledger read emptied the accounts too).
+  const [ledgerError, setLedgerError] = useState(null);
+  const [ledgerLoading, setLedgerLoading] = useState(true);
 
-  // Reads go through the offline cache on desktop.
-  //
-  // Writes here already queued offline, but the reads went straight to
-  // Supabase. With no network the queries returned nothing, both lists came
-  // back empty, and every balance derived from them read zero -- the desktop
-  // app showed "Cash Balance ₹0" while the money was sitting in the local
-  // cache the whole time. Cached-read, not cached-write, was the gap.
-  //
-  // fetchWithCache is a no-op on web, so the browser behaves exactly as before.
+  // finally, not a trailing call: a rejected fetch used to leave `loading`
+  // true forever, which is why the desktop app sat on "Loading accounts…"
+  // indefinitely instead of showing an empty state or an error.
   const fetchAll = useCallback(async () => {
-    if (!tenantId) { setLoading(false); return; }
+    if (!tenantId) { setLoading(false); setLedgerLoading(false); return; }
     setLoading(true);
-    // finally, not a trailing call: a rejected fetch used to leave `loading`
-    // true forever, which is why the desktop app sat on "Loading accounts…"
-    // indefinitely instead of showing an empty state or an error.
+    setLedgerLoading(true);
+    // Accounts: through the offline cache on desktop (fetchWithCache is a
+    // pass-through on web), so the till has its payment accounts offline.
+    const accP = fetchWithCache('accounts', () => fetchAllPages(() =>
+      supabase.from('accounts').select('*').is('deleted_at', null)
+        .eq('tenant_id', tenantId).order('created_at'), { label: 'accounts' }))
+      .then((accRes) => {
+        // Cached rows are whole-table, so re-apply what the query would have done.
+        setAccounts((accRes.data || []).filter(a => a.tenant_id === tenantId && !a.deleted_at));
+        setError(null);
+      }, (e) => {
+        console.error('accounts fetch failed:', e);
+        setError(e);
+      });
+    // The ledger: server only. Paged to the shared ceiling, which warns rather
+    // than truncating in silence -- the largest tenant already holds 1,670
+    // rows and the newest 1000 would be a confidently wrong balance. The real
+    // fix is a server-side aggregate, recorded in the plan as such.
+    const txP = readFromServer('account_transactions', () => fetchAllPages(() =>
+      supabase.from('account_transactions').select('*')
+        .eq('tenant_id', tenantId).order('date', { ascending: false }), { label: 'account_transactions' }))
+      .then((rows) => {
+        setTxns((rows || []).filter(t => t.tenant_id === tenantId));
+        setLedgerError(null);
+      }, (e) => {
+        // Kept, logged and shown (as the Details line), never swallowed.
+        console.error('[accounts] ledger read failed:', e);
+        setLedgerError(e);
+      });
     try {
-      const [accRes, txRes] = await Promise.all([
-        fetchWithCache('accounts', () => fetchAllPages(() =>
-          supabase.from('accounts').select('*').is('deleted_at', null)
-            .eq('tenant_id', tenantId).order('created_at'), { label: 'accounts' })),
-        // The ledger is the read most likely to be truncated and the one where
-        // truncation is least visible: every balance on the Accounts screen is a
-        // sum over these rows, so the newest 1000 produced a confidently wrong
-        // number rather than a short list. The largest tenant already holds 1,670.
-        // Paged to the shared ceiling, which warns rather than truncating in
-        // silence -- the real fix is a server-side aggregate, recorded in the
-        // plan as such, not a bigger download.
-        fetchWithCache('account_transactions', () => fetchAllPages(() =>
-          supabase.from('account_transactions').select('*')
-            .eq('tenant_id', tenantId).order('date', { ascending: false }), { label: 'account_transactions' })),
-      ]);
-      // Cached rows are whole-table, so re-apply what the query would have done.
-      setAccounts((accRes.data || []).filter(a => a.tenant_id === tenantId && !a.deleted_at));
-      setTxns((txRes.data || []).filter(t => t.tenant_id === tenantId));
-      setError(null);
-    } catch (e) {
-      console.error('accounts fetch failed:', e);
-      setError(e);
+      await Promise.all([accP, txP]);
     } finally {
       setLoading(false);
+      setLedgerLoading(false);
     }
   }, [tenantId]);
+
+  // The internet came back: a ledger that could not be read is read again,
+  // by itself (board E). Nothing happens when it was read fine.
+  useOnReconnect(() => { if (ledgerError) fetchAll(); });
 
   useEffect(() => { fetchAll(); }, [fetchAll]);
 
@@ -301,5 +316,5 @@ export function useAccounts(tenantId) {
     return { error: null };
   };
 
-  return { accounts, txns, balances, loading, error, refetch: fetchAll, createAccount, updateAccount, removeAccount, setDefaultAccount, addTxn, transfer, loanPayments, payEMI };
+  return { accounts, txns, balances, loading, error, ledgerError, ledgerLoading, refetch: fetchAll, createAccount, updateAccount, removeAccount, setDefaultAccount, addTxn, transfer, loanPayments, payEMI };
 }
