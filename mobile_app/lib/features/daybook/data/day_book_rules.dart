@@ -1,0 +1,54 @@
+// What a day's sales put in the drawer. Port of the web's rules
+// (src/lib/dayBook.js: saleReceiptsByMode, BANK_METHODS).
+//
+// A sale is dated when the BILL was raised. Money for it can arrive later:
+// before server 20270104 as a raise of the bill's paidAmount (posted to the
+// cash book as a "Collection on sale" row on the day it came), after it as a
+// client receipt (client_payments, its own row, on its own day). Counting the
+// bill's total on its own day as well counted that money twice, on two days.
+//
+// The cash book (account_transactions, ref_type SALE) has one row per money
+// event with its own date, and since 20270104 it holds a bill's own money
+// only. So, as on the web, the day's sale money is read from it. Receipts
+// keep coming from client_payments, as before.
+
+const dayBookBankMethods = ['BANK', 'UPI', 'TRANSFER', 'NEFT', 'RTGS', 'CARD', 'CHEQUE'];
+
+bool isBankMethod(String? m) =>
+    dayBookBankMethods.contains((m ?? '').toUpperCase());
+
+double _num(dynamic v) =>
+    v is num ? v.toDouble() : double.tryParse('${v ?? ''}') ?? 0;
+
+/// One cash-book row's signed amount: OUT on a sale is a reversal.
+double signedLedgerAmount(Map<String, dynamic> r) =>
+    (r['direction'] ?? 'IN').toString().toUpperCase() == 'OUT'
+        ? -_num(r['amount'])
+        : _num(r['amount']);
+
+/// Sale money that reached the drawer on the day, by where it landed. Pass
+/// only ref_type SALE rows. An unknown mode is left out of both.
+({double cash, double bank}) saleReceiptsByMode(List<Map<String, dynamic>> rows) {
+  var cash = 0.0, bank = 0.0;
+  for (final r in rows) {
+    final mode = (r['mode'] ?? 'CASH').toString().toUpperCase();
+    final v = signedLedgerAmount(r);
+    if (mode == 'CASH') {
+      cash += v;
+    } else if (isBankMethod(mode)) {
+      bank += v;
+    }
+  }
+  return (cash: cash, bank: bank);
+}
+
+/// When the cash book could not be read (offline): what a non-credit bill
+/// put in the drawer, from the bill alone. The old rule (its whole total),
+/// less whatever receipts put on it, which the receipts' own day counts.
+double offlineSaleTakings(Map<String, dynamic> s) {
+  final total = _num(s['totalAmount']);
+  final receipt = _num(s['receipt_paid']);
+  if (receipt <= 0) return total;
+  final own = _num(s['paidAmount']) - receipt;
+  return own <= 0 ? 0 : (own > total ? total : own);
+}

@@ -15,6 +15,10 @@ class Sale {
   /// Actual cash handed over. May exceed the bill (change given, or the
   /// excess applied to older dues); paidAmount is capped at the bill.
   final double? amountReceived;
+  /// The part of [paidAmount] that client receipts put on this bill (server
+  /// 20270104, sales.receipt_paid). That money is posted, and shown, by its
+  /// receipt; the rest of paidAmount is the bill's own. 0 on an older server.
+  final double receiptPaid;
   final String? date;
   final String? status;
   final DateTime? createdAt;
@@ -38,6 +42,7 @@ class Sale {
     this.totalAmount,
     this.paidAmount,
     this.amountReceived,
+    this.receiptPaid = 0,
     this.date,
     this.status,
     this.createdAt,
@@ -71,6 +76,7 @@ class Sale {
       totalAmount: (json['totalAmount'] as num?)?.toDouble(),
       paidAmount: (json['paidAmount'] as num?)?.toDouble(),
       amountReceived: (json['amount_received'] as num?)?.toDouble(),
+      receiptPaid: (json['receipt_paid'] as num?)?.toDouble() ?? 0,
       date: json['date'] as String?,
       status: json['status'] as String?,
       // The time shown for a sale: when it was billed (sold_at) if the phone
