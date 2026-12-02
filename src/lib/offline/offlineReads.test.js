@@ -106,14 +106,13 @@ describe('offline reads', () => {
 });
 
 describe('offline cache covers what the app reads', () => {
-  it('caches the tables the money screens depend on', () => {
-    const engine = readFileSync(
-      join(process.cwd(), 'src', 'lib', 'offline', 'syncEngine.js'), 'utf8');
+  it('caches the tables the money screens depend on', async () => {
+    // SYNCED_TABLES is derived from tiers.js now, so ask it rather than grep.
+    const { SYNCED_TABLES } = await import('./syncEngine.js');
     for (const t of ['accounts', 'account_transactions', 'sales', 'purchases',
                      'expenses', 'clients', 'suppliers', 'products',
                      'client_payments', 'supplier_payments']) {
-      expect(engine, `${t} is read by a money screen but never cached`)
-        .toMatch(new RegExp(`'${t}'`));
+      expect(SYNCED_TABLES, `${t} is read by a money screen but never cached`).toContain(t);
     }
   });
 });

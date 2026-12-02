@@ -23,6 +23,7 @@ import { enqueueAll, allOps, LocalWriteError, isLocalWriteError } from './outbox
 import { localFirstEnabled, outboxEnabled, isElectron as detectElectron } from './mode.js';
 import { isTransportFailure } from '../writeOutcome.js';
 import { readStore } from '../readStore.js';
+import { neverStored } from './tiers.js';
 
 /**
  * Cache-first read. Returns the cached snapshot SYNCHRONOUSLY from IDB so
@@ -81,6 +82,9 @@ export async function readCacheThenRevalidate(table, queryFn, onRefresh, opts = 
       }
     }
   }
+
+  // Online-only table (tiers.js): no local copy to show. Server, or the error.
+  if (neverStored(table)) return readOnlineOnly(table, queryFn).then((r) => r.data);
 
   // Desktop: cache wins. Background revalidate.
   const cached = await getRecords(table);
@@ -178,6 +182,24 @@ const withTimeout = (promise, ms, label = 'request') =>
     ),
   ]);
 
+/** Ceiling on an online-only read on desktop, so an unreachable server cannot hang a screen. */
+const ONLINE_ONLY_TIMEOUT_MS = 15000;
+
+/**
+ * An online-only table on a local-first install (tiers.js neverStored): read
+ * from the server and never stored. A failure THROWS, exactly as the web path
+ * does, so the screen's own "could not load" shows instead of an empty list
+ * that reads as real. There is no local copy to fall back on.
+ */
+async function readOnlineOnly(table, queryFn) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('No internet connection. This needs the internet; it is not kept on this computer.');
+  }
+  const res = await withTimeout(queryFn(), ONLINE_ONLY_TIMEOUT_MS, `${table} fetch`);
+  if (res?.error) throw res.error;
+  return { data: Array.isArray(res?.data) ? res.data : [], fromCache: false, error: null };
+}
+
 export async function fetchWithCache(table, queryFn) {
   // Server-first → pass through, no caching. Keeps those hooks 1:1 with
   // previous behaviour so nothing on the cashier surface changes.
@@ -186,6 +208,8 @@ export async function fetchWithCache(table, queryFn) {
     if (res?.error) throw res.error;
     return { data: Array.isArray(res?.data) ? res.data : [], fromCache: false, error: null };
   }
+
+  if (neverStored(table)) return readOnlineOnly(table, queryFn);
 
   // Offline short-circuit: skip the network probe entirely when the OS
   // says we're offline. Saves the 3s timeout + avoids spinner thrash.

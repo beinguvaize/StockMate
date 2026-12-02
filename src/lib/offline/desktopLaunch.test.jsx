@@ -24,6 +24,10 @@ import { fakePostgrest } from '../fakePostgrest.testutil.js';
  *                  1970 (two passes; empty tables keep no watermark) -> 0.
  *   later launch   97 requests -> 61: two delta passes, one per sync call
  *                  (72 reads) -> one (36), run once the shop is signed in.
+ *
+ * Then the online-only tables left the sync (tiers.js neverStored): 36 synced
+ * tables -> 29. First launch 62 -> 55, later launch 61 -> 54, a periodic
+ * cycle 36 -> 29 requests. Every delta read now also carries the shop.
  */
 
 const T = 'shop-a';
@@ -136,6 +140,7 @@ describe('a desktop launch, counted', () => {
     expect(bulk.errors).toEqual([]);
     expect(reqs.filter(isDeltaFrom1970)).toHaveLength(0);   // was 36
     expect(reqs.filter(isDelta)).toHaveLength(0);
+    expect(reqs).toHaveLength(55);                             // was 62
     // bulkSync: each synced table once (every one is under a page here).
     expect(reqs.filter(isBulk)).toHaveLength(eng.SYNCED_TABLES.length);
     // A table the Dashboard reads comes down twice (the download and the
@@ -151,6 +156,9 @@ describe('a desktop launch, counted', () => {
     console.log(`[desktop] later launch: ${reqs.length} requests, ${deltas.length} delta reads`);
     expect(reqs.filter(isBulk)).toHaveLength(0);
     expect(deltas).toHaveLength(eng.SYNCED_TABLES.length);   // was 2 x 36
+    expect(eng.SYNCED_TABLES).toHaveLength(29);                // was 36: online-only tables left
+    expect(reqs).toHaveLength(54);                             // was 61
+    expect(deltas.every((r) => has(r, 'tenant_id', (v) => v === `eq.${T}`))).toBe(true);
     expect(deltas.every((r) => r.bytes <= 2)).toBe(true);     // nothing new on the server
     // The screen still reads its own tables: that read is its reconcile.
     expect(rowReads('products')).toBe(1);
