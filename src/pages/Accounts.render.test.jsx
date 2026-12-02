@@ -28,6 +28,8 @@ const hook = (over = {}) => ({
   loanPayments: {}, payEMI() {}, ...over,
 });
 const html = () => renderToStaticMarkup(<Accounts />);
+const { offlineError, timeoutError } = await import('../lib/needsInternet');
+const plain = (h) => h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 
 describe('Cash and Bank page', () => {
   beforeEach(() => { state.hook = hook(); });
@@ -59,5 +61,58 @@ describe('Cash and Bank page', () => {
     expect(out).toContain('Could not load accounts');
     expect(out).toContain('Failed to fetch');
     expect(out).toContain('Try again');
+  });
+
+  // Approved offline-message boards A, D and E.
+  it('offline: the content area says it needs the internet, no total, no cards, no zero (board A)', () => {
+    state.hook = hook({ ledgerError: offlineError() });
+    const out = html();
+    const t = plain(out);
+    expect(t).toContain('Connect to the internet to see your accounts');
+    expect(t).toContain('Waiting for internet');
+    expect(t).toContain('Sales, stock and bills still work without internet.');
+    expect(t).not.toContain('Total balance');
+    expect(t).not.toContain('Cash in hand');
+    expect(t).not.toContain('₹');
+    expect(t).not.toContain('Try again');
+    // Transfer is held (it starts from the balances); Add account still works.
+    expect(out).toContain('data-testid="held-action"');
+    expect(out).toContain('Needs internet: a transfer starts from the balances');
+    expect(t).toContain('Add account');
+  });
+
+  it('online but the read timed out: Accounts did not load, Try again, the reason (board D)', () => {
+    state.hook = hook({ ledgerError: timeoutError() });
+    const out = html();
+    const t = plain(out);
+    expect(t).toContain('Accounts did not load');
+    expect(t).toContain('took too long to answer. Nothing was changed.');
+    expect(t).toContain('Try again');
+    expect(t).toContain('Details: no answer after 15 seconds');
+    expect(t).not.toContain('Total balance');
+    expect(t).not.toContain('₹');
+    // Not held: the internet is on.
+    expect(out).not.toContain('data-testid="held-action"');
+  });
+
+  it('a read refused by the server shows its own words', () => {
+    state.hook = hook({ ledgerError: { message: 'permission denied for table account_transactions' } });
+    expect(plain(html())).toContain('Details: permission denied for table account_transactions');
+  });
+
+  it('internet back: "Getting the latest" while it reads, then the cards in place (board E)', () => {
+    state.hook = hook({ ledgerError: offlineError(), ledgerLoading: true, loading: true });
+    const t = plain(html());
+    expect(t).toContain('Getting the latest');
+    expect(t).not.toContain('₹');
+    state.hook = hook();
+    expect(plain(html())).toContain('₹1,26,380.00');
+  });
+
+  it('the accounts list failing as well while offline is still "needs internet", not a fault', () => {
+    state.hook = hook({ accounts: [], balances: {}, error: new TypeError('Failed to fetch'), ledgerError: offlineError() });
+    const t = plain(html());
+    expect(t).toContain('Connect to the internet to see your accounts');
+    expect(t).not.toContain('Could not load accounts');
   });
 });

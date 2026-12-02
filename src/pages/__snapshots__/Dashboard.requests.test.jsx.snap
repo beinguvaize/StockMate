@@ -24,10 +24,10 @@ exports[`Dashboard on open > shows exactly these figures, from these requests > 
   "POST rpc/get_account_balances",
   "POST rpc/get_supplier_owed",
   "POST /functions/v1/payroll-run",
-  "GET movement_log?deleted_at=is.null&limit=200&order=date.desc&tenant_id=eq.shop-a",
+  "GET routes?order=date.desc&tenant_id=eq.shop-a",
   "GET expenses?deleted_at=is.null&limit=10&order=date.desc&tenant_id=eq.shop-a",
   "GET sales?date=gte.2026-11-29&date=lte.2026-11-29&deleted_at=is.null&limit=251&tenant_id=eq.shop-a",
-  "GET routes?order=date.desc&tenant_id=eq.shop-a",
+  "GET movement_log?deleted_at=is.null&limit=200&order=date.desc&tenant_id=eq.shop-a",
 ]
 `;
 
@@ -55,10 +55,10 @@ exports[`Dashboard, then Inventory, then back to the tab > asks the server less 
       "POST rpc/get_account_balances",
       "POST rpc/get_supplier_owed",
       "POST /functions/v1/payroll-run",
-      "GET movement_log?deleted_at=is.null&limit=200&order=date.desc&tenant_id=eq.shop-a",
+      "GET routes?order=date.desc&tenant_id=eq.shop-a",
       "GET expenses?deleted_at=is.null&limit=10&order=date.desc&tenant_id=eq.shop-a",
       "GET sales?date=gte.2026-11-29&date=lte.2026-11-29&deleted_at=is.null&limit=251&tenant_id=eq.shop-a",
-      "GET routes?order=date.desc&tenant_id=eq.shop-a",
+      "GET movement_log?deleted_at=is.null&limit=200&order=date.desc&tenant_id=eq.shop-a",
     ],
     "inventory": [
       "GET product_batches?limit=1000&offset=0&order=received_date.desc,id.asc&tenant_id=eq.shop-a",
@@ -99,10 +99,10 @@ exports[`Dashboard, then Inventory, then back to the tab > asks the server less 
       "POST rpc/get_account_balances",
       "POST rpc/get_supplier_owed",
       "POST /functions/v1/payroll-run",
-      "GET movement_log?deleted_at=is.null&limit=200&order=date.desc&tenant_id=eq.shop-a",
+      "GET routes?order=date.desc&tenant_id=eq.shop-a",
       "GET expenses?deleted_at=is.null&limit=10&order=date.desc&tenant_id=eq.shop-a",
       "GET sales?date=gte.2026-11-29&date=lte.2026-11-29&deleted_at=is.null&limit=251&tenant_id=eq.shop-a",
-      "GET routes?order=date.desc&tenant_id=eq.shop-a",
+      "GET movement_log?deleted_at=is.null&limit=200&order=date.desc&tenant_id=eq.shop-a",
     ],
     "inventory": [
       "GET product_categories?deleted_at=is.null&limit=1000&offset=0&order=name.asc&tenant_id=eq.shop-a",

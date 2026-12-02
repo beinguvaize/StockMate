@@ -11,7 +11,7 @@
 import { supabase, restRpc, restInsert, restUpdate } from '../supabase.js';
 import { allOps, removeOp, bumpAttempts, getActiveOwner, activeShopId, opBelongsTo } from './outbox.js';
 import { putRecords, getMeta, setMeta, pruneCache } from './cache.js';
-import { DEVICE_TABLES } from './tiers.js';
+import { DEVICE_TABLES, NO_DELTA } from './tiers.js';
 
 // Hard ceiling per network call during sync. supabase-js's auth queue can
 // deadlock on a stuck token refresh and hang a .from()/.rpc() call forever —
@@ -29,13 +29,17 @@ const withTimeout = (promise, ms = SYNC_CALL_TIMEOUT_MS, label = 'sync call') =>
 // ─── Config ──────────────────────────────────────────────────────────────────
 
 /**
- * What the delta pull and bulkSync download and store: tiers.js DEVICE_TABLES,
- * the single source of truth. Online-only tables are not here (except the
- * three tiers.js still holds back, with its reasons). Every one carries
- * tenant_id; every one but account_transactions carries updated_at, which
- * pullOne filters on.
+ * What bulkSync downloads and stores: tiers.js DEVICE_TABLES, the single
+ * source of truth. Online-only tables are not here (except the one tiers.js
+ * still holds back, with its reason). Every one carries tenant_id.
  */
 export const SYNCED_TABLES = DEVICE_TABLES;
+
+/**
+ * What the delta pull asks for: the synced tables that carry updated_at,
+ * which pullOne filters on. tiers.js NO_DELTA says which do not, and why.
+ */
+export const DELTA_TABLES = SYNCED_TABLES.filter((t) => !NO_DELTA.includes(t));
 
 // Default off. UI toggles auto-sync via startSync({ intervalMs }).
 const DEFAULT_AUTO_INTERVAL_MS = 10 * 60 * 1000; // 10 minutes
@@ -278,8 +282,8 @@ export async function pullDeltas() {
     return { ran: false, ok: true, failed: [], owner: null };
   }
   const failed = [];
-  for (let i = 0; i < SYNCED_TABLES.length; i += PULL_BATCH) {
-    const batch = SYNCED_TABLES.slice(i, i + PULL_BATCH);
+  for (let i = 0; i < DELTA_TABLES.length; i += PULL_BATCH) {
+    const batch = DELTA_TABLES.slice(i, i + PULL_BATCH);
     const results = await Promise.allSettled(batch.map((t) => pullOne(t, shop)));
     results.forEach((r, k) => { if (r.status !== 'fulfilled' || r.value !== true) failed.push(batch[k]); });
   }

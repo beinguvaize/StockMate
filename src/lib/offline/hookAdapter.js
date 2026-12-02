@@ -24,6 +24,7 @@ import { localFirstEnabled, outboxEnabled, isElectron as detectElectron } from '
 import { isTransportFailure } from '../writeOutcome.js';
 import { readStore } from '../readStore.js';
 import { neverStored } from './tiers.js';
+import { ONLINE_READ_TIMEOUT_MS, offlineError, timeoutError } from '../needsInternet.js';
 
 /**
  * Cache-first read. Returns the cached snapshot SYNCHRONOUSLY from IDB so
@@ -182,22 +183,56 @@ const withTimeout = (promise, ms, label = 'request') =>
     ),
   ]);
 
-/** Ceiling on an online-only read on desktop, so an unreachable server cannot hang a screen. */
-const ONLINE_ONLY_TIMEOUT_MS = 15000;
-
 /**
  * An online-only table on a local-first install (tiers.js neverStored): read
  * from the server and never stored. A failure THROWS, exactly as the web path
  * does, so the screen's own "could not load" shows instead of an empty list
  * that reads as real. There is no local copy to fall back on.
+ *
+ * The error says which kind of miss it was, for the "needs internet" state
+ * (lib/needsInternet): `offline` when there is no connection, `timeout` after
+ * 15 s with no answer, otherwise the server's own error, untouched.
  */
 async function readOnlineOnly(table, queryFn) {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    throw new Error('No internet connection. This needs the internet; it is not kept on this computer.');
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) throw offlineError();
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      console.warn(`[hookAdapter] ${table}: no answer after ${ONLINE_READ_TIMEOUT_MS} ms`);
+      reject(timeoutError());
+    }, ONLINE_READ_TIMEOUT_MS);
+  });
+  try {
+    const res = await Promise.race([queryFn(), late]);
+    if (res?.error) throw res.error;
+    return { data: Array.isArray(res?.data) ? res.data : [], fromCache: false, error: null };
+  } finally {
+    clearTimeout(timer);
   }
-  const res = await withTimeout(queryFn(), ONLINE_ONLY_TIMEOUT_MS, `${table} fetch`);
-  if (res?.error) throw res.error;
-  return { data: Array.isArray(res?.data) ? res.data : [], fromCache: false, error: null };
+}
+
+/**
+ * A figure that is only right with the internet (Accounts, the Dashboard's
+ * cash balance and stock turnover, an employee's pay): read from the server,
+ * every install, web and desktop. THROWS on any miss -- no internet, no
+ * answer in 15 s, or the server refused -- so the screen shows "Needs
+ * internet" or "Did not load" with the reason, never a figure from a copy.
+ *
+ * On a desktop install that still keeps this table (tiers.js
+ * ONLINE_ONLY_STILL_STORED) the fresh rows are also written to the copy,
+ * which another screen reads offline (the Day Book reads the ledger). A
+ * failed copy write is logged; the figure on screen is already right.
+ *
+ * @returns {Promise<Array>} the rows
+ */
+export async function readFromServer(table, queryFn) {
+  const { data } = await readOnlineOnly(table, queryFn);
+  if (localFirstEnabled() && !neverStored(table) && data.length) {
+    try { await putRecords(table, data); } catch (err) {
+      console.warn(`[hookAdapter] ${table}: could not keep the fresh rows on this computer:`, err?.message || err);
+    }
+  }
+  return data;
 }
 
 export async function fetchWithCache(table, queryFn) {

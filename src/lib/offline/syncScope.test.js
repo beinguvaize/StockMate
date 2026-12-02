@@ -71,12 +71,22 @@ describe('the sync list comes from tiers.js', () => {
     expect(eng.SYNCED_TABLES.every((t) => tiers.tierOf(t) !== null)).toBe(true);
   });
 
-  it('removes the online-only tables nothing reads offline, keeps the three a screen still needs', () => {
+  it('removes the online-only tables whose screens say "needs internet", keeps the one the Day Book still needs', () => {
     expect(NEVER().sort()).toEqual([
-      'attendance', 'bom', 'bom_components', 'gl_journals', 'gl_lines',
+      'attendance', 'bom', 'bom_components', 'gl_journals', 'gl_lines', 'movement_log', 'payroll',
       'production_costs', 'production_order_materials', 'production_orders', 'sale_batch_consumption',
     ]);
-    for (const t of ['account_transactions', 'movement_log', 'payroll']) expect(eng.SYNCED_TABLES).toContain(t);
+    expect(tiers.ONLINE_ONLY_STILL_STORED).toEqual(['account_transactions']);
+    expect(eng.SYNCED_TABLES).toContain('account_transactions');
+    for (const t of ['movement_log', 'payroll']) expect(eng.SYNCED_TABLES).not.toContain(t);
+    // 29 before the "needs internet" change: movement_log and payroll left.
+    expect(eng.SYNCED_TABLES).toHaveLength(27);
+  });
+
+  it('the delta pull skips the ledger, which has no updated_at to ask by', () => {
+    expect(tiers.NO_DELTA).toEqual(['account_transactions']);
+    expect(eng.DELTA_TABLES).toEqual(eng.SYNCED_TABLES.filter((t) => t !== 'account_transactions'));
+    expect(eng.DELTA_TABLES).toHaveLength(26);
   });
 });
 
@@ -87,8 +97,13 @@ describe('delta pull: one shop', () => {
     const res = await eng.pullDeltas();
     expect(res.ran).toBe(true);
     const deltas = pg.requests.filter((r) => has(r, 'updated_at', (v) => v.startsWith('gt.')));
-    expect(deltas).toHaveLength(eng.SYNCED_TABLES.length);
+    expect(deltas).toHaveLength(eng.DELTA_TABLES.length);
     expect(deltas.every((r) => has(r, 'tenant_id', (v) => v === `eq.${A}`))).toBe(true);
+    // The ledger is not asked by updated_at (it has none), and that no longer
+    // makes every pull a failed one.
+    expect(pg.requests.filter((r) => r.table === 'account_transactions')).toEqual([]);
+    expect(res.ok).toBe(true);
+    expect(res.failed).toEqual([]);
   });
 
   it('never stores, nor reads back, a row of another shop the server returns anyway', async () => {
@@ -212,15 +227,63 @@ describe('online-only tables', () => {
       navigator.onLine = true;
     }
     // A table still stored keeps the old offline behaviour: the local copy.
-    await cache.putRecords('movement_log', [row('M1', A)]);
+    await cache.putRecords('account_transactions', [row('M1', A)]);
     navigator.onLine = false;
     try {
-      const off = await hook.fetchWithCache('movement_log', q);
+      const off = await hook.fetchWithCache('account_transactions', q);
       expect(off.fromCache).toBe(true);
       expect(off.data.map((r) => r.id)).toEqual(['M1']);
     } finally {
       navigator.onLine = true;
     }
+  });
+});
+
+describe('a figure that needs the internet (readFromServer)', () => {
+  it('reads the server; never stores an online-only table; refreshes the copy of one still stored', async () => {
+    pg.db.movement_log = [row('M1', A)];
+    pg.db.account_transactions = [row('AT1', A)];
+    outbox.setActiveOwner(A);
+    const { supabase } = await import('../supabase.js');
+    const q = (t) => () => supabase.from(t).select('*').eq('tenant_id', A);
+    expect((await hook.readFromServer('movement_log', q('movement_log'))).map((r) => r.id)).toEqual(['M1']);
+    expect(await cache.getRecords('movement_log')).toEqual([]);
+    expect((await hook.readFromServer('account_transactions', q('account_transactions'))).map((r) => r.id)).toEqual(['AT1']);
+    expect((await cache.getRecords('account_transactions')).map((r) => r.id)).toEqual(['AT1']);
+  });
+
+  it('offline: throws "offline" without asking, and never hands back the stored copy', async () => {
+    await cache.putRecords('account_transactions', [row('AT-OLD', A)]);
+    outbox.setActiveOwner(A);
+    const { supabase } = await import('../supabase.js');
+    pg.reset();
+    navigator.onLine = false;
+    try {
+      const err = await hook.readFromServer('account_transactions', () => supabase.from('account_transactions').select('*')).catch((e) => e);
+      expect(err.offline).toBe(true);
+      expect(err.message).toMatch(/internet/i);
+      expect(pg.requests).toEqual([]);
+    } finally {
+      navigator.onLine = true;
+    }
+  });
+
+  it('no answer in 15 seconds: a timeout error whose reason is the drawn one', async () => {
+    vi.useFakeTimers();
+    try {
+      const p = hook.readFromServer('payroll', () => new Promise(() => {})).catch((e) => e);
+      await vi.advanceTimersByTimeAsync(15000);
+      const err = await p;
+      expect(err.timeout).toBe(true);
+      expect(err.message).toBe('no answer after 15 seconds');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a refusal is the server\'s own error, untouched', async () => {
+    const err = await hook.readFromServer('payroll', async () => ({ data: null, error: { message: 'permission denied for table payroll', code: '42501' } })).catch((e) => e);
+    expect(err).toEqual({ message: 'permission denied for table payroll', code: '42501' });
   });
 });
 
@@ -287,6 +350,48 @@ describe('the one-time tidy of the local copy', () => {
   it('runs once per shop', async () => {
     outbox.setActiveOwner(A);
     expect((await cache.pruneCache(A)).ran).toBe(true);
+    expect((await cache.pruneCache(A)).ran).toBe(false);
+    expect(await cache.getMeta('cacheTidyVersion')).toBe(cache.CACHE_TIDY_VERSION);
+  });
+
+  it('runs again on an install that already tidied once, and removes the pay runs and movement log it holds', async () => {
+    // What v1.6.28 left: tidied for this shop (no version recorded then), and
+    // still holding the three tables it kept back, with their watermarks.
+    const { getDb } = await import('./db.js');
+    const db = await getDb();
+    await db.put('records', { _key: 'movement_log:M1', table: 'movement_log', id: 'M1', data: row('M1', A) });
+    await db.put('records', { _key: 'payroll:P1', table: 'payroll', id: 'P1', data: row('P1', A) });
+    await db.put('records', { _key: 'account_transactions:AT1', table: 'account_transactions', id: 'AT1', data: row('AT1', A) });
+    await db.put('records', { _key: 'expenses:E-A', table: 'expenses', id: 'E-A', data: row('E-A', A) });
+    await cache.setMeta('lastSync:movement_log', ts(3));
+    await cache.setMeta('lastSync:payroll', ts(3));
+    await cache.setMeta('lastSync:expenses', ts(3));
+    await cache.setMeta('cacheScopedTo', A);
+    expect(await cache.getMeta('cacheTidyVersion')).toBeUndefined();
+
+    // Queued work, including a pay-run row: the outbox is never opened.
+    outbox.setActiveOwner(A);
+    await outbox.enqueue({ table: 'payroll', type: 'insert', payload: { id: 'Q-P', tenant_id: A } });
+    await outbox.enqueue({ table: 'account_transactions', type: 'insert', payload: { id: 'Q-AT', tenant_id: A } });
+    const before = await outbox.allOps();
+
+    await cache.setMeta('bulkSyncCompletedAt', NOW.toISOString());
+    await eng.pullDeltas();
+
+    expect(await db.get('records', 'movement_log:M1')).toBeUndefined();
+    expect(await db.get('records', 'payroll:P1')).toBeUndefined();
+    expect(await cache.getMeta('lastSync:movement_log')).toBeUndefined();
+    expect(await cache.getMeta('lastSync:payroll')).toBeUndefined();
+    // What still belongs on this computer stays: the ledger (the Day Book
+    // reads it offline) and everything else.
+    expect(await db.get('records', 'account_transactions:AT1')).toBeDefined();
+    expect((await cache.getRecords('account_transactions')).map((r) => r.id)).toEqual(['AT1']);
+    expect(await db.get('records', 'expenses:E-A')).toBeDefined();
+    expect(await cache.getMeta('lastSync:expenses')).toBe(ts(3));
+    expect(await outbox.allOps()).toEqual(before);
+    expect(await cache.getMeta('cacheTidyVersion')).toBe(2);
+    expect(await cache.getMeta('cacheScopedTo')).toBe(A);
+    // And once is enough.
     expect((await cache.pruneCache(A)).ran).toBe(false);
   });
 });

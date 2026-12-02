@@ -159,9 +159,21 @@ export async function clearAll() {
 }
 
 /**
- * One-time tidy of the local copy, once per shop on this computer: remove the
- * rows of any other shop (the delta pull used to store them) and every row of
- * an online-only table (tiers.js neverStored), with that table's watermark.
+ * Which tidy this computer has had. Bump it whenever a table becomes
+ * online-only (leaves tiers.js ONLINE_ONLY_STILL_STORED): the tidy is keyed
+ * per shop, so without a new number an install that already tidied for this
+ * shop would never run it again and would keep the rows it holds.
+ *
+ *   1  v1.6.28: seven online-only tables, and other shops' rows.
+ *   2  movement_log and payroll ("needs internet").
+ */
+export const CACHE_TIDY_VERSION = 2;
+
+/**
+ * One-time tidy of the local copy, once per shop and tidy version on this
+ * computer: remove the rows of any other shop (the delta pull used to store
+ * them) and every row of an online-only table (tiers.js neverStored), with
+ * that table's watermark.
  *
  * The CACHE only. The outbox is never opened here: queued work of any shop
  * stays exactly as it is. Throws on failure and records nothing, so the
@@ -174,8 +186,12 @@ export async function pruneCache(shopId) {
   const db = await getDb();
   if (!db) throw new Error('local database unavailable');
   const doneKey = 'cacheScopedTo';
+  const versionKey = 'cacheTidyVersion';
   const done = await db.get('meta', doneKey);
-  if (done?.value === shopId) return { ran: false, removed: 0 };
+  // An install that tidied before versions existed has cacheScopedTo and no
+  // version: that was tidy 1, so it runs again for 2.
+  const version = Number((await db.get('meta', versionKey))?.value) || (done ? 1 : 0);
+  if (done?.value === shopId && version >= CACHE_TIDY_VERSION) return { ran: false, removed: 0 };
 
   const foreign = (row) => row && row.tenant_id != null && row.tenant_id !== shopId;
   const own = INDEXED_STORES.filter((t) => db.objectStoreNames.contains(t));
@@ -203,6 +219,7 @@ export async function pruneCache(shopId) {
     m = await m.continue();
   }
   await meta.put({ key: doneKey, value: shopId });
+  await meta.put({ key: versionKey, value: CACHE_TIDY_VERSION });
   await tx.done;
   return { ran: true, removed };
 }

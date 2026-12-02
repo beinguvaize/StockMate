@@ -17,6 +17,7 @@ vi.mock('../hooks/usePayroll', () => ({ usePayroll: () => state.payroll }));
 vi.mock('../hooks/usePeople', () => ({ usePeople: () => ({ users: [] }) }));
 vi.mock('../hooks/useAccounts', () => ({ useAccounts: () => ({ accounts: [] }), accountForMethod: () => '' }));
 vi.mock('../hooks/usePayRunPreview', () => ({ usePayRunPreview: () => state.preview }));
+vi.mock('../context/OfflineContext', () => ({ useOffline: () => ({ online: state.online !== false }) }));
 vi.mock('../hooks/usePayrollAttendance', () => ({
   usePayrollAttendance: () => ({ attendance: {}, pending: {}, pendingCount: 0, problem: null, saving: false, loading: false, applyNote: null, reload() {}, save() {}, discard() {} }),
 }));
@@ -35,11 +36,13 @@ const payroll = (over = {}) => ({
   addEmployee() {}, updateEmployee() {}, deleteEmployee() {}, processPayroll() {}, deletePayrollRecord() {},
   loadAttendance() {}, saveAttendanceBatch() {}, ...over,
 });
+const { offlineError, timeoutError } = await import('../lib/needsInternet');
+const plain = (h) => h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 const html = (path, el, route = '/payroll') => renderToStaticMarkup(
   <MemoryRouter initialEntries={[path]}><Routes><Route path={route} element={el} /></Routes></MemoryRouter>);
 
 describe('Payroll page', () => {
-  beforeEach(() => { state.payroll = payroll(); state.preview = { data: { period: '2026-11', run, alreadyPaidRuns: [], mustConfirm: false }, loading: false, error: null, reload() {} }; });
+  beforeEach(() => { state.online = true; state.payroll = payroll(); state.preview = { data: { period: '2026-11', run, alreadyPaidRuns: [], mustConfirm: false }, loading: false, error: null, reload() {} }; });
 
   it('shows the staff list with server figures, and inactive staff as not paid', () => {
     const out = html('/payroll?from=2026-11-01&to=2026-11-30', <Payroll />);
@@ -66,7 +69,7 @@ describe('Payroll page', () => {
 });
 
 describe('Employee profile', () => {
-  beforeEach(() => { state.payroll = payroll(); state.preview = { data: { period: '2026-11', run, alreadyPaidRuns: [], mustConfirm: false }, loading: false, error: null, reload() {} }; });
+  beforeEach(() => { state.online = true; state.payroll = payroll(); state.preview = { data: { period: '2026-11', run, alreadyPaidRuns: [], mustConfirm: false }, loading: false, error: null, reload() {} }; });
   const route = '/payroll/employee/:employeeId';
 
   it('renders the overview from the server line', () => {
@@ -132,5 +135,86 @@ describe('Employee profile', () => {
   it('shows no pay figures for an inactive employee', () => {
     const out = html('/payroll/employee/b?month=2026-11', <EmployeeProfile />, route);
     expect(out).toContain('Inactive, not paid');
+  });
+});
+
+// Approved offline-message board C, and pay history on the Payroll page.
+describe('pay needs the internet', () => {
+  beforeEach(() => { state.online = true; state.payroll = payroll(); state.preview = { data: { period: '2026-11', run, alreadyPaidRuns: [], mustConfirm: false }, loading: false, error: null, reload() {} }; });
+  const route = '/payroll/employee/:employeeId';
+  const offline = () => {
+    state.online = false;
+    state.payroll = payroll({ recordsError: offlineError(), recordsLoading: false });
+    state.preview = { data: null, loading: false, error: offlineError(), reload() {} };
+  };
+
+  it('profile offline: the four figures say "Needs internet", calmly, with no figure, "—" or red bar', () => {
+    offline();
+    const out = html('/payroll/employee/a?month=2026-11', <EmployeeProfile />, route);
+    const t = plain(out);
+    expect((out.match(/data-testid="ni-block"/g) || []).length).toBe(4);
+    for (const line of [
+      'Connect to the internet to see the last payment.',
+      'Connect to the internet to see what is owed.',
+      'Connect to the internet to see pay for this year.',
+      'Connect to the internet to see days present.',
+    ]) expect(t).toContain(line);
+    expect(t).toContain('Last pay run');
+    expect(t).not.toContain('has not been paid in a pay run yet');
+    expect(t).not.toContain('Pay figures not loaded');
+    expect(t).not.toContain('could not be loaded');   // the red bar with the raw message
+    expect(t).not.toContain('No pay runs yet');
+    const cards = t.slice(t.indexOf('Most recent pay'));
+    expect(cards).not.toMatch(/₹\s?\d/);
+    // Name, pay rate and details still show.
+    expect(t).toContain('Staff A');
+    expect(t).toContain('₹15,000');
+  });
+
+  it('profile offline: Pay now and Print statement are held; Mark attendance stays', () => {
+    offline();
+    const out = html('/payroll/employee/a?month=2026-11', <EmployeeProfile />, route);
+    expect((out.match(/data-testid="held-action"/g) || []).length).toBe(2);
+    expect(out).toContain('Needs internet: this starts from pay figures that are not on this computer');
+    expect(plain(out)).toContain('Mark attendance');
+    expect(plain(out)).not.toContain('Try again');
+  });
+
+  it('profile online, pay runs did not load: "Did not load" with the reason, nothing held', () => {
+    state.payroll = payroll({ recordsError: timeoutError(), recordsLoading: false });
+    const out = html('/payroll/employee/a?month=2026-11', <EmployeeProfile />, route);
+    const t = plain(out);
+    expect(t).toContain('Did not load');
+    expect(t).toContain('Details: no answer after 15 seconds');
+    expect(t).not.toContain('has not been paid in a pay run yet');
+    expect(out).not.toContain('data-testid="held-action"');
+    // The month's own line came, so Still to pay shows its figure.
+    expect(t).toContain('Pay now · ₹15,000');
+  });
+
+  it('profile: payslips need the internet too', () => {
+    offline();
+    const t = plain(html('/payroll/employee/a?month=2026-11&tab=payslips', <EmployeeProfile />, route));
+    expect(t).toContain('Connect to the internet to see past pay runs');
+    expect(t).toContain('Waiting for internet');
+  });
+
+  it('Payroll page offline: pay history and "Already paid" say so, not "No pay runs yet"', () => {
+    offline();
+    const hist = plain(html('/payroll?tab=HISTORY', <Payroll />));
+    expect(hist).toContain('Connect to the internet to see past pay runs');
+    expect(hist).not.toContain('No pay history');
+    const main = plain(html('/payroll', <Payroll />));
+    expect(main).toContain('Needs internet');
+    expect(main).not.toContain('No pay runs yet this month');
+    expect(main).not.toContain('Last pay run: none yet');
+  });
+
+  it('Payroll page online, pay runs did not load: the reason and Try again', () => {
+    state.payroll = payroll({ recordsError: { message: 'permission denied for table payroll' }, recordsLoading: false });
+    const hist = plain(html('/payroll?tab=HISTORY', <Payroll />));
+    expect(hist).toContain('Pay history did not load');
+    expect(hist).toContain('Try again');
+    expect(hist).toContain('Details: permission denied for table payroll');
   });
 });
