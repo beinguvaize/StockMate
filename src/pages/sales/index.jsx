@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { PageSkeleton } from '../../components/ui/States';
 import { useAuth } from '../../context/AuthContext';
 import { useTenant } from '../../context/TenantContext';
@@ -30,6 +31,11 @@ import { classifyWriteFailure } from '../../lib/writeOutcome';
 import { useEstimates } from '../../hooks/useEstimates';
 import { useOrders } from '../../hooks/useOrders';
 import { markUnsaved } from '../../lib/unsavedWork';
+import DeleteBillDialog from '../../components/sales/DeleteBillDialog';
+import { billBlocks, billRef } from '../../lib/billDelete';
+import { knownBalance } from '../../components/clients/paymentActions';
+import { isElectron } from '../../lib/offline/hookAdapter';
+import { NO_HOLD } from '../../lib/moneyGate';
 
 const SalesPage = () => {
   // Maximize window to full-screen in Electron (POS kiosk mode).
@@ -46,6 +52,9 @@ const SalesPage = () => {
   const [convertSale, setConvertSale] = useState(null);
   const [convertSubmitting, setConvertSubmitting] = useState(false);
   const { addNotification } = useNotifications();
+  const { hasPermission } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
   const { currentTenantId, businessProfile, currentTenant, businessType, isModuleOn } = useTenant();
   const isResto = businessType === 'RESTAURANT';
   // Non-restaurant tenants have no floor tables — skip that fetch entirely.
@@ -84,7 +93,7 @@ const SalesPage = () => {
     addNotification(`KOT #${data.ticket_no} sent to kitchen`, 'success');
     return true;
   };
-  const { sales, clients, invoices, salesReturns, placeSale, editSale, dispatchSale, createInvoice, updateInvoiceDelivery, deleteSale: removeSale, settleSale, processSalesReturn, reverseSalesReturn, convertSaleToInvoice, loading: salesLoading, stale: salesStale, refetch: refetchSales } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
+  const { sales, clients, invoices, salesReturns, placeSale, editSale, dispatchSale, createInvoice, updateInvoiceDelivery, deleteSale: removeSale, settleSale, processSalesReturn, reverseSalesReturn, convertSaleToInvoice, loading: salesLoading, stale: salesStale, refetch: refetchSales, moneyHold: salesHold = NO_HOLD } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
 
   const handleReverseReturn = async (returnId) => {
     const { error } = await reverseSalesReturn(returnId);
@@ -267,6 +276,46 @@ const SalesPage = () => {
   );
 
   const startEdit = (sale) => { setEditingSale(sale); setActiveTab('pos'); };
+
+  // From the Client Account (W1, W4): "Open bill" opens its panel on History;
+  // "Edit bill" opens it in the editor, and the bar's button takes the person
+  // back to the account, where the bill's row comes into view. Read once,
+  // then cleared so a reload or Back does not reopen it.
+  const [handBack, setHandBack] = useState(() => location.state?.back || null);
+  const [openSaleId] = useState(() => location.state?.openSaleId || null);
+  const [pendingEditId, setPendingEditId] = useState(() => location.state?.editSaleId || null);
+  useEffect(() => {
+    if (location.state?.openSaleId || location.state?.editSaleId) {
+      navigate(location.pathname, { replace: true, state: null });
+    }
+    if (location.state?.openSaleId) setActiveTab('history');
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on arrival
+  }, []);
+  useEffect(() => {
+    if (!pendingEditId) return;
+    const s = (sales || []).find(x => x.id === pendingEditId);
+    if (s) { setPendingEditId(null); startEdit(s); }
+  }, [pendingEditId, sales]);
+  const goBack = () => {
+    const b = handBack;
+    setHandBack(null);
+    setEditingSale(null);
+    navigate(b.to, { state: { focusRow: b.focusRow } });
+  };
+
+  // Delete bill (Client Account W3): the explaining dialog, then delete_sale.
+  // Needs the Sales edit right (the server checks it too) and the server
+  // itself: held offline on the desktop, and while the list is a saved copy.
+  const canEditSales = hasPermission('sales', 'edit') !== false;
+  const [deletingSale, setDeletingSale] = useState(null);
+  const blocksFor = (sale) => billBlocks(sale, {
+    invoices, returnedSaleIds, canEdit: canEditSales, hold: salesHold,
+    offline: isElectron() && typeof navigator !== 'undefined' && navigator.onLine === false,
+  });
+  const firstStore = React.useMemo(() => {
+    const ws = (inventoryLocations || []).filter(l => (l.type || 'WAREHOUSE') === 'WAREHOUSE' && !l.deleted_at);
+    return [...ws].sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')))[0]?.name || '';
+  }, [inventoryLocations]);
   const handleEditSale = async (saleData) => {
     const result = await editSale(editingSale.id, saleData);
     if (result?.error) { addNotification('Update failed: ' + result.error.message, 'error'); return result; }
@@ -441,12 +490,19 @@ const SalesPage = () => {
               <div className="m-rise flex items-center justify-between gap-3 mb-3 px-4 py-2.5 rounded-xl bg-amber-soft">
                 <span className="text-[13px] text-ink-2">
                   <b className="font-tight font-semibold text-ink">Editing sale #{String(editingSale.id).split('-').pop()}</b>
-                  <span className="text-body">, stock and balance re-sync on save</span>
+                  {handBack ? <span className="text-body"> from {handBack.name}&apos;s account, stock and balance re-sync on save</span>
+                    : <span className="text-body">, stock and balance re-sync on save</span>}
                 </span>
-                <Button variant="secondary" size="xs" className="bg-surface"
-                  onClick={() => { setEditingSale(null); setActiveTab('history'); }}>
-                  Cancel edit
-                </Button>
+                {handBack ? (
+                  <Button variant="secondary" size="xs" className="bg-surface" onClick={goBack}>
+                    <ChevronLeft /> Back to {handBack.name}
+                  </Button>
+                ) : (
+                  <Button variant="secondary" size="xs" className="bg-surface"
+                    onClick={() => { setEditingSale(null); setActiveTab('history'); }}>
+                    Cancel edit
+                  </Button>
+                )}
               </div>
             )}
             <InvoiceBuilder
@@ -469,7 +525,7 @@ const SalesPage = () => {
               scaleOn={isModuleOn('supermarket')}
               editId={editingSale?.id || null}
               editMeta={editMeta}
-              onEditDone={() => { setEditingSale(null); setActiveTab('history'); }}
+              onEditDone={() => { if (handBack) goBack(); else { setEditingSale(null); setActiveTab('history'); } }}
               onRecordPayment={recordClientPayment}
               onCheckoutChange={setCheckoutOpen}
             />
@@ -482,7 +538,9 @@ const SalesPage = () => {
             products={products}
             invoices={invoices}
             returnedSaleIds={returnedSaleIds}
-            onDelete={removeSale}
+            onDelete={canEditSales ? setDeletingSale : null}
+            blocksFor={blocksFor}
+            initialDetailId={openSaleId}
             onSettle={settleSale}
             onPrint={printSale}
             onReturn={setReturnSale}
@@ -594,6 +652,20 @@ const SalesPage = () => {
           />
         )}
       </Dialog>
+
+      <DeleteBillDialog sale={deletingSale}
+        clientName={(clients || []).find(c => c.id === (deletingSale?.shopId ?? deletingSale?.clientId))?.name || ''}
+        balance={knownBalance((clients || []).find(c => c.id === (deletingSale?.shopId ?? deletingSale?.clientId)))}
+        store={firstStore} cur={businessProfile?.currencySymbol || '₹'}
+        deleteSale={removeSale}
+        onClose={() => setDeletingSale(null)}
+        onReread={async () => { await refetchSales(); }}
+        onDone={(sale) => {
+          setDeletingSale(null);
+          const n = new Set((sale.items || []).map(i => i.productId || i.product_id || i.id).filter(Boolean)).size;
+          addNotification(`Bill ${billRef(sale.id)} deleted.${n ? ` ${n} ${n === 1 ? 'product is' : 'products are'} back in stock.` : ''}`, 'success');
+          refetchInventory?.();
+        }} />
 
       {printingSale && (
         <SalePrintDispatcher

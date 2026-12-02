@@ -10,6 +10,7 @@ import useRefetchOnFocus from './useRefetchOnFocus';
 import { useFreshness, useReadOwner, focusRefresh } from './useFreshness';
 import { holdGate, heldResult } from '../lib/moneyGate';
 import { byCreatedDesc, byName } from '../lib/recordMerge';
+import { withTimeLimit } from '../lib/writeOutcome';
 
 const EMPTY = Object.freeze([]);
 const alive = (r) => !r.deleted_at;
@@ -320,10 +321,32 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     return { error };
   };
 
-  const remove = async (id) => {
-    const { error } = await restUpdate('purchases', { deleted_at: new Date().toISOString() }, { id, tenant_id: tenantId });
-    if (!error) await fetchPurchases();
-    return { error };
+  // Delete a purchase bill (or one line of it) on the server: delete_purchase
+  // (20270105_d) takes the stock back out, closes the batch, takes back from
+  // the supplier's balance what the bill still added, and withdraws the
+  // bill's own cash entries and journal -- or refuses in plain words (a
+  // payment, credit note or return against it, goods already sold, not
+  // enough stock left, no Purchases edit right). This used to be a bare
+  // deleted_at from the browser that left the stock and the balance behind.
+  // Money record: needs the server, no offline queue. A stall reads as
+  // "could not confirm", never as not deleted.
+  const remove = async (id, { wholeBill = true } = {}) => {
+    if (moneyGate.held) return heldResult(moneyGate);
+    if (!id) return { success: false, error: new Error('No purchase id to delete') };
+    try {
+      const { data, error } = await withTimeLimit(supabase.rpc('delete_purchase', {
+        p_tenant_id: tenantId, p_purchase_id: id, p_whole_bill: wholeBill,
+      }));
+      if (error) {
+        console.error('[purchases] delete_purchase refused:', error);
+        return { success: false, error };
+      }
+      fetchPurchases();   // not awaited: the dialog closes on the server's yes
+      return { success: true, error: null, data };
+    } catch (err) {
+      console.error('[purchases] delete_purchase failed:', err);
+      return { success: false, error: err };
+    }
   };
 
   // PENDING → ORDERED → RECEIVED → (CANCELLED)
