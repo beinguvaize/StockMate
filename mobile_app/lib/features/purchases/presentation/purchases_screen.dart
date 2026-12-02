@@ -17,7 +17,8 @@ import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/theme/colors.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_detail_screen.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/supplier_payments.dart'
-    show openPurchaseMenu;
+    show canEditPurchases;
+import 'package:mobile_app/features/purchases/presentation/purchase_actions.dart';
 import 'package:mobile_app/features/dashboard/presentation/providers/telemetry_provider.dart';
 import 'package:mobile_app/core/utils/price_check.dart';
 import 'package:mobile_app/core/widgets/price_check_dialog.dart';
@@ -332,11 +333,25 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
                   ref.invalidate(purchasesProvider(tenantId));
                   ref.invalidate(supplierOutstandingProvider);
                 });
-            // Long press: the purchase menu (Edit and Delete held, with why).
+            // Long press: the purchase menu (Open, Edit on the computer,
+            // Delete through delete_purchase).
             return Builder(
               builder: (anchor) => GestureDetector(
-                onLongPress: () =>
-                    openPurchaseMenu(context, anchor: anchor, onOpen: open),
+                onLongPress: !canEditPurchases(ref)
+                    ? null
+                    : () async {
+                        final gone = await openPurchaseMenu(context, ref,
+                            anchor: anchor,
+                            purchase: PurchaseTarget(
+                                id: p.id,
+                                name: p.poNumber,
+                                supplierName: p.supplierName),
+                            onOpen: open);
+                        if (gone) {
+                          ref.invalidate(purchasesProvider(tenantId));
+                          ref.invalidate(supplierOutstandingProvider);
+                        }
+                      },
                 child: BlTap(
                   onTap: open,
                   child: _PurchaseCard(purchase: p, fmtDate: _fmtShort),

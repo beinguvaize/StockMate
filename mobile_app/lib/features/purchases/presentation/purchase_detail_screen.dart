@@ -7,7 +7,8 @@ import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/design/bl_row_menu.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/supplier_payments.dart'
-    show canEditPurchases, openPurchaseMenu;
+    show canEditPurchases;
+import 'package:mobile_app/features/purchases/presentation/purchase_actions.dart';
 import 'package:mobile_app/features/purchases/presentation/purchases_screen.dart';
 import 'package:mobile_app/features/returns/presentation/purchase_return_form_screen.dart';
 
@@ -15,6 +16,26 @@ class PurchaseDetailScreen extends ConsumerWidget {
   final Purchase purchase;
   const PurchaseDetailScreen({super.key, required this.purchase});
 
+  PurchaseTarget get _target => PurchaseTarget(
+      id: purchase.id,
+      name: purchase.poNumber,
+      supplierName: purchase.supplierName);
+
+  /// Delete takes the bill's stock back out and what it added to the
+  /// supplier's balance (delete_purchase). It replaces the old "Cancel",
+  /// which only wrote status = CANCELLED from the phone and left the stock
+  /// and the money where they were.
+  Future<void> _afterDelete(
+      BuildContext context, WidgetRef ref, bool gone) async {
+    if (!gone) return;
+    final tenantId = ref.read(tenantContextProvider).valueOrNull?.tenantId;
+    if (tenantId != null) ref.invalidate(purchasesProvider(tenantId));
+    if (context.mounted) Navigator.of(context).maybePop();
+  }
+
+  /// Order progress only (Pending / Ordered / Received). The status column
+  /// is a label: no stock, balance or cash-book step reads it, so this
+  /// plain write moves no money and no stock.
   Future<void> _updateStatus(BuildContext context, WidgetRef ref, String newStatus) async {
     try {
       await supabase
@@ -152,8 +173,13 @@ class PurchaseDetailScreen extends ConsumerWidget {
             'Mark received', () => _updateStatus(context, ref, 'RECEIVED')),
       if (showReturn && primaryLabel != null)
         _outline('Process return', openReturn),
-      if (!cancelled)
-        _outline('Cancel', () => _updateStatus(context, ref, 'CANCELLED'),
+      if (canEditPurchases(ref))
+        _outline(
+            'Delete',
+            () async {
+              final gone = await confirmDeletePurchase(context, ref, _target);
+              if (context.mounted) await _afterDelete(context, ref, gone);
+            },
             danger: true),
     ];
 
@@ -164,14 +190,18 @@ class PurchaseDetailScreen extends ConsumerWidget {
           children: [
             BlBackHeader(
               title: 'Purchase Order',
-              // Edit and Delete, both held with the reason (no server step
-              // deletes a purchase with its stock and money yet).
+              // Edit on the computer; Delete through delete_purchase.
               trailing: canEditPurchases(ref)
                   ? Builder(
                       builder: (anchor) => BlRoundButton(blKebabIcon,
                           label: 'Purchase actions',
-                          onTap: () =>
-                              openPurchaseMenu(context, anchor: anchor)),
+                          onTap: () async {
+                            final gone = await openPurchaseMenu(context, ref,
+                                anchor: anchor, purchase: _target);
+                            if (context.mounted) {
+                              await _afterDelete(context, ref, gone);
+                            }
+                          }),
                     )
                   : null,
             ),

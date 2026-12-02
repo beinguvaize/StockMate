@@ -53,12 +53,36 @@ const kGstHeld =
 const kIrnHeldExtra =
     ' It has an e-invoice number (IRN), which is cancelled on the GST portal '
     'within 24 hours.';
+const kIrnHeld =
+    'This bill has an e-invoice number (IRN), or one is being generated, so it '
+    'cannot be deleted here. An IRN is cancelled on the GST portal within 24 hours.';
 const kEditOnComputer = 'Edit this bill on the computer.';
 const kWaitingHeld =
     'This bill is still on this phone. Send it first, then it can be deleted.';
 const kReturnHeld =
     'This bill has a return. Undo the return first (Sales, Returns), then the '
     'bill can be changed or deleted.';
+
+/// The server's rule (20270105_b): a GST tax invoice is an invoice of the
+/// bill OTHER than its automatic `INV-<sale id>` one (convert_sale_to_invoice
+/// gives it its own id). The automatic invoice every credit bill of a named
+/// client gets is not one, so an ordinary credit bill is never held for it.
+bool isGstTaxInvoice({required String saleId, String? invoiceId}) =>
+    invoiceId != null && invoiceId.isNotEmpty && invoiceId != 'INV-$saleId';
+
+/// An e-invoice number, or one being generated, blocks a delete.
+bool irnBlocks(String? irn, String? irnStatus) =>
+    (irn ?? '').trim().isNotEmpty ||
+    const ['SUCCESS', 'PENDING', 'PROCESSING']
+        .contains((irnStatus ?? '').toUpperCase());
+
+/// Refusals the server gives for a bill that cannot be deleted at all.
+const billHeldCodes = {
+  'BILL_HAS_RETURN',
+  'BILL_IS_GST_INVOICE',
+  'BILL_HAS_IRN',
+  'BILL_DELETE_NOT_ALLOWED',
+};
 
 /// The bill a menu is about, as the screen that opened it knows it.
 class BillTarget {
@@ -69,8 +93,10 @@ class BillTarget {
   final String? clientId;
   final String? clientName;
 
-  /// A real GST invoice (numbered). Its Edit and Delete are held.
+  /// A GST tax invoice (see [isGstTaxInvoice]). Its Edit and Delete are held.
   final bool isGstInvoice;
+
+  /// An IRN on the bill's invoice, or one being generated ([irnBlocks]).
   final bool hasIrn;
 
   /// Still waiting on this phone (not on the server yet).
@@ -88,12 +114,15 @@ class BillTarget {
 
 /// The menu lines for [b]. [online] null: not known.
 List<BlMenuAction> billMenuActions(BillTarget b, {bool? online, bool showOpen = true}) {
-  if (b.isGstInvoice) {
-    final why = kGstHeld + (b.hasIrn ? kIrnHeldExtra : '');
+  if (b.isGstInvoice || b.hasIrn) {
+    final why = b.isGstInvoice
+        ? kGstHeld + (b.hasIrn ? kIrnHeldExtra : '')
+        : kIrnHeld;
+    final noun = b.isGstInvoice ? 'invoice' : 'bill';
     return [
-      if (showOpen) const BlMenuAction('open', blOpenIcon, 'Open invoice'),
-      BlMenuAction('edit', blEditIcon, 'Edit invoice', held: why),
-      BlMenuAction('delete', blTrashIcon, 'Delete invoice', danger: true, held: why),
+      if (showOpen) BlMenuAction('open', blOpenIcon, 'Open $noun'),
+      BlMenuAction('edit', blEditIcon, 'Edit $noun', held: why),
+      BlMenuAction('delete', blTrashIcon, 'Delete $noun', danger: true, held: why),
     ];
   }
   return [
@@ -203,7 +232,7 @@ class BillDeletePreview {
   factory BillDeletePreview.fromServer({
     required Map<String, dynamic>? sale,
     required int returns,
-    Map<String, dynamic>? invoice,
+    List<Map<String, dynamic>> invoices = const [],
     double? balance,
   }) {
     double n(dynamic v) => v is num ? v.toDouble() : double.tryParse('$v') ?? 0;
@@ -230,13 +259,19 @@ class BillDeletePreview {
     for (final i in items) {
       if (i is Map) pieces += n(i['quantity'] ?? i['qty']);
     }
+    // The server's order: a return, a GST tax invoice, an IRN.
+    final saleId = (sale['id'] ?? '').toString();
+    final gst = isGstTaxInvoice(
+            saleId: saleId, invoiceId: sale['invoice_id']?.toString()) ||
+        invoices.any((i) => isGstTaxInvoice(saleId: saleId, invoiceId: '${i['id']}'));
+    final irn = invoices.any((i) => irnBlocks(i['irn']?.toString(), i['irn_status']?.toString()));
     String? held;
-    final number = (invoice?['invoice_number'] ?? '').toString().trim();
-    if (invoice != null && number.isNotEmpty) {
-      final irn = (invoice['irn'] ?? '').toString().trim().isNotEmpty;
-      held = kGstHeld + (irn ? kIrnHeldExtra : '');
-    } else if (returns > 0) {
+    if (returns > 0) {
       held = kReturnHeld;
+    } else if (gst) {
+      held = kGstHeld + (irn ? kIrnHeldExtra : '');
+    } else if (irn) {
+      held = kIrnHeld;
     }
     return BillDeletePreview(
       total: total,
@@ -327,14 +362,14 @@ class _DeleteBillSheetState extends ConsumerState<DeleteBillSheet> {
         final r = await Future.wait<dynamic>([
           api.saleRow(ctx.tenantId, b.saleId),
           api.saleReturnCount(ctx.tenantId, b.saleId),
-          api.saleInvoice(ctx.tenantId, b.saleId),
+          api.saleInvoices(ctx.tenantId, b.saleId),
           if (b.clientId != null && b.clientId!.isNotEmpty)
             api.clientBalance(ctx.tenantId, b.clientId!),
         ]);
         return BillDeletePreview.fromServer(
           sale: r[0] as Map<String, dynamic>?,
           returns: r[1] as int,
-          invoice: r[2] as Map<String, dynamic>?,
+          invoices: r[2] as List<Map<String, dynamic>>,
           balance: r.length > 3 ? r[3] as double? : null,
         );
       });
@@ -369,6 +404,16 @@ class _DeleteBillSheetState extends ConsumerState<DeleteBillSheet> {
     } catch (e) {
       if (!mounted) return;
       final unclear = isUnclearFailure(e);
+      // The server's own refusal for a bill that cannot go at all: shown as
+      // the held state, in its words.
+      if (billHeldCodes.contains(refusalCode(e)) && _p != null) {
+        setState(() {
+          _busy = false;
+          _p = BillDeletePreview(
+              total: _p!.total, method: _p!.method, held: serverReason(e));
+        });
+        return;
+      }
       setState(() {
         _busy = false;
         _error = writeFailureText(e,

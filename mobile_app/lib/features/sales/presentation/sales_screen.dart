@@ -471,7 +471,8 @@ class _SaleRow extends ConsumerWidget {
                   name: Invoice.fromSale(sale).displayNumber,
                   clientId: (sale.shopId ?? '').isEmpty ? null : sale.shopId,
                   clientName: (sale.shopId ?? '').isEmpty ? null : name,
-                  isGstInvoice: (sale.invoiceId ?? '').isNotEmpty,
+                  isGstInvoice:
+                      isGstTaxInvoice(saleId: sale.id, invoiceId: sale.invoiceId),
                 ),
                 onOpen: () => _openInvoice(context)),
         child: _row(context),
