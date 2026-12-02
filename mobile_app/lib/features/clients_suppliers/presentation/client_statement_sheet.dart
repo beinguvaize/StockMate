@@ -755,9 +755,11 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
                   name: inv.displayNumber,
                   clientId: client.id,
                   clientName: client.name,
-                  isGstInvoice: (inv.invoiceNumber ?? '').trim().isNotEmpty ||
-                      inv.saleId == null,
-                  hasIrn: (inv.irn ?? '').trim().isNotEmpty,
+                  // The server's rule: only an invoice other than the
+                  // bill's automatic INV-<sale id> is a GST tax invoice.
+                  isGstInvoice: inv.saleId == null ||
+                      isGstTaxInvoice(saleId: inv.saleId!, invoiceId: inv.id),
+                  hasIrn: irnBlocks(inv.irn, inv.irnStatus),
                   waiting: waitingIds.contains(inv.saleId) ||
                       (saleById[inv.saleId]?.isUnsynced ?? false),
                 ),
@@ -803,7 +805,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
           name: Invoice.fromSale(s).displayNumber,
           clientId: client.id,
           clientName: client.name,
-          isGstInvoice: (s.invoiceId ?? '').isNotEmpty,
+          isGstInvoice: isGstTaxInvoice(saleId: s.id, invoiceId: s.invoiceId),
           waiting: s.isUnsynced || waitingIds.contains(s.id),
         );
         // A credit sale with no invoice is still a bill the client was given,

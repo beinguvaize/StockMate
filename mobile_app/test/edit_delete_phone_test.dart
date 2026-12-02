@@ -28,7 +28,10 @@ import 'package:mobile_app/features/clients_suppliers/presentation/supplier_paym
 import 'package:mobile_app/features/daybook/data/day_book_rules.dart';
 import 'package:mobile_app/features/inventory/presentation/providers/inventory_provider.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
+import 'package:mobile_app/features/invoices/presentation/invoice_detail_screen.dart'
+    show BillPaymentRoute, billPaymentRoute;
 import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
+import 'package:mobile_app/features/purchases/presentation/purchase_actions.dart';
 import 'package:mobile_app/features/sales/data/models/sale.dart';
 import 'package:mobile_app/features/sales/presentation/bill_actions.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
@@ -42,8 +45,15 @@ class _FakeApi implements MoneyActionsApi {
   bool online = true;
   Map<String, dynamic>? sale;
   int returns = 0;
-  Map<String, dynamic>? invoice;
+  List<Map<String, dynamic>> invoices = [];
   double? balance = 16000;
+  bool hasDeletePurchase = true;
+  List<Map<String, dynamic>> purchaseLines = [];
+  int purchaseReturns = 0;
+  ({int count, double sum}) laterPays = (count: 0, sum: 0.0);
+  double owedSupplier = 0;
+  final purchaseDeletes = <String>[];
+  final settled = <(String, double, String)>[];
   Object? deleteFails;
   final deleted = <String>[];
   final clientDeletes = <String>[];
@@ -55,7 +65,32 @@ class _FakeApi implements MoneyActionsApi {
   @override
   Future<int> saleReturnCount(String t, String id) async => returns;
   @override
-  Future<Map<String, dynamic>?> saleInvoice(String t, String id) async => invoice;
+  Future<List<Map<String, dynamic>>> saleInvoices(String t, String id) async => invoices;
+  @override
+  Future<bool> deletePurchaseAvailable(String t) async => hasDeletePurchase;
+  @override
+  Future<List<Map<String, dynamic>>> purchaseBillLines(String t, String id) async =>
+      purchaseLines;
+  @override
+  Future<int> purchaseReturnCount(String t, List<String> ids) async => purchaseReturns;
+  @override
+  Future<({int count, double sum})> purchaseLaterPayments(String t, List<String> ids) async =>
+      laterPays;
+  @override
+  Future<double> supplierOwed(String t, String s) async => owedSupplier;
+  @override
+  Future<Map<String, dynamic>> deletePurchase(String t, String id) async {
+    purchaseDeletes.add(id);
+    if (deleteFails != null) throw deleteFails!;
+    return {'bill_id': id, 'deleted_lines': purchaseLines.length, 'already_deleted': false};
+  }
+
+  @override
+  Future<Map<String, dynamic>?> settleSalePayment(String t, String saleId,
+      {required double amount, required String method, required String date}) async {
+    settled.add((saleId, amount, method));
+    return {'sale_id': saleId};
+  }
   @override
   Future<double?> clientBalance(String t, String id) async => balance;
   @override
@@ -230,10 +265,30 @@ void main() {
       expect(entries.length, 3 + 1 + 1);
     });
 
-    test('purchases: both held, with why', () {
-      final a = purchaseMenuActions();
-      expect(a.every((x) => x.held != null), isTrue);
-      expect(a.last.held, kPurchaseDeleteHeld);
+    test('purchases: edit on the computer, delete is real (held offline)', () {
+      final a = purchaseMenuActions(showOpen: true, online: true);
+      expect(a.map((x) => x.label), ['Open purchase', 'Edit purchase', 'Delete purchase']);
+      expect(a[1].held, kPurchaseEditHeld);
+      expect(a[2].held, isNull);
+      expect(purchaseMenuActions(online: false).last.held, kNeedsInternetPurchase);
+    });
+
+    test('the server GST rule: the automatic INV-<sale> invoice is not one', () {
+      expect(isGstTaxInvoice(saleId: 'S1', invoiceId: 'INV-S1'), isFalse);
+      expect(isGstTaxInvoice(saleId: 'S1', invoiceId: null), isFalse);
+      expect(isGstTaxInvoice(saleId: 'S1', invoiceId: 'INV-2026-0142-x'), isTrue);
+      const credit = BillTarget(saleId: 'S1', name: 'INV-0012');
+      expect(billMenuActions(credit, online: true).last.held, isNull);
+    });
+
+    test('an IRN done or in progress holds delete; failed does not', () {
+      expect(irnBlocks(null, 'PENDING'), isTrue);
+      expect(irnBlocks('abc', null), isTrue);
+      expect(irnBlocks(null, 'FAILED'), isFalse);
+      const b = BillTarget(saleId: 'S1', name: 'SAL-1', hasIrn: true);
+      final a = billMenuActions(b, online: true);
+      expect(a.last.label, 'Delete bill');
+      expect(a.last.held, kIrnHeld);
     });
   });
 
@@ -296,10 +351,21 @@ void main() {
           kReturnHeld);
       expect(
           BillDeletePreview.fromServer(
-              sale: {'totalAmount': 1, 'paymentMethod': 'CASH'},
+              sale: {'id': 'S1', 'totalAmount': 1, 'paymentMethod': 'CASH'},
               returns: 0,
-              invoice: {'invoice_number': 'INV-1'}).held,
+              invoices: [
+                {'id': 'INV-2026-77', 'invoice_number': 'INV-2026-77'}
+              ]).held,
           kGstHeld);
+      // The automatic invoice of a credit bill is not held.
+      expect(
+          BillDeletePreview.fromServer(
+              sale: {'id': 'S1', 'totalAmount': 1, 'paymentMethod': 'CREDIT'},
+              returns: 0,
+              invoices: [
+                {'id': 'INV-S1', 'invoice_number': 'INV-0012'}
+              ]).held,
+          isNull);
       expect(
           BillDeletePreview.fromServer(sale: {'deleted_at': 'x'}, returns: 0).held,
           'This bill is already deleted.');
@@ -584,6 +650,183 @@ void main() {
       expect(find.text('This client still has money on their account'),
           findsOneWidget);
       expect(find.text('Delete Anand Stores?'), findsOneWidget);
+    });
+  });
+
+  // ── follow-up: purchases, server refusals, bill payments ──────────────────
+  group('purchase delete preview', () {
+    test('credit bill: what you owe goes down by what it still adds', () {
+      final p = PurchaseDeletePreview.fromServer(lines: [
+        {'id': 'P1', 'total_amount': 1000, 'paid_amount': 200, 'payment_type': 'CREDIT', 'quantity': 10, 'date': '2026-11-20'},
+        {'id': 'P2', 'total_amount': 500, 'paid_amount': 0, 'payment_type': 'CREDIT', 'quantity': 5},
+      ], returns: 0, laterPayments: (count: 0, sum: 0.0), owedNow: 3000);
+      expect(p.held, isNull);
+      expect(p.total, 1500);
+      expect(p.owedOnBill, 1300);
+      expect(p.owedAfter, 1700);
+      expect(p.paidWithBill, 200); // its own -PAY money
+      expect(p.pieces, 15);
+      expect(purchaseDeleteBody(p, supplierName: 'Ravi Traders'),
+          contains('What you owe Ravi Traders goes down by'));
+    });
+
+    test('cash bill: owed unchanged, its cash comes back', () {
+      final p = PurchaseDeletePreview.fromServer(lines: [
+        {'id': 'P1', 'total_amount': 800, 'paid_amount': 0, 'payment_type': 'CASH', 'quantity': 4},
+      ], returns: 0, laterPayments: (count: 0, sum: 0.0), owedNow: 100);
+      expect(p.owedAfter, 100);
+      expect(p.paidWithBill, 800);
+    });
+
+    test('a return or later payments: held, in the server\'s words', () {
+      final line = [{'id': 'P1', 'total_amount': 1, 'payment_type': 'CREDIT'}];
+      expect(
+          PurchaseDeletePreview.fromServer(
+                  lines: line, returns: 1, laterPayments: (count: 0, sum: 0.0))
+              .held,
+          kPurchaseReturnHeld);
+      expect(
+          PurchaseDeletePreview.fromServer(
+                  lines: line, returns: 0, laterPayments: (count: 2, sum: 900.0))
+              .held,
+          startsWith('2 payments of'));
+      expect(
+          PurchaseDeletePreview.fromServer(
+                  lines: [{'id': 'P1', 'deleted_at': 'x'}],
+                  returns: 0,
+                  laterPayments: (count: 0, sum: 0.0))
+              .held,
+          'This purchase is already deleted.');
+    });
+  });
+
+  group('record payment on a bill', () {
+    test('a client credit bill: a receipt; any other bill: the server', () {
+      expect(billPaymentRoute({'paymentMethod': 'CREDIT', 'shopId': 'C1'}),
+          BillPaymentRoute.clientReceipt);
+      expect(billPaymentRoute({'paymentMethod': 'CASH', 'shopId': 'C1'}),
+          BillPaymentRoute.server);
+      expect(billPaymentRoute({'paymentMethod': 'CREDIT'}), BillPaymentRoute.server);
+      expect(billPaymentRoute(null), BillPaymentRoute.legacyInvoice);
+    });
+
+    test('an unclear result says check this bill, never resent', () {
+      expect(writeFailureText(TimeoutException('x'), where: 'this bill'),
+          'May have gone through. Check this bill before trying again.');
+    });
+  });
+
+  group('refusal codes', () {
+    test('the code comes from HINT; the message is shown as is', () {
+      const e = PostgrestException(
+          message: 'This client still owes you 16,000.00. Collect it first.',
+          code: 'P0001',
+          hint: 'CLIENT_OWES');
+      expect(refusalCode(e), 'CLIENT_OWES');
+      expect(writeFailureText(e), e.message);
+      expect(refusalCode(TimeoutException('x')), isNull);
+    });
+  });
+
+  group('sheets', () {
+    late _FakeApi api;
+    setUp(() => api = _FakeApi());
+
+    Future<void> open(WidgetTester t, Future<void> Function(BuildContext, WidgetRef) go) async {
+      t.view.physicalSize = const Size(360, 1400);
+      t.view.devicePixelRatio = 1.0;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(ProviderScope(
+        overrides: [
+          moneyActionsProvider.overrideWithValue(api),
+          tenantContextProvider.overrideWith((ref) async => _owner),
+          suppliersProvider.overrideWith((ref) async => []),
+          supplierOutstandingProvider.overrideWith((ref) async => null),
+          supplierAgingProvider.overrideWith((ref) async => null),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: Consumer(
+              builder: (context, ref, _) => Center(
+                child: TextButton(
+                    onPressed: () => go(context, ref), child: const Text('go')),
+              ),
+            ),
+          ),
+        ),
+      ));
+      await t.tap(find.text('go'));
+      await t.pumpAndSettle();
+    }
+
+    const po = PurchaseTarget(id: 'PUR-1', name: 'PO-PUR1', supplierName: 'Ravi Traders');
+
+    testWidgets('purchase: figures from the server, one delete_purchase call', (t) async {
+      api.purchaseLines = [
+        {'id': 'PUR-1', 'supplier_id': 'S1', 'total_amount': 1000, 'paid_amount': 0,
+         'payment_type': 'CREDIT', 'quantity': 10, 'date': '2026-11-20'},
+      ];
+      api.owedSupplier = 3000;
+      await open(t, (c, r) => confirmDeletePurchase(c, r, po));
+      expect(find.text('Delete purchase PO-PUR1?'), findsOneWidget);
+      expect(find.text('1 product, 10 pieces'), findsOneWidget);
+      expect(find.text('You owe Ravi after'), findsOneWidget);
+      expect(find.textContaining('${Money.inr(2000)} now ${Money.inr(3000)}',
+          findRichText: true), findsOneWidget);
+      await t.tap(find.widgetWithText(GestureDetector, 'Delete purchase').last);
+      await t.pumpAndSettle();
+      expect(api.purchaseDeletes, ['PUR-1']);
+      expect(find.text('Delete purchase PO-PUR1?'), findsNothing);
+    });
+
+    testWidgets('purchase: old server keeps it held, nothing sent', (t) async {
+      api.hasDeletePurchase = false;
+      await open(t, (c, r) => confirmDeletePurchase(c, r, po));
+      expect(find.text(kPurchaseDeleteOldServer), findsOneWidget);
+      expect(api.purchaseDeletes, isEmpty);
+    });
+
+    testWidgets('purchase: a server refusal is shown as is', (t) async {
+      api.purchaseLines = [
+        {'id': 'PUR-1', 'total_amount': 100, 'payment_type': 'CASH', 'quantity': 1},
+      ];
+      api.deleteFails = const PostgrestException(
+          message: 'Rice: 4 of the 10 on this bill are already sold or used, so the bill cannot be deleted.',
+          code: 'P0001',
+          hint: 'PURCHASE_GOODS_USED');
+      await open(t, (c, r) => confirmDeletePurchase(c, r, po));
+      await t.tap(find.widgetWithText(GestureDetector, 'Delete purchase').last);
+      await t.pumpAndSettle();
+      expect(find.textContaining('4 of the 10 on this bill are already sold'), findsOneWidget);
+      expect(find.text('Purchase PO-PUR1 cannot be deleted here'), findsOneWidget);
+    });
+
+    testWidgets('bill: the server refusal (BILL_HAS_IRN) becomes the held state', (t) async {
+      api.sale = {'id': 'S9', 'totalAmount': 500, 'paymentMethod': 'CASH',
+                  'paymentStatus': 'PAID', 'paidAmount': 500};
+      api.deleteFails = const PostgrestException(
+          message: 'Invoice INV-0003 has an e-invoice number (IRN), so the bill cannot be deleted here.',
+          code: 'P0001',
+          hint: 'BILL_HAS_IRN');
+      await open(t, (c, r) => confirmDeleteBill(c, r,
+          const BillTarget(saleId: 'S9', name: 'SAL-S9')));
+      await t.tap(find.widgetWithText(GestureDetector, 'Delete bill').last);
+      await t.pumpAndSettle();
+      expect(find.textContaining('has an e-invoice number (IRN)'), findsOneWidget);
+      expect(find.text('Bill SAL-S9 cannot be deleted here'), findsOneWidget);
+    });
+
+    testWidgets('client: the server CLIENT_HAS_ADVANCE sentence is shown', (t) async {
+      api.balance = 0; // the phone's pre-check passes; the server knows better
+      api.deleteFails = const PostgrestException(
+          message: 'This client has 500.00 paid in advance. Use it on a bill or pay it back, then delete.',
+          code: 'P0001',
+          hint: 'CLIENT_HAS_ADVANCE');
+      await open(t, (c, r) => confirmDeleteClient(c, r,
+          client: Client(id: 'C1', name: 'Anand Stores')));
+      await t.tap(find.widgetWithText(GestureDetector, 'Delete client').last);
+      await t.pumpAndSettle();
+      expect(find.textContaining('has 500.00 paid in advance'), findsOneWidget);
     });
   });
 }

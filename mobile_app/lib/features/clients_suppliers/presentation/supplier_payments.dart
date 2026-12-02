@@ -11,9 +11,7 @@
 // the advance it left). delete_supplier_payment removes all of them together,
 // so the delete sheet says so and shows the whole amount.
 //
-// Purchases have no delete here: no server function takes a purchase's stock
-// back out AND reverses what is owed, so the menu shows Delete held with the
-// reason (purchaseMenuActions), and Edit goes to the computer.
+// Purchases have their own menu and delete sheet: purchase_actions.dart.
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -32,10 +30,6 @@ const _grey = Color(0xFF7A8088);
 const kNeedsInternetPayment = 'Changing a payment needs the internet.';
 const kCreditNoteHeld =
     'This links a credit note to a bill, so it is changed on the computer.';
-const kPurchaseDeleteHeld =
-    'A purchase cannot be deleted yet: no server step takes its stock back '
-    'out and what you owe with it. Cancel it or make a purchase return instead.';
-const kPurchaseEditHeld = 'Edit this bill on the computer.';
 
 String _short(String iso, {bool year = false}) {
   final d = DateTime.tryParse(iso);
@@ -701,22 +695,4 @@ class _SupplierPaymentEditorSheetState
       ],
     );
   }
-}
-
-/// The purchase menu: Edit on the computer, Delete held (see the header).
-List<BlMenuAction> purchaseMenuActions({bool showOpen = false}) => [
-      if (showOpen) const BlMenuAction('open', blOpenIcon, 'Open purchase'),
-      const BlMenuAction('edit', blEditIcon, 'Edit purchase',
-          held: kPurchaseEditHeld),
-      const BlMenuAction('delete', blTrashIcon, 'Delete purchase',
-          danger: true, held: kPurchaseDeleteHeld),
-    ];
-
-Future<void> openPurchaseMenu(BuildContext context,
-    {required BuildContext anchor, VoidCallback? onOpen}) async {
-  final picked = await showBlRowMenu(context,
-      anchor: anchor,
-      actions: purchaseMenuActions(showOpen: onOpen != null),
-      semanticLabel: 'Purchase actions');
-  if (picked == 'open') onOpen?.call();
 }

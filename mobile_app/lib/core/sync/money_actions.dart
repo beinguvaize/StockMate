@@ -43,6 +43,23 @@ String serverReason(Object e) {
   return msg.isEmpty ? 'No reason was given.' : msg;
 }
 
+/// The server's refusal code (20270105: sent in the error's HINT), or null.
+String? refusalCode(Object e) {
+  if (e is! PostgrestException) return null;
+  final h = (e.hint ?? '').toString().trim();
+  return RegExp(r'^[A-Z][A-Z0-9_]+$').hasMatch(h) ? h : null;
+}
+
+/// The server does not have this function (an older server).
+bool isMissingFunction(Object e) =>
+    e is PostgrestException &&
+    (e.code == 'PGRST202' || e.code == '42883');
+
+/// The server does not have this column (an older server).
+bool isMissingColumn(Object e) =>
+    e is PostgrestException &&
+    (e.code == '42703' || e.code == 'PGRST204');
+
 /// What the person is told when a correction fails. [where] names the place
 /// to check when it may have gone through.
 String writeFailureText(Object e, {String where = 'the statement'}) {
@@ -76,8 +93,8 @@ abstract class MoneyActionsApi {
   /// Live returns booked against the sale.
   Future<int> saleReturnCount(String tenantId, String saleId);
 
-  /// The live invoice made from the sale (id, invoice_number, irn), or null.
-  Future<Map<String, dynamic>?> saleInvoice(String tenantId, String saleId);
+  /// The live invoices of the sale (id, invoice_number, irn, irn_status).
+  Future<List<Map<String, dynamic>>> saleInvoices(String tenantId, String saleId);
 
   /// clients.outstanding_balance now: owed (+) or advance (-). Null if the
   /// client is not there.
@@ -96,6 +113,35 @@ abstract class MoneyActionsApi {
 
   /// delete_supplier_payment. Answers the total removed.
   Future<double> deleteSupplierPayment(String tenantId, String paymentId);
+
+  /// The purchase line and, when it is part of a bill, every live line of
+  /// that bill. Throws a missing-column error on an older server.
+  Future<List<Map<String, dynamic>>> purchaseBillLines(
+      String tenantId, String purchaseId);
+
+  /// Live purchase returns against these lines.
+  Future<int> purchaseReturnCount(String tenantId, List<String> lineIds);
+
+  /// Live supplier payments against these lines other than the bill's own
+  /// `<line>-PAY` / `<line>-REST` rows (those go with the bill).
+  Future<({int count, double sum})> purchaseLaterPayments(
+      String tenantId, List<String> lineIds);
+
+  /// What the shop owes the supplier now, worked out from the bills the way
+  /// the Suppliers list does (bills owed less money paid on account).
+  Future<double> supplierOwed(String tenantId, String supplierId);
+
+  /// delete_purchase (server 20270105): the whole bill, stock and money.
+  Future<Map<String, dynamic>> deletePurchase(String tenantId, String purchaseId);
+
+  /// False on a server without delete_purchase (production before
+  /// 20270105). Asks with an id no purchase has: the function refuses it
+  /// ("not found") before writing anything; a missing function says so.
+  Future<bool> deletePurchaseAvailable(String tenantId);
+
+  /// settle_sale_payment: money received against one bill.
+  Future<Map<String, dynamic>?> settleSalePayment(String tenantId, String saleId,
+      {required double amount, required String method, required String date});
 
   /// edit_supplier_payment. Answers the payment's id afterwards.
   Future<String?> editSupplierPayment(
@@ -140,17 +186,147 @@ class SupabaseMoneyActions implements MoneyActionsApi {
   }
 
   @override
-  Future<Map<String, dynamic>?> saleInvoice(String tenantId, String saleId) async {
+  Future<List<Map<String, dynamic>>> saleInvoices(String tenantId, String saleId) async {
     final rows = await supabase
         .from('invoices')
         .select('id, invoice_number, irn, irn_status')
         .eq('tenant_id', tenantId)
         .eq('sale_id', saleId)
         .isFilter('deleted_at', null)
-        .limit(1)
+        .limit(10)
+        .timeout(_t);
+    return (rows as List).cast<Map<String, dynamic>>();
+  }
+
+  static const _lineCols = 'id, bill_id, supplier_id, supplier_name, total_amount, '
+      'paid_amount, payment_type, quantity, linked_product_id, date, deleted_at';
+
+  @override
+  Future<List<Map<String, dynamic>>> purchaseBillLines(
+      String tenantId, String purchaseId) async {
+    final first = await supabase
+        .from('purchases')
+        .select(_lineCols)
+        .eq('tenant_id', tenantId)
+        .eq('id', purchaseId)
+        .maybeSingle()
+        .timeout(_t);
+    if (first == null) return [];
+    final bill = first['bill_id'];
+    if (bill == null || first['deleted_at'] != null) return [first];
+    final rows = await supabase
+        .from('purchases')
+        .select(_lineCols)
+        .eq('tenant_id', tenantId)
+        .eq('bill_id', bill)
+        .isFilter('deleted_at', null)
         .timeout(_t);
     final l = (rows as List).cast<Map<String, dynamic>>();
-    return l.isEmpty ? null : l.first;
+    return l.isEmpty ? [first] : l;
+  }
+
+  @override
+  Future<int> purchaseReturnCount(String tenantId, List<String> lineIds) async {
+    final rows = await supabase
+        .from('purchase_returns')
+        .select('id')
+        .eq('tenant_id', tenantId)
+        .inFilter('purchase_id', lineIds)
+        .isFilter('deleted_at', null)
+        .limit(5)
+        .timeout(_t);
+    return (rows as List).length;
+  }
+
+  @override
+  Future<({int count, double sum})> purchaseLaterPayments(
+      String tenantId, List<String> lineIds) async {
+    final rows = await supabase
+        .from('supplier_payments')
+        .select('id, amount, purchase_id')
+        .eq('tenant_id', tenantId)
+        .inFilter('purchase_id', lineIds)
+        .isFilter('deleted_at', null)
+        .timeout(_t);
+    var n = 0;
+    var sum = 0.0;
+    for (final r in (rows as List).cast<Map<String, dynamic>>()) {
+      final id = '${r['id']}', line = '${r['purchase_id']}';
+      if (id == '$line-PAY' || id.startsWith('$line-REST')) continue;
+      n++;
+      sum += (r['amount'] as num?)?.toDouble() ?? 0;
+    }
+    return (count: n, sum: sum);
+  }
+
+  @override
+  Future<double> supplierOwed(String tenantId, String supplierId) async {
+    final bills = await supabase
+        .from('purchases')
+        .select('total_amount, paid_amount')
+        .eq('tenant_id', tenantId)
+        .eq('supplier_id', supplierId)
+        .isFilter('deleted_at', null)
+        .limit(10000)
+        .timeout(_t);
+    var owed = 0.0;
+    for (final r in (bills as List)) {
+      final d = ((r['total_amount'] as num?)?.toDouble() ?? 0) -
+          ((r['paid_amount'] as num?)?.toDouble() ?? 0);
+      if (d > 0) owed += d;
+    }
+    final adv = await supabase
+        .from('supplier_payments')
+        .select('amount')
+        .eq('tenant_id', tenantId)
+        .eq('supplier_id', supplierId)
+        .isFilter('deleted_at', null)
+        .isFilter('purchase_id', null)
+        .limit(10000)
+        .timeout(_t);
+    for (final r in (adv as List)) {
+      owed -= (r['amount'] as num?)?.toDouble() ?? 0;
+    }
+    return owed;
+  }
+
+  @override
+  Future<bool> deletePurchaseAvailable(String tenantId) async {
+    try {
+      await supabase.rpc('delete_purchase', params: {
+        'p_tenant_id': tenantId,
+        'p_purchase_id': '__phone_probe__',
+        'p_whole_bill': true,
+      }).timeout(_t);
+      return true;
+    } catch (e) {
+      if (isMissingFunction(e)) return false;
+      if (e is PostgrestException) return true; // it answered: it exists
+      rethrow; // transport: unknown
+    }
+  }
+
+  @override
+  Future<Map<String, dynamic>> deletePurchase(String tenantId, String purchaseId) async {
+    final r = await supabase.rpc('delete_purchase', params: {
+      'p_tenant_id': tenantId,
+      'p_purchase_id': purchaseId,
+      'p_whole_bill': true,
+    }).timeout(_t);
+    return r is Map ? Map<String, dynamic>.from(r) : <String, dynamic>{};
+  }
+
+  @override
+  Future<Map<String, dynamic>?> settleSalePayment(String tenantId, String saleId,
+      {required double amount, required String method, required String date}) async {
+    final r = await supabase.rpc('settle_sale_payment', params: {
+      'p_sale_id': saleId,
+      'p_amount': amount,
+      'p_tenant_id': tenantId,
+      'p_method': method,
+      'p_date': date,
+    }).timeout(_t);
+    return r is Map ? Map<String, dynamic>.from(r) : null;
   }
 
   @override
