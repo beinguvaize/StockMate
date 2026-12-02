@@ -52,7 +52,7 @@ describe('the Details line keeps the real reason', () => {
 describe('the words, exactly as approved', () => {
   it('board A', () => {
     expect(WORDS.accounts.offlineTitle).toBe('Connect to the internet to see your accounts');
-    expect(WORDS.accounts.offlineText).toBe('Cash and bank balances and their entries are not kept on this computer. They show here again as soon as you are online.');
+    expect(WORDS.accounts.offlineText).toBe('Cash and bank balances need the internet to be right. They show here again as soon as you are online.');
     expect(WORDS.wait).toBe('Waiting for internet');
     expect(WORDS.stillWorks).toBe('Sales, stock and bills still work without internet.');
   });

@@ -76,7 +76,7 @@ export const WORDS = {
   details: 'Details:',
   accounts: {
     offlineTitle: 'Connect to the internet to see your accounts',
-    offlineText: 'Cash and bank balances and their entries are not kept on this computer. They show here again as soon as you are online.',
+    offlineText: 'Cash and bank balances need the internet to be right. They show here again as soon as you are online.',
     failedTitle: 'Accounts did not load',
     failedTextTimeout: 'Your internet is on, but bookledger took too long to answer. Nothing was changed. Try again in a moment.',
     failedText: 'Your internet is on, but bookledger could not read your accounts. Nothing was changed. Try again in a moment.',

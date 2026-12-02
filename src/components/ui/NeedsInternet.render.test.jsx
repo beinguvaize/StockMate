@@ -29,7 +29,7 @@ describe('page state (boards A and D)', () => {
   it('offline: what is missing, a calm waiting line, nothing to press', () => {
     const t = text(<NeedsInternetPage state="offline" words={ACC} error={offlineError()} onRetry={() => {}} />);
     expect(t).toContain('Connect to the internet to see your accounts');
-    expect(t).toContain('Cash and bank balances and their entries are not kept on this computer. They show here again as soon as you are online.');
+    expect(t).toContain('Cash and bank balances need the internet to be right. They show here again as soon as you are online.');
     expect(t).toContain('Waiting for internet');
     expect(t).toContain('Sales, stock and bills still work without internet.');
     expect(t).not.toContain('Try again');
