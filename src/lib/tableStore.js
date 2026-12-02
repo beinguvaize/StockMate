@@ -186,7 +186,8 @@ export function createTableStore({
           if (myRev !== rev) return [];
           e.error = errText(err2);
           if (e.rows) e.savedCopy = true;
-          setTimer(() => { if (myRev === rev && e.owners.size) background(e); }, RETRY_LATER_MS);
+          // The later try is one attempt: it is already full()'s last.
+          setTimer(() => { if (myRev === rev && e.owners.size) background(e, { retries: false }); }, RETRY_LATER_MS);
           return e.rows || [];
         }
       } finally {
@@ -197,8 +198,16 @@ export function createTableStore({
     return p;
   };
 
-  /** A full read in the background: rows go to the screens when it lands. */
-  const background = (e) => {
+  /**
+   * A full read in the background: rows go to the screens when it lands.
+   *
+   * Same timed retries as full(): one retry after RETRY_FIRST_MS, then one
+   * later try after RETRY_LATER_MS while a screen is on the list. Without them
+   * a single failed re-check left the list a failed saved copy -- and every
+   * money action held on it -- until someone pressed Try again. `retries:
+   * false` is that later try itself (and full()'s), so it never loops.
+   */
+  const background = (e, { retries = true } = {}) => {
     if (e.inflight || e.checking) return e.inflight || e.checking;
     const myRev = rev;
     const startEpoch = epoch();
@@ -207,13 +216,32 @@ export function createTableStore({
     e.updating = true;
     notify();
     e.inflightEpoch = startEpoch;
+    const attempt = async () => {
+      const got = await runFetch(e.fetch);
+      if (takeFull(e, got, startEpoch, myRev, mySeq)) deliver(e, got.rows);
+    };
     const p = (async () => {
       try {
-        const got = await runFetch(e.fetch);
-        if (takeFull(e, got, startEpoch, myRev, mySeq)) deliver(e, got.rows);
+        await attempt();
       } catch (err) {
-        console.error(`[tableStore] ${e.key}: could not confirm the saved copy:`, err);
-        if (myRev === rev) e.error = errText(err);
+        if (!retries) {
+          console.error(`[tableStore] ${e.key}: could not confirm the saved copy:`, err);
+          if (myRev === rev) e.error = errText(err);
+          return;
+        }
+        console.warn(`[tableStore] ${e.key}: could not confirm the saved copy, retrying:`, errText(err));
+        await new Promise((r) => setTimer(r, RETRY_FIRST_MS));
+        if (myRev !== rev) return;
+        try {
+          await attempt();
+        } catch (err2) {
+          console.error(`[tableStore] ${e.key}: could not confirm the saved copy:`, err2);
+          if (myRev !== rev) return;
+          e.error = errText(err2);
+          setTimer(() => {
+            if (myRev === rev && e.owners.size && !e.inflight && !e.checking) background(e, { retries: false });
+          }, RETRY_LATER_MS);
+        }
       } finally {
         if (myRev === rev && e.inflight === p) { e.updating = false; e.inflight = null; notify(); }
       }

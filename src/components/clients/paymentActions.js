@@ -1,5 +1,6 @@
-import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { classifyWriteFailure, isTransportFailure } from '../../lib/writeOutcome';
 import { METHOD_LABEL } from '../../lib/clientStatement';
+import { fetchAllPages } from '../../lib/fetchAllPages';
 
 /**
  * Plain helpers behind the client ledger's payment actions (approved mockups
@@ -98,3 +99,79 @@ export async function runPaymentWrite(fn, { guard, onStart, onFail, onDone, onSe
 
 /** True when a failure may have gone through, so further writes stay disabled. */
 export const mayHaveSaved = (failure) => !!failure && classifyWriteFailure(failure).maySaved;
+
+/**
+ * Every receipt recorded against this client, newest first, with the
+ * collector's name. It used to read the newest 50 only: older receipts left
+ * the statement and every running balance before them was off by their sum.
+ *
+ * Returns { rows, error }. On any failure (or a read cut short at the
+ * fetchAllPages ceiling) `rows` is null and `error` says why: the page then
+ * says the payments could not be loaded rather than drawing a statement with
+ * receipts missing that looks complete.
+ */
+export async function readClientReceipts(client, { tenantId, clientId }) {
+  try {
+    const res = await fetchAllPages(() => client
+      .from('client_payments')
+      .select('*')
+      .eq('client_id', clientId)
+      .eq('tenant_id', tenantId)
+      .is('deleted_at', null)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false }), { label: 'client_payments' });
+    if (res.error) return { rows: null, error: res.error.message || String(res.error) };
+    if (!res.complete) return { rows: null, error: 'Too many payments to read at once.' };
+    const data = res.data || [];
+    const userIds = [...new Set(data.map(p => p.recorded_by).filter(Boolean))];
+    const nameMap = {};
+    if (userIds.length > 0) {
+      // Names are a nicety: a failure here leaves the collector blank, not the receipts.
+      const { data: profiles } = await client.from('profiles').select('id, name').in('id', userIds);
+      if (profiles) profiles.forEach(p => { nameMap[p.id] = p.name; });
+    }
+    return { rows: data.map(p => ({ ...p, collector: p.recorded_by ? { name: nameMap[p.recorded_by] || null } : null })), error: null };
+  } catch (err) {
+    return { rows: null, error: err?.message || String(err) || 'The server did not answer.' };
+  }
+}
+
+/**
+ * Desktop: the receipt deletes waiting in the outbox for this shop, by payment
+ * id. A queued delete is not a deleted receipt -- the server has not seen it
+ * -- so the page shows such a receipt as "Deleting…" with no ⋮, and its
+ * balance as before.
+ *
+ *   pending  queued, or last tried and the connection failed: still on its way
+ *   refused  the server answered no (lastError that is not a transport
+ *            failure, or FAILED after the sync's attempts). The page brings the
+ *            row back and shows the server's reason. `final` = FAILED: the sync
+ *            will not try it again by itself (Sync Diagnostics).
+ */
+export function queuedPaymentDeletes(ops, tenantId) {
+  const pending = new Map();
+  const refused = new Map();
+  for (const op of ops || []) {
+    if (op?.type !== 'rpc' || op.table !== 'delete_client_payment') continue;
+    const p = op.payload || {};
+    if (tenantId && String(p.p_tenant_id) !== String(tenantId)) continue;
+    const id = p.p_payment_id;
+    if (!id) continue;
+    const final = op.status === 'FAILED';
+    if (final || (op.lastError && !isTransportFailure({ message: op.lastError }))) {
+      refused.set(id, { opId: op.opId, reason: op.lastError || 'The server refused it and gave no reason.', final });
+    } else {
+      pending.set(id, { opId: op.opId });
+    }
+  }
+  return { pending, refused };
+}
+
+/**
+ * Receipts that were waiting and no longer are in the outbox at all: the
+ * sync sent them (or someone discarded the op). The page re-reads the
+ * receipts and says "deleted" only for ids the server no longer returns.
+ */
+export function leftTheQueue(watched, { pending, refused }) {
+  return [...watched].filter(id => !pending.has(id) && !refused.has(id));
+}

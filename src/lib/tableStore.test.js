@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { createTableStore, FRESH_MS, DAILY_MS } from './tableStore.js';
 import { createProbeBatcher, decide, tombstoneIds } from './syncProbe.js';
-import { holdGate } from './moneyGate.js';
+import { holdGate, CLIENT_PAYMENT_PEOPLE_KEYS, clientPaymentSalesKeys } from './moneyGate.js';
 
 /**
  * The shared per-shop read store (lib/tableStore.js) against fakes: a fake
@@ -305,3 +305,90 @@ describe('changes-only reads through the probe', () => {
 });
 
 beforeEach(() => { vi.restoreAllMocks(); });
+
+describe('client payment hold (Client Account ⋮ menu)', () => {
+  it('a background re-check that fails once retries by itself and lifts the hold, no Try again', async () => {
+    const env = setup();
+    const fetch = vi.fn()
+      .mockResolvedValueOnce({ data: rows('a'), error: null })
+      .mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } })
+      .mockResolvedValueOnce({ data: rows('a', 'b'), error: null });
+    const owner = {};
+    await env.store.read('clients', { table: 'clients', tenantId: T, fetch, reuse: true, owner, onRefresh: () => {} });
+    env.tick(FRESH_MS + 1);
+    await env.store.read('clients', { table: 'clients', tenantId: T, fetch, reuse: true, owner, onRefresh: () => {} });
+    await flush(12);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    const f = env.store.freshness(T, ['clients']);
+    expect(f).toMatchObject({ savedCopy: false, error: null });
+    expect(holdGate(f).held).toBe(false);
+  });
+
+  it('after the quick retry fails too, one later try still un-sticks it while the screen is open', async () => {
+    const env = setup();
+    const fetch = vi.fn()
+      .mockResolvedValueOnce({ data: rows('a'), error: null })
+      .mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } })
+      .mockResolvedValueOnce({ data: null, error: { message: 'Failed to fetch' } })
+      .mockResolvedValueOnce({ data: rows('a'), error: null });
+    const owner = {};
+    await env.store.read('clients', { table: 'clients', tenantId: T, fetch, reuse: true, owner, onRefresh: () => {} });
+    env.tick(FRESH_MS + 1);
+    await env.store.read('clients', { table: 'clients', tenantId: T, fetch, reuse: true, owner, onRefresh: () => {} });
+    await flush(20);
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(holdGate(env.store.freshness(T, ['clients'])).held).toBe(false);
+  });
+
+  it('the later try is a single attempt: a list that stays down stops asking', async () => {
+    const env = setup();
+    const fetch = vi.fn()
+      .mockResolvedValueOnce({ data: rows('a'), error: null })
+      .mockResolvedValue({ data: null, error: { message: 'Failed to fetch' } });
+    const owner = {};
+    await env.store.read('clients', { table: 'clients', tenantId: T, fetch, reuse: true, owner, onRefresh: () => {} });
+    env.tick(FRESH_MS + 1);
+    await env.store.read('clients', { table: 'clients', tenantId: T, fetch, reuse: true, owner, onRefresh: () => {} });
+    await flush(30);
+    expect(fetch).toHaveBeenCalledTimes(4);           // first read, re-check, quick retry, later try
+    expect(holdGate(env.store.freshness(T, ['clients']))).toMatchObject({ held: true, failed: true });
+  });
+
+  it('a failed users / employees / returns list does not hold a client payment', async () => {
+    const env = setup();
+    const ok = server(rows('a'));
+    const down = {};
+    for (const k of ['users', 'employees', 'sales_returns']) {
+      down[k] = vi.fn()
+        .mockResolvedValueOnce({ data: rows(`${k}-1`), error: null })
+        .mockResolvedValue({ data: null, error: { message: 'JWT expired' } });
+    }
+    for (const k of ['clients', 'invoices', 'sales:nested']) await env.store.read(k, { table: k.split(':')[0], tenantId: T, fetch: ok, reuse: true });
+    for (const k of Object.keys(down)) await env.store.read(k, { table: k, tenantId: T, fetch: down[k], reuse: true });
+    env.tick(FRESH_MS + 1);
+    for (const k of Object.keys(down)) await env.store.read(k, { table: k, tenantId: T, fetch: down[k], reuse: true });
+    await flush(20);
+    for (const k of Object.keys(down)) expect(holdGate(env.store.freshness(T, [k]))).toMatchObject({ held: true, failed: true });
+    // Before: the page held on every people list and every sales-area list.
+    expect(holdGate(env.store.freshness(T, ['clients', 'employees', 'users'])).held).toBe(true);
+    // Now: only what a payment starts from.
+    const hold = holdGate(
+      env.store.freshness(T, CLIENT_PAYMENT_PEOPLE_KEYS),
+      env.store.freshness(T, clientPaymentSalesKeys('sales:nested')),
+    );
+    expect(hold.held).toBe(false);
+    expect(clientPaymentSalesKeys('sales:lean')).toEqual(['sales:lean', 'clients', 'invoices']);
+  });
+
+  it('a failed clients, sales or invoices list still holds it', async () => {
+    const env = setup();
+    const fetch = vi.fn()
+      .mockResolvedValueOnce({ data: rows('a'), error: null })
+      .mockResolvedValue({ data: null, error: { message: 'JWT expired' } });
+    await env.store.read('invoices', { table: 'invoices', tenantId: T, fetch, reuse: true });
+    env.tick(FRESH_MS + 1);
+    await env.store.read('invoices', { table: 'invoices', tenantId: T, fetch, reuse: true });
+    await flush(20);
+    expect(holdGate(env.store.freshness(T, clientPaymentSalesKeys('sales:nested'))).held).toBe(true);
+  });
+});

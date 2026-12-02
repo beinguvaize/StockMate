@@ -25,6 +25,18 @@ export function holdGate(...freshnesses) {
   return { held, failed, reason, error: held ? Object.assign(new Error(reason), { held: true }) : null };
 }
 
+/**
+ * The lists a client payment (record, edit, delete) starts from: the client's
+ * balance (clients) and the bills the server allocates against (sales,
+ * invoices). Staff and user lists never touch a payment, so a failed re-check
+ * of those no longer holds it. Sales returns are left out too: the Edit and
+ * Delete payment dialogs show the receipt and clients.outstanding_balance
+ * only, never a return, and the server works the allocation out itself.
+ * `salesKey` is useSales's own key for its sales list (sales:lean / sales:nested).
+ */
+export const CLIENT_PAYMENT_PEOPLE_KEYS = Object.freeze(['clients']);
+export const clientPaymentSalesKeys = (salesKey) => [salesKey, 'clients', 'invoices'];
+
 /** For hooks: a refusal in the { success, error } shape most writes return. */
 export const heldResult = (gate) => ({ success: false, error: gate.error, data: null, held: true });
 

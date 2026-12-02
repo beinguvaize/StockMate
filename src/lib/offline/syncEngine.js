@@ -391,6 +391,23 @@ let _followUp = false;
  * follow-up DID send something, the last pull missed a table, or that pull
  * did not run entirely as the shop signed in now, it pulls.
  */
+/**
+ * Screens that wait on a queued write (the client account's "Deleting…"
+ * receipt) are told when a cycle has finished, push and pull, so they read the
+ * outbox again: an op gone from it was sent, one still there may carry the
+ * server's refusal. Sends no request of its own.
+ */
+const _cycleListeners = new Set();
+export function onSyncCycle(fn) {
+  _cycleListeners.add(fn);
+  return () => { _cycleListeners.delete(fn); };
+}
+function tellCycleDone() {
+  for (const fn of _cycleListeners) {
+    try { fn(); } catch (err) { console.error('[offline/sync] a cycle listener failed:', err); }
+  }
+}
+
 async function _cycle(prev = null) {
   isSyncing = true;
   try {
@@ -407,6 +424,7 @@ async function _cycle(prev = null) {
     return { ts: null, pull: null };
   } finally {
     isSyncing = false;
+    tellCycleDone();
   }
 }
 

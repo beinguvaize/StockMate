@@ -8,7 +8,8 @@ import { fetchAllPages } from '../lib/fetchAllPages';
 import { generateUUID } from '../lib/utils';
 import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 import { useFreshness, useReadOwner } from './useFreshness';
-import { holdGate, heldResult } from '../lib/moneyGate';
+import { holdGate, heldResult, CLIENT_PAYMENT_PEOPLE_KEYS } from '../lib/moneyGate';
+import { withTimeLimit } from '../lib/writeOutcome';
 
 const EMPTY = Object.freeze([]);
 const alive = (r) => !r.deleted_at;
@@ -52,6 +53,9 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
   const owner = useReadOwner();
   const peopleKeys = withSuppliers ? ['clients', 'suppliers', 'employees', 'users'] : ['clients', 'employees', 'users'];
   const freshness = useFreshness(tenantId, peopleKeys);
+  // A client payment starts from the client's balance only: a failed re-check
+  // of staff or users must not hold it (lib/moneyGate CLIENT_PAYMENT_PEOPLE_KEYS).
+  const paymentFreshness = useFreshness(tenantId, CLIENT_PAYMENT_PEOPLE_KEYS);
 
   const fetchPeopleData = useCallback(async (opts) => {
     if (!tenantId) {
@@ -120,6 +124,8 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
   // Recording, editing or deleting a payment waits while a balance on screen
   // is a saved copy (lib/moneyGate.js). Screens show the hold; this is the backstop.
   const moneyGate = holdGate(freshness);
+  // The backstop for recording, editing and deleting a CLIENT payment.
+  const paymentGate = holdGate(paymentFreshness);
 
   // After this hook's own client/supplier save: read back that one row, not
   // clients + suppliers + employees + users. Falls back to the full read.
@@ -400,6 +406,7 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
     employees: current ? employees : EMPTY,
     users: current ? users : EMPTY,
     freshness,
+    paymentFreshness,
     moneyHold: moneyGate,
     loading,
     error,
@@ -415,7 +422,7 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
     deleteClient,
 
     recordClientPayment: async (clientId, amount, date, notes, invoiceIds, paymentMethod = 'CASH') => {
-      if (moneyGate.held) return heldResult(moneyGate);
+      if (paymentGate.held) return heldResult(paymentGate);
       // Desktop offline-first: queue the server-side settle RPC. It runs at
       // sync time AFTER any queued sale RPCs (outbox is FIFO), so allocation
       // sees the sale that may have just been made offline. The old JS
@@ -584,25 +591,36 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
     // for the part not absorbed by a cash sale, so re-settling could apply the
     // money and leave no record of the receipt.
     editClientPayment: async (paymentId, { amount, method, date, notes } = {}) => {
-      if (moneyGate.held) return heldResult(moneyGate);
-      const { data, error } = await supabase.rpc('edit_client_payment', {
-        p_tenant_id: tenantId,
-        p_payment_id: paymentId,
-        p_amount: Number(amount),
-        p_method: method ?? null,
-        p_date: date ?? null,
-        p_notes: notes ?? null,
-      });
+      if (paymentGate.held) return heldResult(paymentGate);
+      // 15 s limit, as the client form: past it the edit is "could not
+      // confirm" (it may still commit), never "Not saved".
+      let res;
+      try {
+        res = await withTimeLimit(supabase.rpc('edit_client_payment', {
+          p_tenant_id: tenantId,
+          p_payment_id: paymentId,
+          p_amount: Number(amount),
+          p_method: method ?? null,
+          p_date: date ?? null,
+          p_notes: notes ?? null,
+        }));
+      } catch (err) {
+        console.error('editClientPayment error:', err);
+        return { success: false, error: err };
+      }
+      const { data, error } = res || {};
       if (error) {
         console.error('editClientPayment error:', error);
         return { success: false, error };
       }
-      await fetchPeopleData();
+      // The server has the edit: the dialog closes now; the people list
+      // reloads behind it (its own failure shows on the page's freshness).
+      fetchPeopleData();
       return { success: true, amount: Number(data) || 0 };
     },
 
     deleteClientPayment: async (paymentId) => {
-      if (moneyGate.held) return heldResult(moneyGate);
+      if (paymentGate.held) return heldResult(paymentGate);
       // Desktop offline-first: queue the same server-side RPC rather than
       // running it here. The outbox is FIFO, so a delete queued after the
       // payment that created it replays in that order and the reversal sees
@@ -613,26 +631,29 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
           payload: { p_tenant_id: tenantId, p_payment_id: paymentId },
         }, 'deleteClientPayment');
         if (q.stop) return q.stop;
-        if (q.queued) return { success: true, queued: true };
+        // Queued is NOT deleted: the page shows the receipt as "Deleting…"
+        // and watches this op until the sync sends it (or the server refuses).
+        if (q.queued) return { success: true, queued: true, opId: q.opIds?.[0] ?? null };
       }
       // One statement on the server. This used to soft-delete the receipt, then
       // re-read, recompute and write each affected sale in a loop from here --
       // so a failure part-way left the receipt gone and the sales still showing
       // it, with outstanding matching neither.
       try {
-        const { data, error } = await supabase.rpc('delete_client_payment', {
+        const { data, error } = await withTimeLimit(supabase.rpc('delete_client_payment', {
           p_tenant_id: tenantId,
           p_payment_id: paymentId,
-        });
+        }));
         if (error) {
           console.error('deleteClientPayment error:', error);
           return { success: false, error };
         }
-        await fetchPeopleData();
+        fetchPeopleData();   // not awaited: the dialog closes on the server's yes
         return { success: true, reversed: Number(data) || 0 };
       } catch (err) {
         console.error('deleteClientPayment Error:', err);
-        return { success: false, error: err.message };
+        // The error itself, so a timeout reads as "could not confirm".
+        return { success: false, error: err };
       }
     },
   };
