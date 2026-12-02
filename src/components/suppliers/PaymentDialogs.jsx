@@ -79,9 +79,9 @@ export function EditPaymentDialog({ open, target, onClose, cur = '₹', editSupp
   );
 }
 
-export function DeletePaymentDialog({ open, target, onClose, cur = '₹', supplierName, deleteSupplierPayment, onDeleted }) {
+export function DeletePaymentDialog({ open, target, onClose, cur = '₹', supplierName, deleteSupplierPayment, onDeleted, hold = null }) {
   return (
-    <HoldConfirmDialog open={open && !!target} onClose={onClose}
+    <HoldConfirmDialog open={open && !!target} onClose={onClose} held={hold}
       title="Delete this payment?" text="This cannot be undone."
       holdLabel={target ? `Hold to delete ${rupees(target.amount, cur)}` : 'Hold to delete'}
       onConfirm={async () => {

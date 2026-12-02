@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { buildClientStatement, runningTotalOfShown, METHOD_LABEL } from '../lib/clientStatement';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useTenant } from '../context/TenantContext';
 import { useNotifications } from '../context/NotificationContext';
@@ -8,7 +8,11 @@ import { usePeople } from '../hooks/usePeople';
 import { useSales } from '../hooks/useSales';
 import { supabase } from '../lib/supabase';
 import { PageSkeleton } from '../components/ui/States';
-import { ChevronLeft, ChevronRight, Search, Pencil, MessageCircle, FileText, AlertCircle } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Search, Pencil, MessageCircle, FileText, AlertCircle, MoreHorizontal, Trash2 } from 'lucide-react';
+import { RowMenu, MenuItem } from '../components/ui/RowMenu';
+import DeleteBillDialog from '../components/sales/DeleteBillDialog';
+import DeleteClientDialog from '../components/clients/DeleteClientDialog';
+import { billTargetFor, billBlocks, billRef } from '../lib/billDelete';
 import { todayISOInAppTZ, formatDate, cn } from '../lib/utils';
 import { classifyWriteFailure } from '../lib/writeOutcome';
 import {
@@ -49,11 +53,12 @@ import StatementViewer, { RANGES } from '../components/clients/StatementViewer';
 const ClientSettlement = () => {
   const { id } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const { hasPermission } = useAuth();
   const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
-  const { clients, recordClientPayment, deleteClientPayment, editClientPayment, updateClient, addClient, refetch, loading: peoLoading, freshness: peopleFresh = NO_FRESHNESS, paymentFreshness: peoplePayFresh = NO_FRESHNESS } = usePeople(currentTenantId);
-  const { invoices, sales, salesReturns, loading: salesLoading, refetch: refetchSales, freshness: salesFresh = NO_FRESHNESS, paymentFreshness: salesPayFresh = NO_FRESHNESS } = useSales(currentTenantId);
+  const { clients, recordClientPayment, deleteClientPayment, editClientPayment, updateClient, addClient, deleteClient, refetch, loading: peoLoading, freshness: peopleFresh = NO_FRESHNESS, paymentFreshness: peoplePayFresh = NO_FRESHNESS } = usePeople(currentTenantId);
+  const { invoices, sales, salesReturns, deleteSale, loading: salesLoading, refetch: refetchSales, freshness: salesFresh = NO_FRESHNESS, paymentFreshness: salesPayFresh = NO_FRESHNESS } = useSales(currentTenantId);
   // The balance and the bills on screen: while either is a saved copy,
   // recording, editing and deleting payments wait (lib/moneyGate). Only the
   // lists a payment starts from (clients, sales, invoices) hold them: a failed
@@ -109,6 +114,9 @@ const ClientSettlement = () => {
   const [viewing, setViewing] = useState(false);
   const [editTarget, setEditTarget] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteBill, setDeleteBill] = useState(null);       // sale being deleted (W3)
+  const [deletingClient, setDeletingClient] = useState(false); // More -> Delete client (W5/W6)
+  const amountRef = useRef(null);
 
   // Every receipt for this client (paged, not the newest 50) + collector
   // names. Returns the rows, or null when they could not be read.
@@ -249,6 +257,22 @@ const ClientSettlement = () => {
   const summary = useMemo(() => (client ? clientSummary(sales, client.id, today) : null), [sales, client, today]);
 
   const canEdit = hasPermission('clients', 'edit') !== false;
+  // Bills are changed with the Sales page's own right (delete_sale checks it
+  // too); deleting the client with the Clients list's.
+  const canEditSales = hasPermission('sales', 'edit') !== false;
+  const canDeleteClient = !!hasPermission('clients', 'delete');
+  const returnedSaleIds = useMemo(
+    () => new Set((salesReturns || []).filter(r => !r.deleted_at).map(r => r.sale_id).filter(Boolean)),
+    [salesReturns]);
+
+  // Back from editing a bill on Sales: the bill's row comes into view.
+  const focusRow = location.state?.focusRow || null;
+  useEffect(() => {
+    if (!focusRow || loading || !historyLoaded) return;
+    const key = String(focusRow).replace(/["\\]/g, '');
+    const el = document.querySelector(`[data-row-id="${key}"]`);
+    el?.scrollIntoView?.({ block: 'center' });
+  }, [focusRow, loading, historyLoaded]);
 
   const startSubmit = (e) => {
     e?.preventDefault();
@@ -337,6 +361,50 @@ const ClientSettlement = () => {
   const refusedDeletes = [...queuedDeletes.refused.entries()];
   const receiptsMissing = !historyLoaded;
 
+  // ── Bills: Open / Edit (on Sales) / Delete (W1-W4, W7) ──
+  // Deleting a bill needs the server (delete_sale): held offline on desktop.
+  const offline = isElectron() && typeof navigator !== 'undefined' && navigator.onLine === false;
+  const backHere = (rowId) => ({ to: `/clients/settle/${client.id}`, name: client.name, focusRow: rowId });
+  const billMenuFor = (r) => {
+    if (!canEdit) return null;
+    const target = billTargetFor(r, { sales, invoices });
+    if (!target) return null;
+    const blocks = target.kind === 'sale'
+      ? billBlocks(target.sale, { invoices, returnedSaleIds, canEdit: canEditSales, hold, offline })
+      : null;
+    return {
+      target, blocks,
+      label: target.kind === 'sale' ? `Bill ${billRef(target.sale.id)}` : `Invoice ${target.invoice.invoice_number || target.invoice.id}`,
+      onOpen: (t) => (t.kind === 'sale'
+        ? navigate('/sales', { state: { openSaleId: t.sale.id, back: backHere(r.id) } })
+        : navigate(`/invoices/${encodeURIComponent(t.invoice.id)}`)),
+      onEdit: (t) => navigate('/sales', { state: { editSaleId: t.sale.id, back: backHere(r.id) } }),
+      onDelete: (t) => setDeleteBill(t.sale),
+    };
+  };
+  const billDeleted = (sale) => {
+    setDeleteBill(null);
+    const n = new Set((sale.items || []).map(i => i.productId || i.product_id || i.id).filter(Boolean)).size;
+    addNotification(`Bill ${billRef(sale.id)} deleted.${n ? ` ${n} ${n === 1 ? 'product is' : 'products are'} back in stock and` : ''} the balance was worked out again.`, 'success');
+    // The balance and where the receipts sit both moved on the server.
+    refetch?.();
+    loadHistory();
+  };
+  // Delete client (W6): blocked while money is owed either way. The server
+  // refuses it too (20270105_c), so an old screen or another device cannot.
+  const clientDeleted = async (c) => {
+    const res = await deleteClient(c.id);
+    if (res && res.success === false) {
+      const f = classifyWriteFailure(res.error, { noun: 'delete' });
+      return f.maySaved ? `Couldn't confirm the delete. It may have gone through; open Clients to check. (${f.detail})` : f.detail;
+    }
+    addNotification(res?.queued
+      ? `${c.name} is taken off the Clients list on this computer. The server checks it at the next sync.`
+      : `${c.name} was taken off the Clients list.`, 'success');
+    navigate('/clients');
+    return null;
+  };
+
   return (
     <div className="flex flex-col pb-16">
       {/* ── Header ── */}
@@ -356,6 +424,22 @@ const ClientSettlement = () => {
           <Button variant="secondary" onClick={() => setViewing(true)} disabled={receiptsMissing}
             title={receiptsMissing ? 'Waits for this client’s payments to load' : undefined}><FileText /> Statement</Button>
           {canEdit && <Button variant="secondary" onClick={() => setEditing(true)}><Pencil /> Edit</Button>}
+          {/* W5: rare actions live in More, away from Edit; Delete client in red. */}
+          {canDeleteClient && (
+            <RowMenu width={248} label="More actions"
+              trigger={({ ref, onClick, open }) => (
+                <Button ref={ref} variant="secondary" onClick={onClick} aria-haspopup="menu" aria-expanded={open} aria-label="More actions" title="More">
+                  <MoreHorizontal />
+                </Button>
+              )}>
+              {(close) => (
+                <>
+                  <MenuItem icon={Trash2} danger onClick={() => { close(); setDeletingClient(true); }}>Delete client</MenuItem>
+                  <p className="px-3 pb-2 pt-0.5 text-[12px] leading-snug text-body">Takes {client.name} off your Clients list. You confirm on the next step.</p>
+                </>
+              )}
+            </RowMenu>
+          )}
         </div>
       </div>
 
@@ -438,7 +522,7 @@ const ClientSettlement = () => {
                   const payTarget = paymentTargetFor(r, paymentHistory, canEdit);
                   return (
                     <React.Fragment key={r.id}>
-                      <tr className={cn(canOpen && 'cursor-pointer', '[&>td]:transition-colors hover:[&>td]:bg-tile', open && '[&>td]:bg-tile')}
+                      <tr data-row-id={r.id} className={cn(canOpen && 'cursor-pointer', '[&>td]:transition-colors hover:[&>td]:bg-tile', (open || focusRow === r.id) && '[&>td]:bg-tile')}
                         onClick={() => canOpen && setExpandedRow(open ? null : r.id)}>
                         <td className={cn(td, 'whitespace-nowrap tabular-nums')}>{formatDate(r.date)}</td>
                         <td className={td}>{isPay ? <Pill tone="good">Payment</Pill> : <Pill>{r.type === 'INVOICE' ? 'Invoice' : 'Sale'}</Pill>}</td>
@@ -456,7 +540,8 @@ const ClientSettlement = () => {
                         </td>
                         <PaymentActionsCell className={cn(td, 'w-11 py-1.5 pl-0 pr-2 text-right')}
                           target={payTarget} deleting={isPay && queuedDeletes.pending.has(r.id)}
-                          cur={cur} hold={hold} onEdit={setEditTarget} onDelete={setDeleteTarget} />
+                          cur={cur} hold={hold} onEdit={setEditTarget} onDelete={setDeleteTarget}
+                          bill={isPay ? null : billMenuFor(r)} />
                       </tr>
                       {open && (
                         <tr>
@@ -562,7 +647,7 @@ const ClientSettlement = () => {
                 </div>
                 <div className="flex h-[52px] items-center gap-2 rounded-xl px-4 shadow-[inset_0_0_0_1px_var(--color-line)] focus-within:shadow-[inset_0_0_0_2px_var(--color-ink)]">
                   <span className="font-tight text-[20px] text-mute">{cur}</span>
-                  <input id="acct-amount" required type="number" step="0.01" placeholder="0" value={paymentData.amount} disabled={confirming}
+                  <input id="acct-amount" ref={amountRef} required type="number" step="0.01" placeholder="0" value={paymentData.amount} disabled={confirming}
                     onChange={e => setPaymentData({ ...paymentData, amount: e.target.value })}
                     className="w-full bg-transparent font-tight text-[26px] font-semibold tracking-[-0.02em] tabular-nums outline-none placeholder:text-faint" />
                 </div>
@@ -630,6 +715,16 @@ const ClientSettlement = () => {
         onClose={() => setDeleteTarget(null)}
         onReread={async () => { await Promise.all([refetch(), loadHistory()]); }}
         onDone={paymentDone} />
+      <DeleteBillDialog sale={deleteBill} clientName={client.name} cur={cur} balance={balance}
+        deleteSale={deleteSale}
+        onClose={() => setDeleteBill(null)}
+        onReread={async () => { await Promise.all([refetch(), refetchSales?.(), loadHistory()]); }}
+        onDone={billDeleted} />
+      {deletingClient && (
+        <DeleteClientDialog client={{ ...client, _out: outstanding }} cur={cur} onDelete={clientDeleted}
+          onClose={() => setDeletingClient(false)}
+          onCollect={() => { setDeletingClient(false); setTimeout(() => amountRef.current?.focus(), 0); }} />
+      )}
     </div>
   );
 };

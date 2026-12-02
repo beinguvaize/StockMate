@@ -88,7 +88,11 @@ function rowActions(b, h) {
     one && { key: 'd', label: 'Duplicate', icon: Copy, run: () => h.onDuplicate?.(one) },
     one && { key: 'r', label: 'Return', icon: RotateCcw, run: () => h.onReturn?.(one) },
     { key: 'e', label: 'Edit bill', icon: Pencil, run: () => h.onEdit?.(b) },
-    one && { key: 'Delete', label: 'Delete', icon: Trash2, danger: true, run: () => h.onDelete?.(one) },
+    // The whole bill, on the server (delete_purchase); a page without the
+    // bill-level handler keeps the old one-line delete.
+    h.onDeleteBill
+      ? { key: 'Delete', label: 'Delete bill', icon: Trash2, danger: true, run: () => h.onDeleteBill(b) }
+      : one && { key: 'Delete', label: 'Delete', icon: Trash2, danger: true, run: () => h.onDelete?.(one) },
   ].filter(Boolean);
 }
 
@@ -101,7 +105,7 @@ function rowActions(b, h) {
  */
 export default function BillRegister({
   bills, today, productById = {}, voucherNoOf = () => '', suppliers = [], month = null,
-  onNew, onPay, onBulkPay, onOpenBill, onPayments, onEdit, onHistory, onDuplicate, onReturn, onDelete, onSetStatus,
+  onNew, onPay, onBulkPay, onOpenBill, onPayments, onEdit, onHistory, onDuplicate, onReturn, onDelete, onDeleteBill, onSetStatus,
 }) {
   const presets = useMemo(() => datePresets(today), [today]);
   const nameOf = useCallback((id) => productById[id]?.name || '', [productById]);
@@ -216,7 +220,7 @@ export default function BillRegister({
     const anchor = e.currentTarget;
     setMenu((m) => (m?.kind === kind && m.anchor === anchor ? null : { kind, anchor, ...extra }));
   };
-  const handlers = { onPay, onOpenBill, onPayments, onEdit, onHistory, onDuplicate, onReturn, onDelete };
+  const handlers = { onPay, onOpenBill, onPayments, onEdit, onHistory, onDuplicate, onReturn, onDelete, onDeleteBill };
 
   // ── export ───────────────────────────────────────────────────────────────
   const exportCsv = (list) => {
