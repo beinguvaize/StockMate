@@ -4,6 +4,7 @@ import 'package:mobile_app/core/database/database.dart';
 import 'package:mobile_app/core/database/offline_reads.dart';
 import 'package:mobile_app/core/database/unsynced_sales.dart';
 import 'daybook_models.dart';
+import 'day_book_rules.dart';
 
 /// The store id that means "all stores" on a day_book row.
 const allStoresLocationId = '00000000-0000-0000-0000-000000000000';
@@ -48,6 +49,9 @@ class DaybookRepository {
 
     // Fetch all transactions for this date in parallel.
     List<Map<String, dynamic>> sales, expenses, collections, purchases;
+    // The day's sale money from the cash book (day_book_rules.dart). Null
+    // when it could not be read: the bills alone decide, as before.
+    List<Map<String, dynamic>>? saleLedger;
     var servedFromCache = false;
     try {
       final results = await Future.wait([
@@ -64,6 +68,17 @@ class DaybookRepository {
       expenses = (results[1] as List).cast<Map<String, dynamic>>();
       collections = (results[2] as List).cast<Map<String, dynamic>>();
       purchases = (results[3] as List).cast<Map<String, dynamic>>();
+      try {
+        saleLedger = ((await _client
+                .from('account_transactions')
+                .select('id, amount, mode, direction, ref_id, date, note, created_at')
+                .eq('tenant_id', tenantId)
+                .eq('ref_type', 'SALE')
+                .eq('date', date)) as List)
+            .cast<Map<String, dynamic>>();
+      } catch (e) {
+        debugPrint('[daybook] cash book unreadable, using the bills: $e');
+      }
     } catch (e) {
       if (_db == null) rethrow;
       debugPrint('[daybook] ledger online failed, using Drift cache: $e');
@@ -117,15 +132,41 @@ class DaybookRepository {
       }
     }
 
-    const bankMethods = ['BANK', 'UPI', 'TRANSFER', 'NEFT', 'RTGS', 'CARD', 'CHEQUE'];
+    const bankMethods = dayBookBankMethods;
+
+    // Sale money per bill on this day, from the cash book.
+    final ledgerBySale = <String, double>{};
+    final ledgerModeBySale = <String, String>{};
+    for (final r in saleLedger ?? const <Map<String, dynamic>>[]) {
+      final id = (r['ref_id'] ?? '').toString();
+      ledgerBySale[id] = (ledgerBySale[id] ?? 0) + signedLedgerAmount(r);
+      ledgerModeBySale[id] = (r['mode'] ?? 'CASH').toString().toUpperCase();
+    }
+    bool pendingSale(Map<String, dynamic> s) => s['_sync'] == 'pending';
+    // What a bill put in the drawer today: its cash-book rows when they were
+    // read (a queued bill is not in the books yet), else the bill's own
+    // figure less any receipt money on it.
+    double takings(Map<String, dynamic> s) =>
+        saleLedger != null && !pendingSale(s)
+            ? (ledgerBySale[s['id']] ?? 0)
+            : offlineSaleTakings(s);
 
     // Compute aggregates
     double cashSales = 0, bankSales = 0, creditSales = 0;
+    if (saleLedger != null) {
+      final byMode = saleReceiptsByMode(saleLedger);
+      cashSales = byMode.cash;
+      bankSales = byMode.bank;
+    }
     for (final s in sales) {
       final method = ((s['paymentMethod'] as String?) ?? '').toUpperCase();
-      final amt = (s['totalAmount'] as num?)?.toDouble() ?? 0;
-      if (method == 'CREDIT') { creditSales += amt; }
-      else if (bankMethods.contains(method)) { bankSales += amt; }
+      if (method == 'CREDIT') {
+        creditSales += (s['totalAmount'] as num?)?.toDouble() ?? 0;
+        continue;
+      }
+      if (saleLedger != null && !pendingSale(s)) continue; // counted above
+      final amt = takings(s);
+      if (bankMethods.contains(method)) { bankSales += amt; }
       else { cashSales += amt; }
     }
 
@@ -169,6 +210,7 @@ class DaybookRepository {
       final itemSummary = items != null && items.isNotEmpty
           ? (items.take(2).map((i) => (i as Map?)?['name'] ?? '').where((n) => n.isNotEmpty).join(', '))
           : null;
+      final at = DateTime.tryParse(s['created_at'] as String? ?? '') ?? DateTime.now();
       entries.add(DayBookEntry(
         id: s['id'] as String? ?? '',
         type: isCredit ? EntryType.creditSale : EntryType.income,
@@ -179,8 +221,45 @@ class DaybookRepository {
             : itemSummary,
         method: methodKindFromString(method),
         methodLabel: method,
-        amount: amt,
-        createdAt: DateTime.tryParse(s['created_at'] as String? ?? '') ?? DateTime.now(),
+        amount: isCredit ? amt : takings(s),
+        createdAt: at,
+      ));
+      // Money paid at the counter on a credit bill is in the cash book too.
+      final paidOnCredit = isCredit && saleLedger != null && !pendingSale(s)
+          ? (ledgerBySale[s['id']] ?? 0)
+          : 0.0;
+      if (paidOnCredit.abs() > 0.004) {
+        entries.add(DayBookEntry(
+          id: '${s['id']}-paid',
+          type: EntryType.income,
+          category: 'Sale',
+          title: custName != null ? 'Paid by $custName' : 'Paid on credit bill',
+          note: 'Bill #${(s['id'] as String? ?? '').split('-').last}',
+          method: methodKindFromString(ledgerModeBySale[s['id']]),
+          methodLabel: ledgerModeBySale[s['id']] ?? 'CASH',
+          amount: paidOnCredit,
+          createdAt: at,
+        ));
+      }
+    }
+
+    // Cash-book money today for a bill dated another day: a collection made
+    // the old way (before receipts). Counted in the totals above, so listed.
+    final todaysSaleIds = {for (final s in sales) s['id']};
+    for (final r in saleLedger ?? const <Map<String, dynamic>>[]) {
+      final id = (r['ref_id'] ?? '').toString();
+      if (todaysSaleIds.contains(id)) continue;
+      final mode = (r['mode'] ?? 'CASH').toString().toUpperCase();
+      entries.add(DayBookEntry(
+        id: (r['id'] ?? id).toString(),
+        type: EntryType.income,
+        category: 'Collection',
+        title: 'Payment Received',
+        note: 'Bill #${id.split('-').last} · collected later',
+        method: methodKindFromString(mode),
+        methodLabel: mode,
+        amount: signedLedgerAmount(r),
+        createdAt: DateTime.tryParse('${r['created_at'] ?? ''}') ?? DateTime.now(),
       ));
     }
 

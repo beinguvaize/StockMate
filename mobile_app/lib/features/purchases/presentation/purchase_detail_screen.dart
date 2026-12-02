@@ -4,7 +4,10 @@ import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/design/bl_row_menu.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/features/clients_suppliers/presentation/supplier_payments.dart'
+    show canEditPurchases, openPurchaseMenu;
 import 'package:mobile_app/features/purchases/presentation/purchases_screen.dart';
 import 'package:mobile_app/features/returns/presentation/purchase_return_form_screen.dart';
 
@@ -159,7 +162,19 @@ class PurchaseDetailScreen extends ConsumerWidget {
       body: SafeArea(
         child: Column(
           children: [
-            const BlBackHeader(title: 'Purchase Order'),
+            BlBackHeader(
+              title: 'Purchase Order',
+              // Edit and Delete, both held with the reason (no server step
+              // deletes a purchase with its stock and money yet).
+              trailing: canEditPurchases(ref)
+                  ? Builder(
+                      builder: (anchor) => BlRoundButton(blKebabIcon,
+                          label: 'Purchase actions',
+                          onTap: () =>
+                              openPurchaseMenu(context, anchor: anchor)),
+                    )
+                  : null,
+            ),
             Expanded(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.only(bottom: 16),

@@ -10,7 +10,10 @@ import 'package:flutter/services.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/features/sales/presentation/sales_view.dart' show methodLabel;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_app/core/auth/feature_gate.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/design/bl_row_menu.dart' show blKebabIcon;
+import 'package:mobile_app/features/sales/presentation/bill_actions.dart';
 import 'package:mobile_app/core/theme/colors.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
@@ -240,6 +243,24 @@ class InvoiceDetailScreen extends ConsumerWidget {
         ? (ref.watch(minuteTickProvider).valueOrNull ?? DateTime.now())
         : DateTime.now();
 
+    // The bill behind this screen, when it can be corrected from here.
+    final ctxT = ref.watch(tenantContextProvider).valueOrNull;
+    final billSaleId = isSale ? invoice.id : invoice.saleId;
+    final mayEdit = ctxT != null &&
+        canEdit('sales', roles: ctxT.roles, permissions: ctxT.permissions);
+    final billTarget = !mayEdit || billSaleId == null
+        ? null
+        : BillTarget(
+            saleId: billSaleId,
+            name: invoice.displayNumber,
+            clientId: (invoice.clientId ?? '').isEmpty ? null : invoice.clientId,
+            clientName: invoice.isWalkIn ? null : invoice.clientName,
+            isGstInvoice: (isInv && (invoice.invoiceNumber ?? '').isNotEmpty) ||
+                (isSale && hasLinked),
+            hasIrn: (invoice.irn ?? '').isNotEmpty,
+            waiting: waiting,
+          );
+
     return Scaffold(
       backgroundColor: Bl.white,
       body: SafeArea(
@@ -266,6 +287,19 @@ class InvoiceDetailScreen extends ConsumerWidget {
                             : () => isInv
                                 ? _print(context, profile)
                                 : _printPosReceipt(context, profile)),
+                    // Edit bill / Delete bill, for staff who can edit sales.
+                    if (billTarget != null)
+                      Builder(
+                        builder: (anchor) => BlRoundButton(blKebabIcon,
+                            label: 'Bill actions',
+                            onTap: () async {
+                              final gone = await openBillMenu(context, ref,
+                                  anchor: anchor, bill: billTarget);
+                              if (gone && context.mounted) {
+                                Navigator.of(context).maybePop();
+                              }
+                            }),
+                      ),
                   ],
                 ),
               ),

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_app/core/auth/feature_gate.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/offline_sales_ui.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
@@ -10,6 +11,7 @@ import 'package:mobile_app/features/invoices/presentation/invoice_detail_screen.
 import 'package:mobile_app/features/returns/presentation/providers/returns_provider.dart';
 import 'package:mobile_app/features/returns/presentation/sales_returns_tab.dart';
 import 'package:mobile_app/features/sales/data/models/sale.dart';
+import 'package:mobile_app/features/sales/presentation/bill_actions.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
 import 'package:mobile_app/features/sales/presentation/sales_view.dart';
 
@@ -429,7 +431,7 @@ class _SummaryHeader extends StatelessWidget {
   }
 }
 
-class _SaleRow extends StatelessWidget {
+class _SaleRow extends ConsumerWidget {
   final Sale sale;
   final String name;
   final bool owes;
@@ -452,7 +454,32 @@ class _SaleRow extends StatelessWidget {
       sale.isUnsynced ? UnsyncedSalesSheet.show(context) : _openInvoice(context);
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final ctx = ref.watch(tenantContextProvider).valueOrNull;
+    final mayEdit = !sale.isUnsynced &&
+        ctx != null &&
+        canEdit('sales', roles: ctx.roles, permissions: ctx.permissions);
+    // Long press: Open bill / Edit bill / Delete bill (bill_actions.dart).
+    return Builder(
+      builder: (anchor) => GestureDetector(
+        onLongPress: !mayEdit
+            ? null
+            : () => openBillMenu(context, ref,
+                anchor: anchor,
+                bill: BillTarget(
+                  saleId: sale.id,
+                  name: Invoice.fromSale(sale).displayNumber,
+                  clientId: (sale.shopId ?? '').isEmpty ? null : sale.shopId,
+                  clientName: (sale.shopId ?? '').isEmpty ? null : name,
+                  isGstInvoice: (sale.invoiceId ?? '').isNotEmpty,
+                ),
+                onOpen: () => _openInvoice(context)),
+        child: _row(context),
+      ),
+    );
+  }
+
+  Widget _row(BuildContext context) {
     final st = (sale.paymentStatus ?? '').toUpperCase();
     final voided = st == 'VOIDED' || st == 'FAILED';
     final meta = [
