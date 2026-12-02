@@ -9,6 +9,7 @@ import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/supplier.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/add_supplier_screen.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart';
+import 'package:mobile_app/features/clients_suppliers/presentation/supplier_payments.dart';
 import 'package:mobile_app/features/purchases/presentation/purchases_screen.dart';
 
 // ─── Supplier transactions provider ──────────────────────────────────────────
@@ -183,8 +184,8 @@ class SupplierDetailScreen extends ConsumerWidget {
     final contact = (supplier.contactPerson ?? '').trim();
     final address = (supplier.address ?? '').trim();
     final notes = (supplier.notes ?? '').trim();
-    final owed = supplierOutstanding(
-        supplier, ref.watch(supplierOutstandingProvider).valueOrNull);
+    final derived = ref.watch(supplierOutstandingProvider).valueOrNull;
+    final owed = supplierOutstanding(supplier, derived);
     final aging =
         (ref.watch(supplierAgingProvider).valueOrNull ?? const {})[supplier.id];
     final txnsAsync = ref.watch(
@@ -394,6 +395,15 @@ class SupplierDetailScreen extends ConsumerWidget {
                     Column(
                       children: [for (final t in txns) _TxnTile(txn: t)],
                     ),
+                  // Money paid to them, each with Edit / Delete (⋮).
+                  SupplierPaymentsSection(
+                    supplierId: supplier.id,
+                    supplierName: supplier.name,
+                    // Only a figure worked out from the bills; the stored
+                    // column is a stale fallback and is never shown as
+                    // "you owe after".
+                    owedNow: derived == null ? null : owed,
+                  ),
                 ]),
               ),
             ),
@@ -409,7 +419,15 @@ class _TxnTile extends StatelessWidget {
   const _TxnTile({required this.txn});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => Builder(
+        // Long press: the purchase menu (Edit and Delete held, with why).
+        builder: (anchor) => GestureDetector(
+          onLongPress: () => openPurchaseMenu(context, anchor: anchor),
+          child: _tile(),
+        ),
+      );
+
+  Widget _tile() {
     final pill = switch (txn.status ?? 'RECEIVED') {
       'RECEIVED' => const BlStatusPill.green('Received'),
       'ORDERED' => const BlStatusPill.yellow('Ordered'),
