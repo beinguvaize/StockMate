@@ -206,7 +206,8 @@ export default function Clients() {
         shopName={businessProfile?.businessName || businessProfile?.name || ''} upi={businessProfile?.upi_id || ''}
         onClose={() => setRemindId(null)} />
 
-      <DeleteClientDialog client={deleteId ? rowOf(deleteId) : null} cur={cur} onDelete={doDelete} onClose={() => setDeleteId(null)} />
+      <DeleteClientDialog client={deleteId ? rowOf(deleteId) : null} cur={cur} onDelete={doDelete} onClose={() => setDeleteId(null)}
+        onCollect={can.collect ? (c) => { setDeleteId(null); setCollectId(c.id); } : undefined} />
     </div>
   );
 }

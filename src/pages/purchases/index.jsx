@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useTenant } from '../../context/TenantContext';
 import { useNotifications } from '../../context/NotificationContext';
@@ -27,14 +27,19 @@ import PriceHistory from './components/PriceHistory';
 import BillRegister from './components/BillRegister';
 import BillDetailPanel from './components/BillDetailPanel';
 import PayBillsDialog from './components/PayBillsDialog';
+import DeletePurchaseDialog from '../../components/suppliers/DeletePurchaseDialog';
+import { isElectron } from '../../lib/offline/hookAdapter';
+import { NO_HOLD } from '../../lib/moneyGate';
 
 const PurchasesPage = () => {
   const { currentTenantId, businessProfile } = useTenant();
   // Kept for editPurchaseBill, which resolves the account for a part payment.
   const { accounts: payAccounts = [] } = useAccounts(currentTenantId);
-  const { currentUser } = useAuth();
+  const { currentUser, hasPermission } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
   const { addNotification } = useNotifications();
-  const { purchases, purchaseReturns, suppliers, add: addPurchase, editPurchaseBill, supplierPayments, editSupplierPayment, deleteSupplierPayment, updateStatus: updatePurchaseStatus, remove: removePurchase, addReturn, payPurchase, loading: purLoading, taxColumns, refetch: refetchPurchases } = usePurchases(currentTenantId);
+  const { purchases, purchaseReturns, suppliers, add: addPurchase, editPurchaseBill, supplierPayments, editSupplierPayment, deleteSupplierPayment, updateStatus: updatePurchaseStatus, remove: removePurchase, addReturn, payPurchase, loading: purLoading, taxColumns, refetch: refetchPurchases, moneyHold: purHold = NO_HOLD } = usePurchases(currentTenantId);
   const { products, inventoryLocations, loading: prodLoading, addProduct, setSellingPrice } = useInventory(currentTenantId);
   const warehouses = (inventoryLocations || []).filter(l => l.type === 'WAREHOUSE');
 
@@ -389,11 +394,34 @@ const PurchasesPage = () => {
     new Promise((_, rej) => setTimeout(() => rej(new Error(`${label} timed out — check connection and retry`)), ms)),
   ]);
 
-  const handleDeletePurchase = async (pur) => {
-    if (!window.confirm(`Delete purchase #${pur.id.split('-').pop()}? This will NOT reverse inventory.`)) return;
-    const { error } = await removePurchase(pur.id);
-    if (error) addNotification('Delete failed: ' + error.message, 'error');
-    else addNotification('Purchase deleted ✓', 'success');
+  // Delete a bill or one line of it: the explaining dialog, then
+  // delete_purchase on the server (stock, batch, supplier balance and the
+  // bill's own cash entries all taken back). Used to be window.confirm and a
+  // browser-side deleted_at that left the stock behind.
+  const [deletePurchaseTarget, setDeletePurchaseTarget] = useState(null); // { bill, line }
+  const handleDeletePurchase = (pur) => {
+    const bill = registerBills.find(b => b.lines.some(l => l.id === pur.id));
+    if (!bill) return;
+    setDeletePurchaseTarget({ bill, line: bill.lines.length > 1 ? pur : null });
+  };
+  const canEditPurchases = hasPermission?.('purchases', 'edit') !== false;
+
+  // From the Supplier ledger: "Edit bill" opens the bill's editor here, and
+  // closing it (saved or not) goes back to the ledger.
+  const [handBack, setHandBack] = useState(() => location.state?.back || null);
+  const [pendingEditBill, setPendingEditBill] = useState(() => location.state?.editBillId || null);
+  useEffect(() => {
+    if (location.state?.editBillId) navigate(location.pathname, { replace: true, state: null });
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on arrival
+  }, []);
+  useEffect(() => {
+    if (!pendingEditBill) return;
+    const b = registerBills.find(x => x.id === pendingEditBill || x.lines.some(l => l.id === pendingEditBill));
+    if (b) { setPendingEditBill(null); setEditBillTarget(b); }
+  }, [pendingEditBill, registerBills]);
+  const closeEdit = () => {
+    setEditBillTarget(null);
+    if (handBack) { const b = handBack; setHandBack(null); navigate(b.to); }
   };
 
   const handleSaveReturn = async (data) => {
@@ -517,6 +545,7 @@ const PurchasesPage = () => {
           onDuplicate={lineHandlers.onDuplicate}
           onReturn={lineHandlers.onReturn}
           onDelete={lineHandlers.onDelete}
+          onDeleteBill={(b) => setDeletePurchaseTarget({ bill: b, line: null })}
           onSetStatus={(b, st) => b.lines.forEach(l => updatePurchaseStatus(l.id, st))}
         />
       )}
@@ -580,7 +609,7 @@ const PurchasesPage = () => {
       />
 
       {/* Edit whole bill */}
-      <Dialog open={!!editBillTarget} onClose={() => { if (!billSaving) setEditBillTarget(null); }} width={600}
+      <Dialog open={!!editBillTarget} onClose={() => { if (!billSaving) closeEdit(); }} width={600}
         title="Edit Bill"
         subtitle={editBillTarget ? `${editBillTarget.bill_no || voucherNo(editBillTarget)} · the details apply to every line; saved in one go` : ''}>
         {editBillTarget && (
@@ -592,7 +621,7 @@ const PurchasesPage = () => {
             payments={supplierPayments}
             purchases={purchases}
             saving={billSaving}
-            onCancel={() => setEditBillTarget(null)}
+            onCancel={closeEdit}
             taxEnabled={taxColumns === true}
             business={businessProfile}
             onSave={async (payload) => {
@@ -690,7 +719,7 @@ const PurchasesPage = () => {
                       const f = billPaymentFailure(payErr, { done, amount: payload.paidNow });
                       if (f.maySaved) refetchPurchases?.();
                       addNotification(f.text, 'error', 0);
-                      setEditBillTarget(null);
+                      closeEdit();
                       return;
                     }
                     done = Math.round((done + sl.amount) * 100) / 100;
@@ -702,7 +731,7 @@ const PurchasesPage = () => {
                 }
 
                 addNotification(`Bill updated — ${payload.lines.length} lines${payNote}`, 'success');
-                setEditBillTarget(null);
+                closeEdit();
               } catch (e) {
                 console.error('[purchases] bill edit failed at', stage, e);
                 const f = classifyWriteFailure(e, { noun: stage === 'bill' ? 'bill' : 'line' });
@@ -776,6 +805,22 @@ const PurchasesPage = () => {
         onSubmit={submitPay}
         onClose={() => { if (!paySubmitting) setPayTarget(null); }}
       />
+
+      <DeletePurchaseDialog target={deletePurchaseTarget} cur={businessProfile?.currencySymbol || '₹'}
+        productName={(l) => productNameById[l?.linked_product_id] || l?.notes || ''}
+        payments={supplierPayments} returns={purchaseReturns}
+        canEdit={canEditPurchases} hold={purHold}
+        offline={isElectron() && typeof navigator !== 'undefined' && navigator.onLine === false}
+        deletePurchase={removePurchase}
+        onClose={() => setDeletePurchaseTarget(null)}
+        onReread={async () => { await refetchPurchases?.(); }}
+        onDone={(t, res, f) => {
+          setDeletePurchaseTarget(null);
+          if (detailId && t.bill.id === detailId && f.wholeBill) setDetailId(null);
+          addNotification(res?.data?.already_deleted
+            ? 'That purchase was already deleted.'
+            : `${f.wholeBill ? `Bill ${t.bill.bill_no || voucherNo(t.bill)}` : 'The line'} deleted.${f.products ? ' Its stock was taken back out.' : ''}`, 'success');
+        }} />
 
       {/* Return to Supplier */}
       <Dialog open={!!returnTarget} onClose={() => { if (!returnLoading) setReturnTarget(null); }}
