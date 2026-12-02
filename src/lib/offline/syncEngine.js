@@ -116,22 +116,24 @@ export async function pushOutbox() {
       try {
         // rest* helpers hit PostgREST directly with their own timeout guard —
         // never the supabase-js auth queue (which can deadlock and hang sync).
-        let result;
+        // `res`, not `result`: the same name here shadowed the summary above,
+        // so `sent` was never counted (and the cycle now reads it).
+        let res;
         if (op.type === 'rpc') {
           // op.table holds the RPC function name (e.g. "process_sale")
-          result = await withTimeout(restRpc(op.table, op.payload), SYNC_CALL_TIMEOUT_MS, `rpc ${op.table}`);
+          res = await withTimeout(restRpc(op.table, op.payload), SYNC_CALL_TIMEOUT_MS, `rpc ${op.table}`);
         } else if (op.type === 'insert') {
-          result = await withTimeout(restInsert(op.table, op.payload), SYNC_CALL_TIMEOUT_MS, `insert ${op.table}`);
+          res = await withTimeout(restInsert(op.table, op.payload), SYNC_CALL_TIMEOUT_MS, `insert ${op.table}`);
         } else if (op.type === 'update') {
-          result = await withTimeout(restUpdate(op.table, op.payload, { id: op.payload.id }), SYNC_CALL_TIMEOUT_MS, `update ${op.table}`);
+          res = await withTimeout(restUpdate(op.table, op.payload, { id: op.payload.id }), SYNC_CALL_TIMEOUT_MS, `update ${op.table}`);
         } else if (op.type === 'delete') {
-          result = await withTimeout(
+          res = await withTimeout(
             restUpdate(op.table, { deleted_at: new Date().toISOString() }, { id: op.payload.id }),
             SYNC_CALL_TIMEOUT_MS, `delete ${op.table}`);
         }
 
-        if (result?.error) {
-          throw result.error;
+        if (res?.error) {
+          throw res.error;
         }
 
         await removeOp(op.opId);
@@ -179,6 +181,7 @@ export async function pushOutbox() {
 const PULL_BATCH = 8;
 const PULL_TIMEOUT_MS = 8000;
 
+/** One table's delta. true when it was read (rows or none), false on any failure. */
 async function pullOne(table) {
   try {
     const metaKey = `lastSync:${table}`;
@@ -196,7 +199,7 @@ async function pullOne(table) {
     if (error) {
       // Table might not exist or RLS blocks it — log and continue
       console.warn(`[offline/sync] pullDeltas error for table "${table}":`, error.message);
-      return;
+      return false;
     }
 
     if (data && data.length > 0) {
@@ -211,16 +214,56 @@ async function pullOne(table) {
         await setMeta(metaKey, maxTs);
       }
     }
+    return true;
   } catch (err) {
     console.error(`[offline/sync] pullDeltas threw for table "${table}":`, err);
+    return false;
   }
 }
 
+/**
+ * Desktop's first fill belongs to bulkSync. BulkSyncSplash runs it once per
+ * shop on this computer, mounted by AppLayout under exactly this condition
+ * (window.electron.isElectron, a shop signed in). Until it has finished, a
+ * delta pull has no watermarks, so it read every table from 1970 at the same
+ * moment bulkSync was reading the same tables whole: the shop's data
+ * downloaded twice on the first launch. Web local-first shops have no splash
+ * and are not affected.
+ */
+const bulkOwnsFirstFill = () => typeof window !== 'undefined' && !!window.electron?.isElectron;
+
+/**
+ * @returns {Promise<{ ran: boolean, ok: boolean, failed: string[], owner: string|null }>}
+ *   ran: false when nothing was asked (no client, no shop signed in yet, or
+ *   desktop's first fill is still bulkSync's). ok: every table was read.
+ *   owner: the signed-in shop for the WHOLE pull -- null when it was not set
+ *   at the start or changed before the end. Failures are logged per table by
+ *   pullOne and leave that table's watermark where it was.
+ */
 export async function pullDeltas() {
-  if (!supabase) return;
-  for (let i = 0; i < SYNCED_TABLES.length; i += PULL_BATCH) {
-    await Promise.allSettled(SYNCED_TABLES.slice(i, i + PULL_BATCH).map(pullOne));
+  if (!supabase) return { ran: false, ok: false, failed: [], owner: null };
+  // No shop signed in yet. The sync loop's first cycle starts before sign-in
+  // resolves (OfflineContext mounts first); a pull then would run under a
+  // session nobody has confirmed, and RLS answers a missing one with empty
+  // lists and no error. Sign-in sets the owner and calls syncNow itself
+  // (AuthContext prepareShopForSignIn), so the pull runs then, once, as
+  // that shop. Signed out: nothing to pull for.
+  const owner = getActiveOwner();
+  if (!owner) {
+    console.info('[offline/sync] delta pull skipped: no shop signed in yet');
+    return { ran: false, ok: true, failed: [], owner: null };
   }
+  if (bulkOwnsFirstFill() && !(await isBulkSyncDone())) {
+    console.info('[offline/sync] delta pull skipped: the one-time download (bulkSync) has not finished on this computer yet');
+    return { ran: false, ok: true, failed: [], owner: null };
+  }
+  const failed = [];
+  for (let i = 0; i < SYNCED_TABLES.length; i += PULL_BATCH) {
+    const batch = SYNCED_TABLES.slice(i, i + PULL_BATCH);
+    const results = await Promise.allSettled(batch.map(pullOne));
+    results.forEach((r, k) => { if (r.status !== 'fulfilled' || r.value !== true) failed.push(batch[k]); });
+  }
+  return { ran: true, ok: failed.length === 0, failed, owner: getActiveOwner() === owner ? owner : null };
 }
 
 // ─── Bulk pull-down (one-shot after first online sign-in) ────────────────────
@@ -244,22 +287,28 @@ export async function bulkSync(tenantId, onProgress) {
   for (const table of tables) {
     try {
       let from = 0;
+      // Newest updated_at over ALL pages, written only once the last page is
+      // in. It used to be written per page, so the table ended on the LAST
+      // page's newest row (pages do not come in updated_at order): the
+      // watermark went backwards and the next delta pull re-read up to 1000
+      // rows bulkSync had just stored. And a table that failed on page 3 kept
+      // page 2's watermark, so the delta pull skipped the rows it never got.
+      let maxTs = '';
       // Page through to handle tenants with many invoices/sales/etc.
       // Some tables (business_profile, users) may not have tenant_id; we
       // try with the filter first and fall back to unfiltered if rejected.
       while (true) {
-        let q = supabase.from(table).select('*').range(from, from + PAGE_SIZE - 1);
+        // Ordered by id so OFFSET paging neither skips nor repeats a row.
+        let q = supabase.from(table).select('*').order('id', { ascending: true }).range(from, from + PAGE_SIZE - 1);
         // tenant filter where applicable
         try {
           const { data, error } = await withTimeout(q.eq('tenant_id', tenantId), SYNC_CALL_TIMEOUT_MS, `bulk ${table}`);
           if (error) throw error;
           if (data && data.length) {
             await putRecords(table, data);
-            // advance watermark to newest updated_at if column exists
-            const maxTs = data.reduce(
-              (m, r) => (r?.updated_at && r.updated_at > m ? r.updated_at : m), ''
+            maxTs = data.reduce(
+              (m, r) => (r?.updated_at && r.updated_at > m ? r.updated_at : m), maxTs
             );
-            if (maxTs) await setMeta(`lastSync:${table}`, maxTs);
             if (data.length < PAGE_SIZE) break;
             from += PAGE_SIZE;
           } else break;
@@ -271,10 +320,15 @@ export async function bulkSync(tenantId, onProgress) {
               .select('*')
               .range(0, PAGE_SIZE - 1);
             if (!error && data?.length) await putRecords(table, data);
+            break;
           }
-          break;
+          // Any other failure is this table's failure: reported, and no
+          // watermark, so the delta pull reads it from the start.
+          throw filterErr;
         }
       }
+      // advance watermark to newest updated_at if column exists
+      if (maxTs) await setMeta(`lastSync:${table}`, maxTs);
     } catch (err) {
       errors.push({ table, error: String(err.message || err) });
       console.warn(`[bulkSync] ${table} failed:`, err);
@@ -310,15 +364,32 @@ export async function isBulkSyncDone() {
 let _running = null;
 let _followUp = false;
 
-async function _cycle() {
+/**
+ * One push + pull. `prev` is the cycle that just ran in the same syncNow, set
+ * only for a follow-up.
+ *
+ * A follow-up exists to give ops queued mid-cycle their push. Its pull is
+ * skipped when that push sent nothing and the pull a moment ago read every
+ * table: nothing changed from this computer since, so it would ask all the
+ * same tables again for nothing. Every launch hit this -- the sync loop's
+ * first cycle and the sign-in sync (AuthContext) arrive together. When the
+ * follow-up DID send something, the last pull missed a table, or that pull
+ * did not run entirely as the shop signed in now, it pulls.
+ */
+async function _cycle(prev = null) {
   isSyncing = true;
   try {
-    await pushOutbox();
-    await pullDeltas();
-    return new Date().toISOString();
+    const pushed = await pushOutbox();
+    // ...and only if that pull ran start to finish as the shop signed in NOW.
+    const pullJustRan = !!(prev?.pull?.ran && prev.pull.ok && prev.pull.owner
+      && prev.pull.owner === getActiveOwner());
+    const pull = (prev && pullJustRan && !pushed?.sent)
+      ? { ran: false, ok: true, failed: [], owner: null, reusedPrev: true }
+      : await pullDeltas();
+    return { ts: new Date().toISOString(), pull };
   } catch (err) {
     console.error('[offline/sync] sync cycle threw unexpectedly:', err);
-    return null;
+    return { ts: null, pull: null };
   } finally {
     isSyncing = false;
   }
@@ -363,12 +434,15 @@ export async function syncNow() {
     return _running;
   }
   _running = withSyncLock(async () => {
-    let ts = await _cycle();
+    let last = await _cycle();
     while (_followUp) {
       _followUp = false;
-      ts = await _cycle();
+      // A skipped pull carries the earlier pull forward: a third cycle still
+      // knows a complete pull ran moments ago.
+      const next = await _cycle(last);
+      last = next.pull?.reusedPrev ? { ...next, pull: last.pull } : next;
     }
-    return ts;
+    return last.ts;
   });
   try {
     return await _running;
