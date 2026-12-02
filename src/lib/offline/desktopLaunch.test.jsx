@@ -1,6 +1,6 @@
 import React from 'react';
 import 'fake-indexeddb/auto';
-import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
 import { installMiniDom } from '../../test/miniDom.js';
 import { fakePostgrest } from '../fakePostgrest.testutil.js';
 
@@ -29,6 +29,13 @@ import { fakePostgrest } from '../fakePostgrest.testutil.js';
  * tables -> 29. First launch 62 -> 55, later launch 61 -> 54, a periodic
  * cycle 36 -> 29 requests. Every delta read now also carries the shop.
  */
+
+// These tests wait on real timers (settle() polls until the wire is quiet) and
+// the first launch runs ~125 requests through a real IndexedDB. On a loaded
+// machine (the whole suite in parallel, a CI runner) that can pass vitest's 5s
+// default; the test then fails mid-flight and its still-running pulls leak into
+// the next test. Time is not what these tests check.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 const T = 'shop-a';
 const NOW = new Date('2026-11-29T12:00:00+05:30');
@@ -96,6 +103,15 @@ afterAll(() => {
   vi.useRealTimers();
 });
 
+// Nothing may outlive its test: no sync loop, the real fetch back in place
+// (a test that swapped it restores it in a finally, but a failed expect before
+// that must not leave the next test a broken one), nobody signed in.
+afterEach(() => {
+  eng.stopSync();
+  globalThis.fetch = pg.fetch;
+  outbox.setActiveOwner(null);
+});
+
 async function settle() {
   let last = -1; let quiet = 0;
   for (let i = 0; i < 400 && quiet < 6; i++) {
@@ -112,6 +128,18 @@ const isBulk = (r) => r.method === 'GET' && has(r, 'order', (v) => v === 'id.asc
   && r.entries.every(([k]) => ['select', 'order', 'offset', 'limit', 'tenant_id'].includes(k));
 /** Requests that brought `table`'s rows down (anything but an empty answer). */
 const rowReads = (table) => pg.requests.filter((r) => r.method === 'GET' && r.table === table && r.bytes > 2).length;
+
+/**
+ * What the SCREEN asked for: everything that is neither bulkSync's read nor a
+ * delta read. The Dashboard reads its own tables from the local copy while
+ * bulkSync is filling it, and a second read of a table (clients, the sales
+ * behind the recent list) happens or not depending on which side got there
+ * first. Seen once in ~25 runs under load: 56 requests instead of 55, the
+ * extra one a second `clients` read. That is the screen's own timing, not the
+ * sync's, so the sync's requests are counted exactly and the screen's within
+ * the band it moves in.
+ */
+const screenReads = (reqs) => reqs.filter((r) => !isBulk(r) && !isDelta(r));
 
 /** A launch: the screen, the sync loop's first cycle and the sign-in sync, and the splash when due. */
 async function launch({ withSplash }) {
@@ -140,7 +168,10 @@ describe('a desktop launch, counted', () => {
     expect(bulk.errors).toEqual([]);
     expect(reqs.filter(isDeltaFrom1970)).toHaveLength(0);   // was 36
     expect(reqs.filter(isDelta)).toHaveLength(0);
-    expect(reqs).toHaveLength(55);                             // was 62
+    // 29 bulk reads + the screen's own (26 usually, one or two more when its
+    // tables are re-read after the download lands). Was 62 in all.
+    expect(screenReads(reqs).length).toBeGreaterThanOrEqual(26);
+    expect(screenReads(reqs).length).toBeLessThanOrEqual(28);
     // bulkSync: each synced table once (every one is under a page here).
     expect(reqs.filter(isBulk)).toHaveLength(eng.SYNCED_TABLES.length);
     // A table the Dashboard reads comes down twice (the download and the
@@ -157,7 +188,9 @@ describe('a desktop launch, counted', () => {
     expect(reqs.filter(isBulk)).toHaveLength(0);
     expect(deltas).toHaveLength(eng.SYNCED_TABLES.length);   // was 2 x 36
     expect(eng.SYNCED_TABLES).toHaveLength(29);                // was 36: online-only tables left
-    expect(reqs).toHaveLength(54);                             // was 61
+    // 29 delta reads + the screen's own (25 usually, up to two more). Was 61.
+    expect(screenReads(reqs).length).toBeGreaterThanOrEqual(25);
+    expect(screenReads(reqs).length).toBeLessThanOrEqual(27);
     expect(deltas.every((r) => has(r, 'tenant_id', (v) => v === `eq.${T}`))).toBe(true);
     expect(deltas.every((r) => r.bytes <= 2)).toBe(true);     // nothing new on the server
     // The screen still reads its own tables: that read is its reconcile.
@@ -165,6 +198,7 @@ describe('a desktop launch, counted', () => {
   });
 
   it('a periodic cycle is one delta pass with nothing in it', async () => {
+    outbox.setActiveOwner(T);
     pg.reset();
     await eng.syncNow();
     expect(pg.requests).toHaveLength(eng.SYNCED_TABLES.length);
@@ -256,7 +290,14 @@ describe('bulkSync watermarks', () => {
     updated_at: new Date(NOW.getTime() - i * 60000).toISOString(),
   }));
   const newest = big[0].updated_at;
-  beforeAll(() => outbox.setActiveOwner(T));
+  // The Dashboard is still mounted from the launch tests: its late reads and
+  // revalidations would land in these tests' request lists. Take it down and
+  // let what it already started finish.
+  beforeAll(async () => {
+    await act(async () => { root.render(null); });
+    await settle();
+  });
+  beforeEach(() => outbox.setActiveOwner(T));
 
   it('ends on the newest row of the whole table, so the next delta pull brings nothing again', async () => {
     await cache.clearAll();
@@ -289,7 +330,8 @@ describe('bulkSync watermarks', () => {
       // So the delta pull reads it from the start, and gets what page 2 missed.
       pg.reset();
       await eng.pullDeltas();
-      const pull = pg.requests.find((r) => r.table === 'movement_log');
+      const pull = pg.requests.find((r) => r.table === 'movement_log' && isDelta(r));
+      expect(pull).toBeDefined();
       expect(pull.entries).toContainEqual(['updated_at', 'gt.1970-01-01T00:00:00.000Z']);
     } finally {
       globalThis.fetch = real;
