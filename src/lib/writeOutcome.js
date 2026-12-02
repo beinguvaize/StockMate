@@ -89,3 +89,19 @@ export function classifyWriteFailure(error, { noun = 'change' } = {}) {
     detail: detail || 'The server refused it and gave no reason.',
   };
 }
+
+/** How long a money write may take before the screen stops waiting (ClientForm's limit). */
+export const WRITE_TIME_LIMIT_MS = 15000;
+export const TIMED_OUT_MESSAGE = 'Request timed out. Check your connection.';
+
+/**
+ * Stop waiting for a write after `ms`. The write itself is NOT cancelled -- it
+ * may still commit -- so the rejection says "timed out", which
+ * isTransportFailure reads as UNCONFIRMED: the screen offers a re-read and
+ * never says "Not saved".
+ */
+export function withTimeLimit(promise, ms = WRITE_TIME_LIMIT_MS, setTimer = setTimeout, clearTimer = clearTimeout) {
+  let t;
+  const limit = new Promise((_, reject) => { t = setTimer(() => reject(new Error(TIMED_OUT_MESSAGE)), ms); });
+  return Promise.race([Promise.resolve(promise), limit]).finally(() => clearTimer(t));
+}

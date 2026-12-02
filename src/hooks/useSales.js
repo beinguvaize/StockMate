@@ -11,7 +11,7 @@ import { realtimeEnabled } from '../lib/realtime';
 import { createSalesStore } from '../lib/salesStore';
 import { readStore, sharedProbe } from '../lib/readStore';
 import { useFreshness, useReadOwner } from './useFreshness';
-import { holdGate, heldResult } from '../lib/moneyGate';
+import { holdGate, heldResult, clientPaymentSalesKeys } from '../lib/moneyGate';
 
 // The reads, the merge rules and the column lists live in lib/salesStore.js.
 //
@@ -53,7 +53,11 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
   // first render already shows the new (empty) store, never the old shop's rows.
   const [held, setSnap] = useState(() => ({ store, state: store.state }));
   const snap = held.store === store ? held.state : store.state;
-  const freshness = useFreshness(tenantId, [lean && web ? 'sales:lean' : 'sales:nested', 'clients', 'invoices', 'sales_returns']);
+  const salesKey = lean && web ? 'sales:lean' : 'sales:nested';
+  const freshness = useFreshness(tenantId, [salesKey, 'clients', 'invoices', 'sales_returns']);
+  // A client payment's own lists (lib/moneyGate clientPaymentSalesKeys): the
+  // Client Account page holds Edit / Delete / Record payment on these only.
+  const paymentFreshness = useFreshness(tenantId, clientPaymentSalesKeys(salesKey));
   const moneyGate = holdGate(freshness);
   const tabId = useRef(Math.random().toString(36).slice(2, 8));
 
@@ -191,6 +195,7 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
     // Saved copy / updating / refresh failed (hooks/useFreshness.js), and
     // whether settling a payment is held because of it.
     freshness,
+    paymentFreshness,
     moneyHold: moneyGate,
     refreshRecords,
     // Accepts a single sale object from the POS. Maps client-side sale shape
