@@ -37,6 +37,16 @@ let _activeOwner = null;
 export function setActiveOwner(key) { _activeOwner = key || null; }
 export function getActiveOwner() { return _activeOwner; }
 
+/**
+ * The shop (tenant id) signed in now, or null when none is: signed out, or an
+ * account with no shop, whose owner key is "user:<id>" (see ownerKeyFor). The
+ * local copy holds this shop's rows only.
+ */
+export function activeShopId() {
+  const o = _activeOwner;
+  return o && !String(o).startsWith('user:') ? o : null;
+}
+
 /** The tenant id an op's payload names, if any (legacy entries had no tag). */
 const payloadTenant = (op) => op?.payload?.tenant_id || op?.payload?.p_tenant_id || null;
 

@@ -9,8 +9,9 @@
  */
 
 import { supabase, restRpc, restInsert, restUpdate } from '../supabase.js';
-import { allOps, removeOp, bumpAttempts, getActiveOwner, opBelongsTo } from './outbox.js';
-import { putRecords, getMeta, setMeta } from './cache.js';
+import { allOps, removeOp, bumpAttempts, getActiveOwner, activeShopId, opBelongsTo } from './outbox.js';
+import { putRecords, getMeta, setMeta, pruneCache } from './cache.js';
+import { DEVICE_TABLES } from './tiers.js';
 
 // Hard ceiling per network call during sync. supabase-js's auth queue can
 // deadlock on a stuck token refresh and hang a .from()/.rpc() call forever —
@@ -27,47 +28,14 @@ const withTimeout = (promise, ms = SYNC_CALL_TIMEOUT_MS, label = 'sync call') =>
 
 // ─── Config ──────────────────────────────────────────────────────────────────
 
-export const SYNCED_TABLES = [
-  'sales',
-  'purchases',
-  'clients',
-  'products',
-  'product_categories',
-  'suppliers',
-  'expenses',
-  'invoices',
-  'inventory_balances',
-  'inventory_locations',
-  'product_batches',
-  'sale_batch_consumption',
-  'movement_log',
-  'routes',
-  'route_stops',
-  'vehicles',
-  'employees',
-  'users',
-  'day_book',
-  'client_payments',
-  'purchase_returns',
-  'business_profile',
-  'accounts',
-  'account_transactions',
-  'estimates',
-  'payroll',
-  'attendance',
-  'supplier_payments',
-  'sales_returns',
-  // Orders and manufacturing. All carry tenant_id and updated_at, which
-  // pullOne requires -- it filters on updated_at, so a table without one is
-  // skipped with a warning and silently never syncs.
-  'orders',
-  'price_lists',
-  'bom',
-  'bom_components',
-  'production_orders',
-  'production_order_materials',
-  'production_costs',
-];
+/**
+ * What the delta pull and bulkSync download and store: tiers.js DEVICE_TABLES,
+ * the single source of truth. Online-only tables are not here (except the
+ * three tiers.js still holds back, with its reasons). Every one carries
+ * tenant_id; every one but account_transactions carries updated_at, which
+ * pullOne filters on.
+ */
+export const SYNCED_TABLES = DEVICE_TABLES;
 
 // Default off. UI toggles auto-sync via startSync({ intervalMs }).
 const DEFAULT_AUTO_INTERVAL_MS = 10 * 60 * 1000; // 10 minutes
@@ -181,42 +149,81 @@ export async function pushOutbox() {
 const PULL_BATCH = 8;
 const PULL_TIMEOUT_MS = 8000;
 
-/** One table's delta. true when it was read (rows or none), false on any failure. */
-async function pullOne(table) {
+/** Rows per delta request (PostgREST's usual max-rows). */
+const PULL_LIMIT = 1000;
+/** Requests one table may make in one cycle; the rest waits for the next. */
+const PULL_MAX_REQUESTS = 10;
+
+const newestTs = (rows) => rows.reduce((m, r) => (r?.updated_at && r.updated_at > m ? r.updated_at : m), '');
+
+/**
+ * One table's delta, for ONE shop. true when it was read (rows or none),
+ * false on any failure.
+ *
+ * Filtered by tenant_id. RLS alone let a user who belongs to two shops pull
+ * the other shop's rows onto this computer, where the screens then read them.
+ * A row of another shop that still comes back is dropped, not stored.
+ *
+ * More than PULL_LIMIT rows: it keeps going in this cycle (up to
+ * PULL_MAX_REQUESTS requests), and the watermark only moves to a point every
+ * row at or before which is stored. Rows sharing the page's newest
+ * updated_at (one transaction stamps them all alike) may continue past the
+ * page, so that timestamp is read on its own, in id order, before the
+ * watermark passes it: "updated_at > newest" would skip the rest for good.
+ * Stopped by the cap, the watermark stays where it safely is and the next
+ * cycle carries on. A failed read never moves it.
+ */
+async function pullOne(table, shop) {
+  const metaKey = `lastSync:${table}`;
+  const stillShop = () => activeShopId() === shop;
   try {
-    const metaKey = `lastSync:${table}`;
-    const lastSync = (await getMeta(metaKey)) || '1970-01-01T00:00:00.000Z';
-
-    const { data, error } = await withTimeout(
-      supabase
-        .from(table)
-        .select('*')
-        .gt('updated_at', lastSync)
-        .order('updated_at', { ascending: true })
-        .limit(1000),
-      PULL_TIMEOUT_MS, `pull ${table}`);
-
-    if (error) {
-      // Table might not exist or RLS blocks it — log and continue
-      console.warn(`[offline/sync] pullDeltas error for table "${table}":`, error.message);
-      return false;
-    }
-
-    if (data && data.length > 0) {
-      await putRecords(table, data);
-
-      // Advance the watermark to the latest updated_at seen
-      const maxTs = data.reduce(
-        (max, row) => (row.updated_at > max ? row.updated_at : max),
-        ''
-      );
-      if (maxTs) {
-        await setMeta(metaKey, maxTs);
+    let since = (await getMeta(metaKey)) || '1970-01-01T00:00:00.000Z';
+    let requests = 0;
+    const read = async (build) => {
+      requests += 1;
+      const { data, error } = await withTimeout(
+        build(supabase.from(table).select('*').eq('tenant_id', shop)),
+        PULL_TIMEOUT_MS, `pull ${table}`);
+      if (error) throw error;
+      const all = Array.isArray(data) ? data : [];
+      const rows = all.filter((r) => r?.tenant_id === shop);
+      if (rows.length !== all.length) {
+        console.warn(`[offline/sync] ${table}: dropped ${all.length - rows.length} row(s) of another shop`);
       }
+      // Signed out or another shop signed in meanwhile: store nothing more.
+      if (!stillShop()) throw new Error('the signed-in shop changed during the pull');
+      if (rows.length) await putRecords(table, rows);
+      return { full: all.length === PULL_LIMIT, rows };
+    };
+
+    while (requests < PULL_MAX_REQUESTS) {
+      const page = await read((q) => q.gt('updated_at', since)
+        .order('updated_at', { ascending: true }).limit(PULL_LIMIT));
+      const top = newestTs(page.rows);
+      if (!page.full) {
+        if (top) await setMeta(metaKey, top);
+        return true;
+      }
+      // A full page: drain every row stamped `top` before passing it.
+      let lastId = null;
+      let drained = false;
+      while (requests < PULL_MAX_REQUESTS) {
+        const tie = await read((q) => {
+          let t = q.eq('updated_at', top);
+          if (lastId != null) t = t.gt('id', lastId);
+          return t.order('id', { ascending: true }).limit(PULL_LIMIT);
+        });
+        if (tie.rows.length) lastId = tie.rows[tie.rows.length - 1].id;
+        if (!tie.full) { drained = true; break; }
+      }
+      if (!drained) break;
+      since = top;
+      await setMeta(metaKey, since);
     }
+    console.info(`[offline/sync] ${table}: more rows than one cycle reads; the next cycle continues from the watermark`);
     return true;
   } catch (err) {
-    console.error(`[offline/sync] pullDeltas threw for table "${table}":`, err);
+    console.warn(`[offline/sync] pullDeltas failed for table "${table}":`, err?.message || err);
     return false;
   }
 }
@@ -249,9 +256,22 @@ export async function pullDeltas() {
   // (AuthContext prepareShopForSignIn), so the pull runs then, once, as
   // that shop. Signed out: nothing to pull for.
   const owner = getActiveOwner();
-  if (!owner) {
-    console.info('[offline/sync] delta pull skipped: no shop signed in yet');
+  // The shop filter needs a shop: an account with no shop pulls nothing.
+  const shop = activeShopId();
+  if (!owner || !shop) {
+    console.info(owner
+      ? '[offline/sync] delta pull skipped: this account has no shop'
+      : '[offline/sync] delta pull skipped: no shop signed in yet');
     return { ran: false, ok: true, failed: [], owner: null };
+  }
+  // Once per shop: clear rows of other shops and of online-only tables that
+  // earlier versions stored. The cache only, never the outbox. A failure is
+  // logged and retried next time; the reads filter by shop meanwhile.
+  try {
+    const pruned = await pruneCache(shop);
+    if (pruned.ran) console.info(`[offline/sync] local copy tidied: ${pruned.removed} row(s) of other shops or online-only tables removed`);
+  } catch (err) {
+    console.error('[offline/sync] could not tidy the local copy (will retry):', err);
   }
   if (bulkOwnsFirstFill() && !(await isBulkSyncDone())) {
     console.info('[offline/sync] delta pull skipped: the one-time download (bulkSync) has not finished on this computer yet');
@@ -260,7 +280,7 @@ export async function pullDeltas() {
   const failed = [];
   for (let i = 0; i < SYNCED_TABLES.length; i += PULL_BATCH) {
     const batch = SYNCED_TABLES.slice(i, i + PULL_BATCH);
-    const results = await Promise.allSettled(batch.map(pullOne));
+    const results = await Promise.allSettled(batch.map((t) => pullOne(t, shop)));
     results.forEach((r, k) => { if (r.status !== 'fulfilled' || r.value !== true) failed.push(batch[k]); });
   }
   return { ran: true, ok: failed.length === 0, failed, owner: getActiveOwner() === owner ? owner : null };
@@ -294,38 +314,29 @@ export async function bulkSync(tenantId, onProgress) {
       // rows bulkSync had just stored. And a table that failed on page 3 kept
       // page 2's watermark, so the delta pull skipped the rows it never got.
       let maxTs = '';
-      // Page through to handle tenants with many invoices/sales/etc.
-      // Some tables (business_profile, users) may not have tenant_id; we
-      // try with the filter first and fall back to unfiltered if rejected.
+      // Page through to handle tenants with many invoices/sales/etc. Always
+      // filtered by the shop: every synced table has tenant_id. (An unfiltered
+      // retry used to run on any error naming a "column"; it stored whatever
+      // RLS showed, other shops included, and reported the table as done.)
       while (true) {
         // Ordered by id so OFFSET paging neither skips nor repeats a row.
-        let q = supabase.from(table).select('*').order('id', { ascending: true }).range(from, from + PAGE_SIZE - 1);
-        // tenant filter where applicable
-        try {
-          const { data, error } = await withTimeout(q.eq('tenant_id', tenantId), SYNC_CALL_TIMEOUT_MS, `bulk ${table}`);
-          if (error) throw error;
-          if (data && data.length) {
-            await putRecords(table, data);
-            maxTs = data.reduce(
-              (m, r) => (r?.updated_at && r.updated_at > m ? r.updated_at : m), maxTs
-            );
-            if (data.length < PAGE_SIZE) break;
-            from += PAGE_SIZE;
-          } else break;
-        } catch (filterErr) {
-          // Retry without tenant filter (e.g. users for global admin)
-          if (String(filterErr.message || '').includes('column') && from === 0) {
-            const { data, error } = await supabase
-              .from(table)
-              .select('*')
-              .range(0, PAGE_SIZE - 1);
-            if (!error && data?.length) await putRecords(table, data);
-            break;
-          }
-          // Any other failure is this table's failure: reported, and no
-          // watermark, so the delta pull reads it from the start.
-          throw filterErr;
+        const q = supabase.from(table).select('*').eq('tenant_id', tenantId)
+          .order('id', { ascending: true }).range(from, from + PAGE_SIZE - 1);
+        // A failure is this table's failure: reported, and no watermark, so
+        // the delta pull reads it from the start.
+        const { data, error } = await withTimeout(q, SYNC_CALL_TIMEOUT_MS, `bulk ${table}`);
+        if (error) throw error;
+        if (!data || !data.length) break;
+        const rows = data.filter((r) => r?.tenant_id === tenantId);
+        if (rows.length !== data.length) {
+          console.warn(`[bulkSync] ${table}: dropped ${data.length - rows.length} row(s) of another shop`);
         }
+        await putRecords(table, rows);
+        maxTs = rows.reduce(
+          (m, r) => (r?.updated_at && r.updated_at > m ? r.updated_at : m), maxTs
+        );
+        if (data.length < PAGE_SIZE) break;
+        from += PAGE_SIZE;
       }
       // advance watermark to newest updated_at if column exists
       if (maxTs) await setMeta(`lastSync:${table}`, maxTs);

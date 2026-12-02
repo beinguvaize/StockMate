@@ -9,6 +9,8 @@
 
 import { getDb, INDEXED_STORES } from './db.js';
 import { productKeys, nameTokens } from './normalise.js';
+import { neverStored } from './tiers.js';
+import { activeShopId } from './outbox.js';
 
 /**
  * Rows per write transaction.
@@ -46,6 +48,11 @@ function decorate(table, row) {
 export async function putRecords(table, rows) {
   try {
     if (!rows || rows.length === 0) return;
+    // Online-only (tiers.js): never written to this computer, whoever asks.
+    if (neverStored(table)) {
+      console.warn(`[offline/cache] not storing ${rows.length} row(s) of online-only table "${table}"`);
+      return;
+    }
     const db = await getDb();
     if (!db) return;
 
@@ -85,16 +92,24 @@ export async function getRecords(table) {
   try {
     const db = await getDb();
     if (!db) return [];
+    if (neverStored(table)) return [];
+
+    // The signed-in shop's rows only. The delta pull used to store every shop
+    // the user can see, so an install may still hold another shop's rows
+    // until pruneCache has run. A row with no tenant_id is kept: nothing says
+    // whose it is. No shop known: unfiltered, as before.
+    const shop = activeShopId();
+    const ours = (r) => !shop || r.tenant_id == null || r.tenant_id === shop;
 
     if (hasOwnStore(table) && db.objectStoreNames.contains(table)) {
       const rows = await db.getAll(table);
-      if (rows.length) return rows.filter((r) => r && !r.deleted_at);
+      if (rows.length) return rows.filter((r) => r && !r.deleted_at && ours(r));
       // fall through to the v1 store
     }
 
     const records = await db.getAllFromIndex('records', 'by_table', table);
     return records
-      .filter((r) => r.data && !r.data.deleted_at)
+      .filter((r) => r.data && !r.data.deleted_at && ours(r.data))
       .map((r) => r.data);
   } catch (err) {
     console.error('[offline/cache] getRecords error:', err);
@@ -141,6 +156,55 @@ export async function clearAll() {
   } catch (err) {
     console.error('[offline/cache] clearAll error:', err);
   }
+}
+
+/**
+ * One-time tidy of the local copy, once per shop on this computer: remove the
+ * rows of any other shop (the delta pull used to store them) and every row of
+ * an online-only table (tiers.js neverStored), with that table's watermark.
+ *
+ * The CACHE only. The outbox is never opened here: queued work of any shop
+ * stays exactly as it is. Throws on failure and records nothing, so the
+ * caller logs it and the next pull tries again.
+ *
+ * @returns {Promise<{ ran: boolean, removed: number }>}
+ */
+export async function pruneCache(shopId) {
+  if (!shopId) return { ran: false, removed: 0 };
+  const db = await getDb();
+  if (!db) throw new Error('local database unavailable');
+  const doneKey = 'cacheScopedTo';
+  const done = await db.get('meta', doneKey);
+  if (done?.value === shopId) return { ran: false, removed: 0 };
+
+  const foreign = (row) => row && row.tenant_id != null && row.tenant_id !== shopId;
+  const own = INDEXED_STORES.filter((t) => db.objectStoreNames.contains(t));
+  const tx = db.transaction(['records', 'meta', ...own], 'readwrite');
+  let removed = 0;
+
+  let cur = await tx.objectStore('records').openCursor();
+  while (cur) {
+    const v = cur.value;
+    if (neverStored(v?.table) || foreign(v?.data)) { await cur.delete(); removed += 1; }
+    cur = await cur.continue();
+  }
+  for (const t of own) {
+    let c = await tx.objectStore(t).openCursor();
+    while (c) {
+      if (foreign(c.value)) { await c.delete(); removed += 1; }
+      c = await c.continue();
+    }
+  }
+  const meta = tx.objectStore('meta');
+  let m = await meta.openCursor();
+  while (m) {
+    const k = String(m.key);
+    if (k.startsWith('lastSync:') && neverStored(k.slice('lastSync:'.length))) await m.delete();
+    m = await m.continue();
+  }
+  await meta.put({ key: doneKey, value: shopId });
+  await tx.done;
+  return { ran: true, removed };
 }
 
 // ─── meta store ──────────────────────────────────────────────────────────────

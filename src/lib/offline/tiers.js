@@ -13,6 +13,8 @@
  *   POS_CRITICAL   Billing must work with no network at all. Complete, always.
  *   CACHED_WINDOW  Useful at the till, but only recently. A window, not a table.
  *   ONLINE_ONLY    Never cached. The screens that read these say so.
+ *                  (Three are still stored on desktop until their screens do:
+ *                  see ONLINE_ONLY_STILL_STORED at the end.)
  *
  * ONLINE_ONLY is the one worth arguing about, so the reasoning is per table
  * below rather than in a blanket sentence. The rule it follows: a table is
@@ -132,3 +134,36 @@ export const CACHED_TABLES = [...POS_CRITICAL, ...CACHED_WINDOW];
 
 /** True when the table may be read from the cache at all. */
 export const isCached = (table) => tierOf(table) === 'critical' || tierOf(table) === 'window';
+
+/**
+ * ONLINE_ONLY tables the desktop app STILL stores, for now.
+ *
+ * Each has a screen that reads the computer's copy with no network and does
+ * not say when that read failed. Without the copy it would show a figure as
+ * if it were real:
+ *
+ *   account_transactions  Accounts and the desktop Dashboard's cash balance
+ *                         (useAccounts) would read as the opening balances,
+ *                         and the DayBook's sale receipts as none. useAccounts
+ *                         also feeds the payment accounts at the till.
+ *   movement_log          The Dashboard's "Stock turnover" would read 0%.
+ *   payroll               An employee's "Net pay, year to date" would read 0
+ *                         and "Never paid in a pay run".
+ *
+ * They move to "never stored" once those screens say they need the internet.
+ * That is the owner's call, not something this list decides by itself.
+ */
+export const ONLINE_ONLY_STILL_STORED = ['account_transactions', 'movement_log', 'payroll'];
+
+/**
+ * What the desktop sync downloads and keeps on the computer, critical first --
+ * that is the pull order. syncEngine's SYNCED_TABLES is this list.
+ */
+export const DEVICE_TABLES = [...CACHED_TABLES, ...ONLINE_ONLY_STILL_STORED];
+
+/**
+ * True for a table that must never be written to this computer's copy: the
+ * online-only ones not held back above. Read from the server or not at all.
+ */
+export const neverStored = (table) =>
+  tierOf(table) === 'online' && !ONLINE_ONLY_STILL_STORED.includes(table);
