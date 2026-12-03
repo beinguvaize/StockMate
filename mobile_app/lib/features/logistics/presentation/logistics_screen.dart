@@ -13,6 +13,7 @@ import 'package:mobile_app/features/logistics/presentation/fleet_stock_screen.da
 import 'package:mobile_app/features/logistics/presentation/load_van_screen.dart';
 import 'package:mobile_app/features/logistics/presentation/providers/logistics_provider.dart';
 import 'package:mobile_app/features/logistics/presentation/widgets/vehicle_picture.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 const _grey = Color(0xFF7A8088);
 const _mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -62,7 +63,7 @@ Widget fleetPill((String, Color, Color) look) => Container(
 String fleetDate(String? iso) {
   final d = iso == null ? null : DateTime.tryParse(iso);
   if (d == null) return '';
-  return '${d.day} ${_mon[d.month - 1]}${d.year == DateTime.now().year ? '' : ' ${d.year}'}';
+  return '${d.day} ${_mon[d.month - 1]}${d.year == shopNow().year ? '' : ' ${d.year}'}';
 }
 
 String _vehicleLine(Vehicle v) => [

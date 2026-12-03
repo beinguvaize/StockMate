@@ -20,6 +20,7 @@ import 'package:mobile_app/features/dashboard/presentation/providers/telemetry_p
 import 'package:mobile_app/core/utils/price_check.dart';
 import 'package:mobile_app/core/widgets/price_check_dialog.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider, databaseProvider;
+import 'package:mobile_app/core/time/shop_time.dart';
 
 // ─── Model ────────────────────────────────────────────────────────────────────
 
@@ -138,7 +139,7 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
     if (d == null) return '';
     try {
       final dt = DateTime.parse(d);
-      final y = dt.year == DateTime.now().year ? '' : ' ${dt.year}';
+      final y = dt.year == shopNow().year ? '' : ' ${dt.year}';
       return '${dt.day} ${_mon[dt.month - 1]}$y';
     } catch (_) {
       return d;
@@ -244,7 +245,7 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
         ),
       ),
       data: (all) {
-        final now = DateTime.now();
+        final now = shopNow();
         final monthStart = DateTime(now.year, now.month, 1);
         final live =
             all.where((p) => p.resolvedStatus != 'CANCELLED').toList();
@@ -478,7 +479,7 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
   // Header
   String? _supplierId;
   String _paymentType = 'CASH';
-  DateTime _date = DateTime.now();
+  DateTime _date = shopTodayDate(); // IST business day
   final _notesCtrl = TextEditingController();
   final _billNoCtrl = TextEditingController(); // supplier bill no — GSTR-2B match
   // Money down on a credit bill. The web form has had this since the start
@@ -899,7 +900,7 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
       context: context,
       initialDate: _date,
       firstDate: DateTime(2020),
-      lastDate: DateTime.now().add(const Duration(days: 30)),
+      lastDate: shopTodayDate().add(const Duration(days: 30)),
       builder: (ctx, child) => Theme(
         data: Theme.of(ctx).copyWith(
           colorScheme: const ColorScheme.light(
@@ -1703,9 +1704,9 @@ class _LineItemCard extends StatelessWidget {
     final picked = await showDatePicker(
       context: context,
       initialDate:
-          line.expiryDate ?? DateTime.now().add(const Duration(days: 180)),
-      firstDate: DateTime.now().subtract(const Duration(days: 1)),
-      lastDate: DateTime.now().add(const Duration(days: 365 * 10)),
+          line.expiryDate ?? shopTodayDate().add(const Duration(days: 180)),
+      firstDate: shopTodayDate().subtract(const Duration(days: 1)),
+      lastDate: shopTodayDate().add(const Duration(days: 365 * 10)),
     );
     if (picked != null) onExpiryChange?.call(picked);
   }

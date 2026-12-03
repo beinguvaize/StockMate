@@ -21,6 +21,7 @@ import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
 import 'package:mobile_app/features/sales/data/models/sale.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 class ClientSettlementScreen extends ConsumerStatefulWidget {
   final Client client;
@@ -55,12 +56,7 @@ class _ClientSettlementScreenState
   // is the server's and not a phone copy up to ten minutes old.
   final _openRead = OpenReadGate();
 
-  static String _todayIso() {
-    final now = DateTime.now();
-    return '${now.year.toString().padLeft(4, '0')}-'
-        '${now.month.toString().padLeft(2, '0')}-'
-        '${now.day.toString().padLeft(2, '0')}';
-  }
+  static String _todayIso() => shopToday();
 
   @override
   void initState() {
@@ -163,7 +159,7 @@ class _ClientSettlementScreenState
   // ─── date picker ──────────────────────────────────────────────────────────
 
   Future<void> _pickDate() async {
-    final now = DateTime.now();
+    final now = shopTodayDate();
     final picked = await showDatePicker(
       context: context,
       initialDate: DateTime.tryParse(_date) ?? now,
@@ -629,7 +625,7 @@ class _ClientSettlementScreenState
   static int _daysOld(String? iso) {
     final d = iso == null ? null : DateTime.tryParse(iso);
     if (d == null) return 0;
-    final n = DateTime.now().difference(d).inDays;
+    final n = shopTodayDate().difference(d).inDays;
     return n < 0 ? 0 : n;
   }
 
@@ -648,7 +644,7 @@ class _ClientSettlementScreenState
     final unpaid = _unpaidInvoices(
         ref.watch(invoicesProvider).valueOrNull ?? const <Invoice>[], sales);
     // Same count and age the Clients list shows for this client.
-    final aging = clientAging(sales, DateTime.now())[client.id];
+    final aging = clientAging(sales, shopTodayDate())[client.id];
     final billCount = aging?.unpaidBills ?? unpaid.length;
     final oldest = aging?.oldestDays ??
         unpaid.fold<int>(0, (m, inv) {

@@ -1,3 +1,4 @@
+import 'package:mobile_app/core/time/shop_time.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons/lucide_icons.dart';
 
@@ -160,7 +161,7 @@ class _HourlyBars extends StatelessWidget {
     // The last bucket is the hour in progress, so it is short because the
     // hour is not over, not because trade collapsed. It carries the accent
     // so "now" and "highest" are never the same bar telling two stories.
-    final nowSlot = (DateTime.now().hour - kFirstTradingHour)
+    final nowSlot = (shopNow().hour - kFirstTradingHour)
         .clamp(0, kTradingHours - 1);
 
     return Column(

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'providers/estimates_provider.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 const _grey = Color(0xFF7A8088);
 const _mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -10,7 +11,7 @@ const _mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oc
 String _date(String? iso) {
   final d = iso == null ? null : DateTime.tryParse(iso);
   if (d == null) return '';
-  return '${d.day} ${_mon[d.month - 1]}${d.year == DateTime.now().year ? '' : ' ${d.year}'}';
+  return '${d.day} ${_mon[d.month - 1]}${d.year == shopNow().year ? '' : ' ${d.year}'}';
 }
 
 /// Tile colours for a document type.

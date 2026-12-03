@@ -2,14 +2,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/features/reports/data/report_params.dart';
 import 'package:mobile_app/features/reports/data/reports_data_service.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 // ---------------------------------------------------------------------------
 // Date range state
 // ---------------------------------------------------------------------------
 final reportDateRangeProvider = StateProvider<DateTimeRange>(
   (ref) => DateTimeRange(
-    start: DateTime.now().subtract(const Duration(days: 30)),
-    end: DateTime.now(),
+    start: shopTodayDate().subtract(const Duration(days: 30)),
+    end: shopTodayDate(),
   ),
 );
 

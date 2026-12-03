@@ -1,3 +1,4 @@
+import 'package:mobile_app/core/time/shop_time.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:drift/drift.dart' as drift;
@@ -96,24 +97,28 @@ const int kTradingHours = 12;
 /// Sums only what had been rung by this time of day. Rows with no timestamp
 /// cannot be placed in the day, so they are left out of the comparison rather
 /// than counted as if they happened this morning.
-double _takingsUpToNow(Iterable<(DateTime?, double)> rows, DateTime now) {
+/// [now] is the shop's (IST) wall clock; each timestamp is read in IST too.
+@visibleForTesting
+double takingsUpToNow(Iterable<(DateTime?, double)> rows, DateTime now) {
   final cutoff = Duration(hours: now.hour, minutes: now.minute);
   var sum = 0.0;
   for (final (ts, amount) in rows) {
     if (ts == null) continue;
-    final local = ts.toLocal();
-    if (Duration(hours: local.hour, minutes: local.minute) <= cutoff) {
+    final ist = toShopTime(ts);
+    if (Duration(hours: ist.hour, minutes: ist.minute) <= cutoff) {
       sum += amount;
     }
   }
   return sum;
 }
 
-List<double> _bucketByHour(Iterable<(DateTime?, double)> rows) {
+/// Buckets by the IST hour of each timestamp, whatever the phone's zone.
+@visibleForTesting
+List<double> bucketByHour(Iterable<(DateTime?, double)> rows) {
   final buckets = List<double>.filled(kTradingHours, 0);
   for (final (ts, amount) in rows) {
     if (ts == null) continue;
-    final slot = (ts.toLocal().hour - kFirstTradingHour)
+    final slot = (toShopTime(ts).hour - kFirstTradingHour)
         .clamp(0, kTradingHours - 1);
     buckets[slot] += amount;
   }
@@ -233,7 +238,7 @@ Future<DashboardMetrics> fetchOnlineMetrics(
       }
       salesSum = sum;
       billCount = salesData.length;
-      hourly = _bucketByHour(rows);
+      hourly = bucketByHour(rows);
     }),
     // Weekly sales
     guarded('weekly sales', () async {
@@ -263,7 +268,7 @@ Future<DashboardMetrics> fetchOnlineMetrics(
       final yRows = await _countableSales(
           client, 'totalAmount, created_at, sold_at', tenantId, yStr,
           before: todayStr);
-      yesterdaySoFar = _takingsUpToNow(
+      yesterdaySoFar = takingsUpToNow(
         yRows.map((r) => (
           DateTime.tryParse((r['sold_at'] ?? r['created_at'])?.toString() ?? ''),
           double.tryParse(r['totalAmount']?.toString() ?? '0') ?? 0,
@@ -330,7 +335,8 @@ final telemetryProvider = FutureProvider<DashboardMetrics>((ref) async {
   if (ctx == null) return DashboardMetrics();
   final tenantId = ctx.tenantId;
 
-  final now = DateTime.now();
+  // Shop (IST) wall clock: "today" is the Indian day on any phone zone.
+  final now = shopNow();
   final today = DateTime(now.year, now.month, now.day);
   final tomorrow = today.add(const Duration(days: 1));
 
@@ -358,8 +364,8 @@ final telemetryProvider = FutureProvider<DashboardMetrics>((ref) async {
     final salesSum = todaySalesRows.fold(0.0, (s, r) => s + r.totalAmount);
     // createdAt is nullable on the local table, so a row that predates it
     // still counts toward the total and the bill count -- it just cannot be
-    // placed in an hour. See _bucketByHour.
-    final hourly = _bucketByHour(
+    // placed in an hour. See bucketByHour.
+    final hourly = bucketByHour(
       todaySalesRows.map((r) => (r.createdAt, r.totalAmount)),
     );
 
@@ -379,7 +385,7 @@ final telemetryProvider = FutureProvider<DashboardMetrics>((ref) async {
               t.date.isBiggerOrEqualValue(yesterday) &
               t.date.isSmallerThanValue(today)))
         .get();
-    final yesterdaySoFar = _takingsUpToNow(
+    final yesterdaySoFar = takingsUpToNow(
       yesterdayRows.map((r) => (r.createdAt, r.totalAmount)),
       now,
     );

@@ -6,6 +6,7 @@ import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/hr/data/models/employee.dart';
 import 'package:mobile_app/features/hr/data/pay_run.dart';
 import 'package:mobile_app/main.dart' show databaseProvider;
+import 'package:mobile_app/core/time/shop_time.dart';
 
 // Cache-first, matching clientsProvider: Supabase first, Drift cache on any
 // network or server failure. Before schema v6 there was no local employees
@@ -97,7 +98,7 @@ final payrollRecordsProvider = FutureProvider<List<Map<String, dynamic>>>((ref) 
 final monthPayRunProvider = FutureProvider<PayRun?>((ref) async {
   final ctx = await ref.watch(tenantContextProvider.future);
   if (ctx == null) return null;
-  final now = DateTime.now();
+  final now = shopNow(); // IST pay month
   return fetchPayRun(
     tenantId: ctx.tenantId,
     from: isoDay(DateTime(now.year, now.month, 1)),

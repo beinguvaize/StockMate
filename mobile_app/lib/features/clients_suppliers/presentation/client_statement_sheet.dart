@@ -21,6 +21,7 @@ import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
 import 'package:mobile_app/features/settings/presentation/providers/settings_provider.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider;
+import 'package:mobile_app/core/time/shop_time.dart';
 
 const _mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const _months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -155,7 +156,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
   }
 
   void _applyPreset(int i) {
-    final now = DateTime.now();
+    final now = shopNow();
     final today = DateTime(now.year, now.month, now.day);
     _preset = i;
     switch (i) {
@@ -172,7 +173,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
   }
 
   Future<void> _pickRange() async {
-    final now = DateTime.now();
+    final now = shopNow();
     final picked = await showDateRangePicker(
       context: context,
       firstDate: DateTime(2020),
@@ -240,7 +241,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
         : (tenant ?? '').trim();
     final gst = (biz?.gstNo ?? '').trim();
     final shopPhone = (biz?.phone ?? '').trim();
-    final now = DateTime.now();
+    final now = shopNow();
     Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => StatementPdfScreen(
         data: StatementPdfData(
@@ -1078,7 +1079,7 @@ void _invalidateAfterPaymentChange(WidgetRef ref, String clientId) {
 /// edited date with the old recording time would be a time it never had.
 String _paymentWhen(ClientPayment p) {
   final day = _short(p.date);
-  final at = p.createdAt?.toLocal();
+  final at = p.createdAt == null ? null : toShopTime(p.createdAt!);
   if (at == null || _iso(at) != p.date) return day;
   final h = at.hour % 12 == 0 ? 12 : at.hour % 12;
   return '$day, $h:${at.minute.toString().padLeft(2, '0')} '
@@ -1300,7 +1301,7 @@ class _PaymentEditorSheetState extends ConsumerState<_PaymentEditorSheet> {
       TextEditingController(text: widget.payment.notes ?? '');
   late String _method = widget.payment.paymentMethod.toUpperCase();
   late DateTime _date =
-      DateTime.tryParse(widget.payment.date) ?? DateTime.now();
+      DateTime.tryParse(widget.payment.date) ?? shopTodayDate();
   bool _busy = false;
   String? _error;
 
@@ -1378,7 +1379,7 @@ class _PaymentEditorSheetState extends ConsumerState<_PaymentEditorSheet> {
       context: context,
       initialDate: _date,
       firstDate: DateTime(2020),
-      lastDate: DateTime.now().add(const Duration(days: 1)),
+      lastDate: shopTodayDate().add(const Duration(days: 1)),
       builder: (ctx, child) => Theme(
         data: Theme.of(ctx).copyWith(
           colorScheme: const ColorScheme.light(

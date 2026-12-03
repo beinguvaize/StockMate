@@ -13,6 +13,7 @@ import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
 import 'package:mobile_app/features/returns/presentation/providers/returns_provider.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 // ─── Item parse helper (mirrors _parseItems in invoice_detail_screen.dart) ────
 
@@ -118,9 +119,7 @@ class _SalesReturnFormScreenState
   @override
   void initState() {
     super.initState();
-    final now = DateTime.now();
-    _date =
-        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    _date = shopToday(); // IST business day
     _parsedItems = _parseItems(widget.invoice);
   }
 
@@ -144,7 +143,7 @@ class _SalesReturnFormScreenState
   // ── Date picker ───────────────────────────────────────────────────────────
 
   Future<void> _pickDate() async {
-    final now = DateTime.now();
+    final now = shopTodayDate();
     final picked = await showDatePicker(
       context: context,
       initialDate: DateTime.tryParse(_date) ?? now,

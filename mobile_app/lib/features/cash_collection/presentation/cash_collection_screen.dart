@@ -16,6 +16,7 @@ import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider;
 import 'providers/cash_collection_provider.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 const _green = Color(0xFF1E9E5A);
 const _greenDeep = Color(0xFF17663A);
@@ -148,10 +149,7 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
     super.dispose();
   }
 
-  String _today() {
-    final now = DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
-    return '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-  }
+  String _today() => shopToday();
 
   double _owed(CollectableClient c) {
     final v = c.outstandingBalance - (_paid[c.id] ?? 0);
@@ -884,7 +882,7 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
       final salesAsync = ref.watch(recentSalesProvider);
       final salesSettled = salesAsync.hasValue || salesAsync.hasError;
       if (clientsAsync.hasValue && salesSettled) {
-        _aging = clientAging(salesAsync.valueOrNull ?? const [], DateTime.now());
+        _aging = clientAging(salesAsync.valueOrNull ?? const [], shopTodayDate());
         // Oldest dues first; clients whose bills this phone does not hold go
         // last, biggest balance first.
         _queue = [...clientsAsync.value!]..sort((a, b) {

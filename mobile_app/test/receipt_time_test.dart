@@ -12,31 +12,30 @@ void main() {
       expect(fmtReceiptTime(null), '');
     });
 
-    test('converts a UTC timestamp to local time', () {
+    test('prints a UTC timestamp in IST, whatever the phone zone', () {
       // Raw UTC would print 9:27 am on a bill rung up at 2:57 pm in Kerala.
       final utc = DateTime.utc(2026, 8, 10, 9, 27);
-      final local = utc.toLocal();
-      final h = local.hour % 12 == 0 ? 12 : local.hour % 12;
-      final expected =
-          '$h:${local.minute.toString().padLeft(2, '0')} ${local.hour < 12 ? 'am' : 'pm'}';
-      expect(fmtReceiptTime(utc), expected);
+      expect(fmtReceiptTime(utc), '2:57 pm');
+      // The same instant held as a device-local DateTime prints the same.
+      expect(fmtReceiptTime(utc.toLocal()), '2:57 pm');
     });
 
+    // The cases below are given as UTC instants; IST is UTC+5:30.
     test('midnight is 12 am, not 0 am', () {
-      expect(fmtReceiptTime(DateTime(2026, 8, 10, 0, 5)), '12:05 am');
+      expect(fmtReceiptTime(DateTime.utc(2026, 8, 9, 18, 35)), '12:05 am');
     });
 
     test('noon is 12 pm, not 0 pm', () {
-      expect(fmtReceiptTime(DateTime(2026, 8, 10, 12, 0)), '12:00 pm');
+      expect(fmtReceiptTime(DateTime.utc(2026, 8, 10, 6, 30)), '12:00 pm');
     });
 
     test('afternoon wraps to 12-hour', () {
-      expect(fmtReceiptTime(DateTime(2026, 8, 10, 14, 57)), '2:57 pm');
-      expect(fmtReceiptTime(DateTime(2026, 8, 10, 23, 9)), '11:09 pm');
+      expect(fmtReceiptTime(DateTime.utc(2026, 8, 10, 9, 27)), '2:57 pm');
+      expect(fmtReceiptTime(DateTime.utc(2026, 8, 10, 17, 39)), '11:09 pm');
     });
 
     test('pads the minute, so 09:05 never reads as 9:5', () {
-      expect(fmtReceiptTime(DateTime(2026, 8, 10, 9, 5)), '9:05 am');
+      expect(fmtReceiptTime(DateTime.utc(2026, 8, 10, 3, 35)), '9:05 am');
     });
   });
 }

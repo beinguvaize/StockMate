@@ -15,6 +15,7 @@ import 'package:mobile_app/features/logistics/presentation/providers/logistics_p
 import 'package:mobile_app/features/logistics/presentation/van_stock_screen.dart';
 import 'package:mobile_app/features/logistics/presentation/widgets/vehicle_picture.dart';
 import 'package:mobile_app/features/sales/presentation/add_sale_screen.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 const _grey = Color(0xFF7A8088);
 const _green = Color(0xFF1E9E5A);
@@ -35,7 +36,8 @@ String? failedStopReason(RouteStop s) {
 }
 
 String _time(String? iso) {
-  final d = iso == null ? null : DateTime.tryParse(iso)?.toLocal();
+  final t = iso == null ? null : DateTime.tryParse(iso);
+  final d = t == null ? null : toShopTime(t); // IST, whatever the phone's zone
   if (d == null) return '';
   final h = d.hour % 12 == 0 ? 12 : d.hour % 12;
   return '$h:${d.minute.toString().padLeft(2, '0')} ${d.hour >= 12 ? 'pm' : 'am'}';

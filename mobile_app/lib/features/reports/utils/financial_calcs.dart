@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 const agingBuckets = ['CURRENT', '1-30', '31-60', '61-90', '91-120', '120+'];
 
-int daysBetween(DateTime dueDate) => DateTime.now().difference(dueDate).inDays;
+/// Whole IST calendar days from [dueDate] (a date-only value) to today.
+int daysBetween(DateTime dueDate) => shopTodayDate().difference(dueDate).inDays;
 
 String getAgingBucket(int daysOverdue) {
   if (daysOverdue <= 0) return 'CURRENT';

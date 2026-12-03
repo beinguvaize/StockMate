@@ -48,8 +48,9 @@ void main() {
   });
 
   test('time and method labels', () {
-    expect(timeLabel(DateTime(2026, 1, 1, 16, 5)), '4:05 pm');
-    expect(timeLabel(DateTime(2026, 1, 1, 0, 30)), '12:30 am');
+    // Printed in IST whatever the phone's zone (UTC + 5:30).
+    expect(timeLabel(DateTime.utc(2026, 1, 1, 10, 35)), '4:05 pm');
+    expect(timeLabel(DateTime.utc(2025, 12, 31, 19, 0)), '12:30 am');
     expect(methodLabel('CASH'), 'Cash');
     expect(methodLabel('upi'), 'UPI');
   });

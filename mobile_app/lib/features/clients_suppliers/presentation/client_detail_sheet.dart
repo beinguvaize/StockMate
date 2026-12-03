@@ -14,6 +14,7 @@ import 'package:mobile_app/features/sales/presentation/providers/sales_provider.
 import 'package:mobile_app/features/sales/presentation/sales_view.dart'
     show shortSaleId;
 import 'package:url_launcher/url_launcher.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 const _mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -76,7 +77,7 @@ class ClientDetailSheet extends ConsumerWidget {
     final bills = _openBills(
         ref.watch(recentSalesProvider).valueOrNull ?? const [],
         client,
-        DateTime.now());
+        shopTodayDate());
     final shop = ref.watch(tenantContextProvider).valueOrNull?.tenant.name ?? '';
 
     void refresh() {

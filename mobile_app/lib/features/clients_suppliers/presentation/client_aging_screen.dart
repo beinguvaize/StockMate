@@ -7,6 +7,7 @@ import 'package:mobile_app/features/clients_suppliers/data/party_aging.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/client_settlement_screen.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 const _green = Color(0xFF1E9E5A);
 const _orange = Color(0xFFE2603A);
@@ -91,7 +92,7 @@ class ClientAgingScreen extends ConsumerWidget {
         (salesAsync.isLoading && !salesAsync.hasValue);
     final clients = clientsAsync.valueOrNull ?? const <Client>[];
     final aging =
-        clientAging(salesAsync.valueOrNull ?? const [], DateTime.now());
+        clientAging(salesAsync.valueOrNull ?? const [], shopTodayDate());
 
     final rows = <(Client, PartyAging?, double)>[];
     for (final c in clients) {

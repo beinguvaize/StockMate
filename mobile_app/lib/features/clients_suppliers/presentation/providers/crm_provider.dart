@@ -11,6 +11,7 @@ import 'package:mobile_app/features/clients_suppliers/data/models/client_payment
 import 'package:mobile_app/features/clients_suppliers/data/models/supplier.dart';
 import 'package:mobile_app/main.dart' show databaseProvider;
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 /// The server's `order by name`: case-insensitive, lower case before upper
 /// on a tie, no name last, then id so equal names keep a fixed order.
@@ -264,7 +265,7 @@ final supplierAgingProvider =
         .isFilter('deleted_at', null)
         .limit(10000);
     return supplierAging(
-        (bills as List).cast<Map<String, dynamic>>(), DateTime.now());
+        (bills as List).cast<Map<String, dynamic>>(), shopTodayDate());
   } catch (e) {
     debugPrint('[supplierAging] could not load: $e');
     return null;

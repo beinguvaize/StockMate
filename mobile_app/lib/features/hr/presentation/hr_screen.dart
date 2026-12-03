@@ -11,6 +11,7 @@ import 'package:mobile_app/features/hr/presentation/providers/hr_provider.dart';
 import 'package:mobile_app/features/hr/presentation/run_payroll_screen.dart';
 import 'package:mobile_app/features/hr/presentation/widgets/hr_widgets.dart';
 import 'package:uuid/uuid.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 const _grey = Color(0xFF7A8088);
 const _paidGreen = Color(0xFF17663A);
@@ -77,7 +78,7 @@ class _EmployeesTab extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final employees = ref.watch(employeesProvider);
     final month = ref.watch(monthPayRunProvider);
-    final now = DateTime.now();
+    final now = shopNow();
     final run = month.valueOrNull;
     final list = employees.valueOrNull ?? const <Employee>[];
     final active = list.where((e) => e.statusKey == 'ACTIVE').length;
@@ -290,7 +291,7 @@ class _EmployeeSheetState extends ConsumerState<_EmployeeSheet> {
     try {
       final ctx = await ref.read(tenantContextProvider.future);
       if (ctx == null) throw Exception('Could not tell which shop this is. Sign in again.');
-      final now = DateTime.now();
+      final now = shopNow(); // IST pay month
       // Costed again at the moment of paying, with this person switched in
       // even when on leave: sliding here is the decision to pay them.
       final run = await fetchPayRun(
@@ -390,7 +391,7 @@ class _EmployeeSheetState extends ConsumerState<_EmployeeSheet> {
   Widget build(BuildContext context) {
     final month = ref.watch(monthPayRunProvider);
     final line = month.valueOrNull?.lineFor(emp.id);
-    final now = DateTime.now();
+    final now = shopNow(); // IST pay month
     final span = (
       from: isoDay(DateTime(now.year, now.month, 1)),
       to: isoDay(DateTime(now.year, now.month + 1, 0))
@@ -557,7 +558,7 @@ class _AttendanceTabState extends ConsumerState<_AttendanceTab> {
   @override
   void initState() {
     super.initState();
-    final n = DateTime.now();
+    final n = shopNow(); // IST day
     _today = DateTime(n.year, n.month, n.day);
     _day = _today;
   }
@@ -911,7 +912,8 @@ class _HistoryTab extends ConsumerWidget {
     }
     final keys = groups.keys.toList()..sort((a, b) => b.compareTo(a));
     final total = rows.fold<double>(0, (t, r) => t + n(r['net_pay']));
-    final thisKey = '${now.year}-${now.month.toString().padLeft(2, '0')}';
+    final ist = shopNow(); // the IST pay month; `now` stays an instant for paidAgo
+    final thisKey = '${ist.year}-${ist.month.toString().padLeft(2, '0')}';
     final thisMonth =
         (groups[thisKey] ?? const []).fold<double>(0, (t, r) => t + n(r['net_pay']));
 

@@ -28,6 +28,7 @@ import 'package:printing/printing.dart';
 import 'package:mobile_app/core/print/web_print_service.dart';
 import 'package:mobile_app/core/print/pos_receipt_pdf.dart' as pos_pdf;
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 // ─── Line item ────────────────────────────────────────────────────────────────
 // Shared with add_sale_screen.dart's checkout fallback — see core/print/pos_receipt_pdf.dart.
@@ -967,7 +968,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
           tenantId: saleRow['tenant_id'] as String,
           clientId: clientId,
           amount: amt,
-          date: DateTime.now().toIso8601String().substring(0, 10),
+          date: shopToday(), // the IST business day
           pickedMethod: method,
           recordedBy: supabase.auth.currentUser?.id,
         ));

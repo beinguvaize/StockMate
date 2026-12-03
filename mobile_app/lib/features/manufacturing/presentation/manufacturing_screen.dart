@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'providers/manufacturing_provider.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 const _grey = Color(0xFF7A8088);
 const _mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -13,7 +14,7 @@ const _infoIcon = '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>
 String _date(String? iso) {
   final d = iso == null ? null : DateTime.tryParse(iso);
   if (d == null) return '';
-  return '${d.day} ${_mon[d.month - 1]}${d.year == DateTime.now().year ? '' : ' ${d.year}'}';
+  return '${d.day} ${_mon[d.month - 1]}${d.year == shopNow().year ? '' : ' ${d.year}'}';
 }
 
 String _qty(double v) =>

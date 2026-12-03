@@ -18,6 +18,7 @@ import 'package:mobile_app/features/clients_suppliers/presentation/client_aging_
 import 'package:mobile_app/features/clients_suppliers/presentation/client_payments_screen.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/client_settlement_screen.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/client_detail_sheet.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 class CRMScreen extends ConsumerStatefulWidget {
@@ -236,7 +237,7 @@ class _CRMScreenState extends ConsumerState<CRMScreen> {
     final clients = clientsAsync.valueOrNull ?? const <Client>[];
     final suppliers = suppliersAsync.valueOrNull ?? const <Supplier>[];
     final isClient = _tab == 0;
-    final now = DateTime.now();
+    final now = shopTodayDate(); // IST day, for ageing
     final q = _query.trim().toLowerCase();
 
     // ── Clients ──────────────────────────────────────────────────────────

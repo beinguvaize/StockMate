@@ -47,6 +47,7 @@ import 'package:mobile_app/widgets/motion/motion_sheet.dart';
 import 'package:mobile_app/widgets/motion/motion_toast.dart';
 import 'package:mobile_app/widgets/motion/rolling_number.dart';
 import 'package:mobile_app/widgets/motion/save_button.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 // POS stores (non-vehicle inventory locations) for the multi-store
 // store picker. Cached per session.
@@ -480,8 +481,10 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
         return m;
       }).toList();
 
-      final now = DateTime.now();
-      final dateStr = '${now.year}-${now.month.toString().padLeft(2,'0')}-${now.day.toString().padLeft(2,'0')}';
+      final now = DateTime.now(); // the instant (sold_at / created_at)
+      // The bill's business day is the IST date of that instant, whatever the
+      // phone's zone.
+      final dateStr = shopToday(now);
 
       final pm = paymentMethod == 'CREDIT_SALE' ? 'CREDIT' : paymentMethod;
       // UPI sales start as PENDING — the QR sheet's "Payment Received"
@@ -2925,7 +2928,7 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
       final container = ProviderScope.containerOf(context);
       final ctx = await container.read(tenantContextProvider.future);
       if (ctx == null) return false;
-      final today = DateTime.now().toIso8601String().substring(0, 10);
+      final today = shopToday();
       final paymentId = _payId.forAction(
           '${widget.client!.id}|$amount|$_collectMethod|$today');
       final resend = _payId.sentBefore;

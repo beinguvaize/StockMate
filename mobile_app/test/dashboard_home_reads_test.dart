@@ -13,11 +13,14 @@ import 'support/legacy_telemetry.dart';
 
 const t1 = 'T1';
 
-/// Sunday 29 Nov 2026, 15:30 on the device clock.
-final now = DateTime(2026, 11, 29, 15, 30);
+/// Sunday 29 Nov 2026, 15:30 IST, as shopNow() hands it over (IST wall-clock
+/// fields), so the test means the same thing on a machine in any zone.
+final now = DateTime.utc(2026, 11, 29, 15, 30);
 
-String _ts(int day, int h, [int m = 0]) =>
-    DateTime(2026, 11, day, h, m).toUtc().toIso8601String();
+/// A row stamped at [h]:[m] IST on [day], as the server's UTC timestamp.
+String _ts(int day, int h, [int m = 0]) => DateTime.utc(2026, 11, day, h, m)
+    .subtract(const Duration(hours: 5, minutes: 30))
+    .toIso8601String();
 
 Map<String, dynamic> _sale(String id, String date, Object amount,
         {String? at,

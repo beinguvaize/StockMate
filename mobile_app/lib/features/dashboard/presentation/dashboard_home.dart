@@ -1,3 +1,4 @@
+import 'package:mobile_app/core/time/shop_time.dart';
 import 'package:mobile_app/core/database/realtime_sync.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -87,7 +88,7 @@ class _DashboardHomeState extends ConsumerState<DashboardHome> {
     final ctx = ref.watch(tenantContextProvider).value;
     final tele = ref.watch(telemetryProvider);
     final m = tele.valueOrNull;
-    final now = DateTime.now();
+    final now = shopNow(); // IST wall clock: the shop's day and hour
     final period = _periods[_periodIdx];
 
     final r = periodRange(now, period);

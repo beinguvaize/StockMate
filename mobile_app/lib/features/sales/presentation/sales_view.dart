@@ -1,5 +1,6 @@
 import 'package:intl/intl.dart';
 import 'package:mobile_app/features/sales/data/models/sale.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 /// Pure helpers for the Sales history screen (no Flutter, no providers).
 
@@ -59,7 +60,7 @@ String dayLabel(DateTime day, DateTime now) {
 /// Calendar day of a sale (its `date`, else created_at), or null.
 DateTime? saleDay(Sale s) {
   final raw = s.date;
-  final d = (raw == null || raw.isEmpty) ? s.createdAt?.toLocal() : DateTime.tryParse(raw);
+  final d = (raw == null || raw.isEmpty) ? (s.createdAt == null ? null : toShopTime(s.createdAt!)) : DateTime.tryParse(raw);
   return d == null ? null : DateTime(d.year, d.month, d.day);
 }
 
@@ -110,7 +111,7 @@ String methodLabel(String? m) {
 /// `4:32 pm`
 String timeLabel(DateTime? t) {
   if (t == null) return '';
-  final l = t.toLocal();
+  final l = toShopTime(t); // IST, whatever the phone's zone
   final h = l.hour % 12 == 0 ? 12 : l.hour % 12;
   return '$h:${l.minute.toString().padLeft(2, '0')} ${l.hour < 12 ? 'am' : 'pm'}';
 }

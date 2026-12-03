@@ -1,5 +1,6 @@
 import 'dart:ui' show Offset;
 
+import 'package:mobile_app/core/time/shop_time.dart';
 import 'package:mobile_app/core/utils/stock_levels.dart';
 import 'package:mobile_app/features/sales/data/models/sale.dart';
 
@@ -250,8 +251,8 @@ bool _sameDay(String? raw, DateTime day) {
   final parsed = DateTime.tryParse(raw);
   if (parsed == null) return false;
   // A bare yyyy-MM-dd is already the shop's calendar day; a timestamp with a
-  // zone is converted to the device clock first.
-  final d = (raw.length > 10 && parsed.isUtc) ? parsed.toLocal() : parsed;
+  // zone is read in shop (IST) time first, whatever the phone's zone.
+  final d = (raw.length > 10 && parsed.isUtc) ? toShopTime(parsed) : parsed;
   return d.year == day.year && d.month == day.month && d.day == day.day;
 }
 

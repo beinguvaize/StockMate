@@ -1,6 +1,7 @@
 // The dashboard's online read path as released in 1.7.40, copied verbatim
-// (the global `supabase` became a parameter, nothing else). The figure
-// identity tests run the same rows through this and the new path.
+// (the global `supabase` became a parameter, and the two ts.toLocal() reads
+// now read IST, as the app has since shop-time: 1.7.40 used the phone's zone).
+// The figure identity tests run the same rows through this and the new path.
 //
 // ignore_for_file: prefer_final_locals, unnecessary_cast
 
@@ -19,7 +20,7 @@ double _takingsUpToNow(Iterable<(DateTime?, double)> rows, DateTime now) {
   var sum = 0.0;
   for (final (ts, amount) in rows) {
     if (ts == null) continue;
-    final local = ts.toLocal();
+    final local = ts.toUtc().add(const Duration(hours: 5, minutes: 30));
     if (Duration(hours: local.hour, minutes: local.minute) <= cutoff) {
       sum += amount;
     }
@@ -31,7 +32,8 @@ List<double> _bucketByHour(Iterable<(DateTime?, double)> rows) {
   final buckets = List<double>.filled(kTradingHours, 0);
   for (final (ts, amount) in rows) {
     if (ts == null) continue;
-    final slot = (ts.toLocal().hour - kFirstTradingHour)
+    final slot = (ts.toUtc().add(const Duration(hours: 5, minutes: 30)).hour -
+            kFirstTradingHour)
         .clamp(0, kTradingHours - 1);
     buckets[slot] += amount;
   }

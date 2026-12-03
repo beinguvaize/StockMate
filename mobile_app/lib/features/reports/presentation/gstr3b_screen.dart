@@ -4,6 +4,7 @@ import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/reports/data/report_providers.dart';
 import 'package:mobile_app/features/reports/presentation/widgets/report_widgets.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 // A GSTIN is 15 chars: 2 state digits + 10-char PAN + 3 more. Good enough to
 // tell "registered supplier" from a blank/placeholder, matching web's check.
@@ -23,8 +24,8 @@ class Gstr3bScreen extends ConsumerStatefulWidget {
 }
 
 class _Gstr3bScreenState extends ConsumerState<Gstr3bScreen> {
-  int _year = DateTime.now().year;
-  int _month = DateTime.now().month;
+  int _year = shopNow().year;
+  int _month = shopNow().month;
 
   Widget _card(String title, List<Widget> lines) => Container(
         margin: const EdgeInsets.fromLTRB(16, 10, 16, 0),
