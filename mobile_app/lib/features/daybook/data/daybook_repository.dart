@@ -12,6 +12,11 @@ const allStoresLocationId = '00000000-0000-0000-0000-000000000000';
 /// server's post_purchase_to_ledger uses to post no money movement.
 const _creditPurchaseTypes = {'CREDIT', 'UDHAAR', 'POST-CAPITAL'};
 
+bool _isCashMethod(String? m) {
+  final v = (m ?? '').trim().toUpperCase();
+  return v.isEmpty || v == 'CASH';
+}
+
 /// What a purchase row paid out when it was entered, and from where.
 ///
 ///  · credit bill: nothing. It is owed, not paid. Money paid against it later
@@ -75,7 +80,7 @@ class DaybookRepository {
     final prevClosing = prev?.closingBalance;
 
     // Fetch all transactions for this date in parallel.
-    List<Map<String, dynamic>> sales, expenses, collections, purchases;
+    List<Map<String, dynamic>> sales, expenses, collections, purchases, supplierPays;
     var servedFromCache = false;
     try {
       final results = await Future.wait([
@@ -87,11 +92,14 @@ class DaybookRepository {
             .eq('tenant_id', tenantId).eq('date', date).isFilter('deleted_at', null),
         _client.from('purchases').select('id, total_amount, paid_amount, payment_type, supplier_id, created_at').isFilter('deleted_at', null)
             .eq('tenant_id', tenantId).eq('date', date),
+        _client.from('supplier_payments').select('id, amount, payment_method, purchase_id, supplier_name, created_at')
+            .eq('tenant_id', tenantId).eq('date', date).isFilter('deleted_at', null),
       ]);
       sales = (results[0] as List).cast<Map<String, dynamic>>();
       expenses = (results[1] as List).cast<Map<String, dynamic>>();
       collections = (results[2] as List).cast<Map<String, dynamic>>();
       purchases = (results[3] as List).cast<Map<String, dynamic>>();
+      supplierPays = (results[4] as List).cast<Map<String, dynamic>>();
     } catch (e) {
       if (_db == null) rethrow;
       debugPrint('[daybook] ledger online failed, using Drift cache: $e');
@@ -104,6 +112,9 @@ class DaybookRepository {
       sales = await cachedSalesForDate(_db, tenantId, date);
       expenses = await cachedExpensesForDate(_db, tenantId, date);
       purchases = await cachedPurchasesForDate(_db, tenantId, date);
+      // supplier_payments has no local copy, so a cached day cannot know
+      // them. The screen already says the day is from the cache.
+      supplierPays = const [];
     }
 
     // Lay this phone's queued sales and collections for the day over the top.
@@ -178,10 +189,19 @@ class DaybookRepository {
       bankPurchPaid += paid.bank;
     }
 
+    // Money paid to suppliers after the bill, or on account, on this day. A
+    // payment with no method is cash, as everywhere else.
+    double cashSupPay = 0, bankSupPay = 0;
+    for (final p in supplierPays) {
+      final amt = (p['amount'] as num?)?.toDouble() ?? 0;
+      if (_isCashMethod(p['payment_method'] as String?)) { cashSupPay += amt; }
+      else { bankSupPay += amt; }
+    }
+
     final cashIn = cashSales + cashCollect;
     final bankIn = bankSales + bankCollect;
-    final cashOut = totalExpenses + cashPurchPaid;
-    final totalPurchPaid = cashPurchPaid + bankPurchPaid;
+    final cashOut = totalExpenses + cashPurchPaid + cashSupPay;
+    final totalPurchPaid = cashPurchPaid + bankPurchPaid + cashSupPay + bankSupPay;
     final closingBal = openingBal + cashIn - cashOut;
 
     // Build entries list sorted by createdAt
@@ -259,6 +279,22 @@ class DaybookRepository {
       ));
     }
 
+    for (final p in supplierPays) {
+      final name = (p['supplier_name'] as String?)?.trim();
+      final cash = _isCashMethod(p['payment_method'] as String?);
+      entries.add(DayBookEntry(
+        id: p['id'] as String? ?? '',
+        type: EntryType.expense,
+        category: 'Supplier Payment',
+        title: name == null || name.isEmpty ? 'Supplier Payment' : 'Supplier — $name',
+        note: p['purchase_id'] != null ? 'Order settlement' : 'On-account',
+        method: cash ? MethodKind.cash : methodKindFromString(p['payment_method'] as String?),
+        methodLabel: ((p['payment_method'] as String?) ?? 'CASH').toUpperCase(),
+        amount: (p['amount'] as num?)?.toDouble() ?? 0,
+        createdAt: DateTime.tryParse(p['created_at'] as String? ?? '') ?? DateTime.now(),
+      ));
+    }
+
     entries.sort((a, b) => a.createdAt.compareTo(b.createdAt));
 
     // Compute running balance (credit sales and credit purchases move no money)
@@ -283,6 +319,7 @@ class DaybookRepository {
       cashIn: cashIn, bankIn: bankIn,
       totalExpenses: totalExpenses,
       cashPurchPaid: cashPurchPaid, bankPurchPaid: bankPurchPaid,
+      cashSupPay: cashSupPay, bankSupPay: bankSupPay,
       totalPurchPaid: totalPurchPaid, cashOut: cashOut,
       closingBal: closingBal,
       isLocked: isLocked, closedAt: rec?.closedAt,

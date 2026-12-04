@@ -526,9 +526,14 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
           children: [
             _kv('Expenses', Money.inr(ledger.totalExpenses)),
             _kv('Cash purchases', Money.inr(ledger.cashPurchPaid)),
+            _kv('Supplier payments', Money.inr(ledger.cashSupPay)),
             _kv('Bank purchases · not from the drawer',
                 Money.inr(ledger.bankPurchPaid),
                 muted: true),
+            if (ledger.bankSupPay > 0)
+              _kv('Bank supplier payments · not from the drawer',
+                  Money.inr(ledger.bankSupPay),
+                  muted: true),
           ],
         ),
       ),
