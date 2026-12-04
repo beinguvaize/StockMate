@@ -8,6 +8,34 @@ import 'daybook_models.dart';
 /// The store id that means "all stores" on a day_book row.
 const allStoresLocationId = '00000000-0000-0000-0000-000000000000';
 
+/// Payment types that mean the bill was bought on credit. The same set the
+/// server's post_purchase_to_ledger uses to post no money movement.
+const _creditPurchaseTypes = {'CREDIT', 'UDHAAR', 'POST-CAPITAL'};
+
+/// What a purchase row paid out when it was entered, and from where.
+///
+///  · credit bill: nothing. It is owed, not paid. Money paid against it later
+///    is a supplier payment with its own date, not part of the bill's day.
+///  · cash (or no type, which the server reads as cash): from the drawer.
+///  · anything else (bank, UPI, cheque, card): paid, but not from the drawer.
+///
+/// The amount is what was paid, never more than the bill. A row with no
+/// `paid_amount` (the offline cache does not hold it) is taken as paid in
+/// full, which is what a cash or bank bill is at entry.
+({double cash, double bank, bool onCredit}) purchasePaidAtCounter(
+    Map<String, dynamic> p) {
+  final type = ((p['payment_type'] as String?) ?? '').trim().toUpperCase();
+  if (_creditPurchaseTypes.contains(type)) {
+    return (cash: 0, bank: 0, onCredit: true);
+  }
+  final total = (p['total_amount'] as num?)?.toDouble() ?? 0;
+  final paidRaw = (p['paid_amount'] as num?)?.toDouble();
+  final paid = paidRaw == null ? total : paidRaw.clamp(0, total).toDouble();
+  return type.isEmpty || type == 'CASH'
+      ? (cash: paid, bank: 0, onCredit: false)
+      : (cash: 0, bank: paid, onCredit: false);
+}
+
 class DaybookRepository {
   final SupabaseClient _client;
   // Optional so existing construction keeps working; when supplied, reads fall
@@ -57,7 +85,7 @@ class DaybookRepository {
             .eq('tenant_id', tenantId).eq('date', date).isFilter('deleted_at', null),
         _client.from('client_payments').select('id, amount, payment_method, notes, client_id, created_at')
             .eq('tenant_id', tenantId).eq('date', date).isFilter('deleted_at', null),
-        _client.from('purchases').select('id, total_amount, payment_type, supplier_id, created_at').isFilter('deleted_at', null)
+        _client.from('purchases').select('id, total_amount, paid_amount, payment_type, supplier_id, created_at').isFilter('deleted_at', null)
             .eq('tenant_id', tenantId).eq('date', date),
       ]);
       sales = (results[0] as List).cast<Map<String, dynamic>>();
@@ -142,12 +170,12 @@ class DaybookRepository {
       totalExpenses += (e['amount'] as num?)?.toDouble() ?? 0;
     }
 
+    // Only money that was actually paid: a credit bill is owed, not cash out.
     double cashPurchPaid = 0, bankPurchPaid = 0;
     for (final p in purchases) {
-      final method = ((p['payment_type'] as String?) ?? '').toUpperCase();
-      final amt = (p['total_amount'] as num?)?.toDouble() ?? 0;
-      if (bankMethods.contains(method)) { bankPurchPaid += amt; }
-      else { cashPurchPaid += amt; }
+      final paid = purchasePaidAtCounter(p);
+      cashPurchPaid += paid.cash;
+      bankPurchPaid += paid.bank;
     }
 
     final cashIn = cashSales + cashCollect;
@@ -213,25 +241,33 @@ class DaybookRepository {
     }
 
     for (final p in purchases) {
+      final paid = purchasePaidAtCounter(p);
+      final type = ((p['payment_type'] as String?) ?? 'CASH').toUpperCase();
       entries.add(DayBookEntry(
         id: p['id'] as String? ?? '',
-        type: EntryType.expense,
+        type: paid.onCredit ? EntryType.creditPurchase : EntryType.expense,
         category: 'Purchase',
-        title: 'Purchase Payment',
+        title: paid.onCredit ? 'Purchase on credit' : 'Purchase Payment',
         note: null,
-        method: methodKindFromString(p['payment_type'] as String?),
-        methodLabel: ((p['payment_type'] as String?) ?? 'CASH').toUpperCase(),
-        amount: (p['total_amount'] as num?)?.toDouble() ?? 0,
+        method: paid.onCredit ? MethodKind.credit : methodKindFromString(type),
+        methodLabel: type,
+        // A credit bill shows its value; it is not counted as money out.
+        amount: paid.onCredit
+            ? (p['total_amount'] as num?)?.toDouble() ?? 0
+            : paid.cash + paid.bank,
         createdAt: DateTime.tryParse(p['created_at'] as String? ?? '') ?? DateTime.now(),
       ));
     }
 
     entries.sort((a, b) => a.createdAt.compareTo(b.createdAt));
 
-    // Compute running balance (skip credit sales)
+    // Compute running balance (credit sales and credit purchases move no money)
     double running = openingBal;
     for (final e in entries) {
-      if (e.type == EntryType.creditSale) { e.runningBalance = running; continue; }
+      if (e.type == EntryType.creditSale || e.type == EntryType.creditPurchase) {
+        e.runningBalance = running;
+        continue;
+      }
       if (e.type == EntryType.income) { running += e.amount; }
       else { running -= e.amount; }
       e.runningBalance = running;

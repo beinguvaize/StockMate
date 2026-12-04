@@ -699,7 +699,8 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
   }
 
   Widget _entryRow(DayBookEntry e) {
-    final credit = e.type == EntryType.creditSale;
+    final credit = e.type == EntryType.creditSale ||
+        e.type == EntryType.creditPurchase;
     final income = e.type == EntryType.income;
     final color = credit
         ? Bl.body

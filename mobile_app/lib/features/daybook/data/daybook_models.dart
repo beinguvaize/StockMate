@@ -44,7 +44,7 @@ class DayBookRecord {
   );
 }
 
-enum EntryType { income, expense, creditSale }
+enum EntryType { income, expense, creditSale, creditPurchase }
 
 class DayBookEntry {
   final String id;
