@@ -267,7 +267,9 @@ const SetupGuide = ({ setup, onStep, onHide }) => (
 const FINANCE_LISTS = ['expenses'];
 // The web Dashboard's narrow reads (hooks/useDashboardReads): only the columns
 // the sums, the category chart and the recent list read.
-const EXPENSE_COLS = 'id, date, created_at, amount, category, description';
+// `note` is the column that holds what an expense was for. There is no
+// `description` column: asking for one made every expenses read here fail.
+const EXPENSE_COLS = 'id, date, created_at, amount, category, note';
 const PURCHASE_COLS = 'id, date, created_at, total_amount';
 const EXPENSE_READ = { columns: EXPENSE_COLS, numeric: ['amount'] };
 const PURCHASE_READ = { columns: PURCHASE_COLS, numeric: ['total_amount'] };
@@ -543,7 +545,7 @@ const Dashboard = () => {
    const why = notCountedReason(s);
    txs.push({ id: `sale-${s.id}`, time: s.date, type: 'Sale', desc: `Sale to ${s.customerName || 'Walk-in'}${why ? ` · ${why}` : ''}`, amount: s.totalAmount, isPositive: true });
  });
- (recentExpenses || []).forEach(e => txs.push({ id: `exp-${e.id}`, time: e.date, type: 'Expense', desc: e.description || e.category, amount: e.amount, isPositive: false}));
+ (recentExpenses || []).forEach(e => txs.push({ id: `exp-${e.id}`, time: e.date, type: 'Expense', desc: e.note || e.description || e.category, amount: e.amount, isPositive: false}));
  return txs.sort((a, b) => (b.time > a.time ? 1 : b.time < a.time ? -1 : 0)).slice(0, 10);
 }, [sales, recentExpenses]);
 
