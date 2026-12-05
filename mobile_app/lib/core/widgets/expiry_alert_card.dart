@@ -6,11 +6,12 @@ import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/offline_reads.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/main.dart' show databaseProvider;
+import 'package:mobile_app/core/time/shop_time.dart';
 
 /// Dashboard alert: dated batches expired or expiring within 30 days.
 /// Hidden when nothing is at risk. Mirrors the web ExpiryAlertCard.
 final expiryAlertProvider = FutureProvider<Map<String, num>>((ref) async {
-  final in30 = DateTime.now().add(const Duration(days: 30));
+  final in30 = shopNow().add(const Duration(days: 30)); // IST day
   final in30Str =
       '${in30.year}-${in30.month.toString().padLeft(2, '0')}-${in30.day.toString().padLeft(2, '0')}';
   Iterable<Map<String, dynamic>> rows;
@@ -34,7 +35,7 @@ final expiryAlertProvider = FutureProvider<Map<String, num>>((ref) async {
       return exp != null && qty > 0 && exp.compareTo(in30Str) <= 0;
     });
   }
-  final today = DateTime.now().toIso8601String().substring(0, 10);
+  final today = shopToday();
   num expired = 0, soon = 0, value = 0;
   for (final r in rows) {
     if ((r['expiry_date'] as String).compareTo(today) < 0) {

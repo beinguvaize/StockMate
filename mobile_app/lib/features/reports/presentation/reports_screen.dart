@@ -16,6 +16,7 @@ import 'package:mobile_app/features/reports/presentation/inventory_report_screen
 import 'package:mobile_app/features/reports/presentation/purchases_report_screen.dart';
 import 'package:mobile_app/features/reports/presentation/sales_summary_screen.dart';
 import 'package:mobile_app/features/reports/presentation/widgets/report_widgets.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 // ---------------------------------------------------------------------------
 // Internal summary provider (kept for overview KPIs)
@@ -322,7 +323,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                           t +
                           ((p['stock'] as num?)?.toDouble() ?? 0) *
                               ((p['costPrice'] as num?)?.toDouble() ?? 0));
-                  final now = DateTime.now();
+                  final now = shopNow();
                   // The month the GST screens open on.
                   final gstMonth = '${reportMonths[now.month - 1]} ${now.year}';
 

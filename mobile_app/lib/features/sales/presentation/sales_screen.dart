@@ -12,6 +12,7 @@ import 'package:mobile_app/features/returns/presentation/sales_returns_tab.dart'
 import 'package:mobile_app/features/sales/data/models/sale.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
 import 'package:mobile_app/features/sales/presentation/sales_view.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 // This font pads a tabular '1' visibly ("₹8,1 10"), so figures stay proportional.
 
@@ -57,7 +58,7 @@ class _SalesScreenState extends ConsumerState<SalesScreen> {
   }
 
   ({String? from, String? to}) get _range {
-    final r = periodRange(_period, DateTime.now());
+    final r = periodRange(_period, shopNow());
     return (
       from: r.from == null ? null : ymd(r.from!),
       to: r.to == null ? null : ymd(r.to!),
@@ -150,7 +151,7 @@ class _SalesScreenState extends ConsumerState<SalesScreen> {
       });
     }
 
-    final groups = groupByDay(shown, DateTime.now());
+    final groups = groupByDay(shown, shopNow());
     final clientById = <String, String>{};
     final clients = ref.watch(clientsProvider).valueOrNull;
     if (clients != null) {

@@ -14,6 +14,7 @@ import 'package:mobile_app/core/sync/bill_sender.dart';
 import 'package:mobile_app/core/sync/sync_strings.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider;
+import 'package:mobile_app/core/time/shop_time.dart';
 
 /// Ticks once a minute so "N min ago" / "sends in M min" stay true.
 final minuteTickProvider = StreamProvider<DateTime>((ref) async* {
@@ -77,13 +78,13 @@ Future<bool> confirmBillsSentBeforeLeaving(BuildContext context, WidgetRef ref,
   if (bills.isEmpty) return true;
   if (!context.mounted) return false;
   final total = bills.fold<double>(0, (s, b) => s + b.total);
-  final now = DateTime.now();
+  final now = shopNow();
   final send = await showBlCustomDialog<bool>(
     context: context,
     builder: (ctx) => SendBillsConfirm(
       count: bills.length,
       total: total,
-      oldest: _oldestLabel(bills.first.createdAt.toLocal(), now),
+      oldest: _oldestLabel(toShopTime(bills.first.createdAt), now),
       reason: reason,
     ),
   );

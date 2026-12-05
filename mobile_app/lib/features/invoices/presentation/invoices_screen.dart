@@ -6,6 +6,7 @@ import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/invoices/presentation/invoice_detail_screen.dart';
 import 'package:mobile_app/features/sales/presentation/add_sale_screen.dart';
 import 'package:mobile_app/core/utils/money.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 // ─── Provider — reads from `invoices` table (same as web Invoices.jsx) ────────
 final invoicesProvider = FutureProvider<List<Invoice>>((ref) async {
@@ -41,7 +42,8 @@ _InvoiceStatus _statusOf(Invoice inv) {
   if (inv.dueDate != null) {
     try {
       final due = DateTime.parse(inv.dueDate!);
-      if (due.isBefore(DateTime.now())) return _InvoiceStatus.overdue;
+      // Overdue from the due day itself, counted on the IST calendar.
+      if (!due.isAfter(shopTodayDate())) return _InvoiceStatus.overdue;
     } catch (_) {}
   }
   return _InvoiceStatus.pending;
@@ -71,7 +73,7 @@ class _InvoicesScreenState extends ConsumerState<InvoicesScreen> {
     final picked = await showDateRangePicker(
       context: context,
       firstDate: DateTime(2020),
-      lastDate: DateTime.now().add(const Duration(days: 1)),
+      lastDate: shopTodayDate().add(const Duration(days: 1)),
       initialDateRange: _dateRange,
     );
     if (picked != null && mounted) setState(() => _dateRange = picked);
@@ -81,7 +83,7 @@ class _InvoicesScreenState extends ConsumerState<InvoicesScreen> {
   Widget build(BuildContext context) {
     final invoicesAsync = ref.watch(invoicesProvider);
     const filters = ['All', 'Pending', 'Overdue', 'Partial', 'Paid'];
-    final now = DateTime.now();
+    final now = shopNow();
     final monthStart = DateTime(now.year, now.month, 1);
 
     return Scaffold(
@@ -504,7 +506,7 @@ String _fmtShort(String? d) {
   if (d == null || d.isEmpty) return '—';
   try {
     final dt = DateTime.parse(d);
-    final y = dt.year == DateTime.now().year ? '' : ' ${dt.year}';
+    final y = dt.year == shopNow().year ? '' : ' ${dt.year}';
     return '${dt.day} ${_mon[dt.month - 1]}$y';
   } catch (_) { return d; }
 }

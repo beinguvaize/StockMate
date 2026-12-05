@@ -6,6 +6,7 @@ import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/finance/data/models/expense.dart';
 import 'package:mobile_app/features/finance/presentation/add_expense_screen.dart';
 import 'package:mobile_app/features/finance/presentation/providers/finance_provider.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 const _grey = Color(0xFF7A8088);
 const _mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -110,8 +111,7 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
   String _two(int n) => n.toString().padLeft(2, '0');
   String _ymd(DateTime d) => '${d.year}-${_two(d.month)}-${_two(d.day)}';
 
-  DateTime get _istNow =>
-      DateTime.now().toUtc().add(const Duration(hours: 5, minutes: 30));
+  DateTime get _istNow => shopNow();
 
   /// Inclusive [from,to] YYYY-MM-DD window for the active period. null = open.
   (String?, String?) get _window {

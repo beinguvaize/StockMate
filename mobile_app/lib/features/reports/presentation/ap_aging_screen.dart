@@ -4,6 +4,7 @@ import 'package:mobile_app/features/reports/data/report_providers.dart';
 import 'package:mobile_app/features/reports/presentation/widgets/aging_report_view.dart';
 import 'package:mobile_app/features/reports/presentation/widgets/report_widgets.dart';
 import 'package:mobile_app/features/reports/utils/financial_calcs.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 /// "Money to Pay" (canvas): credit purchases made in the period, by how
 /// overdue they are.
@@ -44,8 +45,8 @@ class _ApAgingScreenState extends ConsumerState<ApAgingScreen> {
           if (amt <= 0) continue;
           final dateStr = p['date'] as String?;
           final billDate =
-              dateStr != null ? DateTime.tryParse(dateStr) : DateTime.now();
-          final impliedDue = (billDate ?? DateTime.now())
+              dateStr != null ? DateTime.tryParse(dateStr) : shopTodayDate();
+          final impliedDue = (billDate ?? shopTodayDate())
               .add(const Duration(days: _defaultTermsDays));
           final daysOverdue = daysBetween(impliedDue);
           final bucket = getAgingBucket(daysOverdue);

@@ -4,10 +4,10 @@ import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/daybook/data/daybook_models.dart';
 import 'package:mobile_app/features/daybook/data/daybook_repository.dart';
 import 'package:mobile_app/main.dart' show databaseProvider;
+import 'package:mobile_app/core/time/shop_time.dart';
 
 final selectedDayBookDateProvider = StateProvider<String>((ref) {
-  final now = DateTime.now();
-  return '${now.year}-${now.month.toString().padLeft(2,'0')}-${now.day.toString().padLeft(2,'0')}';
+  return shopToday(); // the IST business day, whatever the phone's zone
 });
 
 final physicalCashInputProvider = StateProvider.family<String, String>((ref, date) => '');

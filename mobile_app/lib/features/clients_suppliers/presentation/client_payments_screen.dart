@@ -4,6 +4,7 @@ import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/client_payment.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 const _mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -107,7 +108,7 @@ class _ClientPaymentsScreenState extends ConsumerState<ClientPaymentsScreen> {
                   ),
                 ),
                 data: (payments) {
-                  final now = DateTime.now();
+                  final now = shopNow();
                   final sorted = [...payments]
                     ..sort((a, b) => b.date.compareTo(a.date));
                   final q = _query.toLowerCase().trim();

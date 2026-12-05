@@ -8,6 +8,8 @@
 // Generation itself runs in the database (generate_due_recurring_expenses on
 // pg_cron). The phone only inserts the template row and shows its label.
 
+import 'package:mobile_app/core/time/shop_time.dart';
+
 class Weekday {
   final int n; // ISO: 1 = Mon … 7 = Sun
   final String short;
@@ -155,12 +157,7 @@ String scheduleLine(Map<String, dynamic> t) {
 
 /// Today's date in IST as 'YYYY-MM-DD' -- the shop's day, whatever the
 /// phone's own time zone.
-String todayIst([DateTime? now]) {
-  final ist = (now ?? DateTime.now()).toUtc().add(const Duration(hours: 5, minutes: 30));
-  return '${ist.year.toString().padLeft(4, '0')}-'
-      '${ist.month.toString().padLeft(2, '0')}-'
-      '${ist.day.toString().padLeft(2, '0')}';
-}
+String todayIst([DateTime? now]) => shopToday(now);
 
 /// The full row to insert into recurring_expense_templates for a new
 /// recurring expense: what was logged, plus the schedule from

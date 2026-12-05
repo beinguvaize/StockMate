@@ -5,6 +5,7 @@ import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/widgets/motion/expand_reveal.dart';
 import 'package:mobile_app/features/returns/data/models/sales_return.dart';
 import 'package:mobile_app/features/returns/presentation/providers/returns_provider.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 /// "Sales | Returns" switch at the top of the Sales screen, mirroring the
 /// web Sales page's sub-tabs. [returnsCount] is shown on the Returns tab and
@@ -114,7 +115,7 @@ class SalesReturnsTab extends ConsumerWidget {
             ),
           );
         }
-        final now = DateTime.now();
+        final now = shopNow();
         final rows = <Widget>[];
         String? bucket;
         for (final r in returns) {

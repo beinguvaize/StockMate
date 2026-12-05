@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/sync_service.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/client.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/client_payment.dart';
@@ -34,12 +35,8 @@ class _FakeSync extends Fake implements SyncService {
   }
 }
 
-String _today() {
-  final d = DateTime.now();
-  return '${d.year.toString().padLeft(4, '0')}-'
-      '${d.month.toString().padLeft(2, '0')}-'
-      '${d.day.toString().padLeft(2, '0')}';
-}
+/// The shop's (IST) day, which is what the statement window is built on.
+String _today() => shopToday();
 
 void main() {
   late _FakeSync sync;

@@ -9,6 +9,7 @@ import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/theme/colors.dart';
 import 'package:mobile_app/features/purchases/presentation/purchases_screen.dart';
 import 'package:mobile_app/features/returns/presentation/providers/returns_provider.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 class PurchaseReturnFormScreen extends ConsumerStatefulWidget {
   final Purchase purchase;
@@ -57,10 +58,7 @@ class _PurchaseReturnFormScreenState
   }
 
   // ── Helpers ────────────────────────────────────────────────────────────────
-  static String _todayStr() {
-    final n = DateTime.now();
-    return '${n.year}-${n.month.toString().padLeft(2, '0')}-${n.day.toString().padLeft(2, '0')}';
-  }
+  static String _todayStr() => shopToday();
 
   static String _fmtDate(String? d) {
     if (d == null || d.isEmpty) return '—';
@@ -99,12 +97,12 @@ class _PurchaseReturnFormScreenState
   }
 
   Future<void> _pickDate() async {
-    final current = DateTime.tryParse(_date) ?? DateTime.now();
+    final current = DateTime.tryParse(_date) ?? shopTodayDate();
     final picked = await showDatePicker(
       context: context,
       initialDate: current,
       firstDate: DateTime(2020),
-      lastDate: DateTime.now(),
+      lastDate: shopTodayDate(),
       builder: (ctx, child) => Theme(
         data: Theme.of(ctx).copyWith(
           colorScheme: const ColorScheme.light(

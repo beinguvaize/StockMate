@@ -264,11 +264,21 @@ void main() {
       expect(bestSellersToday([_sale('x', items: null)], today), isEmpty);
     });
 
-    test('timestamp dates with a zone are read on the device clock', () {
+    test('timestamp dates with a zone are read in IST, not the device zone', () {
       final line = [_line('p', 'P', 1, 100)];
-      final local = DateTime(2026, 11, 22, 12).toUtc().toIso8601String();
-      expect(bestSellersToday([_sale('t', date: local, items: line)], today),
+      // 19:00 UTC on the 21st is 00:30 IST on the 22nd: today for the shop,
+      // though a phone set to UTC-4 would call it the 21st.
+      const ist22 = '2026-11-21T19:00:00.000Z';
+      expect(bestSellersToday([_sale('t', date: ist22, items: line)], today),
           hasLength(1));
+      // 18:00 UTC on the 22nd is 23:30 IST: still the 22nd.
+      const late22 = '2026-11-22T18:00:00.000Z';
+      expect(bestSellersToday([_sale('u', date: late22, items: line)], today),
+          hasLength(1));
+      // 18:30 UTC on the 22nd is midnight IST on the 23rd: not today.
+      const ist23 = '2026-11-22T18:30:00.000Z';
+      expect(bestSellersToday([_sale('v', date: ist23, items: line)], today),
+          isEmpty);
     });
   });
 

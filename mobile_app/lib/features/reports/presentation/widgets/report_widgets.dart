@@ -6,6 +6,7 @@ import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/reports/data/report_params.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 const reportGrey = Color(0xFF7A8088);
 const reportGreen = Color(0xFF17663A);
@@ -23,7 +24,7 @@ DateTime _day(DateTime d) => DateTime(d.year, d.month, d.day);
 
 /// The last [days] days, today included.
 DateTimeRange reportLastDays(int days) {
-  final today = _day(DateTime.now());
+  final today = shopTodayDate();
   return DateTimeRange(
       start: today.subtract(Duration(days: days - 1)), end: today);
 }
@@ -33,14 +34,14 @@ DateTimeRange reportLastDays(int days) {
 String reportDate(String iso, {bool year = false}) {
   final d = DateTime.tryParse(iso);
   if (d == null) return iso;
-  final showYear = year || d.year != DateTime.now().year;
+  final showYear = year || d.year != shopNow().year;
   return '${d.day} ${reportMonths[d.month - 1]}${showYear ? ' ${d.year}' : ''}';
 }
 
 String _rangeLabel(DateTimeRange r) {
   String f(DateTime d, bool y) =>
       '${d.day} ${reportMonths[d.month - 1]}${y ? ' ${d.year}' : ''}';
-  final thisYear = DateTime.now().year;
+  final thisYear = shopNow().year;
   final years = r.start.year != r.end.year || r.end.year != thisYear;
   return '${f(r.start, r.start.year != r.end.year)} – ${f(r.end, years)}';
 }
@@ -55,7 +56,7 @@ class ReportRangeBar extends StatelessWidget {
     final picked = await showDateRangePicker(
       context: context,
       firstDate: DateTime(2020),
-      lastDate: DateTime.now(),
+      lastDate: shopTodayDate(),
       initialDateRange: range,
       builder: (ctx, child) => Theme(
         data: Theme.of(ctx).copyWith(
@@ -70,7 +71,7 @@ class ReportRangeBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final today = _day(DateTime.now());
+    final today = shopTodayDate();
     final span = _day(range.end) == today
         ? today.difference(_day(range.start)).inDays + 1
         : 0;
@@ -631,7 +632,7 @@ class ReportMonthBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final now = DateTime.now();
+    final now = shopNow();
     final atEnd = year > now.year || (year == now.year && month >= now.month);
     void step(int by) {
       final d = DateTime(year, month + by, 1);

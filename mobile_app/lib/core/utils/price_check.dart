@@ -1,4 +1,5 @@
 import 'package:intl/intl.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 /// Is this line's price far from what the item last cost?
 ///
@@ -104,7 +105,7 @@ class PriceCheck {
     if (m == null) return '';
     final base = '${int.parse(m[3]!)} ${_months[int.parse(m[2]!) - 1]}';
     final year = int.parse(m[1]!);
-    return year == (today ?? DateTime.now()).year ? base : '$base $year';
+    return year == (today ?? shopNow()).year ? base : '$base $year';
   }
 
   /// "10*13 Cover PKT: ₹9.15 per unit. Last bought at ₹5.90 on 29 Oct, 55% higher."
