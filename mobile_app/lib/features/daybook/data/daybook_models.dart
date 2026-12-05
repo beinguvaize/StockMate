@@ -44,7 +44,7 @@ class DayBookRecord {
   );
 }
 
-enum EntryType { income, expense, creditSale }
+enum EntryType { income, expense, creditSale, creditPurchase }
 
 class DayBookEntry {
   final String id;
@@ -79,6 +79,9 @@ class DayBookLedger {
   final double totalExpenses;
   final double cashPurchPaid;
   final double bankPurchPaid;
+  /// Supplier payments made on the day (after the bill, or on account).
+  final double cashSupPay;
+  final double bankSupPay;
   final double totalPurchPaid;
   final double cashOut;
   final double closingBal;
@@ -109,6 +112,7 @@ class DayBookLedger {
     this.cashCollect = 0, this.bankCollect = 0,
     this.cashIn = 0, this.bankIn = 0,
     this.totalExpenses = 0, this.cashPurchPaid = 0, this.bankPurchPaid = 0,
+    this.cashSupPay = 0, this.bankSupPay = 0,
     this.totalPurchPaid = 0, this.cashOut = 0,
     required this.closingBal,
     required this.isLocked,
