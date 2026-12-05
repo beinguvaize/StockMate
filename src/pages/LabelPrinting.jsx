@@ -3,6 +3,7 @@ import Barcode from 'react-barcode';
 import { Printer, Search, Wand2, Minus, Plus, Package, ScanBarcode, ChevronDown } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { useTenant } from '../context/TenantContext';
+import { useAuth } from '../context/AuthContext';
 import { Button } from '../components/ui/button';
 import Dialog from '../components/ui/Dialog';
 import { Note, Eyebrow, EmptyCard } from '../components/tools/parts';
@@ -37,6 +38,12 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 const LabelPrinting = () => {
   const { currentTenantId, businessProfile } = useTenant();
+  const { hasPermission } = useAuth();
+  // Writing products.barcode is an inventory edit, and the products RLS
+  // policies enforce that. The page itself opens for anyone who holds the
+  // inventory module, so hide the generate affordances rather than let the
+  // write come back denied.
+  const canEditInventory = hasPermission('inventory', 'edit');
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -129,6 +136,7 @@ const LabelPrinting = () => {
   // Fill products.barcode for every product that lacks one. Internal numeric
   // codes in the GS1 in-store range (prefix 21) with EAN-13 check digit.
   const openGenerate = () => {
+    if (!canEditInventory) return;
     const taken = new Set(products.map(p => p.barcode).filter(Boolean));
     const plan = products.filter(p => !p.barcode).map(p => {
       const code = genInternalBarcode(taken);
@@ -142,6 +150,10 @@ const LabelPrinting = () => {
   // failure. What changed: it asks first, and afterwards it says which saved,
   // which did not and why, and re-reads the list either way.
   const generateMissing = async () => {
+    if (!canEditInventory) {
+      setMsg('You do not have permission to edit inventory, so barcodes cannot be generated. Ask an owner to run this.');
+      return;
+    }
     const plan = genPlan || [];
     setGenerating(true);
     setMsg('');
@@ -244,7 +256,7 @@ const LabelPrinting = () => {
           <div className="font-tight text-[11px] font-semibold uppercase tracking-[0.07em] text-mute">Barcode and labels</div>
           <p className="mt-0.5 text-[13px] text-body">Give products a barcode and print price labels, on thermal rolls or A4 sticker sheets</p>
         </div>
-        {missingBarcodes > 0 && (
+        {missingBarcodes > 0 && canEditInventory && (
           <Button variant="secondary" size="sm" className="h-9" onClick={openGenerate} disabled={generating}>
             <Wand2 aria-hidden="true" />
             {generating ? 'Generating…' : `Generate ${missingBarcodes} missing barcode${missingBarcodes === 1 ? '' : 's'}`}
@@ -276,7 +288,7 @@ const LabelPrinting = () => {
             ? <>{genResult.failed.name} could not be confirmed ({genResult.failed.reason || 'connection dropped'}). The list has been re-read from the shop, so it shows whether it saved.</>
             : <>{genResult.failed.name} did not save ({genResult.failed.reason || 'no reason given'}) and still has none.</>}
           {genResult.notTried > 0 && <> {plural(genResult.notTried, 'more product')} {genResult.notTried === 1 ? 'was' : 'were'} not tried.</>}
-          {missingBarcodes > 0 && (
+          {missingBarcodes > 0 && canEditInventory && (
             <> <button type="button" onClick={openGenerate} className="font-tight font-semibold text-amber-text underline-offset-4 hover:underline">Try again</button></>
           )}
         </Note>
