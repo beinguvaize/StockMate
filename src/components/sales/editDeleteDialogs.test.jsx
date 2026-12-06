@@ -211,7 +211,7 @@ describe('Delete a purchase bill (Purchases, Supplier ledger)', () => {
   });
 
   it('the whole bill: stock out, owed less, the money paid with it back, red Delete bill', () => {
-    const tree = view(purchaseDeleteFacts({ bill, payments: [{ id: 'PUR1-PAY', purchase_id: 'PUR1', amount: 300 }], owed: 5000 }));
+    const tree = view(purchaseDeleteFacts({ bill, owed: 5000 }));
     const t = plain(inside(tree));
     expect(t).toContain('Delete bill GB-77?');
     expect(t).toContain("The ₹2,600.00 bill is removed from Purchases and from Gupta Traders's ledger.");

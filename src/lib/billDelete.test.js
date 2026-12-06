@@ -2,12 +2,12 @@ import { describe, it, expect } from 'vitest';
 import {
   autoInvoiceId, gstInvoiceOf, irnInvoiceOf, hasIrn, billTargetFor, billBlocks, billDeleteEffect, ownMoney, REASONS, refusalCode,
 } from './billDelete';
-import { purchaseDeleteFacts, isOwnPayment, PURCHASE_REASONS } from './purchaseDelete';
+import { purchaseDeleteFacts, PURCHASE_REASONS } from './purchaseDelete';
 
 /**
  * Edit / delete of bills and purchase bills: the rules the screens use to
  * offer, hold and explain, matching what delete_sale / delete_purchase
- * (20270105_b, _d) refuse on the server.
+ * (20270134, 20270136) refuse on the server.
  */
 
 const credit = { id: 'SAL-A1', shopId: 'C1', paymentMethod: 'CREDIT', paymentStatus: 'UNPAID', totalAmount: 6000, paidAmount: 0,
@@ -134,24 +134,17 @@ describe('what deleting a bill does (W3 figures)', () => {
 });
 
 describe('deleting a purchase bill', () => {
-  const l1 = { id: 'PUR1', linked_product_id: 'P1', quantity: 10, total_amount: 1000, amount_owed: 1000, paid_amount: 300, payment_type: 'CREDIT' };
+  const l1 = { id: 'PUR1', linked_product_id: 'P1', quantity: 10, total_amount: 1000, paid_amount: 300, payment_type: 'CREDIT' };
   const l2 = { id: 'PUR2', linked_product_id: 'P2', quantity: 4, total_amount: 1600, paid_amount: 0, payment_type: 'CREDIT' };
   const bill = { id: 'B1', lines: [l1, l2], supplier_name: 'Sup' };
-  const own = { id: 'PUR1-PAY', purchase_id: 'PUR1', amount: 300 };
-
-  it('the bill\'s own -PAY / -REST rows are its own; anything else is the shopkeeper\'s payment', () => {
-    expect(isOwnPayment(own)).toBe(true);
-    expect(isOwnPayment({ id: 'PUR1-REST2', purchase_id: 'PUR1' })).toBe(true);
-    expect(isOwnPayment({ id: 'SUPP-9', purchase_id: 'PUR1' })).toBe(false);
-  });
 
   it('whole bill: stock out, what the supplier is owed less, the money paid with it back', () => {
-    const f = purchaseDeleteFacts({ bill, payments: [own], owed: 5000 });
+    const f = purchaseDeleteFacts({ bill, owed: 5000 });
     expect(f).toMatchObject({ total: 2600, products: 2, pieces: 14, owedDrop: 700 + 1600, cashBack: 300, reason: '', wholeBill: true, after: 2700 });
   });
 
   it('one line of two: only that line', () => {
-    const f = purchaseDeleteFacts({ bill, line: l2, payments: [own] });
+    const f = purchaseDeleteFacts({ bill, line: l2 });
     expect(f).toMatchObject({ total: 1600, pieces: 4, owedDrop: 1600, cashBack: 0, wholeBill: false });
   });
 
@@ -160,10 +153,25 @@ describe('deleting a purchase bill', () => {
     expect(purchaseDeleteFacts({ bill: { id: 'B6', lines: [cash] }, owed: 100 })).toMatchObject({ owedDrop: 0, cashBack: 200, after: 100 });
   });
 
-  it('a later payment against it: held, says how many and how much, and what to do', () => {
-    const f = purchaseDeleteFacts({ bill, payments: [own, { id: 'SUPP-1', purchase_id: 'PUR2', amount: 200 }], fmt: (n) => `₹${n}` });
+  it('a part-paid cash line: the unpaid part leaves the supplier balance, only the paid part comes back', () => {
+    const part = { id: 'PUR7', linked_product_id: 'P1', quantity: 2, total_amount: 200, paid_amount: 50, payment_type: 'CASH' };
+    expect(purchaseDeleteFacts({ bill: { id: 'B7', lines: [part] }, owed: 150 })).toMatchObject({ owedDrop: 150, cashBack: 50, after: 0 });
+  });
+
+  it('no paid amount stored: credit paid nothing, cash paid in full', () => {
+    const c = { id: 'PUR8', total_amount: 100, paid_amount: null, payment_type: 'CREDIT' };
+    const k = { id: 'PUR9', total_amount: 100, payment_type: 'UPI' };
+    expect(purchaseDeleteFacts({ bill: { id: 'B8', lines: [c, k] } })).toMatchObject({ owedDrop: 100, cashBack: 100 });
+  });
+
+  it('any payment against it holds it: says how many and how much, and what to do', () => {
+    const f = purchaseDeleteFacts({ bill, payments: [{ id: 'SUPP-1', purchase_id: 'PUR2', amount: 200 }], fmt: (n) => `₹${n}` });
     expect(f.reason).toBe(PURCHASE_REASONS.payments(1, '₹200'));
     expect(f.reason).toContain('Delete it first');
+  });
+
+  it('a payment against another bill does not hold it', () => {
+    expect(purchaseDeleteFacts({ bill, payments: [{ id: 'SUPP-2', purchase_id: 'PUR9', amount: 200 }] }).reason).toBe('');
   });
 
   it('a deleted payment does not hold it', () => {

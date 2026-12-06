@@ -2,7 +2,7 @@
  * Edit and delete of a bill (a sale): which bill a row is, whether it can be
  * changed now, and what deleting it does. Pure: nothing here reads or writes.
  *
- * The server decides (delete_sale, 20270105_b; edit_sale): these rules only
+ * The server decides (delete_sale, 20270134; edit_sale): these rules only
  * keep the screens from offering what the server will refuse, and say why in
  * the same words. The figures are display only, like owesAfter for payments.
  *

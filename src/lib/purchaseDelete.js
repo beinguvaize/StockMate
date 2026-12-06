@@ -2,25 +2,28 @@
  * Delete a purchase bill, or one line of it: what it does and whether it can
  * go now. Pure: nothing here reads or writes.
  *
- * The server decides (delete_purchase, 20270105_d). These rules only keep the
+ * The server decides (delete_purchase, 20270136). These rules only keep the
  * screens from offering what it will refuse, in the same words. The figures
  * are display only.
  *
- * A bill's own money is the money it recorded itself: a paid-now line's cash
- * OUT, and a credit line's <line>-PAY ("Paid with the bill") or <line>-REST
- * rows. Every other supplier payment or credit-note offset against a line is
- * the shopkeeper's own record: it has to be deleted first.
+ * A bill's own money is what it paid at the counter (paid_amount, clamped to
+ * the line total): that cash OUT is withdrawn with it. Every supplier payment
+ * recorded against a line (supplier_payments.purchase_id) is a separate record
+ * and has to be deleted first.
  */
 
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const isCredit = (t) => ['CREDIT', 'UDHAAR', 'POST-CAPITAL'].includes(String(t || '').toUpperCase());
-const owedOf = (l) => num(l?.amount_owed ?? l?.total_amount ?? l?.total_cost);
-
-/** A bill's own payment row for a line (written with it, withdrawn with it). */
-export const isOwnPayment = (p) => {
-  const pid = String(p?.purchase_id || '');
-  const id = String(p?.id || '');
-  return !!pid && (id === `${pid}-PAY` || id.startsWith(`${pid}-REST`));
+const totalOf = (l) => num(l?.total_amount ?? l?.total_cost);
+// What the line paid when it was bought: process_purchase's rule on the
+// stored values (paid_amount clamped to the total; none stored: 0 on credit,
+// the total otherwise).
+const paidOf = (l) => {
+  const t = totalOf(l);
+  if (l?.paid_amount !== null && l?.paid_amount !== undefined && l?.paid_amount !== '') {
+    return Math.max(0, Math.min(num(l.paid_amount), t));
+  }
+  return isCredit(l?.payment_type) ? 0 : t;
 };
 
 export const PURCHASE_REASONS = {
@@ -41,17 +44,16 @@ export function purchaseDeleteFacts({ bill, line = null, payments = [], returns 
   canEdit = true, hold = null, offline = false, fmt = (n) => String(n) } = {}) {
   const lines = line ? [line] : (bill?.lines || []);
   const ids = new Set(lines.map((l) => l.id));
-  const total = lines.reduce((s, l) => s + owedOf(l), 0);
+  const total = lines.reduce((s, l) => s + totalOf(l), 0);
   const products = new Set(lines.map((l) => l.linked_product_id).filter(Boolean)).size;
   const pieces = lines.reduce((s, l) => s + (l.linked_product_id ? num(l.quantity) : 0), 0);
   const credit = lines.every((l) => isCredit(l.payment_type));
-  // What the credit lines still add to the supplier's balance.
-  const owedDrop = lines.filter((l) => isCredit(l.payment_type))
-    .reduce((s, l) => s + Math.max(0, owedOf(l) - num(l.paid_amount)), 0);
-  // Money the bill moved itself, taken back out of the cash book / bank.
-  const cashBack = lines.reduce((s, l) => s + (isCredit(l.payment_type) ? Math.min(num(l.paid_amount), owedOf(l)) : owedOf(l)), 0);
+  // What the lines still add to the supplier's balance (any payment type).
+  const owedDrop = lines.reduce((s, l) => s + Math.max(0, totalOf(l) - paidOf(l)), 0);
+  // Money the bill paid at the counter, taken back out of the cash book / bank.
+  const cashBack = lines.reduce((s, l) => s + paidOf(l), 0);
 
-  const others = (payments || []).filter((p) => !p.deleted_at && ids.has(p.purchase_id) && !isOwnPayment(p));
+  const others = (payments || []).filter((p) => !p.deleted_at && ids.has(p.purchase_id));
   const hasReturn = (returns || []).some((r) => !r.deleted_at && ids.has(r.purchase_id));
   const reason = hasReturn ? PURCHASE_REASONS.returned
     : others.length ? PURCHASE_REASONS.payments(others.length, fmt(others.reduce((s, p) => s + num(p.amount), 0)))

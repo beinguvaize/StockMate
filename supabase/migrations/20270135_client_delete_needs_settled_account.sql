@@ -1,6 +1,14 @@
 -- A client with money owed either way cannot be deleted
 -- ============================================================================
 --
+-- Reworked 6 Dec 2026 (was 20270105_c_client_delete_needs_settled_account).
+-- New trigger and trigger function; no production body is replaced. It reads
+-- _client_balance as 20270132 leaves it (receipts and their allocation), so it
+-- is applied after 20270132. The balance does NOT include
+-- clients.opening_balance (neither does _client_balance today): a client whose
+-- only debt is an opening balance can still be deleted. Owner decision listed
+-- in the PR.
+--
 -- Owner decision (Client Account mockup, board W6c): deleting a client who
 -- still owes money, or holds an advance, is BLOCKED, so the amount does not
 -- drop out of "Owed to you", reminders and the Clients list.
@@ -27,17 +35,34 @@
 -- Restore: the guard stands aside while a restore runs (is_restoring()).
 -- Clients already deleted are not touched.
 --
+-- Signature checks below: the trigger and its function must not exist yet,
+-- and _client_balance must be the 20270132 body (marker line).
+--
 -- Rollback:
 --   DROP TRIGGER IF EXISTS trg_clients_delete_needs_settled ON public.clients;
 --   DROP FUNCTION IF EXISTS public._trg_client_delete_needs_settled();
 
-CREATE OR REPLACE FUNCTION public._trg_client_delete_needs_settled()
+DO $guard$
+BEGIN
+  IF to_regprocedure('public._trg_client_delete_needs_settled()') IS NOT NULL
+     OR EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'trg_clients_delete_needs_settled'
+                  AND tgrelid = 'public.clients'::regclass) THEN
+    RAISE EXCEPTION 'trg_clients_delete_needs_settled already exists: this migration has run, or something else defined it';
+  END IF;
+  IF position('-- collections_are_receipts (20270132)' IN
+              (SELECT prosrc FROM pg_proc WHERE oid = 'public._client_balance(uuid,text)'::regprocedure)) = 0 THEN
+    RAISE EXCEPTION '_client_balance is not the 20270132 body: apply 20270132_collections_are_receipts first.';
+  END IF;
+END
+$guard$;
+
+CREATE FUNCTION public._trg_client_delete_needs_settled()
 RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path TO 'public'
 AS $function$
--- client_delete_needs_settled_account (20270105_c)
+-- client_delete_needs_settled_account (20270135)
 DECLARE
   v_bal numeric;
 BEGIN
@@ -72,9 +97,10 @@ $function$;
 REVOKE ALL ON FUNCTION public._trg_client_delete_needs_settled() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public._trg_client_delete_needs_settled() TO authenticated, service_role;
 
-DROP TRIGGER IF EXISTS trg_clients_delete_needs_settled ON public.clients;
 CREATE TRIGGER trg_clients_delete_needs_settled
   BEFORE UPDATE OF deleted_at ON public.clients
   FOR EACH ROW
   WHEN (OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL)
   EXECUTE FUNCTION public._trg_client_delete_needs_settled();
+
+NOTIFY pgrst, 'reload schema';

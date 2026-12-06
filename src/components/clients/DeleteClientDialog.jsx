@@ -13,7 +13,7 @@ import { ClientAvatar } from './parts';
  *        with the line that past bills and payments are not deleted.
  *   W6c  owes money, or holds an advance: BLOCKED (owner's choice). No delete
  *        button: Close, and Record a payment when they owe. The server refuses
- *        it as well (20270105_c), so another device or an old screen cannot.
+ *        it as well (20270135), so another device or an old screen cannot.
  *
  * `onDelete(client)` returns null when done, or the reason it was not, which
  * is shown in red while the client stays (the server's own sentence, e.g.

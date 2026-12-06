@@ -391,7 +391,7 @@ const ClientSettlement = () => {
     loadHistory();
   };
   // Delete client (W6): blocked while money is owed either way. The server
-  // refuses it too (20270105_c), so an old screen or another device cannot.
+  // refuses it too (20270135), so an old screen or another device cannot.
   const clientDeleted = async (c) => {
     const res = await deleteClient(c.id);
     if (res && res.success === false) {

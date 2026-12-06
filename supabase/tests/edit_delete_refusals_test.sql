@@ -1,7 +1,7 @@
 -- ==============================================================
 -- Delete a bill, a client, a purchase: what goes, what is refused
 -- ==============================================================
--- Exercises 20270105_a..d through the real functions and triggers. One DO
+-- Exercises 20270133..20270136 through the real functions and triggers. One DO
 -- block ending in RAISE EXCEPTION ('ALL OK ...' or 'FAIL ...'), so nothing
 -- persists. Builds its own throwaway shop, fresh ids per run. Run on DEV.
 --
@@ -23,8 +23,8 @@
 --   C3 settled: deleted
 --   C4 restore running: allowed
 -- delete_purchase
---   P1 credit bill 1000 for 10, 300 paid with it (-PAY): stock -10, batch
---      closed, supplier balance -700, -PAY gone, no cash rows, no journal
+--   P1 credit bill 1000 for 10, 300 paid with it (paid_amount; cash OUT 300):
+--      stock -10, batch closed, supplier balance -700, no cash rows, no journal
 --   P2 retry of P1: already_deleted, nothing moves
 --   P3 later payment against the bill: refused PURCHASE_HAS_PAYMENTS; after
 --      delete_supplier_payment the delete goes, balance exact (0)
@@ -33,6 +33,7 @@
 --   P6 paid-now (cash) bill: cash OUT removed, supplier balance untouched
 --   P7 two-line bill: whole bill deleted by one call, both lines' stock out
 --   P8 SALES user: refused BILL_DELETE_NOT_ALLOWED
+--   P9 unknown id (the phone's '__phone_probe__'): { not_found: true }
 -- GL: every journal of the shop balances at the end.
 
 CREATE OR REPLACE FUNCTION pg_temp.eq(p_label text, p_got numeric, p_want numeric) RETURNS void
@@ -250,17 +251,16 @@ BEGIN
   PERFORM public.process_purchase(k || 'PUR1', p1, 10, 1000, sup, 'CREDIT', '2026-11-20', NULL, u::text, NULL, t, NULL, 300);
   PERFORM pg_temp.eq('P1 stock in', pg_temp.stock(p1), v + 10);
   PERFORM pg_temp.eq('P1 supplier owes', (SELECT balance FROM public.suppliers WHERE id = sup), 700);
-  PERFORM pg_temp.eq('P1 paid with bill', (SELECT count(*) FROM public.supplier_payments WHERE id = k || 'PUR1-PAY' AND deleted_at IS NULL), 1);
+  PERFORM pg_temp.eq('P1 paid with bill', (SELECT sum(amount) FROM public.account_transactions WHERE ref_type = 'PURCHASE' AND ref_id = k || 'PUR1'), 300);
   r := public.delete_purchase(t, k || 'PUR1');
   PERFORM pg_temp.eq('P1 lines', (r->>'deleted_lines')::numeric, 1);
   PERFORM pg_temp.eq('P1 stock out', pg_temp.stock(p1), v);
   PERFORM pg_temp.eq('P1 supplier balance', (SELECT balance FROM public.suppliers WHERE id = sup), 0);
   PERFORM pg_temp.is_true('P1 batch closed', (SELECT bool_and(qty_remaining = 0 AND deleted_at IS NOT NULL) FROM public.product_batches WHERE purchase_id = k || 'PUR1'));
-  PERFORM pg_temp.is_true('P1 -PAY gone', (SELECT deleted_at IS NOT NULL FROM public.supplier_payments WHERE id = k || 'PUR1-PAY'));
-  PERFORM pg_temp.eq('P1 cash rows', (SELECT count(*) FROM public.account_transactions WHERE ref_id IN (k || 'PUR1', k || 'PUR1-PAY')), 0);
-  PERFORM pg_temp.eq('P1 GL left', pg_temp.gl_left(k || 'PUR1') + pg_temp.gl_left(k || 'PUR1-PAY'), 0);
+  PERFORM pg_temp.eq('P1 cash rows', (SELECT count(*) FROM public.account_transactions WHERE ref_id = k || 'PUR1'), 0);
+  PERFORM pg_temp.eq('P1 GL left', pg_temp.gl_left(k || 'PUR1'), 0);
   PERFORM pg_temp.eq('P1 costPrice', (SELECT "costPrice" FROM public.products WHERE id = p1), 100);
-  ok := ok || 'P1 credit 1000 for 10, 300 paid with it: stock -10, batch closed, supplier 700 -> 0, -PAY and its cash/GL gone, costPrice 100'::text;
+  ok := ok || 'P1 credit 1000 for 10, 300 paid with it: stock -10, batch closed, supplier 700 -> 0, its 300 cash OUT and GL gone, costPrice 100'::text;
 
   -- P2
   r := public.delete_purchase(t, k || 'PUR1');
@@ -325,6 +325,12 @@ BEGIN
   m := pg_temp.refused('P8', format('SELECT public.delete_purchase(%L::uuid, %L)', t, k || 'PUR4'), 'BILL_DELETE_NOT_ALLOWED');
   PERFORM pg_temp.as_user(u);
   ok := ok || ('P8 SALES user refused: "' || m || '"');
+
+  -- P9
+  r := public.delete_purchase(t, '__phone_probe__');
+  PERFORM pg_temp.is_true('P9 not found', (r->>'not_found')::boolean);
+  PERFORM pg_temp.eq('P9 lines', (r->>'deleted_lines')::numeric, 0);
+  ok := ok || 'P9 unknown id: not_found, nothing written'::text;
 
   -- GL: every journal of the shop balances.
   PERFORM pg_temp.eq('GL balances',

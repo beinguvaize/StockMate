@@ -163,7 +163,7 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
   // linked invoice — then hides the sale. A bare soft-delete used to leave stock
   // missing and the invoice showing as a phantom bill.
   //
-  // delete_sale (20270105_b) refuses a bill with a return, a GST invoice or
+  // delete_sale (20270134) refuses a bill with a return, a GST invoice or
   // an IRN, and a user without the Sales edit right, in plain words: the
   // error is handed back as is. It needs the server (no offline queue): a
   // bill's stock and money are reversed there and nowhere else. A stall reads

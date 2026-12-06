@@ -322,11 +322,13 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   };
 
   // Delete a purchase bill (or one line of it) on the server: delete_purchase
-  // (20270105_d) takes the stock back out, closes the batch, takes back from
+  // (20270136) takes the stock back out, closes the batch, takes back from
   // the supplier's balance what the bill still added, and withdraws the
   // bill's own cash entries and journal -- or refuses in plain words (a
-  // payment, credit note or return against it, goods already sold, not
-  // enough stock left, no Purchases edit right). This used to be a bare
+  // supplier payment or return against it, goods already sold, not enough
+  // stock left, no Purchases edit right). An id the server does not know
+  // answers { not_found: true }: gone already (another device), so the list
+  // is refreshed and the dialog says so. This used to be a bare
   // deleted_at from the browser that left the stock and the balance behind.
   // Money record: needs the server, no offline queue. A stall reads as
   // "could not confirm", never as not deleted.
@@ -342,6 +344,10 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
         return { success: false, error };
       }
       fetchPurchases();   // not awaited: the dialog closes on the server's yes
+      if (data?.not_found) {
+        return { success: false, notFound: true, data,
+                 error: new Error('This purchase is no longer on the list. It may have been deleted on another device.') };
+      }
       return { success: true, error: null, data };
     } catch (err) {
       console.error('[purchases] delete_purchase failed:', err);
