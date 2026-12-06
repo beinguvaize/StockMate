@@ -16,6 +16,9 @@ import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/theme/colors.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_detail_screen.dart';
+import 'package:mobile_app/features/clients_suppliers/presentation/supplier_payments.dart'
+    show canEditPurchases;
+import 'package:mobile_app/features/purchases/presentation/purchase_actions.dart';
 import 'package:mobile_app/features/dashboard/presentation/providers/telemetry_provider.dart';
 import 'package:mobile_app/core/utils/price_check.dart';
 import 'package:mobile_app/core/widgets/price_check_dialog.dart';
@@ -321,18 +324,39 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
                   icon: BlIcons.cart, title: 'No orders found');
             }
             final p = filtered[i - head.length];
-            return BlTap(
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) =>
-                      PurchaseDetailScreen(purchase: p),
+            void open() => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => PurchaseDetailScreen(purchase: p),
+                  ),
+                ).then((_) {
+                  ref.invalidate(purchasesProvider(tenantId));
+                  ref.invalidate(supplierOutstandingProvider);
+                });
+            // Long press: the purchase menu (Open, Edit on the computer,
+            // Delete through delete_purchase).
+            return Builder(
+              builder: (anchor) => GestureDetector(
+                onLongPress: !canEditPurchases(ref)
+                    ? null
+                    : () async {
+                        final gone = await openPurchaseMenu(context, ref,
+                            anchor: anchor,
+                            purchase: PurchaseTarget(
+                                id: p.id,
+                                name: p.poNumber,
+                                supplierName: p.supplierName),
+                            onOpen: open);
+                        if (gone) {
+                          ref.invalidate(purchasesProvider(tenantId));
+                          ref.invalidate(supplierOutstandingProvider);
+                        }
+                      },
+                child: BlTap(
+                  onTap: open,
+                  child: _PurchaseCard(purchase: p, fmtDate: _fmtShort),
                 ),
-              ).then((_) {
-                ref.invalidate(purchasesProvider(tenantId));
-                ref.invalidate(supplierOutstandingProvider);
-              }),
-              child: _PurchaseCard(purchase: p, fmtDate: _fmtShort),
+              ),
             );
           },
         );

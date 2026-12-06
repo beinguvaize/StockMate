@@ -54,7 +54,9 @@ void main() {
           recordedBy: 'U1');
 
   test('the call carries exactly production\'s eight parameters', () {
-    expect(kProductionRpcParams[kSettleClientPayment], prodParams);
+    // The known list also has p_bills (server 20270132), sent only with
+    // ticked bills; an untargeted collection is the eight every server has.
+    expect(kProductionRpcParams[kSettleClientPayment], {...prodParams, 'p_bills'});
     final p = settleClientPaymentParams(
         id: 'CP-1', tenantId: 'T1', clientId: 'C', amount: 1, date: 'd', method: 'CASH');
     expect(p.keys.toSet(), prodParams, reason: 'nothing left to a default');

@@ -2,7 +2,9 @@
 #
 # Runs on every PR into main and on demand. Two checks:
 #   1. No duplicate RPC overloads on dev (PGRST203 prevention).
-#   2. Dev and prod public schemas are identical (drift prevention).
+#   2. Dev and prod public schemas are identical (drift prevention): every
+#      table, column, constraint, index, trigger, policy and function body,
+#      apart from objects of open PRs listed in scripts/schema-drift-allowlist.txt.
 #
 # Both call read-only RPCs (audit_function_overloads, schema_signature)
 # created in supabase/migrations/20260601_schema_health_guards.sql.
@@ -37,6 +39,9 @@ jobs:
 
   guard:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
 
@@ -52,8 +57,15 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: bash scripts/check-rpc-overloads.sh
 
+      # The drift checker's own logic (paging, short-read refusal, allow-list
+      # expiry) -- no network, no secrets.
+      - name: Drift checker tests
+        run: bash scripts/check-schema-drift.test.sh
+
       - name: Dev↔prod schema drift
         env:
+          # Lets the allow-list check that each allowed PR is still open.
+          GH_TOKEN: ${{ github.token }}
           DEV_SUPABASE_URL: ${{ secrets.DEV_SUPABASE_URL }}
           DEV_SERVICE_ROLE_KEY: ${{ secrets.DEV_SERVICE_ROLE_KEY }}
           PROD_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}

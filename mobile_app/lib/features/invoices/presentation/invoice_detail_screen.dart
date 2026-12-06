@@ -1,4 +1,3 @@
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/sync/bill_guard.dart';
@@ -10,7 +9,11 @@ import 'package:flutter/services.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/features/sales/presentation/sales_view.dart' show methodLabel;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_app/core/auth/feature_gate.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/design/bl_row_menu.dart' show blKebabIcon;
+import 'package:mobile_app/core/sync/money_actions.dart';
+import 'package:mobile_app/features/sales/presentation/bill_actions.dart';
 import 'package:mobile_app/core/theme/colors.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
@@ -87,6 +90,34 @@ Map<String, dynamic> creditReceiptRow({
       'payment_method': pickedMethod,
       'recorded_by': recordedBy,
     };
+
+/// How "Record payment" on a bill is saved.
+enum BillPaymentRoute {
+  /// A client's credit bill: a client_payments receipt under this sheet's
+  /// own id (a resend cannot record it twice); the server spreads it.
+  clientReceipt,
+
+  /// Any other bill with a sale: settle_sale_payment on the server.
+  server,
+
+  /// An old invoice with no sale behind it.
+  legacyInvoice,
+}
+
+BillPaymentRoute billPaymentRoute(Map<String, dynamic>? saleRow) {
+  if (saleRow == null) return BillPaymentRoute.legacyInvoice;
+  final method = ((saleRow['paymentMethod'] as String?) ?? '').toUpperCase();
+  final client = saleRow['shopId'] as String?;
+  return method == 'CREDIT' && client != null
+      ? BillPaymentRoute.clientReceipt
+      : BillPaymentRoute.server;
+}
+
+/// The key for "record this amount, this way, on this bill": the same key
+/// keeps the same op id until the server confirms (the web's salePaymentKey,
+/// with the method, since the phone's sheet picks one).
+String salePaymentKey(String saleId, double amount, String method) =>
+    '$saleId|$amount|$method';
 
 class InvoiceDetailScreen extends ConsumerWidget {
   final Invoice invoice;
@@ -202,7 +233,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
         ? ('Paid', const Color(0xFF17663A), const Color(0xFFE3F5EA))
         : isPartial
             ? ('Partial', const Color(0xFF8A5A00), const Color(0xFFFFF1C9))
-            : ('Unpaid', Bl.redDeep, const Color(0xFFFDE2E2));
+            // Not paid yet: grey "Pending" (boards 09, 12, 13).
+            : ('Pending', const Color(0xFF6E737A), const Color(0xFFEFEEEC));
 
     final cgst = invoice.cgstAmount ?? 0.0;
     final sgst = invoice.sgstAmount ?? 0.0;
@@ -240,6 +272,25 @@ class InvoiceDetailScreen extends ConsumerWidget {
         ? (ref.watch(minuteTickProvider).valueOrNull ?? DateTime.now())
         : DateTime.now();
 
+    // The bill behind this screen, when it can be corrected from here.
+    final ctxT = ref.watch(tenantContextProvider).valueOrNull;
+    final billSaleId = isSale ? invoice.id : invoice.saleId;
+    final mayEdit = ctxT != null &&
+        canEdit('sales', roles: ctxT.roles, permissions: ctxT.permissions);
+    final billTarget = !mayEdit || billSaleId == null
+        ? null
+        : BillTarget(
+            saleId: billSaleId,
+            name: invoice.displayNumber,
+            clientId: (invoice.clientId ?? '').isEmpty ? null : invoice.clientId,
+            clientName: invoice.isWalkIn ? null : invoice.clientName,
+            isGstInvoice: isGstTaxInvoice(
+                    saleId: billSaleId, invoiceId: isInv ? invoice.id : null) ||
+                (isSale && isGstTaxInvoice(saleId: billSaleId, invoiceId: linked)),
+            hasIrn: irnBlocks(invoice.irn, invoice.irnStatus),
+            waiting: waiting,
+          );
+
     return Scaffold(
       backgroundColor: Bl.white,
       body: SafeArea(
@@ -266,6 +317,19 @@ class InvoiceDetailScreen extends ConsumerWidget {
                             : () => isInv
                                 ? _print(context, profile)
                                 : _printPosReceipt(context, profile)),
+                    // Edit bill / Delete bill, for staff who can edit sales.
+                    if (billTarget != null)
+                      Builder(
+                        builder: (anchor) => BlRoundButton(blKebabIcon,
+                            label: 'Bill actions',
+                            onTap: () async {
+                              final gone = await openBillMenu(context, ref,
+                                  anchor: anchor, bill: billTarget);
+                              if (gone && context.mounted) {
+                                Navigator.of(context).maybePop();
+                              }
+                            }),
+                      ),
                   ],
                 ),
               ),
@@ -733,6 +797,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
   Future<void> _convertToInvoice(BuildContext context, WidgetRef ref) async {
     // A bill still waiting on this phone (send_bills_mode) is sent first.
     if (!await ensureBillOnServer(context, invoice.saleId ?? invoice.id)) return;
+    if (!context.mounted) return;
     // Open form sheet to collect client info + GSTIN.
     // ANY sale (walk-in or named) can be converted — we collect everything
     // we need to issue a GST tax invoice at this moment.
@@ -892,6 +957,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
         return;
       }
 
+      if (!context.mounted) return;
       final confirmed = await UpiQrSheet.show(
         context,
         upiId: upiId,
@@ -931,7 +997,10 @@ class InvoiceDetailScreen extends ConsumerWidget {
   /// Writes one payment against this bill. Throws with the real reason when
   /// the server refuses it. [payId] lives as long as the payment sheet, so
   /// pressing Record again for the same amount resends the same id.
-  Future<void> _writePayment(double amt, String method, ActionId payId) async {
+  /// Answers the server's word on the bill afterwards (null for a legacy
+  /// invoice).
+  Future<Map<String, dynamic>?> _writePayment(
+      WidgetRef ref, double amt, String method, ActionId payId) async {
     final supabase = Supabase.instance.client;
     // Resolve the underlying SALE — that's what the
     // outstanding + Cash & Bank triggers read. Updating only
@@ -951,10 +1020,10 @@ class InvoiceDetailScreen extends ConsumerWidget {
     // The SALE's method decides the path; the payment row records the method
     // picked in the sheet ([method]). It used to be shadowed by the sale's
     // method, so every receipt here was saved as CREDIT.
-    final saleMethod = ((saleRow?['paymentMethod'] as String?) ?? '').toUpperCase();
     final clientId = saleRow?['shopId'] as String?;
 
-    if (saleRow != null && saleMethod == 'CREDIT' && clientId != null) {
+    final route = billPaymentRoute(saleRow);
+    if (route == BillPaymentRoute.clientReceipt) {
       // Credit sale with a registered client: record a
       // client payment — the DB replay allocates it FIFO,
       // posts Cash & Bank and recomputes outstanding.
@@ -964,8 +1033,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
       try {
         await supabase.from('client_payments').insert(creditReceiptRow(
           id: paymentId,
-          tenantId: saleRow['tenant_id'] as String,
-          clientId: clientId,
+          tenantId: saleRow!['tenant_id'] as String,
+          clientId: clientId!,
           amount: amt,
           date: DateTime.now().toIso8601String().substring(0, 10),
           pickedMethod: method,
@@ -978,23 +1047,33 @@ class InvoiceDetailScreen extends ConsumerWidget {
         debugPrint('[invoice] payment $paymentId already recorded');
       }
       payId.done();
-    } else if (saleRow != null) {
-      // Cash/UPI sale (or walk-in credit): bump the sale's
-      // paid amount directly — the sale-ledger trigger
-      // reposts Cash & Bank and outstanding recalcs. No
-      // client_payments row (the replay would double-count).
-      final total = ((saleRow['totalAmount'] as num?)?.toDouble() ?? 0);
-      final paid  = ((saleRow['paidAmount'] as num?)?.toDouble() ?? 0);
-      final newPaid = (paid + amt).clamp(0, total);
-      final newStatus = newPaid >= total ? 'PAID' : 'PARTIAL';
-      await supabase.from('sales').update({
-        'paidAmount': newPaid,
-        'paymentStatus': newStatus,
-      }).eq('id', saleId as Object);
-      await supabase.from('invoices').update({
-        'paid_amount': newPaid,
-        'payment_status': newStatus,
-      }).eq('id', 'INV-$saleId');
+      return null;
+    } else if (route == BillPaymentRoute.server) {
+      // Cash/UPI bill (or a walk-in's credit bill): the server records it,
+      // settle_sale_payment. For a client's bill that is a receipt pinned
+      // to this bill (once collections-as-receipts is on the server);
+      // otherwise it raises the bill's paid amount, capped at what it owes,
+      // and updates its invoice. The phone used to read paidAmount and write
+      // paid + amount to sales and invoices itself (live fault 18).
+      //
+      // p_op_id: one id per payment the person makes ([payId] lives as long
+      // as the sheet). Pressing Record again for the same amount and method
+      // after an unclear failure resends the same id, and the server records
+      // the payment once ("duplicate"). Only a confirmed answer retires it.
+      // Internet only: nothing is queued.
+      final api = ref.read(moneyActionsProvider);
+      final opId = payId.forAction(salePaymentKey(saleId!, amt, method));
+      final answer = await onlineOnly(
+          api, 'Recording a payment on this bill needs the internet.', () {
+        payId.markSent();
+        return api.settleSalePayment(saleRow!['tenant_id'] as String, saleId,
+            amount: amt,
+            method: method,
+            date: DateTime.now().toIso8601String().substring(0, 10),
+            opId: opId);
+      });
+      payId.done();
+      return answer;
     } else {
       // Legacy invoice with no linked sale — old behaviour.
       final newPaid = invoice.paidAmount + amt;
@@ -1003,6 +1082,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
         'paid_amount': newPaid.clamp(0, invoice.grandTotal),
         'payment_status': newStatus,
       }).eq('id', invoice.id);
+      return null;
     }
   }
 
@@ -1016,8 +1096,12 @@ class InvoiceDetailScreen extends ConsumerWidget {
       builder: (ctx) => _PaymentSheet(
         invoice: invoice,
         onRecord: (amt, method) async {
-          await _writePayment(amt, method, payId);
-          final paidInFull = (invoice.paidAmount + amt) >= invoice.grandTotal;
+          final answer = await _writePayment(ref, amt, method, payId);
+          // The server's status when it gave one; the old sum otherwise.
+          final status = (answer?['status'] as String?)?.toUpperCase();
+          final paidInFull = status != null
+              ? status == 'PAID'
+              : (invoice.paidAmount + amt) >= invoice.grandTotal;
           if (!ctx.mounted) return;
           Navigator.pop(ctx);
           ref.invalidate(invoicesProvider);
@@ -1938,8 +2022,9 @@ class _PaymentSheetState extends State<_PaymentSheet> {
     } catch (e) {
       debugPrint('[invoice] record payment failed: $e');
       if (mounted) {
-        setState(() => _error =
-            'May not have saved. Check this bill before trying again. ($e)');
+        // Refused: the server's reason. Unclear: it may have gone through,
+        // and pressing again could record it twice, so it says to check.
+        setState(() => _error = writeFailureText(e, where: 'this bill'));
       }
     }
   }
