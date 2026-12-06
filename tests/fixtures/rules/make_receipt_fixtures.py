@@ -101,11 +101,12 @@ fx("receipt-01-one-receipt-spread-oldest-first",
    "_client_balance: owed 0 - (pool 200 - credit alloc 50 - receipt alloc on non-credit 140) = -10.")
 
 fx("receipt-02-resend-records-once",
-   "The same collection sent twice (same p_id): the second call is a duplicate and writes nothing.",
+   "The same collection sent twice (same p_id): the second call writes nothing and answers with the same receipt.",
    {"sales": THREE},
    [settle("PAY-1", 200), settle("PAY-1", 200)],
    {"error": None,
-    "returns": [{"payment_row_amount": 200}, {"duplicate": True, "allocated": 0, "payment_row_amount": 0}],
+    "returns": [{"payment_row_amount": 200, "allocated": 190, "payment_id": "PAY-1"},
+                {"duplicate": True, "allocated": 190, "unallocated": 10, "payment_row_amount": 200, "payment_id": "PAY-1", "on_bills": SPREAD}],
     "rows": {"client_payments": {"count": 1, "rows": [{"match": {"id": "PAY-1"}, "expect": {"amount": 200}}]},
              "account_transactions": {"count": 1, "rows": [{"match": {"ref_id": "PAY-1"}, "expect": {"amount": 200}}]},
              "processed_ops": {"count": 1, "rows": [{"match": {"op_id": "PAY-1"}, "expect": {"fn": "settle_client_payment"}}]},
@@ -250,12 +251,12 @@ fx("receipt-12-cash-book-audit-has-no-gap",
    role=None)
 
 fx("receipt-13-older-backup-restores",
-   "A backup taken before this migration (no receipt_paid, allocated_to, for_sale_id keys) restores, and the "
+   "A backup taken before this migration (no receipt_paid, allocated_to, for_sale_id, for_bills keys) restores, and the "
    "Undo of that restore puts today's receipt back exactly.",
    {"sales": THREE},
    [settle("PAY-1", 200),
     {"function": "harness.stage_backup", "args": {"p_tenant": T, "p_strip": {
-        "sales": ["receipt_paid"], "client_payments": ["allocated_to", "for_sale_id"]}}},
+        "sales": ["receipt_paid"], "client_payments": ["allocated_to", "for_sale_id", "for_bills"]}}},
     {"function": "harness.apply_restore", "args": {"p_tenant": T}},
     {"function": "harness.undo_restore", "args": {"p_tenant": T}}],
    {"error": None, "returns": [{"payment_row_amount": 200}, None, None, None],
@@ -270,10 +271,147 @@ fx("receipt-14-older-backup-reads-as-old-receipts",
    {"sales": THREE},
    [settle("PAY-1", 200),
     {"function": "harness.stage_backup", "args": {"p_tenant": T, "p_strip": {
-        "sales": ["receipt_paid"], "client_payments": ["allocated_to", "for_sale_id"]}}},
+        "sales": ["receipt_paid"], "client_payments": ["allocated_to", "for_sale_id", "for_bills"]}}},
     {"function": "harness.apply_restore", "args": {"p_tenant": T}}],
    {"error": None, "returns": [{"payment_row_amount": 200}, None, None],
     "rows": {"sales": [{"match": {"id": "S-1"}, "expect": {"paidAmount": 100, "receipt_paid": None}}],
              "client_payments": [{"match": {"id": "PAY-1"}, "expect": {"allocated_to": None, "amount": 200}}]}},
    "Triggers stand aside under app.restoring: rows are put back exactly as in the file.")
+
+# ── Collect payment with bills ticked (settle_client_payment p_bills) ──────
+INV2 = {"id": "INV-S-2", "tenant_id": T, "sale_id": "S-2", "client_id": "C-1", "invoice_number": "INV-0001",
+        "grand_total": 50, "paid_amount": 0, "payment_status": "UNPAID"}
+
+
+def tick(pid, amount, bills, **kw):
+    # The harness passes arguments as text: a text[] is written as a Postgres
+    # array literal (PostgREST turns the app's JSON array into the same value).
+    return settle(pid, amount, p_bills="{" + ",".join('"%s"' % b for b in bills) + "}", **kw)
+
+
+fx("ticked-01-two-bills-in-the-order-given",
+   "Collect 100 with two bills ticked (S-3 then S-2): S-3 takes 80, S-2 the other 20, the older S-1 is left "
+   "alone; the credit bill's invoice carries the same paid amount.",
+   {"sales": THREE, "invoices": [INV2]},
+   tick("PAY-T1", 100, ["S-3", "S-2"]),
+   {"error": None, "returns": [{"allocated": 100, "unallocated": 0, "payment_row_amount": 100,
+                                "on_bills": [{"sale_id": "S-3", "amount": 80}, {"sale_id": "S-2", "amount": 20}]}],
+    "rows": {"client_payments": {"count": 1, "rows": [{"match": {"id": "PAY-T1"}, "expect": {
+                 "amount": 100, "for_bills": ["S-3", "S-2"], "for_sale_id": None,
+                 "allocated_to": [{"sale_id": "S-3", "amount": 80}, {"sale_id": "S-2", "amount": 20}]}}]},
+             "sales": [{"match": {"id": "S-1"}, "expect": {"paidAmount": 40, "receipt_paid": 0}},
+                       {"match": {"id": "S-2"}, "expect": {"paidAmount": 20, "paymentStatus": "PARTIAL", "receipt_paid": 20}},
+                       {"match": {"id": "S-3"}, "expect": {"paidAmount": 80, "paymentStatus": "PAID", "receipt_paid": 80}}],
+             "invoices": [{"match": {"id": "INV-S-2"}, "expect": {"paid_amount": 20, "payment_status": "PARTIAL"}}],
+             "account_transactions": {"count": 1, "rows": [{"match": {"ref_id": "PAY-T1"}, "expect": {"ref_type": "PAYMENT", "amount": 100}}]},
+             "clients": [{"match": {"id": "C-1"}, "expect": {"outstanding_balance": 90}}]}},
+   "for_bills [S-3, S-2] is filled first, in that order, each up to what it owes (80, then 20 of 50). Nothing is "
+   "left for the oldest-first pass. Owed: S-1 60 + S-2 30 = 90.")
+
+fx("ticked-02-overpay-rest-goes-oldest-first",
+   "Collect 200 with only S-3 ticked: S-3 takes 80, the rest goes oldest bill first (S-1 60, S-2 50), 10 is an advance.",
+   {"sales": THREE, "invoices": [INV2]},
+   tick("PAY-T2", 200, ["SALE:S-3"]),
+   {"error": None, "returns": [{"allocated": 190, "unallocated": 10,
+                                "on_bills": [{"sale_id": "S-3", "amount": 80}, {"sale_id": "S-1", "amount": 60}, {"sale_id": "S-2", "amount": 50}]}],
+    "rows": {"client_payments": [{"match": {"id": "PAY-T2"}, "expect": {"for_bills": ["S-3"]}}],
+             "invoices": [{"match": {"id": "INV-S-2"}, "expect": {"paid_amount": 50, "payment_status": "PAID"}}],
+             "clients": [{"match": {"id": "C-1"}, "expect": {"outstanding_balance": -10}}]}},
+   "'SALE:S-3' is the phone's form of a bill with no invoice; it resolves to S-3. Remainder 120: S-1 60, S-2 50, advance 10.")
+
+fx("ticked-03-resend-same-op-id-same-answer",
+   "The ticked collection sent twice with the same p_id: one receipt, the second answer is the first receipt as it stands.",
+   {"sales": THREE},
+   [tick("PAY-T3", 100, ["S-3", "S-2"]), tick("PAY-T3", 100, ["S-3", "S-2"])],
+   {"error": None, "returns": [{"allocated": 100, "payment_id": "PAY-T3"},
+                               {"duplicate": True, "allocated": 100, "unallocated": 0, "payment_row_amount": 100, "payment_id": "PAY-T3",
+                                "on_bills": [{"sale_id": "S-3", "amount": 80}, {"sale_id": "S-2", "amount": 20}]}],
+    "rows": {"client_payments": {"count": 1}, "account_transactions": {"count": 1}, "processed_ops": {"count": 1},
+             "sales": [{"match": {"id": "S-2"}, "expect": {"paidAmount": 20}}]}},
+   "processed_ops claim on p_id; the resend reads the receipt's amount and allocated_to.")
+
+fx("ticked-04-another-shops-bill-refused",
+   "A bill id of another shop ticked: refused as not found, nothing written (not even the resend claim).",
+   {"sales": THREE + [dict(sale("S-X", "2026-11-01", 70, 0, "CASH", "UNPAID"), tenant_id=T2, shopId="C-9")]},
+   tick("PAY-T4", 50, ["S-X"]),
+   {"error": {"sqlstate": "22023", "message": "Bill S-X was not found in this shop. Refresh the list and tick the bills again."},
+    "rows": {"client_payments": {"count": 0}, "processed_ops": {"count": 0}, "account_transactions": {"count": 0},
+             "sales": [{"match": {"id": "S-X"}, "expect": {"paidAmount": 0}}]}},
+   "The lookup is by id AND this shop: another shop's bill is not found (BILL_NOT_FOUND); the error rolls the claim back.")
+
+fx("ticked-05-another-clients-bill-refused",
+   "A bill of another client of the same shop ticked: refused.",
+   {"sales": THREE + [dict(sale("S-Y", "2026-11-01", 70, 0, "CASH", "UNPAID"), shopId="C-2")],
+    "clients": [{"id": "C-2", "tenant_id": T, "name": "Client Two", "credit_limit": 0, "outstanding_balance": 70}]},
+   tick("PAY-T5", 50, ["S-1", "S-Y"]),
+   {"error": {"sqlstate": "22023", "message": "Bill S-Y belongs to another client. Refresh the list and tick the bills again."},
+    "rows": {"client_payments": {"count": 0}, "sales": [{"match": {"id": "S-1"}, "expect": {"paidAmount": 40}}]}},
+   "S-Y.shopId is C-2, not p_client_id C-1 (BILL_OF_ANOTHER_CLIENT).")
+
+fx("ticked-06-voided-bill-refused",
+   "A voided bill ticked (a stale screen): refused, nothing written.",
+   {"sales": THREE + [sale("S-V", "2026-10-01", 30, 0, "CASH", "VOIDED", voided_at="2026-11-01T10:00:00Z")]},
+   tick("PAY-T6", 30, ["S-V"]),
+   {"error": {"sqlstate": "22023", "message": "Bill S-V was voided or deleted. Refresh the list and tick the bills again."},
+    "rows": {"client_payments": {"count": 0}}},
+   "voided_at set -> BILL_NOT_LIVE.")
+
+fx("ticked-07-returned-bill-takes-up-to-its-total",
+   "A bill with a 30 return ticked: it takes what the bill still owes (60); the return stays a credit on the account.",
+   {"sales": THREE, "sales_returns": [{"id": "RET-1", "tenant_id": T, "sale_id": "S-1", "client_id": "C-1",
+                                        "total_amount": 30, "date": "2026-11-05", "created_at": "2026-11-05T10:00:00Z"}]},
+   tick("PAY-T7", 60, ["S-1"]),
+   {"error": None, "returns": [{"allocated": 60, "on_bills": [{"sale_id": "S-1", "amount": 60}]}],
+    "rows": {"sales": [{"match": {"id": "S-1"}, "expect": {"paidAmount": 100, "paymentStatus": "PAID", "receipt_paid": 60}}],
+             "clients": [{"match": {"id": "C-1"}, "expect": {"outstanding_balance": 100}}]}},
+   "The replay caps a bill at totalAmount - base (100 - 40 = 60), as for any receipt; a return is credited by "
+   "_client_balance (20270102): owed 50 + 80 - return 30 = 100.")
+
+fx("ticked-08-invoice-with-no-bill-refused",
+   "An invoice with no bill behind it ticked: refused (receipt money lives on bills; none exist on production today).",
+   {"sales": THREE, "invoices": [{"id": "INV-LONE", "tenant_id": T, "sale_id": None, "client_id": "C-1",
+                                  "invoice_number": "INV-0009", "grand_total": 40, "paid_amount": 0, "payment_status": "UNPAID"}]},
+   tick("PAY-T8", 40, ["INV-LONE"]),
+   {"error": {"sqlstate": "22023", "message": "Invoice INV-LONE has no bill behind it, so a payment cannot be put on it. Collect without ticking it."},
+    "rows": {"client_payments": {"count": 0}, "invoices": [{"match": {"id": "INV-LONE"}, "expect": {"paid_amount": 0}}]}},
+   "invoice found, sale_id NULL -> INVOICE_HAS_NO_BILL.")
+
+fx("ticked-09-gst-invoice-ticked-both-carry-the-money",
+   "A GST invoice ticked by its own id: the money goes on its bill, and the bill and the invoice carry the same paid amount.",
+   {"sales": [sale("S-3", "2026-11-03", 80, 0, "CASH", "UNPAID", invoice_id="GST-7")],
+    "invoices": [{"id": "GST-7", "tenant_id": T, "sale_id": "S-3", "client_id": "C-1", "invoice_number": "GST/7",
+                  "grand_total": 80, "paid_amount": 0, "payment_status": "UNPAID"}]},
+   tick("PAY-T9", 50, ["GST-7"]),
+   {"error": None, "returns": [{"allocated": 50, "on_bills": [{"sale_id": "S-3", "amount": 50}]}],
+    "rows": {"sales": [{"match": {"id": "S-3"}, "expect": {"paidAmount": 50, "paymentStatus": "PARTIAL", "receipt_paid": 50}}],
+             "invoices": [{"match": {"id": "GST-7"}, "expect": {"paid_amount": 50, "payment_status": "PARTIAL"}}],
+             "client_payments": [{"match": {"id": "PAY-T9"}, "expect": {"for_bills": ["S-3"]}}]}},
+   "An invoice id resolves to invoices.sale_id. The replay writes every live invoice of the bill (sale_id = bill), "
+   "not only 'INV-' || bill.")
+
+fx("ticked-10-edit-keeps-the-ticked-order",
+   "A ticked collection of 100 edited to 50: the ticked order still decides (S-3 50, S-2 nothing); the invoice follows.",
+   {"sales": THREE, "invoices": [INV2]},
+   [tick("PAY-T10", 100, ["S-3", "S-2"]),
+    {"function": "edit_client_payment", "args": {"p_tenant_id": T, "p_payment_id": "PAY-T10", "p_amount": 50}}],
+   {"error": None, "returns": [{"allocated": 100}, 50],
+    "rows": {"client_payments": [{"match": {"id": "PAY-T10"}, "expect": {"allocated_to": [{"sale_id": "S-3", "amount": 50}]}}],
+             "sales": [{"match": {"id": "S-2"}, "expect": {"paidAmount": 0, "paymentStatus": "UNPAID", "receipt_paid": 0}},
+                       {"match": {"id": "S-3"}, "expect": {"paidAmount": 50, "receipt_paid": 50}}],
+             "invoices": [{"match": {"id": "INV-S-2"}, "expect": {"paid_amount": 0, "payment_status": "UNPAID"}}],
+             "account_transactions": {"count": 1, "rows": [{"match": {"ref_id": "PAY-T10"}, "expect": {"amount": 50}}]}}},
+   "for_bills is kept on the row; the replay after the edit fills S-3 first again.")
+
+fx("ticked-11-delete-gives-the-ticked-bills-back",
+   "A ticked collection deleted: the ticked bills and their invoice go back to what they were.",
+   {"sales": THREE, "invoices": [INV2]},
+   [tick("PAY-T11", 100, ["S-3", "S-2"]),
+    {"function": "delete_client_payment", "args": {"p_tenant_id": T, "p_payment_id": "PAY-T11"}}],
+   {"error": None, "returns": [{"allocated": 100}, 100],
+    "rows": {"sales": [{"match": {"id": "S-2"}, "expect": {"paidAmount": 0, "receipt_paid": 0}},
+                       {"match": {"id": "S-3"}, "expect": {"paidAmount": 0, "receipt_paid": 0, "paymentStatus": "UNPAID"}}],
+             "invoices": [{"match": {"id": "INV-S-2"}, "expect": {"paid_amount": 0, "payment_status": "UNPAID"}}],
+             "account_transactions": {"count": 0},
+             "clients": [{"match": {"id": "C-1"}, "expect": {"outstanding_balance": 190}}]}},
+   "Soft delete -> replay without the receipt.")
 print("wrote", len(os.listdir(OUT)))

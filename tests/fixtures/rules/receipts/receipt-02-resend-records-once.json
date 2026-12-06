@@ -4,7 +4,7 @@
   "rule_md5": null,
   "rule_source": "supabase/migrations/20270132_collections_are_receipts.sql",
   "runs_on": "migrated",
-  "description": "The same collection sent twice (same p_id): the second call is a duplicate and writes nothing.",
+  "description": "The same collection sent twice (same p_id): the second call writes nothing and answers with the same receipt.",
   "verified_against_sql": true,
   "environment": {
     "current_tenant_id": "11111111-1111-4111-8111-111111111111",
@@ -198,12 +198,30 @@
     "error": null,
     "returns": [
       {
-        "payment_row_amount": 200
+        "payment_row_amount": 200,
+        "allocated": 190,
+        "payment_id": "PAY-1"
       },
       {
         "duplicate": true,
-        "allocated": 0,
-        "payment_row_amount": 0
+        "allocated": 190,
+        "unallocated": 10,
+        "payment_row_amount": 200,
+        "payment_id": "PAY-1",
+        "on_bills": [
+          {
+            "sale_id": "S-1",
+            "amount": 60
+          },
+          {
+            "sale_id": "S-2",
+            "amount": 50
+          },
+          {
+            "sale_id": "S-3",
+            "amount": 80
+          }
+        ]
       }
     ],
     "rows": {

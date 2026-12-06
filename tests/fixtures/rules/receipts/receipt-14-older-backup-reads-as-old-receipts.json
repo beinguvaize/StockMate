@@ -192,7 +192,8 @@
           ],
           "client_payments": [
             "allocated_to",
-            "for_sale_id"
+            "for_sale_id",
+            "for_bills"
           ]
         }
       }

@@ -4,7 +4,7 @@
   "rule_md5": null,
   "rule_source": "supabase/migrations/20270132_collections_are_receipts.sql",
   "runs_on": "migrated",
-  "description": "A backup taken before this migration (no receipt_paid, allocated_to, for_sale_id keys) restores, and the Undo of that restore puts today's receipt back exactly.",
+  "description": "A backup taken before this migration (no receipt_paid, allocated_to, for_sale_id, for_bills keys) restores, and the Undo of that restore puts today's receipt back exactly.",
   "verified_against_sql": true,
   "environment": {
     "current_tenant_id": "11111111-1111-4111-8111-111111111111",
@@ -192,7 +192,8 @@
           ],
           "client_payments": [
             "allocated_to",
-            "for_sale_id"
+            "for_sale_id",
+            "for_bills"
           ]
         }
       }

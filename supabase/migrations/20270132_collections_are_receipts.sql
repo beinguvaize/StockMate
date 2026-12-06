@@ -16,6 +16,12 @@
 --     every older backup unrestorable.
 --   * The other seven bodies are unchanged on production since 2 Dec (md5s
 --     below were re-read on 6 Dec).
+--   * Added on the owner's decision of 6 Dec, "Collect payment with bills
+--     ticked": settle_client_payment(..., p_bills text[]) puts the receipt on
+--     the ticked bills first, in order (client_payments.for_bills), so no app
+--     writes a bill's or an invoice's paid amount any more. The replay now
+--     also writes a bill's live GST invoice, not only 'INV-' || bill, so the
+--     sale + invoice pair carry the same paid amount.
 -- Nothing here touches process_sale, edit_sale, void_sale, unvoid_sale,
 -- bill numbers, device_id or the cash-book tombstones: a bill's receipt money
 -- is given back by the replay when it is voided or deleted, as before.
@@ -85,9 +91,10 @@
 -- restore copies rows column by column (jsonb_populate_record), so the new
 -- columns travel with new backups and default correctly for older ones.
 --
--- Signatures unchanged, no new overload. Grants: the trigger functions keep
--- production's ACL untouched; the callable ones are restated exactly as
--- production has them. Volatility kept (_client_balance and audit_sale_ledger STABLE,
+-- Signatures: settle_client_payment gains p_bills text[] DEFAULT NULL (the
+-- 8-argument signature is dropped, its grants copied); every other signature
+-- is unchanged. Grants: the trigger functions keep production's ACL
+-- untouched; the callable ones are restated exactly as production has them. Volatility kept (_client_balance and audit_sale_ledger STABLE,
 -- the rest VOLATILE).
 --
 -- Guards: each replaced body must be the one production holds on 6 Dec 2026
@@ -122,12 +129,20 @@ BEGIN
     END IF;
   END LOOP;
   IF (SELECT count(*) FROM pg_proc WHERE proname = 'settle_sale_payment'
+        AND pronamespace = 'public'::regnamespace) <> 1
+     OR (SELECT count(*) FROM pg_proc WHERE proname = 'settle_client_payment'
         AND pronamespace = 'public'::regnamespace) <> 1 THEN
-    RAISE EXCEPTION 'settle_sale_payment has more than one signature: resolve that first';
+    RAISE EXCEPTION 'settle_sale_payment or settle_client_payment has more than one signature: resolve that first';
+  END IF;
+  -- settle_client_payment changes signature: its grants must be the ones copied below.
+  IF (SELECT proacl::text FROM pg_proc WHERE oid = 'public.settle_client_payment(text,uuid,text,numeric,date,text,text,text)'::regprocedure)
+     IS DISTINCT FROM '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'
+     OR (SELECT pg_get_userbyid(proowner) FROM pg_proc WHERE oid = 'public.settle_client_payment(text,uuid,text,numeric,date,text,text,text)'::regprocedure) <> 'postgres' THEN
+    RAISE EXCEPTION 'settle_client_payment grants or owner are not the ones read on production: re-read and update the copy';
   END IF;
   IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
               AND ((table_name = 'sales' AND column_name = 'receipt_paid')
-                OR (table_name = 'client_payments' AND column_name IN ('allocated_to', 'for_sale_id')))) THEN
+                OR (table_name = 'client_payments' AND column_name IN ('allocated_to', 'for_sale_id', 'for_bills')))) THEN
     RAISE EXCEPTION 'a column this migration adds already exists: it has run, or something else added it';
   END IF;
 END
@@ -138,12 +153,15 @@ $guard$;
 -- (no receipt money, an old receipt), which is exactly what those rows were.
 ALTER TABLE public.client_payments ADD COLUMN allocated_to jsonb;
 ALTER TABLE public.client_payments ADD COLUMN for_sale_id  text;
+ALTER TABLE public.client_payments ADD COLUMN for_bills    text[];
 ALTER TABLE public.sales           ADD COLUMN receipt_paid numeric DEFAULT 0;
 
 COMMENT ON COLUMN public.client_payments.allocated_to IS
   'Bills this receipt''s money is on, [{sale_id, amount}], written only by _fifo_replay_client_payments. NULL = a receipt recorded before 20270132 (pays credit bills only).';
 COMMENT ON COLUMN public.client_payments.for_sale_id IS
   'The bill a one-bill Record payment was made against; the replay fills it first.';
+COMMENT ON COLUMN public.client_payments.for_bills IS
+  'The bills ticked on Collect payment, in the order given (settle_client_payment p_bills); the replay fills them first, then the oldest bill.';
 COMMENT ON COLUMN public.sales.receipt_paid IS
   'The part of paidAmount put there by client_payments receipts (written only by _fifo_replay_client_payments). paidAmount - receipt_paid is the bill''s own money (counter, old collections).';
 
@@ -178,6 +196,7 @@ DECLARE
   v_target     numeric;
   v_tstatus    text;
   pay          record;
+  v_bill       text;
 BEGIN
   IF p_client_id IS NULL OR p_tenant_id IS NULL THEN RETURN; END IF;
 
@@ -238,7 +257,7 @@ BEGIN
 
   -- 2. New receipts, oldest first: the bill each names, then oldest bill first.
   FOR pay IN
-    SELECT id, amount, for_sale_id, allocated_to
+    SELECT id, amount, for_sale_id, for_bills, allocated_to
       FROM public.client_payments
      WHERE tenant_id = p_tenant_id AND client_id = p_client_id
        AND deleted_at IS NULL AND allocated_to IS NOT NULL
@@ -247,17 +266,27 @@ BEGIN
     v_left  := GREATEST(0, ROUND(COALESCE(pay.amount, 0)::numeric, 2));
     v_alloc := '[]'::jsonb;
 
-    IF pay.for_sale_id IS NOT NULL THEN
-      i := array_position(v_ids, pay.for_sale_id);
-      IF i IS NOT NULL THEN
-        v_take := LEAST(v_left, v_total[i] - v_base[i] - v_new[i]);
-        IF v_take > 0 THEN
-          v_new[i] := v_new[i] + v_take;
-          v_left   := v_left - v_take;
-          v_alloc  := v_alloc || jsonb_build_object('sale_id', v_ids[i], 'amount', v_take);
-        END IF;
+    -- The bills the receipt names, in order: the one bill of a Record
+    -- payment (for_sale_id), or the bills ticked on Collect payment
+    -- (for_bills). A named bill that is no longer live is skipped.
+    FOREACH v_bill IN ARRAY (CASE WHEN pay.for_sale_id IS NOT NULL THEN ARRAY[pay.for_sale_id] ELSE ARRAY[]::text[] END
+                             || COALESCE(pay.for_bills, ARRAY[]::text[])) LOOP
+      EXIT WHEN v_left <= 0;
+      i := array_position(v_ids, v_bill);
+      CONTINUE WHEN i IS NULL;
+      v_take := LEAST(v_left, v_total[i] - v_base[i] - v_new[i]);
+      CONTINUE WHEN v_take <= 0;
+      v_new[i] := v_new[i] + v_take;
+      v_left   := v_left - v_take;
+      IF EXISTS (SELECT 1 FROM jsonb_array_elements(v_alloc) e WHERE e->>'sale_id' = v_ids[i]) THEN
+        SELECT COALESCE(jsonb_agg(CASE WHEN e->>'sale_id' = v_ids[i]
+                 THEN jsonb_build_object('sale_id', v_ids[i], 'amount', (e->>'amount')::numeric + v_take)
+                 ELSE e END), '[]'::jsonb)
+          INTO v_alloc FROM jsonb_array_elements(v_alloc) e;
+      ELSE
+        v_alloc := v_alloc || jsonb_build_object('sale_id', v_ids[i], 'amount', v_take);
       END IF;
-    END IF;
+    END LOOP;
 
     FOR i IN 1..v_n LOOP
       EXIT WHEN v_left <= 0;
@@ -304,9 +333,12 @@ BEGIN
        WHERE id = v_ids[i] AND tenant_id = p_tenant_id;
     END IF;
 
+    -- The bill's invoices carry its paid amount too: the automatic one
+    -- ('INV-' || bill) as before, and a live GST invoice issued for it.
     UPDATE public.invoices
        SET paid_amount = v_target, payment_status = v_tstatus
-     WHERE id = 'INV-' || v_ids[i] AND tenant_id = p_tenant_id
+     WHERE tenant_id = p_tenant_id
+       AND (id = 'INV-' || v_ids[i] OR (sale_id = v_ids[i] AND deleted_at IS NULL))
        AND (paid_amount IS DISTINCT FROM v_target OR payment_status IS DISTINCT FROM v_tstatus);
   END LOOP;
 
@@ -714,7 +746,30 @@ ALTER FUNCTION public.post_sale_to_ledger() VOLATILE;
 -- Grants left as production has them (CREATE OR REPLACE keeps them).
 
 -- ── settle_client_payment: one receipt for the whole amount ─────────────────
-CREATE OR REPLACE FUNCTION public.settle_client_payment(p_id text, p_tenant_id uuid, p_client_id text, p_amount numeric, p_date date, p_method text DEFAULT 'CASH'::text, p_notes text DEFAULT NULL::text, p_recorded_by text DEFAULT NULL::text)
+-- Owner-approved (6 Dec): "Collect payment with bills ticked" is decided here,
+-- not on the phone. New optional last parameter p_bills text[]: the ticked
+-- bills, in the order to fill them. Each entry may be a sale id, 'SALE:' ||
+-- sale id, or an invoice id (its bill is used). The receipt fills them in that
+-- order, each up to what it still owes; what is left is spread like any
+-- collection (oldest open bill first, then an advance), because the money was
+-- received and must be recorded once: refusing would only make the cashier
+-- redo the sum. Refused, nothing written: an id that is not a bill of this
+-- shop (BILL_NOT_FOUND; another shop's bill reads the same), a bill of
+-- another client (BILL_OF_ANOTHER_CLIENT), a voided or deleted bill
+-- (BILL_NOT_LIVE), an invoice with no bill behind it (INVOICE_HAS_NO_BILL;
+-- none exist on production today, and receipt money lives on bills only).
+--
+-- Adding the parameter makes a new signature: the 8-argument one is dropped
+-- here and its grants copied. Installed apps call it by name with the eight
+-- old parameters; PostgREST resolves that to this function (p_bills
+-- defaults to NULL), which then behaves as the untargeted collection.
+--
+-- Resend (p_id, processed_ops, as before): a second call with the same p_id
+-- writes nothing and answers with the receipt as it now stands
+-- (duplicate: true, payment_id, on_bills).
+DROP FUNCTION public.settle_client_payment(text, uuid, text, numeric, date, text, text, text);
+
+CREATE FUNCTION public.settle_client_payment(p_id text, p_tenant_id uuid, p_client_id text, p_amount numeric, p_date date, p_method text DEFAULT 'CASH'::text, p_notes text DEFAULT NULL::text, p_recorded_by text DEFAULT NULL::text, p_bills text[] DEFAULT NULL::text[])
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
@@ -724,6 +779,11 @@ AS $function$
 DECLARE
   v_alloc     jsonb;
   v_allocated numeric := 0;
+  v_amount    numeric;
+  v_bills     text[] := ARRAY[]::text[];
+  v_raw       text;
+  v_sale_id   text;
+  v_sale      record;
 BEGIN
   IF p_tenant_id <> public.current_tenant_id() AND NOT public.is_global_admin() THEN
     RAISE EXCEPTION 'Access denied';
@@ -734,26 +794,87 @@ BEGIN
       USING ERRCODE = '22023';
   END IF;
 
-  -- A resend of the same op id (desktop outbox, phone queue) is answered as a
-  -- duplicate and records nothing.
+  -- A resend of the same op id (desktop outbox, phone queue) records nothing
+  -- and answers with the receipt the first call wrote.
   INSERT INTO public.processed_ops (fn, op_id, tenant_id)
   VALUES ('settle_client_payment', p_id, p_tenant_id)
   ON CONFLICT DO NOTHING;
   IF NOT FOUND THEN
-    RETURN jsonb_build_object('duplicate', true, 'allocated', 0, 'unallocated', 0, 'cash_sale_portion', 0, 'payment_row_amount', 0);
+    SELECT amount, allocated_to INTO v_amount, v_alloc
+      FROM public.client_payments
+     WHERE id = p_id AND tenant_id = p_tenant_id AND deleted_at IS NULL;
+    IF NOT FOUND THEN
+      RETURN jsonb_build_object('duplicate', true, 'allocated', 0, 'unallocated', 0, 'cash_sale_portion', 0, 'payment_row_amount', 0);
+    END IF;
+    SELECT COALESCE(SUM((e->>'amount')::numeric), 0) INTO v_allocated
+      FROM jsonb_array_elements(COALESCE(v_alloc, '[]'::jsonb)) e;
+    RETURN jsonb_build_object(
+      'duplicate',          true,
+      'allocated',          v_allocated,
+      'unallocated',        v_amount - v_allocated,
+      'cash_sale_portion',  0,
+      'payment_row_amount', v_amount,
+      'payment_id',         p_id,
+      'on_bills',           COALESCE(v_alloc, '[]'::jsonb)
+    );
   END IF;
 
   IF p_amount IS NULL OR p_amount <= 0 THEN
     RAISE EXCEPTION 'amount must be positive';
   END IF;
 
+  -- The ticked bills, resolved to bills of this client, in order, once each.
+  FOREACH v_raw IN ARRAY COALESCE(p_bills, ARRAY[]::text[]) LOOP
+    CONTINUE WHEN NULLIF(TRIM(v_raw), '') IS NULL;
+    v_sale_id := CASE WHEN v_raw LIKE 'SALE:%' THEN substr(v_raw, 6) ELSE v_raw END;
+    SELECT s.id, s."shopId", s.deleted_at, s.voided_at INTO v_sale
+      FROM public.sales s WHERE s.id = v_sale_id AND s.tenant_id = p_tenant_id;
+    IF NOT FOUND THEN
+      SELECT i.sale_id INTO v_sale_id
+        FROM public.invoices i
+       WHERE i.id = v_raw AND i.tenant_id = p_tenant_id AND i.deleted_at IS NULL;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE = '22023',
+          MESSAGE = format('Bill %s was not found in this shop. Refresh the list and tick the bills again.', v_raw),
+          HINT = 'BILL_NOT_FOUND';
+      END IF;
+      IF v_sale_id IS NULL THEN
+        RAISE EXCEPTION USING ERRCODE = '22023',
+          MESSAGE = format('Invoice %s has no bill behind it, so a payment cannot be put on it. Collect without ticking it.', v_raw),
+          HINT = 'INVOICE_HAS_NO_BILL';
+      END IF;
+      SELECT s.id, s."shopId", s.deleted_at, s.voided_at INTO v_sale
+        FROM public.sales s WHERE s.id = v_sale_id AND s.tenant_id = p_tenant_id;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION USING ERRCODE = '22023',
+          MESSAGE = format('Bill %s was not found in this shop. Refresh the list and tick the bills again.', v_raw),
+          HINT = 'BILL_NOT_FOUND';
+      END IF;
+    END IF;
+    IF v_sale."shopId" IS DISTINCT FROM p_client_id THEN
+      RAISE EXCEPTION USING ERRCODE = '22023',
+        MESSAGE = format('Bill %s belongs to another client. Refresh the list and tick the bills again.', v_raw),
+        HINT = 'BILL_OF_ANOTHER_CLIENT';
+    END IF;
+    IF v_sale.deleted_at IS NOT NULL OR v_sale.voided_at IS NOT NULL THEN
+      RAISE EXCEPTION USING ERRCODE = '22023',
+        MESSAGE = format('Bill %s was voided or deleted. Refresh the list and tick the bills again.', v_raw),
+        HINT = 'BILL_NOT_LIVE';
+    END IF;
+    IF NOT (v_sale.id = ANY (v_bills)) THEN
+      v_bills := v_bills || v_sale.id;
+    END IF;
+  END LOOP;
+
   -- One receipt for everything received. Its triggers post the cash book and
-  -- the journal once, and the replay spreads it over the client's open bills,
-  -- oldest first (allocated_to); what is left is an advance.
+  -- the journal once, and the replay spreads it: the ticked bills first, in
+  -- order, then the client's open bills oldest first; what is left is an
+  -- advance.
   INSERT INTO public.client_payments
-    (id, tenant_id, client_id, amount, date, payment_method, notes, recorded_by, allocated_to)
+    (id, tenant_id, client_id, amount, date, payment_method, notes, recorded_by, allocated_to, for_bills)
   VALUES
-    (p_id, p_tenant_id, p_client_id, p_amount, p_date, p_method, p_notes, p_recorded_by, '[]'::jsonb)
+    (p_id, p_tenant_id, p_client_id, p_amount, p_date, p_method, p_notes, p_recorded_by, '[]'::jsonb,
+     NULLIF(v_bills, ARRAY[]::text[]))
   ON CONFLICT (id) DO NOTHING;
 
   SELECT allocated_to INTO v_alloc
@@ -785,9 +906,9 @@ BEGIN
   );
 END $function$;
 
-ALTER FUNCTION public.settle_client_payment(text, uuid, text, numeric, date, text, text, text) VOLATILE;
-REVOKE ALL ON FUNCTION public.settle_client_payment(text, uuid, text, numeric, date, text, text, text) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.settle_client_payment(text, uuid, text, numeric, date, text, text, text) TO authenticated, service_role;
+ALTER FUNCTION public.settle_client_payment(text, uuid, text, numeric, date, text, text, text, text[]) OWNER TO postgres;
+REVOKE ALL ON FUNCTION public.settle_client_payment(text, uuid, text, numeric, date, text, text, text, text[]) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.settle_client_payment(text, uuid, text, numeric, date, text, text, text, text[]) TO authenticated, service_role;
 
 -- ── settle_sale_payment: a client's non-credit bill gets a pinned receipt ───
 -- The 20270104 body (md5 e5235f32..., 6 arguments with p_op_id), replaced in

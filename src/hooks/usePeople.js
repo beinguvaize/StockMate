@@ -423,6 +423,12 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
 
     recordClientPayment: async (clientId, amount, date, notes, invoiceIds, paymentMethod = 'CASH') => {
       if (paymentGate.held) return heldResult(paymentGate);
+      // Bills ticked on Collect payment (20270132, p_bills): the server puts
+      // the receipt on them first, in this order. Sent only when there are
+      // some, so an untargeted call stays the 8-parameter call every server
+      // and every installed app knows.
+      const ticked = (invoiceIds || []).map(String).filter(Boolean);
+      const billsParam = ticked.length ? { p_bills: ticked } : {};
       // Desktop offline-first: queue the server-side settle RPC. It runs at
       // sync time AFTER any queued sale RPCs (outbox is FIFO), so allocation
       // sees the sale that may have just been made offline. The old JS
@@ -438,6 +444,7 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
             p_id: payId, p_tenant_id: tenantId, p_client_id: clientId,
             p_amount: Number(amount), p_date: date, p_method: paymentMethod,
             p_notes: notes || null, p_recorded_by: currentUser?.id || null,
+            ...billsParam,
           },
         }, 'recordClientPayment');
         if (q.stop) return q.stop;
@@ -464,8 +471,8 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
         // writes ONE receipt for the whole amount and the server spreads it
         // over the client's open bills, oldest first (what is left is an
         // advance). The browser writes no bill, invoice or receipt row.
-        // invoiceIds is no longer used: every caller passed [] and the old
-        // selected-bills branch wrote bills and receipts from here.
+        // Ticked bills go to the server as p_bills; the browser no longer
+        // writes a bill's or an invoice's paid amount itself.
         const { error: rpcErr } = await restRpc('settle_client_payment', {
           p_id: generateUUID(),
           p_tenant_id: tenantId,
@@ -475,6 +482,7 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
           p_method: paymentMethod,
           p_notes: notes || null,
           p_recorded_by: currentUser?.id || null,
+          ...billsParam,
         });
         if (rpcErr) throw new Error(rpcErr.message || 'Settlement failed');
         await fetchPeopleData();
