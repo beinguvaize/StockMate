@@ -71,7 +71,10 @@ BEGIN
      AND NOT t.tgisinternal
      AND (t.tgtype & 4 = 4 OR t.tgtype & 8 = 8)
      AND position('is_restoring()' in p.prosrc) = 0
-     AND p.proname <> 'gl_assert_journal_balanced';
+     -- deliberately kept: the GL balance check (deferred to commit, re-verifies
+     -- every restored journal) and the cash book's updated_at filler
+     -- (20270122: an older backup has no updated_at; it only fills a NULL)
+     AND p.proname NOT IN ('gl_assert_journal_balanced', 'tg_account_transactions_updated_at_filled');
   IF v_bad IS NOT NULL THEN
     RAISE EXCEPTION 'restore_test: unguarded triggers would act during a restore: %', v_bad;
   END IF;
