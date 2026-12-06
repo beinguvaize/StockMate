@@ -18,6 +18,7 @@ import 'package:mobile_app/core/theme/colors.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_detail_screen.dart';
 import 'package:mobile_app/features/dashboard/presentation/providers/telemetry_provider.dart';
 import 'package:mobile_app/core/utils/price_check.dart';
+import 'package:mobile_app/features/purchases/data/price_hint.dart';
 import 'package:mobile_app/core/widgets/price_check_dialog.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider, databaseProvider;
 
@@ -1721,6 +1722,7 @@ class _LineItemCard extends StatelessWidget {
         ? null
         : double.tryParse(selectedProduct!['costPrice'].toString());
     final unit = line.unitCost;
+    final hint = priceHintAgainstLast(unit, lastCost);
     final exp = line.expiryDate;
 
     return Container(
@@ -1883,16 +1885,25 @@ class _LineItemCard extends StatelessWidget {
                   flex: 14, focusNode: line.totalFocus, prefix: '₹ '),
             ],
           ),
-          if (unit != null && lastCost != null && lastCost > 0)
+          if (hint != null)
             Padding(
               padding: const EdgeInsets.only(top: 6, left: 2),
               child: Text(
-                unit > lastCost
-                    ? '▲ Higher than last ₹${lastCost.toStringAsFixed(2)}'
-                    : '▼ Lower than last ₹${lastCost.toStringAsFixed(2)}',
+                switch (hint) {
+                  PriceHint.higher =>
+                    '▲ Higher than last ₹${lastCost!.toStringAsFixed(2)}',
+                  PriceHint.lower =>
+                    '▼ Lower than last ₹${lastCost!.toStringAsFixed(2)}',
+                  PriceHint.same =>
+                    'Same as last ₹${lastCost!.toStringAsFixed(2)}',
+                },
                 style: Bl.inter(11.5,
                     w: FontWeight.w600,
-                    c: unit > lastCost ? Bl.amberDeep : Bl.green),
+                    c: switch (hint) {
+                      PriceHint.higher => Bl.amberDeep,
+                      PriceHint.lower => Bl.green,
+                      PriceHint.same => Bl.body,
+                    }),
               ),
             ),
         ],
