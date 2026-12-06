@@ -55,6 +55,14 @@ bool isMissingFunction(Object e) =>
     e is PostgrestException &&
     (e.code == 'PGRST202' || e.code == '42883');
 
+/// delete_supplier_payment's refusal for a payment that is not there
+/// ("Payment X not found, or already deleted"): after an unclear first try,
+/// it means that try landed.
+bool isAlreadyDeletedRefusal(Object e) =>
+    e is PostgrestException &&
+    classifyFailure(e) == FailureKind.refused &&
+    e.message.contains('already deleted');
+
 /// The server does not have this column (an older server).
 bool isMissingColumn(Object e) =>
     e is PostgrestException &&
@@ -139,9 +147,14 @@ abstract class MoneyActionsApi {
   /// ("not found") before writing anything; a missing function says so.
   Future<bool> deletePurchaseAvailable(String tenantId);
 
-  /// settle_sale_payment: money received against one bill.
+  /// settle_sale_payment: money received against one bill. [opId] names this
+  /// one payment (`p_op_id`, server 20270104_settle_sale_payment_resend_guard):
+  /// a resend under the same id writes nothing and answers `duplicate: true`.
   Future<Map<String, dynamic>?> settleSalePayment(String tenantId, String saleId,
-      {required double amount, required String method, required String date});
+      {required double amount,
+      required String method,
+      required String date,
+      required String opId});
 
   /// edit_supplier_payment. Answers the payment's id afterwards.
   Future<String?> editSupplierPayment(
@@ -318,13 +331,17 @@ class SupabaseMoneyActions implements MoneyActionsApi {
 
   @override
   Future<Map<String, dynamic>?> settleSalePayment(String tenantId, String saleId,
-      {required double amount, required String method, required String date}) async {
+      {required double amount,
+      required String method,
+      required String date,
+      required String opId}) async {
     final r = await supabase.rpc('settle_sale_payment', params: {
       'p_sale_id': saleId,
       'p_amount': amount,
       'p_tenant_id': tenantId,
       'p_method': method,
       'p_date': date,
+      'p_op_id': opId,
     }).timeout(_t);
     return r is Map ? Map<String, dynamic>.from(r) : null;
   }

@@ -5,7 +5,9 @@
 // Both actions are one server call each, unchanged: edit_supplier_payment and
 // delete_supplier_payment. They need the internet and are never queued: a
 // delete replayed after it already landed is refused ("already deleted") and
-// would sit in the queue as a failure the person did not cause.
+// would sit in the queue as a failure the person did not cause. On the sheet,
+// a second press after an unclear try that meets "already deleted" is the
+// first try having landed, and is reported as done.
 //
 // One "Pay supplier" can be saved as several rows (one per bill it paid, and
 // the advance it left). delete_supplier_payment removes all of them together,
@@ -373,6 +375,9 @@ class _DeleteSupplierPaymentSheetState
   bool _busy = false;
   String? _error;
 
+  /// An earlier try on this sheet ended unclear: it may have landed.
+  bool _unclearBefore = false;
+
   Future<void> _delete() async {
     setState(() {
       _busy = true;
@@ -390,12 +395,21 @@ class _DeleteSupplierPaymentSheetState
             : 'Payment deleted.');
       }
     } catch (e) {
+      debugPrint('[supplier-pay] delete ${widget.payment.id} failed: $e');
       if (!mounted) return;
+      // A second press after an unclear try: the server says the payment is
+      // gone, so the first try landed. That is the outcome asked for.
+      if (_unclearBefore && isAlreadyDeletedRefusal(e)) {
+        ref.invalidate(supplierPaymentsProvider(widget.payment.supplierId));
+        Navigator.of(context).pop('Payment deleted.');
+        return;
+      }
       setState(() {
         _busy = false;
         _error = writeFailureText(e, where: "the supplier's payments");
       });
       if (isUnclearFailure(e)) {
+        _unclearBefore = true;
         ref.invalidate(supplierPaymentsProvider(widget.payment.supplierId));
       }
     }

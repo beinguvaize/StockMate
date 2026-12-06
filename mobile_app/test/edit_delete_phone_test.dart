@@ -17,6 +17,7 @@ import 'package:mobile_app/core/database/sync_service.dart';
 import 'package:mobile_app/core/design/bl_row_menu.dart';
 import 'package:mobile_app/core/sync/money_actions.dart';
 import 'package:mobile_app/core/sync/sync_ui.dart';
+import 'package:mobile_app/core/utils/ids.dart' show ActionId;
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/client.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/client_payment.dart';
@@ -29,7 +30,7 @@ import 'package:mobile_app/features/daybook/data/day_book_rules.dart';
 import 'package:mobile_app/features/inventory/presentation/providers/inventory_provider.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/invoices/presentation/invoice_detail_screen.dart'
-    show BillPaymentRoute, billPaymentRoute;
+    show BillPaymentRoute, billPaymentRoute, salePaymentKey;
 import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_actions.dart';
 import 'package:mobile_app/features/sales/data/models/sale.dart';
@@ -54,6 +55,11 @@ class _FakeApi implements MoneyActionsApi {
   double owedSupplier = 0;
   final purchaseDeletes = <String>[];
   final settled = <(String, double, String)>[];
+  final settleOpIds = <String>[];
+  /// What successive delete_supplier_payment calls do: an error to throw, or
+  /// a total to answer. Empty: answer 0.
+  final supplierDeleteOutcomes = <Object>[];
+  final supplierDeletes = <String>[];
   Object? deleteFails;
   final deleted = <String>[];
   final clientDeletes = <String>[];
@@ -87,8 +93,12 @@ class _FakeApi implements MoneyActionsApi {
 
   @override
   Future<Map<String, dynamic>?> settleSalePayment(String t, String saleId,
-      {required double amount, required String method, required String date}) async {
+      {required double amount,
+      required String method,
+      required String date,
+      required String opId}) async {
     settled.add((saleId, amount, method));
+    settleOpIds.add(opId);
     return {'sale_id': saleId};
   }
   @override
@@ -108,7 +118,13 @@ class _FakeApi implements MoneyActionsApi {
   @override
   Future<List<Map<String, dynamic>>> supplierPayments(String t, String s) async => [];
   @override
-  Future<double> deleteSupplierPayment(String t, String id) async => 0;
+  Future<double> deleteSupplierPayment(String t, String id) async {
+    supplierDeletes.add(id);
+    if (supplierDeleteOutcomes.isEmpty) return 0;
+    final o = supplierDeleteOutcomes.removeAt(0);
+    if (o is num) return o.toDouble();
+    throw o;
+  }
   @override
   Future<String?> editSupplierPayment(String t, String id,
           {required double amount,
@@ -710,6 +726,28 @@ void main() {
       expect(billPaymentRoute(null), BillPaymentRoute.legacyInvoice);
     });
 
+    test('one op id per payment: same bill, amount and method keep it', () {
+      final ids = ActionId('CP');
+      final first = ids.forAction(salePaymentKey('S1', 500, 'CASH'));
+      // Pressed again after an unclear failure: the same payment, same id.
+      expect(ids.forAction(salePaymentKey('S1', 500, 'CASH')), first);
+      // A different amount or method is a different payment.
+      expect(ids.forAction(salePaymentKey('S1', 400, 'CASH')), isNot(first));
+      final second = ids.current;
+      expect(ids.forAction(salePaymentKey('S1', 400, 'UPI')), isNot(second));
+      // Confirmed: the next payment of the same amount is a new one.
+      final third = ids.current;
+      ids.done();
+      expect(ids.forAction(salePaymentKey('S1', 400, 'UPI')), isNot(third));
+    });
+
+    test('the op id reaches settle_sale_payment', () async {
+      final api = _FakeApi();
+      await api.settleSalePayment('T', 'S1',
+          amount: 500, method: 'CASH', date: '2026-12-06', opId: 'CP-abc');
+      expect(api.settleOpIds, ['CP-abc']);
+    });
+
     test('an unclear result says check this bill, never resent', () {
       expect(writeFailureText(TimeoutException('x'), where: 'this bill'),
           'May have gone through. Check this bill before trying again.');
@@ -827,6 +865,35 @@ void main() {
       await t.tap(find.widgetWithText(GestureDetector, 'Delete client').last);
       await t.pumpAndSettle();
       expect(find.textContaining('has 500.00 paid in advance'), findsOneWidget);
+    });
+
+    const sp = SupplierPayment(
+        id: 'SP-1', supplierId: 'S1', amount: 900, method: 'CASH', date: '2026-12-01');
+    const goneAlready = PostgrestException(
+        message: 'Payment SP-1 not found, or already deleted', code: 'P0001');
+
+    testWidgets('supplier payment: unclear, then "already deleted" = it landed',
+        (t) async {
+      api.supplierDeleteOutcomes.addAll([TimeoutException('slow'), goneAlready]);
+      await open(t, (c, r) => confirmDeleteSupplierPayment(c, sp, const [sp]));
+      await t.tap(find.widgetWithText(GestureDetector, 'Delete payment').last);
+      await t.pumpAndSettle();
+      expect(find.textContaining('May have gone through'), findsOneWidget);
+      await t.tap(find.widgetWithText(GestureDetector, 'Delete payment').last);
+      await t.pumpAndSettle();
+      expect(find.text('Delete this payment?'), findsNothing);
+      expect(find.text('Payment deleted.'), findsOneWidget);
+      expect(api.supplierDeletes, ['SP-1', 'SP-1']);
+    });
+
+    testWidgets('supplier payment: "already deleted" on a first try is shown',
+        (t) async {
+      api.supplierDeleteOutcomes.add(goneAlready);
+      await open(t, (c, r) => confirmDeleteSupplierPayment(c, sp, const [sp]));
+      await t.tap(find.widgetWithText(GestureDetector, 'Delete payment').last);
+      await t.pumpAndSettle();
+      expect(find.text('Delete this payment?'), findsOneWidget);
+      expect(find.textContaining('not found, or already deleted'), findsOneWidget);
     });
   });
 }
