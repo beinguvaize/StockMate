@@ -24,6 +24,10 @@ const _mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oc
 
 const kNeedsInternetPurchase = 'Deleting a purchase needs the internet.';
 const kPurchaseEditHeld = 'Edit this bill on the computer.';
+/// delete_purchase found no purchase with this id: nothing was deleted.
+const kPurchaseNotOnServer =
+    'This purchase was not found on the server, so nothing was deleted. Refresh Purchases.';
+
 const kPurchaseDeleteOldServer =
     'A purchase cannot be deleted from the phone yet: this server has no step '
     'that takes its stock back out with what you owe. Make a purchase return '
@@ -286,6 +290,15 @@ class _DeletePurchaseSheetState extends ConsumerState<DeletePurchaseSheet> {
       final r = await onlineOnly(api, kNeedsInternetPurchase,
           () => api.deletePurchase(ctx.tenantId, t.id));
       if (!mounted) return;
+      // The server has no purchase with this id (server 20270136 answers
+      // not_found instead of raising): nothing was deleted, so do not say so.
+      if (r['not_found'] == true) {
+        setState(() {
+          _busy = false;
+          _p = const PurchaseDeletePreview(held: kPurchaseNotOnServer);
+        });
+        return;
+      }
       final p = _p!;
       Navigator.of(context).pop(r['already_deleted'] == true
           ? 'Purchase ${t.name} was already deleted.'

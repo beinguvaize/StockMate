@@ -24,6 +24,11 @@ const Map<String, Set<String>> kProductionRpcParams = {
     'p_method',
     'p_notes',
     'p_recorded_by',
+    // Collect payment with bills ticked (server 20270132_collections_are_receipts).
+    // Listed so a queued job that carries it is never stripped back to an
+    // untargeted collection: on a server without it the call is refused
+    // (PGRST202) and the job parks with that reason instead.
+    'p_bills',
   },
 };
 
@@ -52,6 +57,11 @@ Map<String, dynamic> fitToProduction(String rpc, Map<String, dynamic> params) {
 /// as production has them. Nothing relies on a default. The server spreads
 /// the money over the client's unpaid bills, oldest first, and writes the
 /// client_payments row itself; the phone writes no payment row.
+///
+/// [bills]: the bills ticked on Collect payment, in tick order (a sale id,
+/// 'SALE:' + sale id, or an invoice id, as the list row has it). Sent as
+/// `p_bills` only when there is at least one, so an untargeted collection
+/// keeps the eight parameters every server has.
 Map<String, dynamic> settleClientPaymentParams({
   required String id,
   required String tenantId,
@@ -61,6 +71,7 @@ Map<String, dynamic> settleClientPaymentParams({
   required String method,
   String? notes,
   String? recordedBy,
+  List<String>? bills,
 }) =>
     {
       'p_id': id,
@@ -71,6 +82,7 @@ Map<String, dynamic> settleClientPaymentParams({
       'p_method': method,
       'p_notes': (notes == null || notes.trim().isEmpty) ? null : notes.trim(),
       'p_recorded_by': recordedBy,
+      if (bills != null && bills.isNotEmpty) 'p_bills': bills,
     };
 
 /// How much of [sent] the server says it took in: the part it put on cash

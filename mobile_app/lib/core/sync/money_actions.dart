@@ -306,6 +306,10 @@ class SupabaseMoneyActions implements MoneyActionsApi {
   @override
   Future<bool> deletePurchaseAvailable(String tenantId) async {
     try {
+      // Server 20270136 answers an id no purchase has with
+      // {not_found: true} and writes nothing; any answer at all means the
+      // function is there. (An earlier draft raised "not found": caught
+      // below as a PostgrestException, also "there".)
       await supabase.rpc('delete_purchase', params: {
         'p_tenant_id': tenantId,
         'p_purchase_id': '__phone_probe__',

@@ -61,6 +61,7 @@ class _FakeApi implements MoneyActionsApi {
   final supplierDeleteOutcomes = <Object>[];
   final supplierDeletes = <String>[];
   Object? deleteFails;
+  bool purchaseNotFound = false;
   final deleted = <String>[];
   final clientDeletes = <String>[];
 
@@ -88,6 +89,9 @@ class _FakeApi implements MoneyActionsApi {
   Future<Map<String, dynamic>> deletePurchase(String t, String id) async {
     purchaseDeletes.add(id);
     if (deleteFails != null) throw deleteFails!;
+    if (purchaseNotFound) {
+      return {'bill_id': null, 'deleted_lines': 0, 'already_deleted': false, 'not_found': true};
+    }
     return {'bill_id': id, 'deleted_lines': purchaseLines.length, 'already_deleted': false};
   }
 
@@ -815,6 +819,18 @@ void main() {
       await t.pumpAndSettle();
       expect(api.purchaseDeletes, ['PUR-1']);
       expect(find.text('Delete purchase PO-PUR1?'), findsNothing);
+    });
+
+    testWidgets('purchase: not_found from the server is never "deleted"', (t) async {
+      api.purchaseLines = [
+        {'id': 'PUR-1', 'total_amount': 100, 'payment_type': 'CASH', 'quantity': 1},
+      ];
+      api.purchaseNotFound = true;
+      await open(t, (c, r) => confirmDeletePurchase(c, r, po));
+      await t.tap(find.widgetWithText(GestureDetector, 'Delete purchase').last);
+      await t.pumpAndSettle();
+      expect(find.text(kPurchaseNotOnServer), findsOneWidget);
+      expect(find.textContaining('PO-PUR1 deleted'), findsNothing);
     });
 
     testWidgets('purchase: old server keeps it held, nothing sent', (t) async {
