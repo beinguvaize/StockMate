@@ -184,10 +184,20 @@ export const formatTime = (value) => {
   if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return '';
   const d = new Date(value);
   if (isNaN(d.getTime())) return '';
-  return d.toLocaleTimeString(_appLocale, {
-    hour: 'numeric', minute: '2-digit',
+  // Built from parts, not toLocaleTimeString: the case of "am/pm" is locale
+  // DATA, and it changed (Node 26 / ICU 79 / CLDR 49 prints en-IN as "2:57 PM";
+  // older data printed "2:57 pm"), so the same bill printed differently by
+  // browser and version. The house style is lower case.
+  const parts = new Intl.DateTimeFormat(_appLocale, {
+    hour: 'numeric', minute: '2-digit', hour12: true,
     timeZone: _appTimezone,
-  });
+  }).formatToParts(d);
+  const part = (type) => parts.find((x) => x.type === type)?.value;
+  const hour = part('hour');
+  const minute = part('minute');
+  const period = part('dayPeriod');
+  if (hour && minute && period) return `${hour}:${minute} ${period.toLowerCase()}`;
+  return parts.map((x) => x.value).join('');
 };
 
 /**
