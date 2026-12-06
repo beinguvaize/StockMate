@@ -458,3 +458,100 @@ fx("del-client-06-restore-puts-back-a-deleted-owing-client", "trg_clients_delete
    "Un-deleting is not guarded (only NULL -> time). The restore writes C-2 back with deleted_at set while "
    "app.restoring is on; the trigger function returns NEW under is_restoring().",
    role=None)
+
+# ── client delete counts the opening balance (20270142) ───────────────────
+OB = "20270142_client_delete_counts_opening_balance.sql"
+OWE_MSG = ("This client still owes you {}. Collect it, or settle the account, then delete. "
+           "A client with money owed either way stays on your list so the amount is not lost.")
+ADV_MSG = ("This client has {} paid in advance. Use it on a bill or pay it back, then delete. "
+           "A client with money owed either way stays on your list so the amount is not lost.")
+PATCH_DEL = {"function": "harness.update_row",
+             "args": {"p_table": "clients", "p_id": "C-1", "p_set": {"deleted_at": "2026-12-05T10:00:00Z"}}}
+KEPT = {"clients": [{"match": {"id": "C-1"}, "expect": {"deleted": False}}]}
+
+
+def fxo(fid, desc, opening, typ, given_extra, when, then, derivation, role="authenticated"):
+    """fx with C-1 carrying an opening balance (BASE is put back afterwards)."""
+    saved = copy.deepcopy(BASE["clients"])
+    BASE["clients"][0].update({"opening_balance": opening, "opening_balance_type": typ})
+    try:
+        fx(fid, "trg_clients_delete_needs_settled", OB, desc, given_extra, when, then, derivation, role=role)
+    finally:
+        BASE["clients"] = saved
+
+
+fxo("del-client-opening-01-owed-only-refused", "A client whose only debt is an opening balance of 500 "
+    "(debit) shows 0 on every screen; the web/desktop delete (PATCH deleted_at) is refused.",
+    500, "debit", {}, PATCH_DEL,
+    {"error": {"sqlstate": "P0001", "message": OWE_MSG.format("500.00")}, "rows": KEPT},
+    "_client_balance = 0 -> opening 500 debit = +500 -> CLIENT_OWES.")
+
+fxo("del-client-opening-02-credit-only-refused-raw-delete", "A client whose only balance is an opening "
+    "credit of 300 (the shop owes them): a raw DELETE (soft_delete_row -> deleted_at) is refused.",
+    300, "credit", {}, {"function": "harness.delete_row", "args": {"p_table": "clients", "p_id": "C-1"}},
+    {"error": {"sqlstate": "P0001", "message": ADV_MSG.format("300.00")}, "rows": KEPT},
+    "_client_balance = 0 -> opening 300 credit = -300 -> CLIENT_HAS_ADVANCE.")
+
+fxo("del-client-opening-03-owed-and-advance-refused-as-screen-shows", "Opening 500 owed and an "
+    "unallocated receipt of 500. No receipt pays an opening balance down, so every screen shows 500 "
+    "advance: refused with the advance, as the screen says.",
+    500, "debit",
+    {"client_payments": [{"id": "ADV-1", "tenant_id": T, "client_id": "C-1", "amount": 500, "date": "2026-11-20",
+                          "payment_method": "CASH", "allocated_to": [], "created_at": "2026-11-20T10:00:00Z"}]},
+    PATCH_DEL,
+    {"error": {"sqlstate": "P0001", "message": ADV_MSG.format("500.00")}, "rows": KEPT},
+    "_client_balance = -500 (outstanding_balance, the screen figure) is not zero -> it decides; "
+    "the opening balance is not netted against it.")
+
+fxo("del-client-opening-04-bills-owing-message-is-the-screen-figure", "Opening 500 owed and a credit "
+    "bill of 300 unpaid: refused with 300, the figure the screen shows.",
+    500, "debit", {"sales": [sale("S-1", 300, 0, "CREDIT", "UNPAID")]}, PATCH_DEL,
+    {"error": {"sqlstate": "P0001", "message": OWE_MSG.format("300.00")}, "rows": KEPT},
+    "_client_balance = 300 -> CLIENT_OWES 300.")
+
+fxo("del-client-opening-05-zero-opening-settled-deletes", "Opening balance 0 and every bill paid: "
+    "the client is deleted.",
+    0, "debit", {"sales": [sale("S-1", 100, 100, "CASH", "PAID")]}, PATCH_DEL,
+    {"error": None, "returns": [None], "rows": {"clients": [{"match": {"id": "C-1"}, "expect": {"deleted": True}}]}},
+    "_client_balance = 0, opening 0 -> allowed.")
+
+fxo("del-client-opening-06-zero-and-delete-in-one-write-refused", "One PATCH that sets the opening "
+    "balance to 0 and deletes the client is judged on the opening balance that stood: refused.",
+    500, "debit", {},
+    {"function": "harness.update_row", "args": {"p_table": "clients", "p_id": "C-1",
+                                                "p_set": {"opening_balance": 0, "deleted_at": "2026-12-05T10:00:00Z"}}},
+    {"error": {"sqlstate": "P0001", "message": OWE_MSG.format("500.00")},
+     "rows": {"clients": [{"match": {"id": "C-1"}, "expect": {"deleted": False, "opening_balance": 500}}]}},
+    "The opening balance is read from OLD.")
+
+fxo("del-client-opening-07-another-shops-user-cannot-touch", "A signed-in user of another shop "
+    "cannot see the client (opening 500) to delete it (RLS); nothing changes.",
+    500, "debit", {},
+    dict({"function": "harness.delete_row", "args": {"p_table": "clients", "p_id": "C-1"}}, as_user=U2),
+    {"error": {"sqlstate": "P0001", "message": "harness.delete_row: no clients row C-1 visible to authenticated"},
+     "rows": KEPT},
+    "RLS tenant_id = current_tenant_id() hides the row from T2.")
+
+fxo("del-client-opening-08-older-backup-with-deleted-opening-client-restores", "A backup holding a "
+    "client deleted with an opening balance of 500 (before this rule) restores, and its Undo works: the "
+    "guard stands aside under is_restoring().",
+    0, "debit",
+    {"clients": [{"id": "C-2", "tenant_id": T, "name": "Old Client", "opening_balance": 500,
+                  "opening_balance_type": "debit", "deleted_at": "2026-10-01T00:00:00Z"}]},
+    [{"function": "harness.stage_backup", "args": {"p_tenant": T}},
+     {"function": "harness.apply_restore", "args": {"p_tenant": T}},
+     {"function": "harness.undo_restore", "args": {"p_tenant": T}}],
+    {"error": None, "returns": [None, None, None],
+     "rows": {"clients": [{"match": {"id": "C-2"}, "expect": {"deleted": True, "opening_balance": 500}},
+                          {"match": {"id": "C-1"}, "expect": {"deleted": False}}]}},
+    "Trigger function returns NEW when is_restoring(); no new column.",
+    role=None)
+
+fxo("del-client-opening-09-undelete-untouched", "Un-deleting a deleted client that has an opening "
+    "balance of 500 is not guarded (only NULL -> time is).",
+    0, "debit",
+    {"clients": [{"id": "C-2", "tenant_id": T, "name": "Old Client", "opening_balance": 500,
+                  "opening_balance_type": "debit", "deleted_at": "2026-10-01T00:00:00Z"}]},
+    {"function": "harness.update_row", "args": {"p_table": "clients", "p_id": "C-2", "p_set": {"deleted_at": None}}},
+    {"error": None, "returns": [None], "rows": {"clients": [{"match": {"id": "C-2"}, "expect": {"deleted": False}}]}},
+    "The trigger's WHEN is OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL.")
