@@ -369,59 +369,22 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
     if (mounted) setState(() => _menuOpenFor = null);
   }
 
-  /// The header's More sheet (P4): share, edit, delete the client.
-  Future<void> _openMore(bool ready, List<_StatementRow> inRange,
-      StatementWindow window) async {
+  /// The header's More menu (board 15): share, edit, delete the client,
+  /// dropped down under the button like every other ⋮ menu.
+  Future<void> _openMore(BuildContext anchor, bool ready,
+      List<_StatementRow> inRange, StatementWindow window) async {
     final allowed = _canEdit;
-    final picked = await showBlSheet<String>(
-      context: context,
-      builder: (ctx) {
-        Widget item(String value, String icon, String label,
-                {bool danger = false}) =>
-            BlTap(
-              label: label,
-              onTap: () => Navigator.of(ctx).pop(value),
-              child: Container(
-                height: 52,
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                decoration: const BoxDecoration(
-                    border: Border(bottom: BorderSide(color: Bl.sep))),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 36,
-                      height: 36,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                          color: danger ? Bl.redSoft : Bl.well,
-                          shape: BoxShape.circle),
-                      child: BlIcon(icon,
-                          size: 17, color: danger ? Bl.redDeep : Bl.ink),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(label,
-                          style: Bl.tight(14.5,
-                              w: FontWeight.w600,
-                              c: danger ? Bl.redDeep : Bl.ink)),
-                    ),
-                  ],
-                ),
-              ),
-            );
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            BlSheetTitle(client.name ?? 'Client', size: 16, divider: true),
-            if (ready) item('pdf', _shareIcon, 'Share statement as PDF'),
-            if (allowed) item('edit', blEditIcon, 'Edit client'),
-            if (allowed)
-              item('delete', blTrashIcon, 'Delete client', danger: true),
-          ],
-        );
-      },
-    );
+    final picked = await showBlRowMenu(context,
+        anchor: anchor,
+        width: 230,
+        semanticLabel: 'More',
+        actions: [
+          if (ready) const BlMenuAction('pdf', _shareIcon, 'Share statement as PDF'),
+          if (allowed) const BlMenuAction('edit', blEditIcon, 'Edit client'),
+          if (allowed)
+            const BlMenuAction('delete', blTrashIcon, 'Delete client',
+                danger: true),
+        ]);
     if (!mounted || picked == null) return;
     switch (picked) {
       case 'pdf':
@@ -939,9 +902,11 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
               // More: share (also in the bottom bar), edit and delete the
               // client. Staff who cannot edit clients get only the share.
               trailing: allowEdit
-                  ? BlRoundButton(_moreIcon,
-                      label: 'More',
-                      onTap: () => _openMore(ready, inRange, window))
+                  ? Builder(
+                      builder: (anchor) => BlRoundButton(_moreIcon,
+                          label: 'More',
+                          onTap: () =>
+                              _openMore(anchor, ready, inRange, window)))
                   : BlRoundButton(_shareIcon,
                       label: 'Share the statement as a PDF',
                       onTap: ready ? () => _openPdf(inRange, window) : null),
@@ -1419,11 +1384,9 @@ class _DeletePaymentSheetState extends ConsumerState<_DeletePaymentSheet> {
               child: Text(_error!,
                   style: Bl.inter(12.5, w: FontWeight.w500, c: Bl.redDeep)),
             ),
-          const SizedBox(height: 14),
-          BlButton('Delete payment',
-              kind: BlButtonKind.danger,
-              loading: _busy,
-              onTap: _busy ? null : _delete),
+          const SizedBox(height: 16),
+          BlSlide('Slide to delete payment',
+              danger: true, onConfirmed: _delete),
           const SizedBox(height: 8),
           BlButton('Keep it',
               kind: BlButtonKind.soft,
