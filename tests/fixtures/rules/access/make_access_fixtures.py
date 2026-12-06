@@ -272,8 +272,9 @@ F.append(fx("access-restore-pre-migration-backup", "_restore_from",
             "restore_apply/_restore_from are SECURITY DEFINER and check the owner; the file has no device_id (stripped).",
             extra_given={"client_payments": CP_OLD, "supplier_payments": SP}))
 
-for f in F:
-    with open(os.path.join(HERE, f["id"] + ".json"), "w") as fh:
-        json.dump(f, fh, indent=2)
-        fh.write("\n")
-print(f"wrote {len(F)} fixtures")
+if __name__ == "__main__":
+    for f in F:
+        with open(os.path.join(HERE, f["id"] + ".json"), "w") as fh:
+            json.dump(f, fh, indent=2)
+            fh.write("\n")
+    print(f"wrote {len(F)} fixtures")
