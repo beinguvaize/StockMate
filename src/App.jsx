@@ -22,6 +22,7 @@ import Login   from './pages/Login';
 import ResetPassword from './pages/ResetPassword';
 import NoAccess from './pages/NoAccess';
 import { swUpdater } from './lib/swUpdateInstance';
+import { whenIdle } from './lib/idle';
 
 // ── Lazy (loaded only when route is visited) ─────────────────────────────────
 const Dashboard        = lazy(() => import('./pages/Dashboard'));
@@ -201,7 +202,9 @@ function AppRoutes() {
 
   React.useEffect(() => {
     if (!currentUser) return;
-    const id = requestIdleCallback(() => {
+    // whenIdle, not a bare requestIdleCallback: Safari does not have it, and
+    // the bare call crashed the app right after sign-in there.
+    return whenIdle(() => {
       Promise.all([
         import('./pages/inventory/index.jsx'),
         import('./pages/sales/index.jsx'),
@@ -211,7 +214,6 @@ function AppRoutes() {
         import('./pages/purchases'),
       ]).catch(() => {});
     });
-    return () => cancelIdleCallback(id);
   }, [!!currentUser]);
 
   if (authLoading || tenantLoading) return <GlobalLoading />;
