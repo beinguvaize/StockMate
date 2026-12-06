@@ -11,6 +11,7 @@ import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/settings/data/models/business_profile.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
+import 'package:mobile_app/core/time/shop_time.dart';
 
 class PdfLineItem {
   final String name;
@@ -79,11 +80,12 @@ List<PdfLineItem> parsePdfItems(Invoice invoice) {
 /// Returns '' rather than a dash: the caller joins date and time and drops
 /// empties, so a bill without a timestamp prints the date alone.
 ///
-/// toLocal() matters. A timestamp from Supabase is UTC, and printing its raw
-/// hour would put a Kerala shop's 2:57 pm bill at 9:27 am.
+/// Printed in shop (IST) time. A timestamp from Supabase is UTC, and printing
+/// its raw hour would put a Kerala shop's 2:57 pm bill at 9:27 am; reading it
+/// on the phone's own zone would be just as wrong on a phone set abroad.
 String fmtReceiptTime(DateTime? ts) {
   if (ts == null) return '';
-  final d = ts.toLocal();
+  final d = toShopTime(ts);
   final h24 = d.hour;
   final h = h24 % 12 == 0 ? 12 : h24 % 12;
   final min = d.minute.toString().padLeft(2, '0');

@@ -12,6 +12,7 @@ import 'package:mobile_app/features/hr/data/pay_run.dart';
 import 'package:mobile_app/features/hr/presentation/providers/hr_provider.dart';
 import 'package:mobile_app/features/hr/presentation/widgets/hr_widgets.dart';
 import 'package:uuid/uuid.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 /// "Run Payroll" (canvas hr-05 … hr-11).
 ///
@@ -54,7 +55,7 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
   @override
   void initState() {
     super.initState();
-    final n = DateTime.now();
+    final n = shopNow(); // IST day
     _today = DateTime(n.year, n.month, n.day);
     _month = DateTime(_today.year, _today.month, 1);
     _week = weekStart(_today);

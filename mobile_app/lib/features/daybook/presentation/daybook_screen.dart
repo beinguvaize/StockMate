@@ -8,6 +8,7 @@ import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/daybook/data/daybook_models.dart';
 import 'package:mobile_app/features/daybook/presentation/daybook_history_screen.dart';
 import 'package:mobile_app/features/daybook/providers/daybook_providers.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 const _greenDeep = Color(0xFF17663A);
 const _amberText = Color(0xFFB86A0A);
@@ -38,7 +39,7 @@ String dayBookDateLabel(String iso, {bool year = true}) {
 }
 
 String _clock(DateTime dt) {
-  final l = dt.toLocal();
+  final l = toShopTime(dt); // IST, whatever the phone's zone
   final h = l.hour % 12 == 0 ? 12 : l.hour % 12;
   return '$h:${l.minute.toString().padLeft(2, '0')} ${l.hour >= 12 ? 'pm' : 'am'}';
 }
@@ -95,7 +96,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
       context: context,
       initialDate: _parse(current),
       firstDate: DateTime(2020),
-      lastDate: DateTime.now(),
+      lastDate: shopTodayDate(),
       builder: (ctx, child) => Theme(
         data: Theme.of(ctx).copyWith(
           colorScheme: const ColorScheme.light(
@@ -792,7 +793,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
   Widget build(BuildContext context) {
     final selectedDate = ref.watch(selectedDayBookDateProvider);
     final ledgerAsync = ref.watch(dayLedgerProvider(selectedDate));
-    final today = _iso(DateTime.now());
+    final today = shopToday();
     final isFuture = selectedDate.compareTo(today) > 0;
     final ledger = ledgerAsync.valueOrNull;
 

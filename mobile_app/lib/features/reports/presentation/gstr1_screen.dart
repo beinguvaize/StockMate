@@ -4,6 +4,7 @@ import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/reports/data/report_providers.dart';
 import 'package:mobile_app/features/reports/presentation/widgets/report_widgets.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 /// "GSTR-1" (canvas): a month's outward supplies, split B2B / B2CL / B2CS.
 class Gstr1Screen extends ConsumerStatefulWidget {
@@ -14,8 +15,8 @@ class Gstr1Screen extends ConsumerStatefulWidget {
 }
 
 class _Gstr1ScreenState extends ConsumerState<Gstr1Screen> {
-  int _year = DateTime.now().year;
-  int _month = DateTime.now().month;
+  int _year = shopNow().year;
+  int _month = shopNow().month;
   int _tab = 0;
 
   DateTime get _from => DateTime(_year, _month, 1);

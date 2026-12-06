@@ -6,6 +6,7 @@ import 'package:mobile_app/features/daybook/data/daybook_models.dart';
 import 'package:mobile_app/features/daybook/presentation/daybook_screen.dart'
     show dayBookDateLabel;
 import 'package:mobile_app/features/daybook/providers/daybook_providers.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 const _greenDeep = Color(0xFF17663A);
 const _grey = Color(0xFF7A8088);
@@ -55,7 +56,7 @@ class DayBookHistoryScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final listAsync = ref.watch(dayBookListProvider);
-    final thisYear = DateTime.now().year;
+    final thisYear = shopNow().year;
 
     return Scaffold(
       backgroundColor: Bl.white,

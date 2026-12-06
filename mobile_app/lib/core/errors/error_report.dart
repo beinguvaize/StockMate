@@ -8,6 +8,7 @@
 import 'dart:math';
 
 import 'package:mobile_app/core/errors/error_codes.dart';
+import 'package:mobile_app/core/time/shop_time.dart';
 
 /// No 0/O/1/I, so a reference read aloud over the phone cannot be misheard.
 const kReferenceAlphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -144,7 +145,7 @@ const _months = [
 
 /// "27 Nov 2026, 3:42 pm IST", whatever the phone's own time zone is.
 String formatIst(DateTime t) {
-  final i = t.toUtc().add(const Duration(hours: 5, minutes: 30));
+  final i = toShopTime(t);
   final h = i.hour % 12 == 0 ? 12 : i.hour % 12;
   final mm = i.minute.toString().padLeft(2, '0');
   return '${i.day} ${_months[i.month - 1]} ${i.year}, $h:$mm ${i.hour < 12 ? 'am' : 'pm'} IST';

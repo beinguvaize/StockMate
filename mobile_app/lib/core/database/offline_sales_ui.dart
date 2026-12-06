@@ -25,6 +25,7 @@ import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/sync/bill_sender.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider, databaseProvider;
+import 'package:mobile_app/core/time/shop_time.dart';
 
 /// Online as the outbox's own transport sees it (so tests can fake it).
 final syncOnlineProvider = StreamProvider<bool>((ref) async* {
@@ -260,7 +261,7 @@ const _mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oc
 
 /// "22 Nov, 4:10 pm"
 String _when(DateTime d) {
-  final l = d.toLocal();
+  final l = toShopTime(d); // IST, whatever the phone's zone
   final h = l.hour % 12 == 0 ? 12 : l.hour % 12;
   return '${l.day} ${_mon[l.month - 1]}, $h:${l.minute.toString().padLeft(2, '0')} ${l.hour < 12 ? 'am' : 'pm'}';
 }
