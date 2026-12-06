@@ -20,11 +20,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/design/bl_refused.dart';
 import 'package:mobile_app/core/design/bl_row_menu.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/sync/money_actions.dart';
 import 'package:mobile_app/core/sync/money_refresh.dart';
 import 'package:mobile_app/core/utils/money.dart';
+import 'package:mobile_app/features/returns/presentation/sales_returns_tab.dart';
 
 const _mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -61,7 +63,7 @@ const kWaitingHeld =
     'This bill is still on this phone. Send it first, then it can be deleted.';
 const kReturnHeld =
     'This bill has a return. Undo the return first (Sales, Returns), then the '
-    'bill can be changed or deleted.';
+    'bill can be deleted.';
 
 /// The server's rule (20270105_b): a GST tax invoice is an invoice of the
 /// bill OTHER than its automatic `INV-<sale id>` one (convert_sale_to_invoice
@@ -75,6 +77,15 @@ bool irnBlocks(String? irn, String? irnStatus) =>
     (irn ?? '').trim().isNotEmpty ||
     const ['SUCCESS', 'PENDING', 'PROCESSING']
         .contains((irnStatus ?? '').toUpperCase());
+
+/// The heading over the reason in the refused sheet (board 13).
+String? billRefusalHeading(String? code) => switch (code) {
+      'BILL_HAS_RETURN' => 'It has a return',
+      'BILL_IS_GST_INVOICE' => 'It is a GST invoice',
+      'BILL_HAS_IRN' => 'It has an e-invoice number',
+      'BILL_WAITING' => 'It is still on this phone',
+      _ => null,
+    };
 
 /// Refusals the server gives for a bill that cannot be deleted at all.
 const billHeldCodes = {
@@ -202,6 +213,10 @@ class BillDeletePreview {
   /// Why it cannot be deleted. Null: it can.
   final String? held;
 
+  /// The refusal code behind [held] (BILL_HAS_RETURN ...): the server's, or
+  /// the same code for the phone's own pre-check.
+  final String? heldCode;
+
   const BillDeletePreview({
     required this.total,
     required this.method,
@@ -213,6 +228,7 @@ class BillDeletePreview {
     this.voided = false,
     this.owedNow,
     this.held,
+    this.heldCode,
   });
 
   bool get isCredit => method.toUpperCase() == 'CREDIT';
@@ -265,13 +281,16 @@ class BillDeletePreview {
             saleId: saleId, invoiceId: sale['invoice_id']?.toString()) ||
         invoices.any((i) => isGstTaxInvoice(saleId: saleId, invoiceId: '${i['id']}'));
     final irn = invoices.any((i) => irnBlocks(i['irn']?.toString(), i['irn_status']?.toString()));
-    String? held;
+    String? held, code;
     if (returns > 0) {
       held = kReturnHeld;
+      code = 'BILL_HAS_RETURN';
     } else if (gst) {
       held = kGstHeld + (irn ? kIrnHeldExtra : '');
+      code = 'BILL_IS_GST_INVOICE';
     } else if (irn) {
       held = kIrnHeld;
+      code = 'BILL_HAS_IRN';
     }
     return BillDeletePreview(
       total: total,
@@ -284,6 +303,7 @@ class BillDeletePreview {
       voided: voided,
       owedNow: balance,
       held: held,
+      heldCode: code,
     );
   }
 }
@@ -351,7 +371,7 @@ class _DeleteBillSheetState extends ConsumerState<DeleteBillSheet> {
     });
     if (b.waiting) {
       setState(() => _p = const BillDeletePreview(
-          total: 0, method: '', held: kWaitingHeld));
+          total: 0, method: '', held: kWaitingHeld, heldCode: 'BILL_WAITING'));
       return;
     }
     final api = ref.read(moneyActionsProvider);
@@ -402,15 +422,20 @@ class _DeleteBillSheetState extends ConsumerState<DeleteBillSheet> {
               '${b.clientId == null ? '.' : ' and the balance was worked out again.'}';
       Navigator.of(context).pop('Bill ${b.name} deleted.$stock');
     } catch (e) {
+      debugPrint('[bill-delete] ${b.saleId} failed: $e');
       if (!mounted) return;
       final unclear = isUnclearFailure(e);
       // The server's own refusal for a bill that cannot go at all: shown as
       // the held state, in its words.
-      if (billHeldCodes.contains(refusalCode(e)) && _p != null) {
+      final code = refusalCode(e);
+      if (billHeldCodes.contains(code) && _p != null) {
         setState(() {
           _busy = false;
           _p = BillDeletePreview(
-              total: _p!.total, method: _p!.method, held: serverReason(e));
+              total: _p!.total,
+              method: _p!.method,
+              held: serverReason(e),
+              heldCode: code);
         });
         return;
       }
@@ -422,6 +447,25 @@ class _DeleteBillSheetState extends ConsumerState<DeleteBillSheet> {
       // It may have gone through: re-read, so what is on screen is the truth.
       if (unclear) unawaited(refreshMoneyCopies(ref, clientId: b.clientId));
     }
+  }
+
+  /// Board 13's next step: the Sales returns list, where the return is.
+  void _openReturns() {
+    final tenantId = ref.read(tenantContextProvider).valueOrNull?.tenantId;
+    final nav = Navigator.of(context);
+    nav.pop();
+    nav.push(MaterialPageRoute(
+        builder: (_) => Scaffold(
+              backgroundColor: Bl.white,
+              body: SafeArea(
+                child: Column(
+                  children: [
+                    const BlBackHeader(title: 'Returns'),
+                    Expanded(child: SalesReturnsTab(tenantId: tenantId)),
+                  ],
+                ),
+              ),
+            )));
   }
 
   Widget _detail(String label, Widget value, {bool last = false}) => Container(
@@ -495,17 +539,17 @@ class _DeleteBillSheetState extends ConsumerState<DeleteBillSheet> {
         ),
       ]);
     } else if (p.held != null) {
-      body.addAll([
-        _title('Bill ${b.name} cannot be deleted here'),
-        const SizedBox(height: 6),
-        Text(p.held!,
-            textAlign: TextAlign.center,
-            style: Bl.inter(13.5, c: Bl.body, h: 1.45)),
-        const SizedBox(height: 14),
-        BlButton('Close',
-            kind: BlButtonKind.soft,
-            onTap: () => Navigator.of(context).pop()),
-      ]);
+      body
+        ..clear()
+        ..addAll(blRefusedBody(
+          title: 'Bill ${b.name} cannot be deleted here',
+          heading: billRefusalHeading(p.heldCode),
+          reason: p.held!,
+          next: p.heldCode == 'BILL_HAS_RETURN'
+              ? BlNextStep('Open Returns', _openReturns)
+              : null,
+          onClose: () => Navigator.of(context).pop(),
+        ));
     } else {
       final valueStyle = Bl.tight(14, w: FontWeight.w600);
       final first = (b.clientName ?? '').trim().split(RegExp(r'\s+')).first;
@@ -578,11 +622,8 @@ class _DeleteBillSheetState extends ConsumerState<DeleteBillSheet> {
             textAlign: TextAlign.center,
             style: Bl.inter(12, w: FontWeight.w500, c: Bl.body, h: 1.45)),
         if (_error != null) _errorBox(_error!),
-        const SizedBox(height: 14),
-        BlButton('Delete bill',
-            kind: BlButtonKind.danger,
-            loading: _busy,
-            onTap: _busy ? null : _delete),
+        const SizedBox(height: 16),
+        BlSlide('Slide to delete bill', danger: true, onConfirmed: _delete),
         const SizedBox(height: 8),
         BlButton('Keep it',
             kind: BlButtonKind.soft,

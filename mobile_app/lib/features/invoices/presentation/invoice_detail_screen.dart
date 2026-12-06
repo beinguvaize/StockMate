@@ -1,4 +1,3 @@
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/sync/bill_guard.dart';
@@ -234,7 +233,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
         ? ('Paid', const Color(0xFF17663A), const Color(0xFFE3F5EA))
         : isPartial
             ? ('Partial', const Color(0xFF8A5A00), const Color(0xFFFFF1C9))
-            : ('Unpaid', Bl.redDeep, const Color(0xFFFDE2E2));
+            // Not paid yet: grey "Pending" (boards 09, 12, 13).
+            : ('Pending', const Color(0xFF6E737A), const Color(0xFFEFEEEC));
 
     final cgst = invoice.cgstAmount ?? 0.0;
     final sgst = invoice.sgstAmount ?? 0.0;
@@ -797,6 +797,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
   Future<void> _convertToInvoice(BuildContext context, WidgetRef ref) async {
     // A bill still waiting on this phone (send_bills_mode) is sent first.
     if (!await ensureBillOnServer(context, invoice.saleId ?? invoice.id)) return;
+    if (!context.mounted) return;
     // Open form sheet to collect client info + GSTIN.
     // ANY sale (walk-in or named) can be converted — we collect everything
     // we need to issue a GST tax invoice at this moment.
@@ -956,6 +957,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
         return;
       }
 
+      if (!context.mounted) return;
       final confirmed = await UpiQrSheet.show(
         context,
         upiId: upiId,
