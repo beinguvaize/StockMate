@@ -163,7 +163,23 @@ class PurchaseDetailScreen extends ConsumerWidget {
           ),
         );
 
-    final secondary = <Widget>[
+    // A received bill (board 05): one row, Process return and Delete, and
+    // nothing else to move it to.
+    final received = showReturn && primaryLabel == null;
+    final secondary = received
+        ? <Widget>[
+            _outline('Process return', openReturn),
+            if (canEditPurchases(ref))
+              _outline(
+                  'Delete',
+                  () async {
+                    final gone =
+                        await confirmDeletePurchase(context, ref, _target);
+                    if (context.mounted) await _afterDelete(context, ref, gone);
+                  },
+                  danger: true),
+          ]
+        : <Widget>[
       if (!cancelled && status != 'PENDING')
         _outline('Mark pending', () => _updateStatus(context, ref, 'PENDING')),
       if (!cancelled && status != 'ORDERED' && primaryTarget != 'ORDERED')
@@ -335,15 +351,11 @@ class PurchaseDetailScreen extends ConsumerWidget {
                 ),
               ),
             ),
-            if (primaryLabel != null || showReturn)
+            if (primaryLabel != null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
-                child: primaryLabel != null
-                    ? BlButton(primaryLabel,
-                        onTap: () =>
-                            _updateStatus(context, ref, primaryTarget!))
-                    : BlButton('Process return',
-                        kind: BlButtonKind.soft, onTap: openReturn),
+                child: BlButton(primaryLabel,
+                    onTap: () => _updateStatus(context, ref, primaryTarget!)),
               ),
           ],
         ),

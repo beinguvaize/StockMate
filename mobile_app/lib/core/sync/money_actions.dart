@@ -139,8 +139,19 @@ abstract class MoneyActionsApi {
   /// the Suppliers list does (bills owed less money paid on account).
   Future<double> supplierOwed(String tenantId, String supplierId);
 
-  /// delete_purchase (server 20270105): the whole bill, stock and money.
-  Future<Map<String, dynamic>> deletePurchase(String tenantId, String purchaseId);
+  /// delete_purchase (server 20270136): stock and money. [wholeBill] true
+  /// deletes every line of the bill [purchaseId] is on; false deletes that
+  /// one line only (the web's one-line delete, PR 258).
+  Future<Map<String, dynamic>> deletePurchase(String tenantId, String purchaseId,
+      {bool wholeBill = true});
+
+  /// Product names by id, for naming a bill's lines. Display only.
+  Future<Map<String, String>> productNames(String tenantId, List<String> ids);
+
+  /// How many live bills a client has and the date of the last one, for the
+  /// delete-client sheet ("Bills kept"). Display only.
+  Future<({int count, String? last})> clientBillsKept(
+      String tenantId, String clientId);
 
   /// False on a server without delete_purchase (production before
   /// 20270105). Asks with an id no purchase has: the function refuses it
@@ -324,13 +335,46 @@ class SupabaseMoneyActions implements MoneyActionsApi {
   }
 
   @override
-  Future<Map<String, dynamic>> deletePurchase(String tenantId, String purchaseId) async {
+  Future<Map<String, dynamic>> deletePurchase(String tenantId, String purchaseId,
+      {bool wholeBill = true}) async {
     final r = await supabase.rpc('delete_purchase', params: {
       'p_tenant_id': tenantId,
       'p_purchase_id': purchaseId,
-      'p_whole_bill': true,
+      'p_whole_bill': wholeBill,
     }).timeout(_t);
     return r is Map ? Map<String, dynamic>.from(r) : <String, dynamic>{};
+  }
+
+  @override
+  Future<Map<String, String>> productNames(
+      String tenantId, List<String> ids) async {
+    if (ids.isEmpty) return {};
+    final rows = await supabase
+        .from('products')
+        .select('id, name')
+        .eq('tenant_id', tenantId)
+        .inFilter('id', ids)
+        .timeout(_t);
+    return {
+      for (final r in (rows as List).cast<Map<String, dynamic>>())
+        '${r['id']}': (r['name'] ?? '').toString(),
+    };
+  }
+
+  @override
+  Future<({int count, String? last})> clientBillsKept(
+      String tenantId, String clientId) async {
+    final rows = await supabase
+        .from('sales')
+        .select('date')
+        .eq('tenant_id', tenantId)
+        .eq('shopId', clientId)
+        .isFilter('deleted_at', null)
+        .order('date', ascending: false)
+        .limit(10000)
+        .timeout(_t);
+    final l = (rows as List).cast<Map<String, dynamic>>();
+    return (count: l.length, last: l.isEmpty ? null : l.first['date']?.toString());
   }
 
   @override
