@@ -1,0 +1,190 @@
+{
+  "id": "access-snapshot-authenticated-read-refused",
+  "rule": "_phase5b_snapshot",
+  "rule_md5": null,
+  "rule_source": "supabase/migrations/20270131_close_access_holes.sql",
+  "runs_on": "migrated",
+  "description": "After 20270131: as authenticated, the snapshot table cannot be read.",
+  "verified_against_sql": true,
+  "environment": {
+    "current_tenant_id": "11111111-1111-4111-8111-111111111111",
+    "is_global_admin": false,
+    "now": "2026-12-06T10:00:00+05:30",
+    "role": "authenticated"
+  },
+  "given": {
+    "users": [
+      {
+        "id": "22222222-2222-4222-8222-222222222222",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "roles": [
+          "OWNER"
+        ]
+      },
+      {
+        "id": "22222222-2222-4222-8222-222222222223",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "roles": [
+          "STAFF"
+        ]
+      },
+      {
+        "id": "77777777-7777-4777-8777-777777777777",
+        "tenant_id": "99999999-9999-4999-8999-999999999999",
+        "roles": [
+          "OWNER"
+        ]
+      },
+      {
+        "id": "77777777-7777-4777-8777-777777777778",
+        "tenant_id": "99999999-9999-4999-8999-999999999999",
+        "roles": [
+          "GLOBAL_ADMIN"
+        ]
+      }
+    ],
+    "business_profile": [
+      {
+        "id": "BP-1",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "block_negative_stock": false,
+        "tax_mode": "EXCLUSIVE"
+      }
+    ],
+    "inventory_locations": [
+      {
+        "id": "33333333-3333-4333-8333-333333333333",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Main Warehouse",
+        "type": "WAREHOUSE",
+        "created_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "ACC-CASH",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Cash",
+        "type": "CASH",
+        "opening_balance": 0,
+        "is_default": true,
+        "created_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "products": [
+      {
+        "id": "P-SALT",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Salt",
+        "costPrice": 10,
+        "stock": 10,
+        "product_type": "STANDARD"
+      }
+    ],
+    "inventory_balances": [
+      {
+        "location_id": "33333333-3333-4333-8333-333333333333",
+        "product_id": "P-SALT",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "quantity": 10
+      }
+    ],
+    "gl_accounts": [
+      {
+        "id": "55555555-0000-4000-8000-000000001000",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "1000",
+        "name": "Cash",
+        "type": "ASSET",
+        "category": "ASSET",
+        "normal_balance": "DEBIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000001100",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "1100",
+        "name": "Receivables",
+        "type": "ASSET",
+        "category": "ASSET",
+        "normal_balance": "DEBIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000001200",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "1200",
+        "name": "Inventory",
+        "type": "ASSET",
+        "category": "ASSET",
+        "normal_balance": "DEBIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000002000",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "2000",
+        "name": "Payables",
+        "type": "LIABILITY",
+        "category": "LIABILITY",
+        "normal_balance": "CREDIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000002200",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "2200",
+        "name": "GST payable",
+        "type": "LIABILITY",
+        "category": "LIABILITY",
+        "normal_balance": "CREDIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000004000",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "4000",
+        "name": "Sales",
+        "type": "INCOME",
+        "category": "INCOME",
+        "normal_balance": "CREDIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000005000",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "5000",
+        "name": "Cost of goods sold",
+        "type": "EXPENSE",
+        "category": "EXPENSE",
+        "normal_balance": "DEBIT"
+      }
+    ],
+    "clients": [
+      {
+        "id": "C-1",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Client One",
+        "credit_limit": 0,
+        "outstanding_balance": 0
+      }
+    ],
+    "suppliers": [
+      {
+        "id": "SUP-1",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Supplier One",
+        "balance": 0
+      }
+    ]
+  },
+  "when": {
+    "function": "harness.count_rows",
+    "args": {
+      "p_table": "_phase5b_snapshot"
+    }
+  },
+  "then": {
+    "error": {
+      "sqlstate": "42501",
+      "message": "permission denied for table _phase5b_snapshot"
+    },
+    "returns": null,
+    "rows": {}
+  },
+  "derivation": "REVOKE ALL FROM PUBLIC, anon, authenticated."
+}
