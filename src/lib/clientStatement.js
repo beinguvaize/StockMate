@@ -128,7 +128,7 @@ export function buildClientStatement({
         // A later collection is a different event from money taken at the till,
         // and saying so is the point of dating it separately.
         // A collection recorded before every collection became a receipt
-        // (20270104) lives on the bill itself, so it has no menu: say so.
+        // (20270132) lives on the bill itself, so it has no menu: say so.
         description: String(e.note || '').startsWith('Collection')
           ? `${label} — collected later (saved on the bill)`
           : label,
@@ -139,7 +139,7 @@ export function buildClientStatement({
   };
 
   /**
-   * Money a receipt put on a bill (20270104: every collection is one
+   * Money a receipt put on a bill (20270132: every collection is one
    * client_payments row; the server writes the bills it went to into
    * allocated_to). That part of a bill's paidAmount is credited by the
    * receipt's own row, so a bill's own credit below must leave it out or the

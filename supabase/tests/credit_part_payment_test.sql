@@ -278,7 +278,7 @@ BEGIN
   PERFORM pg_temp.sell(k || 'H1', cH, 100, 'CASH', 40, '2026-11-01');
   PERFORM pg_temp.bill(k || 'H1', 40, 'PARTIAL');
   PERFORM pg_temp.eq('h sale cash', (SELECT sum(amount) FROM public.account_transactions WHERE ref_type = 'SALE' AND ref_id = k || 'H1'), 40);
-  -- Since 20270104 (collections are receipts) Record payment on a cash bill
+  -- Since 20270132 (collections are receipts) Record payment on a cash bill
   -- of a client is a receipt pinned to that bill, not a second sale cash row.
   r := public.settle_sale_payment(k || 'H1', 60, t, 'CASH', DATE '2026-11-03');
   PERFORM pg_temp.eqt('h return', format('%s %s %s', r->>'paid_amount', r->>'status', r->>'recorded'), '100.00 PAID 60.00');

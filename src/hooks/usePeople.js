@@ -460,7 +460,7 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
       try {
         setLoading(true);
 
-        // One server call for every collection (20270104): settle_client_payment
+        // One server call for every collection (20270132): settle_client_payment
         // writes ONE receipt for the whole amount and the server spreads it
         // over the client's open bills, oldest first (what is left is an
         // advance). The browser writes no bill, invoice or receipt row.

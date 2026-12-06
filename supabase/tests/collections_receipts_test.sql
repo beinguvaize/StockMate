@@ -1,7 +1,7 @@
 -- ==============================================================
--- Every collection is one editable receipt (20270104)
+-- Every collection is one editable receipt (20270132)
 -- ==============================================================
--- Exercises 20270104_collections_are_receipts.sql through the real functions
+-- Exercises 20270132_collections_are_receipts.sql through the real functions
 -- and triggers. Side-effect-free: one DO block that ends in RAISE EXCEPTION,
 -- so it always rolls back. A pass ends with 'ALL OK'; a failed check raises
 -- 'FAIL ...'. Builds its own throwaway shop (fresh ids per run). Run on DEV.
@@ -16,7 +16,7 @@
 --   h  a sales return on a bill a receipt paid: balance = _client_balance
 --   i  the same op id twice: one receipt
 --   j  the old call shape (5 named params, defaults) still works
---   k  receipts recorded before 20270104 keep paying credit bills only
+--   k  receipts recorded before 20270132 keep paying credit bills only
 --   l  one-bill Record payment (settle_sale_payment) on a cash bill of a
 --      client: a receipt pinned to that bill; walk-in bill: old path
 --   m  Day Book figures for the collection day (cash book, receipts)
@@ -271,7 +271,7 @@ BEGIN
   PERFORM pg_temp.eq('j one signature', (SELECT count(*) FROM pg_proc WHERE proname = 'settle_client_payment' AND pronamespace = 'public'::regnamespace), 1);
   ok := ok || 'j: settle_client_payment with 5 named params (as the oldest queued ops) works, method CASH; one signature'::text;
 
-  -- k. receipts from before 20270104 keep paying credit bills only
+  -- k. receipts from before 20270132 keep paying credit bills only
   PERFORM pg_temp.sell(k || 'K1', cK, 100, 'CASH', 0, '2026-11-01');
   PERFORM pg_temp.sell(k || 'K2', cK, 50, 'CREDIT', 20, '2026-11-02');   -- CP- row, old style
   PERFORM pg_temp.eqt('k CP row is old style', (SELECT COALESCE(allocated_to::text, 'NULL') FROM public.client_payments WHERE id = 'CP-' || k || 'K2'), 'NULL');

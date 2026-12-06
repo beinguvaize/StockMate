@@ -1,6 +1,25 @@
 -- Every collection is one editable receipt
 -- ============================================================================
 --
+-- Reworked 6 Dec 2026 (was 20270104_collections_are_receipts, written against
+-- production as it was on 2 Dec). Re-derived from production as of 6 Dec:
+--   * settle_sale_payment is the 6-argument function of 20270104
+--     (p_op_id, resend guard). It is replaced IN PLACE (same 6 arguments, no
+--     new overload); the resend guard is kept and also covers the new
+--     pinned receipt: with an op id its id is derived from the op id, and a
+--     resend answers with the first call's receipt.
+--   * post_sale_to_ledger is the 20270109 body (accounts provisioned once).
+--     The same two lines change as before; everything 20270109 added stays.
+--   * sales.receipt_paid is nullable (DEFAULT 0, NULL reads as 0): the shop
+--     restore inserts every column from the file, and a backup taken before
+--     this migration has no receipt_paid key, so NOT NULL would have made
+--     every older backup unrestorable.
+--   * The other seven bodies are unchanged on production since 2 Dec (md5s
+--     below were re-read on 6 Dec).
+-- Nothing here touches process_sale, edit_sale, void_sale, unvoid_sale,
+-- bill numbers, device_id or the cash-book tombstones: a bill's receipt money
+-- is given back by the replay when it is voided or deleted, as before.
+--
 -- The owner's decision: "Make every collection an editable receipt."
 --
 -- Before (production catalog, read 2 Dec 2026):
@@ -66,12 +85,13 @@
 -- restore copies rows column by column (jsonb_populate_record), so the new
 -- columns travel with new backups and default correctly for older ones.
 --
--- Signatures unchanged, no new overload. Grants restated, PUBLIC and anon
--- revoked. Volatility kept (_client_balance and audit_sale_ledger STABLE,
+-- Signatures unchanged, no new overload. Grants: the trigger functions keep
+-- production's ACL untouched; the callable ones are restated exactly as
+-- production has them. Volatility kept (_client_balance and audit_sale_ledger STABLE,
 -- the rest VOLATILE).
 --
--- Guards: each replaced body must be the one read on 2 Dec 2026 (prod; dev
--- where it differs) or already carry this migration's marker.
+-- Guards: each replaced body must be the one production holds on 6 Dec 2026
+-- (md5 of pg_get_functiondef, listed in the guard below), or nothing runs.
 
 DO $guard$
 DECLARE
@@ -80,34 +100,48 @@ DECLARE
 BEGIN
   FOR r IN
     SELECT * FROM (VALUES
-      ('public._fifo_replay_client_payments(uuid,text)',                       ARRAY['5e51015a29b6bb9bdd5fc9aba0e3deee']),
-      ('public._client_balance(uuid,text)',                                    ARRAY['3bb2e8ee08550bec8a0aa021dbabffd7']),
-      ('public._trg_payments_recalc_outstanding()',                            ARRAY['8e36a5c5626985b83d9d8f5fc65d13df']),
-      ('public._trg_sales_recalc_outstanding()',                               ARRAY['3e0d902e3a47176ee97c2140a30ef128']),
-      ('public.gl_post_client_payments()',                                     ARRAY['ef5fabbc990c04d75e1fd1583e7326d9']),
-      ('public.post_sale_to_ledger()',                                         ARRAY['ac0680581abb8c946171ea48e5daff62']),
-      ('public.settle_client_payment(text,uuid,text,numeric,date,text,text,text)', ARRAY['1177efbf6644a3fb85ac90ecbe5d3ef0']),
-      ('public.settle_sale_payment(text,numeric,uuid,text,date)',              ARRAY['8f70aed05569e114e8bd0fa16b738015']),
-      ('public.audit_sale_ledger(uuid)',                                       ARRAY['9c82e4625a82fa44b85ec3cda3dfb80c','9569ca549f5c63e32613e75b00d85ac7'])
-    ) AS v(sig, md5s)
+      -- md5(pg_get_functiondef(...)) read from production, 6 Dec 2026
+      ('public._fifo_replay_client_payments(uuid,text)',                            '5e51015a29b6bb9bdd5fc9aba0e3deee'),
+      ('public._client_balance(uuid,text)',                                         '3bb2e8ee08550bec8a0aa021dbabffd7'),
+      ('public._trg_payments_recalc_outstanding()',                                 '8e36a5c5626985b83d9d8f5fc65d13df'),
+      ('public._trg_sales_recalc_outstanding()',                                    '3e0d902e3a47176ee97c2140a30ef128'),
+      ('public.gl_post_client_payments()',                                          'ef5fabbc990c04d75e1fd1583e7326d9'),
+      ('public.post_sale_to_ledger()',                                              'd180002878651863b8ee9627669ef312'),
+      ('public.settle_client_payment(text,uuid,text,numeric,date,text,text,text)',  '1177efbf6644a3fb85ac90ecbe5d3ef0'),
+      ('public.settle_sale_payment(text,numeric,uuid,text,date,text)',              'e5235f32201c3624ae076e0393e16ba3'),
+      ('public.audit_sale_ledger(uuid)',                                            '9c82e4625a82fa44b85ec3cda3dfb80c')
+    ) AS v(sig, want)
   LOOP
+    IF to_regprocedure(r.sig) IS NULL THEN
+      RAISE EXCEPTION '% does not exist. Aborting.', r.sig;
+    END IF;
     v_def := pg_get_functiondef(r.sig::regprocedure);
-    IF NOT (md5(v_def) = ANY (r.md5s))
-       AND position('collections_are_receipts' IN v_def) = 0 THEN
-      RAISE EXCEPTION '% is not the body this migration was written against (md5 %). Aborting.',
-        r.sig, md5(v_def);
+    IF md5(v_def) <> r.want THEN
+      RAISE EXCEPTION '% is not the body this migration was written against (md5 %, want %). Aborting.',
+        r.sig, md5(v_def), r.want;
     END IF;
   END LOOP;
+  IF (SELECT count(*) FROM pg_proc WHERE proname = 'settle_sale_payment'
+        AND pronamespace = 'public'::regnamespace) <> 1 THEN
+    RAISE EXCEPTION 'settle_sale_payment has more than one signature: resolve that first';
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
+              AND ((table_name = 'sales' AND column_name = 'receipt_paid')
+                OR (table_name = 'client_payments' AND column_name IN ('allocated_to', 'for_sale_id')))) THEN
+    RAISE EXCEPTION 'a column this migration adds already exists: it has run, or something else added it';
+  END IF;
 END
 $guard$;
 
 -- ── columns ─────────────────────────────────────────────────────────────────
-ALTER TABLE public.client_payments ADD COLUMN IF NOT EXISTS allocated_to jsonb;
-ALTER TABLE public.client_payments ADD COLUMN IF NOT EXISTS for_sale_id  text;
-ALTER TABLE public.sales           ADD COLUMN IF NOT EXISTS receipt_paid numeric NOT NULL DEFAULT 0;
+-- All nullable: a backup taken before this migration restores them as NULL
+-- (no receipt money, an old receipt), which is exactly what those rows were.
+ALTER TABLE public.client_payments ADD COLUMN allocated_to jsonb;
+ALTER TABLE public.client_payments ADD COLUMN for_sale_id  text;
+ALTER TABLE public.sales           ADD COLUMN receipt_paid numeric DEFAULT 0;
 
 COMMENT ON COLUMN public.client_payments.allocated_to IS
-  'Bills this receipt''s money is on, [{sale_id, amount}], written only by _fifo_replay_client_payments. NULL = a receipt recorded before 20270104 (pays credit bills only).';
+  'Bills this receipt''s money is on, [{sale_id, amount}], written only by _fifo_replay_client_payments. NULL = a receipt recorded before 20270132 (pays credit bills only).';
 COMMENT ON COLUMN public.client_payments.for_sale_id IS
   'The bill a one-bill Record payment was made against; the replay fills it first.';
 COMMENT ON COLUMN public.sales.receipt_paid IS
@@ -123,8 +157,8 @@ CREATE OR REPLACE FUNCTION public._fifo_replay_client_payments(p_tenant_id uuid,
  LANGUAGE plpgsql
  SECURITY DEFINER
 AS $function$
+-- collections_are_receipts (20270132)
 -- credit_part_payment_is_a_payment (20270101)
--- collections_are_receipts (20270104)
 DECLARE
   v_prev_flag  text := COALESCE(current_setting('app.fifo_replay', true), '');
   v_ids        text[];
@@ -317,8 +351,8 @@ CREATE OR REPLACE FUNCTION public._client_balance(p_tenant_id uuid, p_client_id 
  STABLE SECURITY DEFINER
  SET search_path TO 'public'
 AS $function$
+-- collections_are_receipts (20270132)
 -- return_credit_in_client_balance (20270102)
--- collections_are_receipts (20270104)
 DECLARE
   v_owed    numeric;
   v_pool    numeric;
@@ -353,7 +387,7 @@ BEGIN
     AND s.deleted_at IS NULL
     AND s.voided_at  IS NULL;
 
-  -- What new receipts put on non-credit bills (0 before 20270104).
+  -- What new receipts put on non-credit bills (0 before 20270132).
   SELECT COALESCE(SUM(s.receipt_paid), 0)
     INTO v_ralloc
   FROM public.sales s
@@ -390,7 +424,7 @@ CREATE OR REPLACE FUNCTION public._trg_payments_recalc_outstanding()
  LANGUAGE plpgsql
  SECURITY DEFINER
 AS $function$
--- collections_are_receipts (20270104)
+-- collections_are_receipts (20270132)
 DECLARE
   v_client_id text;
   v_tenant_id uuid;
@@ -430,8 +464,7 @@ END;
 $function$;
 
 ALTER FUNCTION public._trg_payments_recalc_outstanding() VOLATILE;
-REVOKE ALL ON FUNCTION public._trg_payments_recalc_outstanding() FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public._trg_payments_recalc_outstanding() TO authenticated, service_role;
+-- Grants left as production has them (CREATE OR REPLACE keeps them).
 
 -- ── the GL trigger: an allocated_to write by the replay is not a new posting ─
 CREATE OR REPLACE FUNCTION public.gl_post_client_payments()
@@ -440,7 +473,7 @@ CREATE OR REPLACE FUNCTION public.gl_post_client_payments()
  SECURITY DEFINER
  SET search_path TO 'public'
 AS $function$
--- collections_are_receipts (20270104)
+-- collections_are_receipts (20270132)
 BEGIN
   -- A restore puts back exactly what was saved. This trigger would
   -- re-post, re-derive or rewrite it, so it stands aside while one runs.
@@ -462,8 +495,7 @@ END
 $function$;
 
 ALTER FUNCTION public.gl_post_client_payments() VOLATILE;
-REVOKE ALL ON FUNCTION public.gl_post_client_payments() FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.gl_post_client_payments() TO authenticated, service_role;
+-- Grants left as production has them (CREATE OR REPLACE keeps them).
 
 -- ── the sales trigger: receipt money on a non-credit bill re-allocates ──────
 CREATE OR REPLACE FUNCTION public._trg_sales_recalc_outstanding()
@@ -472,8 +504,8 @@ CREATE OR REPLACE FUNCTION public._trg_sales_recalc_outstanding()
  SECURITY DEFINER
  SET search_path TO 'public'
 AS $function$
+-- collections_are_receipts (20270132)
 -- credit_part_payment_is_a_payment (20270101)
--- collections_are_receipts (20270104)
 DECLARE
   v_replay  boolean := false;
   v_changed boolean := false;
@@ -548,39 +580,138 @@ END;
 $function$;
 
 ALTER FUNCTION public._trg_sales_recalc_outstanding() VOLATILE;
-REVOKE ALL ON FUNCTION public._trg_sales_recalc_outstanding() FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public._trg_sales_recalc_outstanding() TO authenticated, service_role;
+-- Grants left as production has them (CREATE OR REPLACE keeps them).
 
 -- ── post_sale_to_ledger: a bill posts its own money, never a receipt's ─────
--- Asserted string replacement: two lines, each must occur exactly once.
-DO $psl$
+-- The 20270109 body (md5 d1800028...) with the two lines that read paidAmount
+-- changed to read paidAmount - receipt_paid. Nothing else differs.
+CREATE OR REPLACE FUNCTION public.post_sale_to_ledger()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+-- collections_are_receipts (20270132)
+-- ledger_accounts_provisioned_once (20270109)
 DECLARE
-  v_def  text := pg_get_functiondef('public.post_sale_to_ledger()'::regprocedure);
-  v_new  text;
-  a1     text := E'  v_amount   numeric := COALESCE(NEW."paidAmount", 0);\n';
-  b1     text := E'  v_amount   numeric := COALESCE(NEW."paidAmount", 0) - COALESCE(NEW.receipt_paid, 0);\n';
-  a2     text := E'    v_delta  := v_amount - COALESCE(OLD."paidAmount", 0);\n';
-  b2     text := E'    -- collections_are_receipts (20270104): receipt money on the bill is\n'
-              || E'    -- posted by its client_payments row, so only the bill''s own money counts.\n'
-              || E'    v_delta  := v_amount - (COALESCE(OLD."paidAmount", 0) - COALESCE(OLD.receipt_paid, 0));\n';
-  n      int;
+  v_method   text    := UPPER(COALESCE(NEW."paymentMethod", 'CASH'));
+  v_want     text;
+  v_acc      record;
+  v_amount   numeric := COALESCE(NEW."paidAmount", 0) - COALESCE(NEW.receipt_paid, 0);
+  v_delta    numeric;
+  v_when     date;
+  v_new_id   text;
+  v_first    boolean;
+  v_edited   boolean;
+  v_coll     text    := NULLIF(UPPER(TRIM(COALESCE(current_setting('app.collection_method', true), ''))), '');
+  v_cmethod  text;
+  v_coll_sum numeric;
 BEGIN
-  IF position('collections_are_receipts' IN v_def) > 0 THEN
-    RAISE NOTICE 'post_sale_to_ledger already carries this change; left as it is.';
-  ELSE
-    n := (length(v_def) - length(replace(v_def, a1, ''))) / length(a1);
-    IF n <> 1 THEN RAISE EXCEPTION 'post_sale_to_ledger: anchor 1 found % times. Aborting.', n; END IF;
-    n := (length(v_def) - length(replace(v_def, a2, ''))) / length(a2);
-    IF n <> 1 THEN RAISE EXCEPTION 'post_sale_to_ledger: anchor 2 found % times. Aborting.', n; END IF;
-    v_new := replace(replace(v_def, a1, b1), a2, b2);
-    EXECUTE v_new;
+  IF public.is_restoring() THEN
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
   END IF;
-END
-$psl$;
+
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW.deleted_at IS NOT NULL THEN
+      DELETE FROM account_transactions
+       WHERE ref_type='SALE' AND ref_id=NEW.id AND tenant_id=NEW.tenant_id;
+      RETURN NEW;
+    END IF;
+
+    -- Receipt money on the bill is posted by its client_payments row, so
+    -- only the bill's own money counts.
+    v_delta  := v_amount - (COALESCE(OLD."paidAmount", 0) - COALESCE(OLD.receipt_paid, 0));
+    v_edited := UPPER(COALESCE(OLD."paymentMethod",'CASH')) <> v_method
+                OR COALESCE(OLD.date,'') <> COALESCE(NEW.date,'');
+
+    IF NOT v_edited AND v_delta = 0 THEN
+      RETURN NEW;
+    END IF;
+
+    IF NOT v_edited AND v_delta > 0 AND v_method <> 'CREDIT' THEN
+      v_when    := COALESCE(NULLIF(NEW."lastPaymentDate",'')::date, NEW.date::date, CURRENT_DATE);
+      v_cmethod := COALESCE(v_coll, v_method);
+
+      SELECT * INTO v_acc FROM accounts
+       WHERE tenant_id = NEW.tenant_id AND deleted_at IS NULL
+         AND type = CASE v_cmethod WHEN 'CASH' THEN 'CASH'
+                                   WHEN 'UPI'  THEN 'UPI' ELSE 'BANK' END
+       ORDER BY is_default DESC, created_at ASC LIMIT 1;
+      IF v_acc IS NULL THEN
+        SELECT * INTO v_acc FROM accounts
+         WHERE tenant_id = NEW.tenant_id AND deleted_at IS NULL AND type <> 'LOAN'
+         ORDER BY is_default DESC, created_at ASC LIMIT 1;
+      END IF;
+      IF v_acc IS NULL THEN
+        -- No account at all: create the default one, as a sale does, rather
+        -- than refuse the collection.
+        SELECT * INTO v_acc FROM public.ledger_account_provision(
+          NEW.tenant_id,
+          CASE v_cmethod WHEN 'CASH' THEN 'CASH' WHEN 'UPI' THEN 'UPI' ELSE 'BANK' END,
+          'post_sale_to_ledger');
+      END IF;
+
+      INSERT INTO account_transactions
+        (id, tenant_id, account_id, date, direction, amount, mode, ref_type, ref_id, note, location_id)
+      VALUES ('ATX-' || substr(md5(NEW.id || v_when::text || v_delta::text || now()::text || clock_timestamp()::text), 1, 12),
+              NEW.tenant_id, COALESCE(v_acc.linked_bank_account_id, v_acc.id),
+              v_when, 'IN', v_delta, v_cmethod, 'SALE', NEW.id, 'Collection on sale',
+              NEW.location_id);
+      RETURN NEW;
+    END IF;
+
+    SELECT COALESCE(SUM(amount), 0) INTO v_coll_sum
+      FROM account_transactions
+     WHERE ref_type='SALE' AND ref_id=NEW.id AND tenant_id=NEW.tenant_id
+       AND note = 'Collection on sale';
+
+    IF v_method = 'CREDIT' OR v_amount < v_coll_sum THEN
+      DELETE FROM account_transactions
+       WHERE ref_type='SALE' AND ref_id=NEW.id AND tenant_id=NEW.tenant_id;
+    ELSE
+      DELETE FROM account_transactions
+       WHERE ref_type='SALE' AND ref_id=NEW.id AND tenant_id=NEW.tenant_id
+         AND note IS DISTINCT FROM 'Collection on sale';
+      v_amount := v_amount - v_coll_sum;
+    END IF;
+  END IF;
+
+  IF v_method = 'CREDIT' OR v_amount <= 0 THEN RETURN NEW; END IF;
+
+  IF TG_OP = 'INSERT' AND EXISTS (
+       SELECT 1 FROM account_transactions
+        WHERE ref_type='SALE' AND ref_id=NEW.id AND tenant_id=NEW.tenant_id) THEN
+    RETURN NEW;
+  END IF;
+
+  v_want := CASE v_method WHEN 'CASH' THEN 'CASH' WHEN 'UPI' THEN 'UPI' ELSE 'BANK' END;
+
+  SELECT * INTO v_acc FROM accounts
+   WHERE tenant_id = NEW.tenant_id AND deleted_at IS NULL AND type = v_want
+   ORDER BY is_default DESC, created_at ASC LIMIT 1;
+  IF v_acc IS NULL THEN
+    SELECT * INTO v_acc FROM accounts
+     WHERE tenant_id = NEW.tenant_id AND deleted_at IS NULL AND type <> 'LOAN'
+     ORDER BY is_default DESC, created_at ASC LIMIT 1;
+  END IF;
+
+  IF v_acc IS NULL THEN
+    SELECT * INTO v_acc FROM public.ledger_account_provision(NEW.tenant_id, v_want, 'post_sale_to_ledger');
+  END IF;
+
+  INSERT INTO account_transactions
+    (id, tenant_id, account_id, date, direction, amount, mode, ref_type, ref_id, note, location_id)
+  VALUES ('ATX-' || substr(md5(NEW.id || now()::text || clock_timestamp()::text), 1, 12),
+          NEW.tenant_id, COALESCE(v_acc.linked_bank_account_id, v_acc.id),
+          COALESCE(NEW.date::date, CURRENT_DATE), 'IN', v_amount, v_method, 'SALE', NEW.id,
+          CASE WHEN TG_OP='UPDATE' THEN 'POS sale (edited)' ELSE 'POS sale' END,
+          NEW.location_id);
+  RETURN NEW;
+END $function$;
 
 ALTER FUNCTION public.post_sale_to_ledger() VOLATILE;
-REVOKE ALL ON FUNCTION public.post_sale_to_ledger() FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.post_sale_to_ledger() TO authenticated, service_role;
+-- Grants left as production has them (CREATE OR REPLACE keeps them).
 
 -- ── settle_client_payment: one receipt for the whole amount ─────────────────
 CREATE OR REPLACE FUNCTION public.settle_client_payment(p_id text, p_tenant_id uuid, p_client_id text, p_amount numeric, p_date date, p_method text DEFAULT 'CASH'::text, p_notes text DEFAULT NULL::text, p_recorded_by text DEFAULT NULL::text)
@@ -589,7 +720,7 @@ CREATE OR REPLACE FUNCTION public.settle_client_payment(p_id text, p_tenant_id u
  SECURITY DEFINER
  SET search_path TO 'public'
 AS $function$
--- collections_are_receipts (20270104)
+-- collections_are_receipts (20270132)
 DECLARE
   v_alloc     jsonb;
   v_allocated numeric := 0;
@@ -659,14 +790,22 @@ REVOKE ALL ON FUNCTION public.settle_client_payment(text, uuid, text, numeric, d
 GRANT EXECUTE ON FUNCTION public.settle_client_payment(text, uuid, text, numeric, date, text, text, text) TO authenticated, service_role;
 
 -- ── settle_sale_payment: a client's non-credit bill gets a pinned receipt ───
-CREATE OR REPLACE FUNCTION public.settle_sale_payment(p_sale_id text, p_amount numeric, p_tenant_id uuid, p_method text DEFAULT NULL::text, p_date date DEFAULT NULL::date)
+-- The 20270104 body (md5 e5235f32..., 6 arguments with p_op_id), replaced in
+-- place. What changes: a live non-credit bill of a real client (v_pinned) is
+-- paid by a NEW receipt pinned to it (allocated_to '[]', for_sale_id), capped
+-- at what the bill owes, instead of a direct raise of paidAmount. Its id is
+-- derived from the op id exactly as a credit bill's is, so the resend guard
+-- answers a resend with the first call's receipt. Credit bills, walk-in bills
+-- and voided / deleted bills: unchanged.
+CREATE OR REPLACE FUNCTION public.settle_sale_payment(p_sale_id text, p_amount numeric, p_tenant_id uuid, p_method text DEFAULT NULL::text, p_date date DEFAULT NULL::date, p_op_id text DEFAULT NULL::text)
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
  SET search_path TO 'public'
 AS $function$
+-- collections_are_receipts (20270132)
 -- credit_part_payment_is_a_payment (20270101)
--- collections_are_receipts (20270104)
+-- settle_sale_payment_resend_guard (20270104)
 DECLARE
   v_sale   record;
   v_total  numeric;
@@ -676,7 +815,9 @@ DECLARE
   v_when   date := COALESCE(p_date, (now() AT TIME ZONE 'Asia/Kolkata')::date);
   v_take   numeric := 0;
   v_pay_id text;
-  v_client boolean;
+  v_credit boolean;
+  v_pinned boolean;
+  v_dup    boolean := false;
 BEGIN
   IF p_tenant_id <> public.current_tenant_id() AND NOT public.is_global_admin() THEN
     RAISE EXCEPTION 'Access denied';
@@ -693,6 +834,17 @@ BEGIN
       USING ERRCODE = '22023';
   END IF;
 
+  -- Resend guard. One op id per payment the cashier made: the first call
+  -- claims it, a retry or a replay of the same id writes nothing. A call
+  -- that fails rolls its claim back with everything else, so a refused
+  -- payment can be sent again under the same id.
+  IF p_op_id IS NOT NULL THEN
+    INSERT INTO public.processed_ops (fn, op_id, tenant_id)
+    VALUES ('settle_sale_payment', p_tenant_id::text || ':' || p_op_id, p_tenant_id)
+    ON CONFLICT DO NOTHING;
+    v_dup := NOT FOUND;
+  END IF;
+
   SELECT * INTO v_sale
     FROM public.sales
    WHERE id = p_sale_id AND tenant_id = p_tenant_id
@@ -702,29 +854,75 @@ BEGIN
   END IF;
 
   v_total := ROUND(COALESCE(v_sale."totalAmount", 0)::numeric, 2);
-  v_client := v_sale."shopId" IS NOT NULL
+
+  -- A live bill of a real client: the money is a client receipt.
+  --   CREDIT bill (v_credit): an old-style receipt (credit bills, oldest
+  --   first), as 20270101 made it.
+  --   Any other bill (v_pinned): a receipt pinned to this bill; the replay
+  --   puts it on this bill first.
+  v_credit := v_sale."shopId" IS NOT NULL
      AND v_sale.deleted_at IS NULL
      AND v_sale.voided_at IS NULL
      AND EXISTS (SELECT 1 FROM public.clients c
                   WHERE c.id = v_sale."shopId" AND c.tenant_id = p_tenant_id);
+  v_pinned := v_credit AND v_sale."paymentMethod" IS DISTINCT FROM 'CREDIT';
+  v_credit := v_credit AND v_sale."paymentMethod" = 'CREDIT';
 
-  -- A live bill of a real client: the money is a client receipt. Capped, as
-  -- before, at what this bill still owes.
-  --   CREDIT bill: an old-style receipt (credit bills, oldest first), as
-  --   20270101 made it.
-  --   Any other bill: a receipt pinned to this bill (for_sale_id); the
-  --   replay puts it on this bill first.
-  IF v_client THEN
+  -- A resend: the bill as it stands now, and what the first call recorded.
+  IF v_dup THEN
+    v_paid := ROUND(COALESCE(v_sale."paidAmount", 0)::numeric, 2);
+    IF v_credit OR v_pinned THEN
+      v_pay_id := 'CP-' || p_sale_id || '-' || substr(md5(p_tenant_id::text || ':' || p_op_id), 1, 10);
+      SELECT cp.amount INTO v_take
+        FROM public.client_payments cp
+       WHERE cp.id = v_pay_id AND cp.tenant_id = p_tenant_id;
+      IF NOT FOUND THEN
+        v_take := 0;
+        v_pay_id := NULL;
+      END IF;
+      RETURN jsonb_build_object(
+        'sale_id',     p_sale_id,
+        'paid_amount', v_paid,
+        'outstanding', v_total - v_paid,
+        'status',      v_sale."paymentStatus",
+        'method',      v_method,
+        'recorded',    v_take,
+        'payment_id',  v_pay_id,
+        'duplicate',   true
+      );
+    END IF;
+    RETURN jsonb_build_object(
+      'sale_id',     p_sale_id,
+      'paid_amount', v_paid,
+      'outstanding', v_total - v_paid,
+      'status',      v_sale."paymentStatus",
+      'method',      v_method,
+      'duplicate',   true
+    );
+  END IF;
+
+  -- The replay the receipt's trigger runs is the only writer of the bill's
+  -- paid amount for receipt money, so a direct write here would be wiped by
+  -- the next payment. Capped at what this bill still owes, as before.
+  IF v_credit OR v_pinned THEN
     v_take := LEAST(ROUND(p_amount::numeric, 2),
                     GREATEST(0, v_total - ROUND(COALESCE(v_sale."paidAmount", 0)::numeric, 2)));
-    IF v_sale."paymentMethod" IS DISTINCT FROM 'CREDIT'
+    -- A settled non-credit bill (PAID, COMPLETED, a legacy cash sale) that
+    -- no receipt touches: the replay never puts receipt money on it, so
+    -- there is nothing to take.
+    IF v_pinned
        AND UPPER(COALESCE(v_sale."paymentStatus", '')) NOT IN ('UNPAID','PARTIAL','PENDING','CREDIT')
        AND COALESCE(v_sale.receipt_paid, 0) = 0 THEN
-      v_take := 0;  -- a settled bill: nothing to take
+      v_take := 0;
     END IF;
     IF v_take > 0 THEN
-      v_pay_id := 'CP-' || p_sale_id || '-' || substr(md5(gen_random_uuid()::text), 1, 10);
-      IF v_sale."paymentMethod" = 'CREDIT' THEN
+      -- From the op id when there is one, so the same payment always gets
+      -- the same id; random otherwise, as before.
+      v_pay_id := 'CP-' || p_sale_id || '-' ||
+                  CASE WHEN p_op_id IS NOT NULL
+                       THEN substr(md5(p_tenant_id::text || ':' || p_op_id), 1, 10)
+                       ELSE substr(md5(gen_random_uuid()::text), 1, 10) END;
+      IF v_credit THEN
         INSERT INTO public.client_payments
           (id, tenant_id, client_id, amount, date, payment_method, notes, recorded_by)
         VALUES
@@ -798,9 +996,9 @@ BEGIN
 END;
 $function$;
 
-ALTER FUNCTION public.settle_sale_payment(text, numeric, uuid, text, date) VOLATILE;
-REVOKE ALL ON FUNCTION public.settle_sale_payment(text,numeric,uuid,text,date) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.settle_sale_payment(text,numeric,uuid,text,date) TO authenticated, service_role;
+ALTER FUNCTION public.settle_sale_payment(text, numeric, uuid, text, date, text) VOLATILE;
+REVOKE ALL ON FUNCTION public.settle_sale_payment(text, numeric, uuid, text, date, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.settle_sale_payment(text, numeric, uuid, text, date, text) TO authenticated, service_role;
 
 -- ── audit_sale_ledger: the cash book holds a bill's own money only ──────────
 CREATE OR REPLACE FUNCTION public.audit_sale_ledger(p_tenant_id uuid DEFAULT NULL::uuid)
@@ -809,7 +1007,7 @@ CREATE OR REPLACE FUNCTION public.audit_sale_ledger(p_tenant_id uuid DEFAULT NUL
  STABLE SECURITY DEFINER
  SET search_path TO 'public'
 AS $function$
-  -- collections_are_receipts (20270104): receipt money on a bill is posted by
+  -- collections_are_receipts (20270132): receipt money on a bill is posted by
   -- its client_payments row (ref PAYMENT), so it is left out here.
   SELECT s.id, s.tenant_id, s.date, UPPER(COALESCE(s."paymentMethod",'CASH')),
          (COALESCE(s."paidAmount",0) - COALESCE(s.receipt_paid,0))::numeric,
@@ -833,3 +1031,5 @@ $function$;
 ALTER FUNCTION public.audit_sale_ledger(uuid) STABLE;
 REVOKE ALL ON FUNCTION public.audit_sale_ledger(uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.audit_sale_ledger(uuid) TO service_role;
+
+NOTIFY pgrst, 'reload schema';

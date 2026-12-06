@@ -1,0 +1,273 @@
+{
+  "id": "receipt-04-pay-one-bill-pinned-receipt-resend-once",
+  "rule": "collections_are_receipts",
+  "rule_md5": null,
+  "rule_source": "supabase/migrations/20270132_collections_are_receipts.sql",
+  "runs_on": "migrated",
+  "description": "Record payment on one cash bill (settle_sale_payment with an op id), sent twice: one receipt pinned to the bill, id derived from the op id; the resend answers with the same receipt and records nothing.",
+  "verified_against_sql": false,
+  "environment": {
+    "current_tenant_id": "11111111-1111-4111-8111-111111111111",
+    "is_global_admin": false,
+    "now": "2026-12-05T10:00:00+05:30",
+    "role": "authenticated"
+  },
+  "given": {
+    "users": [
+      {
+        "id": "22222222-2222-4222-8222-222222222222",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "roles": [
+          "OWNER"
+        ]
+      },
+      {
+        "id": "99999999-9999-4999-8999-999999999999",
+        "tenant_id": "88888888-8888-4888-8888-888888888888",
+        "roles": [
+          "OWNER"
+        ]
+      }
+    ],
+    "business_profile": [
+      {
+        "id": "BP-1",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "block_negative_stock": false,
+        "tax_mode": "EXCLUSIVE"
+      }
+    ],
+    "inventory_locations": [
+      {
+        "id": "33333333-3333-4333-8333-333333333333",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Main Warehouse",
+        "type": "WAREHOUSE",
+        "created_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "ACC-CASH",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Cash",
+        "type": "CASH",
+        "opening_balance": 0,
+        "is_default": true,
+        "created_at": "2026-01-01T00:00:00Z"
+      },
+      {
+        "id": "ACC-BANK",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Bank",
+        "type": "BANK",
+        "opening_balance": 0,
+        "is_default": false,
+        "created_at": "2026-01-03T00:00:00Z"
+      }
+    ],
+    "clients": [
+      {
+        "id": "C-1",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Client One",
+        "credit_limit": 0,
+        "outstanding_balance": 0
+      }
+    ],
+    "gl_accounts": [
+      {
+        "id": "55555555-0000-4000-8000-000000001000",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "1000",
+        "name": "Cash",
+        "type": "ASSET",
+        "category": "ASSET",
+        "normal_balance": "DEBIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000001100",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "1100",
+        "name": "Receivables",
+        "type": "ASSET",
+        "category": "ASSET",
+        "normal_balance": "DEBIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000001200",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "1200",
+        "name": "Inventory",
+        "type": "ASSET",
+        "category": "ASSET",
+        "normal_balance": "DEBIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000002200",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "2200",
+        "name": "GST payable",
+        "type": "LIABILITY",
+        "category": "LIABILITY",
+        "normal_balance": "CREDIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000004000",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "4000",
+        "name": "Sales",
+        "type": "INCOME",
+        "category": "INCOME",
+        "normal_balance": "CREDIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000005000",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "5000",
+        "name": "Cost of goods sold",
+        "type": "EXPENSE",
+        "category": "EXPENSE",
+        "normal_balance": "DEBIT"
+      }
+    ],
+    "sales": [
+      {
+        "id": "S-1",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "shopId": "C-1",
+        "totalAmount": 100,
+        "paidAmount": 40,
+        "paymentStatus": "PARTIAL",
+        "paymentMethod": "CASH",
+        "date": "2026-11-01",
+        "created_at": "2026-11-01T10:00:00Z",
+        "items": []
+      },
+      {
+        "id": "S-0",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "shopId": "C-1",
+        "totalAmount": 30,
+        "paidAmount": 0,
+        "paymentStatus": "UNPAID",
+        "paymentMethod": "CASH",
+        "date": "2026-10-01",
+        "created_at": "2026-10-01T10:00:00Z",
+        "items": []
+      }
+    ]
+  },
+  "when": [
+    {
+      "function": "settle_sale_payment",
+      "args": {
+        "p_sale_id": "S-1",
+        "p_amount": 30,
+        "p_tenant_id": "11111111-1111-4111-8111-111111111111",
+        "p_method": "UPI",
+        "p_date": "2026-12-05",
+        "p_op_id": "op-1"
+      }
+    },
+    {
+      "function": "settle_sale_payment",
+      "args": {
+        "p_sale_id": "S-1",
+        "p_amount": 30,
+        "p_tenant_id": "11111111-1111-4111-8111-111111111111",
+        "p_method": "UPI",
+        "p_date": "2026-12-05",
+        "p_op_id": "op-1"
+      }
+    }
+  ],
+  "then": {
+    "error": null,
+    "returns": [
+      {
+        "sale_id": "S-1",
+        "paid_amount": 70,
+        "outstanding": 30,
+        "status": "PARTIAL",
+        "method": "UPI",
+        "recorded": 30,
+        "payment_id": "CP-S-1-d49ddfd5ad"
+      },
+      {
+        "sale_id": "S-1",
+        "paid_amount": 70,
+        "outstanding": 30,
+        "status": "PARTIAL",
+        "recorded": 30,
+        "payment_id": "CP-S-1-d49ddfd5ad",
+        "duplicate": true
+      }
+    ],
+    "rows": {
+      "client_payments": {
+        "count": 1,
+        "rows": [
+          {
+            "match": {
+              "id": "CP-S-1-d49ddfd5ad"
+            },
+            "expect": {
+              "amount": 30,
+              "for_sale_id": "S-1",
+              "payment_method": "UPI",
+              "allocated_to": [
+                {
+                  "sale_id": "S-1",
+                  "amount": 30
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "sales": [
+        {
+          "match": {
+            "id": "S-1"
+          },
+          "expect": {
+            "paidAmount": 70,
+            "paymentStatus": "PARTIAL",
+            "receipt_paid": 30,
+            "lastPaymentDate": "2026-12-05"
+          }
+        },
+        {
+          "match": {
+            "id": "S-0"
+          },
+          "expect": {
+            "paidAmount": 0,
+            "receipt_paid": 0
+          }
+        }
+      ],
+      "account_transactions": {
+        "count": 1,
+        "rows": [
+          {
+            "match": {
+              "ref_id": "CP-S-1-d49ddfd5ad"
+            },
+            "expect": {
+              "ref_type": "PAYMENT",
+              "amount": 30,
+              "mode": "UPI",
+              "account_id": "ACC-CASH"
+            }
+          }
+        ]
+      },
+      "processed_ops": {
+        "count": 1
+      }
+    }
+  },
+  "derivation": "v_pinned (live CASH bill of a real client): take LEAST(30, 100-40)=30, id 'CP-S-1-'||md5(T:op-1)[1:10], for_sale_id S-1 so the replay fills S-1 first even though S-0 is older. No UPI account -> any non-LOAN default (ACC-CASH), mode UPI. Second call: processed_ops claim exists -> duplicate, reads that receipt."
+}

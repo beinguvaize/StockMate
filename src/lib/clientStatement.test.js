@@ -489,7 +489,7 @@ describe('buildClientStatement — returns credited to the account (20270102)', 
 });
 
 /**
- * 20270104: every collection is ONE client_payments receipt. The server raises
+ * 20270132: every collection is ONE client_payments receipt. The server raises
  * the paid amount of the bills it went to AND writes them into allocated_to.
  * The bills' own credit must leave that part out (the receipt row credits it),
  * whether or not the cash-book rows are loaded.
