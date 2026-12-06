@@ -13,6 +13,7 @@ import { readStore, sharedProbe } from '../lib/readStore';
 import { useFreshness, useReadOwner } from './useFreshness';
 import { holdGate, heldResult, clientPaymentSalesKeys } from '../lib/moneyGate';
 import { createResendKeys, sendSalePayment } from '../lib/resendKeys';
+import { withTimeLimit } from '../lib/writeOutcome';
 
 // The reads, the merge rules and the column lists live in lib/salesStore.js.
 //
@@ -161,13 +162,30 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
   // inventory, movement log), reverses the client's outstanding, and cancels the
   // linked invoice — then hides the sale. A bare soft-delete used to leave stock
   // missing and the invoice showing as a phantom bill.
+  //
+  // delete_sale (20270134) refuses a bill with a return, a GST invoice or
+  // an IRN, and a user without the Sales edit right, in plain words: the
+  // error is handed back as is. It needs the server (no offline queue): a
+  // bill's stock and money are reversed there and nowhere else. A stall reads
+  // as "could not confirm" (withTimeLimit), never as not deleted.
   const remove = async (id) => {
-    const { error } = await restRpc('delete_sale', {
-      p_id: id, p_tenant_id: tenantId, p_user_id: currentUser?.id || null,
-    });
-    // The read-back returns the row with deleted_at set, which removes it.
-    if (!error) await refreshRecords({ saleIds: [id], invoiceSaleIds: [id], clientIds: [clientOfSale(id)] });
-    return { error };
+    let res;
+    try {
+      res = await withTimeLimit(restRpc('delete_sale', {
+        p_id: id, p_tenant_id: tenantId, p_user_id: currentUser?.id || null,
+      }));
+    } catch (err) {
+      console.error('[sales] delete_sale failed:', err);
+      return { error: err };
+    }
+    const { error } = res || {};
+    if (error) { console.error('[sales] delete_sale refused:', error); return { error }; }
+    // The read-back returns the row with deleted_at set, which removes it; the
+    // client's other bills move too (their receipts are spread again).
+    const clientId = clientOfSale(id);
+    const ids = [...new Set([id, ...creditBillsOf(clientId)])];
+    refreshRecords({ saleIds: ids, invoiceSaleIds: ids, clientIds: [clientId] });
+    return { error: null, success: true };
   };
 
   const settlePayment = async (saleId, amount) => {
