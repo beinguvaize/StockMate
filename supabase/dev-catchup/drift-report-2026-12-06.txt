@@ -1,0 +1,140 @@
+DEV <-> PRODUCTION SCHEMA LEVELLING -- 6 Dec 2026
+dev  = tiywdsbaymrnqmlkxupj   production = lmviftlynuhopzmvaxeu (read-only, catalog only)
+No shop names or figures in this file.
+
+1. WHY THE GUARD PASSED WHILE THE PROJECTS DIFFERED
+   - schema_signature() v1 returned ~5,000 rows; PostgREST caps a response at 1,000,
+     so the check compared the first 1,000 sorted rows -- tables and columns only.
+     Every function, trigger and policy sat past the cut, on both sides.
+   - v1 also compared names, not rules: a function, policy or trigger with the same
+     name but a different body was "equal".
+   Fixed in scripts/check-schema-drift.sh (pages every row, refuses a short read or a
+   v1 list) and supabase/migrations/20270130_schema_signature_covers_rules.sql (v2:
+   body + volatility + SECURITY DEFINER + search_path + owner + grants for functions;
+   full definition for policies, triggers, indexes, constraints; reports its own size).
+
+2. APPLIED TO DEV (in order; exact text is in dev's supabase_migrations.schema_migrations)
+   20270130_schema_signature_covers_rules        guard v2 (same file production must get)
+   20270130_schema_signature_covers_rules_tab_key key/detail separator is a TAB
+   dev_catchup_01_prod_only_tables               7 snapshot tables (structure only, no data),
+                                                 billing_*, bug_reports/bug_report_notes, contact,
+                                                 job_applications: keys, checks, policies, triggers
+   dev_catchup_02_columns_and_triggers           attendance.updated_at, sales.amount_received/sold_at,
+                                                 vehicles."driverName", 11 employees columns + index,
+                                                 employee code / purchase bill id triggers,
+                                                 trg_set_updated_at on production's 86 tables
+   rls_calls_a_function_once_not_once_per_row    repo 20261008 content: (SELECT fn()) in every policy
+   dev_catchup_03_policies                       72 production policies dev lacked (additive)
+   20270120_device_bill_series                   DEV VARIANT, see 20270120_device_bill_series.dev.sql:
+                                                 guard adjusted (dev had the 14-arg process_sale and an
+                                                 EMPTY sales.bill_no from an unmerged branch); dev's
+                                                 14-arg process_sale dropped; process_sale now
+                                                 byte-identical to production's 18-arg one
+   20270121_entry_device_id                      as the file
+   20270122_cash_book_follows                    as the file
+   20270123_backup_key_escrow                    as the file
+   20270124_pass_backstop                        as the file
+   20270117_return_cost_taken_off_once           production's live bodies of process_sales_return
+                                                 (md5 prosrc 19a90d33c66bb0eb19215503b402ea51),
+                                                 reverse_sales_return, unvoid_sale, edit_sale (the file's
+                                                 own guard could not pass: dev lacked 20270114)
+   dev_catchup_04_prod_function_bodies_a         24 production function bodies + grants
+                                                 (is_tenant_member stays STABLE)
+   dev_catchup_05_function_grants                grants of 10 functions
+   dev_catchup_06_realtime_publication           8 production tables added to supabase_realtime
+   dev_catchup_07_prod_function_bodies_b         10 production function bodies + grants
+   -- second pass, same day (owner: "copy the rest", "clean the test database") --
+   dev_catchup_08/09/10_prod_function_bodies_c-e 21 of the 23 remaining production bodies
+                                                 (see dev_catchup_08_to_12.sql); 2 skipped
+   dev_catchup_11/12_function_acl_order(_b)      grants rebuilt in production's order (17 fns)
+   close_access_holes                            the Director's 20270131 file, byte for byte;
+                                                 its own $post$ checks passed
+   dev_cleanup_01_old_policies                   37 old-name policies dropped (twin verified)
+   dev_cleanup_02_realtime_members               audit_log, budgets, users out of supabase_realtime
+   dev_cleanup_03_sales_bill_no_trigger          sales.trg_sales_bill_no dropped (function kept)
+   Every drop is reversible: dev_cleanup_restore.sql holds the exact definitions.
+
+3. STILL DIFFERENT AFTER THIS RUN
+   a) Allowed for open PRs (scripts/schema-drift-allowlist.txt)
+      PR 219 invoice_share_* tables/functions/policies
+      PR 256 _client_balance, _fifo_replay_client_payments, _trg_*_recalc_outstanding,
+             audit_sale_ledger, gl_post_client_payments, settle_client_payment,
+             settle_sale_payment, client_payments.allocated_to/for_sale_id, sales.receipt_paid
+      PR 258 caller_may, delete_sale, void_sale, delete_purchase,
+             _trg_client_delete_needs_settled + its trigger on clients
+   b) Of the 23 bodies, 21 are now copied and equal production. Skipped:
+      gl_post_purchases (calls production's 5-arg purchase_paid_at_counter and the payable-gst
+      gl_post_purchase_row) and post_client_payment_to_ledger (calls ledger_account_provision,
+      which dev does not have). Both wait on the payable-gst / changed-signature decision.
+      settle_supplier_payment now calls dev's own apply_supplier_advances (payable-gst body).
+   c) Waiting for the Director -- branches with NO open PR whose objects sit on dev
+      and collide with production:
+      - payable-gst branch (20261205-13): process_purchase, edit_purchase, edit_purchase_bill,
+        settle_purchase_payment, reconcile_purchase_money, edit_supplier_payment (production
+        has different signatures from 20270108-12 -> overloads), post_purchase_to_ledger,
+        post_supplier_payment_to_ledger, gl_post_purchase_row, gl_post_supplier_payment_row,
+        apply_supplier_advances, seed_tenant_chart_of_accounts, purchase_* helpers,
+        triggers purchases/purchase_returns.trg_*_amount_owed
+      - invoice-compliance branch (20261127a-e): issue_invoice_number(3 args; production has
+        2), format_invoice_number, indian_fy_ist, ist_date_of, resolve_gst_registration_type,
+        claim/settle_payment_reminder, tg_invoices_issue_number,
+        sales.trg_sales_bill_no + tg_sales_bill_no + uq_sales_tenant_bill_no,
+        invoices.trg_invoices_a_number.
+        trg_sales_bill_no (wiped bill_no on every insert) is now DROPPED on dev; its function
+        tg_sales_bill_no() is kept as an invoice-compliance object. trg_invoices_a_number stays.
+      - till branch (20261220-26): till_* tables/functions, receive_till_sales,
+        shop_backup_excluded (dev body lists till tables)
+      - functions with a changed signature on production, dev still on the old one (adding
+        production's would create a second overload; dropping dev's needs a yes):
+        adjust_inventory_atomic, get_account_balances, get_supplier_owed,
+        get_my_tenant_context, sales_period_summary, apply_subscription_event,
+        ledger_account_provision, purchase_paid_at_counter
+      - post_sale_to_ledger: dev body differs and is not in any open PR file
+   d) Policies
+      - 8 same-name policies whose rule differs (left alone, not approved):
+        client_payments.tenant_delete/tenant_select, users.tenant_select,
+        tenant_invitations.tenant_admin_all, routes.tenant_insert/update,
+        vehicles.tenant_insert/update. (client_payments.tenant_insert and
+        supplier_payments.tenant_delete now match: close_access_holes replaced both.)
+      - 45 dev-only policies: 37 dropped (dev_cleanup_01); 8 kept, no twin:
+        invoice_share_events/links selects (PR 219), till_overrides/shifts/stock_shortfalls/
+        tills selects (till branch), purchase_returns.tenant_delete_purchase_returns and
+        tenant_update_purchase_returns (production allows only INSERT/SELECT there).
+      - Catalog check after the drops: every RLS table production has carries the same
+        SELECT/INSERT/UPDATE/DELETE coverage on dev; only purchase_returns is wider on dev.
+   e) Column TYPE differences, about 30 accounting tables: dev has text where production has
+      uuid/date (and the reverse in places). Not converted. Needs a per-column check that
+      every value casts cleanly, then a yes.
+   f) Realtime publication: now identical to production (9 tables).
+   g) Triggers: every production trigger matches on dev. Dev-only: orders.trg_orders_updated_at,
+      invoices.trg_invoices_a_number, purchases.trg_purchases_amount_owed,
+      purchase_returns.trg_purchase_returns_amount_owed (branches, c above),
+      clients.trg_clients_delete_needs_settled (PR 258, allowed).
+   h) Extensions: hypopg and index_advisor are on production only.
+
+4. PRODUCTION FAULTS SEEN
+   The six access holes (client_payments.tenant_insert, supplier_payments.tenant_delete,
+   dispatch_sale, enqueue_irn_request, snapshot tables, schema_signature/audit_function_overloads)
+   were closed on production by the Director (close_access_holes) and the same file is on dev.
+   Still open on BOTH, same grants: complete_appointment, convert_sale_to_invoice,
+   gl_post_purchases, post_client_payment_to_ledger and sync_sales_return_items_from_blob
+   are SECURITY DEFINER and executable by anon (the last three are trigger functions and
+   cannot be called directly; the first two take a user id / sale id from the caller).
+
+5. PRODUCTION SQL -- 20270130_schema_signature_covers_rules is now on production
+   (prosrc md5 f7920908a5e7b9e1c9a7eec5b70ccdf3, equal to dev).
+
+6. GUARD DIFF AFTER THIS RUN (schema_signature v2 on both, compared entry by entry, 6 Dec)
+   kind          dev-only  prod-only
+   col              442       212    (116 dev-only are in dev-only tables; the rest are the
+                                      text vs uuid/date columns and branch columns)
+   idx               85       151    (renamed / branch indexes; index text follows column types)
+   con               71        78    (same cause)
+   fn                77        35    (branches, PR 256/258, 8 changed signatures, 2 skipped)
+   rel               13         1
+   pol               16         8
+   trg                5         0
+   ext                0         2
+   pub/type/view      0         0
+   total lines before the allow-list: 1,196. Exit would be 1 (drift). The allow-list covers
+   only PR 219/256/258 objects; the rest needs the branch and column-type decisions.

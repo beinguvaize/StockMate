@@ -423,6 +423,12 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
 
     recordClientPayment: async (clientId, amount, date, notes, invoiceIds, paymentMethod = 'CASH') => {
       if (paymentGate.held) return heldResult(paymentGate);
+      // Bills ticked on Collect payment (20270132, p_bills): the server puts
+      // the receipt on them first, in this order. Sent only when there are
+      // some, so an untargeted call stays the 8-parameter call every server
+      // and every installed app knows.
+      const ticked = (invoiceIds || []).map(String).filter(Boolean);
+      const billsParam = ticked.length ? { p_bills: ticked } : {};
       // Desktop offline-first: queue the server-side settle RPC. It runs at
       // sync time AFTER any queued sale RPCs (outbox is FIFO), so allocation
       // sees the sale that may have just been made offline. The old JS
@@ -438,6 +444,7 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
             p_id: payId, p_tenant_id: tenantId, p_client_id: clientId,
             p_amount: Number(amount), p_date: date, p_method: paymentMethod,
             p_notes: notes || null, p_recorded_by: currentUser?.id || null,
+            ...billsParam,
           },
         }, 'recordClientPayment');
         if (q.stop) return q.stop;
@@ -460,122 +467,27 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
       try {
         setLoading(true);
 
-        // 1. Allocate payment across selected invoices (or FIFO across all
-        //    unpaid/partial credit sales when no invoices are selected).
-        //    Always update the linked sale so outstanding stays accurate.
-        if (invoiceIds && invoiceIds.length > 0) {
-          // Selection may mix real invoices and SALE:-prefixed synthetic rows
-          // (part-paid cash sales without an invoice, listed alongside).
-          const realInvoiceIds = invoiceIds.filter(x => !String(x).startsWith('SALE:'));
-          const saleOnlyIds    = invoiceIds.filter(x => String(x).startsWith('SALE:')).map(x => String(x).slice(5));
-          let remaining = amount;
-
-          if (realInvoiceIds.length > 0) {
-            const { data: invRows } = await supabase
-              .from('invoices')
-              .select('id, grand_total, paid_amount, sale_id')
-              // Money must never be allocated against a deleted document.
-              .is('deleted_at', null)
-              .in('id', realInvoiceIds)
-              .eq('tenant_id', tenantId);
-
-            for (const inv of (invRows || [])) {
-              const alreadyPaid = Number(inv.paid_amount) || 0;
-              const owed = Number(inv.grand_total) - alreadyPaid;
-              const allocating = Math.min(remaining, owed);
-              const newPaid = alreadyPaid + allocating;
-              const newStatus = newPaid >= Number(inv.grand_total) ? 'PAID' : 'PARTIAL';
-              await restUpdate('invoices', { payment_status: newStatus, paid_amount: newPaid }, { id: inv.id, tenant_id: tenantId });
-
-              // Mirror onto the linked SALE — that's what the outstanding
-              // trigger (_trg_sales_recalc_outstanding) reads. Matching by the
-              // invoice id never worked (sale ids differ), so the balance never
-              // recomputed and drifted. Use sale_id + the cumulative paid.
-              if (inv.sale_id) {
-                await restUpdate('sales',
-                  { paymentStatus: newStatus, paidAmount: newPaid },
-                  { id: inv.sale_id, tenant_id: tenantId });
-              }
-              remaining -= allocating;
-              if (remaining <= 0) break;
-            }
-          }
-
-          // Selected cash sales (no invoice) — allocate the rest directly on
-          // the sale rows; the outstanding trigger recomputes from these and
-          // the sale-ledger trigger reposts Cash & Bank for the new paid
-          // amount. This portion must stay OUT of the client_payments audit
-          // row below: the FIFO replay trigger re-allocates the whole
-          // client_payments pool across CREDIT sales, so including it would
-          // hand the same money to credit sales again (double-count), and
-          // the payment-ledger trigger would double-post Cash & Bank.
-          let saleAllocated = 0;
-          if (saleOnlyIds.length > 0 && remaining > 0) {
-            const { data: saleRows } = await supabase
-              .from('sales')
-              .select('id, "totalAmount", "paidAmount"')
-              // Same: a voided sale owes nothing and must not absorb a receipt.
-              .is('deleted_at', null)
-              .in('id', saleOnlyIds)
-              .eq('tenant_id', tenantId);
-
-            for (const sale of (saleRows || [])) {
-              const alreadyPaid = Number(sale.paidAmount) || 0;
-              const owed = Number(sale.totalAmount) - alreadyPaid;
-              if (owed <= 0) continue;
-              const allocating = Math.min(remaining, owed);
-              const newPaid = alreadyPaid + allocating;
-              const newStatus = newPaid >= Number(sale.totalAmount) ? 'PAID' : 'PARTIAL';
-              await restUpdate('sales',
-                { paymentStatus: newStatus, paidAmount: newPaid, lastPaymentDate: date },
-                { id: sale.id, tenant_id: tenantId });
-              saleAllocated += allocating;
-              remaining -= allocating;
-              if (remaining <= 0) break;
-            }
-          }
-
-          // 2. Audit record — credit/invoice portion only (see note above).
-          const auditAmount = Math.max(0, Number(amount) - saleAllocated);
-          if (auditAmount > 0) {
-            const { error: payErr } = await restInsert('client_payments', {
-              id:             generateUUID(),
-              tenant_id:      tenantId,
-              client_id:      clientId,
-              amount:         auditAmount,
-              date,
-              payment_method: paymentMethod,
-              notes:          notes || null,
-              recorded_by:    currentUser?.id || null,
-            });
-            if (payErr) console.warn('Payment audit insert failed:', payErr);
-          }
-
-          await fetchPeopleData();
-          return { success: true };
-        } else {
-          // No invoices selected — allocation now lives server-side in the
-          // settle_client_payment RPC (FIFO across ALL unpaid/partial sales,
-          // credit AND part-paid cash/UPI, oldest first). One implementation
-          // for web, desktop outbox and mobile. The RPC also inserts the
-          // client_payments audit row, so return directly from this branch.
-          const { error: rpcErr } = await restRpc('settle_client_payment', {
-            p_id: generateUUID(),
-            p_tenant_id: tenantId,
-            p_client_id: clientId,
-            p_amount: Number(amount),
-            p_date: date,
-            p_method: paymentMethod,
-            p_notes: notes || null,
-            p_recorded_by: currentUser?.id || null,
-          });
-          if (rpcErr) throw new Error(rpcErr.message || 'Settlement failed');
-          await fetchPeopleData();
-          return { success: true };
-        }
-
-        // (Both branches above return; clients.outstanding_balance is always
-        // recomputed by DB triggers — never written directly here.)
+        // One server call for every collection (20270132): settle_client_payment
+        // writes ONE receipt for the whole amount and the server spreads it
+        // over the client's open bills, oldest first (what is left is an
+        // advance). The browser writes no bill, invoice or receipt row.
+        // Ticked bills go to the server as p_bills; the browser no longer
+        // writes a bill's or an invoice's paid amount itself.
+        const { error: rpcErr } = await restRpc('settle_client_payment', {
+          p_id: generateUUID(),
+          p_tenant_id: tenantId,
+          p_client_id: clientId,
+          p_amount: Number(amount),
+          p_date: date,
+          p_method: paymentMethod,
+          p_notes: notes || null,
+          p_recorded_by: currentUser?.id || null,
+          ...billsParam,
+        });
+        if (rpcErr) throw new Error(rpcErr.message || 'Settlement failed');
+        await fetchPeopleData();
+        // clients.outstanding_balance is recomputed by DB triggers, never here.
+        return { success: true };
       } catch (err) {
         console.error('recordClientPayment Error:', err);
         return { success: false, error: err.message };
@@ -587,9 +499,8 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
     // Soft-delete a client payment and recompute all credit sales FIFO so
     // outstanding stays accurate after the reversal.
     // Edits the receipt in place and replays the client's allocations. NOT
-    // reverse-and-re-settle: settle_client_payment only writes a receipt row
-    // for the part not absorbed by a cash sale, so re-settling could apply the
-    // money and leave no record of the receipt.
+    // reverse-and-re-settle: the receipt keeps its id, and the server re-spreads
+    // every receipt over the client's bills, oldest first.
     editClientPayment: async (paymentId, { amount, method, date, notes } = {}) => {
       if (paymentGate.held) return heldResult(paymentGate);
       // 15 s limit, as the client form: past it the edit is "could not

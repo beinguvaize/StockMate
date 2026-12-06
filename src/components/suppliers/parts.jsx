@@ -81,13 +81,17 @@ export const Msg = ({ tone = 'bad', children }) => (
  * phone does for deletes. `onConfirm` may return a string (or { message,
  * tone }) to stay open and say why; anything else closes it.
  */
-export function HoldConfirmDialog({ open, onClose, title, text, children, holdLabel, outline = false, onConfirm }) {
+/**
+ * `held` (lib/moneyGate holdGate result): while the figures on screen are a
+ * saved copy the hold button is greyed and the reason is said under it.
+ */
+export function HoldConfirmDialog({ open, onClose, title, text, children, holdLabel, outline = false, onConfirm, held = null }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
   useEffect(() => { if (open) { setBusy(false); setMsg(null); } }, [open]);
 
   const go = async () => {
-    if (busy) return;
+    if (busy || held?.held) return;
     setBusy(true);
     setMsg(null);
     try {
@@ -117,13 +121,15 @@ export function HoldConfirmDialog({ open, onClose, title, text, children, holdLa
         {msg && <Msg tone={msg.tone}>{msg.text}</Msg>}
         <div className="mt-5 flex gap-2">
           <Button variant="secondary" onClick={onClose} disabled={busy} className="shrink-0 px-[18px]">Cancel</Button>
-          <HoldButton onConfirm={go} disabled={busy} title={holdLabel}
+          <HoldButton onConfirm={go} disabled={busy || !!held?.held} title={held?.held ? held.reason : holdLabel}
             className={cn('m-press inline-flex h-10 flex-1 items-center justify-center rounded-pill px-[18px] font-tight text-[13.5px] font-semibold tabular-nums disabled:opacity-50',
               outline ? 'bg-surface text-bad-text shadow-[inset_0_0_0_1.5px_#F5C2C2]' : 'bg-bad text-white')}>
             {busy ? 'Deleting…' : holdLabel}
           </HoldButton>
         </div>
-        <p className="mt-2 text-center text-[11.5px] text-mute">Press and hold to confirm</p>
+        {held?.held
+          ? <p className="mt-2 text-[12.5px] leading-snug text-body" data-testid="hold-confirm-held">{held.reason}</p>
+          : <p className="mt-2 text-center text-[11.5px] text-mute">Press and hold to confirm</p>}
       </div>
     </Dialog>
   );

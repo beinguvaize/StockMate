@@ -278,18 +278,20 @@ BEGIN
   PERFORM pg_temp.sell(k || 'H1', cH, 100, 'CASH', 40, '2026-11-01');
   PERFORM pg_temp.bill(k || 'H1', 40, 'PARTIAL');
   PERFORM pg_temp.eq('h sale cash', (SELECT sum(amount) FROM public.account_transactions WHERE ref_type = 'SALE' AND ref_id = k || 'H1'), 40);
+  -- Since 20270132 (collections are receipts) Record payment on a cash bill
+  -- of a client is a receipt pinned to that bill, not a second sale cash row.
   r := public.settle_sale_payment(k || 'H1', 60, t, 'CASH', DATE '2026-11-03');
-  PERFORM pg_temp.eqt('h return', format('%s %s %s', r->>'paid_amount', r->>'status', r ? 'recorded'), '100.00 PAID f');
+  PERFORM pg_temp.eqt('h return', format('%s %s %s', r->>'paid_amount', r->>'status', r->>'recorded'), '100.00 PAID 60.00');
   PERFORM pg_temp.bill(k || 'H1', 100, 'PAID');
   SELECT sum(amount), count(*) INTO v, n FROM public.account_transactions WHERE ref_type = 'SALE' AND ref_id = k || 'H1';
-  PERFORM pg_temp.eq('h sale cash total', v, 100);
-  PERFORM pg_temp.eq('h sale cash rows', n, 2);
-  PERFORM pg_temp.eq('h no payment rows', (SELECT count(*) FROM public.client_payments WHERE client_id = cH), 0);
+  PERFORM pg_temp.eq('h sale cash total', v, 40);
+  PERFORM pg_temp.eq('h sale cash rows', n, 1);
+  PERFORM pg_temp.eq('h one payment row', (SELECT count(*) FROM public.client_payments WHERE client_id = cH), 1);
   PERFORM pg_temp.eq('h owes', (SELECT outstanding_balance FROM public.clients WHERE id = cH), 0);
   PERFORM pg_temp.sell(k || 'W1', NULL, 100, 'CREDIT', 20, '2026-11-01');
   PERFORM pg_temp.bill(k || 'W1', 20, 'PARTIAL');
   PERFORM pg_temp.eq('h walk-in no payment row', (SELECT count(*) FROM public.client_payments WHERE id = 'CP-' || k || 'W1'), 0);
-  ok := ok || 'h: cash 100 part paid 40 (cash row 40) + settle 60 -> PAID, 2 cash rows 100, no payment rows; walk-in credit 100 paid 20 stays 20 PARTIAL'::text;
+  ok := ok || 'h: cash 100 part paid 40 (cash row 40) + settle 60 -> PAID by a 60 receipt (sale cash row 40 only); walk-in credit 100 paid 20 stays 20 PARTIAL'::text;
 
   -- i. credit limit (500) sees what each bill adds
   PERFORM pg_temp.sell(k || 'I1', cI, 600, 'CREDIT', 150, '2026-11-01');

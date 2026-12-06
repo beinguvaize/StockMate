@@ -32,6 +32,38 @@ export const METHOD_LABEL = {
   BANK: 'Bank Transfer', CHEQUE: 'Cheque',
 };
 
+/**
+ * The bills a receipt's money is on, as the server wrote them
+ * (client_payments.allocated_to, [{sale_id, amount}]). [] for a receipt
+ * recorded before every collection became a receipt (allocated_to null), or
+ * one the server has not spread yet.
+ */
+export function allocationsOf(payment) {
+  let raw = payment?.allocated_to;
+  if (typeof raw === 'string') { try { raw = JSON.parse(raw); } catch { raw = null; } }
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((a) => ({ saleId: String(a?.sale_id ?? ''), amount: num(a?.amount) }))
+    .filter((a) => a.saleId && a.amount > 0);
+}
+
+const amountText = (n) => `₹${Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+
+/**
+ * " — Sale #12 ₹100 · Invoice #7 ₹50 · advance ₹20": where a receipt's money
+ * went, for its statement row. '' for a receipt with no recorded spread.
+ * `billName(saleId)` names a bill.
+ */
+export function receiptSpreadText(payment, billName) {
+  if (payment?.allocated_to == null) return '';
+  const bills = allocationsOf(payment);
+  const onBills = bills.reduce((s, a) => s + a.amount, 0);
+  const left = Math.round((num(payment?.amount) - onBills) * 100) / 100;
+  const parts = bills.map((a) => `${billName(a.saleId)} ${amountText(a.amount)}`);
+  if (left > 0) parts.push(`advance ${amountText(left)}`);
+  return parts.length ? ` — ${parts.join(' · ')}` : '';
+}
+
 /** Items arrive as a JSONB array or as a string of one. */
 export function parseItems(v) {
   if (Array.isArray(v)) return v;
@@ -95,8 +127,10 @@ export function buildClientStatement({
         created_at: e.created_at || createdAt,
         // A later collection is a different event from money taken at the till,
         // and saying so is the point of dating it separately.
+        // A collection recorded before every collection became a receipt
+        // (20270132) lives on the bill itself, so it has no menu: say so.
         description: String(e.note || '').startsWith('Collection')
-          ? `${label} — collected later`
+          ? `${label} — collected later (saved on the bill)`
           : label,
         debit: 0,
         credit: num(e.amount),
@@ -104,11 +138,27 @@ export function buildClientStatement({
       }));
   };
 
+  /**
+   * Money a receipt put on a bill (20270132: every collection is one
+   * client_payments row; the server writes the bills it went to into
+   * allocated_to). That part of a bill's paidAmount is credited by the
+   * receipt's own row, so a bill's own credit below must leave it out or the
+   * same money is counted twice. Receipts recorded before then carry no
+   * allocated_to and add nothing here.
+   */
+  const receiptPaidBySale = new Map();
+  for (const p of paymentHistory || []) {
+    for (const a of allocationsOf(p)) {
+      receiptPaidBySale.set(a.saleId, (receiptPaidBySale.get(a.saleId) || 0) + a.amount);
+    }
+  }
+  const ownPaid = (saleId, paid) => Math.max(0, paid - (receiptPaidBySale.get(String(saleId)) || 0));
+
   const saleMethodMap = {};
   const salePaidMap = {};
   (sales || []).forEach((s) => {
     saleMethodMap[s.id] = String(s.paymentMethod || '').toUpperCase();
-    salePaidMap[s.id] = num(s.paidAmount);
+    salePaidMap[s.id] = ownPaid(s.id, num(s.paidAmount));
   });
 
   // A sale covered by an invoice is billed by that invoice. Counting both
@@ -168,7 +218,8 @@ export function buildClientStatement({
       const saleMethod = saleMethodMap[inv.sale_id] || '';
       // Fall back to the sale's own paidAmount: a POS-settled invoice carries 0
       // while the sale it came from holds the money.
-      const orphanPaid = num(inv.paid_amount) || salePaidMap[inv.sale_id] || 0;
+      const orphanPaid = (num(inv.paid_amount) ? ownPaid(inv.sale_id, num(inv.paid_amount)) : 0)
+        || salePaidMap[inv.sale_id] || 0;
 
       // ...and when the sale is not loaded at all, fall back to what the
       // INVOICE says about itself.
@@ -237,7 +288,7 @@ export function buildClientStatement({
     .filter((s) => !s.deleted_at)
     .forEach((s) => {
       const saleDate = s.date || s.created_at?.slice(0, 10);
-      const paid = num(s.paidAmount);
+      const paid = ownPaid(s.id, num(s.paidAmount));
       rows.push({
         id: `${s.id}-cash-debit`,
         date: saleDate,
@@ -285,14 +336,27 @@ export function buildClientStatement({
     }));
 
   // ── Receipts against the account ──────────────────────────────────────────
+  // A receipt says which bills its money went to (and what is left as an
+  // advance) when the server recorded that; older receipts read as before.
+  const invoiceNoBySale = new Map(
+    (invoices || [])
+      .filter((inv) => inv.sale_id && inv.deleted_at == null)
+      .map((inv) => [String(inv.sale_id), String(inv.invoice_number || '').replace(/^#+/, '')]),
+  );
+  const billName = (saleId) => {
+    const n = invoiceNoBySale.get(String(saleId));
+    return n ? `Invoice #${n}` : `Sale #${String(saleId).split('-').pop()}`;
+  };
   (paymentHistory || []).forEach((p) => rows.push({
     id: p.id,
     date: p.date,
     created_at: p.created_at,
-    description: `Payment (${METHOD_LABEL[p.payment_method] || p.payment_method})${p.notes ? ' — ' + p.notes : ''}`,
+    description: `Payment (${METHOD_LABEL[p.payment_method] || p.payment_method})`
+      + `${receiptSpreadText(p, billName)}${p.notes ? ' — ' + p.notes : ''}`,
     debit: 0,
     credit: num(p.amount),
     type: 'PAYMENT',
+    bills: allocationsOf(p),
   }));
 
   rows.sort((a, b) => {
