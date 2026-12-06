@@ -103,8 +103,12 @@ void=0
 if [ -f "$ALLOWLIST" ]; then
   while IFS= read -r line || [ -n "$line" ]; do
     line="${line%%#*}"
+    # Split on whitespace only: -f keeps a glob like "rel:invoice_share_*" from
+    # being expanded against files in the working directory.
+    set -f
     # shellcheck disable=SC2086
     set -- $line
+    set +f
     [ $# -eq 0 ] && continue
     if [ $# -lt 3 ]; then
       echo "::error::allow-list line needs <key-glob> PR-<n> <migration>: '$line'" >&2

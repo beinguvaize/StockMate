@@ -65,6 +65,13 @@ rm "$T/mig/20261127_invoice_share_links.sql"
 sig "$T/e" "col:sales.id${TAB}text not-null" "fn:f(p_a text, p_b int)${TAB}body=aaa meta=m" "fn:other(p_id text)${TAB}body=x meta=y"
 run "an allow-list entry does not cover other objects" 1 "fn:other" "${base[@]}" DEV_SIGNATURE_FILE="$T/e" PROD_SIGNATURE_FILE="$T/b"
 
+# A glob in the allow-list is matched against keys, never expanded against files.
+echo "fn:share_link*  PR-219  20261127_invoice_share_links.sql" > "$T/allow"
+touch "$T/fn:share_link_decoy"
+pushd "$T" >/dev/null
+run "an allow-list glob is not expanded against files" 0 "1 allowed" "${base[@]}" DEV_SIGNATURE_FILE="$T/d" PROD_SIGNATURE_FILE="$T/b"
+popd >/dev/null
+
 echo "fn:share_link(*  219  x.sql" > "$T/allow"
 run "a malformed allow-list owner is an error" 2 "PR-<number>" "${base[@]}" DEV_SIGNATURE_FILE="$T/d" PROD_SIGNATURE_FILE="$T/b"
 
