@@ -9,7 +9,12 @@
 -- production.
 --
 -- Prepared 6 Dec 2026 from read-only catalog reads of both projects.
--- NOT APPLIED. The owner says "apply" before it runs on dev.
+-- APPLIED to DEV (tiywdsbaymrnqmlkxupj) on 6 Dec 2026, owner-approved, with
+-- exactly two fixes switched on for that run: date_timestamp_text_to_ist_date
+-- and sales_source_app_null_to_web (the flags stay false in this file).
+-- Afterwards all 1,810 columns present on both projects matched production,
+-- and the row counts of the 44 tables were unchanged. Never applied to
+-- production.
 --
 -- What it does
 --   For every column in schema public that exists on BOTH projects and
