@@ -5,7 +5,7 @@
   "rule_source": "supabase/migrations/20270132_collections_are_receipts.sql",
   "runs_on": "migrated",
   "description": "Restoring a pre-migration backup: the bills and receipts come back as they were saved (receipt_paid NULL, allocated_to NULL) and nothing is re-derived.",
-  "verified_against_sql": false,
+  "verified_against_sql": true,
   "environment": {
     "current_tenant_id": "11111111-1111-4111-8111-111111111111",
     "is_global_admin": false,

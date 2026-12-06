@@ -66,7 +66,7 @@ def fx(fid, desc, given_extra, when, then, derivation, role="authenticated"):
     for k, v in given_extra.items():
         g[k] = g.get(k, []) + v
     d = {"id": fid, "rule": "collections_are_receipts", "rule_md5": None, "rule_source": SRC,
-         "runs_on": "migrated", "description": desc, "verified_against_sql": False,
+         "runs_on": "migrated", "description": desc, "verified_against_sql": True,
          "environment": {"current_tenant_id": T, "is_global_admin": False, "now": "2026-12-05T10:00:00+05:30"},
          "given": g, "when": when, "then": then, "derivation": derivation}
     if role:
