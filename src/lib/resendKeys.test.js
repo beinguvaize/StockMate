@@ -47,3 +47,22 @@ describe('sendSalePayment', () => {
     expect(calls[2][1].p_op_id).toBe('op-2');
   });
 });
+
+describe('stockAdjustKey', () => {
+  it('is the same for the same adjustment and differs when anything changes', async () => {
+    const { stockAdjustKey, createResendKeys } = await import('./resendKeys');
+    const a = { productId: 'P1', locationId: 'L1', delta: 5, reason: 'count', unitCost: 10 };
+    expect(stockAdjustKey(a)).toBe(stockAdjustKey({ ...a }));
+    expect(stockAdjustKey(a)).not.toBe(stockAdjustKey({ ...a, delta: 6 }));
+    expect(stockAdjustKey(a)).not.toBe(stockAdjustKey({ ...a, locationId: 'L2' }));
+    expect(stockAdjustKey(a)).not.toBe(stockAdjustKey({ ...a, reason: 'damage' }));
+
+    // A failed try keeps its id for the next press; a confirmed one retires it.
+    let n = 0;
+    const keys = createResendKeys(() => `id-${++n}`);
+    const first = keys.take(stockAdjustKey(a));
+    expect(keys.take(stockAdjustKey(a))).toBe(first);
+    keys.done(stockAdjustKey(a));
+    expect(keys.take(stockAdjustKey(a))).not.toBe(first);
+  });
+});

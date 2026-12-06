@@ -30,6 +30,15 @@ export function createResendKeys(makeId = generateUUID) {
   };
 }
 
+/**
+ * The key for "this stock adjustment": same product, place, amount, reason and
+ * cost is the same adjustment while it is unconfirmed. After a confirmed
+ * success the key is retired, so making the same adjustment again later is a
+ * new one.
+ */
+export const stockAdjustKey = ({ productId, locationId, delta, reason, unitCost }) =>
+  [productId, locationId ?? '', Number(delta), reason ?? '', unitCost ?? ''].join('|');
+
 /** The key for "record this amount on this bill". */
 export const salePaymentKey = (saleId, amount) => `${saleId}|${Number(amount)}`;
 
