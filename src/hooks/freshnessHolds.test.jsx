@@ -24,6 +24,7 @@ vi.mock('./useFreshness', () => ({
 // A server per shop; each shop's product read can be held open.
 const pendingFor = {};
 const sent = [];
+const sentParams = [];
 const rowsFor = (t) => [{ id: `${t}-p1`, tenant_id: t, name: `${t} item`, stock: '1' }];
 const chain = () => {
   const f = {};
@@ -47,7 +48,7 @@ vi.mock('../lib/supabase', () => ({
     channel: () => ({ on() { return this; }, subscribe() { return this; } }),
     removeChannel: () => {},
   },
-  restRpc: async (fn) => { sent.push(fn); return { data: null, error: null }; },
+  restRpc: async (fn, params) => { sent.push(fn); sentParams.push([fn, params]); return { data: null, error: null }; },
   restInsert: async () => ({ error: null }),
   restUpdate: async () => ({ error: null }),
 }));
@@ -69,7 +70,7 @@ beforeAll(async () => {
   root = createRoot(dom.container);
 });
 afterAll(() => { try { act(() => root.unmount()); } catch (_) { /* gone */ } dom.cleanup(); });
-beforeEach(() => { sent.length = 0; for (const k of Object.keys(pendingFor)) delete pendingFor[k]; });
+beforeEach(() => { sent.length = 0; sentParams.length = 0; for (const k of Object.keys(pendingFor)) delete pendingFor[k]; });
 
 const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 10)); });
 const SAVED = { savedCopy: true, updating: true, error: null, savedAt: Date.UTC(2026, 10, 30, 4, 42), freshIds: [], retry: () => {} };
@@ -95,6 +96,12 @@ describe('held while the figures are a saved copy', () => {
     expect(out.inv.stockHold.held).toBe(false);
     await act(async () => { await out.inv.adjustStock('p1', -2, 'count', null); });
     expect(sent).toContain('adjust_inventory_atomic');
+    // Each adjustment carries its own op id, so the server can drop a resend (20270105).
+    await act(async () => { await out.inv.adjustStock('p1', -2, 'count', null); });
+    const ids = sentParams.filter(([fn]) => fn === 'adjust_inventory_atomic').map(([, p]) => p.p_op_id);
+    expect(ids).toHaveLength(2);
+    ids.forEach((id) => expect(id).toMatch(/^[0-9a-f-]{36}$/));
+    expect(ids[0]).not.toBe(ids[1]);
     await act(async () => { root.render(null); });
   });
 

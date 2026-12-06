@@ -12,6 +12,7 @@ import { createSalesStore } from '../lib/salesStore';
 import { readStore, sharedProbe } from '../lib/readStore';
 import { useFreshness, useReadOwner } from './useFreshness';
 import { holdGate, heldResult, clientPaymentSalesKeys } from '../lib/moneyGate';
+import { createResendKeys, sendSalePayment } from '../lib/resendKeys';
 
 // The reads, the merge rules and the column lists live in lib/salesStore.js.
 //
@@ -59,6 +60,10 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
   // Client Account page holds Edit / Delete / Record payment on these only.
   const paymentFreshness = useFreshness(tenantId, clientPaymentSalesKeys(salesKey));
   const moneyGate = holdGate(freshness);
+  // Payment op ids that outlive a failed try (lib/resendKeys), per hook instance.
+  const settleKeysRef = useRef(null);
+  if (!settleKeysRef.current) settleKeysRef.current = createResendKeys();
+  const settleKeys = settleKeysRef.current;
   const tabId = useRef(Math.random().toString(36).slice(2, 8));
 
   useEffect(() => {
@@ -167,12 +172,10 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
 
   const settlePayment = async (saleId, amount) => {
     if (moneyGate.held) return heldResult(moneyGate);
-     // ... logic to update paidAmount and status
-     const { error } = await restRpc('settle_sale_payment', {
-        p_sale_id: saleId,
-        p_amount: amount,
-        p_tenant_id: tenantId
-     });
+     // One op id per payment (lib/resendKeys): pressing Pay again for the
+     // same amount after an error resends the same id, and the server records
+     // it once even if the first try had landed.
+     const { error } = await sendSalePayment(restRpc, settleKeys, { saleId, amount, tenantId });
      if (!error) {
        const clientId = clientOfSale(saleId);
        const ids = [...new Set([saleId, ...creditBillsOf(clientId)])];

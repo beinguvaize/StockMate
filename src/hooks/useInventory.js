@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase, restInsert, restUpdate, restRpc } from '../lib/supabase';
 import useRefetchOnFocus from './useRefetchOnFocus';
 import { fetchWithCache, readCacheThenRevalidate, queueFirst, queueAfterTransportFailure, upsertCachedRow, upsertCachedRows, isOfflineError, isElectron } from '../lib/offline/hookAdapter';
-import { generateRef } from '../lib/utils';
+import { generateRef, generateUUID } from '../lib/utils';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { realtimeEnabled } from '../lib/realtime';
 import { isMissingRpc, singleAddSplit } from '../lib/bulkRows';
@@ -310,6 +310,9 @@ export const useInventory = (tenantId) => {
       // Manual stock-add with a known price → creates a real cost batch
       // (ignored on reductions / when left blank).
       p_unit_cost:   delta > 0 && Number.isFinite(cost) && cost > 0 ? cost : null,
+      // One id per adjustment, carried by the queued copy too, so a retry or
+      // an outbox replay of this payload is applied once (20270105).
+      p_op_id:       generateUUID(),
     };
     // Desktop offline-first: queue the RPC + optimistic stock bump.
     if (isElectron()) {
