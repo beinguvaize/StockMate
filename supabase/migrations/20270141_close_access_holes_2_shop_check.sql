@@ -153,9 +153,15 @@ DECLARE v_bad text;
 BEGIN
   -- no shop check of the old shape (or the IS DISTINCT FROM shape) left in
   -- the functions this file owns; only on a full (production-shaped) schema
-  SELECT string_agg(p.proname, ', ') INTO v_bad FROM pg_proc p
-   WHERE p.pronamespace = 'public'::regnamespace
-     AND (p.prosrc ~ '(<>|!=)\s*(public\.)?current_tenant_id\(\)'
+  -- (a comparison already wrapped in COALESCE(..., false) is the fixed shape:
+  -- it is taken out before looking, or NOT (... COALESCE(x = ...) ...) would
+  -- be reported as if it were still open)
+  SELECT string_agg(p.proname, ', ') INTO v_bad
+    FROM (SELECT proname, regexp_replace(prosrc,
+                   'COALESCE\(([a-z_]+\.)?[a-z_]*tenant_id = (public\.)?current_tenant_id\(\), false\)',
+                   'SHOP_OK', 'g') AS prosrc
+            FROM pg_proc WHERE pronamespace = 'public'::regnamespace) p
+   WHERE (p.prosrc ~ '(<>|!=)\s*(public\.)?current_tenant_id\(\)'
           OR p.prosrc ~ 'NOT\s*\([^\n]*[a-z_]tenant_id = (public\.)?current_tenant_id\(\)'
           OR (p.prosrc ~ 'IS DISTINCT FROM\s*(public\.)?current_tenant_id\(\)'
               -- reported for a later fix, outside this file's scope
