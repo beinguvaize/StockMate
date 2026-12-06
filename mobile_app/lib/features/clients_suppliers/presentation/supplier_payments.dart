@@ -16,6 +16,7 @@
 // Purchases have their own menu and delete sheet: purchase_actions.dart.
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/feature_gate.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
@@ -209,6 +210,9 @@ class _SupplierPaymentsSectionState
       context: context,
       builder: (_) => SupplierPaymentEditorSheet(
           payment: p,
+          group: supplierPaymentGroup(p, all),
+          supplierName: widget.supplierName,
+          owedNow: widget.owedNow,
           onDelete: (ctx) => confirmDeleteSupplierPayment(ctx, p, all,
               supplierName: widget.supplierName, owedNow: widget.owedNow)),
     );
@@ -527,11 +531,9 @@ class _DeleteSupplierPaymentSheetState
               child: Text(_error!,
                   style: Bl.inter(12.5, w: FontWeight.w500, c: Bl.redDeep)),
             ),
-          const SizedBox(height: 14),
-          BlButton('Delete payment',
-              kind: BlButtonKind.danger,
-              loading: _busy,
-              onTap: _busy ? null : _delete),
+          const SizedBox(height: 16),
+          BlSlide('Slide to delete payment',
+              danger: true, onConfirmed: _delete),
           const SizedBox(height: 8),
           BlButton('Keep it',
               kind: BlButtonKind.soft,
@@ -542,28 +544,67 @@ class _DeleteSupplierPaymentSheetState
   }
 }
 
-/// "Edit payment": Amount, Paid by, Date, Note; Delete + Save changes. The
-/// same sheet as a client payment's.
+/// "Edit Payment" (board 02): the amount large, "Was" and "You owe after",
+/// Paid by, Date, Reference, Note; "Slide to save" and a red "Delete
+/// payment" under it.
+///
+/// edit_supplier_payment reverses the payment (with every part it was paid
+/// in together, as delete_supplier_payment does) and records the new amount
+/// in its place, so the amount it starts from, and "Was", is the whole
+/// payment, not one part of it. It takes the reference (p_reference_no), so
+/// the Reference field is sent as it stands.
 class SupplierPaymentEditorSheet extends ConsumerStatefulWidget {
   final SupplierPayment payment;
+
+  /// The rows saved with [payment] (supplierPaymentGroup). Empty: just it.
+  final List<SupplierPayment> group;
+  final String? supplierName;
+
+  /// What you owe the supplier now, or null when not known.
+  final double? owedNow;
 
   /// Opens the shared delete confirmation; true once deleted.
   final Future<bool> Function(BuildContext context) onDelete;
   const SupplierPaymentEditorSheet(
-      {super.key, required this.payment, required this.onDelete});
+      {super.key,
+      required this.payment,
+      required this.onDelete,
+      this.group = const [],
+      this.supplierName,
+      this.owedNow});
 
   @override
   ConsumerState<SupplierPaymentEditorSheet> createState() =>
       _SupplierPaymentEditorSheetState();
 }
 
+/// "22 Nov, 4:10 pm": the payment's day, with the time it was saved when
+/// that was the same day.
+String supplierPaymentWhen(SupplierPayment p) {
+  final day = _short(p.date);
+  final at = p.createdAt?.toLocal();
+  final d = DateTime.tryParse(p.date);
+  if (at == null || d == null) return day;
+  if (at.year != d.year || at.month != d.month || at.day != d.day) return day;
+  final h = at.hour % 12 == 0 ? 12 : at.hour % 12;
+  final m = at.minute.toString().padLeft(2, '0');
+  return '$day, $h:$m ${at.hour < 12 ? 'am' : 'pm'}';
+}
+
 class _SupplierPaymentEditorSheetState
     extends ConsumerState<SupplierPaymentEditorSheet> {
   static const _methods = ['CASH', 'UPI', 'BANK', 'CARD', 'CHEQUE'];
+
+  /// The whole payment: every part saved with it.
+  late final double _was = widget.group.isEmpty
+      ? widget.payment.amount
+      : widget.group.fold<double>(0, (t, x) => t + x.amount);
   late final TextEditingController _amount =
-      TextEditingController(text: _trim(widget.payment.amount));
+      TextEditingController(text: _trim(_was));
   late final TextEditingController _notes =
       TextEditingController(text: widget.payment.note ?? '');
+  late final TextEditingController _ref =
+      TextEditingController(text: widget.payment.referenceNo ?? '');
   late String _method = widget.payment.method;
   late DateTime _date = DateTime.tryParse(widget.payment.date) ?? DateTime.now();
   bool _busy = false;
@@ -572,16 +613,22 @@ class _SupplierPaymentEditorSheetState
   static String _trim(double v) =>
       v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
 
+  double? get _typed {
+    final v = double.tryParse(_amount.text.trim());
+    return v == null || v <= 0 ? null : v;
+  }
+
   @override
   void dispose() {
     _amount.dispose();
     _notes.dispose();
+    _ref.dispose();
     super.dispose();
   }
 
   Future<void> _save() async {
-    final amount = double.tryParse(_amount.text.trim());
-    if (amount == null || amount <= 0) {
+    final amount = _typed;
+    if (amount == null) {
       setState(() => _error = 'Enter an amount greater than zero.');
       return;
     }
@@ -593,6 +640,7 @@ class _SupplierPaymentEditorSheetState
     try {
       final ctx = await ref.read(tenantContextProvider.future);
       if (ctx == null) throw 'No shop. Sign in again.';
+      final reference = _ref.text.trim();
       await onlineOnly(
           api,
           kNeedsInternetPayment,
@@ -601,7 +649,7 @@ class _SupplierPaymentEditorSheetState
               method: _method,
               date: _iso(_date),
               note: _notes.text.trim(),
-              referenceNo: widget.payment.referenceNo));
+              referenceNo: reference.isEmpty ? null : reference));
       if (!mounted) return;
       final messenger = ScaffoldMessenger.maybeOf(context);
       Navigator.of(context).pop(true);
@@ -609,11 +657,15 @@ class _SupplierPaymentEditorSheetState
           content: Text('Payment updated.'),
           behavior: SnackBarBehavior.floating));
     } catch (e) {
+      debugPrint('[supplier-pay] edit ${widget.payment.id} failed: $e');
       if (!mounted) return;
       setState(() {
         _busy = false;
         _error = writeFailureText(e, where: "the supplier's payments");
       });
+      if (isUnclearFailure(e)) {
+        ref.invalidate(supplierPaymentsProvider(widget.payment.supplierId));
+      }
     }
   }
 
@@ -642,29 +694,93 @@ class _SupplierPaymentEditorSheetState
   @override
   Widget build(BuildContext context) {
     final options = {..._methods, _method};
+    final name = (widget.supplierName ?? '').trim();
+    final typed = _typed;
+    final owed = widget.owedNow;
+    // What you owe once the payment is the new amount: the old one is taken
+    // back and the new one put in. Shown before asking; the server works it
+    // out again itself.
+    final after = owed == null || typed == null ? null : owed + _was - typed;
+    final label = typed == null ? 'Slide to save' : 'Slide to save ${Money.inr(typed)}';
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const BlSheetTitle('Edit payment', size: 16, divider: true),
-        const SizedBox(height: 4),
+        const BlSheetTitle('Edit Payment', size: 16),
+        Container(
+          margin: const EdgeInsets.only(top: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+              color: const Color(0xFFF7F7F6),
+              borderRadius: BorderRadius.circular(12)),
+          child: Text(
+              'Paid to ${name.isEmpty ? 'this supplier' : name} on '
+              '${supplierPaymentWhen(widget.payment)}. Was ${Money.inr(_was)}.',
+              style: Bl.inter(11.5,
+                  w: FontWeight.w500, c: const Color(0xFF5E646C))),
+        ),
         IgnorePointer(
           ignoring: _busy,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              BlField(
-                label: 'Amount',
-                prefix: '₹',
-                controller: _amount,
-                keyboardType:
-                    const TextInputType.numberWithOptions(decimal: true),
+              const SizedBox(height: 14),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  Text('₹',
+                      style: Bl.tight(26,
+                          w: FontWeight.w800, c: const Color(0xFF8A9099))),
+                  const SizedBox(width: 4),
+                  IntrinsicWidth(
+                    child: TextField(
+                      key: const ValueKey('edit-supplier-payment-amount'),
+                      controller: _amount,
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
+                      inputFormatters: [
+                        FilteringTextInputFormatter.allow(
+                            RegExp(r'^\d*\.?\d{0,2}')),
+                      ],
+                      onChanged: (_) => setState(() => _error = null),
+                      cursorColor: Bl.brand,
+                      style: Bl.tight(44, w: FontWeight.w800, ls: -0.04, h: 1),
+                      decoration: const InputDecoration(
+                        isDense: true,
+                        filled: false,
+                        contentPadding: EdgeInsets.zero,
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        constraints: BoxConstraints(minWidth: 30),
+                      ),
+                    ),
+                  ),
+                ],
               ),
+              if (after != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text.rich(
+                    TextSpan(children: [
+                      const TextSpan(text: 'You owe after: '),
+                      TextSpan(
+                          text: _owes(after),
+                          style: Bl.inter(12,
+                              w: FontWeight.w600,
+                              c: after > 0.5 ? Bl.redDeep : Bl.ink)),
+                      TextSpan(text: ' · now ${_owes(owed!)}'),
+                    ]),
+                    textAlign: TextAlign.center,
+                    style: Bl.inter(12, w: FontWeight.w500, c: _grey),
+                  ),
+                ),
               Padding(
-                padding: const EdgeInsets.only(top: 14, bottom: 8),
+                padding: const EdgeInsets.only(top: 14, bottom: 6),
                 child: Text('Paid by',
-                    style: Bl.inter(12.5,
-                        w: FontWeight.w500, c: const Color(0xFF5E646C))),
+                    style: Bl.tight(12.5, w: FontWeight.w600, ls: 0)),
               ),
               BlChoicePills(
                 options: [for (final m in options) methodLabel(m)],
@@ -672,10 +788,22 @@ class _SupplierPaymentEditorSheetState
                 onChanged: (label) => setState(() => _method =
                     options.firstWhere((m) => methodLabel(m) == label)),
               ),
-              BlField(
-                label: 'Date',
-                value: _short(_iso(_date), year: true),
-                onTap: _pickDate,
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: BlField(
+                      label: 'Date',
+                      value: _short(_iso(_date), year: true),
+                      onTap: _pickDate,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: BlField(
+                        label: 'Reference', hint: 'Optional', controller: _ref),
+                  ),
+                ],
               ),
               BlField(label: 'Note', hint: 'Optional', controller: _notes),
             ],
@@ -691,20 +819,20 @@ class _SupplierPaymentEditorSheetState
                 style: Bl.inter(12.5, w: FontWeight.w500, c: Bl.redDeep)),
           ),
         const SizedBox(height: 16),
-        Row(
-          children: [
-            Expanded(
-              flex: 9,
-              child: BlButton('Delete',
-                  kind: BlButtonKind.danger, onTap: _busy ? null : _delete),
+        BlSlide(label, enabled: typed != null, onConfirmed: _save),
+        Center(
+          child: BlTap(
+            label: 'Delete payment',
+            onTap: _busy ? null : _delete,
+            child: Container(
+              height: 44,
+              margin: const EdgeInsets.only(top: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              alignment: Alignment.center,
+              child: Text('Delete payment',
+                  style: Bl.tight(14, w: FontWeight.w600, ls: 0, c: Bl.redDeep)),
             ),
-            const SizedBox(width: 8),
-            Expanded(
-              flex: 14,
-              child: BlButton('Save changes',
-                  loading: _busy, onTap: _busy ? null : _save),
-            ),
-          ],
+          ),
         ),
       ],
     );
