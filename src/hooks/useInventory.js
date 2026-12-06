@@ -3,6 +3,7 @@ import { supabase, restInsert, restUpdate, restRpc } from '../lib/supabase';
 import useRefetchOnFocus from './useRefetchOnFocus';
 import { fetchWithCache, readCacheThenRevalidate, queueFirst, queueAfterTransportFailure, upsertCachedRow, upsertCachedRows, isOfflineError, isElectron } from '../lib/offline/hookAdapter';
 import { generateRef } from '../lib/utils';
+import { createResendKeys, stockAdjustKey } from '../lib/resendKeys';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { realtimeEnabled } from '../lib/realtime';
 import { isMissingRpc, singleAddSplit } from '../lib/bulkRows';
@@ -293,8 +294,14 @@ export const useInventory = (tenantId) => {
   // saved copy (lib/moneyGate.js). The screens show the hold; this is the backstop.
   const stockGate = holdGate(freshness);
 
+  // Adjustment op ids that outlive a failed try (lib/resendKeys): pressing
+  // Save again for the same adjustment after an error resends the same id.
+  const adjustKeysRef = useRef(null);
+  if (!adjustKeysRef.current) adjustKeysRef.current = createResendKeys();
+
   const adjustStock = async (productId, delta, reason, locationId, unitCost) => {
     if (stockGate.held) return { error: stockGate.error, held: true };
+    const opKey = stockAdjustKey({ productId, locationId, delta, reason, unitCost });
     // Legacy support for AppContext RPC call logic
     const cost = Number(unitCost);
     const rpcPayload = {
@@ -310,12 +317,18 @@ export const useInventory = (tenantId) => {
       // Manual stock-add with a known price → creates a real cost batch
       // (ignored on reductions / when left blank).
       p_unit_cost:   delta > 0 && Number.isFinite(cost) && cost > 0 ? cost : null,
+      // One id per adjustment (20270105). The queued copy carries it, so an
+      // outbox replay is applied once; and it is kept until the server confirms
+      // or the entry is queued, so pressing Save again after an error whose
+      // first try had in fact landed does not adjust the stock twice.
+      p_op_id:       adjustKeysRef.current.take(opKey),
     };
     // Desktop offline-first: queue the RPC + optimistic stock bump.
     if (isElectron()) {
       const q = await queueFirst({ table: 'adjust_inventory_atomic', type: 'rpc', payload: rpcPayload }, 'adjustStock');
       if (q.stop) return q.stop;
       if (q.queued) {
+        adjustKeysRef.current.done(opKey);   // the queue owns this id now
         setProducts(prev => prev.map(p =>
           p.id === productId ? { ...p, stock: (Number(p.stock) || 0) + delta } : p
         ));
@@ -324,10 +337,12 @@ export const useInventory = (tenantId) => {
     }
     const { error } = await restRpc('adjust_inventory_atomic', rpcPayload);
     if (!error) {
+      adjustKeysRef.current.done(opKey);
       await fetchInventory();
       return { error: null };
     }
     if (isOfflineError(error) && await queueAfterTransportFailure({ table: 'adjust_inventory_atomic', type: 'rpc', payload: rpcPayload }, 'adjustStock')) {
+      adjustKeysRef.current.done(opKey);     // the queue owns this id now
       setProducts(prev => prev.map(p =>
         p.id === productId ? { ...p, stock: (Number(p.stock) || 0) + delta } : p
       ));
