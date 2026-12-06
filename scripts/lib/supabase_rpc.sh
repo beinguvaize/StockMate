@@ -46,6 +46,34 @@ rpc_array() {
   printf '%s' "$body"
 }
 
+# Call a set-returning RPC and return EVERY row as one JSON array.
+#
+# PostgREST caps a response at max_rows (1,000 on these projects) and says
+# nothing about it: the caller gets the first 1,000 rows and a 200. The drift
+# guard sorted alphabetically and diffed what came back, so for months it
+# compared the two schemas only as far as "product_batches" -- no function was
+# ever checked. So: ask for fixed pages in a fixed order until a short page
+# arrives, and let the caller verify the total against a count the function
+# reports about itself.
+#
+#   rpc_array_all <url> <key> <fn> <order-column> [page-size]
+rpc_array_all() {
+  local url="$1" key="$2" fn="$3" order="$4" page="${5:-1000}"
+  local offset=0 all='[]' chunk n
+  while :; do
+    chunk=$(rpc_array "$url" "$key" "$fn?order=$order&limit=$page&offset=$offset") || return 1
+    n=$(printf '%s' "$chunk" | jq 'length')
+    all=$(jq -cn --argjson a "$all" --argjson b "$chunk" '$a + $b')
+    [ "$n" -lt "$page" ] && break
+    offset=$((offset + page))
+    if [ "$offset" -gt 1000000 ]; then
+      echo "::error::$fn: more than a million rows -- refusing to keep paging." >&2
+      return 1
+    fi
+  done
+  printf '%s' "$all"
+}
+
 # Why a 401 happened, without ever printing the key.
 #
 # "Invalid API key" is the same message whether the key is stale, truncated, or
