@@ -1,7 +1,7 @@
 -- A cash book the computer can follow (item 2c)
 -- ============================================================================
 --
--- NOT APPLIED. Prepared on branch tauri-spike. Independent of 20270120/21.
+-- APPLIED to production on 6 Dec 2026. Prepared on branch tauri-spike. Independent of 20270120/21.
 --
 -- The desktop re-downloads the whole cash book once a day because
 -- account_transactions has no updated_at and its deletions leave no trace;

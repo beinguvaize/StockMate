@@ -1,7 +1,7 @@
 -- Which device made an entry (item 2b)
 -- ============================================================================
 --
--- NOT APPLIED. Prepared on branch tauri-spike; needs 20270120 first.
+-- APPLIED to production on 6 Dec 2026. Prepared on branch tauri-spike; needs 20270120 first.
 --
 -- A nullable device_id on sales, client_payments, purchases and
 -- supplier_payments, so a correction can say "Till 2" instead of

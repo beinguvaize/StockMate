@@ -1,7 +1,7 @@
 -- Backup-key recovery by sign-in: schema and RPC surface (item 2e)
 -- ============================================================================
 --
--- NOT APPLIED. Prepared on branch tauri-spike. Design: src-tauri/BACKUP-LOCK.md
+-- APPLIED to production on 6 Dec 2026. Prepared on branch tauri-spike. Design: src-tauri/BACKUP-LOCK.md
 -- "Way (2)". The key service (the per-shop escrow key, SEK, in a KMS behind an
 -- edge function) is NOT built: this holds and hands back only data keys that
 -- are ALREADY wrapped under the SEK (wrapped_dk), so a database dump alone

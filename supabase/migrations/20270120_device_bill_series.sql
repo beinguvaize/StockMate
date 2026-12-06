@@ -1,7 +1,7 @@
 -- Device registry and per-device bill series (item 2a)
 -- ============================================================================
 --
--- NOT APPLIED. Prepared on branch tauri-spike; the owner decides.
+-- APPLIED to production on 6 Dec 2026. Prepared on branch tauri-spike; the owner decides.
 --
 -- Owner-approved bill number: <prefix>/<yy-yy>/<n>, e.g. C1/26-27/194.
 --   C = desktop counter, M = phone (one prefix per device, handed out once

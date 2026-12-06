@@ -1,7 +1,7 @@
 -- Signed 4-day pass: the server-side backstop (item 2d)
 -- ============================================================================
 --
--- NOT APPLIED. Prepared on branch tauri-spike; needs 20270120 and 20270121.
+-- APPLIED to production on 6 Dec 2026. Prepared on branch tauri-spike; needs 20270120 and 20270121.
 --
 -- The pass itself is issued by the edge function supabase/functions/issue-pass
 -- (Ed25519, key in the Edge Function secret PASS_SIGNING_KEY; not deployed).
