@@ -12,6 +12,7 @@ import PLTieOut from './PLTieOut';
 import { isCountableSale, presetRange } from './reportUtils';
 import { formatCurrency } from '../../lib/utils';
 import DataTable, { inr, pct, signedColour } from '../ui/DataTable';
+import { billCostAfterReturns, returnsBySale } from '../../lib/billCost';
 
 function calcItemRevenue(item) {
   const qty  = Number(item.quantity || 0);
@@ -51,13 +52,13 @@ const BillWiseProfitReport = () => {
   const { data: consumption, error: rdErr3, refetch: rdRe3 } = useReportData({
     table: 'sale_batch_consumption', select: 'sale_id, qty_taken, unit_cost',
   });
-  // Returns credit the customer AND give the sale's cost back — process_sales_return
-  // reduces sales.totalCogs by the exact cost the sale booked. Revenue has to be
-  // netted the same way or a part-returned bill reads as more profitable than it
-  // was: full revenue against reduced cost. get_pl_ranged already nets returns,
-  // so this also brings bill-level agreement with the P&L.
+  // Returns credit the customer AND give the sale's cost back. Revenue is
+  // netted by the amount credited; cost by the cost each return carries on its
+  // lines, unless the return already lowered sales.totalCogs (cost_reversed > 0,
+  // the rule before 20270117). Same figures as get_pl_ranged -- lib/billCost.
   const { data: returns, error: rdErr4, refetch: rdRe4 } = useReportData({
-    table: 'sales_returns', select: 'sale_id, total_amount',
+    table: 'sales_returns',
+    select: 'sale_id, total_amount, cost_reversed, sales_return_items(quantity, cost_price, deleted_at)',
   });
 
   const applyPreset = (id) => {
@@ -79,12 +80,9 @@ const BillWiseProfitReport = () => {
       const v = Number(c.qty_taken || 0) * Number(c.unit_cost || 0);
       fifoBySale[c.sale_id] = (fifoBySale[c.sale_id] || 0) + v;
     });
-    // sale_id → value returned against that bill.
-    const returnedBySale = {};
-    (returns || []).forEach(r => {
-      if (!r.sale_id) return;   // credit note with no originating sale
-      returnedBySale[r.sale_id] = (returnedBySale[r.sale_id] || 0) + Number(r.total_amount || 0);
-    });
+    // sale_id → that bill's returns (a credit note with no originating sale
+    // belongs to no bill).
+    const bySale = returnsBySale(returns);
 
     const rows = sales.map(s => {
       const items   = Array.isArray(s.items) ? s.items : [];
@@ -92,17 +90,18 @@ const BillWiseProfitReport = () => {
       // qty×rate overstated revenue (and profit) by every bill discount.
       const billed  = Number(s.totalAmount)
         || items.reduce((acc, it) => acc + calcItemRevenue(it), 0);
-      const returned = returnedBySale[s.id] || 0;
+      const saleReturns = bySale[s.id] || [];
+      const returned = saleReturns.reduce((acc, r) => acc + Number(r.total_amount || 0), 0);
       const revenue = billed - returned;   // what the customer actually kept
       // sales.totalCogs is the source of truth (process_sale computes it,
-      // including the cost-price fallback for unbatched stock). The batch
-      // rows alone undercount when only part of a sale had batch coverage.
-      const stored = Number(s.totalCogs);
-      const cost = Number.isFinite(stored) && stored > 0
-        ? stored
-        : fifoBySale[s.id] != null
+      // including the cost-price fallback for unbatched stock), less what the
+      // bill's returns gave back. The batch rows alone undercount when only
+      // part of a sale had batch coverage, so they are only the fallback for
+      // a bill with no stored cost.
+      const cost = billCostAfterReturns(s.totalCogs, saleReturns, () => (
+        fifoBySale[s.id] != null
           ? fifoBySale[s.id]
-          : items.reduce((acc, it) => acc + calcItemCost(it, costById), 0);
+          : items.reduce((acc, it) => acc + calcItemCost(it, costById), 0)));
       const profit  = revenue - cost;
       const margin  = revenue > 0 ? (profit / revenue) * 100 : 0;
       const customer = s.customerInfo?.name || 'Walk-in';
@@ -111,7 +110,7 @@ const BillWiseProfitReport = () => {
     }).sort((a, b) => b.date.localeCompare(a.date));
 
     return { allRows: rows };
-  }, [sales, products, consumption]);
+  }, [sales, products, consumption, returns]);
 
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase();
