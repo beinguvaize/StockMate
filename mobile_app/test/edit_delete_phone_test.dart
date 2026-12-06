@@ -15,6 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/sync_service.dart';
 import 'package:mobile_app/core/design/bl_row_menu.dart';
+import 'package:mobile_app/core/design/bl_widgets.dart' show BlSlide, showBlSheet;
 import 'package:mobile_app/core/sync/money_actions.dart';
 import 'package:mobile_app/core/sync/sync_ui.dart';
 import 'package:mobile_app/core/utils/ids.dart' show ActionId;
@@ -33,9 +34,14 @@ import 'package:mobile_app/features/invoices/presentation/invoice_detail_screen.
     show BillPaymentRoute, billPaymentRoute, salePaymentKey;
 import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_actions.dart';
+import 'package:mobile_app/features/returns/presentation/providers/returns_provider.dart';
+import 'package:mobile_app/features/returns/presentation/purchase_return_form_screen.dart';
+import 'package:mobile_app/features/returns/presentation/sales_returns_tab.dart';
 import 'package:mobile_app/features/sales/data/models/sale.dart';
 import 'package:mobile_app/features/sales/presentation/bill_actions.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
+import 'package:mobile_app/features/sales/presentation/sales_screen.dart'
+    show SalesHoldHint, kSalesHoldHintSeen;
 import 'package:mobile_app/features/settings/presentation/providers/settings_provider.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider;
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
@@ -79,15 +85,33 @@ class _FakeApi implements MoneyActionsApi {
   Future<List<Map<String, dynamic>>> purchaseBillLines(String t, String id) async =>
       purchaseLines;
   @override
-  Future<int> purchaseReturnCount(String t, List<String> ids) async => purchaseReturns;
+  Future<int> purchaseReturnCount(String t, List<String> ids) async =>
+      ids.length == 1 && lineReturns.containsKey(ids.single)
+          ? lineReturns[ids.single]!
+          : purchaseReturns;
   @override
   Future<({int count, double sum})> purchaseLaterPayments(String t, List<String> ids) async =>
-      laterPays;
+      ids.length == 1 && linePays.containsKey(ids.single)
+          ? linePays[ids.single]!
+          : laterPays;
   @override
   Future<double> supplierOwed(String t, String s) async => owedSupplier;
+  final purchaseWhole = <bool>[];
+  Map<String, String> names = {};
+  /// Returns / later payments for one line, by line id (the one-line check).
+  Map<String, int> lineReturns = {};
+  Map<String, ({int count, double sum})> linePays = {};
+  ({int count, String? last}) kept = (count: 0, last: null);
+
   @override
-  Future<Map<String, dynamic>> deletePurchase(String t, String id) async {
+  Future<Map<String, String>> productNames(String t, List<String> ids) async => names;
+  @override
+  Future<({int count, String? last})> clientBillsKept(String t, String c) async => kept;
+  @override
+  Future<Map<String, dynamic>> deletePurchase(String t, String id,
+      {bool wholeBill = true}) async {
     purchaseDeletes.add(id);
+    purchaseWhole.add(wholeBill);
     if (deleteFails != null) throw deleteFails!;
     if (purchaseNotFound) {
       return {'bill_id': null, 'deleted_lines': 0, 'already_deleted': false, 'not_found': true};
@@ -129,14 +153,30 @@ class _FakeApi implements MoneyActionsApi {
     if (o is num) return o.toDouble();
     throw o;
   }
+  final supplierEdits = <Map<String, Object?>>[];
   @override
   Future<String?> editSupplierPayment(String t, String id,
-          {required double amount,
-          required String method,
-          required String date,
-          required String? note,
-          required String? referenceNo}) async =>
-      id;
+      {required double amount,
+      required String method,
+      required String date,
+      required String? note,
+      required String? referenceNo}) async {
+    supplierEdits.add({
+      'id': id,
+      'amount': amount,
+      'method': method,
+      'note': note,
+      'reference': referenceNo,
+    });
+    return id;
+  }
+}
+
+/// Drags a "Slide to ..." knob all the way: the final step of a delete.
+Future<void> _slide(WidgetTester t, String label) async {
+  await t.drag(find.byWidgetPredicate((w) => w is BlSlide && w.label == label),
+      const Offset(400, 0));
+  await t.pumpAndSettle();
 }
 
 String _today() {
@@ -570,8 +610,7 @@ void main() {
               findRichText: true),
           findsOneWidget);
       expect(find.text('No change'), findsOneWidget);
-      await t.tap(find.widgetWithText(GestureDetector, 'Delete bill').last);
-      await t.pumpAndSettle();
+      await _slide(t, 'Slide to delete bill');
       expect(api.deleted, ['SAL-X2']);
       expect(find.text('Delete bill SAL-X2?'), findsNothing);
       expect(find.textContaining('Bill SAL-X2 deleted.'), findsOneWidget);
@@ -589,8 +628,7 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.text('Delete bill'));
       await t.pumpAndSettle();
-      await t.tap(find.widgetWithText(GestureDetector, 'Delete bill').last);
-      await t.pumpAndSettle();
+      await _slide(t, 'Slide to delete bill');
       expect(find.text('Delete bill SAL-X3?'), findsOneWidget);
       expect(find.text(mayHaveGoneThrough()), findsOneWidget);
       expect(find.textContaining('Not saved'), findsNothing);
@@ -623,7 +661,10 @@ void main() {
       await t.tap(find.text('Delete bill'));
       await t.pumpAndSettle();
       expect(find.text(kReturnHeld), findsOneWidget);
-      expect(find.widgetWithText(GestureDetector, 'Delete bill'), findsNothing);
+      expect(find.text('It has a return'), findsOneWidget);
+      // Board 13: the next step beside Close, and no slide to delete.
+      expect(find.text('Open Returns'), findsOneWidget);
+      expect(find.byType(BlSlide), findsNothing);
       expect(api.deleted, isEmpty);
     });
 
@@ -636,9 +677,11 @@ void main() {
       expect(find.text('Edit client'), findsOneWidget);
       await t.tap(find.text('Delete client'));
       await t.pumpAndSettle();
-      expect(find.text('Anand Stores cannot be deleted yet'), findsOneWidget);
+      expect(find.text('Delete Anand Stores?'), findsOneWidget);
       expect(find.textContaining('They still owe you ${Money.inr(16000)}'),
           findsOneWidget);
+      expect(find.text('Collect payment'), findsWidgets);
+      expect(find.byType(BlSlide), findsNothing);
       expect(api.clientDeletes, isEmpty);
     });
 
@@ -650,8 +693,7 @@ void main() {
       await t.tap(find.text('Delete client'));
       await t.pumpAndSettle();
       expect(find.text('Delete Anand Stores?'), findsOneWidget);
-      await t.tap(find.widgetWithText(GestureDetector, 'Delete client').last);
-      await t.pumpAndSettle();
+      await _slide(t, 'Slide to delete client');
       expect(api.clientDeletes, ['C1']);
     });
 
@@ -665,8 +707,7 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.text('Delete client'));
       await t.pumpAndSettle();
-      await t.tap(find.widgetWithText(GestureDetector, 'Delete client').last);
-      await t.pumpAndSettle();
+      await _slide(t, 'Slide to delete client');
       expect(find.text('This client still has money on their account'),
           findsOneWidget);
       expect(find.text('Delete Anand Stores?'), findsOneWidget);
@@ -785,6 +826,8 @@ void main() {
           suppliersProvider.overrideWith((ref) async => []),
           supplierOutstandingProvider.overrideWith((ref) async => null),
           supplierAgingProvider.overrideWith((ref) async => null),
+          productsProvider.overrideWith((ref) async => []),
+          salesReturnsProvider.overrideWith((ref, id) async => []),
         ],
         child: MaterialApp(
           home: Scaffold(
@@ -815,8 +858,7 @@ void main() {
       expect(find.text('You owe Ravi after'), findsOneWidget);
       expect(find.textContaining('${Money.inr(2000)} now ${Money.inr(3000)}',
           findRichText: true), findsOneWidget);
-      await t.tap(find.widgetWithText(GestureDetector, 'Delete purchase').last);
-      await t.pumpAndSettle();
+      await _slide(t, 'Slide to delete purchase');
       expect(api.purchaseDeletes, ['PUR-1']);
       expect(find.text('Delete purchase PO-PUR1?'), findsNothing);
     });
@@ -827,8 +869,7 @@ void main() {
       ];
       api.purchaseNotFound = true;
       await open(t, (c, r) => confirmDeletePurchase(c, r, po));
-      await t.tap(find.widgetWithText(GestureDetector, 'Delete purchase').last);
-      await t.pumpAndSettle();
+      await _slide(t, 'Slide to delete purchase');
       expect(find.text(kPurchaseNotOnServer), findsOneWidget);
       expect(find.textContaining('PO-PUR1 deleted'), findsNothing);
     });
@@ -849,10 +890,11 @@ void main() {
           code: 'P0001',
           hint: 'PURCHASE_GOODS_USED');
       await open(t, (c, r) => confirmDeletePurchase(c, r, po));
-      await t.tap(find.widgetWithText(GestureDetector, 'Delete purchase').last);
-      await t.pumpAndSettle();
+      await _slide(t, 'Slide to delete purchase');
       expect(find.textContaining('4 of the 10 on this bill are already sold'), findsOneWidget);
-      expect(find.text('Purchase PO-PUR1 cannot be deleted here'), findsOneWidget);
+      expect(find.text('Purchase PO-PUR1 cannot be deleted'), findsOneWidget);
+      expect(find.text('Some of these goods are already sold'), findsOneWidget);
+      expect(find.text('Make a purchase return'), findsOneWidget);
     });
 
     testWidgets('bill: the server refusal (BILL_HAS_IRN) becomes the held state', (t) async {
@@ -864,8 +906,7 @@ void main() {
           hint: 'BILL_HAS_IRN');
       await open(t, (c, r) => confirmDeleteBill(c, r,
           const BillTarget(saleId: 'S9', name: 'SAL-S9')));
-      await t.tap(find.widgetWithText(GestureDetector, 'Delete bill').last);
-      await t.pumpAndSettle();
+      await _slide(t, 'Slide to delete bill');
       expect(find.textContaining('has an e-invoice number (IRN)'), findsOneWidget);
       expect(find.text('Bill SAL-S9 cannot be deleted here'), findsOneWidget);
     });
@@ -878,8 +919,7 @@ void main() {
           hint: 'CLIENT_HAS_ADVANCE');
       await open(t, (c, r) => confirmDeleteClient(c, r,
           client: Client(id: 'C1', name: 'Anand Stores')));
-      await t.tap(find.widgetWithText(GestureDetector, 'Delete client').last);
-      await t.pumpAndSettle();
+      await _slide(t, 'Slide to delete client');
       expect(find.textContaining('has 500.00 paid in advance'), findsOneWidget);
     });
 
@@ -892,11 +932,9 @@ void main() {
         (t) async {
       api.supplierDeleteOutcomes.addAll([TimeoutException('slow'), goneAlready]);
       await open(t, (c, r) => confirmDeleteSupplierPayment(c, sp, const [sp]));
-      await t.tap(find.widgetWithText(GestureDetector, 'Delete payment').last);
-      await t.pumpAndSettle();
+      await _slide(t, 'Slide to delete payment');
       expect(find.textContaining('May have gone through'), findsOneWidget);
-      await t.tap(find.widgetWithText(GestureDetector, 'Delete payment').last);
-      await t.pumpAndSettle();
+      await _slide(t, 'Slide to delete payment');
       expect(find.text('Delete this payment?'), findsNothing);
       expect(find.text('Payment deleted.'), findsOneWidget);
       expect(api.supplierDeletes, ['SP-1', 'SP-1']);
@@ -906,10 +944,249 @@ void main() {
         (t) async {
       api.supplierDeleteOutcomes.add(goneAlready);
       await open(t, (c, r) => confirmDeleteSupplierPayment(c, sp, const [sp]));
-      await t.tap(find.widgetWithText(GestureDetector, 'Delete payment').last);
-      await t.pumpAndSettle();
+      await _slide(t, 'Slide to delete payment');
       expect(find.text('Delete this payment?'), findsOneWidget);
       expect(find.textContaining('not found, or already deleted'), findsOneWidget);
+    });
+
+    // ── board 06/07: whole bill or one line ─────────────────────────────────
+    final twoLines = [
+      {'id': 'PUR-1', 'supplier_id': 'S1', 'total_amount': 5040, 'paid_amount': 0,
+       'payment_type': 'CREDIT', 'quantity': 24, 'linked_product_id': 'PR1',
+       'date': '2026-11-18'},
+      {'id': 'PUR-2', 'supplier_id': 'S1', 'total_amount': 5920, 'paid_amount': 0,
+       'payment_type': 'CREDIT', 'quantity': 40, 'linked_product_id': 'PR2',
+       'date': '2026-11-18'},
+    ];
+
+    testWidgets('purchase, two lines: one line only sends that line, not the bill',
+        (t) async {
+      api.purchaseLines = twoLines;
+      api.names = {'PR1': 'Rice 5 kg', 'PR2': 'Soap 4 pack'};
+      api.owedSupplier = 10960;
+      await open(t, (c, r) => confirmDeletePurchase(c, r, po));
+      expect(find.text('Delete from PO-PUR1'), findsOneWidget);
+      expect(find.text('The whole bill'), findsOneWidget);
+      // Nothing picked yet: nothing to continue with.
+      await t.tap(find.text('Continue'));
+      await t.pumpAndSettle();
+      expect(find.text('Delete from PO-PUR1'), findsOneWidget);
+      await t.tap(find.text('One line only'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Soap 4 pack'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Continue'));
+      await t.pumpAndSettle();
+      expect(find.text('Delete Soap 4 pack from PO-PUR1?'), findsOneWidget);
+      expect(find.textContaining('This line of ${Money.inr(5920)} is removed'),
+          findsOneWidget);
+      expect(find.textContaining('Its 40 pieces come back out of stock.'),
+          findsOneWidget);
+      expect(find.text('1 product, 40 pieces'), findsOneWidget);
+      expect(find.textContaining('${Money.inr(5040)} now ${Money.inr(10960)}',
+          findRichText: true), findsOneWidget);
+      await _slide(t, 'Slide to delete line');
+      expect(api.purchaseDeletes, ['PUR-2']);
+      expect(api.purchaseWhole, [false]);
+      expect(find.text('The line was deleted from PO-PUR1. Its stock came back out.'),
+          findsOneWidget);
+    });
+
+    testWidgets('purchase, two lines: the whole bill is one call with p_whole_bill',
+        (t) async {
+      api.purchaseLines = twoLines;
+      await open(t, (c, r) => confirmDeletePurchase(c, r, po));
+      await t.tap(find.text('The whole bill'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Continue'));
+      await t.pumpAndSettle();
+      expect(find.text('Delete purchase PO-PUR1?'), findsOneWidget);
+      expect(find.text('2 products, 64 pieces'), findsOneWidget);
+      await _slide(t, 'Slide to delete purchase');
+      expect(api.purchaseDeletes, ['PUR-1']);
+      expect(api.purchaseWhole, [true]);
+    });
+
+    testWidgets("a payment on one line holds that line only (the web's rule)",
+        (t) async {
+      api.purchaseLines = twoLines;
+      api.names = {'PR1': 'Rice 5 kg', 'PR2': 'Soap 4 pack'};
+      api.laterPays = (count: 1, sum: 500.0); // the bill as a whole
+      api.linePays = {'PUR-1': (count: 0, sum: 0.0), 'PUR-2': (count: 1, sum: 500.0)};
+      await open(t, (c, r) => confirmDeletePurchase(c, r, po));
+      await t.tap(find.text('One line only'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Soap 4 pack'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Continue'));
+      await t.pumpAndSettle();
+      expect(find.text('This line cannot be deleted'), findsOneWidget);
+      expect(find.text('A payment is recorded against it'), findsOneWidget);
+      expect(find.byType(BlSlide), findsNothing);
+      expect(api.purchaseDeletes, isEmpty);
+    });
+
+    testWidgets('the other line, with no payment of its own, can go', (t) async {
+      api.purchaseLines = twoLines;
+      api.names = {'PR1': 'Rice 5 kg', 'PR2': 'Soap 4 pack'};
+      api.laterPays = (count: 1, sum: 500.0);
+      api.linePays = {'PUR-1': (count: 0, sum: 0.0), 'PUR-2': (count: 1, sum: 500.0)};
+      await open(t, (c, r) => confirmDeletePurchase(c, r, po));
+      // The whole bill is held by the payment on line 2.
+      await t.tap(find.text('The whole bill'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Continue'));
+      await t.pumpAndSettle();
+      expect(find.text('Purchase PO-PUR1 cannot be deleted'), findsOneWidget);
+      expect(find.byType(BlSlide), findsNothing);
+    });
+
+    testWidgets('a line refused by the server: its reason, a return as next step',
+        (t) async {
+      api.purchaseLines = twoLines;
+      api.names = {'PR1': 'Rice 5 kg', 'PR2': 'Soap 4 pack'};
+      api.deleteFails = const PostgrestException(
+          message: 'PURCHASE_GOODS_USED: Rice 5 kg: 6 of the 24 on this bill are already sold or used.',
+          code: 'P0001',
+          hint: 'PURCHASE_GOODS_USED');
+      await open(t, (c, r) => confirmDeletePurchase(c, r, po));
+      await t.tap(find.text('One line only'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Rice 5 kg'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Continue'));
+      await t.pumpAndSettle();
+      await _slide(t, 'Slide to delete line');
+      expect(api.purchaseWhole, [false]);
+      expect(find.text('Rice 5 kg: 6 of the 24 on this bill are already sold or used.'),
+          findsOneWidget);
+      expect(find.text('Some of these goods are already sold'), findsOneWidget);
+      await t.tap(find.text('Make a purchase return'));
+      await t.pumpAndSettle();
+      expect(find.byType(PurchaseReturnFormScreen), findsOneWidget);
+    });
+
+    testWidgets('a slide that is not dragged far enough deletes nothing',
+        (t) async {
+      api.purchaseLines = [
+        {'id': 'PUR-1', 'total_amount': 100, 'payment_type': 'CASH', 'quantity': 1},
+      ];
+      await open(t, (c, r) => confirmDeletePurchase(c, r, po));
+      await t.drag(find.widgetWithText(BlSlide, 'Slide to delete purchase'),
+          const Offset(60, 0));
+      await t.pumpAndSettle();
+      expect(api.purchaseDeletes, isEmpty);
+      expect(find.text('Delete purchase PO-PUR1?'), findsOneWidget);
+    });
+
+    testWidgets('bill with a return: Open Returns goes to the returns list',
+        (t) async {
+      api.sale = {'id': 'S7', 'totalAmount': 500, 'paymentMethod': 'CREDIT'};
+      api.returns = 1;
+      await open(t, (c, r) => confirmDeleteBill(c, r,
+          const BillTarget(saleId: 'S7', name: 'SAL-S7')));
+      expect(find.text('Bill SAL-S7 cannot be deleted here'), findsOneWidget);
+      expect(find.text('It has a return'), findsOneWidget);
+      await t.tap(find.text('Open Returns'));
+      await t.pumpAndSettle();
+      expect(find.byType(SalesReturnsTab), findsOneWidget);
+      expect(api.deleted, isEmpty);
+    });
+
+    testWidgets('bill refused by the server: no next step it cannot take',
+        (t) async {
+      api.sale = {'id': 'S8', 'totalAmount': 500, 'paymentMethod': 'CASH',
+                  'paymentStatus': 'PAID', 'paidAmount': 500};
+      api.deleteFails = const PostgrestException(
+          message: 'Invoice INV-0003 is a GST invoice, so it keeps its number.',
+          code: 'P0001',
+          hint: 'BILL_IS_GST_INVOICE');
+      await open(t, (c, r) => confirmDeleteBill(c, r,
+          const BillTarget(saleId: 'S8', name: 'SAL-S8')));
+      await _slide(t, 'Slide to delete bill');
+      expect(find.text('It is a GST invoice'), findsOneWidget);
+      expect(find.text('Open Returns'), findsNothing);
+      expect(find.text('Close'), findsOneWidget);
+    });
+
+    testWidgets('client, settled: what stays, then one slide deletes', (t) async {
+      api.balance = 0;
+      api.kept = (count: 42, last: '2026-11-02');
+      await open(t, (c, r) => confirmDeleteClient(c, r,
+          client: Client(id: 'C1', name: 'Anand Stores')));
+      expect(find.text('Settled, ${Money.inr(0)}'), findsOneWidget);
+      expect(find.text('42 bills, last 2 Nov'), findsOneWidget);
+      expect(find.text('To bring them back, add the client again.'), findsOneWidget);
+      await _slide(t, 'Slide to delete client');
+      expect(api.clientDeletes, ['C1']);
+    });
+
+    // ── board 02: edit a supplier payment ───────────────────────────────────
+    testWidgets('edit supplier payment: Was is the whole payment; slide saves it',
+        (t) async {
+      // Reduced motion: the amber knob does not nudge, and a tap confirms.
+      t.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      final parts = [
+        SupplierPayment(id: 'SUPP-A', supplierId: 'S1', amount: 3000, method: 'CASH',
+            date: '2026-11-22', referenceNo: '4471',
+            createdAt: DateTime(2026, 11, 22, 16, 10)),
+        SupplierPayment(id: 'SUPP-A-1', supplierId: 'S1', amount: 2000, method: 'CASH',
+            date: '2026-11-22', createdAt: DateTime(2026, 11, 22, 16, 10)),
+      ];
+      await open(t, (c, r) => showBlSheet<bool>(
+          context: c,
+          builder: (_) => SupplierPaymentEditorSheet(
+              payment: parts.first,
+              group: supplierPaymentGroup(parts.first, parts),
+              supplierName: 'Ravi Traders',
+              owedNow: 64335,
+              onDelete: (_) async => false)));
+      expect(find.text('Edit Payment'), findsOneWidget);
+      expect(
+          find.text('Paid to Ravi Traders on 22 Nov, 4:10 pm. Was ${Money.inr(5000)}.'),
+          findsOneWidget);
+      await t.enterText(
+          find.byKey(const ValueKey('edit-supplier-payment-amount')), '4500');
+      await t.pumpAndSettle();
+      expect(find.textContaining('You owe after: ${Money.inr(64835)}',
+          findRichText: true), findsOneWidget);
+      // The reference the payment had is shown and sent back.
+      expect(find.text('4471'), findsOneWidget);
+      await t.tap(find.widgetWithText(BlSlide, 'Slide to save ${Money.inr(4500)}'));
+      await t.pumpAndSettle();
+      expect(api.supplierEdits.single['amount'], 4500);
+      expect(api.supplierEdits.single['reference'], '4471');
+      expect(find.text('Edit Payment'), findsNothing);
+    });
+
+    testWidgets('edit supplier payment: the red Delete payment opens the delete',
+        (t) async {
+      t.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      var asked = 0;
+      await open(t, (c, r) => showBlSheet<bool>(
+          context: c,
+          builder: (_) => SupplierPaymentEditorSheet(
+              payment: sp,
+              onDelete: (_) async {
+                asked++;
+                return false;
+              })));
+      await t.tap(find.text('Delete payment'));
+      await t.pumpAndSettle();
+      expect(asked, 1);
+      expect(api.supplierEdits, isEmpty);
+    });
+
+    testWidgets('Sales: the press-and-hold hint is one plain line (board 11)',
+        (t) async {
+      await t.pumpWidget(const MaterialApp(home: Scaffold(body: SalesHoldHint())));
+      expect(find.text('Press and hold a bill for more actions'), findsOneWidget);
+      // Remembered like the Clients swipe hint: once seen, gone for good.
+      expect(kSalesHoldHintSeen, 'sales.holdHintSeen');
     });
   });
 }

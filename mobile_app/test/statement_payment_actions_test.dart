@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/sync_service.dart';
+import 'package:mobile_app/core/design/bl_widgets.dart' show BlSlide;
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/client.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/client_payment.dart';
@@ -178,7 +179,8 @@ void main() {
     await pump(t);
     final loadsBefore = paymentLoads;
     await openDeleteFromMenu(t);
-    await t.tap(find.widgetWithText(GestureDetector, 'Delete payment').last);
+    await t.drag(find.widgetWithText(BlSlide, 'Slide to delete payment'),
+        const Offset(400, 0));
     await t.pumpAndSettle();
     expect(sync.calls, hasLength(1));
     expect(sync.calls.single.$1, 'delete_client_payment');
@@ -194,7 +196,8 @@ void main() {
     sync.fail = 'server refused: test reason';
     await pump(t);
     await openDeleteFromMenu(t);
-    await t.tap(find.widgetWithText(GestureDetector, 'Delete payment').last);
+    await t.drag(find.widgetWithText(BlSlide, 'Slide to delete payment'),
+        const Offset(400, 0));
     await t.pumpAndSettle();
     expect(sync.calls, hasLength(1));
     expect(find.text('Delete this payment?'), findsOneWidget);
@@ -212,7 +215,8 @@ void main() {
     await t.tap(find.text('Delete'));
     await t.pumpAndSettle();
     expect(find.text('Delete this payment?'), findsOneWidget);
-    await t.tap(find.widgetWithText(GestureDetector, 'Delete payment').last);
+    await t.drag(find.widgetWithText(BlSlide, 'Slide to delete payment'),
+        const Offset(400, 0));
     await t.pumpAndSettle();
     expect(sync.calls, hasLength(1));
     // Both sheets close once it is done.
