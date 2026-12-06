@@ -106,12 +106,19 @@ class BlButton extends StatelessWidget {
 ///
 /// The knob nudges every 2.6s as a hint, as on the canvas. With a screen
 /// reader, or with reduced motion on, a tap confirms instead.
+///
+/// [danger]: the final step of a delete. The knob is red and nudges once,
+/// not on a loop.
 class BlSlide extends StatefulWidget {
   final String label;
   final FutureOr<void> Function() onConfirmed;
   final bool enabled;
+  final bool danger;
   const BlSlide(this.label,
-      {super.key, required this.onConfirmed, this.enabled = true});
+      {super.key,
+      required this.onConfirmed,
+      this.enabled = true,
+      this.danger = false});
 
   @override
   State<BlSlide> createState() => _BlSlideState();
@@ -127,6 +134,7 @@ class _BlSlideState extends State<BlSlide> with TickerProviderStateMixin {
   double _from = 0;
   bool _dragging = false;
   bool _busy = false;
+  bool _nudgedOnce = false;
 
   @override
   void initState() {
@@ -142,6 +150,12 @@ class _BlSlideState extends State<BlSlide> with TickerProviderStateMixin {
     final reduce = MediaQuery.maybeDisableAnimationsOf(context) == true;
     if (reduce || !widget.enabled) {
       _nudge.stop();
+    } else if (widget.danger) {
+      // Once, the first time it is shown.
+      if (!_nudgedOnce) {
+        _nudgedOnce = true;
+        _nudge.forward(from: 0);
+      }
     } else if (!_nudge.isAnimating) {
       _nudge.repeat();
     }
@@ -158,7 +172,9 @@ class _BlSlideState extends State<BlSlide> with TickerProviderStateMixin {
   double _nudgeDx(double t) {
     if (t < 0.72) return 0;
     if (t < 0.82) return 16 * MotionCurves.out.transform((t - 0.72) / 0.10);
-    return 16 * (1 - MotionCurves.out.transform((t - 0.82) / 0.18));
+    // Clamped: at t = 1 the division lands a hair over 1.
+    return 16 *
+        (1 - MotionCurves.out.transform(((t - 0.82) / 0.18).clamp(0.0, 1.0)));
   }
 
   Future<void> _confirm() async {
@@ -248,14 +264,16 @@ class _BlSlideState extends State<BlSlide> with TickerProviderStateMixin {
                       height: _knobH,
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
-                        color: Bl.amber,
+                        color: widget.danger ? Bl.redDeep : Bl.amber,
                         borderRadius: BorderRadius.circular(999),
-                        boxShadow: const [
+                        boxShadow: [
                           BoxShadow(
-                              color: Color(0x99B45309),
+                              color: widget.danger
+                                  ? const Color(0x8CB91C1C)
+                                  : const Color(0x99B45309),
                               blurRadius: 14,
                               spreadRadius: -6,
-                              offset: Offset(0, 6)),
+                              offset: const Offset(0, 6)),
                         ],
                       ),
                       child: _busy
@@ -1261,7 +1279,7 @@ class BlField extends StatelessWidget {
                     ),
                   ),
           ),
-          if (trailing != null) trailing!,
+          ?trailing,
           if (picker && trailing == null)
             const BlIcon(BlIcons.chevronDown,
                 size: 16, color: Color(0xFF7A8088)),

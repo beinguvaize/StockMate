@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/sync_service.dart';
+import 'package:mobile_app/core/design/bl_widgets.dart' show BlSlide;
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/client.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/client_payment.dart';
@@ -126,16 +127,18 @@ void main() {
     expect(find.text('Delete payment'), findsOneWidget);
   });
 
-  testWidgets('bill and sale-credit rows have no ⋮', (t) async {
+  testWidgets('a sale-credit row has no ⋮; the bill row has bill actions',
+      (t) async {
     final semantics = t.ensureSemantics();
     await pump(t);
     // Three rows: the bill, the credit from its sale, the payment record.
     expect(find.text('Bill INV-1'), findsOneWidget);
     expect(find.text('Payment received'), findsNWidgets(2));
     expect(find.textContaining('· paid at sale'), findsOneWidget);
-    // Only the payment record gets the actions button.
+    // Only the payment record gets the payment actions; the bill has its own.
     expect(kebab(), findsOneWidget);
     expect(p1Kebab, findsOneWidget);
+    expect(find.bySemanticsLabel('Bill actions'), findsOneWidget);
     semantics.dispose();
   });
 
@@ -176,7 +179,8 @@ void main() {
     await pump(t);
     final loadsBefore = paymentLoads;
     await openDeleteFromMenu(t);
-    await t.tap(find.widgetWithText(GestureDetector, 'Delete payment').last);
+    await t.drag(find.widgetWithText(BlSlide, 'Slide to delete payment'),
+        const Offset(400, 0));
     await t.pumpAndSettle();
     expect(sync.calls, hasLength(1));
     expect(sync.calls.single.$1, 'delete_client_payment');
@@ -192,12 +196,14 @@ void main() {
     sync.fail = 'server refused: test reason';
     await pump(t);
     await openDeleteFromMenu(t);
-    await t.tap(find.widgetWithText(GestureDetector, 'Delete payment').last);
+    await t.drag(find.widgetWithText(BlSlide, 'Slide to delete payment'),
+        const Offset(400, 0));
     await t.pumpAndSettle();
     expect(sync.calls, hasLength(1));
     expect(find.text('Delete this payment?'), findsOneWidget);
+    // The server's own reason, as it gave it; never "Not saved".
     expect(find.textContaining('server refused: test reason'), findsOneWidget);
-    expect(find.textContaining('May not have saved'), findsOneWidget);
+    expect(find.textContaining('Not saved'), findsNothing);
   });
 
   testWidgets("the editor's Delete opens the same confirmation", (t) async {
@@ -209,7 +215,8 @@ void main() {
     await t.tap(find.text('Delete'));
     await t.pumpAndSettle();
     expect(find.text('Delete this payment?'), findsOneWidget);
-    await t.tap(find.widgetWithText(GestureDetector, 'Delete payment').last);
+    await t.drag(find.widgetWithText(BlSlide, 'Slide to delete payment'),
+        const Offset(400, 0));
     await t.pumpAndSettle();
     expect(sync.calls, hasLength(1));
     // Both sheets close once it is done.

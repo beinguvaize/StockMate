@@ -24,12 +24,15 @@
 //     parked as FAILED with the server's reason, counted in the indicator and
 //     listed for the owner with Retry and Discard. Discard keeps the row.
 //
-//   • Not every RPC is safe to resend. adjust_inventory_atomic carries no op
-//     id, so the server cannot tell a second delivery from a second
-//     adjustment. Those (kUnsafeToResend) are queued only when the request
-//     provably never left the phone; after any ambiguous failure they are
-//     parked FAILED as "Unconfirmed" for the owner to check and never resent
-//     on their own.
+//   • Not every call is safe to resend. adjust_inventory_atomic without an op
+//     id cannot tell a second delivery from a second adjustment. Such a call
+//     (kUnsafeToResend, no p_op_id) is queued only when the request provably
+//     never left the phone; after any ambiguous failure it is parked FAILED as
+//     "Unconfirmed" for the owner to check and never resent on its own.
+//     Every adjustment the phone makes now carries p_op_id (one id per adjustment the
+//     user confirmed, kept in the payload): the server claims it in
+//     processed_ops and ignores a resend, so it replays like a sale. The
+//     unsafe path stays for jobs an older build queued without an id.
 //
 //   • Waiting bills (send_bills_mode, 1.7.42). In a batch mode a sale is
 //     queued here on purpose, with its final id, as a PENDING job whose
@@ -198,9 +201,32 @@ class SyncService {
   /// connectivity_plus cannot see: Wi-Fi up, internet down, then back.
   static const Duration kTick = Duration(seconds: 60);
 
-  /// RPCs that must never be sent twice: no op id, so a second delivery is a
-  /// second adjustment. Queued only when the request never left the phone.
+  /// RPCs that must never be sent twice WITHOUT an op id: a second delivery
+  /// would be a second adjustment. With `p_op_id` the server ignores a resend
+  /// (migration 20270105_adjust_inventory_resend_guard), so see
+  /// [unsafeToResend] for the per-call answer.
   static const Set<String> kUnsafeToResend = {'adjust_inventory_atomic'};
+
+  /// True when this call must not be resent: an rpc in [kUnsafeToResend]
+  /// whose payload carries no `p_op_id` (made by an older build, or a caller
+  /// that sends none). Queued only when the request never left the phone.
+  static bool unsafeToResend(String? rpcName, Map<String, dynamic> payload) {
+    if (!kUnsafeToResend.contains(rpcName)) return false;
+    final op = payload['p_op_id'];
+    return op == null || op.toString().isEmpty;
+  }
+
+  /// [unsafeToResend] for a stored job. A payload that cannot be read is
+  /// treated as unsafe: it can never be proved to carry an id.
+  static bool _jobUnsafeToResend(SyncMutation job) {
+    if (job.action != 'rpc' || !kUnsafeToResend.contains(job.rpcName)) return false;
+    try {
+      return unsafeToResend(
+          job.rpcName, Map<String, dynamic>.from(jsonDecode(job.payload) as Map));
+    } catch (_) {
+      return true;
+    }
+  }
 
   /// Shown on a job whose delivery cannot be known.
   static const String kUnconfirmed = 'Unconfirmed: check Stock History before Retry';
@@ -490,7 +516,7 @@ class SyncService {
       {void Function(dynamic result)? onResult}) {
     Future<int> queue() => queueMutation(
         targetTable: 'rpc:$name', action: 'rpc', rpcName: name, payload: params);
-    if (kUnsafeToResend.contains(name)) {
+    if (unsafeToResend(name, params)) {
       return _unsafeRpc(name, params, queue, onResult);
     }
     if (name == 'settle_client_payment') {
@@ -846,9 +872,7 @@ class SyncService {
     if (claimed == 0) return null; // withdrawn meanwhile
     // An unsafe RPC found mid-flight (PROCESSING: the app died or the reply
     // never came) may already have been applied. Never send it a second time.
-    if (queued.status == JobStatus.processing &&
-        queued.action == 'rpc' &&
-        kUnsafeToResend.contains(queued.rpcName)) {
+    if (queued.status == JobStatus.processing && _jobUnsafeToResend(queued)) {
       await (db.update(db.syncMutations)..where((t) => t.id.equals(queued.id))).write(
         const SyncMutationsCompanion(
           status: Value(JobStatus.failed),
@@ -928,7 +952,7 @@ class SyncService {
       return null;
     } catch (e) {
       // A malformed job is a refusal too: it can never succeed on replay.
-      final unsafe = job.action == 'rpc' && kUnsafeToResend.contains(job.rpcName);
+      final unsafe = _jobUnsafeToResend(job);
       var kind = e is StateError || e is FormatException || e is TypeError
           ? FailureKind.refused
           : classifyFailure(e);

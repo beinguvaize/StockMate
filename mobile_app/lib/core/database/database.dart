@@ -94,7 +94,10 @@ class Sales extends Table {
   // to DateTime.now() and the day's ordering scrambled.
   DateTimeColumn get createdAt => dateTime().nullable()();
   TextColumn get customerInfoJson => text().nullable()();
-  
+  // v8 (collections are receipts, server 20270104): the part of paidAmount
+  // that client receipts put on the bill. 0 on a server without the column.
+  RealColumn get receiptPaid => real().withDefault(const Constant(0))();
+
   @override
   Set<Column> get primaryKey => {id};
 }
@@ -247,6 +250,12 @@ class ClientPayments extends Table {
   TextColumn get notes => text().nullable()();
   TextColumn get recordedBy => text().nullable()();
   DateTimeColumn get updatedAt => dateTime().nullable()();
+  // v8 (server 20270104): the bills this receipt's money is on, as the
+  // server's jsonb [{sale_id, amount}] encoded. NULL = an old receipt (or a
+  // server without the column), which pays credit bills only.
+  TextColumn get allocatedToJson => text().nullable()();
+  // The bill a one-bill Record payment was made against.
+  TextColumn get forSaleId => text().nullable()();
 
   @override
   Set<Column> get primaryKey => {id};
@@ -429,7 +438,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.connect(QueryExecutor e) : super(e);
 
   @override
-  int get schemaVersion => 7;
+  int get schemaVersion => 8;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -491,8 +500,31 @@ class AppDatabase extends _$AppDatabase {
           await customStatement(sql);
         }
       }
+      if (from < 8) {
+        // Collections are receipts (server 20270104): three new columns on
+        // two cache tables, nothing else touched. Existing rows keep every
+        // value; the new columns start empty (NULL / 0), which is exactly
+        // what a server without them means. The changed column lists make
+        // the next sync round reload these two tables in full.
+        //
+        // Only when missing: an install older than v6 got client_payments
+        // from createTable above, which already has today's columns.
+        await _addColumnIfMissing(m, sales, sales.receiptPaid);
+        await _addColumnIfMissing(
+            m, clientPayments, clientPayments.allocatedToJson);
+        await _addColumnIfMissing(m, clientPayments, clientPayments.forSaleId);
+      }
     },
   );
+
+  Future<void> _addColumnIfMissing(
+      Migrator m, TableInfo table, GeneratedColumn column) async {
+    final cols = await customSelect(
+            'PRAGMA table_info(${table.actualTableName})')
+        .get();
+    if (cols.any((r) => r.data['name'] == column.name)) return;
+    await m.addColumn(table, column);
+  }
 }
 
 /// Delta sync bookkeeping, kept as plain SQL so it needs no code generation.

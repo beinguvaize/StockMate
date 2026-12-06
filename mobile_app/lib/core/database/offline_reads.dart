@@ -73,6 +73,9 @@ Future<List<Map<String, dynamic>>> cachedClientPayments(
             'payment_method': r.paymentMethod,
             'notes': r.notes,
             'recorded_by': r.recordedBy,
+            if (r.allocatedToJson != null)
+              'allocated_to': jsonDecode(r.allocatedToJson!),
+            if (r.forSaleId != null) 'for_sale_id': r.forSaleId,
           })
       .toList();
 }
@@ -278,6 +281,9 @@ Future<List<Map<String, dynamic>>> cachedSalesForDate(
         'id': r.id,
         'totalAmount': r.totalAmount,
         'paymentMethod': r.paymentMethod,
+        'paymentStatus': r.paymentStatus,
+        'paidAmount': r.paidAmount,
+        'receipt_paid': r.receiptPaid,
         'customerInfo':
             r.customerInfoJson == null ? null : jsonDecode(r.customerInfoJson!),
         'items': jsonDecode(r.itemsJson),

@@ -36,9 +36,16 @@ class FakeSyncTransport implements SyncTransport {
   /// Column writes applied to sales rows: id -> fields.
   final saleFields = <String, Map<String, dynamic>>{};
 
-  /// Every adjust_inventory_atomic the server APPLIED. No op id, so no replay
-  /// guard: a second delivery is a second adjustment.
+  /// Every adjust_inventory_atomic the server APPLIED. Without p_op_id there
+  /// is no replay guard: a second delivery is a second adjustment.
   final adjustments = <Map<String, dynamic>>[];
+
+  /// Every adjust_inventory_atomic that reached the server, applied or not.
+  final adjustSends = <Map<String, dynamic>>[];
+
+  /// processed_ops claims for adjust_inventory_atomic: `tenant:op id`.
+  /// A call whose claim exists returns without writing (migration 20270105).
+  final adjustOps = <String>{};
 
   /// Purchases the server holds. A second process_purchase with the same p_id
   /// dies on the primary key (23505), like the real table.
@@ -93,6 +100,11 @@ class FakeSyncTransport implements SyncTransport {
       throw PostgrestException(message: msg, code: 'P0001');
     }
     if (name == 'adjust_inventory_atomic') {
+      adjustSends.add(Map<String, dynamic>.from(params));
+      final op = params['p_op_id'];
+      if (op != null && !adjustOps.add('${params['p_tenant_id'] ?? ''}:$op')) {
+        return null; // a resend: already applied once
+      }
       adjustments.add(Map<String, dynamic>.from(params));
       if (commitThenTimeout.remove(id)) {
         throw TimeoutException('reply lost after commit');

@@ -112,6 +112,8 @@ SalesCompanion saleFromServer(Map<String, dynamic> i) => SalesCompanion.insert(
       createdAt: Value(_ts(i['sold_at'] ?? i['created_at'])),
       customerInfoJson:
           Value(i['customerInfo'] == null ? null : jsonEncode(i['customerInfo'])),
+      // Absent on a server older than 20270104: 0, which is what it means.
+      receiptPaid: Value(_d(i['receipt_paid'])),
     );
 
 ExpensesCompanion expenseFromServer(Map<String, dynamic> i) => ExpensesCompanion.insert(
@@ -166,6 +168,10 @@ ClientPaymentsCompanion clientPaymentFromServer(Map<String, dynamic> i) =>
       notes: Value(i['notes'] as String?),
       recordedBy: Value(i['recorded_by'] as String?),
       updatedAt: Value(_ts(i['updated_at'])),
+      // Absent on a server older than 20270104: NULL, an old receipt.
+      allocatedToJson:
+          Value(i['allocated_to'] == null ? null : jsonEncode(i['allocated_to'])),
+      forSaleId: Value(i['for_sale_id'] as String?),
     );
 
 EmployeesCompanion employeeFromServer(Map<String, dynamic> i) => EmployeesCompanion.insert(
@@ -331,7 +337,7 @@ const mirrorSpecs = <DeltaSpec>[
       mirror: MirrorOps(_businessProfile, businessProfileFromServer, localKey: 'tenant_id')),
   DeltaSpec('sales',
       'id,tenant_id,shopId,paymentMethod,paymentStatus,subtotal,tax,totalAmount,paidAmount,date,items,'
-          'created_at,sold_at,customerInfo,updated_at,deleted_at',
+          'created_at,sold_at,customerInfo,receipt_paid,updated_at,deleted_at',
       key: 'm.sales', sortCol: 'date', limit: 500, mirror: MirrorOps(_sales, saleFromServer)),
   DeltaSpec('expenses', 'id,tenant_id,category,amount,note,date,created_at,updated_at,deleted_at',
       key: 'm.expenses', sortCol: 'date', limit: 500, mirror: MirrorOps(_expenses, expenseFromServer)),
@@ -343,7 +349,8 @@ const mirrorSpecs = <DeltaSpec>[
           'closed_at,closed_by,physical_cash,variance,updated_at,deleted_at',
       key: 'm.day_book', hardDelete: true, mirror: MirrorOps(_dayBook, dayBookFromServer)),
   DeltaSpec('client_payments',
-      'id,tenant_id,client_id,amount,date,payment_method,notes,recorded_by,updated_at,deleted_at',
+      'id,tenant_id,client_id,amount,date,payment_method,notes,recorded_by,allocated_to,for_sale_id,'
+          'updated_at,deleted_at',
       key: 'm.client_payments', hardDelete: true,
       mirror: MirrorOps(_clientPayments, clientPaymentFromServer)),
   DeltaSpec('employees',
