@@ -1,0 +1,47 @@
+# Dev-only schema objects that belong to an OPEN pull request.
+#
+# Each line: <key-glob>  PR-<number>  <migration file basename>
+# The key is the part of a schema_signature() entry before the TAB, e.g.
+# "fn:delete_sale(p_id text, ...)" or "col:sales.receipt_paid".
+#
+# An entry stops counting -- the difference is drift again -- as soon as its
+# migration file is in supabase/migrations/ (the PR merged, so production must
+# have it), or, when GH_TOKEN is set in CI, as soon as the PR is not OPEN.
+# Do not add an entry for anything that is not on an open PR: unowned dev-only
+# objects are dropped from dev instead (with the Director's yes).
+#
+# Last reviewed 6 Dec 2026.
+
+# PR 219 -- invoices: PDF, share link (20261127_invoice_share_links.sql)
+rel:invoice_share_*          PR-219  20261127_invoice_share_links.sql
+col:invoice_share_*          PR-219  20261127_invoice_share_links.sql
+con:invoice_share_*          PR-219  20261127_invoice_share_links.sql
+idx:invoice_share_*          PR-219  20261127_invoice_share_links.sql
+pol:invoice_share_*          PR-219  20261127_invoice_share_links.sql
+trg:invoice_share_*          PR-219  20261127_invoice_share_links.sql
+fn:invoice_share_*           PR-219  20261127_invoice_share_links.sql
+
+# PR 256 -- every collection is one editable receipt (20270104_collections_are_receipts.sql)
+col:client_payments.allocated_to          PR-256  20270104_collections_are_receipts.sql
+col:client_payments.for_sale_id           PR-256  20270104_collections_are_receipts.sql
+col:sales.receipt_paid                    PR-256  20270104_collections_are_receipts.sql
+idx:client_payments.client_payments_new_receipts_idx  PR-256  20270104_collections_are_receipts.sql
+fn:_client_balance(*                      PR-256  20270104_collections_are_receipts.sql
+fn:_fifo_replay_client_payments(*         PR-256  20270104_collections_are_receipts.sql
+fn:_trg_payments_recalc_outstanding(*     PR-256  20270104_collections_are_receipts.sql
+fn:_trg_sales_recalc_outstanding(*        PR-256  20270104_collections_are_receipts.sql
+fn:audit_sale_ledger(*                    PR-256  20270104_collections_are_receipts.sql
+fn:gl_post_client_payments(*              PR-256  20270104_collections_are_receipts.sql
+fn:settle_client_payment(*                PR-256  20270104_collections_are_receipts.sql
+# settle_sale_payment: dev holds PR 256's signature; production holds 20270104_settle_sale_payment_resend_guard's
+# (p_op_id). Both keys are allowed only while PR 256 is open; it must be rebased onto production's before merging.
+fn:settle_sale_payment(*                  PR-256  20270104_collections_are_receipts.sql
+
+# PR 258 -- edit and delete bills, purchases and clients (20270105_a..d)
+fn:caller_may(*                           PR-258  20270105_a_caller_may.sql
+fn:delete_sale(*                          PR-258  20270105_b_delete_sale_refusals.sql
+# void_sale: production has 20270113's body; PR 258 must be rebased onto it before merging.
+fn:void_sale(*                            PR-258  20270105_b_delete_sale_refusals.sql
+fn:_trg_client_delete_needs_settled(*     PR-258  20270105_c_client_delete_needs_settled_account.sql
+trg:clients.trg_clients_delete_needs_settled  PR-258  20270105_c_client_delete_needs_settled_account.sql
+fn:delete_purchase(*                      PR-258  20270105_d_delete_purchase.sql
