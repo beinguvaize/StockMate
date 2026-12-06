@@ -258,3 +258,33 @@ describe('clearing on sign-out', () => {
     expect(await getRecords('suppliers')).toEqual([]);
   });
 });
+
+describe('putRecords merges into the stored row', () => {
+  it('a narrow read does not wipe the columns it did not select (records store)', async () => {
+    const { putRecords, getRecords } = await freshModules();
+    await putRecords('account_transactions', [{ id: 'A1', tenant_id: 'T1', amount: 50, note: 'Rent', account_id: 'ACC-1', ref_type: 'MANUAL' }]);
+    await putRecords('account_transactions', [{ id: 'A1', amount: 55 }]);
+    const [row] = await getRecords('account_transactions');
+    expect(row).toMatchObject({ id: 'A1', tenant_id: 'T1', amount: 55, note: 'Rent', account_id: 'ACC-1', ref_type: 'MANUAL' });
+  });
+
+  it('an explicit null still clears the column', async () => {
+    const { putRecords, getRecords } = await freshModules();
+    await putRecords('account_transactions', [{ id: 'A2', tenant_id: 'T1', note: 'old', amount: 1 }]);
+    await putRecords('account_transactions', [{ id: 'A2', note: null }]);
+    const [row] = await getRecords('account_transactions');
+    expect(row.note).toBeNull();
+    expect(row.amount).toBe(1);
+  });
+
+  it('merges in a table with its own store, and re-derives its lookup keys', async () => {
+    const { putRecords, getDb } = await freshModules();
+    await putRecords('products', [{ id: 'P1', tenant_id: 'T1', name: 'Old name', barcode: '111', costPrice: 9 }]);
+    await putRecords('products', [{ id: 'P1', name: 'New name' }]);
+    const db = await getDb();
+    const row = await db.get('products', 'P1');
+    expect(row).toMatchObject({ id: 'P1', tenant_id: 'T1', name: 'New name', barcode: '111', costPrice: 9 });
+    expect(row.name_tokens).toEqual(nameTokens('New name'));   // from the merged name
+    expect(row.barcode_keys).toEqual(barcodeKeys('111'));        // barcode kept, keys kept
+  });
+});

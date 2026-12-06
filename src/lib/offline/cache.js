@@ -42,6 +42,14 @@ function decorate(table, row) {
 
 /**
  * Bulk-upsert rows for a table, into its own store when it has one.
+ *
+ * MERGES into the stored row: keys the incoming row carries replace the
+ * stored ones (an explicit null included, so a cleared column is cleared);
+ * keys it does not carry are kept. A read that selects only some columns
+ * (the Day Book's short list on account_transactions, for one) used to
+ * replace the whole cached row, so every other reader of that table then
+ * saw rows with those columns gone.
+ *
  * @param {string} table
  * @param {Array<Object>} rows — each row must have an `id` field
  */
@@ -62,11 +70,16 @@ export async function putRecords(table, rows) {
       const slice = rows.slice(i, i + WRITE_BATCH);
       const tx = db.transaction(own ? table : 'records', 'readwrite');
       await Promise.all(
-        slice.map((row) => (own
-          ? tx.store.put(decorate(table, row))
-          : tx.store.put({
-            _key: `${table}:${row.id}`, table, id: row.id, data: row, updated_at: row.updated_at,
-          }))),
+        slice.map(async (row) => {
+          const prev = await tx.store.get(own ? row.id : `${table}:${row.id}`);
+          const base = own ? prev : prev?.data;
+          const merged = base ? { ...base, ...row } : row;
+          return own
+            ? tx.store.put(decorate(table, merged))
+            : tx.store.put({
+              _key: `${table}:${row.id}`, table, id: row.id, data: merged, updated_at: merged.updated_at,
+            });
+        }),
       );
       await tx.done;
     }
