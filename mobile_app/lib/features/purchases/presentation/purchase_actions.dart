@@ -74,11 +74,17 @@ class PurchaseTarget {
   const PurchaseTarget({required this.id, required this.name, this.supplierName});
 }
 
-/// The menu: Open, Edit on the computer, Delete. [online] false: held.
-List<BlMenuAction> purchaseMenuActions({bool showOpen = false, bool? online}) => [
+/// The menu: Open, Edit on the computer, [extra] (the Purchase Order
+/// screen's Mark pending / Mark ordered), Delete. [online] false: held.
+List<BlMenuAction> purchaseMenuActions(
+        {bool showOpen = false,
+        bool? online,
+        List<BlMenuAction> extra = const []}) =>
+    [
       if (showOpen) const BlMenuAction('open', blOpenIcon, 'Open purchase'),
       const BlMenuAction('edit', blEditIcon, 'Edit purchase',
           held: kPurchaseEditHeld),
+      ...extra,
       BlMenuAction('delete', blTrashIcon, 'Delete purchase',
           danger: true, held: online == false ? kNeedsInternetPurchase : null),
     ];
@@ -87,7 +93,9 @@ List<BlMenuAction> purchaseMenuActions({bool showOpen = false, bool? online}) =>
 Future<bool> openPurchaseMenu(BuildContext context, WidgetRef ref,
     {required BuildContext anchor,
     required PurchaseTarget purchase,
-    VoidCallback? onOpen}) async {
+    VoidCallback? onOpen,
+    List<BlMenuAction> extra = const [],
+    void Function(String value)? onExtra}) async {
   bool? online;
   try {
     online = await ref.read(moneyActionsProvider).isOnline();
@@ -95,10 +103,14 @@ Future<bool> openPurchaseMenu(BuildContext context, WidgetRef ref,
   if (!context.mounted || !anchor.mounted) return false;
   final picked = await showBlRowMenu(context,
       anchor: anchor,
-      actions: purchaseMenuActions(showOpen: onOpen != null, online: online),
+      actions: purchaseMenuActions(
+          showOpen: onOpen != null, online: online, extra: extra),
       semanticLabel: '${purchase.name} actions');
   if (!context.mounted) return false;
   if (picked == 'open') onOpen?.call();
+  if (picked != null && extra.any((a) => a.value == picked)) {
+    onExtra?.call(picked);
+  }
   if (picked == 'delete') return confirmDeletePurchase(context, ref, purchase);
   return false;
 }

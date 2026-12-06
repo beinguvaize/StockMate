@@ -12,6 +12,15 @@ import 'package:mobile_app/features/purchases/presentation/purchase_actions.dart
 import 'package:mobile_app/features/purchases/presentation/purchases_screen.dart';
 import 'package:mobile_app/features/returns/presentation/purchase_return_form_screen.dart';
 
+/// A received order's status moves (the same rules as the old row): they
+/// live in the header menu, above Delete purchase.
+List<BlMenuAction> receivedStatusActions(String status) => [
+      if (status != 'PENDING')
+        const BlMenuAction('mark-pending', blClockIcon, 'Mark pending'),
+      if (status != 'ORDERED')
+        const BlMenuAction('mark-ordered', BlIcons.check, 'Mark ordered'),
+    ];
+
 class PurchaseDetailScreen extends ConsumerWidget {
   final Purchase purchase;
   const PurchaseDetailScreen({super.key, required this.purchase});
@@ -163,8 +172,8 @@ class PurchaseDetailScreen extends ConsumerWidget {
           ),
         );
 
-    // A received bill (board 05): one row, Process return and Delete, and
-    // nothing else to move it to.
+    // A received bill (board 05): one row, Process return and Delete. Mark
+    // pending / Mark ordered sit in the header menu instead.
     final received = showReturn && primaryLabel == null;
     final secondary = received
         ? <Widget>[
@@ -207,13 +216,30 @@ class PurchaseDetailScreen extends ConsumerWidget {
             BlBackHeader(
               title: 'Purchase Order',
               // Edit on the computer; Delete through delete_purchase.
-              trailing: canEditPurchases(ref)
+              trailing: canEditPurchases(ref) || received
                   ? Builder(
                       builder: (anchor) => BlRoundButton(blKebabIcon,
                           label: 'Purchase actions',
                           onTap: () async {
+                            void mark(String v) => _updateStatus(context, ref,
+                                v == 'mark-pending' ? 'PENDING' : 'ORDERED');
+                            final extra =
+                                received ? receivedStatusActions(status) : const <BlMenuAction>[];
+                            // Staff without the Purchases edit right moved the
+                            // order before too: they get the status lines only.
+                            if (!canEditPurchases(ref)) {
+                              final v = await showBlRowMenu(context,
+                                  anchor: anchor,
+                                  actions: extra,
+                                  semanticLabel: '${purchase.poNumber} actions');
+                              if (v != null && context.mounted) mark(v);
+                              return;
+                            }
                             final gone = await openPurchaseMenu(context, ref,
-                                anchor: anchor, purchase: _target);
+                                anchor: anchor,
+                                purchase: _target,
+                                extra: extra,
+                                onExtra: mark);
                             if (context.mounted) {
                               await _afterDelete(context, ref, gone);
                             }
