@@ -13,9 +13,15 @@ import { MemoryRouter } from 'react-router-dom';
 const state = {};
 const ok = (extra = {}) => ({ loading: false, error: null, refetch: () => {}, ...extra });
 
-vi.mock('../lib/supabase', () => ({ supabase: { channel: () => ({ on() { return this; }, subscribe() { return this; } }), removeChannel: () => {} } }));
+vi.mock('../lib/supabase', () => ({ supabase: { channel: () => ({ on() { return this; }, subscribe() { return this; } }), removeChannel: () => {} }, invalidateRequestShare: () => {} }));
 vi.mock('../lib/realtime', () => ({ realtimeEnabled: () => false }));
 vi.mock('../lib/offline/hookAdapter', () => ({ isElectron: () => !!state.desk }));
+// The desktop shell (Electron or Tauri): no Refresh button, re-read on Sync now.
+vi.mock('../lib/offline/mode', async () => ({ ...(await vi.importActual('../lib/offline/mode.js')), isDesktopShell: () => !!state.shell }));
+vi.mock('../context/OfflineContext', async () => ({
+  ...(await vi.importActual('../context/OfflineContext.jsx')),
+  useOffline: () => ({ online: true, onSyncNowDone: state.onSyncNowDone }),
+}));
 vi.mock('../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', businessProfile: state.profile }) }));
 vi.mock('../hooks/useRefetchOnFocus', () => ({ default: () => {} }));
 vi.mock('../hooks/useDashboardKpis', () => ({ useDashboardKpis: () => state.kpis }));
@@ -77,6 +83,8 @@ const running = () => {
     top: ok({ rows: [{ key: 'p1', name: 'Item A', qty: 2, value: 1200, rank: 1, share: 100 }], itemCount: 1 }),
     pl: { pl: { gross_profit: 300 }, loading: false, error: null, refetch: () => {} },
     desk: false,
+    shell: false,
+    onSyncNowDone: () => () => {},
     ops: ok({ routes: [], movementLog: [], movementError: null, movementLoading: false, refetchMovements: () => {} }),
     accounts: ok({ accounts: [], balances: {}, ledgerError: null, ledgerLoading: false }),
   });
@@ -233,6 +241,67 @@ describe('Dashboard renders', () => {
       const cash = t.slice(t.indexOf('Cash balance'), t.indexOf('Owed to you'));
       expect(cash).toContain('Getting the latest');
       expect(cash).not.toMatch(/₹/);
+    });
+  });
+
+  describe('Refresh button and Sync now (approved one-sync board D)', () => {
+    const REFRESH = 'aria-label="Refresh all figures"';
+
+    it('the web keeps its Refresh button', () => {
+      expect(render()).toContain(REFRESH);
+    });
+
+    it('the desktop app has none: Sync now in the top bar does that job', () => {
+      state.desk = true; state.shell = true;
+      expect(render()).not.toContain(REFRESH);
+    });
+
+    // Mounted, so the effects run: the desktop Dashboard listens for a
+    // finished Sync now and re-reads its figures (what Refresh did).
+    const mount = async () => {
+      const { installMiniDom } = await import('../test/miniDom.js');
+      const dom = installMiniDom();
+      const { act } = await import('react');
+      const { createRoot } = await import('react-dom/client');
+      const root = createRoot(dom.container);
+      await act(async () => { root.render(<MemoryRouter><Dashboard /></MemoryRouter>); });
+      return { act, done: async () => { await act(async () => root.unmount()); dom.cleanup(); } };
+    };
+    const listen = () => {
+      const listeners = new Set();
+      state.onSyncNowDone = vi.fn((fn) => { listeners.add(fn); return () => listeners.delete(fn); });
+      return listeners;
+    };
+
+    it('desktop: a finished Sync now re-reads the figures, and the listener goes on unmount', async () => {
+      state.desk = true; state.shell = true;
+      const listeners = listen();
+      const refetchInventory = vi.fn(); const refetchSales = vi.fn(); const refetchKpis = vi.fn();
+      state.inventory = { ...state.inventory, refetch: refetchInventory };
+      state.sales = { ...state.sales, refetch: refetchSales };
+      state.kpis = { ...state.kpis, refetch: refetchKpis };
+      const m = await mount();
+      try {
+        expect(listeners.size).toBe(1);
+        refetchInventory.mockClear(); refetchSales.mockClear(); refetchKpis.mockClear();
+        await m.act(async () => { for (const fn of listeners) fn('2026-12-06T05:00:00Z'); });
+        expect(refetchInventory).toHaveBeenCalledTimes(1);
+        expect(refetchSales).toHaveBeenCalledTimes(1);
+        expect(refetchKpis).toHaveBeenCalledTimes(1);
+      } finally {
+        await m.done();
+      }
+      expect(listeners.size).toBe(0);
+    });
+
+    it('web: does not listen, so no page reads more than before', async () => {
+      listen();
+      const m = await mount();
+      try {
+        expect(state.onSyncNowDone).not.toHaveBeenCalled();
+      } finally {
+        await m.done();
+      }
     });
   });
 });
