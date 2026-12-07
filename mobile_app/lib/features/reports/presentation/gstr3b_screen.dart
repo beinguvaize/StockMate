@@ -4,6 +4,8 @@ import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/reports/data/report_providers.dart';
 import 'package:mobile_app/features/reports/presentation/widgets/report_widgets.dart';
+import 'package:mobile_app/features/clients_suppliers/presentation/crm_screen.dart';
+import 'package:mobile_app/features/purchases/presentation/purchases_screen.dart';
 
 /// "GSTR-3B" (canvas): a month's tax on sales, less tax already paid on
 /// purchases. Both sides are the server's (get_gstr3b_outward and
@@ -39,6 +41,54 @@ class _Gstr3bScreenState extends ConsumerState<Gstr3bScreen> {
           ],
         ),
       );
+
+  /// Board pgst-13: a reminder under section 4 with a link to act on it.
+  Widget _reminder(String text, String link, VoidCallback onTap,
+      {bool amber = true}) {
+    final fg = amber ? const Color(0xFF8A5A00) : Bl.body;
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
+      decoration: BoxDecoration(
+          color: amber ? const Color(0xFFFFF6DD) : Bl.tile,
+          borderRadius: BorderRadius.circular(12)),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: BlIcon(
+                '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
+                size: 16,
+                color: fg),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Semantics(
+              button: true,
+              label: '$text $link',
+              excludeSemantics: true,
+              child: BlTap(
+                onTap: onTap,
+                child: Text.rich(
+                  TextSpan(children: [
+                    TextSpan(text: '$text '),
+                    TextSpan(
+                        text: '$link ›',
+                        style: Bl.tight(12.5,
+                            w: FontWeight.w600,
+                            ls: 0,
+                            c: amber ? const Color(0xFFB86A0A) : Bl.ink)),
+                  ]),
+                  style: Bl.inter(12.5, c: fg, h: 1.4),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -151,10 +201,33 @@ class _Gstr3bScreenState extends ConsumerState<Gstr3bScreen> {
             _card('4. Input tax credit (ITC)', [
               ReportLine('From GST-registered suppliers', Money.inr(totalITC),
                   color: reportGreen),
-              ReportLine('Not claimable (unregistered)',
-                  Money.inr(ineligibleItc),
-                  color: reportGrey, last: true),
+              ReportLine('Not claimable', Money.inr(ineligibleItc),
+                  color: reportGrey, last: inward.notRecordedBills == 0),
+              if (inward.notRecordedBills > 0)
+                ReportLine('Purchases with no GST recorded',
+                    '${inward.notRecordedBills} bill${inward.notRecordedBills == 1 ? '' : 's'}',
+                    color: const Color(0xFFB86A0A), last: true),
             ]),
+            if (inward.notRecordedBills > 0)
+              _reminder(
+                  '${inward.notRecordedBills} purchase${inward.notRecordedBills == 1 ? '' : 's'} in $month '
+                  '${inward.notRecordedBills == 1 ? 'has' : 'have'} no GST recorded, so no credit is counted for them.',
+                  'See them',
+                  () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                          builder: (_) => PurchasesScreen(
+                              noGstMonth: DateTime(_year, _month))))),
+            if (inward.noGstinBills > 0 && inward.noGstinTax > 0)
+              _reminder(
+                  '${Money.inr(inward.noGstinTax)} is not claimable: ${inward.noGstinBills} '
+                  'bill${inward.noGstinBills == 1 ? '' : 's'} from a supplier with no GSTIN saved.',
+                  'Add GSTIN',
+                  () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                          builder: (_) => const CRMScreen(initialTab: 1))),
+                  amber: false),
             Padding(
               padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
               child: Text(

@@ -17,6 +17,11 @@ class Gstr3bInward {
   final int notRecordedBills;
   final double notRecordedValue;
 
+  /// Bills that saved GST but whose supplier has no valid GSTIN: that GST
+  /// is not claimable.
+  final int noGstinBills;
+  final double noGstinTax;
+
   /// One plain line: what is not counted and why.
   final String note;
 
@@ -27,6 +32,8 @@ class Gstr3bInward {
     required this.ineligible,
     required this.notRecordedBills,
     required this.notRecordedValue,
+    this.noGstinBills = 0,
+    this.noGstinTax = 0,
     required this.note,
   });
 
@@ -71,6 +78,8 @@ class Gstr3bInward {
       ineligible: _d(inel['igst']) + _d(inel['cgst']) + _d(inel['sgst']),
       notRecordedBills: _i(nr['bills']),
       notRecordedValue: _d(nr['value']),
+      noGstinBills: _i(noGstin['bills']),
+      noGstinTax: _d(noGstin['tax']),
       note: parts.join(' '),
     );
   }
