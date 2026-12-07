@@ -14,10 +14,11 @@ import { formatCurrency, generateRef, todayISOInAppTZ } from '../../lib/utils';
 import { groupPurchasesIntoBills, dueOf as billDueOf, isCreditType } from '../../lib/bills';
 import { buildVoucherModel, voucherNo } from './lib/voucher';
 import { decorateBills, lineDeltas, allocatePayment, fmtDate, setBillStatus } from './lib/register';
-import { monthSummary } from './lib/monthSummary';
+import { monthSummary, monthEnd } from './lib/monthSummary';
+import { useGstr3bInward } from '../../components/reports/useGstr3bOutward';
 import GstReminderBills from './components/GstReminderBills';
 import { gstFieldsShown } from '../../lib/purchaseGstBill';
-import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { classifyWriteFailure, withTimeLimit } from '../../lib/writeOutcome';
 import { billEditPaymentSlices, billPaymentFailure } from './lib/billEditPayment';
 import { voucherHtml } from './lib/voucherHtml';
 import PurchaseForm from './components/PurchaseForm';
@@ -96,9 +97,19 @@ const PurchasesPage = () => {
 
   // Header summary — this-month spend and claimable ITC (lib/monthSummary).
   // "This month" is the shop's month (todayISOInAppTZ), not the UTC one.
+  // ITC is the GSTR-3B report's own figure for the month (get_gstr3b_inward),
+  // re-read whenever the purchases change.
+  const monthToday = todayISOInAppTZ();
+  const { inward: monthInward, refetch: refetchMonthInward } = useGstr3bInward(
+    `${monthToday.slice(0, 7)}-01`, monthEnd(monthToday.slice(0, 7)));
+  const monthInwardSeen = React.useRef(false);
+  useEffect(() => {
+    if (!monthInwardSeen.current) { monthInwardSeen.current = true; return; }
+    refetchMonthInward();
+  }, [purchases, refetchMonthInward]);
   const summary = useMemo(() => monthSummary({
-    purchases, suppliers, products, dueOf, today: todayISOInAppTZ(),
-  }), [purchases, suppliers, products, dueOf]);
+    purchases, dueOf, today: monthToday, inward: monthInward,
+  }), [purchases, dueOf, monthToday, monthInward]);
 
 
   const productNameById = useMemo(() => {
@@ -317,9 +328,12 @@ const PurchasesPage = () => {
       // 67 bought, which skews FIFO cost and the average cost.
       if (item.expiry_date && !queued) {
         const { supabase } = await import('../../lib/supabase');
-        const { error: expErr, count } = await supabase.from('product_batches')
+        // Time-limited: a supabase-js call can wait on the auth session with
+        // no fetch started, so nothing else bounds it (see usePurchases.add).
+        const { error: expErr, count } = await withTimeLimit(supabase.from('product_batches')
           .update({ expiry_date: item.expiry_date }, { count: 'exact' })
-          .eq('purchase_id', payload.id).eq('tenant_id', currentTenantId);
+          .eq('purchase_id', payload.id).eq('tenant_id', currentTenantId))
+          .catch((err) => ({ error: err, count: 0 }));
         if (expErr || !count) {
           console.error('[purchase] expiry not recorded for', payload.id, expErr);
           expiryMissed.push(`${productNameById[item.linked_product_id] || item.linked_product_id} (${fmtDate(item.expiry_date)})`);
@@ -338,7 +352,10 @@ const PurchasesPage = () => {
     let priceFailed = [];
     if (failed === 0) {
       for (const u of priceUpdates) {
-        const { error } = await setSellingPrice(u.productId, u.sellingPrice);
+        // Time-limited. No answer is not a no: the price may have changed,
+        // so say to check it rather than that it failed.
+        const { error } = await withTimeLimit(setSellingPrice(u.productId, u.sellingPrice))
+          .catch(() => ({ error: new Error('no answer within 15 seconds; it may have changed, check the item') }));
         if (error) {
           console.error('[purchase] selling price update failed for', u.productId, error);
           priceFailed.push(`${u.name}: ${error.message || String(error)}`);

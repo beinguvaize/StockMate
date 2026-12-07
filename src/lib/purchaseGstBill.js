@@ -38,6 +38,33 @@ const inr = (n) => `₹${r2(n).toLocaleString('en-IN', { minimumFractionDigits: 
 /** GST fields on purchase bills: GST-registered (regular) shops only. */
 export const gstFieldsShown = (business) => resolveRegistrationType(business || {}) === REG_TYPES.REGULAR;
 
+/**
+ * A bill line as the stock will be costed, for previews only (the cost-change
+ * dialog, "last" price, margin warnings, the price check, "keeps N%"): its
+ * total_amount becomes what the server will cost the line on
+ * (purchase_line_stock_amount, 20270163; round-off never counts). ONE rule:
+ * before GST only when the GST is claimed back, else the full amount paid.
+ * An older server, or a shop with no GST fields, costs what was typed.
+ * @param {object} line  form line: total_amount (as typed), tax_rate
+ */
+export function previewStockLine(line, { gstOn, serverReady, business, supplierGstin, pricesIncludeGst } = {}) {
+  if (!gstOn || !serverReady) return line;
+  const t = computePurchaseLineTax({
+    amount: parseFloat(line.total_amount) || 0, rate: line.tax_rate, business: business || {},
+    supplierGstin, inclusive: !!pricesIncludeGst,
+  });
+  return t.recorded ? { ...line, total_amount: String(t.stockAmount) } : line;
+}
+
+/** A bill total for a button: whole rupees, with paise when it has any. */
+export function billTotalLabel(n) {
+  const v = r2(n);
+  const paise = Math.abs(Math.round(v * 100)) % 100 !== 0;
+  return `₹${v.toLocaleString('en-IN', paise
+    ? { minimumFractionDigits: 2, maximumFractionDigits: 2 }
+    : { maximumFractionDigits: 0 })}`;
+}
+
 /** The bill's starting choice, from the shop setting. */
 export const defaultPricesIncludeGst = (business) =>
   String(business?.tax_mode || '').trim().toUpperCase() === 'INCLUSIVE';

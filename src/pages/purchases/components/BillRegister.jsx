@@ -317,8 +317,9 @@ export default function BillRegister({
             sub={`${fmtDate(month.monthStart, { year: false })} to ${fmtDate(today, { year: false })}, every bill`} />
         )}
         {month && (
-          <Figure label="ITC this month" value={<span className="text-good-text">{wholeRupee(month.itc)}</span>}
-            sub={month.itcUnverified > 0
+          <Figure label="ITC this month" value={month.itc === null ? <span className="text-mute">—</span> : <span className="text-good-text">{wholeRupee(month.itc)}</span>}
+            sub={month.itc === null ? 'from the GSTR-3B figures'
+              : month.itcUnverified > 0
               ? <span title={`${month.missingGstinSuppliers} supplier${month.missingGstinSuppliers === 1 ? '' : 's'} have no GSTIN on file`}>
                   + <b className="font-tight font-semibold text-ink-2">{wholeRupee(month.itcUnverified)}</b> pending · {month.missingGstinSuppliers} without GSTIN
                 </span>

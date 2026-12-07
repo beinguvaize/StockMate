@@ -10,7 +10,7 @@ import useRefetchOnFocus from './useRefetchOnFocus';
 import { useFreshness, useReadOwner, focusRefresh } from './useFreshness';
 import { holdGate, heldResult } from '../lib/moneyGate';
 import { byCreatedDesc, byName } from '../lib/recordMerge';
-import { withTimeLimit } from '../lib/writeOutcome';
+import { withTimeLimit, WRITE_TIME_LIMIT_MS } from '../lib/writeOutcome';
 
 const EMPTY = Object.freeze([]);
 const alive = (r) => !r.deleted_at;
@@ -265,7 +265,20 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
 
     const { error: rpcError } = await restRpc('process_purchase', rpcParams);
 
-    if (!rpcError) { await fetchPurchases(); return { success: true }; }
+    // The server said yes: the save is done. The list re-read that follows is
+    // NOT waited on. On 7 Dec (DEV click-through) the re-read after a
+    // committed process_purchase never left the browser (edge logs: no GET
+    // until the page was reloaded 55 s later), and the dialog sat on
+    // "Saving..." because this line awaited it with no limit. supabase-js
+    // reads wait for the auth session before their fetch starts, so the 30 s
+    // fetch abort does not cover that wait. Bounded and logged; the store's
+    // own retry and realtime bring the row in when the read does land.
+    if (!rpcError) {
+      withTimeLimit(fetchPurchases(), WRITE_TIME_LIMIT_MS).catch((err) => {
+        console.warn('[purchases] list re-read after a saved purchase did not finish:', err?.message || err);
+      });
+      return { success: true };
+    }
 
     // Server unreachable: queue for replay when possible; if not, the
     // transport error goes back as is (the server may have committed it).

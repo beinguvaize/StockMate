@@ -2,8 +2,10 @@ import { describe, it, expect } from 'vitest';
 import {
   ROUND_OFF_LIMIT, gstFieldsShown, defaultPricesIncludeGst, basisHint,
   supplierGstinInfo, gstinDraftInfo, lineCaption, buildPurchaseBill, roundOffError,
-  serverHasBillGst,
+  serverHasBillGst, previewStockLine, billTotalLabel,
 } from './purchaseGstBill';
+import { priceChanges, lineUnitCost, priceKeepingMargin } from '../pages/purchases/lib/priceChange';
+import { priceCheck } from '../pages/purchases/lib/priceCheck';
 
 const KL = { gst_no: '32AAACK1234L1Z5', state: 'Kerala', tax_mode: 'EXCLUSIVE' };
 const SUP_KL = '32AAKFM4821C1ZQ';
@@ -207,5 +209,59 @@ describe('billMissingGst: the server rule (get_gstr3b_inward not_recorded)', () 
     expect(billMissingGst({ items: [{ tax_rate: 5 }, { igst_amount: 2 }] })).toBe(false);
     expect(billMissingGst([{ tax_rate: 5 }])).toBe(false);
     expect(billMissingGst({ items: [] })).toBe(false);
+  });
+});
+
+describe('cost previews follow the ONE rule (previewStockLine)', () => {
+  // Click-through 7 Dec: REGULAR shop, supplier with NO GSTIN, With GST,
+  // qty 5 at 236, 18%. The server costs 236; the dialog said 200.
+  const line = { linked_product_id: 'P', quantity: '5', total_amount: '1180', tax_rate: '18' };
+  const product = { id: 'P', name: 'Item', costPrice: 220, sellingPrice: 300, unit: 'PCS' };
+  const opts = (o) => ({ gstOn: true, serverReady: true, business: KL, pricesIncludeGst: true, ...o });
+  const cost = (o) => lineUnitCost(previewStockLine(line, opts(o)), product);
+
+  it('regular shop, supplier with no GSTIN: costs what is paid (236)', () => {
+    expect(cost({ supplierGstin: '' })).toBe(236);
+    const [c] = priceChanges([previewStockLine(line, opts({ supplierGstin: '' }))], [product]);
+    expect(c.newCost).toBe(236);
+    expect(c.marginAfter).toBeCloseTo(((300 - 236) / 300) * 100, 2);
+    expect(priceKeepingMargin(c)).toBe(Math.ceil((236 / (1 - c.marginBefore / 100)) * 2 - 1e-9) / 2);
+  });
+  it('regular shop, supplier with no GSTIN, Before GST: GST added on top is paid, so it is cost', () => {
+    const l = { ...line, total_amount: '1000' };
+    expect(lineUnitCost(previewStockLine(l, opts({ supplierGstin: '', pricesIncludeGst: false })), product)).toBe(236);
+  });
+  it('composition shop: costs what is paid (236), GSTIN or not', () => {
+    const comp = { ...KL, gst_registration_type: 'COMPOSITION' };
+    expect(cost({ supplierGstin: SUP_KL, business: comp })).toBe(236);
+  });
+  it('regular shop, supplier with a GSTIN (claimable): costs before GST (200)', () => {
+    expect(cost({ supplierGstin: SUP_KL })).toBe(200);
+    expect(lineUnitCost(previewStockLine({ ...line, total_amount: '1000' },
+      opts({ supplierGstin: SUP_KL, pricesIncludeGst: false })), product)).toBe(200);
+  });
+  it('older server or no GST fields: costs what was typed', () => {
+    expect(cost({ supplierGstin: SUP_KL, serverReady: false })).toBe(236);
+    expect(cost({ supplierGstin: SUP_KL, gstOn: false })).toBe(236);
+  });
+  it('the price check compares the same cost', () => {
+    const past = [{ linked_product_id: 'P', quantity: 5, total_amount: 1180, date: '2026-12-01' }];
+    const at = (g) => priceCheck([{ ...previewStockLine(line, opts({ supplierGstin: g })), key: 'k' }], past, [{ ...product, costPrice: 236 }]);
+    expect(at('')).toEqual([]);
+  });
+  it('agrees with buildPurchaseBill’s stockAmount (what is sent)', () => {
+    for (const g of ['', SUP_KL]) {
+      const b = buildPurchaseBill({ lines: [{ amount: 1180, rate: 18 }], business: KL, supplierGstin: g, pricesIncludeGst: true, roundOff: 0.4 });
+      expect(Number(previewStockLine(line, opts({ supplierGstin: g })).total_amount)).toBe(b.lines[0].stockAmount);
+    }
+  });
+});
+
+describe('bill total on the save buttons', () => {
+  it('shows paise when the bill has any', () => {
+    expect(billTotalLabel(1180.4)).toBe('₹1,180.40');
+    expect(billTotalLabel(1180)).toBe('₹1,180');
+    expect(billTotalLabel(117878.8)).toBe('₹1,17,878.80');
+    expect(billTotalLabel(1179.999)).toBe('₹1,180');
   });
 });

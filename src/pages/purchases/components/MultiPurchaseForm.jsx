@@ -16,6 +16,7 @@ import { useFocusAfterDialog } from '../lib/useFocusAfterDialog';
 import { computePurchaseLineTax, purchaseTaxParams, productRate } from '../../../lib/purchaseLineTax';
 import {
   gstFieldsShown, defaultPricesIncludeGst, buildPurchaseBill, roundOffError, lineCaption,
+  previewStockLine, billTotalLabel,
 } from '../../../lib/purchaseGstBill';
 import { SupplierGstinLine, PricesBasisToggle, GstRateSelect, GstCheckBlock, NoGstShopBanner, NewBadge } from './PurchaseGstParts';
 
@@ -39,7 +40,7 @@ const PriceChangeReview = ({ changes, prices, setPrice, onBack, onConfirm, loadi
         <>
           <Button variant="secondary" className="!flex-none px-5" onClick={onBack}><ArrowLeft /> Back to bill</Button>
           <Button onClick={onConfirm} disabled={loading} data-testid="price-change-confirm">
-            {loading ? 'Saving…' : `Save purchase${total > 0 ? ` · ₹${Math.round(total).toLocaleString('en-IN')}` : ''}`}
+            {loading ? 'Saving…' : `Save purchase${total > 0 ? ` · ${billTotalLabel(total)}` : ''}`}
           </Button>
         </>
       )}>
@@ -358,13 +359,10 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
     [lines, supplierGstin, business, pricesIncludeGst, roundOff, gstOn, serverReady, taxEnabled]);
   const grandTotal = bill.billTotal;
   const roundOffMsg = gstOn && serverReady ? roundOffError(roundOff) : null;
-  // What one unit will cost in stock: before GST for a regular shop (the
-  // server's rule, mirrored for the cost-change preview), else as typed.
-  const costLine = (l) => {
-    if (!gstOn || !serverReady) return l;
-    const t = lineTax(l);
-    return t.recorded ? { ...l, total_amount: String(t.taxable) } : l;
-  };
+  // What one unit will cost in stock, for every preview (cost-change dialog,
+  // "last", margin warnings, price check, "keeps N%"): the server's ONE rule,
+  // before GST only when the GST is claimed back, else the full amount paid.
+  const costLine = (l) => previewStockLine(l, { gstOn, serverReady, business, supplierGstin, pricesIncludeGst });
 
   // ── Quick-create product ─────────────────────────────────────────────────────
   const handleQuickCreate = async (productData) => {
@@ -838,7 +836,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
             variant="amber"
             size="lg"
             status={saveState.status}
-            idleLabel={`Save ${productCount} item${productCount !== 1 ? 's' : ''}${grandTotal > 0 ? ` · ₹${Math.round(grandTotal).toLocaleString('en-IN')}` : ''}`}
+            idleLabel={`Save ${productCount} item${productCount !== 1 ? 's' : ''}${grandTotal > 0 ? ` · ${billTotalLabel(grandTotal)}` : ''}`}
             disabled={loading || !!roundOffMsg || !header.supplier_id || lines.every(l => !l.linked_product_id)}
             className="mt-4 w-full font-tight !font-semibold !text-[14px]"
           />
