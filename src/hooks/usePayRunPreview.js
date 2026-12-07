@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchPayRun } from '../lib/payRunClient';
+import { usePageRead } from './usePageRead';
 
 /**
  * The server's pay figures for a window, kept current.
@@ -45,6 +46,8 @@ export function usePayRunPreview({ tenantId, from, to, includeOnLeave = [], adju
     return () => clearTimeout(t);
   }, [run, version, debounceMs]);
 
+  // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).
+  usePageRead(run, { loading: state.loading, error: state.error, enabled: !!enabled && !!tenantId });
   const current = state.key === windowKey ? state.data : null;
   return { data: current, loading: state.loading, error: state.error, reload: run };
 }

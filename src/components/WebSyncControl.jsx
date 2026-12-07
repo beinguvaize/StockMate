@@ -11,7 +11,8 @@
  * left: a browser keeps no bills to send later.
  *
  * Refresh now re-reads every list on the page through the shared read store
- * and tells the Dashboard to re-read its own figures (lib/refreshNow). It
+ * and every read outside it (ledger, Day Book, reports, the Dashboard's
+ * balances, KPIs and P&L: hooks/usePageRead; lib/refreshNow). It
  * replaces the round top-bar refresh button and the Dashboard's Refresh
  * button. A failed refresh is not hidden: the control turns "Not up to date"
  * and the menu shows the server's reason.
@@ -20,12 +21,15 @@
  * SyncControl instead (AppLayout, lib/offline/mode showsSyncControl). Look and
  * behaviour follow SyncControl: same pill, menu, Escape / outside click.
  */
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { ChevronDown, RefreshCw } from 'lucide-react';
 import { useOffline } from '../context/OfflineContext';
 import { useReadStatus } from '../hooks/useFreshness';
 import { useRefillNote } from '../hooks/useNeedsInternet';
-import { refreshNow } from '../lib/refreshNow';
+import { refreshNow, pageReads } from '../lib/refreshNow';
+
+const subscribePages = (fn) => pageReads.subscribe(fn);
+const pagesVersion = () => pageReads.version;
 import { webSyncView, savedTime, lastUpdatedWords } from '../lib/updatingView';
 import { Button } from './ui/button';
 
@@ -46,6 +50,8 @@ const Dot = ({ tone, big = false }) => (TONE[tone].dot
 export default function WebSyncControl({ defaultOpen = false }) {
   const { online } = useOffline();
   const status = useReadStatus();
+  // Readers outside the shared store move "Last updated" too.
+  useSyncExternalStore(subscribePages, pagesVersion, pagesVersion);
   const refill = useRefillNote();
   const [open, setOpen] = useState(defaultOpen);
   const [busy, setBusy] = useState(false);
@@ -89,7 +95,8 @@ export default function WebSyncControl({ defaultOpen = false }) {
 
   const view = webSyncView({ online, status, refill, busy, failure });
   const t = TONE[view.tone];
-  const readAt = status.readAt ?? null;
+  // Every list and read on the page, oldest first; null when any is unknown.
+  const readAt = pageReads.readAt();
   const stale = view.tone === 'stale';
 
   // The menu stays open: the result (or the server's reason) shows in place.

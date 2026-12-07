@@ -9,7 +9,6 @@ import { useTenant } from '../context/TenantContext';
 import { supabase, invalidateRequestShare } from '../lib/supabase';
 import { isElectron } from '../lib/offline/hookAdapter';
 import { showsSyncControl } from '../lib/offline/mode';
-import { onRefreshNow } from '../lib/refreshNow';
 import { useOffline } from '../context/OfflineContext';
 import { useInventory } from '../hooks/useInventory';
 import { useSales } from '../hooks/useSales';
@@ -419,17 +418,15 @@ const Dashboard = () => {
   // that job. Desktop app (and a local-first web shop): when a Sync now
   // finishes, the figures are read again; auto-sync does not trigger this.
   // Any other browser: "Refresh now" in the top bar's menu re-reads the
-  // shared lists and tells this page to re-read the rest (lib/refreshNow).
+  // shared lists, and each of this page's other reads (KPIs, balances, P&L,
+  // top sellers...) re-reads itself through hooks/usePageRead, so a failure
+  // comes back to the menu with the server's reason.
   const shell = showsSyncControl();
   const { onSyncNowDone } = useOffline();
   useEffect(() => {
     if (!shell || !onSyncNowDone) return undefined;
     return onSyncNowDone(() => refetchAllRef.current());
   }, [shell, onSyncNowDone]);
-  useEffect(() => {
-    if (shell) return undefined;
-    return onRefreshNow(() => refetchAllRef.current());
-  }, [shell]);
   useEffect(() => {
     if (!currentTenantId || isElectron()) return;
     let timer;

@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import useRefetchOnFocus from './useRefetchOnFocus';
+import { usePageRead } from './usePageRead';
 import { isElectron, fetchWithCache } from '../lib/offline/hookAdapter';
 import { realtimeEnabled } from '../lib/realtime';
 
@@ -75,6 +76,8 @@ export const useOrders = (tenantId, { orders: withOrders = true } = {}) => {
   useEffect(() => { initialLoadDone.current = false; fetchRef.current?.(); }, [tenantId]);
 
   useRefetchOnFocus(fetchOrders);
+  // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).
+  usePageRead(fetchOrders, { loading, error, enabled: !!tenantId });
 
   // ── Realtime ─────────────────────────────────────────────────────────
   useEffect(() => {

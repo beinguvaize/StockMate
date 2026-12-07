@@ -14,7 +14,11 @@ const state = {};
 vi.mock('../context/OfflineContext', () => ({ useOffline: () => state.offline }));
 vi.mock('../hooks/useFreshness', () => ({ useReadStatus: () => state.status }));
 vi.mock('../hooks/useNeedsInternet', () => ({ useRefillNote: () => state.refill }));
-vi.mock('../lib/refreshNow', () => ({ refreshNow: (...a) => state.refreshNow(...a) }));
+vi.mock('../lib/refreshNow', () => ({
+  refreshNow: (...a) => state.refreshNow(...a),
+  // "Last updated" over every read on the page (store lists and readers).
+  pageReads: { readAt: () => state.status.readAt, subscribe: () => () => {}, version: 0 },
+}));
 
 globalThis.React = React;
 const { renderToStaticMarkup } = await import('react-dom/server');
