@@ -79,7 +79,7 @@ export default function SyncControl({ defaultOpen = false }) {
   // After the hooks: hooks run in the same order on every render.
   if (!isDesktopShell()) return null;
 
-  const view = syncControlView({ online, syncing, pendingCount, failedCount, failedBills, graceNear: graceNearlyUp(grace) });
+  const view = syncControlView({ online, syncing, pendingCount, failedCount, failedBills, grace, graceNear: graceNearlyUp(grace) });
   const t = TONE[view.tone];
   const ago = syncedAgo(lastSyncAt);
   const everyMin = Math.round((autoSyncIntervalMs || 0) / 60000);

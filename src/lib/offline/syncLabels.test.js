@@ -47,11 +47,24 @@ describe('the one control: label and colour per state', () => {
     expect(view({ pendingCount: 3 })).toMatchObject({ tone: 'wait', label: '3 to send', waiting: 3 });
     expect(view({ pendingCount: 140 }).label).toBe('99+ to send');
   });
-  it('Offline is grey', () => {
+  it('Offline with no grace window known is plain grey "Offline"', () => {
     expect(view({ online: false, pendingCount: 4 })).toMatchObject({ tone: 'off', label: 'Offline', waiting: 4 });
   });
-  it('Offline with the deadline near is amber and says the days', () => {
+  it('Offline always says the days left: grey while far, amber when near', () => {
+    const far = { daysLeft: 20 };
+    expect(view({ online: false, grace: far, graceNear: graceNearlyUp(far) })).toMatchObject({ tone: 'off', label: 'Offline, 20 days left' });
+    const edge = { daysLeft: GRACE_WARN_DAYS + 1 };
+    expect(view({ online: false, grace: edge, graceNear: graceNearlyUp(edge) })).toMatchObject({ tone: 'off', label: `Offline, ${GRACE_WARN_DAYS + 1} days left` });
+    const near = { daysLeft: GRACE_WARN_DAYS };
+    expect(view({ online: false, grace: near, graceNear: graceNearlyUp(near) })).toMatchObject({ tone: 'grace', label: `Offline, ${GRACE_WARN_DAYS} days left` });
+    const one = { daysLeft: 1 };
+    expect(view({ online: false, grace: one, graceNear: graceNearlyUp(one) })).toMatchObject({ tone: 'grace', label: 'Offline, 1 day left' });
+  });
+  it('Offline with the deadline near is amber and says the days (graceNear alone)', () => {
     expect(view({ online: false, graceNear: { daysLeft: 3 } })).toMatchObject({ tone: 'grace', label: 'Offline, 3 days left' });
+  });
+  it('online, the grace window says nothing', () => {
+    expect(view({ online: true, grace: { daysLeft: 20 } })).toMatchObject({ tone: 'quiet', label: 'Synced' });
   });
   it('Not sent is red and wins over everything', () => {
     const v = view({ online: false, syncing: true, pendingCount: 5, failedCount: 2, failedBills: 2, graceNear: { daysLeft: 1 } });

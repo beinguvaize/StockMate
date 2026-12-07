@@ -91,10 +91,12 @@ describe('SyncControl: word and colour per state', () => {
     expect(buttonClass(html)).toContain('bg-well text-ink-2');
     expect(html).toContain('bg-faint');
   });
-  it('Offline far from the deadline stays grey; near it, amber with the days', () => {
+  it('Offline far from the deadline stays grey but says the days; near it, amber', () => {
     state.offline = offline({ online: false });
     state.grace = { daysLeft: 20, pendingCount: 0 };
-    expect(label(render())).toBe('Offline');
+    const far = render();
+    expect(label(far)).toBe('Offline, 20 days left');
+    expect(buttonClass(far)).toContain('bg-well text-ink-2');
     state.grace = { daysLeft: 3, pendingCount: 0 };
     const html = render();
     expect(label(html)).toBe('Offline, 3 days left');
