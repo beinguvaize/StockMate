@@ -15,6 +15,8 @@ import { groupPurchasesIntoBills, dueOf as billDueOf, isCreditType } from '../..
 import { buildVoucherModel, voucherNo } from './lib/voucher';
 import { decorateBills, lineDeltas, allocatePayment, fmtDate, setBillStatus } from './lib/register';
 import { monthSummary } from './lib/monthSummary';
+import GstReminderBills from './components/GstReminderBills';
+import { gstFieldsShown } from '../../lib/purchaseGstBill';
 import { classifyWriteFailure } from '../../lib/writeOutcome';
 import { billEditPaymentSlices, billPaymentFailure } from './lib/billEditPayment';
 import { voucherHtml } from './lib/voucherHtml';
@@ -487,6 +489,27 @@ const PurchasesPage = () => {
     onDelete: (l) => handleDeletePurchase(l),
   };
 
+  // ── GSTR-3B reminder lists (board wpgst-06) ───────────────────────────────────
+  // /purchases?gst=none|nobillno&from=&to=, with the server's bill keys in the
+  // navigation state when GSTR-3B sent us here.
+  const reminderMode = searchParams.get('gst');
+  const reminder = reminderMode === 'none' || reminderMode === 'nobillno' ? {
+    mode: reminderMode,
+    from: searchParams.get('from') || `${today.slice(0, 7)}-01`,
+    to: searchParams.get('to') || today,
+    billKeys: Array.isArray(location.state?.billKeys) ? location.state.billKeys : null,
+  } : null;
+  const openNoGst = () => {
+    const next = new URLSearchParams(searchParams);
+    next.set('gst', 'none'); next.set('from', `${today.slice(0, 7)}-01`); next.set('to', today);
+    setSearchParams(next);
+  };
+  const closeReminder = () => {
+    const next = new URLSearchParams(searchParams);
+    ['gst', 'from', 'to'].forEach((k) => next.delete(k));
+    setSearchParams(next, { replace: true, state: null });
+  };
+
   if (purLoading || prodLoading) return <PageSkeleton cards={3} rows={8} />;
 
   // ── Edit a whole bill: a page of its own (board wpgst-05) ─────────────────────
@@ -683,7 +706,21 @@ const PurchasesPage = () => {
         </Button>
       </div>
 
-      {activeTab === 'purchases' && (
+      {activeTab === 'purchases' && reminder && (
+        <GstReminderBills
+          bills={registerBills}
+          mode={reminder.mode}
+          from={reminder.from}
+          to={reminder.to}
+          billKeys={reminder.billKeys}
+          productById={productById}
+          onClose={closeReminder}
+          onEdit={(b) => setEditBillTarget(b)}
+          onOpenBill={(b) => setDetailId(b.id)}
+        />
+      )}
+
+      {activeTab === 'purchases' && !reminder && (
         <BillRegister
           bills={registerBills}
           today={today}
@@ -702,6 +739,7 @@ const PurchasesPage = () => {
           onReturn={lineHandlers.onReturn}
           onDelete={lineHandlers.onDelete}
           onDeleteBill={(b) => setDeletePurchaseTarget({ bill: b, line: null })}
+          onNoGst={taxColumns === true && gstFieldsShown(businessProfile) ? openNoGst : null}
           onSetStatus={async (b, st) => {
             const err = await setBillStatus(b, st, updatePurchaseStatus);
             if (err) { console.error('[purchases] status change refused:', err); addNotification(`Not changed: ${err.message || err}`, 'error'); }

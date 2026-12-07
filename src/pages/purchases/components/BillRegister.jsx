@@ -107,6 +107,7 @@ function rowActions(b, h) {
 export default function BillRegister({
   bills, today, productById = {}, voucherNoOf = () => '', suppliers = [], month = null,
   onNew, onPay, onBulkPay, onOpenBill, onPayments, onEdit, onHistory, onDuplicate, onReturn, onDelete, onDeleteBill, onSetStatus,
+  onNoGst = null,
 }) {
   const presets = useMemo(() => datePresets(today), [today]);
   const nameOf = useCallback((id) => productById[id]?.name || '', [productById]);
@@ -354,6 +355,12 @@ export default function BillRegister({
         <button type="button" className="fbtn sm-only" aria-haspopup="menu" onClick={(e) => openMenu('view', e)}>
           <ArrowUpDown size={14} />View<ChevronDown size={14} className="chev" />
         </button>
+        {/* The bills GSTR-3B counts as "no GST recorded" (board wpgst-06). */}
+        {onNoGst && (
+          <button type="button" className="fbtn dflt" data-testid="no-gst-filter" onClick={onNoGst}>
+            <span className="v">No GST recorded</span>
+          </button>
+        )}
         <div className="tb-right">
           <button type="button" className="fbtn" aria-haspopup="menu" aria-expanded={menu?.kind === 'sort'} onClick={(e) => openMenu('sort', e)}>
             <span className="lbl">Sort</span><span>{SORTS[view.sort]?.label}</span><ChevronDown size={14} className="chev" />
