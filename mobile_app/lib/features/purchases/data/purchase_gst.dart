@@ -1,0 +1,342 @@
+/// GST on purchase bills, for the phone.
+/// ==========================================================================
+///
+/// The figures here are for showing the person what the bill says, so they
+/// can check it against the paper bill, and for filling the tax fields that
+/// process_purchase / edit_purchase_bill already accept. The server checks
+/// every figure again and decides stock cost and the ledger; nothing here
+/// posts money.
+///
+/// The line split is the same rule as src/lib/purchaseLineTax.js on the web.
+/// Both are held to shared/fixtures/purchase_line_tax.json: add a case there,
+/// not in either test file.
+library;
+
+import 'package:mobile_app/core/utils/gst_states.dart';
+
+// ── GSTIN ────────────────────────────────────────────────────────────────────
+
+final RegExp _gstinRe =
+    RegExp(r'^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]$');
+
+String cleanGstin(String? g) =>
+    (g ?? '').trim().toUpperCase().replaceAll(RegExp(r'\s'), '');
+
+bool isValidGstin(String? g) => _gstinRe.hasMatch(cleanGstin(g));
+
+/// Why a typed GSTIN is not in the right shape, or null when it is (or is
+/// blank, which is allowed). The format only: the server is the final check.
+String? gstinProblem(String? raw) {
+  final g = cleanGstin(raw);
+  if (g.isEmpty) return null;
+  if (g.length != 15) {
+    return 'A GSTIN has 15 letters and numbers. This one has ${g.length}.';
+  }
+  if (!_gstinRe.hasMatch(g)) {
+    return 'This does not look like a GSTIN. Check it against the bill.';
+  }
+  if (gstStateName(g.substring(0, 2)).isEmpty) {
+    return 'The first two digits are not a state code. Check it against the bill.';
+  }
+  return null;
+}
+
+// ── The shop ─────────────────────────────────────────────────────────────────
+
+enum GstRegistration { regular, composition, unregistered }
+
+double r2(num n) => (n * 100).round() / 100;
+
+/// What the shop's profile says about GST on its purchases.
+class PurchaseGstShop {
+  /// business_profile.tax_mode: EXCLUSIVE, INCLUSIVE or NONE.
+  final String taxMode;
+  final GstRegistration registration;
+
+  /// Two-digit state code of the shop, '' when not known.
+  final String homeState;
+
+  const PurchaseGstShop({
+    this.taxMode = 'EXCLUSIVE',
+    this.registration = GstRegistration.unregistered,
+    this.homeState = '',
+  });
+
+  /// Same rule as resolveRegistrationType on the web: an explicit
+  /// gst_registration_type wins; else NONE or no GSTIN is unregistered.
+  factory PurchaseGstShop.fromProfile(Map<String, dynamic>? p) {
+    final b = p ?? const <String, dynamic>{};
+    final mode = (b['tax_mode'] ?? 'EXCLUSIVE').toString().trim().toUpperCase();
+    final gstNo = cleanGstin((b['gst_no'] ?? b['gstin'])?.toString());
+    final explicit =
+        (b['gst_registration_type'] ?? '').toString().trim().toUpperCase();
+    final reg = switch (explicit) {
+      'REGULAR' => GstRegistration.regular,
+      'COMPOSITION' => GstRegistration.composition,
+      'UNREGISTERED' => GstRegistration.unregistered,
+      _ => (mode == 'NONE' || gstNo.isEmpty)
+          ? GstRegistration.unregistered
+          : GstRegistration.regular,
+    };
+    final sc = (b['state_code'] ?? '').toString().trim();
+    final home = RegExp(r'^\d{2}$').hasMatch(sc)
+        ? sc
+        : RegExp(r'^\d{2}').hasMatch(gstNo)
+            ? gstNo.substring(0, 2)
+            : gstStateCode(b['state']?.toString());
+    return PurchaseGstShop(
+        taxMode: mode.isEmpty ? 'EXCLUSIVE' : mode,
+        registration: reg,
+        homeState: home);
+  }
+
+  /// Purchase bills ask for GST only on regular GST. A composition shop
+  /// cannot claim credit, so it sees the bill as a no-GST shop does.
+  bool get asksGst => registration == GstRegistration.regular;
+
+  /// "Prices on the bill are" starts here for every new bill.
+  bool get pricesIncludeGstByDefault => taxMode != 'EXCLUSIVE';
+}
+
+// ── One line ────────────────────────────────────────────────────────────────
+
+/// A rate the line carries, or null. 0 is a real rate; blank is not.
+double? lineRate(Object? raw) {
+  if (raw == null) return null;
+  if (raw is String && raw.trim().isEmpty) return null;
+  final n = raw is num ? raw.toDouble() : double.tryParse(raw.toString());
+  if (n == null || !n.isFinite || n < 0 || n > 100) return null;
+  return n;
+}
+
+/// A product's GST rate for prefilling: only `taxRate`, the column a sale
+/// snapshots. `tax_rate` defaults to 18 in the database, so reading it would
+/// prefill a rate nobody chose.
+double? productRate(Map<String, dynamic>? product) =>
+    lineRate(product?['taxRate']);
+
+class PurchaseLineTax {
+  final bool recorded;
+  final bool inclusive;
+  final bool interstate;
+  final double? taxRate;
+  final double taxable;
+  final double cgst;
+  final double sgst;
+  final double igst;
+  final double tax;
+
+  /// The line on the paper bill, GST included.
+  final double billTotal;
+  final bool itcEligible;
+  final String? supplierGstin;
+  final String? placeOfSupply;
+
+  const PurchaseLineTax({
+    required this.recorded,
+    required this.inclusive,
+    required this.interstate,
+    required this.taxRate,
+    required this.taxable,
+    required this.cgst,
+    required this.sgst,
+    required this.igst,
+    required this.tax,
+    required this.billTotal,
+    required this.itcEligible,
+    required this.supplierGstin,
+    required this.placeOfSupply,
+  });
+}
+
+/// The GST on one purchase line. [amount] is what the person typed for the
+/// line; [inclusive] is the bill's "Prices on the bill are With GST".
+PurchaseLineTax computePurchaseLineTax({
+  required double amount,
+  required double? rate,
+  required bool inclusive,
+  required PurchaseGstShop shop,
+  String? supplierGstin,
+}) {
+  final amt = amount.isFinite ? amount : 0.0;
+  final taxRate = lineRate(rate);
+  final gstin = cleanGstin(supplierGstin);
+  final registered = isValidGstin(gstin);
+  final home = shop.homeState;
+  final supplierState = registered ? gstin.substring(0, 2) : '';
+  final interstate =
+      home.isNotEmpty && supplierState.isNotEmpty && home != supplierState;
+  final itc = shop.registration == GstRegistration.regular && registered;
+  final g = registered ? gstin : null;
+  final pos = home.isEmpty ? null : home;
+
+  if (taxRate == null) {
+    return PurchaseLineTax(
+        recorded: false, inclusive: inclusive, interstate: interstate,
+        taxRate: null, taxable: r2(amt), cgst: 0, sgst: 0, igst: 0, tax: 0,
+        billTotal: r2(amt), itcEligible: false, supplierGstin: g,
+        placeOfSupply: pos);
+  }
+
+  final divisor = 1 + taxRate / 100;
+  final rawTaxable = inclusive ? amt / divisor : amt;
+  final rawTax = rawTaxable * taxRate / 100;
+  double cgst, sgst, igst;
+  if (interstate) {
+    cgst = 0;
+    sgst = 0;
+    igst = r2(rawTax);
+  } else {
+    // An odd paisa goes to SGST rather than vanishing.
+    final whole = r2(rawTax);
+    cgst = r2(whole / 2);
+    sgst = r2(whole - cgst);
+    igst = 0;
+  }
+  final tax = r2(cgst + sgst + igst);
+  // Inclusive: rounding is absorbed by taxable, so the parts add back to
+  // exactly what was typed.
+  final taxable = inclusive ? r2(amt - tax) : r2(rawTaxable);
+  return PurchaseLineTax(
+      recorded: true, inclusive: inclusive, interstate: interstate,
+      taxRate: taxRate, taxable: taxable, cgst: cgst, sgst: sgst, igst: igst,
+      tax: tax, billTotal: inclusive ? r2(amt) : r2(taxable + tax),
+      itcEligible: itc, supplierGstin: g, placeOfSupply: pos);
+}
+
+// ── The bill ────────────────────────────────────────────────────────────────
+
+class BillGstTotals {
+  final double taxable;
+  final double cgst;
+  final double sgst;
+  final double igst;
+  final double tax;
+  final double billTotal;
+
+  /// GST on lines that can claim credit.
+  final double itc;
+
+  /// Lines with no rate.
+  final int notRecorded;
+  final bool interstate;
+
+  const BillGstTotals({
+    this.taxable = 0,
+    this.cgst = 0,
+    this.sgst = 0,
+    this.igst = 0,
+    this.tax = 0,
+    this.billTotal = 0,
+    this.itc = 0,
+    this.notRecorded = 0,
+    this.interstate = false,
+  });
+
+  factory BillGstTotals.of(Iterable<PurchaseLineTax> lines) {
+    double t = 0, c = 0, s = 0, i = 0, b = 0, itc = 0;
+    var nr = 0;
+    var inter = false;
+    for (final l in lines) {
+      t += l.taxable;
+      c += l.cgst;
+      s += l.sgst;
+      i += l.igst;
+      b += l.billTotal;
+      if (l.itcEligible) itc += l.tax;
+      if (!l.recorded) nr++;
+      if (l.interstate) inter = true;
+    }
+    return BillGstTotals(
+        taxable: r2(t), cgst: r2(c), sgst: r2(s), igst: r2(i),
+        tax: r2(c + s + i), billTotal: r2(b), itc: r2(itc),
+        notRecorded: nr, interstate: inter);
+  }
+}
+
+// ── A saved line ────────────────────────────────────────────────────────────
+
+/// True when a saved purchase row carries GST (a rate or a split), the same
+/// test get_gstr3b_inward uses for "not recorded".
+bool rowHasGst(Map<String, dynamic> row) =>
+    row['tax_rate'] != null ||
+    row['cgst_amount'] != null ||
+    row['sgst_amount'] != null ||
+    row['igst_amount'] != null;
+
+// ── What is sent ────────────────────────────────────────────────────────────
+
+/// How p_total_amount relates to the GST. Waiting on the owner (stock cost).
+enum PurchaseTotalRule {
+  /// The line total on the paper bill, GST included.
+  lineTotalWithGst,
+
+  /// The amount as the person typed it (before GST on a "Before GST" bill).
+  amountAsTyped,
+}
+
+/// The one place that decides what a purchase line sends. Until
+/// [decision] is set, every call is exactly what the phone sent before GST
+/// existed here, and the GST fields stay hidden.
+class PurchaseGstPayload {
+  PurchaseGstPayload._();
+
+  /// null: the owner has not decided; send as today.
+  static PurchaseTotalRule? decision;
+
+  static bool get on => decision != null;
+
+  static double _total(double typed, PurchaseLineTax? t, PurchaseTotalRule r) =>
+      t != null && t.recorded && r == PurchaseTotalRule.lineTotalWithGst
+          ? t.billTotal
+          : r2(typed);
+
+  /// p_total_amount and the tax parameters of one process_purchase call.
+  static Map<String, dynamic> processPurchaseMoney({
+    required double typedAmount,
+    PurchaseLineTax? tax,
+    PurchaseTotalRule? rule,
+  }) {
+    final r = rule ?? decision;
+    if (r == null) return {'p_total_amount': typedAmount};
+    final out = <String, dynamic>{'p_total_amount': _total(typedAmount, tax, r)};
+    if (tax != null && tax.recorded) {
+      out.addAll({
+        'p_taxable_amount': tax.taxable,
+        'p_tax_rate': tax.taxRate,
+        'p_cgst_amount': tax.cgst,
+        'p_sgst_amount': tax.sgst,
+        'p_igst_amount': tax.igst,
+        'p_itc_eligible': tax.itcEligible,
+        'p_supplier_gstin': tax.supplierGstin,
+        'p_place_of_supply': tax.placeOfSupply,
+      });
+    }
+    return out;
+  }
+
+  /// total_amount and the tax keys of one edit_purchase_bill line. A line
+  /// with no rate sends no tax keys, which leaves its saved tax alone.
+  static Map<String, dynamic> editLineMoney({
+    required double typedAmount,
+    PurchaseLineTax? tax,
+    PurchaseTotalRule? rule,
+  }) {
+    final r = rule ?? decision;
+    if (r == null) return {'total_amount': typedAmount};
+    final out = <String, dynamic>{'total_amount': _total(typedAmount, tax, r)};
+    if (tax != null && tax.recorded) {
+      out.addAll({
+        'taxable_amount': tax.taxable,
+        'tax_rate': tax.taxRate,
+        'cgst_amount': tax.cgst,
+        'sgst_amount': tax.sgst,
+        'igst_amount': tax.igst,
+        'itc_eligible': tax.itcEligible,
+        'supplier_gstin': tax.supplierGstin,
+        'place_of_supply': tax.placeOfSupply,
+      });
+    }
+    return out;
+  }
+}
