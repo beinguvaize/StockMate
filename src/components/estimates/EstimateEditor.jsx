@@ -21,6 +21,9 @@ export default function EstimateEditor({ estimate, tenantId, clients = [], produ
   const editingId = estimate?.id || null;
   const cur = businessProfile?.currencySymbol || '₹';
   const bizState = businessProfile?.state || '';
+  // A shop not filing GST (tax mode NONE) adds no GST to an estimate, as the
+  // POS and the New document page already do. Other modes keep today's sum.
+  const noGst = String(businessProfile?.tax_mode || '').toUpperCase() === 'NONE';
   const [clientId, setClientId] = useState(estimate?.client_id || '');
   const [lines, setLines] = useState(Array.isArray(estimate?.items) ? estimate.items : []);
   const [validUntil, setValidUntil] = useState(estimate?.valid_until || '');
@@ -38,7 +41,7 @@ export default function EstimateEditor({ estimate, tenantId, clients = [], produ
   }, [tenantId]);
 
   const client = clients.find((c) => c.id === clientId);
-  const totals = useMemo(() => calculateGST(lines, bizState, client?.state || ''), [lines, bizState, client]);
+  const totals = useMemo(() => calculateGST(lines, bizState, client?.state || '', noGst ? { taxMode: 'NONE' } : {}), [lines, bizState, client, noGst]);
 
   const prodMatches = useMemo(() => {
     const q = prodSearch.trim().toLowerCase();
@@ -175,7 +178,7 @@ export default function EstimateEditor({ estimate, tenantId, clients = [], produ
             {lines.map((l, i) => (
               <tr key={i} className="border-t border-sep">
                 <td className="px-3.5 py-2 text-mute tabular-nums">{i + 1}</td>
-                <td className="px-3.5 py-2"><b className="block font-semibold">{l.name}</b><small className="block text-[12px] text-mute">GST {lineTaxRate(l.taxRate)}%</small></td>
+                <td className="px-3.5 py-2"><b className="block font-semibold">{l.name}</b>{!noGst && <small className="block text-[12px] text-mute">GST {lineTaxRate(l.taxRate)}%</small>}</td>
                 <td className="px-2 py-2"><input type="number" min="1" aria-label={`Quantity of ${l.name}`} value={l.qty} onChange={(ev) => patchLine(i, { qty: Number(ev.target.value) })} className={`${field} h-8 text-right`} /></td>
                 <td className="px-2 py-2"><input type="number" min="0" aria-label={`Rate of ${l.name}`} value={l.rate} onChange={(ev) => patchLine(i, { rate: Number(ev.target.value) })} className={`${field} h-8 text-right`} /></td>
                 <td className="px-3.5 py-2 text-right font-tight font-medium tabular-nums">{rupees2(lineAmount(l), cur)}</td>
