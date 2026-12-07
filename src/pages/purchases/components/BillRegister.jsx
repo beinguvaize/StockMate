@@ -8,6 +8,7 @@ import {
 import {
   TABS, OPEN_TABS, defaultView, TERMS, termOf, SORTS, DATE_SORTS, GROUPS, STATE_LABEL,
   filterRegister, tabStats, totals, bandRegister, datePresets, fmtDate, registerCsv, viewFigures,
+  MARKABLE_STATUSES,
 } from '../lib/register';
 import { Figure } from '../../../components/ui/FigureStrip';
 import './BillRegister.css';
@@ -512,7 +513,7 @@ export default function BillRegister({
             <>
               <div className="sep" />
               <div className="hd">Mark as</div>
-              {['RECEIVED', 'ORDERED', 'PENDING', 'CANCELLED'].map((st) => (
+              {MARKABLE_STATUSES.map((st) => (
                 <MenuItem key={st} role="menuitemradio" checked={String(menu.bill.status || 'RECEIVED').toUpperCase() === st}
                   onSelect={() => { closeMenu(); onSetStatus(menu.bill, st); }}>{st.charAt(0) + st.slice(1).toLowerCase()}</MenuItem>
               ))}

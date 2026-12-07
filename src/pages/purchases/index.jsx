@@ -13,7 +13,7 @@ import { PageSkeleton } from '../../components/ui/States';
 import { formatCurrency, generateRef, todayISOInAppTZ } from '../../lib/utils';
 import { groupPurchasesIntoBills, dueOf as billDueOf, isCreditType } from '../../lib/bills';
 import { buildVoucherModel, voucherNo } from './lib/voucher';
-import { decorateBills, lineDeltas, allocatePayment, fmtDate } from './lib/register';
+import { decorateBills, lineDeltas, allocatePayment, fmtDate, setBillStatus } from './lib/register';
 import { monthSummary } from './lib/monthSummary';
 import { classifyWriteFailure } from '../../lib/writeOutcome';
 import { billEditPaymentSlices, billPaymentFailure } from './lib/billEditPayment';
@@ -546,7 +546,10 @@ const PurchasesPage = () => {
           onReturn={lineHandlers.onReturn}
           onDelete={lineHandlers.onDelete}
           onDeleteBill={(b) => setDeletePurchaseTarget({ bill: b, line: null })}
-          onSetStatus={(b, st) => b.lines.forEach(l => updatePurchaseStatus(l.id, st))}
+          onSetStatus={async (b, st) => {
+            const err = await setBillStatus(b, st, updatePurchaseStatus);
+            if (err) { console.error('[purchases] status change refused:', err); addNotification(`Not changed: ${err.message || err}`, 'error'); }
+          }}
         />
       )}
 
