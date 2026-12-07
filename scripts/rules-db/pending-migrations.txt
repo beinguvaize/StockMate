@@ -4,3 +4,4 @@
 # On production since 2026-12 (now in supabase/reference): 20270104, 20270105, 20270107.
 # On production since 2026-12-06 (in applied-migrations.txt until re-captured): 20270108-20270116.
 # On production since 2026-12-06 (applied-migrations.txt): 20270117.
+supabase/migrations/20270161_void_restores_only_unreturned.sql
