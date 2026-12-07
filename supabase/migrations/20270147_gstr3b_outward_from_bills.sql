@@ -325,7 +325,10 @@ BEGIN
     'saved_tax_no_rate', (SELECT jsonb_build_object(
               'bills', count(*),
               'taxable', ROUND(COALESCE(sum(taxable_b), 0), 2),
-              'tax', ROUND(COALESCE(sum(g), 0), 2))
+              'tax', ROUND(COALESCE(sum(g), 0), 2),
+              'igst', ROUND(COALESCE(sum(igst_b), 0), 2),
+              'cgst', ROUND(COALESCE(sum(cgst_b), 0), 2),
+              'sgst', ROUND(COALESCE(sum(g - cgst_b - igst_b), 0), 2))
               FROM bill WHERE kind = 'SALE' AND src = 'STORED' AND NOT by_lines AND g > 0),
     -- Not in any figure above: counted so the screen can say so.
     'unknown', jsonb_build_object(
@@ -369,7 +372,7 @@ DECLARE
 BEGIN
   IF v_oid IS NULL THEN RAISE EXCEPTION 'get_gstr3b_outward was not created'; END IF;
   SELECT * INTO p FROM pg_proc WHERE oid = v_oid;
-  IF md5(p.prosrc) <> 'd37f26af60824a6800bdb60268f261c7' THEN
+  IF md5(p.prosrc) <> '50fccbaeacbd944aaf9f6506f0826870' THEN
     RAISE EXCEPTION 'get_gstr3b_outward body is not the one this file was written with (md5 %)', md5(p.prosrc);
   END IF;
   IF NOT p.prosecdef OR p.provolatile <> 's' OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public'] THEN

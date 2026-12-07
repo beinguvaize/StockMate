@@ -129,7 +129,7 @@ BEGIN
   pass := array_append(pass, 'X by rate: mixed bill split, rows add up to 3.1(a)+(c)'::text);
   PERFORM pg_temp.eq('X counts', j->'counts', '{"bills":13,"bills_read":2,"bills_derived":8,"returns":1,"returns_counted":1,
     "stored_differs_from_lines":0,"cess_not_counted":1,"party_state_not_compared":0}');
-  PERFORM pg_temp.eq('X saved tax', j->'saved_tax_no_rate', '{"bills":1,"taxable":200,"tax":36}');
+  PERFORM pg_temp.eq('X saved tax', j->'saved_tax_no_rate', '{"bills":1,"taxable":200,"tax":36,"igst":0,"cgst":18,"sgst":18}');
   PERFORM pg_temp.eq('X unknown', j->'unknown', '{
     "rate_not_recorded":{"bills":1,"returns":0,"value":100},
     "no_lines_no_tax":{"bills":1,"returns":0,"value":50},
