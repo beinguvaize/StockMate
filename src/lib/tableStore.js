@@ -520,6 +520,8 @@ export function createTableStore({
   return {
     read, handles, refresh, retry, freshness, status, releaseOwner, setScope, clearAll, learnRestore,
     reloadOnScreen, onScreenReadAt,
+    /** Whether any screen holds a list right now. */
+    hasOnScreen: () => [...entries.values()].some((e) => e.owners.size > 0),
     /** Every list held for this shop that has screens on it: "Try again" in the top bar. */
     retryAll: () => retry(scope.tenantId, [...entries.values()].filter((e) => e.error || e.savedCopy).map((e) => e.key)),
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
