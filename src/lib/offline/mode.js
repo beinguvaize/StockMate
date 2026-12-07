@@ -57,6 +57,16 @@ export const isDesktopShell = () =>
   isElectron()
   || !!(typeof window !== 'undefined' && (window.__TAURI_INTERNALS__ || window.isTauri));
 
+/**
+ * Which top-bar control this window shows: SyncControl (the desktop one, with
+ * Sync now, waiting to send and Sync Diagnostics) on the desktop shell AND on
+ * a web shop with local-first saving switched on (the test list or the
+ * override), because that shop has a send queue too. Every other browser
+ * shows WebSyncControl (approved websync boards, 6 Dec 2026). Desktop: always
+ * true, so its top bar is exactly what it was.
+ */
+export const showsSyncControl = () => isDesktopShell() || localFirstEnabled();
+
 /** The per-machine override: 'on' | 'off' | null when unset. */
 export function readOverride() {
   try {
