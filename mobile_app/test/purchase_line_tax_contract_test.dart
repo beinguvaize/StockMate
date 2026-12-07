@@ -43,6 +43,7 @@ void main() {
         'tax': t.tax,
         'billTotal': t.billTotal,
         'itcEligible': t.itcEligible,
+        'stockAmount': t.stockAmount,
         'supplierGstin': t.supplierGstin,
         'placeOfSupply': t.placeOfSupply,
       };

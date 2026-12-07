@@ -129,6 +129,12 @@ class PurchaseLineTax {
   /// The line on the paper bill, GST included.
   final double billTotal;
   final bool itcEligible;
+
+  /// What the server costs this line's stock on (purchase_line_stock_amount,
+  /// 20270163), before any round-off. ONE rule: before GST exactly when the
+  /// GST is claimed back (itcEligible), else the whole amount paid. Shown
+  /// only; the phone sends no cost.
+  final double stockAmount;
   final String? supplierGstin;
   final String? placeOfSupply;
 
@@ -144,6 +150,7 @@ class PurchaseLineTax {
     required this.tax,
     required this.billTotal,
     required this.itcEligible,
+    required this.stockAmount,
     required this.supplierGstin,
     required this.placeOfSupply,
   });
@@ -174,7 +181,8 @@ PurchaseLineTax computePurchaseLineTax({
     return PurchaseLineTax(
         recorded: false, inclusive: inclusive, interstate: interstate,
         taxRate: null, taxable: r2(amt), cgst: 0, sgst: 0, igst: 0, tax: 0,
-        billTotal: r2(amt), itcEligible: false, supplierGstin: g,
+        billTotal: r2(amt), itcEligible: false, stockAmount: r2(amt),
+        supplierGstin: g,
         placeOfSupply: pos);
   }
 
@@ -197,11 +205,13 @@ PurchaseLineTax computePurchaseLineTax({
   // Inclusive: rounding is absorbed by taxable, so the parts add back to
   // exactly what was typed.
   final taxable = inclusive ? r2(amt - tax) : r2(rawTaxable);
+  final billTotal = inclusive ? r2(amt) : r2(taxable + tax);
   return PurchaseLineTax(
       recorded: true, inclusive: inclusive, interstate: interstate,
       taxRate: taxRate, taxable: taxable, cgst: cgst, sgst: sgst, igst: igst,
-      tax: tax, billTotal: inclusive ? r2(amt) : r2(taxable + tax),
-      itcEligible: itc, supplierGstin: g, placeOfSupply: pos);
+      tax: tax, billTotal: billTotal, itcEligible: itc,
+      stockAmount: itc && billTotal > 0 ? r2(billTotal - tax) : billTotal,
+      supplierGstin: g, placeOfSupply: pos);
 }
 
 // ── The bill ────────────────────────────────────────────────────────────────
@@ -282,8 +292,10 @@ class PurchaseGstPayload {
   PurchaseGstPayload._();
 
   /// The owner's decision: the line amount is the with-GST total for both
-  /// price choices. The server derives stock cost from it (before GST for a
-  /// registered shop); the phone sends no cost. null would send exactly
+  /// price choices. The server derives stock cost from it: before GST if and
+  /// only if the line's GST is claimed back to 1250 (a REGULAR shop and a
+  /// supplier with a GSTIN), else the full amount paid; the phone sends no
+  /// cost. null would send exactly
   /// what the phone sent before GST existed here, with the fields hidden.
   static PurchaseTotalRule? decision = kPurchaseTotalRule;
 
