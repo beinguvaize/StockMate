@@ -1,8 +1,10 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { fetchWithCache } from '../lib/offline/hookAdapter';
+import { fetchWithCache, readFromServer } from '../lib/offline/hookAdapter';
+import { useOnReconnect } from './useNeedsInternet';
 import { supabase } from '../lib/supabase';
 import { normalizeNumericRows } from '../lib/numeric';
 import useRefetchOnFocus from './useRefetchOnFocus';
+import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 
 const EMPLOYEE_NUMERIC = ['daily_rate', 'days_worked', 'amount_paid', 'salary'];
 const PAYROLL_NUMERIC  = ['total_base', 'total_net', 'total_overtime', 'total_commission', 'total_bonus', 'total_deductions'];
@@ -19,7 +21,10 @@ const toPayrollRecord = (row) => ({
 });
 
 // Map camelCase form fields → snake_case DB columns
-const toEmployeeRow = (emp) => ({
+// The shop's Text style on the name (lib/shopTextStyle) rides the row mapper,
+// so add and edit both carry it.
+const toEmployeeRow = (emp) => caseRow(toEmployeeRowRaw(emp), NAME_FIELDS.employees);
+const toEmployeeRowRaw = (emp) => ({
   name:              emp.name              ?? null,
   email:             emp.email             ?? null,
   phone:             emp.phone             ?? null,
@@ -63,6 +68,12 @@ export const usePayroll = (tenantId) => {
   const [payrollPaymentMethods, setPayrollPaymentMethods] = useState({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  // Saved pay runs (the payroll table) are online-only (tiers.js): read from
+  // the server and on their own, so a miss shows as "Needs internet" on the
+  // figures they feed (most recent pay, this year so far, pay history) and
+  // never takes the staff list with it.
+  const [recordsError, setRecordsError] = useState(null);
+  const [recordsLoading, setRecordsLoading] = useState(true);
   const initialLoadDone = useRef(false);
 
   const fetchPayrollData = useCallback(async () => {
@@ -78,13 +89,27 @@ export const usePayroll = (tenantId) => {
       // ordered server-side.
       const mine = (rows) => (rows || []).filter(r => r && r.tenant_id === tenantId && !r.deleted_at);
 
-      const [empRes, payRes, payExpRes] = await Promise.all([
+      setRecordsLoading(true);
+      const records = readFromServer('payroll', () =>
+        supabase.from('payroll').select('*').is('deleted_at', null)
+          .eq('tenant_id', tenantId).order('created_at', { ascending: false }))
+        .then((rows) => {
+          const payData = mine(rows)
+            .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+          setPayrollRecords(payData.map(toPayrollRecord));
+          setRecordsError(null);
+        }, (err) => {
+          // Logged and kept for the Details line; the last good runs stay in
+          // state but every screen shows the state, not them.
+          console.error('[payroll] pay runs read failed:', err);
+          setRecordsError(err);
+        })
+        .finally(() => setRecordsLoading(false));
+
+      const [empRes, payExpRes] = await Promise.all([
         fetchWithCache('employees', () =>
           supabase.from('employees').select('*').is('deleted_at', null)
             .eq('tenant_id', tenantId).order('name')),
-        fetchWithCache('payroll', () =>
-          supabase.from('payroll').select('*').is('deleted_at', null)
-            .eq('tenant_id', tenantId).order('created_at', { ascending: false })),
         // How each run was actually paid. The payroll row records no method or
         // account -- that lives on the salary EXPENSE the run creates, keyed by
         // payroll_id. The slip needs it to say where the money went.
@@ -99,11 +124,7 @@ export const usePayroll = (tenantId) => {
 
       const empData = mine(empRes.data)
         .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
-      const payData = mine(payRes.data)
-        .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
-
       setEmployees(normalizeNumericRows(empData, EMPLOYEE_NUMERIC));
-      setPayrollRecords(payData.map(toPayrollRecord));
 
       // payroll_id -> payment method. One method per run: every line of a run
       // is paid the same way, so the first expense answers for all of them.
@@ -114,6 +135,7 @@ export const usePayroll = (tenantId) => {
         }
       }
       setPayrollPaymentMethods(methods);
+      await records;
     } catch (err) {
       console.error("usePayroll Fetch Error:", err);
       setError(err.message);
@@ -129,6 +151,10 @@ export const usePayroll = (tenantId) => {
   }, [fetchPayrollData]);
 
   useRefetchOnFocus(fetchPayrollData);
+
+  // The internet came back: pay runs that could not be read are read again,
+  // by themselves (board E).
+  useOnReconnect(() => { if (recordsError) fetchPayrollData(); });
 
   /**
    * Add an employee. The caller may pass the id (`employee.id`) and keep it
@@ -356,6 +382,8 @@ export const usePayroll = (tenantId) => {
     payrollPaymentMethods,
     loading,
     error,
+    recordsError,
+    recordsLoading,
     refetch: fetchPayrollData,
     addEmployee,
     updateEmployee,

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTenant } from '../../context/TenantContext';
+import { useAuth } from '../../context/AuthContext';
 import { Button } from '../../components/ui/button';
 import OptionCard, { OptionGroup } from '../../components/ui/OptionCard';
 import { Switch } from '../../components/documents/DocParts';
@@ -9,6 +10,9 @@ import { rereadSaved } from './lib/reread';
 import BusinessDetailsCard from './BusinessAddress';
 import { hasAddressParts } from '../../lib/setupFlow';
 import { cn } from '../../lib/utils';
+import { TEXT_STYLES } from '../../lib/textCase';
+import { nameBlur, saveShopTextStyle, shopTextStyleSaved, useShopTextStyle } from '../../lib/shopTextStyle';
+import { isTransportFailure } from '../../lib/writeOutcome';
 
 /**
  * Business (approved settings-03): details, tax and compliance, banking and
@@ -61,10 +65,25 @@ export default function BusinessPanel() {
 
   const set = (patch) => { dirty.current = true; setForm((f) => ({ ...f, ...patch })); };
 
-  const recheck = useCallback(
-    () => rereadSaved({ table: 'business_profile', idCol: 'tenant_id', id: currentTenantId, sent: lastSent.current }),
-    [currentTenantId],
-  );
+  // Text style lives in the settings table, not business_profile; it rides
+  // the same Save so the page keeps one button.
+  // Until the owner picks one, the saved style shows (and follows a load).
+  // Only the owner or a role with Settings edit may change it -- the same
+  // rule the server applies in set_shop_setting -- so for anyone else the
+  // control is shown locked rather than failing on Save.
+  const auth = useAuth();
+  const canEditStyle = !!auth?.hasPermission?.('settings', 'edit');
+  const savedStyle = useShopTextStyle();
+  const [styleDraft, setStyleDraft] = useState(null);
+  const textStyle = styleDraft ?? savedStyle;
+  const styleSent = useRef(null);
+
+  // "Check again" after a dropped connection looks at everything that was sent.
+  const recheck = useCallback(async () => {
+    const profileSaved = await rereadSaved({ table: 'business_profile', idCol: 'tenant_id', id: currentTenantId, sent: lastSent.current });
+    if (!profileSaved || !styleSent.current) return profileSaved;
+    return shopTextStyleSaved(currentTenantId, styleSent.current);
+  }, [currentTenantId]);
   const save = useSaveState({ recheck });
 
   const onSave = async (e) => {
@@ -72,8 +91,24 @@ export default function BusinessPanel() {
     const payload = { ...form };
     if (withParts) delete payload.address;
     lastSent.current = payload;
-    const ok = await save.run(() => updateBusinessProfile(payload), 'Saved.');
-    if (ok) dirty.current = false;
+    styleSent.current = canEditStyle && styleDraft && styleDraft !== savedStyle ? textStyle : null;
+    const ok = await save.run(async () => {
+      const res = await updateBusinessProfile(payload);
+      if (res?.error || res?.success === false) return res;
+      if (styleSent.current) {
+        const { error } = await saveShopTextStyle(currentTenantId, styleSent.current);
+        if (error) {
+          const why = error.message || String(error);
+          // A dropped connection may have saved it: never say it did not.
+          const e = isTransportFailure(error)
+            ? Object.assign(new Error(`Business details saved. The text style could not be confirmed: ${why}`), { cause: error })
+            : Object.assign(new Error(`Business details saved, but the text style was not: ${why}`), { cause: error, reason: error.reason });
+          return { success: false, error: e };
+        }
+      }
+      return res;
+    }, 'Saved.');
+    if (ok) { dirty.current = false; setStyleDraft(null); }
   };
 
   const detailRows = (
@@ -103,7 +138,7 @@ export default function BusinessPanel() {
           <SCard title="Business details" sub="Printed on every bill and invoice.">
             {detailRows}
             <FormRow label="Address">
-              <textarea rows={3} aria-label="Business address" value={form.address} onChange={(e) => set({ address: e.target.value })} placeholder="Full address"
+              <textarea onBlur={nameBlur} rows={3} aria-label="Business address" value={form.address} onChange={(e) => set({ address: e.target.value })} placeholder="Full address"
                 className={cn(fieldCls, 'h-auto min-h-[64px] max-w-[380px] resize-none py-2 leading-[1.45]')} />
             </FormRow>
           </SCard>
@@ -139,7 +174,7 @@ export default function BusinessPanel() {
         <SCard title="Banking and payments" sub="Printed on invoices so clients can pay you.">
           <FormRow label="Bank" hint="Account number is shown masked.">
             <div className="grid max-w-[520px] grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <input className={fieldCls} aria-label="Bank name" value={form.bank_name} onChange={(e) => set({ bank_name: e.target.value })} placeholder="Bank name" />
+              <input className={fieldCls} aria-label="Bank name" value={form.bank_name} onChange={(e) => set({ bank_name: e.target.value })} onBlur={nameBlur} placeholder="Bank name" />
               <MaskedInput group aria-label="Account number" value={form.account_no} onChange={(v) => set({ account_no: v })} placeholder="Account number" />
             </div>
           </FormRow>
@@ -166,6 +201,14 @@ export default function BusinessPanel() {
           <FormRow label="Currency">
             <select className={selectCls} aria-label="Currency" value={form.currency} onChange={(e) => set({ currency: e.target.value })}>
               {CURRENCIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+            </select>
+          </FormRow>
+          <FormRow label="Text style" hint={canEditStyle
+            ? 'How names are written when typed or imported: items, clients, suppliers, staff, places. Email, phone, GSTIN, codes and notes are never changed. Old records stay as they are.'
+            : 'Only the shop owner can change this.'}>
+            <select className={selectCls} aria-label="Text style" value={textStyle} disabled={!canEditStyle}
+              onChange={(e) => setStyleDraft(e.target.value)}>
+              {TEXT_STYLES.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
             </select>
           </FormRow>
         </SCard>

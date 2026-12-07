@@ -24,7 +24,8 @@ const num = (v) => (v == null || v === '' ? NaN : Number(v));
 export function deriveNotifications({ kpi, expiry, gates = {}, basePath = '', money = (n) => String(n) } = {}) {
   const out = [];
 
-  const low = num(kpi?.low_stock_items);
+  // On-shelf count, the one the Inventory page lists (lib/shellGates).
+  const low = num(kpi?.low_stock_on_shelf ?? kpi?.low_stock_items);
   if (gates.inventory && Number.isFinite(low) && low > 0) {
     out.push({
       id: 'low-stock', sig: String(low), tone: 'warn',

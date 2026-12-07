@@ -23,7 +23,7 @@ vi.mock('../lib/supabase', () => ({
 }));
 vi.mock('../lib/offline/authGuard', () => ({
   isElectron: () => false, loadBootstrap: async () => null, isGraceValid: () => true,
-  isSubscriptionActive: () => true, OFFLINE_GRACE_MS: 1,
+  isSubscriptionActive: () => true, offlineDaysLeft: () => 7,
 }));
 const auth = { currentUser: null, loading: false, login: boom, logout: () => {} };
 vi.mock('../context/AuthContext', () => ({ useAuth: () => auth }));

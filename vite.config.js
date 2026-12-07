@@ -63,8 +63,16 @@ export default defineConfig({
           'vendor-react': ['react', 'react-dom', 'react-router-dom'],
           // Supabase client
           'vendor-supabase': ['@supabase/supabase-js'],
-          // Charts library (heavy — ~300 kB)
+          // Charts library (heavy — ~400 kB raw / ~115 kB gzip). Only the
+          // Dashboard, Reports and a few report widgets import it, all of them
+          // lazy routes, so it must NOT be in the entry's static graph.
           'vendor-charts': ['recharts'],
+          // clsx is used by the app shell (lib/utils `cn`) AND by recharts.
+          // Left unassigned, Rollup puts it inside vendor-charts because that
+          // is the manual chunk that reaches it -- and the entry then has a
+          // static import of the whole charts chunk just to get a 200-byte
+          // class-name joiner, so every page (sign-in included) preloaded it.
+          'vendor-clsx': ['clsx'],
           // Form validation
           'vendor-zod': ['zod'],
           // Icon set

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { HeldButton } from '../UpdatingState';
 import { Banknote, Landmark, Smartphone, ScrollText, MoreHorizontal } from 'lucide-react';
 import Dialog from '../ui/Dialog';
 import { Button } from '../ui/button';
@@ -46,7 +47,7 @@ const linePaid = (l) => Number(l?.paid_amount || 0);
 
 export default function PaySupplierDialog({
   open, onClose, supplierId, supplierName, target = null, bill = null, lineName, owed, prefill,
-  cur = '₹', paySupplier, payPurchase, onPaid, onRecheck,
+  cur = '₹', paySupplier, payPurchase, onPaid, onRecheck, hold = null,
 }) {
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState('CASH');
@@ -184,11 +185,14 @@ export default function PaySupplierDialog({
             <Button className="flex-1" onClick={recheck} disabled={busy}>{busy ? 'Checking…' : 'Reload and check'}</Button>
           </>
         ) : (
-          <Button className="flex-1 tabular-nums" onClick={submit} disabled={busy || !(amt > 0)}>
-            {busy ? 'Saving…' : `Pay ${Number.isInteger(amt || 0) ? rupees(amt || 0, cur) : money(amt, cur)}`}
-          </Button>
+          <HeldButton held={!!hold?.held} reason={hold?.reason} className="flex-1">
+            <Button className="w-full tabular-nums" onClick={submit} disabled={busy || !(amt > 0)}>
+              {busy ? 'Saving…' : `Pay ${Number.isInteger(amt || 0) ? rupees(amt || 0, cur) : money(amt, cur)}`}
+            </Button>
+          </HeldButton>
         )}
       </div>
+      {hold?.held && <p className="mt-2 text-[12.5px] leading-snug text-body">{hold.reason}</p>}
     </Dialog>
   );
 }

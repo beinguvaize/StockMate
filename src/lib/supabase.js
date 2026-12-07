@@ -1,4 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
+import { createRequestShare } from './requestShare';
+import { bumpWriteEpoch } from './writeEpoch';
 
 // --- Environment-driven configuration ---
 // Secrets live in Vercel/CI env vars or a local .env (gitignored) — never in source.
@@ -61,7 +63,7 @@ if (
 // and the page recovers on its own.
 const SUPABASE_FETCH_TIMEOUT_MS = 30000;
 
-const timedFetch = (input, init = {}) => {
+const rawTimedFetch = (input, init = {}) => {
   const ctrl = new AbortController();
   const timer = setTimeout(
     () => ctrl.abort(new DOMException('supabase request timed out', 'TimeoutError')),
@@ -72,8 +74,27 @@ const timedFetch = (input, init = {}) => {
     if (init.signal.aborted) ctrl.abort(init.signal.reason);
     else init.signal.addEventListener('abort', () => ctrl.abort(init.signal.reason), { once: true });
   }
-  return fetch(input, { ...init, signal: ctrl.signal }).finally(() => clearTimeout(timer));
+  return fetch(input, { ...init, signal: ctrl.signal })
+    .catch((err) => {
+      // No response at all (offline, DNS, timeout): let the online badge
+      // re-check now rather than on its next slow interval. Never swallowed.
+      requestConnectivityCheck();
+      throw err;
+    })
+    .finally(() => clearTimeout(timer));
 };
+
+// Identical reads in flight at the same moment share one request; any write
+// drops the shares (lib/requestShare.js). Every request this module and
+// supabase-js make goes through here, so a save always invalidates.
+const requestShare = createRequestShare({ fetchImpl: rawTimedFetch, onWrite: bumpWriteEpoch });
+const timedFetch = (input, init = {}) => requestShare.fetch(input, init);
+
+/** An explicit Refresh: the next reads go to the server, never join one in flight. */
+export const invalidateRequestShare = () => requestShare.invalidate();
+
+/** Saves sent and not yet answered (the update reload waits for these). */
+export const writesInFlight = () => requestShare.writesInFlight;
 
 export const supabase = isSupabaseConfigured
   ? createClient(url, key, {
@@ -94,23 +115,51 @@ export const supabase = isSupabaseConfigured
 // navigator.onLine is unreliable: it reports false on transient blips and can
 // stay stuck false while the network is actually fine. A real probe lets the
 // online indicator reflect truth and auto-recover.
-export const probeConnectivity = async (timeoutMs = 4000) => {
+//
+// It is a CORS "simple request": a plain GET with no custom headers, the public
+// anon key in the query string (the gateway accepts it there, exactly as the
+// realtime socket sends it). An `apikey` HEADER made every probe two requests,
+// an OPTIONS preflight and then the GET. If a gateway ever refuses the query
+// form (401), fall back to the header once and keep using it.
+let probeWithHeader = false;
+export const probeConnectivity = async (timeoutMs = 4000, fetchImpl = fetch) => {
   if (!url) return false;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetch(`${url}/auth/v1/health`, {
-      method: 'GET',
-      headers: { apikey: key },
-      cache: 'no-store',
-      signal: ctrl.signal,
-    });
+    const hit = (withHeader) => fetchImpl(
+      withHeader ? `${url}/auth/v1/health` : `${url}/auth/v1/health?apikey=${encodeURIComponent(key)}`,
+      {
+        method: 'GET',
+        ...(withHeader ? { headers: { apikey: key } } : {}),
+        cache: 'no-store',
+        credentials: 'omit',
+        signal: ctrl.signal,
+      },
+    );
+    let res = await hit(probeWithHeader);
+    if (res.status === 401 && !probeWithHeader) {
+      probeWithHeader = true;
+      res = await hit(true);
+    }
     return res.ok;
   } catch (_) {
     return false;
   } finally {
     clearTimeout(timer);
   }
+};
+
+/**
+ * Ask the connectivity monitor to check now instead of waiting for its next
+ * (long) interval. Fired when a request fails at the transport level, so the
+ * online badge reacts to a real failed save rather than to a heartbeat.
+ */
+export const CONNECTIVITY_CHECK_EVENT = 'sm:connectivity-check';
+export const requestConnectivityCheck = () => {
+  try {
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event(CONNECTIVITY_CHECK_EVENT));
+  } catch (_) { /* no window (tests, workers) */ }
 };
 
 // Direct PostgREST write — escape hatch around the supabase-js auth queue.
@@ -272,6 +321,7 @@ export const restRpc = async (fn, params = {}) => {
 if (supabase && typeof window !== 'undefined') {
   // (1) Re-apply the fresh JWT to the realtime socket on every refresh/sign-in.
   supabase.auth.onAuthStateChange((event, session) => {
+    requestShare.invalidate();   // a different user/token: nothing in flight is theirs
     const token = session?.access_token;
     if (!token) return;
     if (event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN') {

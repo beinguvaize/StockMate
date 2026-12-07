@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
+import { NO_FRESHNESS, NO_HOLD } from '../lib/moneyGate';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useTenant } from '../context/TenantContext';
 import { useNotifications } from '../context/NotificationContext';
 import { usePeople } from '../hooks/usePeople';
 import { usePurchases } from '../hooks/usePurchases';
+import { RefreshFailedStrip } from '../components/UpdatingState';
 import { todayISOInAppTZ } from '../lib/utils';
 import { classifyWriteFailure } from '../lib/writeOutcome';
 import { decoratedSupplierBills, supplierRows, supplierKpis } from '../lib/supplierView';
@@ -27,7 +29,7 @@ export default function Suppliers() {
   const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
   const { suppliers, addSupplier, updateSupplier, deleteSupplier, loading: peopleLoading } = usePeople(currentTenantId);
-  const { purchases, purchaseReturns = [], supplierPayments = [], paySupplier, refetch, loading: purLoading } = usePurchases(currentTenantId);
+  const { purchases, purchaseReturns = [], supplierPayments = [], paySupplier, refetch, loading: purLoading, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = usePurchases(currentTenantId);
   const cur = businessProfile?.currencySymbol || '₹';
   const today = todayISOInAppTZ();
 
@@ -56,6 +58,7 @@ export default function Suppliers() {
 
   return (
     <>
+      <RefreshFailedStrip f={freshness} what="the latest balances" />
       <SupplierWorkspace rows={rows} kpis={kpis} decorated={decorated} cur={cur}
         loading={peopleLoading || purLoading}
         canPay={canPay} canEdit={canEdit} canDelete={canDelete}
@@ -85,7 +88,7 @@ export default function Suppliers() {
       <PaySupplierDialog open={!!paying} onClose={() => setPaying(null)}
         supplierId={paying?.id} supplierName={paying?.name}
         owed={paying ? { label: 'You owe', amount: paying._payable } : null}
-        cur={cur} paySupplier={paySupplier} onRecheck={refetch}
+        cur={cur} paySupplier={paySupplier} onRecheck={refetch} hold={moneyHold}
         onPaid={({ amount, queued }) => addNotification(queued
           ? `Payment of ${rupees(amount, cur)} to ${paying?.name} saved on this computer; it will sync when you are online.`
           : `Paid ${rupees(amount, cur)} to ${paying?.name}.`, 'success')} />

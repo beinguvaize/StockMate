@@ -1,3 +1,4 @@
+import 'package:mobile_app/core/sync/sync_ui.dart' show signOutWithBillCheck;
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -5,7 +6,6 @@ import 'package:mobile_app/main.dart' show syncServiceProvider;
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/auth/feature_gate.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
-import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/crm_screen.dart';
 import 'package:mobile_app/features/daybook/presentation/daybook_screen.dart';
 import 'package:mobile_app/features/finance/presentation/finance_screen.dart';
@@ -280,7 +280,8 @@ class MenuScreen extends ConsumerWidget {
                             BlIcons.signOut,
                             'Sign out',
                             danger: true,
-                            onTap: () async => supabase.auth.signOut(),
+                            // Never with bills silently unsent (sync-12).
+                            onTap: () => signOutWithBillCheck(context, ref),
                           ),
                         ),
                       ],

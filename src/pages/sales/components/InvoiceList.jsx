@@ -2,11 +2,10 @@ import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import CopyButton from '../../../components/motion/CopyButton';
-import HoldButton from '../../../components/motion/HoldButton';
 import SegmentedTabs from '../../../components/motion/SegmentedTabs';
 import {
   Search, Trash2, Printer, Receipt, Download, CheckCircle2, RotateCcw, Truck, PackageCheck,
-  FileText, Pencil, ChevronDown
+  FileText, Pencil, ChevronDown, Clock
 } from 'lucide-react';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '../../../components/ui/table';
 import { Badge } from '../../../components/ui/badge';
@@ -93,7 +92,16 @@ const whenOf = (sale) => {
   return t ? `${day}, ${t}` : day;
 };
 
-const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [], returnedSaleIds = null, onDelete, onPrint, onSettle, onReturn, onEdit, onDispatch, onConvertToInvoice }) => {
+const NO_BLOCKS = { edit: '', del: '' };
+
+/**
+ * `onDelete(sale)` opens the Delete bill dialog (components/sales/DeleteBillDialog).
+ * `blocksFor(sale)` -> { edit, del }: why the bill cannot be changed or
+ * deleted now ('' = it can), from lib/billDelete. The line stays in the menu,
+ * greyed with a clock, and the reason is said under it.
+ * `initialDetailId` opens that bill's panel once (Open bill from the Client Account).
+ */
+const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [], returnedSaleIds = null, onDelete, onPrint, onSettle, onReturn, onEdit, onDispatch, onConvertToInvoice, blocksFor = null, initialDetailId = null }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL'); // ALL | PAID | PENDING
   // Resolves cross-tenant cashier names (GLOBAL_ADMIN impersonation, etc.).
@@ -125,6 +133,12 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
   const [sort, setSort] = useState({ key: 'date', dir: 'desc' });
   const [detailSale, setDetailSale] = useState(null);
   const [settleInput, setSettleInput] = useState('');
+  const openedInitial = useRef(false);
+  useEffect(() => {
+    if (!initialDetailId || openedInitial.current) return;
+    const s = (sales || []).find(x => x.id === initialDetailId);
+    if (s) { openedInitial.current = true; setDetailSale(s); }
+  }, [initialDetailId, sales]);
 
   // ---------- Lookups ----------
   const getClientId = (sale) => sale.shopId ?? sale.shop_id ?? sale.clientId ?? null;
@@ -341,8 +355,11 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
     const isReturned = returnedSaleIds ? returnedSaleIds.has(sale.id) : false;
     // Editing is blocked once a sale has a return or a real GST invoice — the
     // edit_sale RPC refuses these too (would double-count stock / break filing).
-    const canEdit = !!onEdit && !voided && !isReturned && !sale.invoice_id;
+    const blocks = blocksFor ? blocksFor(sale) : NO_BLOCKS;
+    const canEdit = !!onEdit && !voided && !isReturned && !sale.invoice_id && !blocks.edit;
     return {
+      del:      !!onDelete,
+      delWhy:   blocks.del,
       settle:   !paid && !voided && !!onSettle,
       dispatch: !!onDispatch && sale.fulfillment_status === 'PENDING_DISPATCH',
       edit:     canEdit,
@@ -427,11 +444,22 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
                   </MenuItem>
                 )}
                 <MenuItem icon={Printer} onClick={() => { close(); onPrint(sale); }}>Print</MenuItem>
-                <div className="my-1 h-px bg-sep" />
-                <HoldButton onConfirm={() => { close(); onDelete(sale.id); }} title="Hold 1.5s to delete this bill"
-                  className="w-full rounded-pill px-3 py-2 text-left font-tight text-[13px] font-semibold text-bad-text hover:bg-bad-soft">
-                  <Trash2 size={15} /> Hold to delete
-                </HoldButton>
+                {can.del && (
+                  <>
+                    <div className="my-1 h-px bg-sep" />
+                    {can.delWhy ? (
+                      <>
+                        <MenuItem icon={Clock} disabled title={can.delWhy}>Delete bill</MenuItem>
+                        <p className="mt-1 border-t border-sep px-3 pt-2 pb-2 text-[12px] font-normal leading-snug text-body">{can.delWhy}</p>
+                      </>
+                    ) : (
+                      <button type="button" role="menuitem" onClick={() => { close(); onDelete(sale); }}
+                        className="flex w-full items-center gap-2.5 rounded-pill px-3 py-2 text-left font-tight text-[13px] font-semibold text-bad-text hover:bg-bad-soft">
+                        <Trash2 size={15} /> Delete bill
+                      </button>
+                    )}
+                  </>
+                )}
               </>
             )}
           </RowMenu>
@@ -524,8 +552,11 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
         </div>
       </div>
 
-      {/* Table, with the best sellers beside it from xl */}
-      <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_320px] gap-5 items-start">
+      {/* Table, with the best sellers beside it only where the table still
+          shows every column (bill numbers are 20 characters now; at xl the
+          Status and action columns were pushed out of view). Below that the
+          card sits under the table. */}
+      <div className="grid grid-cols-1 min-[1680px]:grid-cols-[minmax(0,1fr)_320px] gap-5 items-start">
       <div className="m-rise min-w-0" style={{ '--i': 4 }}>
       <Table>
         <TableHeader>
@@ -646,11 +677,15 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
                   {can.converted ? 'GST invoice issued' : 'Issue GST invoice'}
                 </Button>
               )}
-              <HoldButton onConfirm={() => { const id = detailSale.id; closeDetail(); onDelete(id); }} title="Hold 1.5s to delete this bill"
-                className="m-press h-8 px-3.5 rounded-pill font-tight text-[13px] font-semibold text-bad-text shadow-[inset_0_0_0_1px_#F5C2C2] hover:bg-bad-soft">
-                Hold to delete
-              </HoldButton>
+              {can.del && (
+                <button type="button" disabled={!!can.delWhy} title={can.delWhy || 'Delete this bill'}
+                  onClick={() => { const s = detailSale; closeDetail(); onDelete(s); }}
+                  className="m-press h-8 px-3.5 rounded-pill font-tight text-[13px] font-semibold text-bad-text shadow-[inset_0_0_0_1px_#F5C2C2] hover:bg-bad-soft disabled:opacity-50 disabled:cursor-default disabled:hover:bg-transparent">
+                  Delete bill
+                </button>
+              )}
             </div>
+            {can.del && can.delWhy && <p className="mt-2 text-[12.5px] leading-snug text-body" data-testid="delete-held-reason">{can.delWhy}</p>}
           </SidePanel>
         );
       })()}

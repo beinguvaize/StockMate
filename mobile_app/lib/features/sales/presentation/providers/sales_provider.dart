@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:drift/drift.dart' show OrderingTerm, OrderingMode, Expression, ComparableExpr, BooleanExpressionOperators;
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/core/database/database.dart' show AppDatabase;
+import 'package:mobile_app/core/database/delta_sync.dart';
 import 'package:mobile_app/core/database/unsynced_sales.dart';
 import 'package:mobile_app/core/database/offline_sales_ui.dart'
     show unsyncedSaleCountProvider, refusedJobCountProvider;
@@ -35,51 +37,33 @@ final topSellingQtyProvider = FutureProvider<Map<String, double>>((ref) async {
 // are laid over the top from the outbox, tagged pending / refused, so the
 // cashier never sees a sale "disappear" between ringing it and syncing it.
 final recentSalesProvider = FutureProvider<List<Sale>>((ref) async {
-  // Re-run when a queued sale is added, lands or is refused.
-  ref.watch(unsyncedSaleCountProvider.select((v) => v.valueOrNull));
-  ref.watch(refusedJobCountProvider.select((v) => v.valueOrNull));
+  // Re-run when a queued sale is added, lands or is refused. "Not counted
+  // yet" reads as 0: the count streams answer a moment after this starts, and
+  // treating that first 0 as a change re-sent the 500-row read (and every
+  // period total that follows it) on each open. The outbox is read below
+  // anyway, so the first answer carries nothing new unless it is non-zero.
+  ref.watch(unsyncedSaleCountProvider.select((v) => v.valueOrNull ?? 0));
+  ref.watch(refusedJobCountProvider.select((v) => v.valueOrNull ?? 0));
   final ctx = await ref.watch(tenantContextProvider.future);
   if (ctx == null) return [];
   final db = ref.read(databaseProvider);
 
   List<Map<String, dynamic>> base;
   var offline = false;
+  final delta = ref.read(deltaSyncProvider);
   try {
-    final response = await supabase
-        .from('sales')
-        .select().isFilter('deleted_at', null)
-        .eq('tenant_id', ctx.tenantId)
-        .order('created_at', ascending: false)
-        .limit(500);
-    base = (response as List).cast<Map<String, dynamic>>();
+    // Only the sales that changed since the last round come over the wire
+    // (delta_sync.dart). Null: the old full fetch (no probe on the server, or
+    // the local copy cannot be read).
+    base = await delta.listOrNull(ctx.tenantId, DeltaSpec.sales) ??
+        await _legacyRecentSales(ctx.tenantId);
   } catch (e) {
-    debugPrint('[recentSalesProvider] online failed, using Drift cache: $e');
     offline = true;
-    final rows = await (db.select(db.sales)
-          ..where((t) => t.tenantId.equals(ctx.tenantId))
-          ..orderBy([
-            (t) => OrderingTerm(expression: t.date, mode: OrderingMode.desc),
-            (t) => OrderingTerm(expression: t.id,   mode: OrderingMode.desc),
-          ])
-          ..limit(500))
-        .get();
-    base = rows
-        .map((r) => <String, dynamic>{
-              'id': r.id,
-              'tenant_id': r.tenantId,
-              'shopId': r.clientId,
-              'paymentMethod': r.paymentMethod,
-              'paymentStatus': r.paymentStatus,
-              'subtotal': r.subtotal,
-              'tax': r.tax,
-              'totalAmount': r.totalAmount,
-              'paidAmount': r.paidAmount,
-              'date': r.date.toIso8601String().split('T').first,
-              'items': jsonDecode(r.itemsJson),
-              if (r.createdAt != null) 'created_at': r.createdAt!.toIso8601String(),
-              if (r.customerInfoJson != null) 'customerInfo': jsonDecode(r.customerInfoJson!),
-            })
-        .toList();
+    // The list as it was last synced, when the phone holds it complete.
+    final held = await delta.heldOrNull(ctx.tenantId, DeltaSpec.sales);
+    debugPrint('[recentSalesProvider] online failed, using '
+        '${held != null ? 'the synced copy' : 'Drift cache'}: $e');
+    base = held ?? await _driftRecentSales(db, ctx.tenantId);
   }
 
   try {
@@ -97,6 +81,48 @@ final recentSalesProvider = FutureProvider<List<Sale>>((ref) async {
   return base.map(Sale.fromJson).toList();
 });
 
+/// 1.7.42's fetch: newest 500 by created_at.
+Future<List<Map<String, dynamic>>> _legacyRecentSales(String tenantId) async {
+  final response = await supabase
+      .from('sales')
+      .select().isFilter('deleted_at', null)
+      .eq('tenant_id', tenantId)
+      .order('created_at', ascending: false)
+      .limit(500);
+  final rows = (response as List).cast<Map<String, dynamic>>();
+  SyncMeter.count(rows.length);
+  return rows;
+}
+
+Future<List<Map<String, dynamic>>> _driftRecentSales(AppDatabase db, String tenantId) async {
+    final rows = await (db.select(db.sales)
+          ..where((t) => t.tenantId.equals(tenantId))
+          ..orderBy([
+            (t) => OrderingTerm(expression: t.date, mode: OrderingMode.desc),
+            (t) => OrderingTerm(expression: t.id,   mode: OrderingMode.desc),
+          ])
+          ..limit(500))
+        .get();
+    return rows
+        .map((r) => <String, dynamic>{
+              'id': r.id,
+              'tenant_id': r.tenantId,
+              'shopId': r.clientId,
+              'paymentMethod': r.paymentMethod,
+              'paymentStatus': r.paymentStatus,
+              'subtotal': r.subtotal,
+              'tax': r.tax,
+              'totalAmount': r.totalAmount,
+              'paidAmount': r.paidAmount,
+              'receipt_paid': r.receiptPaid,
+              'date': r.date.toIso8601String().split('T').first,
+              'items': jsonDecode(r.itemsJson),
+              if (r.createdAt != null) 'created_at': r.createdAt!.toIso8601String(),
+              if (r.customerInfoJson != null) 'customerInfo': jsonDecode(r.customerInfoJson!),
+            })
+        .toList();
+}
+
 // ── Sales history (phone Sales screen) ───────────────────────────────────────
 //
 // recentSalesProvider above stays as it was for every other screen. The Sales
@@ -112,10 +138,12 @@ typedef SalesHistoryQuery = ({String? from, String? to, int limit});
 final salesHistoryProvider =
     FutureProvider.family<List<Sale>, SalesHistoryQuery>((ref, q) async {
   // Follow every existing invalidation of the recent list (realtime, add sale,
-  // collect, void) and the outbox, so this screen never goes stale.
-  ref.watch(recentSalesProvider);
-  ref.watch(unsyncedSaleCountProvider.select((v) => v.valueOrNull));
-  ref.watch(refusedJobCountProvider.select((v) => v.valueOrNull));
+  // collect, void) and the outbox, so this screen never goes stale. `.future`
+  // fires once per reload of the recent list; watching its value also fired
+  // when that load FINISHED, which sent this read a second time.
+  ref.watch(recentSalesProvider.future).ignore();
+  ref.watch(unsyncedSaleCountProvider.select((v) => v.valueOrNull ?? 0));
+  ref.watch(refusedJobCountProvider.select((v) => v.valueOrNull ?? 0));
   final ctx = await ref.watch(tenantContextProvider.future);
   if (ctx == null) return [];
   final db = ref.read(databaseProvider);
@@ -173,6 +201,7 @@ final salesHistoryProvider =
               'tax': r.tax,
               'totalAmount': r.totalAmount,
               'paidAmount': r.paidAmount,
+              'receipt_paid': r.receiptPaid,
               'date': r.date.toIso8601String().split('T').first,
               'items': jsonDecode(r.itemsJson),
               if (r.createdAt != null) 'created_at': r.createdAt!.toIso8601String(),
@@ -213,7 +242,9 @@ final salesHistoryProvider =
 final salesPeriodSummaryProvider =
     FutureProvider.family<Map<String, dynamic>?, ({String? from, String? to})>(
         (ref, q) async {
-  ref.watch(recentSalesProvider);
+  // Once per reload of the recent list (see salesHistoryProvider): watching
+  // its value called sales_period_summary again when that load finished.
+  ref.watch(recentSalesProvider.future).ignore();
   final ctx = await ref.watch(tenantContextProvider.future);
   if (ctx == null) return null;
   try {

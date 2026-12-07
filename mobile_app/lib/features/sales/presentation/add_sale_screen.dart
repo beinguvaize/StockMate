@@ -1,4 +1,6 @@
+import 'package:mobile_app/core/database/sync_service.dart' show BillNotSentException;
 import 'package:flutter/material.dart';
+import 'package:mobile_app/core/database/rpc_params.dart';
 import 'package:mobile_app/core/utils/units.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/semantics.dart';
@@ -10,6 +12,7 @@ import 'package:lucide_icons/lucide_icons.dart';
 import 'package:mobile_app/core/theme/colors.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
+import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/features/inventory/presentation/widgets/product_photo.dart';
 import 'package:mobile_app/features/inventory/presentation/providers/inventory_provider.dart';
 import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart';
@@ -17,7 +20,6 @@ import 'package:mobile_app/features/sales/presentation/providers/sales_provider.
 import 'package:mobile_app/features/sales/presentation/sales_view.dart' show methodLabel;
 import 'package:mobile_app/core/database/database.dart' hide Client, Sale, Invoice;
 import 'package:mobile_app/core/widgets/barcode_scanner_screen.dart';
-import 'package:uuid/uuid.dart';
 import 'package:drift/drift.dart' show OrderingTerm;
 import 'package:mobile_app/features/clients_suppliers/data/models/client.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/add_client_screen.dart';
@@ -72,9 +74,8 @@ final posStoresProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async
 });
 
 /// A new bill number: `SAL-` and 16 random hex digits. Made on the phone and
-/// final (see _submit for why 16).
-String newSaleId() =>
-    'SAL-${const Uuid().v4().replaceAll('-', '').substring(0, 16).toUpperCase()}';
+/// final (see _submit for why 16; core/utils/ids.dart for the source).
+String newSaleId() => newId('SAL');
 
 /// The customers cached on this phone for [tenantId], as the picker reads
 /// them. No tenant known means nobody: the cache can hold other shops' rows and
@@ -532,6 +533,8 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
         if (paidAmt != null) 'p_paid_amount': paidAmt,
       };
 
+      // send_bills_mode: at once (the default) is exactly the call below; a
+      // batch mode keeps the bill on this phone, same id, until the next send.
       // Offline-first: try direct RPC; on a transport failure (or while older
       // jobs are still owed) queue the SAME call with the same p_id. A
       // timeout may already have committed -- the replay guard makes the
@@ -539,7 +542,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       // "not saved". A server refusal is thrown and shown below.
       final sync = ref.read(syncServiceProvider);
       saleSent = true;
-      final queued = await sync.rpcOnlineOrQueue('process_sale', rpcParams);
+      final queued = await sync.sendSale(rpcParams);
       saleWritten = true;
       debugPrint(queued ? '[SALE] queued for offline sync' : '[SALE] RPC success');
 
@@ -2654,6 +2657,9 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
   // For the "collect now" sub-form (no-excess path)
   late TextEditingController _collectCtrl;
   String _collectMethod = 'CASH';
+  // One payment id per collection, kept if the person presses again after a
+  // failure, so a send that landed is recognised instead of paid twice.
+  final ActionId _payId = ActionId('CP');
 
   @override
   void initState() {
@@ -2681,6 +2687,10 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
   // on mobile data), build the same slip locally instead of hard-failing —
   // see core/print/pos_receipt_pdf.dart, shared with invoice_detail_screen.
   Future<Uint8List> _receiptBytes() async {
+    // A bill waiting on this phone (send_bills_mode) is sent first; the web
+    // layout needs it on the server. If that fails, the print is refused.
+    final svcWait = ProviderScope.containerOf(context).read(syncServiceProvider);
+    await svcWait.ensureBillSent(widget.saleId);
     // The web layout needs the network AND the sale on the server. With
     // either missing, waiting 25s for the embed to time out only to fall
     // back anyway is dead time at the counter: print from this phone now.
@@ -2689,7 +2699,9 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
       final online = await svc.transport.isOnline();
       final stillQueued = widget.queued &&
           (await svc.findPendingRpc('process_sale', widget.saleId) != null ||
-              await svc.pendingCount() > 0);
+              // Bills waiting on purpose (send_bills_mode) do not make this
+              // one unsent; only bills owed to the network do.
+              await svc.pendingCount() - await svc.waitingBillCount() > 0);
       if (!online || stillQueued) return _offlineReceipt();
     }
     try {
@@ -2812,6 +2824,16 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
 
   String? get _tenantId => widget.localSale?['tenant_id'] as String?;
 
+  /// A bill waiting on this phone could not be sent first: say why.
+  void _billNotSent(BillNotSentException e) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      key: const Key('bill-not-sent'),
+      content: Text(e.reason),
+      duration: const Duration(seconds: 6),
+    ));
+  }
+
   /// APP-03: a print or share never changes the books. The sale is saved.
   Future<void> _showPrintFailure(Object e, StackTrace st, String action) async {
     final report = await captureError(e, st,
@@ -2837,6 +2859,8 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
       // own correct page size; the paper picker in the print dialog is the
       // place to choose the roll.
       await Printing.layoutPdf(onLayout: (_) async => bytes);
+    } on BillNotSentException catch (e) {
+      _billNotSent(e);
     } catch (e, st) {
       await _showPrintFailure(e, st, 'Print receipt');
     } finally {
@@ -2852,6 +2876,8 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
         bytes: bytes,
         filename: 'receipt_${widget.saleId}.pdf',
       );
+    } on BillNotSentException catch (e) {
+      _billNotSent(e);
     } catch (e, st) {
       await _showPrintFailure(e, st, 'Share receipt');
     } finally {
@@ -2900,7 +2926,11 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
       final ctx = await container.read(tenantContextProvider.future);
       if (ctx == null) return false;
       final today = DateTime.now().toIso8601String().substring(0, 10);
-      final paymentId = 'CP-${DateTime.now().millisecondsSinceEpoch}';
+      final paymentId = _payId.forAction(
+          '${widget.client!.id}|$amount|$_collectMethod|$today');
+      final resend = _payId.sentBefore;
+      _payId.markSent();
+      dynamic answer;
       // One settled path: settle_client_payment does FIFO allocation across
       // unpaid credit sales, posts Cash & Bank, and recalcs outstanding —
       // server-side. Routed through the offline queue so a flaky connection
@@ -2908,21 +2938,44 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
       // Supabase writes with no queue (lost offline) AND hand-rolled the
       // allocation, racing the DB replay trigger.
       final queued = await container.read(syncServiceProvider).rpcOnlineOrQueue(
-        'settle_client_payment',
-        {
-          'p_id':          paymentId,
-          'p_tenant_id':   ctx.tenantId,
-          'p_client_id':   widget.client!.id,
-          'p_amount':      amount,
-          'p_date':        today,
-          'p_method':      _collectMethod,
-          'p_recorded_by': supabase.auth.currentUser?.id,
-        },
+        kSettleClientPayment,
+        settleClientPaymentParams(
+          id:         paymentId,
+          tenantId:   ctx.tenantId,
+          clientId:   widget.client!.id,
+          amount:     amount,
+          date:       today,
+          method:     _collectMethod,
+          recordedBy: supabase.auth.currentUser?.id,
+        ),
+        onResult: (r) => answer = r,
       );
+      if (!queued) {
+        switch (readSettleAnswer(answer, resend: resend)) {
+          case SettleAnswer.notRecorded:
+            // Another payment already used this id: this money is NOT in the
+            // books. Never shown as success; the next try gets a new id.
+            _payId.done();
+            _collectErr = 'Not recorded';
+            if (mounted) MotionToast.show(context, kSettleNotRecorded);
+            return false;
+          case SettleAnswer.alreadyRecorded:
+            if (mounted) MotionToast.show(context, kSettleAlreadyRecorded);
+          case SettleAnswer.recorded:
+            break;
+        }
+      }
+      _payId.done();
       if (mounted && queued) {
         MotionToast.show(context, 'Payment saved offline — will sync when online');
       }
       return true;
+    } on BillNotSentException catch (e) {
+      // The bill this payment is for is waiting on this phone and could not
+      // be sent first: nothing was recorded.
+      _collectErr = 'Not sent';
+      if (mounted) MotionToast.show(context, e.reason);
+      return false;
     } catch (e, st) {
       // settle_client_payment is never resent blindly: a transport failure
       // is queued or parked as Unconfirmed, so what reaches here is mostly

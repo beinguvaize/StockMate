@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:mobile_app/core/database/database.dart';
+import 'package:mobile_app/core/database/delta_sync.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/inventory/data/repositories/product_repository.dart';
 import 'package:mobile_app/main.dart';
@@ -18,7 +20,20 @@ final productRepositoryProvider = Provider<ProductRepository>((ref) {
 final productsProvider = FutureProvider<List<Product>>((ref) async {
   final repository = ref.watch(productRepositoryProvider);
   final tenantId = ref.watch(tenantContextProvider).valueOrNull?.tenantId;
-  await repository.fetchAndCacheProducts();
+  // Only changed products are fetched and merged into the local table
+  // (delta_sync.dart). The old full pull stays for when the delta sync
+  // cannot answer (no probe on the server, local copy unreadable).
+  var synced = false;
+  if (tenantId != null) {
+    try {
+      synced = await ref.read(deltaSyncProvider).syncOne(tenantId, 'products');
+    } catch (e) {
+      // Offline: show what the phone holds, as before.
+      debugPrint('[productsProvider] delta sync failed, using cache: $e');
+      synced = true;
+    }
+  }
+  if (!synced) await repository.fetchAndCacheProducts();
   return repository.getCachedProducts(tenantId: tenantId);
 });
 

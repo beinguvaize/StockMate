@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { HeldButton } from '../../../components/UpdatingState';
 import { createPortal } from 'react-dom';
 import { ChevronUp, ChevronDown, X } from 'lucide-react';
 import { isService } from '../../../lib/productTypes';
@@ -42,7 +43,7 @@ const SYSTEM_REASON = /^(sale|purchase|van |loaded on vehicle|dispatch to vehicl
 const ItemDetailView = ({
   product, locations = [], balances = [], tenantId,
   onClose, onEdit, onAdjust, onPrintBarcode, onDelete, onReorder, onBatches, onReread, currencySymbol = '₹',
-  items = [], onSelect,
+  items = [], onSelect, adjustHold = null,
 }) => {
   const [tab, setTab] = useState('OVERVIEW');
   const detailRef = React.useRef(null);
@@ -360,7 +361,9 @@ const ItemDetailView = ({
               <Button variant="secondary" size="xs" className="h-8 px-[11px]" onClick={() => onEdit(product)}>Edit</Button>
             )}
             {onAdjust && !svc && (
-              <Button variant="secondary" size="xs" className="h-8 px-[11px]" onClick={() => onAdjust(product)}>Adjust stock</Button>
+              <HeldButton held={!!adjustHold?.held} reason={adjustHold?.reason}>
+                <Button variant="secondary" size="xs" className="h-8 px-[11px]" onClick={() => onAdjust(product)}>Adjust stock</Button>
+              </HeldButton>
             )}
             <span className="flex-1" />
             {onReorder && !svc && (

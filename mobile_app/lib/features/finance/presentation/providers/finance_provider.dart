@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:drift/drift.dart' show OrderingTerm, OrderingMode;
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/database/delta_sync.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/finance/data/models/expense.dart';
 import 'package:mobile_app/main.dart' show databaseProvider;
@@ -10,8 +11,12 @@ import 'package:mobile_app/main.dart' show databaseProvider;
 final expensesProvider = FutureProvider<List<Expense>>((ref) async {
   final ctx = await ref.watch(tenantContextProvider.future);
   if (ctx == null) return [];
+  final delta = ref.read(deltaSyncProvider);
 
   try {
+    // Only changed expenses are fetched (delta_sync.dart); null: old fetch.
+    final held = await delta.listOrNull(ctx.tenantId, DeltaSpec.expenses);
+    if (held != null) return held.map(Expense.fromJson).toList();
     final response = await supabase
         .from('expenses')
         .select()
@@ -19,9 +24,13 @@ final expensesProvider = FutureProvider<List<Expense>>((ref) async {
         .isFilter('deleted_at', null)
         .order('created_at', ascending: false)
         .limit(100);
-    return (response as List).map((data) => Expense.fromJson(data)).toList();
+    SyncMeter.count((response as List).length);
+    return response.map((data) => Expense.fromJson(data)).toList();
   } catch (e) {
-    debugPrint('[expensesProvider] online failed, using Drift cache: $e');
+    final held = await delta.heldOrNull(ctx.tenantId, DeltaSpec.expenses);
+    debugPrint('[expensesProvider] online failed, using '
+        '${held != null ? 'the synced copy' : 'Drift cache'}: $e');
+    if (held != null) return held.map(Expense.fromJson).toList();
     final db = ref.read(databaseProvider);
     final rows = await (db.select(db.expenses)
           ..where((t) => t.tenantId.equals(ctx.tenantId))

@@ -99,7 +99,7 @@ const EwayBillModal = ({ invoice, business, client, onClose, onSaved }) => {
         </div>
         <div>
           <Lbl htmlFor="ewb-tr">Transporter name, optional</Lbl>
-          <Input id="ewb-tr" value={t.transporterName} onChange={set('transporterName')} />
+          <Input cased id="ewb-tr" value={t.transporterName} onChange={set('transporterName')} />
         </div>
         <div>
           <Lbl htmlFor="ewb-from">From pincode</Lbl>

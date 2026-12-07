@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:mobile_app/core/auth/feature_gate.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/offline_sales_ui.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
@@ -10,10 +12,43 @@ import 'package:mobile_app/features/invoices/presentation/invoice_detail_screen.
 import 'package:mobile_app/features/returns/presentation/providers/returns_provider.dart';
 import 'package:mobile_app/features/returns/presentation/sales_returns_tab.dart';
 import 'package:mobile_app/features/sales/data/models/sale.dart';
+import 'package:mobile_app/features/sales/presentation/bill_actions.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
 import 'package:mobile_app/features/sales/presentation/sales_view.dart';
 
 // This font pads a tabular '1' visibly ("₹8,1 10"), so figures stay proportional.
+
+/// Set once the owner has pressed and held a bill: the hint above the list
+/// goes for good, the way the Clients swipe hint does.
+const kSalesHoldHintSeen = 'sales.holdHintSeen';
+
+/// Board 11: one line above the bills, until the first press and hold.
+class SalesHoldHint extends StatelessWidget {
+  const SalesHoldHint({super.key});
+
+  static const _infoIcon =
+      '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8h.01"/>';
+
+  @override
+  Widget build(BuildContext context) => Container(
+        margin: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        decoration: BoxDecoration(
+            color: const Color(0xFFF7F7F6),
+            borderRadius: BorderRadius.circular(12)),
+        child: Row(
+          children: [
+            const BlIcon(_infoIcon, size: 15, color: Color(0xFF6E737A)),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text('Press and hold a bill for more actions',
+                  style: Bl.inter(12,
+                      w: FontWeight.w500, c: const Color(0xFF6E737A))),
+            ),
+          ],
+        ),
+      );
+}
 
 class SalesScreen extends ConsumerStatefulWidget {
   const SalesScreen({super.key});
@@ -31,9 +66,17 @@ class _SalesScreenState extends ConsumerState<SalesScreen> {
 
   static const _filters = ['All', 'Credit', 'Failed'];
 
+  bool _showHoldHint = false;
+
   @override
   void initState() {
     super.initState();
+    // The hint shows until the owner has pressed and held a bill once.
+    SharedPreferences.getInstance().then((p) {
+      if (mounted && !(p.getBool(kSalesHoldHintSeen) ?? false)) {
+        setState(() => _showHoldHint = true);
+      }
+    }).catchError((_) {});
     _scroll.addListener(() {
       if (_scroll.hasClients &&
           _scroll.position.extentAfter < 400 &&
@@ -50,6 +93,14 @@ class _SalesScreenState extends ConsumerState<SalesScreen> {
   }
 
   bool _canLoadMore = false;
+
+  void _holdHintDone() {
+    if (!_showHoldHint) return;
+    setState(() => _showHoldHint = false);
+    SharedPreferences.getInstance()
+        .then((p) => p.setBool(kSalesHoldHintSeen, true))
+        .catchError((_) => false);
+  }
 
   void _loadMore() {
     _canLoadMore = false;
@@ -232,7 +283,9 @@ class _SalesScreenState extends ConsumerState<SalesScreen> {
                     icon: BlIcons.receipt, title: 'No sales in this period.'),
               ),
             )
-          else
+          else ...[
+            if (_showHoldHint && _mayEditSales)
+              const SliverToBoxAdapter(child: SalesHoldHint()),
             SliverList.builder(
               itemCount: items.length,
               itemBuilder: (context, i) {
@@ -247,15 +300,23 @@ class _SalesScreenState extends ConsumerState<SalesScreen> {
                   name: _name(sale, clientById),
                   owes: _owes(sale) && !sale.isUnsynced,
                   due: _due(sale),
+                  onHeld: _holdHintDone,
                 );
               },
             ),
+          ],
           SliverToBoxAdapter(
               child: SizedBox(
                   height: 96 + MediaQuery.of(context).viewPadding.bottom)),
         ],
       ),
     );
+  }
+
+  bool get _mayEditSales {
+    final ctx = ref.read(tenantContextProvider).valueOrNull;
+    return ctx != null &&
+        canEdit('sales', roles: ctx.roles, permissions: ctx.permissions);
   }
 
   static String _name(Sale s, Map<String, String> clientById) {
@@ -429,16 +490,20 @@ class _SummaryHeader extends StatelessWidget {
   }
 }
 
-class _SaleRow extends StatelessWidget {
+class _SaleRow extends ConsumerWidget {
   final Sale sale;
   final String name;
   final bool owes;
   final double due;
+
+  /// Called when the bill is pressed and held (the hint is then done).
+  final VoidCallback? onHeld;
   const _SaleRow({
     required this.sale,
     required this.name,
     required this.owes,
     required this.due,
+    this.onHeld,
   });
 
   void _openInvoice(BuildContext context) => Navigator.push(
@@ -452,7 +517,37 @@ class _SaleRow extends StatelessWidget {
       sale.isUnsynced ? UnsyncedSalesSheet.show(context) : _openInvoice(context);
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final ctx = ref.watch(tenantContextProvider).valueOrNull;
+    final mayEdit = !sale.isUnsynced &&
+        ctx != null &&
+        canEdit('sales', roles: ctx.roles, permissions: ctx.permissions);
+    // Long press: Open bill / Edit bill / Delete bill (bill_actions.dart).
+    return Builder(
+      builder: (anchor) => GestureDetector(
+        onLongPress: !mayEdit
+            ? null
+            : () {
+                onHeld?.call();
+                openBillMenu(context, ref,
+                    anchor: anchor,
+                    bill: BillTarget(
+                      saleId: sale.id,
+                      name: Invoice.fromSale(sale).displayNumber,
+                      clientId:
+                          (sale.shopId ?? '').isEmpty ? null : sale.shopId,
+                      clientName: (sale.shopId ?? '').isEmpty ? null : name,
+                      isGstInvoice: isGstTaxInvoice(
+                          saleId: sale.id, invoiceId: sale.invoiceId),
+                    ),
+                    onOpen: () => _openInvoice(context));
+              },
+        child: _row(context),
+      ),
+    );
+  }
+
+  Widget _row(BuildContext context) {
     final st = (sale.paymentStatus ?? '').toUpperCase();
     final voided = st == 'VOIDED' || st == 'FAILED';
     final meta = [

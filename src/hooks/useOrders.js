@@ -13,7 +13,12 @@ const normalize = (rows) =>
     return out;
   });
 
-export const useOrders = (tenantId) => {
+/**
+ * `orders: false` reads the price lists only. Inventory edits prices and
+ * never shows an order; the orders read (up to 500 rows) and its realtime
+ * channel were pure cost there. Every other caller keeps the default (both).
+ */
+export const useOrders = (tenantId, { orders: withOrders = true } = {}) => {
   const [orders,     setOrders]     = useState([]);
   const [priceLists, setPriceLists] = useState([]);
   const [loading,    setLoading]    = useState(true);
@@ -31,12 +36,14 @@ export const useOrders = (tenantId) => {
       const mine = (rows) => (rows || []).filter(r => r && r.tenant_id === tenantId);
 
       const [ordRes, plRes] = await Promise.all([
-        fetchWithCache('orders', () => supabase
-          .from('orders')
-          .select('*').is('deleted_at', null)
-          .eq('tenant_id', tenantId)
-          .order('created_at', { ascending: false })
-          .limit(500)),
+        withOrders
+          ? fetchWithCache('orders', () => supabase
+            .from('orders')
+            .select('*').is('deleted_at', null)
+            .eq('tenant_id', tenantId)
+            .order('created_at', { ascending: false })
+            .limit(500))
+          : Promise.resolve({ data: [] }),
         fetchWithCache('price_lists', () => supabase
           .from('price_lists')
           .select('*')
@@ -61,7 +68,7 @@ export const useOrders = (tenantId) => {
       setLoading(false);
       initialLoadDone.current = true;
     }
-  }, [tenantId]);
+  }, [tenantId, withOrders]);
 
   fetchRef.current = fetchOrders;
 
@@ -71,7 +78,7 @@ export const useOrders = (tenantId) => {
 
   // ── Realtime ─────────────────────────────────────────────────────────
   useEffect(() => {
-    if (!tenantId || !realtimeEnabled('orders')) return;
+    if (!tenantId || !withOrders || !realtimeEnabled('orders')) return;
     const channel = supabase
       .channel(`orders-realtime-${tenantId}-${tabId.current}`)
       .on('postgres_changes', {
@@ -80,7 +87,7 @@ export const useOrders = (tenantId) => {
       }, () => fetchRef.current?.())
       .subscribe();
     return () => { supabase.removeChannel(channel); };
-  }, [tenantId]);
+  }, [tenantId, withOrders]);
 
   // ── CRUD ─────────────────────────────────────────────────────────────
 

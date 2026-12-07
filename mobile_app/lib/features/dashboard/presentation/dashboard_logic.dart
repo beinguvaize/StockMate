@@ -161,6 +161,18 @@ class Debtor {
   const Debtor(this.id, this.name, this.owed);
 }
 
+/// What every customer owes, summed over the whole list (credits included,
+/// as the telemetry figure always did). Read from the same clients list the
+/// "Money owed" rows come from, so the shop's clients are fetched once, and
+/// the total can never disagree with the list beside it.
+double outstandingTotal(Iterable<double?> balances) {
+  var sum = 0.0;
+  for (final b in balances) {
+    sum += b ?? 0;
+  }
+  return sum;
+}
+
 /// Customers with a balance above zero, biggest first.
 ({int count, List<Debtor> top}) topDebtors(
   Iterable<({String id, String name, double owed})> clients, {

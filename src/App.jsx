@@ -8,6 +8,7 @@ const Router = (typeof window !== 'undefined' && window.electron?.isElectron)
   : BrowserRouter;
 import { useAuth } from './context/AuthContext';
 import { useTenant } from './context/TenantContext';
+import { useNotifications } from './context/NotificationContext';
 import AppLayout from './components/AppLayout';
 import AccountNotProvisioned from './components/AccountNotProvisioned';
 import { ProtectedRoute } from './components/ProtectedRoute';
@@ -20,6 +21,8 @@ import ReportIssueButton from './components/ReportIssueButton';
 import Login   from './pages/Login';
 import ResetPassword from './pages/ResetPassword';
 import NoAccess from './pages/NoAccess';
+import { swUpdater } from './lib/swUpdateInstance';
+import { whenIdle } from './lib/idle';
 
 // ── Lazy (loaded only when route is visited) ─────────────────────────────────
 const Dashboard        = lazy(() => import('./pages/Dashboard'));
@@ -178,6 +181,19 @@ const RootRedirect = () => {
   return <Navigate to="/login" replace />;
 };
 
+// One notice after a shop switch when the previous shop's unsent work was kept
+// (lib/offline/shopSwitch.js). Persistent until dismissed: it is about bills.
+function ShopSwitchNotice() {
+  const { shopNotice, clearShopNotice } = useAuth();
+  const { addNotification } = useNotifications() || {};
+  React.useEffect(() => {
+    if (!shopNotice || !addNotification) return;
+    addNotification(shopNotice, 'warning', 0);
+    clearShopNotice();
+  }, [shopNotice, addNotification, clearShopNotice]);
+  return null;
+}
+
 function AppRoutes() {
   const { isOwner, hasRole, currentUser, logout, loading: authLoading } = useAuth();
   const { loading: tenantLoading } = useTenant();
@@ -186,7 +202,9 @@ function AppRoutes() {
 
   React.useEffect(() => {
     if (!currentUser) return;
-    const id = requestIdleCallback(() => {
+    // whenIdle, not a bare requestIdleCallback: Safari does not have it, and
+    // the bare call crashed the app right after sign-in there.
+    return whenIdle(() => {
       Promise.all([
         import('./pages/inventory/index.jsx'),
         import('./pages/sales/index.jsx'),
@@ -196,7 +214,6 @@ function AppRoutes() {
         import('./pages/purchases'),
       ]).catch(() => {});
     });
-    return () => cancelIdleCallback(id);
   }, [!!currentUser]);
 
   if (authLoading || tenantLoading) return <GlobalLoading />;
@@ -299,6 +316,19 @@ const FloatingChrome = () => {
   );
 };
 
+// A new build that arrived mid-session loads at the next screen change, when
+// nothing is busy (lib/swUpdate.js). Search and hash changes count: the Sales
+// tabs and Reports tabs are query strings.
+function UpdateOnScreenChange() {
+  const { pathname, search } = useLocation();
+  const first = React.useRef(true);
+  React.useEffect(() => {
+    if (first.current) { first.current = false; return; }
+    swUpdater.routeChanged();
+  }, [pathname, search]);
+  return null;
+}
+
 // Desktop Troubleshoot menu (Electron menu bar) → in-app actions.
 function TroubleshootListener() {
   const navigate = useNavigate();
@@ -314,6 +344,22 @@ function TroubleshootListener() {
     return () => clearTimeout(t);
   }, [toast]);
 
+  // Typed confirmation for Clear Local Data when unsent work would be lost.
+  const [typedClear, setTypedClear] = React.useState(null);
+  const runClear = React.useCallback(async (typed) => {
+    const { guardedClearLocalData } = await import('./lib/offline/clearGuard.js');
+    const { outboxSummary, clearOps } = await import('./lib/offline/outbox.js');
+    const { clearAll } = await import('./lib/offline/cache.js');
+    const res = await guardedClearLocalData({
+      readSummary: outboxSummary,
+      confirmEmpty: (msg) => confirm(msg),
+      typed,
+      clear: async () => { await clearOps(); await clearAll(); },
+    });
+    if (res.cleared) { window.location.reload(); return; }
+    if (res.plan.kind === 'refuse') setToast({ msg: res.plan.message, tone: 'error' });
+  }, []);
+
   React.useEffect(() => {
     const api = typeof window !== 'undefined' ? window.electron?.troubleshoot : null;
     if (!api?.onAction) return;
@@ -326,23 +372,52 @@ function TroubleshootListener() {
         } else if (action === 'diagnostics') {
           navigate('/sync-diagnostics');
         } else if (action === 'reset-cache') {
-          const ok = confirm(
-            'Clear local data and re-download everything from the cloud?\n\n' +
-            'Unsynced offline changes will be lost. Use this only if the app shows wrong or stale numbers.'
-          );
-          if (!ok) return;
-          const { clearOps } = await import('./lib/offline/outbox.js');
-          const { clearAll } = await import('./lib/offline/cache.js');
-          await clearOps();
-          await clearAll();
-          window.location.reload();
+          // Guarded: an outbox holding unsent bills is never wiped on one OK.
+          // lib/offline/clearGuard.js decides; this is the only caller, and
+          // the Electron menu item reaches it through this listener.
+          const { clearLocalDataPlan } = await import('./lib/offline/clearGuard.js');
+          const { outboxSummary } = await import('./lib/offline/outbox.js');
+          let summary = null;
+          try { summary = await outboxSummary(); }
+          catch (err) { console.error('[troubleshoot] could not read the outbox:', err); }
+          const plan = clearLocalDataPlan(summary);
+          if (plan.kind === 'refuse') { setToast({ msg: plan.message, tone: 'error' }); return; }
+          if (plan.kind === 'typed') { setTypedClear({ message: plan.message, value: '' }); return; }
+          await runClear(undefined);
         }
       } catch (err) {
         setToast({ msg: 'Troubleshoot action failed: ' + (err?.message || err), tone: 'error' });
       }
     });
     return off;
-  }, [navigate]);
+  }, [navigate, runClear]);
+
+  if (typedClear) {
+    // Same word as lib/offline/clearGuard CLEAR_CONFIRM_WORD (re-checked there).
+    const ok = typedClear.value.trim() === 'DELETE';
+    return (
+      <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/40 px-4" role="dialog" aria-modal="true" aria-label="Clear local data">
+        <div className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl text-ink-primary">
+          <p className="text-[15px] font-semibold mb-2">Unsent work on this computer</p>
+          <p className="text-[13px] leading-relaxed mb-3">{typedClear.message}</p>
+          <input autoFocus value={typedClear.value}
+            onChange={(e) => setTypedClear((t) => ({ ...t, value: e.target.value }))}
+            className="w-full rounded-lg border border-black/20 px-3 py-2 text-[14px] mb-3" aria-label="Type DELETE to confirm" />
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setTypedClear(null)}
+              className="px-3 py-2 rounded-pill border border-black/15 text-[13px] font-medium">Keep them</button>
+            <button type="button" disabled={!ok}
+              onClick={async () => {
+                const v = typedClear.value; setTypedClear(null);
+                try { await runClear(v); }
+                catch (err) { setToast({ msg: 'Clear Local Data failed: ' + (err?.message || err), tone: 'error' }); }
+              }}
+              className="px-3 py-2 rounded-pill bg-[color:var(--color-neg)] text-white text-[13px] font-medium disabled:opacity-40">Delete and clear</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (!toast) return null;
   return (
@@ -361,10 +436,12 @@ function App() {
   return (
     <Router>
       <ErrorBoundary>
+        <ShopSwitchNotice />
         <AppRoutes />
       </ErrorBoundary>
       <TroubleshootListener />
       <FloatingChrome />
+      <UpdateOnScreenChange />
     </Router>
   );
 }

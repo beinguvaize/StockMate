@@ -215,9 +215,20 @@ export const isTrialExpired = (tenant) => {
  */
 export const isTrialLapsed = (tenant) => {
   if (trialDaysLeft(tenant) === null) return false;
-  const ends = new Date(tenant.trial_end_date).getTime();
+  return Date.now() > trialLapseAt(tenant.trial_end_date);
+};
+
+/**
+ * The moment a trial that ends at `trialEndDate` lapses (access drops to
+ * FREE): grace days after the later of the end and TRIAL_ENFORCEMENT_START.
+ * Epoch ms, or null without a valid date. The one definition, used online
+ * (isTrialLapsed) and by the desktop's offline window (authGuard graceInfo).
+ */
+export const trialLapseAt = (trialEndDate) => {
+  const ends = trialEndDate ? new Date(trialEndDate).getTime() : NaN;
+  if (!Number.isFinite(ends)) return null;
   const from = Math.max(ends, new Date(TRIAL_ENFORCEMENT_START).getTime());
-  return Date.now() > from + TRIAL_GRACE_DAYS * 86400000;
+  return from + TRIAL_GRACE_DAYS * 86400000;
 };
 
 /**

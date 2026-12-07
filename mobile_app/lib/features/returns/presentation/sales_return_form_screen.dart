@@ -1,7 +1,11 @@
+import 'package:mobile_app/core/sync/bill_guard.dart';
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/units.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/theme/colors.dart';
@@ -104,6 +108,9 @@ class _SalesReturnFormScreenState
 
   final TextEditingController _reason = TextEditingController();
   bool _isLoading = false;
+  // One CRN- id per return, resent unchanged when the person presses again
+  // after a failure, so a return that landed is not made twice.
+  final ActionId _returnId = ActionId('CRN');
 
   // Parsed items cached once on build
   late final List<_ParsedItem> _parsedItems;
@@ -167,6 +174,12 @@ class _SalesReturnFormScreenState
   Future<void> _submit() async {
     final ctx = ref.read(tenantContextProvider).valueOrNull;
     if (ctx == null) return;
+    // A return of a bill still waiting on this phone: send the bill first.
+    if (!await ensureBillOnServer(
+        context, widget.invoice.saleId ?? widget.invoice.id)) {
+      return;
+    }
+    if (!mounted) return;
 
     setState(() => _isLoading = true);
     try {
@@ -183,8 +196,14 @@ class _SalesReturnFormScreenState
         });
       }
 
+      final reason = _reason.text.trim();
+      final id = _returnId.forAction(jsonEncode([
+        widget.invoice.id, items, _returnTotal, _date, reason,
+      ]));
+      _returnId.markSent();
       final repo = ref.read(returnsRepositoryProvider);
       await repo.processSalesReturn(
+        id: id,
         tenantId: ctx.tenantId,
         saleId: widget.invoice.saleId,
         invoiceId:
@@ -196,6 +215,7 @@ class _SalesReturnFormScreenState
         reason: _reason.text.trim().isEmpty ? null : _reason.text.trim(),
         date: _date,
       );
+      _returnId.done();
 
       // Invalidate returns provider so list refreshes.
       ref.invalidate(salesReturnsProvider(ctx.tenantId));

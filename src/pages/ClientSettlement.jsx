@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { buildClientStatement, runningTotalOfShown, METHOD_LABEL } from '../lib/clientStatement';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useTenant } from '../context/TenantContext';
 import { useNotifications } from '../context/NotificationContext';
@@ -8,7 +8,11 @@ import { usePeople } from '../hooks/usePeople';
 import { useSales } from '../hooks/useSales';
 import { supabase } from '../lib/supabase';
 import { PageSkeleton } from '../components/ui/States';
-import { ChevronLeft, ChevronRight, Search, Pencil, MessageCircle, FileText, AlertCircle } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Search, Pencil, MessageCircle, FileText, AlertCircle, MoreHorizontal, Trash2 } from 'lucide-react';
+import { RowMenu, MenuItem } from '../components/ui/RowMenu';
+import DeleteBillDialog from '../components/sales/DeleteBillDialog';
+import DeleteClientDialog from '../components/clients/DeleteClientDialog';
+import { billTargetFor, billBlocks, billRef } from '../lib/billDelete';
 import { todayISOInAppTZ, formatDate, cn } from '../lib/utils';
 import { classifyWriteFailure } from '../lib/writeOutcome';
 import {
@@ -24,6 +28,15 @@ import { METHODS } from '../components/clients/CollectPaymentDialog';
 import ClientForm from '../components/clients/ClientForm';
 import ReminderDialog from '../components/clients/ReminderDialog';
 import EditPaymentDialog from '../components/clients/EditPaymentDialog';
+import DeletePaymentDialog from '../components/clients/DeletePaymentDialog';
+import { PaymentActionsCell, STICKY_ACTIONS } from '../components/clients/PaymentRowMenu';
+import { HeldButton, RefreshBar, RefreshFailedStrip, SavedTag } from '../components/UpdatingState';
+import { holdGate, NO_FRESHNESS } from '../lib/moneyGate';
+import { savedTime } from '../lib/updatingView';
+import { paymentTargetFor, knownBalance, readClientReceipts, queuedPaymentDeletes, leftTheQueue } from '../components/clients/paymentActions';
+import { isElectron } from '../lib/offline/hookAdapter';
+import { allOps } from '../lib/offline/outbox';
+import { onSyncCycle } from '../lib/offline/syncEngine';
 import StatementViewer, { RANGES } from '../components/clients/StatementViewer';
 
 /**
@@ -40,11 +53,18 @@ import StatementViewer, { RANGES } from '../components/clients/StatementViewer';
 const ClientSettlement = () => {
   const { id } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const { hasPermission } = useAuth();
   const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
-  const { clients, recordClientPayment, deleteClientPayment, editClientPayment, updateClient, addClient, refetch, loading: peoLoading } = usePeople(currentTenantId);
-  const { invoices, sales, loading: salesLoading, refetch: refetchSales } = useSales(currentTenantId);
+  const { clients, recordClientPayment, deleteClientPayment, editClientPayment, updateClient, addClient, deleteClient, refetch, loading: peoLoading, freshness: peopleFresh = NO_FRESHNESS, paymentFreshness: peoplePayFresh = NO_FRESHNESS } = usePeople(currentTenantId);
+  const { invoices, sales, salesReturns, deleteSale, loading: salesLoading, refetch: refetchSales, freshness: salesFresh = NO_FRESHNESS, paymentFreshness: salesPayFresh = NO_FRESHNESS } = useSales(currentTenantId);
+  // The balance and the bills on screen: while either is a saved copy,
+  // recording, editing and deleting payments wait (lib/moneyGate). Only the
+  // lists a payment starts from (clients, sales, invoices) hold them: a failed
+  // re-check of staff, users or returns no longer greys the ⋮ menu.
+  const hold = holdGate(peoplePayFresh, salesPayFresh);
+  const freshView = peopleFresh?.savedCopy || peopleFresh?.error ? peopleFresh : salesFresh;
   const cur = businessProfile?.currencySymbol || '₹';
   const today = todayISOInAppTZ();
 
@@ -69,6 +89,15 @@ const ClientSettlement = () => {
   const inFlight = useRef(false);
   const [success, setSuccess] = useState(false);
   const [paymentHistory, setPaymentHistory] = useState([]);
+  // Receipts read state: until they land (or when they cannot be read) the
+  // statement says so instead of drawing bills with receipts missing.
+  const [historyLoaded, setHistoryLoaded] = useState(false);
+  const [historyError, setHistoryError] = useState(null);
+  // Desktop: receipt deletes waiting in the sync queue (by payment id), and
+  // the ones the server refused, with its reason.
+  const [queuedDeletes, setQueuedDeletes] = useState(() => ({ pending: new Map(), refused: new Map() }));
+  const watchedDeletes = useRef(new Set());
+  const seenRefused = useRef(new Set());
   // Sale ledger rows for this client's sales — one per payment event, each with
   // the date the money actually arrived. Without them the statement credits a
   // sale's whole paidAmount on the BILL's date, so a 1,185 collected on 31 Aug
@@ -84,29 +113,66 @@ const ClientSettlement = () => {
   const [reminding, setReminding] = useState(false);
   const [viewing, setViewing] = useState(false);
   const [editTarget, setEditTarget] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteBill, setDeleteBill] = useState(null);       // sale being deleted (W3)
+  const [deletingClient, setDeletingClient] = useState(false); // More -> Delete client (W5/W6)
+  const amountRef = useRef(null);
 
-  // Payment history + collector names, resolved separately (no FK on recorded_by).
+  // Every receipt for this client (paged, not the newest 50) + collector
+  // names. Returns the rows, or null when they could not be read.
   const loadHistory = useCallback(async () => {
-    if (!id || !currentTenantId) return;
-    const { data, error } = await supabase
-      .from('client_payments')
-      .select('*')
-      .eq('client_id', id)
-      .eq('tenant_id', currentTenantId)
-      .is('deleted_at', null)
-      .order('created_at', { ascending: false })
-      .limit(50);
-    if (error) { console.error('client_payments fetch error:', error); return; }
-    if (!data) return;
-    const userIds = [...new Set(data.map(p => p.recorded_by).filter(Boolean))];
-    let nameMap = {};
-    if (userIds.length > 0) {
-      const { data: profiles } = await supabase.from('profiles').select('id, name').in('id', userIds);
-      if (profiles) profiles.forEach(p => { nameMap[p.id] = p.name; });
+    if (!id || !currentTenantId) return null;
+    const { rows, error } = await readClientReceipts(supabase, { tenantId: currentTenantId, clientId: id });
+    if (error) {
+      // Never an incomplete statement that looks complete: the statement
+      // waits for a read that has every receipt.
+      console.error('client_payments fetch error:', error);
+      setHistoryError(error);
+      setHistoryLoaded(false);
+      return null;
     }
-    setPaymentHistory(data.map(p => ({ ...p, collector: p.recorded_by ? { name: nameMap[p.recorded_by] || null } : null })));
+    setPaymentHistory(rows);
+    setHistoryLoaded(true);
+    setHistoryError(null);
+    return rows;
   }, [id, currentTenantId]);
+  useEffect(() => { setHistoryLoaded(false); setHistoryError(null); setPaymentHistory([]); }, [id, currentTenantId]);
   useEffect(() => { loadHistory(); }, [loadHistory, success]); // refetch after successful payment
+
+  // Desktop: read the outbox for this shop's queued receipt deletes. A delete
+  // that left the queue was sent: re-read the receipts and the balance, and
+  // say "deleted" only when the server no longer has the receipt.
+  // Through refs: the hooks' functions need not be stable for this to run
+  // only on mount, after a queued delete and after each sync cycle.
+  const reread = useRef({});
+  reread.current = { refetch, refetchSales, addNotification };
+  const checkQueue = useCallback(async () => {
+    if (!isElectron() || !currentTenantId) return;
+    let ops;
+    try { ops = await allOps(); } catch (err) { console.error('[clients] could not read the sync queue:', err); return; }
+    const q = queuedPaymentDeletes(ops, currentTenantId);
+    const gone = leftTheQueue(watchedDeletes.current, q);
+    const newlyRefused = [...q.refused.keys()].filter(pid => !seenRefused.current.has(pid));
+    watchedDeletes.current = new Set([...q.pending.keys(), ...q.refused.keys()]);
+    seenRefused.current = new Set(q.refused.keys());
+    setQueuedDeletes(q);
+    // A delete sent, or newly refused (its row comes back): read the
+    // receipts and the balance again from the server.
+    if (gone.length === 0 && newlyRefused.length === 0) return;
+    const rows = await loadHistory();
+    reread.current.refetch?.();
+    reread.current.refetchSales?.();
+    if (rows) {
+      const still = new Set(rows.map(r => r.id));
+      const deleted = gone.filter(pid => !still.has(pid));
+      if (deleted.length) reread.current.addNotification(deleted.length === 1 ? 'Payment deleted. The balance was worked out again.' : `${deleted.length} payments deleted. The balance was worked out again.`, 'success');
+    }
+  }, [currentTenantId, loadHistory]);
+  useEffect(() => {
+    if (!isElectron()) return undefined;
+    checkQueue();
+    return onSyncCycle(() => { checkQueue(); });
+  }, [checkQueue]);
 
   // Ledger rows for this client's sales. Fetched by the sale ids already in
   // scope rather than by client, because account_transactions has no client
@@ -138,8 +204,8 @@ const ClientSettlement = () => {
   // Full statement ledger (src/lib/clientStatement.js). includeSettled: a paid
   // bill enters as a debit AND its payment, so the closing balance is unchanged.
   const statementRows = useMemo(
-    () => buildClientStatement({ client, sales, invoices, paymentHistory, saleReceipts, includeSettled: true }),
-    [client, sales, invoices, paymentHistory, saleReceipts]);
+    () => buildClientStatement({ client, sales, invoices, paymentHistory, saleReceipts, salesReturns, includeSettled: true }),
+    [client, sales, invoices, paymentHistory, saleReceipts, salesReturns]);
 
   // ── Period window, as before: a window plus a brought-forward row ──
   const rangeStart = useMemo(() => rangeStartFor(range, today), [range, today]);
@@ -191,6 +257,22 @@ const ClientSettlement = () => {
   const summary = useMemo(() => (client ? clientSummary(sales, client.id, today) : null), [sales, client, today]);
 
   const canEdit = hasPermission('clients', 'edit') !== false;
+  // Bills are changed with the Sales page's own right (delete_sale checks it
+  // too); deleting the client with the Clients list's.
+  const canEditSales = hasPermission('sales', 'edit') !== false;
+  const canDeleteClient = !!hasPermission('clients', 'delete');
+  const returnedSaleIds = useMemo(
+    () => new Set((salesReturns || []).filter(r => !r.deleted_at).map(r => r.sale_id).filter(Boolean)),
+    [salesReturns]);
+
+  // Back from editing a bill on Sales: the bill's row comes into view.
+  const focusRow = location.state?.focusRow || null;
+  useEffect(() => {
+    if (!focusRow || loading || !historyLoaded) return;
+    const key = String(focusRow).replace(/["\\]/g, '');
+    const el = document.querySelector(`[data-row-id="${key}"]`);
+    el?.scrollIntoView?.({ block: 'center' });
+  }, [focusRow, loading, historyLoaded]);
 
   const startSubmit = (e) => {
     e?.preventDefault();
@@ -260,9 +342,67 @@ const ClientSettlement = () => {
   const unconfirmed = paymentFailure && classifyWriteFailure(paymentFailure).maySaved;
   const th = 'px-3 py-2.5 text-left font-tight text-[12px] font-semibold text-mute border-b border-line whitespace-nowrap';
   const td = 'px-3 py-2.5 border-b border-sep align-middle';
-  const methodOf = (rid) => {
-    const h = paymentHistory.find(x => x.id === rid);
-    return h ? (METHOD_LABEL[String(h.payment_method || 'CASH').toUpperCase()] || h.payment_method) : '';
+  const balance = knownBalance(client);
+  // What the page did before when the edit dialog finished, for edit and delete alike.
+  // Closes on the server's answer; the receipts and people reload behind it.
+  const paymentDone = (noun, res) => {
+    setEditTarget(null);
+    setDeleteTarget(null);
+    if (noun === 'delete' && res?.queued) {
+      // Desktop: only queued. Not deleted until the sync sends it and the
+      // server agrees; the row shows "Deleting…" until then.
+      checkQueue();
+      addNotification('Deleting the payment. It is sent at the next sync; the balance changes once the server confirms.', 'info');
+      return;
+    }
+    loadHistory();
+    addNotification(noun === 'delete' ? 'Payment deleted. The balance was worked out again.' : 'Payment changed. The balance was worked out again.', 'success');
+  };
+  const refusedDeletes = [...queuedDeletes.refused.entries()];
+  const receiptsMissing = !historyLoaded;
+
+  // ── Bills: Open / Edit (on Sales) / Delete (W1-W4, W7) ──
+  // Deleting a bill needs the server (delete_sale): held offline on desktop.
+  const offline = isElectron() && typeof navigator !== 'undefined' && navigator.onLine === false;
+  const backHere = (rowId) => ({ to: `/clients/settle/${client.id}`, name: client.name, focusRow: rowId });
+  const billMenuFor = (r) => {
+    if (!canEdit) return null;
+    const target = billTargetFor(r, { sales, invoices });
+    if (!target) return null;
+    const blocks = target.kind === 'sale'
+      ? billBlocks(target.sale, { invoices, returnedSaleIds, canEdit: canEditSales, hold, offline })
+      : null;
+    return {
+      target, blocks,
+      label: target.kind === 'sale' ? `Bill ${billRef(target.sale.id)}` : `Invoice ${target.invoice.invoice_number || target.invoice.id}`,
+      onOpen: (t) => (t.kind === 'sale'
+        ? navigate('/sales', { state: { openSaleId: t.sale.id, back: backHere(r.id) } })
+        : navigate(`/invoices/${encodeURIComponent(t.invoice.id)}`)),
+      onEdit: (t) => navigate('/sales', { state: { editSaleId: t.sale.id, back: backHere(r.id) } }),
+      onDelete: (t) => setDeleteBill(t.sale),
+    };
+  };
+  const billDeleted = (sale) => {
+    setDeleteBill(null);
+    const n = new Set((sale.items || []).map(i => i.productId || i.product_id || i.id).filter(Boolean)).size;
+    addNotification(`Bill ${billRef(sale.id)} deleted.${n ? ` ${n} ${n === 1 ? 'product is' : 'products are'} back in stock and` : ''} the balance was worked out again.`, 'success');
+    // The balance and where the receipts sit both moved on the server.
+    refetch?.();
+    loadHistory();
+  };
+  // Delete client (W6): blocked while money is owed either way. The server
+  // refuses it too (20270135), so an old screen or another device cannot.
+  const clientDeleted = async (c) => {
+    const res = await deleteClient(c.id);
+    if (res && res.success === false) {
+      const f = classifyWriteFailure(res.error, { noun: 'delete' });
+      return f.maySaved ? `Couldn't confirm the delete. It may have gone through; open Clients to check. (${f.detail})` : f.detail;
+    }
+    addNotification(res?.queued
+      ? `${c.name} is taken off the Clients list on this computer. The server checks it at the next sync.`
+      : `${c.name} was taken off the Clients list.`, 'success');
+    navigate('/clients');
+    return null;
   };
 
   return (
@@ -281,16 +421,52 @@ const ClientSettlement = () => {
         </div>
         <div className="ml-auto flex flex-wrap gap-2">
           {outstanding > 0 && <Button variant="secondary" onClick={() => setReminding(true)}><MessageCircle /> Remind</Button>}
-          <Button variant="secondary" onClick={() => setViewing(true)}><FileText /> Statement</Button>
+          <Button variant="secondary" onClick={() => setViewing(true)} disabled={receiptsMissing}
+            title={receiptsMissing ? 'Waits for this client’s payments to load' : undefined}><FileText /> Statement</Button>
           {canEdit && <Button variant="secondary" onClick={() => setEditing(true)}><Pencil /> Edit</Button>}
+          {/* W5: rare actions live in More, away from Edit; Delete client in red. */}
+          {canDeleteClient && (
+            <RowMenu width={248} label="More actions"
+              trigger={({ ref, onClick, open }) => (
+                <Button ref={ref} variant="secondary" onClick={onClick} aria-haspopup="menu" aria-expanded={open} aria-label="More actions" title="More">
+                  <MoreHorizontal />
+                </Button>
+              )}>
+              {(close) => (
+                <>
+                  <MenuItem icon={Trash2} danger onClick={() => { close(); setDeletingClient(true); }}>Delete client</MenuItem>
+                  <p className="px-3 pb-2 pt-0.5 text-[12px] leading-snug text-body">Takes {client.name} off your Clients list. You confirm on the next step.</p>
+                </>
+              )}
+            </RowMenu>
+          )}
         </div>
       </div>
 
       <SummaryStrip summary={summary} cur={cur} className="m-rise mb-[18px]" />
 
+      <RefreshFailedStrip f={freshView} what="the latest" />
+      <RefreshFailedStrip what="this client’s payments"
+        f={{ error: historyError, savedCopy: historyLoaded, savedAt: null, updating: false, retry: loadHistory }} />
+      {refusedDeletes.map(([pid, r]) => {
+        const h = paymentHistory.find(x => x.id === pid);
+        return (
+          <div key={pid} role="alert" data-testid="delete-refused" className="mb-4 rounded-[14px] bg-bad-soft px-3.5 py-3 text-[13px] leading-normal text-bad-text">
+            <b className="block font-tight text-[13.5px] font-semibold">
+              Payment {h ? `of ${money(h.amount, cur)} on ${formatDate(h.date)} ` : ''}not deleted
+            </b>
+            The server refused the delete sent from this computer. Reason: <code className="rounded-md bg-surface px-1.5 py-px font-mono text-[12px] text-ink-2">{r.reason}</code>
+            <span className="mt-1 block text-[12px]">
+              {r.final ? 'It will not be tried again; Sync Diagnostics lists it.' : 'It stays in the sync queue and is tried again at the next sync; Sync Diagnostics lists it.'}
+              {h ? ' The payment is back on the statement.' : ''}
+            </span>
+          </div>
+        );
+      })}
       <div className="grid items-start gap-5 lg:grid-cols-[1fr_340px]">
         {/* ── The statement ── */}
-        <section className="m-rise min-w-0 overflow-hidden rounded-[14px] border border-line bg-surface" style={{ '--i': 2 }}>
+        <section className="relative m-rise min-w-0 overflow-hidden rounded-[14px] border border-line bg-surface" style={{ '--i': 2 }}>
+          <RefreshBar on={!!(peopleFresh?.updating || salesFresh?.updating)} />
           <div className="flex flex-wrap items-center gap-2 border-b border-sep p-3">
             <label className="relative w-[220px] max-w-full">
               <Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-mute" />
@@ -315,15 +491,23 @@ const ClientSettlement = () => {
                   <th className={th}>Date</th><th className={th}>Type</th><th className={th}>Reference</th>
                   <th className={cn(th, 'text-right')}>Billed</th><th className={cn(th, 'text-right')}>Received</th>
                   <th className={cn(th, 'text-right')}>{rowKind === 'ALL' ? 'Balance' : rowKind === 'PAYMENT' ? 'Paid so far' : 'Billed so far'}</th>
+                  <th className={cn(th, 'w-11 py-1.5 pl-0 pr-2', STICKY_ACTIONS)}><span className="sr-only">Actions</span></th>
                 </tr>
               </thead>
               <tbody>
-                {ledgerHiddenBefore > 0 && !newestFirst && rowKind === 'ALL' && (
+                {!receiptsMissing && ledgerHiddenBefore > 0 && !newestFirst && rowKind === 'ALL' && (
                   <BroughtForward date={rangeStart} hidden={ledgerHiddenBefore} amount={ledgerOpening} cur={cur} td={td} />
                 )}
 
-                {ledgerRowsView.length === 0 ? (
-                  <tr><td colSpan="6" className="py-16 text-center">
+                {receiptsMissing ? (
+                  <tr><td colSpan="7" className="py-16 text-center" data-testid="receipts-missing">
+                    <div className="font-tight text-[14px] font-semibold">{historyError ? 'Payments could not be loaded' : 'Loading payments…'}</div>
+                    <div className="mt-1 text-[12.5px] text-mute">
+                      {historyError ? 'The statement and its balances need every payment, so they are not shown. Use Try again above.' : 'The statement shows once every payment is in.'}
+                    </div>
+                  </td></tr>
+                ) : ledgerRowsView.length === 0 ? (
+                  <tr><td colSpan="7" className="py-16 text-center">
                     <div className="font-tight text-[14px] font-semibold">Nothing to show</div>
                     <div className="mt-1 text-[12.5px] text-mute">
                       {statementRows.length === 0 ? 'No bills or payments recorded yet.' : 'Try a wider period or another filter.'}
@@ -334,10 +518,11 @@ const ClientSettlement = () => {
                   const items = r.items || [];
                   const canOpen = !isPay && items.length > 0;
                   const open = expandedRow === r.id;
-                  const ownReceipt = isPay && paymentHistory.some(h => h.id === r.id);
+                  // Same gate the pencil had: a payment recorded against this client, and clients/edit.
+                  const payTarget = paymentTargetFor(r, paymentHistory, canEdit);
                   return (
                     <React.Fragment key={r.id}>
-                      <tr className={cn(canOpen && 'cursor-pointer', '[&>td]:transition-colors hover:[&>td]:bg-tile', open && '[&>td]:bg-tile')}
+                      <tr data-row-id={r.id} className={cn(canOpen && 'cursor-pointer', '[&>td]:transition-colors hover:[&>td]:bg-tile', (open || focusRow === r.id) && '[&>td]:bg-tile')}
                         onClick={() => canOpen && setExpandedRow(open ? null : r.id)}>
                         <td className={cn(td, 'whitespace-nowrap tabular-nums')}>{formatDate(r.date)}</td>
                         <td className={td}>{isPay ? <Pill tone="good">Payment</Pill> : <Pill>{r.type === 'INVOICE' ? 'Invoice' : 'Sale'}</Pill>}</td>
@@ -346,13 +531,6 @@ const ClientSettlement = () => {
                             {canOpen && <ChevronRight size={13} className={cn('shrink-0 text-mute transition-transform', open && 'rotate-90')} />}
                             <span className="max-w-[240px] truncate">{r.description}</span>
                             {items.length > 0 && <Pill small>{items.length} item{items.length === 1 ? '' : 's'}</Pill>}
-                            {ownReceipt && canEdit && (
-                              <button type="button" title="Edit this payment" aria-label="Edit this payment"
-                                onClick={(e) => { e.stopPropagation(); setEditTarget({ id: r.id, amount: r.credit, date: r.date, method: methodOf(r.id) }); }}
-                                className="m-press grid h-6 w-6 shrink-0 place-items-center rounded-xl text-mute hover:bg-well hover:text-ink">
-                                <Pencil size={12} />
-                              </button>
-                            )}
                           </div>
                         </td>
                         <td className={cn(td, 'text-right tabular-nums')}>{r.debit > 0 ? money(r.debit, cur) : <span className="text-faint">none</span>}</td>
@@ -360,10 +538,14 @@ const ClientSettlement = () => {
                         <td className={cn(td, 'text-right font-tight font-semibold tabular-nums', rowKind !== 'ALL' && 'text-mute')}>
                           {rowKind === 'ALL' ? money(r.balance, cur) : money(runningShown.get(r.id) || 0, cur)}
                         </td>
+                        <PaymentActionsCell className={cn(td, 'w-11 py-1.5 pl-0 pr-2 text-right')}
+                          target={payTarget} deleting={isPay && queuedDeletes.pending.has(r.id)}
+                          cur={cur} hold={hold} onEdit={setEditTarget} onDelete={setDeleteTarget}
+                          bill={isPay ? null : billMenuFor(r)} />
                       </tr>
                       {open && (
                         <tr>
-                          <td colSpan="6" className="border-b border-sep bg-tile px-5 py-3">
+                          <td colSpan="7" className="border-b border-sep bg-tile px-5 py-3">
                             <Eyebrow className="mb-2">Products on this bill</Eyebrow>
                             {items.map((it, i) => {
                               const qty = Number(it.quantity) || 0;
@@ -383,12 +565,12 @@ const ClientSettlement = () => {
                   );
                 })}
 
-                {ledgerHiddenBefore > 0 && newestFirst && ledgerRowsView.length > 0 && rowKind === 'ALL' && (
+                {!receiptsMissing && ledgerHiddenBefore > 0 && newestFirst && ledgerRowsView.length > 0 && rowKind === 'ALL' && (
                   <BroughtForward date={rangeStart} hidden={ledgerHiddenBefore} amount={ledgerOpening} cur={cur} td={td} />
                 )}
               </tbody>
 
-              {statementRows.length > 0 && rowKind !== 'ALL' && !searchTerm.trim() && (
+              {!receiptsMissing && statementRows.length > 0 && rowKind !== 'ALL' && !searchTerm.trim() && (
                 <tfoot>
                   <tr className="font-tight text-[13px] font-semibold tabular-nums">
                     <td colSpan="3" className="border-t border-line px-3 py-3">
@@ -400,10 +582,11 @@ const ClientSettlement = () => {
                     <td className="border-t border-line px-3 py-3 text-right">{rowKind === 'SALE' ? money(shownTotal, cur) : ''}</td>
                     <td className="border-t border-line px-3 py-3 text-right text-good-text">{rowKind === 'PAYMENT' ? money(shownTotal, cur) : ''}</td>
                     <td className="border-t border-line px-3 py-3 text-right">{money(shownTotal, cur)}</td>
+                    <td className="border-t border-line" />
                   </tr>
                 </tfoot>
               )}
-              {statementRows.length > 0 && rowKind === 'ALL' && !searchTerm.trim() && (
+              {!receiptsMissing && statementRows.length > 0 && rowKind === 'ALL' && !searchTerm.trim() && (
                 <tfoot>
                   <tr className="font-tight text-[13px] font-semibold tabular-nums">
                     <td colSpan="3" className="border-t border-line px-3 py-3">
@@ -413,6 +596,7 @@ const ClientSettlement = () => {
                     <td className="border-t border-line px-3 py-3 text-right text-body">{money(ledgerTotals.debit, cur)}</td>
                     <td className="border-t border-line px-3 py-3 text-right text-body">{money(ledgerTotals.credit, cur)}</td>
                     <td className={cn('border-t border-line px-3 py-3 text-right', ledgerClosing > 0.01 ? 'text-bad-text' : 'text-good-text')}>{money(ledgerClosing, cur)}</td>
+                    <td className="border-t border-line" />
                   </tr>
                 </tfoot>
               )}
@@ -423,10 +607,19 @@ const ClientSettlement = () => {
         {/* ── Owes you + Record a payment ── */}
         <div className="grid gap-3">
           <div className="m-rise rounded-[14px] border border-line bg-surface px-[18px] py-4" style={{ '--i': 2 }}>
-            <Eyebrow>{outstanding < 0 ? 'Advance' : 'Owes you'}</Eyebrow>
-            <b className={cn('mt-1.5 block font-tight text-[30px] font-semibold leading-[1.1] tracking-[-0.03em] tabular-nums', outstanding > 0 ? 'text-bad-text' : 'text-good-text')}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Eyebrow>{outstanding < 0 ? 'Advance' : 'Owes you'}</Eyebrow>
+              <SavedTag f={freshView} short />
+            </div>
+            <b className={cn('mt-1.5 block font-tight text-[30px] font-semibold leading-[1.1] tracking-[-0.03em] tabular-nums', outstanding > 0 ? 'text-bad-text' : 'text-good-text', hold.held && '!text-body')}>
               {money(Math.abs(outstanding), cur, { paise: 'always' })}
             </b>
+            {hold.held && (
+              <p className="mt-1.5 text-[12.5px] leading-snug text-body">
+                {freshView?.savedAt ? `As saved on this computer at ${savedTime(freshView.savedAt)}. ` : ''}
+                {hold.failed ? 'Not checked with the server since.' : 'Checking with the server.'}
+              </p>
+            )}
             <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-[13px]">
               <dt className="text-mute">Bills not fully paid</dt><dd className="m-0 text-right font-medium text-ink-2">{clientInvoices.length}</dd>
               <dt className="text-mute">Oldest bill</dt><dd className="m-0 text-right font-medium text-ink-2">{oldestAge != null ? ageWords(oldestAge) : 'none'}</dd>
@@ -454,7 +647,7 @@ const ClientSettlement = () => {
                 </div>
                 <div className="flex h-[52px] items-center gap-2 rounded-xl px-4 shadow-[inset_0_0_0_1px_var(--color-line)] focus-within:shadow-[inset_0_0_0_2px_var(--color-ink)]">
                   <span className="font-tight text-[20px] text-mute">{cur}</span>
-                  <input id="acct-amount" required type="number" step="0.01" placeholder="0" value={paymentData.amount} disabled={confirming}
+                  <input id="acct-amount" ref={amountRef} required type="number" step="0.01" placeholder="0" value={paymentData.amount} disabled={confirming}
                     onChange={e => setPaymentData({ ...paymentData, amount: e.target.value })}
                     className="w-full bg-transparent font-tight text-[26px] font-semibold tracking-[-0.02em] tabular-nums outline-none placeholder:text-faint" />
                 </div>
@@ -481,14 +674,18 @@ const ClientSettlement = () => {
                 <small className="text-[12.5px] text-body">from {client.name}, dated {formatDate(paymentData.date)}</small>
                 <div className="mt-2.5 flex gap-2">
                   <Button variant="secondary" onClick={() => setConfirming(false)} disabled={isSubmitting} className="bg-surface">Edit</Button>
-                  <Button onClick={handleSubmit} disabled={isSubmitting} className="flex-1">{isSubmitting ? 'Saving…' : `Confirm ${money(amt, cur)}`}</Button>
+                  <HeldButton held={hold.held} reason={hold.reason} className="flex-1">
+                    <Button onClick={handleSubmit} disabled={isSubmitting} className="flex-1">{isSubmitting ? 'Saving…' : `Confirm ${money(amt, cur)}`}</Button>
+                  </HeldButton>
                 </div>
               </div>
             ) : (
-              <Button type="submit" size="lg" className="mt-3 w-full"
-                disabled={isSubmitting || !hasPermission('clients', 'edit') || success || unconfirmed}>
-                {Number.isFinite(amt) && amt > 0 ? `Record ${money(amt, cur)}` : 'Record payment'}
-              </Button>
+              <HeldButton held={hold.held} reason={hold.reason} inlineReason className="w-full">
+                <Button type="submit" size="lg" className="mt-3 w-full"
+                  disabled={isSubmitting || !hasPermission('clients', 'edit') || success || unconfirmed}>
+                  {Number.isFinite(amt) && amt > 0 ? `Record ${money(amt, cur)}` : 'Record payment'}
+                </Button>
+              </HeldButton>
             )}
           </form>
         </div>
@@ -503,18 +700,31 @@ const ClientSettlement = () => {
       <StatementViewer open={viewing} client={client} business={businessProfile || {}} rows={statementRows} today={today}
         initialRange={range} cur={cur} onClose={() => setViewing(false)} />
 
-      {/* Editing a receipt updates it in place and replays the client's
-          allocations, so the outstanding balance follows without the receipt
-          disappearing from the statement. */}
-      <EditPaymentDialog target={editTarget} clientName={client.name} cur={cur}
-        editClientPayment={editClientPayment} deleteClientPayment={deleteClientPayment}
+      {/* Editing a payment updates it in place and replays the client's
+          allocations, so the outstanding balance follows without the payment
+          disappearing from the statement. Its Delete opens the same Delete
+          this payment? dialog as the row menu: one delete path. */}
+      <EditPaymentDialog target={editTarget} clientName={client.name} cur={cur} balance={balance}
+        editClientPayment={editClientPayment}
+        onAskDelete={(t) => { setEditTarget(null); setDeleteTarget(t); }}
         onClose={() => setEditTarget(null)}
         onReread={async () => { await Promise.all([refetch(), loadHistory()]); }}
-        onDone={(noun) => {
-          setEditTarget(null);
-          loadHistory();
-          addNotification(noun === 'delete' ? 'Payment deleted. The balance was worked out again.' : 'Payment changed. The balance was worked out again.', 'success');
-        }} />
+        onDone={paymentDone} />
+      <DeletePaymentDialog target={deleteTarget} clientName={client.name} cur={cur} balance={balance}
+        deleteClientPayment={deleteClientPayment}
+        onClose={() => setDeleteTarget(null)}
+        onReread={async () => { await Promise.all([refetch(), loadHistory()]); }}
+        onDone={paymentDone} />
+      <DeleteBillDialog sale={deleteBill} clientName={client.name} cur={cur} balance={balance}
+        deleteSale={deleteSale}
+        onClose={() => setDeleteBill(null)}
+        onReread={async () => { await Promise.all([refetch(), refetchSales?.(), loadHistory()]); }}
+        onDone={billDeleted} />
+      {deletingClient && (
+        <DeleteClientDialog client={{ ...client, _out: outstanding }} cur={cur} onDelete={clientDeleted}
+          onClose={() => setDeletingClient(false)}
+          onCollect={() => { setDeletingClient(false); setTimeout(() => amountRef.current?.focus(), 0); }} />
+      )}
     </div>
   );
 };
@@ -527,6 +737,7 @@ const BroughtForward = ({ date, hidden, amount, cur, td }) => (
       <small className="ml-2 text-[12px] text-mute">{hidden} earlier {hidden === 1 ? 'entry' : 'entries'} not shown</small>
     </td>
     <td className={cn(td, 'text-right font-tight font-semibold tabular-nums')}>{money(amount, cur)}</td>
+    <td className={td} />
   </tr>
 );
 

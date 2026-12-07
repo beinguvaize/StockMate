@@ -9,6 +9,7 @@ import 'package:mobile_app/features/hr/data/pay_run.dart' show payrollError;
 import 'package:mobile_app/features/hr/presentation/providers/hr_provider.dart';
 import 'package:mobile_app/features/hr/presentation/widgets/hr_widgets.dart';
 import 'package:uuid/uuid.dart';
+import 'package:mobile_app/core/utils/shop_text_style.dart';
 
 /// "Add Employee" (canvas hr-07, hr-10). The same screen edits one.
 class AddEmployeeScreen extends ConsumerStatefulWidget {
@@ -59,7 +60,8 @@ class _AddEmployeeScreenState extends ConsumerState<AddEmployeeScreen> {
   }
 
   Future<void> _submit() async {
-    final name = _name.text.trim();
+    // The shop's Text style, before the row is sent (safety net for the blur).
+    final name = caseName(_name.text.trim());
     final role = _role.text.trim();
     final amount = double.tryParse(_amount.text.trim()) ?? 0;
     if (name.isEmpty) {
@@ -175,6 +177,7 @@ class _AddEmployeeScreenState extends ConsumerState<AddEmployeeScreen> {
                     Text(_isEditing ? 'Who is this?' : 'Who are you adding?',
                         style: Bl.tight(24, w: FontWeight.w700, ls: -0.03)),
                     BlField(
+                      cased: true,
                       label: 'Full name',
                       hint: 'e.g. Ravi Kumar',
                       controller: _name,

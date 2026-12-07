@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { usePayRunPreview } from './usePayRunPreview';
 import { monthBounds, staffRows, listTotals } from '../lib/payrollView';
 import { todayISOInAppTZ } from '../lib/utils';
@@ -33,8 +33,24 @@ export const useStaffDues = (tenantId, employees) => {
   const month = todayISOInAppTZ().slice(0, 7);
   const win = monthBounds(month);
   const [version, setVersion] = useState(0);
-  // An edited, added or removed employee changes the server's answer.
-  useEffect(() => { setVersion((v) => v + 1); }, [employees]); // eslint-disable-line react-hooks/set-state-in-effect
+  // An edited, added or removed employee changes the server's answer, so the
+  // run is asked again -- when the staff list actually CHANGES. It used to bump
+  // on every new array: once on mount and once when the list first arrived,
+  // so every Dashboard open asked payroll-run three times for one answer. The
+  // first load of the list is not a change; the server read already covers it.
+  const signature = useMemo(() => JSON.stringify((employees || []).map((e) => [
+    e?.id, e?.salary, e?.status, e?.daily_rate, e?.pay_type, e?.updated_at,
+  ])), [employees]);
+  const seen = useRef(null);
+  const arrived = useRef(false);
+  useEffect(() => {
+    const prev = seen.current;
+    seen.current = signature;
+    if (prev === null) return;                                   // mount
+    if (!arrived.current && prev === '[]') { arrived.current = true; return; }   // the list's first arrival
+    arrived.current = true;
+    if (prev !== signature) setVersion((v) => v + 1); // eslint-disable-line react-hooks/set-state-in-effect
+  }, [signature]);
   const pay = usePayRunPreview({ tenantId, from: win.from, to: win.to, version, enabled: !!tenantId });
   useRefetchOnFocus(pay.reload);
 

@@ -1,8 +1,10 @@
 import { useMemo, useState, useCallback, useRef } from 'react';
+import { NO_FRESHNESS, NO_HOLD } from '../lib/moneyGate';
 import { useNavigate } from 'react-router-dom';
 import { ChevronLeft, Search, CheckCircle2, AlertCircle, X } from 'lucide-react';
 
 import { usePeople } from '../hooks/usePeople';
+import { HeldButton, RefreshFailedStrip, SavedTag } from '../components/UpdatingState';
 import { useTenant } from '../context/TenantContext';
 import { useAuth } from '../context/AuthContext';
 import { todayISOInAppTZ, cn } from '../lib/utils';
@@ -28,7 +30,7 @@ import { ClientAvatar } from '../components/clients/parts';
 const PAYMENT_METHODS = [['CASH', 'Cash'], ['BANK', 'Bank'], ['UPI', 'UPI']];
 const METHOD_WORDS = { CASH: 'cash', BANK: 'bank', UPI: 'UPI' };
 
-function CollectForm({ client, currencySymbol, onCancel, onSubmit, onReread }) {
+function CollectForm({ client, currencySymbol, onCancel, onSubmit, onReread, hold = null, fresh = null }) {
   const [amount, setAmount]         = useState('');
   const [method, setMethod]         = useState('CASH');
   const [notes, setNotes]           = useState('');
@@ -75,7 +77,8 @@ function CollectForm({ client, currencySymbol, onCancel, onSubmit, onReread }) {
         </div>
         <div className="text-right">
           <Eyebrow>Owes you</Eyebrow>
-          <b className="font-tight text-[15px] font-semibold tabular-nums">{money(owes, currencySymbol)}</b>
+          <b className={cn('font-tight text-[15px] font-semibold tabular-nums', hold?.held && '!text-body')}>{money(owes, currencySymbol)}</b>
+          {hold?.held && <span className="mt-1 block"><SavedTag f={fresh} /></span>}
         </div>
       </div>
       <div className="grid gap-3 border-t border-sep px-4 py-3 sm:grid-cols-[180px_auto_1fr]">
@@ -119,11 +122,15 @@ function CollectForm({ client, currencySymbol, onCancel, onSubmit, onReread }) {
             <small className="text-[12.5px] text-body">from {client.name}</small>
           </div>
           <Button variant="secondary" onClick={() => setConfirming(false)} disabled={submitting} className="bg-surface">Edit</Button>
-          <Button onClick={handleConfirm} disabled={submitting}>{submitting ? 'Recording…' : <><CheckCircle2 /> Confirm {money(parsedAmount, currencySymbol)}</>}</Button>
+          <HeldButton held={!!hold?.held} reason={hold?.reason}>
+            <Button onClick={handleConfirm} disabled={submitting}>{submitting ? 'Recording…' : <><CheckCircle2 /> Confirm {money(parsedAmount, currencySymbol)}</>}</Button>
+          </HeldButton>
         </div>
       ) : (
         <div className="flex items-center gap-2 border-t border-sep px-4 py-3">
-          <Button onClick={handleReview} disabled={!validAmount || unconfirmed} className="flex-1"><CheckCircle2 /> Record payment</Button>
+          <HeldButton held={!!hold?.held} reason={hold?.reason} inlineReason className="flex-1">
+            <Button onClick={handleReview} disabled={!validAmount || unconfirmed} className="w-full"><CheckCircle2 /> Record payment</Button>
+          </HeldButton>
           <Button variant="secondary" onClick={onCancel}>Cancel</Button>
         </div>
       )}
@@ -149,7 +156,7 @@ export default function CashCollection() {
   const navigate = useNavigate();
   const { currentTenantId, businessProfile } = useTenant();
   const { hasPermission } = useAuth();
-  const { clients, recordClientPayment, refetch, loading } = usePeople(currentTenantId);
+  const { clients, recordClientPayment, refetch, loading, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = usePeople(currentTenantId);
 
   const currencySymbol = businessProfile?.currencySymbol || '₹';
   const today          = todayISOInAppTZ();
@@ -230,7 +237,8 @@ export default function CashCollection() {
           )}
         </label>
 
-        <Eyebrow className="m-rise mb-2 mt-5">Outstanding{!loading && ` · ${dueClients.length}`}</Eyebrow>
+        <div className="mt-5"><RefreshFailedStrip f={freshness} what="the latest balances" /></div>
+        <Eyebrow className="m-rise mb-2 mt-5 flex items-center gap-2">Outstanding{!loading && ` · ${dueClients.length}`} <SavedTag f={freshness} /></Eyebrow>
         {loading ? (
           <div className="grid gap-2">{[0, 1, 2].map(i => <Skeleton key={i} className="h-[58px] w-full rounded-[14px]" />)}</div>
         ) : dueClients.length === 0 ? (
@@ -252,7 +260,7 @@ export default function CashCollection() {
           <div className="grid gap-2">
             {dueClients.map(client =>
               expandedId === client.id ? (
-                <CollectForm key={client.id} client={client} currencySymbol={currencySymbol}
+                <CollectForm key={client.id} client={client} currencySymbol={currencySymbol} hold={moneyHold} fresh={freshness}
                   onCancel={handleCancel} onSubmit={handleRecord} onReread={refetch} />
               ) : (
                 <DueRow key={client.id} client={client} currencySymbol={currencySymbol} onExpand={handleExpand} />

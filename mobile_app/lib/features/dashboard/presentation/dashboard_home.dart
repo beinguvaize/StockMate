@@ -1,3 +1,4 @@
+import 'package:mobile_app/core/database/realtime_sync.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
@@ -34,33 +35,24 @@ class DashboardHome extends ConsumerStatefulWidget {
   ConsumerState<DashboardHome> createState() => _DashboardHomeState();
 }
 
-class _DashboardHomeState extends ConsumerState<DashboardHome>
-    with WidgetsBindingObserver {
+class _DashboardHomeState extends ConsumerState<DashboardHome> {
   int _periodIdx = 0;
 
   static const _periods = DashPeriod.values;
 
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addObserver(this);
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    // Refresh dashboard data when the app returns to the foreground.
-    if (state == AppLifecycleState.resumed) _refresh();
-  }
+  // No refresh of its own on app resume: the app-level resume in main.dart
+  // already refreshes telemetry, sales, clients and products (everything
+  // this screen shows), and only after 30 s or more away. A second one here
+  // re-downloaded the dashboard on every return, however brief.
 
   // Re-fetch everything the screen shows. The period summaries follow
   // recentSalesProvider, so invalidating it refreshes them too.
   Future<void> _refresh() async {
+    // Counts as this phone's refresh: the next timed one is a full
+    // interval away, and the header says "Updated just now".
+    try {
+      ref.read(realtimeSyncProvider).noteRefreshed();
+    } catch (_) {}
     ref.invalidate(telemetryProvider);
     ref.invalidate(recentSalesProvider);
     ref.invalidate(clientsProvider);
@@ -161,7 +153,10 @@ class _DashboardHomeState extends ConsumerState<DashboardHome>
           ]);
     final sellers = recent == null ? const <BestSeller>[] : bestSellersToday(recent, now);
 
-    final owed = m?.outstandingCollections ?? 0;
+    // Summed from the clients list rather than read a second time.
+    final owed = clients == null
+        ? 0.0
+        : outstandingTotal(clients.map((c) => c.outstandingBalance));
     final actions = <DashAction>[
       DashAction(DashAction.newSale, Bl.amber, 'New sale', 'Bill a customer',
           () async {
@@ -187,10 +182,7 @@ class _DashboardHomeState extends ConsumerState<DashboardHome>
         m != null && m.weeklySales.fold<double>(0, (a, d) => a + d.amount) > 0;
     final split = splitSegments(todaySummary.valueOrNull);
     final splitTotal = split.fold<double>(0, (a, e) => a + e.amount);
-    final duesTotal = debtors == null
-        ? 0.0
-        : (m?.outstandingCollections ??
-            debtors.top.fold<double>(0, (a, d) => a + d.owed));
+    final duesTotal = debtors == null ? 0.0 : owed;
 
     final blocks = <Widget>[
       DashPeriodPills(
@@ -318,6 +310,7 @@ class _DashboardHomeState extends ConsumerState<DashboardHome>
                 onMenu: () => Scaffold.of(context).openDrawer(),
                 onBell: () => showNotificationsSheet(context),
                 showingSavedFigures: m?.fromCache == true,
+                onRefresh: _refresh,
               ),
               if (ctx != null &&
                   ctx.tenant.status == 'TRIAL' &&

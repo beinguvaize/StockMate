@@ -785,8 +785,11 @@ late final GeneratedColumn<DateTime> createdAt = GeneratedColumn<DateTime>('crea
 static const VerificationMeta _customerInfoJsonMeta = const VerificationMeta('customerInfoJson');
 @override
 late final GeneratedColumn<String> customerInfoJson = GeneratedColumn<String>('customer_info_json', aliasedName, true, type: DriftSqlType.string, requiredDuringInsert: false);
+static const VerificationMeta _receiptPaidMeta = const VerificationMeta('receiptPaid');
 @override
-List<GeneratedColumn> get $columns => [id, tenantId, clientId, paymentMethod, paymentStatus, subtotal, tax, totalAmount, paidAmount, date, itemsJson, createdAt, customerInfoJson];
+late final GeneratedColumn<double> receiptPaid = GeneratedColumn<double>('receipt_paid', aliasedName, false, type: DriftSqlType.double, requiredDuringInsert: false, defaultValue: const Constant(0));
+@override
+List<GeneratedColumn> get $columns => [id, tenantId, clientId, paymentMethod, paymentStatus, subtotal, tax, totalAmount, paidAmount, date, itemsJson, createdAt, customerInfoJson, receiptPaid];
 @override
 String get aliasedName => _alias ?? actualTableName;
 @override
@@ -836,12 +839,13 @@ context.missing(_itemsJsonMeta);
 }
 if (data.containsKey('created_at')) {
 context.handle(_createdAtMeta, createdAt.isAcceptableOrUnknown(data['created_at']!, _createdAtMeta));}if (data.containsKey('customer_info_json')) {
-context.handle(_customerInfoJsonMeta, customerInfoJson.isAcceptableOrUnknown(data['customer_info_json']!, _customerInfoJsonMeta));}return context;
+context.handle(_customerInfoJsonMeta, customerInfoJson.isAcceptableOrUnknown(data['customer_info_json']!, _customerInfoJsonMeta));}if (data.containsKey('receipt_paid')) {
+context.handle(_receiptPaidMeta, receiptPaid.isAcceptableOrUnknown(data['receipt_paid']!, _receiptPaidMeta));}return context;
 }
 @override
 Set<GeneratedColumn> get $primaryKey => {id};
 @override Sale map(Map<String, dynamic> data, {String? tablePrefix})  {
-final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';return Sale(id: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}id'])!, tenantId: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}tenant_id'])!, clientId: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}client_id']), paymentMethod: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}payment_method'])!, paymentStatus: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}payment_status'])!, subtotal: attachedDatabase.typeMapping.read(DriftSqlType.double, data['${effectivePrefix}subtotal'])!, tax: attachedDatabase.typeMapping.read(DriftSqlType.double, data['${effectivePrefix}tax'])!, totalAmount: attachedDatabase.typeMapping.read(DriftSqlType.double, data['${effectivePrefix}total_amount'])!, paidAmount: attachedDatabase.typeMapping.read(DriftSqlType.double, data['${effectivePrefix}paid_amount'])!, date: attachedDatabase.typeMapping.read(DriftSqlType.dateTime, data['${effectivePrefix}date'])!, itemsJson: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}items_json'])!, createdAt: attachedDatabase.typeMapping.read(DriftSqlType.dateTime, data['${effectivePrefix}created_at']), customerInfoJson: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}customer_info_json']), );
+final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';return Sale(id: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}id'])!, tenantId: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}tenant_id'])!, clientId: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}client_id']), paymentMethod: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}payment_method'])!, paymentStatus: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}payment_status'])!, subtotal: attachedDatabase.typeMapping.read(DriftSqlType.double, data['${effectivePrefix}subtotal'])!, tax: attachedDatabase.typeMapping.read(DriftSqlType.double, data['${effectivePrefix}tax'])!, totalAmount: attachedDatabase.typeMapping.read(DriftSqlType.double, data['${effectivePrefix}total_amount'])!, paidAmount: attachedDatabase.typeMapping.read(DriftSqlType.double, data['${effectivePrefix}paid_amount'])!, date: attachedDatabase.typeMapping.read(DriftSqlType.dateTime, data['${effectivePrefix}date'])!, itemsJson: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}items_json'])!, createdAt: attachedDatabase.typeMapping.read(DriftSqlType.dateTime, data['${effectivePrefix}created_at']), customerInfoJson: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}customer_info_json']), receiptPaid: attachedDatabase.typeMapping.read(DriftSqlType.double, data['${effectivePrefix}receipt_paid'])!, );
 }
 @override
 $SalesTable createAlias(String alias) {
@@ -860,7 +864,8 @@ final DateTime date;
 final String itemsJson;
 final DateTime? createdAt;
 final String? customerInfoJson;
-const Sale({required this.id, required this.tenantId, this.clientId, required this.paymentMethod, required this.paymentStatus, required this.subtotal, required this.tax, required this.totalAmount, required this.paidAmount, required this.date, required this.itemsJson, this.createdAt, this.customerInfoJson});@override
+final double receiptPaid;
+const Sale({required this.id, required this.tenantId, this.clientId, required this.paymentMethod, required this.paymentStatus, required this.subtotal, required this.tax, required this.totalAmount, required this.paidAmount, required this.date, required this.itemsJson, this.createdAt, this.customerInfoJson, required this.receiptPaid});@override
 Map<String, Expression> toColumns(bool nullToAbsent) {
 final map = <String, Expression> {};map['id'] = Variable<String>(id);
 map['tenant_id'] = Variable<String>(tenantId);
@@ -875,26 +880,27 @@ map['date'] = Variable<DateTime>(date);
 map['items_json'] = Variable<String>(itemsJson);
 if (!nullToAbsent || createdAt != null){map['created_at'] = Variable<DateTime>(createdAt);
 }if (!nullToAbsent || customerInfoJson != null){map['customer_info_json'] = Variable<String>(customerInfoJson);
-}return map; 
+}map['receipt_paid'] = Variable<double>(receiptPaid);
+return map; 
 }
 SalesCompanion toCompanion(bool nullToAbsent) {
-return SalesCompanion(id: Value(id),tenantId: Value(tenantId),clientId: clientId == null && nullToAbsent ? const Value.absent() : Value(clientId),paymentMethod: Value(paymentMethod),paymentStatus: Value(paymentStatus),subtotal: Value(subtotal),tax: Value(tax),totalAmount: Value(totalAmount),paidAmount: Value(paidAmount),date: Value(date),itemsJson: Value(itemsJson),createdAt: createdAt == null && nullToAbsent ? const Value.absent() : Value(createdAt),customerInfoJson: customerInfoJson == null && nullToAbsent ? const Value.absent() : Value(customerInfoJson),);
+return SalesCompanion(id: Value(id),tenantId: Value(tenantId),clientId: clientId == null && nullToAbsent ? const Value.absent() : Value(clientId),paymentMethod: Value(paymentMethod),paymentStatus: Value(paymentStatus),subtotal: Value(subtotal),tax: Value(tax),totalAmount: Value(totalAmount),paidAmount: Value(paidAmount),date: Value(date),itemsJson: Value(itemsJson),createdAt: createdAt == null && nullToAbsent ? const Value.absent() : Value(createdAt),customerInfoJson: customerInfoJson == null && nullToAbsent ? const Value.absent() : Value(customerInfoJson),receiptPaid: Value(receiptPaid),);
 }
 factory Sale.fromJson(Map<String, dynamic> json, {ValueSerializer? serializer}) {
 serializer ??= driftRuntimeOptions.defaultSerializer;
-return Sale(id: serializer.fromJson<String>(json['id']),tenantId: serializer.fromJson<String>(json['tenantId']),clientId: serializer.fromJson<String?>(json['clientId']),paymentMethod: serializer.fromJson<String>(json['paymentMethod']),paymentStatus: serializer.fromJson<String>(json['paymentStatus']),subtotal: serializer.fromJson<double>(json['subtotal']),tax: serializer.fromJson<double>(json['tax']),totalAmount: serializer.fromJson<double>(json['totalAmount']),paidAmount: serializer.fromJson<double>(json['paidAmount']),date: serializer.fromJson<DateTime>(json['date']),itemsJson: serializer.fromJson<String>(json['itemsJson']),createdAt: serializer.fromJson<DateTime?>(json['createdAt']),customerInfoJson: serializer.fromJson<String?>(json['customerInfoJson']),);}
+return Sale(id: serializer.fromJson<String>(json['id']),tenantId: serializer.fromJson<String>(json['tenantId']),clientId: serializer.fromJson<String?>(json['clientId']),paymentMethod: serializer.fromJson<String>(json['paymentMethod']),paymentStatus: serializer.fromJson<String>(json['paymentStatus']),subtotal: serializer.fromJson<double>(json['subtotal']),tax: serializer.fromJson<double>(json['tax']),totalAmount: serializer.fromJson<double>(json['totalAmount']),paidAmount: serializer.fromJson<double>(json['paidAmount']),date: serializer.fromJson<DateTime>(json['date']),itemsJson: serializer.fromJson<String>(json['itemsJson']),createdAt: serializer.fromJson<DateTime?>(json['createdAt']),customerInfoJson: serializer.fromJson<String?>(json['customerInfoJson']),receiptPaid: serializer.fromJson<double>(json['receiptPaid']),);}
 @override Map<String, dynamic> toJson({ValueSerializer? serializer}) {
 serializer ??= driftRuntimeOptions.defaultSerializer;
 return <String, dynamic>{
-'id': serializer.toJson<String>(id),'tenantId': serializer.toJson<String>(tenantId),'clientId': serializer.toJson<String?>(clientId),'paymentMethod': serializer.toJson<String>(paymentMethod),'paymentStatus': serializer.toJson<String>(paymentStatus),'subtotal': serializer.toJson<double>(subtotal),'tax': serializer.toJson<double>(tax),'totalAmount': serializer.toJson<double>(totalAmount),'paidAmount': serializer.toJson<double>(paidAmount),'date': serializer.toJson<DateTime>(date),'itemsJson': serializer.toJson<String>(itemsJson),'createdAt': serializer.toJson<DateTime?>(createdAt),'customerInfoJson': serializer.toJson<String?>(customerInfoJson),};}Sale copyWith({String? id,String? tenantId,Value<String?> clientId = const Value.absent(),String? paymentMethod,String? paymentStatus,double? subtotal,double? tax,double? totalAmount,double? paidAmount,DateTime? date,String? itemsJson,Value<DateTime?> createdAt = const Value.absent(),Value<String?> customerInfoJson = const Value.absent()}) => Sale(id: id ?? this.id,tenantId: tenantId ?? this.tenantId,clientId: clientId.present ? clientId.value : this.clientId,paymentMethod: paymentMethod ?? this.paymentMethod,paymentStatus: paymentStatus ?? this.paymentStatus,subtotal: subtotal ?? this.subtotal,tax: tax ?? this.tax,totalAmount: totalAmount ?? this.totalAmount,paidAmount: paidAmount ?? this.paidAmount,date: date ?? this.date,itemsJson: itemsJson ?? this.itemsJson,createdAt: createdAt.present ? createdAt.value : this.createdAt,customerInfoJson: customerInfoJson.present ? customerInfoJson.value : this.customerInfoJson,);Sale copyWithCompanion(SalesCompanion data) {
+'id': serializer.toJson<String>(id),'tenantId': serializer.toJson<String>(tenantId),'clientId': serializer.toJson<String?>(clientId),'paymentMethod': serializer.toJson<String>(paymentMethod),'paymentStatus': serializer.toJson<String>(paymentStatus),'subtotal': serializer.toJson<double>(subtotal),'tax': serializer.toJson<double>(tax),'totalAmount': serializer.toJson<double>(totalAmount),'paidAmount': serializer.toJson<double>(paidAmount),'date': serializer.toJson<DateTime>(date),'itemsJson': serializer.toJson<String>(itemsJson),'createdAt': serializer.toJson<DateTime?>(createdAt),'customerInfoJson': serializer.toJson<String?>(customerInfoJson),'receiptPaid': serializer.toJson<double>(receiptPaid),};}Sale copyWith({String? id,String? tenantId,Value<String?> clientId = const Value.absent(),String? paymentMethod,String? paymentStatus,double? subtotal,double? tax,double? totalAmount,double? paidAmount,DateTime? date,String? itemsJson,Value<DateTime?> createdAt = const Value.absent(),Value<String?> customerInfoJson = const Value.absent(),double? receiptPaid}) => Sale(id: id ?? this.id,tenantId: tenantId ?? this.tenantId,clientId: clientId.present ? clientId.value : this.clientId,paymentMethod: paymentMethod ?? this.paymentMethod,paymentStatus: paymentStatus ?? this.paymentStatus,subtotal: subtotal ?? this.subtotal,tax: tax ?? this.tax,totalAmount: totalAmount ?? this.totalAmount,paidAmount: paidAmount ?? this.paidAmount,date: date ?? this.date,itemsJson: itemsJson ?? this.itemsJson,createdAt: createdAt.present ? createdAt.value : this.createdAt,customerInfoJson: customerInfoJson.present ? customerInfoJson.value : this.customerInfoJson,receiptPaid: receiptPaid ?? this.receiptPaid,);Sale copyWithCompanion(SalesCompanion data) {
 return Sale(
-id: data.id.present ? data.id.value : this.id,tenantId: data.tenantId.present ? data.tenantId.value : this.tenantId,clientId: data.clientId.present ? data.clientId.value : this.clientId,paymentMethod: data.paymentMethod.present ? data.paymentMethod.value : this.paymentMethod,paymentStatus: data.paymentStatus.present ? data.paymentStatus.value : this.paymentStatus,subtotal: data.subtotal.present ? data.subtotal.value : this.subtotal,tax: data.tax.present ? data.tax.value : this.tax,totalAmount: data.totalAmount.present ? data.totalAmount.value : this.totalAmount,paidAmount: data.paidAmount.present ? data.paidAmount.value : this.paidAmount,date: data.date.present ? data.date.value : this.date,itemsJson: data.itemsJson.present ? data.itemsJson.value : this.itemsJson,createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,customerInfoJson: data.customerInfoJson.present ? data.customerInfoJson.value : this.customerInfoJson,);
+id: data.id.present ? data.id.value : this.id,tenantId: data.tenantId.present ? data.tenantId.value : this.tenantId,clientId: data.clientId.present ? data.clientId.value : this.clientId,paymentMethod: data.paymentMethod.present ? data.paymentMethod.value : this.paymentMethod,paymentStatus: data.paymentStatus.present ? data.paymentStatus.value : this.paymentStatus,subtotal: data.subtotal.present ? data.subtotal.value : this.subtotal,tax: data.tax.present ? data.tax.value : this.tax,totalAmount: data.totalAmount.present ? data.totalAmount.value : this.totalAmount,paidAmount: data.paidAmount.present ? data.paidAmount.value : this.paidAmount,date: data.date.present ? data.date.value : this.date,itemsJson: data.itemsJson.present ? data.itemsJson.value : this.itemsJson,createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,customerInfoJson: data.customerInfoJson.present ? data.customerInfoJson.value : this.customerInfoJson,receiptPaid: data.receiptPaid.present ? data.receiptPaid.value : this.receiptPaid,);
 }
 @override
-String toString() {return (StringBuffer('Sale(')..write('id: $id, ')..write('tenantId: $tenantId, ')..write('clientId: $clientId, ')..write('paymentMethod: $paymentMethod, ')..write('paymentStatus: $paymentStatus, ')..write('subtotal: $subtotal, ')..write('tax: $tax, ')..write('totalAmount: $totalAmount, ')..write('paidAmount: $paidAmount, ')..write('date: $date, ')..write('itemsJson: $itemsJson, ')..write('createdAt: $createdAt, ')..write('customerInfoJson: $customerInfoJson')..write(')')).toString();}
+String toString() {return (StringBuffer('Sale(')..write('id: $id, ')..write('tenantId: $tenantId, ')..write('clientId: $clientId, ')..write('paymentMethod: $paymentMethod, ')..write('paymentStatus: $paymentStatus, ')..write('subtotal: $subtotal, ')..write('tax: $tax, ')..write('totalAmount: $totalAmount, ')..write('paidAmount: $paidAmount, ')..write('date: $date, ')..write('itemsJson: $itemsJson, ')..write('createdAt: $createdAt, ')..write('customerInfoJson: $customerInfoJson, ')..write('receiptPaid: $receiptPaid')..write(')')).toString();}
 @override
- int get hashCode => Object.hash(id, tenantId, clientId, paymentMethod, paymentStatus, subtotal, tax, totalAmount, paidAmount, date, itemsJson, createdAt, customerInfoJson);@override
-bool operator ==(Object other) => identical(this, other) || (other is Sale && other.id == this.id && other.tenantId == this.tenantId && other.clientId == this.clientId && other.paymentMethod == this.paymentMethod && other.paymentStatus == this.paymentStatus && other.subtotal == this.subtotal && other.tax == this.tax && other.totalAmount == this.totalAmount && other.paidAmount == this.paidAmount && other.date == this.date && other.itemsJson == this.itemsJson && other.createdAt == this.createdAt && other.customerInfoJson == this.customerInfoJson);
+ int get hashCode => Object.hash(id, tenantId, clientId, paymentMethod, paymentStatus, subtotal, tax, totalAmount, paidAmount, date, itemsJson, createdAt, customerInfoJson, receiptPaid);@override
+bool operator ==(Object other) => identical(this, other) || (other is Sale && other.id == this.id && other.tenantId == this.tenantId && other.clientId == this.clientId && other.paymentMethod == this.paymentMethod && other.paymentStatus == this.paymentStatus && other.subtotal == this.subtotal && other.tax == this.tax && other.totalAmount == this.totalAmount && other.paidAmount == this.paidAmount && other.date == this.date && other.itemsJson == this.itemsJson && other.createdAt == this.createdAt && other.customerInfoJson == this.customerInfoJson && other.receiptPaid == this.receiptPaid);
 }class SalesCompanion extends UpdateCompanion<Sale> {
 final Value<String> id;
 final Value<String> tenantId;
@@ -909,9 +915,10 @@ final Value<DateTime> date;
 final Value<String> itemsJson;
 final Value<DateTime?> createdAt;
 final Value<String?> customerInfoJson;
+final Value<double> receiptPaid;
 final Value<int> rowid;
-const SalesCompanion({this.id = const Value.absent(),this.tenantId = const Value.absent(),this.clientId = const Value.absent(),this.paymentMethod = const Value.absent(),this.paymentStatus = const Value.absent(),this.subtotal = const Value.absent(),this.tax = const Value.absent(),this.totalAmount = const Value.absent(),this.paidAmount = const Value.absent(),this.date = const Value.absent(),this.itemsJson = const Value.absent(),this.createdAt = const Value.absent(),this.customerInfoJson = const Value.absent(),this.rowid = const Value.absent(),});
-SalesCompanion.insert({required String id,required String tenantId,this.clientId = const Value.absent(),required String paymentMethod,required String paymentStatus,required double subtotal,required double tax,required double totalAmount,this.paidAmount = const Value.absent(),required DateTime date,required String itemsJson,this.createdAt = const Value.absent(),this.customerInfoJson = const Value.absent(),this.rowid = const Value.absent(),}): id = Value(id), tenantId = Value(tenantId), paymentMethod = Value(paymentMethod), paymentStatus = Value(paymentStatus), subtotal = Value(subtotal), tax = Value(tax), totalAmount = Value(totalAmount), date = Value(date), itemsJson = Value(itemsJson);
+const SalesCompanion({this.id = const Value.absent(),this.tenantId = const Value.absent(),this.clientId = const Value.absent(),this.paymentMethod = const Value.absent(),this.paymentStatus = const Value.absent(),this.subtotal = const Value.absent(),this.tax = const Value.absent(),this.totalAmount = const Value.absent(),this.paidAmount = const Value.absent(),this.date = const Value.absent(),this.itemsJson = const Value.absent(),this.createdAt = const Value.absent(),this.customerInfoJson = const Value.absent(),this.receiptPaid = const Value.absent(),this.rowid = const Value.absent(),});
+SalesCompanion.insert({required String id,required String tenantId,this.clientId = const Value.absent(),required String paymentMethod,required String paymentStatus,required double subtotal,required double tax,required double totalAmount,this.paidAmount = const Value.absent(),required DateTime date,required String itemsJson,this.createdAt = const Value.absent(),this.customerInfoJson = const Value.absent(),this.receiptPaid = const Value.absent(),this.rowid = const Value.absent(),}): id = Value(id), tenantId = Value(tenantId), paymentMethod = Value(paymentMethod), paymentStatus = Value(paymentStatus), subtotal = Value(subtotal), tax = Value(tax), totalAmount = Value(totalAmount), date = Value(date), itemsJson = Value(itemsJson);
 static Insertable<Sale> custom({Expression<String>? id, 
 Expression<String>? tenantId, 
 Expression<String>? clientId, 
@@ -925,11 +932,12 @@ Expression<DateTime>? date,
 Expression<String>? itemsJson, 
 Expression<DateTime>? createdAt, 
 Expression<String>? customerInfoJson, 
+Expression<double>? receiptPaid, 
 Expression<int>? rowid, 
 }) {
-return RawValuesInsertable({if (id != null)'id': id,if (tenantId != null)'tenant_id': tenantId,if (clientId != null)'client_id': clientId,if (paymentMethod != null)'payment_method': paymentMethod,if (paymentStatus != null)'payment_status': paymentStatus,if (subtotal != null)'subtotal': subtotal,if (tax != null)'tax': tax,if (totalAmount != null)'total_amount': totalAmount,if (paidAmount != null)'paid_amount': paidAmount,if (date != null)'date': date,if (itemsJson != null)'items_json': itemsJson,if (createdAt != null)'created_at': createdAt,if (customerInfoJson != null)'customer_info_json': customerInfoJson,if (rowid != null)'rowid': rowid,});
-}SalesCompanion copyWith({Value<String>? id, Value<String>? tenantId, Value<String?>? clientId, Value<String>? paymentMethod, Value<String>? paymentStatus, Value<double>? subtotal, Value<double>? tax, Value<double>? totalAmount, Value<double>? paidAmount, Value<DateTime>? date, Value<String>? itemsJson, Value<DateTime?>? createdAt, Value<String?>? customerInfoJson, Value<int>? rowid}) {
-return SalesCompanion(id: id ?? this.id,tenantId: tenantId ?? this.tenantId,clientId: clientId ?? this.clientId,paymentMethod: paymentMethod ?? this.paymentMethod,paymentStatus: paymentStatus ?? this.paymentStatus,subtotal: subtotal ?? this.subtotal,tax: tax ?? this.tax,totalAmount: totalAmount ?? this.totalAmount,paidAmount: paidAmount ?? this.paidAmount,date: date ?? this.date,itemsJson: itemsJson ?? this.itemsJson,createdAt: createdAt ?? this.createdAt,customerInfoJson: customerInfoJson ?? this.customerInfoJson,rowid: rowid ?? this.rowid,);
+return RawValuesInsertable({if (id != null)'id': id,if (tenantId != null)'tenant_id': tenantId,if (clientId != null)'client_id': clientId,if (paymentMethod != null)'payment_method': paymentMethod,if (paymentStatus != null)'payment_status': paymentStatus,if (subtotal != null)'subtotal': subtotal,if (tax != null)'tax': tax,if (totalAmount != null)'total_amount': totalAmount,if (paidAmount != null)'paid_amount': paidAmount,if (date != null)'date': date,if (itemsJson != null)'items_json': itemsJson,if (createdAt != null)'created_at': createdAt,if (customerInfoJson != null)'customer_info_json': customerInfoJson,if (receiptPaid != null)'receipt_paid': receiptPaid,if (rowid != null)'rowid': rowid,});
+}SalesCompanion copyWith({Value<String>? id, Value<String>? tenantId, Value<String?>? clientId, Value<String>? paymentMethod, Value<String>? paymentStatus, Value<double>? subtotal, Value<double>? tax, Value<double>? totalAmount, Value<double>? paidAmount, Value<DateTime>? date, Value<String>? itemsJson, Value<DateTime?>? createdAt, Value<String?>? customerInfoJson, Value<double>? receiptPaid, Value<int>? rowid}) {
+return SalesCompanion(id: id ?? this.id,tenantId: tenantId ?? this.tenantId,clientId: clientId ?? this.clientId,paymentMethod: paymentMethod ?? this.paymentMethod,paymentStatus: paymentStatus ?? this.paymentStatus,subtotal: subtotal ?? this.subtotal,tax: tax ?? this.tax,totalAmount: totalAmount ?? this.totalAmount,paidAmount: paidAmount ?? this.paidAmount,date: date ?? this.date,itemsJson: itemsJson ?? this.itemsJson,createdAt: createdAt ?? this.createdAt,customerInfoJson: customerInfoJson ?? this.customerInfoJson,receiptPaid: receiptPaid ?? this.receiptPaid,rowid: rowid ?? this.rowid,);
 }
 @override
 Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -959,12 +967,14 @@ if (createdAt.present) {
 map['created_at'] = Variable<DateTime>(createdAt.value);}
 if (customerInfoJson.present) {
 map['customer_info_json'] = Variable<String>(customerInfoJson.value);}
+if (receiptPaid.present) {
+map['receipt_paid'] = Variable<double>(receiptPaid.value);}
 if (rowid.present) {
 map['rowid'] = Variable<int>(rowid.value);}
 return map; 
 }
 @override
-String toString() {return (StringBuffer('SalesCompanion(')..write('id: $id, ')..write('tenantId: $tenantId, ')..write('clientId: $clientId, ')..write('paymentMethod: $paymentMethod, ')..write('paymentStatus: $paymentStatus, ')..write('subtotal: $subtotal, ')..write('tax: $tax, ')..write('totalAmount: $totalAmount, ')..write('paidAmount: $paidAmount, ')..write('date: $date, ')..write('itemsJson: $itemsJson, ')..write('createdAt: $createdAt, ')..write('customerInfoJson: $customerInfoJson, ')..write('rowid: $rowid')..write(')')).toString();}
+String toString() {return (StringBuffer('SalesCompanion(')..write('id: $id, ')..write('tenantId: $tenantId, ')..write('clientId: $clientId, ')..write('paymentMethod: $paymentMethod, ')..write('paymentStatus: $paymentStatus, ')..write('subtotal: $subtotal, ')..write('tax: $tax, ')..write('totalAmount: $totalAmount, ')..write('paidAmount: $paidAmount, ')..write('date: $date, ')..write('itemsJson: $itemsJson, ')..write('createdAt: $createdAt, ')..write('customerInfoJson: $customerInfoJson, ')..write('receiptPaid: $receiptPaid, ')..write('rowid: $rowid')..write(')')).toString();}
 }
 class $ExpensesTable extends Expenses with TableInfo<$ExpensesTable, Expense>{
 @override final GeneratedDatabase attachedDatabase;
@@ -2315,8 +2325,14 @@ late final GeneratedColumn<String> recordedBy = GeneratedColumn<String>('recorde
 static const VerificationMeta _updatedAtMeta = const VerificationMeta('updatedAt');
 @override
 late final GeneratedColumn<DateTime> updatedAt = GeneratedColumn<DateTime>('updated_at', aliasedName, true, type: DriftSqlType.dateTime, requiredDuringInsert: false);
+static const VerificationMeta _allocatedToJsonMeta = const VerificationMeta('allocatedToJson');
 @override
-List<GeneratedColumn> get $columns => [id, tenantId, clientId, amount, date, paymentMethod, notes, recordedBy, updatedAt];
+late final GeneratedColumn<String> allocatedToJson = GeneratedColumn<String>('allocated_to_json', aliasedName, true, type: DriftSqlType.string, requiredDuringInsert: false);
+static const VerificationMeta _forSaleIdMeta = const VerificationMeta('forSaleId');
+@override
+late final GeneratedColumn<String> forSaleId = GeneratedColumn<String>('for_sale_id', aliasedName, true, type: DriftSqlType.string, requiredDuringInsert: false);
+@override
+List<GeneratedColumn> get $columns => [id, tenantId, clientId, amount, date, paymentMethod, notes, recordedBy, updatedAt, allocatedToJson, forSaleId];
 @override
 String get aliasedName => _alias ?? actualTableName;
 @override
@@ -2341,12 +2357,14 @@ context.handle(_dateMeta, date.isAcceptableOrUnknown(data['date']!, _dateMeta));
 context.handle(_paymentMethodMeta, paymentMethod.isAcceptableOrUnknown(data['payment_method']!, _paymentMethodMeta));}if (data.containsKey('notes')) {
 context.handle(_notesMeta, notes.isAcceptableOrUnknown(data['notes']!, _notesMeta));}if (data.containsKey('recorded_by')) {
 context.handle(_recordedByMeta, recordedBy.isAcceptableOrUnknown(data['recorded_by']!, _recordedByMeta));}if (data.containsKey('updated_at')) {
-context.handle(_updatedAtMeta, updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta));}return context;
+context.handle(_updatedAtMeta, updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta));}if (data.containsKey('allocated_to_json')) {
+context.handle(_allocatedToJsonMeta, allocatedToJson.isAcceptableOrUnknown(data['allocated_to_json']!, _allocatedToJsonMeta));}if (data.containsKey('for_sale_id')) {
+context.handle(_forSaleIdMeta, forSaleId.isAcceptableOrUnknown(data['for_sale_id']!, _forSaleIdMeta));}return context;
 }
 @override
 Set<GeneratedColumn> get $primaryKey => {id};
 @override ClientPayment map(Map<String, dynamic> data, {String? tablePrefix})  {
-final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';return ClientPayment(id: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}id'])!, tenantId: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}tenant_id'])!, clientId: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}client_id']), amount: attachedDatabase.typeMapping.read(DriftSqlType.double, data['${effectivePrefix}amount']), date: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}date']), paymentMethod: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}payment_method']), notes: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}notes']), recordedBy: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}recorded_by']), updatedAt: attachedDatabase.typeMapping.read(DriftSqlType.dateTime, data['${effectivePrefix}updated_at']), );
+final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';return ClientPayment(id: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}id'])!, tenantId: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}tenant_id'])!, clientId: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}client_id']), amount: attachedDatabase.typeMapping.read(DriftSqlType.double, data['${effectivePrefix}amount']), date: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}date']), paymentMethod: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}payment_method']), notes: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}notes']), recordedBy: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}recorded_by']), updatedAt: attachedDatabase.typeMapping.read(DriftSqlType.dateTime, data['${effectivePrefix}updated_at']), allocatedToJson: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}allocated_to_json']), forSaleId: attachedDatabase.typeMapping.read(DriftSqlType.string, data['${effectivePrefix}for_sale_id']), );
 }
 @override
 $ClientPaymentsTable createAlias(String alias) {
@@ -2361,7 +2379,9 @@ final String? paymentMethod;
 final String? notes;
 final String? recordedBy;
 final DateTime? updatedAt;
-const ClientPayment({required this.id, required this.tenantId, this.clientId, this.amount, this.date, this.paymentMethod, this.notes, this.recordedBy, this.updatedAt});@override
+final String? allocatedToJson;
+final String? forSaleId;
+const ClientPayment({required this.id, required this.tenantId, this.clientId, this.amount, this.date, this.paymentMethod, this.notes, this.recordedBy, this.updatedAt, this.allocatedToJson, this.forSaleId});@override
 Map<String, Expression> toColumns(bool nullToAbsent) {
 final map = <String, Expression> {};map['id'] = Variable<String>(id);
 map['tenant_id'] = Variable<String>(tenantId);
@@ -2372,26 +2392,28 @@ if (!nullToAbsent || clientId != null){map['client_id'] = Variable<String>(clien
 }if (!nullToAbsent || notes != null){map['notes'] = Variable<String>(notes);
 }if (!nullToAbsent || recordedBy != null){map['recorded_by'] = Variable<String>(recordedBy);
 }if (!nullToAbsent || updatedAt != null){map['updated_at'] = Variable<DateTime>(updatedAt);
+}if (!nullToAbsent || allocatedToJson != null){map['allocated_to_json'] = Variable<String>(allocatedToJson);
+}if (!nullToAbsent || forSaleId != null){map['for_sale_id'] = Variable<String>(forSaleId);
 }return map; 
 }
 ClientPaymentsCompanion toCompanion(bool nullToAbsent) {
-return ClientPaymentsCompanion(id: Value(id),tenantId: Value(tenantId),clientId: clientId == null && nullToAbsent ? const Value.absent() : Value(clientId),amount: amount == null && nullToAbsent ? const Value.absent() : Value(amount),date: date == null && nullToAbsent ? const Value.absent() : Value(date),paymentMethod: paymentMethod == null && nullToAbsent ? const Value.absent() : Value(paymentMethod),notes: notes == null && nullToAbsent ? const Value.absent() : Value(notes),recordedBy: recordedBy == null && nullToAbsent ? const Value.absent() : Value(recordedBy),updatedAt: updatedAt == null && nullToAbsent ? const Value.absent() : Value(updatedAt),);
+return ClientPaymentsCompanion(id: Value(id),tenantId: Value(tenantId),clientId: clientId == null && nullToAbsent ? const Value.absent() : Value(clientId),amount: amount == null && nullToAbsent ? const Value.absent() : Value(amount),date: date == null && nullToAbsent ? const Value.absent() : Value(date),paymentMethod: paymentMethod == null && nullToAbsent ? const Value.absent() : Value(paymentMethod),notes: notes == null && nullToAbsent ? const Value.absent() : Value(notes),recordedBy: recordedBy == null && nullToAbsent ? const Value.absent() : Value(recordedBy),updatedAt: updatedAt == null && nullToAbsent ? const Value.absent() : Value(updatedAt),allocatedToJson: allocatedToJson == null && nullToAbsent ? const Value.absent() : Value(allocatedToJson),forSaleId: forSaleId == null && nullToAbsent ? const Value.absent() : Value(forSaleId),);
 }
 factory ClientPayment.fromJson(Map<String, dynamic> json, {ValueSerializer? serializer}) {
 serializer ??= driftRuntimeOptions.defaultSerializer;
-return ClientPayment(id: serializer.fromJson<String>(json['id']),tenantId: serializer.fromJson<String>(json['tenantId']),clientId: serializer.fromJson<String?>(json['clientId']),amount: serializer.fromJson<double?>(json['amount']),date: serializer.fromJson<String?>(json['date']),paymentMethod: serializer.fromJson<String?>(json['paymentMethod']),notes: serializer.fromJson<String?>(json['notes']),recordedBy: serializer.fromJson<String?>(json['recordedBy']),updatedAt: serializer.fromJson<DateTime?>(json['updatedAt']),);}
+return ClientPayment(id: serializer.fromJson<String>(json['id']),tenantId: serializer.fromJson<String>(json['tenantId']),clientId: serializer.fromJson<String?>(json['clientId']),amount: serializer.fromJson<double?>(json['amount']),date: serializer.fromJson<String?>(json['date']),paymentMethod: serializer.fromJson<String?>(json['paymentMethod']),notes: serializer.fromJson<String?>(json['notes']),recordedBy: serializer.fromJson<String?>(json['recordedBy']),updatedAt: serializer.fromJson<DateTime?>(json['updatedAt']),allocatedToJson: serializer.fromJson<String?>(json['allocatedToJson']),forSaleId: serializer.fromJson<String?>(json['forSaleId']),);}
 @override Map<String, dynamic> toJson({ValueSerializer? serializer}) {
 serializer ??= driftRuntimeOptions.defaultSerializer;
 return <String, dynamic>{
-'id': serializer.toJson<String>(id),'tenantId': serializer.toJson<String>(tenantId),'clientId': serializer.toJson<String?>(clientId),'amount': serializer.toJson<double?>(amount),'date': serializer.toJson<String?>(date),'paymentMethod': serializer.toJson<String?>(paymentMethod),'notes': serializer.toJson<String?>(notes),'recordedBy': serializer.toJson<String?>(recordedBy),'updatedAt': serializer.toJson<DateTime?>(updatedAt),};}ClientPayment copyWith({String? id,String? tenantId,Value<String?> clientId = const Value.absent(),Value<double?> amount = const Value.absent(),Value<String?> date = const Value.absent(),Value<String?> paymentMethod = const Value.absent(),Value<String?> notes = const Value.absent(),Value<String?> recordedBy = const Value.absent(),Value<DateTime?> updatedAt = const Value.absent()}) => ClientPayment(id: id ?? this.id,tenantId: tenantId ?? this.tenantId,clientId: clientId.present ? clientId.value : this.clientId,amount: amount.present ? amount.value : this.amount,date: date.present ? date.value : this.date,paymentMethod: paymentMethod.present ? paymentMethod.value : this.paymentMethod,notes: notes.present ? notes.value : this.notes,recordedBy: recordedBy.present ? recordedBy.value : this.recordedBy,updatedAt: updatedAt.present ? updatedAt.value : this.updatedAt,);ClientPayment copyWithCompanion(ClientPaymentsCompanion data) {
+'id': serializer.toJson<String>(id),'tenantId': serializer.toJson<String>(tenantId),'clientId': serializer.toJson<String?>(clientId),'amount': serializer.toJson<double?>(amount),'date': serializer.toJson<String?>(date),'paymentMethod': serializer.toJson<String?>(paymentMethod),'notes': serializer.toJson<String?>(notes),'recordedBy': serializer.toJson<String?>(recordedBy),'updatedAt': serializer.toJson<DateTime?>(updatedAt),'allocatedToJson': serializer.toJson<String?>(allocatedToJson),'forSaleId': serializer.toJson<String?>(forSaleId),};}ClientPayment copyWith({String? id,String? tenantId,Value<String?> clientId = const Value.absent(),Value<double?> amount = const Value.absent(),Value<String?> date = const Value.absent(),Value<String?> paymentMethod = const Value.absent(),Value<String?> notes = const Value.absent(),Value<String?> recordedBy = const Value.absent(),Value<DateTime?> updatedAt = const Value.absent(),Value<String?> allocatedToJson = const Value.absent(),Value<String?> forSaleId = const Value.absent()}) => ClientPayment(id: id ?? this.id,tenantId: tenantId ?? this.tenantId,clientId: clientId.present ? clientId.value : this.clientId,amount: amount.present ? amount.value : this.amount,date: date.present ? date.value : this.date,paymentMethod: paymentMethod.present ? paymentMethod.value : this.paymentMethod,notes: notes.present ? notes.value : this.notes,recordedBy: recordedBy.present ? recordedBy.value : this.recordedBy,updatedAt: updatedAt.present ? updatedAt.value : this.updatedAt,allocatedToJson: allocatedToJson.present ? allocatedToJson.value : this.allocatedToJson,forSaleId: forSaleId.present ? forSaleId.value : this.forSaleId,);ClientPayment copyWithCompanion(ClientPaymentsCompanion data) {
 return ClientPayment(
-id: data.id.present ? data.id.value : this.id,tenantId: data.tenantId.present ? data.tenantId.value : this.tenantId,clientId: data.clientId.present ? data.clientId.value : this.clientId,amount: data.amount.present ? data.amount.value : this.amount,date: data.date.present ? data.date.value : this.date,paymentMethod: data.paymentMethod.present ? data.paymentMethod.value : this.paymentMethod,notes: data.notes.present ? data.notes.value : this.notes,recordedBy: data.recordedBy.present ? data.recordedBy.value : this.recordedBy,updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,);
+id: data.id.present ? data.id.value : this.id,tenantId: data.tenantId.present ? data.tenantId.value : this.tenantId,clientId: data.clientId.present ? data.clientId.value : this.clientId,amount: data.amount.present ? data.amount.value : this.amount,date: data.date.present ? data.date.value : this.date,paymentMethod: data.paymentMethod.present ? data.paymentMethod.value : this.paymentMethod,notes: data.notes.present ? data.notes.value : this.notes,recordedBy: data.recordedBy.present ? data.recordedBy.value : this.recordedBy,updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,allocatedToJson: data.allocatedToJson.present ? data.allocatedToJson.value : this.allocatedToJson,forSaleId: data.forSaleId.present ? data.forSaleId.value : this.forSaleId,);
 }
 @override
-String toString() {return (StringBuffer('ClientPayment(')..write('id: $id, ')..write('tenantId: $tenantId, ')..write('clientId: $clientId, ')..write('amount: $amount, ')..write('date: $date, ')..write('paymentMethod: $paymentMethod, ')..write('notes: $notes, ')..write('recordedBy: $recordedBy, ')..write('updatedAt: $updatedAt')..write(')')).toString();}
+String toString() {return (StringBuffer('ClientPayment(')..write('id: $id, ')..write('tenantId: $tenantId, ')..write('clientId: $clientId, ')..write('amount: $amount, ')..write('date: $date, ')..write('paymentMethod: $paymentMethod, ')..write('notes: $notes, ')..write('recordedBy: $recordedBy, ')..write('updatedAt: $updatedAt, ')..write('allocatedToJson: $allocatedToJson, ')..write('forSaleId: $forSaleId')..write(')')).toString();}
 @override
- int get hashCode => Object.hash(id, tenantId, clientId, amount, date, paymentMethod, notes, recordedBy, updatedAt);@override
-bool operator ==(Object other) => identical(this, other) || (other is ClientPayment && other.id == this.id && other.tenantId == this.tenantId && other.clientId == this.clientId && other.amount == this.amount && other.date == this.date && other.paymentMethod == this.paymentMethod && other.notes == this.notes && other.recordedBy == this.recordedBy && other.updatedAt == this.updatedAt);
+ int get hashCode => Object.hash(id, tenantId, clientId, amount, date, paymentMethod, notes, recordedBy, updatedAt, allocatedToJson, forSaleId);@override
+bool operator ==(Object other) => identical(this, other) || (other is ClientPayment && other.id == this.id && other.tenantId == this.tenantId && other.clientId == this.clientId && other.amount == this.amount && other.date == this.date && other.paymentMethod == this.paymentMethod && other.notes == this.notes && other.recordedBy == this.recordedBy && other.updatedAt == this.updatedAt && other.allocatedToJson == this.allocatedToJson && other.forSaleId == this.forSaleId);
 }class ClientPaymentsCompanion extends UpdateCompanion<ClientPayment> {
 final Value<String> id;
 final Value<String> tenantId;
@@ -2402,9 +2424,11 @@ final Value<String?> paymentMethod;
 final Value<String?> notes;
 final Value<String?> recordedBy;
 final Value<DateTime?> updatedAt;
+final Value<String?> allocatedToJson;
+final Value<String?> forSaleId;
 final Value<int> rowid;
-const ClientPaymentsCompanion({this.id = const Value.absent(),this.tenantId = const Value.absent(),this.clientId = const Value.absent(),this.amount = const Value.absent(),this.date = const Value.absent(),this.paymentMethod = const Value.absent(),this.notes = const Value.absent(),this.recordedBy = const Value.absent(),this.updatedAt = const Value.absent(),this.rowid = const Value.absent(),});
-ClientPaymentsCompanion.insert({required String id,required String tenantId,this.clientId = const Value.absent(),this.amount = const Value.absent(),this.date = const Value.absent(),this.paymentMethod = const Value.absent(),this.notes = const Value.absent(),this.recordedBy = const Value.absent(),this.updatedAt = const Value.absent(),this.rowid = const Value.absent(),}): id = Value(id), tenantId = Value(tenantId);
+const ClientPaymentsCompanion({this.id = const Value.absent(),this.tenantId = const Value.absent(),this.clientId = const Value.absent(),this.amount = const Value.absent(),this.date = const Value.absent(),this.paymentMethod = const Value.absent(),this.notes = const Value.absent(),this.recordedBy = const Value.absent(),this.updatedAt = const Value.absent(),this.allocatedToJson = const Value.absent(),this.forSaleId = const Value.absent(),this.rowid = const Value.absent(),});
+ClientPaymentsCompanion.insert({required String id,required String tenantId,this.clientId = const Value.absent(),this.amount = const Value.absent(),this.date = const Value.absent(),this.paymentMethod = const Value.absent(),this.notes = const Value.absent(),this.recordedBy = const Value.absent(),this.updatedAt = const Value.absent(),this.allocatedToJson = const Value.absent(),this.forSaleId = const Value.absent(),this.rowid = const Value.absent(),}): id = Value(id), tenantId = Value(tenantId);
 static Insertable<ClientPayment> custom({Expression<String>? id, 
 Expression<String>? tenantId, 
 Expression<String>? clientId, 
@@ -2414,11 +2438,13 @@ Expression<String>? paymentMethod,
 Expression<String>? notes, 
 Expression<String>? recordedBy, 
 Expression<DateTime>? updatedAt, 
+Expression<String>? allocatedToJson, 
+Expression<String>? forSaleId, 
 Expression<int>? rowid, 
 }) {
-return RawValuesInsertable({if (id != null)'id': id,if (tenantId != null)'tenant_id': tenantId,if (clientId != null)'client_id': clientId,if (amount != null)'amount': amount,if (date != null)'date': date,if (paymentMethod != null)'payment_method': paymentMethod,if (notes != null)'notes': notes,if (recordedBy != null)'recorded_by': recordedBy,if (updatedAt != null)'updated_at': updatedAt,if (rowid != null)'rowid': rowid,});
-}ClientPaymentsCompanion copyWith({Value<String>? id, Value<String>? tenantId, Value<String?>? clientId, Value<double?>? amount, Value<String?>? date, Value<String?>? paymentMethod, Value<String?>? notes, Value<String?>? recordedBy, Value<DateTime?>? updatedAt, Value<int>? rowid}) {
-return ClientPaymentsCompanion(id: id ?? this.id,tenantId: tenantId ?? this.tenantId,clientId: clientId ?? this.clientId,amount: amount ?? this.amount,date: date ?? this.date,paymentMethod: paymentMethod ?? this.paymentMethod,notes: notes ?? this.notes,recordedBy: recordedBy ?? this.recordedBy,updatedAt: updatedAt ?? this.updatedAt,rowid: rowid ?? this.rowid,);
+return RawValuesInsertable({if (id != null)'id': id,if (tenantId != null)'tenant_id': tenantId,if (clientId != null)'client_id': clientId,if (amount != null)'amount': amount,if (date != null)'date': date,if (paymentMethod != null)'payment_method': paymentMethod,if (notes != null)'notes': notes,if (recordedBy != null)'recorded_by': recordedBy,if (updatedAt != null)'updated_at': updatedAt,if (allocatedToJson != null)'allocated_to_json': allocatedToJson,if (forSaleId != null)'for_sale_id': forSaleId,if (rowid != null)'rowid': rowid,});
+}ClientPaymentsCompanion copyWith({Value<String>? id, Value<String>? tenantId, Value<String?>? clientId, Value<double?>? amount, Value<String?>? date, Value<String?>? paymentMethod, Value<String?>? notes, Value<String?>? recordedBy, Value<DateTime?>? updatedAt, Value<String?>? allocatedToJson, Value<String?>? forSaleId, Value<int>? rowid}) {
+return ClientPaymentsCompanion(id: id ?? this.id,tenantId: tenantId ?? this.tenantId,clientId: clientId ?? this.clientId,amount: amount ?? this.amount,date: date ?? this.date,paymentMethod: paymentMethod ?? this.paymentMethod,notes: notes ?? this.notes,recordedBy: recordedBy ?? this.recordedBy,updatedAt: updatedAt ?? this.updatedAt,allocatedToJson: allocatedToJson ?? this.allocatedToJson,forSaleId: forSaleId ?? this.forSaleId,rowid: rowid ?? this.rowid,);
 }
 @override
 Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -2440,12 +2466,16 @@ if (recordedBy.present) {
 map['recorded_by'] = Variable<String>(recordedBy.value);}
 if (updatedAt.present) {
 map['updated_at'] = Variable<DateTime>(updatedAt.value);}
+if (allocatedToJson.present) {
+map['allocated_to_json'] = Variable<String>(allocatedToJson.value);}
+if (forSaleId.present) {
+map['for_sale_id'] = Variable<String>(forSaleId.value);}
 if (rowid.present) {
 map['rowid'] = Variable<int>(rowid.value);}
 return map; 
 }
 @override
-String toString() {return (StringBuffer('ClientPaymentsCompanion(')..write('id: $id, ')..write('tenantId: $tenantId, ')..write('clientId: $clientId, ')..write('amount: $amount, ')..write('date: $date, ')..write('paymentMethod: $paymentMethod, ')..write('notes: $notes, ')..write('recordedBy: $recordedBy, ')..write('updatedAt: $updatedAt, ')..write('rowid: $rowid')..write(')')).toString();}
+String toString() {return (StringBuffer('ClientPaymentsCompanion(')..write('id: $id, ')..write('tenantId: $tenantId, ')..write('clientId: $clientId, ')..write('amount: $amount, ')..write('date: $date, ')..write('paymentMethod: $paymentMethod, ')..write('notes: $notes, ')..write('recordedBy: $recordedBy, ')..write('updatedAt: $updatedAt, ')..write('allocatedToJson: $allocatedToJson, ')..write('forSaleId: $forSaleId, ')..write('rowid: $rowid')..write(')')).toString();}
 }
 class $EmployeesTable extends Employees with TableInfo<$EmployeesTable, Employee>{
 @override final GeneratedDatabase attachedDatabase;
@@ -4891,8 +4921,8 @@ GeneratedColumn<DateTime> get updatedAt => $composableBuilder(
     (Client,BaseReferences<_$AppDatabase,$ClientsTable,Client>),
     Client,
     PrefetchHooks Function()
-    >;typedef $$SalesTableCreateCompanionBuilder = SalesCompanion Function({required String id,required String tenantId,Value<String?> clientId,required String paymentMethod,required String paymentStatus,required double subtotal,required double tax,required double totalAmount,Value<double> paidAmount,required DateTime date,required String itemsJson,Value<DateTime?> createdAt,Value<String?> customerInfoJson,Value<int> rowid,});
-typedef $$SalesTableUpdateCompanionBuilder = SalesCompanion Function({Value<String> id,Value<String> tenantId,Value<String?> clientId,Value<String> paymentMethod,Value<String> paymentStatus,Value<double> subtotal,Value<double> tax,Value<double> totalAmount,Value<double> paidAmount,Value<DateTime> date,Value<String> itemsJson,Value<DateTime?> createdAt,Value<String?> customerInfoJson,Value<int> rowid,});
+    >;typedef $$SalesTableCreateCompanionBuilder = SalesCompanion Function({required String id,required String tenantId,Value<String?> clientId,required String paymentMethod,required String paymentStatus,required double subtotal,required double tax,required double totalAmount,Value<double> paidAmount,required DateTime date,required String itemsJson,Value<DateTime?> createdAt,Value<String?> customerInfoJson,Value<double> receiptPaid,Value<int> rowid,});
+typedef $$SalesTableUpdateCompanionBuilder = SalesCompanion Function({Value<String> id,Value<String> tenantId,Value<String?> clientId,Value<String> paymentMethod,Value<String> paymentStatus,Value<double> subtotal,Value<double> tax,Value<double> totalAmount,Value<double> paidAmount,Value<DateTime> date,Value<String> itemsJson,Value<DateTime?> createdAt,Value<String?> customerInfoJson,Value<double> receiptPaid,Value<int> rowid,});
 class $$SalesTableFilterComposer extends Composer<
         _$AppDatabase,
         $SalesTable> {
@@ -4965,6 +4995,11 @@ ColumnFilters<DateTime> get createdAt => $composableBuilder(
       
 ColumnFilters<String> get customerInfoJson => $composableBuilder(
       column: $table.customerInfoJson,
+      builder: (column) => 
+      ColumnFilters(column));
+      
+ColumnFilters<double> get receiptPaid => $composableBuilder(
+      column: $table.receiptPaid,
       builder: (column) => 
       ColumnFilters(column));
       
@@ -5044,6 +5079,11 @@ ColumnOrderings<String> get customerInfoJson => $composableBuilder(
       builder: (column) => 
       ColumnOrderings(column));
       
+ColumnOrderings<double> get receiptPaid => $composableBuilder(
+      column: $table.receiptPaid,
+      builder: (column) => 
+      ColumnOrderings(column));
+      
         }
       class $$SalesTableAnnotationComposer extends Composer<
         _$AppDatabase,
@@ -5107,6 +5147,10 @@ GeneratedColumn<String> get customerInfoJson => $composableBuilder(
       column: $table.customerInfoJson,
       builder: (column) => column);
       
+GeneratedColumn<double> get receiptPaid => $composableBuilder(
+      column: $table.receiptPaid,
+      builder: (column) => column);
+      
         }
       class $$SalesTableTableManager extends RootTableManager    <_$AppDatabase,
     $SalesTable,
@@ -5127,8 +5171,8 @@ GeneratedColumn<String> get customerInfoJson => $composableBuilder(
         createFilteringComposer: () => $$SalesTableFilterComposer($db: db,$table:table),
         createOrderingComposer: () => $$SalesTableOrderingComposer($db: db,$table:table),
         createComputedFieldComposer: () => $$SalesTableAnnotationComposer($db: db,$table:table),
-        updateCompanionCallback: ({Value<String> id = const Value.absent(),Value<String> tenantId = const Value.absent(),Value<String?> clientId = const Value.absent(),Value<String> paymentMethod = const Value.absent(),Value<String> paymentStatus = const Value.absent(),Value<double> subtotal = const Value.absent(),Value<double> tax = const Value.absent(),Value<double> totalAmount = const Value.absent(),Value<double> paidAmount = const Value.absent(),Value<DateTime> date = const Value.absent(),Value<String> itemsJson = const Value.absent(),Value<DateTime?> createdAt = const Value.absent(),Value<String?> customerInfoJson = const Value.absent(),Value<int> rowid = const Value.absent(),})=> SalesCompanion(id: id,tenantId: tenantId,clientId: clientId,paymentMethod: paymentMethod,paymentStatus: paymentStatus,subtotal: subtotal,tax: tax,totalAmount: totalAmount,paidAmount: paidAmount,date: date,itemsJson: itemsJson,createdAt: createdAt,customerInfoJson: customerInfoJson,rowid: rowid,),
-        createCompanionCallback: ({required String id,required String tenantId,Value<String?> clientId = const Value.absent(),required String paymentMethod,required String paymentStatus,required double subtotal,required double tax,required double totalAmount,Value<double> paidAmount = const Value.absent(),required DateTime date,required String itemsJson,Value<DateTime?> createdAt = const Value.absent(),Value<String?> customerInfoJson = const Value.absent(),Value<int> rowid = const Value.absent(),})=> SalesCompanion.insert(id: id,tenantId: tenantId,clientId: clientId,paymentMethod: paymentMethod,paymentStatus: paymentStatus,subtotal: subtotal,tax: tax,totalAmount: totalAmount,paidAmount: paidAmount,date: date,itemsJson: itemsJson,createdAt: createdAt,customerInfoJson: customerInfoJson,rowid: rowid,),
+        updateCompanionCallback: ({Value<String> id = const Value.absent(),Value<String> tenantId = const Value.absent(),Value<String?> clientId = const Value.absent(),Value<String> paymentMethod = const Value.absent(),Value<String> paymentStatus = const Value.absent(),Value<double> subtotal = const Value.absent(),Value<double> tax = const Value.absent(),Value<double> totalAmount = const Value.absent(),Value<double> paidAmount = const Value.absent(),Value<DateTime> date = const Value.absent(),Value<String> itemsJson = const Value.absent(),Value<DateTime?> createdAt = const Value.absent(),Value<String?> customerInfoJson = const Value.absent(),Value<double> receiptPaid = const Value.absent(),Value<int> rowid = const Value.absent(),})=> SalesCompanion(id: id,tenantId: tenantId,clientId: clientId,paymentMethod: paymentMethod,paymentStatus: paymentStatus,subtotal: subtotal,tax: tax,totalAmount: totalAmount,paidAmount: paidAmount,date: date,itemsJson: itemsJson,createdAt: createdAt,customerInfoJson: customerInfoJson,receiptPaid: receiptPaid,rowid: rowid,),
+        createCompanionCallback: ({required String id,required String tenantId,Value<String?> clientId = const Value.absent(),required String paymentMethod,required String paymentStatus,required double subtotal,required double tax,required double totalAmount,Value<double> paidAmount = const Value.absent(),required DateTime date,required String itemsJson,Value<DateTime?> createdAt = const Value.absent(),Value<String?> customerInfoJson = const Value.absent(),Value<double> receiptPaid = const Value.absent(),Value<int> rowid = const Value.absent(),})=> SalesCompanion.insert(id: id,tenantId: tenantId,clientId: clientId,paymentMethod: paymentMethod,paymentStatus: paymentStatus,subtotal: subtotal,tax: tax,totalAmount: totalAmount,paidAmount: paidAmount,date: date,itemsJson: itemsJson,createdAt: createdAt,customerInfoJson: customerInfoJson,receiptPaid: receiptPaid,rowid: rowid,),
         withReferenceMapper: (p0) => p0
               .map(
                   (e) =>
@@ -6773,8 +6817,8 @@ GeneratedColumn<DateTime> get updatedAt => $composableBuilder(
     (DayBookLocalData,BaseReferences<_$AppDatabase,$DayBookLocalTable,DayBookLocalData>),
     DayBookLocalData,
     PrefetchHooks Function()
-    >;typedef $$ClientPaymentsTableCreateCompanionBuilder = ClientPaymentsCompanion Function({required String id,required String tenantId,Value<String?> clientId,Value<double?> amount,Value<String?> date,Value<String?> paymentMethod,Value<String?> notes,Value<String?> recordedBy,Value<DateTime?> updatedAt,Value<int> rowid,});
-typedef $$ClientPaymentsTableUpdateCompanionBuilder = ClientPaymentsCompanion Function({Value<String> id,Value<String> tenantId,Value<String?> clientId,Value<double?> amount,Value<String?> date,Value<String?> paymentMethod,Value<String?> notes,Value<String?> recordedBy,Value<DateTime?> updatedAt,Value<int> rowid,});
+    >;typedef $$ClientPaymentsTableCreateCompanionBuilder = ClientPaymentsCompanion Function({required String id,required String tenantId,Value<String?> clientId,Value<double?> amount,Value<String?> date,Value<String?> paymentMethod,Value<String?> notes,Value<String?> recordedBy,Value<DateTime?> updatedAt,Value<String?> allocatedToJson,Value<String?> forSaleId,Value<int> rowid,});
+typedef $$ClientPaymentsTableUpdateCompanionBuilder = ClientPaymentsCompanion Function({Value<String> id,Value<String> tenantId,Value<String?> clientId,Value<double?> amount,Value<String?> date,Value<String?> paymentMethod,Value<String?> notes,Value<String?> recordedBy,Value<DateTime?> updatedAt,Value<String?> allocatedToJson,Value<String?> forSaleId,Value<int> rowid,});
 class $$ClientPaymentsTableFilterComposer extends Composer<
         _$AppDatabase,
         $ClientPaymentsTable> {
@@ -6827,6 +6871,16 @@ ColumnFilters<String> get recordedBy => $composableBuilder(
       
 ColumnFilters<DateTime> get updatedAt => $composableBuilder(
       column: $table.updatedAt,
+      builder: (column) => 
+      ColumnFilters(column));
+      
+ColumnFilters<String> get allocatedToJson => $composableBuilder(
+      column: $table.allocatedToJson,
+      builder: (column) => 
+      ColumnFilters(column));
+      
+ColumnFilters<String> get forSaleId => $composableBuilder(
+      column: $table.forSaleId,
       builder: (column) => 
       ColumnFilters(column));
       
@@ -6886,6 +6940,16 @@ ColumnOrderings<DateTime> get updatedAt => $composableBuilder(
       builder: (column) => 
       ColumnOrderings(column));
       
+ColumnOrderings<String> get allocatedToJson => $composableBuilder(
+      column: $table.allocatedToJson,
+      builder: (column) => 
+      ColumnOrderings(column));
+      
+ColumnOrderings<String> get forSaleId => $composableBuilder(
+      column: $table.forSaleId,
+      builder: (column) => 
+      ColumnOrderings(column));
+      
         }
       class $$ClientPaymentsTableAnnotationComposer extends Composer<
         _$AppDatabase,
@@ -6933,6 +6997,14 @@ GeneratedColumn<DateTime> get updatedAt => $composableBuilder(
       column: $table.updatedAt,
       builder: (column) => column);
       
+GeneratedColumn<String> get allocatedToJson => $composableBuilder(
+      column: $table.allocatedToJson,
+      builder: (column) => column);
+      
+GeneratedColumn<String> get forSaleId => $composableBuilder(
+      column: $table.forSaleId,
+      builder: (column) => column);
+      
         }
       class $$ClientPaymentsTableTableManager extends RootTableManager    <_$AppDatabase,
     $ClientPaymentsTable,
@@ -6953,8 +7025,8 @@ GeneratedColumn<DateTime> get updatedAt => $composableBuilder(
         createFilteringComposer: () => $$ClientPaymentsTableFilterComposer($db: db,$table:table),
         createOrderingComposer: () => $$ClientPaymentsTableOrderingComposer($db: db,$table:table),
         createComputedFieldComposer: () => $$ClientPaymentsTableAnnotationComposer($db: db,$table:table),
-        updateCompanionCallback: ({Value<String> id = const Value.absent(),Value<String> tenantId = const Value.absent(),Value<String?> clientId = const Value.absent(),Value<double?> amount = const Value.absent(),Value<String?> date = const Value.absent(),Value<String?> paymentMethod = const Value.absent(),Value<String?> notes = const Value.absent(),Value<String?> recordedBy = const Value.absent(),Value<DateTime?> updatedAt = const Value.absent(),Value<int> rowid = const Value.absent(),})=> ClientPaymentsCompanion(id: id,tenantId: tenantId,clientId: clientId,amount: amount,date: date,paymentMethod: paymentMethod,notes: notes,recordedBy: recordedBy,updatedAt: updatedAt,rowid: rowid,),
-        createCompanionCallback: ({required String id,required String tenantId,Value<String?> clientId = const Value.absent(),Value<double?> amount = const Value.absent(),Value<String?> date = const Value.absent(),Value<String?> paymentMethod = const Value.absent(),Value<String?> notes = const Value.absent(),Value<String?> recordedBy = const Value.absent(),Value<DateTime?> updatedAt = const Value.absent(),Value<int> rowid = const Value.absent(),})=> ClientPaymentsCompanion.insert(id: id,tenantId: tenantId,clientId: clientId,amount: amount,date: date,paymentMethod: paymentMethod,notes: notes,recordedBy: recordedBy,updatedAt: updatedAt,rowid: rowid,),
+        updateCompanionCallback: ({Value<String> id = const Value.absent(),Value<String> tenantId = const Value.absent(),Value<String?> clientId = const Value.absent(),Value<double?> amount = const Value.absent(),Value<String?> date = const Value.absent(),Value<String?> paymentMethod = const Value.absent(),Value<String?> notes = const Value.absent(),Value<String?> recordedBy = const Value.absent(),Value<DateTime?> updatedAt = const Value.absent(),Value<String?> allocatedToJson = const Value.absent(),Value<String?> forSaleId = const Value.absent(),Value<int> rowid = const Value.absent(),})=> ClientPaymentsCompanion(id: id,tenantId: tenantId,clientId: clientId,amount: amount,date: date,paymentMethod: paymentMethod,notes: notes,recordedBy: recordedBy,updatedAt: updatedAt,allocatedToJson: allocatedToJson,forSaleId: forSaleId,rowid: rowid,),
+        createCompanionCallback: ({required String id,required String tenantId,Value<String?> clientId = const Value.absent(),Value<double?> amount = const Value.absent(),Value<String?> date = const Value.absent(),Value<String?> paymentMethod = const Value.absent(),Value<String?> notes = const Value.absent(),Value<String?> recordedBy = const Value.absent(),Value<DateTime?> updatedAt = const Value.absent(),Value<String?> allocatedToJson = const Value.absent(),Value<String?> forSaleId = const Value.absent(),Value<int> rowid = const Value.absent(),})=> ClientPaymentsCompanion.insert(id: id,tenantId: tenantId,clientId: clientId,amount: amount,date: date,paymentMethod: paymentMethod,notes: notes,recordedBy: recordedBy,updatedAt: updatedAt,allocatedToJson: allocatedToJson,forSaleId: forSaleId,rowid: rowid,),
         withReferenceMapper: (p0) => p0
               .map(
                   (e) =>

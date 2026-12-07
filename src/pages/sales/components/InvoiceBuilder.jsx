@@ -17,6 +17,7 @@ import { CloseButton } from '../../../components/ui/SidePanel';
 import QtyField from './QtyField';
 import { allowsFraction, qtyStep, qtyMin, qtyStepButton, clampQty, formatQty, formatQtyWithUnit, subQtyLabel, exceedsStock } from '../../../lib/units';
 import { checkoutMoney } from '../lib/checkoutMoney';
+import { saleFailureMessage, saleIdForAttempt, saleSignature } from '../lib/saleSaveOutcome';
 import { formatCurrency, formatShortDateTime, generateRef, cn } from '../../../lib/utils';
 import { tierPrice } from '../../../lib/priceResolver';
 import { useAccounts, accountForMethod, buildPaymentMethods } from '../../../hooks/useAccounts';
@@ -30,6 +31,8 @@ import SaveButton, { useSaveStatus } from '../../../components/motion/SaveButton
 import RollingNumber from '../../../components/motion/RollingNumber';
 import FieldError, { useShake } from '../../../components/motion/FieldError';
 import { reorderLevel } from '../../../lib/stockLevels';
+import { nameBlur } from '../../../lib/shopTextStyle';
+import { markUnsaved } from '../../../lib/unsavedWork';
 
 // Restaurant modifier picker — choose options for a dish before it hits the cart.
 const ModifierSheet = ({ product, onCancel, onConfirm, currencySymbol = '₹' }) => {
@@ -117,6 +120,10 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
   const { addNotification } = useNotifications();
   const { isOwner } = useAuth();
   const [cart, setCart] = useState(() => (Array.isArray(initialCart) ? initialCart : []));
+  // A cart with items is work a reload would throw away: the update watcher
+  // waits while it is there (lib/unsavedWork.js, lib/swUpdate.js).
+  useEffect(() => { markUnsaved('pos-cart', cart.length > 0); }, [cart.length]);
+  useEffect(() => () => markUnsaved('pos-cart', false), []);
   // Bound to a table tab → persist cart changes back to the open tab.
   useEffect(() => {
     if (onCartChange) onCartChange(cart);
@@ -217,6 +224,10 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
     address: '', zone: '', date: '', notes: '', fee: '',
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // Sale id of the last attempt whose outcome could not be confirmed, with the
+  // bill it was for: pressing Complete again on the SAME bill resends the SAME
+  // id so the server's replay guard stops a double sale. lib/saleSaveOutcome.
+  const unconfirmedSaleRef = useRef(null);
   const saveState = useSaveStatus();
   const [clientSearch, setClientSearch]     = useState('');
   const [clientDropOpen, setClientDropOpen] = useState(false);
@@ -249,7 +260,7 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
       setCustErr('Aadhaar must be 12 digits.'); return;
     }
     setSavingCust(true);
-    const id = 'CLI-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 6).toUpperCase();
+    const id = generateRef('CLI');
     const row = {
       id, tenant_id: currentTenantId,
       name, phone,
@@ -827,7 +838,6 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
         resolvedPaid   = isCreditSale ? 0 : total;
         resolvedStatus = isCreditSale ? 'PENDING' : 'COMPLETED';
       }
-      const saleId = editId || generateRef('SAL');
       // Attach captured serials to their line so they print on the bill and
       // persist in sale.items (no app release needed for the receipt to show them).
       const itemsWithSerials = cart.map(l => {
@@ -854,7 +864,7 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
         ? explicitPaid
         : (isCreditSale ? 0 : total);
       const saleData = {
-        id: saleId,
+        id: null,   // set just below, once the bill's signature is known
         clientId: selectedClientId,
         amountReceived: tendered,
         items: itemsWithSerials,
@@ -877,7 +887,20 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
         // Preserve original sale date on edit; omit for new sales (RPC defaults to today).
         date: editId ? (editMeta?.date || null) : null,
       };
+      const saleSig = saleSignature(saleData);
+      const saleId = editId || saleIdForAttempt(unconfirmedSaleRef.current, saleSig, () => generateRef('SAL'));
+      saleData.id = saleId;
       const result = await onPlaceSale(saleData);
+      // Not saved (local write failed, offline) or could not be confirmed
+      // (server unreachable mid-send): plain words, cart and modal kept, no
+      // receipt. An unconfirmed attempt remembers its id for the retry.
+      const plain = saleFailureMessage(result);
+      if (plain) {
+        unconfirmedSaleRef.current = result.unconfirmed && !editId ? { id: saleId, sig: saleSig } : null;
+        addNotification(plain, 'error', 20000);
+        saveState.fail();
+        return;
+      }
       if (result && result.error) {
         const raw = result.error.message || 'Sale could not be recorded';
         // process_sale raises a MARKER followed by a readable sentence. The
@@ -969,6 +992,7 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
       const excessApplicable  = postClientId !== 'WALKIN' && amtNum > total && postOutstanding > 0
         ? Math.min(amtNum - total, postOutstanding) : 0;
 
+      unconfirmedSaleRef.current = null;
       saveState.ok();
       setLineImeis({});
       setCart([]);
@@ -1443,7 +1467,7 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
                       </button>
                     ))}
                   </div>
-                  <input value={newCust.name} onChange={e => setNewCust(n => ({ ...n, name: e.target.value }))}
+                  <input onBlur={nameBlur} value={newCust.name} onChange={e => setNewCust(n => ({ ...n, name: e.target.value }))}
                     placeholder="Customer name*" aria-label="Customer name"
                     className={fieldCls} />
                   <input value={newCust.phone} onChange={e => setNewCust(n => ({ ...n, phone: e.target.value }))}
@@ -1890,7 +1914,7 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
                         </button>
                       ) : null;
                     })()}
-                    <textarea
+                    <textarea onBlur={nameBlur}
                       id="co-del-address"
                       rows={2}
                       placeholder="Full delivery address"

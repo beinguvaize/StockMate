@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase, restInsert, restUpdate } from '../lib/supabase';
-import { isElectron, queueMutation, upsertCachedRow, fetchWithCache } from '../lib/offline/hookAdapter';
+import { isElectron, queueFirst, upsertCachedRow, fetchWithCache, readFromServer } from '../lib/offline/hookAdapter';
+import { useOnReconnect } from './useNeedsInternet';
+import { generateRef } from '../lib/utils';
 import { fetchAllPages } from '../lib/fetchAllPages';
+import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 
 // Resolve which account a payment lands in.
 // Pass an account ID directly (from dynamic POS buttons) → returns it as-is
@@ -65,56 +68,72 @@ export const loanStats = (acc, payments = []) => {
 // Bank & Cash accounts + their ledger. Mirrors the lightweight hook style
 // used by useEstimates (direct supabase, tenant passed in). Balance is derived
 // from the transaction ledger so it can never drift from opening + flows.
-const genId = (p) => `${p}-${Date.now().toString(36).toUpperCase()}${Math.floor(Math.random() * 1e3)}`;
+// Was <p>-<time><0..999>: 1,000 values per millisecond from Math.random, so
+// the two legs of a transfer (made in the same millisecond) collided 1 in 1,000.
+const genId = (p) => generateRef(p);
 
 export function useAccounts(tenantId) {
   const [accounts, setAccounts] = useState([]);
   const [txns, setTxns] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  // The ledger (account_transactions) is read apart from the accounts list,
+  // and only from the server (lib/needsInternet). Every balance is a sum over
+  // it, so a stale or missing copy gives a confident wrong figure: the screens
+  // that show a balance show "Needs internet" / "Did not load" instead
+  // (ledgerError), with the real reason. The ACCOUNTS list still comes from
+  // this computer's copy: the till builds its payment buttons from it, and a
+  // ledger that cannot be read must never take those away (it used to: one
+  // Promise.all, so a failed ledger read emptied the accounts too).
+  const [ledgerError, setLedgerError] = useState(null);
+  const [ledgerLoading, setLedgerLoading] = useState(true);
 
-  // Reads go through the offline cache on desktop.
-  //
-  // Writes here already queued offline, but the reads went straight to
-  // Supabase. With no network the queries returned nothing, both lists came
-  // back empty, and every balance derived from them read zero -- the desktop
-  // app showed "Cash Balance ₹0" while the money was sitting in the local
-  // cache the whole time. Cached-read, not cached-write, was the gap.
-  //
-  // fetchWithCache is a no-op on web, so the browser behaves exactly as before.
+  // finally, not a trailing call: a rejected fetch used to leave `loading`
+  // true forever, which is why the desktop app sat on "Loading accounts…"
+  // indefinitely instead of showing an empty state or an error.
   const fetchAll = useCallback(async () => {
-    if (!tenantId) { setLoading(false); return; }
+    if (!tenantId) { setLoading(false); setLedgerLoading(false); return; }
     setLoading(true);
-    // finally, not a trailing call: a rejected fetch used to leave `loading`
-    // true forever, which is why the desktop app sat on "Loading accounts…"
-    // indefinitely instead of showing an empty state or an error.
+    setLedgerLoading(true);
+    // Accounts: through the offline cache on desktop (fetchWithCache is a
+    // pass-through on web), so the till has its payment accounts offline.
+    const accP = fetchWithCache('accounts', () => fetchAllPages(() =>
+      supabase.from('accounts').select('*').is('deleted_at', null)
+        .eq('tenant_id', tenantId).order('created_at'), { label: 'accounts' }))
+      .then((accRes) => {
+        // Cached rows are whole-table, so re-apply what the query would have done.
+        setAccounts((accRes.data || []).filter(a => a.tenant_id === tenantId && !a.deleted_at));
+        setError(null);
+      }, (e) => {
+        console.error('accounts fetch failed:', e);
+        setError(e);
+      });
+    // The ledger: server only. Paged to the shared ceiling, which warns rather
+    // than truncating in silence -- the largest tenant already holds 1,670
+    // rows and the newest 1000 would be a confidently wrong balance. The real
+    // fix is a server-side aggregate, recorded in the plan as such.
+    const txP = readFromServer('account_transactions', () => fetchAllPages(() =>
+      supabase.from('account_transactions').select('*')
+        .eq('tenant_id', tenantId).order('date', { ascending: false }), { label: 'account_transactions' }))
+      .then((rows) => {
+        setTxns((rows || []).filter(t => t.tenant_id === tenantId));
+        setLedgerError(null);
+      }, (e) => {
+        // Kept, logged and shown (as the Details line), never swallowed.
+        console.error('[accounts] ledger read failed:', e);
+        setLedgerError(e);
+      });
     try {
-      const [accRes, txRes] = await Promise.all([
-        fetchWithCache('accounts', () => fetchAllPages(() =>
-          supabase.from('accounts').select('*').is('deleted_at', null)
-            .eq('tenant_id', tenantId).order('created_at'), { label: 'accounts' })),
-        // The ledger is the read most likely to be truncated and the one where
-        // truncation is least visible: every balance on the Accounts screen is a
-        // sum over these rows, so the newest 1000 produced a confidently wrong
-        // number rather than a short list. The largest tenant already holds 1,670.
-        // Paged to the shared ceiling, which warns rather than truncating in
-        // silence -- the real fix is a server-side aggregate, recorded in the
-        // plan as such, not a bigger download.
-        fetchWithCache('account_transactions', () => fetchAllPages(() =>
-          supabase.from('account_transactions').select('*')
-            .eq('tenant_id', tenantId).order('date', { ascending: false }), { label: 'account_transactions' })),
-      ]);
-      // Cached rows are whole-table, so re-apply what the query would have done.
-      setAccounts((accRes.data || []).filter(a => a.tenant_id === tenantId && !a.deleted_at));
-      setTxns((txRes.data || []).filter(t => t.tenant_id === tenantId));
-      setError(null);
-    } catch (e) {
-      console.error('accounts fetch failed:', e);
-      setError(e);
+      await Promise.all([accP, txP]);
     } finally {
       setLoading(false);
+      setLedgerLoading(false);
     }
   }, [tenantId]);
+
+  // The internet came back: a ledger that could not be read is read again,
+  // by itself (board E). Nothing happens when it was read fine.
+  useOnReconnect(() => { if (ledgerError) fetchAll(); });
 
   useEffect(() => { fetchAll(); }, [fetchAll]);
 
@@ -129,7 +148,8 @@ export function useAccounts(tenantId) {
     return map;
   }, [accounts, txns]);
 
-  const createAccount = async (a) => {
+  const createAccount = async (rawAccount) => {
+    const a = caseRow(rawAccount, NAME_FIELDS.accounts);
     const isLoan = (a.type || 'BANK') === 'LOAN';
     const row = {
       id: genId('ACC'), tenant_id: tenantId,
@@ -146,10 +166,13 @@ export function useAccounts(tenantId) {
       loan_emi: isLoan ? emiOf(a.loan_principal, a.loan_rate, a.loan_tenure_months) : null,
     };
     if (isElectron()) {
-      await queueMutation({ table: 'accounts', type: 'insert', payload: row });
-      await upsertCachedRow('accounts', row);
-      fetchAll();
-      return { error: null, queued: true };
+      const q = await queueFirst({ table: 'accounts', type: 'insert', payload: row }, 'createAccount');
+      if (q.stop) return q.stop;
+      if (q.queued) {
+        await upsertCachedRow('accounts', row);
+        fetchAll();
+        return { error: null, queued: true };
+      }
     }
     const { error } = await restInsert('accounts', row);
     if (!error) fetchAll();
@@ -157,12 +180,15 @@ export function useAccounts(tenantId) {
   };
 
   const updateAccount = async (id, patch) => {
-    const row = { ...patch, updated_at: new Date().toISOString() };
+    const row = { ...caseRow(patch, NAME_FIELDS.accounts), updated_at: new Date().toISOString() };
     if ('linked_bank_account_id' in row) row.linked_bank_account_id = row.linked_bank_account_id || null;
     if (isElectron()) {
-      await queueMutation({ table: 'accounts', type: 'update', payload: { ...row, id } });
-      fetchAll();
-      return { error: null, queued: true };
+      const q = await queueFirst({ table: 'accounts', type: 'update', payload: { ...row, id } }, 'updateAccount');
+      if (q.stop) return q.stop;
+      if (q.queued) {
+        fetchAll();
+        return { error: null, queued: true };
+      }
     }
     const { error } = await restUpdate('accounts', row, { id, tenant_id: tenantId });
     if (!error) fetchAll();
@@ -171,9 +197,12 @@ export function useAccounts(tenantId) {
 
   const removeAccount = async (id) => {
     if (isElectron()) {
-      await queueMutation({ table: 'accounts', type: 'delete', payload: { id } });
-      fetchAll();
-      return { error: null, queued: true };
+      const q = await queueFirst({ table: 'accounts', type: 'delete', payload: { id } }, 'removeAccount');
+      if (q.stop) return q.stop;
+      if (q.queued) {
+        fetchAll();
+        return { error: null, queued: true };
+      }
     }
     const { error } = await restUpdate('accounts', { deleted_at: new Date().toISOString() }, { id, tenant_id: tenantId });
     if (!error) fetchAll();
@@ -205,10 +234,13 @@ export function useAccounts(tenantId) {
       counter_account_id: t.counter_account_id || null, note: t.note || null,
     };
     if (isElectron()) {
-      await queueMutation({ table: 'account_transactions', type: 'insert', payload: row });
-      await upsertCachedRow('account_transactions', row);
-      fetchAll();
-      return { error: null, queued: true };
+      const q = await queueFirst({ table: 'account_transactions', type: 'insert', payload: row }, 'addTxn');
+      if (q.stop) return q.stop;
+      if (q.queued) {
+        await upsertCachedRow('account_transactions', row);
+        fetchAll();
+        return { error: null, queued: true };
+      }
     }
     const { error } = await restInsert('account_transactions', row);
     if (!error) fetchAll();
@@ -224,11 +256,14 @@ export function useAccounts(tenantId) {
     const out = { id: genId('ATX'), tenant_id: tenantId, account_id: from, date: d, direction: 'OUT', amount: amt, ref_type: 'TRANSFER', counter_account_id: to, note: note || 'Transfer out' };
     const inn = { id: genId('ATX'), tenant_id: tenantId, account_id: to,   date: d, direction: 'IN',  amount: amt, ref_type: 'TRANSFER', counter_account_id: from, note: note || 'Transfer in' };
     if (isElectron()) {
-      await queueMutation({ table: 'account_transactions', type: 'insert', payload: [out, inn] });
-      await upsertCachedRow('account_transactions', out);
-      await upsertCachedRow('account_transactions', inn);
-      fetchAll();
-      return { error: null, queued: true };
+      const q = await queueFirst({ table: 'account_transactions', type: 'insert', payload: [out, inn] }, 'transfer');
+      if (q.stop) return q.stop;
+      if (q.queued) {
+        await upsertCachedRow('account_transactions', out);
+        await upsertCachedRow('account_transactions', inn);
+        fetchAll();
+        return { error: null, queued: true };
+      }
     }
     const { error } = await restInsert('account_transactions', [out, inn]);
     if (!error) fetchAll();
@@ -265,15 +300,21 @@ export function useAccounts(tenantId) {
     // already left via the ledger entry above, so this expense is NOT routed
     // to an account again.)
     if (interest > 0) {
-      await restInsert('expenses', {
+      const { error: intErr } = await restInsert('expenses', {
         id: genId('EXP'), tenant_id: tenantId, note: `Loan interest · ${loan.name}`,
         amount: interest, category: 'Interest', date: d, payment_method: mode,
         created_at: new Date().toISOString(),
       });
+      // Never silent: the payment is recorded, but its interest expense is not.
+      if (intErr) {
+        console.error('[payEMI] interest expense not saved:', intErr);
+        fetchAll();
+        return { error: null, warning: `The loan payment is saved, but its interest expense did not save (${intErr.message || intErr}). Add it as an expense.` };
+      }
     }
     fetchAll();
     return { error: null };
   };
 
-  return { accounts, txns, balances, loading, error, refetch: fetchAll, createAccount, updateAccount, removeAccount, setDefaultAccount, addTxn, transfer, loanPayments, payEMI };
+  return { accounts, txns, balances, loading, error, ledgerError, ledgerLoading, refetch: fetchAll, createAccount, updateAccount, removeAccount, setDefaultAccount, addTxn, transfer, loanPayments, payEMI };
 }

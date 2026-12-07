@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { Minus, Plus } from 'lucide-react';
 import { Button } from '../../../components/ui/button';
 import { formatCurrency, todayISOInAppTZ } from '../../../lib/utils';
+import { returnClientOf } from '../../../lib/returnClient';
 
 /**
  * SalesReturnForm — accepts a sale record and lets user pick
@@ -43,7 +44,8 @@ const SalesReturnForm = ({ sale, clients, products = [], onSave, loading, onCanc
   const [reason, setReason] = useState('');
   const [date, setDate] = useState(todayISOInAppTZ());
 
-  const client = clients?.find(c => c.id === sale?.clientId || c.id === sale?.client_id);
+  // The bill's client, from where sales actually file it (shopId).
+  const client = returnClientOf(sale, clients);
 
   const setQty = (idx, val) => {
     setReturnItems(prev => prev.map((it, i) => i === idx ? { ...it, returnQty: val } : it));
@@ -78,8 +80,8 @@ const SalesReturnForm = ({ sale, clients, products = [], onSave, loading, onCanc
     const payload = {
       sale_id:      sale.id,
       invoice_id:   sale.invoiceId || sale.invoice_id || null,
-      client_id:    sale.clientId || sale.client_id || null,
-      client_name:  client?.name || sale.clientName || null,
+      client_id:    client.id,
+      client_name:  client.name,
       items:        selected.map(it => ({
         id:       it.id,
         name:     it.name,
@@ -125,7 +127,7 @@ const SalesReturnForm = ({ sale, clients, products = [], onSave, loading, onCanc
         <div className="min-w-0">
           <span className="font-tight text-[11px] font-semibold uppercase tracking-[0.07em] text-mute">Original sale</span>
           <b className="block font-tight text-[13.5px] font-semibold text-ink truncate">
-            #{sale.id?.split('-').pop()}{client ? ` · ${client.name}` : ''}
+            #{sale.id?.split('-').pop()}{client.name ? ` · ${client.name}` : ''}
           </b>
         </div>
         <span className="ml-auto font-tight font-semibold tabular-nums">{formatCurrency(sale.totalAmount ?? sale.total_amount)}</span>

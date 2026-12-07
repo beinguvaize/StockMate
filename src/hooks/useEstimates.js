@@ -4,7 +4,8 @@
 import { useState, useEffect, useCallback } from 'react';
 import { supabase, restInsert } from '../lib/supabase';
 import { normalizeNumericRows } from '../lib/numeric';
-import { isElectron, queueMutation, upsertCachedRow, readCacheThenRevalidate } from '../lib/offline/hookAdapter';
+import { generateRef } from '../lib/utils';
+import { isElectron, queueFirst, upsertCachedRow, readCacheThenRevalidate } from '../lib/offline/hookAdapter';
 
 const NUMERIC = ['taxable_amount','tax_total','cgst_amount','sgst_amount','igst_amount','discount_total','round_off','grand_total'];
 
@@ -36,7 +37,9 @@ export function useEstimates(tenantId) {
   };
 
   const create = async (est) => {
-    const id = `EST-${Date.now().toString(36).toUpperCase()}`;
+    // Was EST-<time> with no random part: two estimates in one millisecond
+    // (or on two tills) shared an id.
+    const id = generateRef('EST');
     const row = {
       id, tenant_id: tenantId,
       doc_type: est.doc_type || 'QUOTATION',
@@ -65,10 +68,13 @@ export function useEstimates(tenantId) {
     try {
       // Desktop offline-first: queue + cache; sync engine pushes later.
       if (isElectron()) {
-        await queueMutation({ table: 'estimates', type: 'insert', payload: row });
-        await upsertCachedRow('estimates', row);
-        setEstimates(prev => normalizeNumericRows([row, ...prev], NUMERIC));
-        return { error: null, id, queued: true };
+        const q = await queueFirst({ table: 'estimates', type: 'insert', payload: row }, 'createEstimate');
+        if (q.stop) return { ...q.stop, id };
+        if (q.queued) {
+          await upsertCachedRow('estimates', row);
+          setEstimates(prev => normalizeNumericRows([row, ...prev], NUMERIC));
+          return { error: null, id, queued: true };
+        }
       }
       // restInsert (direct PostgREST, timeout-guarded) — supabase.from() can
       // hang under the auth-deadlock, leaving Save with no response.
@@ -83,9 +89,12 @@ export function useEstimates(tenantId) {
   const update = async (id, patch) => {
     try {
       if (isElectron()) {
-        await queueMutation({ table: 'estimates', type: 'update', payload: { ...patch, id } });
-        setEstimates(prev => prev.map(e => e.id === id ? { ...e, ...patch } : e));
-        return { error: null, queued: true };
+        const q = await queueFirst({ table: 'estimates', type: 'update', payload: { ...patch, id } }, 'updateEstimate');
+        if (q.stop) return q.stop;
+        if (q.queued) {
+          setEstimates(prev => prev.map(e => e.id === id ? { ...e, ...patch } : e));
+          return { error: null, queued: true };
+        }
       }
       const { error } = await supabase.from('estimates')
         .update({ ...patch, updated_at: new Date().toISOString() })
@@ -97,9 +106,12 @@ export function useEstimates(tenantId) {
 
   const setStatus = async (id, status, extra = {}) => {
     if (isElectron()) {
-      await queueMutation({ table: 'estimates', type: 'update', payload: { status, ...extra, id } });
-      setEstimates(prev => prev.map(e => e.id === id ? { ...e, status, ...extra } : e));
-      return { error: null, queued: true };
+      const q = await queueFirst({ table: 'estimates', type: 'update', payload: { status, ...extra, id } }, 'setEstimateStatus');
+      if (q.stop) return q.stop;
+      if (q.queued) {
+        setEstimates(prev => prev.map(e => e.id === id ? { ...e, status, ...extra } : e));
+        return { error: null, queued: true };
+      }
     }
     const { error } = await supabase.from('estimates')
       .update({ status, updated_at: new Date().toISOString(), ...extra })
@@ -110,9 +122,12 @@ export function useEstimates(tenantId) {
 
   const remove = async (id) => {
     if (isElectron()) {
-      await queueMutation({ table: 'estimates', type: 'delete', payload: { id } });
-      setEstimates(prev => prev.filter(e => e.id !== id));
-      return { error: null, queued: true };
+      const q = await queueFirst({ table: 'estimates', type: 'delete', payload: { id } }, 'removeEstimate');
+      if (q.stop) return q.stop;
+      if (q.queued) {
+        setEstimates(prev => prev.filter(e => e.id !== id));
+        return { error: null, queued: true };
+      }
     }
     const { error } = await supabase.from('estimates')
       .update({ deleted_at: new Date().toISOString() })

@@ -13,6 +13,8 @@
  *   POS_CRITICAL   Billing must work with no network at all. Complete, always.
  *   CACHED_WINDOW  Useful at the till, but only recently. A window, not a table.
  *   ONLINE_ONLY    Never cached. The screens that read these say so.
+ *                  (One is still stored on desktop for the Day Book: see
+ *                  ONLINE_ONLY_STILL_STORED at the end.)
  *
  * ONLINE_ONLY is the one worth arguing about, so the reasoning is per table
  * below rather than in a blanket sentence. The rule it follows: a table is
@@ -132,3 +134,61 @@ export const CACHED_TABLES = [...POS_CRITICAL, ...CACHED_WINDOW];
 
 /** True when the table may be read from the cache at all. */
 export const isCached = (table) => tierOf(table) === 'critical' || tierOf(table) === 'window';
+
+/**
+ * ONLINE_ONLY tables the desktop app STILL stores, for now.
+ *
+ * Was three. movement_log and payroll left in the "needs internet" change:
+ * the screens that read them (the Dashboard's Stock turnover, an employee's
+ * pay, Pay history) now say "Needs internet" instead of a figure, nothing on
+ * the selling, payment or printing path reads them, and no client writes
+ * either (payroll is written by the server's pay-run function).
+ *
+ *   account_transactions  STAYS. Accounts and the Dashboard's cash balance no
+ *                         longer read this copy (they read the server and
+ *                         say "Needs internet"), and the till's payment
+ *                         buttons come from `accounts`, not from here. But
+ *                         the Day Book still reads it offline for the day's
+ *                         sale receipts, which make up the closing cash that
+ *                         a day close writes its cash variance against
+ *                         (DAY_CLOSE_VARIANCE, a money entry). The Day Book
+ *                         has no approved "needs internet" design yet; until
+ *                         it does, removing this copy would blank it or
+ *                         understate its cash offline.
+ *
+ * Moving a table out is the owner's call, not something this list decides by
+ * itself. When one leaves, bump CACHE_TIDY_VERSION in cache.js so installs
+ * that already tidied once remove the rows they hold.
+ */
+export const ONLINE_ONLY_STILL_STORED = ['account_transactions'];
+
+/**
+ * Stored tables the delta pull does not ask for, each for a stated reason.
+ *
+ *   account_transactions  Has no updated_at, and the delta read filters on it:
+ *                         it failed every cycle, so a pull was never "fully
+ *                         ok" and every follow-up sync pulled everything
+ *                         again. Its copy is filled by bulkSync once and kept
+ *                         fresh by the screens that read it online (Accounts,
+ *                         the Dashboard and the Day Book write what they read
+ *                         to it). Rows the server deletes (a sale edit
+ *                         re-posts its receipt) stay in the copy, as they
+ *                         always have (the delta read never worked for this
+ *                         table): a known limit of a table with no
+ *                         updated_at or deleted_at, and one more reason the
+ *                         balance screens no longer read this copy.
+ */
+export const NO_DELTA = ['account_transactions'];
+
+/**
+ * What the desktop sync downloads and keeps on the computer, critical first --
+ * that is the pull order. syncEngine's SYNCED_TABLES is this list.
+ */
+export const DEVICE_TABLES = [...CACHED_TABLES, ...ONLINE_ONLY_STILL_STORED];
+
+/**
+ * True for a table that must never be written to this computer's copy: the
+ * online-only ones not held back above. Read from the server or not at all.
+ */
+export const neverStored = (table) =>
+  tierOf(table) === 'online' && !ONLINE_ONLY_STILL_STORED.includes(table);

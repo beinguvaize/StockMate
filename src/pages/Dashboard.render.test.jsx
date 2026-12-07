@@ -13,9 +13,15 @@ import { MemoryRouter } from 'react-router-dom';
 const state = {};
 const ok = (extra = {}) => ({ loading: false, error: null, refetch: () => {}, ...extra });
 
-vi.mock('../lib/supabase', () => ({ supabase: { channel: () => ({ on() { return this; }, subscribe() { return this; } }), removeChannel: () => {} } }));
+vi.mock('../lib/supabase', () => ({ supabase: { channel: () => ({ on() { return this; }, subscribe() { return this; } }), removeChannel: () => {} }, invalidateRequestShare: () => {} }));
 vi.mock('../lib/realtime', () => ({ realtimeEnabled: () => false }));
-vi.mock('../lib/offline/hookAdapter', () => ({ isElectron: () => false }));
+vi.mock('../lib/offline/hookAdapter', () => ({ isElectron: () => !!state.desk }));
+// The desktop shell (Electron or Tauri): no Refresh button, re-read on Sync now.
+vi.mock('../lib/offline/mode', async () => ({ ...(await vi.importActual('../lib/offline/mode.js')), isDesktopShell: () => !!state.shell }));
+vi.mock('../context/OfflineContext', async () => ({
+  ...(await vi.importActual('../context/OfflineContext.jsx')),
+  useOffline: () => ({ online: true, onSyncNowDone: state.onSyncNowDone }),
+}));
 vi.mock('../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', businessProfile: state.profile }) }));
 vi.mock('../hooks/useRefetchOnFocus', () => ({ default: () => {} }));
 vi.mock('../hooks/useDashboardKpis', () => ({ useDashboardKpis: () => state.kpis }));
@@ -25,8 +31,15 @@ vi.mock('../hooks/usePurchases', () => ({ usePurchases: () => state.purchases })
 vi.mock('../hooks/useFinance', () => ({ useFinance: () => state.finance }));
 vi.mock('../hooks/usePeople', () => ({ usePeople: () => state.people }));
 vi.mock('../hooks/useStaffDues', () => ({ useStaffDues: () => state.staff }));
-vi.mock('../hooks/useOperations', () => ({ useOperations: () => ok({ routes: [], movementLog: [] }) }));
-vi.mock('../hooks/useAccounts', () => ({ useAccounts: () => ok({ accounts: [], balances: {} }) }));
+vi.mock('../hooks/useOperations', () => ({ useOperations: () => state.ops }));
+vi.mock('../hooks/useAccounts', () => ({ useAccounts: () => state.accounts }));
+// The web's narrow reads: the period's rows and the two server balances.
+vi.mock('../hooks/useDashboardReads', () => ({
+  useWindowRows: (tenantId, table) => state.window[table],
+  useRecentRows: () => state.recent,
+  useDashboardBalances: () => state.balances,
+  useAfterFirstFigures: () => true,
+}));
 vi.mock('../hooks/useTopSellingItems', () => ({ useTopSellingItems: () => state.top }));
 vi.mock('../components/reports/usePLRanged', () => ({ default: (from) => (from ? state.pl : { pl: null, loading: true, error: null, refetch: () => {} }) }));
 vi.mock('../components/AppLayout', () => ({ DashboardQuickActions: () => null }));
@@ -51,12 +64,29 @@ const running = () => {
     kpis: { data: { today_sales: 1200, today_expenses: 90, today_purchases: 500, outstanding_collections: 700, total_products: 3, low_stock_items: 0 }, error: null, refetch: () => {} },
     inventory: ok({ products: [{ id: 'p1', name: 'Item A', stock: 5 }], inventoryBalances: [] }),
     sales: ok({ sales: [{ id: 's1', date: today, totalAmount: 1200 }, { id: 's0', date: '2025-01-01', totalAmount: 1000 }] }),
-    purchases: ok({ purchases: [{ supplier_id: 'v1', total_amount: 500, paid_amount: 0, date: today }], suppliers: [{ id: 'v1', name: 'Supplier One' }] }),
-    finance: ok({ expenses: [{ id: 'e1', date: today, amount: 90, category: 'Transport' }], dayBook: [] }),
+    // Desktop-only hooks: on the web they are handed no tenant and read nothing.
+    purchases: ok({ purchases: [], suppliers: [] }),
+    finance: ok({ expenses: [], dayBook: [] }),
+    window: {
+      expenses: ok({ rows: [{ id: 'e1', date: today, amount: 90, category: 'Transport' }] }),
+      purchases: ok({ rows: [{ id: 'pu1', date: today, total_amount: 500 }] }),
+    },
+    recent: ok({ rows: [{ id: 'e1', date: today, amount: 90, category: 'Transport' }] }),
+    // get_account_balances / get_supplier_owed, as the server answers them.
+    balances: {
+      cash: { value: 2500, source: 'accounts' }, cashError: null,
+      owed: { total: 500, count: 1, owing: [{ id: 'v1', name: 'Supplier One', owed: 500 }] }, owedError: null,
+      settled: true, refetch: () => {},
+    },
     people: ok({ clients: [{ id: 'c1', name: 'Client One', outstanding_balance: 700 }], employees: [], users: [{ id: 'u1' }, { id: 'u2' }] }),
     staff: { rows: [], total: 0, ready: true, error: null, refetch: () => {} },
     top: ok({ rows: [{ key: 'p1', name: 'Item A', qty: 2, value: 1200, rank: 1, share: 100 }], itemCount: 1 }),
     pl: { pl: { gross_profit: 300 }, loading: false, error: null, refetch: () => {} },
+    desk: false,
+    shell: false,
+    onSyncNowDone: () => () => {},
+    ops: ok({ routes: [], movementLog: [], movementError: null, movementLoading: false, refetchMovements: () => {} }),
+    accounts: ok({ accounts: [], balances: {}, ledgerError: null, ledgerLoading: false }),
   });
 };
 
@@ -92,7 +122,7 @@ describe('Dashboard renders', () => {
   });
 
   it('a failed read says so instead of showing zeros', () => {
-    state.purchases = ok({ purchases: [], suppliers: [], error: 'boom' });
+    state.balances = { ...state.balances, owed: null, owedError: 'boom' };
     state.pl = { pl: null, loading: false, error: 'boom', refetch: () => {} };
     state.top = ok({ rows: [], itemCount: 0, error: 'boom' });
     const t = text(render());
@@ -109,5 +139,169 @@ describe('Dashboard renders', () => {
     expect(tile).toContain('Could not load');
     expect(tile).not.toContain('₹0');
     expect(t).toContain('Salary dues');
+  });
+
+  it('Cash balance and You owe are the server\'s figures', () => {
+    const t = text(render());
+    expect(t).toContain('Cash balance ₹2,500 all cash and bank');
+    expect(t).toContain('You owe ₹500 to 1 supplier');
+    expect(t).toContain('Supplier One ₹500');
+    // Owed to you is get_dashboard_kpis.outstanding_collections.
+    expect(t).toContain('Owed to you ₹700');
+  });
+
+  it('a failed balance read shows the server\'s reason, never ₹0', () => {
+    state.balances = {
+      cash: null, cashError: 'permission denied for function get_account_balances',
+      owed: null, owedError: 'function get_supplier_owed(uuid) does not exist',
+      settled: true, refetch: () => {},
+    };
+    const t = text(render());
+    const cash = t.slice(t.indexOf('Cash balance'), t.indexOf('Owed to you'));
+    // Cash balance is a "needs internet" figure (offline-message board D, the
+    // small version): online but failed, it says so, offers Try again and
+    // keeps the server's own words on the Details line.
+    expect(cash).toContain('Did not load');
+    expect(cash).toContain('Try again');
+    expect(cash).toContain('Details: permission denied for function get_account_balances');
+    expect(cash).not.toContain('₹0');
+    const owe = t.slice(t.indexOf('You owe'), t.indexOf('Salary pending'));
+    expect(owe).toContain('Could not load: function get_supplier_owed(uuid) does not exist');
+    expect(owe).not.toContain('₹0');
+    expect(t).toContain('Supplier bills could not be loaded function get_supplier_owed(uuid) does not exist');
+  });
+
+  it('while the balances and the period rows are read, the tiles show a dash, not a number', () => {
+    state.balances = { cash: null, cashError: null, owed: null, owedError: null, settled: false, refetch: () => {} };
+    state.kpis = { data: null, error: null, refetch: () => {} };
+    state.window = { expenses: { rows: null, loading: true, error: null, refetch: () => {} }, purchases: { rows: null, loading: true, error: null, refetch: () => {} } };
+    const t = text(render());
+    for (const [from, to] of [['Cash balance', 'Owed to you'], ['Owed to you', 'You owe'], ['You owe', 'Salary pending'],
+      ['Expenses today', 'Purchases today'], ['Purchases today', 'Right now']]) {
+      const tile = t.slice(t.indexOf(from), t.indexOf(to));
+      expect(tile).toContain('—');
+      expect(tile).not.toMatch(/₹\d/);
+    }
+  });
+
+  // Approved offline-message board B: the desktop app with no internet.
+  describe('desktop, no internet', () => {
+    const today = () => todayISOInAppTZ();
+    const deskOffline = async () => {
+      const { offlineError } = await import('../lib/needsInternet');
+      state.desk = true;
+      state.finance = ok({ expenses: [], dayBook: [{ date: today(), closing_balance: 43210 }] });
+      state.accounts = ok({ accounts: [{ id: 'C', type: 'CASH', name: 'Cash' }], balances: { C: 999 }, ledgerError: offlineError(), ledgerLoading: false });
+      state.ops = ok({ routes: [], movementLog: [], movementError: offlineError(), movementLoading: false, refetchMovements: () => {} });
+    };
+
+    it('Cash balance: a grey "Needs internet" chip, no figure, no Day Book fallback, no ₹0', async () => {
+      await deskOffline();
+      const out = render();
+      const t = text(out);
+      const cash = t.slice(t.indexOf('Cash balance'), t.indexOf('Owed to you'));
+      expect(cash).toContain('Needs internet');
+      expect(cash).toContain('Connect to see cash and bank');
+      expect(cash).not.toMatch(/₹/);
+      expect(t).not.toContain('43,210');   // the Day Book's closing balance
+      expect(t).not.toContain('999');      // the opening balance alone
+      // The rest of the row is unchanged.
+      expect(t).toContain('Owed to you ₹700');
+    });
+
+    it('Stock turnover: the chip where the % was, and no meter bar', async () => {
+      await deskOffline();
+      const out = render();
+      const t = text(out);
+      const row = t.slice(t.indexOf('Stock turnover'), t.indexOf('Stock turnover') + 80);
+      expect(row).toContain('Connect to see how fast stock moves');
+      expect(row).toContain('Needs internet');
+      expect(row).not.toMatch(/\d%/);
+      // No meter bar under it: an empty bar reads as 0%.
+      const turnoverHtml = out.slice(out.indexOf('Stock turnover'), out.indexOf('Reorder soon'));
+      expect(turnoverHtml).not.toContain('bg-ink-2');
+    });
+
+    it('online again: the figures, with the meter back', async () => {
+      await deskOffline();
+      state.accounts = ok({ accounts: [{ id: 'C', type: 'CASH', name: 'Cash' }], balances: { C: 2500 }, ledgerError: null, ledgerLoading: false });
+      state.ops = ok({ routes: [], movementLog: [], movementError: null, movementLoading: false, refetchMovements: () => {} });
+      const out = render();
+      const t = text(out);
+      expect(t).toContain('Cash balance ₹2,500 all cash and bank');
+      expect(t).not.toContain('Needs internet');
+      expect(out.slice(out.indexOf('Stock turnover'), out.indexOf('Reorder soon'))).toContain('bg-ink-2');
+      expect(t).toMatch(/Stock turnover \d+%/);
+    });
+
+    it('internet back and reading: "Getting the latest", still no figure', async () => {
+      await deskOffline();
+      state.accounts = { ...state.accounts, ledgerLoading: true };
+      const t = text(render());
+      const cash = t.slice(t.indexOf('Cash balance'), t.indexOf('Owed to you'));
+      expect(cash).toContain('Getting the latest');
+      expect(cash).not.toMatch(/₹/);
+    });
+  });
+
+  describe('Refresh button and Sync now (approved one-sync board D)', () => {
+    const REFRESH = 'aria-label="Refresh all figures"';
+
+    it('the web keeps its Refresh button', () => {
+      expect(render()).toContain(REFRESH);
+    });
+
+    it('the desktop app has none: Sync now in the top bar does that job', () => {
+      state.desk = true; state.shell = true;
+      expect(render()).not.toContain(REFRESH);
+    });
+
+    // Mounted, so the effects run: the desktop Dashboard listens for a
+    // finished Sync now and re-reads its figures (what Refresh did).
+    const mount = async () => {
+      const { installMiniDom } = await import('../test/miniDom.js');
+      const dom = installMiniDom();
+      const { act } = await import('react');
+      const { createRoot } = await import('react-dom/client');
+      const root = createRoot(dom.container);
+      await act(async () => { root.render(<MemoryRouter><Dashboard /></MemoryRouter>); });
+      return { act, done: async () => { await act(async () => root.unmount()); dom.cleanup(); } };
+    };
+    const listen = () => {
+      const listeners = new Set();
+      state.onSyncNowDone = vi.fn((fn) => { listeners.add(fn); return () => listeners.delete(fn); });
+      return listeners;
+    };
+
+    it('desktop: a finished Sync now re-reads the figures, and the listener goes on unmount', async () => {
+      state.desk = true; state.shell = true;
+      const listeners = listen();
+      const refetchInventory = vi.fn(); const refetchSales = vi.fn(); const refetchKpis = vi.fn();
+      state.inventory = { ...state.inventory, refetch: refetchInventory };
+      state.sales = { ...state.sales, refetch: refetchSales };
+      state.kpis = { ...state.kpis, refetch: refetchKpis };
+      const m = await mount();
+      try {
+        expect(listeners.size).toBe(1);
+        refetchInventory.mockClear(); refetchSales.mockClear(); refetchKpis.mockClear();
+        await m.act(async () => { for (const fn of listeners) fn('2026-12-06T05:00:00Z'); });
+        expect(refetchInventory).toHaveBeenCalledTimes(1);
+        expect(refetchSales).toHaveBeenCalledTimes(1);
+        expect(refetchKpis).toHaveBeenCalledTimes(1);
+      } finally {
+        await m.done();
+      }
+      expect(listeners.size).toBe(0);
+    });
+
+    it('web: does not listen, so no page reads more than before', async () => {
+      listen();
+      const m = await mount();
+      try {
+        expect(state.onSyncNowDone).not.toHaveBeenCalled();
+      } finally {
+        await m.done();
+      }
+    });
   });
 });

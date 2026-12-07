@@ -21,7 +21,8 @@
  */
 
 import { getMeta, setMeta } from './cache.js';
-import { hasFeature } from '../tenancy.js';
+import { hasFeature, trialLapseAt } from '../tenancy.js';
+import { blockedStatus } from './statusBlock.js';
 
 const BOOTSTRAP_KEY = 'authBootstrap';
 
@@ -32,7 +33,16 @@ const BOOTSTRAP_KEY = 'authBootstrap';
 export const OFFLINE_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 // Paid plans (and trials) get 30 days; everyone else keeps 7.
-const CLOCK_SLACK_MS = 6 * 60 * 60 * 1000;
+//
+// How far the clock may sit behind the latest time this computer has seen
+// before it counts as "moved back" (lock screen; offline bills refused).
+// Date.now() is UTC: changing the time zone never moves it, and an automatic
+// time correction moves it by seconds or minutes. 6 hours also forgives a
+// hand-set clock that was a few hours fast. It cannot buy extra offline days:
+// the allowance counts from max(clock, latest seen), so a clock moved back by
+// any amount gains nothing. The cost of the slack is only that one bill could
+// carry a time up to 6 hours early.
+export const CLOCK_SLACK_MS = 6 * 60 * 60 * 1000;
 const MAX_SEEN_KEY = 'offlineMaxSeenAt';
 
 export function graceDaysFor(plan, status) {
@@ -42,18 +52,47 @@ export function graceDaysFor(plan, status) {
 
 /**
  * Pure grace calculation. `maxSeenAt` is the largest Date.now() this machine
- * has ever reported (see touchMaxSeen) - used to catch a rolled-back clock.
+ * has ever reported (see touchMaxSeen).
+ *
+ *  - The allowance runs on max(now, maxSeenAt): moving the clock back (or
+ *    holding it still between launches) never adds days.
+ *  - clockBack: now is more than CLOCK_SLACK_MS behind maxSeenAt or the last
+ *    online check (the lock screen asks to fix the date).
+ *  - A trial is capped where it lapses online (tenancy trialLapseAt): its 30
+ *    days stop there, and after it the shop is on FREE, whose 7 days count
+ *    from the same online check. Without a saved trial end date (a snapshot
+ *    from before this was saved) the trial keeps its 30 days, as before.
  */
 export function graceInfo(bootstrap, now = Date.now(), maxSeenAt = 0) {
-  const graceDays = graceDaysFor(bootstrap?.subscription?.plan, bootstrap?.subscription?.status);
+  const sub = bootstrap?.subscription || {};
+  const planDays = graceDaysFor(sub.plan, sub.status);
   const validatedAt = bootstrap?.validatedAt || 0;
-  const expiresAt = validatedAt + graceDays * DAY_MS;
+  let expiresAt = validatedAt + planDays * DAY_MS;
+  let trialCapped = false;
+  if (String(sub.status || '').toUpperCase() === 'TRIAL') {
+    const lapse = trialLapseAt(sub.trialEndDate);
+    if (lapse !== null && lapse < expiresAt) {
+      expiresAt = Math.max(lapse, validatedAt + graceDaysFor('FREE', 'ACTIVE') * DAY_MS);
+      trialCapped = true;
+    }
+  }
+  const graceDays = validatedAt ? Math.max(0, Math.ceil((expiresAt - validatedAt) / DAY_MS)) : planDays;
+  const effectiveNow = Math.max(now, maxSeenAt || 0);
   const clockBack = !!validatedAt &&
     (now < (maxSeenAt || 0) - CLOCK_SLACK_MS || now < validatedAt - CLOCK_SLACK_MS);
-  const expired = !validatedAt || now >= expiresAt;
-  const daysLeft = Math.max(0, Math.ceil((expiresAt - now) / DAY_MS));
-  return { graceDays, validatedAt, expiresAt, daysLeft, expired, clockBack };
+  const expired = !validatedAt || effectiveNow >= expiresAt;
+  const daysLeft = Math.max(0, Math.ceil((expiresAt - effectiveNow) / DAY_MS));
+  return { graceDays, validatedAt, expiresAt, daysLeft, expired, clockBack, trialCapped, effectiveNow };
 }
+
+/** Days of offline access left, by graceInfo (0 without a snapshot). */
+export function offlineDaysLeft(bootstrap, now = Date.now(), maxSeenAt = 0) {
+  if (!bootstrap?.validatedAt) return 0;
+  return graceInfo(bootstrap, now, maxSeenAt).daysLeft;
+}
+
+/** True when `now` is more than the slack behind the latest time seen. */
+export const clockMovedBack = (now, maxSeenAt) => !!maxSeenAt && now < maxSeenAt - CLOCK_SLACK_MS;
 
 /** Read the stored max-seen time, then raise it to `now`. Returns the PREVIOUS max. */
 export async function touchMaxSeen(now = Date.now()) {
@@ -82,21 +121,30 @@ export const isElectron = () => {
  * @param {string} args.userId
  * @param {string} args.email
  * @param {string} args.tenantId
- * @param {object} args.subscription  — { plan, status }
+ * @param {object} args.subscription  — { plan, status, trialEndDate }
  */
 export async function saveBootstrap({ userId, email, tenantId, subscription }) {
   if (!isElectron()) return;
   if (!userId || !tenantId) return;
+  const now = Date.now();
   try {
     await setMeta(BOOTSTRAP_KEY, {
       userId,
       email: email || null,
       tenantId,
+      // { plan, status, trialEndDate }: trialEndDate caps a trial's offline window
       subscription: subscription || { plan: null, status: 'ACTIVE' },
-      validatedAt: Date.now(),
+      validatedAt: now,
     });
   } catch (err) {
     console.warn('[authGuard] saveBootstrap failed:', err);
+    return;
+  }
+  // An online check just happened: the latest time seen starts again from
+  // here. This is how an honest user whose clock was once set far ahead (and
+  // then fixed) gets out of the "date looks wrong" lock: connect once.
+  try { await setMeta(MAX_SEEN_KEY, now); } catch (err) {
+    console.warn('[authGuard] could not restart the latest-time-seen record:', err);
   }
 }
 
@@ -130,8 +178,7 @@ export function isGraceValid(bootstrap, now = Date.now(), maxSeenAt = 0) {
 export function isSubscriptionActive(bootstrap) {
   const status = bootstrap?.subscription?.status;
   if (!status) return true; // legacy tenants without explicit status
-  const s = String(status).toUpperCase();
-  return s !== 'SUSPENDED' && s !== 'CANCELLED' && s !== 'EXPIRED';
+  return !blockedStatus(status);
 }
 
 /**
