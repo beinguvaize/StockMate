@@ -9,6 +9,7 @@ import { moveVanStock } from '../lib/vanStockMove';
 import { useAuth } from '../context/AuthContext';
 import { realtimeEnabled } from '../lib/realtime';
 import useRefetchOnFocus from './useRefetchOnFocus';
+import { usePageRead } from './usePageRead';
 import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 
 const MOVEMENT_NUMERIC = ['quantity'];
@@ -124,6 +125,8 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
   // The dispatch board no longer holds a realtime channel on most surfaces
   // (src/lib/realtime.js), so a return to the tab is what brings it current.
   useRefetchOnFocus(fetchOperationsData);
+  // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).
+  usePageRead(fetchOperationsData, { loading, error, enabled: !!tenantId });
 
   // ── Realtime subscriptions ───────────────────────────────────────────
   // Re-fetch whenever routes, route_stops, or inventory_balances change.

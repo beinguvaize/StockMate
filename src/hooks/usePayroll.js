@@ -4,6 +4,7 @@ import { useOnReconnect } from './useNeedsInternet';
 import { supabase } from '../lib/supabase';
 import { normalizeNumericRows } from '../lib/numeric';
 import useRefetchOnFocus from './useRefetchOnFocus';
+import { usePageRead } from './usePageRead';
 import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 
 const EMPLOYEE_NUMERIC = ['daily_rate', 'days_worked', 'amount_paid', 'salary'];
@@ -151,6 +152,8 @@ export const usePayroll = (tenantId) => {
   }, [fetchPayrollData]);
 
   useRefetchOnFocus(fetchPayrollData);
+  // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).
+  usePageRead(fetchPayrollData, { loading: loading || recordsLoading, error: error || recordsError, enabled: !!tenantId });
 
   // The internet came back: pay runs that could not be read are read again,
   // by themselves (board E).
