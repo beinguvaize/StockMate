@@ -38,25 +38,38 @@ export function waitingToSend(pendingCount, failedCount) {
  *
  *   tone  bad    red     refused by the server; stays until dealt with
  *         grace  amber   offline with the grace deadline near
- *         off    grey    offline, nothing to do
+ *         off    grey    offline, deadline still far (or not known)
  *         wait   amber   N to send
  *         busy   amber   syncing now
  *         quiet  green   synced; no fill until hover / focus / open
  *
- * `graceNear` is the offline grace window from useOfflineGrace when it is
- * close enough to warn about (graceNearlyUp), else null.
+ * Offline, the days left are ALWAYS said when they are known (owner, 6 Dec
+ * 2026: a shop with no internet must know when to reconnect so the
+ * subscription can be checked): grey "Offline, 20 days left" while the
+ * deadline is far, amber at GRACE_WARN_DAYS or fewer. Plain "Offline" only
+ * when there is no grace window (a browser, or no saved sign-in yet).
+ *
+ * `grace` is useOfflineGrace's window (or null); `graceNear` is the same
+ * window when it is close enough to warn about (graceNearlyUp), else null.
  */
-export function syncControlView({ online, syncing, pendingCount, failedCount = 0, failedBills = 0, graceNear = null }) {
+export function syncControlView({ online, syncing, pendingCount, failedCount = 0, failedBills = 0, grace = null, graceNear = null }) {
   const notSent = failedLabel(failedCount, failedBills);
   const waiting = waitingToSend(pendingCount, failedCount);
+  const g = grace || graceNear;
   let tone = 'quiet';
   let label = 'Synced';
   if (notSent) { tone = 'bad'; label = notSent; }
-  else if (!online && graceNear) { tone = 'grace'; label = `Offline, ${graceNear.daysLeft} days left`; }
+  else if (!online && g) { tone = graceNear ? 'grace' : 'off'; label = `Offline, ${daysLeftWords(g.daysLeft)}`; }
   else if (!online) { tone = 'off'; label = 'Offline'; }
   else if (waiting > 0) { tone = 'wait'; label = `${waiting > 99 ? '99+' : waiting} to send`; }
   else if (syncing) { tone = 'busy'; label = 'Syncing'; }
   return { tone, label, waiting, notSent };
+}
+
+/** "1 day left" / "20 days left". */
+export function daysLeftWords(n) {
+  const d = Math.max(0, Number(n) || 0);
+  return `${d} day${d === 1 ? '' : 's'} left`;
 }
 
 /** "just now" / "2 min ago" / "3 h ago", or null past a day (show the date). */
