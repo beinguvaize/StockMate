@@ -1,24 +1,31 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Section4Reminders } from './gstr3bReminders';
 import { useTenant } from '../../context/TenantContext';
 import useGstr3bOutward, { useGstr3bInward, useGstr1Outward, useGstr3bSetoff } from './useGstr3bOutward';
 import { loadError } from '../../lib/reportsView';
-import PremiumReportView from './PremiumReportView';
-import ReportPeriodBar, { useReportPeriod } from './ReportPeriodBar';
-import { ReportButton, Banner } from './frame';
-import {
-  FileCheck, TrendingUp, Package, Globe, CheckCircle2,
-  Landmark, Wallet, ArrowDownToLine, ArrowUpFromLine, Tag
-} from 'lucide-react';
+import { useReportPeriod } from './ReportPeriodBar';
+import { ReportTitle, ReportButton, Banner, ErrorBlock } from './frame';
+import { Printer, Share2, AlertTriangle, Info } from 'lucide-react';
 import { formatINR, round2 } from '../../utils/financialCalculations';
 import { buildGSTR3B, buildItcLedger, gstr1FromServer, downloadGSTR3BJSON, downloadGSTR3BExcel, shareGSTWithCA } from '../../utils/gstReporting';
-import { Download, Share2, AlertTriangle } from 'lucide-react';
 import { filingPeriod } from '../../lib/gstPeriod';
+import { printReport, letterheadFrom } from '../../lib/reportExport';
+import { reminderLines } from './gstr3bReminders';
+import {
+  heroSum, heroLabel, periodDates, stepperLabel, stepMonth, presetFor, periodMenuLabel,
+  sectionFigures, returnPrintHtml,
+} from './gstr3bScreen';
+import { PeriodControls, DownloadMenu, Hero, SectionRow, SectionGroup } from './Gstr3bParts';
 
 /**
- * GSTR-3B — Monthly Summary Return
+ * GSTR-3B — Monthly Summary Return (web redesign, approved 7 Dec: boards A–E)
  * --------------------------------
+ * The net tax to pay as one sum at the top (the server set-off), a status
+ * list beside it, then each section as a row that opens in place, in two
+ * groups: the return, and how it adds up. Every table, total, note, reminder
+ * and export the tabbed screen had is kept.
+ *
  * Consolidated monthly return covering:
  *   Section 3.1: Outward supplies by taxability
  *   Section 3.2: Inter-state supplies to unregistered/composition/UIN
@@ -27,7 +34,7 @@ import { filingPeriod } from '../../lib/gstPeriod';
  *   Section 6.1: Tax payable vs Tax paid
  */
 const GSTR3BReport = () => {
-  const { businessProfile } = useTenant();
+  const { businessProfile, currentTenant } = useTenant();
   const navigate = useNavigate();
 
   // Period scoping — GSTR-3B is a monthly return. Defaults to This Month.
@@ -93,39 +100,10 @@ const GSTR3BReport = () => {
   // ITC ledger per credit head; Utilised = server itc_used (see buildItcLedger).
   const itcLedgerRows = useMemo(() => buildItcLedger(gstr3b), [gstr3b]);
 
-  const netShown = (v) => (v === null || v === undefined ? '—' : formatINR(v));
-
-  // KPIs across all tabs
-  const kpis = useMemo(() => ([
-    {
-      id: 'turnover', label: 'Taxable Turnover', value: gstr3b.summary.totalTurnover,
-      trend: 0, trendDir: 'up', color: 'indigo',
-      chartData: [{ value: gstr3b.summary.totalTurnover }],
-    },
-    {
-      id: 'gross', label: 'Gross Tax (Outward)', value: gstr3b.summary.grossTax,
-      trend: 0, trendDir: 'up', color: 'rose',
-      chartData: [{ value: gstr3b.summary.grossTax }],
-    },
-    {
-      id: 'itc', label: 'Total ITC Claimed', value: gstr3b.summary.totalITC,
-      trend: 0, trendDir: 'up', color: 'emerald',
-      chartData: [{ value: gstr3b.summary.totalITC }],
-    },
-    {
-      id: 'net', label: 'Net Tax Payable (Cash)', value: gstr3b.summary.netTaxDue ?? 0,
-      trend: 0,
-      trendDir: gstr3b.summary.netTaxDue > 0 ? 'up' : 'down',
-      color: gstr3b.summary.netTaxDue > 0 ? 'amber' : 'emerald',
-      chartData: [{ value: gstr3b.summary.netTaxDue ?? 0 }],
-    },
-  ]), [gstr3b]);
-
   // --- Section 3.1: Outward supplies ---
   const section3_1Tab = {
     id: 'GSTR3B_3_1',
     label: '3.1 — Outward Supplies',
-    icon: <ArrowUpFromLine size={18} />,
     data: gstr3b.section3_1,
     loading,
     // The "rate not recorded" and "from saved bill tax" rows are information,
@@ -149,14 +127,12 @@ const GSTR3BReport = () => {
       { key: 'stateTax', label: 'SGST/UTGST', type: 'currency', align: 'right', width: 140, render: (val) => val > 0 ? <span className="font-semibold text-info-text">{formatINR(val)}</span> : '—' },
       { key: 'cess', label: 'Cess', type: 'currency', align: 'right', width: 100, render: (val) => val > 0 ? formatINR(val) : '—' },
     ],
-    kpis,
   };
 
   // --- Section 3.2: Inter-state supplies ---
   const section3_2Tab = {
     id: 'GSTR3B_3_2',
     label: '3.2 — Inter-State',
-    icon: <Globe size={18} />,
     data: gstr3b.section3_2,
     loading,
     totals: {
@@ -171,7 +147,6 @@ const GSTR3BReport = () => {
       { key: 'taxable', label: 'Taxable Value', type: 'currency', align: 'right', sortable: true, width: 160, render: (val) => formatINR(val) },
       { key: 'igst', label: 'IGST', type: 'currency', align: 'right', sortable: true, width: 140, render: (val) => <span className="font-semibold text-bad-text">{formatINR(val)}</span> },
     ],
-    kpis,
     detailFields: [
       { key: 'taxable', label: 'Taxable Value', type: 'currency', isHero: true },
       { key: 'recipientType', label: 'Recipient Type' },
@@ -190,7 +165,6 @@ const GSTR3BReport = () => {
   const section4Tab = {
     id: 'GSTR3B_4',
     label: '4 — Input Tax Credit',
-    icon: <ArrowDownToLine size={18} />,
     data: [s4[0], s4[1], s4[3], s4[2]].filter(Boolean),
     loading,
     totals: null,
@@ -224,7 +198,6 @@ const GSTR3BReport = () => {
   const section6_1Tab = {
     id: 'GSTR3B_6_1',
     label: '6.1 — Tax Payment',
-    icon: <Wallet size={18} />,
     data: setoff.loaded ? gstr3b.section6_1 : [],
     loading,
     totals: setoff.loaded ? {
@@ -244,14 +217,12 @@ const GSTR3BReport = () => {
       { key: 'paidThroughITC', label: 'Paid via ITC', type: 'currency', align: 'right', width: 170, render: (val) => val > 0 ? <span className="font-semibold text-good-text">{formatINR(val)}</span> : '—' },
       { key: 'paidInCash', label: 'Paid in Cash', type: 'currency', align: 'right', width: 170, render: (val) => val > 0 ? <span className="font-semibold text-amber-text">{formatINR(val)}</span> : '—' },
     ],
-    kpis,
   };
 
   // --- Set-off worksheet (formal — no chart) ---
   const setoffTab = {
     id: 'GSTR3B_SETOFF',
     label: 'Set-off & Cash Payable',
-    icon: <Landmark size={18} />,
     data: setoffRows,
     loading,
     totals: setoff.loaded ? {
@@ -272,14 +243,12 @@ const GSTR3BReport = () => {
       { key: 'carried', label: 'Credit Carried Forward', type: 'currency', align: 'right', width: 190,
         render: (val) => val > 0 ? <span className="font-semibold tabular-nums text-good-text">{formatINR(val)}</span> : '—' },
     ],
-    kpis,
   };
 
   // --- GSTR-1 ↔ 3B ↔ Books tie-out (formal — no chart) ---
   const tieoutTab = {
     id: 'GSTR3B_TIEOUT',
     label: 'Reconciliation (1 ↔ 3B)',
-    icon: <FileCheck size={18} />,
     data: tieoutRows,
     loading,
     totals: {
@@ -298,14 +267,12 @@ const GSTR3BReport = () => {
       { key: 'status', label: 'Status', align: 'center', width: 120,
         render: (val) => <span className={`font-semibold text-[11.5px] uppercase tracking-[0.07em] ${val === 'MATCHED' ? 'text-good-text' : 'text-bad-text'}`}>{val}</span> },
     ],
-    kpis,
   };
 
   // --- ITC utilisation ledger (formal — no chart) ---
   const itcLedgerTab = {
     id: 'GSTR3B_ITC_LEDGER',
     label: 'ITC Ledger',
-    icon: <ArrowDownToLine size={18} />,
     data: itcLedgerRows,
     loading,
     totals: {
@@ -329,70 +296,154 @@ const GSTR3BReport = () => {
       { key: 'closing',  label: 'Closing Balance', type: 'currency', align: 'right', width: 160,
         render: (val) => (val === null || val === undefined ? '—' : <span className="font-semibold tabular-nums text-ink">{formatINR(val)}</span>) },
     ],
-    kpis,
   };
+
 
   const gstin = businessProfile?.gst_no || businessProfile?.gstin || '';
   const gstLoadError = loadError(rdErr1, rdErr2, rdErr3, rdErr4);
-  // Hidden while a load has failed: an export or a banner of zeros would
-  // read as a real return.
+  const retry = () => { rdRe1(); rdRe2(); rdRe3(); rdRe4(); };
   const fp = filingPeriod(period.range);
   const nrSales = gstr3b.notRecorded?.sales || {};
-  const exportBar = gstLoadError ? null : (
-    <div className="no-print mb-3.5 flex flex-wrap justify-end gap-2">
-      <ReportButton tone="ghost" icon={Download} onClick={() => downloadGSTR3BExcel(gstr3b, { gstin, fp })}>Excel Summary</ReportButton>
-      <ReportButton tone="dark" icon={Download} onClick={() => downloadGSTR3BJSON(gstr3b, { gstin, fp })}>Portal JSON</ReportButton>
-      <ReportButton tone="ghost" icon={Share2} onClick={() => shareGSTWithCA({ kind: 'GSTR-3B', gstin, fp, totals: { taxable: gstr3b.summary.totalTurnover, cgst: gstr3b.section3_1?.[0]?.centralTax, sgst: gstr3b.section3_1?.[0]?.stateTax, igst: gstr3b.section3_1?.[0]?.integratedTax } })}>
-        Share with CA
-      </ReportButton>
-    </div>
-  );
-  const fig = (label, value, cls) => (
-    <div>
-      <small className="block font-tight text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute">{label}</small>
-      <b className={`mt-0.5 block font-tight text-[15px] font-semibold tabular-nums ${cls}`}>{value}</b>
-    </div>
-  );
+  const letterhead = letterheadFrom(businessProfile || {}, currentTenant || {});
+  const exportCtx = { title: 'GSTR-3B', letterhead };
+
+  // Period: the month stepper, the presets and From / To, as before.
+  const onPreset = (id) => period.applyPreset(id);
+  const setRange = (next) => { period.setRange(next); period.setPreset(presetFor(period.presets, next)); };
+  const onStep = (d) => { const r = stepMonth(period.range, d); if (r) setRange(r); };
+
+  // The sum at the top and each section's figure.
+  const sum = heroSum(setoff);
+  const figs = sectionFigures({ gstr3b, setoff, tieoutRows, itcLedgerRows });
+  const label = heroLabel(period.range);
+
+  // Status list: counts the screen already had (section 4 line and reminder).
+  const nrLine = reminderLines(gstr3b.inwardReminders, period.range).find((l) => l.key === 'not-recorded');
+  const nrBills = gstr3b.inwardReminders?.notRecorded?.bills || 0;
+  const status = [
+    { label: 'Period', value: periodDates(period.range) },
+    { label: 'Taxable turnover', value: formatINR(gstr3b.summary.totalTurnover), loads: true },
+    { label: 'Purchase bills with GST', value: String(gstr3b.inwardRecordedBills || 0), loads: true },
+    nrBills > 0
+      ? { label: 'Purchases with no GST recorded', value: `${nrBills} bill${nrBills === 1 ? '' : 's'}`, amber: true, loads: true,
+          action: nrLine ? { label: 'See them ›', run: () => navigate(nrLine.to, nrLine.state ? { state: nrLine.state } : undefined) } : null }
+      : { label: 'Purchases with no GST recorded', value: 'None', loads: true },
+  ];
+
+  const notes = !loading ? [gstr3b.outwardNote, gstr3b.inwardNote].filter(Boolean).join(' ') : '';
+  const s4Note = 'ITC is the GST each purchase bill saved. A bill with no GST recorded claims nothing; no rate is ever assumed.';
+  const carriedNote = setoff.loaded && setoff.leftoverTotal > 0
+    ? `Credit left after the set-off, carried to next month: ${formatINR(setoff.leftoverTotal)}.` : '';
+  const foot = 'Figures are estimates. File the official GSTR-3B on the GST portal.';
+
+  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  const records = (tab) => `${(tab.data || []).length} records`;
+  const groups = [
+    { title: 'The return', note: 'The sections you copy into the GST portal', sections: [
+      { id: '3_1', title: 'Tax on your sales', no: '3.1', tab: section3_1Tab,
+        desc: `Outward supplies, five portal rows${nrSales.bills > 0 ? ` · ${plural(nrSales.bills, 'sale')} left out, rate not recorded` : ''}`,
+        bar: `${section3_1Tab.data.length} rows · totals add rows (a) to (e)` },
+      { id: '3_2', title: 'Sales to other states', no: '3.2', tab: section3_2Tab,
+        desc: 'Inter-state supplies to unregistered buyers', bar: records(section3_2Tab) },
+      { id: '4', title: 'Credit from purchases', no: '4', tab: section4Tab,
+        desc: `Input tax credit (ITC) from ${section4Tab.boxSub.replace(/^From /, '')}`,
+        bar: `${section4Tab.boxSub} · shown in the order A, B, D, C`,
+        before: section4Tab.before, after: section4Tab.after, printNotes: [s4Note] },
+      { id: '6_1', title: 'Tax payment', no: '6.1', tab: section6_1Tab,
+        desc: 'Tax payable, paid through credit and paid in cash', bar: records(section6_1Tab),
+        after: section6_1Tab.after, printNotes: [carriedNote] },
+    ] },
+    { title: 'How it adds up', note: 'Working papers for you or your CA', sections: [
+      { id: 'ledger', title: 'Credit ledger', no: 'ITC ledger', tab: itcLedgerTab,
+        desc: 'Opening + availed − reversed − utilised = closing, per tax head', bar: records(itcLedgerTab) },
+      { id: 'setoff', title: 'Set-off and cash payable', no: 'Sec 49', tab: setoffTab,
+        desc: 'How the credit is used against each tax head', bar: records(setoffTab) },
+      { id: 'tieout', title: 'Check against GSTR-1', no: '1 ↔ 3B', tab: tieoutTab,
+        desc: 'Sales bills in GSTR-1 against 3.1 of this return', bar: records(tieoutTab) },
+    ] },
+  ];
+  const figKey = { '3_1': '3_1', '3_2': '3_2', 4: '4', '6_1': '6_1', ledger: 'ledger', setoff: 'setoff', tieout: 'tieout' };
+
+  // More than one section may be open; all start closed (board A).
+  const [openIds, setOpenIds] = useState(() => new Set());
+  const toggle = (id) => setOpenIds((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+
+  // Print: the whole return, every section open.
+  const printAll = () => printReport({
+    title: `GSTR-3B — ${stepperLabel(period.range)}`,
+    subtitle: [businessProfile?.name, gstin ? `GSTIN ${gstin}` : 'no GSTIN saved'].filter(Boolean).join(' · '),
+    letterhead,
+    html: returnPrintHtml({
+      label, sum,
+      status: status.map((r) => [r.label, r.value]),
+      notes: [notes],
+      groups,
+      foot,
+    }),
+  });
+
+  const subtitle = [businessProfile?.name, gstin ? `GSTIN ${gstin}` : 'no GSTIN saved'].filter(Boolean).join(' · ');
+
   return (
-    <div>
-      {exportBar}
-      <ReportPeriodBar {...period} />
+    <div className="pb-16">
+      <ReportTitle
+        title="GSTR-3B"
+        subtitle={subtitle}
+        className="items-end"
+        actions={<>
+          <PeriodControls presets={period.presets} preset={period.preset} range={period.range}
+            menuLabel={periodMenuLabel(period.presets, period.range)} stepLabel={stepperLabel(period.range)}
+            onPreset={onPreset} onStep={onStep}
+            onFrom={(v) => setRange({ ...period.range, from: v })} onTo={(v) => setRange({ ...period.range, to: v })} />
+          {/* Hidden while a load has failed: an export of zeros would read as a real return. */}
+          {!gstLoadError && <>
+            <span className="mx-1 hidden h-6 w-px bg-line sm:block" aria-hidden="true" />
+            <ReportButton tone="ghost" icon={Printer} className="h-[36px]" onClick={printAll}>Print</ReportButton>
+            <DownloadMenu onExcel={() => downloadGSTR3BExcel(gstr3b, { gstin, fp })} onJSON={() => downloadGSTR3BJSON(gstr3b, { gstin, fp })} />
+            <ReportButton tone="ghost" icon={Share2} className="h-[36px]" onClick={() => shareGSTWithCA({ kind: 'GSTR-3B', gstin, fp, totals: { taxable: gstr3b.summary.totalTurnover, cgst: gstr3b.section3_1?.[0]?.centralTax, sgst: gstr3b.section3_1?.[0]?.stateTax, igst: gstr3b.section3_1?.[0]?.integratedTax } })}>
+              Share with CA
+            </ReportButton>
+          </>}
+        </>}
+      />
 
-      {!gstLoadError && nrSales.bills > 0 && (
-        <Banner tone="amber" icon={AlertTriangle}>
-          GST rate not recorded on
-          {nrSales.bills > 0 && <> {nrSales.bills} sale{nrSales.bills === 1 ? '' : 's'} ({formatINR(nrSales.value)})</>}
-.
-          {' '}No tax is assumed for them: they are left out of 3.1(a). Set the GST on those bills before filing.
-          {/* Purchases with no GST: the section 4 reminder line, which opens them. */}
-        </Banner>
-      )}
-      {!gstLoadError && nrSales.savedTaxIncluded?.bills > 0 && (
-        <Banner tone="amber" icon={AlertTriangle}>
-          {nrSales.savedTaxIncluded.bills} sale{nrSales.savedTaxIncluded.bills === 1 ? '' : 's'} with no GST rate but a saved tax amount
-          {' '}({formatINR(nrSales.savedTaxIncluded.tax)} tax on {formatINR(nrSales.savedTaxIncluded.taxable)}) {nrSales.savedTaxIncluded.bills === 1 ? 'is' : 'are'} counted in 3.1(a) as saved.
-          {' '}In GSTR-1 their rate shows as "Not recorded".
-        </Banner>
-      )}
+      {gstLoadError ? (
+        <ErrorBlock title="GSTR-3B could not load" message={gstLoadError} onRetry={retry} />
+      ) : (
+        <>
+          <Hero label={label} sum={sum} status={status} loading={loading} />
 
-      {!gstLoadError && !loading && (gstr3b.outwardNote || gstr3b.inwardNote) && (
-        <p className="no-print mb-3 text-[12.5px] leading-snug text-mute">{[gstr3b.outwardNote, gstr3b.inwardNote].filter(Boolean).join(' ')}</p>
-      )}
+          {nrSales.bills > 0 && (
+            <Banner tone="amber" icon={AlertTriangle} className="mt-3 mb-0">
+              GST rate not recorded on {nrSales.bills} sale{nrSales.bills === 1 ? '' : 's'} ({formatINR(nrSales.value)}).
+              {' '}No tax is assumed for them: they are left out of 3.1(a). Set the GST on those bills before filing.
+            </Banner>
+          )}
+          {nrSales.savedTaxIncluded?.bills > 0 && (
+            <Banner tone="amber" icon={AlertTriangle} className="mt-3 mb-0">
+              {nrSales.savedTaxIncluded.bills} sale{nrSales.savedTaxIncluded.bills === 1 ? '' : 's'} with no GST rate but a saved tax amount
+              {' '}({formatINR(nrSales.savedTaxIncluded.tax)} tax on {formatINR(nrSales.savedTaxIncluded.taxable)}) {nrSales.savedTaxIncluded.bills === 1 ? 'is' : 'are'} counted in 3.1(a) as saved.
+              {' '}In GSTR-1 their rate shows as "Not recorded".
+            </Banner>
+          )}
+          {notes && <p className="mx-0.5 mt-3 max-w-[110ch] text-[12.5px] leading-[1.45] text-mute">{notes}</p>}
 
-      {/* Compliance summary banner (reports-21) */}
-      {!gstLoadError && (
-        <div className="no-print mb-4 flex items-center gap-3 rounded-[14px] border border-[#CDEBD8] bg-good-soft px-3.5 py-3">
-          <span className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[10px] bg-surface text-ink-2" aria-hidden="true"><CheckCircle2 size={17} /></span>
-          <div className="grid flex-1 grid-cols-2 gap-4 md:grid-cols-4">
-            {fig('Taxable Turnover', formatINR(gstr3b.summary.totalTurnover), 'text-ink')}
-            {fig('Gross Tax', formatINR(gstr3b.summary.grossTax), 'text-bad-text')}
-            {fig('ITC Available', formatINR(gstr3b.summary.totalITC), 'text-good-text')}
-            {fig('Net Payable', netShown(gstr3b.summary.netTaxDue), 'text-amber-text')}
-          </div>
-        </div>
-      )}
+          {groups.map((g, gi) => (
+            <SectionGroup key={g.title} title={g.title} note={g.note} i={gi + 1}>
+              {g.sections.map((sec) => (
+                <SectionRow key={sec.id} id={sec.id} title={sec.title} no={sec.no} desc={sec.desc}
+                  fig={figs[figKey[sec.id]]} open={openIds.has(sec.id)} onToggle={() => toggle(sec.id)}
+                  loading={loading} tab={sec.tab} bar={sec.bar} before={sec.before} after={sec.after}
+                  exportCtx={exportCtx} />
+              ))}
+            </SectionGroup>
+          ))}
 
-      <PremiumReportView error={gstLoadError} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); rdRe4(); }} title="GSTR-3B" tabs={[section3_1Tab, section3_2Tab, section4Tab, itcLedgerTab, setoffTab, section6_1Tab, tieoutTab]} />
+          <p className="m-rise mt-[22px] flex items-center gap-2.5 rounded-xl bg-[#FFF6DD] px-3.5 py-3 text-[13px] text-[#8A5A00]" style={{ '--i': 3 }}>
+            <Info size={17} strokeWidth={2} className="shrink-0" aria-hidden="true" />{foot}
+          </p>
+        </>
+      )}
     </div>
   );
 };
