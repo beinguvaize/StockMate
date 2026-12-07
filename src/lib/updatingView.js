@@ -1,4 +1,6 @@
-/** Words and times for components/UpdatingState.jsx (pure, tested). */
+/** Words and times for components/UpdatingState.jsx and WebSyncControl.jsx (pure, tested). */
+import { syncedAgo } from './offline/syncLabels.js';
+import { formatShortDateTime } from './utils.js';
 
 /** "10:12 am" in the shop's way of writing it. */
 export function savedTime(ms) {
@@ -43,3 +45,44 @@ export function pillView(status) {
 /** Class for a figure that comes from the saved copy: greyed. */
 export const savedFigureClass = (f) => (f?.savedCopy ? '!text-body' : '');
 
+
+/**
+ * Pure: the web top bar's one control in a browser (approved websync boards
+ * 02-04): which word, which colour, and what the menu says.
+ *
+ * Order when two are true: Offline, then Not up to date, then Updating, then
+ * Up to date. "Up to date" carries a short phrase for about 3 s after a
+ * check found new rows ("2 new sales") or a needs-internet figure filled in
+ * again ("cash balance updated"), then goes back to the quiet look.
+ *
+ *   tone  off    grey   no internet
+ *         stale  amber  the check failed; `error` is the server's reason
+ *         upd    grey   a saved copy is being confirmed, or Refresh now runs
+ *         news   green  up to date, with the phrase
+ *         calm   green dot, no fill until hover / focus / open
+ *
+ * `status` is useReadStatus() (lib/tableStore status), `refill` is
+ * useRefillNote(), `busy` is a Refresh now in flight, `failure` the reason a
+ * Refresh now failed with (it may come from a page's own figures, which the
+ * store does not hold).
+ */
+export function webSyncView({ online = true, status = null, refill = null, busy = false, failure = null } = {}) {
+  const at = savedTime(status?.savedAt);
+  const small = at ? `saved ${at}` : '';
+  if (!online) return { tone: 'off', word: 'Offline', label: 'Offline', small: '', error: null };
+  if (!busy && (failure || status?.state === 'stale')) {
+    return { tone: 'stale', word: 'Not up to date', label: 'Not up to date', small, error: failure || status?.error || null };
+  }
+  if (busy || status?.state === 'updating') return { tone: 'upd', word: 'Updating', label: 'Updating', small, error: null };
+  const phrase = refill?.text || changePhrase(status?.change);
+  return phrase
+    ? { tone: 'news', word: 'Up to date', label: `Up to date · ${phrase}`, small: '', error: null }
+    : { tone: 'calm', word: 'Up to date', label: 'Up to date', small: '', error: null };
+}
+
+/** The web menu's "Last updated": "10:42 am · 2 min ago"; past a day, the date and time. */
+export function lastUpdatedWords(ms, now = Date.now()) {
+  if (ms == null) return '';
+  const ago = syncedAgo(ms, now);
+  return ago ? `${savedTime(ms)} · ${ago}` : formatShortDateTime(new Date(ms).toISOString());
+}
