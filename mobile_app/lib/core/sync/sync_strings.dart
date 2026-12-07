@@ -107,6 +107,52 @@ class SyncStrings {
   static const notSentReason =
       'Some bills could not be sent. Check the internet and try again.';
 
+  // One sync control: Dashboard line, tab pill (phsync-01 … phsync-03)
+  static const synced = 'Synced';
+  static const syncing = 'Syncing';
+  static const offline = 'Offline';
+  static const savedFigures = 'Showing saved figures';
+  static const openSync = 'Opens sync';
+  static String offlineWaiting(int n) => 'Offline · $n waiting';
+  static String waitingToSend(int n) => '$n waiting to send';
+  static String toSend(int n) => '$n to send';
+  static String billsNotSent(int n) => n == 1 ? '1 bill not sent' : '$n bills not sent';
+  static String changesNotSent(int n) => n == 1 ? '1 change not sent' : '$n changes not sent';
+
+  // The sync sheet (phsync-04 … phsync-06)
+  static const online = 'Online';
+  static const lastUpdated = 'Last updated';
+  static const notYet = 'Not yet';
+  static const waitingRow = 'Waiting to send';
+  static String billsCount(int n) => n == 1 ? '1 bill' : '$n bills';
+  static const pullDownNote = 'Pull down on any screen to get the latest at once.';
+  static const offlineNote =
+      'No internet. Bills still save on this phone and go when the internet is back.';
+  static const syncNow = 'Sync now';
+  static const needsInternet = '(needs internet)';
+  static const syncDiagnostics = 'Sync diagnostics';
+  static const openSalesOnPhone = 'Open Sales on this phone';
+  static const refusedTitle = 'The server refused them.';
+  static const refusedBody =
+      'They stay on this phone and will not send by themselves. Open Sales on '
+      'this phone to see why, then retry or discard each one.';
+  static String heldTitle(int? minutes, {required bool offline}) => offline
+      ? 'No internet.'
+      : minutes == null
+          ? 'Waiting for Send now.'
+          : minutes < 1
+              ? 'Sends in under a minute.'
+              : 'Sends in $minutes min.';
+  static const heldNoPrint = 'A waiting bill cannot be printed or shared until it is sent.';
+  static const lockedNote = 'Set by the owner. Ask the owner to change these.';
+  static const setByOwnerLocked = 'set by the owner, locked';
+  static const refreshFailed =
+      'Could not bring in the latest from the server. The screens keep what they showed.';
+  static const allSent = 'Everything on this phone has reached the server.';
+  static String stillWaiting(int n) => n == 1
+      ? '1 change is still waiting on this phone.'
+      : '$n changes are still waiting on this phone.';
+
   // Bill detail, waiting
   static const notSentYet = 'Not sent yet';
   static const savedOnPhone = 'Saved on this phone';
