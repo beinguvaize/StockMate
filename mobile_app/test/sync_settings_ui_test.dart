@@ -17,6 +17,7 @@ import 'package:mobile_app/core/database/sync_service.dart';
 import 'package:mobile_app/core/database/sync_status_pill.dart'
     show connectivityProvider, pendingSyncCountProvider;
 import 'package:mobile_app/core/sync/bill_sender.dart';
+import 'package:mobile_app/core/sync/sync_control.dart' show refusedBillCountProvider;
 import 'package:mobile_app/core/sync/shop_sync_settings.dart';
 import 'package:mobile_app/core/sync/sync_strings.dart';
 import 'package:mobile_app/core/sync/sync_ui.dart';
@@ -126,6 +127,7 @@ void main() {
         connectivityProvider.overrideWith((ref) =>
             Stream.value(offline ? ConnectivityResult.none : ConnectivityResult.wifi)),
         pendingSyncCountProvider.overrideWith((ref) => Stream.value(pending)),
+        refusedBillCountProvider.overrideWith((ref) => Stream.value(0)),
         minuteTickProvider.overrideWith((ref) => Stream.value(t0)),
         lastRefreshProvider.overrideWith((ref) => Stream.value(lastRefresh)),
         waitingBillIdsProvider.overrideWith((ref) => Stream.value(waitingIds)),
@@ -264,19 +266,17 @@ void main() {
     });
   });
 
-  group('Home line (sync-04, sync-10)', () {
+  group('Home line (sync-04, sync-10; one control since phsync-01)', () {
     Widget header({VoidCallback? onRefresh}) =>
         DashHeader(onMenu: () {}, onBell: () {}, onRefresh: onRefresh);
 
     String line(WidgetTester t) => t.widget<Text>(find.byKey(const Key('dash-sync-line'))).data!;
 
-    testUi('timed mode: Owner · Updated 6 min ago · Refresh', (tester) async {
-      var refreshed = 0;
-      await pump(tester, header(onRefresh: () => refreshed++),
+    testUi('timed mode: Owner · Updated 6 min ago (Refresh is in the sheet)', (tester) async {
+      await pump(tester, header(onRefresh: () {}),
           base(owner, lastRefresh: t0.subtract(const Duration(minutes: 6))));
-      expect(line(tester), 'Owner · Updated 6 min ago · ');
-      await tester.tap(find.byKey(const Key('dash-sync-action-Refresh')));
-      expect(refreshed, 1);
+      expect(line(tester), 'Owner · Updated 6 min ago');
+      expect(find.byKey(const Key('dash-sync-action-Refresh')), findsNothing);
     });
 
     testUi('manual: the line stays Owner · Synced', (tester) async {
@@ -287,23 +287,21 @@ void main() {
       expect(line(tester), 'Owner · Synced');
     });
 
-    testUi('bills waiting: N bills waiting · sends in M min · Send now', (tester) async {
+    testUi('bills waiting: N bills waiting · sends in M min (Send now is in the sheet)',
+        (tester) async {
       sender
         ..count = 7
         ..next = t0.add(const Duration(minutes: 4));
       await pump(tester, header(), base(owner, pending: 7, lastRefresh: t0));
-      expect(line(tester), '7 bills waiting · sends in 4 min · ');
+      expect(line(tester), '7 bills waiting · sends in 4 min');
       expect(find.textContaining('Synced'), findsNothing);
-      await tester.tap(find.byKey(const Key('dash-sync-action-Send now')));
-      await tester.pump();
-      expect(sender.sends, 1);
+      expect(find.byKey(const Key('dash-sync-action-Send now')), findsNothing);
     });
 
     testUi('bills waiting, offline: N bills waiting · no internet', (tester) async {
       sender.count = 7;
       await pump(tester, header(), base(owner, offline: true, pending: 7));
       expect(line(tester), '7 bills waiting · no internet');
-      expect(find.byKey(const Key('dash-sync-action-Send now')), findsNothing);
     });
   });
 
