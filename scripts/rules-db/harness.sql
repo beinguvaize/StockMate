@@ -109,3 +109,15 @@ BEGIN
   IF NOT FOUND THEN RAISE EXCEPTION 'harness.update_row: no % row %', p_table, p_id; END IF;
 END
 $u$;
+
+-- Production's snapshot schema (20260722_snapshot_convention), for migrations
+-- that save rows or bodies before changing them (20270167).
+CREATE SCHEMA IF NOT EXISTS snap;
+CREATE TABLE IF NOT EXISTS snap.registry (
+  table_name  text PRIMARY KEY,
+  reason      text NOT NULL,
+  row_count   bigint,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  created_by  text NOT NULL DEFAULT current_user,
+  expires_at  timestamptz
+);

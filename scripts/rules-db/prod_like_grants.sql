@@ -31,3 +31,14 @@ REVOKE ALL ON FUNCTION public.process_sales_return(text,uuid,text,text,text,text
 REVOKE ALL ON FUNCTION public.reverse_sales_return(text,uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.process_sales_return(text,uuid,text,text,text,text,jsonb,numeric,text,date) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.reverse_sales_return(text,uuid) TO authenticated, service_role;
+
+-- get_pl_ranged on production (read 2026-12-07): postgres, authenticated and
+-- service_role only; no PUBLIC, no anon. 20270167's closing check asks.
+REVOKE ALL ON FUNCTION public.get_pl_ranged(uuid, date, date) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.get_pl_ranged(uuid, date, date) TO authenticated, service_role;
+-- gl_post_sales and gl_post_sales_returns (trigger functions) on production
+-- (read 2026-12-07): postgres and service_role only.
+REVOKE ALL ON FUNCTION public.gl_post_sales() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.gl_post_sales_returns() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.gl_post_sales() TO service_role;
+GRANT EXECUTE ON FUNCTION public.gl_post_sales_returns() TO service_role;

@@ -1,5 +1,5 @@
--- Production's text of void_sale, unvoid_sale, process_sales_return and
--- reverse_sales_return, read with pg_get_functiondef on 2026-12-06 (after
+-- Production's text of void_sale, unvoid_sale, process_sales_return,
+-- reverse_sales_return (and get_pl_ranged, below), read with pg_get_functiondef on 2026-12-06 (after
 -- 20270113-20270117 and the in-place shop-check rewrites of 20270141 /
 -- 20270146, which have no literal body in the repo). run.sh loads this in
 -- both modes after applied-migrations.txt, so the harness holds what
@@ -494,6 +494,82 @@ BEGIN
 END;
 $function$;
 
+-- get_pl_ranged: production's text on 2026-12-07 (its access check was
+-- rewritten in place after the reference was captured). For 20270167.
+CREATE OR REPLACE FUNCTION public.get_pl_ranged(p_tenant_id uuid, p_from date, p_to date)
+ RETURNS TABLE(revenue_net numeric, output_gst numeric, cogs numeric, returns_total numeric, expenses numeric, gross_profit numeric, net_profit numeric)
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+AS $function$
+DECLARE v_tax_mode text;
+BEGIN
+  IF NOT COALESCE(p_tenant_id = public.current_tenant_id(), false) AND NOT public.is_global_admin() THEN
+    RAISE EXCEPTION 'Access denied';
+  END IF;
+  SELECT COALESCE(tax_mode,'EXCLUSIVE') INTO v_tax_mode
+    FROM public.business_profile WHERE tenant_id = p_tenant_id;
+
+  RETURN QUERY
+  WITH sale_gst AS (
+    -- The GST rule is NOT restated here any more; it is called. The join to
+    -- sale_items and the GROUP BY went with it.
+    SELECT sr.id, sr.gross, sr.ic,
+           public.sale_gst_amount(sr.id, v_tax_mode, sr.gross) AS ig
+    FROM (
+      SELECT s.id, s."totalAmount" AS gross, COALESCE(s."totalCogs",0) AS ic
+      FROM public.sales s
+      WHERE s.tenant_id = p_tenant_id AND s.deleted_at IS NULL
+        AND s.voided_at IS NULL
+        -- Identical to gl_post_sales's exclusion set. Keep them the same.
+        AND upper(COALESCE(s.status,''))          NOT IN ('VOIDED','VOID','CANCELLED','FAILED','REFUNDED')
+        AND upper(COALESCE(s."paymentStatus",'')) NOT IN ('VOIDED','VOID','CANCELLED','FAILED','REFUNDED')
+        AND s.date::date BETWEEN p_from AND p_to
+    ) sr
+  ),
+  agg AS (
+    SELECT COALESCE(SUM(gross),0) AS rev_gross,
+           COALESCE(SUM(ig),0)    AS tgst,
+           -- In full. Was ic * (gross - ig) / gross.
+           COALESCE(SUM(ic),0)    AS tcogs
+    FROM sale_gst
+  ),
+  ret AS (
+    SELECT COALESCE(SUM(rg.gross),0) AS tret_gross,
+           COALESCE(SUM(rg.rgst),0)  AS tret_gst,
+           -- In full. Was rcogs * (gross - rgst) / gross.
+           COALESCE(SUM(rg.rcogs),0) AS tret_cogs
+    FROM (
+      SELECT r.id, r.total_amount AS gross,
+        public.sales_return_gst_amount(r.id, p_tenant_id, v_tax_mode, r.total_amount) AS rgst,
+        (SELECT COALESCE(SUM(si.quantity * COALESCE(si.cost_price,0)), 0)
+           FROM public.sales_return_items si
+          WHERE si.return_id = r.id AND si.deleted_at IS NULL) AS rcogs
+      FROM public.sales_returns r
+      -- The ledger drops a deleted return's journal; the P&L must drop the
+      -- return. Same rows excluded on both surfaces.
+      WHERE r.tenant_id = p_tenant_id AND r.deleted_at IS NULL
+        AND r.date::date BETWEEN p_from AND p_to
+    ) rg
+  ),
+  exp AS (
+    SELECT COALESCE(SUM(amount),0) AS texp
+    FROM public.expenses
+    WHERE tenant_id = p_tenant_id AND deleted_at IS NULL
+      AND COALESCE(exclude_from_pl, false) = false
+      AND date::date BETWEEN p_from AND p_to
+  )
+  SELECT
+    ROUND(a.rev_gross - a.tgst - (r.tret_gross - r.tret_gst), 2),
+    ROUND(a.tgst - r.tret_gst, 2),
+    ROUND(a.tcogs - r.tret_cogs, 2),
+    ROUND(r.tret_gross, 2),
+    ROUND(e.texp, 2),
+    ROUND((a.rev_gross - a.tgst - (r.tret_gross - r.tret_gst)) - (a.tcogs - r.tret_cogs), 2),
+    ROUND((a.rev_gross - a.tgst - (r.tret_gross - r.tret_gst)) - (a.tcogs - r.tret_cogs) - e.texp, 2)
+  FROM agg a, ret r, exp e;
+END;
+$function$;
+
 -- Fails the load unless each body hashes to production's.
 DO $p$
 DECLARE r record;
@@ -502,7 +578,8 @@ BEGIN
       ('void_sale',            'public.void_sale(text,text,uuid)',                                                  '122cd14ae4d8e8d98e9cacf1d807650e'),
       ('unvoid_sale',          'public.unvoid_sale(text,numeric,uuid)',                                             'd127eab83a74497209cea9b456aa06f1'),
       ('process_sales_return', 'public.process_sales_return(text,uuid,text,text,text,text,jsonb,numeric,text,date)', '2fa8dd4f4dbaadcd9ea70f09e54bf5a7'),
-      ('reverse_sales_return', 'public.reverse_sales_return(text,uuid)',                                            '15db9dbb407c99414ed6b640d3470d76')) v(n, sig, m) LOOP
+      ('reverse_sales_return', 'public.reverse_sales_return(text,uuid)',                                            '15db9dbb407c99414ed6b640d3470d76'),
+      ('get_pl_ranged',        'public.get_pl_ranged(uuid,date,date)',                                              'e9d0b5611e9b9b0f2d1f3ba18700b1b5')) v(n, sig, m) LOOP
     IF md5(pg_get_functiondef(r.sig::regprocedure)) IS DISTINCT FROM r.m THEN
       RAISE EXCEPTION 'prod_today.sql: % does not hash to production (%), got %', r.n, r.m, md5(pg_get_functiondef(r.sig::regprocedure));
     END IF;
