@@ -1088,6 +1088,9 @@ class BlStepFrame extends StatelessWidget {
   final VoidCallback? onNext;
   final VoidCallback onBack;
   final bool loading;
+
+  /// Shown above the button, outside the scroll (a running total).
+  final Widget? footer;
   const BlStepFrame({
     super.key,
     required this.title,
@@ -1099,6 +1102,7 @@ class BlStepFrame extends StatelessWidget {
     required this.onNext,
     required this.onBack,
     this.loading = false,
+    this.footer,
   });
 
   @override
@@ -1168,6 +1172,7 @@ class BlStepFrame extends StatelessWidget {
                   ),
                 ),
               ),
+              ?footer,
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
                 child:

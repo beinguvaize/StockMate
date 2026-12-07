@@ -139,7 +139,10 @@ void main() {
       expect(find.text(Money.inr(180)), findsOneWidget); // From GST-registered suppliers
       expect(find.text('− ${Money.inr(180)}'), findsOneWidget);
       expect(find.text(Money.inr(50)), findsOneWidget); // Not claimable
-      expect(find.textContaining('saved no GST'), findsOneWidget);
+      // No GST recorded is said once, as its own line, not again in the note.
+      expect(find.textContaining('have no GST recorded'), findsOneWidget);
+      expect(find.textContaining('saved no GST'), findsNothing);
+      expect(find.textContaining('take ${Money.inr(18)} off the ITC'), findsOneWidget);
       expect(find.textContaining('18%'), findsNothing);
     });
 
