@@ -23,6 +23,13 @@ import 'package:mobile_app/features/dashboard/presentation/providers/telemetry_p
 import 'package:mobile_app/core/utils/price_check.dart';
 import 'package:mobile_app/core/widgets/price_check_dialog.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider, databaseProvider;
+import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart'
+    show tenantProfileProvider;
+import 'package:mobile_app/features/purchases/data/bill_read.dart';
+import 'package:mobile_app/features/purchases/data/purchase_gst.dart';
+import 'package:mobile_app/features/purchases/data/purchase_bill.dart';
+import 'package:mobile_app/features/purchases/presentation/bill_read_check_screen.dart';
+import 'package:mobile_app/features/purchases/presentation/purchase_gst_widgets.dart';
 
 // ─── Model ────────────────────────────────────────────────────────────────────
 
@@ -40,6 +47,11 @@ class Purchase {
   final double quantity;
   final String? linkedProductId;
   final double paidAmount;
+  final String? billId;
+  final String? billNo;
+
+  /// The line carries a GST rate or split (see rowHasGst).
+  final bool hasGst;
 
   const Purchase({
     required this.id,
@@ -52,6 +64,9 @@ class Purchase {
     this.quantity = 0,
     this.linkedProductId,
     this.paidAmount = 0,
+    this.billId,
+    this.billNo,
+    this.hasGst = false,
   });
 
   factory Purchase.fromMap(Map<String, dynamic> m) => Purchase(
@@ -65,7 +80,24 @@ class Purchase {
         quantity: (m['quantity'] as num? ?? 0).toDouble(),
         linkedProductId: m['linked_product_id'] as String?,
         paidAmount: (m['paid_amount'] as num? ?? 0).toDouble(),
+        billId: m['bill_id'] as String?,
+        billNo: m['bill_no'] as String?,
+        hasGst: rowHasGst(m),
       );
+
+  /// The bill this line belongs to: its bill_id, or itself for an old row.
+  String get billKey => billId ?? id;
+
+  Map<String, dynamic> toRow() => {
+        'id': id,
+        'bill_id': billId,
+        'bill_no': billNo,
+        'supplier_name': supplierName,
+        'date': date,
+        'total_amount': totalAmount,
+        'status': status,
+        'has_gst': hasGst,
+      };
 
   String get poNumber => 'PO-${id.substring(0, 8).toUpperCase()}';
 
@@ -85,7 +117,8 @@ final purchasesProvider =
     FutureProvider.family<List<Purchase>, String>((ref, tenantId) async {
   final data = await supabase
       .from('purchases')
-      .select('id, supplier_name, total_amount, paid_amount, date, payment_type, status, quantity, linked_product_id')
+      .select('id, supplier_name, total_amount, paid_amount, date, payment_type, status, quantity, linked_product_id, '
+          'bill_id, bill_no, tax_rate, cgst_amount, sgst_amount, igst_amount')
       .eq('tenant_id', tenantId)
       .isFilter('deleted_at', null)
       .order('date', ascending: false);
@@ -98,7 +131,10 @@ final purchasesProvider =
 // ─── Screen ───────────────────────────────────────────────────────────────────
 
 class PurchasesScreen extends ConsumerStatefulWidget {
-  const PurchasesScreen({super.key});
+  /// Board 12: open on the bills of this month that have no GST recorded
+  /// (from the GSTR-3B reminder). null: the usual list.
+  final DateTime? noGstMonth;
+  const PurchasesScreen({super.key, this.noGstMonth});
 
   @override
   ConsumerState<PurchasesScreen> createState() => _PurchasesScreenState();
@@ -108,6 +144,8 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
   // Web purchases has no status field — filter by payment_type instead (CASH / CREDIT)
   // For now show all orders; status-based filtering removed (web never writes status column)
   int _filterIndex = 0; // 0=All, 1=Cash, 2=Credit
+  late DateTime? _noGstMonth = widget.noGstMonth;
+  bool _noGstAll = false;
 
   static String _compact(double v) {
     final whole = v.round();
@@ -208,11 +246,12 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
                   if (!planMeetsRequirement('purchases', ctx.plan)) {
                     return const _UpgradeBanner(feature: 'Purchases');
                   }
+                  if (_noGstMonth != null) return _noGstList(ctx.tenantId);
                   return _list(ctx.tenantId);
                 },
               ),
             ),
-            if (allowed)
+            if (allowed && _noGstMonth == null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
                 child: BlButton(
@@ -225,6 +264,150 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
           ],
         ),
       ),
+    );
+  }
+
+  void _openLine(String tenantId, Purchase p) => Navigator.push(
+        context,
+        MaterialPageRoute(builder: (_) => PurchaseDetailScreen(purchase: p)),
+      ).then((_) {
+        ref.invalidate(purchasesProvider(tenantId));
+        ref.invalidate(supplierOutstandingProvider);
+      });
+
+  /// Board 12: bills this month with no GST recorded.
+  Widget _noGstList(String tenantId) {
+    final month = _noGstMonth!;
+    final async = ref.watch(purchasesProvider(tenantId));
+    return async.when(
+      loading: () => const Center(
+          child: CircularProgressIndicator(color: Bl.amber, strokeWidth: 2)),
+      error: (e, _) => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text('Could not load purchases. Check your internet and try again.',
+              textAlign: TextAlign.center,
+              style: Bl.inter(13.5, c: Bl.redDeep, h: 1.5)),
+        ),
+      ),
+      data: (all) {
+        final bills = billsWithoutGst([for (final p in all) p.toRow()],
+            year: month.year, month: month.month);
+        final byId = {for (final p in all) p.id: p};
+        final sum = bills.fold<double>(0, (s, b) => s + b.total);
+        final shown = _noGstAll ? bills : bills.take(6).toList();
+        const months = ['January','February','March','April','May','June','July',
+          'August','September','October','November','December'];
+        return ListView(
+          padding: const EdgeInsets.only(bottom: 16),
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 4, 18, 0),
+              child: Row(children: [
+                Container(
+                  height: 34,
+                  padding: const EdgeInsets.fromLTRB(13, 0, 8, 0),
+                  decoration: BoxDecoration(
+                      color: Bl.ink, borderRadius: BorderRadius.circular(999)),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Text('No GST recorded · ${months[month.month - 1]}',
+                        style: Bl.tight(13, w: FontWeight.w600, ls: 0, c: Bl.white)),
+                    const SizedBox(width: 6),
+                    Semantics(
+                      button: true,
+                      label: 'Clear filter',
+                      excludeSemantics: true,
+                      child: BlTap(
+                        onTap: () => setState(() => _noGstMonth = null),
+                        child: Container(
+                          width: 20,
+                          height: 20,
+                          alignment: Alignment.center,
+                          decoration: const BoxDecoration(
+                              color: Color(0x2EFFFFFF), shape: BoxShape.circle),
+                          child: const BlIcon(BlIcons.close,
+                              size: 11, color: Bl.white, stroke: 2.6),
+                        ),
+                      ),
+                    ),
+                  ]),
+                ),
+                const GstNewTag(),
+              ]),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 16, 18, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('${bills.length} bill${bills.length == 1 ? '' : 's'}, no credit counted',
+                      style: Bl.inter(13, w: FontWeight.w500, c: Bl.body)),
+                  const SizedBox(height: 4),
+                  Text(_compact(sum),
+                      style: Bl.tight(30, w: FontWeight.w700, ls: -0.04, h: 1.05)),
+                  const SizedBox(height: 6),
+                  Text(
+                      'Open a bill and add the GST % from the paper bill. It leaves this list once every line has a rate.',
+                      style: Bl.inter(12.5, c: kGstMute, h: 1.4)),
+                ],
+              ),
+            ),
+            if (bills.isEmpty)
+              const BlEmpty(icon: BlIcons.cart, title: 'Every bill this month has GST recorded'),
+            for (final b in shown)
+              BlTap(
+                onTap: byId[b.firstLineId] == null
+                    ? null
+                    : () => _openLine(tenantId, byId[b.firstLineId]!),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
+                  decoration: const BoxDecoration(
+                      border: Border(bottom: BorderSide(color: Bl.sep))),
+                  child: Row(children: [
+                    BlTintAvatar(b.supplierName ?? '?'),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(b.supplierName ?? 'Unknown Supplier',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Bl.tight(14.5, w: FontWeight.w600)),
+                          const SizedBox(height: 1),
+                          Text('${b.billNo ?? 'No bill no'} · ${_fmtShort(b.date)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Bl.inter(12, c: kGstMute)),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                      Text(_compact(b.total), style: Bl.tight(14.5, w: FontWeight.w600)),
+                      if (PurchaseGstPayload.on && canEditPurchases(ref))
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text('Add GST',
+                              style: Bl.tight(11.5, w: FontWeight.w600, ls: 0, c: kGstAmberText)),
+                        ),
+                    ]),
+                  ]),
+                ),
+              ),
+            if (!_noGstAll && bills.length > shown.length)
+              BlTap(
+                onTap: () => setState(() => _noGstAll = true),
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 14),
+                  child: Text('Show ${bills.length - shown.length} more',
+                      textAlign: TextAlign.center,
+                      style: Bl.tight(13.5, w: FontWeight.w600, ls: 0, c: Bl.ink3)),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 
@@ -450,6 +633,9 @@ class _PurchaseLine {
   DateTime? expiryDate; // optional — creates a dated batch for expiry tracking
   String? scannedName; // item name read off a scanned bill (hint for picking)
   double? scannedTaxRate; // GST % from the bill (used by create-from-scan)
+  // GST % for this line as printed on the bill; null = not recorded.
+  double? rate;
+  bool rateFromProduct = false;
   List<Map<String, dynamic>> suggestions = []; // fuzzy candidates for chips
   final qtyCtrl       = TextEditingController();
   final unitPriceCtrl = TextEditingController();
@@ -515,6 +701,13 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
 
   bool _saving = false;
   bool _scanning = false;
+
+  // GST on the bill (boards pgst-01..09). Shown only to a shop on regular
+  // GST, and only once the owner has decided what the line total carries
+  // (PurchaseGstPayload.decision); until then the form is as before.
+  PurchaseGstShop _shop = const PurchaseGstShop();
+  bool _pricesIncludeGst = false;
+  bool get _gstOn => PurchaseGstPayload.on && _shop.asksGst;
 
   @override
   void initState() {
@@ -626,20 +819,31 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
         'mime_type': mime,
       });
       final data = (res.data?['data'] as Map?)?.cast<String, dynamic>();
-      final reconcile = (res.data?['reconcile'] as Map?)?.cast<String, dynamic>();
       if (data == null) throw 'No data returned';
-      _applyExtracted(data);
-
-      if (mounted) {
-        final ok = reconcile?['taxable_ok'] == true && reconcile?['total_ok'] == true;
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(ok
-              ? 'Bill read — review the prefilled details below.'
-              : 'Bill read, but totals didn\'t reconcile — double-check amounts.'),
-          backgroundColor: ok ? AppColors.secondary : AppColors.warning,
-          behavior: SnackBarBehavior.floating,
-        ));
+      final bill = ReadBill.fromJson(data);
+      final (supId, byGstin) = _findSupplier(bill);
+      String? supName;
+      for (final sup in _suppliers) {
+        if (sup['id'] == supId) supName = sup['name'] as String?;
       }
+      if (!mounted) return;
+      setState(() => _scanning = false);
+      // Board 07/08: what was read, against the totals printed on the bill.
+      // Nothing is put on the form until the person says it looks right.
+      final rates = await Navigator.push<List<double?>>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => BillReadCheckScreen(
+            bill: bill,
+            shop: _shop,
+            supplierName: supName,
+            matchedByGstin: byGstin,
+            photo: bytes,
+          ),
+        ),
+      );
+      if (rates == null || !mounted) return;
+      _applyRead(bill, rates, supId);
     } catch (e) {
       // Log the real reason; show a sentence the person can act on.
       debugPrint('[scanBill] failed: $e');
@@ -706,7 +910,16 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
 
   // Link a line to a product + learn the alias for future scans.
   Future<void> _selectProductForLine(_PurchaseLine line, String? productId) async {
-    setState(() => line.productId = productId);
+    setState(() {
+      line.productId = productId;
+      // Fill the rate from the product, unless the bill already gave one.
+      if (line.scannedTaxRate == null && (line.rate == null || line.rateFromProduct)) {
+        final p = _products.firstWhere((x) => x['id'] == productId,
+            orElse: () => <String, dynamic>{});
+        line.rate = productRate(p);
+        line.rateFromProduct = line.rate != null;
+      }
+    });
     final name = line.scannedName;
     if (productId == null || name == null || name.isEmpty) return;
     final key = _normTxt(name).replaceAll(' ', '');
@@ -760,69 +973,87 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
     }
   }
 
-  // Map extracted JSON onto the form. Supplier: GSTIN first (exact), then
-  // fuzzy name. Products: learned alias -> fuzzy auto-match -> top-3 chips.
-  void _applyExtracted(Map<String, dynamic> d) {
-    // Supplier by GSTIN (unique + printed on every GST bill).
-    final gstin = (d['gstin'] as String?)?.trim().toUpperCase();
-    if (gstin != null && gstin.length == 15) {
-      final m = _suppliers.firstWhere(
-        (s) => ((s['gstin'] ?? '') as String).toUpperCase() == gstin,
-        orElse: () => <String, dynamic>{},
-      );
-      if (m.isNotEmpty) _supplierId = m['id'] as String?;
+  /// The supplier on a read bill: GSTIN first (exact, printed on every GST
+  /// bill), then a confident fuzzy name. Returns the id and whether the GSTIN
+  /// matched.
+  (String?, bool) _findSupplier(ReadBill bill) {
+    final gstin = bill.gstin;
+    if (gstin != null) {
+      for (final s in _suppliers) {
+        if (cleanGstin(s['gstin'] as String?) == gstin) return (s['id'] as String?, true);
+      }
     }
-    // Fallback: fuzzy supplier name. On a hit, learn the bill GSTIN onto the
-    // supplier record so the next scan matches exactly.
-    if (_supplierId == null) {
-      final supName = (d['supplier_name'] as String?)?.trim();
-      if (supName != null && supName.isNotEmpty && _suppliers.isNotEmpty) {
-        final scored = _suppliers
-            .map((s) => MapEntry(s, _fuzzy(supName, (s['name'] ?? '').toString())))
-            .toList()
-          ..sort((a, b) => b.value.compareTo(a.value));
-        if (scored.isNotEmpty && scored.first.value >= 0.5) {
-          final sup = scored.first.key;
-          _supplierId = sup['id'] as String?;
-          final existing = (sup['gstin'] ?? '').toString();
-          if (gstin != null && gstin.length == 15 && existing.isEmpty) {
-            sup['gstin'] = gstin;
-            supabase.from('suppliers').update({'gstin': gstin})
-                .eq('id', sup['id']).eq('tenant_id', widget.tenantId)
-                .then((_) {}, onError: (_) {});
-          }
-        }
+    final supName = bill.supplierName;
+    if (supName != null && _suppliers.isNotEmpty) {
+      final scored = _suppliers
+          .map((s) => MapEntry(s, _fuzzy(supName, (s['name'] ?? '').toString())))
+          .toList()
+        ..sort((a, b) => b.value.compareTo(a.value));
+      if (scored.first.value >= 0.5) return (scored.first.key['id'] as String?, false);
+    }
+    return (_supplierId, false);
+  }
+
+  // Put a checked bill on the form. Products: learned alias -> fuzzy
+  // auto-match -> top-3 chips. [rates] are the GST rates per line as read
+  // and corrected on the check screen.
+  void _applyRead(ReadBill bill, List<double?> rates, String? supplierId) {
+    _supplierId = supplierId ?? _supplierId;
+    // On a fuzzy name hit, learn the bill's GSTIN onto a supplier that has
+    // none, so the next scan matches exactly.
+    final gstin = bill.gstin;
+    if (gstin != null && _supplierId != null) {
+      final sup = _suppliers.firstWhere((s) => s['id'] == _supplierId,
+          orElse: () => <String, dynamic>{});
+      if (sup.isNotEmpty && cleanGstin(sup['gstin'] as String?).isEmpty) {
+        sup['gstin'] = gstin;
+        supabase
+            .from('suppliers')
+            .update({'gstin': gstin})
+            .eq('id', sup['id'])
+            .eq('tenant_id', widget.tenantId)
+            .then((_) {}, onError: (Object e) {
+          debugPrint('[scanBill] supplier GSTIN not saved: $e');
+        });
       }
     }
 
-    // Date.
-    final dateStr = d['date'] as String?;
-    if (dateStr != null) {
-      final parsed = DateTime.tryParse(dateStr);
-      if (parsed != null) _date = parsed;
+    if (bill.date != null) _date = bill.date!;
+    if (bill.billNo != null && _billNoCtrl.text.trim().isEmpty) {
+      _billNoCtrl.text = bill.billNo!;
     }
+    final inclusive = bill.amountsIncludeGst;
+    if (_gstOn) _pricesIncludeGst = inclusive;
 
-    // Lines.
-    final items = (d['items'] as List?) ?? const [];
-    if (items.isNotEmpty) {
+    if (bill.lines.isNotEmpty) {
       for (final l in _lines) {
         l.dispose();
       }
       _lines.clear();
-      for (final raw in items) {
-        final it = (raw as Map).cast<String, dynamic>();
+      for (var i = 0; i < bill.lines.length; i++) {
+        final it = bill.lines[i];
+        final rate = i < rates.length ? rates[i] : it.taxRate;
         final line = _PurchaseLine();
-        final qty = (it['qty'] as num?)?.toDouble() ?? 0;
-        final rate = (it['rate'] as num?)?.toDouble() ?? 0;
-        final amount = (it['amount'] as num?)?.toDouble() ?? (qty * rate);
-        if (qty > 0) line.qtyCtrl.text = qty.toString();
-        if (rate > 0) line.unitPriceCtrl.text = rate.toString();
-        if (amount > 0) line.totalCtrl.text = amount.toStringAsFixed(2);
-        line.scannedTaxRate = (it['tax_rate'] as num?)?.toDouble();
+        // With the GST fields: the amount as printed, and its rate. Without
+        // them: the line as it is on the bill, GST in it (the amount saved
+        // is what was paid). It used to be the amount before GST.
+        final total = _gstOn
+            ? it.amount
+            : readBillLineTotal(it,
+                amountsIncludeGst: inclusive, rateOverride: rate);
+        if (it.qty > 0) line.qtyCtrl.text = _num(it.qty);
+        if (total > 0) line.totalCtrl.text = total.toStringAsFixed(2);
+        if (it.qty > 0 && total > 0) {
+          line.unitPriceCtrl.text = (total / it.qty).toStringAsFixed(4);
+        } else if (it.rate > 0) {
+          line.unitPriceCtrl.text = _num(it.rate);
+        }
+        line.scannedTaxRate = rate;
+        line.rate = rate;
 
-        final name = (it['name'] as String?)?.trim();
-        line.scannedName = (name != null && name.isNotEmpty) ? name : null;
-        if (name != null && name.isNotEmpty && _products.isNotEmpty) {
+        final name = it.name;
+        line.scannedName = name;
+        if (name != null && _products.isNotEmpty) {
           // 1. Learned alias (exact memory of past picks).
           final aliasPid = _aliasMatch(name);
           if (aliasPid != null) {
@@ -842,8 +1073,13 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
       }
       if (_lines.isEmpty) _lines.add(_PurchaseLine());
     }
+    // "Looks right: next": on to the items when the supplier is known.
+    if (_supplierId != null && _step == 0) _step = 1;
     setState(() {});
   }
+
+  static String _num(double v) =>
+      v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toString();
 
   @override
   void dispose() {
@@ -860,7 +1096,7 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
     final results = await Future.wait([
       supabase
           .from('products')
-          .select('id, name, sku, barcode, costPrice, stock')
+          .select('id, name, sku, barcode, costPrice, stock, taxRate')
           .isFilter('deleted_at', null)
           .order('name')
           .then((v) => v as List)
@@ -880,8 +1116,17 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
           .catchError((_) => <dynamic>[]),
     ]);
 
+    Map<String, dynamic>? profile;
+    try {
+      profile = await ref.read(tenantProfileProvider.future);
+    } catch (e) {
+      debugPrint('[purchases] shop profile not read, GST fields off: $e');
+    }
+
     if (mounted) {
       setState(() {
+        _shop = PurchaseGstShop.fromProfile(profile);
+        _pricesIncludeGst = _shop.pricesIncludeGstByDefault;
         _products  = results[0].map((e) => Map<String, dynamic>.from(e as Map)).toList();
         _suppliers = results[1].map((e) => Map<String, dynamic>.from(e as Map)).toList();
         _aliases   = results[2].map((e) => Map<String, dynamic>.from(e as Map)).toList();
@@ -1051,9 +1296,14 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
           'p_tenant_id':    widget.tenantId,
           'p_bill_no':      _billNoCtrl.text.trim().isEmpty ? null : _billNoCtrl.text.trim(),
         };
+        // The line total and its GST: decided in one place
+        // (PurchaseGstPayload), exactly as before until the owner decides.
+        params.addAll(PurchaseGstPayload.processPurchaseMoney(
+            typedAmount: line.totalVal, tax: _taxFor(line)));
+        final lineTotal = (params['p_total_amount'] as num).toDouble();
 
         if (paidNow > 0) {
-          final linePaid = paidLeft < line.totalVal ? paidLeft : line.totalVal;
+          final linePaid = paidLeft < lineTotal ? paidLeft : lineTotal;
           // Round to paise as it goes, so the last line cannot inherit a
           // floating-point remainder and overpay the bill by a fraction.
           params['p_paid_amount'] = (linePaid * 100).round() / 100;
@@ -1123,7 +1373,90 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
     return '${d.day} ${m[d.month-1]} ${d.year}';
   }
 
-  double get _grandTotal => _lines.fold(0.0, (s, l) => s + l.totalVal);
+  /// What the supplier is owed for the bill, as it will be sent: the typed
+  /// amounts until the owner's decision on GST in the line total.
+  double get _grandTotal => _lines.fold(0.0, (s, l) => s + _sentTotal(l));
+
+  String? get _supplierGstin {
+    for (final s in _suppliers) {
+      if (s['id'] == _supplierId) {
+        final g = cleanGstin(s['gstin'] as String?);
+        return isValidGstin(g) ? g : null;
+      }
+    }
+    return null;
+  }
+
+  PurchaseLineTax? _taxFor(_PurchaseLine l) => _gstOn
+      ? computePurchaseLineTax(
+          amount: l.totalVal,
+          rate: l.rate,
+          inclusive: _pricesIncludeGst,
+          shop: _shop,
+          supplierGstin: _supplierGstin)
+      : null;
+
+  BillGstTotals get _gstTotals => BillGstTotals.of([
+        for (final l in _lines)
+          if (l.isValid) _taxFor(l)!,
+      ]);
+
+  double _sentTotal(_PurchaseLine l) =>
+      (PurchaseGstPayload.processPurchaseMoney(
+              typedAmount: l.totalVal, tax: _taxFor(l))['p_total_amount'] as num)
+          .toDouble();
+
+  String _productName(String? id) =>
+      (_products.firstWhere((p) => p['id'] == id,
+              orElse: () => const {'name': 'this item'})['name'] ??
+          'this item')
+          .toString();
+
+  Future<void> _pickRate(_PurchaseLine line) async {
+    final p = _products.firstWhere((x) => x['id'] == line.productId,
+        orElse: () => <String, dynamic>{});
+    final choice = await showGstRateSheet(context,
+        productName: _productName(line.productId),
+        current: line.rate,
+        productRate: productRate(p));
+    if (choice == null || !mounted) return;
+    setState(() {
+      line.rate = choice.rate;
+      line.rateFromProduct = choice.rate != null && choice.rate == productRate(p);
+    });
+  }
+
+  /// Board 03: save a GSTIN on the supplier from inside the bill.
+  Future<void> _addGstin() async {
+    final id = _supplierId;
+    if (id == null) return;
+    final g = await showAddGstinSheet(context,
+        supplierName: _supplierName, homeState: _shop.homeState);
+    if (g == null || !mounted) return;
+    try {
+      final queued = await ref
+          .read(syncServiceProvider)
+          .updateOnlineOrQueue('suppliers', id, {'gstin': g});
+      if (!mounted) return;
+      setState(() {
+        for (final s in _suppliers) {
+          if (s['id'] == id) s['gstin'] = g;
+        }
+      });
+      _toast(queued ? 'GSTIN saved on this phone. It goes up when online.' : 'GSTIN saved');
+    } catch (e) {
+      debugPrint('[purchases] supplier GSTIN save failed: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(e is PostgrestException
+              ? 'GSTIN not saved: ${e.message}'
+              : 'Could not confirm the GSTIN was saved. Check the supplier before trying again.'),
+          backgroundColor: AppColors.danger,
+          duration: const Duration(seconds: 6),
+        ));
+      }
+    }
+  }
 
   static const _camIcon =
       '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.2"/>';
@@ -1298,6 +1631,7 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
           value: _supplierId == null ? null : _supplierName,
           onTap: _pickSupplier,
         ),
+        if (_gstOn) ..._gstSupplierPart() else ...[
         BlField(
           label: 'Date',
           value: _fmt(_date),
@@ -1315,11 +1649,85 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
           hint: "Supplier's invoice no. (for GSTR-2B)",
           controller: _billNoCtrl,
         ),
+        ],
       ];
+
+  /// Boards 01/02: the supplier's GSTIN, then bill no and date side by side.
+  List<Widget> _gstSupplierPart() {
+    final g = _supplierGstin;
+    return [
+      if (_supplierId != null)
+        g != null
+            ? GstinOkBox(gstin: g, homeState: _shop.homeState)
+            : GstAmberNote(
+                title: 'No GSTIN saved for this supplier',
+                text: 'You can still record the GST on the bill, but no credit can be claimed for it.',
+                link: 'Add GSTIN',
+                onLink: _addGstin),
+      Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: BlField(
+              label: 'Supplier bill no',
+              hint: 'As printed',
+              controller: _billNoCtrl,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: BlField(
+              label: 'Bill date',
+              value: _fmt(_date),
+              onTap: _pickDate,
+              trailing: const Padding(
+                padding: EdgeInsets.only(right: 6),
+                child: BlIcon(
+                    '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+                    size: 16,
+                    color: Color(0xFF7A8088)),
+              ),
+            ),
+          ),
+        ],
+      ),
+      const GstGreyNote(
+          'Type the bill no and date exactly as printed. They are how the bill is matched with GSTR-2B.'),
+    ];
+  }
+
+  /// The GST row under a line (board 04).
+  Widget? _gstRowFor(_PurchaseLine l) {
+    if (!_gstOn || l.productId == null) return null;
+    final t = _taxFor(l)!;
+    if (l.rate == null) {
+      return GstLineRow(
+          rate: null,
+          state: GstChipState.blank,
+          right: 'not recorded',
+          onTap: () => _pickRate(l));
+    }
+    final onBill = l.scannedTaxRate != null && l.rate == l.scannedTaxRate;
+    return GstLineRow(
+      rate: l.rate,
+      state: GstChipState.ok,
+      note: onBill ? 'from the bill' : (l.rateFromProduct ? 'from product' : null),
+      right: _pricesIncludeGst
+          ? 'incl. ${Money.inr(t.tax)}'
+          : '+ ${Money.inr(t.tax)}',
+      onTap: () => _pickRate(l),
+    );
+  }
 
   List<Widget> _itemsStep() {
     final n = _lines.where((l) => l.isValid).length;
     return [
+      if (_gstOn)
+        GstPricesModeSwitch(
+          includeGst: _pricesIncludeGst,
+          hint: gstPricesHint(_pricesIncludeGst),
+          onChanged: (v) => setState(() => _pricesIncludeGst = v),
+        ),
       for (final entry in _lines.asMap().entries)
         Padding(
           padding: const EdgeInsets.only(top: 12),
@@ -1338,6 +1746,8 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
               entry.value.dispose();
               _lines.removeAt(entry.key);
             }),
+            amountLabel: _gstOn ? 'Amount' : 'Total',
+            gstRow: _gstRowFor(entry.value),
           ),
         ),
       Padding(
@@ -1363,6 +1773,7 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
           ),
         ),
       ),
+      if (!_gstOn)
       Container(
         margin: const EdgeInsets.only(top: 18),
         padding: const EdgeInsets.only(top: 14),
@@ -1519,6 +1930,27 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
         controller: _notesCtrl,
         capitalization: TextCapitalization.sentences,
       ),
+      if (_gstOn) ...[
+        GstBillCheckBox(
+          totals: _gstTotals,
+          foot: _billNoCtrl.text.trim().isEmpty
+              ? "This should match the total printed on $_supplierName's bill."
+              : "This should match the total printed on $_supplierName's bill ${_billNoCtrl.text.trim()}.",
+        ),
+        if (_gstTotals.itc > 0) GstCreditBox(_gstTotals.itc),
+        if (credit && paidNow > 0)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(2, 12, 2, 0),
+            child: Column(children: [
+              line('Paid now', Money.inr(paidNow.toDouble())),
+              if (pending > 0) ...[
+                const SizedBox(height: 6),
+                line('Pending to supplier', Money.inr(pending.toDouble()),
+                    c: const Color(0xFFB86A0A), strong: true),
+              ],
+            ]),
+          ),
+      ] else
       Container(
         margin: const EdgeInsets.only(top: 18),
         padding: const EdgeInsets.all(14),
@@ -1583,10 +2015,11 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
         onBack: _back,
         loading: _saving,
         onNext: _saving ? null : _next,
+        footer: _gstOn && _step == 1 ? GstTotalsDock(_gstTotals) : null,
         buttonLabel: switch (_step) {
           0 => 'Next: items',
           1 => 'Next: payment',
-          _ => 'Save $itemCount item purchase',
+          _ => _gstOn ? 'Save purchase' : 'Save $itemCount item purchase',
         },
         children: switch (_step) {
           0 => _supplierStep(),
@@ -1640,6 +2073,8 @@ class _LineItemCard extends StatelessWidget {
   final VoidCallback onRemove;
   final VoidCallback? onCreateFromScan;
   final ValueChanged<DateTime?>? onExpiryChange;
+  final String amountLabel;
+  final Widget? gstRow;
 
   const _LineItemCard({
     required this.index,
@@ -1653,6 +2088,8 @@ class _LineItemCard extends StatelessWidget {
     required this.onRemove,
     this.onCreateFromScan,
     this.onExpiryChange,
+    this.amountLabel = 'Total',
+    this.gstRow,
   });
 
   // Searchable full-height picker — dropdowns don't scale past ~50 products.
@@ -1903,10 +2340,11 @@ class _LineItemCard extends StatelessWidget {
               _box('Unit price', line.unitPriceCtrl, onUnitPriceChange,
                   prefix: '₹ '),
               const SizedBox(width: 6),
-              _box('Total', line.totalCtrl, onTotalChange,
+              _box(amountLabel, line.totalCtrl, onTotalChange,
                   flex: 14, focusNode: line.totalFocus, prefix: '₹ '),
             ],
           ),
+          ?gstRow,
           if (unit != null && lastCost != null && lastCost > 0)
             Padding(
               padding: const EdgeInsets.only(top: 6, left: 2),

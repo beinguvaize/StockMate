@@ -7,6 +7,8 @@ import 'package:mobile_app/features/clients_suppliers/data/models/supplier.dart'
 import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider;
 import 'package:mobile_app/core/utils/shop_text_style.dart';
+import 'package:mobile_app/core/utils/gst_states.dart';
+import 'package:mobile_app/features/purchases/data/purchase_gst.dart';
 
 class AddSupplierScreen extends ConsumerStatefulWidget {
   final Supplier? supplier; // null = create, non-null = edit
@@ -23,6 +25,8 @@ class _AddSupplierScreenState extends ConsumerState<AddSupplierScreen> {
   final _emailController   = TextEditingController();
   final _addressController = TextEditingController();
   final _notesController   = TextEditingController();
+  final _gstinController   = TextEditingController();
+  String? _gstinError;
   bool _isLoading = false;
 
   bool get _isEdit => widget.supplier != null;
@@ -38,6 +42,7 @@ class _AddSupplierScreenState extends ConsumerState<AddSupplierScreen> {
       _emailController.text   = s.email ?? '';
       _addressController.text = s.address ?? '';
       _notesController.text   = s.notes ?? '';
+      _gstinController.text   = cleanGstin(s.gstin);
     }
   }
 
@@ -49,6 +54,7 @@ class _AddSupplierScreenState extends ConsumerState<AddSupplierScreen> {
     _emailController.dispose();
     _addressController.dispose();
     _notesController.dispose();
+    _gstinController.dispose();
     super.dispose();
   }
 
@@ -60,6 +66,13 @@ class _AddSupplierScreenState extends ConsumerState<AddSupplierScreen> {
           behavior: SnackBarBehavior.floating,
         ),
       );
+      return;
+    }
+
+    // GSTIN: the format only. The server is the final check.
+    final gstinIssue = gstinProblem(_gstinController.text);
+    if (gstinIssue != null) {
+      setState(() => _gstinError = gstinIssue);
       return;
     }
 
@@ -91,6 +104,13 @@ class _AddSupplierScreenState extends ConsumerState<AddSupplierScreen> {
         'address':        caseName(_addressController.text.trim()),
         'notes':          _notesController.text.trim(),
       };
+      // Sent only when it changed: a supplier opened offline comes from the
+      // phone's copy, which has no GSTIN, and a blank there must not wipe
+      // the one on the server.
+      final gstin = cleanGstin(_gstinController.text);
+      if (gstin != cleanGstin(widget.supplier?.gstin)) {
+        data['gstin'] = gstin.isEmpty ? null : gstin;
+      }
 
       await ref.read(syncServiceProvider)
           .upsertOnlineOrQueue('suppliers', data);
@@ -121,6 +141,14 @@ class _AddSupplierScreenState extends ConsumerState<AddSupplierScreen> {
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
+  }
+
+  /// "Kerala" under a GSTIN in the right shape; the bill-credit hint when blank.
+  String? _gstinHelper() {
+    final g = cleanGstin(_gstinController.text);
+    if (g.isEmpty) return 'Printed at the top of their bill. Needed to claim GST credit.';
+    if (gstinProblem(g) == null) return 'Looks right · ${gstStateName(g.substring(0, 2))}';
+    return null;
   }
 
   @override
@@ -184,6 +212,20 @@ class _AddSupplierScreenState extends ConsumerState<AddSupplierScreen> {
                           ),
                         ),
                       ],
+                    ),
+                    BlField(
+                      label: 'GSTIN (optional)',
+                      hint: 'e.g. 32ABCDE1234F1Z5',
+                      controller: _gstinController,
+                      capitalization: TextCapitalization.characters,
+                      helper: _gstinError ?? _gstinHelper(),
+                      onChanged: (_) {
+                        if (_gstinError != null) {
+                          setState(() => _gstinError = null);
+                        } else {
+                          setState(() {});
+                        }
+                      },
                     ),
                     BlField(
                       cased: true,
