@@ -53,14 +53,10 @@ BEGIN
     (sg, tr, 'Supplier with GSTIN', '32AAKFM4821C1ZQ'), (sn, tr, 'Supplier no GSTIN', NULL),
     (csg, tc, 'Supplier with GSTIN', '32AAKFM4821C1ZQ');
   INSERT INTO public.products (id, tenant_id, name) VALUES (p1, tr, 'Trial P1'), (p2, tr, 'Trial P2'), (cp1, tc, 'Trial CP1');
-  -- A Cash account up front, as a real shop has one. (DEV's accounts table
-  -- has no primary key, so ledger_account_provision's ON CONFLICT (id)
-  -- cannot create one there; production has accounts_pkey.)
-  INSERT INTO public.accounts (id, tenant_id, name, type, opening_balance, is_default, created_at) VALUES
-    (px || '-CASHR', tr, 'Cash', 'CASH', 0, true, now()), (px || '-CASHC', tc, 'Cash', 'CASH', 0, true, now());
-  out := out || format(E'\nsetup prefix %s; new shops have 1250: R %s C %s; registration R %s C %s',
-    px, public.gl_account_id(tr, '1250') IS NOT NULL, public.gl_account_id(tc, '1250') IS NOT NULL,
-    public.shop_gst_registration(tr), public.shop_gst_registration(tc));
+  -- No Cash account up front: DEV now has accounts_pkey (as production does),
+  -- so ledger_account_provision creates one on the first cash purchase.
+  out := out || format(E'\nsetup prefix %s; new shops have 1250: R %s C %s',
+    px, public.gl_account_id(tr, '1250') IS NOT NULL, public.gl_account_id(tc, '1250') IS NOT NULL);
 
   PERFORM set_config('request.jwt.claim.sub', ur, true);
   PERFORM set_config('request.jwt.claims', json_build_object('sub', ur, 'role', 'authenticated')::text, true);
@@ -153,15 +149,16 @@ BEGIN
     out := out || format(E'\n%s R5 total mismatch refused: %s', CASE WHEN SQLERRM LIKE 'PURCHASE_TOTAL_MISMATCH%' THEN 'PASS' ELSE 'FAIL' END, SQLERRM);
   END;
 
-  -- ── R6 REGULAR, supplier without GSTIN (flag 1, option a as built) ──────
+  -- ── R6 REGULAR, supplier without GSTIN: GST not claimable, so the stock
+  --    costs what was paid (ONE rule) and nothing goes to 1250 ──────────────
   BEGIN
     PERFORM public.process_purchase(p_id := px || '-R6', p_product_id := p2, p_quantity := 10, p_total_amount := 1180,
       p_supplier_id := sn, p_payment_type := 'CREDIT', p_date := '2026-12-06', p_notes := NULL, p_user_id := ur,
       p_tenant_id := tr, p_bill_no := px || '-B6', p_taxable_amount := 1000, p_tax_rate := 18, p_cgst_amount := 90,
       p_sgst_amount := 90, p_igst_amount := 0, p_itc_eligible := false, p_prices_include_gst := true);
-    ok := pg_temp.cost(px || '-R6') = 100 AND pg_temp.gla(px || '-R6', '1200') = 1180 AND pg_temp.gla(px || '-R6', '1250') = 0
+    ok := pg_temp.cost(px || '-R6') = 118 AND pg_temp.gla(px || '-R6', '1200') = 1180 AND pg_temp.gla(px || '-R6', '1250') = 0
           AND (SELECT itc_eligible FROM public.purchases WHERE id = px || '-R6') IS FALSE;
-    out := out || format(E'\n%s R6 regular, no-GSTIN supplier: cost %s (option a), GL %s | %s',
+    out := out || format(E'\n%s R6 regular, no-GSTIN supplier: cost %s (one rule: what was paid), GL %s | %s',
       CASE WHEN ok THEN 'PASS' ELSE 'FAIL' END, pg_temp.cost(px || '-R6'), pg_temp.glsum(px || '-R6'), pg_temp.line(px || '-R6'));
   EXCEPTION WHEN OTHERS THEN out := out || E'\nFAIL R6: ' || SQLERRM;
   END;
@@ -201,11 +198,13 @@ BEGIN
       p_location_id := NULL, p_tenant_id := tr, p_bill_no := px || '-BD2', p_paid_amount := NULL,
       p_taxable_amount := 1000, p_tax_rate := 18, p_cgst_amount := 90, p_sgst_amount := 90, p_igst_amount := 0,
       p_itc_eligible := true, p_supplier_gstin := '32AAKFM4821C1ZQ', p_place_of_supply := '32');
-    ok := pg_temp.cost(px || '-D1') = 100 AND pg_temp.gla(px || '-D1', '1200') = 1000;
+    ok := pg_temp.cost(px || '-D1') = 100 AND pg_temp.gla(px || '-D1', '1200') = 1000 AND pg_temp.gla(px || '-D1', '1250') = 0;
     out := out || format(E'\n%s D1 desktop exclusive saves: cost %s, GL %s | %s',
       CASE WHEN ok THEN 'PASS' ELSE 'FAIL' END, pg_temp.cost(px || '-D1'), pg_temp.glsum(px || '-D1'), pg_temp.line(px || '-D1'));
-    out := out || format(E'\n%s D2 desktop inclusive saves: cost %s (was 118 before 20270163), GL %s | %s',
-      CASE WHEN pg_temp.cost(px || '-D2') IS NOT NULL THEN 'PASS' ELSE 'FAIL' END, pg_temp.cost(px || '-D2'),
+    -- Old client (no basis): costed exactly as production does, total / qty.
+    out := out || format(E'\n%s D2 desktop inclusive saves: cost %s (production: 118), GL %s | %s',
+      CASE WHEN pg_temp.cost(px || '-D2') = 118 AND pg_temp.gla(px || '-D2', '1200') = 1180
+                AND pg_temp.gla(px || '-D2', '1250') = 0 THEN 'PASS' ELSE 'FAIL' END, pg_temp.cost(px || '-D2'),
       pg_temp.glsum(px || '-D2'), pg_temp.line(px || '-D2'));
   EXCEPTION WHEN OTHERS THEN out := out || E'\nFAIL D1/D2: ' || SQLERRM;
   END;
@@ -336,6 +335,26 @@ BEGIN
     (SELECT count(*) FROM (SELECT g.id FROM public.gl_journals g JOIN public.gl_lines l ON l.journal_id = g.id
                             WHERE g.tenant_id IN (tr, tc) GROUP BY g.id
                            HAVING sum(COALESCE(l.debit, 0)) <> sum(COALESCE(l.credit, 0))) x));
+
+  -- ── S2 ONE rule, every live trial line with stock ───────────────────────
+  --    Dr 1200 = qty x unit cost + round-off; Dr 1200 + Dr 1250 = total;
+  --    1250 > 0 exactly when the line is costed below what it paid.
+  out := out || format(E'\n%s S2 one rule (1200 = qty x cost + round-off, 1200 + 1250 = total) on %s lines; off: %s',
+    CASE WHEN NOT EXISTS (
+      SELECT 1 FROM public.purchases p JOIN public.product_batches b ON b.purchase_id = p.id
+       WHERE p.tenant_id IN (tr, tc) AND p.deleted_at IS NULL
+         AND (abs(pg_temp.gla(p.id, '1200') - (round(p.quantity * b.unit_cost, 2) + COALESCE(p.round_off, 0))) > 0.01
+              OR abs(pg_temp.gla(p.id, '1200') + pg_temp.gla(p.id, '1250') - p.total_amount) > 0.01
+              OR (pg_temp.gla(p.id, '1250') > 0) <> (round(p.quantity * b.unit_cost, 2) + COALESCE(p.round_off, 0) < p.total_amount - 0.01)))
+      THEN 'PASS' ELSE 'FAIL' END,
+    (SELECT count(*) FROM public.purchases p JOIN public.product_batches b ON b.purchase_id = p.id
+      WHERE p.tenant_id IN (tr, tc) AND p.deleted_at IS NULL),
+    COALESCE((SELECT string_agg(format('%s qty %s cost %s ro %s total %s 1200 %s 1250 %s', p.id, p.quantity, b.unit_cost,
+                 p.round_off, p.total_amount, pg_temp.gla(p.id, '1200'), pg_temp.gla(p.id, '1250')), '; ')
+       FROM public.purchases p JOIN public.product_batches b ON b.purchase_id = p.id
+      WHERE p.tenant_id IN (tr, tc) AND p.deleted_at IS NULL
+        AND (abs(pg_temp.gla(p.id, '1200') - (round(p.quantity * b.unit_cost, 2) + COALESCE(p.round_off, 0))) > 0.01
+             OR abs(pg_temp.gla(p.id, '1200') + pg_temp.gla(p.id, '1250') - p.total_amount) > 0.01)), 'none'));
 
   RAISE EXCEPTION 'TRIAL LOG (rolled back):%', out;
 END
