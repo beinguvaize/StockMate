@@ -344,3 +344,26 @@ export function registerCsv(bills, { productNameOf = () => '', voucherNoOf = () 
   ]);
   return [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\n');
 }
+
+/**
+ * The statuses a person can set from the bill menu ("Mark as"). Cancelled is
+ * not one: the status is only a label, so "Cancelled" left the stock, the
+ * supplier's balance and the money in the books. Taking a purchase back is
+ * Delete (delete_purchase); the server refuses a bare Cancelled (20270156).
+ */
+export const MARKABLE_STATUSES = Object.freeze(['RECEIVED', 'ORDERED', 'PENDING']);
+
+/**
+ * Set every line of a bill to `status`, one write per line, and answer the
+ * first refusal (null when all went through), so the page can show the
+ * server's reason instead of dropping it.
+ */
+export async function setBillStatus(bill, status, updateStatus) {
+  let first = null;
+  for (const l of bill?.lines || []) {
+    let res;
+    try { res = await updateStatus(l.id, status); } catch (err) { res = { error: err }; }
+    if (res?.error && !first) first = res.error;
+  }
+  return first;
+}
