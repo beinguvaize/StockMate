@@ -1,0 +1,14 @@
+# Migrations ON production but not yet re-captured into supabase/reference/,
+# in the order they were applied. run.sh loads them in BOTH modes, right after
+# the captured definitions, so "captured" mode is production as it is today.
+# Applied and verified on production 2026-12-06. When the reference is
+# re-captured, delete the line here (the captured text then carries it).
+supabase/migrations/20270108_purchase_posts_what_was_paid.sql
+supabase/migrations/20270109_ledger_accounts_provisioned_once.sql
+supabase/migrations/20270110_purchase_ledger_provisions_account.sql
+supabase/migrations/20270111_credit_note_offset_moves_no_cash.sql
+supabase/migrations/20270112_purchase_edit_posts_once.sql
+supabase/migrations/20270113_void_unvoid_own_location_and_shop.sql
+supabase/migrations/20270114_reverse_return_takes_from_where_it_put.sql
+supabase/migrations/20270115_unvoid_takes_batches_again.sql
+supabase/migrations/20270116_sale_lines_never_silently_missing.sql

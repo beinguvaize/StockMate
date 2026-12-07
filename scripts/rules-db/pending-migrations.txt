@@ -1,0 +1,6 @@
+# Migrations not yet on production, in the order they must be applied.
+# run.sh --migrated loads them on top of the captured definitions and
+# applied-migrations.txt.
+# On production since 2026-12 (now in supabase/reference): 20270104, 20270105, 20270107.
+# On production since 2026-12-06 (in applied-migrations.txt until re-captured): 20270108-20270116.
+supabase/migrations/20270117_return_cost_taken_off_once.sql
