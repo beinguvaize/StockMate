@@ -66,16 +66,18 @@ export function lineRate(raw) {
  *   recorded: boolean, inclusive: boolean, interstate: boolean,
  *   taxRate: number|null, taxable: number, cgst: number, sgst: number,
  *   igst: number, tax: number, taxOnTop: number, billTotal: number,
- *   itcEligible: boolean, supplierGstin: string|null, placeOfSupply: string|null
+ *   itcEligible: boolean, supplierGstin: string|null, placeOfSupply: string|null,
+ *   stockAmount: number
  * }}
  */
-export function computePurchaseLineTax({ amount = 0, rate = null, business = {}, supplierGstin = '' } = {}) {
+export function computePurchaseLineTax({ amount = 0, rate = null, business = {}, supplierGstin = '', inclusive: basis } = {}) {
   const amt = Number(amount) || 0;
   const taxRate = lineRate(rate);
   const mode = String(business?.tax_mode || 'EXCLUSIVE').trim().toUpperCase();
-  // NONE: the shop does not split tax on its own bills, so whatever it typed
-  // is the supplier's final figure, GST and all.
-  const inclusive = mode !== 'EXCLUSIVE';
+  // `inclusive` given: the bill's own "Prices on the bill are" choice.
+  // Not given (older callers): the shop's tax_mode. NONE: the shop does not
+  // split tax on its own bills, so whatever it typed is the final figure.
+  const inclusive = typeof basis === 'boolean' ? basis : mode !== 'EXCLUSIVE';
   const gstin = cleanGstin(supplierGstin);
   const supplierRegistered = isValidGstin(gstin);
   const home = shopStateCode(business);
@@ -94,7 +96,7 @@ export function computePurchaseLineTax({ amount = 0, rate = null, business = {},
   if (taxRate === null) {
     return {
       ...base, recorded: false, taxable: r2(amt), cgst: 0, sgst: 0, igst: 0,
-      tax: 0, taxOnTop: 0, billTotal: r2(amt), itcEligible: false,
+      tax: 0, taxOnTop: 0, billTotal: r2(amt), itcEligible: false, stockAmount: r2(amt),
     };
   }
 
@@ -113,10 +115,16 @@ export function computePurchaseLineTax({ amount = 0, rate = null, business = {},
   // Inclusive: taxable + tax should be the amount; any rounding paisa is
   // absorbed by taxable so the three always add back to what was typed.
   const taxableOut = inclusive ? r2(amt - tax) : taxable;
+  const billTotal = inclusive ? r2(amt) : r2(taxableOut + tax);
   return {
     ...base, recorded: true, taxable: taxableOut, cgst, sgst, igst, tax,
     taxOnTop: inclusive ? 0 : tax,
-    billTotal: inclusive ? r2(amt) : r2(taxableOut + tax),
+    billTotal,
+    // What the server costs this line's stock on once saved with "Prices on
+    // the bill are" (purchase_line_stock_amount, 20270163; no round-off): ONE
+    // rule, before GST exactly when the GST is claimed back (it goes to 1250),
+    // else what is paid.
+    stockAmount: itcEligible && billTotal > 0 ? r2(billTotal - tax) : billTotal,
   };
 }
 

@@ -9,6 +9,8 @@
 # so the test can compare old and new answers, applies 20270149, then runs:
 #   1. gstr3b_outward_test.sql   the 20270147 test, unchanged: same answers
 #   2. gst_from_bills_test.sql   inward, GSTR-1, Ask AI, old == new outward
+#   3. gstr3b_inward_lists_test.sql  the reminder lists (20270164, applied
+#      after 20270149, so 1 and 2 also prove it changed none of their keys)
 #
 #   supabase/tests/gst_from_bills_local.sh
 #
@@ -60,7 +62,7 @@ CREATE TABLE public.invoices (id text PRIMARY KEY, tenant_id uuid, sale_id text,
   taxable_amount numeric, cgst_amount numeric, sgst_amount numeric, igst_amount numeric, is_interstate boolean,
   place_of_supply text, created_at timestamptz DEFAULT now(), deleted_at timestamptz, items jsonb);
 CREATE TABLE public.suppliers (id text PRIMARY KEY, tenant_id uuid, name text, gstin text, deleted_at timestamptz);
-CREATE TABLE public.purchases (id text PRIMARY KEY, tenant_id uuid, bill_id text, bill_no text, supplier_id text,
+CREATE TABLE public.purchases (id text PRIMARY KEY, tenant_id uuid, bill_id text, bill_no text, supplier_id text, supplier_name text,
   supplier_gstin text, total_amount numeric, date text, payment_type text, tax_rate numeric, taxable_amount numeric,
   cgst_amount numeric, sgst_amount numeric, igst_amount numeric, itc_eligible boolean, deleted_at timestamptz);
 CREATE TABLE public.purchase_returns (id text PRIMARY KEY, tenant_id uuid, purchase_id text, total_amount numeric,
@@ -119,9 +121,13 @@ $PSQL -c "DO \$\$ BEGIN EXECUTE replace(pg_get_functiondef('public.get_gstr3b_ou
   'public.get_gstr3b_outward(', 'public.get_gstr3b_outward_old('); END \$\$;"
 $PSQL -1 -f "$MIG/20270149_gst_inward_and_gstr1_from_bills.sql"
 echo "applied: 20270149_gst_inward_and_gstr1_from_bills.sql"
+# 20270164 only adds keys: the 20270149 test below runs after it and must
+# still pass unchanged.
+$PSQL -1 -f "$MIG/20270164_gstr3b_inward_reminder_lists.sql"
+echo "applied: 20270164_gstr3b_inward_reminder_lists.sql"
 
 FAIL=0
-for T in gstr3b_outward_test.sql gst_from_bills_test.sql; do
+for T in gstr3b_outward_test.sql gst_from_bills_test.sql gstr3b_inward_lists_test.sql; do
   # Each test always ends in RAISE EXCEPTION: ALL OK or the first failure.
   OUT=$($PSQL -f "$HERE/$T" 2>&1 || true)
   echo "$T: $(echo "$OUT" | sed -n 's/.*ERROR: *//p' | head -1)"

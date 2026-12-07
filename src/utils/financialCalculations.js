@@ -77,6 +77,7 @@ export const DEFAULT_CHART_OF_ACCOUNTS = [
   { code: '1000', name: 'Cash & Bank', type: ACCOUNT_TYPES.ASSET, category: 'Current Assets' },
   { code: '1100', name: 'Accounts Receivable', type: ACCOUNT_TYPES.ASSET, category: 'Current Assets' },
   { code: '1200', name: 'Inventory', type: ACCOUNT_TYPES.ASSET, category: 'Current Assets' },
+  { code: '1250', name: 'Input GST Receivable', type: ACCOUNT_TYPES.ASSET, category: 'Current Assets' },
   { code: '1500', name: 'Fixed Assets (Vehicles)', type: ACCOUNT_TYPES.ASSET, category: 'Non-Current Assets' },
   // Liabilities
   { code: '2000', name: 'Accounts Payable', type: ACCOUNT_TYPES.LIABILITY, category: 'Current Liabilities' },

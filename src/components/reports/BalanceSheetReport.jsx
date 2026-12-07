@@ -15,7 +15,7 @@ const BalanceSheetReport = () => {
   const { currentTenantId, businessProfile } = useTenant();
   const sym = businessProfile?.currencySymbol || '₹';
   const [gl, setGl] = useState({
-    cash: 0, accountsReceivable: 0, inventory: 0, fixedAssets: 0,
+    cash: 0, accountsReceivable: 0, inventory: 0, inputGst: 0, fixedAssets: 0,
     accountsPayable: 0, accruedPayroll: 0, taxPayable: 0,
     ownerEquity: 0, retainedEarnings: 0,
     totalAssets: 0, totalLiabilities: 0, totalEquity: 0,
@@ -32,13 +32,14 @@ const BalanceSheetReport = () => {
       setFailure(null);
       const { data, error } = await supabase.rpc('get_gl_balances', { p_tenant_id: currentTenantId });
       if (!error && data) {
-        const t = { cash: 0, accountsReceivable: 0, inventory: 0, fixedAssets: 0, accountsPayable: 0, accruedPayroll: 0, taxPayable: 0, ownerEquity: 0, retainedEarnings: 0, totalAssets: 0, totalLiabilities: 0, totalEquity: 0 };
+        const t = { cash: 0, accountsReceivable: 0, inventory: 0, inputGst: 0, fixedAssets: 0, accountsPayable: 0, accruedPayroll: 0, taxPayable: 0, ownerEquity: 0, retainedEarnings: 0, totalAssets: 0, totalLiabilities: 0, totalEquity: 0 };
         let netIncome = 0;
         data.forEach(acc => {
           const code = acc.code; const bal = Number(acc.balance) || 0;
           if (code === '1000') t.cash = bal;
           if (code === '1100') t.accountsReceivable = bal;
           if (code === '1200') t.inventory = bal;
+          if (code === '1250') t.inputGst = bal;
           if (code === '1500') t.fixedAssets = bal;
           if (code === '2000') t.accountsPayable = bal;
           if (code === '2100') t.accruedPayroll = bal;
@@ -65,7 +66,7 @@ const BalanceSheetReport = () => {
 
   const liabPlusEquity = round2(gl.totalLiabilities + gl.totalEquity);
   const balanced = Math.abs(gl.totalAssets - liabPlusEquity) < 1;
-  const currentAssets = gl.cash + gl.accountsReceivable + gl.inventory;
+  const currentAssets = gl.cash + gl.accountsReceivable + gl.inventory + gl.inputGst;
   const currentLiab = gl.accountsPayable + gl.accruedPayroll + gl.taxPayable;
   const currentRatio = currentLiab > 0 ? currentAssets / currentLiab : 0;
 
@@ -77,6 +78,7 @@ const BalanceSheetReport = () => {
           { label: 'Cash & Bank', value: gl.cash },
           { label: 'Accounts Receivable', value: gl.accountsReceivable },
           { label: 'Inventory On Hand', value: gl.inventory },
+          { label: 'Input GST to Claim', value: gl.inputGst },
         ]},
         { title: 'Non-Current Assets', lines: [
           { label: 'Fixed Assets (Vehicles & Equipment)', value: gl.fixedAssets },

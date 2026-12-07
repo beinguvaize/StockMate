@@ -1,4 +1,6 @@
 import React, { useMemo } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { Section4Reminders } from './gstr3bReminders';
 import { useTenant } from '../../context/TenantContext';
 import useGstr3bOutward, { useGstr3bInward, useGstr1Outward } from './useGstr3bOutward';
 import { loadError } from '../../lib/reportsView';
@@ -26,6 +28,7 @@ import { filingPeriod } from '../../lib/gstPeriod';
  */
 const GSTR3BReport = () => {
   const { businessProfile } = useTenant();
+  const navigate = useNavigate();
 
   // Period scoping — GSTR-3B is a monthly return. Defaults to This Month.
   const period = useReportPeriod('THIS_MONTH');
@@ -197,27 +200,42 @@ const GSTR3BReport = () => {
     ],
   };
 
-  // --- Section 4: ITC ---
+  // --- Section 4: ITC (board wpgst-07) ---
+  // Shown in the drawn order A, B, D, C; gstr3b.section4 keeps A, B, C, D for
+  // everything that reads it by index.
+  const s4 = gstr3b.section4;
+  const money4 = (val) => (val > 0 ? <span className="font-semibold text-ink-2">{formatINR(val)}</span> : '—');
+  const netCell = (val) => <b className="tabular-nums">{formatINR(val || 0)}</b>;
+  const cell4 = (val, r) => (r?.net ? netCell(val) : money4(val));
   const section4Tab = {
     id: 'GSTR3B_4',
     label: '4 — Input Tax Credit',
     icon: <ArrowDownToLine size={18} />,
-    data: gstr3b.section4,
+    data: [s4[0], s4[1], s4[3], s4[2]].filter(Boolean),
     loading,
-    totals: {
-      integratedTax: round2(gstr3b.section4.reduce((a, r) => a + r.integratedTax, 0)),
-      centralTax: round2(gstr3b.section4.reduce((a, r) => a + r.centralTax, 0)),
-      stateTax: round2(gstr3b.section4.reduce((a, r) => a + r.stateTax, 0)),
-    },
+    totals: null,
+    boxSub: `From ${gstr3b.inwardRecordedBills || 0} purchase bill${gstr3b.inwardRecordedBills === 1 ? '' : 's'} with GST recorded`,
+    before: !loading ? (
+      <Section4Reminders reminders={gstr3b.inwardReminders} range={period.range} navigate={navigate} />
+    ) : null,
+    after: (
+      <p className="mt-2.5 text-[12px] leading-snug text-mute">
+        ITC is the GST each purchase bill saved. A bill with no GST recorded claims nothing; no rate is ever assumed.
+      </p>
+    ),
     columns: [
-      { key: 'row', label: 'ITC Detail', width: 380,
-        render: (val) => <span className="font-semibold text-ink uppercase tracking-tight text-[12px]">{val}</span> },
-      { key: 'integratedTax', label: 'IGST', type: 'currency', align: 'right', width: 150, render: (val) => val > 0 ? <span className="font-semibold text-bad-text">{formatINR(val)}</span> : '—' },
-      { key: 'centralTax', label: 'CGST', type: 'currency', align: 'right', width: 150, render: (val) => val > 0 ? <span className="font-semibold text-amber-text">{formatINR(val)}</span> : '—' },
-      { key: 'stateTax', label: 'SGST/UTGST', type: 'currency', align: 'right', width: 150, render: (val) => val > 0 ? <span className="font-semibold text-info-text">{formatINR(val)}</span> : '—' },
-      { key: 'cess', label: 'Cess', type: 'currency', align: 'right', width: 100, render: (val) => val > 0 ? formatINR(val) : '—' },
+      { key: 'row', label: 'Details', width: 380,
+        render: (val, r) => (
+          <span className="block">
+            <b className={`block font-tight text-[13px] font-semibold ${r?.net ? 'text-ink' : 'text-ink-2'}`}>{val}</b>
+            {r?.sub && <small className="block text-[12px] font-normal text-mute">{r.sub}</small>}
+          </span>
+        ) },
+      { key: 'integratedTax', label: 'IGST', type: 'currency', align: 'right', width: 150, render: cell4 },
+      { key: 'centralTax', label: 'CGST', type: 'currency', align: 'right', width: 150, render: cell4 },
+      { key: 'stateTax', label: 'SGST/UTGST', type: 'currency', align: 'right', width: 150, render: cell4 },
+      { key: 'cess', label: 'Cess', type: 'currency', align: 'right', width: 100, render: cell4 },
     ],
-    kpis,
   };
 
   // --- Section 6.1: Tax payment ---
@@ -330,7 +348,6 @@ const GSTR3BReport = () => {
   // read as a real return.
   const fp = filingPeriod(period.range);
   const nrSales = gstr3b.notRecorded?.sales || {};
-  const nrPurch = gstr3b.notRecorded?.purchases || {};
   const exportBar = gstLoadError ? null : (
     <div className="no-print mb-3.5 flex flex-wrap justify-end gap-2">
       <ReportButton tone="ghost" icon={Download} onClick={() => downloadGSTR3BExcel(gstr3b, { gstin, fp })}>Excel Summary</ReportButton>
@@ -351,13 +368,13 @@ const GSTR3BReport = () => {
       {exportBar}
       <ReportPeriodBar {...period} />
 
-      {!gstLoadError && (nrSales.bills > 0 || nrPurch.bills > 0) && (
+      {!gstLoadError && nrSales.bills > 0 && (
         <Banner tone="amber" icon={AlertTriangle}>
           GST rate not recorded on
           {nrSales.bills > 0 && <> {nrSales.bills} sale{nrSales.bills === 1 ? '' : 's'} ({formatINR(nrSales.value)})</>}
-          {nrSales.bills > 0 && nrPurch.bills > 0 && ' and'}
-          {nrPurch.bills > 0 && <> {nrPurch.bills} purchase{nrPurch.bills === 1 ? '' : 's'} ({formatINR(nrPurch.value)})</>}.
-          {' '}No tax is assumed for them: they are left out of 3.1(a) and ITC. Set the GST on those bills before filing.
+.
+          {' '}No tax is assumed for them: they are left out of 3.1(a). Set the GST on those bills before filing.
+          {/* Purchases with no GST: the section 4 reminder line, which opens them. */}
         </Banner>
       )}
       {!gstLoadError && nrSales.savedTaxIncluded?.bills > 0 && (
