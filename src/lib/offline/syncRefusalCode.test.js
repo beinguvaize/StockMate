@@ -29,7 +29,9 @@ describe('pushOutbox: a refused delete is kept with its reason and support code'
     vi.spyOn(console, 'error').mockImplementation(() => {});
     // a browser that is online (Node has no navigator.onLine, which the
     // engine would read as offline and keep the op as a network failure)
-    Object.defineProperty(globalThis.navigator, 'onLine', { value: true, configurable: true });
+    // (Node 20, as CI runs, has no global navigator at all: replace it whole,
+    // as writeOutcome.test.js does.)
+    Object.defineProperty(globalThis, 'navigator', { value: { onLine: true }, configurable: true });
   });
 
   it('owner-only refusal (42501) -> DB-02, not removed', async () => {
