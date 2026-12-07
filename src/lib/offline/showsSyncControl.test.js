@@ -18,6 +18,8 @@ afterEach(() => {
 describe('showsSyncControl', () => {
   it('an ordinary web shop: no (it gets WebSyncControl)', async () => {
     vi.stubEnv('VITE_LOCAL_FIRST_TENANTS', '');
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 Chrome/131' });
+    vi.stubGlobal('window', {});
     const mode = await load();
     mode.configureLocalFirst('shop-1');
     expect(mode.showsSyncControl()).toBe(false);
@@ -25,6 +27,8 @@ describe('showsSyncControl', () => {
 
   it('a web shop on the local-first test list: yes, the full desktop control', async () => {
     vi.stubEnv('VITE_LOCAL_FIRST_TENANTS', 'shop-1, shop-2');
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 Chrome/131' });
+    vi.stubGlobal('window', {});
     const mode = await load();
     mode.configureLocalFirst('shop-2');
     expect(mode.showsSyncControl()).toBe(true);
@@ -34,10 +38,15 @@ describe('showsSyncControl', () => {
 
   it('the desktop shell: always yes, as on main', async () => {
     vi.stubEnv('VITE_LOCAL_FIRST_TENANTS', '');
+    // A real Electron renderer always has navigator. Node 20 (CI) has no
+    // global navigator, and isElectron() answers false without one, so the
+    // test sets it rather than inherit it from newer Node.
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 Electron/30.0.0' });
     vi.stubGlobal('window', { electron: {} });
     const mode = await load();
     mode.configureLocalFirst('shop-1');
     expect(mode.showsSyncControl()).toBe(true);
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0' });   // Tauri: no Electron in the UA
     vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
     expect(mode.showsSyncControl()).toBe(true);
   });
