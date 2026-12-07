@@ -657,57 +657,98 @@ export const purchaseTax = (p, { interstate = false } = {}) => {
   return out(false, 0, 0, 0);
 };
 
+// ---- GSTR-3B outward side, from the server ----
+/**
+ * The outward side of GSTR-3B is get_gstr3b_outward's, never worked out here:
+ * each bill's GST is what it charged (formal invoice, saved bill tax, else the
+ * ledger's sale_gst_amount), returns are netted, and anything the books cannot
+ * tell is counted rather than guessed. This only reshapes that answer into the
+ * rows the screen, the exports and the set-off already read.
+ *
+ * `o` is the function's JSON, or null while it loads or after it failed (the
+ * screen shows the failure; the figures here are then zero).
+ */
+const m2 = (v) => round2(Number(v) || 0);
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const ZERO = { taxable: 0, igst: 0, cgst: 0, sgst: 0, cess: 0 };
+
+export const outwardFromServer = (o) => {
+  const s31 = o?.section3_1 || {};
+  const head = (k) => ({ ...ZERO, ...Object.fromEntries(Object.entries(s31[k] || {}).map(([key, v]) => [key, m2(v)])) });
+  const a = head('a');
+  const row = (label, h) => ({ row: label, taxable: h.taxable, integratedTax: h.igst, centralTax: h.cgst, stateTax: h.sgst, cess: h.cess });
+
+  const saved = o?.saved_tax_no_rate || {};
+  const savedBills = Number(saved.bills) || 0;
+  const unk = o?.unknown || {};
+  // "Rate not recorded": a line that saved no rate, or a bill with no lines
+  // and no saved tax. Neither is in 3.1(a), and no tax is guessed for them.
+  const nrBills = (Number(unk.rate_not_recorded?.bills) || 0) + (Number(unk.no_lines_no_tax?.bills) || 0);
+  const nrValue = round2(m2(unk.rate_not_recorded?.value) + m2(unk.no_lines_no_tax?.value));
+
+  const section3_1 = [
+    row('(a) Outward taxable supplies', a),
+    row('(b) Outward taxable supplies (zero rated)', head('b')),
+    row('(c) Other outward supplies (Nil rated, exempted)', head('c')),
+    row('(d) Inward supplies liable to reverse charge', head('d')),
+    row('(e) Non-GST outward supplies', head('e')),
+    // Not a return row: how much of (a) came from bills with no saved rate
+    // but a saved tax amount. Already inside (a); shown so it is visible.
+    ...(savedBills > 0 ? [{
+      row: `In (a) from saved bill tax, no rate: ${plural(savedBills, 'bill')}`,
+      taxable: m2(saved.taxable), integratedTax: m2(saved.igst), centralTax: m2(saved.cgst), stateTax: m2(saved.sgst), cess: 0,
+      info: true, savedTaxIncluded: true, bills: savedBills,
+    }] : []),
+    // Not a return row: bills whose GST cannot be read. NOT in 3.1(a).
+    ...(nrBills > 0 ? [{
+      row: `Rate not recorded: ${plural(nrBills, 'bill')}, not in 3.1(a)`,
+      taxable: nrValue, integratedTax: 0, centralTax: 0, stateTax: 0, cess: 0,
+      notRecorded: true, bills: nrBills,
+    }] : []),
+  ];
+
+  const section3_2 = (o?.section3_2 || []).map((r) => ({
+    recipientType: 'Unregistered',
+    placeOfSupply: r.place_of_supply || 'Unknown',
+    taxable: m2(r.taxable),
+    igst: m2(r.igst),
+  }));
+
+  // One plain line for what the figures above leave out or work out.
+  const c = o?.counts || {};
+  const derived = Number(c.bills_derived) || 0;
+  const above = Number(unk.gst_above_bill?.bills) || 0;
+  const cess = Number(c.cess_not_counted) || 0;
+  const noGst = o?.no_gst_shop || {};
+  const noGstBills = Number(noGst.bills) || 0;
+  const parts = [];
+  if (noGstBills > 0) parts.push(`This shop is set to charge no GST: ${plural(noGstBills, 'bill')} (${formatINR(m2(noGst.value))}) are not in 3.1.`);
+  if (derived > 0) parts.push(`GST on ${plural(derived, 'bill')} is worked out from each line's saved rate; the bill saved no GST amount.`);
+  if (above > 0) parts.push(`${plural(above, 'bill')} (${formatINR(m2(unk.gst_above_bill?.value))}) left out: the GST on their lines is more than the bill.`);
+  if (cess > 0) parts.push(`Cess is not counted on ${plural(cess, 'bill')} with a cess rate.`);
+
+  return {
+    section3_1,
+    section3_2,
+    taxableSupplies: { taxable: a.taxable, igst: a.igst, cgst: a.cgst, sgst: a.sgst, cess: a.cess },
+    invoiceCount: Number(c.bills) || 0,
+    notRecorded: {
+      bills: nrBills,
+      value: nrValue,
+      savedTaxIncluded: { bills: savedBills, taxable: m2(saved.taxable), tax: m2(saved.tax) },
+    },
+    note: parts.join(' '),
+  };
+};
+
 // ---- GSTR-3B builder ----
 /**
- * GSTR-3B is a summary return. We aggregate outward supplies by taxability
- * and compute ITC from the tax saved on purchases (purchaseTax).
+ * GSTR-3B is a summary return. The outward side is the server's
+ * (outwardFromServer); ITC is the tax saved on purchases (purchaseTax).
  */
-export const buildGSTR3B = (sales = [], purchases = [], expenses = [], { businessState = '', clients = [], invoices = [], suppliers = [], taxMode = 'EXCLUSIVE' } = {}) => {
-  const gstr1 = buildGSTR1(sales, { businessState, clients, invoices, taxMode });
-
-  // 3.1(a) Outward taxable supplies (other than zero/nil/exempted).
-  // GSTR-1's rated figures, plus (owner approved) every bill that saved no
-  // rate but DID save its tax amount: that amount is filed as saved, split
-  // CGST+SGST or IGST by the bill's own place of supply, and counted so the
-  // owner can see how much of 3.1(a) came this way. Such a bill is not in
-  // GSTR-1's rate tables, so the GSTR-1 tie-out differs by exactly this.
-  const savedTaxBills = gstr1.lines.filter((l) => l.savedTaxTaxable !== null && l.savedTaxTaxable !== undefined);
-  const savedTax = { bills: 0, taxable: 0, igst: 0, cgst: 0, sgst: 0, value: 0 };
-  savedTaxBills.forEach((l) => {
-    const tax = l.notRecorded.savedTax;
-    savedTax.bills += 1;
-    savedTax.taxable += l.savedTaxTaxable;
-    savedTax.value += l.notRecorded.value;
-    if (l.isInterstate) savedTax.igst += tax;
-    else { const half = round2(tax / 2); savedTax.cgst += half; savedTax.sgst += round2(tax - half); }
-  });
-  ['taxable', 'igst', 'cgst', 'sgst', 'value'].forEach((k) => { savedTax[k] = round2(savedTax[k]); });
-  const taxableSupplies = {
-    ...gstr1.totals,
-    taxable: round2(gstr1.totals.taxable + savedTax.taxable),
-    igst: round2(gstr1.totals.igst + savedTax.igst),
-    cgst: round2(gstr1.totals.cgst + savedTax.cgst),
-    sgst: round2(gstr1.totals.sgst + savedTax.sgst),
-  };
-  // What is still outside 3.1(a): unrated bills with no saved tax either.
-  const salesNotRecorded = {
-    ...gstr1.notRecorded,
-    bills: gstr1.notRecorded.bills - savedTax.bills,
-    lines: gstr1.notRecorded.lines - savedTaxBills.reduce((a, l) => a + l.notRecorded.lines, 0),
-    value: round2(gstr1.notRecorded.value - savedTax.value),
-    savedTax: round2(gstr1.notRecorded.savedTax - savedTax.igst - savedTax.cgst - savedTax.sgst),
-    savedTaxIncluded: { bills: savedTax.bills, taxable: savedTax.taxable, tax: round2(savedTax.igst + savedTax.cgst + savedTax.sgst) },
-  };
-
-  // 3.2 Inter-state supplies to unregistered / composition / UIN
-  const interStateSupplies = gstr1.lines
-    .filter((l) => l.isInterstate && !l.isB2B)
-    .map((l) => ({
-      recipientType: 'Unregistered',
-      placeOfSupply: l.clientState || 'Unknown',
-      taxable: l.taxable,
-      igst: l.igst,
-    }));
+export const buildGSTR3B = (outward = null, purchases = [], _expenses = [], { businessState = '', suppliers = [] } = {}) => {
+  const out = outwardFromServer(outward);
+  const taxableSupplies = out.taxableSupplies;
 
   // 4. Eligible ITC — from purchases.
   // ITC can ONLY be claimed on a tax invoice from a GST-REGISTERED supplier
@@ -771,30 +812,8 @@ export const buildGSTR3B = (sales = [], purchases = [], expenses = [], { busines
   );
 
   return {
-    // Section 3.1
-    section3_1: [
-      { row: '(a) Outward taxable supplies', taxable: taxableSupplies.taxable, integratedTax: taxableSupplies.igst, centralTax: taxableSupplies.cgst, stateTax: taxableSupplies.sgst, cess: round2(taxableSupplies.cess || 0) },
-      { row: '(b) Outward taxable supplies (zero rated)', taxable: 0, integratedTax: 0, centralTax: 0, stateTax: 0, cess: 0 },
-      { row: '(c) Other outward supplies (Nil rated, exempted)', taxable: 0, integratedTax: 0, centralTax: 0, stateTax: 0, cess: 0 },
-      { row: '(d) Inward supplies liable to reverse charge', taxable: 0, integratedTax: 0, centralTax: 0, stateTax: 0, cess: 0 },
-      { row: '(e) Non-GST outward supplies', taxable: 0, integratedTax: 0, centralTax: 0, stateTax: 0, cess: 0 },
-      // Not a return row: how much of (a) came from bills with no saved rate
-      // but a saved tax amount. Already inside (a); shown so it is visible.
-      ...(savedTax.bills > 0 ? [{
-        row: `In (a) from saved bill tax, no rate: ${savedTax.bills} bill${savedTax.bills === 1 ? '' : 's'}`,
-        taxable: savedTax.taxable, integratedTax: savedTax.igst, centralTax: savedTax.cgst, stateTax: savedTax.sgst, cess: 0,
-        info: true, savedTaxIncluded: true, bills: savedTax.bills,
-      }] : []),
-      // Not a return row: bills whose lines carry no saved rate and no saved
-      // tax. Their value is NOT in 3.1(a) and no tax is guessed for them.
-      ...(salesNotRecorded.bills > 0 ? [{
-        row: `Rate not recorded: ${salesNotRecorded.bills} bill${salesNotRecorded.bills === 1 ? '' : 's'}, not in 3.1(a)`,
-        taxable: salesNotRecorded.value, integratedTax: 0, centralTax: 0, stateTax: 0, cess: 0,
-        notRecorded: true, bills: salesNotRecorded.bills, savedTax: salesNotRecorded.savedTax,
-      }] : []),
-    ],
-    // Section 3.2
-    section3_2: interStateSupplies,
+    section3_1: out.section3_1,
+    section3_2: out.section3_2,
     // Section 4 — ITC
     section4: [
       { row: '(A) ITC Available (whether in full or part)', integratedTax: itcByType.integratedTax, centralTax: itcByType.centralTax, stateTax: itcByType.stateTax, cess: 0 },
@@ -826,10 +845,11 @@ export const buildGSTR3B = (sales = [], purchases = [], expenses = [], { busines
       ineligibleITC, // input tax on unregistered-supplier purchases — not claimable
       netTaxDue,
       totalTurnover: taxableSupplies.taxable,
-      invoiceCount: taxableSupplies.invoiceCount,
+      invoiceCount: out.invoiceCount,
     },
     // Counted, never taxed at a guess.
-    notRecorded: { sales: salesNotRecorded, purchases: itcNotRecorded },
+    notRecorded: { sales: out.notRecorded, purchases: itcNotRecorded },
+    outwardNote: out.note,
   };
 };
 
