@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/purchases/data/purchase_gst.dart';
+import 'package:mobile_app/features/purchases/data/purchase_gst_server.dart';
 
 class PurchaseBillLine {
   final String id;
@@ -17,6 +18,10 @@ class PurchaseBillLine {
   final double? productTaxRate;
   final bool hasGst;
 
+  /// The bill's round-off when this line carries it (20270163), else 0.
+  /// Inside [totalAmount].
+  final double roundOff;
+
   const PurchaseBillLine({
     required this.id,
     this.productId,
@@ -27,6 +32,7 @@ class PurchaseBillLine {
     this.taxRate,
     this.productTaxRate,
     this.hasGst = false,
+    this.roundOff = 0,
   });
 
   double get unitPrice => quantity > 0 ? totalAmount / quantity : 0;
@@ -86,6 +92,7 @@ class PurchaseBill {
             taxRate: lineRate(r['tax_rate']),
             productTaxRate: productRate(products[r['linked_product_id']]),
             hasGst: rowHasGst(r),
+            roundOff: d(r['round_off']),
           ),
       ],
     );
@@ -100,9 +107,13 @@ final purchaseBillProvider =
   final ctx = await ref.watch(tenantContextProvider.future);
   final tenantId = ctx?.tenantId;
   if (tenantId == null) throw StateError('No shop for this sign-in');
-  const cols =
+  // Which columns exist depends on the server: ask first.
+  await ref.watch(purchaseGstServerProvider.future);
+  // round_off exists only once the server has 20270163.
+  final cols =
       'id, bill_id, bill_no, supplier_id, supplier_name, linked_product_id, quantity, total_amount, '
-      'notes, date, payment_type, created_at, tax_rate, cgst_amount, sgst_amount, igst_amount';
+      'notes, date, payment_type, created_at, tax_rate, cgst_amount, sgst_amount, igst_amount'
+      '${PurchaseGstPayload.serverReady == true ? ', round_off' : ''}';
   var rows = await supabase
       .from('purchases')
       .select(cols)
@@ -147,8 +158,9 @@ final purchaseBillProvider =
 });
 
 /// The edit_purchase_bill parameters that add GST to [bill]. Every line of
-/// the bill is sent (the server refuses a partial bill); a line with no rate
-/// sends no tax keys and keeps its saved tax.
+/// the bill is sent (the server refuses a partial bill). Only lines without
+/// GST are taxed; a line that already has GST, or has no rate, sends no tax
+/// keys and keeps its saved tax, price choice and round-off.
 Map<String, dynamic> addGstBillParams({
   required String tenantId,
   required PurchaseBill bill,
@@ -175,9 +187,11 @@ Map<String, dynamic> addGstBillParams({
           'notes': bill.lines[i].notes,
           ...PurchaseGstPayload.editLineMoney(
             typedAmount: bill.lines[i].totalAmount,
+            savedRoundOff: bill.lines[i].roundOff,
+            alreadyHasGst: bill.lines[i].hasGst,
             rule: rule,
             tax: computePurchaseLineTax(
-                amount: bill.lines[i].totalAmount,
+                amount: r2(bill.lines[i].totalAmount - bill.lines[i].roundOff),
                 rate: rates[i],
                 inclusive: inclusive,
                 shop: shop,

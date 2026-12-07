@@ -479,7 +479,10 @@ class _GstRateSheetState extends State<_GstRateSheet> {
 /// The dock summary above the button: taxable, GST, bill total with GST.
 class GstTotalsDock extends StatelessWidget {
   final BillGstTotals totals;
-  const GstTotalsDock(this.totals, {super.key});
+
+  /// The bill's round-off, inside the total shown.
+  final double roundOff;
+  const GstTotalsDock(this.totals, {super.key, this.roundOff = 0});
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -493,6 +496,9 @@ class GstTotalsDock extends StatelessWidget {
                         style: Bl.inter(12.5, w: FontWeight.w500, c: kGstMute))),
                 Text('GST ${Money.inr(totals.tax)}',
                     style: Bl.inter(12.5, w: FontWeight.w500, c: kGstMute)),
+                if (roundOff != 0)
+                  Text('  ·  Round-off ${roundOff > 0 ? '+' : '−'}${Money.inr(roundOff.abs())}',
+                      style: Bl.inter(12.5, w: FontWeight.w500, c: kGstMute)),
               ],
             ),
             const SizedBox(height: 4),
@@ -503,7 +509,7 @@ class GstTotalsDock extends StatelessWidget {
                 Expanded(
                     child: Text('Bill total, with GST',
                         style: Bl.inter(13.5, w: FontWeight.w500))),
-                Text(Money.inr(totals.billTotal),
+                Text(Money.inr(r2(totals.billTotal + roundOff)),
                     style: Bl.tight(22, w: FontWeight.w700, ls: -0.03)),
               ],
             ),

@@ -28,6 +28,7 @@ import 'package:mobile_app/features/logistics/presentation/providers/driver_prov
 import 'package:mobile_app/features/purchases/data/bill_read.dart';
 import 'package:mobile_app/features/purchases/data/purchase_gst.dart';
 import 'package:mobile_app/features/purchases/data/purchase_bill.dart';
+import 'package:mobile_app/features/purchases/data/purchase_gst_server.dart';
 import 'package:mobile_app/features/purchases/presentation/bill_read_check_screen.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_gst_widgets.dart';
 
@@ -206,6 +207,7 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(purchaseGstServerProvider); // rebuild once the server is known
     final tenantAsync = ref.watch(tenantContextProvider);
     final ctx = tenantAsync.valueOrNull;
     final allowed = ctx != null && planMeetsRequirement('purchases', ctx.plan);
@@ -746,11 +748,19 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
   bool _scanning = false;
 
   // GST on the bill (boards pgst-01..09). Shown only to a shop on regular
-  // GST, and only once the owner has decided what the line total carries
-  // (PurchaseGstPayload.decision); until then the form is as before.
+  // GST, and only once the server has the purchase-bill rules (20270163,
+  // PurchaseGstPayload.on); until then the form and its call are as before.
   PurchaseGstShop _shop = const PurchaseGstShop();
   bool _pricesIncludeGst = false;
   bool get _gstOn => PurchaseGstPayload.on && _shop.asksGst;
+
+  /// The total printed on a scanned bill, for its round-off.
+  double? _printedTotal;
+
+  /// The bill's round-off (up to Rs 1 either way), sent on one line.
+  double get _roundOff => _gstOn
+      ? billRoundOff(printedTotal: _printedTotal, linesTotal: _gstTotals.billTotal)
+      : 0;
 
   @override
   void initState() {
@@ -1062,6 +1072,7 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
     }
 
     if (bill.date != null) _date = bill.date!;
+    _printedTotal = bill.total > 0 ? bill.total : null;
     if (bill.billNo != null && _billNoCtrl.text.trim().isEmpty) {
       _billNoCtrl.text = bill.billNo!;
     }
@@ -1320,6 +1331,12 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
           : 0.0;
       double paidLeft = paidNow.toDouble();
 
+      // The round-off rides inside one line's total, as on the web.
+      final roundOff = _roundOff;
+      final carrier = roundOff == 0
+          ? -1
+          : roundOffCarrier([for (final l in validLines) l.totalVal]);
+
       for (int i = 0; i < validLines.length; i++) {
         final line = validLines[i];
         // 16 random hex digits, like SAL-: a clock-based id can clash across
@@ -1340,9 +1357,11 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
           'p_bill_no':      _billNoCtrl.text.trim().isEmpty ? null : _billNoCtrl.text.trim(),
         };
         // The line total and its GST: decided in one place
-        // (PurchaseGstPayload), exactly as before until the owner decides.
+        // (PurchaseGstPayload); today's call until the server has 20270163.
         params.addAll(PurchaseGstPayload.processPurchaseMoney(
-            typedAmount: line.totalVal, tax: _taxFor(line)));
+            typedAmount: line.totalVal,
+            tax: _taxFor(line),
+            roundOff: i == carrier ? roundOff : 0));
         final lineTotal = (params['p_total_amount'] as num).toDouble();
 
         if (paidNow > 0) {
@@ -1396,9 +1415,12 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
         // Show the real reason — a server rejection is not an internet problem,
         // and blaming the connection hides genuine DB errors.
         debugPrint('[purchases] save failed: $e');
-        final msg = e is PostgrestException
-            ? 'Could not save: ${e.message}'
-            : 'Could not save. Check your internet and try again.';
+        final gst = e is PostgrestException ? purchaseGstRefusal(e.message) : null;
+        final msg = gst != null
+            ? '${gst.title}. ${gst.whatToDo}'
+            : e is PostgrestException
+                ? 'Could not save: ${e.message}'
+                : 'Could not save. Check your internet and try again.';
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(msg),
           backgroundColor: AppColors.danger,
@@ -1416,9 +1438,10 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
     return '${d.day} ${m[d.month-1]} ${d.year}';
   }
 
-  /// What the supplier is owed for the bill, as it will be sent: the typed
-  /// amounts until the owner's decision on GST in the line total.
-  double get _grandTotal => _lines.fold(0.0, (s, l) => s + _sentTotal(l));
+  /// What the supplier is owed for the bill, as it will be sent, round-off
+  /// included.
+  double get _grandTotal =>
+      _lines.fold(0.0, (s, l) => s + _sentTotal(l)) + _roundOff;
 
   String? get _supplierGstin {
     for (final s in _suppliers) {
@@ -2033,6 +2056,7 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(purchaseGstServerProvider); // rebuild once the server is known
     final itemCount = _lines.where((l) => l.isValid).length;
     if (_loadingData) {
       return const Scaffold(
@@ -2058,7 +2082,7 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
         onBack: _back,
         loading: _saving,
         onNext: _saving ? null : _next,
-        footer: _gstOn && _step == 1 ? GstTotalsDock(_gstTotals) : null,
+        footer: _gstOn && _step == 1 ? GstTotalsDock(_gstTotals, roundOff: _roundOff) : null,
         buttonLabel: switch (_step) {
           0 => 'Next: items',
           1 => 'Next: payment',

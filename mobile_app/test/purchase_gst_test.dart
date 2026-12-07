@@ -5,7 +5,13 @@ const _shop = PurchaseGstShop(
     taxMode: 'EXCLUSIVE', registration: GstRegistration.regular, homeState: '32');
 
 void main() {
-  tearDown(() => PurchaseGstPayload.decision = kPurchaseTotalRule);
+  // These cover the payload once the server has 20270163; the switch itself
+  // is in purchase_gst_server_switch_test.dart.
+  setUp(() => PurchaseGstPayload.serverReady = true);
+  tearDown(() {
+    PurchaseGstPayload.decision = kPurchaseTotalRule;
+    PurchaseGstPayload.serverReady = null;
+  });
 
   group('GSTIN format (the server is the final check)', () {
     test('a good GSTIN passes, blank is allowed', () {
@@ -180,12 +186,12 @@ void main() {
       expect(m['p_tax_rate'], 18.0);
     });
 
-    test('a line with no rate sends no tax fields, whatever the rule', () {
+    test('a line with no rate sends no tax fields (only the price choice), whatever the rule', () {
       final none = computePurchaseLineTax(
           amount: 500, rate: null, inclusive: false, shop: _shop);
       final m = PurchaseGstPayload.processPurchaseMoney(
           typedAmount: 500, tax: none, rule: PurchaseTotalRule.lineTotalWithGst);
-      expect(m, {'p_total_amount': 500.0});
+      expect(m, {'p_total_amount': 500.0, 'p_prices_include_gst': false});
       final e = PurchaseGstPayload.editLineMoney(
           typedAmount: 500, tax: none, rule: PurchaseTotalRule.lineTotalWithGst);
       expect(e, {'total_amount': 500.0});
@@ -200,7 +206,7 @@ void main() {
       expect(e.keys.toSet(), {
         'total_amount', 'taxable_amount', 'tax_rate', 'cgst_amount',
         'sgst_amount', 'igst_amount', 'itc_eligible', 'supplier_gstin',
-        'place_of_supply'
+        'place_of_supply', 'prices_include_gst'
       });
       expect(e['total_amount'], 1416.0);
       expect(e['taxable_amount'], 1200.0);

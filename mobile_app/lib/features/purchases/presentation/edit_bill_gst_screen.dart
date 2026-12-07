@@ -11,6 +11,7 @@ import 'package:mobile_app/features/logistics/presentation/providers/driver_prov
     show tenantProfileProvider;
 import 'package:mobile_app/features/purchases/data/purchase_bill.dart';
 import 'package:mobile_app/features/purchases/data/purchase_gst.dart';
+import 'package:mobile_app/features/purchases/data/purchase_gst_server.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_gst_widgets.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
@@ -47,6 +48,8 @@ class _EditBillGstScreenState extends ConsumerState<EditBillGstScreen> {
 
   Future<void> _pickRate(PurchaseBill bill, int i) async {
     final l = bill.lines[i];
+    // A line that already has GST keeps it: this screen adds GST only.
+    if (l.hasGst) return;
     final c = await showGstRateSheet(context,
         productName: l.productName, current: _rates![i], productRate: l.productTaxRate);
     if (c == null || !mounted) return;
@@ -56,10 +59,19 @@ class _EditBillGstScreenState extends ConsumerState<EditBillGstScreen> {
     });
   }
 
+  /// A refusal says why; anything else may have landed.
+  static String _failText(Object e) {
+    if (e is! PostgrestException) {
+      return 'Could not confirm the change. Open the bill again to check before trying again.';
+    }
+    final g = purchaseGstRefusal(e.message);
+    return g == null ? 'Not saved: ${e.message}' : 'Not saved. ${g.title}. ${g.whatToDo}';
+  }
+
   Future<void> _save(PurchaseBill bill, PurchaseGstShop shop) async {
     if (_saving) return;
     if (!PurchaseGstPayload.on) {
-      // The owner has not decided what the line total carries yet.
+      // The server does not have the purchase-bill rules (20270163) yet.
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('Adding GST to saved bills is not switched on yet.'),
           behavior: SnackBarBehavior.floating));
@@ -88,9 +100,7 @@ class _EditBillGstScreenState extends ConsumerState<EditBillGstScreen> {
       if (!mounted) return;
       // A refusal says why; anything else may have landed.
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text(e is PostgrestException
-            ? 'Not saved: ${e.message}'
-            : 'Could not confirm the change. Open the bill again to check before trying again.'),
+        content: Text(_failText(e)),
         backgroundColor: Bl.redDeep,
         behavior: SnackBarBehavior.floating,
         duration: const Duration(seconds: 8),
@@ -102,6 +112,7 @@ class _EditBillGstScreenState extends ConsumerState<EditBillGstScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(purchaseGstServerProvider); // rebuild once the server is known
     final billAsync = ref.watch(purchaseBillProvider(widget.billId));
     final shop = PurchaseGstShop.fromProfile(ref.watch(tenantProfileProvider).valueOrNull);
     return Scaffold(
@@ -130,7 +141,7 @@ class _EditBillGstScreenState extends ConsumerState<EditBillGstScreen> {
             final taxes = [
               for (var i = 0; i < bill.lines.length; i++)
                 computePurchaseLineTax(
-                    amount: bill.lines[i].totalAmount,
+                    amount: r2(bill.lines[i].totalAmount - bill.lines[i].roundOff),
                     rate: rates[i],
                     inclusive: _inclusive,
                     shop: shop,

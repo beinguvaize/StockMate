@@ -287,59 +287,141 @@ class PurchaseGstPayload {
   /// what the phone sent before GST existed here, with the fields hidden.
   static PurchaseTotalRule? decision = kPurchaseTotalRule;
 
-  static bool get on => decision != null;
+  /// Does the server cost a with-GST line total before GST (20270163)? Read
+  /// from a probe of purchases.prices_include_gst, as the web does; null
+  /// until known. Until a definite yes the phone sends today's call: an
+  /// older server would cost stock at the with-GST total.
+  static bool? serverReady;
+
+  static bool get on => decision != null && serverReady == true;
+
+  static bool _sendsNew(PurchaseTotalRule? r, bool? server) =>
+      r != null && (server ?? serverReady) == true;
 
   static double _total(double typed, PurchaseLineTax? t, PurchaseTotalRule r) =>
       t != null && t.recorded && r == PurchaseTotalRule.lineTotalWithGst
           ? t.billTotal
           : r2(typed);
 
-  /// p_total_amount and the tax parameters of one process_purchase call.
+  static Map<String, dynamic> _taxKeys(PurchaseLineTax t, String p) => {
+        '${p}taxable_amount': t.taxable,
+        '${p}tax_rate': t.taxRate,
+        '${p}cgst_amount': t.cgst,
+        '${p}sgst_amount': t.sgst,
+        '${p}igst_amount': t.igst,
+        '${p}itc_eligible': t.itcEligible,
+        '${p}supplier_gstin': t.supplierGstin,
+        '${p}place_of_supply': t.placeOfSupply,
+      };
+
+  /// p_total_amount and the GST parameters of one process_purchase call.
+  /// [tax] is null for a shop not asked for GST; for a GST bill every line
+  /// has one (not recorded when it has no rate) and sends the price choice.
+  /// [roundOff] goes on one line of the bill only, inside its total.
   static Map<String, dynamic> processPurchaseMoney({
     required double typedAmount,
     PurchaseLineTax? tax,
+    double roundOff = 0,
     PurchaseTotalRule? rule,
+    bool? server,
   }) {
     final r = rule ?? decision;
-    if (r == null) return {'p_total_amount': typedAmount};
-    final out = <String, dynamic>{'p_total_amount': _total(typedAmount, tax, r)};
-    if (tax != null && tax.recorded) {
-      out.addAll({
-        'p_taxable_amount': tax.taxable,
-        'p_tax_rate': tax.taxRate,
-        'p_cgst_amount': tax.cgst,
-        'p_sgst_amount': tax.sgst,
-        'p_igst_amount': tax.igst,
-        'p_itc_eligible': tax.itcEligible,
-        'p_supplier_gstin': tax.supplierGstin,
-        'p_place_of_supply': tax.placeOfSupply,
-      });
-    }
+    if (!_sendsNew(r, server)) return {'p_total_amount': typedAmount};
+    final ro = r2(roundOff);
+    final out = <String, dynamic>{
+      'p_total_amount': r2(_total(typedAmount, tax, r!) + ro),
+    };
+    if (tax != null && tax.recorded) out.addAll(_taxKeys(tax, 'p_'));
+    if (tax != null) out['p_prices_include_gst'] = tax.inclusive;
+    if (ro != 0) out['p_round_off'] = ro;
     return out;
   }
 
-  /// total_amount and the tax keys of one edit_purchase_bill line. A line
-  /// with no rate sends no tax keys, which leaves its saved tax alone.
+  /// total_amount and the GST keys of one edit_purchase_bill line.
+  /// [typedAmount] is the saved line total, round-off included; [tax] is
+  /// worked out on the total less [savedRoundOff]. A line that already has
+  /// GST, or has no rate, is sent as saved and keeps its tax, its price
+  /// choice and its round-off (the server keeps what is not sent).
   static Map<String, dynamic> editLineMoney({
     required double typedAmount,
     PurchaseLineTax? tax,
+    double savedRoundOff = 0,
+    bool alreadyHasGst = false,
     PurchaseTotalRule? rule,
+    bool? server,
   }) {
     final r = rule ?? decision;
-    if (r == null) return {'total_amount': typedAmount};
-    final out = <String, dynamic>{'total_amount': _total(typedAmount, tax, r)};
-    if (tax != null && tax.recorded) {
-      out.addAll({
-        'taxable_amount': tax.taxable,
-        'tax_rate': tax.taxRate,
-        'cgst_amount': tax.cgst,
-        'sgst_amount': tax.sgst,
-        'igst_amount': tax.igst,
-        'itc_eligible': tax.itcEligible,
-        'supplier_gstin': tax.supplierGstin,
-        'place_of_supply': tax.placeOfSupply,
-      });
+    if (!_sendsNew(r, server) || alreadyHasGst || tax == null || !tax.recorded) {
+      return {'total_amount': typedAmount};
     }
-    return out;
+    return {
+      'total_amount':
+          r2(_total(typedAmount - savedRoundOff, tax, r!) + savedRoundOff),
+      ..._taxKeys(tax, ''),
+      'prices_include_gst': tax.inclusive,
+    };
   }
+}
+
+/// The probe's answer: true when purchases.prices_include_gst could be read,
+/// false when the column is missing, null when it cannot be told (offline,
+/// timeout, server error). Same rule as serverHasBillGst on the web.
+bool? serverHasBillGst({required bool errored, String? code, String? message}) {
+  if (!errored) return true;
+  final c = code ?? '';
+  final m = message ?? '';
+  if (c == '42703' || c == 'PGRST204' ||
+      RegExp(r'prices_include_gst.* does not exist', caseSensitive: false).hasMatch(m)) {
+    return false;
+  }
+  return null;
+}
+
+/// The bill's round-off: the printed total less the lines, when it is a
+/// round-off (a paisa to Rs 1 either way). Anything else is not sent.
+const double kRoundOffLimit = 1.0;
+double billRoundOff({double? printedTotal, required double linesTotal}) {
+  if (printedTotal == null || !printedTotal.isFinite) return 0;
+  final ro = r2(printedTotal - linesTotal);
+  if (ro.abs() < 0.01 || ro.abs() > kRoundOffLimit + 1e-9) return 0;
+  return ro;
+}
+
+/// Which line carries the round-off: the last one with an amount, as on
+/// the web. -1 when none has one.
+int roundOffCarrier(List<double> amounts) {
+  var k = -1;
+  for (var i = 0; i < amounts.length; i++) {
+    if (amounts[i] > 0) k = i;
+  }
+  return k;
+}
+
+/// A plain heading for the purchase-bill refusals of 20270163.
+typedef PurchaseGstRefusal = ({String title, String whatToDo});
+
+PurchaseGstRefusal? purchaseGstRefusal(String? raw) {
+  final s = raw ?? '';
+  if (s.contains('PURCHASE_ROUND_OFF_TOO_BIG')) {
+    return (
+      title: 'Round-off is more than ₹1',
+      whatToDo: 'A bill can be rounded off by at most ₹1 either way. Check the '
+          'line amounts against the paper bill, then try again.',
+    );
+  }
+  if (s.contains('PURCHASE_TOTAL_MISMATCH')) {
+    return (
+      title: 'Line total does not match its GST',
+      whatToDo: 'A line\'s amount and its GST do not add up. Check the rate and '
+          'the amount against the paper bill, then try again.',
+    );
+  }
+  if (s.contains('PURCHASE_EDIT_NEEDS_UPDATE')) {
+    return (
+      title: 'Update the app to edit this bill',
+      whatToDo: 'This bill was saved by a newer version of the app. Update the '
+          'app, then edit it.',
+    );
+  }
+  return null;
 }

@@ -15,6 +15,7 @@ import 'package:mobile_app/features/logistics/presentation/providers/driver_prov
     show tenantProfileProvider;
 import 'package:mobile_app/features/purchases/data/purchase_bill.dart';
 import 'package:mobile_app/features/purchases/data/purchase_gst.dart';
+import 'package:mobile_app/features/purchases/data/purchase_gst_server.dart';
 import 'package:mobile_app/features/purchases/presentation/edit_bill_gst_screen.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_gst_widgets.dart';
 
@@ -229,6 +230,7 @@ class PurchaseDetailScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(purchaseGstServerProvider); // rebuild once the server is known
     final status = purchase.resolvedStatus;
     final shop = PurchaseGstShop.fromProfile(ref.watch(tenantProfileProvider).valueOrNull);
     final bill = shop.asksGst && status != 'CANCELLED'

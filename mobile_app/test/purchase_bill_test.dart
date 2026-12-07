@@ -19,7 +19,13 @@ Map<String, dynamic> _row(String id, String bill, String date, double total,
     };
 
 void main() {
-  tearDown(() => PurchaseGstPayload.decision = kPurchaseTotalRule);
+  // These cover the payload once the server has 20270163; the switch itself
+  // is in purchase_gst_server_switch_test.dart.
+  setUp(() => PurchaseGstPayload.serverReady = true);
+  tearDown(() {
+    PurchaseGstPayload.decision = kPurchaseTotalRule;
+    PurchaseGstPayload.serverReady = null;
+  });
 
   group('board 12: bills with no GST recorded', () {
     final rows = [
