@@ -1,6 +1,6 @@
 -- 20270160: five old PURCHASE_EDIT cash-book rows that count money twice go.
 --
--- PREPARED, NOT APPLIED. Waits for the owner.
+-- APPLIED to production on 7 Dec 2026 on the owner's word. Kept as the record; do not re-run.
 --
 -- What is wrong (fault 21, closed for new edits by 20270112)
 --   Before 20270112, an edit of a purchase from the web did two things: the

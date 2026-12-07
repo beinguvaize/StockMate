@@ -1,7 +1,7 @@
 -- 20270166: one old credit bill, paid in part at the counter, put right in
 -- the cash book and in the GL.
 --
--- PREPARED, NOT APPLIED. Waits for the owner.
+-- APPLIED to production on 7 Dec 2026 on the owner's word. Kept as the record; do not re-run.
 --
 -- What is wrong (one bill, one shop; found 7 Dec 2026)
 --   The bill was saved by an old client that wrote ONE cash-book row for the

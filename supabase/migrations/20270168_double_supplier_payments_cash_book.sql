@@ -1,6 +1,6 @@
 -- 20270168: supplier payments counted twice in one shop's cash book.
 --
--- PREPARED, NOT APPLIED. Waits for the owner.
+-- APPLIED to production on 7 Dec 2026 on the owner's word. Kept as the record; do not re-run.
 --
 -- What is wrong (one shop; found 7 Dec 2026)
 --   An old client wrote each cash supplier payment into the cash book as ONE

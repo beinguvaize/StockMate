@@ -1,6 +1,6 @@
 -- 20270159: ten old customer receipts reach the cash book.
 --
--- PREPARED, NOT APPLIED. Waits for the owner.
+-- APPLIED to production on 7 Dec 2026 on the owner's word. Kept as the record; do not re-run.
 --
 -- What is wrong
 --   Ten live client_payments rows of one shop, all CASH, dated 30 May to
