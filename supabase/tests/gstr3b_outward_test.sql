@@ -117,8 +117,8 @@ BEGIN
   PERFORM pg_temp.eq('X 3.1a sgst',    j#>'{section3_1,a,sgst}',    '47.25');
   PERFORM pg_temp.eq('X 3.1c taxable', j#>'{section3_1,c,taxable}', '100');
   pass := array_append(pass, 'X 3.1(a)/(c): zero-GST bill in (c), return netted, void/deleted/October left out, paise as billed'::text);
-  PERFORM pg_temp.eq('X 3.2', j->'section3_2', '[{"place_of_supply":"Karnataka","taxable":1000,"igst":180},
-                                     {"place_of_supply":"Tamil Nadu","taxable":1000,"igst":180}]');
+  PERFORM pg_temp.eq('X 3.2', j->'section3_2', '[{"place_of_supply":"Karnataka","taxable":1000,"igst":180,"bills":1},
+                                     {"place_of_supply":"Tamil Nadu","taxable":1000,"igst":180,"bills":1}]');
   pass := array_append(pass, 'X 3.2: inter-state unregistered only (B2B left out), by state, invoice place of supply'::text);
   PERFORM pg_temp.eq('X by rate', j->'by_rate', '[
     {"rate":0,"taxable":100,"igst":0,"cgst":0,"sgst":0,"bills":1,"returns":0},

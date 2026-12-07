@@ -77,7 +77,7 @@ const outward = {
     d: { taxable: 0, igst: 0, cgst: 0, sgst: 0, cess: 0 },
     e: { taxable: 0, igst: 0, cgst: 0, sgst: 0, cess: 0 },
   },
-  section3_2: [{ place_of_supply: 'Tamil Nadu', taxable: 1000, igst: 180 }],
+  section3_2: [{ place_of_supply: 'Tamil Nadu', taxable: 1000, igst: 180, bills: 1 }],
   by_rate: [],
   counts: { bills: 13, bills_read: 2, bills_derived: 8, returns: 1, returns_counted: 1,
     stored_differs_from_lines: 0, cess_not_counted: 1, party_state_not_compared: 0 },

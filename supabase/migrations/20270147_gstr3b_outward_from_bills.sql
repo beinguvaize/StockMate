@@ -295,9 +295,10 @@ BEGIN
       'd', jsonb_build_object('taxable', 0, 'igst', 0, 'cgst', 0, 'sgst', 0, 'cess', 0),
       'e', jsonb_build_object('taxable', 0, 'igst', 0, 'cgst', 0, 'sgst', 0, 'cess', 0)),
     'section3_2', COALESCE((SELECT jsonb_agg(jsonb_build_object(
-              'place_of_supply', q.label, 'taxable', q.taxable, 'igst', q.igst) ORDER BY q.label)
+              'place_of_supply', q.label, 'taxable', q.taxable, 'igst', q.igst, 'bills', q.bills) ORDER BY q.label)
               FROM (SELECT min(pstate_label) AS label,
-                           ROUND(sum(sgn * taxable), 2) AS taxable, ROUND(sum(sgn * igst), 2) AS igst
+                           ROUND(sum(sgn * taxable), 2) AS taxable, ROUND(sum(sgn * igst), 2) AS igst,
+                           count(DISTINCT doc_id) FILTER (WHERE kind = 'SALE') AS bills
                       FROM sec WHERE sec = 'a' AND inter AND NOT b2b
                      GROUP BY lower(pstate_label)) q), '[]'::jsonb),
     'by_rate', COALESCE((SELECT jsonb_agg(jsonb_build_object(
@@ -372,7 +373,7 @@ DECLARE
 BEGIN
   IF v_oid IS NULL THEN RAISE EXCEPTION 'get_gstr3b_outward was not created'; END IF;
   SELECT * INTO p FROM pg_proc WHERE oid = v_oid;
-  IF md5(p.prosrc) <> '50fccbaeacbd944aaf9f6506f0826870' THEN
+  IF md5(p.prosrc) <> 'ce487d50cbb8c3458e5257ee812e606a' THEN
     RAISE EXCEPTION 'get_gstr3b_outward body is not the one this file was written with (md5 %)', md5(p.prosrc);
   END IF;
   IF NOT p.prosecdef OR p.provolatile <> 's' OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public'] THEN
