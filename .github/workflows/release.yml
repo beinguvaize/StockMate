@@ -44,6 +44,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Skip macOS code signing (no certs configured)
           CSC_IDENTITY_AUTO_DISCOVERY: false
+          # A tag with "-test" in it (e.g. v1.6.32-test1) builds the same installers
+          # into a DRAFT release for package.json's version. A draft is invisible to
+          # the in-app updater and to /releases/latest, so no shop is offered it.
+          # Publishing that draft later is the release. Any other v* tag publishes
+          # straight away, as before.
+          EP_DRAFT: ${{ contains(github.ref_name, '-test') }}
           # Vite build-time env (set these as repository secrets)
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
