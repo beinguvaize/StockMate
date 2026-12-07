@@ -25,7 +25,9 @@ import 'package:mobile_app/features/clients_suppliers/data/models/client.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/add_client_screen.dart';
 import 'package:mobile_app/core/database/offline_reads.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/core/auth/offline_guard.dart' show billingScreensOpen;
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/features/settings/presentation/sync_sheet.dart' show refusedForPhoneDate;
 import 'package:mobile_app/core/widgets/upi_qr_sheet.dart';
 import 'package:mobile_app/features/dashboard/presentation/providers/telemetry_provider.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider, databaseProvider;
@@ -163,6 +165,9 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
   @override
   void initState() {
     super.initState();
+    // A bill may be in progress: the offline lock and shop-status screens
+    // wait until this screen closes (offline_guard.dart).
+    billingScreensOpen.value++;
     // Opening the till is a good moment to push anything still owed.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) nudgeSync(ref);
@@ -175,6 +180,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
   @override
   void dispose() {
     _searchController.dispose();
+    if (billingScreensOpen.value > 0) billingScreensOpen.value--;
     super.dispose();
   }
 
@@ -372,6 +378,10 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
   String? _lastErr;
 
   Future<void> _submit(String paymentMethod, double? paidAmountOverride, [double discount = 0]) async {
+    // The phone's date is behind the latest time seen: no new bill (the
+    // cart stays as it is).
+    if (await refusedForPhoneDate(context, ref)) return;
+    if (!mounted) return;
     _lastOk = false;
     _lastErr = null;
     _saveState.value = (SaveStatus.saving, null);
@@ -2920,6 +2930,8 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
 
   Future<bool> _recordPayment(double amount) async {
     if (widget.client == null || amount <= 0) return false;
+    if (await refusedForPhoneDate(context)) return false;
+    if (!mounted) return false;
     setState(() => _collecting = true);
     try {
       final container = ProviderScope.containerOf(context);

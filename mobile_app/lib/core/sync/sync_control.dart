@@ -3,9 +3,12 @@
 // the sync sheet all say, worked out once from what the phone already knows.
 //
 //   notSent    the server refused bills or payments (red, wins over all)
+//   clockWrong the phone's date is behind: new bills refused (amber, phoff-08)
 //   syncing    a Sync now / Send now is running (amber)
 //   billsHeld  bills waiting under Send my bills (amber)
-//   offline    no internet: grey with nothing waiting, amber with changes
+//   offline    no internet. With a saved online check the days left show
+//              (phoff-01 … 04): grey above 7, amber at 7 or fewer. Without
+//              one: grey with nothing waiting, amber with changes
 //   waiting    changes saved on the phone, not on the server yet (amber)
 //   upToDate   nothing waiting
 //
@@ -17,6 +20,7 @@ import 'package:drift/drift.dart' hide Column;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'package:mobile_app/core/auth/offline_allowance.dart' show GraceInfo;
 import 'package:mobile_app/core/database/realtime_sync.dart';
 import 'package:mobile_app/core/database/sync_service.dart';
 import 'package:mobile_app/core/design/bl_tokens.dart';
@@ -27,7 +31,7 @@ import 'package:mobile_app/core/sync/sync_strings.dart';
 import 'package:mobile_app/core/sync/sync_ui.dart' show minutesSince, minutesUntil;
 import 'package:mobile_app/main.dart' show databaseProvider, syncServiceProvider;
 
-enum SyncControlKind { notSent, syncing, billsHeld, offline, waiting, upToDate }
+enum SyncControlKind { notSent, clockWrong, syncing, billsHeld, offline, waiting, upToDate }
 
 /// The four colours of the control (board phsync-03).
 enum SyncTone { grey, green, amber, red }
@@ -81,9 +85,14 @@ class SyncControlState {
     required this.nextSendAt,
     required this.role,
     required this.showingSavedFigures,
+    required this.grace,
   });
 
   final SyncControlKind kind;
+
+  /// The offline allowance while offline (null online or before the first
+  /// online check).
+  final GraceInfo? grace;
   final bool offline;
 
   /// Jobs the server refused, and how many of them are bills.
@@ -122,11 +131,18 @@ class SyncControlState {
     DateTime? nextSendAt,
     String role = '',
     bool showingSavedFigures = false,
+    GraceInfo? grace,
+    bool clockWrong = false,
   }) {
+    final g = offline ? grace : null;
     final kind = refused > 0
         ? SyncControlKind.notSent
+        : clockWrong
+            ? SyncControlKind.clockWrong
         : syncing
             ? SyncControlKind.syncing
+            : g != null
+                ? SyncControlKind.offline
             : waitingBills > 0
                 ? SyncControlKind.billsHeld
                 : offline
@@ -148,6 +164,7 @@ class SyncControlState {
       nextSendAt: nextSendAt,
       role: role,
       showingSavedFigures: showingSavedFigures,
+      grace: g,
     );
   }
 
@@ -156,6 +173,10 @@ class SyncControlState {
 
   SyncTone get tone => switch (kind) {
         SyncControlKind.notSent => SyncTone.red,
+        SyncControlKind.clockWrong => SyncTone.amber,
+        // Days left: amber at 7 or fewer (the last day too), never red.
+        SyncControlKind.offline when grace != null =>
+          grace!.warn ? SyncTone.amber : SyncTone.grey,
         SyncControlKind.syncing ||
         SyncControlKind.billsHeld ||
         SyncControlKind.waiting =>
@@ -184,6 +205,10 @@ class SyncControlState {
   /// The Dashboard line under the shop name (without the arrow).
   String get lineText => switch (kind) {
         SyncControlKind.notSent => _notSentWords,
+        SyncControlKind.clockWrong => SyncStrings.dateLooksWrong,
+        SyncControlKind.offline when grace != null => grace!.lastDay
+            ? SyncStrings.offlineLastDayUntil(SyncStrings.clockTime(expiresAt!))
+            : SyncStrings.offlineDaysLeft(grace!.daysLeft),
         SyncControlKind.syncing => SyncStrings.syncing,
         SyncControlKind.billsHeld => _held,
         SyncControlKind.offline =>
@@ -201,6 +226,12 @@ class SyncControlState {
   /// The tab pill's words.
   String get pillText => switch (kind) {
         SyncControlKind.notSent => _notSentWords,
+        SyncControlKind.clockWrong => SyncStrings.dateLooksWrong,
+        SyncControlKind.offline when grace != null => grace!.lastDay
+            ? SyncStrings.offlineLastDay
+            : (!grace!.warn && totalWaiting > 0)
+                ? SyncStrings.offlineWaiting(totalWaiting)
+                : SyncStrings.offlineDays(grace!.daysLeft),
         SyncControlKind.syncing => SyncStrings.syncing,
         SyncControlKind.billsHeld => SyncStrings.billsWaiting(waitingBills),
         SyncControlKind.offline =>
@@ -212,6 +243,12 @@ class SyncControlState {
   /// The sheet's heading.
   String get sheetTitle => switch (kind) {
         SyncControlKind.notSent => _notSentWords,
+        SyncControlKind.clockWrong => SyncStrings.dateLooksWrongTitle,
+        SyncControlKind.offline when grace != null => grace!.lastDay
+            ? SyncStrings.offlineLastDay
+            : grace!.warn
+                ? SyncStrings.offlineDaysLeft(grace!.daysLeft)
+                : SyncStrings.offline,
         SyncControlKind.syncing => SyncStrings.syncing,
         SyncControlKind.billsHeld => SyncStrings.billsWaiting(waitingBills),
         SyncControlKind.offline =>
@@ -219,6 +256,10 @@ class SyncControlState {
         SyncControlKind.waiting => SyncStrings.waitingToSend(pending),
         SyncControlKind.upToDate => SyncStrings.synced,
       };
+
+  /// When the offline allowance runs out, local time (null without one).
+  DateTime? get expiresAt =>
+      grace == null ? null : DateTime.fromMillisecondsSinceEpoch(grace!.expiresAt);
 
   /// What a screen reader hears for the control.
   String get semanticsLabel => '${lineText.replaceAll(' · ', ', ')}. ${SyncStrings.openSync}';

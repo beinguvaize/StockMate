@@ -312,6 +312,8 @@ class _DashboardHomeState extends ConsumerState<DashboardHome> {
                 showingSavedFigures: m?.fromCache == true,
                 onRefresh: _refresh,
               ),
+              // From 7 days left without internet (phoff-02 / phoff-04).
+              const DashOfflineCard(),
               if (ctx != null &&
                   ctx.tenant.status == 'TRIAL' &&
                   ctx.trialDaysLeft <= 7)

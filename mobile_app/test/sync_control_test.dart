@@ -9,6 +9,8 @@ import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mobile_app/core/auth/offline_allowance.dart';
+import 'package:mobile_app/core/auth/offline_guard.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/database.dart' show AppDatabase;
 import 'package:mobile_app/core/database/offline_sales_ui.dart';
@@ -31,6 +33,34 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'shop_sync_settings_test.dart' show FakeStore, ctxFor;
 import 'support/fake_sync_transport.dart';
 import 'sync_settings_ui_test.dart' show FakeBillSender, QuietSyncService, t0, testUi;
+
+/// The offline limit as a board shows it (no timers, no saved state).
+class FakeLimit extends StateNotifier<OfflineLimit> implements OfflineLimitController {
+  FakeLimit(super.s);
+  int checks = 0;
+  int ticks = 0;
+  @override
+  Future<void> checkNow() async => checks++;
+  @override
+  Future<void> tick() async => ticks++;
+  @override
+  void guardNewMoney() {}
+  @override
+  Future<void> recordOnline(Tenant t) async {}
+}
+
+const _day = 24 * 60 * 60 * 1000;
+
+/// Offline on an ENTERPRISE shop (30 days), last checked [ago] ms before t0.
+OfflineLimit offlineFor(int ago, {bool offline = true}) {
+  final now = t0.millisecondsSinceEpoch;
+  return OfflineLimit(
+    check: OfflineCheck(validatedAt: now - ago, plan: 'ENTERPRISE', status: 'ACTIVE'),
+    now: now,
+    maxSeen: now,
+    offline: offline,
+  );
+}
 
 /// Sync now / Send now, counted.
 class FakeSyncActions implements SyncActions {
@@ -251,18 +281,20 @@ void main() {
       expect(find.byKey(const Key('sync-ring')), findsOneWidget);
     });
 
-    testUi('offline, nothing waiting: grey Offline', (tester) async {
+    // Since phoff-01 the offline line always carries the days left (a fresh
+    // online check in this harness gives a trial 30 days).
+    testUi('offline, nothing waiting: grey Offline · 30 days left', (tester) async {
       await pump(tester, header(), base(owner, offline: true));
-      expect(text(tester, 'dash-sync-line'), 'Offline');
+      expect(text(tester, 'dash-sync-line'), 'Offline · 30 days left');
       final t = tester.widget<Text>(find.byKey(const Key('dash-sync-line')));
       expect(t.style!.color, SyncTone.grey.lineText);
     });
 
-    testUi('offline with changes: amber Offline · 2 waiting', (tester) async {
+    testUi('offline with changes, many days left: grey days left (phoff-01)', (tester) async {
       await pump(tester, header(), base(owner, offline: true, pending: 2));
-      expect(text(tester, 'dash-sync-line'), 'Offline · 2 waiting');
+      expect(text(tester, 'dash-sync-line'), 'Offline · 30 days left');
       final t = tester.widget<Text>(find.byKey(const Key('dash-sync-line')));
-      expect(t.style!.color, Bl.amberDeep);
+      expect(t.style!.color, SyncTone.grey.lineText);
     });
 
     testUi('not sent: red 2 bills not sent', (tester) async {
@@ -287,7 +319,7 @@ void main() {
       'Synced': () => base(owner, lastRefresh: t0),
       'Syncing': () => base(owner, syncing: true),
       '3 to send': () => base(owner, pending: 3),
-      'Offline': () => base(owner, offline: true),
+      'Offline · 30 days': () => base(owner, offline: true),
       'Offline · 2 waiting': () => base(owner, offline: true, pending: 2),
       '2 bills not sent': () => base(owner, refused: 2, refusedBills: 2),
     };
@@ -386,12 +418,11 @@ void main() {
       expect(find.byKey(const Key('bl-error-headline')), findsOneWidget);
     });
 
-    testUi('offline: Sync now needs internet and does nothing', (tester) async {
+    testUi('offline, many days left: no button, nothing to do (phoff-01)', (tester) async {
       await openSheet(tester, base(owner, offline: true));
       expect(text(tester, 'sync-sheet-title'), 'Offline');
-      expect(find.text(SyncStrings.offlineNote), findsOneWidget);
-      await tester.tap(find.byKey(const Key('sync-sheet-sync-now')));
-      await tester.pump();
+      expect(find.text(SyncStrings.offlineKeepsSaving), findsOneWidget);
+      expect(find.byKey(const Key('sync-sheet-sync-now')), findsNothing);
       expect(actions.syncs, 0);
     });
   });
@@ -495,4 +526,156 @@ void main() {
       h.dispose();
     });
   });
+
+  group('Offline limit (phoff-01 … 04, 08)', () {
+    Widget header() => DashHeader(onMenu: () {}, onBell: () {});
+    List<Override> lim(OfflineLimit l, {int pending = 0, bool offline = true}) =>
+        [...base(owner, offline: offline, pending: pending), offlineLimitProvider.overrideWith((ref) => FakeLimit(l))];
+    final lastDayLimit = offlineFor(29 * _day + 12 * 60 * 60 * 1000); // 12 hours to go
+    String until() => SyncStrings.clockTime(DateTime.fromMillisecondsSinceEpoch(
+        lastDayLimit.grace.expiresAt));
+
+    testUi('phoff-01 many days left: grey line, pill with the waiting count, no card', (tester) async {
+      await pump(tester, Column(children: const [DashHeader(onMenu: _noop, onBell: _noop), DashOfflineCard()]),
+          lim(offlineFor(7 * _day), pending: 5));
+      expect(text(tester, 'dash-sync-line'), 'Offline · 23 days left');
+      expect(tester.widget<Text>(find.byKey(const Key('dash-sync-line'))).style!.color,
+          SyncTone.grey.lineText);
+      expect(find.byKey(const Key('dash-offline-card')), findsNothing);
+    });
+
+    testUi('phoff-01 pill: days, or the waiting count above a week', (tester) async {
+      await pump(tester, const SyncStatusPill(), lim(offlineFor(7 * _day)));
+      expect(text(tester, 'sync-pill-text'), 'Offline · 23 days');
+      final box = tester.widget<Container>(find.byKey(const Key('sync-pill')));
+      expect((box.decoration as BoxDecoration).color, SyncTone.grey.pillBg);
+    });
+
+    testUi('phoff-01 sheet: a without-internet row, no button', (tester) async {
+      await openSheet(tester, lim(offlineFor(7 * _day)));
+      expect(text(tester, 'sync-sheet-title'), 'Offline');
+      expect(find.byKey(const Key('sync-sheet-without-internet')), findsOneWidget);
+      expect(text(tester, 'sync-sheet-days-left'), '23 days left');
+      expect(find.byKey(const Key('sync-sheet-connect-by')), findsNothing);
+      expect(find.byKey(const Key('sync-sheet-sync-now')), findsNothing);
+    });
+
+    testUi('phoff-02 a week or less: amber line, pill and a card that cannot be closed', (tester) async {
+      await pump(tester, Column(children: const [DashHeader(onMenu: _noop, onBell: _noop), DashOfflineCard()]),
+          lim(offlineFor(24 * _day), pending: 2));
+      expect(text(tester, 'dash-sync-line'), 'Offline · 6 days left');
+      expect(tester.widget<Text>(find.byKey(const Key('dash-sync-line'))).style!.color, Bl.amberDeep);
+      expect(find.byKey(const Key('dash-offline-card')), findsOneWidget);
+      expect(find.text(SyncStrings.cardTitle(6)), findsOneWidget);
+      expect(find.byIcon(Icons.close), findsNothing);
+      expect(find.text('Dismiss'), findsNothing);
+      await tester.tap(find.byKey(const Key('dash-offline-card')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(SyncSheet), findsOneWidget);
+    });
+
+    testUi('phoff-02 pill: amber days', (tester) async {
+      await pump(tester, const SyncStatusPill(), lim(offlineFor(24 * _day), pending: 2));
+      expect(text(tester, 'sync-pill-text'), 'Offline · 6 days');
+    });
+
+    testUi('phoff-03 sheet: connect-by banner, days left in amber, Sync now', (tester) async {
+      await openSheet(tester, lim(offlineFor(24 * _day)));
+      expect(text(tester, 'sync-sheet-title'), 'Offline · 6 days left');
+      expect(find.byKey(const Key('sync-sheet-connect-by')), findsOneWidget);
+      expect(tester.widget<Text>(find.byKey(const Key('sync-sheet-days-left'))).style!.color,
+          Bl.amberDeep);
+      expect(find.byKey(const Key('sync-sheet-sync-now')), findsOneWidget);
+    });
+
+    testUi('phoff-04 last day: a time, still amber (red is only for refused bills)', (tester) async {
+      await pump(tester, Column(children: const [DashHeader(onMenu: _noop, onBell: _noop), DashOfflineCard()]),
+          lim(lastDayLimit));
+      expect(text(tester, 'dash-sync-line'), SyncStrings.offlineLastDayUntil(until()));
+      final c = tester.widget<Text>(find.byKey(const Key('dash-sync-line'))).style!.color;
+      expect(c, Bl.amberDeep);
+      expect(c, isNot(Bl.redDeep));
+      expect(find.byKey(const Key('dash-offline-card-last')), findsOneWidget);
+      expect(find.text(SyncStrings.lastDayTitle), findsOneWidget);
+    });
+
+    testUi('phoff-04 pill', (tester) async {
+      await pump(tester, const SyncStatusPill(), lim(lastDayLimit));
+      expect(text(tester, 'sync-pill-text'), SyncStrings.offlineLastDay);
+    });
+
+    testUi('online: no days, no card', (tester) async {
+      await pump(tester, Column(children: const [DashHeader(onMenu: _noop, onBell: _noop), DashOfflineCard()]),
+          lim(offlineFor(24 * _day, offline: false), offline: false));
+      expect(text(tester, 'dash-sync-line'), isNot(contains('days')));
+      expect(find.byKey(const Key('dash-offline-card')), findsNothing);
+    });
+
+    OfflineLimit clockBack() {
+      final now = t0.millisecondsSinceEpoch;
+      return OfflineLimit(
+        check: OfflineCheck(validatedAt: now - _day, plan: 'ENTERPRISE', status: 'ACTIVE'),
+        now: now,
+        maxSeen: now + 2 * _day, // the phone saw two days later before
+        offline: true,
+      );
+    }
+
+    testUi('phoff-08 phone date wrong: amber line, the date sheet, Try again ticks', (tester) async {
+      expect(clockBack().clockWrong, isTrue);
+      final fake = FakeLimit(clockBack());
+      await pump(tester, header(), [...base(owner, offline: true), offlineLimitProvider.overrideWith((ref) => fake)]);
+      expect(text(tester, 'dash-sync-line'), SyncStrings.dateLooksWrong);
+      expect(tester.widget<Text>(find.byKey(const Key('dash-sync-line'))).style!.color, Bl.amberDeep);
+      await tester.tap(find.byKey(const Key('dash-sync-control')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(text(tester, 'sync-sheet-title'), SyncStrings.dateLooksWrongTitle);
+      expect(find.byKey(const Key('sync-sheet-date-wrong')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('sync-sheet-date-try-again')));
+      await tester.pump();
+      expect(fake.ticks, 1);
+      expect(fake.checks, 0); // offline: nothing to re-check
+    });
+
+    testUi('phoff-08 refusedForPhoneDate: opens the sheet for a refused new bill', (tester) async {
+      late BuildContext host;
+      final guarded = _GuardingLimit(clockBack());
+      await pump(tester, Consumer(builder: (c, ref, _) {
+        host = c;
+        return const SizedBox();
+      }), [...base(owner, offline: true), offlineLimitProvider.overrideWith((ref) => guarded)]);
+      bool? refused;
+      refusedForPhoneDate(host).then((v) => refused = v);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byKey(const Key('sync-sheet-date-wrong')), findsOneWidget);
+      expect(guarded.ticks, 1); // shown now, not next minute
+      Navigator.of(host).pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(refused, isTrue); // the bill is not made
+    });
+
+    testUi('phoff-08 a right clock lets the bill through', (tester) async {
+      late BuildContext host;
+      await pump(tester, Builder(builder: (c) {
+        host = c;
+        return const SizedBox();
+      }), lim(offlineFor(_day)));
+      expect(await refusedForPhoneDate(host), isFalse);
+      await tester.pump();
+      expect(find.byType(SyncSheet), findsNothing);
+    });
+  });
+}
+
+void _noop() {}
+
+/// A limit whose guard refuses, as the real one does when the clock is behind.
+class _GuardingLimit extends FakeLimit {
+  _GuardingLimit(super.s);
+  @override
+  void guardNewMoney() => throw const PhoneDateWrong();
 }

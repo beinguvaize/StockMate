@@ -298,10 +298,12 @@ void main() {
       expect(find.byKey(const Key('dash-sync-action-Send now')), findsNothing);
     });
 
-    testUi('bills waiting, offline: N bills waiting · no internet', (tester) async {
+    // phoff-01: offline, the line says how long the phone can stay offline;
+    // the waiting count moves to the pill and the sheet.
+    testUi('bills waiting, offline: the days left lead', (tester) async {
       sender.count = 7;
       await pump(tester, header(), base(owner, offline: true, pending: 7));
-      expect(line(tester), '7 bills waiting · no internet');
+      expect(line(tester), 'Offline · 30 days left');
     });
   });
 
