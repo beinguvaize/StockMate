@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/features/reports/data/gstr3b_outward.dart';
 
 class ReportsDataService {
   Future<List<Map<String, dynamic>>> fetchSales({
@@ -32,6 +33,18 @@ class ReportsDataService {
         .gte('invoice_date', from)
         .lte('invoice_date', to);
     return List<Map<String, dynamic>>.from(data as List);
+  }
+
+  /// GSTR-3B outward tax from the server (get_gstr3b_outward), the same
+  /// figures the web shows. A failed read throws with the server's reason.
+  Future<Gstr3bOutward> fetchGstr3bOutward({
+    required String tenantId,
+    required String from,
+    required String to,
+  }) async {
+    final data = await supabase.rpc('get_gstr3b_outward',
+        params: {'p_tenant_id': tenantId, 'p_from': from, 'p_to': to});
+    return Gstr3bOutward.fromJson(data);
   }
 
   Future<List<Map<String, dynamic>>> fetchClients({

@@ -14,7 +14,8 @@ bool _hasValidGstin(String? gstin) {
 }
 
 /// "GSTR-3B" (canvas): a month's tax on sales, less tax already paid on
-/// purchases. New look only: the figures are worked out exactly as before.
+/// purchases. Tax on sales is the server's (get_gstr3b_outward), the same
+/// figures as the web; it is never worked out on the phone.
 class Gstr3bScreen extends ConsumerStatefulWidget {
   const Gstr3bScreen({super.key});
 
@@ -54,7 +55,7 @@ class _Gstr3bScreenState extends ConsumerState<Gstr3bScreen> {
       range: DateTimeRange(
           start: DateTime(_year, _month, 1), end: DateTime(_year, _month + 1, 0)),
       builder: (context, params) {
-        final invoicesAsync = ref.watch(reportInvoicesProvider(params));
+        final outwardAsync = ref.watch(reportGstr3bOutwardProvider(params));
         final purchasesAsync = ref.watch(reportPurchasesProvider(params));
         final suppliersAsync = ref.watch(reportSuppliersProvider(params));
         final bar = ReportMonthBar(
@@ -65,18 +66,19 @@ class _Gstr3bScreenState extends ConsumerState<Gstr3bScreen> {
                   _month = m;
                 }));
 
-        final failed = invoicesAsync.error ?? purchasesAsync.error;
+        // Offline or refused: the reason, never a zero return.
+        final failed = outwardAsync.error ?? purchasesAsync.error;
         if (failed != null) {
           return Column(children: [bar, Expanded(child: ReportError(failed))]);
         }
-        if (!invoicesAsync.hasValue ||
+        if (!outwardAsync.hasValue ||
             !purchasesAsync.hasValue ||
             suppliersAsync.isLoading) {
           return Column(
               children: [bar, const Expanded(child: ReportLoading())]);
         }
 
-        final invoices = invoicesAsync.value ?? [];
+        final outward = outwardAsync.requireValue;
         final purchases = purchasesAsync.value ?? [];
         // ITC is only claimable from GST-registered suppliers — build the set
         // of registered supplier ids so unregistered-supplier purchases are
@@ -87,31 +89,14 @@ class _Gstr3bScreenState extends ConsumerState<Gstr3bScreen> {
               s['id'] as String,
         };
 
-        // ── Section 3.1 — Outward supplies ─────────────────────────────────────────
-        double outwardTaxable = 0,
-            outwardCgst = 0,
-            outwardSgst = 0,
-            outwardIgst = 0;
-        for (final inv in invoices) {
-          outwardTaxable += (inv['taxable_amount'] as num?)?.toDouble() ?? 0;
-          outwardCgst += (inv['cgst_amount'] as num?)?.toDouble() ?? 0;
-          outwardSgst += (inv['sgst_amount'] as num?)?.toDouble() ?? 0;
-          outwardIgst += (inv['igst_amount'] as num?)?.toDouble() ?? 0;
-        }
-        final grossTax = outwardCgst + outwardSgst + outwardIgst;
-
-        // ── Section 3.2 — Inter-state ───────────────────────────────────────────────
-        final interStateInvoices = invoices
-            .where((inv) => (inv['is_interstate'] as bool?) == true)
-            .toList();
-        final interStateTaxable = interStateInvoices.fold(
-            0.0,
-            (s, inv) =>
-                s + ((inv['taxable_amount'] as num?)?.toDouble() ?? 0));
-        final interStateIgst = interStateInvoices.fold(
-            0.0,
-            (s, inv) =>
-                s + ((inv['igst_amount'] as num?)?.toDouble() ?? 0));
+        // ── Section 3.1 / 3.2 — Outward supplies, from the server ─────────────────
+        final outwardTaxable = outward.taxable;
+        final outwardCgst = outward.cgst;
+        final outwardSgst = outward.sgst;
+        final outwardIgst = outward.igst;
+        final grossTax = outward.totalTax;
+        final interStateTaxable = outward.interStateTaxable;
+        final interStateIgst = outward.interStateIgst;
 
         // ── Section 4 — ITC ─────────────────────────────────────────────────────────
         // Claimable only from GST-REGISTERED suppliers (Sec 16). Purchases from
@@ -138,7 +123,7 @@ class _Gstr3bScreenState extends ConsumerState<Gstr3bScreen> {
             (grossTax - totalITC).clamp(0.0, double.infinity);
 
 
-        final n = interStateInvoices.length;
+        final n = outward.interStateBills;
         return ListView(
           padding: const EdgeInsets.only(bottom: 24),
           children: [
@@ -183,6 +168,12 @@ class _Gstr3bScreenState extends ConsumerState<Gstr3bScreen> {
               ReportLine('IGST', Money.inr(outwardIgst)),
               ReportLine('Total tax', Money.inr(grossTax), total: true),
             ]),
+            if (outward.note.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
+                child: Text(outward.note,
+                    style: Bl.inter(12, c: reportGrey, h: 1.4)),
+              ),
             _card('3.2 Inter-state supplies', [
               ReportLine('$n inter-state invoice${n == 1 ? '' : 's'}',
                   'Taxable ${Money.inr(interStateTaxable)}'),
