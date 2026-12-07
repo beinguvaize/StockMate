@@ -241,6 +241,16 @@ class SyncService {
   static const String kWaitingSaleTable = 'wait:process_sale';
   static const String kSaleTable = 'rpc:process_sale';
 
+  /// Refuses a NEW bill or payment before anything is saved or sent (the
+  /// phone's date is behind the latest time seen: offline_guard.dart). It
+  /// throws; jobs already queued are never looked at.
+  void Function()? newMoneyGuard;
+  static const Set<String> kNewMoneyRpcs = {
+    'process_sale',
+    'settle_client_payment',
+    'settle_purchase_payment',
+  };
+
   /// The shop's send_bills_mode (set by BillSender from the settings).
   /// at_once is 1.7.41's behaviour exactly.
   SendBillsMode sendBillsMode = kDefaultSendBillsMode;
@@ -298,6 +308,7 @@ class SyncService {
   /// A batch mode: kept on this phone as a waiting bill (durable, same id)
   /// and sent by the next flush. Returns true when it was not sent now.
   Future<bool> sendSale(Map<String, dynamic> params) async {
+    newMoneyGuard?.call();
     if (sendBillsMode == SendBillsMode.atOnce) {
       return rpcOnlineOrQueue('process_sale', params);
     }
@@ -514,6 +525,7 @@ class SyncService {
   /// when this phone really sent that id before.
   Future<bool> rpcOnlineOrQueue(String name, Map<String, dynamic> params,
       {void Function(dynamic result)? onResult}) {
+    if (kNewMoneyRpcs.contains(name)) newMoneyGuard?.call();
     Future<int> queue() => queueMutation(
         targetTable: 'rpc:$name', action: 'rpc', rpcName: name, payload: params);
     if (unsafeToResend(name, params)) {

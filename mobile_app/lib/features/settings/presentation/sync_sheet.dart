@@ -12,6 +12,8 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'package:mobile_app/core/auth/offline_allowance.dart';
+import 'package:mobile_app/core/auth/offline_guard.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/offline_sales_ui.dart'
     show UnsyncedSalesSheet, refusedJobCountProvider;
@@ -50,6 +52,7 @@ SyncControlState watchSyncControl(WidgetRef ref, {bool showingSavedFigures = fal
   final owed = ref.watch(pendingSyncCountProvider).asData?.value ?? 0;
   final settings = ref.watch(currentShopSyncSettingsProvider);
   final ctx = ref.watch(tenantContextProvider).valueOrNull;
+  final limit = ref.watch(offlineLimitProvider);
   return SyncControlState.of(
     offline: ref.watch(connectivityProvider).asData?.value == ConnectivityResult.none,
     refused: ref.watch(refusedJobCountProvider).asData?.value ?? 0,
@@ -64,7 +67,26 @@ SyncControlState watchSyncControl(WidgetRef ref, {bool showingSavedFigures = fal
     nextSendAt: sender.nextSendAt,
     role: syncRoleLabel(ctx?.roles ?? const []),
     showingSavedFigures: showingSavedFigures,
+    grace: limit.offlineGrace,
+    clockWrong: limit.clockWrong,
   );
+}
+
+/// Before a NEW bill or payment: refused when the phone's date is behind the
+/// latest time seen (phoff-08). Opens the sheet with the reason; true when
+/// refused. Nothing is saved or sent, and nothing already queued is touched.
+Future<bool> refusedForPhoneDate(BuildContext context, [WidgetRef? ref]) async {
+  final ctl = ref != null
+      ? ref.read(offlineLimitProvider.notifier)
+      : ProviderScope.containerOf(context, listen: false).read(offlineLimitProvider.notifier);
+  try {
+    ctl.guardNewMoney();
+    return false;
+  } on PhoneDateWrong {
+    await ctl.tick(); // the control and the sheet show it now, not next minute
+    if (context.mounted) await SyncSheet.show(context);
+    return true;
+  }
 }
 
 /// The coloured dot, or the amber ring while syncing.
@@ -264,8 +286,9 @@ class _SyncSheetState extends ConsumerState<SyncSheet> {
       style: Bl.tight(14, w: FontWeight.w600, c: c).copyWith(
           fontFeatures: const [FontFeature.tabularFigures()]));
 
-  Widget _banner({required bool red, required String title, required String body}) => Container(
-        key: Key(red ? 'sync-sheet-refused' : 'sync-sheet-held'),
+  Widget _banner({required bool red, required String title, required String body, Key? key}) =>
+      Container(
+        key: key ?? Key(red ? 'sync-sheet-refused' : 'sync-sheet-held'),
         margin: const EdgeInsets.only(top: 12),
         padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 12),
         decoration: BoxDecoration(
@@ -330,6 +353,135 @@ class _SyncSheetState extends ConsumerState<SyncSheet> {
     };
   }
 
+  /// "Without internet  NEW" (phoff-01, phoff-03): the days left, amber at
+  /// 7 or fewer, a time on the last day.
+  Widget _withoutInternetRow(GraceInfo g, DateTime until) {
+    final value = g.lastDay
+        ? SyncStrings.lastDayUntil(SyncStrings.clockTime(until))
+        : SyncStrings.daysLeft(g.daysLeft);
+    final restart = graceDaysFor(ref.read(offlineLimitProvider).check?.plan,
+        ref.read(offlineLimitProvider).check?.status);
+    final sub = g.warn
+        ? SyncStrings.untilWhen(SyncStrings.dayMonthTime(until))
+        : SyncStrings.withoutInternetSub(SyncStrings.dayMonth(until), restart);
+    return Semantics(
+      key: const Key('sync-sheet-without-internet'),
+      label: '${SyncStrings.withoutInternet}, $value. $sub',
+      excludeSemantics: true,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 52),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        decoration: BoxDecoration(
+          color: const Color(0xFFF6F9FF),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(children: [
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                Text(SyncStrings.withoutInternet,
+                    style: Bl.inter(14, w: FontWeight.w500, c: const Color(0xFF55595F))),
+                Container(
+                  margin: const EdgeInsets.only(left: 6),
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
+                  decoration: BoxDecoration(
+                      color: const Color(0xFFE4EEFF), borderRadius: BorderRadius.circular(999)),
+                  child: Text('NEW',
+                      style: Bl.tight(9.5, w: FontWeight.w700, ls: 0.05, c: const Color(0xFF1D4E9E))),
+                ),
+              ]),
+              const SizedBox(height: 1),
+              Text(sub, style: Bl.inter(11.5, c: Bl.mute, h: 1.35)),
+            ]),
+          ),
+          const SizedBox(width: 8),
+          _value(value,
+              key: const Key('sync-sheet-days-left'), c: g.warn ? Bl.amberDeep : Bl.ink),
+        ]),
+      ),
+    );
+  }
+
+  Future<void> _clockTryAgain() async {
+    if (_running) return;
+    setState(() {
+      _running = true;
+      _outcome = null;
+    });
+    final ctl = ref.read(offlineLimitProvider.notifier);
+    try {
+      await ctl.tick();
+      // Online, one check resets the latest time seen (the desktop rule).
+      if (ref.read(offlineLimitProvider).clockWrong && !watchOffline(ref)) {
+        await ctl.checkNow();
+      }
+    } catch (e, st) {
+      await _fail(e, st, 'Check the date', 'change');
+    } finally {
+      if (mounted) setState(() => _running = false);
+    }
+  }
+
+  bool watchOffline(WidgetRef ref) =>
+      ref.read(connectivityProvider).asData?.value == ConnectivityResult.none;
+
+  /// phoff-08: only new bills and payments are blocked; reading carries on.
+  Widget _clockWrongView(SyncControlState s) {
+    final limit = ref.watch(offlineLimitProvider);
+    final phone = DateTime.fromMillisecondsSinceEpoch(limit.now == 0
+        ? DateTime.now().millisecondsSinceEpoch
+        : limit.now);
+    final seen = DateTime.fromMillisecondsSinceEpoch(
+        limit.maxSeen > (limit.check?.validatedAt ?? 0) ? limit.maxSeen : limit.check!.validatedAt);
+    final outcome = _outcomeView(!s.offline);
+    return Column(
+      key: const Key('sync-sheet'),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Semantics(
+          header: true,
+          label: s.sheetTitle,
+          excludeSemantics: true,
+          child: Padding(
+            padding: const EdgeInsets.only(left: 2, top: 2),
+            child: Row(children: [
+              SyncDot(s, size: 8),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(s.sheetTitle,
+                    key: const Key('sync-sheet-title'),
+                    style: Bl.tight(19, w: FontWeight.w700, ls: -0.02)),
+              ),
+            ]),
+          ),
+        ),
+        _banner(
+            red: false,
+            key: const Key('sync-sheet-date-wrong'),
+            title: SyncStrings.dateWrongBannerTitle,
+            body: SyncStrings.dateWrongBannerBody),
+        const SizedBox(height: 12),
+        _row(SyncStrings.dateOnPhone,
+            _value(SyncStrings.dayMonthYear(phone), c: Bl.amberDeep),
+            semantics: '${SyncStrings.dateOnPhone}, ${SyncStrings.dayMonthYear(phone)}'),
+        _row(SyncStrings.lastTimeSeen, _value(SyncStrings.dayMonthYearTime(seen)),
+            semantics: '${SyncStrings.lastTimeSeen}, ${SyncStrings.dayMonthYearTime(seen)}'),
+        Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: Text(SyncStrings.dateSettingsHint, style: Bl.inter(12, c: Bl.body, h: 1.45)),
+        ),
+        ?outcome,
+        const SizedBox(height: 14),
+        BlButton(SyncStrings.tryAgain,
+            key: const Key('sync-sheet-date-try-again'),
+            height: 48,
+            loading: _running,
+            onTap: _clockTryAgain),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = watchSyncControl(ref);
@@ -338,9 +490,20 @@ class _SyncSheetState extends ConsumerState<SyncSheet> {
     final busy = _running || s.kind == SyncControlKind.syncing;
 
     final last = s.lastRefresh;
-    final lastText = last == null
+    final lastLocal = last?.toLocal();
+    final nowLocal = s.now.toLocal();
+    final lastToday = lastLocal != null &&
+        lastLocal.year == nowLocal.year &&
+        lastLocal.month == nowLocal.month &&
+        lastLocal.day == nowLocal.day;
+    final lastText = lastLocal == null
         ? SyncStrings.notYet
-        : '${_clock(last.toLocal())} · ${SyncStrings.updatedAgo(minutesSince(last, s.now)).replaceFirst('Updated ', '')}';
+        : lastToday
+            ? '${_clock(lastLocal)} · ${SyncStrings.updatedAgo(minutesSince(last!, s.now)).replaceFirst('Updated ', '')}'
+            : SyncStrings.dayMonthTime(lastLocal);
+    if (s.kind == SyncControlKind.clockWrong) return _clockWrongView(s);
+    final g = s.grace;
+    final until = s.expiresAt;
 
     final waitingText = s.totalWaiting > 0 && s.pending == 0
         ? SyncStrings.billsCount(s.waitingBills)
@@ -349,7 +512,7 @@ class _SyncSheetState extends ConsumerState<SyncSheet> {
     final syncValue = SyncStrings.syncLabel(s.syncMode);
     final sendValue = SyncStrings.sendValue(s.sendMode);
 
-    final Widget mainButton;
+    final Widget? mainButton;
     final diagnostics = BlButton(SyncStrings.syncDiagnostics,
         key: const Key('sync-sheet-diagnostics'),
         kind: BlButtonKind.soft,
@@ -372,6 +535,15 @@ class _SyncSheetState extends ConsumerState<SyncSheet> {
             loading: busy,
             leading: const BlIcon(_upIcon, size: 17, color: Bl.white),
             onTap: online ? _sendNow : null);
+      case SyncControlKind.offline when g != null && !g.warn:
+        mainButton = null; // phoff-01: nothing to do but connect
+      case SyncControlKind.offline when g != null:
+        mainButton = BlButton(SyncStrings.syncNow,
+            key: const Key('sync-sheet-sync-now'),
+            height: 48,
+            loading: busy,
+            leading: const BlIcon(_syncIcon, size: 17, color: Bl.white),
+            onTap: _syncNow);
       default:
         mainButton = BlButton(
             online ? SyncStrings.syncNow : '${SyncStrings.syncNow} ${SyncStrings.needsInternet}',
@@ -392,7 +564,7 @@ class _SyncSheetState extends ConsumerState<SyncSheet> {
       children: [
         Semantics(
           header: true,
-          label: '${s.sheetTitle}. ${online ? SyncStrings.online : SyncStrings.offline}',
+          label: '${s.sheetTitle}. ${online ? SyncStrings.online : SyncStrings.noInternet2}',
           excludeSemantics: true,
           child: Padding(
             padding: const EdgeInsets.only(left: 2, top: 2),
@@ -406,19 +578,26 @@ class _SyncSheetState extends ConsumerState<SyncSheet> {
                     overflow: TextOverflow.ellipsis,
                     style: Bl.tight(19, w: FontWeight.w700, ls: -0.02)),
               ),
-              Text(online ? SyncStrings.online : SyncStrings.offline,
+              Text(online ? SyncStrings.online : SyncStrings.noInternet2,
                   style: Bl.inter(12.5, w: FontWeight.w500, c: Bl.body)),
             ]),
           ),
         ),
         if (s.kind == SyncControlKind.notSent)
           _banner(red: true, title: SyncStrings.refusedTitle, body: SyncStrings.refusedBody)
+        else if (g != null && g.warn && until != null)
+          _banner(
+              red: false,
+              key: const Key('sync-sheet-connect-by'),
+              title: SyncStrings.connectBy(g.lastDay
+                  ? '${SyncStrings.clockTime(until)} today'
+                  : SyncStrings.dayMonth(until)),
+              body: SyncStrings.connectByBody)
         else if (s.kind == SyncControlKind.billsHeld)
           _banner(
               red: false,
               title: SyncStrings.heldTitle(heldMinutes, offline: s.offline),
               body: '${SyncStrings.sendLine(s.sendMode)} ${SyncStrings.heldNoPrint}'),
-        // Room for a days-left row when that row is approved: nothing here yet.
         const SizedBox(height: 12),
         _row(SyncStrings.lastUpdated, _value(lastText),
             semantics: '${SyncStrings.lastUpdated}, $lastText'),
@@ -428,6 +607,7 @@ class _SyncSheetState extends ConsumerState<SyncSheet> {
                 key: const Key('sync-sheet-waiting'),
                 c: s.totalWaiting > 0 ? Bl.amberDeep : Bl.ink),
             semantics: '${SyncStrings.waitingRow}, $waitingText'),
+        if (g != null && until != null) _withoutInternetRow(g, until),
         _row(
           SyncStrings.syncRow,
           _value(syncValue, c: canChange ? Bl.ink : Bl.body),
@@ -462,15 +642,15 @@ class _SyncSheetState extends ConsumerState<SyncSheet> {
             padding: const EdgeInsets.only(top: 10),
             child: Text(SyncStrings.pullDownNote, style: Bl.inter(12, c: Bl.body, h: 1.45)),
           )
-        else if (s.kind == SyncControlKind.offline)
+        else if (s.kind == SyncControlKind.offline && (g == null || !g.warn))
           Padding(
             padding: const EdgeInsets.only(top: 10),
-            child: Text(SyncStrings.offlineNote, style: Bl.inter(12, c: Bl.body, h: 1.45)),
+            child: Text(g == null ? SyncStrings.offlineNote : SyncStrings.offlineKeepsSaving,
+                style: Bl.inter(12, c: Bl.body, h: 1.45)),
           ),
         ?outcome,
         const SizedBox(height: 14),
-        mainButton,
-        const SizedBox(height: 10),
+        if (mainButton != null) ...[mainButton, const SizedBox(height: 10)],
         diagnostics,
       ],
     );
