@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import {
   Plus, Search, ChevronDown, ArrowRightLeft, Share2, Send, CheckCircle2, Pencil, Eye, Printer, XCircle, Trash2, Check, FilePen,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { useTenant } from '../context/TenantContext';
 import { useNotifications } from '../context/NotificationContext';
 import { useEstimates } from '../hooks/useEstimates';
@@ -38,6 +39,7 @@ import { rupees, EstimateStatusPill, failWords } from '../components/estimates/p
  */
 const Estimates = () => {
   const { currentTenantId, businessProfile } = useTenant();
+  const { isOwner } = useAuth();
   const navigate = useNavigate();
   const { tenantSlug } = useParams();
   const { addNotification } = useNotifications();
@@ -100,7 +102,7 @@ const Estimates = () => {
   const statusLabel = status === 'ALL' ? 'All' : STATUSES.find((s) => s.key === status)?.label;
 
   const menuFor = (e) => {
-    const a = estimateActions(e);
+    const a = estimateActions(e, { isOwner });
     return (
       <RowMenu label={`Actions for ${e.estimate_number || 'estimate'}`} width={250}>
         {(close) => (
@@ -114,8 +116,8 @@ const Estimates = () => {
             <MenuItem icon={Eye} onClick={() => { close(); setOpenId(e.id); }}>Open</MenuItem>
             <MenuItem icon={Printer} onClick={() => { close(); setPrintEst(e); }}>Print</MenuItem>
             {a.markRejected && <MenuItem icon={XCircle} onClick={() => { close(); changeStatus(e, 'REJECTED'); }}>Mark rejected</MenuItem>}
-            <MenuRule />
-            <MenuItem danger icon={Trash2} onClick={() => { close(); setDeleteEst(e); }}>Delete</MenuItem>
+            {a.remove && <MenuRule />}
+            {a.remove && <MenuItem danger icon={Trash2} onClick={() => { close(); setDeleteEst(e); }}>Delete</MenuItem>}
           </>
         )}
       </RowMenu>

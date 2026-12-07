@@ -270,6 +270,7 @@ const Inventory = () => {
           priceLists={priceLists}
           onUpsert={upsertPrice}
           onDelete={deletePrice}
+          canDelete={!!isOwner}
           currencySymbol={cur}
         />
       )}

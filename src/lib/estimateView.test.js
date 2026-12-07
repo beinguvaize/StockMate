@@ -23,7 +23,7 @@ describe('types and statuses', () => {
 
 describe('estimateActions: today\'s rules', () => {
   it('a draft can be sent, accepted, rejected, edited, converted', () => {
-    expect(estimateActions({ status: 'DRAFT' })).toMatchObject({ convert: true, markSent: true, markAccepted: true, markRejected: true, edit: true, remove: true });
+    expect(estimateActions({ status: 'DRAFT' }, { isOwner: true })).toMatchObject({ convert: true, markSent: true, markAccepted: true, markRejected: true, edit: true, remove: true });
   });
   it('a sent one cannot be marked sent again', () => {
     expect(estimateActions({ status: 'SENT' })).toMatchObject({ markSent: false, markAccepted: true });
@@ -32,7 +32,17 @@ describe('estimateActions: today\'s rules', () => {
     expect(estimateActions({ status: 'ACCEPTED' })).toMatchObject({ markAccepted: false, markRejected: true, convert: true });
   });
   it('billed: no convert, edit or status change; delete and share stay', () => {
-    expect(estimateActions({ status: 'CONVERTED' })).toMatchObject({ convert: false, edit: false, setStatus: false, share: true, remove: true, markRejected: false });
+    expect(estimateActions({ status: 'CONVERTED' }, { isOwner: true })).toMatchObject({ convert: false, edit: false, setStatus: false, share: true, remove: true, markRejected: false });
+  });
+});
+
+describe('estimateActions: deleting is the owner\'s', () => {
+  it('staff and managers can edit but not delete', () => {
+    expect(estimateActions({ status: 'DRAFT' })).toMatchObject({ edit: true, remove: false });
+    expect(estimateActions({ status: 'DRAFT' }, { isOwner: false })).toMatchObject({ edit: true, remove: false });
+  });
+  it('the owner can delete', () => {
+    expect(estimateActions({ status: 'SENT' }, { isOwner: true }).remove).toBe(true);
   });
 });
 

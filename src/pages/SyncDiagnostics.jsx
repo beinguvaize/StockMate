@@ -251,6 +251,7 @@ const SyncDiagnostics = () => {
                     <div className="flex items-start gap-2">
                       <AlertTriangle size={13} className="text-red-500 mt-0.5 shrink-0" />
                       <div className="text-[11px] tabular-nums text-red-700 break-all">
+                        {op.lastCode && <b>SYNC-03 · {op.lastCode} · </b>}
                         {op.lastError}
                       </div>
                     </div>

@@ -229,7 +229,7 @@ export async function removeOp(opId) {
  * Sync Diagnostics screen can show why a job is stuck.
  *
  * @param {string} opId
- * @param {object} [meta] - { lastError, status }
+ * @param {object} [meta] - { lastError, lastCode, status }
  */
 export async function bumpAttempts(opId, meta = {}) {
   try {
@@ -242,6 +242,7 @@ export async function bumpAttempts(opId, meta = {}) {
       attempts: (op.attempts || 0) + 1,
       lastAttemptAt: new Date().toISOString(),
       lastError: meta.lastError ?? op.lastError ?? null,
+      lastCode:  meta.lastCode  ?? op.lastCode  ?? null,
       status:    meta.status    ?? op.status    ?? 'PENDING',
     });
   } catch (err) {
@@ -267,6 +268,7 @@ export async function resetFailed() {
           status: 'PENDING',
           attempts: 0,
           lastError: null,
+          lastCode: null,
           lastAttemptAt: null,
         });
         reset += 1;
