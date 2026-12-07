@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { todayISOInAppTZ } from '../lib/utils';
+import { usePageRead } from './usePageRead';
 
 /**
  * The Dashboard's figures from the get_dashboard_kpis RPC, shared.
@@ -84,6 +85,8 @@ export function useDashboardKpis(tenantId, { enabled = true } = {}) {
 
   const refetch = useCallback(() => (on ? fetchDashboardKpis(tenantId) : Promise.resolve(null)), [tenantId, on]);
   const snap = on ? snapshot(storeFor(tenantId)) : EMPTY;
+  // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).
+  usePageRead(refetch, { loading: !!snap.loading, error: snap.error, enabled: on });
   return { ...snap, refetch };
 }
 

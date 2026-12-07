@@ -316,27 +316,13 @@ describe('Dashboard renders', () => {
       }
     });
 
-    it('web: the top bar\'s Refresh now re-reads every figure, and the listener goes on unmount', async () => {
-      listen();
-      const refetchInventory = vi.fn(); const refetchSales = vi.fn(); const refetchKpis = vi.fn();
-      const refetchBalances = vi.fn();
-      state.inventory = { ...state.inventory, refetch: refetchInventory };
-      state.sales = { ...state.sales, refetch: refetchSales };
-      state.kpis = { ...state.kpis, refetch: refetchKpis };
-      state.balances = { ...state.balances, refetch: refetchBalances };
+    it('web: no page-wide listener; each read outside the shared store joins Refresh now itself (hooks/usePageRead)', async () => {
       const m = await mount();
       try {
-        expect(refreshNowPages.size).toBe(1);
-        refetchInventory.mockClear(); refetchSales.mockClear(); refetchKpis.mockClear(); refetchBalances.mockClear();
-        await m.act(async () => { for (const fn of refreshNowPages) fn(); });
-        expect(refetchInventory).toHaveBeenCalledTimes(1);
-        expect(refetchSales).toHaveBeenCalledTimes(1);
-        expect(refetchKpis).toHaveBeenCalledTimes(1);
-        expect(refetchBalances).toHaveBeenCalledTimes(1);
+        expect(refreshNowPages.size).toBe(0);
       } finally {
         await m.done();
       }
-      expect(refreshNowPages.size).toBe(0);
     });
 
     it('desktop does not listen to Refresh now (Sync now does that job)', async () => {

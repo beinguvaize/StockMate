@@ -10,6 +10,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { fetchWithCache } from '../lib/offline/hookAdapter';
 import { supabase } from '../lib/supabase';
 import useRefetchOnFocus from './useRefetchOnFocus';
+import { usePageRead } from './usePageRead';
 import { carryAnchor } from '../lib/dayBook';
 
 const ALL_STORES = '00000000-0000-0000-0000-000000000000';
@@ -48,6 +49,11 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
   // so a carried opening adds every one of them (not only days with a row).
   const [gap, setGap]                         = useState({});
   const [loading, setLoading]                 = useState(false);
+  // The server's reason when a read of the day failed. It used to be dropped
+  // (a failed read showed as a day with no transactions); now Refresh now in
+  // the top bar can say it.
+  const [error, setError]                     = useState(null);
+  const bookError = useRef(null);
   const fetchRef = useRef(null);
   const firstLoad = useRef(true);
 
@@ -62,12 +68,13 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
     // delete looked like it worked and changed nothing.
     const PAGE = 1000;
     const all = [];
+    bookError.current = null;
     for (let from = 0; ; from += PAGE) {
       const { data, error } = await supabase
         .from('day_book').select('*').eq('tenant_id', tenantId)
         .is('deleted_at', null)
         .order('date', { ascending: false }).range(from, from + PAGE - 1);
-      if (error) { console.error('[daybook] day_book read failed', error); break; }
+      if (error) { console.error('[daybook] day_book read failed', error); bookError.current = error; break; }
       all.push(...(data || []));
       if (!data || data.length < PAGE) break;
     }
@@ -108,7 +115,10 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
           fetchWithCache('account_transactions', () => q(supabase.from('account_transactions').select(SEL_SALETXN).eq('tenant_id', tenantId).eq('ref_type', 'SALE'))),
         ]);
         const k = keep(test);
+        const failed = [sRes, eRes, pRes, cpRes, spRes, stRes].find((r) => r?.error);
+        if (failed) console.error('[daybook] a read of the day failed:', failed.error);
         return {
+          error: failed ? failed.error : null,
           sales: k(sRes.data), expenses: k(eRes.data), purchases: k(pRes.data),
           clientPayments: k(cpRes.data), supplierPayments: k(spRes.data),
           saleReceipts: keepTxn(test)(stRes.data).filter(r => r.tenant_id === tenantId && r.ref_type === 'SALE'),
@@ -133,8 +143,11 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
       setSupplierPayments(day.supplierPayments);
       setSaleReceipts(day.saleReceipts);
       setGap(between);
+      const readErr = bookError.current || day.error || between.error || null;
+      setError(readErr ? (readErr.message || String(readErr)) : null);
     } catch (err) {
       console.error('useDayBookData error:', err);
+      setError(err?.message || 'The server did not answer.');
     } finally {
       setLoading(false);
       firstLoad.current = false;
@@ -144,6 +157,8 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
   fetchRef.current = fetchDay;
   useEffect(() => { fetchRef.current?.(); }, [tenantId, selectedDate, locationId]);
   useRefetchOnFocus(fetchDay);
+  // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).
+  usePageRead(fetchDay, { loading, error, enabled: !!tenantId });
 
   const getDayBookForDate = (date, locationId = ALL_STORES) =>
     dayBook.find(d => d.date === date && (d.location_id || ALL_STORES) === (locationId || ALL_STORES));
@@ -174,6 +189,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
   return {
     sales, expenses, purchases, clientPayments, supplierPayments, saleReceipts, dayBook, gap,
     loading,
+    error,
     refetch: fetchDay,
     updateDayBook, getDayBookForDate, getPrevDayBook,
   };
