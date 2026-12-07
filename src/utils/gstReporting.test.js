@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   gstr1FromServer, buildGSTR3B, buildGSTR1PortalJSON, inwardFromServer,
-  purchaseTax, buildBooksInvoices, reconcile2BInvoices, recordedRate, rateLabel, setoffFromServer,
+  purchaseTax, buildBooksInvoices, reconcile2BInvoices, recordedRate, rateLabel, setoffFromServer, buildItcLedger,
 } from './gstReporting';
 
 // A fixed sample, worked by hand. Names and GSTINs are made up.
@@ -366,5 +366,53 @@ describe('net tax to pay is the server set-off, read once', () => {
     expect(g2.summary.netTaxDue).toBe(0);
     expect(g2.summary.creditCarriedForward).toBe(60.49);
     expect(g2.setoff.itcClosing.cgst).toBe(60.49);
+  });
+});
+
+describe('ITC ledger: Utilised is the credit used out of each head (server itc_used)', () => {
+  const byHead = (rows, f) => Object.fromEntries(rows.map((r) => [r.key, r[f]]));
+
+  it('closing = server leftover per head when opening is 0', () => {
+    // Fixture above: CGST/SGST credit 90 each (99 availed, 9 reversed).
+    // Server: CGST tax 47.26 + 42.74 to IGST; SGST tax 47.25 + 42.75 to IGST.
+    const g = buildGSTR3B(outward, inward, serverSetoff);
+    const rows = buildItcLedger(g);
+    expect(byHead(rows, 'utilised')).toEqual({ igst: 0, cgst: 90, sgst: 90, cess: 0 });
+    expect(byHead(rows, 'closing')).toEqual(g.setoff.itcClosing);
+
+    // Credit left over: SGST credit 90 pays only 29.51 of tax, 60.49 carried.
+    const spare = { ...serverSetoff,
+      itc_used: { igst: 0, cgst: 90, sgst: 29.51, cess: 0 },
+      leftover: { igst: 0, cgst: 0, sgst: 60.49, cess: 0 }, leftover_total: 60.49 };
+    const g2 = buildGSTR3B(outward, inward, spare);
+    const rows2 = buildItcLedger(g2);
+    expect(byHead(rows2, 'closing')).toEqual({ igst: 0, cgst: 0, sgst: 60.49, cess: 0 });
+    expect(byHead(rows2, 'closing')).toEqual(g2.setoff.itcClosing);
+  });
+
+  it('IGST credit paying CGST/SGST counts under IGST; nothing goes negative', () => {
+    // Tax IGST 50, CGST 100, SGST 100. Credit IGST 200, CGST 10, SGST 10.
+    // Rule 88A: IGST credit pays IGST 50, then CGST 90 and SGST 60.
+    const g = {
+      section4: [{ integratedTax: 200, centralTax: 10, stateTax: 10, cess: 0 }, {}],
+      setoff: setoffFromServer({
+        liability: { igst: 50, cgst: 100, sgst: 100, cess: 0 },
+        paid_via_itc: { igst: 50, cgst: 100, sgst: 70, cess: 0 },
+        itc_used: { igst: 200, cgst: 10, sgst: 10, cess: 0 },
+        cash: { igst: 0, cgst: 0, sgst: 30, cess: 0 }, cash_total: 30,
+        leftover: { igst: 0, cgst: 0, sgst: 0, cess: 0 }, leftover_total: 0,
+      }),
+    };
+    const rows = buildItcLedger(g);
+    expect(byHead(rows, 'utilised')).toEqual({ igst: 200, cgst: 10, sgst: 10, cess: 0 });
+    expect(byHead(rows, 'closing')).toEqual({ igst: 0, cgst: 0, sgst: 0, cess: 0 });
+    // Keyed by tax paid (the old way) CGST would close at 10 - 100 = -90.
+    expect(rows.every((r) => r.closing >= 0)).toBe(true);
+  });
+
+  it('before the server set-off loads (or when it failed): Utilised and Closing are null, no local figure', () => {
+    const rows = buildItcLedger(buildGSTR3B(outward, inward, null));
+    expect(rows.every((r) => r.utilised === null && r.closing === null)).toBe(true);
+    expect(byHead(rows, 'availed')).toMatchObject({ cgst: 99, sgst: 99 });
   });
 });
