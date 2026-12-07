@@ -1,8 +1,6 @@
 import React, { useMemo } from 'react';
-import { isCountableSale } from './reportUtils';
 import { useTenant } from '../../context/TenantContext';
-import useReportData from './useReportData';
-import useGstr3bOutward from './useGstr3bOutward';
+import useGstr3bOutward, { useGstr3bInward, useGstr1Outward } from './useGstr3bOutward';
 import { loadError } from '../../lib/reportsView';
 import PremiumReportView from './PremiumReportView';
 import ReportPeriodBar, { useReportPeriod } from './ReportPeriodBar';
@@ -12,9 +10,9 @@ import {
   Landmark, Wallet, ArrowDownToLine, ArrowUpFromLine, Tag
 } from 'lucide-react';
 import { formatINR, round2 } from '../../utils/financialCalculations';
-import { buildGSTR3B, buildGSTR1, downloadGSTR3BJSON, downloadGSTR3BExcel, shareGSTWithCA, computeGstSetOff } from '../../utils/gstReporting';
+import { buildGSTR3B, gstr1FromServer, downloadGSTR3BJSON, downloadGSTR3BExcel, shareGSTWithCA, computeGstSetOff } from '../../utils/gstReporting';
 import { Download, Share2, AlertTriangle } from 'lucide-react';
-import { gstFetchWindow, keepInShopPeriod, invoiceDateOf, filingPeriod } from '../../lib/gstPeriod';
+import { filingPeriod } from '../../lib/gstPeriod';
 
 /**
  * GSTR-3B — Monthly Summary Return
@@ -28,45 +26,20 @@ import { gstFetchWindow, keepInShopPeriod, invoiceDateOf, filingPeriod } from '.
  */
 const GSTR3BReport = () => {
   const { businessProfile } = useTenant();
-  const businessState = businessProfile?.state || businessProfile?.business_state || 'KERALA';
 
   // Period scoping — GSTR-3B is a monthly return. Defaults to This Month.
   const period = useReportPeriod('THIS_MONTH');
-  const taxMode = businessProfile?.tax_mode || 'EXCLUSIVE';
-  // Asked one day wider each side, then kept by the shop's own day.
-  const dateRange = gstFetchWindow(period.range.from, period.range.to);
 
-  const { data: salesRaw,    loading: l1, error: rdErr1, refetch: rdRe1 } = useReportData({ table: 'sales',    select: '*', dateColumn: 'date', filters: { dateRange } });
-  // Voided and cancelled sales are not revenue and were being counted here.
-  const sales = useMemo(() => keepInShopPeriod(salesRaw, period.range).filter(isCountableSale), [salesRaw, period.range]);
-  const { data: clients,  loading: l2, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'clients',  select: '*', nullFilters: { deleted_at: null } });
-  const { data: purchasesRaw, loading: l3, error: rdErr3, refetch: rdRe3 } = useReportData({ table: 'purchases',select: '*', dateColumn: 'date', filters: { dateRange } });
-  const purchases = useMemo(() => keepInShopPeriod(purchasesRaw, period.range), [purchasesRaw, period.range]);
-  const { data: expensesRaw, loading: l4, error: rdErr4, refetch: rdRe4 } = useReportData({ table: 'expenses', select: '*', dateColumn: 'date', filters: { dateRange } });
-  const expenses = useMemo(() => keepInShopPeriod(expensesRaw, period.range), [expensesRaw, period.range]);
-  const { data: invoicesRaw, loading: l5, error: rdErr5, refetch: rdRe5 } = useReportData({
-    table: 'invoices',
-    select: 'id, sale_id, client_id, client_name, invoice_number, invoice_date, date, taxable_amount, cgst_amount, sgst_amount, igst_amount, grand_total, is_interstate, items',
-    dateColumn: 'date',
-    filters: { dateRange },
-  });
-  const invoices = useMemo(() => keepInShopPeriod(invoicesRaw, period.range, invoiceDateOf), [invoicesRaw, period.range]);
-  // Suppliers — needed so ITC only counts GST-registered suppliers.
-  const { data: suppliers, loading: l6, error: rdErr6, refetch: rdRe6 } = useReportData({
-    table: 'suppliers', select: 'id, name, gstin', nullFilters: { deleted_at: null },
-  });
+  // Every figure is the server's, the same functions the phone reads:
+  // outward tax (get_gstr3b_outward), input tax as each purchase bill saved it
+  // (get_gstr3b_inward), and GSTR-1 per bill for the tie-out (get_gstr1_outward).
+  const { outward, loading: l1, error: rdErr1, refetch: rdRe1 } = useGstr3bOutward(period.range.from, period.range.to);
+  const { inward, loading: l2, error: rdErr2, refetch: rdRe2 } = useGstr3bInward(period.range.from, period.range.to);
+  const { gstr1: g1Raw, loading: l3, error: rdErr3, refetch: rdRe3 } = useGstr1Outward(period.range.from, period.range.to);
 
-  // Outward tax is the server's (get_gstr3b_outward): what each bill charged,
-  // returns netted. Sales, clients and invoices above feed only the GSTR-1
-  // side of the tie-out.
-  const { outward, loading: l7, error: rdErr7, refetch: rdRe7 } = useGstr3bOutward(period.range.from, period.range.to);
+  const loading = l1 || l2 || l3;
 
-  const loading = l1 || l2 || l3 || l4 || l5 || l6 || l7;
-
-  const gstr3b = useMemo(
-    () => buildGSTR3B(outward, purchases, expenses, { businessState, suppliers }),
-    [outward, purchases, expenses, suppliers, businessState]
-  );
+  const gstr3b = useMemo(() => buildGSTR3B(outward, inward), [outward, inward]);
 
   // Statutory credit set-off (Sec 49/49A/49B) → exact cash payable per head.
   const setoff = useMemo(() => {
@@ -88,21 +61,27 @@ const GSTR3BReport = () => {
     ];
   }, [gstr3b, setoff]);
 
-  // GSTR-1 ↔ GSTR-3B ↔ Books tie-out — the auditor's cross-check that the
-  // outward tax filed in GSTR-1 agrees with GSTR-3B 3.1 and the books.
-  const gstr1 = useMemo(
-    () => buildGSTR1(sales, { businessState, clients, invoices, taxMode }),
-    [sales, businessState, clients, invoices, taxMode]
-  );
+  // GSTR-1 ↔ GSTR-3B tie-out — the auditor's cross-check that the outward
+  // tax filed in GSTR-1 agrees with GSTR-3B 3.1. GSTR-1 has no credit-note
+  // table yet, so its bills less the period's returns are compared with
+  // 3.1(a) + (c) (taxable) and 3.1(a) (tax).
+  const gstr1 = useMemo(() => gstr1FromServer(g1Raw), [g1Raw]);
   const tieoutRows = useMemo(() => {
-    const out = gstr3b.section3_1?.[0] || {};
-    const g1 = gstr1.totals || {};
+    const a = gstr3b.section3_1?.[0] || {};
+    const c = gstr3b.section3_1?.[2] || {};
+    const out = { ...a, taxable: (a.taxable || 0) + (c.taxable || 0) };
+    const t = gstr1.totals || {};
+    const r = gstr1.returns || {};
+    const g1 = {
+      taxable: (t.taxable || 0) - (r.taxable || 0), igst: (t.igst || 0) - (r.igst || 0),
+      cgst: (t.cgst || 0) - (r.cgst || 0), sgst: (t.sgst || 0) - (r.sgst || 0),
+    };
     const row = (metric, a, b) => {
       const variance = round2((a || 0) - (b || 0));
       return { metric, gstr1: round2(a || 0), gstr3b: round2(b || 0), variance, status: Math.abs(variance) < 1 ? 'MATCHED' : 'REVIEW' };
     };
     return [
-      row('Taxable Value', g1.taxable, out.taxable),
+      row('Taxable Value (3.1 a + c)', g1.taxable, out.taxable),
       row('IGST', g1.igst, out.integratedTax),
       row('CGST', g1.cgst, out.centralTax),
       row('SGST / UTGST', g1.sgst, out.stateTax),
@@ -346,7 +325,7 @@ const GSTR3BReport = () => {
   };
 
   const gstin = businessProfile?.gst_no || businessProfile?.gstin || '';
-  const gstLoadError = loadError(rdErr7, rdErr1, rdErr2, rdErr3, rdErr4, rdErr5, rdErr6);
+  const gstLoadError = loadError(rdErr1, rdErr2, rdErr3);
   // Hidden while a load has failed: an export or a banner of zeros would
   // read as a real return.
   const fp = filingPeriod(period.range);
@@ -378,19 +357,19 @@ const GSTR3BReport = () => {
           {nrSales.bills > 0 && <> {nrSales.bills} sale{nrSales.bills === 1 ? '' : 's'} ({formatINR(nrSales.value)})</>}
           {nrSales.bills > 0 && nrPurch.bills > 0 && ' and'}
           {nrPurch.bills > 0 && <> {nrPurch.bills} purchase{nrPurch.bills === 1 ? '' : 's'} ({formatINR(nrPurch.value)})</>}.
-          {' '}No tax is assumed for them: they are left out of 3.1(a) and ITC. Set the rate on those bills before filing.
+          {' '}No tax is assumed for them: they are left out of 3.1(a) and ITC. Set the GST on those bills before filing.
         </Banner>
       )}
       {!gstLoadError && nrSales.savedTaxIncluded?.bills > 0 && (
         <Banner tone="amber" icon={AlertTriangle}>
           {nrSales.savedTaxIncluded.bills} sale{nrSales.savedTaxIncluded.bills === 1 ? '' : 's'} with no GST rate but a saved tax amount
           {' '}({formatINR(nrSales.savedTaxIncluded.tax)} tax on {formatINR(nrSales.savedTaxIncluded.taxable)}) {nrSales.savedTaxIncluded.bills === 1 ? 'is' : 'are'} counted in 3.1(a) as saved.
-          {' '}They are not in GSTR-1's rate tables, so the GSTR-1 tie-out differs by that much.
+          {' '}In GSTR-1 their rate shows as "Not recorded".
         </Banner>
       )}
 
-      {!gstLoadError && !loading && gstr3b.outwardNote && (
-        <p className="no-print mb-3 text-[12.5px] leading-snug text-mute">{gstr3b.outwardNote}</p>
+      {!gstLoadError && !loading && (gstr3b.outwardNote || gstr3b.inwardNote) && (
+        <p className="no-print mb-3 text-[12.5px] leading-snug text-mute">{[gstr3b.outwardNote, gstr3b.inwardNote].filter(Boolean).join(' ')}</p>
       )}
 
       {/* Compliance summary banner (reports-21) */}
@@ -406,7 +385,7 @@ const GSTR3BReport = () => {
         </div>
       )}
 
-      <PremiumReportView error={gstLoadError} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); rdRe4(); rdRe5(); rdRe6(); rdRe7(); }} title="GSTR-3B" tabs={[section3_1Tab, section3_2Tab, section4Tab, itcLedgerTab, setoffTab, section6_1Tab, tieoutTab]} />
+      <PremiumReportView error={gstLoadError} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); }} title="GSTR-3B" tabs={[section3_1Tab, section3_2Tab, section4Tab, itcLedgerTab, setoffTab, section6_1Tab, tieoutTab]} />
     </div>
   );
 };

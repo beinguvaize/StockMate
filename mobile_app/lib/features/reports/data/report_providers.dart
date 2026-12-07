@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_app/features/reports/data/gstr1_outward.dart';
+import 'package:mobile_app/features/reports/data/gstr3b_inward.dart';
 import 'package:mobile_app/features/reports/data/gstr3b_outward.dart';
 import 'package:mobile_app/features/reports/data/report_params.dart';
 import 'package:mobile_app/features/reports/data/reports_data_service.dart';
@@ -38,6 +40,24 @@ final reportInvoicesProvider =
 final reportGstr3bOutwardProvider =
     FutureProvider.family<Gstr3bOutward, ReportParams>(
   (ref, p) => ref.read(reportsDataServiceProvider).fetchGstr3bOutward(
+        tenantId: p.tenantId,
+        from: p.fromIso,
+        to: p.toIso,
+      ),
+);
+
+final reportGstr3bInwardProvider =
+    FutureProvider.family<Gstr3bInward, ReportParams>(
+  (ref, p) => ref.read(reportsDataServiceProvider).fetchGstr3bInward(
+        tenantId: p.tenantId,
+        from: p.fromIso,
+        to: p.toIso,
+      ),
+);
+
+final reportGstr1OutwardProvider =
+    FutureProvider.family<Gstr1Outward, ReportParams>(
+  (ref, p) => ref.read(reportsDataServiceProvider).fetchGstr1Outward(
         tenantId: p.tenantId,
         from: p.fromIso,
         to: p.toIso,
