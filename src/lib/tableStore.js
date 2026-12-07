@@ -441,17 +441,57 @@ export function createTableStore({
   };
 
   /**
+   * When every list a screen is showing was last read from the server: the
+   * oldest of them (ms). null when no screen holds a list, or when any list on
+   * screen has never been read yet -- unknown is said as nothing, never
+   * guessed. A device copy counts from when it was saved, which is right
+   * after the read that produced it.
+   */
+  const onScreenReadAt = () => {
+    let at = null;
+    let any = false;
+    for (const e of entries.values()) {
+      if (!e.owners.size) continue;
+      any = true;
+      if (e.savedAt == null) return null;
+      if (at == null || e.savedAt < at) at = e.savedAt;
+    }
+    return any ? at : null;
+  };
+
+  /**
    * The top-bar status, over every list held for this shop:
    *   'updating'  a saved copy is on screen and being confirmed
    *   'stale'     a saved copy is on screen and could not be confirmed
    *   'ok'        everything on screen is the server's
    * `change` is set for CHANGE_SHOWN_MS after a confirm that found new rows.
+   * `readAt` is onScreenReadAt(): the web menu's "Last updated".
    */
   const status = () => {
     const sum = summarise([...entries.values()]);
     const state = sum.savedCopy ? (sum.error && !sum.updating ? 'stale' : 'updating') : (sum.error ? 'stale' : 'ok');
     const change = lastChange && now() - lastChange.at < CHANGE_SHOWN_MS ? { ...lastChange } : null;
-    return { state, savedAt: sum.savedAt, error: sum.error, change };
+    return { state, savedAt: sum.savedAt, error: sum.error, change, readAt: onScreenReadAt() };
+  };
+
+  /**
+   * "Refresh now" in the web top bar: every list a screen is showing, read
+   * whole from the server (a forced read, as the Dashboard's old Refresh
+   * button did), the caller waiting. Rows go to every screen on the list.
+   * A read that fails keeps its rows as a saved copy with the server's reason
+   * (full()), and the first reason is handed back so the menu can say it.
+   * Resolves to { ok, error, count }.
+   */
+  const reloadOnScreen = async () => {
+    const myRev = rev;
+    const list = [...entries.values()].filter((e) => e.fetch && e.owners.size);
+    // A new attempt: the old reason goes until this one answers.
+    for (const e of list) e.error = null;
+    const jobs = list.map((e) => full(e, null));
+    await Promise.all(jobs);
+    if (myRev !== rev) return { ok: true, error: null, count: 0 };   // shop switched: nothing to report
+    const failed = list.find((e) => e.error);
+    return { ok: !failed, error: failed ? failed.error : null, count: list.length };
   };
 
   const releaseOwner = (owner) => {
@@ -479,6 +519,9 @@ export function createTableStore({
 
   return {
     read, handles, refresh, retry, freshness, status, releaseOwner, setScope, clearAll, learnRestore,
+    reloadOnScreen, onScreenReadAt,
+    /** Whether any screen holds a list right now. */
+    hasOnScreen: () => [...entries.values()].some((e) => e.owners.size > 0),
     /** Every list held for this shop that has screens on it: "Try again" in the top bar. */
     retryAll: () => retry(scope.tenantId, [...entries.values()].filter((e) => e.error || e.savedCopy).map((e) => e.key)),
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },

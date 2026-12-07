@@ -7,8 +7,10 @@ import { nextDay } from './useGlPayments';
 const SALE_COLS = 'id, tenant_id, date, totalAmount, totalCogs, paidAmount, paymentMethod, paymentStatus, status, voided_at, deleted_at, '
   + 'sale_items(line_total, tax_rate, deleted_at)';
 const RECEIPT_COLS = 'id, tenant_id, date, direction, amount, ref_type, ref_id';
-const RETURN_COLS = 'id, tenant_id, date, total_amount, client_id, '
-  + 'sales_return_items(line_total, tax_rate, quantity, cost_price, deleted_at)';
+const RETURN_COLS = 'id, tenant_id, date, total_amount, client_id, sale_id, '
+  + 'sales_return_items(line_total, tax_rate, quantity, cost_price, deleted_at), '
+  // The bill's void state: a voided bill's return has no journal (20270167).
+  + 'sale:sales(voided_at, status, paymentStatus)';
 
 /** How many sale ids go in one `ref_id in (...)` request (keeps the URL short). */
 export const ID_CHUNK = 100;

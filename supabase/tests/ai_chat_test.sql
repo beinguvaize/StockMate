@@ -441,8 +441,14 @@ BEGIN
       INSERT INTO sale_items (tenant_id, sale_id, line_no, product_id, product_name, quantity, rate)
       VALUES (r.t, 'AITEST-SG-' || r.tag, 1, 'AITEST-P-' || r.tag, 'AITEST item ' || r.tag, 1, r.amt);
       INSERT INTO suppliers (id, tenant_id, name, gstin) VALUES ('AITEST-SG-' || r.tag, r.t, 'AITEST gst supplier ' || r.tag, '29ABCDE1234F1Z5');
+      -- One bill that saved its IGST (as purchase_line_tax_verdict saves it), and
+      -- one that saved no GST: counted as not recorded, never taxed at a guess.
+      INSERT INTO purchases (id, tenant_id, date, total_amount, quantity, bill_no, supplier_id,
+                             tax_rate, taxable_amount, cgst_amount, sgst_amount, igst_amount, supplier_gstin)
+      VALUES ('AITEST-PG-' || r.tag, r.t, v_day::text, r.amt, 1, 'B-1', 'AITEST-SG-' || r.tag,
+              18, ROUND(r.amt / 1.18, 2), 0, 0, r.amt - ROUND(r.amt / 1.18, 2), '29ABCDE1234F1Z5');
       INSERT INTO purchases (id, tenant_id, date, total_amount, quantity, bill_no, supplier_id)
-      VALUES ('AITEST-PG-' || r.tag, r.t, v_day::text, r.amt, 1, 'B-1', 'AITEST-SG-' || r.tag);
+      VALUES ('AITEST-PN-' || r.tag, r.t, v_day::text, r.amt, 1, 'B-2', 'AITEST-SG-' || r.tag);
     END LOOP;
     SET LOCAL session_replication_role = origin;
 
@@ -451,9 +457,11 @@ BEGIN
     PERFORM pg_temp.back();
     s := v::text;
     IF s ~ '2222222' THEN RAISE EXCEPTION 'GST ISOLATION: owner A sees shop B: %', left(s, 400); END IF;
-    IF (v #>> '{gin,invoice_value}')::numeric < 1111111.11 * 3 + 1 THEN RAISE EXCEPTION 'GST ISOLATION: sentinel purchases not counted: %', v -> 'gin'; END IF;
-    IF (v #>> '{gin,igst}')::numeric < 169491 THEN RAISE EXCEPTION 'GST ISOLATION: other-state bill not shown as IGST: %', v -> 'gin'; END IF;
-    IF (v #>> '{gin,in_doubt_bills}')::int < 2 THEN RAISE EXCEPTION 'GST ISOLATION: sentinel bills with no GSTIN not in doubt'; END IF;
+    IF (v #>> '{gin,invoice_value}')::numeric < 1111111.11 * 2 THEN RAISE EXCEPTION 'GST ISOLATION: sentinel purchases not counted: %', v -> 'gin'; END IF;
+    IF (v #>> '{gin,igst}')::numeric < 169491 THEN RAISE EXCEPTION 'GST ISOLATION: saved IGST on the other-state bill not shown: %', v -> 'gin'; END IF;
+    IF (v #>> '{gin,not_recorded_bills}')::int < 1 OR (v #>> '{gin,not_recorded_value}')::numeric < 1111111.11 THEN
+      RAISE EXCEPTION 'GST ISOLATION: the bill with no GST saved is not counted as not recorded: %', v -> 'gin';
+    END IF;
     IF (v #>> '{rate,not_set_lines}')::int < 1 OR (v #>> '{rate,not_set_taxable}')::numeric < 1111111.11 THEN
       RAISE EXCEPTION 'GST ISOLATION: a line with no rate set is not its own row: %', v -> 'rate';
     END IF;

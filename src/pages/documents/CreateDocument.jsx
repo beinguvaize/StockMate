@@ -19,7 +19,7 @@ import { useInventory } from '../../hooks/useInventory';
 import { useEstimates } from '../../hooks/useEstimates';
 import { usePeople } from '../../hooks/usePeople';
 import { shareToWhatsApp } from '../../lib/gstEngine';
-import { documentGst, documentFinalTotal, documentPaidNow, estimateGrandTotal } from '../../lib/documentTotals';
+import { documentGst, documentFinalTotal, documentPaidNow, estimateGrandTotal, blankDocLine } from '../../lib/documentTotals';
 import { tierPrice } from '../../lib/priceResolver';
 import { collectionGoesToClientSettlement, clientSettlementBlocker, creditInvoiceTakesMoney, CREDIT_INVOICE_PAID_MSG } from '../../lib/documentLedger';
 import { PartyPicker, DocItemGrid, TotalsPanel, Field, SaveToast, inr } from '../../components/documents/DocParts';
@@ -139,10 +139,7 @@ const CreateDocument = () => {
     hsn: p.hsn_code || p.hsn || '', qty: 1, rate: tierPrice(p, party?.price_tier),
     disc: 0, taxRate: Number(p.taxRate) || 0,
   }]);
-  const addBlankLine = () => setLines((prev) => [...prev, {
-    uid: `MB-${Date.now()}-${prev.length}`, productId: null, name: '',
-    hsn: '', qty: 1, rate: 0, disc: 0, taxRate: cfg.gst ? 18 : 0,
-  }]);
+  const addBlankLine = () => setLines((prev) => [...prev, blankDocLine(prev.length)]);
   const patchLine = (uid, patch) => setLines((prev) => prev.map((l) => l.uid === uid ? { ...l, ...patch } : l));
   const removeLine = (uid) => setLines((prev) => prev.filter((l) => l.uid !== uid));
 

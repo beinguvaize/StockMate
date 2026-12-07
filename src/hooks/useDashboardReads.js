@@ -3,6 +3,7 @@ import { supabase } from '../lib/supabase';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { normalizeNumericRows } from '../lib/numeric';
 import { windowOrFilter, windowsKey, windowsFromKey } from '../lib/dashboardWindow';
+import { usePageRead } from './usePageRead';
 
 /**
  * The web Dashboard's narrow reads (web only: the desktop app keeps its
@@ -54,6 +55,8 @@ export function useWindowRows(tenantId, table, windows, { columns, order = 'date
   useEffect(() => { load(); }, [load]);
 
   const current = state.forKey === key;
+  // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).
+  usePageRead(load, { loading: !!tenantId && !current, error: current ? state.error : null, enabled: !!tenantId });
   return {
     rows: current ? state.rows : null,
     error: current ? state.error : null,
@@ -82,6 +85,8 @@ export function useRecentRows(tenantId, table, { columns, limit = 10, numeric = 
     }
   }, [tenantId, table, columns, limit, numericKey]);
   useEffect(() => { load(); }, [load]);
+  // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).
+  usePageRead(load, { loading: !!tenantId && !state.rows && !state.error, error: state.error, enabled: !!tenantId });
   return { ...state, loading: !!tenantId && !state.rows && !state.error, refetch: load };
 }
 
@@ -130,6 +135,8 @@ export function useDashboardBalances(tenantId, today) {
   }, [tenantId, today]);
 
   useEffect(() => { load(); }, [load]);
+  // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).
+  usePageRead(load, { loading: !!tenantId && !state.settled, error: state.cashError || state.owedError, enabled: !!tenantId });
   return { ...state, refetch: load };
 }
 

@@ -16,18 +16,17 @@ const fill = (t: string, vars: Record<string, unknown>) =>
 const parts = (iso: string) => String(iso).slice(0, 10).split("-").map(Number);
 
 /**
- * May the gst_collected card name the gaps with GSTR-3B and their cause? Only
- * when they are what rounding can explain: the check read the same GST as the
- * card, the GST gap is at most 2 paise a bill, and unrecorded rounding at most
- * 50 paise a bill. Returns the checks that failed; empty means all hold.
+ * May the gst_collected card name the gap with GSTR-3B and its cause? Only
+ * when the check read the same GST from the books as the card. GSTR-3B 3.1(a)
+ * takes each bill's GST as it was saved, nets returns and leaves out bills it
+ * cannot read, so any gap is a real difference, never rounding. Returns the
+ * checks that failed; empty means all hold.
  */
 export function gstScreenChecks(f: Record<string, any>): string[] {
   const failed: string[] = [];
-  const bills = Number(f.gstr3b_bill_count ?? 0);
   const books = Number(f.gstr3b_books_gst);
   if (!Number.isFinite(books) || Math.abs(books - Number(f.output_gst)) > 0.01) failed.push("books_gst_matches_card");
-  if (!(Math.abs(Number(f.gstr3b_gst) - books) <= 0.02 * bills + 1e-9)) failed.push("screen_gap_within_rounding");
-  if (!(Math.abs(Number(f.bill_rounding ?? 0)) <= 0.5 * bills + 1e-9)) failed.push("bill_rounding_within_limit");
+  if (!Number.isFinite(Number(f.gstr3b_gst))) failed.push("screen_gst_read");
   return failed;
 }
 
@@ -189,8 +188,6 @@ export function buildCard(id: string, f: Record<string, any>, strings: any, empt
       if (Math.abs(gstGap) >= 0.01) {
         lines.push(fill(gstGap > 0 ? strings.footnotes.gst_screen_more : strings.footnotes.gst_screen_less, { gap: inr(Math.abs(gstGap)) }));
       }
-      const rounding = Math.round(Number(f.bill_rounding ?? 0) * 100) / 100;
-      if (Math.abs(rounding) >= 0.01) lines.push(fill(strings.footnotes.gst_bill_rounding, { gap: inr(Math.abs(rounding)) }));
       footnote = lines.length ? lines.join(" ") : null;
       break;
     }
@@ -478,18 +475,20 @@ export function buildCard(id: string, f: Record<string, any>, strings: any, empt
     // ── end of the second sales and stock set ──────────────────────────────
     // ── GST: purchases, rough net, sales by rate ───────────────────────────
     case "gst_itc_month": {
-      // Ties to the Purchase Register's "Tax (ITC candidate)" for the same dates.
+      // GST as each purchase bill saved it (get_gstr3b_inward); never a guessed rate.
       value = f.input_gst;
       caption = fill(H.caption, { from: lead(f.period_from, f.period_to), to: day(f.period_to), bills: count(f.bill_count) });
       rows = [row("gst_purchase_value", f.invoice_value, "money"), row("gst_purchase_taxable", f.taxable_value, "money"),
         row("cgst", f.cgst, "money"), row("sgst", f.sgst, "money"),
         ...(Math.abs(Number(f.igst)) >= 0.005 ? [row("igst", f.igst, "money")] : []),
         row("gst_on_purchases", f.input_gst, "money", "total")];
-      const doubt = (key: string, n: unknown, v: unknown, tone?: "total"): Row =>
-        ({ label: fill(L[key], { n: count(Number(n)) }), value: v, kind: "money", ...(tone ? { tone } : {}) });
-      rowsAfter = [doubt("gst_no_gstin", f.no_gstin_bills, f.no_gstin_gst), doubt("gst_no_bill_no", f.no_bill_no_bills, f.no_bill_no_gst),
-        doubt("gst_in_doubt", f.in_doubt_bills, f.in_doubt_gst, "total")];
-      footnote = foot({ gst: inr(Number(f.input_gst)) });
+      const doubt = (key: string, n: unknown, v: unknown): Row =>
+        ({ label: fill(L[key], { n: count(Number(n)) }), value: v, kind: "money" });
+      rowsAfter = [
+        ...(Number(f.not_recorded_bills) > 0 ? [doubt("gst_not_recorded", f.not_recorded_bills, f.not_recorded_value)] : []),
+        doubt("gst_no_gstin", f.no_gstin_bills, f.no_gstin_gst), doubt("gst_no_bill_no", f.no_bill_no_bills, f.no_bill_no_gst),
+        row("gst_itc_gstr3b", f.gstr3b_itc, "money", "total")];
+      footnote = foot({ itc: inr(Number(f.gstr3b_itc)) });
       break;
     }
     case "gst_net_month": {
@@ -509,8 +508,11 @@ export function buildCard(id: string, f: Record<string, any>, strings: any, empt
       }
       const itcGap = Math.round((Number(f.gstr3b_itc ?? f.input_gst) - Number(f.input_gst)) * 100) / 100;
       if (Math.abs(itcGap) >= 0.01) {
-        const left = Number(f.no_gstin_gst ?? 0);
-        lines.push(fill(left >= 0.005 ? N.gst_net_itc_left : N.gst_net_itc_round, { itc: inr(Number(f.gstr3b_itc)), left: inr(left) }));
+        lines.push(fill(N.gst_net_itc, { itc: inr(Number(f.gstr3b_itc)),
+          left: inr(Number(f.not_claimable_gst ?? 0)), ret: inr(Number(f.returns_gst ?? 0)) }));
+      }
+      if (Number(f.not_recorded_bills) > 0) {
+        lines.push(fill(N.gst_net_not_recorded, { n: count(Number(f.not_recorded_bills)), value: inr(Number(f.not_recorded_value)) }));
       }
       lines.push(N.gst_net_floor);
       footnote = lines.join(" ");

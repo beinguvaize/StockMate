@@ -3,27 +3,37 @@ import { supabase } from '../../lib/supabase';
 import { useTenant } from '../../context/TenantContext';
 
 /**
- * GSTR-3B outward figures straight from get_gstr3b_outward: what each bill
- * charged, returns netted, unknowns counted. The client never works outward
- * GST out itself (one rule, server-side, the same on the phone).
+ * GST return figures straight from the server, one rule for web and phone:
+ *   get_gstr3b_outward  GSTR-3B 3.1: what each bill charged, returns netted
+ *   get_gstr3b_inward   GSTR-3B 4:   GST each purchase bill saved, returns reversed
+ *   get_gstr1_outward   GSTR-1:      one entry per bill, the same rule as 3.1
+ * Anything the books cannot tell is counted, never guessed. The client never
+ * works GST out itself.
  *
  * `rpc` is supabase.rpc bound to the client, so tests can pass a fake.
  * Resolves to the function's JSON; a failed read THROWS with the server's
  * reason, so the screen says "could not load" instead of showing zero.
  */
-export async function readGstr3bOutward(rpc, tenantId, from, to) {
-  const { data, error } = await rpc('get_gstr3b_outward', { p_tenant_id: tenantId, p_from: from, p_to: to });
+async function readGst(rpc, fn, tenantId, from, to, ok, emptyMsg) {
+  const { data, error } = await rpc(fn, { p_tenant_id: tenantId, p_from: from, p_to: to });
   if (error) throw new Error(error.message || 'Read failed');
-  if (!data || typeof data !== 'object' || !data.section3_1) {
-    throw new Error('GSTR-3B figures came back empty');
-  }
+  if (!data || typeof data !== 'object' || !ok(data)) throw new Error(emptyMsg);
   return data;
 }
 
-/** { outward, loading, error, refetch }; outward is null until loaded or after a failure. */
-export default function useGstr3bOutward(from, to) {
+export const readGstr3bOutward = (rpc, tenantId, from, to) =>
+  readGst(rpc, 'get_gstr3b_outward', tenantId, from, to, (d) => !!d.section3_1, 'GSTR-3B figures came back empty');
+
+export const readGstr3bInward = (rpc, tenantId, from, to) =>
+  readGst(rpc, 'get_gstr3b_inward', tenantId, from, to, (d) => !!d.itc, 'GSTR-3B input tax came back empty');
+
+export const readGstr1Outward = (rpc, tenantId, from, to) =>
+  readGst(rpc, 'get_gstr1_outward', tenantId, from, to, (d) => Array.isArray(d.bills) && !!d.totals, 'GSTR-1 figures came back empty');
+
+/** { data, loading, error, refetch }; data is null until loaded or after a failure. */
+function useGstRead(read, label, from, to) {
   const { currentTenantId } = useTenant();
-  const [outward, setOutward] = useState(null);
+  const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [nonce, setNonce] = useState(0);
@@ -32,22 +42,40 @@ export default function useGstr3bOutward(from, to) {
     if (!currentTenantId || !from || !to) return undefined;
     let dead = false;
     setLoading(true);
-    readGstr3bOutward((fn, args) => supabase.rpc(fn, args), currentTenantId, from, to)
+    read((fn, args) => supabase.rpc(fn, args), currentTenantId, from, to)
       .then((o) => {
         if (dead) return;
-        setOutward(o);
+        setData(o);
         setError(null);
         setLoading(false);
       }, (err) => {
         if (dead) return;
-        console.error('[useGstr3bOutward] get_gstr3b_outward failed:', err?.message || err, err);
-        setOutward(null);
+        console.error(`[gst] ${label} failed:`, err?.message || err, err);
+        setData(null);
         setError(err?.message || 'Read failed');
         setLoading(false);
       });
     return () => { dead = true; };
-  }, [currentTenantId, from, to, nonce]);
+  }, [currentTenantId, from, to, nonce, read, label]);
 
   const refetch = useCallback(() => setNonce((n) => n + 1), []);
-  return { outward, loading, error, refetch };
+  return { data, loading, error, refetch };
+}
+
+/** { outward, loading, error, refetch } */
+export default function useGstr3bOutward(from, to) {
+  const { data, ...rest } = useGstRead(readGstr3bOutward, 'get_gstr3b_outward', from, to);
+  return { outward: data, ...rest };
+}
+
+/** { inward, loading, error, refetch } */
+export function useGstr3bInward(from, to) {
+  const { data, ...rest } = useGstRead(readGstr3bInward, 'get_gstr3b_inward', from, to);
+  return { inward: data, ...rest };
+}
+
+/** { gstr1, loading, error, refetch } */
+export function useGstr1Outward(from, to) {
+  const { data, ...rest } = useGstRead(readGstr1Outward, 'get_gstr1_outward', from, to);
+  return { gstr1: data, ...rest };
 }

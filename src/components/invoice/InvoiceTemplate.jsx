@@ -470,7 +470,8 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
                             // already-derived taxable (inclusive: backed
                             // out of rate; exclusive: qty*rate).
                             const tx = parseFloat(it.taxable || 0);
-                            const tr = parseFloat(it.taxRate || 18);
+                            // The line's own rate (0 is a real rate), never 18%.
+                            const tr = Number(it.taxRate) || 0;
                             if (!groups[k]) groups[k] = { hsn: k, taxable: 0, rate: tr, cgst: 0, sgst: 0, igst: 0 };
                             groups[k].taxable += tx;
                             if (invoice.is_interstate || invoice.isInterstate) {

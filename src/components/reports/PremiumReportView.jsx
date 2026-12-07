@@ -230,7 +230,9 @@ const PremiumReportView = ({
 
           <ChartPanel config={activeTab.chartConfig} loading={loading} />
 
-          <ReportBox flush title={activeTab.label} sub={`${(activeTab.data || []).length} records`}>
+          {/* Optional per tab: lines above the table, its own subtitle, a note below. */}
+          {activeTab.before || null}
+          <ReportBox flush title={activeTab.label} sub={activeTab.boxSub || `${(activeTab.data || []).length} records`}>
             {/* key: columns, sort and paging belong to a tab. */}
             <ReportTable
               key={activeTab.id}
@@ -240,6 +242,7 @@ const PremiumReportView = ({
               totalsRow={activeTab.totals || null}
             />
           </ReportBox>
+          {activeTab.after || null}
         </>
       )}
     </div>

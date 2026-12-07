@@ -23,7 +23,7 @@ import { caseName } from '../../lib/shopTextStyle';
 export const blankExpense = () => ({
   note: '', amount: '', category: 'Other', date: todayISOInAppTZ(), payment_method: 'CASH',
   repeat: 'NONE', weekdays: [1, 2, 3, 4, 5, 6, 7],
-  gst_claimable: false, gst_rate: '18', vendor_gstin: '', location_id: '',
+  gst_claimable: false, gst_rate: '0', vendor_gstin: '', location_id: '',
   // Owner drawing / loan repayment / capital: real cash out, but NOT an
   // operating expense, so excluded from profit (still hits Cash & Bank).
   exclude_from_pl: false,
@@ -37,7 +37,8 @@ export const formFromExpense = (expense) => ({
   payment_method: expense.payment_method || 'CASH',
   repeat: 'NONE', weekdays: [1, 2, 3, 4, 5, 6, 7], // editing an existing one-off never re-arms recurring
   gst_claimable: !!expense.vendor_gstin || Number(expense.gst_amount) > 0,
-  gst_rate: expense.gst_rate ? String(expense.gst_rate) : '18',
+  // A saved rate reopens as itself; none (or 0) is 0% -- never an assumed 18.
+  gst_rate: Number(expense.gst_rate) > 0 ? String(expense.gst_rate) : '0',
   vendor_gstin: expense.vendor_gstin || '',
   location_id: expense.location_id || '',
   exclude_from_pl: !!expense.exclude_from_pl,

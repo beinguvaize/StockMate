@@ -15,8 +15,8 @@ import { getDefaultAvatar } from '../lib/supabase';
 import NotificationStack from './NotificationStack';
 import GlobalLoading from './GlobalLoading';
 import AvatarPicker from './AvatarPicker';
-import SyncStatus from './SyncStatus';
-import { isDesktopShell } from '../lib/offline/mode';
+import WebSyncControl from './WebSyncControl';
+import { showsSyncControl } from '../lib/offline/mode';
 import OfflineGraceBanner from './OfflineGraceBanner';
 import OfflineLockScreen from './OfflineLockScreen';
 import { TopBarSlotProvider, TopBarSlotTarget } from './TopBarSlot';
@@ -575,8 +575,9 @@ const Navbar = () => {
 
   {/* Right Section: Sync Status & User Profile */}
  <div className="flex items-center gap-3 sm:gap-4">
- {/* Desktop app: the one sync control. Web: unchanged. */}
- {isDesktopShell() ? <SyncControl /> : <SyncStatus />}
+ {/* Desktop app (and a local-first web shop): the one sync control.
+     Browser: the one status control (approved websync boards). */}
+ {showsSyncControl() ? <SyncControl /> : <WebSyncControl />}
 
  <div className="relative" ref={dropdownRef}>
  <button
@@ -848,10 +849,12 @@ const TopBar = ({ onOpenSearch }) => {
       </Button>
       <TopBarSlotTarget className="flex items-center shrink-0 empty:hidden" />
       <div className="flex items-center gap-3 shrink-0">
-        {/* Desktop app (Electron or Tauri): ONE sync control, the dot and
-            word, which opens the sync menu (approved "one sync" board A).
-            The web top bar is exactly as it was. */}
-        {isDesktopShell() ? <SyncControl /> : <SyncStatus variant="bar" />}
+        {/* Desktop app (Electron or Tauri), and a web shop with local-first
+            saving switched on: ONE sync control, which opens the sync menu
+            (approved "one sync" board A). Any other browser: ONE status
+            control, which opens the web menu with Refresh now (approved
+            websync boards). */}
+        {showsSyncControl() ? <SyncControl /> : <WebSyncControl />}
       </div>
       <NotificationsBell tenantId={currentTenantId} gates={gates} basePath={basePath} />
       {isDashboard && <DashboardQuickActions className="hidden lg:flex shrink-0" />}

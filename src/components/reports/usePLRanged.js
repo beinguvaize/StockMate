@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { usePageRead } from '../../hooks/usePageRead';
 import { supabase } from '../../lib/supabase';
 import { useTenant } from '../../context/TenantContext';
 
@@ -21,9 +22,12 @@ export default function usePLRanged(from, to) {
   // Kept so a caller can say "could not load" instead of showing a zero.
   const [error, setError] = useState(null);
   const [nonce, setNonce] = useState(0);
+  // refetch() resolves when the read it asked for has answered.
+  const waiters = useRef([]);
+  const settle = () => { const w = waiters.current; waiters.current = []; for (const fn of w) fn(); };
 
   useEffect(() => {
-    if (!currentTenantId || !from || !to) return undefined;
+    if (!currentTenantId || !from || !to) { settle(); return undefined; }
     let dead = false;
     setLoading(true);
     supabase
@@ -36,16 +40,20 @@ export default function usePLRanged(from, to) {
         setPl(error ? null : (Array.isArray(data) ? data[0] : data));
         setError(error ? (error.message || 'Read failed') : null);
         setLoading(false);
+        settle();
       }, (err) => {
         if (dead) return;
         console.error('[usePLRanged] get_pl_ranged threw:', err?.message || err, err);
         setPl(null);
         setError(err?.message || 'Read failed');
         setLoading(false);
+        settle();
       });
     return () => { dead = true; };
   }, [currentTenantId, from, to, nonce]);
 
-  const refetch = useCallback(() => setNonce(n => n + 1), []);
+  const refetch = useCallback(() => new Promise((res) => { waiters.current.push(res); setNonce(n => n + 1); }), []);
+  // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).
+  usePageRead(refetch, { loading, error, enabled: !!currentTenantId && !!from && !!to });
   return { pl, loading, error, refetch };
 }
