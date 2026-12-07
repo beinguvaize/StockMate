@@ -43,6 +43,7 @@ const OfflineContext = createContext({
   keptOtherShop: 0,
   storagePersisted: null,
   syncNow: async () => {},
+  onSyncNowDone: () => () => {},
   autoSync: false,
   setAutoSync: () => {},
   autoSyncIntervalMs: AUTO_SYNC_INTERVAL_MS,
@@ -191,11 +192,24 @@ export function OfflineProvider({ children }) {
     };
   }, [onSyncComplete, autoSync]);
 
+  // ── "Sync now" finished: screens that show figures re-read them ──
+  // Only a manual Sync now that completed tells anyone; the auto-sync timer
+  // does not, so no page reads more than it did before. The desktop
+  // Dashboard subscribes (its own refresh button is gone on desktop).
+  const syncNowListeners = useRef(new Set());
+  const onSyncNowDone = useCallback((fn) => {
+    syncNowListeners.current.add(fn);
+    return () => { syncNowListeners.current.delete(fn); };
+  }, []);
+
   // ── Manual syncNow exposed to consumers ──
+  // Resolves to the sync's timestamp, or null when the cycle did not finish
+  // (the engine has already logged why).
   const syncNow = useCallback(async () => {
+    let ts = null;
     try {
       setSyncing(true);
-      const ts = await engineSyncNow();
+      ts = await engineSyncNow();
       if (ts) {
         setLastSyncAt(ts);
         await refreshPendingCount();
@@ -205,6 +219,12 @@ export function OfflineProvider({ children }) {
     } finally {
       setSyncing(false);
     }
+    if (ts) {
+      for (const fn of [...syncNowListeners.current]) {
+        try { fn(ts); } catch (err) { console.error('[OfflineContext] a sync-now listener failed:', err); }
+      }
+    }
+    return ts;
   }, [refreshPendingCount]);
 
   const value = {
@@ -218,6 +238,7 @@ export function OfflineProvider({ children }) {
     storagePersisted,
     refreshPendingCount,
     syncNow,
+    onSyncNowDone,
     autoSync,
     setAutoSync,
     autoSyncIntervalMs: AUTO_SYNC_INTERVAL_MS,

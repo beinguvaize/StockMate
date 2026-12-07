@@ -16,3 +16,56 @@ export function failedLabel(failed, failedBills) {
   if (failedBills) return `${failedBills} bill${failedBills === 1 ? '' : 's'} not sent`;
   return `${failed} change${failed === 1 ? '' : 's'} not sent`;
 }
+
+/**
+ * Changes still waiting to go, refused ones left out.
+ *
+ * OfflineContext's pendingCount is this shop's whole outbox (outboxSummary
+ * `mine`), and that INCLUDES the refused ops (`mineFailed`): they stay in the
+ * outbox until dealt with. "Waiting to send" means "Sync now will send these",
+ * so the refused ones are taken off and shown apart as not sent. The outbox
+ * itself is not touched.
+ */
+export function waitingToSend(pendingCount, failedCount) {
+  return Math.max(0, (Number(pendingCount) || 0) - (Number(failedCount) || 0));
+}
+
+/**
+ * The desktop top bar's one sync control: which word, which colour.
+ *
+ * Order when two are true (today's order): not sent, then offline, then
+ * N to send, then syncing, else the quiet "Synced".
+ *
+ *   tone  bad    red     refused by the server; stays until dealt with
+ *         grace  amber   offline with the grace deadline near
+ *         off    grey    offline, nothing to do
+ *         wait   amber   N to send
+ *         busy   amber   syncing now
+ *         quiet  green   synced; no fill until hover / focus / open
+ *
+ * `graceNear` is the offline grace window from useOfflineGrace when it is
+ * close enough to warn about (graceNearlyUp), else null.
+ */
+export function syncControlView({ online, syncing, pendingCount, failedCount = 0, failedBills = 0, graceNear = null }) {
+  const notSent = failedLabel(failedCount, failedBills);
+  const waiting = waitingToSend(pendingCount, failedCount);
+  let tone = 'quiet';
+  let label = 'Synced';
+  if (notSent) { tone = 'bad'; label = notSent; }
+  else if (!online && graceNear) { tone = 'grace'; label = `Offline, ${graceNear.daysLeft} days left`; }
+  else if (!online) { tone = 'off'; label = 'Offline'; }
+  else if (waiting > 0) { tone = 'wait'; label = `${waiting > 99 ? '99+' : waiting} to send`; }
+  else if (syncing) { tone = 'busy'; label = 'Syncing'; }
+  return { tone, label, waiting, notSent };
+}
+
+/** "just now" / "2 min ago" / "3 h ago", or null past a day (show the date). */
+export function syncedAgo(iso, now = Date.now()) {
+  if (!iso) return null;
+  const ms = now - new Date(iso).getTime();
+  if (!Number.isFinite(ms)) return null;
+  if (ms < 60_000) return 'just now';
+  if (ms < 3_600_000) return `${Math.floor(ms / 60_000)} min ago`;
+  if (ms < 86_400_000) return `${Math.floor(ms / 3_600_000)} h ago`;
+  return null;
+}

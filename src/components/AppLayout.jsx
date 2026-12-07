@@ -7,7 +7,7 @@ import markWhite from '/ledgrpro-mark-white.png';
 import { useBilling } from '../hooks/useBilling';
 import { useAuth } from '../context/AuthContext';
 import { useTenant } from '../context/TenantContext';
-import SyncStatusButton from './SyncStatusButton';
+import SyncControl from './SyncControl';
 import TrialBanner from './TrialBanner';
 import { LayoutDashboard, Package, LogOut, Truck, BarChart3, Banknote, ShoppingCart, Wallet, Users as UsersIcon, Settings as SettingsIcon, BookOpen, ShoppingBag, Menu, X, ChevronDown, FileText, Sparkles, Shield, ScrollText, Upload, Factory, CalendarClock, ScanBarcode, PanelLeft, Plus, Landmark, ChefHat, FilePen, Car, Search } from 'lucide-react';
 import { useTheme } from '../hooks/useTheme';
@@ -16,6 +16,7 @@ import NotificationStack from './NotificationStack';
 import GlobalLoading from './GlobalLoading';
 import AvatarPicker from './AvatarPicker';
 import SyncStatus from './SyncStatus';
+import { isDesktopShell } from '../lib/offline/mode';
 import OfflineGraceBanner from './OfflineGraceBanner';
 import OfflineLockScreen from './OfflineLockScreen';
 import { TopBarSlotProvider, TopBarSlotTarget } from './TopBarSlot';
@@ -574,8 +575,8 @@ const Navbar = () => {
 
   {/* Right Section: Sync Status & User Profile */}
  <div className="flex items-center gap-3 sm:gap-4">
- <SyncStatusButton />
- <SyncStatus />
+ {/* Desktop app: the one sync control. Web: unchanged. */}
+ {isDesktopShell() ? <SyncControl /> : <SyncStatus />}
 
  <div className="relative" ref={dropdownRef}>
  <button
@@ -759,7 +760,7 @@ const KioskBar = ({ onExit }) => (
     {/* A page's own figures (TopBarSlot), as in the desktop top bar. */}
     <TopBarSlotTarget className="flex items-center min-w-0" />
     <div className="flex items-center gap-3">
-      <SyncStatusButton />
+      <SyncControl />
       <button
         onClick={onExit}
         className="flex items-center gap-1.5 px-3 py-1 rounded-pill text-xs font-semibold bg-ink-primary text-white hover:opacity-80 transition-opacity"
@@ -847,8 +848,10 @@ const TopBar = ({ onOpenSearch }) => {
       </Button>
       <TopBarSlotTarget className="flex items-center shrink-0 empty:hidden" />
       <div className="flex items-center gap-3 shrink-0">
-        <SyncStatusButton />
-        <SyncStatus variant="bar" />
+        {/* Desktop app (Electron or Tauri): ONE sync control, the dot and
+            word, which opens the sync menu (approved "one sync" board A).
+            The web top bar is exactly as it was. */}
+        {isDesktopShell() ? <SyncControl /> : <SyncStatus variant="bar" />}
       </div>
       <NotificationsBell tenantId={currentTenantId} gates={gates} basePath={basePath} />
       {isDashboard && <DashboardQuickActions className="hidden lg:flex shrink-0" />}
