@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isGlCreditPurchase, purchaseGlLines, purchaseClaimableGst } from './glPurchaseLines';
+import { isGlCreditPurchase, purchaseGlLines, purchaseClaimableGst, purchaseLineStockAmount } from './glPurchaseLines';
 
 const creditSide = (p) => purchaseGlLines(p).find((l) => l.credit > 0);
 
@@ -79,5 +79,27 @@ describe('claimable GST goes to 1250 Input GST Receivable (20270165)', () => {
   it('debits equal credits with the split', () => {
     const lines = purchaseGlLines({ ...regular, total_amount: 333.33, cgst_amount: 7.94, sgst_amount: 7.94 });
     expect(Math.round(lines.reduce((t, l) => t + l.debit - l.credit, 0) * 100)).toBe(0);
+  });
+});
+
+describe('ONE rule: stock costed before GST exactly when the GST goes to 1250', () => {
+  const line = (o) => ({ total_amount: 1180.4, round_off: 0.4, cgst_amount: 90, sgst_amount: 90, igst_amount: 0,
+    prices_include_gst: false, itc_eligible: true, payment_type: 'CREDIT', ...o });
+  const inv = (p) => purchaseGlLines(p).find((l) => l.accountCode === '1200').debit;
+  it('claimed: before GST, round-off left out of the cost', () => {
+    expect(purchaseLineStockAmount(line())).toBe(1000);
+  });
+  it('not claimable (no GSTIN): what was paid, less round-off', () => {
+    expect(purchaseLineStockAmount(line({ itc_eligible: false }))).toBe(1180);
+  });
+  it('an older app (no basis): total_amount, as before', () => {
+    expect(purchaseLineStockAmount(line({ prices_include_gst: null, round_off: null }))).toBe(1180.4);
+  });
+  it('Dr 1200 = stock amount + round-off on every shape', () => {
+    for (const o of [{}, { itc_eligible: false }, { prices_include_gst: null }, { prices_include_gst: true },
+      { cgst_amount: 0, sgst_amount: 0, igst_amount: 180 }, { round_off: -0.4, total_amount: 1179.6 }]) {
+      const p = line(o);
+      expect(inv(p)).toBeCloseTo(purchaseLineStockAmount(p) + (Number(p.round_off) || 0), 2);
+    }
   });
 });

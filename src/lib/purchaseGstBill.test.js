@@ -71,7 +71,7 @@ describe('buildPurchaseBill: board 01, before GST, same state', () => {
     });
     expect(b.lines[0].params).not.toHaveProperty('p_round_off');
   });
-  it('the stock cost mirror is the taxable value for a regular shop', () => {
+  it('the stock cost mirror is before GST when the GST is claimed (GSTIN supplier)', () => {
     expect(b.lines[0].stockAmount).toBe(9000);
   });
 });
@@ -103,6 +103,10 @@ describe('buildPurchaseBill: board 02, no GSTIN', () => {
     expect(b.tax).toBe(180);
     expect(b.claimable).toBe(0);
     expect(b.lines[0].params.p_itc_eligible).toBe(false);
+  });
+  it('one rule: GST not claimed, so the stock costs what is paid, GST included', () => {
+    expect(b.lines[0].stockAmount).toBe(708);
+    expect(b.lines[1].stockAmount).toBe(472);
   });
 });
 

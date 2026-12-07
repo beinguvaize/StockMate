@@ -44,3 +44,10 @@ CREATE TRIGGER trg_purchases_amount_owed BEFORE INSERT OR UPDATE OF total_amount
 --   Left on DEV untouched: purchases.amount_owed (+ purchases_amount_owed_sane),
 --   purchases.paid_account_id, supplier_payments.account_id, GL account 1400,
 --   event trigger ensure_rls.
+
+-- 7 Dec 2026, later: DEV's public.accounts had NO constraints at all (3 rows,
+-- no NULL or duplicate ids); production has accounts_pkey PRIMARY KEY (id),
+-- which ledger_account_provision's ON CONFLICT (id) needs. Added on DEV:
+--   ALTER TABLE public.accounts ADD CONSTRAINT accounts_pkey PRIMARY KEY (id);
+-- To put DEV back as it was:
+--   ALTER TABLE public.accounts DROP CONSTRAINT accounts_pkey;

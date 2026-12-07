@@ -286,8 +286,8 @@ BEGIN
   END IF;
   IF NOT has_function_privilege('authenticated', 'public.process_purchase(text,text,numeric,numeric,text,text,text,text,text,uuid,uuid,text,numeric,numeric,numeric,numeric,numeric,numeric,boolean,text,text,numeric,boolean)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.process_purchase(text,text,numeric,numeric,text,text,text,text,text,uuid,uuid,text,numeric,numeric,numeric,numeric,numeric,numeric,boolean,text,text,numeric,boolean)', 'EXECUTE')
-     OR has_function_privilege('authenticated', 'public.purchase_line_stock_amount(uuid,numeric,numeric,boolean,numeric)', 'EXECUTE')
-     OR has_function_privilege('authenticated', 'public.shop_gst_registration(uuid)', 'EXECUTE') THEN
+     OR has_function_privilege('authenticated', 'public.purchase_line_stock_amount(purchases)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.purchase_line_input_gst(purchases)', 'EXECUTE') THEN
     RAISE EXCEPTION 'FAIL grants';
   END IF;
   -- Another shop's id is refused (the shop check survived the rebuild).

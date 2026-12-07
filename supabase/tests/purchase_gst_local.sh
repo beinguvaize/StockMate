@@ -229,6 +229,8 @@ $PSQL -1 -f "$MIG/20270162_shop_gst_registration_type.sql"
 echo "applied: 20270162_shop_gst_registration_type.sql"
 $PSQL -1 -f "$MIG/20270163_purchase_bill_total_with_gst.sql"
 echo "applied: 20270163_purchase_bill_total_with_gst.sql"
+$PSQL -At -c "SELECT 'md5 ' || p.proname || ' ' || md5(pg_get_functiondef(p.oid)) FROM pg_proc p
+  WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('purchase_line_input_gst', 'purchase_line_stock_amount') ORDER BY 1"
 
 OUT=$($PSQL -f "$HERE/purchase_gst_cost_test.sql" 2>&1 || true)
 echo "purchase_gst_cost_test.sql: $(echo "$OUT" | sed -n 's/.*ERROR: *//p' | head -1)"
@@ -309,3 +311,8 @@ if $PSQL -1 -f "$MIG/20270165_input_gst_receivable_account.sql" >/dev/null 2>&1;
   echo "20270165 applied twice" >&2; exit 1
 fi
 echo "20270165 refuses a second run"
+
+# ── ONE rule: stock cost before GST exactly when the GST goes to 1250 ───────
+OUT=$($PSQL -f "$HERE/purchase_gst_one_rule_test.sql" 2>&1 || true)
+echo "purchase_gst_one_rule_test.sql: $(echo "$OUT" | sed -n 's/.*ERROR: *//p' | head -1)"
+echo "$OUT" | grep -q 'ALL OK' || { echo "$OUT" | tail -8; exit 1; }

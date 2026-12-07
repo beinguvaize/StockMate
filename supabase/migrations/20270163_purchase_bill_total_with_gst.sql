@@ -6,12 +6,13 @@
 --   1. "Prices on the bill are Before GST / With GST" is chosen per bill.
 --   2. The bill total includes GST: it is what the shop owes the supplier.
 --      So every line's total_amount is its with-GST total, for both choices.
---   3. Stock cost: the value BEFORE GST for a shop on regular GST (as it is
---      today on a Before GST line); a shop that cannot claim GST
---      (composition, unregistered, no GST) costs stock at the amount it pays,
---      GST included. Sale-side COGS (process_sale, FIFO, the costPrice
---      fallback) is not touched; recompute_product_cost stays the only
---      writer of costPrice.
+--   3. Stock cost, ONE rule (owner, 7 Dec 2026): a line's stock is costed
+--      before GST if and only if that line's GST is posted to 1250 Input GST
+--      Receivable (20270165); every other line is costed at the full amount
+--      paid, less its round-off. Both sides read the same function,
+--      purchase_line_input_gst, so they cannot drift apart. Sale-side COGS
+--      (process_sale, FIFO, the costPrice fallback) is not touched;
+--      recompute_product_cost stays the only writer of costPrice.
 --   7. A round-off of up to Rs 1.00 either way per bill, enforced here.
 --
 -- Before (production, read 6 Dec 2026):
@@ -25,24 +26,32 @@
 --
 -- After:
 --   process_purchase   +p_round_off, +p_prices_include_gst (last, DEFAULT
---                      NULL). Stock cost = purchase_line_stock_amount / qty:
---                        regular-GST shop, line with GST -> taxable value
---                        anything else                   -> total_amount
---                                                           less round_off
---                      For a regular shop's Before GST line the taxable value
---                      is the amount typed, which is exactly what total_amount
---                      was before: the cost is identical (proved in
---                      supabase/tests/purchase_gst_cost_test.sql).
+--                      NULL). Stock cost = purchase_line_stock_amount(line)
+--                      / qty = total_amount - round_off - the line's input
+--                      GST, where the input GST (purchase_line_input_gst) is
+--                      its GST only when the line was saved by an app that
+--                      asked "Prices on the bill are" (prices_include_gst
+--                      NOT NULL), the server's verdict says ITC is claimable
+--                      (itc_eligible, i.e. a REGULAR shop and a supplier
+--                      with a valid GSTIN) and total > 0; else 0.
+--                      For a claimable Before GST line that is the amount
+--                      typed, exactly what total_amount was before: the cost
+--                      is identical (proved in
+--                      supabase/tests/purchase_gst_cost_test.sql). A line
+--                      from an app that does not send p_prices_include_gst
+--                      (older desktop, phone, cached web) has no input GST
+--                      and no round-off, so it costs total_amount / quantity,
+--                      production's rule, to the digit.
 --                      When the app sends p_prices_include_gst it must send a
 --                      consistent line: total = taxable + GST (+ round-off),
 --                      else PURCHASE_TOTAL_MISMATCH. An app that sends no
 --                      p_prices_include_gst (older builds, cached web) is
 --                      checked exactly as before.
---   edit_purchase      +p_round_off, +p_prices_include_gst. A regular-GST
---                      shop's line with GST is costed here from what was
---                      saved (taxable / qty, to 4 places like a new purchase),
---                      whatever the app sent; every other line keeps today's
---                      rule (the app's p_unit_cost). A line saved with
+--   edit_purchase      +p_round_off, +p_prices_include_gst. A line saved with
+--                      prices_include_gst is costed here from what was saved
+--                      (purchase_line_stock_amount / qty, to 4 places),
+--                      whatever the app sent; a line without it keeps
+--                      today's rule (the app's p_unit_cost). A line saved with
 --                      prices_include_gst is refused to an app that sends tax
 --                      but no p_prices_include_gst (PURCHASE_EDIT_NEEDS_UPDATE):
 --                      an older app would read its with-GST total as a price
@@ -54,12 +63,11 @@
 --                      (production already has round_off, DEFAULT 0, all 0: taken over)
 --                      (CHECK abs <= 1.00).
 --
--- Not changed: the cash book (post_purchase_to_ledger) and the GL
+-- Not changed here: the cash book (post_purchase_to_ledger) and the GL
 -- (gl_post_purchases) post total_amount, so they now post the with-GST total,
--- which is what was paid or is owed. The GL still debits the whole total to
--- Inventory (1200) and posts no input GST: for a regular shop that leaves the
--- claimable GST inside 1200 while stock is costed before GST. That is flagged
--- for the owner, not decided here.
+-- which is what was paid or is owed. 20270165 (apply straight after) moves
+-- purchase_line_input_gst's amount out of Inventory (1200) into 1250, so for
+-- every line 1200 = quantity x unit cost + round-off.
 --
 -- Callers of the two changed signatures (every one passes parameters by name,
 -- so the new trailing defaults change nothing for them):
@@ -78,8 +86,9 @@
 --
 -- Rollback: re-run the 6 Dec bodies (supabase/tests/prod_bodies_20261206/)
 -- with their old signatures after DROPping the new ones, then
---   DROP FUNCTION public.purchase_line_stock_amount(uuid,numeric,numeric,boolean,numeric);
---   DROP FUNCTION public.shop_gst_registration(uuid);
+--   (20270165 first: it calls purchase_line_input_gst)
+--   DROP FUNCTION public.purchase_line_stock_amount(purchases);
+--   DROP FUNCTION public.purchase_line_input_gst(purchases);
 --   ALTER TABLE public.purchases DROP CONSTRAINT purchases_round_off_limit, DROP COLUMN prices_include_gst;
 --   (round_off was already on production and dev before this, DEFAULT 0: keep it;
 --    set back any non-zero values first: UPDATE public.purchases SET round_off = 0 WHERE round_off <> 0;)
@@ -139,9 +148,9 @@ BEGIN
       RAISE EXCEPTION 'purchases.round_off exists and holds values other than 0: not taking it over';
     END IF;
   END IF;
-  IF to_regprocedure('public.purchase_line_stock_amount(uuid,numeric,numeric,boolean,numeric)') IS NOT NULL
-     OR to_regprocedure('public.shop_gst_registration(uuid)') IS NOT NULL THEN
-    RAISE EXCEPTION 'purchase_line_stock_amount or shop_gst_registration already exists';
+  IF EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+               AND proname IN ('purchase_line_stock_amount', 'purchase_line_input_gst', 'shop_gst_registration')) THEN
+    RAISE EXCEPTION 'purchase_line_stock_amount, purchase_line_input_gst or shop_gst_registration already exists';
   END IF;
 END
 $guard$;
@@ -160,61 +169,52 @@ COMMENT ON COLUMN public.purchases.prices_include_gst IS
 COMMENT ON COLUMN public.purchases.round_off IS
   'The bill''s round-off, on the one line that carries it; included in that line''s total_amount, never in its stock cost. A bill''s round-offs add to at most 1.00 either way.';
 
--- ── the shop's registration, decided once ───────────────────────────────────
-CREATE FUNCTION public.shop_gst_registration(p_tenant_id uuid)
-RETURNS text
-LANGUAGE plpgsql
+-- ── the ONE rule: which GST on a line is claimed back ──────────────────────
+-- Shared by the stock cost (below) and the GL split to 1250 (20270165), so a
+-- line is costed before GST exactly when its GST leaves Inventory.
+CREATE FUNCTION public.purchase_line_input_gst(p public.purchases)
+RETURNS numeric
+LANGUAGE sql
 STABLE
 SECURITY DEFINER
 SET search_path TO 'public'
 AS $function$
--- purchase_bill_total_with_gst (20270163). The rule purchase_line_tax_verdict
--- and process_purchase use for ITC, and gstDocument.resolveRegistrationType on
--- the web: gst_registration_type when set (20270162), else NONE or no GSTIN
--- is UNREGISTERED and anything else is REGULAR.
-DECLARE
-  v_reg  text;
-  v_mode text;
-  v_shop text;
-BEGIN
-  SELECT upper(COALESCE(to_jsonb(bp) ->> 'gst_registration_type', '')),
-         upper(COALESCE(bp.tax_mode, '')), trim(COALESCE(bp.gst_no, ''))
-    INTO v_reg, v_mode, v_shop
-    FROM public.business_profile bp WHERE bp.tenant_id = p_tenant_id
-   ORDER BY bp.updated_at DESC NULLS LAST LIMIT 1;
-  IF COALESCE(v_reg, '') NOT IN ('REGULAR', 'COMPOSITION', 'UNREGISTERED') THEN
-    v_reg := CASE WHEN COALESCE(v_mode, '') = 'NONE' OR COALESCE(v_shop, '') = '' THEN 'UNREGISTERED' ELSE 'REGULAR' END;
-  END IF;
-  RETURN v_reg;
-END
+-- purchase_bill_total_with_gst (20270163). The GST on this line that the shop
+-- claims back as input tax credit, else 0. Only a line saved by an app that
+-- asked "Prices on the bill are" (its total holds the GST), whose saved
+-- verdict says ITC is claimable (a REGULAR shop, a supplier with a valid
+-- GSTIN: purchase_line_tax_verdict), with a positive total. Never more than
+-- the total.
+SELECT CASE
+         WHEN COALESCE(p.total_amount, 0) > 0
+          AND p.prices_include_gst IS NOT NULL
+          AND p.itc_eligible IS TRUE
+         THEN LEAST(p.total_amount, GREATEST(0, ROUND(COALESCE(p.cgst_amount, 0) + COALESCE(p.sgst_amount, 0)
+                                                      + COALESCE(p.igst_amount, 0), 2)))
+         ELSE 0
+       END
 $function$;
 
 -- ── the amount a line's stock is costed on ──────────────────────────────────
-CREATE FUNCTION public.purchase_line_stock_amount(p_tenant_id uuid, p_total_amount numeric,
-  p_taxable_amount numeric, p_has_tax boolean, p_round_off numeric)
+CREATE FUNCTION public.purchase_line_stock_amount(p public.purchases)
 RETURNS numeric
-LANGUAGE plpgsql
+LANGUAGE sql
 STABLE
 SECURITY DEFINER
 SET search_path TO 'public'
 AS $function$
 -- purchase_bill_total_with_gst (20270163). Divided by the quantity by the
--- caller. A shop on regular GST claims the GST back, so its stock costs the
--- value before GST; any other shop pays the GST for good, so its stock costs
--- what it pays. The round-off is never part of what the stock cost.
-BEGIN
-  IF COALESCE(p_has_tax, false) AND p_taxable_amount IS NOT NULL
-     AND public.shop_gst_registration(p_tenant_id) = 'REGULAR' THEN
-    RETURN round(p_taxable_amount, 2);
-  END IF;
-  RETURN COALESCE(p_total_amount, 0) - COALESCE(p_round_off, 0);
-END
+-- caller. What the line paid, less its round-off, less the GST claimed back
+-- (purchase_line_input_gst): before GST when the GST goes to 1250, the full
+-- amount paid otherwise. A line with no input GST and no round-off (every
+-- line an older app saves) costs total_amount, production's rule.
+SELECT COALESCE(p.total_amount, 0) - COALESCE(p.round_off, 0) - public.purchase_line_input_gst(p)
 $function$;
 
-REVOKE ALL ON FUNCTION public.shop_gst_registration(uuid) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.purchase_line_stock_amount(uuid,numeric,numeric,boolean,numeric) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.shop_gst_registration(uuid) TO service_role;
-GRANT EXECUTE ON FUNCTION public.purchase_line_stock_amount(uuid,numeric,numeric,boolean,numeric) TO service_role;
+REVOKE ALL ON FUNCTION public.purchase_line_input_gst(purchases) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.purchase_line_stock_amount(purchases) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.purchase_line_input_gst(purchases) TO service_role;
+GRANT EXECUTE ON FUNCTION public.purchase_line_stock_amount(purchases) TO service_role;
 
 -- ── process_purchase ────────────────────────────────────────────────────────
 DO $pp$
@@ -229,7 +229,7 @@ BEGIN
     'process_purchase: last parameter');
   v_def := pg_temp.pgst_swap(v_def,
     E'  v_itc BOOLEAN;\nBEGIN',
-    E'  v_itc BOOLEAN;\n  v_stock_amount NUMERIC;\n  v_bill_round NUMERIC;\nBEGIN',
+    E'  v_itc BOOLEAN;\n  v_stock_amount NUMERIC;\n  v_bill_round NUMERIC;\n  v_line public.purchases;\nBEGIN',
     'process_purchase: declarations');
   v_def := pg_temp.pgst_swap(v_def,
     '    IF p_taxable_amount > COALESCE(p_total_amount, 0) + 0.05 THEN',
@@ -262,11 +262,13 @@ BEGIN
   v_def := pg_temp.pgst_swap(v_def,
     E'    -- Stock cost: the line amount as sent, per unit. Unchanged by the tax.\n'
     '    v_unit_cost := p_total_amount::numeric / p_quantity::numeric;',
-    E'    -- Stock cost, per unit (20270163): the value before GST on a regular-GST\n'
-    '    -- shop''s line with GST, else the line amount less any round-off. For a\n'
-    '    -- regular shop''s Before GST line that is the amount typed, which is what\n'
-    '    -- total_amount held before: the same cost as before.\n'
-    '    v_stock_amount := public.purchase_line_stock_amount(v_tenant_id, p_total_amount, p_taxable_amount, v_has_tax, p_round_off);\n'
+    E'    -- Stock cost, per unit (20270163), from the line as saved: before GST\n'
+    '    -- exactly when its GST is claimed back (purchase_line_input_gst, the\n'
+    '    -- rule the GL split uses), else what it paid; never the round-off. A\n'
+    '    -- line from an older app (no basis, no round-off) costs total_amount, as\n'
+    '    -- before.\n'
+    '    SELECT * INTO v_line FROM public.purchases WHERE id = p_id AND tenant_id = v_tenant_id;\n'
+    '    v_stock_amount := public.purchase_line_stock_amount(v_line);\n'
     '    v_unit_cost := v_stock_amount::numeric / p_quantity::numeric;',
     'process_purchase: stock cost');
   v_def := pg_temp.pgst_swap(v_def,
@@ -306,7 +308,7 @@ BEGIN
     '  v_old_round    numeric;\n'
     '  v_old_basis    boolean;\n'
     '  v_round        numeric;\n'
-    '  v_after        record;\n'
+    '  v_after        public.purchases;\n'
     '  v_cost         numeric;\nBEGIN',
     'edit_purchase: declarations');
   v_def := pg_temp.pgst_swap(v_def,
@@ -357,18 +359,15 @@ BEGIN
     E'  IF COALESCE(p_unit_cost,0) > 0 THEN\n'
     '    PERFORM public.recost_purchase_batches(p_purchase_id, p_unit_cost, p_tenant_id);\n'
     '  END IF;\n',
-    E'  -- Stock cost (20270163). A regular-GST shop''s line with GST costs its\n'
-    '  -- value before GST, worked out here from what was just saved, to 4\n'
-    '  -- places like a new purchase, whatever the app sent. Every other line\n'
-    '  -- keeps the rule it had: the per-unit cost the app sends.\n'
-    '  SELECT taxable_amount, (tax_rate IS NOT NULL OR cgst_amount IS NOT NULL\n'
-    '          OR sgst_amount IS NOT NULL OR igst_amount IS NOT NULL) AS has_tax\n'
-    '    INTO v_after\n'
+    E'  -- Stock cost (20270163). A line saved with "Prices on the bill are" is\n'
+    '  -- costed here from what was just saved, by the rule a new purchase uses\n'
+    '  -- (purchase_line_stock_amount), to 4 places, whatever the app sent. A\n'
+    '  -- line without it (older apps) keeps the rule it had: the per-unit cost\n'
+    '  -- the app sends.\n'
+    '  SELECT * INTO v_after\n'
     '    FROM public.purchases WHERE id = p_purchase_id AND tenant_id = p_tenant_id;\n'
-    '  IF COALESCE(p_quantity, 0) > 0 AND v_after.has_tax AND v_after.taxable_amount IS NOT NULL\n'
-    '     AND public.shop_gst_registration(p_tenant_id) = ''REGULAR'' THEN\n'
-    '    v_cost := ROUND(public.purchase_line_stock_amount(p_tenant_id, p_total_amount, v_after.taxable_amount, true, v_round)\n'
-    '                    / p_quantity, 4);\n'
+    '  IF COALESCE(p_quantity, 0) > 0 AND v_after.prices_include_gst IS NOT NULL THEN\n'
+    '    v_cost := ROUND(public.purchase_line_stock_amount(v_after) / p_quantity, 4);\n'
     '    IF EXISTS (SELECT 1 FROM public.product_batches\n'
     '                WHERE purchase_id = p_purchase_id AND tenant_id = p_tenant_id\n'
     '                  AND unit_cost IS DISTINCT FROM v_cost) THEN\n'
@@ -423,13 +422,14 @@ DO $post$
 DECLARE
   r record;
   v_src text;
+  v_p public.purchases;
 BEGIN
   FOR r IN SELECT * FROM (VALUES
     ('process_purchase', 'public.process_purchase(text,text,numeric,numeric,text,text,text,text,text,uuid,uuid,text,numeric,numeric,numeric,numeric,numeric,numeric,boolean,text,text,numeric,boolean)', true),
     ('edit_purchase', 'public.edit_purchase(text,uuid,text,text,numeric,numeric,numeric,text,text,text,text,text,numeric,numeric,numeric,numeric,numeric,boolean,text,text,numeric,boolean)', true),
     ('edit_purchase_bill', 'public.edit_purchase_bill(uuid,text,text,text,text,text,jsonb,text,text)', true),
-    ('shop_gst_registration', 'public.shop_gst_registration(uuid)', false),
-    ('purchase_line_stock_amount', 'public.purchase_line_stock_amount(uuid,numeric,numeric,boolean,numeric)', false)
+    ('purchase_line_input_gst', 'public.purchase_line_input_gst(purchases)', false),
+    ('purchase_line_stock_amount', 'public.purchase_line_stock_amount(purchases)', false)
   ) AS t(name, sig, app_callable) LOOP
     IF to_regprocedure(r.sig) IS NULL THEN
       RAISE EXCEPTION '% did not land with signature %', r.name, r.sig;
@@ -454,7 +454,7 @@ BEGIN
   END LOOP;
 
   SELECT prosrc INTO v_src FROM pg_proc WHERE proname = 'process_purchase' AND pronamespace = 'public'::regnamespace;
-  IF position('public.purchase_line_stock_amount(v_tenant_id, p_total_amount, p_taxable_amount, v_has_tax, p_round_off)' IN v_src) = 0
+  IF position('v_stock_amount := public.purchase_line_stock_amount(v_line);' IN v_src) = 0
      OR position('p_total_amount::numeric / p_quantity::numeric' IN v_src) > 0
      OR position('PURCHASE_ROUND_OFF_TOO_BIG' IN v_src) = 0
      OR position('PURCHASE_TOTAL_MISMATCH' IN v_src) = 0
@@ -462,7 +462,8 @@ BEGIN
     RAISE EXCEPTION 'process_purchase did not get its new cost, round-off and total checks, or lost its shop check';
   END IF;
   SELECT prosrc INTO v_src FROM pg_proc WHERE proname = 'edit_purchase' AND pronamespace = 'public'::regnamespace;
-  IF position('public.shop_gst_registration(p_tenant_id) = ''REGULAR''' IN v_src) = 0
+  IF position('v_cost := ROUND(public.purchase_line_stock_amount(v_after) / p_quantity, 4);' IN v_src) = 0
+     OR position('v_after.prices_include_gst IS NOT NULL' IN v_src) = 0
      OR position('PURCHASE_EDIT_NEEDS_UPDATE' IN v_src) = 0
      OR position('COALESCE(p_tenant_id = current_tenant_id(), false)' IN v_src) = 0
      OR position('public.reconcile_purchase_money(' IN v_src) = 0 THEN
@@ -474,14 +475,32 @@ BEGIN
     RAISE EXCEPTION 'edit_purchase_bill does not pass the new keys, or lost its shop check';
   END IF;
 
-  -- The cost rule itself, on a shop id that has no profile (so UNREGISTERED):
-  -- reads only, writes nothing.
-  IF public.purchase_line_stock_amount('00000000-0000-0000-0000-000000000000', 105.40, 100, true, 0.40) <> 105.00
-     OR public.purchase_line_stock_amount('00000000-0000-0000-0000-000000000000', 105, NULL, false, NULL) <> 105 THEN
-    RAISE EXCEPTION 'purchase_line_stock_amount does not cost an unregistered shop''s line at what it pays, less round-off';
+  -- ONE rule: the stock cost is what was paid less the round-off less
+  -- exactly the GST purchase_line_input_gst says is claimed back, and
+  -- nothing else decides it (20270165's GL split reads the same function).
+  SELECT prosrc INTO v_src FROM pg_proc WHERE oid = 'public.purchase_line_stock_amount(purchases)'::regprocedure;
+  IF position('public.purchase_line_input_gst(p)' IN v_src) = 0
+     OR position('itc_eligible' IN v_src) > 0 OR position('prices_include_gst' IN v_src) > 0 THEN
+    RAISE EXCEPTION 'purchase_line_stock_amount does not take its GST from purchase_line_input_gst alone';
   END IF;
-  IF public.shop_gst_registration('00000000-0000-0000-0000-000000000000') <> 'UNREGISTERED' THEN
-    RAISE EXCEPTION 'shop_gst_registration does not fall back to UNREGISTERED for a shop with no profile';
+  -- The rule on made-up lines: reads only, writes nothing.
+  v_p := NULL;
+  v_p.total_amount := 1180.40; v_p.round_off := 0.40; v_p.cgst_amount := 90; v_p.sgst_amount := 90; v_p.igst_amount := 0;
+  v_p.prices_include_gst := false; v_p.itc_eligible := true;           -- claimed: before GST
+  IF public.purchase_line_input_gst(v_p) <> 180 OR public.purchase_line_stock_amount(v_p) <> 1000 THEN
+    RAISE EXCEPTION 'a claimable line is not costed before GST: input % stock %', public.purchase_line_input_gst(v_p), public.purchase_line_stock_amount(v_p);
+  END IF;
+  v_p.itc_eligible := false;                                           -- not claimable: what was paid
+  IF public.purchase_line_input_gst(v_p) <> 0 OR public.purchase_line_stock_amount(v_p) <> 1180 THEN
+    RAISE EXCEPTION 'a line that cannot claim its GST is not costed at what was paid';
+  END IF;
+  v_p.itc_eligible := true; v_p.prices_include_gst := NULL; v_p.round_off := NULL;   -- older app
+  IF public.purchase_line_input_gst(v_p) <> 0 OR public.purchase_line_stock_amount(v_p) <> v_p.total_amount THEN
+    RAISE EXCEPTION 'a line from an older app is not costed at total_amount';
+  END IF;
+  v_p.prices_include_gst := true; v_p.total_amount := -50;             -- negative line
+  IF public.purchase_line_input_gst(v_p) <> 0 THEN
+    RAISE EXCEPTION 'a negative line claims GST';
   END IF;
 
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'purchases_round_off_limit'

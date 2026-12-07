@@ -13,10 +13,12 @@
  *   p_prices_include_gst  the bill's choice, so an edit knows how it was typed
  *   p_round_off           only on the line carrying it; |x| <= 1.00 per bill
  *
- * Stock cost is worked out by the server, never sent: the taxable value for a
- * GST-registered (REGULAR) shop, the whole amount less the round off for
- * shops that cannot claim GST. `stockAmount` here only mirrors that rule so
- * the price-change preview shows what the server will store.
+ * Stock cost is worked out by the server, never sent, by ONE rule: before
+ * GST exactly when the line's GST is claimed back (REGULAR shop, supplier
+ * with a valid GSTIN: it goes to 1250), else the whole amount paid; never
+ * the round off. `stockAmount` mirrors it through purchaseLineStockAmount
+ * (glPurchaseLines.js, the same function as the GL split) so the
+ * price-change preview shows what the server will store.
  *
  * Against a server without 20270163 (`serverReady` false) the old call is
  * sent unchanged: the typed amount as total_amount, the tax keys only if the
@@ -26,6 +28,7 @@
 import { computePurchaseLineTax, purchaseTaxParams, cleanGstin, isValidGstin, shopStateCode } from './purchaseLineTax';
 import { resolveRegistrationType, REG_TYPES } from './gstDocument';
 import { stateForCode } from './gstStates';
+import { purchaseLineStockAmount } from './glPurchaseLines';
 
 export const ROUND_OFF_LIMIT = 1;
 
@@ -111,7 +114,6 @@ export function buildPurchaseBill({
   serverReady = true, taxColumns = true,
 } = {}) {
   const showGst = gstFieldsShown(business);
-  const regular = showGst;
   const ro = serverReady && !roundOffError(roundOff) ? r2(roundOff) : 0;
   const carrier = ro ? lines.reduce((k, l, i) => ((Number(l.amount) || 0) > 0 ? i : k), -1) : -1;
   const gst = supplierGstinInfo(supplierGstin, business);
@@ -132,7 +134,12 @@ export function buildPurchaseBill({
     const params = { p_total_amount: r2(owed + lineRo), ...purchaseTaxParams(t) };
     if (showGst) params.p_prices_include_gst = !!pricesIncludeGst;
     if (lineRo) params.p_round_off = lineRo;
-    const stockAmount = regular && t.recorded ? t.taxable : owed;
+    const stockAmount = purchaseLineStockAmount({
+      total_amount: params.p_total_amount, round_off: lineRo,
+      prices_include_gst: showGst ? !!pricesIncludeGst : null,
+      itc_eligible: t.recorded ? t.itcEligible : null,
+      cgst_amount: t.recorded ? t.cgst : null, sgst_amount: t.recorded ? t.sgst : null, igst_amount: t.recorded ? t.igst : null,
+    });
     return { tax: t, owed, stockAmount, params };
   });
 

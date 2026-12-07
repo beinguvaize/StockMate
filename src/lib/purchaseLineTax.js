@@ -66,7 +66,8 @@ export function lineRate(raw) {
  *   recorded: boolean, inclusive: boolean, interstate: boolean,
  *   taxRate: number|null, taxable: number, cgst: number, sgst: number,
  *   igst: number, tax: number, taxOnTop: number, billTotal: number,
- *   itcEligible: boolean, supplierGstin: string|null, placeOfSupply: string|null
+ *   itcEligible: boolean, supplierGstin: string|null, placeOfSupply: string|null,
+ *   stockAmount: number
  * }}
  */
 export function computePurchaseLineTax({ amount = 0, rate = null, business = {}, supplierGstin = '', inclusive: basis } = {}) {
@@ -95,7 +96,7 @@ export function computePurchaseLineTax({ amount = 0, rate = null, business = {},
   if (taxRate === null) {
     return {
       ...base, recorded: false, taxable: r2(amt), cgst: 0, sgst: 0, igst: 0,
-      tax: 0, taxOnTop: 0, billTotal: r2(amt), itcEligible: false,
+      tax: 0, taxOnTop: 0, billTotal: r2(amt), itcEligible: false, stockAmount: r2(amt),
     };
   }
 
@@ -114,10 +115,16 @@ export function computePurchaseLineTax({ amount = 0, rate = null, business = {},
   // Inclusive: taxable + tax should be the amount; any rounding paisa is
   // absorbed by taxable so the three always add back to what was typed.
   const taxableOut = inclusive ? r2(amt - tax) : taxable;
+  const billTotal = inclusive ? r2(amt) : r2(taxableOut + tax);
   return {
     ...base, recorded: true, taxable: taxableOut, cgst, sgst, igst, tax,
     taxOnTop: inclusive ? 0 : tax,
-    billTotal: inclusive ? r2(amt) : r2(taxableOut + tax),
+    billTotal,
+    // What the server costs this line's stock on once saved with "Prices on
+    // the bill are" (purchase_line_stock_amount, 20270163; no round-off): ONE
+    // rule, before GST exactly when the GST is claimed back (it goes to 1250),
+    // else what is paid.
+    stockAmount: itcEligible && billTotal > 0 ? r2(billTotal - tax) : billTotal,
   };
 }
 

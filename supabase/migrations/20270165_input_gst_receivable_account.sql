@@ -2,10 +2,15 @@
 -- 20270165  Input GST receivable: claimable purchase GST leaves Inventory
 -- ==============================================================
 -- Since 20270163 a purchase line's total_amount is what the supplier is
--- owed, GST included, while a GST-registered (REGULAR) shop's stock is costed
--- before GST. gl_post_purchase_row still debited the whole total to 1200
--- Inventory, so the claimable GST sat in Inventory and the books carried more
--- stock than the stock records.
+-- owed, GST included, and a line whose GST is claimed back is costed before
+-- GST. gl_post_purchase_row still debited the whole total to 1200 Inventory,
+-- so the claimable GST sat in Inventory and the books carried more stock than
+-- the stock records.
+--
+-- ONE rule (owner, 7 Dec 2026): stock is costed before GST if and only if the
+-- line's GST is posted here to 1250. Both read purchase_line_input_gst
+-- (created by 20270163); this file has no condition of its own. After it, for
+-- every line: Dr 1200 = quantity x unit cost + round-off.
 --
 -- What this does
 --   * New account 1250 "Input GST Receivable" (ASSET, Current Assets,
@@ -13,9 +18,10 @@
 --     Added for every shop now; new shops get it from
 --     seed_tenant_chart_of_accounts; gl_input_gst_account() creates it on
 --     first use for any shop that still lacks it.
---   * gl_post_purchase_row, for a line saved under 20270163's meaning
---     (prices_include_gst IS NOT NULL) whose saved verdict says the GST is
---     claimable (itc_eligible): Dr 1200 total - GST, Dr 1250 GST. Credits are
+--   * gl_post_purchase_row: Dr 1250 purchase_line_input_gst(line), Dr 1200
+--     the rest of the total. That is the line's GST for a line saved under
+--     20270163's meaning (prices_include_gst IS NOT NULL) whose saved verdict
+--     says the GST is claimable (itc_eligible) with total > 0, else 0. Credits are
 --     unchanged (Cash for what was paid at the counter, Payables the rest).
 --     Every other line posts exactly as before: composition, unregistered and
 --     no-GST shops, supplier with no GSTIN, lines with no GST, negative lines,
@@ -25,7 +31,7 @@
 --
 -- What it does not touch
 --   * Profit / COGS: sales post COGS from sales.totalCogs, which this does
---     not read or write. Stock cost (20270163) is unchanged.
+--     not read or write. Stock cost is 20270163's, and reads the same rule.
 --   * Journals already posted: left alone, no back-fill. Every production
 --     line has prices_include_gst NULL, so even a later re-post of an old line
 --     posts as before.
@@ -42,6 +48,7 @@
 --   3. DELETE FROM public.gl_accounts a WHERE a.code = '1250'
 --        AND NOT EXISTS (SELECT 1 FROM public.gl_lines l WHERE l.account_id = a.id);
 --   4. DROP FUNCTION public.gl_input_gst_account(uuid);
+--   (then 20270163's undo, if that is going too)
 --
 -- No signature changes: no new overloads, grants kept.
 
@@ -56,7 +63,9 @@ DECLARE
     "gl_txn_date": "87b2c426040dd974f0583d522ef870da",
     "gl_is_credit_purchase": "2cb42ada6e7f7d112b40dc1c12bffa48",
     "purchase_paid_at_counter": "8c57b40b21edd8fdc9c13273769ee7e5",
-    "is_restoring": "3f9de2eeb72c30a9cd1e013c65703ad8"
+    "is_restoring": "3f9de2eeb72c30a9cd1e013c65703ad8",
+    "purchase_line_input_gst": "875edb9074036d6b065547b5fa55285c",
+    "purchase_line_stock_amount": "f48f4bf7256436fa06d8a093d016edee"
   }';
   v_name text; v_md5 text; v_n int; v_got text;
 BEGIN
@@ -70,7 +79,8 @@ BEGIN
       RAISE EXCEPTION '20270165: % is not the definition this was written against (md5 %)', v_name, v_got;
     END IF;
   END LOOP;
-  -- 20270163 first: the split reads prices_include_gst.
+  -- 20270163 first: the split reads prices_include_gst through
+  -- purchase_line_input_gst (both pinned above).
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns
                   WHERE table_schema = 'public' AND table_name = 'purchases' AND column_name = 'prices_include_gst') THEN
     RAISE EXCEPTION '20270165: apply 20270163 first (purchases.prices_include_gst is missing)';
@@ -163,16 +173,13 @@ BEGIN
   IF p.deleted_at IS NOT NULL OR v_total = 0 THEN
     RETURN;
   END IF;
-  -- Claimable GST goes to 1250 Input GST Receivable, not Inventory. Only for
-  -- a line saved under 20270163 (its total holds the GST) whose saved verdict
-  -- says the GST can be claimed: a REGULAR shop, a supplier with a valid
-  -- GSTIN. Everything else posts the whole total to Inventory, as before.
-  IF v_total > 0 AND p.prices_include_gst IS NOT NULL AND p.itc_eligible IS TRUE THEN
-    v_itc := LEAST(v_total, GREATEST(0, ROUND(COALESCE(p.cgst_amount, 0) + COALESCE(p.sgst_amount, 0)
-                                              + COALESCE(p.igst_amount, 0), 2)));
-    IF v_itc > 0 THEN
-      v_input_gst := public.gl_input_gst_account(p.tenant_id);
-    END IF;
+  -- Claimable GST goes to 1250 Input GST Receivable, not Inventory: the
+  -- amount purchase_line_input_gst gives, the same rule that costs the stock
+  -- before GST (20270163). Everything else posts the whole total to
+  -- Inventory, as before.
+  v_itc := public.purchase_line_input_gst(p);
+  IF v_itc > 0 THEN
+    v_input_gst := public.gl_input_gst_account(p.tenant_id);
   END IF;
   INSERT INTO public.gl_journals (tenant_id, date, reference_type, reference_id, description)
   VALUES (p.tenant_id, public.gl_txn_date(p.date, COALESCE(p.created_at::date, CURRENT_DATE)),
@@ -231,7 +238,10 @@ DO $post$
 DECLARE v_src text; v_acl text;
 BEGIN
   SELECT prosrc, proacl::text INTO v_src, v_acl FROM pg_proc WHERE oid = 'public.gl_post_purchase_row(purchases)'::regprocedure;
-  IF position('gl_input_gst_account' IN v_src) = 0 OR position('p.prices_include_gst IS NOT NULL AND p.itc_eligible IS TRUE' IN v_src) = 0
+  -- ONE rule: the split is purchase_line_input_gst's amount, with no
+  -- condition of its own that could drift from the stock cost.
+  IF position('gl_input_gst_account' IN v_src) = 0 OR position('v_itc := public.purchase_line_input_gst(p);' IN v_src) = 0
+     OR position('itc_eligible' IN v_src) > 0 OR position('prices_include_gst' IN v_src) > 0
      OR position('v_total - v_itc' IN v_src) = 0 THEN
     RAISE EXCEPTION '20270165 self-check: gl_post_purchase_row is not the new body';
   END IF;
