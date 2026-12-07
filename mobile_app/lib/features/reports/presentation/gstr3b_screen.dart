@@ -43,7 +43,7 @@ class _Gstr3bScreenState extends ConsumerState<Gstr3bScreen> {
       );
 
   /// Board pgst-13: a reminder under section 4 with a link to act on it.
-  Widget _reminder(String text, String link, VoidCallback onTap,
+  Widget _reminder(String text, String? link, VoidCallback? onTap,
       {bool amber = true}) {
     final fg = amber ? const Color(0xFF8A5A00) : Bl.body;
     return Container(
@@ -65,14 +65,15 @@ class _Gstr3bScreenState extends ConsumerState<Gstr3bScreen> {
           const SizedBox(width: 10),
           Expanded(
             child: Semantics(
-              button: true,
-              label: '$text $link',
+              button: link != null,
+              label: link == null ? text : '$text $link',
               excludeSemantics: true,
               child: BlTap(
                 onTap: onTap,
                 child: Text.rich(
                   TextSpan(children: [
-                    TextSpan(text: '$text '),
+                    TextSpan(text: link == null ? text : '$text '),
+                    if (link != null)
                     TextSpan(
                         text: '$link ›',
                         style: Bl.tight(12.5,
@@ -228,12 +229,20 @@ class _Gstr3bScreenState extends ConsumerState<Gstr3bScreen> {
                       MaterialPageRoute(
                           builder: (_) => const CRMScreen(initialTab: 1))),
                   amber: false),
+            if (inward.noBillNoBills > 0)
+              _reminder(
+                  '${inward.noBillNoBills} bill${inward.noBillNoBills == 1 ? ' has' : 's have'} no supplier bill number, '
+                  'so GSTR-2B cannot match ${inward.noBillNoBills == 1 ? 'it' : 'them'} '
+                  '(${Money.inr(inward.noBillNoTax)} of credit). Add the number from the paper bill.',
+                  null,
+                  null,
+                  amber: false),
             Padding(
               padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
               child: Text(
                   [
                     'ITC is the GST each purchase bill saved, from GST-registered suppliers.',
-                    if (inward.note.isNotEmpty) inward.note,
+                    if (inward.otherNote.isNotEmpty) inward.otherNote,
                   ].join(' '),
                   style: Bl.inter(12, c: reportGrey, h: 1.4)),
             ),

@@ -19,7 +19,7 @@ Map<String, dynamic> _row(String id, String bill, String date, double total,
     };
 
 void main() {
-  tearDown(() => PurchaseGstPayload.decision = null);
+  tearDown(() => PurchaseGstPayload.decision = kPurchaseTotalRule);
 
   group('board 12: bills with no GST recorded', () {
     final rows = [
@@ -87,7 +87,8 @@ void main() {
       expect(bill.total, 11158.0);
     });
 
-    test('until the owner decides, nothing about GST is sent', () {
+    test('with the switch off, nothing about GST is sent', () {
+      PurchaseGstPayload.decision = null;
       final p = addGstBillParams(
           tenantId: 'T', bill: bill, rates: [5, 18], inclusive: true, shop: _shop);
       final lines = (p['p_lines'] as List).cast<Map<String, dynamic>>();

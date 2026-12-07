@@ -5,7 +5,7 @@ const _shop = PurchaseGstShop(
     taxMode: 'EXCLUSIVE', registration: GstRegistration.regular, homeState: '32');
 
 void main() {
-  tearDown(() => PurchaseGstPayload.decision = null);
+  tearDown(() => PurchaseGstPayload.decision = kPurchaseTotalRule);
 
   group('GSTIN format (the server is the final check)', () {
     test('a good GSTIN passes, blank is allowed', () {
@@ -126,12 +126,26 @@ void main() {
     });
   });
 
-  group('what process_purchase is sent (held until the owner decides)', () {
+  group('what process_purchase is sent', () {
     final tax = computePurchaseLineTax(
         amount: 1200, rate: 18, inclusive: false, shop: _shop,
         supplierGstin: '32AAKFM4821C1ZQ');
 
-    test('no decision: exactly today, the typed amount and nothing else', () {
+    test("the owner's decision: the with-GST line total, GST fields on", () {
+      expect(PurchaseGstPayload.decision, PurchaseTotalRule.lineTotalWithGst);
+      expect(PurchaseGstPayload.on, isTrue);
+      final m = PurchaseGstPayload.processPurchaseMoney(typedAmount: 1200, tax: tax);
+      expect(m['p_total_amount'], 1416.0);
+      expect(m.containsKey('p_unit_cost'), isFalse); // the phone sends no cost
+      final inc = computePurchaseLineTax(
+          amount: 1416, rate: 18, inclusive: true, shop: _shop,
+          supplierGstin: '32AAKFM4821C1ZQ');
+      expect(PurchaseGstPayload.processPurchaseMoney(typedAmount: 1416, tax: inc)['p_total_amount'],
+          1416.0); // With GST prices: the same total
+    });
+
+    test('no decision (switch off): exactly as before, the typed amount and nothing else', () {
+      PurchaseGstPayload.decision = null;
       expect(PurchaseGstPayload.on, isFalse);
       expect(PurchaseGstPayload.processPurchaseMoney(typedAmount: 1200, tax: tax),
           {'p_total_amount': 1200});

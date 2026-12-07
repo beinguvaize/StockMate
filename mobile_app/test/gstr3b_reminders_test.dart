@@ -12,13 +12,13 @@ import 'package:mobile_app/features/reports/data/gstr3b_outward.dart';
 import 'package:mobile_app/features/reports/data/report_providers.dart';
 import 'package:mobile_app/features/reports/presentation/gstr3b_screen.dart';
 
-Map<String, dynamic> _inward({int notRecorded = 14, int noGstin = 1, double noGstinTax = 180}) => {
+Map<String, dynamic> _inward({int notRecorded = 14, int noGstin = 1, double noGstinTax = 180, int noBillNo = 2}) => {
       'registration': 'REGULAR',
       'itc': {'igst': 0, 'cgst': 5442.40, 'sgst': 5442.40, 'cess': 0},
       'ineligible': {'igst': 0, 'cgst': 90, 'sgst': 90},
       'not_recorded': {'bills': notRecorded, 'lines': notRecorded, 'value': 186420},
       'no_gstin': {'bills': noGstin, 'lines': noGstin, 'tax': noGstinTax},
-      'no_bill_no': {'bills': 0, 'lines': 0, 'tax': 0},
+      'no_bill_no': {'bills': noBillNo, 'lines': noBillNo, 'tax': 324.5},
       'returns': {'count': 0, 'value': 0, 'netted': 0, 'igst': 0, 'cgst': 0, 'sgst': 0, 'not_netted': 0, 'not_netted_value': 0},
     };
 
@@ -53,6 +53,11 @@ void main() {
     final i = Gstr3bInward.fromJson(_inward());
     expect(i.noGstinBills, 1);
     expect(i.noGstinTax, 180);
+    expect(i.noBillNoBills, 2);
+    expect(i.noBillNoTax, 324.5);
+    // Each of these is its own line on the screen, so not in the note too.
+    expect(i.otherNote, isEmpty);
+    expect(i.note, contains('saved no GST'));
   });
 
   testWidgets('section 4 lines and both reminders', (t) async {
@@ -63,6 +68,10 @@ void main() {
         findsOneWidget);
     expect(find.textContaining('${Money.inr(180)} is not claimable: 1 bill from a supplier with no GSTIN saved.'),
         findsOneWidget);
+    expect(find.textContaining('2 bills have no supplier bill number'), findsOneWidget);
+    // Said once: the old note sentence is gone.
+    expect(find.textContaining('saved no GST'), findsNothing);
+    expect(find.textContaining('no valid supplier GSTIN'), findsNothing);
   });
 
   testWidgets('"See them" opens the purchases with no GST recorded for that month',
@@ -75,9 +84,10 @@ void main() {
   });
 
   testWidgets('nothing to remind: no reminder lines', (t) async {
-    await _pump(t, _inward(notRecorded: 0, noGstin: 0, noGstinTax: 0));
+    await _pump(t, _inward(notRecorded: 0, noGstin: 0, noGstinTax: 0, noBillNo: 0));
     expect(find.text('Purchases with no GST recorded'), findsNothing);
     expect(find.textContaining('See them'), findsNothing);
     expect(find.textContaining('Add GSTIN'), findsNothing);
+    expect(find.textContaining('no supplier bill number'), findsNothing);
   });
 }

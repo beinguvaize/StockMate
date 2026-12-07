@@ -218,7 +218,7 @@ class _AddSupplierScreenState extends ConsumerState<AddSupplierScreen> {
                       hint: 'e.g. 32ABCDE1234F1Z5',
                       controller: _gstinController,
                       capitalization: TextCapitalization.characters,
-                      helper: _gstinError ?? _gstinHelper(),
+                      helper: _gstinError == null ? _gstinHelper() : null,
                       onChanged: (_) {
                         if (_gstinError != null) {
                           setState(() => _gstinError = null);
@@ -227,6 +227,12 @@ class _AddSupplierScreenState extends ConsumerState<AddSupplierScreen> {
                         }
                       },
                     ),
+                    if (_gstinError != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text(_gstinError!,
+                            style: Bl.inter(12.5, w: FontWeight.w500, c: Bl.redDeep)),
+                      ),
                     BlField(
                       cased: true,
                       label: 'Address',

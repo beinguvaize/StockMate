@@ -450,6 +450,16 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
           }
         }).fold<double>(0, (s, p) => s + p.totalAmount);
 
+        // The "No GST recorded" chip: this month's bills with a line that has
+        // no GST, for a shop on regular GST.
+        final shop = PurchaseGstShop.fromProfile(
+            ref.watch(tenantProfileProvider).valueOrNull);
+        final noGstBills = PurchaseGstPayload.on && shop.asksGst
+            ? billsWithoutGst([for (final p in all) p.toRow()],
+                    year: now.year, month: now.month)
+                .length
+            : 0;
+
         final filtered = all.where((p) {
           final pay = (p.paymentType ?? 'CASH').toUpperCase();
           if (_filterIndex == 1) return pay == 'CASH';
@@ -491,6 +501,39 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
               onChanged: (i) => setState(() => _filterIndex = i),
             ),
           ),
+          if (noGstBills > 0)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+              child: Row(children: [
+                Semantics(
+                  button: true,
+                  label: 'No GST recorded, $noGstBills bills this month',
+                  excludeSemantics: true,
+                  child: BlTap(
+                    onTap: () => setState(() {
+                      _noGstMonth = DateTime(now.year, now.month);
+                      _noGstAll = false;
+                    }),
+                    child: Container(
+                      height: 34,
+                      padding: const EdgeInsets.symmetric(horizontal: 13),
+                      decoration: BoxDecoration(
+                          color: Bl.white,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: const Color(0xFFE6E5E3))),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        Text('No GST recorded',
+                            style: Bl.tight(13, w: FontWeight.w600, ls: 0, c: Bl.ink3)),
+                        const SizedBox(width: 6),
+                        Text('$noGstBills',
+                            style: Bl.tight(13, w: FontWeight.w600, ls: 0, c: kGstAmberText)),
+                      ]),
+                    ),
+                  ),
+                ),
+                const GstNewTag(),
+              ]),
+            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(18, 16, 18, 4),
             child: Text('PURCHASE ORDERS', style: Bl.eyebrow),

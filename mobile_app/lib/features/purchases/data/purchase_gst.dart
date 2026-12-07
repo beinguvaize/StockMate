@@ -266,7 +266,7 @@ bool rowHasGst(Map<String, dynamic> row) =>
 
 // ── What is sent ────────────────────────────────────────────────────────────
 
-/// How p_total_amount relates to the GST. Waiting on the owner (stock cost).
+/// How p_total_amount relates to the GST.
 enum PurchaseTotalRule {
   /// The line total on the paper bill, GST included.
   lineTotalWithGst,
@@ -275,14 +275,17 @@ enum PurchaseTotalRule {
   amountAsTyped,
 }
 
-/// The one place that decides what a purchase line sends. Until
-/// [decision] is set, every call is exactly what the phone sent before GST
-/// existed here, and the GST fields stay hidden.
+/// The one place that decides what a purchase line sends.
+const PurchaseTotalRule kPurchaseTotalRule = PurchaseTotalRule.lineTotalWithGst;
+
 class PurchaseGstPayload {
   PurchaseGstPayload._();
 
-  /// null: the owner has not decided; send as today.
-  static PurchaseTotalRule? decision;
+  /// The owner's decision: the line amount is the with-GST total for both
+  /// price choices. The server derives stock cost from it (before GST for a
+  /// registered shop); the phone sends no cost. null would send exactly
+  /// what the phone sent before GST existed here, with the fields hidden.
+  static PurchaseTotalRule? decision = kPurchaseTotalRule;
 
   static bool get on => decision != null;
 

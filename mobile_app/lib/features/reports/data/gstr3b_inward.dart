@@ -22,6 +22,14 @@ class Gstr3bInward {
   final int noGstinBills;
   final double noGstinTax;
 
+  /// Bills claimed with no supplier bill number: GSTR-2B cannot match them.
+  final int noBillNoBills;
+  final double noBillNoTax;
+
+  /// [note] without what the screen already shows as its own lines (no GST
+  /// recorded, no GSTIN, no bill number), so nothing is said twice.
+  final String otherNote;
+
   /// One plain line: what is not counted and why.
   final String note;
 
@@ -34,6 +42,9 @@ class Gstr3bInward {
     required this.notRecordedValue,
     this.noGstinBills = 0,
     this.noGstinTax = 0,
+    this.noBillNoBills = 0,
+    this.noBillNoTax = 0,
+    this.otherNote = '',
     required this.note,
   });
 
@@ -59,6 +70,12 @@ class Gstr3bInward {
     final noGstin = _m(j['no_gstin']);
     final noBill = _m(j['no_bill_no']);
     final retTax = _d(rt['igst']) + _d(rt['cgst']) + _d(rt['sgst']);
+    final retParts = <String>[
+      if (_i(rt['netted']) > 0)
+        '${_n(_i(rt['netted']), 'purchase return')} take ${Money.inr(retTax)} off the ITC.',
+      if (_i(rt['not_netted']) > 0)
+        '${_n(_i(rt['not_netted']), 'purchase return')} (${Money.inr(_d(rt['not_netted_value']))}) returned bills with no GST saved; nothing is taken off for them.',
+    ];
     final parts = <String>[
       if (_i(nr['bills']) > 0)
         '${_n(_i(nr['bills']), 'purchase bill')} (${Money.inr(_d(nr['value']))}) saved no GST: no ITC is taken for them, no rate is assumed.',
@@ -80,6 +97,9 @@ class Gstr3bInward {
       notRecordedValue: _d(nr['value']),
       noGstinBills: _i(noGstin['bills']),
       noGstinTax: _d(noGstin['tax']),
+      noBillNoBills: _i(noBill['bills']),
+      noBillNoTax: _d(noBill['tax']),
+      otherNote: retParts.join(' '),
       note: parts.join(' '),
     );
   }
