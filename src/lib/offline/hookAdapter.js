@@ -19,7 +19,8 @@
  */
 
 import { putRecords, getRecords, removeRecord } from './cache.js';
-import { enqueueAll, allOps, LocalWriteError, isLocalWriteError } from './outbox.js';
+import { enqueueAll, allOps, LocalWriteError, isLocalWriteError, isBillOp } from './outbox.js';
+import { touchMaxSeen, clockMovedBack } from './authGuard.js';
 import { localFirstEnabled, outboxEnabled, isElectron as detectElectron } from './mode.js';
 import { isTransportFailure } from '../writeOutcome.js';
 import { readStore } from '../readStore.js';
@@ -322,6 +323,15 @@ export async function queueMutations(ops) {
   if (!outboxEnabled()) {
     console.error('[hookAdapter] queueMutation refused: local-first is off on this install', (ops || []).map((o) => o?.table));
     throw new LocalWriteError('disabled');
+  }
+  // Every queued write records the latest time this computer has seen (the
+  // offline allowance runs on it). A bill is refused when the clock is more
+  // than the slack behind it: it would be dated before bills already made.
+  // Nothing already queued is touched.
+  const prevSeen = await touchMaxSeen(Date.now());
+  if ((ops || []).some(isBillOp) && clockMovedBack(Date.now(), prevSeen)) {
+    console.error('[hookAdapter] bill refused: the clock is behind the latest time seen', { prevSeen, now: Date.now() });
+    throw new LocalWriteError('clock-back');
   }
   const opIds = await enqueueAll(ops);
   scheduleSyncSoon();
