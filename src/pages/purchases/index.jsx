@@ -489,6 +489,157 @@ const PurchasesPage = () => {
 
   if (purLoading || prodLoading) return <PageSkeleton cards={3} rows={8} />;
 
+  // ── Edit a whole bill: a page of its own (board wpgst-05) ─────────────────────
+  if (editBillTarget) {
+    return (
+      <div className="mx-auto flex w-full max-w-[1180px] flex-col pb-16">
+      <BillEditForm
+        bill={editBillTarget}
+        suppliers={suppliers}
+        products={products}
+        productNameById={productNameById}
+        payments={supplierPayments}
+        purchases={purchases}
+        saving={billSaving}
+        onCancel={() => { if (!billSaving) closeEdit(); }}
+        taxEnabled={taxColumns === true}
+        billGst={billGst === true}
+        business={businessProfile}
+        onSaveSupplierGstin={setSupplierGstin}
+        title="Edit bill"
+        subtitle={`${editBillTarget.bill_no || voucherNo(editBillTarget)}${editBillTarget.date ? ` · saved ${fmtDate(editBillTarget.date)}` : ''}`}
+        onSave={async (payload) => {
+          setBillSaving(true);
+          // How far the save got, so a failure says what is already in
+          // the books instead of claiming nothing changed.
+          let stage = 'bill';
+          try {
+            // Lines split on whether they already exist. edit_purchase_bill
+            // refuses an id it does not know -- deliberately, because a
+            // partial payload used to orphan lines on the old header -- so
+            // added lines cannot go through it and are inserted the way any
+            // purchase is, by process_purchase.
+            const keptLines = payload.lines.filter(l => l.id);
+            const newLines  = payload.lines.filter(l => !l.id);
+
+            const { error } = await withTimeout(editPurchaseBill({
+              ...payload,
+              lines: keptLines,
+              userId: currentUser?.id,
+              accountId: accountForMethod(payAccounts, payload.paymentType),
+            }), 20000, 'Save bill');
+            if (error) throw error;
+            stage = 'lines';
+
+            // Added lines, after the edit. Before it, they would be part of
+            // the bill the RPC then checks its payload against, and it would
+            // refuse the save for lines it had just been given.
+            const billId = payload.billId;
+            const supplierName = suppliers.find(s2 => s2.id === payload.supplierId)?.name || '';
+            // The ids the added lines are saved under: the payment below
+            // goes to these, not to the form's id-less lines.
+            const addedIds = [];
+            for (const l of newLines) {
+              const newId = generateRef('PUR');
+              const { error: addErr } = await addPurchase({
+                id: newId,
+                linked_product_id: l.linked_product_id,
+                supplier_id: payload.supplierId,
+                supplier_name: supplierName,
+                quantity: l.quantity,
+                unit_cost: l.unit_cost,
+                total_amount: l.total_amount,
+                payment_type: payload.paymentType,
+                date: payload.date,
+                notes: l.notes,
+                bill_no: payload.billNo || null,
+                userId: currentUser?.id,
+                taxParams: l.taxParams || undefined,
+                billGst: l.billGst || undefined,
+              });
+              if (addErr) throw addErr;
+              addedIds.push(newId);
+
+              // The one write not inside an RPC. process_purchase does the
+              // money -- stock, batch, ledger -- but knows nothing about
+              // bills, and the row's own trigger only joins a bill created
+              // in the last ten minutes, so an older bill would get a line
+              // of its own instead. bill_id is a grouping column, not a
+              // figure; if this fails the line still exists and is visible,
+              // just under its own heading, which is recoverable in a way
+              // that losing it would not be.
+              const { supabase } = await import('../../lib/supabase');
+              const { error: joinErr } = await supabase.from('purchases')
+                .update({ bill_id: billId })
+                .eq('id', newId).eq('tenant_id', currentTenantId);
+              if (joinErr) {
+                addNotification(
+                  `The line saved but did not join this bill (${joinErr.message}). It is on the Purchases list as its own bill.`,
+                  'error');
+              }
+            }
+
+            // A part payment is recorded AFTER the bill saves, and as a real
+            // payment via settle_purchase_payment -- never by writing
+            // paid_amount, which would leave the bill and the supplier's
+            // balance disagreeing. Allocated oldest line first, the same way
+            // the entry form and mobile do it.
+            let payNote = '';
+            if (payload.paidNow > 0) {
+              stage = 'payment';
+              // Against the SAVED lines (kept ids, and the ids the added
+              // lines were just saved under), oldest line first.
+              const slices = billEditPaymentSlices(payload.lines, editBillTarget.lines, addedIds, payload.paidNow);
+              let done = 0;
+              for (const sl of slices) {
+                const { error: payErr } = await payPurchase({
+                  supplierId: payload.supplierId, purchaseId: sl.purchaseId, amount: sl.amount,
+                  method: 'CASH', date: payload.date,
+                });
+                if (payErr) {
+                  // Never swallowed, never "nothing was changed": the bill
+                  // is saved. A dropped connection may have recorded the
+                  // slice, so the bill is read again from the server.
+                  console.error('[purchases] bill edit payment failed after', done, payErr);
+                  const f = billPaymentFailure(payErr, { done, amount: payload.paidNow });
+                  if (f.maySaved) refetchPurchases?.();
+                  addNotification(f.text, 'error', 0);
+                  closeEdit();
+                  return;
+                }
+                done = Math.round((done + sl.amount) * 100) / 100;
+              }
+              payNote = ` · ${formatCurrency(done)} paid`;
+              if (Math.abs(done - payload.paidNow) > 0.005) {
+                addNotification(`Only ${formatCurrency(done)} of ${formatCurrency(payload.paidNow)} could be placed against this bill's lines; the rest was not recorded.`, 'error', 0);
+              }
+            }
+
+            addNotification(`Bill updated — ${payload.lines.length} lines${payNote}`, 'success');
+            closeEdit();
+          } catch (e) {
+            console.error('[purchases] bill edit failed at', stage, e);
+            const f = classifyWriteFailure(e, { noun: stage === 'bill' ? 'bill' : 'line' });
+            if (f.maySaved) {
+              // A dropped connection may have saved: never "nothing was
+              // changed". Read the bill again and say so.
+              refetchPurchases?.();
+              addNotification(`${f.title}: ${f.detail}. It may have been saved; the bill has been read again, check it before saving again.`, 'error', 0);
+            } else if (stage === 'bill') {
+              // The RPC is one transaction, so a refusal moved nothing.
+              addNotification('Could not save the bill: ' + f.detail + ' — nothing was changed.', 'error');
+            } else {
+              // The edit itself saved; an added line was refused.
+              refetchPurchases?.();
+              addNotification('The bill saved, but an added line was not: ' + f.detail, 'error', 0);
+            }
+          } finally { setBillSaving(false); }
+        }}
+      />
+      </div>
+    );
+  }
+
   // ── New purchase: a page of its own (mockup purchases-12) ────────────────────
   if (showAddModal) {
     return (
@@ -616,151 +767,6 @@ const PurchasesPage = () => {
         {...lineHandlers}
       />
 
-      {/* Edit whole bill */}
-      <Dialog open={!!editBillTarget} onClose={() => { if (!billSaving) closeEdit(); }} width={600}
-        title="Edit Bill"
-        subtitle={editBillTarget ? `${editBillTarget.bill_no || voucherNo(editBillTarget)} · the details apply to every line; saved in one go` : ''}>
-        {editBillTarget && (
-          <BillEditForm
-            bill={editBillTarget}
-            suppliers={suppliers}
-            products={products}
-            productNameById={productNameById}
-            payments={supplierPayments}
-            purchases={purchases}
-            saving={billSaving}
-            onCancel={closeEdit}
-            taxEnabled={taxColumns === true}
-            business={businessProfile}
-            onSave={async (payload) => {
-              setBillSaving(true);
-              // How far the save got, so a failure says what is already in
-              // the books instead of claiming nothing changed.
-              let stage = 'bill';
-              try {
-                // Lines split on whether they already exist. edit_purchase_bill
-                // refuses an id it does not know -- deliberately, because a
-                // partial payload used to orphan lines on the old header -- so
-                // added lines cannot go through it and are inserted the way any
-                // purchase is, by process_purchase.
-                const keptLines = payload.lines.filter(l => l.id);
-                const newLines  = payload.lines.filter(l => !l.id);
-
-                const { error } = await withTimeout(editPurchaseBill({
-                  ...payload,
-                  lines: keptLines,
-                  userId: currentUser?.id,
-                  accountId: accountForMethod(payAccounts, payload.paymentType),
-                }), 20000, 'Save bill');
-                if (error) throw error;
-                stage = 'lines';
-
-                // Added lines, after the edit. Before it, they would be part of
-                // the bill the RPC then checks its payload against, and it would
-                // refuse the save for lines it had just been given.
-                const billId = payload.billId;
-                const supplierName = suppliers.find(s2 => s2.id === payload.supplierId)?.name || '';
-                // The ids the added lines are saved under: the payment below
-                // goes to these, not to the form's id-less lines.
-                const addedIds = [];
-                for (const l of newLines) {
-                  const newId = generateRef('PUR');
-                  const { error: addErr } = await addPurchase({
-                    id: newId,
-                    linked_product_id: l.linked_product_id,
-                    supplier_id: payload.supplierId,
-                    supplier_name: supplierName,
-                    quantity: l.quantity,
-                    unit_cost: l.unit_cost,
-                    total_amount: l.total_amount,
-                    payment_type: payload.paymentType,
-                    date: payload.date,
-                    notes: l.notes,
-                    bill_no: payload.billNo || null,
-                    userId: currentUser?.id,
-                    taxParams: l.taxParams || undefined,
-                  });
-                  if (addErr) throw addErr;
-                  addedIds.push(newId);
-
-                  // The one write not inside an RPC. process_purchase does the
-                  // money -- stock, batch, ledger -- but knows nothing about
-                  // bills, and the row's own trigger only joins a bill created
-                  // in the last ten minutes, so an older bill would get a line
-                  // of its own instead. bill_id is a grouping column, not a
-                  // figure; if this fails the line still exists and is visible,
-                  // just under its own heading, which is recoverable in a way
-                  // that losing it would not be.
-                  const { supabase } = await import('../../lib/supabase');
-                  const { error: joinErr } = await supabase.from('purchases')
-                    .update({ bill_id: billId })
-                    .eq('id', newId).eq('tenant_id', currentTenantId);
-                  if (joinErr) {
-                    addNotification(
-                      `The line saved but did not join this bill (${joinErr.message}). It is on the Purchases list as its own bill.`,
-                      'error');
-                  }
-                }
-
-                // A part payment is recorded AFTER the bill saves, and as a real
-                // payment via settle_purchase_payment -- never by writing
-                // paid_amount, which would leave the bill and the supplier's
-                // balance disagreeing. Allocated oldest line first, the same way
-                // the entry form and mobile do it.
-                let payNote = '';
-                if (payload.paidNow > 0) {
-                  stage = 'payment';
-                  // Against the SAVED lines (kept ids, and the ids the added
-                  // lines were just saved under), oldest line first.
-                  const slices = billEditPaymentSlices(payload.lines, editBillTarget.lines, addedIds, payload.paidNow);
-                  let done = 0;
-                  for (const sl of slices) {
-                    const { error: payErr } = await payPurchase({
-                      supplierId: payload.supplierId, purchaseId: sl.purchaseId, amount: sl.amount,
-                      method: 'CASH', date: payload.date,
-                    });
-                    if (payErr) {
-                      // Never swallowed, never "nothing was changed": the bill
-                      // is saved. A dropped connection may have recorded the
-                      // slice, so the bill is read again from the server.
-                      console.error('[purchases] bill edit payment failed after', done, payErr);
-                      const f = billPaymentFailure(payErr, { done, amount: payload.paidNow });
-                      if (f.maySaved) refetchPurchases?.();
-                      addNotification(f.text, 'error', 0);
-                      closeEdit();
-                      return;
-                    }
-                    done = Math.round((done + sl.amount) * 100) / 100;
-                  }
-                  payNote = ` · ${formatCurrency(done)} paid`;
-                  if (Math.abs(done - payload.paidNow) > 0.005) {
-                    addNotification(`Only ${formatCurrency(done)} of ${formatCurrency(payload.paidNow)} could be placed against this bill's lines; the rest was not recorded.`, 'error', 0);
-                  }
-                }
-
-                addNotification(`Bill updated — ${payload.lines.length} lines${payNote}`, 'success');
-                closeEdit();
-              } catch (e) {
-                console.error('[purchases] bill edit failed at', stage, e);
-                const f = classifyWriteFailure(e, { noun: stage === 'bill' ? 'bill' : 'line' });
-                if (f.maySaved) {
-                  // A dropped connection may have saved: never "nothing was
-                  // changed". Read the bill again and say so.
-                  refetchPurchases?.();
-                  addNotification(`${f.title}: ${f.detail}. It may have been saved; the bill has been read again, check it before saving again.`, 'error', 0);
-                } else if (stage === 'bill') {
-                  // The RPC is one transaction, so a refusal moved nothing.
-                  addNotification('Could not save the bill: ' + f.detail + ' — nothing was changed.', 'error');
-                } else {
-                  // The edit itself saved; an added line was refused.
-                  refetchPurchases?.();
-                  addNotification('The bill saved, but an added line was not: ' + f.detail, 'error', 0);
-                }
-              } finally { setBillSaving(false); }
-            }}
-          />
-        )}
-      </Dialog>
 
       {/* Part payments against this bill.
           Correcting one was only possible from the Supplier Ledger, which is
