@@ -16,8 +16,18 @@ const ok = (extra = {}) => ({ loading: false, error: null, refetch: () => {}, ..
 vi.mock('../lib/supabase', () => ({ supabase: { channel: () => ({ on() { return this; }, subscribe() { return this; } }), removeChannel: () => {} }, invalidateRequestShare: () => {} }));
 vi.mock('../lib/realtime', () => ({ realtimeEnabled: () => false }));
 vi.mock('../lib/offline/hookAdapter', () => ({ isElectron: () => !!state.desk }));
-// The desktop shell (Electron or Tauri): no Refresh button, re-read on Sync now.
-vi.mock('../lib/offline/mode', async () => ({ ...(await vi.importActual('../lib/offline/mode.js')), isDesktopShell: () => !!state.shell }));
+// The desktop shell (Electron or Tauri), or a local-first web shop: re-read
+// on Sync now. Any other browser: re-read on the top bar's Refresh now.
+vi.mock('../lib/offline/mode', async () => ({
+  ...(await vi.importActual('../lib/offline/mode.js')),
+  isDesktopShell: () => !!state.shell,
+  showsSyncControl: () => !!state.shell || !!state.localFirst,
+}));
+const refreshNowPages = new Set();
+vi.mock('../lib/refreshNow', () => ({
+  onRefreshNow: (fn) => { refreshNowPages.add(fn); return () => refreshNowPages.delete(fn); },
+  refreshNow: async () => ({ ok: true, error: null }),
+}));
 vi.mock('../context/OfflineContext', async () => ({
   ...(await vi.importActual('../context/OfflineContext.jsx')),
   useOffline: () => ({ online: true, onSyncNowDone: state.onSyncNowDone }),
@@ -84,6 +94,7 @@ const running = () => {
     pl: { pl: { gross_profit: 300 }, loading: false, error: null, refetch: () => {} },
     desk: false,
     shell: false,
+    localFirst: false,
     onSyncNowDone: () => () => {},
     ops: ok({ routes: [], movementLog: [], movementError: null, movementLoading: false, refetchMovements: () => {} }),
     accounts: ok({ accounts: [], balances: {}, ledgerError: null, ledgerLoading: false }),
@@ -247,8 +258,9 @@ describe('Dashboard renders', () => {
   describe('Refresh button and Sync now (approved one-sync board D)', () => {
     const REFRESH = 'aria-label="Refresh all figures"';
 
-    it('the web keeps its Refresh button', () => {
-      expect(render()).toContain(REFRESH);
+    it('the web has no Refresh button any more: Refresh now is in the top bar menu', () => {
+      expect(render()).not.toContain(REFRESH);
+      expect(render()).not.toContain('Refresh all figures');
     });
 
     it('the desktop app has none: Sync now in the top bar does that job', () => {
@@ -294,11 +306,58 @@ describe('Dashboard renders', () => {
       expect(listeners.size).toBe(0);
     });
 
-    it('web: does not listen, so no page reads more than before', async () => {
+    it('web: does not listen to Sync now, so no page reads more than before', async () => {
       listen();
       const m = await mount();
       try {
         expect(state.onSyncNowDone).not.toHaveBeenCalled();
+      } finally {
+        await m.done();
+      }
+    });
+
+    it('web: the top bar\'s Refresh now re-reads every figure, and the listener goes on unmount', async () => {
+      listen();
+      const refetchInventory = vi.fn(); const refetchSales = vi.fn(); const refetchKpis = vi.fn();
+      const refetchBalances = vi.fn();
+      state.inventory = { ...state.inventory, refetch: refetchInventory };
+      state.sales = { ...state.sales, refetch: refetchSales };
+      state.kpis = { ...state.kpis, refetch: refetchKpis };
+      state.balances = { ...state.balances, refetch: refetchBalances };
+      const m = await mount();
+      try {
+        expect(refreshNowPages.size).toBe(1);
+        refetchInventory.mockClear(); refetchSales.mockClear(); refetchKpis.mockClear(); refetchBalances.mockClear();
+        await m.act(async () => { for (const fn of refreshNowPages) fn(); });
+        expect(refetchInventory).toHaveBeenCalledTimes(1);
+        expect(refetchSales).toHaveBeenCalledTimes(1);
+        expect(refetchKpis).toHaveBeenCalledTimes(1);
+        expect(refetchBalances).toHaveBeenCalledTimes(1);
+      } finally {
+        await m.done();
+      }
+      expect(refreshNowPages.size).toBe(0);
+    });
+
+    it('desktop does not listen to Refresh now (Sync now does that job)', async () => {
+      state.desk = true; state.shell = true;
+      listen();
+      const m = await mount();
+      try {
+        expect(refreshNowPages.size).toBe(0);
+      } finally {
+        await m.done();
+      }
+    });
+
+    it('a local-first web shop listens to Sync now, like the desktop, and not to Refresh now', async () => {
+      state.localFirst = true;
+      const listeners = listen();
+      const m = await mount();
+      try {
+        expect(listeners.size).toBe(1);
+        expect(refreshNowPages.size).toBe(0);
+        expect(render()).not.toContain(REFRESH);
       } finally {
         await m.done();
       }

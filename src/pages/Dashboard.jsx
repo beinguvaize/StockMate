@@ -8,7 +8,8 @@ import DashboardBackupNotice from '../components/backup/FreshBackupNotice';
 import { useTenant } from '../context/TenantContext';
 import { supabase, invalidateRequestShare } from '../lib/supabase';
 import { isElectron } from '../lib/offline/hookAdapter';
-import { isDesktopShell } from '../lib/offline/mode';
+import { showsSyncControl } from '../lib/offline/mode';
+import { onRefreshNow } from '../lib/refreshNow';
 import { useOffline } from '../context/OfflineContext';
 import { useInventory } from '../hooks/useInventory';
 import { useSales } from '../hooks/useSales';
@@ -24,7 +25,7 @@ import { NeedsInternetChip, NeedsInternetSub } from '../components/ui/NeedsInter
 import { WORDS, readState, unavailable } from '../lib/needsInternet';
 import { useWindowRows, useRecentRows, useDashboardBalances, useAfterFirstFigures } from '../hooks/useDashboardReads';
 import { periodFetchWindows, expenseFetchWindows } from '../lib/dashboardWindow';
-import { RefreshCw, Check, Circle, X } from 'lucide-react';
+import { Check, Circle, X } from 'lucide-react';
 import { useNavigate} from 'react-router-dom';
 import usePlayOnce from '../components/motion/usePlayOnce';
 import CountUp from '../components/motion/CountUp';
@@ -298,7 +299,7 @@ const Dashboard = () => {
 
   // Desktop: returns and supplier payments are read for "You owe": it is the
   // supplier ledger's closing balance (lib/supplierOwed), which needs both.
-  const { purchases: deskPurchases, purchaseReturns, supplierPayments, suppliers, refetch: refetchDeskPurchases, loading: deskPurLoading, error: deskPurError } = usePurchases(deskTenant);
+  const { purchases: deskPurchases, purchaseReturns, supplierPayments, suppliers, refetch: refetchDeskPurchases, error: deskPurError } = usePurchases(deskTenant);
   // Desktop: only the two lists this page reads.
   const { expenses: deskExpenses, refetch: refetchDeskFinance, loading: deskFinLoading, error: deskFinError } = useFinance(deskTenant, { only: FINANCE_LISTS });
   const { accounts, balances: accountBalances, error: accountsError, ledgerError, ledgerLoading, refetch: refetchAccounts } = useAccounts(deskTenant);
@@ -354,11 +355,9 @@ const Dashboard = () => {
  const purchases = desk ? deskPurchases : winPurchases.rows;
  const finLoading = desk ? deskFinLoading : winExpenses.loading;
  const finError = desk ? deskFinError : winExpenses.error;
- const purLoading = desk ? deskPurLoading : winPurchases.loading;
  const purError = desk ? deskPurError : winPurchases.error;
  const refetchFinance = desk ? refetchDeskFinance : winExpenses.refetch;
  const refetchPurchases = desk ? refetchDeskPurchases : winPurchases.refetch;
- const isLoading = invLoading || salesLoading || purLoading || finLoading;
 
  // Below the fold: the Operations card, top sellers and recent expenses start
  // once the figures at the top have answered (or after 2 s), so they do not
@@ -416,15 +415,21 @@ const Dashboard = () => {
   const refetchAllRef = useRef(refetchAll);
   useEffect(() => { refetchAllRef.current = refetchAll; }, [refetchAll]);
 
-  // Desktop app: no Refresh button here (the top bar's one sync control has
-  // Sync now). When a Sync now finishes, the figures are read again -- what
-  // the button did. Auto-sync does not trigger this.
-  const shell = isDesktopShell();
+  // No Refresh button here on any surface: the top bar's one control does
+  // that job. Desktop app (and a local-first web shop): when a Sync now
+  // finishes, the figures are read again; auto-sync does not trigger this.
+  // Any other browser: "Refresh now" in the top bar's menu re-reads the
+  // shared lists and tells this page to re-read the rest (lib/refreshNow).
+  const shell = showsSyncControl();
   const { onSyncNowDone } = useOffline();
   useEffect(() => {
     if (!shell || !onSyncNowDone) return undefined;
     return onSyncNowDone(() => refetchAllRef.current());
   }, [shell, onSyncNowDone]);
+  useEffect(() => {
+    if (shell) return undefined;
+    return onRefreshNow(() => refetchAllRef.current());
+  }, [shell]);
   useEffect(() => {
     if (!currentTenantId || isElectron()) return;
     let timer;
@@ -732,7 +737,7 @@ const Dashboard = () => {
      <ExpiryAlertCard />
    </div>
 
-   {/* Date range and refresh */}
+   {/* Date range (Refresh now is in the top bar's menu) */}
    <div className="m-rise flex flex-wrap items-center gap-2.5 mb-4" style={{ '--i': 1 }}>
      <div className="max-w-full overflow-x-auto no-scrollbar">
        <SegmentedTabs
@@ -758,13 +763,6 @@ const Dashboard = () => {
          <span className="text-[12.5px] text-mute">to</span>
          <Input type="date" aria-label="To" value={customRange.end} onChange={e => setCustomRange({...customRange, end: e.target.value})} className="h-8 w-auto text-[12.5px]" />
        </div>
-     )}
-     <div className="flex-1" />
-     {!shell && (
-       <Button variant="secondary" size="icon-sm" onClick={refetchAll} title="Refresh all figures" aria-label="Refresh all figures"
-         className={isLoading ? 'opacity-50 pointer-events-none' : ''}>
-         <RefreshCw className={isLoading ? 'animate-spin' : ''} />
-       </Button>
      )}
    </div>
 
