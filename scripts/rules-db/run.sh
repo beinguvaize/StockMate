@@ -8,7 +8,8 @@
 #
 # Both modes: the captured definitions, prod_like_grants.sql (the grants the
 # repo's migrations gave the functions), then every file in
-# applied-migrations.txt (on production, not yet re-captured): production today.
+# applied-migrations.txt (on production, not yet re-captured), then prod_today.sql
+# (production's text of bodies rewritten in place): production today.
 # --migrated: then every file listed in pending-migrations.txt in order, then
 # migration_checks.sql; fixtures marked "runs_on": "captured" are skipped.
 # Without it, "runs_on": "migrated" ones are.
@@ -43,6 +44,9 @@ grep -v '^[[:space:]]*\(#\|$\)' "$HERE/applied-migrations.txt" | while read -r m
   "$BIN/psql" -X -q -v ON_ERROR_STOP=1 -h "$HOST" -p "$PORT" -U postgres -d rules -1 -f "$HERE/../../$m" >/dev/null
   echo "applied (on production): $m"
 done
+# production's text of the functions 20270141/20270146 rewrote in place
+"$BIN/psql" -X -q -v ON_ERROR_STOP=1 -h "$HOST" -p "$PORT" -U postgres -d rules -1 -f "$HERE/prod_today.sql" >/dev/null
+echo "loaded production's text (2026-12-06): prod_today.sql"
 case " $* " in *" --migrated "*)
   "$BIN/psql" -X -q -v ON_ERROR_STOP=1 -h "$HOST" -p "$PORT" -U postgres -d rules -f "$HERE/snapshot_before.sql" >/dev/null
   "$BIN/psql" -X -q -v ON_ERROR_STOP=1 -h "$HOST" -p "$PORT" -U postgres -d rules -f "$HERE/applied_md5.sql" >/dev/null

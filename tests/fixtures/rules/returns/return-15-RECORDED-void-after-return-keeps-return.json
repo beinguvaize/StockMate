@@ -3,7 +3,7 @@
   "rule": "return_cost",
   "rule_md5": null,
   "rule_source": "supabase/migrations/20270117_return_cost_taken_off_once.sql",
-  "runs_on": "migrated",
+  "runs_on": "captured",
   "description": "RECORDED (not changed by 20270117, an owner decision): voiding a bill after 4 of its 5 units were returned. The P&L drops the sale but keeps the return, so COGS is -35 (was -32 before 20270117) and revenue -80; void_sale also puts all 5 units back on the shelf on top of the 4 the return already put back.",
   "verified_against_sql": true,
   "environment": {

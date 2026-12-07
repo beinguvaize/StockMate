@@ -9,4 +9,4 @@ SELECT p.proname::text AS proname, p.prosecdef, p.proconfig, pg_get_userbyid(p.p
        md5(pg_get_functiondef(p.oid)) AS md5
   FROM pg_proc p
  WHERE p.pronamespace = 'public'::regnamespace
-   AND p.proname IN ('settle_sale_payment', 'adjust_inventory_atomic', 'post_purchase_to_ledger', 'edit_sale', 'gl_post_purchase_row', 'post_sale_to_ledger', 'post_client_payment_to_ledger', 'gl_post_purchases', 'reconcile_purchase_money', 'post_supplier_payment_to_ledger', 'gl_post_supplier_payment_row', 'reverse_sales_return', 'write_sale_lines', 'process_sales_return');
+   AND p.proname IN ('settle_sale_payment', 'adjust_inventory_atomic', 'post_purchase_to_ledger', 'edit_sale', 'gl_post_purchase_row', 'post_sale_to_ledger', 'post_client_payment_to_ledger', 'gl_post_purchases', 'reconcile_purchase_money', 'post_supplier_payment_to_ledger', 'gl_post_supplier_payment_row', 'reverse_sales_return', 'write_sale_lines', 'process_sales_return', 'void_sale', 'unvoid_sale');

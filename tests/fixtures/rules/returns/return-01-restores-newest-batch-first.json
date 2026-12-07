@@ -374,5 +374,5 @@
     "return-07-partial-return-costed-once"
   ],
   "superseded_note": "Fault 5, fixed by 20270117: the line now records the 35 restored (8.75 a unit), totalCogs stays 43 and cost_reversed is 0. The batch, balance, movement and client figures are unchanged (return-07 asserts them). Runs against production today only.",
-  "runs_on": "captured"
+  "runs_on": "retired"
 }

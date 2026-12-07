@@ -17,7 +17,7 @@ BEGIN
     IF v_owner IS DISTINCT FROM b.owner THEN RAISE EXCEPTION 'check: % owner changed', b.proname; END IF;
     IF v_acl IS DISTINCT FROM b.acl THEN RAISE EXCEPTION 'check: % grants changed: % -> %', b.proname, b.acl, v_acl; END IF;
   END LOOP;
-  IF (SELECT count(*) FROM harness.fn_before) <> 14 THEN RAISE EXCEPTION 'check: expected 14 functions captured before'; END IF;
+  IF (SELECT count(*) FROM harness.fn_before) <> 16 THEN RAISE EXCEPTION 'check: expected 16 functions captured before'; END IF;
   -- the captured md5s (or, for a body applied-migrations.txt replaced, the
   -- md5 recorded in applied_md5.sql) are what pg_get_functiondef gives here
   -- too, so the migrations' "is this still the live body" assertion is meaningful
@@ -38,6 +38,15 @@ BEGIN
      OR NOT has_function_privilege('authenticated', 'public.void_sale(text,text,uuid)', 'EXECUTE')
      OR NOT has_function_privilege('authenticated', 'public.unvoid_sale(text,numeric,uuid)', 'EXECUTE') THEN
     RAISE EXCEPTION 'check: void_sale/unvoid_sale grants are not anon-off, authenticated-on';
+  END IF;
+  -- 20270161: the four stay closed to PUBLIC and anon, open to signed-in users
+  IF has_function_privilege('anon', 'public.void_sale(text,text,uuid)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.unvoid_sale(text,numeric,uuid)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.process_sales_return(text,uuid,text,text,text,text,jsonb,numeric,text,date)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.reverse_sales_return(text,uuid)', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.process_sales_return(text,uuid,text,text,text,text,jsonb,numeric,text,date)', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.reverse_sales_return(text,uuid)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'check: void/unvoid/return grants are not anon-off, authenticated-on';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'trg_purchases_post_ledger'
                   AND tgfoid = 'public.post_purchase_to_ledger()'::regprocedure) THEN

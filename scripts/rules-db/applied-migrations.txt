@@ -12,3 +12,4 @@ supabase/migrations/20270113_void_unvoid_own_location_and_shop.sql
 supabase/migrations/20270114_reverse_return_takes_from_where_it_put.sql
 supabase/migrations/20270115_unvoid_takes_batches_again.sql
 supabase/migrations/20270116_sale_lines_never_silently_missing.sql
+supabase/migrations/20270117_return_cost_taken_off_once.sql

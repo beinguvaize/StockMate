@@ -3,7 +3,7 @@
   "rule": "return_cost",
   "rule_md5": null,
   "rule_source": "supabase/migrations/20270117_return_cost_taken_off_once.sql",
-  "runs_on": "captured",
+  "runs_on": "retired",
   "description": "RECORDED, not fixed (fault 5): returning the whole bill leaves the P&L with COGS of -40 for a sale that, net, sold nothing.",
   "verified_against_sql": true,
   "environment": {

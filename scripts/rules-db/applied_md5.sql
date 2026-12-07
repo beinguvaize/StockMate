@@ -6,7 +6,10 @@
 -- Delete a row when the reference is re-captured.
 CREATE TABLE harness.applied_md5 (proname text, md5 text, provenance text);
 INSERT INTO harness.applied_md5 VALUES
-  ('reverse_sales_return',            '3ef757c27bc37627d10cbd1efaec249c', 'checked 2026-12-06 (20270114)'),
+  ('reverse_sales_return',            '15db9dbb407c99414ed6b640d3470d76', 'checked 2026-12-06 (prod_today.sql: 20270114 + 20270146 shop check)'),
+  ('process_sales_return',            '2fa8dd4f4dbaadcd9ea70f09e54bf5a7', 'checked 2026-12-06 (prod_today.sql: 20270117 + 20270146 shop check)'),
+  ('void_sale',                       '122cd14ae4d8e8d98e9cacf1d807650e', 'checked 2026-12-06 (prod_today.sql: 20270116 + 20270146 shop check)'),
+  ('unvoid_sale',                     'd127eab83a74497209cea9b456aa06f1', 'checked 2026-12-06 (prod_today.sql: 20270116 + 20270146 shop check)'),
   ('gl_post_purchase_row',            '0cf522bd2981e027c7cfb12cc50624bb', 'checked 2026-12-06 (20270108..12)'),
   ('gl_post_purchases',               'a06d01c580d58ca24a5a26ceb9a2006f', 'checked 2026-12-06 (20270108..12)'),
   ('gl_post_supplier_payment_row',    '60632d5b020350da1d63061e5a88ae8b', 'checked 2026-12-06 (20270108..12)'),

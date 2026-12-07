@@ -3,7 +3,7 @@
   "rule": "return_cost",
   "rule_md5": null,
   "rule_source": "supabase/migrations/20270117_return_cost_taken_off_once.sql",
-  "runs_on": "captured",
+  "runs_on": "retired",
   "description": "RECORDED, not fixed (fault 5, profit rule frozen): returning 4 of 5 units. Batches get back 35, the line records 32, and the P&L and GL take off 35 AND 32: the bill's COGS goes from 43 to -24.",
   "verified_against_sql": true,
   "environment": {

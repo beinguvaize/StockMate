@@ -24,3 +24,10 @@ GRANT EXECUTE ON FUNCTION public.adjust_inventory_atomic(text, uuid, numeric, te
 -- migration_checks.sql checks that.
 GRANT EXECUTE ON FUNCTION public.void_sale(text,text,uuid) TO PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.unvoid_sale(text,numeric,uuid) TO PUBLIC, anon, authenticated, service_role;
+
+-- process_sales_return / reverse_sales_return as production has them (catalog
+-- read 2026-12-06): postgres, authenticated and service_role only.
+REVOKE ALL ON FUNCTION public.process_sales_return(text,uuid,text,text,text,text,jsonb,numeric,text,date) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.reverse_sales_return(text,uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.process_sales_return(text,uuid,text,text,text,text,jsonb,numeric,text,date) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.reverse_sales_return(text,uuid) TO authenticated, service_role;
