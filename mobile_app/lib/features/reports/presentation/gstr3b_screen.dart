@@ -5,17 +5,10 @@ import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/reports/data/report_providers.dart';
 import 'package:mobile_app/features/reports/presentation/widgets/report_widgets.dart';
 
-// A GSTIN is 15 chars: 2 state digits + 10-char PAN + 3 more. Good enough to
-// tell "registered supplier" from a blank/placeholder, matching web's check.
-bool _hasValidGstin(String? gstin) {
-  if (gstin == null) return false;
-  final v = gstin.trim().toUpperCase().replaceAll(' ', '');
-  return RegExp(r'^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[0-9A-Z]{1}Z[0-9A-Z]{1}$').hasMatch(v);
-}
-
 /// "GSTR-3B" (canvas): a month's tax on sales, less tax already paid on
-/// purchases. Tax on sales is the server's (get_gstr3b_outward), the same
-/// figures as the web; it is never worked out on the phone.
+/// purchases. Both sides are the server's (get_gstr3b_outward and
+/// get_gstr3b_inward), the same figures as the web; neither is worked out on
+/// the phone.
 class Gstr3bScreen extends ConsumerStatefulWidget {
   const Gstr3bScreen({super.key});
 
@@ -56,8 +49,7 @@ class _Gstr3bScreenState extends ConsumerState<Gstr3bScreen> {
           start: DateTime(_year, _month, 1), end: DateTime(_year, _month + 1, 0)),
       builder: (context, params) {
         final outwardAsync = ref.watch(reportGstr3bOutwardProvider(params));
-        final purchasesAsync = ref.watch(reportPurchasesProvider(params));
-        final suppliersAsync = ref.watch(reportSuppliersProvider(params));
+        final inwardAsync = ref.watch(reportGstr3bInwardProvider(params));
         final bar = ReportMonthBar(
             year: _year,
             month: _month,
@@ -67,27 +59,17 @@ class _Gstr3bScreenState extends ConsumerState<Gstr3bScreen> {
                 }));
 
         // Offline or refused: the reason, never a zero return.
-        final failed = outwardAsync.error ?? purchasesAsync.error;
+        final failed = outwardAsync.error ?? inwardAsync.error;
         if (failed != null) {
           return Column(children: [bar, Expanded(child: ReportError(failed))]);
         }
-        if (!outwardAsync.hasValue ||
-            !purchasesAsync.hasValue ||
-            suppliersAsync.isLoading) {
+        if (!outwardAsync.hasValue || !inwardAsync.hasValue) {
           return Column(
               children: [bar, const Expanded(child: ReportLoading())]);
         }
 
         final outward = outwardAsync.requireValue;
-        final purchases = purchasesAsync.value ?? [];
-        // ITC is only claimable from GST-registered suppliers — build the set
-        // of registered supplier ids so unregistered-supplier purchases are
-        // excluded.
-        final registeredSupplierIds = <String>{
-          for (final s in (suppliersAsync.value ?? []))
-            if (_hasValidGstin(s['gstin'] as String? ?? s['gst_no'] as String?))
-              s['id'] as String,
-        };
+        final inward = inwardAsync.requireValue;
 
         // ── Section 3.1 / 3.2 — Outward supplies, from the server ─────────────────
         final outwardTaxable = outward.taxable;
@@ -98,25 +80,12 @@ class _Gstr3bScreenState extends ConsumerState<Gstr3bScreen> {
         final interStateTaxable = outward.interStateTaxable;
         final interStateIgst = outward.interStateIgst;
 
-        // ── Section 4 — ITC ─────────────────────────────────────────────────────────
-        // Claimable only from GST-REGISTERED suppliers (Sec 16). Purchases from
-        // unregistered suppliers carry no creditable input tax — counting them
-        // over-claimed ITC and understated tax payable.
-        double itcEstimate = 0;
-        double ineligibleItc = 0;
-        for (final p in purchases) {
-          final method = ((p['payment_type']) as String?)?.toUpperCase() ?? '';
-          if (method == 'CREDIT') continue; // unpaid — no ITC yet
-          final amt = (p['total_amount'] as num?)?.toDouble() ?? 0;
-          final tax = amt * (18 / 118); // back-calculate 18% GST from total
-          final registered = registeredSupplierIds.contains(p['supplier_id']);
-          if (registered) {
-            itcEstimate += tax;
-          } else {
-            ineligibleItc += tax;
-          }
-        }
-        final totalITC = itcEstimate;
+        // ── Section 4 — ITC, from the server ─────────────────────────────────────
+        // The GST each purchase bill saved, from suppliers that give credit,
+        // less purchase returns. A bill that saved no GST claims nothing; no
+        // rate is ever assumed.
+        final totalITC = inward.totalItc;
+        final ineligibleItc = inward.ineligible;
 
         // ── Section 6.1 — Net ───────────────────────────────────────────────────────
         final netTaxDue =
@@ -189,7 +158,10 @@ class _Gstr3bScreenState extends ConsumerState<Gstr3bScreen> {
             Padding(
               padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
               child: Text(
-                  'ITC counts only purchases from GST-registered suppliers, estimated at 18% on paid bills. Verify against actual invoices.',
+                  [
+                    'ITC is the GST each purchase bill saved, from GST-registered suppliers.',
+                    if (inward.note.isNotEmpty) inward.note,
+                  ].join(' '),
                   style: Bl.inter(12, c: reportGrey, h: 1.4)),
             ),
             Container(

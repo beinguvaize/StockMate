@@ -1,34 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
-  buildGSTR1, buildGSTR3B, buildTaxLinesFromSale, buildGSTR1PortalJSON,
+  gstr1FromServer, buildGSTR3B, buildGSTR1PortalJSON, inwardFromServer,
   purchaseTax, buildBooksInvoices, reconcile2BInvoices, recordedRate, rateLabel,
 } from './gstReporting';
 
 // A fixed sample, worked by hand. Names and GSTINs are made up.
-const businessState = 'KERALA';
-const clients = [
-  { id: 'c1', name: 'Buyer One', gstin: '32ABCDE1234F1Z5', state: 'KERALA' },   // registered, same state
-  { id: 'c2', name: 'Buyer Two', state: 'TAMIL NADU' },                         // unregistered, other state
-];
-const sales = [
-  // 2 x 100 @ 18% + 1 x 50 @ 5%, intra: tax 36 + 2.50
-  { id: 'S1', date: '2026-11-03', customerInfo: { id: 'c1' }, items: [
-    { qty: 2, rate: 100, taxRate: 18, hsn: '1001' },
-    { qty: 1, rate: 50, taxRate: 5, hsn: '1002' },
-  ] },
-  // 3 x 33.33 @ 12%, inter: IGST 11.9988 -> 12.00
-  { id: 'S2', date: '2026-11-10', customerInfo: { id: 'c2' }, items: [{ qty: 3, rate: 33.33, taxRate: 12 }] },
-  // a real 0% line
-  { id: 'S3', date: '2026-11-12', items: [{ qty: 1, rate: 10, taxRate: 0 }] },
-  // NO rate saved: must not be taxed at 18% and must not reach the totals
-  { id: 'S4', date: '2026-11-20', totalAmount: 500, tax: 0, items: [{ qty: 1, rate: 500 }] },
-];
-const invoices = [
-  // A formal invoice with SAVED CGST/SGST: filed as saved.
-  { id: 'I1', sale_id: 'X1', client_id: 'c1', invoice_number: 'INV-1', invoice_date: '2026-11-15',
-    taxable_amount: 1000, cgst_amount: 90, sgst_amount: 90, igst_amount: 0, grand_total: 1180,
-    items: [{ qty: 1, rate: 1000, taxRate: 18 }] },
-];
 const suppliers = [
   { id: 'sup1', name: 'Supplier One', gstin: '32AAAAA0000A1Z5' },
   { id: 'sup2', name: 'Supplier Two' }, // unregistered
@@ -39,30 +15,98 @@ const purchases = [
   { id: 'P3', supplier_id: 'sup2', total_amount: 550, tax: 50 },                      // unregistered: ineligible
 ];
 
-const taxOf = (l) => l.cgst + l.sgst + l.igst;
-const r2 = (n) => Math.round(n * 100) / 100;
+// get_gstr1_outward's answer for a made-up month (shape as the SQL returns
+// it). Worked by hand.
+const g1Server = {
+  period_from: '2026-11-01', period_to: '2026-11-30', tax_mode: 'EXCLUSIVE',
+  bills: [
+    // registered buyer, same state, two rates: 2 x 100 @ 18% + 1 x 50 @ 5%
+    { id: 'S1', invoice_no: 'B-1', date: '2026-11-03', party_name: 'Buyer One', gstin: '32ABCDE1234F1Z5',
+      b2b: true, inter: false, place_of_supply: 'Kerala', source: 'LINES',
+      value: 288.5, taxable: 250, tax: 38.5, igst: 0, cgst: 19.25, sgst: 19.25,
+      rates: [{ rate: 5, taxable: 50, igst: 0, cgst: 1.25, sgst: 1.25 }, { rate: 18, taxable: 200, igst: 0, cgst: 18, sgst: 18 }] },
+    // unregistered buyer in another state, small: B2CS inter-state
+    { id: 'S2', invoice_no: 'B-2', date: '2026-11-10', party_name: 'Buyer Two', gstin: null,
+      b2b: false, inter: true, place_of_supply: 'Tamil Nadu', source: 'STORED',
+      value: 111.99, taxable: 99.99, tax: 12, igst: 12, cgst: 0, sgst: 0,
+      rates: [{ rate: 12, taxable: 99.99, igst: 12, cgst: 0, sgst: 0 }] },
+    // walk-in, a real 0% line
+    { id: 'S3', invoice_no: 'B-3', date: '2026-11-12', party_name: null, gstin: null,
+      b2b: false, inter: false, place_of_supply: null, source: 'LINES',
+      value: 10, taxable: 10, tax: 0, igst: 0, cgst: 0, sgst: 0,
+      rates: [{ rate: 0, taxable: 10, igst: 0, cgst: 0, sgst: 0 }] },
+    // a large inter-state bill to an unregistered buyer: B2CL
+    { id: 'S4', invoice_no: 'B-4', date: '2026-11-14', party_name: 'Buyer Three', gstin: null,
+      b2b: false, inter: true, place_of_supply: 'Karnataka', source: 'INVOICE',
+      value: 295000, taxable: 250000, tax: 45000, igst: 45000, cgst: 0, sgst: 0,
+      rates: [{ rate: 18, taxable: 250000, igst: 45000, cgst: 0, sgst: 0 }] },
+    // a formal invoice whose saved GST has no rate split
+    { id: 'S5', invoice_no: 'INV/5', date: '2026-11-15', party_name: 'Buyer One', gstin: '32ABCDE1234F1Z5',
+      b2b: true, inter: false, place_of_supply: 'Kerala', source: 'INVOICE',
+      value: 1180, taxable: 1000, tax: 180, igst: 0, cgst: 90, sgst: 90,
+      rates: [{ rate: null, taxable: 1000, igst: 0, cgst: 90, sgst: 90 }] },
+  ],
+  totals: { bills: 5, value: 296590.49, taxable: 251359.99, igst: 45012, cgst: 109.25, sgst: 109.25, tax: 45230.5 },
+  returns: { count: 1, value: 118, taxable: 100, igst: 0, cgst: 9, sgst: 9, tax: 18 },
+  hsn: [
+    { hsn: '---', description: null, uqc: 'NOS', rate: null, qty: 1, taxable: 1000, igst: 0, cgst: 90, sgst: 90 },
+    { hsn: '1001', description: 'Rice', uqc: 'KGS', rate: 18, qty: 2, taxable: 200, igst: 0, cgst: 18, sgst: 18 },
+  ],
+  gstr3b: { unknown: {
+    rate_not_recorded: { bills: 1, returns: 0, value: 500 },
+    no_lines_no_tax: { bills: 0, returns: 0, value: 0 },
+    gst_above_bill: { bills: 1, returns: 0, value: 40 },
+  } },
+};
 
-describe('GSTR-1 on the fixed sample', () => {
-  const g1 = buildGSTR1(sales, { businessState, clients, invoices });
+describe('GSTR-1 comes from the server, per bill', () => {
+  const g1 = gstr1FromServer(g1Server);
 
-  it('tax equals the sum of each invoice\'s tax', () => {
-    const sumInvoices = r2(g1.lines.reduce((s, l) => s + taxOf(l), 0));
-    expect(r2(g1.totals.cgst + g1.totals.sgst + g1.totals.igst)).toBe(sumInvoices);
-    expect(sumInvoices).toBe(230.5); // 38.50 + 12.00 + 0 + 180
+  it('bills are sorted into B2B, B2CL and B2CS by the server\'s flags', () => {
+    expect(g1.b2b.map((r) => r.invoiceNo)).toEqual(['B-1', 'INV/5']);
+    expect(g1.b2cl.map((r) => r.invoiceNo)).toEqual(['B-4']);
+    expect(g1.b2b[0]).toMatchObject({ gstin: '32ABCDE1234F1Z5', placeOfSupply: '32 - Kerala', invoiceValue: 288.5,
+      taxable: 250, cgst: 19.25, sgst: 19.25, igst: 0, reverseCharge: 'N', invoiceType: 'Regular' });
+    expect(g1.b2cl[0]).toMatchObject({ placeOfSupply: '29 - Karnataka', igst: 45000, taxRate: 18 });
   });
 
-  it('heads are the saved and line figures, not 18% of anything', () => {
-    expect(g1.totals.taxable).toBe(1359.99);  // 250 + 99.99 + 10 + 1000
-    expect(g1.totals.cgst).toBe(109.25); // 19.25 + 90
-    expect(g1.totals.sgst).toBe(109.25);
-    expect(g1.totals.igst).toBe(12);
+  it('B2CS groups by state and rate; a walk-in bill is within state', () => {
+    const inter = g1.b2cs.find((r) => r.type === 'Inter-State');
+    expect(inter).toMatchObject({ stateCode: '33', state: 'Tamil Nadu', taxRate: 12, taxable: 99.99, igst: 12, invoices: 1 });
+    const intra = g1.b2cs.find((r) => r.type === 'Intra-State');
+    expect(intra).toMatchObject({ state: 'Within State', taxRate: 0, taxable: 10, invoices: 1 });
   });
 
-  it('the bill with no saved rate is counted apart, value shown, no tax', () => {
-    expect(g1.notRecorded).toMatchObject({ bills: 1, lines: 1, value: 500, savedTax: 0 });
-    const s4 = g1.lines.find((l) => l.saleId === 'S4');
-    expect(s4.byRate).toEqual([]);
-    expect(taxOf(s4)).toBe(0);
+  it('totals are the server\'s; nothing is worked out at 18%', () => {
+    expect(g1.totals).toEqual({ taxable: 251359.99, cgst: 109.25, sgst: 109.25, igst: 45012, cess: 0, invoiceValue: 296590.49, invoiceCount: 5 });
+    expect(rateLabel(g1.b2b[0].taxRate, g1.b2b[0].rates)).toBe('Mixed');
+    expect(rateLabel(g1.b2b[1].taxRate, g1.b2b[1].rates)).toBe('Not recorded');
+  });
+
+  it('unknown bills are counted from GSTR-3B\'s sets; rate-less invoices are flagged', () => {
+    expect(g1.notRecorded).toEqual({ bills: 2, value: 540, invoicesWithoutRate: 1 });
+  });
+
+  it('HSN rows keep the server\'s split and add the total value', () => {
+    expect(g1.hsn[1]).toEqual({ hsn: '1001', description: 'Rice', uqc: 'KGS', taxRate: 18, qty: 2,
+      taxable: 200, cgst: 18, sgst: 18, igst: 0, totalValue: 236 });
+    expect(g1.hsn[0].taxRate).toBeNull();
+  });
+
+  it('docs run from the first bill to the last', () => {
+    expect(g1.docs[0]).toMatchObject({ from: 'B-1', to: 'INV/5', total: 5, net: 5 });
+  });
+
+  it('returns are one figure and one note line', () => {
+    expect(g1.returns).toMatchObject({ count: 1, taxable: 100, tax: 18 });
+    expect(g1.note).toBe('1 return in this period (₹118.00, GST ₹18.00) is not in the tables above; GSTR-3B 3.1 nets it.');
+  });
+
+  it('before the server answers every figure is zero and no rows are invented', () => {
+    const g = gstr1FromServer(null);
+    expect([g.b2b, g.b2cl, g.b2cs, g.hsn]).toEqual([[], [], [], []]);
+    expect(g.totals.taxable).toBe(0);
+    expect(g.note).toBe('');
   });
 });
 
@@ -90,8 +134,23 @@ const outward = {
   no_gst_shop: { bills: 0, returns: 0, value: 0 },
 };
 
+// get_gstr3b_inward's answer for the same month. Worked by hand.
+const inward = {
+  period_from: '2026-11-01', period_to: '2026-11-30', registration: 'REGULAR',
+  itc: { igst: 0, cgst: 90, sgst: 90, cess: 0 },
+  itc_before_returns: { igst: 0, cgst: 99, sgst: 99 },
+  ineligible: { igst: 0, cgst: 25, sgst: 25 },
+  purchases: { bills: 3, lines: 3, value: 2320 },
+  recorded: { bills: 2, lines: 2, value: 1730, taxable: 1500, igst: 0, cgst: 115, sgst: 115, tax: 230 },
+  from_rate: { lines: 1, tax: 180 },
+  not_recorded: { bills: 1, lines: 1, value: 590 },
+  no_gstin: { bills: 1, lines: 1, tax: 50 },
+  no_bill_no: { bills: 0, lines: 0, tax: 0 },
+  returns: { count: 2, value: 1218, netted: 1, igst: 0, cgst: 9, sgst: 9, not_netted: 1, not_netted_value: 100 },
+};
+
 describe('GSTR-3B outward side comes from the server', () => {
-  const g3b = buildGSTR3B(outward, purchases, [], { businessState, suppliers });
+  const g3b = buildGSTR3B(outward, inward);
   const a = g3b.section3_1[0];
 
   it('3.1 rows are the server\'s figures, as returned', () => {
@@ -136,66 +195,54 @@ describe('GSTR-3B outward side comes from the server', () => {
 
   it('a shop that charges no GST says so', () => {
     const g = buildGSTR3B({ ...outward, section3_1: {}, counts: {}, unknown: {}, saved_tax_no_rate: {}, section3_2: [],
-      no_gst_shop: { bills: 2, returns: 1, value: 130 } }, [], [], { businessState });
+      no_gst_shop: { bills: 2, returns: 1, value: 130 } }, null);
     expect(g.section3_1[0]).toMatchObject({ taxable: 0, integratedTax: 0, centralTax: 0, stateTax: 0 });
     expect(g.outwardNote).toBe('This shop is set to charge no GST: 2 bills (₹130.00) are not in 3.1.');
   });
 
   it('never works GST out of sales: a sales list in its place gives nothing', () => {
-    const g = buildGSTR3B(sales, [], [], { businessState });
+    const g = buildGSTR3B([{ id: 'S1', items: [{ qty: 2, rate: 100, taxRate: 18 }] }], null);
     expect(g.summary.grossTax).toBe(0);
     expect(g.summary.totalTurnover).toBe(0);
     expect(g.section3_1.filter((r) => r.info || r.notRecorded)).toEqual([]);
   });
 
   it('before the server answers (or after it failed) every outward figure is zero, no rows invented', () => {
-    const g = buildGSTR3B(null, [], [], { businessState });
+    const g = buildGSTR3B(null, null);
     expect(g.section3_1).toHaveLength(5);
     expect(g.section3_2).toEqual([]);
     expect(g.outwardNote).toBe('');
   });
 });
 
-describe('ITC on the fixed sample', () => {
-  const g3b = buildGSTR3B(null, purchases, [], { businessState, suppliers });
-  it('ITC is the tax saved on registered-supplier bills only', () => {
-    const net = g3b.section4[2];
-    expect(net).toMatchObject({ centralTax: 90, stateTax: 90, integratedTax: 0 });
+describe('ITC comes from the server, as each purchase bill saved it', () => {
+  const g3b = buildGSTR3B(null, inward);
+  it('4(A) and 4(C) are the server\'s ITC; 4(D) its no-credit tax', () => {
+    expect(g3b.section4[0]).toMatchObject({ centralTax: 90, stateTax: 90, integratedTax: 0 });
+    expect(g3b.section4[2]).toMatchObject({ centralTax: 90, stateTax: 90, integratedTax: 0 });
+    expect(g3b.section4[3]).toMatchObject({ centralTax: 25, stateTax: 25, integratedTax: 0 });
     expect(g3b.summary.totalITC).toBe(180);
     expect(g3b.summary.ineligibleITC).toBe(50);
+  });
+  it('purchases with no GST saved claim nothing and are counted', () => {
     expect(g3b.notRecorded.purchases).toEqual({ bills: 1, value: 590 });
     expect(g3b.section4.find((r) => r.notRecorded).row).toMatch(/1 purchase, no ITC taken/);
   });
+  it('one plain note for returns and claims the books cannot back', () => {
+    expect(g3b.inwardNote).toBe(
+      '1 purchase return in this period take ₹18.00 off the ITC above. '
+      + '1 purchase return (₹100.00) returned bills with no GST saved, so nothing is taken off for them. '
+      + '1 purchase with GST saved but no valid supplier GSTIN: ₹50.00, not claimed.');
+  });
+  it('before the server answers ITC is zero, nothing guessed', () => {
+    const i = inwardFromServer(null);
+    expect(i.itcByType).toEqual({ integratedTax: 0, centralTax: 0, stateTax: 0, cess: 0 });
+    expect(i.notRecorded).toEqual({ bills: 0, value: 0 });
+    expect(i.note).toBe('');
+  });
 });
 
-describe('sale lines use the saved rate', () => {
-  it('no lines and no rate: value and saved tax are reported, nothing is invented', () => {
-    const l = buildTaxLinesFromSale({ id: 'Z', subtotal: 1000, tax: 50, totalAmount: 1050 }, { businessState });
-    expect(l.taxable).toBe(0);
-    expect(taxOf(l)).toBe(0);
-    expect(l.notRecorded).toEqual({ value: 1000, lines: 1, savedTax: 50 });
-    expect(l.byRate).toEqual([]);
-  });
-
-  it('a mixed bill files its rated lines and counts the rest', () => {
-    const l = buildTaxLinesFromSale({ id: 'M', items: [{ qty: 1, rate: 100, taxRate: 12 }, { qty: 2, rate: 25 }] }, { businessState });
-    expect(l.taxable).toBe(100);
-    expect(l.cgst).toBe(6);
-    expect(l.notRecorded).toMatchObject({ value: 50, lines: 1 });
-  });
-
-  it('INCLUSIVE prices hold the tax already', () => {
-    const l = buildTaxLinesFromSale({ id: 'N', items: [{ qty: 1, rate: 118, taxRate: 18 }] }, { businessState, taxMode: 'INCLUSIVE' });
-    expect(l.taxable).toBe(100);
-    expect(l.cgst + l.sgst).toBe(18);
-  });
-
-  it('NONE files no tax and nothing is "not recorded"', () => {
-    const l = buildTaxLinesFromSale({ id: 'O', items: [{ qty: 1, rate: 100 }] }, { businessState, taxMode: 'NONE' });
-    expect(taxOf(l)).toBe(0);
-    expect(l.notRecorded).toBeNull();
-  });
-
+describe('recordedRate', () => {
   it('recordedRate: 0 is a rate, blank is not', () => {
     expect(recordedRate(0)).toBe(0);
     expect(recordedRate('5')).toBe(5);
@@ -204,19 +251,9 @@ describe('sale lines use the saved rate', () => {
   });
 });
 
-describe('formal invoices', () => {
-  it('saved amounts are filed even when items carry no rate; rate shows as not recorded', () => {
-    const g1 = buildGSTR1([], { businessState, clients, invoices: [{ ...invoices[0], items: [{ qty: 1, rate: 1000 }] }] });
-    expect(g1.totals.cgst).toBe(90);
-    expect(g1.b2b[0].taxRate).toBeNull();
-    expect(rateLabel(g1.b2b[0].taxRate, g1.b2b[0].rates)).toBe('Not recorded');
-    expect(g1.notRecorded.invoicesWithoutRate).toBe(1);
-  });
-});
-
 describe('GSTR-1 portal JSON', () => {
   it('one item per saved rate, never a default 18', () => {
-    const g1 = buildGSTR1([sales[0]], { businessState, clients });
+    const g1 = gstr1FromServer(g1Server);
     const json = buildGSTR1PortalJSON(g1, { gstin: 'X', fp: '112026' });
     const itms = json.b2b[0].inv[0].itms;
     expect(itms.map((i) => i.itm_det.rt).sort((x, y) => x - y)).toEqual([5, 18]);
@@ -253,33 +290,11 @@ describe('GSTR-2B books', () => {
   });
 });
 
-describe('purchase tax saved on the line (20261201)', () => {
+describe('2B books from tax saved on the line (20261201)', () => {
   const sup = [{ id: 'sK', name: 'Kerala supplier', gstin: '32AAAAA0000A1Z5' }];
   const saved = (over) => ({
     supplier_id: 'sK', total_amount: 1180, taxable_amount: 1000, tax_rate: 18,
     cgst_amount: 90, sgst_amount: 90, igst_amount: 0, itc_eligible: true, bill_no: 'X1', ...over,
-  });
-
-  it('ITC is the saved split on an eligible line', () => {
-    const g = buildGSTR3B([], [saved({ id: 'A' })], [], { businessState, suppliers: sup });
-    expect(g.section4[0]).toMatchObject({ centralTax: 90, stateTax: 90, integratedTax: 0 });
-    expect(g.notRecorded.purchases.bills).toBe(0);
-  });
-
-  it('a line the server saved as no credit is ineligible, by its own head', () => {
-    const g = buildGSTR3B([], [
-      saved({ id: 'B', itc_eligible: false }),
-      saved({ id: 'C', itc_eligible: false, cgst_amount: 0, sgst_amount: 0, igst_amount: 180 }),
-    ], [], { businessState, suppliers: sup });
-    expect(g.summary.totalITC).toBe(0);
-    expect(g.summary.ineligibleITC).toBe(360);
-    expect(g.section4[3]).toMatchObject({ integratedTax: 180, centralTax: 90, stateTax: 90 });
-  });
-
-  it('old lines with nothing saved still read "rate not recorded"', () => {
-    const g = buildGSTR3B([], [{ id: 'D', supplier_id: 'sK', total_amount: 500 }], [], { businessState, suppliers: sup });
-    expect(g.notRecorded.purchases).toEqual({ bills: 1, value: 500 });
-    expect(g.summary.totalITC).toBe(0);
   });
 
   it('2B books use the GSTIN saved on the bill and skip no-credit lines', () => {
@@ -289,22 +304,5 @@ describe('purchase tax saved on the line (20261201)', () => {
     ], sup, '32');
     expect(arr).toHaveLength(1);
     expect(arr[0]).toMatchObject({ gstin: '33BBBBB1111B1Z6', inum: 'X1', taxable: 1000, igst: 180, itc: 180, notRecorded: false });
-  });
-});
-
-describe('GSTR-1: a sale with no rate but a saved tax amount', () => {
-  const nrSales = [
-    // intra-state, whole bill unrated, tax saved: 3.1(a) gets 1000 + 90 + 90
-    { id: 'T1', date: '2026-11-05', totalAmount: 1180, tax: 180, items: [{ qty: 1, rate: 1000 }] },
-    // inter-state client, no lines at all, tax saved: IGST 50 on 1000
-    { id: 'T2', date: '2026-11-06', customerInfo: { id: 'c2' }, subtotal: 1000, totalAmount: 1050, tax: 50 },
-    // unrated and no tax saved: stays out
-    { id: 'T3', date: '2026-11-07', totalAmount: 300, tax: 0, items: [{ qty: 1, rate: 300 }] },
-    // a mixed bill: its saved tax cannot be apportioned, so the unrated line stays out
-    { id: 'T4', date: '2026-11-08', totalAmount: 168, tax: 18, items: [{ qty: 1, rate: 100, taxRate: 18 }, { qty: 1, rate: 50 }] },
-  ];
-  it('GSTR-1 is unchanged: those bills are still not in its rate tables', () => {
-    const g1 = buildGSTR1(nrSales, { businessState, clients });
-    expect(g1.totals).toMatchObject({ taxable: 100, cgst: 9, sgst: 9, igst: 0 });
   });
 });

@@ -6,7 +6,6 @@
  */
 
 import { round2, formatINR } from './financialCalculations';
-import { computeLineTax } from '../lib/taxLine';
 
 // Indian state codes (GST state codes per GST Act)
 export const STATE_CODES = {
@@ -70,413 +69,106 @@ export const recordedRate = (...candidates) => {
   return null;
 };
 
-const NR = 'NR'; // byRate / byHSN key for "rate not recorded"
-const taxModeOf = (m) => String(m || 'EXCLUSIVE').toUpperCase();
-
-// ---- Build tax lines from a sale ----
-// A sale = one invoice. Each line's saved taxRate (snapshotted at billing) and
-// cess are used; the shop's tax mode decides whether the price already holds
-// the tax (INCLUSIVE), has it added (EXCLUSIVE), or carries none (NONE), the
-// same rule as the server's sale_gst_amount.
-//
-// Lines with no saved rate, and sales with no lines at all, are NOT taxed at
-// a guessed rate. Their value goes to `notRecorded` and stays out of the tax
-// totals.
-//
-// NOTE: The `sales` table stores client info in a JSONB `customerInfo` field,
-// not as a foreign key column.
-export const buildTaxLinesFromSale = (sale, { businessState = '', clients = [], taxMode = 'EXCLUSIVE' } = {}) => {
-  // Client lookup — customerInfo is a JSONB blob: { id, name, gstin, state, ... }
-  const customerId =
-    sale.customerInfo?.id ||
-    sale.customerInfo?.clientId ||
-    sale.clientId ||
-    sale.client_id ||
-    null;
-  const client = customerId ? clients.find((c) => c.id === customerId) : null;
-
-  const clientGSTIN =
-    client?.gstin || client?.gst_no ||
-    sale.customerInfo?.gstin || sale.customerInfo?.gst_no ||
-    sale.gstin || '';
-  const clientState =
-    client?.state ||
-    sale.customerInfo?.state ||
-    sale.client_state || '';
-
-  const isB2B = hasValidGSTIN(clientGSTIN);
-  const interstate = isInterstate(businessState, clientState);
-  const mode = taxModeOf(taxMode);
-
-  // Sale-level amounts (may be null for older records)
-  const directSubtotal = Number(sale.subtotal) || 0;
-  const directTax     = Number(sale.tax) || 0;
-  const directTotal   = Number(sale.totalAmount) || 0;
-
-  const hasItems = Array.isArray(sale.items) && sale.items.length > 0;
-
-  let taxable = 0, cgst = 0, sgst = 0, igst = 0, cess = 0;
-  const byRate = {}; // taxRate -> { taxable, cgst, sgst, igst, cess }
-  const byHSN = {};  // key -> { hsn, taxRate, uqc, qty, taxable, cgst, sgst, igst, cess }
-  // Value of lines with no saved rate (price as billed, tax not separable).
-  const notRecorded = { value: 0, lines: 0, savedTax: 0 };
-
-  if (hasItems) {
-    sale.items.forEach((item) => {
-      const qty      = Number(item.qty ?? item.quantity) || 1;
-      const rate     = Number(item.rate ?? item.sellingPrice ?? item.price) || 0;
-      const discount = Number(item.discount ?? 0);
-      const saved    = recordedRate(item.taxRate, item.tax_rate, sale.taxRate);
-      // Compensation cess (ad-valorem %) — 0 unless the product is a cess good.
-      const cessRate = mode === 'NONE' ? 0 : Number(item.cess ?? item.cess_rate ?? 0);
-      const hsn      = String(item.hsn_code || item.hsn || '---');
-      const uqc      = String(item.uqc || item.unit || 'NOS').toUpperCase();
-
-      if (saved === null && mode !== 'NONE') {
-        notRecorded.value += qty * rate - discount;
-        notRecorded.lines += 1;
-        return;
-      }
-      const taxRate = mode === 'NONE' ? 0 : saved;
-
-      // Shared per-line math (same primitive the billing engine uses).
-      const L = computeLineTax({ qty, rate, discountAbs: discount, taxRate, cessRate, interstate, inclusive: mode === 'INCLUSIVE' });
-      const itemTaxable = L.taxable;
-      const itemCess    = L.cess;
-      const itemCgst = L.cgst, itemSgst = L.sgst, itemIgst = L.igst;
-
-      taxable += itemTaxable;
-      cgst    += itemCgst;
-      sgst    += itemSgst;
-      igst    += itemIgst;
-      cess    += itemCess;
-
-      // By rate
-      if (!byRate[taxRate]) byRate[taxRate] = { taxRate, taxable: 0, cgst: 0, sgst: 0, igst: 0, cess: 0 };
-      byRate[taxRate].taxable += itemTaxable;
-      byRate[taxRate].cgst    += itemCgst;
-      byRate[taxRate].sgst    += itemSgst;
-      byRate[taxRate].igst    += itemIgst;
-      byRate[taxRate].cess    += itemCess;
-
-      // By HSN
-      const hsnKey = `${hsn}|${taxRate}|${uqc}`;
-      if (!byHSN[hsnKey]) {
-        // Use the first product's name as a human-readable HSN description
-        // (no HSN master in the app; the GST portal auto-fills the official one).
-        byHSN[hsnKey] = { hsn, description: String(item.name || item.productName || '').trim(), taxRate, uqc, qty: 0, taxable: 0, cgst: 0, sgst: 0, igst: 0, cess: 0 };
-      }
-      byHSN[hsnKey].qty     += qty;
-      byHSN[hsnKey].taxable += itemTaxable;
-      byHSN[hsnKey].cgst    += itemCgst;
-      byHSN[hsnKey].sgst    += itemSgst;
-      byHSN[hsnKey].igst    += itemIgst;
-      byHSN[hsnKey].cess    += itemCess;
-    });
-    // The bill's saved tax is shown beside unrecorded lines only when the
-    // whole bill is unrecorded; on a mixed bill it cannot be apportioned.
-    if (notRecorded.lines > 0 && taxable === 0) notRecorded.savedTax = directTax;
-  } else if (mode === 'NONE') {
-    taxable = directSubtotal || directTotal;
-    byRate[0] = { taxRate: 0, taxable, cgst: 0, sgst: 0, igst: 0, cess: 0 };
-  } else {
-    // No lines: no rate was saved. Value is shown, never taxed at a guess.
-    notRecorded.value = directSubtotal || directTotal;
-    notRecorded.lines = 1;
-    notRecorded.savedTax = directTax;
-  }
-
-  const invoiceValue = taxable + cgst + sgst + igst + cess + notRecorded.value;
-
-  return {
-    saleId: sale.id,
-    // sales table uses `id` as invoice identifier — no separate invoice_number column
-    invoiceNo: sale.invoice_number || sale.invoiceNo || sale.id || '',
-    date: sale.date,
-    clientName: client?.name || sale.customerInfo?.name || sale.client_name || 'Walk-in',
-    clientGSTIN,
-    clientState,
-    stateCode: getStateCode(clientState),
-    isB2B,
-    isInterstate: interstate,
-    taxable: round2(taxable),
-    cgst: round2(cgst),
-    sgst: round2(sgst),
-    igst: round2(igst),
-    cess: round2(cess),
-    invoiceValue: round2(invoiceValue),
-    notRecorded: notRecorded.lines > 0
-      ? { value: round2(notRecorded.value), lines: notRecorded.lines, savedTax: round2(notRecorded.savedTax) }
-      : null,
-    // A wholly unrated bill that still saved its tax amount: the taxable value
-    // that amount sits on, for GSTR-3B 3.1(a) (owner approved). The bill total
-    // less its saved tax when a total was saved; otherwise the line value, less
-    // the tax when prices include it.
-    savedTaxTaxable: notRecorded.lines > 0 && taxable === 0 && notRecorded.savedTax > 0
-      ? round2(directTotal > 0
-        ? directTotal - notRecorded.savedTax
-        : (mode === 'INCLUSIVE' ? notRecorded.value - notRecorded.savedTax : notRecorded.value))
-      : null,
-    byRate: Object.values(byRate).map((r) => ({
-      ...r,
-      taxable: round2(r.taxable),
-      cgst: round2(r.cgst),
-      sgst: round2(r.sgst),
-      igst: round2(r.igst),
-      cess: round2(r.cess || 0),
-    })),
-    byHSN: Object.values(byHSN).map((h) => ({
-      ...h,
-      taxable: round2(h.taxable),
-      cgst: round2(h.cgst),
-      sgst: round2(h.sgst),
-      igst: round2(h.igst),
-      cess: round2(h.cess || 0),
-    })),
-  };
-};
-
-// ---- Build tax lines from a formal Invoice row ----
-// Invoices created via InvoiceBuilder store CGST/SGST/IGST directly.
-// This is more accurate than deriving from sales items.
-export const buildTaxLinesFromInvoice = (inv, { businessState = '', clients = [] } = {}) => {
-  const client = clients.find((c) => c.id === inv.client_id) || null;
-  const clientGSTIN = client?.gstin || client?.gst_no || '';
-  const clientState  = client?.state || '';
-  const isB2B        = hasValidGSTIN(clientGSTIN);
-  const interstate   = inv.is_interstate ?? isInterstate(businessState, clientState);
-
-  const taxable      = round2(Number(inv.taxable_amount) || 0);
-  const cgst         = round2(Number(inv.cgst_amount) || 0);
-  const sgst         = round2(Number(inv.sgst_amount) || 0);
-  const igst         = round2(Number(inv.igst_amount) || 0);
-  const invoiceValue = round2(Number(inv.grand_total) || (taxable + cgst + sgst + igst));
-
-  // HSN / rate from items. The invoice's CGST/SGST/IGST are SAVED amounts and
-  // are always what is filed; the items only spread them across rates. When
-  // any item has no saved rate the spread is unknown, so the whole invoice
-  // sits under "rate not recorded" in the rate-wise tables (never 18%).
-  const byRate = {};
-  const byHSN  = {};
-  const rawItems = Array.isArray(inv.items) && inv.items.length ? inv.items : [];
-  const allRated = rawItems.length > 0 && rawItems.every((it) => recordedRate(it.taxRate, it.tax_rate) !== null);
-
-  if (allRated) {
-    rawItems.forEach((item) => {
-      const qty       = Number(item.qty ?? item.quantity) || 1;
-      const rate      = Number(item.rate ?? item.sellingPrice ?? item.price) || 0;
-      const discount  = Number(item.discount ?? 0);
-      const taxRate   = recordedRate(item.taxRate, item.tax_rate);
-      const hsn       = String(item.hsn_code || item.hsn || '---');
-      const uqc       = String(item.uqc || item.unit || 'NOS').toUpperCase();
-      const itemTax   = round2((rate * qty - discount) * taxRate / 100);
-      const itemTaxable = round2(rate * qty - discount);
-      const itemCgst  = interstate ? 0 : round2(itemTax / 2);
-      const itemSgst  = interstate ? 0 : round2(itemTax / 2);
-      const itemIgst  = interstate ? itemTax : 0;
-
-      if (!byRate[taxRate]) byRate[taxRate] = { taxRate, taxable: 0, cgst: 0, sgst: 0, igst: 0 };
-      byRate[taxRate].taxable += itemTaxable;
-      byRate[taxRate].cgst    += itemCgst;
-      byRate[taxRate].sgst    += itemSgst;
-      byRate[taxRate].igst    += itemIgst;
-
-      const hsnKey = `${hsn}|${taxRate}|${uqc}`;
-      if (!byHSN[hsnKey]) byHSN[hsnKey] = { hsn, taxRate, uqc, qty: 0, taxable: 0, cgst: 0, sgst: 0, igst: 0 };
-      byHSN[hsnKey].qty     += qty;
-      byHSN[hsnKey].taxable += itemTaxable;
-      byHSN[hsnKey].cgst    += itemCgst;
-      byHSN[hsnKey].sgst    += itemSgst;
-      byHSN[hsnKey].igst    += itemIgst;
-    });
-  } else {
-    const qty = rawItems.reduce((a, it) => a + (Number(it.qty ?? it.quantity) || 1), 0) || 1;
-    byRate[NR] = { taxRate: null, taxable, cgst, sgst, igst };
-    byHSN[`---|${NR}|NOS`] = { hsn: '---', taxRate: null, uqc: 'NOS', qty, taxable, cgst, sgst, igst };
-  }
-
-  return {
-    saleId: inv.sale_id || inv.id,
-    invoiceNo: inv.invoice_number || inv.id,
-    date: inv.invoice_date || (inv.date ? String(inv.date).split('T')[0] : ''),
-    clientName: client?.name || inv.client_name || 'Walk-in',
-    clientGSTIN,
-    clientState,
-    stateCode: getStateCode(clientState),
-    isB2B,
-    isInterstate: interstate,
-    taxable,
-    cgst,
-    sgst,
-    igst,
-    invoiceValue,
-    notRecorded: null,
-    rateNotRecorded: !allRated,
-    byRate: Object.values(byRate).map((r) => ({ ...r, taxable: round2(r.taxable), cgst: round2(r.cgst), sgst: round2(r.sgst), igst: round2(r.igst) })),
-    byHSN:  Object.values(byHSN).map((h) => ({ ...h, taxable: round2(h.taxable), cgst: round2(h.cgst), sgst: round2(h.sgst), igst: round2(h.igst) })),
-  };
-};
-
-// ---- GSTR-1 section builders ----
-
+// ---- GSTR-1, from the server ----
 /**
- * Returns object with sections:
- *   b2b:   B2B invoices (to registered buyers)
- *   b2cl:  Inter-state B2C invoices > ₹2.5L
- *   b2cs:  Intra-state B2C + small inter-state (grouped by state & rate)
- *   hsn:   HSN-wise summary
- *   docs:  Document-issued summary
- *   totals: Grand totals
+ * GSTR-1 is get_gstr1_outward's, never worked out here: one entry per bill,
+ * with the GST that bill charged (formal invoice, else the bill's saved tax,
+ * else its lines), the same rule as GSTR-3B 3.1, so the two tie. The
+ * automatic "INV-<sale>" copies are never read as the bill. This only
+ * reshapes that answer into the B2B / B2CL / B2CS / HSN / docs rows the
+ * screen and the exports read.
+ *
+ * `g` is the function's JSON, or null while it loads or after it failed (the
+ * screen shows the failure; every figure here is then zero).
  */
-export const buildGSTR1 = (sales = [], { businessState = '', clients = [], invoices = [], taxMode = 'EXCLUSIVE' } = {}) => {
-  // Prefer invoice rows (have accurate stored CGST/SGST/IGST) over re-deriving from sales.
-  // Build a Set of sale_ids covered by invoices to avoid double-counting.
-  const invoiceSaleIds = new Set(invoices.map((inv) => inv.sale_id).filter(Boolean));
-
-  const invoiceLines = invoices.map((inv) =>
-    buildTaxLinesFromInvoice(inv, { businessState, clients })
-  );
-
-  // Only process sales that don't have a corresponding invoice
-  const saleLinesOnly = sales
-    .filter((s) => !invoiceSaleIds.has(s.id))
-    .map((s) => buildTaxLinesFromSale(s, { businessState, clients, taxMode }));
-
-  const lines = [...invoiceLines, ...saleLinesOnly];
+export const gstr1FromServer = (g) => {
+  const m2r = (v) => round2(Number(v) || 0);
+  const bills = Array.isArray(g?.bills) ? g.bills : [];
+  const rateOf = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
+  const rowsOf = (b) => (Array.isArray(b.rates) ? b.rates : []).map((r) => ({
+    taxRate: rateOf(r.rate), taxable: m2r(r.taxable), cgst: m2r(r.cgst), sgst: m2r(r.sgst), igst: m2r(r.igst), cess: 0,
+  }));
+  // One bill's single rate, or null when it has several or none recorded.
+  // Never defaulted to 18%: a null shows as "Mixed" / "Not recorded".
+  const oneRate = (rows) => (rows.length === 1 ? rows[0].taxRate : null);
 
   const b2b = [];
   const b2cl = [];
-  const b2csMap = {}; // key: state|rate
-  const hsnMap = {};  // key: hsn|rate|uqc
-  let invoiceCount = 0;
-
-  // One invoice's single rate, or null when it has several or none recorded.
-  // Never defaulted to 18%: a null shows as "Mixed" / "Not recorded".
-  const oneRate = (l) => (l.byRate.length === 1 ? l.byRate[0].taxRate : null);
-
-  lines.forEach((l) => {
-    invoiceCount++;
-
-    if (l.isB2B) {
-      b2b.push({
-        gstin: l.clientGSTIN,
-        invoiceNo: l.invoiceNo,
-        date: l.date,
-        invoiceValue: l.invoiceValue,
-        placeOfSupply: `${l.stateCode} - ${l.clientState}`,
-        reverseCharge: 'N',
-        invoiceType: 'Regular',
-        taxRate: oneRate(l),
-        rates: l.byRate,
-        taxable: l.taxable,
-        cgst: l.cgst,
-        sgst: l.sgst,
-        igst: l.igst,
-      });
-    } else if (l.isInterstate && l.invoiceValue > B2CL_THRESHOLD) {
-      b2cl.push({
-        invoiceNo: l.invoiceNo,
-        date: l.date,
-        invoiceValue: l.invoiceValue,
-        placeOfSupply: `${l.stateCode} - ${l.clientState}`,
-        taxRate: oneRate(l),
-        rates: l.byRate,
-        taxable: l.taxable,
-        igst: l.igst,
-        cess: 0,
-      });
+  const b2csMap = {};
+  bills.forEach((b) => {
+    const rows = rowsOf(b);
+    const label = b.place_of_supply || '';
+    const code = getStateCode(label);
+    const placeOfSupply = label ? `${code} - ${label}` : '';
+    const base = {
+      invoiceNo: b.invoice_no, date: b.date, invoiceValue: m2r(b.value), placeOfSupply,
+      taxRate: oneRate(rows), rates: rows, taxable: m2r(b.taxable),
+    };
+    if (b.b2b) {
+      b2b.push({ gstin: b.gstin, ...base, reverseCharge: 'N', invoiceType: 'Regular',
+        cgst: m2r(b.cgst), sgst: m2r(b.sgst), igst: m2r(b.igst) });
+    } else if (b.inter && m2r(b.value) > B2CL_THRESHOLD) {
+      b2cl.push({ ...base, igst: m2r(b.igst), cess: 0 });
     } else {
-      // B2CS — group by state + rate
-      l.byRate.forEach((r) => {
-        const key = `${l.stateCode || 'INTRA'}|${r.taxRate ?? NR}`;
+      rows.forEach((r) => {
+        const key = `${b.inter ? code || label : 'INTRA'}|${r.taxRate ?? 'NR'}`;
         if (!b2csMap[key]) {
           b2csMap[key] = {
-            type: l.isInterstate ? 'Inter-State' : 'Intra-State',
-            stateCode: l.stateCode,
-            state: l.clientState || 'Within State',
-            taxRate: r.taxRate,
-            taxable: 0, cgst: 0, sgst: 0, igst: 0,
-            invoices: 0,
+            type: b.inter ? 'Inter-State' : 'Intra-State',
+            stateCode: b.inter ? code : '',
+            state: b.inter ? label : 'Within State',
+            placeOfSupply: b.inter ? placeOfSupply : 'Within State',
+            taxRate: r.taxRate, taxable: 0, cgst: 0, sgst: 0, igst: 0, invoices: 0,
           };
         }
-        b2csMap[key].taxable += r.taxable;
-        b2csMap[key].cgst += r.cgst;
-        b2csMap[key].sgst += r.sgst;
-        b2csMap[key].igst += r.igst;
-        b2csMap[key].invoices += 1;
+        const t = b2csMap[key];
+        t.taxable += r.taxable; t.cgst += r.cgst; t.sgst += r.sgst; t.igst += r.igst; t.invoices += 1;
       });
     }
+  });
+  const b2cs = Object.values(b2csMap).map((r) => ({
+    ...r, taxable: round2(r.taxable), cgst: round2(r.cgst), sgst: round2(r.sgst), igst: round2(r.igst),
+  }));
 
-    // HSN summary
-    l.byHSN.forEach((h) => {
-      const key = `${h.hsn}|${h.taxRate}|${h.uqc}`;
-      if (!hsnMap[key]) {
-        hsnMap[key] = {
-          hsn: h.hsn, description: h.description || '', uqc: h.uqc, taxRate: h.taxRate,
-          qty: 0, taxable: 0, cgst: 0, sgst: 0, igst: 0, totalValue: 0,
-        };
-      }
-      hsnMap[key].qty += h.qty;
-      hsnMap[key].taxable += h.taxable;
-      hsnMap[key].cgst += h.cgst;
-      hsnMap[key].sgst += h.sgst;
-      hsnMap[key].igst += h.igst;
-      hsnMap[key].totalValue += h.taxable + h.cgst + h.sgst + h.igst;
-    });
+  const hsn = (Array.isArray(g?.hsn) ? g.hsn : []).map((h) => {
+    const taxable = m2r(h.taxable), cgst = m2r(h.cgst), sgst = m2r(h.sgst), igst = m2r(h.igst);
+    return {
+      hsn: h.hsn, description: h.description || '', uqc: h.uqc || 'NOS', taxRate: rateOf(h.rate),
+      qty: Number(h.qty) || 0, taxable, cgst, sgst, igst, totalValue: round2(taxable + cgst + sgst + igst),
+    };
   });
 
-  const b2cs = Object.values(b2csMap).map((r) => ({
-    ...r,
-    taxable: round2(r.taxable),
-    cgst: round2(r.cgst),
-    sgst: round2(r.sgst),
-    igst: round2(r.igst),
-  }));
-
-  const hsn = Object.values(hsnMap).map((h) => ({
-    ...h,
-    taxable: round2(h.taxable),
-    cgst: round2(h.cgst),
-    sgst: round2(h.sgst),
-    igst: round2(h.igst),
-    totalValue: round2(h.totalValue),
-  }));
-
-  const docs = [
-    {
-      natureOfDoc: 'Invoices for outward supply',
-      from: b2b[0]?.invoiceNo || b2cl[0]?.invoiceNo || '—',
-      to: lines[lines.length - 1]?.invoiceNo || '—',
-      total: invoiceCount,
-      cancelled: 0,
-      net: invoiceCount,
-    },
-  ];
-
-  // Grand totals
+  const t = g?.totals || {};
+  const docs = [{
+    natureOfDoc: 'Invoices for outward supply',
+    from: bills[0]?.invoice_no || '—',
+    to: bills[bills.length - 1]?.invoice_no || '—',
+    total: bills.length, cancelled: 0, net: bills.length,
+  }];
   const totals = {
-    taxable: round2(lines.reduce((a, l) => a + l.taxable, 0)),
-    cgst: round2(lines.reduce((a, l) => a + l.cgst, 0)),
-    sgst: round2(lines.reduce((a, l) => a + l.sgst, 0)),
-    igst: round2(lines.reduce((a, l) => a + l.igst, 0)),
-    cess: round2(lines.reduce((a, l) => a + (l.cess || 0), 0)),
-    invoiceValue: round2(lines.reduce((a, l) => a + l.invoiceValue, 0)),
-    invoiceCount,
+    taxable: m2r(t.taxable), cgst: m2r(t.cgst), sgst: m2r(t.sgst), igst: m2r(t.igst), cess: 0,
+    invoiceValue: m2r(t.value), invoiceCount: Number(t.bills) || bills.length,
   };
 
-  // Bills (or lines) with no saved rate: their value is outside every tax
-  // total above, and is reported here with a count instead.
-  const nrLines = lines.filter((l) => l.notRecorded);
+  // Bills whose GST the books cannot read: counted, outside every table.
+  const unk = g?.gstr3b?.unknown || {};
+  const sets = [unk.rate_not_recorded, unk.no_lines_no_tax, unk.gst_above_bill].filter(Boolean);
   const notRecorded = {
-    bills: nrLines.length,
-    lines: nrLines.reduce((a, l) => a + l.notRecorded.lines, 0),
-    value: round2(nrLines.reduce((a, l) => a + l.notRecorded.value, 0)),
-    savedTax: round2(nrLines.reduce((a, l) => a + l.notRecorded.savedTax, 0)),
-    // Invoices whose saved tax IS filed but cannot be split by rate.
-    invoicesWithoutRate: lines.filter((l) => l.rateNotRecorded).length,
+    bills: sets.reduce((a, s) => a + (Number(s.bills) || 0), 0),
+    value: round2(sets.reduce((a, s) => a + (Number(s.value) || 0), 0)),
+    // Bills whose GST is filed but cannot be split by rate.
+    invoicesWithoutRate: bills.filter((b) => rowsOf(b).some((r) => r.taxRate === null)).length,
   };
+  const rt = g?.returns || {};
+  const returns = {
+    count: Number(rt.count) || 0, value: m2r(rt.value), taxable: m2r(rt.taxable),
+    igst: m2r(rt.igst), cgst: m2r(rt.cgst), sgst: m2r(rt.sgst), tax: m2r(rt.tax),
+  };
+  const note = returns.count > 0
+    ? `${plural(returns.count, 'return')} in this period (${formatINR(returns.value)}, GST ${formatINR(returns.tax)}) ${returns.count === 1 ? 'is' : 'are'} not in the tables above; GSTR-3B 3.1 nets ${returns.count === 1 ? 'it' : 'them'}.`
+    : '';
 
-  return { b2b, b2cl, b2cs, hsn, docs, totals, lines, notRecorded };
+  return { b2b, b2cl, b2cs, hsn, docs, totals, notRecorded, returns, note };
 };
 
 /** "18%", "Mixed" (several rates on one bill) or "Not recorded". */
@@ -743,58 +435,49 @@ export const outwardFromServer = (o) => {
 
 // ---- GSTR-3B builder ----
 /**
- * GSTR-3B is a summary return. The outward side is the server's
- * (outwardFromServer); ITC is the tax saved on purchases (purchaseTax).
+ * The input side of GSTR-3B is get_gstr3b_inward's, never worked out here:
+ * each purchase line's GST as the bill saved it, returns reversed, and a
+ * purchase with no GST saved counted rather than taxed at a guessed rate.
+ * This only reshapes that answer into the section 4 rows.
+ *
+ * `i` is the function's JSON, or null while it loads or after it failed.
  */
-export const buildGSTR3B = (outward = null, purchases = [], _expenses = [], { businessState = '', suppliers = [] } = {}) => {
+export const inwardFromServer = (i) => {
+  const itc = i?.itc || {};
+  const inel = i?.ineligible || {};
+  const nr = i?.not_recorded || {};
+  const rt = i?.returns || {};
+  const noGstin = i?.no_gstin || {};
+  const noBill = i?.no_bill_no || {};
+  const itcByType = { integratedTax: m2(itc.igst), centralTax: m2(itc.cgst), stateTax: m2(itc.sgst), cess: m2(itc.cess) };
+  const ineligibleByType = { integratedTax: m2(inel.igst), centralTax: m2(inel.cgst), stateTax: m2(inel.sgst) };
+  const notRecorded = { bills: Number(nr.bills) || 0, value: m2(nr.value) };
+  const parts = [];
+  const retTax = m2((Number(rt.igst) || 0) + (Number(rt.cgst) || 0) + (Number(rt.sgst) || 0));
+  if (Number(rt.netted) > 0) parts.push(`${plural(Number(rt.netted), 'purchase return')} in this period take ${formatINR(retTax)} off the ITC above.`);
+  if (Number(rt.not_netted) > 0) parts.push(`${plural(Number(rt.not_netted), 'purchase return')} (${formatINR(m2(rt.not_netted_value))}) returned bills with no GST saved, so nothing is taken off for them.`);
+  if (Number(noGstin.bills) > 0) parts.push(`${plural(Number(noGstin.bills), 'purchase')} with GST saved but no valid supplier GSTIN: ${formatINR(m2(noGstin.tax))}, not claimed.`);
+  if (Number(noBill.bills) > 0) parts.push(`${plural(Number(noBill.bills), 'purchase')} claimed with no supplier bill number (${formatINR(m2(noBill.tax))}): GSTR-2B cannot match them.`);
+  return {
+    itcByType,
+    ineligibleByType,
+    ineligibleITC: m2(ineligibleByType.integratedTax + ineligibleByType.centralTax + ineligibleByType.stateTax),
+    notRecorded,
+    note: parts.join(' '),
+  };
+};
+
+/**
+ * GSTR-3B is a summary return. The outward side is get_gstr3b_outward's
+ * (outwardFromServer); ITC is get_gstr3b_inward's (inwardFromServer). The
+ * phone reads the same two functions.
+ */
+export const buildGSTR3B = (outward = null, inward = null) => {
   const out = outwardFromServer(outward);
   const taxableSupplies = out.taxableSupplies;
-
-  // 4. Eligible ITC — from purchases.
-  // ITC can ONLY be claimed on a tax invoice from a GST-REGISTERED supplier
-  // (Sec 16). Purchases from unregistered suppliers carry no claimable input
-  // tax — counting them silently over-claimed ITC and understated GST payable.
-  // Build the set of registered supplier ids; skip everyone else. The tax on
-  // those skipped purchases is surfaced as ineligible ITC for transparency.
-  // A bill with no saved tax claims nothing and is counted as not recorded.
-  const registeredSupplierIds = new Set(
-    (suppliers || [])
-      .filter((s) => hasValidGSTIN(s.gstin || s.gst_no))
-      .map((s) => s.id)
-  );
-  const itcByType = { centralTax: 0, stateTax: 0, integratedTax: 0, cess: 0 };
-  const ineligibleByType = { centralTax: 0, stateTax: 0, integratedTax: 0 };
-  let ineligibleITC = 0;
-  const itcNotRecorded = { bills: 0, value: 0 };
-  purchases.forEach((p) => {
-    const supplierState = p.supplier_state || '';
-    const isInter  = supplierState ? isInterstate(businessState, supplierState) : false;
-    const t = purchaseTax(p, { interstate: isInter });
-    if (!t.recorded) {
-      itcNotRecorded.bills += 1;
-      itcNotRecorded.value += t.gross;
-      return;
-    }
-    const supplierRegistered =
-      registeredSupplierIds.has(p.supplier_id) || hasValidGSTIN(p.supplier_gstin);
-    // The server's saved verdict wins when there is one (a composition shop's
-    // registered supplier is still no credit); old lines fall back to GSTIN.
-    if (!supplierRegistered || t.itcEligible === false) {
-      ineligibleITC += t.tax; // real cost, but not creditable
-      ineligibleByType.integratedTax += t.igst;
-      ineligibleByType.centralTax += t.cgst;
-      ineligibleByType.stateTax += t.sgst;
-      return;
-    }
-    itcByType.integratedTax += t.igst;
-    itcByType.centralTax    += t.cgst;
-    itcByType.stateTax      += t.sgst;
-  });
-  itcNotRecorded.value = round2(itcNotRecorded.value);
-
-  // Round
-  Object.keys(itcByType).forEach((k) => { itcByType[k] = round2(itcByType[k]); });
-  ineligibleITC = round2(ineligibleITC);
+  const inw = inwardFromServer(inward);
+  const { itcByType, ineligibleByType, ineligibleITC } = inw;
+  const itcNotRecorded = inw.notRecorded;
 
   // 6.1 — Tax payable
   const taxPayable = {
@@ -850,6 +533,7 @@ export const buildGSTR3B = (outward = null, purchases = [], _expenses = [], { bu
     // Counted, never taxed at a guess.
     notRecorded: { sales: out.notRecorded, purchases: itcNotRecorded },
     outwardNote: out.note,
+    inwardNote: inw.note,
   };
 };
 

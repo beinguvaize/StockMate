@@ -1,5 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/features/reports/data/gstr1_outward.dart';
+import 'package:mobile_app/features/reports/data/gstr3b_inward.dart';
 import 'package:mobile_app/features/reports/data/gstr3b_outward.dart';
 
 class ReportsDataService {
@@ -45,6 +47,30 @@ class ReportsDataService {
     final data = await supabase.rpc('get_gstr3b_outward',
         params: {'p_tenant_id': tenantId, 'p_from': from, 'p_to': to});
     return Gstr3bOutward.fromJson(data);
+  }
+
+  /// GSTR-3B section 4 from the server (get_gstr3b_inward): the GST each
+  /// purchase bill saved, the same figures the web shows.
+  Future<Gstr3bInward> fetchGstr3bInward({
+    required String tenantId,
+    required String from,
+    required String to,
+  }) async {
+    final data = await supabase.rpc('get_gstr3b_inward',
+        params: {'p_tenant_id': tenantId, 'p_from': from, 'p_to': to});
+    return Gstr3bInward.fromJson(data);
+  }
+
+  /// GSTR-1 per bill from the server (get_gstr1_outward), the same figures
+  /// the web shows and the same rule as GSTR-3B 3.1.
+  Future<Gstr1Outward> fetchGstr1Outward({
+    required String tenantId,
+    required String from,
+    required String to,
+  }) async {
+    final data = await supabase.rpc('get_gstr1_outward',
+        params: {'p_tenant_id': tenantId, 'p_from': from, 'p_to': to});
+    return Gstr1Outward.fromJson(data);
   }
 
   Future<List<Map<String, dynamic>>> fetchClients({
