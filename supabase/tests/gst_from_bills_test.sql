@@ -149,10 +149,11 @@ BEGIN
   pass := array_append(pass, 'inward: saved amounts as saved, old rate-only line on its rate, no-GSTIN line no credit'::text);
   PERFORM pg_temp.eq('A purchases', j->'purchases', '{"bills":4,"lines":5,"value":9400}');
   PERFORM pg_temp.eq('A recorded', j->'recorded', '{"bills":4,"lines":4,"value":4400,"taxable":4000,"igst":120,"cgst":140,"sgst":140,"tax":400}');
-  PERFORM pg_temp.eq('A not recorded', j->'not_recorded', '{"bills":1,"lines":1,"value":5000}');
+  -- 20270164 adds bill_keys / suppliers lists (own test); the counts stay exact.
+  PERFORM pg_temp.eq('A not recorded', (j->'not_recorded') - 'bill_keys', '{"bills":1,"lines":1,"value":5000}');
   PERFORM pg_temp.eq('A from rate', j->'from_rate', '{"lines":1,"tax":50}');
-  PERFORM pg_temp.eq('A no gstin', j->'no_gstin', '{"bills":1,"lines":1,"tax":50}');
-  PERFORM pg_temp.eq('A no bill no', j->'no_bill_no', '{"bills":1,"lines":1,"tax":120}');
+  PERFORM pg_temp.eq('A no gstin', (j->'no_gstin') - 'suppliers', '{"bills":1,"lines":1,"tax":50}');
+  PERFORM pg_temp.eq('A no bill no', (j->'no_bill_no') - 'bill_keys', '{"bills":1,"lines":1,"tax":120}');
   pass := array_append(pass, 'inward: nothing saved is counted with its value and carries no tax (never 18%); deleted and October lines out'::text);
   PERFORM pg_temp.eq('A returns', j->'returns', '{"count":3,"value":1826,"netted":2,"igst":0,"cgst":63,"sgst":63,"not_netted":1,"not_netted_value":1000}');
   pass := array_append(pass, 'inward: returns reverse their line pro rata, an earlier month''s line too; nothing-saved return counted, not netted'::text);
