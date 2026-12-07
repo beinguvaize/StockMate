@@ -9,7 +9,8 @@ import { useTenant } from '../context/TenantContext';
 import { normalizeHsn } from '../lib/hsn';
 import { isTransportFailure } from '../lib/writeOutcome';
 import { maskGstin, plainLabel, rowErrors, rowOutcome, summarize, needsLook, isLocked, isMissingRpc, rpcRowStatuses, recheckStatuses } from '../lib/bulkRows';
-import { cn } from '../lib/utils';
+import { cn, randomChars } from '../lib/utils';
+import { caseName } from '../lib/shopTextStyle';
 
 // Bulk Add — in-app spreadsheet (myBillBook-style). Type directly or paste
 // straight from Excel / Google Sheets (TSV clipboard): no file needed.
@@ -23,11 +24,11 @@ const ENTITIES = {
   clients: {
     title: 'Bulk add clients',
     cols: [
-      { key: 'name', label: 'Client name*', w: 200, required: true },
+      { key: 'name', label: 'Client name*', w: 200, required: true, cased: true },
       { key: 'phone', label: 'Mobile number', w: 130 },
       { key: 'email', label: 'Email', w: 170 },
       { key: 'gstin', label: 'GSTIN', w: 160, validate: gstinCheck, mask: true },
-      { key: 'address', label: 'Address', w: 220 },
+      { key: 'address', label: 'Address', w: 220, cased: true },
       { key: 'state', label: 'State', w: 120 },
       { key: 'client_type', label: 'Type (B2B/B2C)', w: 110 },
       { key: 'credit_days', label: 'Credit days', w: 90, num: true },
@@ -36,19 +37,19 @@ const ENTITIES = {
   suppliers: {
     title: 'Bulk add suppliers',
     cols: [
-      { key: 'name', label: 'Supplier name*', w: 200, required: true },
-      { key: 'contact_person', label: 'Contact person', w: 150 },
+      { key: 'name', label: 'Supplier name*', w: 200, required: true, cased: true },
+      { key: 'contact_person', label: 'Contact person', w: 150, cased: true },
       { key: 'phone', label: 'Mobile number', w: 130 },
       { key: 'email', label: 'Email', w: 170 },
       { key: 'gstin', label: 'GSTIN', w: 160, validate: gstinCheck, mask: true },
-      { key: 'address', label: 'Address', w: 220 },
+      { key: 'address', label: 'Address', w: 220, cased: true },
     ],
   },
   products: {
     title: 'Bulk add products',
     cols: [
-      { key: 'name', label: 'Product name*', w: 220, required: true },
-      { key: 'category', label: 'Category', w: 120 },
+      { key: 'name', label: 'Product name*', w: 220, required: true, cased: true },
+      { key: 'category', label: 'Category', w: 120, cased: true },
       { key: 'sellingPrice', label: 'Selling price*', w: 110, num: true, required: true, validate: v => Number(v) > 0 || 'Selling price must be more than 0' },
       { key: 'costPrice', label: 'Cost price*', w: 100, num: true, required: true, validate: v => Number(v) > 0 || 'Cost price must be more than 0' },
       { key: 'stock', label: 'Opening stock', w: 105, num: true },
@@ -61,7 +62,9 @@ const ENTITIES = {
 };
 
 const EMPTY_ROWS = 20;
-const genId = (p) => `${p}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+// BULK-… is the server's idempotency key for a whole import: a repeat is
+// treated as the same import, so it must not repeat by chance.
+const genId = (p) => `${p}-${Date.now()}-${randomChars(10).toLowerCase()}`;
 const ID_PREFIX = { clients: 'CLI', suppliers: 'SUP', products: 'PROD' };
 // Every grid row carries its own id from the moment it exists, and keeps it
 // through every save attempt. A retry therefore names the same rows it named
@@ -135,7 +138,9 @@ const BulkAdd = () => {
         next[target] = { ...next[target] };
         cells.forEach((val, dc) => {
           const col = cfg.cols[cIdx + dc];
-          if (col) next[target][col.key] = val.trim();
+          // `cased` columns take the shop's Text style as they land, so the
+          // grid shows exactly what will be saved.
+          if (col) next[target][col.key] = col.cased ? caseName(val.trim()) : val.trim();
         });
       });
       return next;
@@ -178,29 +183,29 @@ const BulkAdd = () => {
     const payloads = validRows.map(({ row, i }) => {
       if (type === 'clients') return {
         id: row._id, tenant_id: currentTenantId,
-        name: row.name.trim(),
+        name: caseName(row.name.trim()),
         phone: row.phone?.trim() || null,
         email: row.email?.trim() || null,
         gstin: row.gstin?.trim() || null,
-        address: row.address?.trim() || null,
+        address: caseName(row.address?.trim()) || null,
         state: row.state?.trim() || null,
         client_type: ['B2B', 'B2C'].includes(String(row.client_type).toUpperCase()) ? String(row.client_type).toUpperCase() : 'B2C',
         credit_days: Number(row.credit_days) || 0,
       };
       if (type === 'suppliers') return {
         id: row._id, tenant_id: currentTenantId,
-        name: row.name.trim(),
-        contact_person: row.contact_person?.trim() || null,
+        name: caseName(row.name.trim()),
+        contact_person: caseName(row.contact_person?.trim()) || null,
         phone: row.phone?.trim() || null,
         email: row.email?.trim() || null,
         gstin: row.gstin?.trim() || null,
-        address: row.address?.trim() || null,
+        address: caseName(row.address?.trim()) || null,
         created_at: new Date().toISOString(),
       };
       return {
         id: row._id, tenant_id: currentTenantId,
-        name: row.name.trim(),
-        category: row.category?.trim() || 'Other',
+        name: caseName(row.name.trim()),
+        category: caseName(row.category?.trim()) || 'Other',
         sellingPrice: Number(row.sellingPrice) || 0,
         costPrice: Number(row.costPrice) || 0,
         stock: Number(row.stock) || 0,
@@ -538,7 +543,10 @@ const BulkAdd = () => {
                             aria-label={`${plainLabel(c.label)}, row ${r + 1}`}
                             aria-invalid={!!errs[c.key]}
                             onFocus={() => setFocused(id)}
-                            onBlur={() => setFocused(f => (f === id ? null : f))}
+                            onBlur={() => {
+                              setFocused(f => (f === id ? null : f));
+                              if (c.cased && !locked) { const v = caseName(raw); if (v !== raw) setCell(r, c.key, v); }
+                            }}
                             onChange={e => setCell(r, c.key, e.target.value)}
                             onPaste={e => handlePaste(e, r, ci)}
                           />

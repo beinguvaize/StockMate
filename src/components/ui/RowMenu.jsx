@@ -5,7 +5,7 @@ import { cn } from '../../lib/utils';
 /**
  * A row's "···" menu (web redesign). Drawn in a portal at a fixed position
  * under its button, so a table's scroll box cannot clip it. Escape, a click
- * elsewhere, a scroll or a resize closes it.
+ * elsewhere, a resize, or a scroll that moves its button closes it.
  *
  *   <RowMenu label="Actions for INV-0142">
  *     {(close) => <MenuItem icon={Printer} onClick={() => { close(); print(); }}>Print</MenuItem>}
@@ -28,12 +28,15 @@ export function RowMenu({ label, children, width = 236, trigger }) {
     const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); btnRef.current?.focus(); } };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey, true);
-    window.addEventListener('scroll', close, true);
+    // Only a scroll that moves the button (the page, or a box the button sits
+    // in) leaves the fixed menu behind; a scroll anywhere else keeps it open.
+    const onScroll = (e) => { if (scrollDetaches(e.target, btnRef.current)) close(); };
+    window.addEventListener('scroll', onScroll, true);
     window.addEventListener('resize', close);
     return () => {
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey, true);
-      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('resize', close);
     };
   }, [pos, close]);
@@ -60,6 +63,16 @@ export function RowMenu({ label, children, width = 236, trigger }) {
       )}
     </>
   );
+}
+
+/**
+ * Does a scroll of `target` move `button` (and so leave a fixed menu behind)?
+ * True for the page itself and for any box that contains the button; false
+ * for an unrelated scroll box, or the menu's own list.
+ */
+export function scrollDetaches(target, button) {
+  if (!button || !target || typeof target.contains !== 'function') return true;
+  return target.contains(button);
 }
 
 /** One menu line: icon, words, an optional hint on the right. `primary` is the amber one. */

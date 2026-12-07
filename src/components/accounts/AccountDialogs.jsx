@@ -9,6 +9,7 @@ import {
   ACCOUNT_TYPES, inr, emiPreview, defaultPayFrom, settleBanks, canTransfer, canSaveEntry,
 } from '../../lib/accountsView';
 import { Chips, Field, fieldCls } from './parts';
+import { nameBlur } from '../../lib/shopTextStyle';
 
 /**
  * The Cash and Bank dialogs (approved mockups accounts-04 to 10).
@@ -53,14 +54,14 @@ export function AddAccountDialog({ open, accounts = [], onClose, onSave, onRerea
   return (
     <Dialog open={open} onClose={busy ? () => {} : onClose} title="Add account" width={440}>
       <Field label={isLoan ? 'Loan name' : 'Account name'} htmlFor="acc-name">
-        <input id="acc-name" className={fieldCls} value={f.name} onChange={set('name')} placeholder={isLoan ? 'e.g. Shop loan' : 'e.g. Current account'} />
+        <input id="acc-name" onBlur={nameBlur} className={fieldCls} value={f.name} onChange={set('name')} placeholder={isLoan ? 'e.g. Shop loan' : 'e.g. Current account'} />
       </Field>
       <Field label="Type">
         <Chips ariaLabel="Account type" items={ACCOUNT_TYPES.map((t) => [t.id, t.label])} value={f.type} onChange={(type) => setF({ ...f, type })} />
       </Field>
       {f.type === 'BANK' && (
         <div className="mt-3.5 grid grid-cols-2 gap-3">
-          <Field label="Bank" htmlFor="acc-bank" className="mt-0"><input id="acc-bank" className={fieldCls} value={f.bank_name} onChange={set('bank_name')} /></Field>
+          <Field label="Bank" htmlFor="acc-bank" className="mt-0"><input id="acc-bank" onBlur={nameBlur} className={fieldCls} value={f.bank_name} onChange={set('bank_name')} /></Field>
           <Field label="A/c no." htmlFor="acc-no" className="mt-0"><input id="acc-no" className={fieldCls} value={f.account_no} onChange={set('account_no')} /></Field>
         </div>
       )}
@@ -80,7 +81,7 @@ export function AddAccountDialog({ open, accounts = [], onClose, onSave, onRerea
       {isLoan ? (
         <>
           <div className="mt-3.5 grid grid-cols-2 gap-3">
-            <Field label="Lender" htmlFor="acc-lender" className="mt-0"><input id="acc-lender" className={fieldCls} value={f.lender} onChange={set('lender')} placeholder="Bank name" /></Field>
+            <Field label="Lender" htmlFor="acc-lender" className="mt-0"><input onBlur={nameBlur} id="acc-lender" className={fieldCls} value={f.lender} onChange={set('lender')} placeholder="Bank name" /></Field>
             <Field label="Principal (₹)" htmlFor="acc-principal" className="mt-0"><input id="acc-principal" type="number" className={fieldCls} value={f.loan_principal} onChange={set('loan_principal')} placeholder="500000" /></Field>
             <Field label="Interest % p.a." htmlFor="acc-rate" className="mt-0"><input id="acc-rate" type="number" className={fieldCls} value={f.loan_rate} onChange={set('loan_rate')} placeholder="12" /></Field>
             <Field label="Tenure (months)" htmlFor="acc-tenure" className="mt-0"><input id="acc-tenure" type="number" className={fieldCls} value={f.loan_tenure_months} onChange={set('loan_tenure_months')} placeholder="36" /></Field>
@@ -121,11 +122,11 @@ export function EditAccountDialog({ account, accounts = [], onClose, onSave, onD
   return (
     <Dialog open={!!account} onClose={busy ? () => {} : onClose} title={`Edit · ${account.type}`} width={440}>
       <Field label="Account name" htmlFor="edit-name">
-        <input id="edit-name" className={fieldCls} value={f.name} onChange={set('name')} placeholder="e.g. Current account" />
+        <input id="edit-name" onBlur={nameBlur} className={fieldCls} value={f.name} onChange={set('name')} placeholder="e.g. Current account" />
       </Field>
       {isBank && (
         <div className="mt-3.5 grid grid-cols-2 gap-3">
-          <Field label="Bank" htmlFor="edit-bank" className="mt-0"><input id="edit-bank" className={fieldCls} value={f.bank_name} onChange={set('bank_name')} /></Field>
+          <Field label="Bank" htmlFor="edit-bank" className="mt-0"><input id="edit-bank" onBlur={nameBlur} className={fieldCls} value={f.bank_name} onChange={set('bank_name')} /></Field>
           <Field label="A/c no." htmlFor="edit-no" className="mt-0"><input id="edit-no" className={fieldCls} value={f.account_no} onChange={set('account_no')} /></Field>
         </div>
       )}

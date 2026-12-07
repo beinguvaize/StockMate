@@ -1,0 +1,250 @@
+{
+  "id": "del-client-05-older-backup-with-deleted-owing-client-restores",
+  "rule": "trg_clients_delete_needs_settled",
+  "rule_md5": null,
+  "rule_source": "supabase/migrations/20270135_client_delete_needs_settled_account.sql",
+  "runs_on": "migrated",
+  "description": "A backup holding a client deleted while owing (before this rule) restores, and its Undo works: the guard stands aside under is_restoring().",
+  "verified_against_sql": true,
+  "environment": {
+    "current_tenant_id": "11111111-1111-4111-8111-111111111111",
+    "is_global_admin": false,
+    "now": "2026-12-05T10:00:00+05:30"
+  },
+  "given": {
+    "users": [
+      {
+        "id": "22222222-2222-4222-8222-222222222222",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "roles": [
+          "OWNER"
+        ]
+      },
+      {
+        "id": "99999999-9999-4999-8999-999999999999",
+        "tenant_id": "88888888-8888-4888-8888-888888888888",
+        "roles": [
+          "OWNER"
+        ]
+      },
+      {
+        "id": "44444444-4444-4444-8444-444444444444",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "roles": [
+          "SALES"
+        ]
+      },
+      {
+        "id": "66666666-6666-4666-8666-666666666666",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "roles": [],
+        "status": "ACTIVE",
+        "permissions": {
+          "sales": {
+            "view": true,
+            "edit": false
+          }
+        }
+      },
+      {
+        "id": "77777777-7777-4777-8777-777777777777",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "roles": [],
+        "status": "INACTIVE",
+        "permissions": {
+          "sales": {
+            "view": true,
+            "edit": true
+          }
+        }
+      },
+      {
+        "id": "12121212-1212-4212-8212-121212121212",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "roles": [
+          "INVENTORY"
+        ]
+      }
+    ],
+    "business_profile": [
+      {
+        "id": "BP-1",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "block_negative_stock": false,
+        "tax_mode": "EXCLUSIVE"
+      }
+    ],
+    "inventory_locations": [
+      {
+        "id": "33333333-3333-4333-8333-333333333333",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Main Warehouse",
+        "type": "WAREHOUSE",
+        "created_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "ACC-CASH",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Cash",
+        "type": "CASH",
+        "opening_balance": 0,
+        "is_default": true,
+        "created_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "clients": [
+      {
+        "id": "C-1",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Client One",
+        "credit_limit": 0,
+        "outstanding_balance": 0
+      },
+      {
+        "id": "C-2",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Old Client",
+        "deleted_at": "2026-10-01T00:00:00Z"
+      }
+    ],
+    "gl_accounts": [
+      {
+        "id": "55555555-0000-4000-8000-000000001000",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "1000",
+        "name": "Cash",
+        "type": "ASSET",
+        "category": "ASSET",
+        "normal_balance": "DEBIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000001100",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "1100",
+        "name": "Receivables",
+        "type": "ASSET",
+        "category": "ASSET",
+        "normal_balance": "DEBIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000001200",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "1200",
+        "name": "Inventory",
+        "type": "ASSET",
+        "category": "ASSET",
+        "normal_balance": "DEBIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000002000",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "2000",
+        "name": "Payables",
+        "type": "LIABILITY",
+        "category": "LIABILITY",
+        "normal_balance": "CREDIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000002200",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "2200",
+        "name": "GST payable",
+        "type": "LIABILITY",
+        "category": "LIABILITY",
+        "normal_balance": "CREDIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000001300",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "1300",
+        "name": "GST input",
+        "type": "ASSET",
+        "category": "ASSET",
+        "normal_balance": "DEBIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000004000",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "4000",
+        "name": "Sales",
+        "type": "INCOME",
+        "category": "INCOME",
+        "normal_balance": "CREDIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000005000",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "5000",
+        "name": "Cost of goods sold",
+        "type": "EXPENSE",
+        "category": "EXPENSE",
+        "normal_balance": "DEBIT"
+      }
+    ],
+    "sales": [
+      {
+        "id": "S-1",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "shopId": "C-1",
+        "totalAmount": 160,
+        "paidAmount": 0,
+        "paymentStatus": "UNPAID",
+        "paymentMethod": "CREDIT",
+        "date": "2026-11-01",
+        "created_at": "2026-11-01T10:00:00Z",
+        "items": []
+      }
+    ]
+  },
+  "when": [
+    {
+      "function": "harness.stage_backup",
+      "args": {
+        "p_tenant": "11111111-1111-4111-8111-111111111111"
+      }
+    },
+    {
+      "function": "harness.apply_restore",
+      "args": {
+        "p_tenant": "11111111-1111-4111-8111-111111111111"
+      }
+    },
+    {
+      "function": "harness.undo_restore",
+      "args": {
+        "p_tenant": "11111111-1111-4111-8111-111111111111"
+      }
+    }
+  ],
+  "then": {
+    "error": null,
+    "returns": [
+      null,
+      null,
+      null
+    ],
+    "rows": {
+      "clients": [
+        {
+          "match": {
+            "id": "C-2"
+          },
+          "expect": {
+            "deleted": true
+          }
+        },
+        {
+          "match": {
+            "id": "C-1"
+          },
+          "expect": {
+            "deleted": false
+          }
+        }
+      ]
+    }
+  },
+  "derivation": "Trigger function returns NEW when is_restoring(); no new column, so no strip needed."
+}

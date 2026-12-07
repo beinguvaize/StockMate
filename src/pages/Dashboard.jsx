@@ -6,16 +6,24 @@ import BannerCarousel from '../components/BannerCarousel';
 import ExpiryAlertCard from '../components/ExpiryAlertCard';
 import DashboardBackupNotice from '../components/backup/FreshBackupNotice';
 import { useTenant } from '../context/TenantContext';
-import { supabase } from '../lib/supabase';
+import { supabase, invalidateRequestShare } from '../lib/supabase';
 import { isElectron } from '../lib/offline/hookAdapter';
+import { isDesktopShell } from '../lib/offline/mode';
+import { useOffline } from '../context/OfflineContext';
 import { useInventory } from '../hooks/useInventory';
 import { useSales } from '../hooks/useSales';
 import { usePurchases } from '../hooks/usePurchases';
 import { useFinance } from '../hooks/useFinance';
 import { usePeople } from '../hooks/usePeople';
+import { SavedTag } from '../components/UpdatingState';
 import { useStaffDues } from '../hooks/useStaffDues';
 import { useOperations } from '../hooks/useOperations';
 import { useAccounts } from '../hooks/useAccounts';
+import { useOnline, useOnReconnect, useRefill } from '../hooks/useNeedsInternet';
+import { NeedsInternetChip, NeedsInternetSub } from '../components/ui/NeedsInternet';
+import { WORDS, readState, unavailable } from '../lib/needsInternet';
+import { useWindowRows, useRecentRows, useDashboardBalances, useAfterFirstFigures } from '../hooks/useDashboardReads';
+import { periodFetchWindows, expenseFetchWindows } from '../lib/dashboardWindow';
 import { RefreshCw, Check, Circle, X } from 'lucide-react';
 import { useNavigate} from 'react-router-dom';
 import usePlayOnce from '../components/motion/usePlayOnce';
@@ -32,6 +40,9 @@ import usePLRanged from '../components/reports/usePLRanged';
 import { useTopSellingItems } from '../hooks/useTopSellingItems';
 import { supplierOwedSummary } from '../lib/supplierOwed';
 import { needsRestock, reorderLevel } from '../lib/stockLevels';
+import { isCountableSale } from '../components/reports/reportUtils';
+import { activeRoutesOf } from '../lib/vehiclesView';
+import { weekBars, monthLines, cashVsCredit, moneyInOut, notCountedReason } from '../lib/dashboardCharts';
 import {
   periodRange, sumInRange, inRange, deltaPct, deltaTone, formatDelta,
   spanLabel, setupSteps, isNewShop,
@@ -40,7 +51,7 @@ import {
   minutesOfDay, periodComparison, sumInPeriodComparison, periodComparisonWords,
 } from '../lib/salesComparison';
 import { DashboardQuickActions } from '../components/AppLayout';
-import { todayISOInAppTZ, formatShortDateTime, parseLocalDate, getAppTimezone } from '../lib/utils';
+import { todayISOInAppTZ, formatShortDateTime, getAppTimezone } from '../lib/utils';
 import { realtimeEnabled } from '../lib/realtime';
 import {
  ResponsiveContainer,
@@ -139,8 +150,8 @@ const ChartNote = ({ children }) => (
 );
 
 // List row inside a dashboard card: text on the left, figure / actions on the right.
-const ListRow = ({ left, right, onClick }) => {
-  const cls = 'flex items-center justify-between gap-3 py-[9px] border-t border-sep first:border-t-0 min-w-0';
+const ListRow = ({ left, right, onClick, className }) => {
+  const cls = `flex items-center justify-between gap-3 py-[9px] border-t border-sep first:border-t-0 min-w-0${className ? ` ${className} rounded-md -mx-1.5 px-1.5` : ''}`;
   const body = (<><div className="min-w-0">{left}</div><div className="flex items-center gap-2 shrink-0">{right}</div></>);
   if (!onClick) return <div className={cls}>{body}</div>;
   return (
@@ -161,8 +172,8 @@ const SeeAll = ({ onClick, children }) => (
   <button type="button" onClick={onClick} className="font-tight text-[13px] font-semibold text-amber-text hover:underline underline-offset-4">{children}</button>
 );
 // One line of the Operations card; `meter` draws the thin bar under the label.
-const OpsRow = ({ label, sub, value, meter, onClick }) => (
-  <ListRow onClick={onClick}
+const OpsRow = ({ label, sub, value, meter, onClick, className }) => (
+  <ListRow onClick={onClick} className={className}
     left={<>
       <span className="block text-ink-2">{label}</span>
       {sub && <small className="block text-[12px] text-mute">{sub}</small>}
@@ -186,13 +197,17 @@ const EmptyNote = ({ title, children, action, onAction, className = 'min-h-[150p
 );
 // A part of the page whose read failed: says so, with a way to try again.
 // Never a zero, which would read as "nothing happened".
-const LoadFailed = ({ what, onRetry, className = 'min-h-[150px]' }) => (
+const LoadFailed = ({ what, onRetry, reason, className = 'min-h-[150px]' }) => (
   <div role="alert" className={`mt-2.5 grid place-items-center content-center gap-1.5 rounded-xl bg-bad-soft/60 p-2.5 text-center text-[13px] text-bad-text ${className}`}>
     <b className="font-tight text-[14px] font-semibold">{what} could not be loaded</b>
+    {reason && <span className="text-[12px]">{reason}</span>}
     {onRetry && <button type="button" onClick={onRetry} className="font-tight text-[13px] font-semibold underline underline-offset-4">Try again</button>}
   </div>
 );
-const FailedSub = () => <span className="text-bad-text">Could not load</span>;
+// `reason`: the server's own words, when a server figure failed.
+const FailedSub = ({ reason }) => (
+  <span className="text-bad-text" title={reason || undefined}>Could not load{reason ? `: ${reason}` : ''}</span>
+);
 
 // Section heading over a row of figures: "FOR THE PERIOD  Today, compared with yesterday".
 const FigHead = ({ title, meta }) => (
@@ -247,6 +262,22 @@ const SetupGuide = ({ setup, onStep, onHide }) => (
   </section>
 );
 
+// The Day Book is not read here any more: the cash tile used to fall back to
+// its closing balance (or ₹0) when the accounts could not be read, which put
+// a figure on screen that was not the cash balance. It says "Needs internet"
+// or "Did not load" instead.
+const FINANCE_LISTS = ['expenses'];
+// The web Dashboard's narrow reads (hooks/useDashboardReads): only the columns
+// the sums, the category chart and the recent list read.
+// `note` is the column that holds what an expense was for. There is no
+// `description` column: asking for one made every expenses read here fail.
+const EXPENSE_COLS = 'id, date, created_at, amount, category, note';
+const PURCHASE_COLS = 'id, date, created_at, total_amount';
+const EXPENSE_READ = { columns: EXPENSE_COLS, numeric: ['amount'] };
+const PURCHASE_READ = { columns: PURCHASE_COLS, numeric: ['total_amount'] };
+const RECENT_EXPENSE_READ = { ...EXPENSE_READ, limit: 10 };
+const PEOPLE_READ = { suppliers: false };
+
 const Dashboard = () => {
   // Entrance motion: blocks rise once per page open (CSS, .m-rise); charts
   // draw / grow once while this is true, then redraw in place on refresh.
@@ -254,18 +285,30 @@ const Dashboard = () => {
   const { currentTenantId, businessProfile } = useTenant();
   const { products, inventoryBalances, refetch: refetchInventory, loading: invLoading, error: invError } = useInventory(currentTenantId);
   const { sales, refetch: refetchSales, loading: salesLoading, error: salesError } = useSales(currentTenantId, { lean: true });
-  // Returns and supplier payments are read for "You owe": it is the supplier
-  // ledger's closing balance (lib/supplierOwed), which needs both.
-  const { purchases, purchaseReturns, supplierPayments, suppliers, refetch: refetchPurchases, loading: purLoading, error: purError } = usePurchases(currentTenantId);
-  const { expenses, dayBook, refetch: refetchFinance, loading: finLoading, error: finError } = useFinance(currentTenantId);
-  const { clients, employees, users, refetch: refetchPeople, loading: peopleLoading, error: peopleError } = usePeople(currentTenantId);
+
+  // Web and desktop read the money figures differently. The desktop app keeps
+  // the whole-table hooks: they read through its offline cache, so the
+  // Dashboard still has figures with no connection. The web reads only what
+  // the page shows: the period's rows (useWindowRows) and the two balances
+  // from the server (useDashboardBalances). A hook given a null tenant reads
+  // nothing, which is how each side switches the other's reads off.
+  const desk = isElectron();
+  const deskTenant = desk ? currentTenantId : null;
+  const webTenant = desk ? null : currentTenantId;
+
+  // Desktop: returns and supplier payments are read for "You owe": it is the
+  // supplier ledger's closing balance (lib/supplierOwed), which needs both.
+  const { purchases: deskPurchases, purchaseReturns, supplierPayments, suppliers, refetch: refetchDeskPurchases, loading: deskPurLoading, error: deskPurError } = usePurchases(deskTenant);
+  // Desktop: only the two lists this page reads.
+  const { expenses: deskExpenses, refetch: refetchDeskFinance, loading: deskFinLoading, error: deskFinError } = useFinance(deskTenant, { only: FINANCE_LISTS });
+  const { accounts, balances: accountBalances, error: accountsError, ledgerError, ledgerLoading, refetch: refetchAccounts } = useAccounts(deskTenant);
+
+  // Suppliers are not read here: You owe comes from the server (web) or from
+  // usePurchases' own suppliers (desktop).
+  const { clients, employees, users, refetch: refetchPeople, loading: peopleLoading, error: peopleError, freshness: peopleFresh } = usePeople(currentTenantId, PEOPLE_READ);
   // What staff are still owed this month, from attendance and pay runs.
   const staffDue = useStaffDues(currentTenantId, employees);
   const refetchStaffDue = staffDue.refetch;
-  const { routes, movementLog, refetch: refetchOps } = useOperations(currentTenantId);
-  const { accounts, balances: accountBalances, error: accountsError } = useAccounts(currentTenantId);
-
-  const isLoading = invLoading || salesLoading || purLoading || finLoading;
 
   // Server-side KPI aggregation via Supabase RPC (replaces 7 client-side filters).
   // Shared with the side menu's low-stock count and the notifications
@@ -295,6 +338,45 @@ const Dashboard = () => {
  // pill waits for the end of the day rather than compare part with whole.
  const profitCmpWhole = !!cmp && !cmp.cutDate;
 
+ // Web: the expenses and purchases the period sums need, not the whole books
+ // (lib/dashboardWindow: the period, the one it is compared with, a day of
+ // margin either side; expenses also the 7 days of "Money in and out").
+ const periodWindows = useMemo(() => periodFetchWindows(range, cmp), [range, cmp]);
+ const expenseWindows = useMemo(() => expenseFetchWindows(range, cmp, todayStr), [range, cmp, todayStr]);
+ const winExpenses = useWindowRows(webTenant, 'expenses', expenseWindows, EXPENSE_READ);
+ const winPurchases = useWindowRows(webTenant, 'purchases', periodWindows, PURCHASE_READ);
+ // Web: Cash balance and You owe, worked out by the server.
+ const serverBalances = useDashboardBalances(webTenant, todayStr);
+
+ // One name for each list, whichever side read it. On the web a list is null
+ // until its read for THIS period answers, and every figure from it waits.
+ const expenses = desk ? deskExpenses : winExpenses.rows;
+ const purchases = desk ? deskPurchases : winPurchases.rows;
+ const finLoading = desk ? deskFinLoading : winExpenses.loading;
+ const finError = desk ? deskFinError : winExpenses.error;
+ const purLoading = desk ? deskPurLoading : winPurchases.loading;
+ const purError = desk ? deskPurError : winPurchases.error;
+ const refetchFinance = desk ? refetchDeskFinance : winExpenses.refetch;
+ const refetchPurchases = desk ? refetchDeskPurchases : winPurchases.refetch;
+ const isLoading = invLoading || salesLoading || purLoading || finLoading;
+
+ // Below the fold: the Operations card, top sellers and recent expenses start
+ // once the figures at the top have answered (or after 2 s), so they do not
+ // queue in front of them. What they show is unchanged.
+ const topReady = (!!kpiData || !!kpiError) && (desk || ((!finLoading || !!finError) && serverBalances.settled));
+ const below = useAfterFirstFigures(topReady);
+ const belowTenant = below ? currentTenantId : null;
+ // Routes and the movement log only: vehicles, delivery invoices and stops
+ // are the dispatch board's, three requests this page never read.
+ const { routes, movementLog, movementError, movementLoading, refetchMovements, refetch: refetchOps } = useOperations(belowTenant, { deliveries: false });
+ // Web: "Recent transactions" needs only the newest expenses (the 10 newest
+ // of sales and expenses together can only be among the 10 newest of each).
+ const recentExp = useRecentRows(below ? webTenant : null, 'expenses', RECENT_EXPENSE_READ);
+ const { refetch: refetchWinExpenses } = winExpenses;
+ const { refetch: refetchWinPurchases } = winPurchases;
+ const { refetch: refetchBalances } = serverBalances;
+ const { refetch: refetchRecent } = recentExp;
+
  // Profit: get_pl_ranged's gross_profit, the figure the Business report and
  // the P&L show (sales.totalCogs based, returns netted). Never worked out here.
  // All time has no window, so it reads from far enough back to cover the books.
@@ -304,20 +386,45 @@ const Dashboard = () => {
    profitCmpWhole ? cmp.range.start : null, profitCmpWhole ? cmp.range.end : null);
 
  // Top-selling items for the same window (lib/topSelling, shared with Sales).
- const top = useTopSellingItems(currentTenantId, range, { limit: 5 });
+ const top = useTopSellingItems(belowTenant, range, { limit: 5 });
  const refetchTop = top.refetch;
 
+  // The Refresh button: everything, from the server -- never a read that is
+  // already in flight (lib/requestShare.js).
   const refetchAll = useCallback(() => {
+    invalidateRequestShare();
     refetchInventory(); refetchSales(); refetchPurchases();
     refetchFinance(); refetchPeople(); refetchOps(); refetchStaffDue();
     fetchKpis(); refetchPl(); refetchPriorPl(); refetchTop();
-  }, [refetchInventory, refetchSales, refetchPurchases, refetchFinance, refetchPeople, refetchOps, refetchStaffDue, fetchKpis, refetchPl, refetchPriorPl, refetchTop]);
+    if (!desk) { refetchBalances(); refetchRecent(); } else refetchAccounts();
+  }, [desk, refetchInventory, refetchSales, refetchPurchases, refetchFinance, refetchPeople, refetchOps, refetchStaffDue, fetchKpis, refetchPl, refetchPriorPl, refetchTop, refetchBalances, refetchRecent, refetchAccounts]);
 
-  useRefetchOnFocus(refetchAll, 15_000);
+  // Back to the tab: inventory, sales, purchases, finance, operations and
+  // staff dues each refresh themselves on focus (sales only what changed). This
+  // used to re-run ALL of them as well, every time, which doubled every focus
+  // refresh and turned the sales one back into a full download. Only the
+  // figures with no focus refresh of their own are re-read here.
+  // The web's narrow reads have no focus refresh of their own either: the
+  // period rows and the server balances are read again here.
+  const refetchUnwatched = useCallback(() => {
+    refetchPeople(); fetchKpis(); refetchPl(); refetchPriorPl(); refetchTop();
+    if (!desk) { refetchWinExpenses(); refetchWinPurchases(); refetchBalances(); refetchRecent(); }
+  }, [desk, refetchPeople, fetchKpis, refetchPl, refetchPriorPl, refetchTop, refetchWinExpenses, refetchWinPurchases, refetchBalances, refetchRecent]);
+  useRefetchOnFocus(refetchUnwatched, 15_000);
 
   // Realtime: auto-refresh dashboard when sales/expenses/payments change
   const refetchAllRef = useRef(refetchAll);
   useEffect(() => { refetchAllRef.current = refetchAll; }, [refetchAll]);
+
+  // Desktop app: no Refresh button here (the top bar's one sync control has
+  // Sync now). When a Sync now finishes, the figures are read again -- what
+  // the button did. Auto-sync does not trigger this.
+  const shell = isDesktopShell();
+  const { onSyncNowDone } = useOffline();
+  useEffect(() => {
+    if (!shell || !onSyncNowDone) return undefined;
+    return onSyncNowDone(() => refetchAllRef.current());
+  }, [shell, onSyncNowDone]);
   useEffect(() => {
     if (!currentTenantId || isElectron()) return;
     let timer;
@@ -337,25 +444,47 @@ const Dashboard = () => {
  const saleAmt = (s) => s.totalAmount || 0;
  const expAmt = (e) => e.amount || 0;
  const purAmt = (p) => p.total_cost || p.total_amount || 0;
- const rangeSales = useMemo(() => sumInRange(sales, range, saleAmt), [sales, range]);
- const rangeExpenses = useMemo(() => sumInRange(expenses, range, expAmt), [expenses, range]);
- const rangePurchases = useMemo(() => sumInRange(purchases, range, purAmt), [purchases, range]);
+ // Sales figures count only bills that count as revenue (reportUtils
+ // isCountableSale: not voided, cancelled, failed or refunded) -- the rule
+ // get_dashboard_kpis.today_sales uses since 20261230, so Today's server
+ // figure and the pill under it, and every other period, agree.
+ const countableSales = useMemo(() => (sales || []).filter(isCountableSale), [sales]);
+ const rangeSales = useMemo(() => sumInRange(countableSales, range, saleAmt), [countableSales, range]);
+ // null while the period's rows are still being read (web): a dash, not 0.
+ const rangeExpenses = useMemo(() => (expenses ? sumInRange(expenses, range, expAmt) : null), [expenses, range]);
+ const rangePurchases = useMemo(() => (purchases ? sumInRange(purchases, range, purAmt) : null), [purchases, range]);
  // The same sums over the previous period, for the comparison pills. Both
  // sides of a comparison use the same rows and the same rule.
- const priorSales = useMemo(() => (cmp ? sumInPeriodComparison(sales, cmp, tz, saleAmt) : null), [sales, cmp, tz]);
- const priorExpenses = useMemo(() => (cmp ? sumInPeriodComparison(expenses, cmp, tz, expAmt) : null), [expenses, cmp, tz]);
- const priorPurchases = useMemo(() => (cmp ? sumInPeriodComparison(purchases, cmp, tz, purAmt) : null), [purchases, cmp, tz]);
+ const priorSales = useMemo(() => (cmp ? sumInPeriodComparison(countableSales, cmp, tz, saleAmt) : null), [countableSales, cmp, tz]);
+ const priorExpenses = useMemo(() => (cmp && expenses ? sumInPeriodComparison(expenses, cmp, tz, expAmt) : null), [expenses, cmp, tz]);
+ const priorPurchases = useMemo(() => (cmp && purchases ? sumInPeriodComparison(purchases, cmp, tz, purAmt) : null), [purchases, cmp, tz]);
 
- const currentCashBalance = useMemo(() => {
-   if (accounts && accounts.length > 0) {
-     return accounts
-       .filter(a => a.type !== 'LOAN')
-       .reduce((sum, a) => sum + (accountBalances[a.id] || 0), 0);
-   }
-   // fallback to day book closing balance if accounts not loaded
-   const todaysDayBook = (dayBook || []).find(db => db.date === todayStr);
-   return todaysDayBook ? (todaysDayBook.closing_balance || 0) : 0;
- }, [accounts, accountBalances, dayBook, todayStr]);
+ // Cash balance needs the internet (approved offline-message boards B and E).
+ // Desktop sums the accounts over a ledger read from the server; the web asks
+ // get_account_balances. Either way a miss is a state, never a figure: no
+ // fallback to the Day Book's closing balance, no ₹0.
+ const online = useOnline();
+ const deskCashError = ledgerError || (accountsError && !(accounts || []).length ? accountsError : null);
+ const cashState = desk
+   ? readState({ error: deskCashError, loading: ledgerLoading, online })
+   : readState({ error: serverBalances.cashError ? { message: serverBalances.cashError } : null, online });
+ const cashMissing = unavailable(cashState) || cashState === 'getting';
+ const deskCashBalance = useMemo(() => {
+   if (!desk || deskCashError) return null;
+   return (accounts || [])
+     .filter(a => a.type !== 'LOAN')
+     .reduce((sum, a) => sum + (accountBalances[a.id] || 0), 0);
+ }, [desk, deskCashError, accounts, accountBalances]);
+ const currentCashBalance = desk ? deskCashBalance : (serverBalances.cash ? serverBalances.cash.value : null);
+ const cashRefilled = useRefill(cashState, WORDS.cash.label);
+ const retryCash = desk ? refetchAccounts : refetchBalances;
+ // The web's balance read is not a hook of the ledger: re-read it here when
+ // the internet comes back (the desktop's useAccounts does its own).
+ useOnReconnect(() => { if (!desk && serverBalances.cashError) refetchBalances(); });
+
+ // Stock turnover needs the movement log, which is online-only.
+ const turnoverState = readState({ error: movementError, loading: movementLoading, online });
+ const turnoverRefilled = useRefill(turnoverState, WORDS.turnover.label);
 
  const totalOutstanding = useMemo(
    () => (clients || []).reduce((sum, c) => sum + (c.outstanding_balance || 0), 0),
@@ -364,9 +493,14 @@ const Dashboard = () => {
 
  // "You owe": the supplier ledger's closing balance (lib/supplierOwed), the
  // same figure the Suppliers list and each supplier's ledger show.
- const owed = useMemo(
-   () => supplierOwedSummary(suppliers, { purchases, purchaseReturns, supplierPayments }),
-   [suppliers, purchases, purchaseReturns, supplierPayments]);
+ // Desktop works it out from its cached lists; the web reads the same
+ // figure from get_supplier_owed. null on the web until it answers.
+ const deskOwed = useMemo(
+   () => (desk ? supplierOwedSummary(suppliers, { purchases: deskPurchases, purchaseReturns, supplierPayments }) : null),
+   [desk, suppliers, deskPurchases, purchaseReturns, supplierPayments]);
+ const owed = desk ? deskOwed : serverBalances.owed;
+ const owedError = desk ? deskPurError : serverBalances.owedError;
+ const owing = owed ? owed.owing : [];
 
  // null until attendance and pay runs have been read: the tile shows a dash
  // rather than a 0 nobody checked.
@@ -393,83 +527,11 @@ const Dashboard = () => {
    [staffDue.rows]
  );
 
- // Chart 1: Daily Sales This Week
- const chart1Data = useMemo(() => {
- const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
- const orderedDays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
- const dayMap = {};       // this week
- const prevMap = {};      // previous week (same weekday)
- orderedDays.forEach(d => { dayMap[d] = 0; prevMap[d] = 0; });
- const now = new Date();
- const currentDay = now.getDay() === 0 ? 7 : now.getDay();
- const startOfWeek = new Date(now);
- startOfWeek.setDate(now.getDate() - currentDay + 1);
- startOfWeek.setHours(0,0,0,0);
- const endOfWeek = new Date(startOfWeek);
- endOfWeek.setDate(startOfWeek.getDate() + 6);
- endOfWeek.setHours(23,59,59,999);
- // Previous week window = this week shifted back 7 days.
- const startOfPrev = new Date(startOfWeek); startOfPrev.setDate(startOfWeek.getDate() - 7);
- const endOfPrev   = new Date(endOfWeek);   endOfPrev.setDate(endOfWeek.getDate() - 7);
-
- (sales || []).forEach(s => {
- if (!s.date) return;
- const d = new Date(s.date);
- const amt = (s.totalAmount || 0);
- if (d >= startOfWeek && d <= endOfWeek)      dayMap[days[d.getDay()]]  += amt;
- else if (d >= startOfPrev && d <= endOfPrev) prevMap[days[d.getDay()]] += amt;
-});
- return orderedDays.map(day => ({ name: day, value: dayMap[day], prev: prevMap[day] }));
-}, [sales]);
-
- // Chart 2: This Month vs Last Month
- const chart2Data = useMemo(() => {
- const data = [];
- const today = new Date();
- const daysInMonth = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
- const thisMonthSales = {};
- const lastMonthSales = {};
- for(let i=1; i<=31; i++) { thisMonthSales[i] = 0; lastMonthSales[i] = 0;}
- (sales || []).forEach(s => {
- if(!s.date) return;
- const d = new Date(s.date);
- if (d.getMonth() === today.getMonth() && d.getFullYear() === today.getFullYear()) {
- thisMonthSales[d.getDate()] += (s.totalAmount || 0);
-} else {
- const lastMonth = new Date(today.getFullYear(), today.getMonth() - 1, 1);
- if (d.getMonth() === lastMonth.getMonth() && d.getFullYear() === lastMonth.getFullYear()) {
- lastMonthSales[d.getDate()] += (s.totalAmount || 0);
-}
-}
-});
- for(let i=1; i<=31; i++) {
- if (i <= daysInMonth || lastMonthSales[i] > 0) {
- data.push({ date: i.toString(), thisMonth: thisMonthSales[i], lastMonth: lastMonthSales[i]});
-}
-}
- return data;
-}, [sales]);
-
- // Chart 3: Cash vs Credit
- const chart3Data = useMemo(() => {
- let cash = 0;
- let credit = 0;
- (sales || []).filter(s => {
- const d = new Date(s.date);
- const today = new Date();
- return d.getMonth() === today.getMonth() && d.getFullYear() === today.getFullYear();
-}).forEach(s => {
- // Sales objects use `paymentMethod: 'Cash'/'Credit'`. Normalize to lowercase and
- // accept either convention to handle legacy rows.
- const method = (s.paymentMethod || s.payment_type || '').toString().toLowerCase();
- if (method === 'cash') cash += (s.totalAmount || 0);
- else credit += (s.totalAmount || 0);
-});
- return [
- { name: 'Cash Sales', value: cash, color: '#10B981'},
- { name: 'Credit Sales', value: credit, color: '#F59E0B'}
- ];
-}, [sales]);
+ // Charts: the tiles' rules (lib/dashboardCharts): countable sales only, on
+ // the shop's business day. A chart and a tile for the same day agree.
+ const chart1Data = useMemo(() => weekBars(sales, todayStr), [sales, todayStr]);
+ const chart2Data = useMemo(() => monthLines(sales, todayStr), [sales, todayStr]);
+ const chart3Data = useMemo(() => cashVsCredit(sales, todayStr), [sales, todayStr]);
 
  const chart3Total = chart3Data.reduce((acc, curr) => acc + curr.value, 0);
 
@@ -482,13 +544,22 @@ const Dashboard = () => {
   return Object.keys(categories).map(c => ({ name: c, value: categories[c]})).sort((a,b) => b.value - a.value);
 }, [expenses, range]);
 
- // Recent Transactions
+ // Recent Transactions. Web: the 10 newest expenses (read after the top
+ // figures); desktop: every cached expense, as before.
+ const recentExpenses = desk ? deskExpenses : recentExp.rows;
+ const recentError = desk ? deskFinError : recentExp.error;
+ const recentWaiting = !desk && !recentExp.rows && !recentExp.error;
  const recentTransactions = useMemo(() => {
  const txs = [];
- (sales || []).forEach(s => txs.push({ id: `sale-${s.id}`, time: s.date, type: 'Sale', desc: `Sale to ${s.customerName || 'Walk-in'}`, amount: s.totalAmount, isPositive: true}));
- (expenses || []).forEach(e => txs.push({ id: `exp-${e.id}`, time: e.date, type: 'Expense', desc: e.description || e.category, amount: e.amount, isPositive: false}));
+ // Every bill is listed; one that does not count (voided, cancelled...) says
+ // so, and is kept out of every sum above.
+ (sales || []).forEach(s => {
+   const why = notCountedReason(s);
+   txs.push({ id: `sale-${s.id}`, time: s.date, type: 'Sale', desc: `Sale to ${s.customerName || 'Walk-in'}${why ? ` · ${why}` : ''}`, amount: s.totalAmount, isPositive: true });
+ });
+ (recentExpenses || []).forEach(e => txs.push({ id: `exp-${e.id}`, time: e.date, type: 'Expense', desc: e.note || e.description || e.category, amount: e.amount, isPositive: false}));
  return txs.sort((a, b) => (b.time > a.time ? 1 : b.time < a.time ? -1 : 0)).slice(0, 10);
-}, [sales, expenses]);
+}, [sales, recentExpenses]);
 
  const topDebtors = useMemo(() => {
  return (clients || [])
@@ -497,38 +568,8 @@ const Dashboard = () => {
  .slice(0, 5);
 }, [clients]);
 
- // Chart Data Preparation (Group by Date)
- const chartData = useMemo(() => {
- const dataMap = {};
-
- // Initialize last 7 days
- for(let i=6; i>=0; i--) {
- const d = new Date();
- d.setDate(d.getDate() - i);
- const dateStr = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric'});
- dataMap[dateStr] = { date: dateStr, income: 0, expense: 0};
-}
-
- // Process Sales (Income)
- (sales || []).forEach(s => {
- if (!s.date) return;
- const dateStr = parseLocalDate(s.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric'});
- if (dataMap[dateStr]) {
- dataMap[dateStr].income += (s.totalAmount || 0);
-}
-});
-
- // Process Expenses (Expense)
- (expenses || []).forEach(exp => {
- if (!exp.date) return;
- const dateStr = parseLocalDate(exp.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric'});
- if (dataMap[dateStr]) {
- dataMap[dateStr].expense += (exp.amount || 0);
-}
-});
-
- return Object.values(dataMap);
-}, [sales, expenses]);
+ // Money in and out, last 7 days (lib/dashboardCharts).
+ const chartData = useMemo(() => moneyInOut(sales, expenses, todayStr), [sales, expenses, todayStr]);
  const moneyInOutEmpty = chartData.every(d => !d.income && !d.expense);
 
  // Efficiency Metrics Calculation
@@ -544,7 +585,7 @@ const Dashboard = () => {
 
  return [
  { label: 'Route coverage', value: Math.round((completedRoutes / totalRoutes) * 100)},
- { label: 'Stock turnover', value: Math.min(100, Math.round((totalMovedOut / totalStock) * 100))}
+ { label: 'Stock turnover', value: Math.min(100, Math.round((totalMovedOut / totalStock) * 100)), turnover: true }
  ];
 }, [routes, products, movementLog, inventoryBalances]);
 
@@ -576,11 +617,13 @@ const Dashboard = () => {
  const now = new Date();
  const thisMonthName = now.toLocaleString('en-IN', { month: 'long' });
  const lastMonthName = new Date(now.getFullYear(), now.getMonth() - 1, 1).toLocaleString('en-IN', { month: 'long' });
- // Counted from the loaded products by the one rule (lib/stockLevels).
- // get_dashboard_kpis.low_stock_items counts stock < 50 for every product on
- // production today; migration 20261130_dashboard_kpis_low_stock_shared_rule
- // (dev only so far) makes it the Inventory page's "Low stock" (isLowStock,
- // out of stock not included). Either way it is only the fallback here.
+ // Counted from the loaded products by the one rule (lib/stockLevels,
+ // needsRestock on the summed per-location balances). Since 20261230
+ // get_dashboard_kpis.low_stock_items counts exactly this, so the fallback
+ // used when the products could not be read is the same figure.
+ // Running trips: the Vehicles screen's rule (ACTIVE or IN_TRANSIT), not
+ // deleted -- what get_dashboard_kpis.active_trips counts since 20261230.
+ const runningTrips = activeRoutesOf((routes || []).filter(r => !r.deleted_at)).length;
  const lowStockCount = invError ? (kpiData?.low_stock_items ?? 0) : lowStockProducts.length;
  const debtorCount = (clients || []).filter(c => (c.outstanding_balance || 0) > 0).length;
  const qtyOf = (item) => {
@@ -621,40 +664,52 @@ const Dashboard = () => {
        : compareSub({ kind: 'income', pct: priorProfit === null ? null : deltaPct(profitValue, priorProfit), failed: !!priorPlError }),
      cap: 'Sales minus cost of goods' },
    { key: 'expenses', label: `Expenses ${rangeWord}`, to: '/expenses',
-     value: finError && !useKpi ? null : expensesValue, failed: finError && !useKpi,
+     value: finError && !useKpi ? null : expensesValue, failed: !!finError && !useKpi,
      sub: compareSub({ kind: 'cost', pct: finError ? null : deltaPct(rangeExpenses, priorExpenses), failed: !!finError }),
      cap: 'shop running costs' },
    { key: 'purchases', label: `Purchases ${rangeWord}`, to: '/purchases',
-     value: purError && !useKpi ? null : purchasesValue, failed: purError && !useKpi,
+     value: purError && !useKpi ? null : purchasesValue, failed: !!purError && !useKpi,
      sub: compareSub({ kind: 'neutral', pct: purError ? null : deltaPct(rangePurchases, priorPurchases), failed: !!purError }),
      cap: 'stock bought' },
  ];
 
- const owedToYou = kpiData ? (kpiData.outstanding_collections ?? totalOutstanding) : totalOutstanding;
- const owedToYouFailed = !kpiData && (!!kpiError || !!peopleError);
+ // Owed to you: get_dashboard_kpis.outstanding_collections, which is the
+ // same sum as the clients list's (Σ outstanding_balance over this shop's
+ // clients not deleted). The web shows only the server figure (a dash until
+ // it answers); the desktop falls back to its cached clients when offline.
+ const owedToYou = desk
+   ? (kpiData ? (kpiData.outstanding_collections ?? totalOutstanding) : totalOutstanding)
+   : (kpiData?.outstanding_collections ?? null);
+ const owedToYouFailed = desk ? (!kpiData && (!!kpiError || !!peopleError)) : (!kpiData && !!kpiError);
  const balanceFigures = [
+   // Clicking the tile still opens the Day Book, in every state.
    { key: 'cash', label: 'Cash balance', to: '/daybook',
-     value: accountsError && !(accounts || []).length ? null : currentCashBalance,
-     failed: !!accountsError && !(accounts || []).length,
-     sub: newShop && !currentCashBalance ? 'add your opening cash' : 'all cash and bank' },
+     value: cashMissing ? null : currentCashBalance,
+     ni: cashMissing ? cashState : null, niText: WORDS.cash.sub,
+     niError: desk ? deskCashError : (serverBalances.cashError ? { message: serverBalances.cashError } : null),
+     onRetry: retryCash, className: cashRefilled ? 'ni-refill' : undefined,
+     sub: newShop && currentCashBalance === 0 ? 'add your opening cash' : 'all cash and bank' },
    { key: 'owed-to-you', label: 'Owed to you', to: '/clients',
      value: owedToYouFailed ? null : owedToYou, failed: owedToYouFailed,
      sub: debtorCount ? `from ${plural(debtorCount, 'client')}` : (newShop ? 'no credit sales yet' : 'nobody owes you') },
    { key: 'you-owe', label: 'You owe', to: '/suppliers',
-     value: purError ? null : owed.total, failed: !!purError,
-     sub: owed.count ? `to ${plural(owed.count, 'supplier')}` : (newShop ? 'no supplier bills yet' : 'nothing owed') },
+     value: owedError || !owed ? null : owed.total, failed: !!owedError,
+     reason: desk ? null : serverBalances.owedError,
+     sub: !owed ? null : owed.count ? `to ${plural(owed.count, 'supplier')}` : (newShop ? 'no supplier bills yet' : 'nothing owed') },
    { key: 'salary', label: 'Salary pending', to: '/payroll',
      value: staffDue.error ? null : salariesPending, failed: !!staffDue.error,
      sub: (employees || []).length ? `for ${thisMonthName}` : 'no staff added' },
  ];
 
  const renderFigure = (m) => (
-   <Figure key={m.key} label={m.label}
+   <Figure key={m.key} label={m.label} className={m.className}
      onClick={() => m.to && navigate(m.to)}
-     value={m.value === null || m.value === undefined
+     value={m.ni ? <NeedsInternetChip state={m.ni} />
+       : m.value === null || m.value === undefined
        ? '—'
        : m.count ? <CountUp value={Math.round(m.value)} format={(n) => fmtMoney(n)} /> : fmtMoney(m.value)}
-     sub={m.failed ? <FailedSub /> : m.sub}
+     sub={m.ni ? (m.ni === 'getting' ? m.sub : <NeedsInternetSub state={m.ni} text={m.niText} error={m.niError} onRetry={m.onRetry} />)
+       : m.failed ? <FailedSub reason={m.reason} /> : m.sub}
      cap={m.cap} />
  );
 
@@ -705,10 +760,12 @@ const Dashboard = () => {
        </div>
      )}
      <div className="flex-1" />
-     <Button variant="secondary" size="icon-sm" onClick={refetchAll} title="Refresh all figures" aria-label="Refresh all figures"
-       className={isLoading ? 'opacity-50 pointer-events-none' : ''}>
-       <RefreshCw className={isLoading ? 'animate-spin' : ''} />
-     </Button>
+     {!shell && (
+       <Button variant="secondary" size="icon-sm" onClick={refetchAll} title="Refresh all figures" aria-label="Refresh all figures"
+         className={isLoading ? 'opacity-50 pointer-events-none' : ''}>
+         <RefreshCw className={isLoading ? 'animate-spin' : ''} />
+       </Button>
+     )}
    </div>
 
    {/* For the period: four figures, each compared with the period before. */}
@@ -757,7 +814,7 @@ const Dashboard = () => {
 
    {/* Charts, row 2 */}
    <div className="grid grid-cols-1 lg:grid-cols-[1.6fr_1fr] gap-5 mt-5">
-     <DailyRevenueTrendChart playing={playing} className="m-rise" style={{ '--i': 5 }} />
+     <DailyRevenueTrendChart sales={sales} today={todayStr} playing={playing} className="m-rise" style={{ '--i': 5 }} />
      <Card className="m-rise flex flex-col" style={{ '--i': 6 }}>
        <CardHeader title="How you were paid" aside="This month" />
        {salesError ? <LoadFailed what="Sales" onRetry={refetchSales} /> : chart3Total === 0 ? (
@@ -790,6 +847,7 @@ const Dashboard = () => {
      <Card className="m-rise flex flex-col" style={{ '--i': 7 }}>
        <CardHeader title="Money in and out" aside="Last 7 days" />
        {salesError || finError ? <LoadFailed what={salesError ? 'Sales' : 'Expenses'} onRetry={salesError ? refetchSales : refetchFinance} />
+       : !expenses ? <ListNote>Loading</ListNote>
        : moneyInOutEmpty ? (
          <EmptyNote title="No money in or out yet">Sales and expenses for the last 7 days</EmptyNote>
        ) : (
@@ -804,7 +862,9 @@ const Dashboard = () => {
 
      <Card className="m-rise flex flex-col" style={{ '--i': 8 }}>
        <CardHeader title="Expenses by category" aside={rangeTitle} />
-       {finError ? <LoadFailed what="Expenses" onRetry={refetchFinance} /> : chart4Data.length === 0 ? (
+       {finError ? <LoadFailed what="Expenses" onRetry={refetchFinance} />
+       : !expenses ? <ListNote>Loading</ListNote>
+       : chart4Data.length === 0 ? (
          <EmptyNote title={`No expenses ${rangeWord}`} action="Record expense" onAction={() => navigate('/expenses?new=1')} />
        ) : (
          <>
@@ -879,12 +939,25 @@ const Dashboard = () => {
          <OpsRow label="Low stock items" onClick={() => navigate('/inventory')}
            value={lowStockCount > 0 ? <Badge tone="warn">{lowStockCount} need attention</Badge> : <Badge tone="good">All stocked</Badge>} />
          <OpsRow label="Active trips" sub={routes?.length ? `${routes.length} routes in all` : 'no routes yet'} onClick={() => navigate('/vehicles')}
-           value={<b className="font-tight text-[16px] font-semibold tabular-nums">{kpiData ? (kpiData.active_trips ?? (routes || []).filter(r => r.status === 'ACTIVE').length) : (routes || []).filter(r => r.status === 'ACTIVE').length}</b>} />
-         {efficiencyStats.map((stat) => (
-           <OpsRow key={stat.label} label={stat.label}
-             meter={stat.value}
-             value={<b className="font-tight text-[16px] font-semibold tabular-nums">{stat.value}%</b>} />
-         ))}
+           value={<b className="font-tight text-[16px] font-semibold tabular-nums">{kpiData ? (kpiData.active_trips ?? runningTrips) : runningTrips}</b>} />
+         {efficiencyStats.map((stat) => {
+           // Stock turnover offline or failed: a chip where the % was and no
+           // meter bar (an empty bar reads as 0%). Still loading: no figure yet.
+           const ni = stat.turnover && (unavailable(turnoverState) || turnoverState === 'getting') ? turnoverState : null;
+           if (ni) {
+             return (
+               <OpsRow key={stat.label} label={stat.label}
+                 sub={ni === 'getting' ? null : <NeedsInternetSub state={ni} text={WORDS.turnover.sub} error={movementError} onRetry={refetchMovements} />}
+                 value={<NeedsInternetChip state={ni} size="row" />} />
+             );
+           }
+           const waiting = stat.turnover && turnoverState === 'loading';
+           return (
+             <OpsRow key={stat.label} label={stat.label} className={stat.turnover && turnoverRefilled ? 'ni-refill' : undefined}
+               meter={waiting ? undefined : stat.value}
+               value={<b className={`font-tight text-[16px] font-semibold tabular-nums ${waiting ? 'text-faint' : ''}`}>{waiting ? '…' : `${stat.value}%`}</b>} />
+           );
+         })}
        </div>
      </Card>
    </div>
@@ -957,7 +1030,8 @@ const Dashboard = () => {
      </Card>
 
      <Card className="m-rise flex flex-col" style={{ '--i': 8 }}>
-       <CardHeader title="Owed to you most" />
+       {/* Client balances can be a saved copy (lib/tableStore): tagged until confirmed. */}
+       <CardHeader title="Owed to you most" aside={peopleFresh?.savedCopy ? <SavedTag f={peopleFresh} /> : undefined} />
        {peopleError ? <LoadFailed what="Clients" onRetry={refetchPeople} /> : topDebtors.length === 0 ? (
          <EmptyNote title="Nobody owes you money">Clients who buy on credit show here</EmptyNote>
        ) : (
@@ -989,11 +1063,13 @@ const Dashboard = () => {
      {/* You owe most: the Suppliers list's owed figure (lib/supplierOwed). */}
      <Card className="m-rise flex flex-col" style={{ '--i': 8 }}>
        <CardHeader title="You owe most" />
-       {purError ? <LoadFailed what="Supplier bills" onRetry={refetchPurchases} /> : owed.owing.length === 0 ? (
+       {owedError ? <LoadFailed what="Supplier bills" onRetry={desk ? refetchPurchases : serverBalances.refetch} reason={desk ? null : serverBalances.owedError} />
+       : !owed ? <ListNote>Loading</ListNote>
+       : owing.length === 0 ? (
          <EmptyNote title="You don't owe any supplier">Purchases bought on credit show here</EmptyNote>
        ) : (
          <div className="mt-1.5 flex-1">
-           {owed.owing.slice(0, LIST_ROWS).map((s, idx) => (
+           {owing.slice(0, LIST_ROWS).map((s, idx) => (
              <ListRow key={s.id} onClick={() => navigate('/suppliers')}
                left={<span className="flex items-center gap-2 min-w-0">
                  <span className="w-[18px] shrink-0 font-tight text-[12px] font-semibold text-faint">{idx + 1}</span>
@@ -1006,9 +1082,9 @@ const Dashboard = () => {
            ))}
          </div>
        )}
-       {!purError && owed.owing.length > 0 && (
+       {!owedError && owing.length > 0 && (
          <CardFooter>
-           <span>Top {Math.min(LIST_ROWS, owed.owing.length)} of {plural(owed.count, 'supplier')}</span>
+           <span>Top {Math.min(LIST_ROWS, owing.length)} of {plural(owed.count, 'supplier')}</span>
            <SeeAll onClick={() => navigate('/suppliers')}>See all in Suppliers</SeeAll>
          </CardFooter>
        )}
@@ -1018,7 +1094,8 @@ const Dashboard = () => {
    {/* Recent transactions */}
    <Card className="m-rise mt-5 pb-2" style={{ '--i': 8 }}>
      <CardHeader title="Recent transactions" aside="Last 10" />
-     {salesError || finError ? <LoadFailed what={salesError ? 'Sales' : 'Expenses'} onRetry={salesError ? refetchSales : refetchFinance} className="min-h-[110px]" />
+     {salesError || recentError ? <LoadFailed what={salesError ? 'Sales' : 'Expenses'} onRetry={salesError ? refetchSales : (desk ? refetchFinance : recentExp.refetch)} className="min-h-[110px]" />
+     : recentWaiting ? <ListNote>Loading</ListNote>
      : recentTransactions.length === 0 ? (
        <EmptyNote title="No sales or expenses yet" className="min-h-[110px]">Your first sale will show here</EmptyNote>
      ) : (

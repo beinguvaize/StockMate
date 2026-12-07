@@ -2,7 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate} from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
-import { isElectron as isDesktopApp, loadBootstrap, isGraceValid, isSubscriptionActive, OFFLINE_GRACE_MS } from '../lib/offline/authGuard';
+import { isElectron as isDesktopApp, loadBootstrap, isGraceValid, isSubscriptionActive, offlineDaysLeft } from '../lib/offline/authGuard';
+import { peekSignOutReason, clearSignOutReason } from '../lib/offline/statusBlock.js';
 import { sendLoginOtp, verifyLoginOtp, formatPhone, toE164 } from '../lib/phoneAuth';
 import {
   AuthShell, AuthTitle, AuthMark, AuthField, AuthInput, PasswordInput, PhonePrefix, AuthNote,
@@ -14,7 +15,10 @@ const Login = () => {
   // Typing a password blind on a phone keyboard at a counter is how people
   // get locked out. Default hidden; revealing is the user's choice.
   const [showPassword, setShowPassword] = useState(false);
-  const [error, setError] = useState('');
+  // A shop stopped while signed in lands here with the sign-in block's words
+  // (shown once: forgotten after the first render).
+  const [error, setError] = useState(() => peekSignOutReason());
+  useEffect(() => { clearSignOutReason(); }, []);
   const [btnClicked, setBtnClicked] = useState(false);
   const [markSpin, setMarkSpin] = useState(false);
   const [logoClickCount, setLogoClickCount] = useState(0);
@@ -173,9 +177,9 @@ const Login = () => {
   const desktopOfflineSubscriptionBlocked =
     offlineState.desktop && !offlineState.online && offlineState.bootstrap &&
     !isSubscriptionActive(offlineState.bootstrap);
-  const desktopOfflineGraceDaysLeft = offlineState.bootstrap?.validatedAt
-    ? Math.max(0, Math.ceil((OFFLINE_GRACE_MS - (Date.now() - offlineState.bootstrap.validatedAt)) / (24 * 60 * 60 * 1000)))
-    : 0;
+  // The same count as the top bar and the lock screen (30 days paid or
+  // trial, 7 free, a trial capped where it lapses). It used a flat 7 days.
+  const desktopOfflineGraceDaysLeft = offlineDaysLeft(offlineState.bootstrap);
 
   const handleGoogleSignIn = async () => {
     setGoogleLoading(true);

@@ -6,7 +6,8 @@ const deps = (over = {}) => ({
   isElectron: () => false,
   restUpdate: vi.fn(async () => ({ error: null })),
   isOfflineError: (e) => /failed to fetch/i.test(String(e?.message || e)),
-  queueMutation: vi.fn(async () => 'op1'),
+  queueFirst: vi.fn(async () => ({ queued: true, opIds: ['op1'], stop: null })),
+  queueAfterTransportFailure: vi.fn(async () => true),
   upsertCachedRow: vi.fn(async () => {}),
   applyLocal: vi.fn(),
   refetch: vi.fn(async () => {}),
@@ -44,7 +45,7 @@ describe('product update path', () => {
       const d = deps({ isElectron: () => true });
       expect(await updateProductRow(d, 'p1', { taxRate: 12 }, opts)).toEqual({ error: null, queued: true });
       expect(d.restUpdate).not.toHaveBeenCalled();
-      expect(d.queueMutation).toHaveBeenCalledWith({ table: 'products', type: 'update', payload: { taxRate: 12, id: 'p1', tenant_id: 'T1' } });
+      expect(d.queueFirst).toHaveBeenCalledWith({ table: 'products', type: 'update', payload: { taxRate: 12, id: 'p1', tenant_id: 'T1' } }, 'updateProduct');
       expect(d.upsertCachedRow).toHaveBeenCalledWith('products', { taxRate: 12, id: 'p1', tenant_id: 'T1' });
       expect(d.applyLocal).toHaveBeenCalledWith('p1', { taxRate: 12 });
       expect(d.refetch).not.toHaveBeenCalled();
@@ -54,8 +55,33 @@ describe('product update path', () => {
   it('web, connection dropped: the old queued answer, unchanged', async () => {
     const d = deps({ restUpdate: vi.fn(async () => ({ error: new TypeError('Failed to fetch') })) });
     expect(await updateProductRow(d, 'p1', { taxRate: 12 })).toEqual({ error: null, queued: true });
-    expect(d.queueMutation).toHaveBeenCalledTimes(1);
+    expect(d.queueAfterTransportFailure).toHaveBeenCalledTimes(1);
     expect(d.refetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('product update when the local write fails', () => {
+  it('desktop, offline: "Not saved", nothing cached or applied', async () => {
+    const stop = { success: false, error: { code: 'LOCAL_WRITE_FAILED', message: 'Not saved.' }, data: null };
+    const d = deps({ isElectron: () => true, queueFirst: vi.fn(async () => ({ queued: false, stop })) });
+    expect(await updateProductRow(d, 'p1', { taxRate: 12 })).toBe(stop);
+    expect(d.restUpdate).not.toHaveBeenCalled();
+    expect(d.upsertCachedRow).not.toHaveBeenCalled();
+    expect(d.applyLocal).not.toHaveBeenCalled();
+  });
+
+  it('desktop, online: sent to the server instead, and the server result is what comes back', async () => {
+    const d = deps({ isElectron: () => true, queueFirst: vi.fn(async () => ({ queued: false, stop: null })) });
+    expect(await updateProductRow(d, 'p1', { taxRate: 12 })).toEqual({ error: null });
+    expect(d.restUpdate).toHaveBeenCalledTimes(1);
+    expect(d.applyLocal).not.toHaveBeenCalled();
+  });
+
+  it('web, connection dropped and nothing could be queued: the transport error, never "queued"', async () => {
+    const err = new TypeError('Failed to fetch');
+    const d = deps({ restUpdate: vi.fn(async () => ({ error: err })), queueAfterTransportFailure: vi.fn(async () => false) });
+    expect(await updateProductRow(d, 'p1', { taxRate: 12 })).toEqual({ error: err });
+    expect(d.applyLocal).not.toHaveBeenCalled();
   });
 });
 

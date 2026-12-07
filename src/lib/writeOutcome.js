@@ -38,6 +38,10 @@
  */
 export function isTransportFailure(err) {
   if (!err) return false;
+  // A local (IndexedDB) write that failed is not a transport failure, even
+  // while offline: nothing left this computer, so "Not saved" is the truth.
+  // See offline/outbox.js LocalWriteError.
+  if (err.code === 'LOCAL_WRITE_FAILED') return false;
   const msg = String(err.message || err).toLowerCase();
   if (
     msg.includes('network') ||
@@ -84,4 +88,20 @@ export function classifyWriteFailure(error, { noun = 'change' } = {}) {
     // stays invisible.
     detail: detail || 'The server refused it and gave no reason.',
   };
+}
+
+/** How long a money write may take before the screen stops waiting (ClientForm's limit). */
+export const WRITE_TIME_LIMIT_MS = 15000;
+export const TIMED_OUT_MESSAGE = 'Request timed out. Check your connection.';
+
+/**
+ * Stop waiting for a write after `ms`. The write itself is NOT cancelled -- it
+ * may still commit -- so the rejection says "timed out", which
+ * isTransportFailure reads as UNCONFIRMED: the screen offers a re-read and
+ * never says "Not saved".
+ */
+export function withTimeLimit(promise, ms = WRITE_TIME_LIMIT_MS, setTimer = setTimeout, clearTimer = clearTimeout) {
+  let t;
+  const limit = new Promise((_, reject) => { t = setTimer(() => reject(new Error(TIMED_OUT_MESSAGE)), ms); });
+  return Promise.race([Promise.resolve(promise), limit]).finally(() => clearTimer(t));
 }

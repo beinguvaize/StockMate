@@ -56,8 +56,15 @@ export function shellGates(items, can = () => false) {
  * show". Unknown (no answer yet, or the read failed with no earlier answer)
  * and zero both hide it, so the menu never shows a 0 nobody checked.
  */
+// The Inventory page's "Low stock" (on the shelf, at or under the level):
+// low_stock_on_shelf since 20261230, when low_stock_items became the
+// Dashboard's wider low-OR-out count. Before that migration the old key is
+// the same on-shelf count, so either way the badge does not change.
+export const lowStockOnShelf = (kpi) => (kpi?.low_stock_on_shelf ?? kpi?.low_stock_items);
+
 export const lowStockBadge = (kpi) => {
-  const n = Number(kpi?.low_stock_items);
-  if (kpi?.low_stock_items == null || !Number.isFinite(n) || n <= 0) return null;
+  const raw = lowStockOnShelf(kpi);
+  const n = Number(raw);
+  if (raw == null || !Number.isFinite(n) || n <= 0) return null;
   return n > 999 ? '999+' : String(Math.round(n));
 };

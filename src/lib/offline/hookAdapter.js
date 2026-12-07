@@ -18,10 +18,14 @@
  *   replay when the user taps "Sync Now".
  */
 
-import { putRecords, getRecords } from './cache.js';
-import { enqueue, allOps } from './outbox.js';
-import { localFirstEnabled, isElectron as detectElectron } from './mode.js';
+import { putRecords, getRecords, removeRecord } from './cache.js';
+import { enqueueAll, allOps, LocalWriteError, isLocalWriteError, isBillOp } from './outbox.js';
+import { touchMaxSeen, clockMovedBack } from './authGuard.js';
+import { localFirstEnabled, outboxEnabled, isElectron as detectElectron } from './mode.js';
 import { isTransportFailure } from '../writeOutcome.js';
+import { readStore } from '../readStore.js';
+import { neverStored } from './tiers.js';
+import { ONLINE_READ_TIMEOUT_MS, offlineError, timeoutError } from '../needsInternet.js';
 
 /**
  * Cache-first read. Returns the cached snapshot SYNCHRONOUSLY from IDB so
@@ -38,8 +42,18 @@ import { isTransportFailure } from '../writeOutcome.js';
  *   );
  *   setProducts(cached);  // instant render
  */
-export async function readCacheThenRevalidate(table, queryFn, onRefresh) {
+export async function readCacheThenRevalidate(table, queryFn, onRefresh, opts = null) {
   if (!localFirstEnabled()) {
+    // The web's shared store (lib/tableStore.js): one copy per user, shop and
+    // list, reused by the next screen that opens and confirmed in the
+    // background. Only for callers that name their list and shop, only for
+    // the signed-in user's current shop, never for an online-only table.
+    if (opts?.key && opts?.tenantId && readStore.handles(opts.tenantId, table)) {
+      return readStore.read(opts.key, {
+        table, tenantId: opts.tenantId, fetch: queryFn, reuse: opts.reuse === true,
+        owner: opts.owner || null, onRefresh, delta: opts.delta || null,
+      });
+    }
     // Server-first: skip the cache and block until the network resolves, so
     // the hook contract is exactly what it was before any of this existed.
     // This is still the path for every web tenant not in the rollout.
@@ -70,6 +84,9 @@ export async function readCacheThenRevalidate(table, queryFn, onRefresh) {
       }
     }
   }
+
+  // Online-only table (tiers.js): no local copy to show. Server, or the error.
+  if (neverStored(table)) return readOnlineOnly(table, queryFn).then((r) => r.data);
 
   // Desktop: cache wins. Background revalidate.
   const cached = await getRecords(table);
@@ -167,6 +184,58 @@ const withTimeout = (promise, ms, label = 'request') =>
     ),
   ]);
 
+/**
+ * An online-only table on a local-first install (tiers.js neverStored): read
+ * from the server and never stored. A failure THROWS, exactly as the web path
+ * does, so the screen's own "could not load" shows instead of an empty list
+ * that reads as real. There is no local copy to fall back on.
+ *
+ * The error says which kind of miss it was, for the "needs internet" state
+ * (lib/needsInternet): `offline` when there is no connection, `timeout` after
+ * 15 s with no answer, otherwise the server's own error, untouched.
+ */
+async function readOnlineOnly(table, queryFn) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) throw offlineError();
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      console.warn(`[hookAdapter] ${table}: no answer after ${ONLINE_READ_TIMEOUT_MS} ms`);
+      reject(timeoutError());
+    }, ONLINE_READ_TIMEOUT_MS);
+  });
+  try {
+    const res = await Promise.race([queryFn(), late]);
+    if (res?.error) throw res.error;
+    return { data: Array.isArray(res?.data) ? res.data : [], fromCache: false, error: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * A figure that is only right with the internet (Accounts, the Dashboard's
+ * cash balance and stock turnover, an employee's pay): read from the server,
+ * every install, web and desktop. THROWS on any miss -- no internet, no
+ * answer in 15 s, or the server refused -- so the screen shows "Needs
+ * internet" or "Did not load" with the reason, never a figure from a copy.
+ *
+ * On a desktop install that still keeps this table (tiers.js
+ * ONLINE_ONLY_STILL_STORED) the fresh rows are also written to the copy,
+ * which another screen reads offline (the Day Book reads the ledger). A
+ * failed copy write is logged; the figure on screen is already right.
+ *
+ * @returns {Promise<Array>} the rows
+ */
+export async function readFromServer(table, queryFn) {
+  const { data } = await readOnlineOnly(table, queryFn);
+  if (localFirstEnabled() && !neverStored(table) && data.length) {
+    try { await putRecords(table, data); } catch (err) {
+      console.warn(`[hookAdapter] ${table}: could not keep the fresh rows on this computer:`, err?.message || err);
+    }
+  }
+  return data;
+}
+
 export async function fetchWithCache(table, queryFn) {
   // Server-first → pass through, no caching. Keeps those hooks 1:1 with
   // previous behaviour so nothing on the cashier surface changes.
@@ -175,6 +244,8 @@ export async function fetchWithCache(table, queryFn) {
     if (res?.error) throw res.error;
     return { data: Array.isArray(res?.data) ? res.data : [], fromCache: false, error: null };
   }
+
+  if (neverStored(table)) return readOnlineOnly(table, queryFn);
 
   // Offline short-circuit: skip the network probe entirely when the OS
   // says we're offline. Saves the 3s timeout + avoids spinner thrash.
@@ -226,13 +297,107 @@ function scheduleSyncSoon() {
   }, 3000);
 }
 
+/**
+ * Queue one write. Returns the opId ONLY once the op is on disk and has been
+ * read back.
+ *
+ * THROWS LocalWriteError when it is not: local-first is off on this install
+ * (there is no outbox to put it in), there is no database, the add failed,
+ * the disk is full. It used to return null / a made-up opId in all of those
+ * cases and every caller then told the user the write was queued.
+ */
 export async function queueMutation({ table, type = 'insert', payload }) {
-  // No outbox unless this install bills locally. A server-first tab calling
-  // this would grow an IndexedDB nothing ever flushes.
-  if (!localFirstEnabled()) return null;
-  const opId = await enqueue({ table, type, payload });
-  scheduleSyncSoon();
+  const [opId] = await queueMutations([{ table, type, payload }]);
   return opId;
+}
+
+/**
+ * Queue several writes ALL OR NOTHING (one IndexedDB transaction). Used for a
+ * sale: the process_sale op and its follow-up updates either all go into the
+ * queue or none do.
+ * @throws {LocalWriteError}
+ */
+export async function queueMutations(ops) {
+  // No outbox unless this install bills locally. A server-first tab calling
+  // this would grow an IndexedDB nothing ever flushes -- so it refuses, loudly.
+  if (!outboxEnabled()) {
+    console.error('[hookAdapter] queueMutation refused: local-first is off on this install', (ops || []).map((o) => o?.table));
+    throw new LocalWriteError('disabled');
+  }
+  // Every queued write records the latest time this computer has seen (the
+  // offline allowance runs on it). A bill is refused when the clock is more
+  // than the slack behind it: it would be dated before bills already made.
+  // Nothing already queued is touched.
+  const prevSeen = await touchMaxSeen(Date.now());
+  if ((ops || []).some(isBillOp) && clockMovedBack(Date.now(), prevSeen)) {
+    console.error('[hookAdapter] bill refused: the clock is behind the latest time seen', { prevSeen, now: Date.now() });
+    throw new LocalWriteError('clock-back');
+  }
+  const opIds = await enqueueAll(ops);
+  scheduleSyncSoon();
+  return opIds;
+}
+
+/** True only when the browser is sure there is no network. */
+const definitelyOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+
+/**
+ * The error a screen shows when a write was neither stored on this computer
+ * nor sent: the local write failed AND there is no connection. This is the one
+ * case where "Not saved" is certain -- nothing left the machine.
+ */
+export function notSavedOfflineError(localErr) {
+  const e = new LocalWriteError(localErr?.reason || 'write-failed', localErr?.cause || localErr);
+  e.offline = true;
+  e.message = `Not saved. ${localErr?.message || 'This computer could not store it.'} `
+    + 'There is no internet connection, so it could not be sent either.';
+  return e;
+}
+
+/**
+ * Desktop write path, step one: try to queue.
+ *
+ *   const q = await queueFirst(op | [ops], 'addExpense');
+ *   if (q.queued) { ...optimistic state...; return { queued: true } }
+ *   if (q.stop) return q.stop;      // offline: definitely not saved
+ *   // otherwise fall through to the existing server path
+ *
+ * - queued: the op(s) are on disk and read back.
+ * - stop:   the local write failed and the browser is offline. A ready-made
+ *           { success: false, error, data: null } for the caller to return.
+ * - neither: the local write failed but we are online. The caller sends the
+ *           write to the server instead and reports THAT result.
+ * Any non-local error (a bug, not a storage failure) is rethrown.
+ */
+export async function queueFirst(ops, label = 'write') {
+  try {
+    const opIds = await queueMutations(Array.isArray(ops) ? ops : [ops]);
+    return { queued: true, opIds, stop: null };
+  } catch (err) {
+    if (!isLocalWriteError(err)) throw err;
+    console.error(`[offline] ${label}: could not store on this computer (${err.reason}):`, err);
+    if (definitelyOffline()) {
+      const error = notSavedOfflineError(err);
+      return { queued: false, stop: { success: false, error, data: null }, error };
+    }
+    return { queued: false, stop: null, error: err };
+  }
+}
+
+/**
+ * Web path, after the server call failed with a transport error: try to keep
+ * the write for replay. Returns true when it is safely queued. On false the
+ * caller must return the ORIGINAL transport error (the server may have
+ * committed it: UNCONFIRMED, never "Not saved").
+ */
+export async function queueAfterTransportFailure(ops, label = 'write') {
+  try {
+    await queueMutations(Array.isArray(ops) ? ops : [ops]);
+    return true;
+  } catch (err) {
+    console.error(`[offline] ${label}: server unreachable and could not queue locally:`, err);
+    return false;
+  }
 }
 
 /**
@@ -241,7 +406,8 @@ export async function queueMutation({ table, type = 'insert', payload }) {
  * immediately, then pushed to supabase by the sync engine (auto every
  * 10 min, on the Sync Now button, or on reconnect). On web it simply
  * runs the provided online write so web behaviour is byte-for-byte
- * unchanged.
+ * unchanged. If the local write fails it sends online instead, or reports
+ * "Not saved" when offline -- never `queued` for something not on disk.
  *
  *   return localFirstWrite({
  *     table: 'expenses', type: 'insert', payload: row,
@@ -250,10 +416,14 @@ export async function queueMutation({ table, type = 'insert', payload }) {
  *   });
  */
 export async function localFirstWrite({ table, type = 'insert', payload, cacheRow, onlineWrite }) {
-  if (!localFirstEnabled()) return onlineWrite();
-  await enqueue({ table, type, payload });
+  if (!outboxEnabled()) return onlineWrite();
+  const q = await queueFirst({ table, type, payload }, `localFirstWrite ${table}`);
+  if (q.stop) return q.stop;
+  if (!q.queued) return onlineWrite();
   if (cacheRow) {
-    try { await putRecords(table, [cacheRow]); } catch (_) {/* best-effort */}
+    try { await putRecords(table, [cacheRow]); } catch (err) {
+      console.warn(`[hookAdapter] optimistic cache write for ${table} failed (op is queued):`, err);
+    }
   }
   return { success: true, queued: true, error: null };
 }
@@ -279,6 +449,29 @@ export const isOfflineError = isTransportFailure;
 export async function upsertCachedRow(table, row) {
   if (!localFirstEnabled() || !row || !row.id) return;
   try { await putRecords(table, [row]); } catch (_) {}
+}
+
+/**
+ * Merge server rows into the local cache (local-first installs only), and drop
+ * the ones the server says are gone. Used by the hooks that refresh just the
+ * records a save or a realtime event touched, so the cache stays the same as
+ * the screen without re-reading whole tables. Logged, never thrown: the rows
+ * are already on screen and the next full read rewrites the cache anyway.
+ */
+export async function upsertCachedRows(table, rows = []) {
+  if (!localFirstEnabled() || !rows?.length) return;
+  try { await putRecords(table, rows.filter((r) => r?.id)); } catch (err) {
+    console.warn(`[hookAdapter] cache merge for ${table} failed:`, err?.message || err);
+  }
+}
+
+export async function removeCachedRows(table, ids = []) {
+  if (!localFirstEnabled() || !ids?.length) return;
+  try {
+    for (const id of ids) await removeRecord(table, id);
+  } catch (err) {
+    console.warn(`[hookAdapter] cache remove for ${table} failed:`, err?.message || err);
+  }
 }
 
 export async function decrementCachedStock(items = []) {

@@ -1,160 +1,112 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
-import { hydrateSales, hydrateInvoicesFromSales, SALE_ITEMS_EMBED } from '../lib/saleLines';
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { supabase, restRpc, restUpdate, restInsert } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
-import { readCacheThenRevalidate, queueMutation, isOfflineError, decrementCachedStock, isElectron, upsertCachedRow } from '../lib/offline/hookAdapter';
-import { fetchAllPages } from '../lib/fetchAllPages';
+import { readCacheThenRevalidate, queueFirst, queueAfterTransportFailure, isOfflineError, decrementCachedStock, isElectron, upsertCachedRow, upsertCachedRows, removeCachedRows } from '../lib/offline/hookAdapter';
 import { generateRef, todayISOInAppTZ } from '../lib/utils';
+import { sendSale } from '../lib/saleWrite';
 import useRefetchOnFocus from './useRefetchOnFocus';
 import { getPlanLimits } from '../lib/tenancy';
 import { monthBounds } from '../lib/reportPeriods';
 import { realtimeEnabled } from '../lib/realtime';
+import { createSalesStore } from '../lib/salesStore';
+import { readStore, sharedProbe } from '../lib/readStore';
+import { useFreshness, useReadOwner } from './useFreshness';
+import { holdGate, heldResult, clientPaymentSalesKeys } from '../lib/moneyGate';
+import { createResendKeys, sendSalePayment } from '../lib/resendKeys';
+import { withTimeLimit } from '../lib/writeOutcome';
 
-// Postgres `numeric` -> JS string over the wire. Coerce on fetch so downstream
-// `reduce(sum + x, 0)` doesn't string-concat and `.toFixed` doesn't throw.
-const NUMERIC_SALE_COLS = ['totalAmount', 'subtotal', 'tax', 'discount', 'totalCogs', 'paidAmount'];
-
-// Every sales column EXCEPT the items JSONB. items is ~65% of a sale row's
-// bytes (~460 B/sale), and screens that only show totals/status/dates — the
-// dashboard, revenue trend, clients list — never read it. A lean select drops
-// it, cutting the sales payload ~3x. Web only: desktop keeps the full fetch so
-// the shared offline cache under the 'sales' key never loses items for the POS
-// list, which does need them (edit, return, reprint).
-// `vehicleid` (all lower case) is a dead twin of `vehicleId` — 0 rows against
-// 21, and every read in web and mobile uses the camelCase one. It was being
-// fetched here purely because it exists, and selecting both is what makes the
-// pair look interchangeable: reading the lower-case one returns null for a van
-// sale that is correctly attributed, which reads as missing data rather than as
-// the wrong column. `routeId`/`route_id` are the same shape of duplicate, both
-// empty; only route_id is written going forward.
-const SALE_LEAN_COLS = '"id", "shopId", "customerInfo", "paymentMethod", "paymentStatus", "routeId", "subtotal", "discount", "tax", "totalAmount", "totalCogs", "date", "salesRepId", "bookedBy", "status", "scheduledDate", "deliveredBy", "note", "paidAmount", "lastPaymentDate", "created_at", "payment_type", "is_seed", "vehicleId", "tenant_id", "delivery_method", "fulfillment_status", "sale_type", "route_id", "invoice_id", "place_of_supply", "billing_address", "shipping_address", "terms_id", "eway_bill_number", "transport_name", "vehicle_number", "lr_number", "tds_amount", "tcs_amount", "round_off", "is_pos", "cashier_id", "updated_at", "deleted_at", "source_app", "voided_at", "void_reason", "location_id", "amount_received"';
-const NUMERIC_CLIENT_COLS = ['outstanding_balance', 'credit_limit'];
-const NUMERIC_INVOICE_COLS = ['amount', 'grand_total', 'taxable_amount', 'tax_total', 'discount_total', 'cgst_amount', 'sgst_amount', 'igst_amount', 'round_off', 'paid_amount'];
-
-const normalizeRow = (row, cols) => {
-  if (!row || typeof row !== 'object') return row;
-  const out = { ...row };
-  for (const col of cols) {
-    if (out[col] != null) out[col] = Number(out[col]);
-  }
-  return out;
-};
+// The reads, the merge rules and the column lists live in lib/salesStore.js.
+//
+// The short version of why: this hook used to re-download the whole sales area
+// -- sales with their lines, clients, invoices, returns; about 2 MB over
+// several pages -- after every save, on every realtime event from anyone in
+// the shop, in every open tab, and on every return to the tab. Each request
+// carries ~265 ms of fixed overhead, so the COUNT of requests is what made the
+// screens slow. Now:
+//   - a save reads back the one record it touched (and its invoice/client),
+//   - a realtime event reads the changed row(s) by id, batched,
+//   - a return to the tab reads rows changed since the last read,
+//   - the full read runs on open, on a manual refresh (`refetch`), and on the
+//     first focus of each day.
+//
+// Phase 4/6 notes that used to sit on the full read (lines from the sale_items
+// table via hydrateSales, invoices taking their sale's lines, paging instead of
+// a cap, lean = no items on web only) still hold; they moved with the queries.
 
 export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
   const { currentUser } = useAuth();
-  const [data, setData] = useState([]);
-  const [clients, setClients] = useState([]);
-  const [invoices, setInvoices] = useState([]);
-  const [salesReturns, setSalesReturns] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const owner = useReadOwner();
+  const web = !isElectron();
+  const store = useMemo(() => createSalesStore({
+    client: supabase,
+    tenantId,
+    lean,
+    electron: isElectron(),
+    readCacheThenRevalidate,
+    cache: { put: upsertCachedRows, remove: removeCachedRows },
+    today: todayISOInAppTZ,
+    owner,
+    // Web: a return to the tab asks the shared probe first (lib/syncProbe).
+    probe: web && readStore.handles(tenantId, 'sales') ? sharedProbe : null,
+    learnRestore: (v) => (readStore.handles(tenantId, 'sales') ? readStore.learnRestore(v) : Promise.resolve(false)),
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- owner and web are stable
+  }), [tenantId, lean]);
+  // The snapshot remembers which store it came from: after a shop switch the
+  // first render already shows the new (empty) store, never the old shop's rows.
+  const [held, setSnap] = useState(() => ({ store, state: store.state }));
+  const snap = held.store === store ? held.state : store.state;
+  const salesKey = lean && web ? 'sales:lean' : 'sales:nested';
+  const freshness = useFreshness(tenantId, [salesKey, 'clients', 'invoices', 'sales_returns']);
+  // A client payment's own lists (lib/moneyGate clientPaymentSalesKeys): the
+  // Client Account page holds Edit / Delete / Record payment on these only.
+  const paymentFreshness = useFreshness(tenantId, clientPaymentSalesKeys(salesKey));
+  const moneyGate = holdGate(freshness);
+  // Payment op ids that outlive a failed try (lib/resendKeys), per hook instance.
+  const settleKeysRef = useRef(null);
+  if (!settleKeysRef.current) settleKeysRef.current = createResendKeys();
+  const settleKeys = settleKeysRef.current;
   const tabId = useRef(Math.random().toString(36).slice(2, 8));
-  const initialLoadDone = useRef(false);
-  const fetchRef = useRef(null);
-  // The newest hydrated sales, for the invoices revalidate callback. That
-  // callback fires on its own schedule and cannot see the sales fetched
-  // alongside it. Today the fallback would show an identical copy, so a miss
-  // is invisible -- but once Phase 5 stops writing sales.items, the fallback
-  // becomes an invoice with NO lines, and a customer's document rendering
-  // empty for a moment is not something to leave lying in wait.
-  const salesRef = useRef([]);
 
-  const fetchSales = useCallback(async () => {
-    if (!tenantId) {
-      setLoading(false);
-      return;
-    }
-    if (!initialLoadDone.current) setLoading(true);
-    setError(null);
-    try {
-      const [sales, clients, invoicesRows, returns] = await Promise.all([
-        readCacheThenRevalidate('sales',
-          // Lean (items-less) only on web — desktop keeps '*' so the shared
-          // 'sales' cache stays complete for the POS list that needs items.
-          // Phase 4: lines come from the sale_items TABLE, embedded here, and
-          // are mapped back onto `items` by hydrateSales. Twenty-six readers
-          // -- every profit report, the GST returns, the CSV export -- keep
-          // reading `sale.items` exactly as before; only where the numbers
-          // come from has changed. Rewriting each reader instead would be
-          // twenty-six chances to move a figure on a statutory return.
-          //
-          // The blob column is still selected, and hydrateSale falls back to
-          // it for any sale the table has no rows for. See lib/saleLines.js.
-          // Paged rather than capped. The cap was 500 and the largest tenant
-          // already has 1,187 sales, so every total over "all sales" was a
-          // total over the newest 500 -- and the client statement, which joins
-          // the far fewer invoices to these, credited a settled bill as debt
-          // once its sale aged out. See lib/fetchAllPages.js.
-          // `lean` means "this screen shows totals, never lines". It was
-          // selecting SALE_LEAN_COLS -- every column EXCEPT items -- and then
-          // appending `, items` and the sale_items embed anyway, so it fetched
-          // MORE than a plain `*` while claiming to fetch less. The three lean
-          // screens (dashboard, revenue trend, clients list) read neither.
-          () => fetchAllPages(() => supabase.from('sales')
-            .select(lean && !isElectron()
-              ? SALE_LEAN_COLS
-              : '*, ' + SALE_ITEMS_EMBED)
-            .is('deleted_at', null).eq('tenant_id', tenantId)
-            .order('created_at', { ascending: false, nullsFirst: false }), { label: 'sales' }),
-          (fresh) => {
-            const hydrated = hydrateSales(fresh);
-            salesRef.current = hydrated;
-            setData(hydrated.map(r => normalizeRow(r, NUMERIC_SALE_COLS)));
-          },
-        ),
-        readCacheThenRevalidate('clients',
-          // Paged like its siblings above. It was the one read here without a
-          // .range(), so past 1000 customers the POS could not find the client
-          // it was about to put a credit sale on.
-          () => fetchAllPages(() => supabase.from('clients').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'clients' }),
-          (fresh) => setClients(fresh.map(r => normalizeRow(r, NUMERIC_CLIENT_COLS))),
-        ),
-        readCacheThenRevalidate('invoices',
-          () => fetchAllPages(() => supabase.from('invoices').select('*').eq('tenant_id', tenantId).is('deleted_at', null).order('created_at', { ascending: false }), { label: 'invoices' }),
-          (fresh) => setInvoices(hydrateInvoicesFromSales(fresh, salesRef.current)
-            .map(r => normalizeRow(r, NUMERIC_INVOICE_COLS))),
-        ),
-        readCacheThenRevalidate('sales_returns',
-          () => fetchAllPages(() => supabase.from('sales_returns').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('date', { ascending: false }), { label: 'sales_returns' }),
-          (fresh) => setSalesReturns(fresh),
-        ),
-      ]);
+  useEffect(() => {
+    setSnap({ store, state: store.state });
+    const off = store.subscribe((state) => setSnap({ store, state }));
+    store.loadAll({ reuse: true });
+    // Unsubscribing the last listener disposes the store (deferred a tick so a
+    // StrictMode re-mount keeps it). A disposed store drops late results and
+    // never writes to the cache, so a shop switch cannot merge the old shop's
+    // rows anywhere.
+    return off;
+  }, [store]);
 
-      // Hydrated here too, not only in the revalidate callback: this is the
-      // CACHED path, and a cache hit showing blob lines while a fresh fetch
-      // showed table lines is exactly the sort of split-brain that makes a
-      // reporting bug impossible to reproduce.
-      const hydratedSales = hydrateSales(sales);
-      salesRef.current = hydratedSales;
-      setData(hydratedSales.map(r => normalizeRow(r, NUMERIC_SALE_COLS)));
-      setClients(clients.map(r => normalizeRow(r, NUMERIC_CLIENT_COLS)));
-      // Phase 6: an invoice's lines ARE its sale's lines -- 152 of 152 live
-      // linked invoices held a line-for-line copy. Derived from the sales
-      // already fetched above rather than a second query. Falls back to the
-      // invoice's own copy for a standalone invoice, or a sale outside this
-      // window. See lib/saleLines.js.
-      setInvoices(hydrateInvoicesFromSales(invoicesRows, hydratedSales)
-        .map(r => normalizeRow(r, NUMERIC_INVOICE_COLS)));
-      setSalesReturns(returns);
-    } catch (err) {
-      console.error("useSales Fetch Error:", err);
-      setError(err.message);
-    } finally {
-      setLoading(false);
-      initialLoadDone.current = true;
-    }
-  }, [tenantId, lean]);
+  const { sales: data, clients, invoices, salesReturns, loading, error, stale } = snap;
 
-  fetchRef.current = fetchSales;
+  // The full read. What the Refresh buttons and "Try again" call.
+  const fetchSales = useCallback(() => store.loadAll(), [store]);
+  // Read back just what a save touched. Fire-and-forget at the call sites
+  // that must not hold the checkout button; it never throws, and a failure
+  // marks the list `stale` instead of un-saying the save.
+  const refreshRecords = useCallback((ids) => store.refreshRecords(ids), [store]);
+  const clientOfSale = (saleId) => data.find((s) => s.id === saleId)?.shopId ?? null;
+  // Money on a client's credit bill is a client payment, which the server
+  // spreads over that client's credit bills oldest first: a payment on one
+  // bill, or a part paid on a new one, can change an older open bill too.
+  // Read the client's open credit bills back, not just the one touched
+  // (capped so the read stays one short request).
+  const creditBillsOf = (clientId) => (clientId
+    ? data.filter((s) => s.shopId === clientId && !s.voided_at && !s.deleted_at
+        && String(s.paymentMethod || '').toUpperCase() === 'CREDIT'
+        && (Number(s.paidAmount) || 0) < (Number(s.totalAmount) || 0)).map((s) => s.id).slice(0, 200)
+    : []);
 
-  useEffect(() => { initialLoadDone.current = false; fetchRef.current?.(); }, [tenantId]);
-
-  // Re-fetch when tab becomes visible after idle (handles stale data after lock-screen / sleep)
-  useRefetchOnFocus(fetchSales);
+  // Back to the tab after 30 s: rows changed since the last read, not all rows.
+  const onFocus = useCallback(() => { store.refreshChanged(); }, [store]);
+  useRefetchOnFocus(onFocus);
 
   // ── Realtime — invoices + sales ───────────────────────────────────────
   // Desktop is offline-first: no live websocket — fresh data arrives via
   // the sync engine's pullDeltas (auto every 10 min / Sync Now / reconnect).
+  // An event names a row; the store reads that row (batched with any others
+  // arriving in the same moment), not the tables.
   useEffect(() => {
     if (!tenantId || !realtimeEnabled('sales')) return;
     const channel = supabase
@@ -162,14 +114,14 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
       .on('postgres_changes', {
         event: '*', schema: 'public', table: 'invoices',
         filter: `tenant_id=eq.${tenantId}`,
-      }, () => fetchRef.current?.())
+      }, (payload) => store.onRealtime('invoices', payload))
       .on('postgres_changes', {
         event: 'INSERT', schema: 'public', table: 'sales',
         filter: `tenant_id=eq.${tenantId}`,
-      }, () => fetchRef.current?.())
+      }, (payload) => store.onRealtime('sales', payload))
       .subscribe();
     return () => { supabase.removeChannel(channel); };
-  }, [tenantId]);
+  }, [tenantId, store]);
 
   // Deprecated in favor of placeSale() returned below, which matches the
   // actual process_sale RPC signature. Kept to preserve the update/remove
@@ -196,13 +148,13 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
       p_tenant_id: tenantId || null,
     });
     if (rpcError) return { error: rpcError };
-    await fetchSales();
+    await refreshRecords({ saleIds: [sale.id], invoiceSaleIds: [sale.id], clientIds: [sale.clientId] });
     return { success: true };
   };
 
   const update = async (id, updates) => {
     const { error } = await restUpdate('sales', updates, { id, tenant_id: tenantId });
-    if (!error) await fetchSales();
+    if (!error) await refreshRecords({ saleIds: [id], invoiceSaleIds: [id], clientIds: [clientOfSale(id)] });
     return { error };
   };
 
@@ -210,22 +162,43 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
   // inventory, movement log), reverses the client's outstanding, and cancels the
   // linked invoice — then hides the sale. A bare soft-delete used to leave stock
   // missing and the invoice showing as a phantom bill.
+  //
+  // delete_sale (20270134) refuses a bill with a return, a GST invoice or
+  // an IRN, and a user without the Sales edit right, in plain words: the
+  // error is handed back as is. It needs the server (no offline queue): a
+  // bill's stock and money are reversed there and nowhere else. A stall reads
+  // as "could not confirm" (withTimeLimit), never as not deleted.
   const remove = async (id) => {
-    const { error } = await restRpc('delete_sale', {
-      p_id: id, p_tenant_id: tenantId, p_user_id: currentUser?.id || null,
-    });
-    if (!error) await fetchSales();
-    return { error };
+    let res;
+    try {
+      res = await withTimeLimit(restRpc('delete_sale', {
+        p_id: id, p_tenant_id: tenantId, p_user_id: currentUser?.id || null,
+      }));
+    } catch (err) {
+      console.error('[sales] delete_sale failed:', err);
+      return { error: err };
+    }
+    const { error } = res || {};
+    if (error) { console.error('[sales] delete_sale refused:', error); return { error }; }
+    // The read-back returns the row with deleted_at set, which removes it; the
+    // client's other bills move too (their receipts are spread again).
+    const clientId = clientOfSale(id);
+    const ids = [...new Set([id, ...creditBillsOf(clientId)])];
+    refreshRecords({ saleIds: ids, invoiceSaleIds: ids, clientIds: [clientId] });
+    return { error: null, success: true };
   };
 
   const settlePayment = async (saleId, amount) => {
-     // ... logic to update paidAmount and status
-     const { error } = await restRpc('settle_sale_payment', {
-        p_sale_id: saleId,
-        p_amount: amount,
-        p_tenant_id: tenantId
-     });
-     if (!error) await fetchSales();
+    if (moneyGate.held) return heldResult(moneyGate);
+     // One op id per payment (lib/resendKeys): pressing Pay again for the
+     // same amount after an error resends the same id, and the server records
+     // it once even if the first try had landed.
+     const { error } = await sendSalePayment(restRpc, settleKeys, { saleId, amount, tenantId });
+     if (!error) {
+       const clientId = clientOfSale(saleId);
+       const ids = [...new Set([saleId, ...creditBillsOf(clientId)])];
+       await refreshRecords({ saleIds: ids, invoiceSaleIds: ids, clientIds: [clientId] });
+     }
      return { error };
   };
 
@@ -235,7 +208,17 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
     clients, 
     loading, 
     error, 
-    refetch: fetchSales, 
+    refetch: fetchSales,
+    // Set when a save was confirmed but reading it back failed, or a change
+    // from another till could not be loaded: the list may be behind. The
+    // screen shows it with a Refresh (refetch) action.
+    stale,
+    // Saved copy / updating / refresh failed (hooks/useFreshness.js), and
+    // whether settling a payment is held because of it.
+    freshness,
+    paymentFreshness,
+    moneyHold: moneyGate,
+    refreshRecords,
     // Accepts a single sale object from the POS. Maps client-side sale shape
     // onto public.process_sale's actual RPC signature:
     //   (p_id, p_shop_id, p_items, p_total_amount, p_payment_method,
@@ -300,81 +283,92 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
       };
 
       // Desktop is offline-first: never wait for the network at the counter.
-      // Queue the RPC + decrement cached stock immediately; the sync engine
-      // pushes it on the next auto/manual sync.
-      if (isElectron()) {
-        try {
-          await queueMutation({ table: 'process_sale', type: 'rpc', payload: rpcParams });
-          await decrementCachedStock(items);
-          const discountAmt = Number(sale.discount) || 0;
-          if (discountAmt > 0) {
-            await queueMutation({ table: 'sales', type: 'update', payload: { id, discount: discountAmt } });
-          }
-          // Optimistic sale row so lists/DayBook reflect it before sync.
-          const optimisticPaid = paidAmount ?? (paymentStatus === 'PAID' ? totalAmount : 0);
-          // The tender rides on the payload because the POS can no longer write
-          // it after the fact when the sale is queued -- there is no server row
-          // to update. Queue it as its own op and keep it on the cached row so a
-          // reprint before sync still shows what the customer actually handed
-          // over, not the capped paidAmount.
-          const tendered = sale.amountReceived == null ? null : Number(sale.amountReceived);
-          if (tendered != null && Number.isFinite(tendered)) {
-            await queueMutation({ table: 'sales', type: 'update', payload: { id, amount_received: tendered } });
-          }
-          await upsertCachedRow('sales', {
-            id, tenant_id: tenantId, shopId: clientId, items,
-            totalAmount, discount: Number(sale.discount) || 0,
-            paymentMethod: sale.paymentMethod || 'CASH', paymentStatus,
-            paidAmount: optimisticPaid,
-            amount_received: tendered,
-            date: sale.date || todayISOInAppTZ(), created_at: new Date().toISOString(),
-          });
-          // Credit/partial sale: bump the client's outstanding in state AND the
-          // IDB cache so the balance survives reloads/offline reads before sync.
-          const unpaid = Math.max(0, Number(totalAmount) - Number(optimisticPaid));
-          if (clientId && unpaid > 0) {
-            const curClient = clients.find(c => c.id === clientId);
-            if (curClient) {
-              const updated = { ...curClient, outstanding_balance: Number(curClient.outstanding_balance || 0) + unpaid };
-              await upsertCachedRow('clients', updated);
-              setClients(prev => prev.map(c => c.id === clientId ? updated : c));
-            }
-          }
-          fetchSales();
-          return { success: true, id, queued: true };
-        } catch (qErr) {
-          console.error('placeSale local-first queue error:', qErr);
-          // fall through to the online path as a last resort
-        }
-      }
+      // The sale and its follow-up updates are queued ALL OR NOTHING (one
+      // IndexedDB transaction, read back before we say so); the sync engine
+      // pushes them on the next auto/manual sync.
+      //
+      // If that local write fails: online -> send to the server below and
+      // report what the server says; offline -> "Not saved", and the POS keeps
+      // the bill on screen and does not print.
+      const discountAmt = Number(sale.discount) || 0;
+      // The tender rides on the payload because the POS can no longer write
+      // it after the fact when the sale is queued -- there is no server row
+      // to update. Queue it as its own op and keep it on the cached row so a
+      // reprint before sync still shows what the customer actually handed
+      // over, not the capped paidAmount.
+      const tendered = sale.amountReceived == null ? null : Number(sale.amountReceived);
+      const saleOps = [
+        { table: 'process_sale', type: 'rpc', payload: rpcParams },
+        discountAmt > 0 ? { table: 'sales', type: 'update', payload: { id, discount: discountAmt } } : null,
+        tendered != null && Number.isFinite(tendered)
+          ? { table: 'sales', type: 'update', payload: { id, amount_received: tendered } } : null,
+      ].filter(Boolean);
 
-      const { error: rpcError } = await restRpc('process_sale', rpcParams);
-
-      if (rpcError) {
-        // Web safety net: on a network error, queue the sale so the cashier
-        // doesn't lose the transaction (no-op on web where outbox is disabled).
-        if (isOfflineError(rpcError)) {
-          try {
-            await queueMutation({ table: 'process_sale', type: 'rpc', payload: rpcParams });
-            await decrementCachedStock(items);
-            return { success: true, id, queued: true };
-          } catch (qErr) {
-            console.error('placeSale queue error:', qErr);
+      const out = await sendSale(
+        { isElectron, queueFirst, queueAfterTransportFailure, restRpc, isOfflineError },
+        { id, rpcParams, saleOps },
+      );
+      if (out.kind === 'notSaved') return { ...out.stop, id, notSaved: true };
+      if (out.kind === 'queued') {
+        await decrementCachedStock(items);
+        // Optimistic sale row so lists/DayBook reflect it before sync.
+        const optimisticPaid = paidAmount ?? (paymentStatus === 'PAID' ? totalAmount : 0);
+        await upsertCachedRow('sales', {
+          id, tenant_id: tenantId, shopId: clientId, items,
+          totalAmount, discount: discountAmt,
+          paymentMethod: sale.paymentMethod || 'CASH', paymentStatus,
+          paidAmount: optimisticPaid,
+          amount_received: tendered,
+          date: sale.date || todayISOInAppTZ(), created_at: new Date().toISOString(),
+        });
+        // Credit/partial sale: bump the client's outstanding in state AND the
+        // IDB cache so the balance survives reloads/offline reads before sync.
+        const unpaid = Math.max(0, Number(totalAmount) - Number(optimisticPaid));
+        if (clientId && unpaid > 0) {
+          const curClient = clients.find(c => c.id === clientId);
+          if (curClient) {
+            const updated = { ...curClient, outstanding_balance: Number(curClient.outstanding_balance || 0) + unpaid };
+            await upsertCachedRow('clients', updated);
+            store.patchLocal('clients', [updated]);
           }
         }
-        console.error('placeSale RPC Error:', rpcError);
-        return { error: rpcError };
+        // Shown from the local copy until it syncs; nothing to read from the
+        // server yet (it does not have the sale).
+        store.patchLocal('sales', [{
+          id, tenant_id: tenantId, shopId: clientId, items,
+          totalAmount, discount: discountAmt,
+          paymentMethod: sale.paymentMethod || 'CASH', paymentStatus,
+          paidAmount: optimisticPaid, amount_received: tendered,
+          date: sale.date || todayISOInAppTZ(), created_at: new Date().toISOString(),
+        }]);
+        return { success: true, id, queued: true };
       }
+      if (out.kind === 'queuedAfterDrop') {
+        await decrementCachedStock(items);
+        return { success: true, id, queued: true };
+      }
+      // The server may have recorded it: the POS says it could not confirm.
+      if (out.kind === 'unconfirmed') return { error: out.error, id, unconfirmed: true };
+      if (out.kind === 'rejected') return { error: out.error };
 
       // source_app is now persisted by process_sale itself — no follow-up update needed.
       // Discount is stored separately (process_sale takes the already-net total);
       // a tiny follow-up UPDATE records the discount amount for reporting/receipts.
-      const discountAmt = Number(sale.discount) || 0;
       if (discountAmt > 0) {
-        try { await restUpdate('sales', { discount: discountAmt }, { id }); }
-        catch (e) { console.warn('discount persist skipped:', e?.message); }
+        try {
+          const { error: dErr } = await restUpdate('sales', { discount: discountAmt }, { id });
+          if (dErr) console.error('placeSale: discount persist failed:', dErr);
+        } catch (e) { console.error('placeSale: discount persist threw:', e); }
       }
-      fetchSales(); // fire-and-forget — don't block the checkout button reset
+      // Read back this one sale (lines, totals, totalCogs, paid, status,
+      // invoice_id), the invoice process_sale may have written, and the
+      // client whose balance moved. Fire-and-forget: the checkout button does
+      // not wait, and a failed read marks the list stale, never the sale.
+      // process_sale writes an invoice only for a named client with money
+      // outstanding, so a walk-in sale is ONE read.
+      const others = String(sale.paymentMethod || '').toUpperCase() === 'CREDIT' ? creditBillsOf(clientId) : [];
+      const readIds = [...new Set([id, ...others])];
+      refreshRecords({ saleIds: readIds, invoiceSaleIds: clientId ? readIds : [], clientIds: [clientId] });
       return { success: true, id };
     },
     dispatchSale: async (saleId) => {
@@ -384,7 +378,7 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
         p_user_id: currentUser.id,
       });
       if (error) return { error };
-      await fetchSales();
+      await refreshRecords({ saleIds: [saleId], invoiceSaleIds: [saleId] });
       return { success: true };
     },
     updateSale: update,
@@ -423,18 +417,20 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
         p_user_id:        currentUser.id,
         p_tenant_id:      tenantId || null,
       };
-      // Desktop offline-first: queue the edit RPC; sync engine replays it.
+      // Desktop offline-first: queue the edit RPC (+ discount) all or nothing;
+      // sync engine replays it. Local write failed: online -> server below,
+      // offline -> "Not saved".
       if (isElectron()) {
-        try {
-          await queueMutation({ table: 'edit_sale', type: 'rpc', payload: editParams });
-          const discountAmt = Number(sale.discount) || 0;
-          if (discountAmt > 0) {
-            await queueMutation({ table: 'sales', type: 'update', payload: { id, discount: discountAmt } });
-          }
+        const editDiscount = Number(sale.discount) || 0;
+        const q = await queueFirst([
+          { table: 'edit_sale', type: 'rpc', payload: editParams },
+          editDiscount > 0 ? { table: 'sales', type: 'update', payload: { id, discount: editDiscount } } : null,
+        ].filter(Boolean), `editSale ${id}`);
+        if (q.stop) return { ...q.stop, id, notSaved: true };
+        if (q.queued) {
+          // Unchanged: desktop re-reads its local cache (and revalidates).
           fetchSales();
           return { success: true, id, queued: true };
-        } catch (qErr) {
-          console.error('editSale local-first queue error:', qErr);
         }
       }
       const { error } = await restRpc('edit_sale', editParams);
@@ -443,7 +439,8 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
       const discountAmt = Number(sale.discount) || 0;
       try { await restUpdate('sales', { discount: discountAmt }, { id, tenant_id: tenantId }); }
       catch (e) { console.warn('discount persist skipped:', e?.message); }
-      await fetchSales();
+      // The client may have changed on the edit: both balances moved.
+      await refreshRecords({ saleIds: [id], invoiceSaleIds: [id], clientIds: [clientId, clientOfSale(id)] });
       return { success: true, id };
     },
     deleteSale: remove,
@@ -465,7 +462,9 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
         console.error('updateInvoiceDelivery error:', error);
         return { error };
       }
-      setInvoices(prev => prev.map(i => (i.id === invoiceId ? { ...i, ...fields } : i)));
+      // Delivery fields only, no money: shown from what was sent.
+      const cur = invoices.find((i) => i.id === invoiceId);
+      if (cur) store.patchLocal('invoices', [{ ...cur, ...fields }]);
       return { success: true };
     },
 
@@ -550,8 +549,10 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
         console.error('createInvoice error:', insErr);
         return { error: insErr };
       }
-      // We built the row locally — show it optimistically; fetchSales reconciles.
-      setInvoices(prev => [row, ...prev]);
+      // Shown at once from the row we built, then replaced by the server's
+      // copy (and the client's balance) from the read-back.
+      store.patchLocal('invoices', [row]);
+      refreshRecords({ invoiceIds: [id], clientIds: [row.client_id] });
       return { success: true, data: row };
     },
     // Manually trigger e-invoice IRN generation for a given invoice.
@@ -565,7 +566,8 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
         p_user_id:    currentUser.id,
       });
       if (error) return { error };
-      await fetchSales();
+      // IRN status only; no balance moved.
+      await refreshRecords({ invoiceIds: [invoiceId], discoverClients: false });
       return { success: true, ...data };
     },
 
@@ -589,7 +591,7 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
         p_phone:           opts.phone            ?? null,
       });
       if (error) return { error };
-      await fetchSales();
+      await refreshRecords({ saleIds: [saleId], invoiceSaleIds: [saleId], clientIds: [opts.client_id, clientOfSale(saleId)] });
       return { success: true, ...data };
     },
     processSalesReturn: async (ret) => {
@@ -607,7 +609,10 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
         p_date:         ret.date,
       });
       if (rpcErr) return { error: rpcErr };
-      await fetchSales();
+      await refreshRecords({
+        returnIds: [ret.id], saleIds: [ret.sale_id], invoiceIds: [ret.invoice_id],
+        invoiceSaleIds: [ret.sale_id], clientIds: [ret.client_id, clientOfSale(ret.sale_id)],
+      });
       return { success: true };
     },
     // Undo a sales return — re-deducts the restocked qty, restores the
@@ -620,7 +625,13 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
         p_tenant_id: tenantId,
       });
       if (error) return { error };
-      await fetchSales();
+      // reverse_sales_return HARD-deletes the return: it is removed here by
+      // id, since no read can return it.
+      const ret = salesReturns.find((r) => r.id === returnId);
+      await refreshRecords({
+        removedReturnIds: [returnId], saleIds: [ret?.sale_id], invoiceIds: [ret?.invoice_id],
+        invoiceSaleIds: [ret?.sale_id], clientIds: [ret?.client_id, clientOfSale(ret?.sale_id)],
+      });
       return { success: true };
     },
     markInvoicePaid: async (id) => {
@@ -640,9 +651,9 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
         paid_amount: inv?.grand_total ?? 0,
       }, { id, tenant_id: tenantId });
       if (updErr) return { error: updErr };
-      setInvoices(prev => prev.map(i => i.id === id
-        ? { ...i, status: 'PAID', payment_status: 'PAID', paid_amount: i.grand_total }
-        : i));
+      // Paid amount and status read back from the server, with the client's
+      // balance, rather than set from this screen's copy.
+      await refreshRecords({ invoiceIds: [id], clientIds: [invoices.find((i) => i.id === id)?.client_id] });
       return { success: true };
     },
   };

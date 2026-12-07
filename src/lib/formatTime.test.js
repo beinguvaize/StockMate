@@ -35,6 +35,22 @@ describe('formatTime', () => {
     expect(formatTime(new Date('2026-08-10T09:27:03Z'))).toBe('2:57 pm');
   });
 
+  it('prints am/pm in lower case whatever case the locale data uses', () => {
+    // Intl's own output changed case between ICU/CLDR versions (en-IN "PM" on
+    // Node 26, "pm" before). The parts are reassembled, so a stand-in that
+    // answers in upper case must still come out lower case.
+    const real = Intl.DateTimeFormat;
+    globalThis.Intl.DateTimeFormat = function (...args) {
+      const f = new real(...args);
+      return { formatToParts: (x) => f.formatToParts(x).map((p) => (p.type === 'dayPeriod' ? { ...p, value: p.value.toUpperCase() } : p)) };
+    };
+    try {
+      expect(formatTime('2026-08-10T09:27:03Z')).toBe('2:57 pm');
+    } finally {
+      globalThis.Intl.DateTimeFormat = real;
+    }
+  });
+
   it('pads the minute, so 09:05 never reads as 9:5', () => {
     expect(formatTime('2026-08-10T03:35:00Z')).toBe('9:05 am');
   });

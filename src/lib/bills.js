@@ -291,7 +291,14 @@ export function groupPurchasesIntoBills(rows = []) {
  * payPurchase (which until Nov 2026 made SUPP-<time>-<0..999>). The
  * random tail keeps two shops paying in the same millisecond apart.
  */
-export function newSupplierPaymentId(now = Date.now(), rand = Math.random) {
+// Uniform [0,1) from the platform CSPRNG; tests still pass their own `rand`.
+const cryptoRand = () => {
+  const c = globalThis.crypto;
+  if (!c?.getRandomValues) return Math.random();
+  return c.getRandomValues(new Uint32Array(1))[0] / 4294967296;
+};
+
+export function newSupplierPaymentId(now = Date.now(), rand = cryptoRand) {
   // First tail character is a letter, so the id can never be all digits after
   // the dash however the clock reads.
   let tail = (10 + Math.floor(rand() * 26)).toString(36);

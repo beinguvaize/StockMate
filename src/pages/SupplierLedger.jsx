@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
+import { NO_FRESHNESS, NO_HOLD } from '../lib/moneyGate';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useTenant } from '../context/TenantContext';
 import { useNotifications } from '../context/NotificationContext';
 import { usePeople } from '../hooks/usePeople';
 import { usePurchases } from '../hooks/usePurchases';
+import { RefreshFailedStrip, SavedTag } from '../components/UpdatingState';
 import { useInventory } from '../hooks/useInventory';
 import { PageSkeleton } from '../components/ui/States';
 import { Button } from '../components/ui/button';
@@ -22,6 +24,10 @@ import { supplierDue, shortDay } from '../lib/supplierView';
 import PaySupplierDialog from '../components/suppliers/PaySupplierDialog';
 import { EditPaymentDialog, DeletePaymentDialog } from '../components/suppliers/PaymentDialogs';
 import { Pill, BillPill, Eyebrow, EmptyCard, money, rupees, num2 } from '../components/suppliers/parts';
+import DeletePurchaseDialog from '../components/suppliers/DeletePurchaseDialog';
+import PaymentRowMenu from '../components/clients/PaymentRowMenu';
+import { RowMenu, MenuItem } from '../components/ui/RowMenu';
+import { isElectron } from '../lib/offline/hookAdapter';
 
 /**
  * A supplier's ledger (web redesign, approved mockups suppliers-05 … 10).
@@ -43,7 +49,7 @@ const SupplierLedger = () => {
   const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
   const { suppliers, loading: peoLoading } = usePeople(currentTenantId);
-  const { purchases, purchaseReturns, supplierPayments, paySupplier, payPurchase, offsetCreditNote, deleteSupplierPayment, editSupplierPayment, refetch, loading: purLoading } = usePurchases(currentTenantId);
+  const { purchases, purchaseReturns, supplierPayments, paySupplier, payPurchase, offsetCreditNote, deleteSupplierPayment, editSupplierPayment, remove: removePurchase, refetch, loading: purLoading, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = usePurchases(currentTenantId);
   const [offsetting, setOffsetting] = useState(null);   // return id in flight
   const [offsetMsg, setOffsetMsg]   = useState(null);
   const { products, loading: invLoading } = useInventory(currentTenantId);
@@ -65,6 +71,8 @@ const SupplierLedger = () => {
   // asks first and names the amount.
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [editTarget, setEditTarget] = useState(null);
+  // A bill (all its lines) being deleted: { bill, line: null }.
+  const [deleteBill, setDeleteBill] = useState(null);
 
   // Pay: payTarget is one purchases row (a bill line) or null = pay the
   // supplier (the server spreads it over the oldest unpaid credit bills).
@@ -278,6 +286,8 @@ const SupplierLedger = () => {
 
   return (
     <div className="flex flex-col pb-16">
+      <RefreshFailedStrip f={freshness} what="the latest" />
+      {freshness.savedCopy && !freshness.error && <p className="mb-3"><SavedTag f={freshness} /></p>}
       {/* Header: back, name, pills, As of, Print statement, Record payment */}
       <div className="m-rise mb-[18px] flex flex-wrap items-center gap-3.5" style={{ '--i': 0 }}>
         <button type="button" onClick={() => navigate(-1)}
@@ -430,7 +440,21 @@ const SupplierLedger = () => {
                             {r.credit > 0.01 ? <span className="text-good-text">{amountWords(r.credit)}</span> : <span className="text-faint">—</span>}
                           </td>
                           {bal}
-                          <td className={cn(td, 'no-print')} />
+                          <td className={cn(td, 'no-print py-2 text-right')} onClick={(e) => e.stopPropagation()}>
+                            {/* Edit opens the bill on Purchases and comes back
+                                here; Delete is delete_purchase (stock, batch,
+                                balance and the bill's own cash taken back). */}
+                            {canPay && (
+                              <RowMenu label={`Actions for bill ${billRef(b)}`} width={220}>
+                                {(close) => (
+                                  <>
+                                    <MenuItem icon={Pencil} hint="on Purchases" onClick={() => { close(); navigate('/purchases', { state: { editBillId: b.id, back: { to: `/suppliers/ledger/${supplier.id}` } } }); }}>Edit bill</MenuItem>
+                                    <MenuItem icon={Trash2} danger onClick={() => { close(); setDeleteBill({ bill: { ...b, supplier_name: supplier.name }, line: null }); }}>Delete bill</MenuItem>
+                                  </>
+                                )}
+                              </RowMenu>
+                            )}
+                          </td>
                         </tr>
 
                         {expanded && b.lines.map(x => {
@@ -499,15 +523,13 @@ const SupplierLedger = () => {
                           {/* Only a real receipt can be changed or removed. Money
                               paid at the counter belongs to its bill and is undone
                               by editing that bill, not here. */}
-                          {r.pay?.id && (
-                            <span className="inline-flex gap-0.5 opacity-60 transition-opacity group-hover/pay:opacity-100 focus-within:opacity-100">
-                              <button type="button" title="Edit this payment" aria-label="Edit this payment"
-                                onClick={() => setEditTarget({ id: r.pay.id, amount: r.credit, date: r.date, method })}
-                                className="m-press grid h-[26px] w-[26px] place-items-center rounded-lg text-body hover:bg-tile"><Pencil size={13} /></button>
-                              <button type="button" title="Delete this payment" aria-label="Delete this payment"
-                                onClick={() => setDeleteTarget({ id: r.pay.id, amount: r.credit, date: r.date, method, many: r.allocations?.length || 1, ref: r.onAccount ? null : billRef(r.bill) })}
-                                className="m-press grid h-[26px] w-[26px] place-items-center rounded-lg text-bad-text hover:bg-tile"><Trash2 size={13} /></button>
-                            </span>
+                          {/* Same ⋮ as a client payment: Edit payment, Delete
+                              payment, greyed with the reason while the figures
+                              are a saved copy. Purchases edit right only. */}
+                          {r.pay?.id && canPay && (
+                            <PaymentRowMenu target={{ id: r.pay.id, amount: r.credit, date: r.date }} cur={cur} hold={moneyHold}
+                              onEdit={() => setEditTarget({ id: r.pay.id, amount: r.credit, date: r.date, method })}
+                              onDelete={() => setDeleteTarget({ id: r.pay.id, amount: r.credit, date: r.date, method, many: r.allocations?.length || 1, ref: r.onAccount ? null : billRef(r.bill) })} />
                           )}
                         </td>
                       </tr>
@@ -641,18 +663,31 @@ const SupplierLedger = () => {
         target={payTarget} bill={payTargetBill || (payTarget ? billById.get(payTarget.id) : null)}
         lineName={payTarget ? lineName(payTarget) : ''}
         owed={{ label: 'Amount due', amount: metrics.payable }} prefill={payPrefill}
-        cur={cur} paySupplier={paySupplier} payPurchase={payPurchase} onRecheck={refetch}
+        cur={cur} paySupplier={paySupplier} payPurchase={payPurchase} onRecheck={refetch} hold={moneyHold}
         onPaid={({ amount, queued }) => addNotification(queued
           ? `Payment of ${rupees(amount, cur)} saved on this computer; it will sync when you are online.`
           : `Paid ${rupees(amount, cur)} to ${supplier.name}.`, 'success')} />
 
       <EditPaymentDialog open={!!editTarget} target={editTarget} onClose={() => setEditTarget(null)} cur={cur}
-        editSupplierPayment={editSupplierPayment}
+        editSupplierPayment={editSupplierPayment} hold={moneyHold}
         onSaved={(n) => addNotification(`Payment changed to ${rupees(n, cur)}.`, 'success')} />
 
       <DeletePaymentDialog open={!!deleteTarget} target={deleteTarget} onClose={() => setDeleteTarget(null)} cur={cur}
-        supplierName={supplier.name} deleteSupplierPayment={deleteSupplierPayment}
+        supplierName={supplier.name} deleteSupplierPayment={deleteSupplierPayment} hold={moneyHold}
         onDeleted={(t) => addNotification(`Payment of ${rupees(t.amount, cur)} deleted.`, 'success')} />
+
+      <DeletePurchaseDialog target={deleteBill} cur={cur} owed={closing} productName={lineName}
+        payments={supplierPayments} returns={purchaseReturns}
+        canEdit={canPay} hold={moneyHold}
+        offline={isElectron() && typeof navigator !== 'undefined' && navigator.onLine === false}
+        deletePurchase={removePurchase}
+        onClose={() => setDeleteBill(null)}
+        onReread={async () => { await refetch?.(); }}
+        onDone={(t, res, f) => {
+          setDeleteBill(null);
+          addNotification(res?.data?.already_deleted ? 'That bill was already deleted.'
+            : `Bill ${billRef(t.bill)} deleted.${f.products ? ' Its stock was taken back out.' : ''}`, 'success');
+        }} />
     </div>
   );
 };

@@ -9,6 +9,8 @@ import { formatDate } from '../../lib/utils';
 import { purchaseGlLines } from '../../lib/glPurchaseLines';
 import { supplierPaymentGlEntry, clientPaymentGlEntry } from '../../lib/glPaymentLines';
 import useGlPayments from './useGlPayments';
+import useGlSales from './useGlSales';
+import { saleGlEntry, saleReceiptGlEntry, inferredSaleReceiptGlEntry, salesReturnGlEntry } from '../../lib/glSaleLines';
 
 /**
  * General Ledger Report
@@ -17,9 +19,13 @@ import useGlPayments from './useGlPayments';
  * Each business event creates paired debit/credit lines to preserve double-entry integrity.
  *
  * Posting rules (simplified):
- *   SALE (CASH)   : DR Cash            CR Sales Revenue
- *   SALE (CREDIT) : DR Accounts Receivable  CR Sales Revenue
- *   COGS          : DR COGS            CR Inventory
+ *   SALE          : DR Accounts Receivable  CR Sales Revenue (net of GST), CR Output GST
+ *                   (gl_post_sale_row; every sale, cash or credit, walk-in or named)
+ *   COGS          : DR COGS            CR Inventory   (same journal as the sale)
+ *   SALE RECEIPT  : DR Cash            CR Accounts Receivable, one per cash-ledger
+ *                   SALE row (gl_post_sale_receipt_row); a refund row reverses it
+ *   SALE RETURN   : DR Sales Revenue, DR Output GST  CR Receivables (client) or Cash
+ *                   DR Inventory  CR COGS for the returned cost (gl_post_sales_returns)
  *   EXPENSE       : DR Operating Expense     CR Cash
  *   PAYROLL       : DR Payroll Expense       CR Cash
  *   PURCHASE      : DR Inventory       CR Accounts Payable (or Cash)
@@ -30,7 +36,12 @@ const GeneralLedgerReport = () => {
   // Financial year to date by default. These queries were previously
   // unfiltered and read the whole table on every load.
   const win = useDateWindow('YEAR');
-  const { data: sales, loading: l1, error: rdErr1, refetch: rdRe1 } = useReportData({ table: 'sales', select: 'id, date, totalAmount, totalCogs, paymentMethod, customerInfo, shopId, paymentStatus, status, voided_at', dateColumn: 'date', filters: win.filters });
+  // Sales, cash-ledger sale receipts and sales returns, read to the end
+  // (useGlSales): a failed or cut-short read shows its error.
+  const {
+    sales: glSales, receipts: saleReceipts, returns: salesReturns, ledgerSaleIds, taxMode,
+    loading: l1, error: rdErr1, refetch: rdRe1,
+  } = useGlSales(win.filters?.dateRange);
   const { data: expenses, loading: l2, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'expenses', select: '*', dateColumn: 'date', filters: win.filters });
   const { data: payroll, loading: l3, error: rdErr3, refetch: rdRe3 } = useReportData({ table: 'payroll', select: '*', dateColumn: 'processed_at', filters: win.filters });
   const { data: purchases, loading: l4, error: rdErr4, refetch: rdRe4 } = useReportData({ table: 'purchases', select: 'id, date, total_amount, paid_amount, supplier_name, payment_type', dateColumn: 'date', filters: win.filters });
@@ -49,59 +60,36 @@ const GeneralLedgerReport = () => {
     let seq = 0;
     const addEntry = (e) => entries.push({ ...e, id: `GL-${String(++seq).padStart(6, '0')}` });
 
-    // Sales
-    sales.forEach((s) => {
-      const refId = (s.id || '').slice(0, 8).toUpperCase();
-      const method = (s.paymentMethod || 'CASH').toUpperCase();
-      const isCredit = method === 'CREDIT' || method === 'CREDIT_CARD_CREDIT' || !!s.customerInfo?.id;
-      const amount = Number(s.totalAmount) || 0;
-      const cogs = Number(s.totalCogs) || 0;
-
-      // DR Cash or AR | CR Sales Revenue
-      addEntry({
-        date: s.date,
-        reference: `SALE-${refId}`,
-        description: `Sale ${isCredit ? '(Credit)' : `(${method})`}`,
-        account: isCredit ? 'Accounts Receivable' : 'Cash & Bank',
-        accountCode: isCredit ? '1100' : '1000',
-        debit: amount,
-        credit: 0,
-        type: 'SALE',
-      });
-      addEntry({
-        date: s.date,
-        reference: `SALE-${refId}`,
-        description: `Sale ${isCredit ? '(Credit)' : `(${method})`}`,
-        account: 'Sales Revenue',
-        accountCode: '4000',
-        debit: 0,
-        credit: amount,
-        type: 'SALE',
-      });
-
-      // COGS posting (if tracked)
-      if (cogs > 0) {
-        addEntry({
-          date: s.date,
-          reference: `COGS-${refId}`,
-          description: 'Cost of Goods Sold',
-          account: 'Cost of Goods Sold',
-          accountCode: '5000',
-          debit: cogs,
-          credit: 0,
-          type: 'COGS',
-        });
-        addEntry({
-          date: s.date,
-          reference: `COGS-${refId}`,
-          description: 'Inventory reduction',
-          account: 'Inventory',
-          accountCode: '1200',
-          debit: 0,
-          credit: cogs,
-          type: 'COGS',
-        });
+    // Sales, their receipts and sales returns, as the server posts them
+    // (lib/glSaleLines): the sale always Dr Receivables / Cr Sales net of GST
+    // and Output GST; the money clears Receivables from the cash ledger. A
+    // voided, cancelled or zero sale posts nothing, its COGS included.
+    const postLines = (entry, ref, type, lines) => lines.forEach((ln) => addEntry({
+      date: entry.date, reference: ref, type, ...ln,
+    }));
+    glSales.forEach((s) => {
+      const refId = String(s.id || '').slice(0, 8).toUpperCase();
+      const entry = saleGlEntry(s, s.sale_items, taxMode);
+      if (entry) {
+        postLines(entry, `SALE-${refId}`, 'SALE', entry.lines);
+        postLines(entry, `COGS-${refId}`, 'COGS', entry.cogsLines);
       }
+      // A sale rung before the cash ledger recorded sales: the server's
+      // inferred receipt (no ledger row for it on any date).
+      const inferred = inferredSaleReceiptGlEntry(s, ledgerSaleIds.has(String(s.id)));
+      if (inferred) postLines(inferred, `RCPT-${refId}`, 'SALE_RECEIPT', inferred.lines);
+    });
+    saleReceipts.forEach((a) => {
+      const entry = saleReceiptGlEntry(a);
+      if (!entry) return;
+      postLines(entry, `SRCPT-${String(a.id || '').slice(-12).toUpperCase()}`, 'SALE_RECEIPT', entry.lines);
+    });
+    salesReturns.forEach((r) => {
+      const entry = salesReturnGlEntry(r, r.sales_return_items, taxMode);
+      if (!entry) return;
+      const refId = String(r.id || '').slice(0, 12).toUpperCase();
+      postLines(entry, `RET-${refId}`, 'SALE_RETURN', entry.lines);
+      postLines(entry, `RET-${refId}`, 'COGS', entry.cogsLines);
     });
 
     // Expenses
@@ -197,7 +185,7 @@ const GeneralLedgerReport = () => {
 
     // Sort newest first
     return entries.sort((a, b) => (b.date > a.date ? 1 : b.date < a.date ? -1 : 0));
-  }, [sales, expenses, payroll, purchases, supplierPayments, clientPayments]);
+  }, [glSales, saleReceipts, salesReturns, ledgerSaleIds, taxMode, expenses, payroll, purchases, supplierPayments, clientPayments]);
 
   // Account summary
   const accountSummary = useMemo(() => {
@@ -233,6 +221,8 @@ const GeneralLedgerReport = () => {
   const renderTypeBadge = (val) => {
     const colors = {
       SALE: 'bg-good-soft text-good-text',
+      SALE_RECEIPT: 'bg-good-soft text-good-text',
+      SALE_RETURN: 'bg-bad-soft text-bad-text',
       COGS: 'bg-accent-signature/10 text-amber-text',
       EXPENSE: 'bg-bad-soft text-bad-text',
       PAYROLL: 'bg-accent-signature/10 text-amber-text',
@@ -299,6 +289,8 @@ const GeneralLedgerReport = () => {
         key: 'type', label: 'Entry Type',
         options: [
           { value: 'SALE', label: 'Sale' },
+          { value: 'SALE_RECEIPT', label: 'Sale receipt' },
+          { value: 'SALE_RETURN', label: 'Sales return' },
           { value: 'COGS', label: 'COGS' },
           { value: 'EXPENSE', label: 'Expense' },
           { value: 'PAYROLL', label: 'Payroll' },

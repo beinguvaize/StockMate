@@ -141,13 +141,25 @@ export default function ClientPanel({
             {(can.edit || can.delete) && (
               <div className="mt-4 flex gap-2">
                 {can.edit && <Button variant="secondary" size="sm" onClick={() => onEdit(c)}><Pencil /> Edit</Button>}
-                {can.delete && (
+                {can.delete && Math.abs(Number(c._out) || 0) >= 0.01 && (
+                  <Button variant="secondary" size="sm" disabled data-testid="delete-client-held"
+                    title="A client with money owed either way stays on your list so the amount is not lost.">
+                    <Trash2 /> Delete
+                  </Button>
+                )}
+                {can.delete && Math.abs(Number(c._out) || 0) < 0.01 && (
                   <HoldButton onConfirm={hold} disabled={deleting} title="Hold 1.5s to delete this client"
                     className="h-8 rounded-pill px-3.5 font-tight text-[13px] font-semibold text-bad-text shadow-[inset_0_0_0_1px_var(--color-line)] hover:bg-bad-soft">
                     <Trash2 size={14} /> {deleting ? 'Deleting…' : 'Hold to delete'}
                   </HoldButton>
                 )}
               </div>
+            )}
+            {can.delete && Math.abs(Number(c._out) || 0) >= 0.01 && (
+              <p className="mt-2 text-[12.5px] leading-snug text-body">
+                {c._out > 0 ? `${c.name} still owes you ${money(c._out, cur)}` : `${c.name} has ${money(-c._out, cur)} paid in advance`}, so they cannot be deleted yet.
+                A client with money owed either way stays on your list so the amount is not lost.
+              </p>
             )}
             {deleteError && <p role="alert" className="mt-3 rounded-[10px] bg-bad-soft px-3 py-2 text-[12.5px] text-bad-text break-words">{deleteError}</p>}
           </div>

@@ -1,11 +1,23 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase, restInsert, restUpdate, restRpc } from '../lib/supabase';
 import useRefetchOnFocus from './useRefetchOnFocus';
-import { fetchWithCache, readCacheThenRevalidate, queueMutation, upsertCachedRow, isOfflineError, isElectron } from '../lib/offline/hookAdapter';
+import { fetchWithCache, readCacheThenRevalidate, queueFirst, queueAfterTransportFailure, upsertCachedRow, upsertCachedRows, isOfflineError, isElectron } from '../lib/offline/hookAdapter';
+import { generateRef } from '../lib/utils';
+import { createResendKeys, stockAdjustKey } from '../lib/resendKeys';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { realtimeEnabled } from '../lib/realtime';
 import { isMissingRpc, singleAddSplit } from '../lib/bulkRows';
 import { updateProductRow, rereadProducts } from '../lib/productUpdate';
+import { readStockFor, mergeStock } from '../lib/stockRefresh';
+import { caseName, caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
+import { useFreshness, useReadOwner, focusRefresh } from './useFreshness';
+import { holdGate } from '../lib/moneyGate';
+import { byName } from '../lib/recordMerge';
+
+// The lists this hook reads through the shared store (lib/tableStore.js).
+// Keys equal the table names: every screen reads them with the same query.
+const INVENTORY_KEYS = ['products', 'product_categories', 'inventory_balances', 'inventory_locations'];
+const EMPTY = Object.freeze([]);
 
 // Postgres `numeric` arrives as string over the wire (supabase-js preserves
 // precision). Mixing those with JS math causes subtle bugs: `0 + "100"` is
@@ -45,12 +57,24 @@ export const useInventory = (tenantId) => {
   const tabId = useRef(Math.random().toString(36).slice(2, 8));
   const initialLoadDone = useRef(false);
   const fetchRef = useRef(null);
+  // Whose rows the lists hold. Until the current shop's rows land, the hook
+  // hands out empty lists: a shop switch never shows another shop's rows.
+  const [loadedFor, setLoadedFor] = useState(null);
+  const tenantRef = useRef(tenantId);
+  tenantRef.current = tenantId;
+  const owner = useReadOwner();
+  const freshness = useFreshness(tenantId, INVENTORY_KEYS);
 
-  const fetchInventory = useCallback(async () => {
+  // `opts.reuse`: a screen opening may reuse rows already read (shared store).
+  // Every other call -- after a save, realtime, Refresh -- reads the server.
+  const fetchInventory = useCallback(async (opts) => {
     if (!tenantId) {
       setLoading(false);
       return;
     }
+    const reuse = opts?.reuse === true;
+    const mine = (fn) => (rows) => { if (tenantRef.current === tenantId) fn(rows); };
+    const shared = (key, delta) => ({ key, tenantId, reuse, owner, delta: delta ? { client: supabase, ...delta } : null });
 
     setError(null);
     try {
@@ -67,31 +91,37 @@ export const useInventory = (tenantId) => {
           // product 1001 does not resolve, and the cashier is told the shop does
           // not stock something that is on the shelf in front of them.
           () => fetchAllPages(() => supabase.from('products').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'products' }),
-          (rows) => setProducts(rows.map(r => normalizeRow(r, NUMERIC_PRODUCT_COLS))),
+          mine((rows) => setProducts(rows.map(r => normalizeRow(r, NUMERIC_PRODUCT_COLS)))),
+          shared('products', { keep: (r) => !r.deleted_at, compare: byName }),
         ),
         readCacheThenRevalidate(
           'product_categories',
           () => fetchAllPages(() => supabase.from('product_categories').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'product_categories' }),
-          (rows) => setProductCategories(rows),
+          mine((rows) => setProductCategories(rows)),
+          shared('product_categories'),
         ),
         readCacheThenRevalidate(
           'inventory_balances',
           // One row per product PER LOCATION, so this is the first read to pass
           // 1000 -- a 600-SKU shop with two stores is already over.
           () => fetchAllPages(() => supabase.from('inventory_balances').select('*').eq('tenant_id', tenantId), { label: 'inventory_balances' }),
-          (rows) => setInventoryBalances(rows.map(r => normalizeRow(r, NUMERIC_BALANCE_COLS))),
+          mine((rows) => setInventoryBalances(rows.map(r => normalizeRow(r, NUMERIC_BALANCE_COLS)))),
+          shared('inventory_balances', {}),
         ),
         readCacheThenRevalidate(
           'inventory_locations',
           () => fetchAllPages(() => supabase.from('inventory_locations').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'inventory_locations' }),
-          (rows) => setInventoryLocations(rows),
+          mine((rows) => setInventoryLocations(rows)),
+          shared('inventory_locations', { keep: (r) => !r.deleted_at, compare: byName }),
         ),
       ]);
 
+      if (tenantRef.current !== tenantId) return;   // the shop changed meanwhile
       setProducts(cachedProds.map(r => normalizeRow(r, NUMERIC_PRODUCT_COLS)));
       setProductCategories(cachedCats);
       setInventoryBalances(cachedBals.map(r => normalizeRow(r, NUMERIC_BALANCE_COLS)));
       setInventoryLocations(cachedLocs);
+      setLoadedFor(tenantId);
     } catch (err) {
       console.error("useInventory Fetch Error:", err);
       setError(err.message);
@@ -99,17 +129,19 @@ export const useInventory = (tenantId) => {
       setLoading(false);
       initialLoadDone.current = true;
     }
-  }, [tenantId]);
+  }, [tenantId, owner]);
 
   fetchRef.current = fetchInventory;
 
   useEffect(() => {
     initialLoadDone.current = false;
-    fetchRef.current?.();
+    fetchRef.current?.({ reuse: true });
   }, [tenantId]);
 
-  // Re-fetch when tab becomes visible after idle (handles stale data after lock-screen / sleep)
-  useRefetchOnFocus(fetchInventory);
+  // Back to the tab after idle: on the web, one change check for every list
+  // the probe covers (product_categories is read whole); desktop as before.
+  const onFocus = useCallback(() => focusRefresh(tenantId, INVENTORY_KEYS, fetchInventory), [tenantId, fetchInventory]);
+  useRefetchOnFocus(onFocus);
 
   // Auto-retry once after 4 s if initial fetch fails (handles DB cold-start)
   useEffect(() => {
@@ -136,16 +168,22 @@ export const useInventory = (tenantId) => {
     return () => { supabase.removeChannel(channel); };
   }, [tenantId]);
 
-  const add = async (product) => {
-    const id = product.id || `PROD-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
+  const add = async (rawProduct) => {
+    // The shop's Text style on the name-like columns, before the insert or
+    // the offline queue entry (lib/shopTextStyle).
+    const product = caseRow(rawProduct, NAME_FIELDS.products);
+    const id = product.id || generateRef('PROD');
     const { created_at: _ca, updated_at: _ua, ...safeProduct } = product;
     const row = { ...safeProduct, id, tenant_id: tenantId };
     // Desktop offline-first: queue + cache immediately, never wait on network.
     if (isElectron()) {
-      await queueMutation({ table: 'products', type: 'insert', payload: row });
-      await upsertCachedRow('products', row);
-      setProducts(prev => [...prev, normalizeRow(row, NUMERIC_PRODUCT_COLS)]);
-      return { data: row, error: null, queued: true };
+      const q = await queueFirst({ table: 'products', type: 'insert', payload: row }, 'addProduct');
+      if (q.stop) return q.stop;
+      if (q.queued) {
+        await upsertCachedRow('products', row);
+        setProducts(prev => [...prev, normalizeRow(row, NUMERIC_PRODUCT_COLS)]);
+        return { data: row, error: null, queued: true };
+      }
     }
     // Direct PostgREST insert — bypasses the supabase-js auth queue, which can
     // deadlock on a stuck token refresh and never fire the write at all
@@ -155,8 +193,7 @@ export const useInventory = (tenantId) => {
       fetchInventory().catch(e => console.error('add product refetch error:', e));
       return { data: row, error: null };
     }
-    if (isOfflineError(error)) {
-      await queueMutation({ table: 'products', type: 'insert', payload: row });
+    if (isOfflineError(error) && await queueAfterTransportFailure({ table: 'products', type: 'insert', payload: row }, 'addProduct')) {
       await upsertCachedRow('products', row);
       setProducts(prev => [...prev, normalizeRow(row, NUMERIC_PRODUCT_COLS)]);
       return { data: row, error: null, queued: true };
@@ -180,8 +217,9 @@ export const useInventory = (tenantId) => {
    * offline queue replays inserts, not this call), or for a row outside the
    * function's rules (singleAddSplit). Other callers still use add().
    */
-  const addWithOpeningStock = async (product) => {
-    const id = product.id || `PROD-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
+  const addWithOpeningStock = async (rawProduct) => {
+    const product = caseRow(rawProduct, NAME_FIELDS.products);
+    const id = product.id || generateRef('PROD');
     const split = singleAddSplit({ ...product, id, tenant_id: tenantId });
     if (isElectron() || serverAddRef.current === false || !split) return add({ ...product, id });
 
@@ -218,9 +256,27 @@ export const useInventory = (tenantId) => {
   const applyLocal = (id, safeUpdates) =>
     setProducts(prev => prev.map(p => p.id === id ? normalizeRow({ ...p, ...safeUpdates }, NUMERIC_PRODUCT_COLS) : p));
   const update = (id, updates, opts) => updateProductRow({
-    tenantId, isElectron, restUpdate, isOfflineError, queueMutation, upsertCachedRow, applyLocal,
+    tenantId, isElectron, restUpdate, isOfflineError, queueFirst, queueAfterTransportFailure, upsertCachedRow, applyLocal,
     refetch: fetchInventory,
-  }, id, updates, opts);
+  }, id, caseRow(updates, NAME_FIELDS.products), opts);
+
+  // After a sale: the sold products' stock only (lib/stockRefresh.js). Never
+  // throws; { ok:false } lets the caller fall back to the full read.
+  const refreshStock = async (productIds = []) => {
+    try {
+      const res = await readStockFor({ client: supabase, tenantId, productIds });
+      if (!res.ids.length) return { ok: true };
+      const norm = { normProduct: (p) => normalizeRow(p, NUMERIC_PRODUCT_COLS), normBalance: (b) => normalizeRow(b, NUMERIC_BALANCE_COLS) };
+      setProducts((prev) => mergeStock({ products: prev, balances: [] }, res, norm).products);
+      setInventoryBalances((prev) => mergeStock({ products: [], balances: prev }, res, norm).balances);
+      await upsertCachedRows('products', res.products.filter((p) => !p.deleted_at));
+      await upsertCachedRows('inventory_balances', res.balances);
+      return { ok: true };
+    } catch (err) {
+      console.error('[useInventory] stock re-read after a sale failed:', err);
+      return { ok: false, error: err };
+    }
+  };
 
   // One re-read of the product list that reports failure instead of blanking it.
   const refreshProducts = () => rereadProducts({
@@ -234,7 +290,18 @@ export const useInventory = (tenantId) => {
     return { error };
   };
 
+  // Setting a quantity from the number on screen waits while that number is a
+  // saved copy (lib/moneyGate.js). The screens show the hold; this is the backstop.
+  const stockGate = holdGate(freshness);
+
+  // Adjustment op ids that outlive a failed try (lib/resendKeys): pressing
+  // Save again for the same adjustment after an error resends the same id.
+  const adjustKeysRef = useRef(null);
+  if (!adjustKeysRef.current) adjustKeysRef.current = createResendKeys();
+
   const adjustStock = async (productId, delta, reason, locationId, unitCost) => {
+    if (stockGate.held) return { error: stockGate.error, held: true };
+    const opKey = stockAdjustKey({ productId, locationId, delta, reason, unitCost });
     // Legacy support for AppContext RPC call logic
     const cost = Number(unitCost);
     const rpcPayload = {
@@ -250,22 +317,32 @@ export const useInventory = (tenantId) => {
       // Manual stock-add with a known price → creates a real cost batch
       // (ignored on reductions / when left blank).
       p_unit_cost:   delta > 0 && Number.isFinite(cost) && cost > 0 ? cost : null,
+      // One id per adjustment (20270105). The queued copy carries it, so an
+      // outbox replay is applied once; and it is kept until the server confirms
+      // or the entry is queued, so pressing Save again after an error whose
+      // first try had in fact landed does not adjust the stock twice.
+      p_op_id:       adjustKeysRef.current.take(opKey),
     };
     // Desktop offline-first: queue the RPC + optimistic stock bump.
     if (isElectron()) {
-      await queueMutation({ table: 'adjust_inventory_atomic', type: 'rpc', payload: rpcPayload });
-      setProducts(prev => prev.map(p =>
-        p.id === productId ? { ...p, stock: (Number(p.stock) || 0) + delta } : p
-      ));
-      return { error: null, queued: true };
+      const q = await queueFirst({ table: 'adjust_inventory_atomic', type: 'rpc', payload: rpcPayload }, 'adjustStock');
+      if (q.stop) return q.stop;
+      if (q.queued) {
+        adjustKeysRef.current.done(opKey);   // the queue owns this id now
+        setProducts(prev => prev.map(p =>
+          p.id === productId ? { ...p, stock: (Number(p.stock) || 0) + delta } : p
+        ));
+        return { error: null, queued: true };
+      }
     }
     const { error } = await restRpc('adjust_inventory_atomic', rpcPayload);
     if (!error) {
+      adjustKeysRef.current.done(opKey);
       await fetchInventory();
       return { error: null };
     }
-    if (isOfflineError(error)) {
-      await queueMutation({ table: 'adjust_inventory_atomic', type: 'rpc', payload: rpcPayload });
+    if (isOfflineError(error) && await queueAfterTransportFailure({ table: 'adjust_inventory_atomic', type: 'rpc', payload: rpcPayload }, 'adjustStock')) {
+      adjustKeysRef.current.done(opKey);     // the queue owns this id now
       setProducts(prev => prev.map(p =>
         p.id === productId ? { ...p, stock: (Number(p.stock) || 0) + delta } : p
       ));
@@ -286,6 +363,7 @@ export const useInventory = (tenantId) => {
   // `note` is what the user typed and becomes the reason on both movement_log
   // rows, which is the only record of WHY stock moved; `userId` is who did it.
   const transferStock = async (productId, fromLocId, toLocId, quantity, { note, userId } = {}) => {
+    if (stockGate.held) return { error: stockGate.error, held: true };
     const { error } = await supabase.rpc('transfer_inventory_atomic', {
       p_product_id: productId,
       p_from_location_id: fromLocId,
@@ -312,9 +390,10 @@ export const useInventory = (tenantId) => {
   // location a transfer needs.
   const addLocation = async ({ name, type = 'WAREHOUSE', address = '' }) => {
     const id = crypto.randomUUID();
+    // Name and address in the shop's Text style (lib/shopTextStyle).
     const { data, error } = await supabase
       .from('inventory_locations')
-      .insert([{ id, name, type, address, tenant_id: tenantId }])
+      .insert([{ id, name: caseName(name), type, address: caseName(address), tenant_id: tenantId }])
       .select()
       .single();
     if (!error) await fetchInventory();
@@ -324,7 +403,7 @@ export const useInventory = (tenantId) => {
   const updateLocation = async ({ id, name, type, address }) => {
     const { error } = await supabase
       .from('inventory_locations')
-      .update({ name, type, address })
+      .update({ name: caseName(name), type, address: caseName(address) })
       .eq('id', id)
       .eq('tenant_id', tenantId);
     if (!error) await fetchInventory();
@@ -343,14 +422,17 @@ export const useInventory = (tenantId) => {
     return { error };
   };
 
-  const addProductCategory = async (name) => {
+  // `asIs`: a name already used on products (Settings, "Import all") is added
+  // exactly as it is; a newly typed one takes the shop's Text style.
+  const addProductCategory = async (rawName, { asIs = false } = {}) => {
+    const name = asIs ? rawName : caseName(rawName);
     const { data: newCat, error } = await supabase.from('product_categories').insert([{ name, tenant_id: tenantId }]).select().single();
     if (!error) await fetchInventory();
     return { data: newCat, error };
   };
 
   const updateProductCategory = async (cat) => {
-    const { error } = await supabase.from('product_categories').update({ name: cat.name }).eq('id', cat.id).eq('tenant_id', tenantId);
+    const { error } = await supabase.from('product_categories').update({ name: caseName(cat.name) }).eq('id', cat.id).eq('tenant_id', tenantId);
     if (!error) await fetchInventory();
     return { error };
   };
@@ -361,11 +443,16 @@ export const useInventory = (tenantId) => {
     return { error };
   };
 
-  return { 
-    products, 
-    productCategories, 
-    inventoryBalances, 
-    inventoryLocations,
+  const current = loadedFor === tenantId;
+  return {
+    products: current ? products : EMPTY,
+    productCategories: current ? productCategories : EMPTY,
+    inventoryBalances: current ? inventoryBalances : EMPTY,
+    inventoryLocations: current ? inventoryLocations : EMPTY,
+    // Saved copy / updating / refresh failed (hooks/useFreshness.js), and
+    // whether adjusting or moving stock is held because of it.
+    freshness,
+    stockHold: stockGate,
     MAIN_WAREHOUSE_ID,
     loading, 
     error, 
@@ -378,6 +465,7 @@ export const useInventory = (tenantId) => {
     setSellingPrice: (id, sellingPrice) => update(id, { sellingPrice }),
     deleteProduct: remove,
     refreshProducts,
+    refreshStock,
     adjustStock,
     transferStock,
     addProductCategory,

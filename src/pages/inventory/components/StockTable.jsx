@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { isService } from '../../../lib/productTypes';
-import { PackagePlus, ArrowUp, ArrowDown, ChevronsUpDown, Plus, Eye, Pencil, SlidersHorizontal, Layers, ScanLine, Trash2 } from 'lucide-react';
+import { PackagePlus, ArrowUp, ArrowDown, ChevronsUpDown, Plus, Eye, Pencil, SlidersHorizontal, Layers, ScanLine, Trash2, Clock } from 'lucide-react';
 import { useTenant } from '../../../context/TenantContext';
 import { Button } from '../../../components/ui/button';
 import { RowMenu, MenuItem, MenuRule } from '../../../components/ui/RowMenu';
@@ -79,7 +79,12 @@ const StockTable = ({
   products, totalProducts = 0, onClearFilters, onAddProduct, inventoryBalances, lastBuy = {},
   onView, onEdit, onDelete, onAdjust, onBatches, onPrintBarcode,
   selectable = false, selected = new Set(), onSelectedChange, currencySymbol = '₹',
+  // Saved copy on screen (lib/moneyGate): Adjust stock waits for the latest.
+  adjustHold = null,
+  // Ids that arrived in the last refresh: tinted for a moment.
+  freshIds = [],
 }) => {
+  const fresh = new Set(freshIds);
   const { businessType } = useTenant();
   const isResto = businessType === 'RESTAURANT';
   // Tenant-level: decides the COLUMN HEADINGS only. Whether a given ROW is a
@@ -233,7 +238,7 @@ const StockTable = ({
                 return (
                   <tr key={product.id}
                     onClick={view ? () => view(product) : undefined}
-                    className={cn('group/row', view && 'cursor-pointer')}>
+                    className={cn('group/row', view && 'cursor-pointer', fresh.has(product.id) && 'upd-fresh')}>
                     {selectable && (
                       <td className={cn(td, 'w-[34px] pr-0')} onClick={(e) => e.stopPropagation()}>
                         <CheckBox checked={isSel} onChange={() => toggleOne(product.id)} label={`Select ${product.name}`} />
@@ -318,7 +323,9 @@ const StockTable = ({
                           <>
                             {view && <MenuItem icon={Eye} onClick={() => { close(); view(product); }}>Open details</MenuItem>}
                             {onEdit && <MenuItem icon={Pencil} onClick={() => { close(); onEdit(product); }}>Edit</MenuItem>}
-                            {onAdjust && !svc && <MenuItem icon={SlidersHorizontal} onClick={() => { close(); onAdjust(product); }}>Adjust stock</MenuItem>}
+                            {onAdjust && !svc && (adjustHold?.held
+                              ? <MenuItem icon={Clock} disabled title={adjustHold.reason}>Adjust stock</MenuItem>
+                              : <MenuItem icon={SlidersHorizontal} onClick={() => { close(); onAdjust(product); }}>Adjust stock</MenuItem>)}
                             {onBatches && !svc && <MenuItem icon={Layers} onClick={() => { close(); onBatches(product); }}>Batches</MenuItem>}
                             {onPrintBarcode && <MenuItem icon={ScanLine} onClick={() => { close(); onPrintBarcode(product); }}>Print barcode</MenuItem>}
                             {onDelete && (<>

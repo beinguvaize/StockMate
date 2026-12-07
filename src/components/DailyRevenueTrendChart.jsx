@@ -8,71 +8,26 @@ import {
  Tooltip, 
  ResponsiveContainer 
 } from 'recharts';
-import { useSales } from '../hooks/useSales';
 import { useTenant } from '../context/TenantContext';
-import { usePeople } from '../hooks/usePeople';
-import { parseLocalDate } from '../lib/utils';
+import { todayISOInAppTZ } from '../lib/utils';
+import { last14Days } from '../lib/dashboardCharts';
 import { Card, CardHeader } from './ui/card';
 
 /**
  * DailyRevenueTrendChart
  * A stacked bar chart showing Daily Cash vs Credit sales over the last 14 days.
  * Drawn in the web redesign's card (Dashboard, "Last 14 days").
+ *
+ * `sales` is the list the Dashboard already holds. The chart used to mount its
+ * own useSales AND usePeople -- eight more requests on every Dashboard open,
+ * the second reading staff only for a helper nothing called.
  */
-const DailyRevenueTrendChart = ({ playing = false, className = '', style }) => {
- const { currentTenantId, businessProfile } = useTenant();
- const { sales } = useSales(currentTenantId, { lean: true });
- const { employees } = usePeople(currentTenantId);
+const DailyRevenueTrendChart = ({ sales = [], today = null, playing = false, className = '', style }) => {
+ const { businessProfile } = useTenant();
  const currency = businessProfile?.currencySymbol || '₹';
 
- const getEmployeeName = (empId) => {
- // Note: 'employees' is not defined in this component's scope.
- // This function might be intended for a different context or requires 'employees' to be passed/fetched.
- const emp = employees.find(e => e.id === empId); 
- return emp ? emp.name : 'Unknown Driver';
-};
- 
- const data = useMemo(() => {
- const result = [];
- const now = new Date();
- 
- // Generate list for the last 14 days
- for (let i = 13; i >= 0; i--) {
- const d = new Date(now);
- d.setDate(now.getDate() - i);
- 
- // Format date for label (Mar 1, Mar 2...)
- const label = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric'});
- 
- // Get ISO date string (YYYY-MM-DD) for matching (though not used in new filter logic)
- const isoString = d.toISOString().split('T')[0];
- 
- // Group sales for this specific date
- const daySales = (sales || []).filter(o => {
- const oDate = parseLocalDate(o.date);
- return oDate.getFullYear() === d.getFullYear() &&
- oDate.getMonth() === d.getMonth() &&
- oDate.getDate() === d.getDate();
-});
-
-  const cash = daySales
-  .filter(o => o.paymentMethod?.toUpperCase() === 'CASH')
-  .reduce((sum, o) => sum + (o.totalAmount || 0), 0);
- 
-  const credit = daySales // Corrected from dayOrders to daySales
-  .filter(o => o.paymentMethod?.toUpperCase() === 'CREDIT')
-  .reduce((sum, o) => sum + (o.totalAmount || 0), 0);
- 
- result.push({
- date: label,
- cash,
- credit,
- total: cash + credit
-});
-}
- 
- return result;
-}, [sales]);
+ // Countable sales on the shop's business day, as the tiles (lib/dashboardCharts).
+ const data = useMemo(() => last14Days(sales, today || todayISOInAppTZ()), [sales, today]);
 
  const hasData = useMemo(() => {
  return data.some(d => d.total > 0);

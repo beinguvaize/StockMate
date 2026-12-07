@@ -1,8 +1,11 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:lucide_icons/lucide_icons.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/theme/colors.dart';
 import 'package:mobile_app/features/logistics/data/models/van_stock.dart';
 import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart';
@@ -24,6 +27,9 @@ class _VanSaleScreenState extends ConsumerState<VanSaleScreen> {
   String _paymentMethod = 'CASH';
   bool _submitting = false;
   String? _error;
+  // One bill id per van sale, resent unchanged when the driver presses again
+  // after a failure, so a sale that landed is not made twice.
+  final ActionId _saleId = ActionId('VAN');
 
   double get _total => _cart.values.fold(0, (s, e) => s + e.lineTotal);
 
@@ -72,7 +78,11 @@ class _VanSaleScreenState extends ConsumerState<VanSaleScreen> {
       'rate':     e.item.sellingPrice,   // process_sale RPC expects 'rate'
     }).toList();
 
+    final saleId = _saleId.forAction(jsonEncode(
+        [widget.vehicleId, items, _total, _paymentMethod, widget.routeId]));
+    _saleId.markSent();
     final result = await placeVanSale(
+      saleId:        saleId,
       userId:        userId,
       tenantId:      tenantId,
       vehicleId:     widget.vehicleId!,
@@ -86,6 +96,7 @@ class _VanSaleScreenState extends ConsumerState<VanSaleScreen> {
     if (!mounted) return;
 
     if (result.success) {
+      _saleId.done();
       await showDialog(
         context: context,
         builder: (_) => _ReceiptDialog(

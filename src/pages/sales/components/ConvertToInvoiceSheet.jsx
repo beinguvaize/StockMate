@@ -18,6 +18,7 @@
 import React, { useMemo, useState } from 'react';
 import { Button } from '../../../components/ui/button';
 import { Badge } from '../../../components/ui/badge';
+import { nameBlur } from '../../../lib/shopTextStyle';
 
 const Field = ({ label, required, children, hint, className = '' }) => (
   <label className={`block ${className}`}>
@@ -113,7 +114,7 @@ const ConvertToInvoiceSheet = ({ sale, clients = [], onCancel, onSubmit, submitt
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
       <Field label="Customer name" required className="sm:col-span-2">
         <div className="relative">
-          <input
+          <input onBlur={nameBlur}
             className={inputCls + (form.client_id ? ' pr-28' : '')}
             value={form.name}
             onChange={e => set('name', e.target.value)}
@@ -200,7 +201,7 @@ const ConvertToInvoiceSheet = ({ sale, clients = [], onCancel, onSubmit, submitt
         </Field>
 
       <Field label="Billing address" className="sm:col-span-2">
-        <textarea
+        <textarea onBlur={nameBlur}
           className={inputCls + ' h-auto py-2 resize-none'}
           rows={2}
           value={form.address}

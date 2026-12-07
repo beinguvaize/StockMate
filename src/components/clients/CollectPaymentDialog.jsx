@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { HeldButton } from '../UpdatingState';
 import Dialog from '../ui/Dialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -25,7 +26,7 @@ import { ClientAvatar } from './parts';
  */
 export const METHODS = [['CASH', 'Cash'], ['BANK', 'Bank'], ['UPI', 'UPI'], ['CHEQUE', 'Cheque']];
 
-export default function CollectPaymentDialog({ client, cur = '₹', recordClientPayment, onDone, onClose, onReread }) {
+export default function CollectPaymentDialog({ client, cur = '₹', recordClientPayment, onDone, onClose, onReread, hold = null }) {
   const open = !!client;
   const [amount, setAmount] = useState('');
   const [date, setDate] = useState(todayISOInAppTZ());
@@ -115,10 +116,13 @@ export default function CollectPaymentDialog({ client, cur = '₹', recordClient
         <WriteFailure error={failure} noun="payment" className="mt-3" onReread={onReread ? async () => { await onReread(); setFailure(null); onClose(); } : undefined} />
         <div className="mt-5 flex gap-2">
           <Button variant="secondary" onClick={onClose} disabled={busy} className="flex-none px-5">Cancel</Button>
-          <Button type="submit" disabled={busy || !valid || unconfirmed} className="flex-1">
-            {busy ? 'Recording…' : valid ? `Record ${money(amt, cur)} from ${client.name}` : 'Record payment'}
-          </Button>
+          <HeldButton held={!!hold?.held} reason={hold?.reason} className="flex-1">
+            <Button type="submit" disabled={busy || !valid || unconfirmed} className="w-full">
+              {busy ? 'Recording…' : valid ? `Record ${money(amt, cur)} from ${client.name}` : 'Record payment'}
+            </Button>
+          </HeldButton>
         </div>
+        {hold?.held && <p className="mt-2 text-[12.5px] leading-snug text-body">{hold.reason}</p>}
         <p className="-mx-[22px] mt-4 rounded-b-[18px] bg-tile px-[22px] py-[11px] text-[12px] text-body">
           The books split it when the payment is saved, oldest bill first, as today.
         </p>

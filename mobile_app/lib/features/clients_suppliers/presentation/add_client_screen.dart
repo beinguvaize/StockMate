@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/client.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider;
 import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart';
+import 'package:mobile_app/core/utils/shop_text_style.dart';
 
 // Mirrors web Clients.jsx form schema exactly.
 // DB columns written: id, tenant_id, name, contact, phone, email, address,
@@ -101,7 +103,9 @@ class _AddClientScreenState extends ConsumerState<AddClientScreen> {
 
   Future<void> _submit() async {
     setState(() => _formError = null);
-    final name = _nameController.text.trim();
+    // Name-like fields in the shop's Text style, before the row is sent or
+    // queued (the blur already did this on screen; this is the safety net).
+    final name = caseName(_nameController.text.trim());
     if (name.length < 2) {
       setState(() => _formError = 'Business / client name is required.');
       return;
@@ -123,13 +127,13 @@ class _AddClientScreenState extends ConsumerState<AddClientScreen> {
       final data = <String, dynamic>{
         'id': _isEdit
             ? widget.client!.id
-            : 'CLI-${DateTime.now().millisecondsSinceEpoch}-${DateTime.now().microsecond}',
+            : newId('CLI'),
         'tenant_id': tenantCtx.tenantId,
         'name':       name,
-        'contact':    _contactController.text.trim(),
+        'contact':    caseName(_contactController.text.trim()),
         'phone':      _phoneController.text.trim(),
         'email':      _emailController.text.trim(),
-        'address':    _addressController.text.trim(),
+        'address':    caseName(_addressController.text.trim()),
         'gstin':      gstin,
         'state':      _selectedState ?? '',
         'state_code': _selectedStateCode ?? '',
@@ -311,12 +315,14 @@ class _AddClientScreenState extends ConsumerState<AddClientScreen> {
 
   List<Widget> _clientStep() => [
         BlField(
+          cased: true,
           label: 'Business / client name',
           hint: 'e.g. Sunrise Traders Pvt Ltd',
           controller: _nameController,
           capitalization: TextCapitalization.words,
         ),
         BlField(
+          cased: true,
           label: 'Contact person',
           hint: 'e.g. Ramesh Kumar',
           controller: _contactController,
@@ -339,6 +345,7 @@ class _AddClientScreenState extends ConsumerState<AddClientScreen> {
 
   List<Widget> _addressStep() => [
         BlField(
+          cased: true,
           label: 'Address',
           hint: 'Shop / Street / Area / City',
           controller: _addressController,

@@ -301,7 +301,7 @@ const Users = () => {
         <form id="login-form" onSubmit={handleSubmit} className="-mx-[22px] -my-4 grid border-t border-sep md:grid-cols-[300px_minmax(0,1fr)]">
           <div className="flex flex-col px-[22px] py-4">
             <Label htmlFor="login-name">Name</Label>
-            <Input id="login-name" required type="text" autoComplete="off" value={formData.name || ''}
+            <Input cased id="login-name" required type="text" autoComplete="off" value={formData.name || ''}
               onChange={(e) => setFormData({ ...formData, name: e.target.value })} className="mb-3" />
             <Label htmlFor="login-email">Email</Label>
             <Input id="login-email" required type="email" autoComplete="off" value={formData.email || ''}

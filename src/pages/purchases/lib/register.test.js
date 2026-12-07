@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { groupPurchasesIntoBills } from '../../../lib/bills';
+import { MARKABLE_STATUSES, setBillStatus } from './register';
 import {
   datePresets, lineDeltas, creditDays, decorateBills, filterRegister, tabStats,
   bandRegister, allocatePayment, registerCsv, totals, fmtDate, viewFigures,
@@ -149,5 +150,24 @@ describe('the strip figures over the bills in view', () => {
 
   it('is zero with nothing in view', () => {
     expect(viewFigures([])).toEqual({ due: 0, dueCount: 0, dueSuppliers: 0, overdue: 0, overdueCount: 0, oldestLate: 0 });
+  });
+});
+
+describe('bill menu status: Cancelled is not offered, refusals are not dropped', () => {
+  it('offers Received, Ordered and Pending only', () => {
+    expect(MARKABLE_STATUSES).toEqual(['RECEIVED', 'ORDERED', 'PENDING']);
+    expect(MARKABLE_STATUSES).not.toContain('CANCELLED');
+  });
+  it('writes every line and answers the first refusal', async () => {
+    const seen = [];
+    const update = async (id, st) => { seen.push([id, st]); return id === 'b' ? { error: new Error('refused b') } : { error: null }; };
+    const err = await setBillStatus({ lines: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] }, 'ORDERED', update);
+    expect(seen).toEqual([['a', 'ORDERED'], ['b', 'ORDERED'], ['c', 'ORDERED']]);
+    expect(err.message).toBe('refused b');
+  });
+  it('null when all went through; a thrown write counts as a refusal', async () => {
+    expect(await setBillStatus({ lines: [{ id: 'a' }] }, 'PENDING', async () => ({ error: null }))).toBe(null);
+    const err = await setBillStatus({ lines: [{ id: 'a' }] }, 'PENDING', async () => { throw new Error('boom'); });
+    expect(err.message).toBe('boom');
   });
 });

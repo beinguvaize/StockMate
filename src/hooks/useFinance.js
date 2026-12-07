@@ -3,7 +3,14 @@ import { supabase, restInsert, restUpdate } from '../lib/supabase';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { normalizeNumericRows } from '../lib/numeric';
 import useRefetchOnFocus from './useRefetchOnFocus';
-import { queueMutation, upsertCachedRow, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
+import { queueFirst, queueAfterTransportFailure, upsertCachedRow, upsertCachedRows, removeCachedRows, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
+import { readBackInto, byDateDesc } from '../lib/recordMerge';
+import { caseName } from '../lib/shopTextStyle';
+import { useFreshness, useReadOwner, focusRefresh } from './useFreshness';
+
+const EMPTY = Object.freeze([]);
+// Shared-store keys (lib/tableStore.js). A narrower select is its own list.
+const FIN_KEYS = { expenses: 'expenses', dayBook: 'day_book', clientPayments: 'client_payments:fin', purchases: 'purchases:fin', supplierPayments: 'supplier_payments:fin' };
 
 const EXPENSE_NUMERIC       = ['amount'];
 const DAYBOOK_NUMERIC       = ['opening_balance', 'closing_balance', 'total_sales', 'total_expenses'];
@@ -11,7 +18,17 @@ const CLIENT_PAYMENT_NUMERIC = ['amount'];
 const PURCHASE_NUMERIC      = ['total_amount', 'paid_amount'];
 const SUPPLIER_PAYMENT_NUMERIC = ['amount'];
 
-export const useFinance = (tenantId) => {
+/**
+ * `only`: the lists a screen actually reads, e.g. the Dashboard's
+ * ['expenses', 'dayBook']. Lists left out are never requested and stay [].
+ * Default: everything, exactly as before.
+ *
+ * Names: expenses, dayBook, clientPayments, purchases, supplierPayments,
+ * recurringTemplates, customCategories.
+ */
+export const useFinance = (tenantId, { only = null } = {}) => {
+  const onlyKey = only ? [...only].sort().join(',') : '';
+  const want = (k) => !onlyKey || onlyKey.split(',').includes(k);
   const [expenses,        setExpenses]       = useState([]);
   const [dayBook,         setDayBook]        = useState([]);
   const [clientPayments,  setClientPayments] = useState([]);
@@ -22,32 +39,49 @@ export const useFinance = (tenantId) => {
   const [loading,         setLoading]        = useState(true);
   const [error,           setError]          = useState(null);
   const initialLoadDone = useRef(false);
+  const [loadedFor, setLoadedFor] = useState(null);
+  const tenantRef = useRef(tenantId);
+  tenantRef.current = tenantId;
+  const owner = useReadOwner();
+  const finKeys = Object.entries(FIN_KEYS).filter(([k]) => want(k)).map(([, v]) => v);
+  const freshness = useFreshness(tenantId, finKeys);
 
-  const fetchFinanceData = useCallback(async () => {
+  const fetchFinanceData = useCallback(async (opts) => {
     if (!tenantId) { setLoading(false); return; }
+    const reuse = opts?.reuse === true;
+    const mine = (fn) => (rows) => { if (tenantRef.current === tenantId) fn(rows); };
+    const shared = (name, delta) => ({ key: FIN_KEYS[name], tenantId, reuse, owner, delta: delta ? { client: supabase, ...delta } : null });
     try {
+      const skip = Promise.resolve([]);
       const [expCached, dbCached, cpCached, purCached] = await Promise.all([
-        readCacheThenRevalidate(
+        !want('expenses') ? skip : readCacheThenRevalidate(
           'expenses',
           () => fetchAllPages(() => supabase.from('expenses').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('date', { ascending: false }), { label: 'expenses' }),
-          (rows) => setExpenses(normalizeNumericRows(rows, EXPENSE_NUMERIC)),
+          mine((rows) => setExpenses(normalizeNumericRows(rows, EXPENSE_NUMERIC))),
+          shared('expenses', { keep: (r) => !r.deleted_at, compare: byDateDesc }),
         ),
-        readCacheThenRevalidate(
+        !want('dayBook') ? skip : readCacheThenRevalidate(
           'day_book',
           () => supabase.from('day_book').select('*').eq('tenant_id', tenantId).is('deleted_at', null).order('date', { ascending: false }).limit(60),
-          (rows) => setDayBook(normalizeNumericRows(rows, DAYBOOK_NUMERIC)),
+          mine((rows) => setDayBook(normalizeNumericRows(rows, DAYBOOK_NUMERIC))),
+          shared('dayBook'),
         ),
-        readCacheThenRevalidate(
+        !want('clientPayments') ? skip : readCacheThenRevalidate(
           'client_payments',
           () => fetchAllPages(() => supabase.from('client_payments').select('id, amount, date, payment_method, notes, client_id, created_at').is('deleted_at', null).eq('tenant_id', tenantId).order('date', { ascending: false }), { label: 'client_payments' }),
-          (rows) => setClientPayments(normalizeNumericRows(rows, CLIENT_PAYMENT_NUMERIC)),
+          mine((rows) => setClientPayments(normalizeNumericRows(rows, CLIENT_PAYMENT_NUMERIC))),
+          shared('clientPayments'),
         ),
-        readCacheThenRevalidate(
+        !want('purchases') ? skip : readCacheThenRevalidate(
           'purchases',
           () => fetchAllPages(() => supabase.from('purchases').select('id, total_amount, paid_amount, payment_type, date, supplier_id, created_at').is('deleted_at', null).eq('tenant_id', tenantId).order('date', { ascending: false }), { label: 'purchases (finance)' }),
-          (rows) => setPurchases(normalizeNumericRows(rows, PURCHASE_NUMERIC)),
+          mine((rows) => setPurchases(normalizeNumericRows(rows, PURCHASE_NUMERIC))),
+          shared('purchases'),
         ),
       ]);
+
+      if (tenantRef.current !== tenantId) return;   // the shop changed meanwhile
+      setLoadedFor(tenantId);
 
       setExpenses(normalizeNumericRows(expCached, EXPENSE_NUMERIC));
       setDayBook(normalizeNumericRows(dbCached, DAYBOOK_NUMERIC));
@@ -59,22 +93,23 @@ export const useFinance = (tenantId) => {
       initialLoadDone.current = true;
 
       // Supplier payments — cache-first so Day Book shows correct cash flows offline.
-      readCacheThenRevalidate(
+      if (want('supplierPayments')) readCacheThenRevalidate(
         'supplier_payments',
         () => supabase.from('supplier_payments')
           .select('id, supplier_id, supplier_name, amount, payment_method, date, purchase_id, created_at')
           .eq('tenant_id', tenantId).is('deleted_at', null)
           .order('date', { ascending: false }).limit(500),
-        (rows) => setSupplierPayments(normalizeNumericRows(rows, SUPPLIER_PAYMENT_NUMERIC)),
-      ).then(cached => setSupplierPayments(normalizeNumericRows(cached, SUPPLIER_PAYMENT_NUMERIC)));
+        mine((rows) => setSupplierPayments(normalizeNumericRows(rows, SUPPLIER_PAYMENT_NUMERIC))),
+        shared('supplierPayments'),
+      ).then(mine((cached) => setSupplierPayments(normalizeNumericRows(cached, SUPPLIER_PAYMENT_NUMERIC))));
 
       // Recurring templates + settings: online-only, non-blocking.
-      supabase.from('recurring_expense_templates')
+      if (want('recurringTemplates')) supabase.from('recurring_expense_templates')
         .select('*').eq('tenant_id', tenantId).is('deleted_at', null)
         .order('created_at', { ascending: false })
         .then(({ data: tpls }) => setRecurringTemplates(normalizeNumericRows(tpls || [], EXPENSE_NUMERIC)));
 
-      supabase.from('settings').select('value')
+      if (want('customCategories')) supabase.from('settings').select('value')
         .eq('key', 'expense_categories').eq('tenant_id', tenantId).maybeSingle()
         .then(({ data: catSetting }) => {
           const arr = Array.isArray(catSetting?.value) ? catSetting.value : [];
@@ -86,11 +121,25 @@ export const useFinance = (tenantId) => {
       setLoading(false);
       initialLoadDone.current = true;
     }
-  }, [tenantId]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `want` reads onlyKey
+  }, [tenantId, onlyKey, owner]);
 
-  useEffect(() => { initialLoadDone.current = false; fetchFinanceData(); }, [fetchFinanceData]);
+  useEffect(() => { initialLoadDone.current = false; fetchFinanceData({ reuse: true }); }, [fetchFinanceData]);
 
-  useRefetchOnFocus(fetchFinanceData);
+  const finKeyStr = finKeys.join('|');
+  const onFocus = useCallback(() => focusRefresh(tenantId, finKeyStr.split('|'), fetchFinanceData), [tenantId, finKeyStr, fetchFinanceData]);
+  useRefetchOnFocus(onFocus);
+
+  // After this hook's own expense save: the one row, not the five tables
+  // fetchFinanceData reads (expenses, day book, payments, purchases, supplier
+  // payments + templates + settings). An expense write touches no other list
+  // here. Falls back to the full read if the read-back fails.
+  const reloadExpense = (id) => readBackInto({
+    client: supabase, table: 'expenses', tenantId, ids: [id],
+    setRows: setExpenses, prepare: (rows) => normalizeNumericRows(rows, EXPENSE_NUMERIC),
+    compare: byDateDesc, cache: { put: upsertCachedRows, remove: removeCachedRows },
+    onFail: fetchFinanceData,
+  });
 
   // Map form fields → DB columns
   const toDbRow = (expense) => ({
@@ -117,20 +166,20 @@ export const useFinance = (tenantId) => {
     const row = { id, ...toDbRow(expense), tenant_id: tenantId };
     // Desktop offline-first: queue + cache immediately.
     if (isElectron()) {
-      await queueMutation({ table: 'expenses', type: 'insert', payload: row });
-      await upsertCachedRow('expenses', row);
-      setExpenses(prev => normalizeNumericRows([row, ...prev], EXPENSE_NUMERIC));
-      return { error: null, queued: true };
-    }
-    const { error } = await restInsert('expenses', row);
-    if (!error) { await fetchFinanceData(); return { error: null }; }
-    if (isOfflineError(error)) {
-      try {
-        await queueMutation({ table: 'expenses', type: 'insert', payload: row });
+      const q = await queueFirst({ table: 'expenses', type: 'insert', payload: row }, 'addExpense');
+      if (q.stop) return q.stop;
+      if (q.queued) {
         await upsertCachedRow('expenses', row);
         setExpenses(prev => normalizeNumericRows([row, ...prev], EXPENSE_NUMERIC));
         return { error: null, queued: true };
-      } catch (qErr) { console.error('addExpense queue error:', qErr); }
+      }
+    }
+    const { error } = await restInsert('expenses', row);
+    if (!error) { await reloadExpense(id); return { error: null }; }
+    if (isOfflineError(error) && await queueAfterTransportFailure({ table: 'expenses', type: 'insert', payload: row }, 'addExpense')) {
+      await upsertCachedRow('expenses', row);
+      setExpenses(prev => normalizeNumericRows([row, ...prev], EXPENSE_NUMERIC));
+      return { error: null, queued: true };
     }
     return { error };
   };
@@ -139,24 +188,30 @@ export const useFinance = (tenantId) => {
     const { id, ...data } = expense;
     if (isElectron()) {
       const payload = { ...toDbRow(data), id, tenant_id: tenantId };
-      await queueMutation({ table: 'expenses', type: 'update', payload });
-      await upsertCachedRow('expenses', payload);
-      setExpenses(prev => normalizeNumericRows(prev.map(e => e.id === id ? { ...e, ...payload } : e), EXPENSE_NUMERIC));
-      return { error: null, queued: true };
+      const q = await queueFirst({ table: 'expenses', type: 'update', payload }, 'updateExpense');
+      if (q.stop) return q.stop;
+      if (q.queued) {
+        await upsertCachedRow('expenses', payload);
+        setExpenses(prev => normalizeNumericRows(prev.map(e => e.id === id ? { ...e, ...payload } : e), EXPENSE_NUMERIC));
+        return { error: null, queued: true };
+      }
     }
     const { error } = await restUpdate('expenses', toDbRow(data), { id, tenant_id: tenantId });
-    if (!error) await fetchFinanceData();
+    if (!error) await reloadExpense(id);
     return { error };
   };
 
   const deleteExpense = async (id) => {
     if (isElectron()) {
-      await queueMutation({ table: 'expenses', type: 'delete', payload: { id } });
-      setExpenses(prev => prev.filter(e => e.id !== id));
-      return { error: null, queued: true };
+      const q = await queueFirst({ table: 'expenses', type: 'delete', payload: { id } }, 'deleteExpense');
+      if (q.stop) return q.stop;
+      if (q.queued) {
+        setExpenses(prev => prev.filter(e => e.id !== id));
+        return { error: null, queued: true };
+      }
     }
     const { error } = await restUpdate('expenses', { deleted_at: new Date().toISOString() }, { id, tenant_id: tenantId });
-    if (!error) await fetchFinanceData();
+    if (!error) await reloadExpense(id);
     return { error };
   };
 
@@ -172,7 +227,9 @@ export const useFinance = (tenantId) => {
     if (!error) setCustomCategories(clean);
     return { error };
   };
-  const addExpenseCategory    = (name) => saveCategories([...customCategories, name]);
+  // Only the new name takes the shop's Text style; the saved ones are left
+  // as they are (no change to old records without the owner's approval).
+  const addExpenseCategory    = (name) => saveCategories([...customCategories, caseName(name)]);
   const deleteExpenseCategory = (name) => saveCategories(customCategories.filter(c => c !== name));
 
   // ── Recurring expense templates ────────────────────────────────────
@@ -237,8 +294,14 @@ export const useFinance = (tenantId) => {
     return { error };
   };
 
+  const current = loadedFor === tenantId;
   return {
-    expenses, dayBook, clientPayments, purchases, supplierPayments,
+    expenses: current ? expenses : EMPTY,
+    dayBook: current ? dayBook : EMPTY,
+    clientPayments: current ? clientPayments : EMPTY,
+    purchases: current ? purchases : EMPTY,
+    supplierPayments: current ? supplierPayments : EMPTY,
+    freshness,
     loading, error,
     refetch:          fetchFinanceData,
     addExpense, updateExpense, deleteExpense,

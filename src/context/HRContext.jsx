@@ -7,6 +7,7 @@ import { useTenant } from './TenantContext';
 import { useSync } from './SyncContext';
 import { useNotifications } from './NotificationContext';
 import { useAuth } from './AuthContext';
+import { caseName } from '../lib/shopTextStyle';
 
 const HRContext = createContext();
 
@@ -30,7 +31,7 @@ export const HRProvider = ({ children }) => {
     }
     const newEmp = {
       id: emp.id || `EMP-${Date.now()}`,
-      name: emp.name,
+      name: caseName(emp.name),
       email: emp.email || null,
       phone: emp.phone || null,
       position: emp.position || null,
@@ -63,7 +64,7 @@ export const HRProvider = ({ children }) => {
   const updateEmployee = async (updated) => {
     const dbData = {
       id: updated.id,
-      name: updated.name,
+      name: caseName(updated.name),
       email: updated.email !== undefined ? updated.email : null,
       phone: updated.phone !== undefined ? updated.phone : null,
       position: updated.position !== undefined ? updated.position : null,

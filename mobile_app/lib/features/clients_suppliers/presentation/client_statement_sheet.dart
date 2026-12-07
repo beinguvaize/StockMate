@@ -1,14 +1,26 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_app/core/auth/feature_gate.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/design/bl_row_menu.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
+import 'package:mobile_app/core/sync/money_actions.dart'
+    show writeFailureText;
+import 'package:mobile_app/core/sync/money_refresh.dart';
+import 'package:mobile_app/core/sync/sync_ui.dart' show waitingBillIdsProvider;
+import 'package:mobile_app/core/sync/bill_guard.dart'
+    show sendClientBillsBeforeStatement, showStatementBillsNotSent;
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/clients_suppliers/data/client_products.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/client.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/client_payment.dart';
 import 'package:mobile_app/features/clients_suppliers/data/statement_credits.dart';
 import 'package:mobile_app/features/clients_suppliers/data/statement_window.dart';
+import 'package:mobile_app/features/clients_suppliers/presentation/add_client_screen.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/client_settlement_screen.dart';
+import 'package:mobile_app/features/clients_suppliers/presentation/delete_client_sheet.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/statement_pdf_screen.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/widgets/client_products_card.dart';
@@ -16,6 +28,7 @@ import 'package:mobile_app/features/inventory/presentation/providers/inventory_p
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/invoices/presentation/invoice_detail_screen.dart';
 import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
+import 'package:mobile_app/features/sales/presentation/bill_actions.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
 import 'package:mobile_app/features/settings/presentation/providers/settings_provider.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider;
@@ -27,6 +40,14 @@ const _calendarIcon =
     '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/>';
 const _greenDeep = Color(0xFF17663A);
 const _grey = Color(0xFF7A8088);
+
+/// Width of the trailing slot every statement row ends in.
+const double _slotW = blRowSlotW;
+const _trashIcon = blTrashIcon;
+
+/// Horizontal ⋯ for the header's More button.
+const _moreIcon = '<circle cx="5.5" cy="12" r=".7"/>'
+    '<circle cx="12" cy="12" r=".7"/><circle cx="18.5" cy="12" r=".7"/>';
 
 // ─── Data model ───────────────────────────────────────────────────────────────
 class _StatementRow {
@@ -64,6 +85,10 @@ class _StatementRow {
   /// offered on exactly the rows that have one of these.
   final ClientPayment? payment;
 
+  /// The bill this row can be deleted as, when it is one (a SALE or an
+  /// INVOICE row). Null on payments and on a credit worked out from a sale.
+  final BillTarget? target;
+
   _StatementRow({
     required this.date,
     required this.title,
@@ -74,6 +99,7 @@ class _StatementRow {
     this.detail = '',
     this.bill,
     this.payment,
+    this.target,
   });
 
   bool get isPayment => type == 'PAYMENT';
@@ -187,16 +213,41 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
       ? '${_short(_iso(_from))} – ${_short(_iso(_to), year: true)}'
       : '${_short(_iso(_from), year: true)} – ${_short(_iso(_to), year: true)}';
 
-  void _refresh() {
-    ref.invalidate(clientPaymentsForClientProvider(client.id));
-    ref.invalidate(clientPaymentsProvider);
-    ref.invalidate(saleReceiptsForClientProvider(client.id));
-    ref.invalidate(recentSalesProvider);
-    ref.invalidate(invoicesProvider);
-    ref.invalidate(clientsProvider);
-  }
+  void _refresh() => _invalidateAfterPaymentChange(ref, client.id);
 
-  void _openPdf(List<_StatementRow> inRange, StatementWindow w) {
+  /// The rows and window of the last build, so a statement made after a
+  /// send uses the re-read figures.
+  List<_StatementRow>? _lastRows;
+  StatementWindow? _lastWindow;
+
+  Future<void> _openPdf(List<_StatementRow> inRange, StatementWindow w) async {
+    // Bills of this client still waiting on this phone (send_bills_mode) go
+    // first: a statement without them would be wrong and not say so.
+    final svc = ref.read(syncServiceProvider);
+    if ((await svc.waitingBills()).any((b) => b.clientId == client.id)) {
+      while (true) {
+        final reason = await sendClientBillsBeforeStatement(svc, client.id);
+        if (reason == null) break;
+        if (!mounted) return;
+        final again = await showStatementBillsNotSent(context, reason,
+            refused: reason.startsWith('The server refused'));
+        if (!again || !mounted) return;
+      }
+      _refresh();
+      try {
+        await Future.wait([
+          ref.read(saleReceiptsForClientProvider(client.id).future),
+          ref.read(clientPaymentsForClientProvider(client.id).future),
+          ref.read(recentSalesProvider.future),
+          ref.read(invoicesProvider.future),
+        ]);
+      } catch (_) {/* the build shows the error */}
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || _lastRows == null || _lastWindow == null) return;
+      inRange = _lastRows!;
+      w = _lastWindow!;
+    }
+    if (!mounted) return;
     final biz = ref.read(businessProfileProvider).valueOrNull;
     final tenant = ref.read(tenantContextProvider).valueOrNull?.tenant.name;
     final shop = (biz?.name ?? '').trim().isNotEmpty
@@ -273,17 +324,122 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
         ),
       );
 
-  Widget _ledgerRow(_StatementRow row) {
+  /// The row whose ⋮ menu is open (a payment or a bill id), so it is shaded
+  /// while it is.
+  String? _menuOpenFor;
+
+  /// Edit and delete need the clients edit right, the web's gate for the
+  /// same menu. Staff without it see no ⋮ at all.
+  bool get _canEdit {
+    final ctx = ref.read(tenantContextProvider).valueOrNull;
+    if (ctx == null) return false;
+    return canEdit('clients', roles: ctx.roles, permissions: ctx.permissions);
+  }
+
+  Future<void> _openPaymentMenu(
+      BuildContext anchor, ClientPayment payment, double? owedNow) async {
+    setState(() => _menuOpenFor = payment.id);
+    final picked = await showBlRowMenu(context,
+        anchor: anchor,
+        semanticLabel: 'Payment of ${Money.inr(payment.amount)}',
+        actions: const [
+          BlMenuAction('edit', blEditIcon, 'Edit payment'),
+          BlMenuAction('delete', blTrashIcon, 'Delete payment', danger: true),
+        ]);
+    if (!mounted) return;
+    setState(() => _menuOpenFor = null);
+    if (picked == 'edit') {
+      await _openPaymentEditor(context, ref, payment,
+          clientName: client.name, owedNow: owedNow);
+    } else if (picked == 'delete') {
+      final deleted = await confirmDeletePayment(context, payment,
+          clientName: client.name, owedNow: owedNow);
+      if (deleted) _invalidateAfterPaymentChange(ref, payment.clientId);
+    }
+  }
+
+  void _openBill(Invoice bill) => Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => InvoiceDetailScreen(invoice: bill)));
+
+  Future<void> _openBillActions(BuildContext anchor, _StatementRow row) async {
+    final t = row.target!;
+    setState(() => _menuOpenFor = 'bill:${t.saleId}:${row.title}');
+    await openBillMenu(context, ref,
+        anchor: anchor, bill: t, onOpen: () => _openBill(row.bill!));
+    if (mounted) setState(() => _menuOpenFor = null);
+  }
+
+  /// The header's More menu (board 15): share, edit, delete the client,
+  /// dropped down under the button like every other ⋮ menu.
+  Future<void> _openMore(BuildContext anchor, bool ready,
+      List<_StatementRow> inRange, StatementWindow window) async {
+    final allowed = _canEdit;
+    final picked = await showBlRowMenu(context,
+        anchor: anchor,
+        width: 230,
+        semanticLabel: 'More',
+        actions: [
+          if (ready) const BlMenuAction('pdf', _shareIcon, 'Share statement as PDF'),
+          if (allowed) const BlMenuAction('edit', blEditIcon, 'Edit client'),
+          if (allowed)
+            const BlMenuAction('delete', blTrashIcon, 'Delete client',
+                danger: true),
+        ]);
+    if (!mounted || picked == null) return;
+    switch (picked) {
+      case 'pdf':
+        await _openPdf(inRange, window);
+      case 'edit':
+        await Navigator.of(context).push(MaterialPageRoute(
+            builder: (_) => AddClientScreen(client: client)));
+        if (mounted) ref.invalidate(clientsProvider);
+      case 'delete':
+        final unpaid = (ref.read(recentSalesProvider).valueOrNull ?? const [])
+            .where((s) =>
+                s.shopId == client.id &&
+                !const ['VOIDED', 'FAILED']
+                    .contains((s.paymentStatus ?? '').toUpperCase()) &&
+                (s.totalAmount ?? 0) - (s.paidAmount ?? 0) > 0.5)
+            .length;
+        final messenger = ScaffoldMessenger.maybeOf(context);
+        final nav = Navigator.of(context);
+        final gone = await confirmDeleteClient(context, ref,
+            client: client,
+            unpaidBills: unpaid,
+            onCollect: () => nav
+                .push(MaterialPageRoute(
+                    builder: (_) => ClientSettlementScreen(client: client)))
+                .then((_) => _refresh()));
+        if (gone) {
+          nav.maybePop();
+          messenger?.showSnackBar(SnackBar(
+              content: Text(
+                  '${client.name ?? 'The client'} was taken off the Clients list.'),
+              behavior: SnackBarBehavior.floating));
+        }
+    }
+  }
+
+  Widget _ledgerRow(_StatementRow row, double? owedNow, bool canEdit) {
     final items = row.bill?.items?.length ?? 0;
+    final payment = canEdit ? row.payment : null;
+    final target = canEdit && row.bill != null ? row.target : null;
+    final menuOpen = (payment != null && _menuOpenFor == payment.id) ||
+        (target != null &&
+            _menuOpenFor == 'bill:${target.saleId}:${row.title}');
     final sub = [
       _short(row.date),
       if (row.isPayment && row.detail.isNotEmpty) row.detail,
       if (!row.isPayment && items > 0) '$items item${items == 1 ? '' : 's'}',
     ].join(' · ');
+    // Every row ends in the same 30-wide slot, so the amounts line up whether
+    // the row has a ⋮, a chevron or nothing. The ⋮ itself is laid over the
+    // slot (below) so pressing it does not press the whole row.
     final body = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
-      decoration: const BoxDecoration(
-          border: Border(bottom: BorderSide(color: Bl.sep))),
+      padding: const EdgeInsets.fromLTRB(18, 9, 6, 9),
+      decoration: BoxDecoration(
+          color: menuOpen ? Bl.tile : null,
+          border: const Border(bottom: BorderSide(color: Bl.sep))),
       child: Row(
         children: [
           Container(
@@ -332,22 +488,76 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
                   style: Bl.inter(11.5, c: _grey)),
             ],
           ),
+          const SizedBox(width: 4),
+          SizedBox(
+            width: _slotW,
+            child: row.bill != null && target == null
+                ? const BlIcon(BlIcons.chevronRight, size: 16, color: Bl.faint)
+                : null,
+          ),
         ],
       ),
     );
-    // A bill row opens the bill; a real receipt opens its editor. A credit
+    // A bill row opens the bill; a real payment opens its editor. A credit
     // worked out from a sale is not a record, so it opens nothing.
+    // A bill row opens the bill (its ⋮, or a long press, has the rest); a
+    // real payment opens its editor. A credit worked out from a sale is not
+    // a record, so it opens nothing.
     if (row.bill != null) {
-      return BlTap(
-        onTap: () => Navigator.of(context).push(MaterialPageRoute(
-            builder: (_) => InvoiceDetailScreen(invoice: row.bill!))),
-        child: body,
+      if (target == null) {
+        return BlTap(onTap: () => _openBill(row.bill!), child: body);
+      }
+      return Builder(
+        builder: (rowCtx) => Stack(
+          children: [
+            GestureDetector(
+              onLongPress: () => _openBillActions(rowCtx, row),
+              child: BlTap(onTap: () => _openBill(row.bill!), child: body),
+            ),
+            // Full row height (54), so the tap target is taller than 44
+            // without making the row any taller.
+            Positioned(
+              right: 6,
+              top: 0,
+              bottom: 1,
+              width: _slotW,
+              child: BlKebabSlot(
+                key: ValueKey('bill-actions-${target.saleId}-${row.type}'),
+                label: 'Bill actions',
+                open: menuOpen,
+                onTap: (anchor) => _openBillActions(anchor, row),
+              ),
+            ),
+          ],
+        ),
       );
     }
-    if (row.payment != null) {
-      return BlTap(
-        onTap: () => _openPaymentEditor(context, ref, row.payment!),
-        child: body,
+    if (payment != null) {
+      return Builder(
+        builder: (rowCtx) => Stack(
+          children: [
+            GestureDetector(
+              onLongPress: () => _openPaymentMenu(rowCtx, payment, owedNow),
+              child: BlTap(
+                onTap: () => _openPaymentEditor(context, ref, payment,
+                    clientName: client.name, owedNow: owedNow),
+                child: body,
+              ),
+            ),
+            Positioned(
+              right: 6,
+              top: 0,
+              bottom: 1,
+              width: _slotW,
+              child: BlKebabSlot(
+                key: ValueKey('payment-actions-${payment.id}'),
+                label: 'Payment actions',
+                open: menuOpen,
+                onTap: (anchor) => _openPaymentMenu(anchor, payment, owedNow),
+              ),
+            ),
+          ],
+        ),
       );
     }
     return body;
@@ -355,14 +565,16 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final owedNow = ref
+    // What the client owes today, only when it is actually known: the
+    // delete sheet shows "owes after" from this and must never guess it.
+    final knownOwed = ref
             .watch(clientsProvider)
             .valueOrNull
             ?.where((c) => c.id == client.id)
             .firstOrNull
             ?.outstandingBalance ??
-        client.outstandingBalance ??
-        0;
+        client.outstandingBalance;
+    final owedNow = knownOwed ?? 0;
     final invoicesAsync = ref.watch(invoicesProvider);
     final paymentsAsync = ref.watch(clientPaymentsForClientProvider(client.id));
     // One row per payment event, each with the date the money arrived. Empty
@@ -406,8 +618,27 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
             },
           );
 
+    final waitingIds =
+        ref.watch(waitingBillIdsProvider).valueOrNull ?? const <String>{};
     if (!isLoading && error == null) {
       final sales = salesAsync.valueOrNull ?? const [];
+      final payments = paymentsAsync.valueOrNull ?? const <ClientPayment>[];
+      // What receipts put on each bill (server 20270104; all 0 on an older
+      // server). That money is shown by the receipt row, so the bill's own
+      // "paid at sale" credit leaves it out.
+      final receiptMoney = receiptMoneyBySale(
+        saleReceiptPaid: {
+          for (final s in sales)
+            if (s.shopId == client.id) s.id: s.receiptPaid,
+        },
+        allocations: [for (final p in payments) p.allocatedTo],
+      );
+      final saleById = {for (final s in sales) s.id: s};
+      // What the statement calls each bill, so a receipt can name its bills.
+      final billNames = <String, String>{
+        for (final s in sales)
+          if (s.shopId == client.id) s.id: 'Bill #${s.id.split('-').last}',
+      };
       // sale id → payment method, to distinguish upfront-paid sales from
       // CREDIT sales settled later (those payments live in client_payments).
       final saleMethodById = <String, String>{
@@ -446,7 +677,11 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
               .map((c) => _StatementRow(
                     date: c.date,
                     title: 'Payment received',
-                    detail: c.collectedLater ? '$label · collected later' : label,
+                    // Not a payment record: say where it came from, since
+                    // it has no actions of its own.
+                    detail: c.collectedLater
+                        ? '$label · collected later'
+                        : '$label · paid at sale',
                     description: 'Payment · $label',
                     debit: 0,
                     credit: c.amount,
@@ -460,7 +695,10 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
       final invoices = invoicesAsync.valueOrNull ?? const [];
       for (final inv in invoices) {
         if (inv.clientId != client.id) continue;
-        if (inv.saleId != null) invoicedSaleIds.add(inv.saleId!);
+        if (inv.saleId != null) {
+          invoicedSaleIds.add(inv.saleId!);
+          billNames[inv.saleId!] = 'Bill ${inv.displayNumber}';
+        }
         final dateStr = inv.invoiceDate ??
             inv.createdAt?.toIso8601String().substring(0, 10) ??
             '';
@@ -472,6 +710,22 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
           credit: 0,
           type: 'INVOICE',
           bill: inv,
+          target: (inv.saleId == null &&
+                  (inv.invoiceNumber ?? '').trim().isEmpty)
+              ? null
+              : BillTarget(
+                  saleId: inv.saleId ?? inv.id,
+                  name: inv.displayNumber,
+                  clientId: client.id,
+                  clientName: client.name,
+                  // The server's rule: only an invoice other than the
+                  // bill's automatic INV-<sale id> is a GST tax invoice.
+                  isGstInvoice: inv.saleId == null ||
+                      isGstTaxInvoice(saleId: inv.saleId!, invoiceId: inv.id),
+                  hasIrn: irnBlocks(inv.irn, inv.irnStatus),
+                  waiting: waitingIds.contains(inv.saleId) ||
+                      (saleById[inv.saleId]?.isUnsynced ?? false),
+                ),
         ));
 
         // Inline payment CR — ONLY for upfront-paid (non-CREDIT) sales, whose
@@ -479,9 +733,11 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
         // collection IS in client_payments; synthesizing here double-counted
         // the same payment (same bug web fixed — see ClientSettlement.jsx).
         final saleMethod = saleMethodById[inv.saleId] ?? '';
-        final invPaid = inv.paidAmount > 0
-            ? inv.paidAmount
-            : (salePaidById[inv.saleId] ?? 0);
+        final invPaid = ownPaid(
+            inv.paidAmount > 0
+                ? inv.paidAmount
+                : (salePaidById[inv.saleId] ?? 0),
+            receiptMoney[inv.saleId] ?? 0);
         if (invPaid > 0 && saleMethod != 'CREDIT' && saleMethod.isNotEmpty) {
           rows.addAll(creditRows(
             saleId: inv.saleId ?? '',
@@ -507,6 +763,14 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
         final method = (s.paymentMethod ?? '').toUpperCase();
         if (invoicedSaleIds.contains(s.id)) continue;
         final saleDate = s.date ?? s.createdAt?.toIso8601String().substring(0, 10) ?? '';
+        final target = BillTarget(
+          saleId: s.id,
+          name: Invoice.fromSale(s).displayNumber,
+          clientId: client.id,
+          clientName: client.name,
+          isGstInvoice: isGstTaxInvoice(saleId: s.id, invoiceId: s.invoiceId),
+          waiting: s.isUnsynced || waitingIds.contains(s.id),
+        );
         // A credit sale with no invoice is still a bill the client was given,
         // same as web (src/lib/clientStatement.js). It is debited in full and
         // gets no credit of its own: what was collected against it arrives as
@@ -521,11 +785,12 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
             credit: 0,
             type: 'SALE',
             bill: Invoice.fromSale(s),
+            target: target,
           ));
           continue;
         }
         final total = s.totalAmount ?? 0;
-        final paid  = s.paidAmount ?? 0;
+        final paid  = ownPaid(s.paidAmount ?? 0, receiptMoney[s.id] ?? 0);
         rows.add(_StatementRow(
           date: saleDate,
           title: 'Bill #${s.id.split('-').last}',
@@ -534,6 +799,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
           credit: 0,
           type: 'SALE',
           bill: Invoice.fromSale(s),
+          target: target,
         ));
         if (paid > 0) {
           rows.addAll(creditRows(
@@ -545,17 +811,27 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
         }
       }
 
-      // 2. Client payment rows (post-sale cash collections).
-      final payments = paymentsAsync.valueOrNull ?? const [];
+      // 2. Client payment rows (post-sale cash collections). A receipt the
+      // server spread over bills names them.
       for (final payment in payments) {
         final notes = (payment.notes ?? '').trim();
         final label = _methodLabel(payment.paymentMethod);
+        final on = receiptBillsLine(
+            allocations: payment.allocatedTo,
+            amount: payment.amount,
+            billName: (id) => billNames[id] ?? 'Bill #${id.split('-').last}');
         rows.add(_StatementRow(
           date: payment.date,
           title: 'Payment received',
-          detail: [if (label.isNotEmpty) label, if (notes.isNotEmpty) notes]
-              .join(' · '),
-          description: label.isEmpty ? 'Payment' : 'Payment · $label',
+          detail: [
+            if (label.isNotEmpty) label,
+            if (notes.isNotEmpty) notes,
+            ?on,
+          ].join(' · '),
+          description: [
+            label.isEmpty ? 'Payment' : 'Payment · $label',
+            ?on,
+          ].join(' · '),
           debit: 0,
           credit: payment.amount,
           type: 'PAYMENT',
@@ -586,9 +862,14 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
         if (_kind == 0 || (_kind == 2) == r.isPayment) r,
     ];
     final ready = !isLoading && error == null;
+    if (ready) {
+      _lastRows = inRange;
+      _lastWindow = window;
+    }
     final phone = (client.phone ?? '').trim();
     final credit = client.creditDays ?? 0;
 
+    final allowEdit = _canEdit;
     final ledger = <Widget>[];
     String? month;
     for (final r in shown) {
@@ -603,7 +884,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
             d == null ? key : '${_months[d.month - 1]} ${d.year}',
             trailing: '${net < 0 ? '−' : '+'} ${Money.inr(net.abs())}'));
       }
-      ledger.add(_ledgerRow(r));
+      ledger.add(_ledgerRow(r, knownOwed, allowEdit));
     }
 
     void collect() => Navigator.of(context)
@@ -618,9 +899,17 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
           children: [
             BlBackHeader(
               title: 'Account Statement',
-              trailing: BlRoundButton(_shareIcon,
-                  label: 'Share the statement as a PDF',
-                  onTap: ready ? () => _openPdf(inRange, window) : null),
+              // More: share (also in the bottom bar), edit and delete the
+              // client. Staff who cannot edit clients get only the share.
+              trailing: allowEdit
+                  ? Builder(
+                      builder: (anchor) => BlRoundButton(_moreIcon,
+                          label: 'More',
+                          onTap: () =>
+                              _openMore(anchor, ready, inRange, window)))
+                  : BlRoundButton(_shareIcon,
+                      label: 'Share the statement as a PDF',
+                      onTap: ready ? () => _openPdf(inRange, window) : null),
             ),
             Expanded(
               child: isLoading
@@ -864,7 +1153,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
   }
 }
 
-// ─── Receipt editor ───────────────────────────────────────────────────────────
+// ─── Payment editor ───────────────────────────────────────────────────────────
 //
 // Both actions go to the server as ONE statement each: edit_client_payment and
 // delete_client_payment. Neither is a table write from here.
@@ -879,25 +1168,241 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
 Future<void> _openPaymentEditor(
   BuildContext context,
   WidgetRef ref,
-  ClientPayment payment,
-) async {
+  ClientPayment payment, {
+  String? clientName,
+  double? owedNow,
+}) async {
   final changed = await showBlSheet<bool>(
     context: context,
-    builder: (_) => _PaymentEditorSheet(payment: payment),
+    builder: (_) => _PaymentEditorSheet(
+        payment: payment, clientName: clientName, owedNow: owedNow),
   );
-  if (changed == true) {
-    ref.invalidate(clientPaymentsForClientProvider(payment.clientId));
-    ref.invalidate(clientPaymentsProvider);
-    ref.invalidate(saleReceiptsForClientProvider(payment.clientId));
-    ref.invalidate(recentSalesProvider);
-    ref.invalidate(invoicesProvider);
-    ref.invalidate(clientsProvider);
+  if (changed == true) _invalidateAfterPaymentChange(ref, payment.clientId);
+}
+
+/// Everything an edited or deleted payment can change: the payment lists, the
+/// sales and bills it was spread over, and the client's balance. Edit, delete
+/// from the editor and delete from the row menu all refresh exactly this.
+///
+/// A receipt changes the paid figures of the bills it is spread over (sales
+/// and their invoices), so the phone's synced copies are brought up to date
+/// too (money_refresh.dart), and the screens re-read once more after that.
+void _invalidateAfterPaymentChange(WidgetRef ref, String clientId) {
+  invalidateMoneyScreens(ref, clientId: clientId);
+  unawaited(refreshMoneyCopies(ref, clientId: clientId));
+}
+
+/// "18 Nov, 4:10 pm". The time comes from when the payment was recorded, and
+/// is shown only when that was the same day as the payment's own date; an
+/// edited date with the old recording time would be a time it never had.
+String _paymentWhen(ClientPayment p) {
+  final day = _short(p.date);
+  final at = p.createdAt?.toLocal();
+  if (at == null || _iso(at) != p.date) return day;
+  final h = at.hour % 12 == 0 ? 12 : at.hour % 12;
+  return '$day, $h:${at.minute.toString().padLeft(2, '0')} '
+      '${at.hour < 12 ? 'am' : 'pm'}';
+}
+
+/// The delete confirmation. Returns true once the payment is deleted (or
+/// queued to be). The ONE place delete_client_payment is called: the row
+/// menu and the editor's Delete button both come here.
+Future<bool> confirmDeletePayment(
+  BuildContext context,
+  ClientPayment payment, {
+  String? clientName,
+  double? owedNow,
+}) async =>
+    await showBlSheet<bool>(
+      context: context,
+      builder: (_) => _DeletePaymentSheet(
+          payment: payment, clientName: clientName, owedNow: owedNow),
+    ) ==
+    true;
+
+class _DeletePaymentSheet extends ConsumerStatefulWidget {
+  final ClientPayment payment;
+  final String? clientName;
+
+  /// What the client owes now, or null when the screen does not know it.
+  final double? owedNow;
+  const _DeletePaymentSheet(
+      {required this.payment, this.clientName, this.owedNow});
+
+  @override
+  ConsumerState<_DeletePaymentSheet> createState() =>
+      _DeletePaymentSheetState();
+}
+
+class _DeletePaymentSheetState extends ConsumerState<_DeletePaymentSheet> {
+  bool _busy = false;
+  String? _error;
+
+  ClientPayment get p => widget.payment;
+
+  Future<void> _delete() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final ctx = await ref.read(tenantContextProvider.future);
+      if (ctx == null) throw 'No tenant. Sign in again.';
+      final queued = await ref.read(syncServiceProvider).rpcOnlineOrQueue(
+        'delete_client_payment',
+        {'p_tenant_id': ctx.tenantId, 'p_payment_id': p.id},
+      );
+      if (!mounted) return;
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      Navigator.of(context).pop(true);
+      messenger?.showSnackBar(SnackBar(
+          content: Text(queued
+              ? 'Saved on this phone. It reverses when you are online.'
+              : 'Payment deleted.'),
+          behavior: SnackBarBehavior.floating));
+    } catch (e) {
+      // Never swallow the reason: the person needs it to decide what to do.
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = writeFailureText(e);
+        });
+      }
+    }
+  }
+
+  Widget _detail(String label, Widget value, {bool last = false}) => Container(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        decoration: last
+            ? null
+            : const BoxDecoration(
+                border: Border(bottom: BorderSide(color: Color(0xFFECEBE9)))),
+        child: Row(
+          children: [
+            Text(label,
+                style: Bl.inter(13.5, w: FontWeight.w500, c: Bl.body)),
+            const SizedBox(width: 10),
+            Expanded(
+                child: Align(alignment: Alignment.centerRight, child: value)),
+          ],
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final cash = p.paymentMethod.toUpperCase() == 'CASH';
+    final method = _methodLabel(p.paymentMethod);
+    final methodWord = method == 'UPI' ? method : method.toLowerCase();
+    final name = (widget.clientName ?? '').trim();
+    final first = name.isEmpty ? '' : name.split(RegExp(r'\s+')).first;
+    final owed = widget.owedNow;
+    final after = owed == null ? null : owed + p.amount;
+    final amount = Money.inr(p.amount);
+    final valueStyle = Bl.tight(14, w: FontWeight.w600);
+    return PopScope(
+      canPop: !_busy,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SizedBox(height: 6),
+          Center(
+            child: Container(
+              width: 48,
+              height: 48,
+              alignment: Alignment.center,
+              decoration: const BoxDecoration(
+                  color: Bl.redSoft, shape: BoxShape.circle),
+              child: const BlIcon(_trashIcon, size: 20, color: Bl.redDeep),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Semantics(
+            header: true,
+            child: Text('Delete this payment?',
+                textAlign: TextAlign.center,
+                style: Bl.tight(19, w: FontWeight.w700, ls: -0.02, h: 1.25)),
+          ),
+          const SizedBox(height: 6),
+          Text(
+              'The $amount $methodWord payment from '
+              '${name.isEmpty ? 'this client' : name} is removed. Their bills '
+              'and balance are worked out again from the payments left, and '
+              'the ${cash ? 'entry in your cash book' : 'entry in your accounts'} '
+              'is removed too.',
+              textAlign: TextAlign.center,
+              style: Bl.inter(13.5, c: Bl.body, h: 1.45)),
+          Container(
+            margin: const EdgeInsets.only(top: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            decoration: BoxDecoration(
+                color: Bl.tile, borderRadius: BorderRadius.circular(12)),
+            child: Column(
+              children: [
+                _detail(
+                    'Payment',
+                    Text('$amount · $method · ${_paymentWhen(p)}',
+                        textAlign: TextAlign.right, style: valueStyle),
+                    last: after == null && !cash),
+                if (after != null)
+                  _detail(
+                      '${first.isEmpty ? 'Client' : first} owes after',
+                      Text.rich(
+                        TextSpan(children: [
+                          TextSpan(
+                              text: _owed(after),
+                              style: Bl.tight(14,
+                                  w: FontWeight.w600,
+                                  c: after > 0.5 ? Bl.redDeep : Bl.ink)),
+                          TextSpan(
+                              text: ' now ${_owed(owed!)}',
+                              style: Bl.inter(12,
+                                  w: FontWeight.w500, c: _grey)),
+                        ]),
+                        textAlign: TextAlign.right,
+                      ),
+                      last: !cash),
+                if (cash)
+                  _detail('Cash book',
+                      Text('− $amount entry removed',
+                          textAlign: TextAlign.right, style: valueStyle),
+                      last: true),
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text('To bring it back, record the payment again.',
+              textAlign: TextAlign.center,
+              style: Bl.inter(12, w: FontWeight.w500, c: Bl.body, h: 1.45)),
+          if (_error != null)
+            Container(
+              margin: const EdgeInsets.only(top: 12),
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              decoration: BoxDecoration(
+                  color: Bl.redSoft, borderRadius: BorderRadius.circular(12)),
+              child: Text(_error!,
+                  style: Bl.inter(12.5, w: FontWeight.w500, c: Bl.redDeep)),
+            ),
+          const SizedBox(height: 16),
+          BlSlide('Slide to delete payment',
+              danger: true, onConfirmed: _delete),
+          const SizedBox(height: 8),
+          BlButton('Keep it',
+              kind: BlButtonKind.soft,
+              onTap: _busy ? null : () => Navigator.of(context).pop(false)),
+        ],
+      ),
+    );
   }
 }
 
 class _PaymentEditorSheet extends ConsumerStatefulWidget {
   final ClientPayment payment;
-  const _PaymentEditorSheet({required this.payment});
+  final String? clientName;
+  final double? owedNow;
+  const _PaymentEditorSheet(
+      {required this.payment, this.clientName, this.owedNow});
 
   @override
   ConsumerState<_PaymentEditorSheet> createState() => _PaymentEditorSheetState();
@@ -956,71 +1461,26 @@ class _PaymentEditorSheetState extends ConsumerState<_PaymentEditorSheet> {
       if (!mounted) return;
       Navigator.of(context).pop(true);
       _toast(context, queued
-          ? 'Saved on this phone. The receipt updates when you are online.'
-          : 'Receipt updated.');
+          ? 'Saved on this phone. The payment updates when you are online.'
+          : 'Payment updated.');
     } catch (e) {
       // Never swallow the reason: a bare "could not save" here hides a server
       // rejection that the person could act on.
       if (mounted) {
         setState(() {
           _busy = false;
-          _error =
-              'May not have saved. Check the statement before trying again. ($e)';
+          _error = writeFailureText(e);
         });
       }
     }
   }
 
+  /// The shared confirmation does the delete and shows its own errors; the
+  /// editor only closes once it is done.
   Future<void> _delete() async {
-    final ok = await showBlDialog<bool>(
-      context: context,
-      title: 'Delete this receipt?',
-      message:
-          'The ${Money.inr(widget.payment.amount)} comes back off this '
-          'customer’s account and their bills are re-settled from what is '
-          'left. This can be undone only by entering the receipt again.',
-      actions: (dctx) => [
-        Row(
-          children: [
-            Expanded(
-              child: BlButton('Keep it',
-                  kind: BlButtonKind.soft,
-                  onTap: () => Navigator.pop(dctx, false)),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: BlButton('Delete',
-                  kind: BlButtonKind.danger,
-                  onTap: () => Navigator.pop(dctx, true)),
-            ),
-          ],
-        ),
-      ],
-    );
-    if (ok != true) return;
-
-    setState(() { _busy = true; _error = null; });
-    try {
-      final ctx = await ref.read(tenantContextProvider.future);
-      if (ctx == null) throw 'No tenant. Sign in again.';
-      final queued = await ref.read(syncServiceProvider).rpcOnlineOrQueue(
-        'delete_client_payment',
-        {'p_tenant_id': ctx.tenantId, 'p_payment_id': widget.payment.id},
-      );
-      if (!mounted) return;
-      Navigator.of(context).pop(true);
-      _toast(context, queued
-          ? 'Saved on this phone. It reverses when you are online.'
-          : 'Receipt deleted.');
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _busy = false;
-          _error =
-              'May not have saved. Check the statement before trying again. ($e)';
-        });
-      }
-    }
+    final deleted = await confirmDeletePayment(context, widget.payment,
+        clientName: widget.clientName, owedNow: widget.owedNow);
+    if (deleted && mounted) Navigator.of(context).pop(true);
   }
 
   static void _toast(BuildContext context, String msg) {
@@ -1051,7 +1511,7 @@ class _PaymentEditorSheetState extends ConsumerState<_PaymentEditorSheet> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const BlSheetTitle('Edit receipt', size: 16, divider: true),
+        const BlSheetTitle('Edit payment', size: 16, divider: true),
         const SizedBox(height: 4),
         IgnorePointer(
           ignoring: _busy,

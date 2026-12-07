@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { NO_FRESHNESS, NO_HOLD } from '../../lib/moneyGate';
 import { useNavigate } from 'react-router-dom';
 import { Plus, Search, X, ArrowLeftRight, Upload, Pencil, ArrowUpRight } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
@@ -15,6 +16,8 @@ import {
   filterProducts, inventoryKpis, stockBarParts, priceListCounts, bulkEditPatch, applyEach, countNoGstRate,
 } from '../../lib/inventoryView';
 import StockTable from './components/StockTable';
+import { HeldButton, RefreshBar, RefreshFailedStrip, SavedTag } from '../../components/UpdatingState';
+import { savedTime } from '../../lib/updatingView';
 import AddItemModal from './components/AddItemModal';
 import BatchesModal from './components/BatchesModal';
 import PriceListsTab from './components/PriceListsTab';
@@ -26,6 +29,7 @@ import GstRatesTab from './components/GstRatesTab';
 import { BulkEditDialog, DeleteProductsDialog } from './components/BulkDialogs';
 import { PillSelect } from './components/parts';
 import { isElectron } from '../../lib/offline/hookAdapter';
+import { readLastBuyRates } from '../../lib/lastBuyRates';
 
 /**
  * Inventory (web redesign, approved inventory-01…16).
@@ -55,9 +59,13 @@ const Inventory = () => {
     refreshProducts,
     adjustStock,
     transferStock,
+    freshness = NO_FRESHNESS,
+    stockHold = NO_HOLD,
   } = useInventory(currentTenantId);
+  const savedAt = savedTime(freshness.savedAt);
 
-  const { priceLists, upsertPrice, deletePrice } = useOrders(currentTenantId);
+  // Price lists only: the orders list (up to 500 orders) is never shown here.
+  const { priceLists, upsertPrice, deletePrice } = useOrders(currentTenantId, { orders: false });
   const navigate = useNavigate();
   const [viewing, setViewing] = useState(null); // { product, items }
 
@@ -65,24 +73,16 @@ const Inventory = () => {
   // from products.costPrice (the weighted average of open batches): this is
   // today's restock cost, the number that answers "is my price above what it
   // now costs me to buy". Lean select — just the three columns needed.
+  // Read once per shop (it was keyed on products.length, so it ran again the
+  // moment the products arrived) and paged: a bare select stopped at 1,000
+  // batches, and a product whose newest batch fell past that showed no rate.
   const [lastBuy, setLastBuy] = useState({});
   useEffect(() => {
     if (!currentTenantId) return;
     let cancelled = false;
-    supabase
-      .from('product_batches')
-      .select('product_id, unit_cost, received_date')
-      .eq('tenant_id', currentTenantId)
-      .order('received_date', { ascending: false })
-      .then(({ data, error }) => {
-        if (cancelled || error || !data) return;
-        const m = {};
-        // First row per product = newest received = last buy.
-        data.forEach(b => { if (!(b.product_id in m)) m[b.product_id] = Number(b.unit_cost); });
-        setLastBuy(m);
-      });
+    readLastBuyRates(supabase, currentTenantId).then((m) => { if (!cancelled && m) setLastBuy(m); });
     return () => { cancelled = true; };
-  }, [currentTenantId, products.length]);
+  }, [currentTenantId]);
 
   const [tab, setTab] = useState('products');            // products | history | prices | gst
   const [form, setForm] = useState(null);                // null | { product: null | {...} }
@@ -239,7 +239,9 @@ const Inventory = () => {
         {tab === 'products' && (
           <div className="ml-auto flex flex-wrap items-center gap-2 pb-1.5">
             {inventoryLocations.length > 1 && (
-              <Button variant="secondary" size="xs" className="h-8 px-3.5" onClick={() => setShowTransfer(true)}><ArrowLeftRight /> Transfer stock</Button>
+              <HeldButton held={stockHold.held} reason={stockHold.reason}>
+                <Button variant="secondary" size="xs" className="h-8 px-3.5" onClick={() => setShowTransfer(true)}><ArrowLeftRight /> Transfer stock</Button>
+              </HeldButton>
             )}
             <Button variant="secondary" size="xs" className="h-8 px-3.5" onClick={() => navigate('/bulk-add?type=products')}><Upload /> Bulk import</Button>
             <Button size="xs" className="h-8 px-3.5" onClick={openAdd}><Plus /> Add product</Button>
@@ -268,14 +270,16 @@ const Inventory = () => {
           priceLists={priceLists}
           onUpsert={upsertPrice}
           onDelete={deletePrice}
+          canDelete={!!isOwner}
           currencySymbol={cur}
         />
       )}
 
       {tab === 'products' && (<>
+        <RefreshFailedStrip f={freshness} what="the latest stock" />
         {/* Strip */}
         <div className="m-rise mb-5 grid grid-cols-2 gap-y-3 md:grid-cols-4" style={{ '--i': 1 }}>
-          <StripFigure label="Stock value at cost" value={`${cur}${inr(kpis.stockValue)}`}>
+          <StripFigure label="Stock value at cost" value={`${cur}${inr(kpis.stockValue)}`} saved={freshness}>
             {bar && (
               <div className="mt-[9px] mb-1.5 flex h-1.5 max-w-[190px] gap-0.5 overflow-hidden rounded-pill" title="Products in stock, low, out">
                 {bar.in > 0 && <i className="block h-full bg-good" style={{ width: `${bar.in}%` }} />}
@@ -290,7 +294,7 @@ const Inventory = () => {
               <small className="mt-0.5 block text-[11.5px] text-mute whitespace-nowrap tabular-nums">incl. {cur}{inr(kpis.rawValue)} raw material</small>
             )}
           </StripFigure>
-          <StripFigure label="Retail value" value={`${cur}${inr(kpis.retailValue)}`}>
+          <StripFigure label="Retail value" value={`${cur}${inr(kpis.retailValue)}`} saved={freshness}>
             <small className="block text-[12.5px] text-body sm:whitespace-nowrap tabular-nums">
               {kpis.marginValue !== 0 ? (
                 <span className={cn('font-semibold', kpis.marginValue > 0 ? 'text-good-text' : 'text-bad-text')}>
@@ -361,8 +365,12 @@ const Inventory = () => {
           </div>
         )}
 
+        <div className="relative">
+        <RefreshBar on={freshness.updating} />
         <StockTable
           products={filteredProducts}
+          adjustHold={stockHold}
+          freshIds={freshness.freshIds}
           totalProducts={products.length}
           onClearFilters={clearAllFilters}
           onAddProduct={openAdd}
@@ -379,11 +387,13 @@ const Inventory = () => {
           selected={selected}
           onSelectedChange={setSelected}
         />
+        </div>
         {products.length > 0 && (
           <div className="m-rise flex flex-wrap items-center justify-between gap-3 px-1 pt-3.5 text-[13px] text-body" style={{ '--i': 5 }}>
             <span className="tabular-nums">
               Showing {filteredProducts.length.toLocaleString('en-IN')} of {products.length.toLocaleString('en-IN')} products
               {kpis.uniqueCats > 0 && ` · ${kpis.uniqueCats} ${kpis.uniqueCats === 1 ? 'category' : 'categories'}`}
+              {freshness.savedCopy && `, as saved on this computer${savedAt ? ` at ${savedAt}` : ''}${freshness.updating ? ' · getting the latest' : ' · may be out of date'}`}
             </span>
             <span className="hidden text-[12px] text-mute sm:inline">Click a row for its details · press / to search</span>
           </div>
@@ -421,6 +431,7 @@ const Inventory = () => {
           onClose={() => setViewing(null)}
           onEdit={openEdit}
           onAdjust={isOwner ? (p) => { setViewing(null); setAdjustingProduct(p); } : null}
+          adjustHold={stockHold}
           onPrintBarcode={() => navigate('/labels')}
           onReorder={(p) => navigate(`/purchases?reorder=${encodeURIComponent(p.id)}`)}
           onBatches={(p) => setBatchesFor(p)}
@@ -466,11 +477,12 @@ const Inventory = () => {
 };
 
 /** One figure of the strip; tappable when it filters the list. */
-function StripFigure({ label, value, valueCls, onClick, active = false, children }) {
+function StripFigure({ label, value, valueCls, onClick, active = false, saved = null, children }) {
   const body = (
     <>
       <Eyebrow>{label}</Eyebrow>
-      <b className={cn('mt-1.5 mb-1 block font-tight text-[24px] font-semibold leading-[1.15] tracking-[-0.02em] tabular-nums whitespace-nowrap text-ink', valueCls)}>{value}</b>
+      <b className={cn('mt-1.5 mb-1 block font-tight text-[24px] font-semibold leading-[1.15] tracking-[-0.02em] tabular-nums whitespace-nowrap text-ink', valueCls, saved?.savedCopy && '!text-body')}>{value}</b>
+      {saved?.savedCopy && <span className="mb-1 block"><SavedTag f={saved} /></span>}
       {children}
     </>
   );

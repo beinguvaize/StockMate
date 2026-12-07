@@ -445,3 +445,123 @@ describe('an invoice whose sale is no longer loaded', () => {
     expect(rows[rows.length - 1].balance).toBe(600);
   });
 });
+
+describe('buildClientStatement — returns credited to the account (20270102)', () => {
+  const C = 'CLI-RET';
+  const who = { id: C, name: 'Return test client' };
+  const bill = (id, total, extra = {}) => ({
+    id, date: '2026-11-01', created_at: '2026-11-01T10:00:00Z', shopId: C, clientId: C,
+    totalAmount: total, paidAmount: 0, paymentMethod: 'CREDIT', paymentStatus: 'UNPAID', items: [], ...extra,
+  });
+  const ret = (id, saleId, amount, extra = {}) => ({
+    id, sale_id: saleId, client_id: C, total_amount: amount, date: '2026-11-10',
+    created_at: '2026-11-10T10:00:00Z', ...extra,
+  });
+
+  it('a live return is a credit row, so the closing balance matches the stored one', () => {
+    const rows = buildClientStatement({ client: who, sales: [bill('S-1', 100)], salesReturns: [ret('R-1', 'S-1', 40)] });
+    expect(closingBalance(rows)).toBeCloseTo(60, 2);
+    expect(rows.find((r) => r.id === 'R-1-return')).toMatchObject({ credit: 40, debit: 0, type: 'RETURN' });
+  });
+
+  it('a return larger than what is owed leaves a credit (negative balance), never lost', () => {
+    const rows = buildClientStatement({ client: who, sales: [bill('S-1', 30)], salesReturns: [ret('R-1', 'S-1', 40)] });
+    expect(closingBalance(rows)).toBeCloseTo(-10, 2);
+  });
+
+  it('skips a deleted return, another client\'s, and one whose bill was voided', () => {
+    const rows = buildClientStatement({
+      client: who,
+      sales: [bill('S-1', 100), bill('S-2', 50, { voided_at: '2026-11-11T00:00:00Z' })],
+      salesReturns: [
+        ret('R-del', 'S-1', 10, { deleted_at: '2026-11-11T00:00:00Z' }),
+        ret('R-other', 'S-1', 10, { client_id: 'SOMEONE-ELSE' }),
+        ret('R-void', 'S-2', 20),
+        ret('R-note', null, 5),
+      ],
+    });
+    expect(rows.filter((r) => r.type === 'RETURN').map((r) => r.id)).toEqual(['R-note-return']);
+  });
+
+  it('no returns passed: unchanged', () => {
+    expect(closingBalance(build({ salesReturns: [] }))).toBeCloseTo(206, 2);
+  });
+});
+
+/**
+ * 20270132: every collection is ONE client_payments receipt. The server raises
+ * the paid amount of the bills it went to AND writes them into allocated_to.
+ * The bills' own credit must leave that part out (the receipt row credits it),
+ * whether or not the cash-book rows are loaded.
+ */
+describe('a collection is one receipt (allocated_to)', () => {
+  const C = 'CLI-R';
+  const cl = { id: C, name: 'Receipt client' };
+  const bill = (id, date, total, paid, method, status) => ({
+    id, date, created_at: `${date}T10:00:00Z`, shopId: C, clientId: C,
+    totalAmount: total, paidAmount: paid, paymentMethod: method, paymentStatus: status, items: [],
+  });
+  // Cash bill 100 (40 at the counter), credit 50, cash 80 unpaid; one receipt
+  // of 170: 60 + 50 + 40 on the bills, 20 left as an advance.
+  const bills = [
+    bill('SAL-B1', '2026-11-01', 100, 100, 'CASH', 'PAID'),
+    bill('SAL-B2', '2026-11-02', 50, 50, 'CREDIT', 'PAID'),
+    bill('SAL-B3', '2026-11-03', 80, 40, 'CASH', 'PARTIAL'),
+  ];
+  const receipt = {
+    id: 'PAY-1', client_id: C, date: '2026-11-06', created_at: '2026-11-06T09:00:00Z',
+    amount: 170, payment_method: 'CASH', notes: null,
+    allocated_to: [
+      { sale_id: 'SAL-B1', amount: 60 },
+      { sale_id: 'SAL-B2', amount: 50 },
+      { sale_id: 'SAL-B3', amount: 40 },
+    ],
+  };
+  const counter = [{ ref_type: 'SALE', ref_id: 'SAL-B1', id: 'ATX-1', date: '2026-11-01', amount: 40, note: 'POS sale' }];
+
+  it('shows ONE payment row for the receipt, naming the bills and the advance', () => {
+    const rows = buildClientStatement({ client: cl, sales: bills, paymentHistory: [receipt], saleReceipts: counter, includeSettled: true });
+    const pay = rows.filter((r) => r.id === 'PAY-1');
+    expect(pay).toHaveLength(1);
+    expect(pay[0].credit).toBe(170);
+    expect(pay[0].description).toBe('Payment (Cash) — Sale #B1 ₹60 · Sale #B2 ₹50 · Sale #B3 ₹40 · advance ₹20');
+    expect(pay[0].bills).toEqual([
+      { saleId: 'SAL-B1', amount: 60 }, { saleId: 'SAL-B2', amount: 50 }, { saleId: 'SAL-B3', amount: 40 },
+    ]);
+    expect(rows.some((r) => /collected later/.test(r.description))).toBe(false);
+  });
+
+  it('credits each rupee once: closing = billed - counter - receipt', () => {
+    const withLedger = buildClientStatement({ client: cl, sales: bills, paymentHistory: [receipt], saleReceipts: counter, includeSettled: true });
+    // 230 billed - 40 at the counter - 170 receipt = 20 owed
+    expect(closingBalance(withLedger)).toBe(20);
+    // Without the cash-book rows the bills fall back to their paid amount, which
+    // must leave the receipt's part out: still 20, not 20 - 150.
+    const noLedger = buildClientStatement({ client: cl, sales: bills, paymentHistory: [receipt], includeSettled: true });
+    expect(closingBalance(noLedger)).toBe(20);
+    const b3 = noLedger.filter((r) => String(r.id).startsWith('SAL-B3') && r.type === 'PAYMENT');
+    expect(b3).toHaveLength(0);
+  });
+
+  it('an invoiced bill is named by its invoice and its own credit leaves the receipt out', () => {
+    const inv = { id: 'INV-SAL-B3', client_id: C, sale_id: 'SAL-B3', invoice_number: '#17', invoice_date: '2026-11-03',
+      created_at: '2026-11-03T10:00:00Z', grand_total: 80, paid_amount: 40, payment_status: 'PARTIAL', items: [] };
+    const rows = buildClientStatement({ client: cl, sales: bills, invoices: [inv], paymentHistory: [receipt], saleReceipts: counter, includeSettled: true });
+    expect(rows.find((r) => r.id === 'PAY-1').description).toContain('Invoice #17 ₹40');
+    expect(rows.some((r) => String(r.id).startsWith('INV-SAL-B3-orphan'))).toBe(false);
+    expect(closingBalance(rows)).toBe(20);
+  });
+
+  it('a receipt from before the change (no allocated_to) reads exactly as before', () => {
+    const old = { ...receipt, id: 'PAY-OLD', allocated_to: null, amount: 30, notes: 'old' };
+    const rows = buildClientStatement({ client: cl, sales: [bill('SAL-X', '2026-11-01', 30, 30, 'CREDIT', 'PAID')], paymentHistory: [old] });
+    expect(rows.find((r) => r.id === 'PAY-OLD').description).toBe('Payment (Cash) — old');
+    expect(closingBalance(rows)).toBe(0);
+  });
+
+  it('an old collection on the bill says it is saved on the bill', () => {
+    const later = [...counter, { ref_type: 'SALE', ref_id: 'SAL-B1', id: 'ATX-2', date: '2026-11-04', amount: 60, note: 'Collection on sale' }];
+    const rows = buildClientStatement({ client: cl, sales: [bills[0]], saleReceipts: later, includeSettled: true });
+    expect(rows.find((r) => r.date === '2026-11-04').description).toBe('Payment (Cash) — Sale #B1 — collected later (saved on the bill)');
+  });
+});

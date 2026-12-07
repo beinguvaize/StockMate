@@ -1,8 +1,15 @@
+import 'package:mobile_app/core/sync/bill_guard.dart';
+import 'package:mobile_app/core/sync/open_read_gate.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/database/sync_errors.dart';
+import 'package:mobile_app/core/supabase/client.dart' show supabase;
 import 'package:mobile_app/core/design/bl_widgets.dart';
+import 'package:mobile_app/core/utils/ids.dart';
+import 'package:mobile_app/features/cash_collection/data/collect_client_payment.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/clients_suppliers/data/party_aging.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart';
@@ -69,6 +76,11 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
   int _index = 0;
   bool _showAll = false;
   bool _saving = false;
+  // The one list read made when the screen opens.
+  final _openRead = OpenReadGate();
+  // One payment id per collection, kept when the person presses again after a
+  // failure, so a send that landed is recognised instead of paid twice.
+  final ActionId _payId = ActionId('CP');
   String _method = 'CASH';
   final _amount = TextEditingController();
   final Map<String, double> _paid = {};
@@ -79,6 +91,55 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
   void initState() {
     super.initState();
     _amount.addListener(() => setState(() {}));
+    _refreshOnOpen();
+  }
+
+  /// One re-read of the list when the screen opens, so the amounts are the
+  /// server's and not a phone copy up to ten minutes old. If the list is not
+  /// loaded yet, the build's own first read IS the fresh one, so nothing more
+  /// is asked. The cached list stays on screen while this runs; a failed or
+  /// offline read leaves it and collecting as they were.
+  Future<void> _refreshOnOpen() async {
+    if (!_openRead.tryStart()) return;
+    final started = _openRead.token;
+    if (!ref.exists(collectableClientsProvider)) return;
+    try {
+      final fresh = await ref.refresh(collectableClientsProvider.future);
+      // A payment was taken meanwhile: its own re-read is newer.
+      if (!mounted || _saving || !_openRead.accepts(started)) return;
+      _applyFresh(fresh);
+    } catch (e) {
+      debugPrint('[cash collection] list read on open failed: $e');
+    }
+  }
+
+  /// New balances into the fixed round: same people, same order. Clients
+  /// already collected from keep their figure; one the server no longer lists
+  /// owes nothing now.
+  void _applyFresh(List<CollectableClient> fresh) {
+    final q = _queue;
+    if (q == null) return; // not built yet: it will be built from this data
+    final now = freshBalances(
+      {for (final c in q) c.id: c.outstandingBalance},
+      {for (final c in fresh) c.id: c.outstandingBalance},
+      _paid.keys.toSet(),
+    );
+    setState(() {
+      final untouched =
+          q.isNotEmpty && _amount.text == _plain(_owed(q[_index]));
+      _queue = [
+        for (final c in q)
+          CollectableClient(
+              id: c.id,
+              name: c.name,
+              outstandingBalance: now[c.id]!,
+              phone: c.phone),
+      ];
+      // Only touch the amount if the person has not typed their own.
+      if (untouched && _index < _queue!.length) {
+        _amount.text = _plain(_owed(_queue![_index]));
+      }
+    });
   }
 
   @override
@@ -195,36 +256,64 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
 
     final tenantCtx = await ref.read(tenantContextProvider.future);
     if (tenantCtx == null) return;
+    // A bill of this client still waiting on this phone (send_bills_mode)
+    // goes first: the payment is spread over the client's bills.
+    if (!await ensureClientBillsOnServer(context, client.id)) return;
+    if (!mounted) return;
 
+    _openRead.supersede();
     setState(() => _saving = true);
 
     try {
-      final paymentId = 'CP-${DateTime.now().millisecondsSinceEpoch}';
-      final payload = {
-        'id': paymentId,
-        'tenant_id': tenantCtx.tenantId,
-        'client_id': client.id,
-        'amount': amount,
-        'payment_method': method,
-        'date': _today(),
-      };
+      // One call, the eight parameters production's function takes. The
+      // server spreads the money oldest bill first and writes the
+      // client_payments row itself (only the part it did not put on a cash
+      // bill). The phone writes no payment row: it used to upsert one for
+      // the FULL amount over the server's, counting the cash-bill part twice.
+      final out = await collectClientPayment(
+        ref.read(syncServiceProvider),
+        _payId,
+        tenantId: tenantCtx.tenantId,
+        clientId: client.id,
+        amount: amount,
+        date: _today(),
+        method: method,
+        recordedBy: supabase.auth.currentUser?.id,
+      );
 
-      final svc = ref.read(syncServiceProvider);
-      await svc.rpcOnlineOrQueue('settle_client_payment', {
-        'p_id': paymentId,
-        'p_tenant_id': tenantCtx.tenantId,
-        'p_client_id': client.id,
-        'p_amount': amount,
-        'p_method': method,
-        'p_date': _today(),
-        'p_invoice_ids': <String>[],
-        'p_notes': null,
-      });
+      if (out.answer == SettleAnswer.notRecorded) {
+        // Another payment already used this id: this money is NOT in the
+        // books. Stay on this client; the next try gets a new id.
+        if (mounted) {
+          setState(() => _saving = false);
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text(kSettleNotRecorded),
+            behavior: SnackBarBehavior.floating,
+            duration: Duration(seconds: 8),
+          ));
+        }
+        return;
+      }
 
-      // Also upsert client_payments record for offline tracking
-      await svc.upsertOnlineOrQueue('client_payments', payload);
+      if (mounted && (out.queued || out.answer == SettleAnswer.alreadyRecorded)) {
+        // Queued: kept on this phone with its id. If the reply was lost it
+        // may already have saved; the resend carries the same id, so it is
+        // counted once either way. Neither "saved" nor "not saved".
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(out.queued
+              ? '${Money.inr(amount)} kept on this phone and will be sent. If '
+                  'the connection dropped it may already have saved; it will '
+                  'not be counted twice.'
+              : kSettleAlreadyRecorded),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 6),
+        ));
+      }
 
-      _paid[client.id] = (_paid[client.id] ?? 0) + amount;
+      // What the server took in, not what was typed.
+      final recorded = out.recorded;
+      _paid[client.id] = (_paid[client.id] ?? 0) + recorded;
+      _openRead.supersede();
       ref.invalidate(collectableClientsProvider);
       ref.invalidate(clientsProvider);
       ref.invalidate(clientPaymentsProvider);
@@ -236,9 +325,13 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
       debugPrint('[cash collection] payment failed: $e');
       if (mounted) {
         setState(() => _saving = false);
+        // A refusal is the server's answer: nothing saved, and it says why.
+        // Anything else may have saved, so it is never called "not saved".
+        final refused = classifyFailure(e) == FailureKind.refused;
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(
-              'May not have saved. Check Payment History before trying again. ($e)'),
+          content: Text(refused
+              ? 'Payment not saved: ${e is PostgrestException ? e.message : e}'
+              : 'May have saved. Check Payment History before trying again. ($e)'),
           behavior: SnackBarBehavior.floating,
           duration: const Duration(seconds: 8),
         ));

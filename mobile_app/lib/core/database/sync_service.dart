@@ -24,12 +24,24 @@
 //     parked as FAILED with the server's reason, counted in the indicator and
 //     listed for the owner with Retry and Discard. Discard keeps the row.
 //
-//   • Not every RPC is safe to resend. adjust_inventory_atomic carries no op
-//     id, so the server cannot tell a second delivery from a second
-//     adjustment. Those (kUnsafeToResend) are queued only when the request
-//     provably never left the phone; after any ambiguous failure they are
-//     parked FAILED as "Unconfirmed" for the owner to check and never resent
-//     on their own.
+//   • Not every call is safe to resend. adjust_inventory_atomic without an op
+//     id cannot tell a second delivery from a second adjustment. Such a call
+//     (kUnsafeToResend, no p_op_id) is queued only when the request provably
+//     never left the phone; after any ambiguous failure it is parked FAILED as
+//     "Unconfirmed" for the owner to check and never resent on its own.
+//     Every adjustment the phone makes now carries p_op_id (one id per adjustment the
+//     user confirmed, kept in the payload): the server claims it in
+//     processed_ops and ignores a resend, so it replays like a sale. The
+//     unsafe path stays for jobs an older build queued without an id.
+//
+//   • Waiting bills (send_bills_mode, 1.7.42). In a batch mode a sale is
+//     queued here on purpose, with its final id, as a PENDING job whose
+//     target_table is [SyncService.kWaitingSaleTable]. The worker skips it
+//     (and its follow-ups) until a flush releases it; nothing else waits
+//     behind it, so payments, expenses and the rest still go at once. A
+//     release only renames the target back to 'rpc:process_sale', so a crash
+//     at any point leaves either a waiting bill or an ordinary owed one, and
+//     the same p_id makes any resend a no-op on the server.
 //
 // Statuses: PENDING | PROCESSING | SUCCESS | FAILED (refused, needs the owner)
 //           | DISCARDED (owner acknowledged a refused job; kept for audit).
@@ -39,9 +51,12 @@ import 'dart:convert';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
+import 'package:mobile_app/core/database/rpc_params.dart';
 import 'package:mobile_app/core/database/database.dart';
+import 'package:mobile_app/core/database/mirror_tables.dart';
 import 'package:mobile_app/core/database/sync_errors.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/core/sync/sync_modes.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 enum SyncAction { upsert, delete, rpc, update }
@@ -133,6 +148,43 @@ class SupabaseSyncTransport implements SyncTransport {
       .timeout(_netTimeout);
 }
 
+/// An action that needs a bill on the server could not get it there.
+class BillNotSentException implements Exception {
+  const BillNotSentException(this.reason, {this.refused = false});
+
+  /// The sentence to show.
+  final String reason;
+
+  /// The server refused the bill (as opposed to: it could not be sent).
+  final bool refused;
+
+  @override
+  String toString() => reason;
+}
+
+/// What one flush of waiting bills came to.
+class FlushResult {
+  const FlushResult({this.sent = 0, this.refused = 0, this.notSent = 0});
+  final int sent;
+  final int refused;
+
+  /// Not delivered (no internet): they stay waiting for the next send.
+  final int notSent;
+  bool get allSent => refused == 0 && notSent == 0;
+  @override
+  String toString() => 'FlushResult(sent: $sent, refused: $refused, notSent: $notSent)';
+}
+
+/// A bill waiting on this phone (send_bills_mode).
+class WaitingBill {
+  const WaitingBill(this.jobId, this.saleId, this.createdAt, this.total, this.clientId);
+  final int jobId;
+  final String saleId;
+  final DateTime createdAt;
+  final double total;
+  final String? clientId;
+}
+
 class SyncService {
   final AppDatabase db;
   final SyncTransport transport;
@@ -149,9 +201,32 @@ class SyncService {
   /// connectivity_plus cannot see: Wi-Fi up, internet down, then back.
   static const Duration kTick = Duration(seconds: 60);
 
-  /// RPCs that must never be sent twice: no op id, so a second delivery is a
-  /// second adjustment. Queued only when the request never left the phone.
+  /// RPCs that must never be sent twice WITHOUT an op id: a second delivery
+  /// would be a second adjustment. With `p_op_id` the server ignores a resend
+  /// (migration 20270105_adjust_inventory_resend_guard), so see
+  /// [unsafeToResend] for the per-call answer.
   static const Set<String> kUnsafeToResend = {'adjust_inventory_atomic'};
+
+  /// True when this call must not be resent: an rpc in [kUnsafeToResend]
+  /// whose payload carries no `p_op_id` (made by an older build, or a caller
+  /// that sends none). Queued only when the request never left the phone.
+  static bool unsafeToResend(String? rpcName, Map<String, dynamic> payload) {
+    if (!kUnsafeToResend.contains(rpcName)) return false;
+    final op = payload['p_op_id'];
+    return op == null || op.toString().isEmpty;
+  }
+
+  /// [unsafeToResend] for a stored job. A payload that cannot be read is
+  /// treated as unsafe: it can never be proved to carry an id.
+  static bool _jobUnsafeToResend(SyncMutation job) {
+    if (job.action != 'rpc' || !kUnsafeToResend.contains(job.rpcName)) return false;
+    try {
+      return unsafeToResend(
+          job.rpcName, Map<String, dynamic>.from(jsonDecode(job.payload) as Map));
+    } catch (_) {
+      return true;
+    }
+  }
 
   /// Shown on a job whose delivery cannot be known.
   static const String kUnconfirmed = 'Unconfirmed: check Stock History before Retry';
@@ -161,6 +236,14 @@ class SyncService {
   static const Map<String, String> kOwnKeyConstraint = {
     'process_purchase': 'purchases_pkey',
   };
+
+  /// target_table of a sale held on purpose (send_bills_mode). See header.
+  static const String kWaitingSaleTable = 'wait:process_sale';
+  static const String kSaleTable = 'rpc:process_sale';
+
+  /// The shop's send_bills_mode (set by BillSender from the settings).
+  /// at_once is 1.7.41's behaviour exactly.
+  SendBillsMode sendBillsMode = kDefaultSendBillsMode;
 
   StreamSubscription<bool>? _connSub;
   Timer? _ticker;
@@ -207,6 +290,155 @@ class SyncService {
       sync();
     }
     return id;
+  }
+
+  // ── Sales and send_bills_mode ───────────────────────────────────────────────
+
+  /// Save a sale made on this phone. at_once: exactly [rpcOnlineOrQueue].
+  /// A batch mode: kept on this phone as a waiting bill (durable, same id)
+  /// and sent by the next flush. Returns true when it was not sent now.
+  Future<bool> sendSale(Map<String, dynamic> params) async {
+    if (sendBillsMode == SendBillsMode.atOnce) {
+      return rpcOnlineOrQueue('process_sale', params);
+    }
+    await db.into(db.syncMutations).insert(SyncMutationsCompanion.insert(
+          targetTable: kWaitingSaleTable,
+          action: 'rpc',
+          payload: jsonEncode(params),
+          rpcName: const Value('process_sale'),
+        ));
+    debugPrint('[sync] sale ${params['p_id']} waiting (${sendBillsModeValue(sendBillsMode)})');
+    return true;
+  }
+
+  Future<List<SyncMutation>> _waitingJobs() => (db.select(db.syncMutations)
+        ..where((t) =>
+            t.targetTable.equals(kWaitingSaleTable) & t.status.isIn(JobStatus.owed))
+        ..orderBy([(t) => OrderingTerm(expression: t.id)]))
+      .get();
+
+  Future<Set<String>> _waitingSaleIds() async =>
+      {for (final r in await _waitingJobs()) if (_opIdOf(r) != null) _opIdOf(r)!};
+
+  /// Bills waiting on this phone, oldest first.
+  Future<List<WaitingBill>> waitingBills() async => [
+        for (final r in await _waitingJobs()) _billOf(r),
+      ];
+
+  WaitingBill _billOf(SyncMutation r) {
+    Map p = const {};
+    try {
+      p = jsonDecode(r.payload) as Map;
+    } catch (_) {}
+    return WaitingBill(r.id, (p['p_id'] ?? '').toString(), r.createdAt,
+        (p['p_total_amount'] as num?)?.toDouble() ?? 0, p['p_shop_id'] as String?);
+  }
+
+  static const _waitingSql = "SELECT COUNT(*) AS c FROM sync_mutations "
+      "WHERE target_table = '$kWaitingSaleTable' AND status IN ('PENDING','PROCESSING')";
+
+  Future<int> waitingBillCount() async =>
+      (await db.customSelect(_waitingSql).getSingle()).read<int>('c');
+
+  Stream<int> watchWaitingBillCount() => db
+      .customSelect(_waitingSql, readsFrom: {db.syncMutations})
+      .watchSingle()
+      .map((r) => r.read<int>('c'));
+
+  /// Sales the server refused (kept, never retried on their own), newest
+  /// first. The Sync diagnostics list shows them with their reason.
+  Future<List<SyncMutation>> refusedBills() => (db.select(db.syncMutations)
+        ..where((t) => t.rpcName.equals('process_sale') & t.status.equals(JobStatus.failed))
+        ..orderBy([(t) => OrderingTerm(expression: t.id, mode: OrderingMode.desc)]))
+      .get();
+
+  /// Send waiting bills now, in order: all of them, or those up to and
+  /// including job [upToJobId]. Waits for the result.
+  Future<FlushResult> flushWaitingBills({int? upToJobId}) async {
+    final released = <int>[];
+    await db.transaction(() async {
+      for (final j in await _waitingJobs()) {
+        if (upToJobId != null && j.id > upToJobId) break;
+        await (db.update(db.syncMutations)
+              ..where((t) => t.id.equals(j.id) & t.targetTable.equals(kWaitingSaleTable)))
+            .write(const SyncMutationsCompanion(targetTable: Value(kSaleTable)));
+        released.add(j.id);
+      }
+    });
+    await sync(force: true);
+    if (released.isEmpty) return const FlushResult();
+    // Not delivered (no internet): back to waiting, so the next send (timer,
+    // Send now, a guarded action) picks them up again in the same order.
+    await (db.update(db.syncMutations)
+          ..where((t) =>
+              t.id.isIn(released) &
+              t.status.equals(JobStatus.pending) &
+              t.targetTable.equals(kSaleTable)))
+        .write(const SyncMutationsCompanion(targetTable: Value(kWaitingSaleTable)));
+    final rows = await (db.select(db.syncMutations)..where((t) => t.id.isIn(released))).get();
+    var sent = 0, refused = 0, notSent = 0;
+    for (final r in rows) {
+      switch (r.status) {
+        case JobStatus.success:
+          sent++;
+        case JobStatus.failed:
+        case JobStatus.discarded:
+          refused++;
+        default:
+          notSent++;
+      }
+    }
+    return FlushResult(sent: sent, refused: refused, notSent: notSent);
+  }
+
+  static const kNotSentReason =
+      'This bill is still on this phone and could not be sent. '
+      'Check the internet and try again.';
+
+  /// Something needs bill [saleId] on the server (print, share, payment,
+  /// return, edit, void). If it is waiting on this phone, send it (and the
+  /// bills before it) and wait. Throws [BillNotSentException] with a plain
+  /// reason when that fails. A bill that is not waiting is left as it is.
+  Future<void> ensureBillSent(String saleId) async {
+    final job = (await _waitingJobs()).where((j) => _opIdOf(j) == saleId).firstOrNull;
+    if (job == null) return;
+    await flushWaitingBills(upToJobId: job.id);
+    await _checkSent([job.id]);
+  }
+
+  /// The same for every waiting bill of client [clientId] (a collection or a
+  /// statement for that client).
+  Future<void> ensureClientBillsSent(String? clientId) async {
+    if (clientId == null) return;
+    final jobs = [
+      for (final j in await _waitingJobs())
+        if (_billOf(j).clientId == clientId) j
+    ];
+    if (jobs.isEmpty) return;
+    await flushWaitingBills(upToJobId: jobs.last.id);
+    await _checkSent([for (final j in jobs) j.id]);
+  }
+
+  /// Every waiting bill (Close Day, sign-out, shop switch).
+  Future<void> ensureAllBillsSent() async {
+    final jobs = await _waitingJobs();
+    if (jobs.isEmpty) return;
+    await flushWaitingBills();
+    await _checkSent([for (final j in jobs) j.id]);
+  }
+
+  Future<void> _checkSent(List<int> ids) async {
+    final rows = await (db.select(db.syncMutations)..where((t) => t.id.isIn(ids))).get();
+    for (final r in rows) {
+      if (r.status == JobStatus.success) continue;
+      if (r.status == JobStatus.failed || r.status == JobStatus.discarded) {
+        throw BillNotSentException(
+            'The server refused bill ${_opIdOf(r)}: '
+            '${describeRefusal(r.lastError ?? '').reason}',
+            refused: true);
+      }
+      throw const BillNotSentException(kNotSentReason);
+    }
   }
 
   // ── Offline-first helpers ──────────────────────────────────────────────────
@@ -276,13 +508,47 @@ class SyncService {
         forceQueue: table == 'sales' ? _saleIsHeld(id) : null,
       );
 
-  Future<bool> rpcOnlineOrQueue(String name, Map<String, dynamic> params) {
+  /// [onResult] receives the server's answer when the call completed online
+  /// (never for a queued call). settle_client_payment answers
+  /// `{duplicate: true}` for an id it already had, which is only good news
+  /// when this phone really sent that id before.
+  Future<bool> rpcOnlineOrQueue(String name, Map<String, dynamic> params,
+      {void Function(dynamic result)? onResult}) {
     Future<int> queue() => queueMutation(
         targetTable: 'rpc:$name', action: 'rpc', rpcName: name, payload: params);
-    if (kUnsafeToResend.contains(name)) return _unsafeRpc(name, params, queue);
+    if (unsafeToResend(name, params)) {
+      return _unsafeRpc(name, params, queue, onResult);
+    }
+    if (name == 'settle_client_payment') {
+      // The server spreads a payment over the client's bills: a bill still
+      // waiting on this phone must be there first.
+      return ensureClientBillsSent(params['p_client_id'] as String?)
+          .then((_) => _rpcOnline(name, params, queue, onResult));
+    }
+    return _rpcOnline(name, params, queue, onResult);
+  }
+
+  Future<bool> _rpcOnline(String name, Map<String, dynamic> params,
+      Future<int> Function() queue, void Function(dynamic result)? onResult) {
     // A follow-up of a refused sale waits behind it instead of racing ahead.
     return _onlineOrQueue(
-      () async => transport.rpc(name, params),
+      () async {
+        try {
+          // Not `onResult?.call(await ...)`: a null-aware call skips its
+          // argument, and the request would never be sent.
+          final answer = await transport.rpc(name, params);
+          onResult?.call(answer);
+        } catch (e) {
+          // Pressing Save again for the same purchase line resends its id.
+          // If the first send landed, that is the job's own key colliding:
+          // already saved, not a refusal (same check as the replay).
+          if (await _landedBefore(name, e, params)) {
+            debugPrint('[sync] $name already landed (resend hit its own key)');
+            return;
+          }
+          rethrow;
+        }
+      },
       queue,
       'rpc($name)',
       forceQueue: _followsHeldSale(name, params),
@@ -293,7 +559,8 @@ class SyncService {
   /// provably never left (offline, or the socket never connected); after
   /// anything ambiguous record it FAILED/Unconfirmed instead of resending.
   Future<bool> _unsafeRpc(
-      String name, Map<String, dynamic> params, Future<int> Function() queue) async {
+      String name, Map<String, dynamic> params, Future<int> Function() queue,
+      [void Function(dynamic result)? onResult]) async {
     Future<bool> unconfirmed(Object e) async {
       debugPrint('[sync] $name outcome unknown ($e) — parked as Unconfirmed');
       final id = await queue();
@@ -311,7 +578,8 @@ class SyncService {
       return true;
     }
     try {
-      await transport.rpc(name, params);
+      final answer = await transport.rpc(name, params);
+      onResult?.call(answer);
       return false;
     } catch (e) {
       final kind = classifyFailure(e);
@@ -418,24 +686,39 @@ class SyncService {
     return {for (final r in rows) if (_opIdOf(r) != null) _opIdOf(r)!};
   }
 
-  Future<bool> _saleIsHeld(String saleId) async => (await _refusedSaleIds()).contains(saleId);
+  /// Refused, or waiting on this phone on purpose: its follow-ups queue
+  /// behind it instead of being sent ahead.
+  Future<bool> _saleIsHeld(String saleId) async =>
+      (await _refusedSaleIds()).contains(saleId) ||
+      (await _waitingSaleIds()).contains(saleId);
 
   Future<bool> _followsHeldSale(String rpcName, Map<String, dynamic> params) async {
     if (rpcName != 'void_sale') return false;
     return _saleIsHeld((params['p_id'] ?? '').toString());
   }
 
-  /// Owed follow-ups of refused sales: waiting on the owner, not the network.
+  /// Owed jobs that wait on the owner or on a flush, not on the network:
+  /// follow-ups of refused sales, waiting bills and their follow-ups.
   Future<Set<int>> _heldJobIds() async {
-    final refused = await _refusedSaleIds();
-    if (refused.isEmpty) return {};
+    final held = {...await _refusedSaleIds(), ...await _waitingSaleIds()};
+    if (held.isEmpty) return {};
     final owed = await (db.select(db.syncMutations)
           ..where((t) => t.status.isIn(JobStatus.owed)))
         .get();
     return {
       for (final r in owed)
-        if (refused.contains(_followedSale(r))) r.id
+        if (r.targetTable == kWaitingSaleTable || held.contains(_followedSale(r))) r.id
     };
+  }
+
+  Future<bool> _saleOwedBefore(String saleId, int jobId) async {
+    final rows = await (db.select(db.syncMutations)
+          ..where((t) =>
+              t.rpcName.equals('process_sale') &
+              t.status.isIn(JobStatus.owed) &
+              t.id.isSmallerThanValue(jobId)))
+        .get();
+    return rows.any((r) => _opIdOf(r) == saleId);
   }
 
   Future<void> _discardFollowUps(String? saleId, String reason) async {
@@ -537,8 +820,14 @@ class SyncService {
             ..limit(50))
           .get();
       if (batch.isEmpty) return;
+      final waiting = await _waitingSaleIds();
       for (final job in batch) {
         lastId = job.id;
+        // A waiting bill (send_bills_mode) and anything that follows it wait
+        // for a flush. Like a held follow-up, they hold nothing behind them.
+        if (job.targetTable == kWaitingSaleTable) continue;
+        final f = _followedSale(job);
+        if (f != null && waiting.contains(f)) continue;
         // Head of line: a job waiting on its timer holds everything after
         // it, or a later job (a collection) could overtake its sale.
         // A follow-up of a refused sale is held, not sent (it would update a
@@ -546,6 +835,9 @@ class SyncService {
         // is checked FIRST: it must never hold up the jobs behind it.
         final follows = _followedSale(job);
         if (follows != null && (await _refusedSaleIds()).contains(follows)) continue;
+        // Its sale is owed but behind us in this pass (it was re-queued by a
+        // Retry while the pass ran): wait for the next pass, sale first.
+        if (follows != null && await _saleOwedBefore(follows, job.id)) continue;
         if (!force && job.nextAttemptAt.isAfter(DateTime.now())) return;
         final failure = await _processJob(job);
         // The network (or the session) is gone for everyone, not just this
@@ -580,9 +872,7 @@ class SyncService {
     if (claimed == 0) return null; // withdrawn meanwhile
     // An unsafe RPC found mid-flight (PROCESSING: the app died or the reply
     // never came) may already have been applied. Never send it a second time.
-    if (queued.status == JobStatus.processing &&
-        queued.action == 'rpc' &&
-        kUnsafeToResend.contains(queued.rpcName)) {
+    if (queued.status == JobStatus.processing && _jobUnsafeToResend(queued)) {
       await (db.update(db.syncMutations)..where((t) => t.id.equals(queued.id))).write(
         const SyncMutationsCompanion(
           status: Value(JobStatus.failed),
@@ -621,12 +911,26 @@ class SyncService {
           if (name == null || name.isEmpty) {
             throw StateError('rpc job missing rpcName');
           }
+          // A job queued by an older version may carry a parameter the
+          // function never had (Collect sent p_invoice_ids). Sent as stored
+          // it is refused forever; the rest of the call is still right.
+          final dropped = unknownRpcParams(name, payload);
+          if (dropped.isNotEmpty) {
+            debugPrint('[sync] $name job=${job.id}: dropping $dropped (not a parameter)');
+          }
+          final params = fitToProduction(name, payload);
           try {
-            await transport.rpc(name, payload);
+            final answer = await transport.rpc(name, params);
+            // A replay cannot tell "my earlier send landed" from "another
+            // payment already used this id" (old CP-<ms> ids could clash
+            // across shops). Logged so it can be found; see the report.
+            if (answer is Map && answer['duplicate'] == true) {
+              debugPrint('[sync] $name ${payload['p_id']} answered duplicate on replay');
+            }
           } catch (e) {
             // A duplicate key on the row this very job creates: the first
             // delivery landed and only its reply was lost. That is success.
-            if (await _landedBefore(name, e, payload)) {
+            if (await _landedBefore(name, e, params)) {
               debugPrint('[sync] $name already landed (replay hit its own key)');
               break;
             }
@@ -648,7 +952,7 @@ class SyncService {
       return null;
     } catch (e) {
       // A malformed job is a refusal too: it can never succeed on replay.
-      final unsafe = job.action == 'rpc' && kUnsafeToResend.contains(job.rpcName);
+      final unsafe = _jobUnsafeToResend(job);
       var kind = e is StateError || e is FormatException || e is TypeError
           ? FailureKind.refused
           : classifyFailure(e);
@@ -809,6 +1113,32 @@ class SyncService {
     ]);
   }
 
+  /// The old full pull of one table. Used for a table the server's probe
+  /// cannot answer (a server older than the resume-sync migration).
+  Future<void> pullTable(String table) {
+    switch (table) {
+      case 'products': return _pullProducts();
+      case 'clients': return _pullClients();
+      case 'suppliers': return _pullSuppliers();
+      case 'invoices': return _pullInvoices();
+      case 'business_profile': return _pullBusinessProfile();
+      case 'sales': return _pullSales();
+      case 'expenses': return _pullExpenses();
+      case 'purchases': return _pullPurchases();
+      case 'day_book': return _pullDayBook();
+      case 'client_payments': return _pullClientPayments();
+      case 'employees': return _pullEmployees();
+      case 'inventory_locations': return _pullInventoryLocations();
+      case 'inventory_balances': return _pullInventoryBalances();
+      case 'product_batches': return _pullProductBatches();
+      case 'vehicles': return _pullVehicles();
+      case 'route_stops': return _pullRouteStops();
+      case 'purchase_returns': return _pullPurchaseReturns();
+      case 'users': return _pullUsers();
+    }
+    return Future.value();
+  }
+
   Future<void> _pullProducts() async {
     try {
       // Filter by current user's tenant. RLS already does this on the
@@ -841,23 +1171,7 @@ class SyncService {
         for (final item in data) {
           batch.insert(
             db.products,
-            ProductsCompanion.insert(
-              id: item['id'],
-              tenantId: item['tenant_id'],
-              name: item['name'],
-              sku: Value(item['sku']),
-              category: Value(item['category']),
-              unit: Value(item['unit']),
-              secondaryUnit: Value(item['secondary_unit'] as String?),
-              conversionFactor: Value((item['conversion_factor'] as num?)?.toDouble()),
-              costPrice: Value((item['costPrice'] ?? 0).toDouble()),
-              sellingPrice: Value((item['sellingPrice'] ?? 0).toDouble()),
-              stock: Value((item['stock'] ?? 0).toDouble()),
-              taxRate: Value((item['taxRate'] ?? 0).toDouble()),
-              cessRate: Value((item['cess_rate'] ?? 0).toDouble()),
-              hsnCode: Value(item['hsn_code']),
-              image: Value(item['image']),
-            ),
+            productFromServer(item as Map<String, dynamic>),
             mode: InsertMode.insertOrReplace,
           );
         }
@@ -878,17 +1192,7 @@ class SyncService {
         for (final item in data) {
           batch.insert(
             db.clients,
-            ClientsCompanion.insert(
-              id: item['id'] as String,
-              tenantId: item['tenant_id'] as String,
-              name: (item['name'] as String?) ?? '',
-              email:   Value(item['email']   as String?),
-              phone:   Value(item['phone']   as String?),
-              address: Value(item['address'] as String?),
-              balance: Value((item['balance'] ?? 0).toDouble()),
-              outstandingBalance:
-                  Value((item['outstanding_balance'] ?? 0).toDouble()),
-            ),
+            clientFromServer(item as Map<String, dynamic>),
             mode: InsertMode.insertOrReplace,
           );
         }
@@ -910,25 +1214,7 @@ class SyncService {
         for (final item in data) {
           batch.insert(
             db.invoices,
-            InvoicesCompanion.insert(
-              id: item['id'] as String,
-              tenantId: item['tenant_id'] as String,
-              invoiceNumber: Value(item['invoice_number'] as String?),
-              clientId:      Value(item['client_id']      as String?),
-              clientName:    Value(item['client_name']    as String?),
-              saleId:        Value(item['sale_id']        as String?),
-              invoiceDate:   Value(item['invoice_date']?.toString()),
-              dueDate:       Value(item['due_date']?.toString()),
-              taxableAmount: Value((item['taxable_amount'] ?? 0).toDouble()),
-              grandTotal:    Value((item['grand_total']    ?? 0).toDouble()),
-              paidAmount:    Value((item['paid_amount']    ?? 0).toDouble()),
-              paymentStatus: Value(item['payment_status'] as String?),
-              irn:           Value(item['irn']            as String?),
-              irnStatus:     Value(item['irn_status']     as String?),
-              ackNo:         Value(item['ack_no']         as String?),
-              signedQr:      Value(item['signed_qr']      as String?),
-              itemsJson:     Value(item['items'] == null ? null : jsonEncode(item['items'])),
-            ),
+            invoiceFromServer(item as Map<String, dynamic>),
             mode: InsertMode.insertOrReplace,
           );
         }
@@ -948,20 +1234,7 @@ class SyncService {
       if (data.isEmpty) return;
       final item = data.first as Map<String, dynamic>;
       await db.into(db.businessProfileLocal).insert(
-        BusinessProfileLocalCompanion.insert(
-          tenantId:        item['tenant_id'] as String,
-          name:            Value(item['name']            as String?),
-          address:         Value(item['address']         as String?),
-          phone:           Value(item['phone']           as String?),
-          email:           Value(item['email']           as String?),
-          currency:        Value(item['currency']        as String?),
-          gstNo:           Value(item['gst_no']          as String?),
-          panNo:           Value(item['pan_no']          as String?),
-          upiId:           Value(item['upi_id']          as String?),
-          invoiceTerms:    Value(item['invoice_terms']   as String?),
-          footerMessage:   const Value(null),
-          autoIrnEnabled:  const Value(false),
-        ),
+        businessProfileFromServer(item),
         mode: InsertMode.insertOrReplace,
       );
     } catch (e) {
@@ -980,14 +1253,7 @@ class SyncService {
         for (final item in data) {
           batch.insert(
             db.suppliers,
-            SuppliersCompanion.insert(
-              id:            item['id'] as String,
-              tenantId:      item['tenant_id'] as String,
-              name:          (item['name'] as String?) ?? '',
-              contactPerson: Value(item['contact_person'] as String?),
-              phone:         Value(item['phone'] as String?),
-              balance:       Value((item['balance'] ?? 0).toDouble()),
-            ),
+            supplierFromServer(item as Map<String, dynamic>),
             mode: InsertMode.insertOrReplace,
           );
         }
@@ -1008,28 +1274,9 @@ class SyncService {
       final List<dynamic> data = response as List<dynamic>;
       await db.batch((batch) {
         for (final item in data) {
-          final rawDate = item['date'];
-          final date = rawDate is String
-              ? DateTime.tryParse(rawDate) ?? DateTime.now()
-              : (rawDate as DateTime? ?? DateTime.now());
           batch.insert(
             db.sales,
-            SalesCompanion.insert(
-              id:            item['id'] as String,
-              tenantId:      item['tenant_id'] as String,
-              clientId:      Value(item['shopId'] as String?),
-              paymentMethod: (item['paymentMethod'] as String?) ?? 'CASH',
-              paymentStatus: (item['paymentStatus'] as String?) ?? 'PAID',
-              subtotal:      (item['subtotal'] ?? 0).toDouble(),
-              tax:           (item['tax'] ?? 0).toDouble(),
-              totalAmount:   (item['totalAmount'] ?? 0).toDouble(),
-              paidAmount:    Value((item['paidAmount'] ?? 0).toDouble()),
-              date:          date,
-              itemsJson:     item['items'] == null ? '[]' : jsonEncode(item['items']),
-              // Billed time when known (see Sale.fromJson).
-              createdAt:     Value(_ts(item['sold_at'] ?? item['created_at'])),
-              customerInfoJson: Value(item['customerInfo'] == null ? null : jsonEncode(item['customerInfo'])),
-            ),
+            saleFromServer(item as Map<String, dynamic>),
             mode: InsertMode.insertOrReplace,
           );
         }
@@ -1049,21 +1296,9 @@ class SyncService {
       final List<dynamic> data = response as List<dynamic>;
       await db.batch((batch) {
         for (final item in data) {
-          final rawDate = item['date'];
-          final date = rawDate is String
-              ? DateTime.tryParse(rawDate) ?? DateTime.now()
-              : (rawDate as DateTime? ?? DateTime.now());
           batch.insert(
             db.expenses,
-            ExpensesCompanion.insert(
-              id:       item['id'] as String,
-              tenantId: item['tenant_id'] as String,
-              category: (item['category'] as String?) ?? '',
-              amount:   (item['amount'] ?? 0).toDouble(),
-              note:     Value(item['note'] as String?),
-              date:     date,
-              createdAt: Value(_ts(item['created_at'])),
-            ),
+            expenseFromServer(item as Map<String, dynamic>),
             mode: InsertMode.insertOrReplace,
           );
         }
@@ -1083,25 +1318,9 @@ class SyncService {
       final List<dynamic> data = response as List<dynamic>;
       await db.batch((batch) {
         for (final item in data) {
-          final rawDate = item['date'];
-          final date = rawDate is String
-              ? DateTime.tryParse(rawDate) ?? DateTime.now()
-              : (rawDate as DateTime? ?? DateTime.now());
           batch.insert(
             db.purchases,
-            PurchasesCompanion.insert(
-              id:          item['id'] as String,
-              tenantId:    item['tenant_id'] as String,
-              supplierId:  Value(item['supplier_id'] as String?),
-              // purchases.product_id was dropped server-side; it duplicated
-              // linked_product_id and drifted whenever a purchase was re-linked.
-              productId:   Value(item['linked_product_id'] as String?),
-              quantity:    (item['quantity'] ?? 0).toDouble(),
-              totalAmount: (item['total_amount'] ?? 0).toDouble(),
-              date:        date,
-              paymentType: Value(item['payment_type'] as String?),
-              createdAt:   Value(_ts(item['created_at'])),
-            ),
+            purchaseFromServer(item as Map<String, dynamic>),
             mode: InsertMode.insertOrReplace,
           );
         }
@@ -1120,8 +1339,6 @@ class SyncService {
   //
   // Helpers keep the ten methods honest about the two things that actually vary:
   // the query and the row mapping.
-
-  DateTime? _ts(dynamic v) => v == null ? null : DateTime.tryParse(v as String);
 
   /// PostgREST answers with at most this many rows per request, whatever the
   /// query asks for. A pull without a .range() loop therefore returns the first
@@ -1181,22 +1398,7 @@ class SyncService {
       if (data == null) return;
       await db.batch((batch) {
         for (final i in data) {
-          batch.insert(db.dayBookLocal, DayBookLocalCompanion.insert(
-            id: i['id'] as String,
-            tenantId: i['tenant_id'] as String,
-            date: i['date'] as String,
-            locationId: Value(i['location_id'] as String?),
-            openingBalance: Value((i['opening_balance'] as num?)?.toDouble()),
-            closingBalance: Value((i['closing_balance'] as num?)?.toDouble()),
-            totalSales: Value((i['total_sales'] as num?)?.toDouble()),
-            totalExpenses: Value((i['total_expenses'] as num?)?.toDouble()),
-            isClosed: Value((i['is_closed'] as bool?) ?? false),
-            closedAt: Value(_ts(i['closed_at'])),
-            closedBy: Value(i['closed_by'] as String?),
-            physicalCash: Value((i['physical_cash'] as num?)?.toDouble()),
-            variance: Value((i['variance'] as num?)?.toDouble()),
-            updatedAt: Value(_ts(i['updated_at'])),
-          ), mode: InsertMode.insertOrReplace);
+          batch.insert(db.dayBookLocal, dayBookFromServer(i as Map<String, dynamic>), mode: InsertMode.insertOrReplace);
         }
       });
     } catch (e) {
@@ -1211,17 +1413,7 @@ class SyncService {
       if (data == null) return;
       await db.batch((batch) {
         for (final i in data) {
-          batch.insert(db.clientPayments, ClientPaymentsCompanion.insert(
-            id: i['id'] as String,
-            tenantId: i['tenant_id'] as String,
-            clientId: Value(i['client_id'] as String?),
-            amount: Value((i['amount'] as num?)?.toDouble()),
-            date: Value(i['date'] as String?),
-            paymentMethod: Value(i['payment_method'] as String?),
-            notes: Value(i['notes'] as String?),
-            recordedBy: Value(i['recorded_by'] as String?),
-            updatedAt: Value(_ts(i['updated_at'])),
-          ), mode: InsertMode.insertOrReplace);
+          batch.insert(db.clientPayments, clientPaymentFromServer(i as Map<String, dynamic>), mode: InsertMode.insertOrReplace);
         }
       });
     } catch (e) {
@@ -1236,28 +1428,7 @@ class SyncService {
       if (data == null) return;
       await db.batch((batch) {
         for (final i in data) {
-          batch.insert(db.employees, EmployeesCompanion.insert(
-            id: i['id'] as String,
-            tenantId: i['tenant_id'] as String,
-            name: Value(i['name'] as String?),
-            role: Value(i['role'] as String?),
-            position: Value(i['position'] as String?),
-            department: Value(i['department'] as String?),
-            status: Value(i['status'] as String?),
-            payType: Value(i['pay_type'] as String?),
-            salary: Value((i['salary'] as num?)?.toDouble()),
-            dailyRate: Value((i['daily_rate'] as num?)?.toDouble()),
-            daysWorked: Value((i['days_worked'] as num?)?.toDouble()),
-            amountPaid: Value((i['amount_paid'] as num?)?.toDouble()),
-            phone: Value(i['phone'] as String?),
-            email: Value(i['email'] as String?),
-            bankAccount: Value(i['bank_account'] as String?),
-            employmentType: Value(i['employment_type'] as String?),
-            joiningDate: Value(i['joining_date'] as String?),
-            notes: Value(i['notes'] as String?),
-            userId: Value(i['user_id'] as String?),
-            updatedAt: Value(_ts(i['updated_at'])),
-          ), mode: InsertMode.insertOrReplace);
+          batch.insert(db.employees, employeeFromServer(i as Map<String, dynamic>), mode: InsertMode.insertOrReplace);
         }
       });
     } catch (e) {
@@ -1272,14 +1443,7 @@ class SyncService {
       if (data == null) return;
       await db.batch((batch) {
         for (final i in data) {
-          batch.insert(db.inventoryLocations, InventoryLocationsCompanion.insert(
-            id: i['id'] as String,
-            tenantId: i['tenant_id'] as String,
-            name: i['name'] as String,
-            type: i['type'] as String,
-            referenceId: Value(i['reference_id'] as String?),
-            updatedAt: Value(_ts(i['updated_at'])),
-          ), mode: InsertMode.insertOrReplace);
+          batch.insert(db.inventoryLocations, inventoryLocationFromServer(i as Map<String, dynamic>), mode: InsertMode.insertOrReplace);
         }
       });
     } catch (e) {
@@ -1294,14 +1458,7 @@ class SyncService {
       if (data == null) return;
       await db.batch((batch) {
         for (final i in data) {
-          batch.insert(db.inventoryBalances, InventoryBalancesCompanion.insert(
-            id: i['id'] as String,
-            tenantId: i['tenant_id'] as String,
-            productId: i['product_id'] as String,
-            locationId: Value(i['location_id'] as String?),
-            quantity: Value((i['quantity'] as num?)?.toDouble()),
-            updatedAt: Value(_ts(i['updated_at'])),
-          ), mode: InsertMode.insertOrReplace);
+          batch.insert(db.inventoryBalances, inventoryBalanceFromServer(i as Map<String, dynamic>), mode: InsertMode.insertOrReplace);
         }
       });
     } catch (e) {
@@ -1324,23 +1481,7 @@ class SyncService {
       final List<dynamic> data = res as List<dynamic>;
       await db.batch((batch) {
         for (final i in data) {
-          batch.insert(db.productBatches, ProductBatchesCompanion.insert(
-            id: i['id'] as String,
-            tenantId: i['tenant_id'] as String,
-            productId: i['product_id'] as String,
-            purchaseId: Value(i['purchase_id'] as String?),
-            supplierId: Value(i['supplier_id'] as String?),
-            warehouseId: Value(i['warehouse_id'] as String?),
-            receivedDate: Value(i['received_date'] as String?),
-            expiryDate: Value(i['expiry_date'] as String?),
-            unitCost: Value((i['unit_cost'] as num?)?.toDouble()),
-            qtyReceived: Value((i['qty_received'] as num?)?.toDouble()),
-            qtyRemaining: Value((i['qty_remaining'] as num?)?.toDouble()),
-            origin: Value(i['origin'] as String?),
-            costBasis: Value(i['cost_basis'] as String?),
-            note: Value(i['note'] as String?),
-            updatedAt: Value(_ts(i['updated_at'])),
-          ), mode: InsertMode.insertOrReplace);
+          batch.insert(db.productBatches, productBatchFromServer(i as Map<String, dynamic>), mode: InsertMode.insertOrReplace);
         }
       });
     } catch (e) {
@@ -1357,17 +1498,7 @@ class SyncService {
       if (data == null) return;
       await db.batch((batch) {
         for (final i in data) {
-          batch.insert(db.vehicles, VehiclesCompanion.insert(
-            id: i['id'] as String,
-            tenantId: i['tenant_id'] as String,
-            name: Value(i['name'] as String?),
-            plateNumber: Value(i['plateNumber'] as String?),
-            type: Value(i['type'] as String?),
-            status: Value(i['status'] as String?),
-            capacity: Value((i['capacity'] as num?)?.toDouble()),
-            fuelType: Value(i['fuelType'] as String?),
-            updatedAt: Value(_ts(i['updated_at'])),
-          ), mode: InsertMode.insertOrReplace);
+          batch.insert(db.vehicles, vehicleFromServer(i as Map<String, dynamic>), mode: InsertMode.insertOrReplace);
         }
       });
     } catch (e) {
@@ -1382,22 +1513,7 @@ class SyncService {
       if (data == null) return;
       await db.batch((batch) {
         for (final i in data) {
-          batch.insert(db.routeStops, RouteStopsCompanion.insert(
-            id: i['id'] as String,
-            tenantId: i['tenant_id'] as String,
-            routeId: i['route_id'] as String,
-            invoiceId: Value(i['invoice_id'] as String?),
-            clientId: Value(i['client_id'] as String?),
-            clientName: Value(i['client_name'] as String?),
-            sequence: Value((i['sequence'] as num?)?.toInt()),
-            status: Value(i['status'] as String?),
-            notes: Value(i['notes'] as String?),
-            cashCollected: Value((i['cash_collected'] as num?)?.toDouble()),
-            itemsDeliveredJson: Value(
-                i['items_delivered'] == null ? null : jsonEncode(i['items_delivered'])),
-            visitedAt: Value(_ts(i['visited_at'])),
-            updatedAt: Value(_ts(i['updated_at'])),
-          ), mode: InsertMode.insertOrReplace);
+          batch.insert(db.routeStops, routeStopFromServer(i as Map<String, dynamic>), mode: InsertMode.insertOrReplace);
         }
       });
     } catch (e) {
@@ -1412,21 +1528,7 @@ class SyncService {
       if (data == null) return;
       await db.batch((batch) {
         for (final i in data) {
-          batch.insert(db.purchaseReturns, PurchaseReturnsCompanion.insert(
-            id: i['id'] as String,
-            tenantId: i['tenant_id'] as String,
-            purchaseId: Value(i['purchase_id'] as String?),
-            supplierId: Value(i['supplier_id'] as String?),
-            supplierName: Value(i['supplier_name'] as String?),
-            productId: Value(i['product_id'] as String?),
-            productName: Value(i['product_name'] as String?),
-            quantity: Value((i['quantity'] as num?)?.toDouble()),
-            unitPrice: Value((i['unit_price'] as num?)?.toDouble()),
-            totalAmount: Value((i['total_amount'] as num?)?.toDouble()),
-            reason: Value(i['reason'] as String?),
-            date: Value(i['date'] as String?),
-            updatedAt: Value(_ts(i['updated_at'])),
-          ), mode: InsertMode.insertOrReplace);
+          batch.insert(db.purchaseReturns, purchaseReturnFromServer(i as Map<String, dynamic>), mode: InsertMode.insertOrReplace);
         }
       });
     } catch (e) {
@@ -1441,17 +1543,7 @@ class SyncService {
       if (data == null) return;
       await db.batch((batch) {
         for (final i in data) {
-          batch.insert(db.usersLocal, UsersLocalCompanion.insert(
-            id: i['id'] as String,
-            tenantId: i['tenant_id'] as String,
-            name: Value(i['name'] as String?),
-            email: Value(i['email'] as String?),
-            status: Value(i['status'] as String?),
-            avatarUrl: Value(i['avatar_url'] as String?),
-            rolesJson: Value(i['roles'] == null ? null : jsonEncode(i['roles'])),
-            permissionsJson: Value(i['permissions'] == null ? null : jsonEncode(i['permissions'])),
-            updatedAt: Value(_ts(i['updated_at'])),
-          ), mode: InsertMode.insertOrReplace);
+          batch.insert(db.usersLocal, userFromServer(i as Map<String, dynamic>), mode: InsertMode.insertOrReplace);
         }
       });
     } catch (e) {

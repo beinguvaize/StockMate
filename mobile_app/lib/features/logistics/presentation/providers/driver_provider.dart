@@ -264,7 +264,12 @@ Future<void> updateStopStatus(
 }
 
 // ── Van sale — calls process_sale with van's location_id ─────────────────────
+/// [saleId] is made once per van bill by the screen (ActionId('VAN')) and
+/// resent unchanged on a retry: process_sale treats an id it already has as
+/// this same sale landing again, so a retry after a lost reply is not a
+/// second sale.
 Future<({bool success, String? error})> placeVanSale({
+  required String saleId,
   required String userId,
   required String tenantId,
   required String vehicleId,
@@ -286,8 +291,6 @@ Future<({bool success, String? error})> placeVanSale({
     return (success: false, error: 'Van inventory location not found');
   }
   final locationId = locRes['id'] as String;
-
-  final saleId = 'VAN-${DateTime.now().millisecondsSinceEpoch}';
 
   try {
     await supabase.rpc('process_sale', params: {

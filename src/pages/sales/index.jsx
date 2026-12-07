@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { PageSkeleton } from '../../components/ui/States';
 import { useAuth } from '../../context/AuthContext';
 import { useTenant } from '../../context/TenantContext';
@@ -29,6 +30,12 @@ import { readHandoff, saleIsConversion, markFailedWords } from '../../lib/conver
 import { classifyWriteFailure } from '../../lib/writeOutcome';
 import { useEstimates } from '../../hooks/useEstimates';
 import { useOrders } from '../../hooks/useOrders';
+import { markUnsaved } from '../../lib/unsavedWork';
+import DeleteBillDialog from '../../components/sales/DeleteBillDialog';
+import { billBlocks, billRef } from '../../lib/billDelete';
+import { knownBalance } from '../../components/clients/paymentActions';
+import { isElectron } from '../../lib/offline/hookAdapter';
+import { NO_HOLD } from '../../lib/moneyGate';
 
 const SalesPage = () => {
   // Maximize window to full-screen in Electron (POS kiosk mode).
@@ -45,6 +52,9 @@ const SalesPage = () => {
   const [convertSale, setConvertSale] = useState(null);
   const [convertSubmitting, setConvertSubmitting] = useState(false);
   const { addNotification } = useNotifications();
+  const { hasPermission } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
   const { currentTenantId, businessProfile, currentTenant, businessType, isModuleOn } = useTenant();
   const isResto = businessType === 'RESTAURANT';
   // Non-restaurant tenants have no floor tables — skip that fetch entirely.
@@ -83,7 +93,7 @@ const SalesPage = () => {
     addNotification(`KOT #${data.ticket_no} sent to kitchen`, 'success');
     return true;
   };
-  const { sales, clients, invoices, salesReturns, placeSale, editSale, dispatchSale, createInvoice, updateInvoiceDelivery, deleteSale: removeSale, settleSale, processSalesReturn, reverseSalesReturn, convertSaleToInvoice, loading: salesLoading } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
+  const { sales, clients, invoices, salesReturns, placeSale, editSale, dispatchSale, createInvoice, updateInvoiceDelivery, deleteSale: removeSale, settleSale, processSalesReturn, reverseSalesReturn, convertSaleToInvoice, loading: salesLoading, stale: salesStale, refetch: refetchSales, moneyHold: salesHold = NO_HOLD } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
 
   const handleReverseReturn = async (returnId) => {
     const { error } = await reverseSalesReturn(returnId);
@@ -184,7 +194,14 @@ const SalesPage = () => {
       });
     }
 
-    refetchInventory();
+    // Only the sold products' stock, from the server -- not the catalogue.
+    // A sale queued offline is not on the server yet: re-read the local copy
+    // exactly as before. A failed targeted read falls back to the full one.
+    if (result?.queued) refetchInventory();
+    else {
+      refreshStock((saleData.items || []).map((i) => i.productId || i.id))
+        .then((r) => { if (!r.ok) refetchInventory(); });
+    }
     return result;
   };
 
@@ -211,7 +228,7 @@ const SalesPage = () => {
     }
     return result;
   };
-  const { products, inventoryBalances, inventoryLocations, loading: productsLoading, refetch: refetchInventory } = useInventory(currentTenantId);
+  const { products, inventoryBalances, inventoryLocations, loading: productsLoading, refetch: refetchInventory, refreshStock } = useInventory(currentTenantId);
   // Stores where POS sales are rung (warehouses/branches, not vehicles).
   const posStores = (inventoryLocations || []).filter(l => (l.type || 'WAREHOUSE') !== 'VEHICLE' && !l.deleted_at);
   const { users: staff = [], recordClientPayment } = usePeople(currentTenantId);
@@ -219,6 +236,9 @@ const SalesPage = () => {
   const [activeTab, setActiveTab] = useState('pos'); // 'tables' | 'pos' | 'history' | 'returns'
   // The builder's full-page checkout is open (the tabs step aside for it).
   const [checkoutOpen, setCheckoutOpen] = useState(false);
+  // The payment step is open: no update reload under it (lib/swUpdate.js).
+  useEffect(() => { markUnsaved('pos-checkout', checkoutOpen); }, [checkoutOpen]);
+  useEffect(() => () => markUnsaved('pos-checkout', false), []);
   const [printingSale, setPrintingSale] = useState(null);
   const [returnSale, setReturnSale] = useState(null);
   const [returnLoading, setReturnLoading] = useState(false);
@@ -256,6 +276,46 @@ const SalesPage = () => {
   );
 
   const startEdit = (sale) => { setEditingSale(sale); setActiveTab('pos'); };
+
+  // From the Client Account (W1, W4): "Open bill" opens its panel on History;
+  // "Edit bill" opens it in the editor, and the bar's button takes the person
+  // back to the account, where the bill's row comes into view. Read once,
+  // then cleared so a reload or Back does not reopen it.
+  const [handBack, setHandBack] = useState(() => location.state?.back || null);
+  const [openSaleId] = useState(() => location.state?.openSaleId || null);
+  const [pendingEditId, setPendingEditId] = useState(() => location.state?.editSaleId || null);
+  useEffect(() => {
+    if (location.state?.openSaleId || location.state?.editSaleId) {
+      navigate(location.pathname, { replace: true, state: null });
+    }
+    if (location.state?.openSaleId) setActiveTab('history');
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on arrival
+  }, []);
+  useEffect(() => {
+    if (!pendingEditId) return;
+    const s = (sales || []).find(x => x.id === pendingEditId);
+    if (s) { setPendingEditId(null); startEdit(s); }
+  }, [pendingEditId, sales]);
+  const goBack = () => {
+    const b = handBack;
+    setHandBack(null);
+    setEditingSale(null);
+    navigate(b.to, { state: { focusRow: b.focusRow } });
+  };
+
+  // Delete bill (Client Account W3): the explaining dialog, then delete_sale.
+  // Needs the Sales edit right (the server checks it too) and the server
+  // itself: held offline on the desktop, and while the list is a saved copy.
+  const canEditSales = hasPermission('sales', 'edit') !== false;
+  const [deletingSale, setDeletingSale] = useState(null);
+  const blocksFor = (sale) => billBlocks(sale, {
+    invoices, returnedSaleIds, canEdit: canEditSales, hold: salesHold,
+    offline: isElectron() && typeof navigator !== 'undefined' && navigator.onLine === false,
+  });
+  const firstStore = React.useMemo(() => {
+    const ws = (inventoryLocations || []).filter(l => (l.type || 'WAREHOUSE') === 'WAREHOUSE' && !l.deleted_at);
+    return [...ws].sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')))[0]?.name || '';
+  }, [inventoryLocations]);
   const handleEditSale = async (saleData) => {
     const result = await editSale(editingSale.id, saleData);
     if (result?.error) { addNotification('Update failed: ' + result.error.message, 'error'); return result; }
@@ -390,6 +450,17 @@ const SalesPage = () => {
         />
       )}
 
+      {/* The save went through; reading it back did not. Say so, and offer
+          the full re-read, rather than leaving the list quietly behind. */}
+      {salesStale && !checkoutOpen && (
+        <div role="status" className="mb-3 flex items-center justify-between gap-3 rounded-xl border border-sep px-3.5 py-2.5 text-[12.5px] text-body">
+          <span>{salesStale}</span>
+          <button type="button" onClick={() => refetchSales()} className="shrink-0 font-semibold text-ink underline underline-offset-2">
+            Refresh
+          </button>
+        </div>
+      )}
+
       <div>
         {isResto && activeTab === 'tables' ? (
           <TablesFloor
@@ -419,12 +490,19 @@ const SalesPage = () => {
               <div className="m-rise flex items-center justify-between gap-3 mb-3 px-4 py-2.5 rounded-xl bg-amber-soft">
                 <span className="text-[13px] text-ink-2">
                   <b className="font-tight font-semibold text-ink">Editing sale #{String(editingSale.id).split('-').pop()}</b>
-                  <span className="text-body">, stock and balance re-sync on save</span>
+                  {handBack ? <span className="text-body"> from {handBack.name}&apos;s account, stock and balance re-sync on save</span>
+                    : <span className="text-body">, stock and balance re-sync on save</span>}
                 </span>
-                <Button variant="secondary" size="xs" className="bg-surface"
-                  onClick={() => { setEditingSale(null); setActiveTab('history'); }}>
-                  Cancel edit
-                </Button>
+                {handBack ? (
+                  <Button variant="secondary" size="xs" className="bg-surface" onClick={goBack}>
+                    <ChevronLeft /> Back to {handBack.name}
+                  </Button>
+                ) : (
+                  <Button variant="secondary" size="xs" className="bg-surface"
+                    onClick={() => { setEditingSale(null); setActiveTab('history'); }}>
+                    Cancel edit
+                  </Button>
+                )}
               </div>
             )}
             <InvoiceBuilder
@@ -447,7 +525,7 @@ const SalesPage = () => {
               scaleOn={isModuleOn('supermarket')}
               editId={editingSale?.id || null}
               editMeta={editMeta}
-              onEditDone={() => { setEditingSale(null); setActiveTab('history'); }}
+              onEditDone={() => { if (handBack) goBack(); else { setEditingSale(null); setActiveTab('history'); } }}
               onRecordPayment={recordClientPayment}
               onCheckoutChange={setCheckoutOpen}
             />
@@ -460,7 +538,9 @@ const SalesPage = () => {
             products={products}
             invoices={invoices}
             returnedSaleIds={returnedSaleIds}
-            onDelete={removeSale}
+            onDelete={canEditSales ? setDeletingSale : null}
+            blocksFor={blocksFor}
+            initialDetailId={openSaleId}
             onSettle={settleSale}
             onPrint={printSale}
             onReturn={setReturnSale}
@@ -498,9 +578,7 @@ const SalesPage = () => {
                 let clientId = form.client_id;
                 if (!clientId && form.name && form.gstin) {
                   try {
-                    const newId =
-                      'CLI-' + Date.now().toString(36).toUpperCase() +
-                      '-' + Math.random().toString(36).slice(2, 6).toUpperCase();
+                    const newId = generateRef('CLI');
                     const { data: ins, error: insErr } = await supabase
                       .from('clients')
                       .insert({
@@ -574,6 +652,20 @@ const SalesPage = () => {
           />
         )}
       </Dialog>
+
+      <DeleteBillDialog sale={deletingSale}
+        clientName={(clients || []).find(c => c.id === (deletingSale?.shopId ?? deletingSale?.clientId))?.name || ''}
+        balance={knownBalance((clients || []).find(c => c.id === (deletingSale?.shopId ?? deletingSale?.clientId)))}
+        store={firstStore} cur={businessProfile?.currencySymbol || '₹'}
+        deleteSale={removeSale}
+        onClose={() => setDeletingSale(null)}
+        onReread={async () => { await refetchSales(); }}
+        onDone={(sale) => {
+          setDeletingSale(null);
+          const n = new Set((sale.items || []).map(i => i.productId || i.product_id || i.id).filter(Boolean)).size;
+          addNotification(`Bill ${billRef(sale.id)} deleted.${n ? ` ${n} ${n === 1 ? 'product is' : 'products are'} back in stock.` : ''}`, 'success');
+          refetchInventory?.();
+        }} />
 
       {printingSale && (
         <SalePrintDispatcher

@@ -7,6 +7,7 @@ import 'package:mobile_app/widgets/motion/pressable.dart';
 
 import 'bl_icons.dart';
 import 'bl_tokens.dart';
+import 'package:mobile_app/core/utils/shop_text_style.dart';
 
 export 'bl_icons.dart';
 export 'bl_tokens.dart';
@@ -105,12 +106,19 @@ class BlButton extends StatelessWidget {
 ///
 /// The knob nudges every 2.6s as a hint, as on the canvas. With a screen
 /// reader, or with reduced motion on, a tap confirms instead.
+///
+/// [danger]: the final step of a delete. The knob is red and nudges once,
+/// not on a loop.
 class BlSlide extends StatefulWidget {
   final String label;
   final FutureOr<void> Function() onConfirmed;
   final bool enabled;
+  final bool danger;
   const BlSlide(this.label,
-      {super.key, required this.onConfirmed, this.enabled = true});
+      {super.key,
+      required this.onConfirmed,
+      this.enabled = true,
+      this.danger = false});
 
   @override
   State<BlSlide> createState() => _BlSlideState();
@@ -126,6 +134,7 @@ class _BlSlideState extends State<BlSlide> with TickerProviderStateMixin {
   double _from = 0;
   bool _dragging = false;
   bool _busy = false;
+  bool _nudgedOnce = false;
 
   @override
   void initState() {
@@ -141,6 +150,12 @@ class _BlSlideState extends State<BlSlide> with TickerProviderStateMixin {
     final reduce = MediaQuery.maybeDisableAnimationsOf(context) == true;
     if (reduce || !widget.enabled) {
       _nudge.stop();
+    } else if (widget.danger) {
+      // Once, the first time it is shown.
+      if (!_nudgedOnce) {
+        _nudgedOnce = true;
+        _nudge.forward(from: 0);
+      }
     } else if (!_nudge.isAnimating) {
       _nudge.repeat();
     }
@@ -157,7 +172,9 @@ class _BlSlideState extends State<BlSlide> with TickerProviderStateMixin {
   double _nudgeDx(double t) {
     if (t < 0.72) return 0;
     if (t < 0.82) return 16 * MotionCurves.out.transform((t - 0.72) / 0.10);
-    return 16 * (1 - MotionCurves.out.transform((t - 0.82) / 0.18));
+    // Clamped: at t = 1 the division lands a hair over 1.
+    return 16 *
+        (1 - MotionCurves.out.transform(((t - 0.82) / 0.18).clamp(0.0, 1.0)));
   }
 
   Future<void> _confirm() async {
@@ -247,14 +264,16 @@ class _BlSlideState extends State<BlSlide> with TickerProviderStateMixin {
                       height: _knobH,
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
-                        color: Bl.amber,
+                        color: widget.danger ? Bl.redDeep : Bl.amber,
                         borderRadius: BorderRadius.circular(999),
-                        boxShadow: const [
+                        boxShadow: [
                           BoxShadow(
-                              color: Color(0x99B45309),
+                              color: widget.danger
+                                  ? const Color(0x8CB91C1C)
+                                  : const Color(0x99B45309),
                               blurRadius: 14,
                               spreadRadius: -6,
-                              offset: Offset(0, 6)),
+                              offset: const Offset(0, 6)),
                         ],
                       ),
                       child: _busy
@@ -1171,6 +1190,12 @@ class BlField extends StatelessWidget {
   final TextCapitalization capitalization;
   final String? helper;
 
+  /// A name-like field (product, client, supplier, staff...): on leaving it
+  /// the text is put in the shop's Text style, so the user sees the result
+  /// before saving. Never while typing. Leave off for email, phone, GSTIN,
+  /// codes, numbers, notes and search.
+  final bool cased;
+
   /// When set, the well shows this text and opens a picker on tap instead of
   /// taking typing.
   final String? value;
@@ -1190,7 +1215,18 @@ class BlField extends StatelessWidget {
     this.helper,
     this.value,
     this.onTap,
+    this.cased = false,
   });
+
+  void _caseOnBlur(bool hasFocus) {
+    final c = controller;
+    if (hasFocus || !cased || c == null) return;
+    final next = caseName(c.text);
+    if (next == c.text) return;
+    c.value = TextEditingValue(
+        text: next, selection: TextSelection.collapsed(offset: next.length));
+    onChanged?.call(next);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1216,29 +1252,34 @@ class BlField extends StatelessWidget {
                         w: value == null ? FontWeight.w500 : FontWeight.w600,
                         ls: 0,
                         c: value == null ? const Color(0xFFA8ADB4) : Bl.ink))
-                : TextField(
-                    controller: controller,
-                    keyboardType: keyboardType,
-                    inputFormatters: inputFormatters,
-                    textCapitalization: capitalization,
-                    onChanged: onChanged,
-                    cursorColor: Bl.brand,
-                    style: Bl.tight(15.5, w: FontWeight.w600, ls: 0),
-                    decoration: InputDecoration(
-                      isCollapsed: true,
-                      filled: false,
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none,
-                      hintText: hint,
-                      hintStyle: Bl.tight(15.5,
-                          w: FontWeight.w500,
-                          ls: 0,
-                          c: const Color(0xFFA8ADB4)),
+                : Focus(
+                    canRequestFocus: false,
+                    skipTraversal: true,
+                    onFocusChange: _caseOnBlur,
+                    child: TextField(
+                      controller: controller,
+                      keyboardType: keyboardType,
+                      inputFormatters: inputFormatters,
+                      textCapitalization: capitalization,
+                      onChanged: onChanged,
+                      cursorColor: Bl.brand,
+                      style: Bl.tight(15.5, w: FontWeight.w600, ls: 0),
+                      decoration: InputDecoration(
+                        isCollapsed: true,
+                        filled: false,
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        hintText: hint,
+                        hintStyle: Bl.tight(15.5,
+                            w: FontWeight.w500,
+                            ls: 0,
+                            c: const Color(0xFFA8ADB4)),
+                      ),
                     ),
                   ),
           ),
-          if (trailing != null) trailing!,
+          ?trailing,
           if (picker && trailing == null)
             const BlIcon(BlIcons.chevronDown,
                 size: 16, color: Color(0xFF7A8088)),

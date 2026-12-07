@@ -4,14 +4,47 @@ import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/design/bl_row_menu.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/features/clients_suppliers/presentation/supplier_payments.dart'
+    show canEditPurchases;
+import 'package:mobile_app/features/purchases/presentation/purchase_actions.dart';
 import 'package:mobile_app/features/purchases/presentation/purchases_screen.dart';
 import 'package:mobile_app/features/returns/presentation/purchase_return_form_screen.dart';
+
+/// A received order's status moves (the same rules as the old row): they
+/// live in the header menu, above Delete purchase.
+List<BlMenuAction> receivedStatusActions(String status) => [
+      if (status != 'PENDING')
+        const BlMenuAction('mark-pending', blClockIcon, 'Mark pending'),
+      if (status != 'ORDERED')
+        const BlMenuAction('mark-ordered', BlIcons.check, 'Mark ordered'),
+    ];
 
 class PurchaseDetailScreen extends ConsumerWidget {
   final Purchase purchase;
   const PurchaseDetailScreen({super.key, required this.purchase});
 
+  PurchaseTarget get _target => PurchaseTarget(
+      id: purchase.id,
+      name: purchase.poNumber,
+      supplierName: purchase.supplierName);
+
+  /// Delete takes the bill's stock back out and what it added to the
+  /// supplier's balance (delete_purchase). It replaces the old "Cancel",
+  /// which only wrote status = CANCELLED from the phone and left the stock
+  /// and the money where they were.
+  Future<void> _afterDelete(
+      BuildContext context, WidgetRef ref, bool gone) async {
+    if (!gone) return;
+    final tenantId = ref.read(tenantContextProvider).valueOrNull?.tenantId;
+    if (tenantId != null) ref.invalidate(purchasesProvider(tenantId));
+    if (context.mounted) Navigator.of(context).maybePop();
+  }
+
+  /// Order progress only (Pending / Ordered / Received). The status column
+  /// is a label: no stock, balance or cash-book step reads it, so this
+  /// plain write moves no money and no stock.
   Future<void> _updateStatus(BuildContext context, WidgetRef ref, String newStatus) async {
     try {
       await supabase
@@ -139,7 +172,23 @@ class PurchaseDetailScreen extends ConsumerWidget {
           ),
         );
 
-    final secondary = <Widget>[
+    // A received bill (board 05): one row, Process return and Delete. Mark
+    // pending / Mark ordered sit in the header menu instead.
+    final received = showReturn && primaryLabel == null;
+    final secondary = received
+        ? <Widget>[
+            _outline('Process return', openReturn),
+            if (canEditPurchases(ref))
+              _outline(
+                  'Delete',
+                  () async {
+                    final gone =
+                        await confirmDeletePurchase(context, ref, _target);
+                    if (context.mounted) await _afterDelete(context, ref, gone);
+                  },
+                  danger: true),
+          ]
+        : <Widget>[
       if (!cancelled && status != 'PENDING')
         _outline('Mark pending', () => _updateStatus(context, ref, 'PENDING')),
       if (!cancelled && status != 'ORDERED' && primaryTarget != 'ORDERED')
@@ -149,8 +198,13 @@ class PurchaseDetailScreen extends ConsumerWidget {
             'Mark received', () => _updateStatus(context, ref, 'RECEIVED')),
       if (showReturn && primaryLabel != null)
         _outline('Process return', openReturn),
-      if (!cancelled)
-        _outline('Cancel', () => _updateStatus(context, ref, 'CANCELLED'),
+      if (canEditPurchases(ref))
+        _outline(
+            'Delete',
+            () async {
+              final gone = await confirmDeletePurchase(context, ref, _target);
+              if (context.mounted) await _afterDelete(context, ref, gone);
+            },
             danger: true),
     ];
 
@@ -159,7 +213,40 @@ class PurchaseDetailScreen extends ConsumerWidget {
       body: SafeArea(
         child: Column(
           children: [
-            const BlBackHeader(title: 'Purchase Order'),
+            BlBackHeader(
+              title: 'Purchase Order',
+              // Edit on the computer; Delete through delete_purchase.
+              trailing: canEditPurchases(ref) || received
+                  ? Builder(
+                      builder: (anchor) => BlRoundButton(blKebabIcon,
+                          label: 'Purchase actions',
+                          onTap: () async {
+                            void mark(String v) => _updateStatus(context, ref,
+                                v == 'mark-pending' ? 'PENDING' : 'ORDERED');
+                            final extra =
+                                received ? receivedStatusActions(status) : const <BlMenuAction>[];
+                            // Staff without the Purchases edit right moved the
+                            // order before too: they get the status lines only.
+                            if (!canEditPurchases(ref)) {
+                              final v = await showBlRowMenu(context,
+                                  anchor: anchor,
+                                  actions: extra,
+                                  semanticLabel: '${purchase.poNumber} actions');
+                              if (v != null && context.mounted) mark(v);
+                              return;
+                            }
+                            final gone = await openPurchaseMenu(context, ref,
+                                anchor: anchor,
+                                purchase: _target,
+                                extra: extra,
+                                onExtra: mark);
+                            if (context.mounted) {
+                              await _afterDelete(context, ref, gone);
+                            }
+                          }),
+                    )
+                  : null,
+            ),
             Expanded(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.only(bottom: 16),
@@ -290,15 +377,11 @@ class PurchaseDetailScreen extends ConsumerWidget {
                 ),
               ),
             ),
-            if (primaryLabel != null || showReturn)
+            if (primaryLabel != null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
-                child: primaryLabel != null
-                    ? BlButton(primaryLabel,
-                        onTap: () =>
-                            _updateStatus(context, ref, primaryTarget!))
-                    : BlButton('Process return',
-                        kind: BlButtonKind.soft, onTap: openReturn),
+                child: BlButton(primaryLabel,
+                    onTap: () => _updateStatus(context, ref, primaryTarget!)),
               ),
           ],
         ),

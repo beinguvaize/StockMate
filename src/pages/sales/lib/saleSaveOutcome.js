@@ -1,0 +1,63 @@
+/**
+ * What the till says when Complete sale did not go through cleanly.
+ * ==========================================================================
+ *
+ * Two failures need their own words, because the generic "Checkout failed"
+ * claims too little in one case and too much in the other:
+ *
+ *   NOT SAVED      The bill could not be stored on this computer and there is
+ *                  no internet, so nothing left the machine. Certain.
+ *
+ *   UNCONFIRMED    The bill went to the server and the connection dropped
+ *                  before it answered (and it could not be kept on this
+ *                  computer either). The server MAY have recorded it, so the
+ *                  screen must not say "Not saved" (project rule, see
+ *                  lib/writeOutcome.js).
+ *
+ * In both cases the cart stays on screen and no receipt prints: the cashier
+ * re-enters nothing and the customer is not handed a bill for a sale that may
+ * not exist.
+ */
+
+export const SALE_NOT_SAVED_OFFLINE =
+  'Bill NOT saved. This computer could not store it and there is no internet connection. '
+  + 'Nothing was printed. The bill is still on screen: connect to the internet and press Complete again.';
+
+export const SALE_UNCONFIRMED =
+  "Couldn't confirm this sale. The connection dropped before the server answered, so it may have been saved. "
+  + 'Nothing was printed. The bill is still on screen: check Sales history before pressing Complete again.';
+
+/**
+ * The message for a failed placeSale / editSale result, or null when the
+ * result is not one of these two cases (the caller's own wording applies).
+ */
+export function saleFailureMessage(result) {
+  if (!result?.error) return null;
+  if (result.notSaved || result.error?.code === 'LOCAL_WRITE_FAILED') return SALE_NOT_SAVED_OFFLINE;
+  if (result.unconfirmed) return SALE_UNCONFIRMED;
+  return null;
+}
+
+/**
+ * Which id to send for this attempt.
+ *
+ * After an UNCONFIRMED attempt the next press of Complete, for the SAME bill,
+ * reuses the same sale id. process_sale treats an id it already holds as a
+ * replay, so if the first attempt did commit, the second one is a no-op
+ * instead of a second sale. Any change to the bill gets a fresh id: a
+ * different sale must never travel under an id the server may already hold.
+ *
+ * @param {{id: string, sig: string} | null} pending  kept from the last unconfirmed attempt
+ * @param {string} sig    signature of the bill being sent now
+ * @param {() => string} fresh  id maker
+ */
+export function saleIdForAttempt(pending, sig, fresh) {
+  if (pending && pending.id && pending.sig === sig) return pending.id;
+  return fresh();
+}
+
+/** Signature of a bill for saleIdForAttempt: everything except its id. */
+export function saleSignature(saleData) {
+  const { id: _id, ...rest } = saleData || {};
+  try { return JSON.stringify(rest); } catch { return String(Math.random()); }
+}

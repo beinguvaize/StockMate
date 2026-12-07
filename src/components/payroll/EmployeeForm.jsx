@@ -124,7 +124,7 @@ export default function EmployeeForm({ open, employee, users = [], onClose, addE
           <div className="px-[22px] py-4">
             <SH first>Personal information</SH>
             <div className="grid grid-cols-2 gap-x-3 gap-y-2.5">
-              <Fl label="Full name" full><Input value={f.name} onChange={set('name')} placeholder="Full name" autoFocus /></Fl>
+              <Fl label="Full name" full><Input cased value={f.name} onChange={set('name')} placeholder="Full name" autoFocus /></Fl>
               <Fl label="Date of birth"><Input type="date" value={f.dob} onChange={set('dob')} /></Fl>
               <Fl label="Gender">
                 <select className={selCls} value={f.gender} onChange={set('gender')}>

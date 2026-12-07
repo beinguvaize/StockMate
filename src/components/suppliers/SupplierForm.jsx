@@ -81,11 +81,11 @@ export default function SupplierForm({ open, supplier = null, billCount, onClose
       <form onSubmit={save} className="grid grid-cols-2 gap-x-3 gap-y-3.5" noValidate>
         <div className="col-span-2">
           <Label htmlFor="sup-name">Supplier name <span className="text-bad-text">*</span></Label>
-          <Input id="sup-name" required autoFocus value={f.name} onChange={set('name')} />
+          <Input cased id="sup-name" required autoFocus value={f.name} onChange={set('name')} />
         </div>
         <div>
           <Label htmlFor="sup-contact">Contact person</Label>
-          <Input id="sup-contact" value={f.contact_person} onChange={set('contact_person')} />
+          <Input cased id="sup-contact" value={f.contact_person} onChange={set('contact_person')} />
         </div>
         <div>
           <Label htmlFor="sup-phone">Phone</Label>

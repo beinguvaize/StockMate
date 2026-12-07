@@ -7,7 +7,12 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/sync_status_pill.dart'
     show connectivityProvider, pendingSyncCountProvider;
+import 'package:mobile_app/core/database/sync_service.dart' show BillNotSentException;
 import 'package:mobile_app/core/design/bl_widgets.dart';
+import 'package:mobile_app/core/sync/bill_sender.dart';
+import 'package:mobile_app/core/sync/shop_sync_settings.dart';
+import 'package:mobile_app/core/sync/sync_strings.dart';
+import 'package:mobile_app/core/sync/sync_ui.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/core/widgets/logo_mark.dart';
 import 'package:mobile_app/widgets/motion/motion_curves.dart';
@@ -25,11 +30,36 @@ class DashHeader extends ConsumerWidget {
   final VoidCallback onMenu;
   final VoidCallback onBell;
   final bool showingSavedFigures;
+
+  /// "Refresh" on the line (sync-04): the screen's own pull-to-refresh.
+  final VoidCallback? onRefresh;
   const DashHeader(
       {super.key,
       required this.onMenu,
       required this.onBell,
+      this.onRefresh,
       this.showingSavedFigures = false});
+
+  static const _actionColor = Color(0xFFB45309);
+
+  Future<void> _sendNow(BuildContext context, BillSender sender) async {
+    try {
+      final r = await sender.flushNow();
+      if (!r.allSent && context.mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+          content: Text(r.refused > 0
+              ? 'The server refused ${r.refused == 1 ? 'a bill' : '${r.refused} bills'}. Open Sync diagnostics to see why.'
+              : SyncStrings.notSentReason),
+          behavior: SnackBarBehavior.floating,
+        ));
+      }
+    } on BillNotSentException catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.maybeOf(context)
+            ?.showSnackBar(SnackBar(content: Text(e.reason)));
+      }
+    }
+  }
 
   static String _role(List<String> roles) {
     if (roles.contains('OWNER')) return 'Owner';
@@ -43,15 +73,39 @@ class DashHeader extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final ctx = ref.watch(tenantContextProvider).value;
-    final pending = ref.watch(pendingSyncCountProvider).asData?.value ?? 0;
+    final sender = ref.watch(billSenderProvider);
+    final waitingBills = sender.pendingBillCount;
+    // Owed to the network, not held on purpose (send_bills_mode).
+    final pending = ((ref.watch(pendingSyncCountProvider).asData?.value ?? 0) -
+            waitingBills)
+        .clamp(0, 1 << 30);
     final offline = ref.watch(connectivityProvider).asData?.value ==
         ConnectivityResult.none;
+    final mode = ref.watch(currentShopSyncSettingsProvider).syncMode;
+    final now = ref.watch(minuteTickProvider).valueOrNull ?? DateTime.now();
+    final last = ref.watch(lastRefreshProvider).valueOrNull;
 
-    // The app tracks whether the queue is empty, not WHEN it last synced, so
-    // the line says what is true now instead of inventing "2 min ago".
-    final String sync;
-    final Color dot;
-    if (offline) {
+    // What is true now: bills waiting first (never "Synced" while they
+    // wait), then the network queue, then how fresh the lists are.
+    String sync;
+    Color dot;
+    String? action;
+    VoidCallback? onAction;
+    var showRole = true;
+    if (waitingBills > 0) {
+      showRole = false;
+      dot = Bl.amber;
+      if (offline) {
+        sync = '${SyncStrings.billsWaiting(waitingBills)} · ${SyncStrings.noInternet}';
+      } else {
+        final at = sender.nextSendAt;
+        sync = at == null
+            ? '${SyncStrings.billsWaiting(waitingBills)} · '
+            : '${SyncStrings.billsWaiting(waitingBills)} · ${SyncStrings.sendsIn(minutesUntil(at, now))} · ';
+        action = SyncStrings.sendNow;
+        onAction = sender.isSending ? null : () => _sendNow(context, sender);
+      }
+    } else if (offline) {
       sync = pending > 0 ? 'Offline · $pending waiting' : 'Offline';
       dot = Bl.amber;
     } else if (pending > 0) {
@@ -60,6 +114,11 @@ class DashHeader extends ConsumerWidget {
     } else if (showingSavedFigures) {
       sync = 'Showing saved figures';
       dot = Bl.amber;
+    } else if ((mode == SyncMode.tenMinutes || mode == SyncMode.hour) && last != null) {
+      sync = '${SyncStrings.updatedAgo(minutesSince(last, now))} · ';
+      dot = const Color(0xFFB8BCC2);
+      action = SyncStrings.refresh;
+      onAction = onRefresh;
     } else {
       sync = 'Synced';
       dot = Bl.green;
@@ -98,11 +157,25 @@ class DashHeader extends ConsumerWidget {
                             BoxDecoration(color: dot, shape: BoxShape.circle)),
                     const SizedBox(width: 5),
                     Flexible(
-                      child: Text(role.isEmpty ? sync : '$role · $sync',
+                      child: Text(
+                          role.isEmpty || !showRole ? sync : '$role · $sync',
+                          key: const Key('dash-sync-line'),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: Bl.inter(10.5, w: FontWeight.w500, c: Bl.mute)),
                     ),
+                    if (action != null)
+                      BlTap(
+                        label: action,
+                        onTap: onAction,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Text(action,
+                              key: Key('dash-sync-action-$action'),
+                              style: Bl.inter(11.5,
+                                  w: FontWeight.w600, c: _actionColor)),
+                        ),
+                      ),
                   ],
                 ),
               ],

@@ -1,0 +1,303 @@
+{
+  "id": "receipt-01-one-receipt-spread-oldest-first",
+  "rule": "collections_are_receipts",
+  "rule_md5": null,
+  "rule_source": "supabase/migrations/20270132_collections_are_receipts.sql",
+  "runs_on": "migrated",
+  "description": "Collect 200 as a signed-in user: ONE receipt of 200, spread 60/50/80 over the three open bills oldest first, 10 left as an advance; the cash book gets one PAYMENT row of 200 and no 'Collection on sale'.",
+  "verified_against_sql": true,
+  "environment": {
+    "current_tenant_id": "11111111-1111-4111-8111-111111111111",
+    "is_global_admin": false,
+    "now": "2026-12-05T10:00:00+05:30",
+    "role": "authenticated"
+  },
+  "given": {
+    "users": [
+      {
+        "id": "22222222-2222-4222-8222-222222222222",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "roles": [
+          "OWNER"
+        ]
+      },
+      {
+        "id": "99999999-9999-4999-8999-999999999999",
+        "tenant_id": "88888888-8888-4888-8888-888888888888",
+        "roles": [
+          "OWNER"
+        ]
+      }
+    ],
+    "business_profile": [
+      {
+        "id": "BP-1",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "block_negative_stock": false,
+        "tax_mode": "EXCLUSIVE"
+      }
+    ],
+    "inventory_locations": [
+      {
+        "id": "33333333-3333-4333-8333-333333333333",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Main Warehouse",
+        "type": "WAREHOUSE",
+        "created_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "ACC-CASH",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Cash",
+        "type": "CASH",
+        "opening_balance": 0,
+        "is_default": true,
+        "created_at": "2026-01-01T00:00:00Z"
+      },
+      {
+        "id": "ACC-BANK",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Bank",
+        "type": "BANK",
+        "opening_balance": 0,
+        "is_default": false,
+        "created_at": "2026-01-03T00:00:00Z"
+      }
+    ],
+    "clients": [
+      {
+        "id": "C-1",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Client One",
+        "credit_limit": 0,
+        "outstanding_balance": 0
+      }
+    ],
+    "gl_accounts": [
+      {
+        "id": "55555555-0000-4000-8000-000000001000",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "1000",
+        "name": "Cash",
+        "type": "ASSET",
+        "category": "ASSET",
+        "normal_balance": "DEBIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000001100",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "1100",
+        "name": "Receivables",
+        "type": "ASSET",
+        "category": "ASSET",
+        "normal_balance": "DEBIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000001200",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "1200",
+        "name": "Inventory",
+        "type": "ASSET",
+        "category": "ASSET",
+        "normal_balance": "DEBIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000002200",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "2200",
+        "name": "GST payable",
+        "type": "LIABILITY",
+        "category": "LIABILITY",
+        "normal_balance": "CREDIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000004000",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "4000",
+        "name": "Sales",
+        "type": "INCOME",
+        "category": "INCOME",
+        "normal_balance": "CREDIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000005000",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "5000",
+        "name": "Cost of goods sold",
+        "type": "EXPENSE",
+        "category": "EXPENSE",
+        "normal_balance": "DEBIT"
+      }
+    ],
+    "sales": [
+      {
+        "id": "S-1",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "shopId": "C-1",
+        "totalAmount": 100,
+        "paidAmount": 40,
+        "paymentStatus": "PARTIAL",
+        "paymentMethod": "CASH",
+        "date": "2026-11-01",
+        "created_at": "2026-11-01T10:00:00Z",
+        "items": []
+      },
+      {
+        "id": "S-2",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "shopId": "C-1",
+        "totalAmount": 50,
+        "paidAmount": 0,
+        "paymentStatus": "UNPAID",
+        "paymentMethod": "CREDIT",
+        "date": "2026-11-02",
+        "created_at": "2026-11-02T10:00:00Z",
+        "items": []
+      },
+      {
+        "id": "S-3",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "shopId": "C-1",
+        "totalAmount": 80,
+        "paidAmount": 0,
+        "paymentStatus": "UNPAID",
+        "paymentMethod": "CASH",
+        "date": "2026-11-03",
+        "created_at": "2026-11-03T10:00:00Z",
+        "items": []
+      }
+    ]
+  },
+  "when": {
+    "function": "settle_client_payment",
+    "args": {
+      "p_id": "PAY-1",
+      "p_tenant_id": "11111111-1111-4111-8111-111111111111",
+      "p_client_id": "C-1",
+      "p_amount": 200,
+      "p_date": "2026-12-05",
+      "p_method": "CASH"
+    }
+  },
+  "then": {
+    "error": null,
+    "returns": [
+      {
+        "allocated": 190,
+        "unallocated": 10,
+        "cash_sale_portion": 0,
+        "payment_row_amount": 200,
+        "payment_id": "PAY-1",
+        "on_bills": [
+          {
+            "sale_id": "S-1",
+            "amount": 60
+          },
+          {
+            "sale_id": "S-2",
+            "amount": 50
+          },
+          {
+            "sale_id": "S-3",
+            "amount": 80
+          }
+        ]
+      }
+    ],
+    "rows": {
+      "client_payments": {
+        "count": 1,
+        "rows": [
+          {
+            "match": {
+              "id": "PAY-1"
+            },
+            "expect": {
+              "amount": 200,
+              "allocated_to": [
+                {
+                  "sale_id": "S-1",
+                  "amount": 60
+                },
+                {
+                  "sale_id": "S-2",
+                  "amount": 50
+                },
+                {
+                  "sale_id": "S-3",
+                  "amount": 80
+                }
+              ],
+              "for_sale_id": null
+            }
+          }
+        ]
+      },
+      "sales": [
+        {
+          "match": {
+            "id": "S-1"
+          },
+          "expect": {
+            "paidAmount": 100,
+            "paymentStatus": "PAID",
+            "receipt_paid": 60,
+            "lastPaymentDate": "2026-12-05"
+          }
+        },
+        {
+          "match": {
+            "id": "S-2"
+          },
+          "expect": {
+            "paidAmount": 50,
+            "paymentStatus": "PAID",
+            "receipt_paid": 50,
+            "lastPaymentDate": null
+          }
+        },
+        {
+          "match": {
+            "id": "S-3"
+          },
+          "expect": {
+            "paidAmount": 80,
+            "paymentStatus": "PAID",
+            "receipt_paid": 80,
+            "lastPaymentDate": "2026-12-05"
+          }
+        }
+      ],
+      "account_transactions": {
+        "count": 1,
+        "rows": [
+          {
+            "match": {
+              "ref_type": "PAYMENT"
+            },
+            "expect": {
+              "ref_id": "PAY-1",
+              "amount": 200,
+              "direction": "IN",
+              "account_id": "ACC-CASH",
+              "mode": "CASH"
+            }
+          }
+        ]
+      },
+      "clients": [
+        {
+          "match": {
+            "id": "C-1"
+          },
+          "expect": {
+            "outstanding_balance": -10
+          }
+        }
+      ]
+    }
+  },
+  "derivation": "Replay: no old receipts. Non-credit S-1 PARTIAL -> base LEAST(100, 40-0)=40; S-3 UNPAID base 0; credit S-2 base 0. Receipt 200 oldest bill first: S-1 100-40=60, S-2 50, S-3 80, left 10. post_sale_to_ledger: own money paid-receipt_paid unchanged (delta 0) so no SALE row; post_client_payment_to_ledger posts 200. _client_balance: owed 0 - (pool 200 - credit alloc 50 - receipt alloc on non-credit 140) = -10."
+}

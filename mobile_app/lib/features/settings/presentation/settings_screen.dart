@@ -12,8 +12,17 @@ import 'package:mobile_app/features/settings/presentation/providers/settings_pro
 import 'package:mobile_app/features/settings/presentation/sync_diagnostics_screen.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider;
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:mobile_app/core/utils/shop_text_style.dart';
+import 'package:mobile_app/core/sync/shop_sync_settings.dart';
+import 'package:mobile_app/core/sync/sync_strings.dart';
+import 'package:mobile_app/core/sync/sync_ui.dart' show signOutWithBillCheck;
+import 'package:mobile_app/features/settings/presentation/sync_settings_sheets.dart';
 
 const _grey = Color(0xFF7A8088);
+const _lockIcon =
+    '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/>';
+const _clockIcon = '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>';
+const _upIcon = '<path d="M12 19V5M6 11l6-6 6 6"/>';
 
 /// Changes that could not be delivered and are parked for the owner.
 final _failedSyncCountProvider = StreamProvider<int>(
@@ -78,7 +87,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           String? sub,
           Widget? trailing,
           VoidCallback? onTap,
+          String? badge,
+          bool locked = false,
+          Key? key,
           bool last = false}) {
+    const dim = Color(0xFFA8ADB4);
     final row = Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: last
@@ -92,15 +105,37 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             height: 36,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-                color: Bl.white, borderRadius: BorderRadius.circular(11)),
-            child: BlIcon(icon, size: 17, color: Bl.ink3),
+                color: locked ? const Color(0xFFEFEEEC) : Bl.white,
+                borderRadius: BorderRadius.circular(11)),
+            child: BlIcon(locked ? _lockIcon : icon,
+                size: locked ? 16 : 17, color: locked ? dim : Bl.ink3),
           ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title, style: Bl.tight(14.5, w: FontWeight.w600)),
+                Row(children: [
+                  Flexible(
+                    child: Text(title,
+                        style: Bl.tight(14.5,
+                            w: FontWeight.w600, c: locked ? dim : Bl.ink)),
+                  ),
+                  if (badge != null)
+                    Container(
+                      margin: const EdgeInsets.only(left: 6),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 7, vertical: 1),
+                      decoration: BoxDecoration(
+                          color: const Color(0xFFE4EEFF),
+                          borderRadius: BorderRadius.circular(999)),
+                      child: Text(badge.toUpperCase(),
+                          style: Bl.tight(9.5,
+                              w: FontWeight.w700,
+                              ls: 0.05,
+                              c: const Color(0xFF1D4E9E))),
+                    ),
+                ]),
                 if (sub != null) ...[
                   const SizedBox(height: 1),
                   Text(sub,
@@ -116,8 +151,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       ),
     );
     return onTap == null
-        ? row
+        ? KeyedSubtree(key: key, child: row)
         : Semantics(
+            key: key,
             button: true,
             label: sub == null ? title : '$title. $sub',
             excludeSemantics: true,
@@ -151,6 +187,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     };
     const chevron =
         BlIcon(BlIcons.chevronRight, size: 16, color: Color(0xFFB8BCC2));
+    // The two shop-wide sync settings (sync-01/05/07). Staff without the
+    // Settings permission see them locked.
+    final sync = ref.watch(currentShopSyncSettingsProvider);
+    final canChange = canChangeShopSettings(ref.watch(tenantContextProvider).valueOrNull);
+    void askOwner() => ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text(SyncStrings.askOwner),
+          behavior: SnackBarBehavior.floating,
+        ));
+    String setBy(String v) => canChange ? v : '$v · ${SyncStrings.setByOwner}';
+    const lockTrail = BlIcon(_lockIcon, size: 16, color: Color(0xFFA8ADB4));
 
     return Scaffold(
       backgroundColor: Bl.white,
@@ -277,6 +323,30 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       ),
                     ),
                     _row(
+                      key: const Key('settings-sync-row'),
+                      icon: _clockIcon,
+                      title: SyncStrings.syncRow,
+                      badge: canChange ? SyncStrings.newBadge : null,
+                      locked: !canChange,
+                      sub: setBy(SyncStrings.syncLabel(sync.syncMode)),
+                      trailing: canChange ? chevron : lockTrail,
+                      onTap: canChange
+                          ? () => SyncModeSheet.show(context)
+                          : askOwner,
+                    ),
+                    _row(
+                      key: const Key('settings-send-row'),
+                      icon: _upIcon,
+                      title: SyncStrings.sendRow,
+                      badge: canChange ? SyncStrings.newBadge : null,
+                      locked: !canChange,
+                      sub: setBy(SyncStrings.sendValue(sync.sendBillsMode)),
+                      trailing: canChange ? chevron : lockTrail,
+                      onTap: canChange
+                          ? () => SendBillsModeSheet.show(context)
+                          : askOwner,
+                    ),
+                    _row(
                       icon: BlIcons.sync,
                       title: 'Offline sync',
                       sub: 'Working in the background',
@@ -329,7 +399,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ),
                   Center(
                     child: BlTap(
-                      onTap: () async => await supabase.auth.signOut(),
+                      // Never a silent sign-out with bills waiting (sync-12).
+                      onTap: () => signOutWithBillCheck(context, ref),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 24, vertical: 14),
@@ -422,7 +493,7 @@ class _EditBusinessProfileSheetState
       final updates = <String, dynamic>{
         'name': _nameCtrl.text.trim(),
         'gst_no': _gstinCtrl.text.trim().isEmpty ? null : _gstinCtrl.text.trim(),
-        'address': _addressCtrl.text.trim().isEmpty ? null : _addressCtrl.text.trim(),
+        'address': _addressCtrl.text.trim().isEmpty ? null : caseName(_addressCtrl.text.trim()),
         'phone': _phoneCtrl.text.trim().isEmpty ? null : _phoneCtrl.text.trim(),
         'email': _emailCtrl.text.trim().isEmpty ? null : _emailCtrl.text.trim(),
         'currency': _currencyCtrl.text.trim().isEmpty ? null : _currencyCtrl.text.trim(),
@@ -476,6 +547,7 @@ class _EditBusinessProfileSheetState
           capitalization: TextCapitalization.characters,
         ),
         BlField(
+          cased: true,
           label: 'Address',
           hint: 'Street, City, State',
           controller: _addressCtrl,

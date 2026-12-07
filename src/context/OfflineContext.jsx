@@ -22,8 +22,10 @@ import {
   getSyncing,
   AUTO_SYNC_INTERVAL_MS,
 } from '../lib/offline/syncEngine.js';
-import { probeConnectivity } from '../lib/supabase.js';
-import { pendingCount as outboxPendingCount } from '../lib/offline/outbox.js';
+import { probeConnectivity, CONNECTIVITY_CHECK_EVENT } from '../lib/supabase.js';
+import { createConnectivityMonitor } from '../lib/connectivityMonitor.js';
+import { pendingCount as outboxPendingCount, outboxSummary } from '../lib/offline/outbox.js';
+import { persistStorage } from '../lib/offline/db.js';
 import { isElectron } from '../lib/offline/hookAdapter.js';
 import { localFirstEnabled } from '../lib/offline/mode.js';
 
@@ -36,7 +38,12 @@ const OfflineContext = createContext({
   syncing: false,
   lastSyncAt: null,
   pendingCount: 0,
+  failedCount: 0,
+  failedBills: 0,
+  keptOtherShop: 0,
+  storagePersisted: null,
   syncNow: async () => {},
+  onSyncNowDone: () => () => {},
   autoSync: false,
   setAutoSync: () => {},
   autoSyncIntervalMs: AUTO_SYNC_INTERVAL_MS,
@@ -55,6 +62,14 @@ export function OfflineProvider({ children }) {
   const [syncing, setSyncing] = useState(false);
   const [lastSyncAt, setLastSyncAt] = useState(null);
   const [pendingCount, setPendingCount] = useState(0);
+  // Ops the server has refused MAX attempts in a row (status FAILED). They
+  // stay in the outbox and will not go through on their own, so the sync
+  // button shows them until they are dealt with in Sync Diagnostics.
+  const [failedCount, setFailedCount] = useState(0);
+  const [failedBills, setFailedBills] = useState(0);
+  const [keptOtherShop, setKeptOtherShop] = useState(0);
+  // navigator.storage.persist() result: true / false, null = not asked.
+  const [storagePersisted, setStoragePersisted] = useState(null);
 
   // Auto-sync preference persisted in localStorage. Desktop is offline-first
   // so auto-sync defaults ON there (every 10 min); web default stays OFF.
@@ -82,54 +97,34 @@ export function OfflineProvider({ children }) {
   // online/offline events as triggers and confirm with a real reachability
   // probe. Require two consecutive probe failures before showing offline so
   // a single hiccup doesn't flip the badge; recover immediately on success.
+  //
+  // WHEN to probe lives in lib/connectivityMonitor.js: on focus, on network
+  // events, after a failed request, every 30 s while offline, every 5 min
+  // while in use, never while the tab is hidden. It was every 25 s, always.
   useEffect(() => {
-    let cancelled = false;
-    let fails = 0;
-    let inflight = false;
-
-    const check = async () => {
-      if (inflight) return;
-      inflight = true;
-      try {
-        const reachable = await probeConnectivity();
-        if (cancelled) return;
-        if (reachable) {
-          fails = 0;
-          setOnline(true);
-        } else {
-          fails += 1;
-          if (fails >= 2) setOnline(false);
-        }
-      } catch (_) {
-        /* probe never throws, but guard anyway */
-      } finally {
-        inflight = false;
-      }
-    };
-
-    check();
-    const onVis = () => { if (document.visibilityState === 'visible') check(); };
-    window.addEventListener('online', check);
-    window.addEventListener('offline', check);
-    document.addEventListener('visibilitychange', onVis);
-    const iv = setInterval(check, 25000);
-
-    return () => {
-      cancelled = true;
-      clearInterval(iv);
-      window.removeEventListener('online', check);
-      window.removeEventListener('offline', check);
-      document.removeEventListener('visibilitychange', onVis);
-    };
+    const monitor = createConnectivityMonitor({
+      probe: () => probeConnectivity(),
+      onChange: (isOnline) => setOnline(isOnline),
+      checkEvent: CONNECTIVITY_CHECK_EVENT,
+    });
+    monitor.start();
+    return () => monitor.stop();
   }, []);
 
   // ── Refresh pending count helper ──
   const refreshPendingCount = useCallback(async () => {
     try {
-      const count = await outboxPendingCount();
-      setPendingCount(count);
+      const sum = await outboxSummary();
+      // This shop's own ops: the ones Sync Now will send. Another shop's kept
+      // ops are counted apart and never sent under this login.
+      setPendingCount(sum.mine);
+      setFailedCount(sum.mineFailed);
+      setFailedBills(sum.mineFailedBills);
+      setKeptOtherShop(sum.otherShop);
     } catch (err) {
-      console.error('[OfflineContext] refreshPendingCount error:', err);
+      // Summary needs the database; fall back to the plain count.
+      console.error('[OfflineContext] outbox summary failed:', err);
+      try { setPendingCount(await outboxPendingCount()); } catch (_) { /* logged above */ }
     }
   }, []);
 
@@ -170,6 +165,19 @@ export function OfflineProvider({ children }) {
   // "is this desktop" with its own slightly different rule (no window.electron
   // check). It now asks the same gate as the hooks: a web tenant in the rollout
   // gets the engine, a tenant outside it gets exactly what it had before.
+  // Ask once, at startup, for storage the browser will not evict: the outbox
+  // holds bills that exist nowhere else yet. The answer is shown on Sync
+  // Diagnostics. Counts are refreshed on a timer so a bill queued (or failed)
+  // between syncs shows on the button without waiting for the next sync.
+  useEffect(() => {
+    if (!localFirstEnabled()) return undefined;
+    let cancelled = false;
+    persistStorage().then((ok) => { if (!cancelled) setStoragePersisted(!!ok); });
+    refreshPendingCount();
+    const iv = setInterval(refreshPendingCount, 10000);
+    return () => { cancelled = true; clearInterval(iv); };
+  }, [refreshPendingCount]);
+
   useEffect(() => {
     if (!localFirstEnabled()) return;
 
@@ -184,11 +192,24 @@ export function OfflineProvider({ children }) {
     };
   }, [onSyncComplete, autoSync]);
 
+  // ── "Sync now" finished: screens that show figures re-read them ──
+  // Only a manual Sync now that completed tells anyone; the auto-sync timer
+  // does not, so no page reads more than it did before. The desktop
+  // Dashboard subscribes (its own refresh button is gone on desktop).
+  const syncNowListeners = useRef(new Set());
+  const onSyncNowDone = useCallback((fn) => {
+    syncNowListeners.current.add(fn);
+    return () => { syncNowListeners.current.delete(fn); };
+  }, []);
+
   // ── Manual syncNow exposed to consumers ──
+  // Resolves to the sync's timestamp, or null when the cycle did not finish
+  // (the engine has already logged why).
   const syncNow = useCallback(async () => {
+    let ts = null;
     try {
       setSyncing(true);
-      const ts = await engineSyncNow();
+      ts = await engineSyncNow();
       if (ts) {
         setLastSyncAt(ts);
         await refreshPendingCount();
@@ -198,6 +219,12 @@ export function OfflineProvider({ children }) {
     } finally {
       setSyncing(false);
     }
+    if (ts) {
+      for (const fn of [...syncNowListeners.current]) {
+        try { fn(ts); } catch (err) { console.error('[OfflineContext] a sync-now listener failed:', err); }
+      }
+    }
+    return ts;
   }, [refreshPendingCount]);
 
   const value = {
@@ -205,7 +232,13 @@ export function OfflineProvider({ children }) {
     syncing,
     lastSyncAt,
     pendingCount,
+    failedCount,
+    failedBills,
+    keptOtherShop,
+    storagePersisted,
+    refreshPendingCount,
     syncNow,
+    onSyncNowDone,
     autoSync,
     setAutoSync,
     autoSyncIntervalMs: AUTO_SYNC_INTERVAL_MS,

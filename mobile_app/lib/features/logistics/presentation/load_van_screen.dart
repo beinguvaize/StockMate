@@ -3,6 +3,8 @@ import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/features/inventory/data/repositories/product_repository.dart'
+    show newAdjustOpId;
 
 /// LoadVanScreen — warehouse → vehicle stock transfer.
 /// Mirrors the web `loadVan` flow: per product, adjust_inventory_atomic
@@ -36,6 +38,12 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
 
   List<_WarehouseItem> _items = [];
   final Map<String, int> _qty = {}; // productId → qty to load
+
+  /// One op id (`p_op_id`) per stock move, kept until the server confirms it.
+  /// Pressing Confirm again on this screen after an error resends the same
+  /// id for the same move, so the server applies it once.
+  final Map<String, String> _opIds = {};
+  String _opId(String key) => _opIds.putIfAbsent(key, newAdjustOpId);
 
   @override
   void initState() {
@@ -138,6 +146,9 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
         final qty = entry.value;
         if (qty <= 0) continue;
 
+        final outKey = 'out|$pid|$qty';
+        final inKey = 'in|$pid|$qty|$vehicleLocId';
+        final backKey = 'back|$pid|$qty';
         // Deduct from warehouse
         try {
           await supabase.rpc('adjust_inventory_atomic', params: {
@@ -146,6 +157,7 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
             'p_amount': -qty,
             'p_reason': 'Van load',
             'p_tenant_id': tenantId,
+            'p_op_id': _opId(outKey),
           });
         } catch (e) {
           errors.add('Deduct $pid: $e');
@@ -159,9 +171,12 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
             'p_amount': qty,
             'p_reason': 'Van load',
             'p_tenant_id': tenantId,
+            'p_op_id': _opId(inKey),
           });
+          _opIds..remove(outKey)..remove(inKey);
         } catch (e) {
           // Roll back the warehouse deduction
+          var putBack = '';
           try {
             await supabase.rpc('adjust_inventory_atomic', params: {
               'p_product_id': pid,
@@ -169,9 +184,15 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
               'p_amount': qty,
               'p_reason': 'Van load rollback',
               'p_tenant_id': tenantId,
+              'p_op_id': _opId(backKey),
             });
-          } catch (_) {}
-          errors.add('Add $pid: $e');
+            _opIds..remove(outKey)..remove(inKey)..remove(backKey);
+          } catch (re) {
+            // Never swallowed: the warehouse may still be short.
+            debugPrint('[load-van] rollback of $pid failed: $re');
+            putBack = '; putting it back failed too: $re';
+          }
+          errors.add('Add $pid: $e$putBack');
         }
       }
 

@@ -5,13 +5,65 @@ import { twMerge } from 'tailwind-merge';
 // resolving conflicts (cn('px-4','px-2') -> 'px-2') so overrides always win.
 export const cn = (...inputs) => twMerge(clsx(inputs));
 
-// Generate a short human-readable reference id, e.g. "SAL-K7F2M".
-// Combines timestamp base36 + 2 random chars -> unique per ms per tab, short.
+const BASE36 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+/**
+ * `n` characters drawn uniformly from `alphabet` using the platform CSPRNG.
+ *
+ * Rejection sampling: a byte is only used when it falls below the largest
+ * multiple of the alphabet size, so no character is more likely than another.
+ * Math.random is a last resort for a runtime with no Web Crypto (none of the
+ * ones this app ships on), and it says so in the console.
+ */
+export function randomChars(n, alphabet = BASE36) {
+  const size = alphabet.length;
+  const limit = 256 - (256 % size);
+  const c = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+  let out = '';
+  if (c && typeof c.getRandomValues === 'function') {
+    while (out.length < n) {
+      // getRandomValues refuses more than 65,536 bytes per call.
+      const bytes = c.getRandomValues(new Uint8Array(Math.min(65536, (n - out.length) * 2)));
+      for (let i = 0; i < bytes.length && out.length < n; i += 1) {
+        if (bytes[i] < limit) out += alphabet[bytes[i] % size];
+      }
+    }
+    return out;
+  }
+  console.warn('[utils] crypto.getRandomValues unavailable; ids fall back to Math.random');
+  for (let i = 0; i < n; i += 1) out += alphabet[Math.floor(Math.random() * size)];
+  return out;
+}
+
+/**
+ * A reference id that is a primary key on the server, e.g.
+ *   "SAL-3KD9QX7MTB2H-K7F2MX"
+ *
+ * Shape: <PREFIX>-<12 random>-<SHORT>, SHORT = 4 time chars + 2 random.
+ *
+ * The id used to be <PREFIX>-<SHORT> alone: 1,296 values per 28-minute clock
+ * cycle, so two different sales could share an id, and process_sale reads an
+ * id it already holds as a replay and drops the second sale without a word.
+ * The middle 12 characters (from crypto.getRandomValues, ~62 bits) are what
+ * make the id unique now; together with the 2 random characters of SHORT
+ * that is ~72 bits per id.
+ *
+ * SHORT stays LAST and keeps its old 6-character shape on purpose: every
+ * receipt, statement and list prints `id.split('-').pop()` as the bill
+ * number, so what the cashier sees is unchanged in format, and an old id
+ * ("SAL-K7F2MX") still prints exactly what it always printed.
+ */
 export const generateRef = (prefix = 'REF') => {
-  const rand = Math.random().toString(36).slice(2, 4);
-  const time = Date.now().toString(36).slice(-4);
-  return `${prefix}-${(time + rand).toUpperCase()}`;
+  const time = Date.now().toString(36).slice(-4).toUpperCase().padStart(4, '0');
+  return `${prefix}-${randomChars(12)}-${time}${randomChars(2)}`;
 };
+
+/**
+ * The short number printed for a reference id: its last dash-separated part.
+ * Works for both shapes -- "SAL-K7F2MX" and "SAL-3KD9QX7MTB2H-K7F2MX" both
+ * print "K7F2MX". NOT unique: see generateRef.
+ */
+export const refTail = (id) => (id ? String(id).split('-').pop().toUpperCase() : '');
 
 export const generateUUID = () => {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {
@@ -132,10 +184,20 @@ export const formatTime = (value) => {
   if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return '';
   const d = new Date(value);
   if (isNaN(d.getTime())) return '';
-  return d.toLocaleTimeString(_appLocale, {
-    hour: 'numeric', minute: '2-digit',
+  // Built from parts, not toLocaleTimeString: the case of "am/pm" is locale
+  // DATA, and it changed (Node 26 / ICU 79 / CLDR 49 prints en-IN as "2:57 PM";
+  // older data printed "2:57 pm"), so the same bill printed differently by
+  // browser and version. The house style is lower case.
+  const parts = new Intl.DateTimeFormat(_appLocale, {
+    hour: 'numeric', minute: '2-digit', hour12: true,
     timeZone: _appTimezone,
-  });
+  }).formatToParts(d);
+  const part = (type) => parts.find((x) => x.type === type)?.value;
+  const hour = part('hour');
+  const minute = part('minute');
+  const period = part('dayPeriod');
+  if (hour && minute && period) return `${hour}:${minute} ${period.toLowerCase()}`;
+  return parts.map((x) => x.value).join('');
 };
 
 /**

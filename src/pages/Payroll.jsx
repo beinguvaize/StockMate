@@ -30,6 +30,9 @@ import PayHistory from '../components/payroll/PayHistory';
 import PayOneDialog from '../components/payroll/PayOneDialog';
 import ConfirmDialog from '../components/payroll/ConfirmDialog';
 import { MonthStep, ErrorBar, EmptyState, inr } from '../components/payroll/parts';
+import { NeedsInternetChip, NeedsInternetPage } from '../components/ui/NeedsInternet';
+import { useOnline } from '../hooks/useNeedsInternet';
+import { WORDS, readState, unavailable } from '../lib/needsInternet';
 
 /**
  * Payroll (web redesign, approved mockups payroll-01 … 20).
@@ -55,11 +58,17 @@ export default function Payroll() {
   const { accounts = [] } = useAccounts(currentTenantId);
   const { users = [] } = usePeople(currentTenantId);
   const {
-    employees, payrollRecords, payrollPaymentMethods, loading, error: payrollError, refetch,
+    employees, payrollRecords, payrollPaymentMethods, loading, error: payrollError, refetch, recordsError, recordsLoading,
     addEmployee, updateEmployee, deleteEmployee, processPayroll, deletePayrollRecord,
     loadAttendance, saveAttendanceBatch,
   } = usePayroll(currentTenantId);
   const today = todayISOInAppTZ();
+  // Saved pay runs are not kept on this computer (tiers.js): when they cannot
+  // be read, "Already paid", "last pay run" and Pay history say so instead of
+  // "No pay runs yet", which would read as true.
+  const online = useOnline();
+  const records = readState({ error: recordsError, loading: recordsLoading, online });
+  const recordsMissing = unavailable(records) || records === 'getting';
 
   // ?tab=ATTENDANCE&from=..&to=.. (an Ask answer, or the profile's "Mark
   // attendance") opens on that tab and month.
@@ -166,20 +175,20 @@ export default function Payroll() {
         <Figure label={`Still to pay for ${mShort}`} value={noStaff ? inr(0) : fig(totals.stillToPay, 'text-amber-text')}
           sub={noStaff ? 'No staff yet' : figuresFailed ? 'figures could not be loaded' : `${totals.activeCount} active staff${totals.onLeaveCount ? ' · on leave not counted' : ''}${totals.statutory > 0 ? ` · after ${inr(totals.statutory)} PF, ESI, tax` : ''}`} />
         <Figure label="Already paid" value={noStaff ? inr(0) : fig(totals.paid, totals.paid > 0 ? 'text-good-text' : '')}
-          sub={runsThisMonth.length === 0 ? 'No pay runs yet this month'
+          sub={recordsMissing ? <NeedsInternetChip state={records} size="row" /> : runsThisMonth.length === 0 ? 'No pay runs yet this month'
             : `${runsThisMonth.length} run${runsThisMonth.length === 1 ? '' : 's'} · ${periodWords(runsThisMonth[0].period)}${runsThisMonth[0].processed_at ? `, paid ${dayWords(shopDay(runsThisMonth[0].processed_at), { year: false })}` : ''}`} />
         <Figure label="Earned this month" value={noStaff ? inr(0) : fig(totals.earned)}
           sub={noStaff ? 'Nothing earned yet' : figuresFailed || !run ? '—'
             : `${inr(totals.stillToPay)} still to pay + ${inr(totals.paid)} already paid${totals.statutory > 0 ? ` + ${inr(totals.statutory)} deductions` : ''}`} />
         <Figure label="Active staff" value={String(totals.activeCount)}
-          sub={`${totals.onLeaveCount ? `${totals.onLeaveCount} on leave · ` : ''}${lastRun?.processed_at ? `last pay run ${dayWords(shopDay(lastRun.processed_at))}` : 'Last pay run: none yet'}`} />
+          sub={`${totals.onLeaveCount ? `${totals.onLeaveCount} on leave${recordsMissing ? '' : ' · '}` : ''}${recordsMissing ? '' : lastRun?.processed_at ? `last pay run ${dayWords(shopDay(lastRun.processed_at))}` : 'Last pay run: none yet'}`} />
       </FigureStrip>
 
       <Tabs className="m-rise mb-[18px]" style={{ '--i': 1 }} ariaLabel="Payroll" value={tab} onChange={setTab}
         items={[
           { key: 'EMPLOYEES', label: 'Employees', count: employees.length },
           { key: 'ATTENDANCE', label: 'Attendance' },
-          { key: 'HISTORY', label: 'Pay history', count: payrollRecords.length },
+          { key: 'HISTORY', label: 'Pay history', count: recordsMissing ? undefined : payrollRecords.length },
         ]} />
 
       {payrollError && <ErrorBar action="Reload" onAction={refetch}>The staff list could not be loaded: {payrollError}</ErrorBar>}
@@ -238,7 +247,12 @@ export default function Payroll() {
           onRunPayroll={() => openRun({ mode: 'MONTHLY', month })} onAddEmployee={() => setForm({ employee: null })} />
       )}
 
-      {tab === 'HISTORY' && (
+      {tab === 'HISTORY' && recordsMissing && (
+        <NeedsInternetPage state={records} error={recordsError} onRetry={refetch}
+          words={{ offlineTitle: WORDS.pay.historyTitle, offlineText: WORDS.pay.historyText, failedTitle: WORDS.pay.historyFailedTitle, failedText: WORDS.pay.historyFailedText }} />
+      )}
+
+      {tab === 'HISTORY' && !recordsMissing && (
         <PayHistory records={payrollRecords} methods={payrollPaymentMethods} accountFor={accountFor} accounts={accounts}
           employees={employees} business={businessProfile}
           onRunPayroll={() => openRun()} onAddEmployee={() => setForm({ employee: null })}

@@ -7,6 +7,9 @@ import { cacheClear as libCacheClear } from '../lib/cache';
 import { setAppTZ } from '../lib/utils';
 import { goHref } from '../lib/nav';
 import { configureLocalFirst } from '../lib/offline/mode';
+import { loadShopTextStyle, caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
+import { syncReadScope } from '../lib/readStore';
+import { readShell, saveShell, dropShell } from '../lib/shellCache';
 
 // Reject a pending request after `ms` so a hung network call can never
 // freeze the app on the loading screen.
@@ -50,6 +53,11 @@ export const TenantProvider = ({ children }) => {
 
   const currentTenantId = currentTenant?.id || null;
 
+  // The shared read store answers only for this user and this shop. Set during
+  // render (idempotent): the screens below read before this component's
+  // effects would run. A different user or shop drops every held list at once.
+  syncReadScope(currentUser?.id ?? null, currentTenantId);
+
   // Resolve "does this install bill from the local database" as soon as the
   // tenant is known, and again whenever it changes. The offline gates read a
   // cached boolean rather than recomputing per call, because they sit in
@@ -58,6 +66,12 @@ export const TenantProvider = ({ children }) => {
   useEffect(() => {
     const on = configureLocalFirst(currentTenantId);
     if (on) console.info('[offline] local-first billing is ON for this tenant');
+  }, [currentTenantId]);
+
+  // The shop's Text style (Proper Case by default) for name-like fields.
+  // loadShopTextStyle logs its own read failure and never throws a refusal.
+  useEffect(() => {
+    loadShopTextStyle(currentTenantId).catch((e) => console.error('[textStyle] load threw:', e));
   }, [currentTenantId]);
 
   // Depend only on user ID — not the full object — so that TOKEN_REFRESHED
@@ -100,6 +114,16 @@ export const TenantProvider = ({ children }) => {
           const isDesktop = typeof navigator !== 'undefined' && /Electron/i.test(navigator.userAgent);
           let tenant = null;
           let profile = null;
+          // Web: the shop and its profile as saved on this device for THIS
+          // user, so the shell renders at once. Still verified below: the
+          // server's answer replaces it, and "access removed" drops it.
+          const shell = !isDesktop ? readShell(cu?.id, resolvedTenantId) : null;
+          if (shell?.tenant) {
+            setCurrentTenant(shell.tenant);
+            if (shell.profile) { setBusinessProfile(shell.profile); applyTZFromProfile(shell.profile); }
+            setResolvedForUserId(cu?.id ?? null);
+            setLoading(false);
+          }
           try {
             const res = await withTimeout(Promise.all([
               supabase.from('tenants').select('*').eq('id', resolvedTenantId).maybeSingle(),
@@ -107,6 +131,16 @@ export const TenantProvider = ({ children }) => {
             ]), 15000, 'tenant load');
             tenant  = res[0]?.data || null;
             profile = res[1]?.data || null;
+            if (res[0]?.error) throw res[0].error;
+            if (!isDesktop) {
+              if (tenant) saveShell(cu?.id, resolvedTenantId, { tenant, profile });
+              else {
+                // The server answered and this user can no longer see the shop:
+                // access removed. Drop the saved shell and leave the shop.
+                dropShell(cu?.id);
+                if (shell?.tenant) { setCurrentTenant(null); setBusinessProfile(null); }
+              }
+            }
             if (isDesktop) {
               try {
                 const { setMeta } = await import('../lib/offline/cache.js');
@@ -253,7 +287,9 @@ const isModuleAllowed = (moduleKey) => {
 
   // The shop address parts and state (20261206), through set_shop_address,
   // which refuses in words and derives the printed line on the server.
-  const saveShopAddress = async (parts, { state, stateCode } = {}) => {
+  const saveShopAddress = async (rawParts, { state, stateCode } = {}) => {
+    // Street, area, landmark and city in the shop's Text style; PIN as typed.
+    const parts = caseRow(rawParts, NAME_FIELDS.address_parts);
     if (!currentTenantId) return { success: false, error: new Error('No shop is open.') };
     // set_shop_address writes the caller's OWN shop (current_tenant_id()).
     // A global admin viewing another shop would write their own, so refuse.

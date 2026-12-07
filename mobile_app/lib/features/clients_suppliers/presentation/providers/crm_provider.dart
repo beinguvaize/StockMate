@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:drift/drift.dart' show OrderingTerm;
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/database/delta_sync.dart';
 import 'package:mobile_app/core/database/offline_reads.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/client.dart';
@@ -11,23 +12,50 @@ import 'package:mobile_app/features/clients_suppliers/data/models/supplier.dart'
 import 'package:mobile_app/main.dart' show databaseProvider;
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
 
-// Cache-first clients provider.
-// Tries Supabase first; on any network / server failure falls back to the
-// local Drift cache (populated by SyncService.pullSync()). UI stays usable
-// offline as long as a previous online session warmed the cache.
+/// The server's `order by name`: case-insensitive, lower case before upper
+/// on a tie, no name last, then id so equal names keep a fixed order.
+int compareClientRows(Map<String, dynamic> a, Map<String, dynamic> b) {
+  final x = a['name'] as String?, y = b['name'] as String?;
+  if (x == null || y == null) {
+    if (x != y) return x == null ? 1 : -1;
+  } else {
+    final c = x.toLowerCase().compareTo(y.toLowerCase());
+    if (c != 0) return c;
+    final e = y.compareTo(x); // 'a' (97) before 'A' (65)
+    if (e != 0) return e;
+  }
+  return '${a['id']}'.compareTo('${b['id']}');
+}
+
+// Clients: the delta sync keeps the phone's copy current, fetching only the
+// clients that changed (delta_sync.dart). With no network the synced copy is
+// shown; failing that the local Drift cache (populated by the offline cache
+// round). UI stays usable offline as long as a previous online session
+// warmed the cache.
 final clientsProvider = FutureProvider<List<Client>>((ref) async {
   final ctx = await ref.watch(tenantContextProvider.future);
   if (ctx == null) return [];
+  final delta = ref.read(deltaSyncProvider);
 
   try {
+    final held = await delta.listOrNull(ctx.tenantId, DeltaSpec.clients);
+    if (held != null) {
+      return (held..sort(compareClientRows)).map(Client.fromJson).toList();
+    }
     final response = await supabase
         .from('clients')
         .select().isFilter('deleted_at', null)
         .eq('tenant_id', ctx.tenantId)
         .order('name', ascending: true);
-    return (response as List).map((data) => Client.fromJson(data)).toList();
+    SyncMeter.count((response as List).length);
+    return response.map((data) => Client.fromJson(data)).toList();
   } catch (e) {
-    debugPrint('[clientsProvider] online failed, using Drift cache: $e');
+    final held = await delta.heldOrNull(ctx.tenantId, DeltaSpec.clients);
+    debugPrint('[clientsProvider] online failed, using '
+        '${held != null ? 'the synced copy' : 'Drift cache'}: $e');
+    if (held != null) {
+      return (held..sort(compareClientRows)).map(Client.fromJson).toList();
+    }
     final db = ref.read(databaseProvider);
     final rows = await (db.select(db.clients)
           ..where((t) => t.tenantId.equals(ctx.tenantId))

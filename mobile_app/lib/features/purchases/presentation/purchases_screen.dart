@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart' show supplierOutstandingProvider;
@@ -15,6 +16,9 @@ import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/theme/colors.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_detail_screen.dart';
+import 'package:mobile_app/features/clients_suppliers/presentation/supplier_payments.dart'
+    show canEditPurchases;
+import 'package:mobile_app/features/purchases/presentation/purchase_actions.dart';
 import 'package:mobile_app/features/dashboard/presentation/providers/telemetry_provider.dart';
 import 'package:mobile_app/core/utils/price_check.dart';
 import 'package:mobile_app/core/widgets/price_check_dialog.dart';
@@ -23,8 +27,7 @@ import 'package:mobile_app/main.dart' show syncServiceProvider, databaseProvider
 // ─── Model ────────────────────────────────────────────────────────────────────
 
 /// A new purchase id: `PUR-` and 16 random hex digits. Made on the phone.
-String newPurchaseId() =>
-    'PUR-${const Uuid().v4().replaceAll('-', '').substring(0, 16).toUpperCase()}';
+String newPurchaseId() => newId('PUR');
 
 class Purchase {
   final String id;
@@ -321,18 +324,39 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
                   icon: BlIcons.cart, title: 'No orders found');
             }
             final p = filtered[i - head.length];
-            return BlTap(
-              onTap: () => Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) =>
-                      PurchaseDetailScreen(purchase: p),
+            void open() => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => PurchaseDetailScreen(purchase: p),
+                  ),
+                ).then((_) {
+                  ref.invalidate(purchasesProvider(tenantId));
+                  ref.invalidate(supplierOutstandingProvider);
+                });
+            // Long press: the purchase menu (Open, Edit on the computer,
+            // Delete through delete_purchase).
+            return Builder(
+              builder: (anchor) => GestureDetector(
+                onLongPress: !canEditPurchases(ref)
+                    ? null
+                    : () async {
+                        final gone = await openPurchaseMenu(context, ref,
+                            anchor: anchor,
+                            purchase: PurchaseTarget(
+                                id: p.id,
+                                name: p.poNumber,
+                                supplierName: p.supplierName),
+                            onOpen: open);
+                        if (gone) {
+                          ref.invalidate(purchasesProvider(tenantId));
+                          ref.invalidate(supplierOutstandingProvider);
+                        }
+                      },
+                child: BlTap(
+                  onTap: open,
+                  child: _PurchaseCard(purchase: p, fmtDate: _fmtShort),
                 ),
-              ).then((_) {
-                ref.invalidate(purchasesProvider(tenantId));
-                ref.invalidate(supplierOutstandingProvider);
-              }),
-              child: _PurchaseCard(purchase: p, fmtDate: _fmtShort),
+              ),
             );
           },
         );
@@ -432,6 +456,23 @@ class _PurchaseLine {
   final totalCtrl     = TextEditingController();
   // "Change it" on the price check puts the cursor back here.
   final totalFocus    = FocusNode();
+
+  // One purchase id per line, kept across Save presses. When line 2 fails
+  // after line 1 landed, pressing Save again resends line 1 with the SAME id,
+  // which the server's own key recognises as already saved (not bought twice).
+  // A line whose figures changed is a new purchase and gets a new id.
+  final ActionId opId = ActionId('PUR');
+  String? _batchFor;
+  String? _batchId;
+
+  /// The expiry batch row for purchase [purchaseId]; the same one on a resend.
+  String batchIdFor(String purchaseId) {
+    if (_batchFor != purchaseId || _batchId == null) {
+      _batchFor = purchaseId;
+      _batchId = const Uuid().v4();
+    }
+    return _batchId!;
+  }
 
   void dispose() {
     qtyCtrl.dispose();
@@ -687,8 +728,7 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
     final name = line.scannedName;
     if (name == null || name.isEmpty) return;
     final rate = double.tryParse(line.unitPriceCtrl.text) ?? 0;
-    final id = 'PROD-${DateTime.now().millisecondsSinceEpoch}-'
-        '${(1000 + (DateTime.now().microsecond % 9000))}';
+    final id = newId('PROD');
     try {
       await supabase.from('products').insert({
         'id': id,
@@ -996,9 +1036,9 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
         final line = validLines[i];
         // 16 random hex digits, like SAL-: a clock-based id can clash across
         // phones and shops, and a clash on replay is read as "already landed".
-        final id = newPurchaseId();
+        // Made once per line (see _PurchaseLine.opId) and set below, after the
+        // figures it stands for are known.
         final params = <String, dynamic>{
-          'p_id':           id,
           'p_product_id':   line.productId,
           'p_quantity':     line.qtyVal,
           'p_total_amount': line.totalVal,
@@ -1019,6 +1059,9 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
           params['p_paid_amount'] = (linePaid * 100).round() / 100;
           paidLeft = ((paidLeft - linePaid) * 100).round() / 100;
         }
+        final id = line.opId.forAction(jsonEncode(params));
+        params['p_id'] = id;
+        line.opId.markSent();
         final queued = await svc.rpcOnlineOrQueue('process_purchase', params);
         if (queued) queuedCount++;
 
@@ -1026,7 +1069,7 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
         if (line.expiryDate != null) {
           final exp = line.expiryDate!;
           await svc.upsertOnlineOrQueue('product_batches', {
-            'id': const Uuid().v4(),
+            'id': line.batchIdFor(id),
             'tenant_id': widget.tenantId,
             'product_id': line.productId,
             'purchase_id': id,

@@ -1,7 +1,10 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
+import { clearReadStore } from '../lib/readStore';
+import { dropShell } from '../lib/shellCache';
 import { supabase } from '../lib/supabase';
 import { permits } from '../lib/rbac';
 import { realtimeEnabled } from '../lib/realtime';
+import { BLOCKED_STATUSES, blockedStatus, blockedMessage, actOnBlockedStatus, leaveSignOutReason } from '../lib/offline/statusBlock.js';
 
 // Reject a pending request after `ms` so a hung network call can never
 // freeze the app on the loading screen.
@@ -15,7 +18,67 @@ const withTimeout = (promise, ms = 15000, label = 'request') =>
 
 const AuthContext = createContext();
 
+/**
+ * Every sign-in (restored session or fresh login): tag the outbox with the
+ * shop now signed in, and on a shop switch keep the previous shop's unsent
+ * work (lib/offline/shopSwitch.js). Returns the notice to show, or null.
+ * Never throws: a failure is logged and nothing is cleared.
+ */
+async function prepareShopForSignIn(profile) {
+  let outbox;
+  try {
+    outbox = await import('../lib/offline/outbox.js');
+  } catch (err) {
+    console.error('[auth] could not load the outbox module; nothing cleared:', err);
+    return null;
+  }
+  const ownerKey = outbox.ownerKeyFor(profile);
+  try {
+    const { localFirstEnabled, isElectron } = await import('../lib/offline/mode.js');
+    // Only where a local cache + outbox are in use. Elsewhere just record the
+    // owner, so a web op queued after a failed send is tagged too.
+    if (!(isElectron() || localFirstEnabled())) {
+      outbox.setActiveOwner(ownerKey);
+      return null;
+    }
+    const cache = await import('../lib/offline/cache.js');
+    const { handleShopSignIn } = await import('../lib/offline/shopSwitch.js');
+    const res = await handleShopSignIn({
+      tenantId: profile?.tenant_id || null,
+      ownerKey,
+      clearCache: true,
+      deps: {
+        getMeta: cache.getMeta,
+        setMeta: cache.setMeta,
+        clearAll: cache.clearAll,
+        readAllOpsStrict: outbox.readAllOpsStrict,
+        adoptUntaggedOps: outbox.adoptUntaggedOps,
+        setActiveOwner: outbox.setActiveOwner,
+        opBelongsTo: outbox.opBelongsTo,
+        isBillOp: outbox.isBillOp,
+      },
+    });
+    // The sync loop starts before sign-in resolves and skips every op while
+    // no shop is signed in, so send this shop's waiting ops now.
+    import('../lib/offline/syncEngine.js')
+      .then(({ syncNow }) => syncNow())
+      .catch((err) => console.error('[auth] sync after sign-in failed:', err));
+    return res.notice;
+  } catch (err) {
+    console.error('[auth] shop sign-in preparation failed; nothing cleared:', err);
+    outbox.setActiveOwner(ownerKey);
+    return null;
+  }
+}
+
 export const useAuth = () => useContext(AuthContext);
+
+/** No shop signed in: the sync engine sends nothing until the next sign-in. */
+function clearActiveOwner() {
+  import('../lib/offline/outbox.js')
+    .then((m) => m.setActiveOwner(null))
+    .catch((err) => console.error('[auth] could not clear the outbox owner:', err));
+}
 
 export const AuthProvider = ({ children }) => {
   const [currentUser, setCurrentUser] = useState(null);
@@ -24,6 +87,15 @@ export const AuthProvider = ({ children }) => {
   // Desktop offline past its grace window: keep the user + cache, show a lock screen.
   const [offlineLock, setOfflineLock] = useState(null);
   const tenantIdRef = React.useRef(null);
+  // Desktop: the shop was stopped (suspended / cancelled / expired) while
+  // signed in. Acted on by the effect below once no bill is open.
+  const [statusBlock, setStatusBlock] = useState(null);
+  // Shown once by ShopSwitchNotice (App.jsx) through the notification stack.
+  const [shopNotice, setShopNotice] = useState(null);
+  const applyShopSignIn = async (profile) => {
+    const notice = await prepareShopForSignIn(profile);
+    if (notice) setShopNotice(notice);
+  };
 
   // Desktop: re-validate the plan with the server and restart the offline clock.
   // Skipped (not written as ACTIVE) when the tenant row cannot be read, so a
@@ -35,15 +107,22 @@ export const AuthProvider = ({ children }) => {
       const { isElectron, saveBootstrap } = await import('../lib/offline/authGuard.js');
       if (!isElectron()) return;
       const { data: tenantRow, error } = await supabase
-        .from('tenants').select('plan, status').eq('id', tenantId).maybeSingle();
+        .from('tenants').select('plan, status, trial_end_date').eq('id', tenantId).maybeSingle();
       if (error || !tenantRow) {
         console.warn('[auth] offline bootstrap not refreshed, tenant row unreadable:', error?.message || 'no row');
         return;
       }
       await saveBootstrap({
         userId: user.id, email: user.email, tenantId,
-        subscription: { plan: tenantRow.plan || 'FREE', status: tenantRow.status || 'ACTIVE' },
+        subscription: {
+          plan: tenantRow.plan || 'FREE',
+          status: tenantRow.status || 'ACTIVE',
+          // Caps the offline window at the trial's lapse (authGuard graceInfo).
+          trialEndDate: tenantRow.trial_end_date || null,
+        },
       });
+      // Same outcome as a refused sign-in, applied once no bill is open.
+      setStatusBlock(blockedStatus(tenantRow.status));
     } catch (err) {
       console.warn('[auth] offline bootstrap refresh failed:', err);
     }
@@ -142,24 +221,10 @@ export const AuthProvider = ({ children }) => {
           // Merge session email into profile to ensure bypass logic always has the data
           const enrichedProfile = { ...profile, email: session.user.email };
 
-          // Desktop: the offline cache + outbox are keyed per app, NOT per
-          // tenant. If a different tenant logs in, wipe both — otherwise the
-          // UI serves the previous tenant's cached rows (numbers "flicker")
-          // and, far worse, the previous tenant's queued writes would replay
-          // under the new login.
-          if (isDesktop && enrichedProfile.tenant_id) {
-            try {
-              const { getMeta, setMeta, clearAll } = await import('../lib/offline/cache.js');
-              const prevTenant = await getMeta('cacheTenantId');
-              if (prevTenant && prevTenant !== enrichedProfile.tenant_id) {
-                console.info('[auth] tenant switch — clearing offline cache + outbox');
-                const { clearOps } = await import('../lib/offline/outbox.js');
-                await clearOps();
-                await clearAll(); // wipes records + meta (incl. bulkSync flag → fresh download)
-              }
-              await setMeta('cacheTenantId', enrichedProfile.tenant_id);
-            } catch (_) {/* cache guard is best-effort */}
-          }
+          // The offline cache + outbox are keyed per app, NOT per tenant. On a
+          // shop switch the old shop's cached rows are cleared, and its unsent
+          // ops are KEPT and never sent under this login (shopSwitch.js).
+          await applyShopSignIn(enrichedProfile);
 
           // Ensure bootstrap admins always have their roles in state even if DB is out of sync
           if (isSuperUser && !enrichedProfile.roles?.includes('GLOBAL_ADMIN')) {
@@ -275,6 +340,9 @@ export const AuthProvider = ({ children }) => {
             if (isSuperUser && !enrichedProfile.roles?.includes('GLOBAL_ADMIN')) {
               enrichedProfile.roles = [...(enrichedProfile.roles || []), 'GLOBAL_ADMIN', 'OWNER'];
             }
+            // A fresh login without a reload (sign out, other shop signs in)
+            // arrives here, not in initSession: same shop-switch handling.
+            await applyShopSignIn(enrichedProfile);
             setCurrentUser(enrichedProfile);
 
             // Desktop: write bootstrap snapshot on every fresh SIGNED_IN so
@@ -295,6 +363,10 @@ export const AuthProvider = ({ children }) => {
         }
       } else if (event === 'SIGNED_OUT') {
         setCurrentUser(null);
+        clearActiveOwner();
+        // The web's saved copies and shop shell belong to the user who left.
+        clearReadStore().catch((err) => console.error('[auth] clearing saved copies failed:', err));
+        dropShell();
       }
     });
 
@@ -379,11 +451,11 @@ export const AuthProvider = ({ children }) => {
             .eq('id', tenantId)
             .maybeSingle();
           const status = String(tenant?.status || 'ACTIVE').toUpperCase();
-          if (['SUSPENDED', 'CANCELLED', 'EXPIRED'].includes(status)) {
+          if (BLOCKED_STATUSES.includes(status)) {
             await supabase.auth.signOut();
             return {
               success: false,
-              error: `Account ${status.toLowerCase()}. Contact support to reactivate.`,
+              error: blockedMessage(status),
             };
           }
         }
@@ -398,8 +470,36 @@ export const AuthProvider = ({ children }) => {
     return { success: true, user: data.user };
   };
 
-  const logout = async () => {
+  /**
+   * Sign out. When this shop has unsent work on this computer, asks first
+   * (nothing is deleted either way). Callers pass an onClick event or nothing;
+   * only `{ force: true }` skips the question.
+   * @returns {Promise<{ signedOut: boolean }>}
+   */
+  const logout = async (opts) => {
+    if (opts?.force !== true) {
+      try {
+        const { localFirstEnabled, isElectron } = await import('../lib/offline/mode.js');
+        if (isElectron() || localFirstEnabled()) {
+          const { outboxSummary } = await import('../lib/offline/outbox.js');
+          const { confirmSignOut } = await import('../lib/offline/shopSwitch.js');
+          const { proceed } = await confirmSignOut({
+            readSummary: () => outboxSummary(),
+            confirm: (msg) => window.confirm(msg),
+          });
+          if (!proceed) return { signedOut: false };
+        }
+      } catch (err) {
+        // The check itself broke. Signing out deletes nothing, so go on, loudly.
+        console.error('[auth] unsent-work check before sign-out failed:', err);
+      }
+    }
     await supabase.auth.signOut();
+    clearActiveOwner();
+    // Saved copies of what this user read, and the saved shop shell: gone
+    // before the next person signs in on this device.
+    try { await clearReadStore(); } catch (err) { console.error('[auth] clearing saved copies failed:', err); }
+    dropShell();
     setCurrentUser(null);
     // Impersonation must not outlive the session that started it.
     try {
@@ -411,7 +511,43 @@ export const AuthProvider = ({ children }) => {
       const { clearBootstrap, isElectron } = await import('../lib/offline/authGuard.js');
       if (isElectron()) await clearBootstrap();
     } catch (_) {/* ignore */}
+    return { signedOut: true };
   };
+
+  // Desktop: the shop was stopped while signed in. Wait until no bill is
+  // open, send what is waiting, then sign out with the sign-in screen's
+  // words (lib/offline/statusBlock.js). Platform admins are never signed out.
+  useEffect(() => {
+    if (!statusBlock || !currentUser) return undefined;
+    if ((currentUser.roles || []).includes('GLOBAL_ADMIN')) return undefined;
+    let busy = false;
+    let done = false;
+    const attempt = async () => {
+      if (busy || done) return;
+      busy = true;
+      try {
+        const outcome = await actOnBlockedStatus(statusBlock, {
+          path: () => String(window.location.hash || '').replace(/^#/, '') || window.location.pathname,
+          modalOpen: () => !!document.querySelector('[aria-modal="true"], [role="dialog"]'),
+          sendWaiting: async () => {
+            const { pushOutbox } = await import('../lib/offline/syncEngine.js');
+            await withTimeout(pushOutbox(), 20000, 'send waiting changes');
+          },
+          leaveReason: (msg) => leaveSignOutReason(msg),
+          signOut: async () => { await logout({ force: true }); },
+        });
+        if (outcome === 'signed-out') { done = true; setStatusBlock(null); }
+      } catch (err) {
+        console.error('[auth] signing out a stopped shop failed:', err);
+      } finally {
+        busy = false;
+      }
+    };
+    attempt();
+    const timer = setInterval(attempt, 20000);
+    return () => { done = true; clearInterval(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statusBlock, currentUser]);
 
   // The matrix itself lives in src/lib/rbac.js, because ProtectedRoute needs
   // the same answers for a typed URL and the two copies had drifted.
@@ -429,6 +565,8 @@ export const AuthProvider = ({ children }) => {
     session,
     loading,
     offlineLock,
+    shopNotice,
+    clearShopNotice: () => setShopNotice(null),
     login,
     logout,
     updateAvatar,

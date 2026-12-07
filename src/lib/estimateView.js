@@ -42,7 +42,9 @@ export const statusOf = (e) => STATUSES.find((s) => s.key === e?.status) || STAT
 export const SETTABLE = ['DRAFT', 'SENT', 'ACCEPTED', 'REJECTED'];
 
 // ── Row actions: today's rules, plus Mark rejected ──
-export function estimateActions(e) {
+// Deleting is the shop owner's (owner decision 6 Dec 2026; the server refuses
+// anyone else, 20270151). `isOwner` is AuthContext's: OWNER or GLOBAL_ADMIN.
+export function estimateActions(e, { isOwner = false } = {}) {
   const st = e?.status || 'DRAFT';
   const billed = st === 'CONVERTED';
   return {
@@ -53,7 +55,7 @@ export function estimateActions(e) {
     markRejected: ['DRAFT', 'SENT', 'ACCEPTED'].includes(st),
     edit: !billed,
     setStatus: !billed,
-    remove: true,
+    remove: !!isOwner,
   };
 }
 

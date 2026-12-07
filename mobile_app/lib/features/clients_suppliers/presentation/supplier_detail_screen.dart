@@ -9,6 +9,8 @@ import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/supplier.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/add_supplier_screen.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart';
+import 'package:mobile_app/features/clients_suppliers/presentation/supplier_payments.dart';
+import 'package:mobile_app/features/purchases/presentation/purchase_actions.dart';
 import 'package:mobile_app/features/purchases/presentation/purchases_screen.dart';
 
 // ─── Supplier transactions provider ──────────────────────────────────────────
@@ -183,8 +185,8 @@ class SupplierDetailScreen extends ConsumerWidget {
     final contact = (supplier.contactPerson ?? '').trim();
     final address = (supplier.address ?? '').trim();
     final notes = (supplier.notes ?? '').trim();
-    final owed = supplierOutstanding(
-        supplier, ref.watch(supplierOutstandingProvider).valueOrNull);
+    final derived = ref.watch(supplierOutstandingProvider).valueOrNull;
+    final owed = supplierOutstanding(supplier, derived);
     final aging =
         (ref.watch(supplierAgingProvider).valueOrNull ?? const {})[supplier.id];
     final txnsAsync = ref.watch(
@@ -392,8 +394,27 @@ class SupplierDetailScreen extends ConsumerWidget {
                         icon: BlIcons.box, title: 'No orders from this supplier yet')
                   else
                     Column(
-                      children: [for (final t in txns) _TxnTile(txn: t)],
+                      children: [
+                        for (final t in txns)
+                          _TxnTile(
+                            txn: t,
+                            canEdit: canEditPurchases(ref),
+                            supplierName: supplier.name,
+                            onDeleted: () => ref.invalidate(
+                                supplierTransactionsProvider(
+                                    '${supplier.id}|${supplier.name ?? ''}')),
+                          ),
+                      ],
                     ),
+                  // Money paid to them, each with Edit / Delete (⋮).
+                  SupplierPaymentsSection(
+                    supplierId: supplier.id,
+                    supplierName: supplier.name,
+                    // Only a figure worked out from the bills; the stored
+                    // column is a stale fallback and is never shown as
+                    // "you owe after".
+                    owedNow: derived == null ? null : owed,
+                  ),
                 ]),
               ),
             ),
@@ -404,12 +425,37 @@ class SupplierDetailScreen extends ConsumerWidget {
   }
 }
 
-class _TxnTile extends StatelessWidget {
+class _TxnTile extends ConsumerWidget {
   final _SupplierTxn txn;
-  const _TxnTile({required this.txn});
+  final bool canEdit;
+  final String? supplierName;
+  final VoidCallback onDeleted;
+  const _TxnTile(
+      {required this.txn,
+      required this.canEdit,
+      required this.onDeleted,
+      this.supplierName});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) => Builder(
+        // Long press: the purchase menu (Edit on the computer, Delete).
+        builder: (anchor) => GestureDetector(
+          onLongPress: !canEdit
+              ? null
+              : () async {
+                  final gone = await openPurchaseMenu(context, ref,
+                      anchor: anchor,
+                      purchase: PurchaseTarget(
+                          id: txn.id,
+                          name: txn.poNumber,
+                          supplierName: supplierName));
+                  if (gone) onDeleted();
+                },
+          child: _tile(),
+        ),
+      );
+
+  Widget _tile() {
     final pill = switch (txn.status ?? 'RECEIVED') {
       'RECEIVED' => const BlStatusPill.green('Received'),
       'ORDERED' => const BlStatusPill.yellow('Ordered'),

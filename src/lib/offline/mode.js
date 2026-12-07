@@ -46,6 +46,17 @@ export const isElectron = () => {
     || !!(typeof window !== 'undefined' && window.electron);
 };
 
+/**
+ * "Is this the desktop app's window", for UI that only the desktop shell
+ * shows (the one top-bar sync control). Electron, or the Tauri shell: Tauri
+ * injects __TAURI_INTERNALS__ before any page script runs (tauri-spike's
+ * lib/desktop/tauri.js asks the same thing). Deliberately NOT a change to
+ * isElectron(), which also decides local-first billing.
+ */
+export const isDesktopShell = () =>
+  isElectron()
+  || !!(typeof window !== 'undefined' && (window.__TAURI_INTERNALS__ || window.isTauri));
+
 /** The per-machine override: 'on' | 'off' | null when unset. */
 export function readOverride() {
   try {
@@ -118,4 +129,37 @@ export function resetLocalFirst() {
 
 export function localFirstState() {
   return { enabled: localFirstEnabled(), tenantId: _tenantId, override: readOverride() };
+}
+
+/*
+ * TWO SWITCHES, NOT ONE
+ *
+ * "May this install keep a saved copy of what it read" and "may this install
+ * queue writes to send later" used to be the same answer. They are not:
+ *
+ *   outboxEnabled()     offline WRITES (the outbox). Exactly localFirstEnabled():
+ *                       Electron, or an allow-listed web shop. Ordinary web
+ *                       never gains offline writes.
+ *   readCacheEnabled()  a saved copy of READS on this device, shown at once and
+ *                       always confirmed with the server before money can move
+ *                       against it (lib/tableStore.js). On for ordinary web too.
+ *                       'sm.readCache' = 'off' in localStorage turns it off on
+ *                       one machine; no IndexedDB means off.
+ *
+ * Local-first installs keep their own cache path (hookAdapter's desktop
+ * branch); the web read cache is the path for everyone else.
+ */
+const READ_CACHE_OVERRIDE_KEY = 'sm.readCache';
+
+export function outboxEnabled() {
+  return localFirstEnabled();
+}
+
+export function readCacheEnabled() {
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage.getItem(READ_CACHE_OVERRIDE_KEY) === 'off') return false;
+  } catch {
+    // blocked storage: no override
+  }
+  return typeof indexedDB !== 'undefined';
 }

@@ -1,21 +1,33 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import { normalizeNumericRows } from '../lib/numeric';
-import { isElectron, fetchWithCache } from '../lib/offline/hookAdapter';
+import { isElectron, fetchWithCache, readFromServer } from '../lib/offline/hookAdapter';
+import { useOnReconnect } from './useNeedsInternet';
 import { restRpc } from '../lib/supabase';
 import { vanSaleParams } from '../lib/vanSale';
 import { moveVanStock } from '../lib/vanStockMove';
 import { useAuth } from '../context/AuthContext';
 import { realtimeEnabled } from '../lib/realtime';
 import useRefetchOnFocus from './useRefetchOnFocus';
+import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 
 const MOVEMENT_NUMERIC = ['quantity'];
 
-export const useOperations = (tenantId) => {
+/**
+ * `deliveries: false` -- the screen reads routes and the movement log only
+ * (the Dashboard): vehicles, pending delivery invoices and route stops are not
+ * requested and stay []. Default: everything, as before.
+ */
+export const useOperations = (tenantId, { deliveries = true } = {}) => {
   const { currentUser } = useAuth();
   const [routes,           setRoutes]           = useState([]);
   const [routeStops,       setRouteStops]       = useState([]);
   const [movementLog,      setMovementLog]      = useState([]);
+  // The movement log is online-only (tiers.js): read from the server and on
+  // its own, so a miss shows on the one figure it feeds (the Dashboard's
+  // Stock turnover, "Needs internet") and never takes the routes with it.
+  const [movementError,    setMovementError]    = useState(null);
+  const [movementLoading,  setMovementLoading]  = useState(true);
   const [vehicles,         setVehicles]         = useState([]);
   const [deliveryInvoices, setDeliveryInvoices] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -23,6 +35,28 @@ export const useOperations = (tenantId) => {
   const tabId = useRef(Math.random().toString(36).slice(2, 8));
   const initialLoadDone = useRef(false);
   const fetchRef = useRef(null);
+
+  // Never throws: a miss is kept in movementError (logged, with its reason).
+  const fetchMovements = useCallback(async () => {
+    if (!tenantId) { setMovementLoading(false); return; }
+    setMovementLoading(true);
+    try {
+      const rows = await readFromServer('movement_log', () =>
+        supabase.from('movement_log').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('date', { ascending: false }).limit(200));
+      const mine = (rows || []).filter(r => r && r.tenant_id === tenantId)
+        .sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))).slice(0, 200);
+      setMovementLog(normalizeNumericRows(mine, MOVEMENT_NUMERIC));
+      setMovementError(null);
+    } catch (err) {
+      console.error('[operations] movement log read failed:', err);
+      setMovementError(err);
+    } finally {
+      setMovementLoading(false);
+    }
+  }, [tenantId]);
+
+  // The internet came back: the movement log is read again by itself.
+  useOnReconnect(() => { if (movementError) fetchMovements(); });
 
   const fetchOperationsData = useCallback(async () => {
     if (!tenantId) { setLoading(false); return; }
@@ -37,14 +71,14 @@ export const useOperations = (tenantId) => {
       const mine = (rows) => (rows || []).filter(r => r && r.tenant_id === tenantId);
       const byDateDesc = (a, b) => String(b.date || '').localeCompare(String(a.date || ''));
 
-      const [rtRes, mvRes, vhRes, invRes, stRes] = await Promise.all([
+      const none = Promise.resolve({ data: [] });
+      const movements = fetchMovements();
+      const [rtRes, vhRes, invRes, stRes] = await Promise.all([
         fetchWithCache('routes', () =>
           supabase.from('routes').select('*').eq('tenant_id', tenantId).order('date', { ascending: false })),
-        fetchWithCache('movement_log', () =>
-          supabase.from('movement_log').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('date', { ascending: false }).limit(200)),
-        fetchWithCache('vehicles', () =>
+        !deliveries ? none : fetchWithCache('vehicles', () =>
           supabase.from('vehicles').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name')),
-        fetchWithCache('invoices', () =>
+        !deliveries ? none : fetchWithCache('invoices', () =>
           supabase.from('invoices')
             // tenant_id is fetched because mine() filters on it. Without it every
             // row compares undefined and the delivery list comes back empty.
@@ -54,12 +88,11 @@ export const useOperations = (tenantId) => {
             .eq('delivery_required', true)
             .in('delivery_status', ['PENDING', 'IN_TRANSIT'])
             .order('created_at', { ascending: false })),
-        fetchWithCache('route_stops', () =>
+        !deliveries ? none : fetchWithCache('route_stops', () =>
           supabase.from('route_stops').select('*').eq('tenant_id', tenantId).order('sequence')),
       ]);
 
       const rtData  = mine(rtRes.data).sort(byDateDesc);
-      const mvData  = mine(mvRes.data).sort(byDateDesc).slice(0, 200);
       const vhData  = mine(vhRes.data).filter(v => !v.deleted_at)
         .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
       // Same predicate the query carried: a delivery still to be made.
@@ -71,10 +104,10 @@ export const useOperations = (tenantId) => {
         .sort((a, b) => (Number(a.sequence) || 0) - (Number(b.sequence) || 0));
 
       setRoutes(rtData);
-      setMovementLog(normalizeNumericRows(mvData, MOVEMENT_NUMERIC));
       setVehicles(vhData);
       setDeliveryInvoices(invData);
       setRouteStops(stData);
+      await movements;
     } catch (err) {
       console.error('useOperations Fetch Error:', err);
       setError(err.message);
@@ -82,7 +115,7 @@ export const useOperations = (tenantId) => {
       setLoading(false);
       initialLoadDone.current = true;
     }
-  }, [tenantId]);
+  }, [tenantId, deliveries, fetchMovements]);
 
   fetchRef.current = fetchOperationsData;
 
@@ -123,7 +156,8 @@ export const useOperations = (tenantId) => {
   }, [tenantId]);
 
   // ── Vehicles ────────────────────────────────────────────────────────
-  const addVehicle = async (vehicle) => {
+  const addVehicle = async (rawVehicle) => {
+    const vehicle = caseRow(rawVehicle, NAME_FIELDS.vehicles);
     const id = crypto.randomUUID();
     const { error } = await supabase.from('vehicles').insert({ id, ...vehicle, tenant_id: tenantId });
     if (!error) await fetchOperationsData();
@@ -131,7 +165,7 @@ export const useOperations = (tenantId) => {
   };
 
   const updateVehicle = async (vehicle) => {
-    const { id, ...data } = vehicle;
+    const { id, ...data } = caseRow(vehicle, NAME_FIELDS.vehicles);
     const { error } = await supabase.from('vehicles').update(data).eq('id', id).eq('tenant_id', tenantId);
     if (!error) await fetchOperationsData();
     return { success: !error, error };
@@ -423,6 +457,9 @@ export const useOperations = (tenantId) => {
     routes,
     routeStops,
     movementLog,
+    movementError,
+    movementLoading,
+    refetchMovements: fetchMovements,
     vehicles,
     deliveryInvoices,
     loading,

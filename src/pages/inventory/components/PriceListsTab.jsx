@@ -26,14 +26,18 @@ const money = (cur, n) => `${cur}${Number(n || 0).toLocaleString('en-IN', { mini
  *   priceLists     PriceListEntry[]  from useOrders
  *   onUpsert       ({ productId, tier, minQty, price }) => Promise<{ success, error }>
  *   onDelete       ({ productId, tier, minQty }) => Promise<{ success, error }>
+ *   canDelete      the shop owner only (owner decision 6 Dec 2026; the server
+ *                  refuses anyone else, 20270151): staff add and edit prices
+ *                  but see no remove button
+ *   defaultExpandedId  the product whose breaks start open (tests)
  */
-const PriceListsTab = ({ products, priceLists = [], onUpsert, onDelete, currencySymbol = '₹' }) => {
+const PriceListsTab = ({ products, priceLists = [], onUpsert, onDelete, canDelete = false, currencySymbol = '₹', defaultExpandedId = null }) => {
   const [activeTier, setActiveTier] = useState('WHOLESALE');
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);          // a typed check, in words
   const [writeError, setWriteError] = useState(null); // what the server said
-  const [expandedId, setExpandedId] = useState(null);
+  const [expandedId, setExpandedId] = useState(defaultExpandedId);
 
   const tierEntries = useMemo(() => priceLists.filter(p => p.tier === activeTier), [priceLists, activeTier]);
 
@@ -152,10 +156,12 @@ const PriceListsTab = ({ products, priceLists = [], onUpsert, onDelete, currency
                             <Badge tone="good">{Math.round((1 - Number(entry.price) / Number(basePrice)) * 100)}% off retail</Badge>
                           )}
                         </span>
-                        <button type="button" onClick={() => handleDelete(entry)} aria-label={`Remove the ${entry.min_qty}+ break`}
-                          className="m-press grid h-7 w-7 place-items-center rounded-xl text-faint hover:bg-bad-soft hover:text-bad-text">
-                          <Trash2 size={15} strokeWidth={1.8} />
-                        </button>
+                        {canDelete ? (
+                          <button type="button" onClick={() => handleDelete(entry)} aria-label={`Remove the ${entry.min_qty}+ break`}
+                            className="m-press grid h-7 w-7 place-items-center rounded-xl text-faint hover:bg-bad-soft hover:text-bad-text">
+                            <Trash2 size={15} strokeWidth={1.8} />
+                          </button>
+                        ) : <span className="h-7 w-7" aria-hidden="true" />}
                       </div>
                     ))}
                     <div className="border-t border-sep px-4 py-[9px]">

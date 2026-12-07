@@ -1,3 +1,5 @@
+import 'package:mobile_app/core/sync/bill_guard.dart';
+import 'package:mobile_app/core/sync/open_read_gate.dart';
 import 'package:flutter/material.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/database/offline_sales_ui.dart' show syncOnlineProvider;
@@ -5,7 +7,9 @@ import 'package:mobile_app/core/errors/bl_error_card.dart';
 import 'package:mobile_app/core/errors/error_capture.dart';
 import 'package:mobile_app/core/errors/error_codes.dart';
 import 'package:mobile_app/core/errors/error_report.dart';
+import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/utils/money.dart';
+import 'package:mobile_app/features/clients_suppliers/data/collect_with_bills.dart';
 import 'package:mobile_app/features/clients_suppliers/data/party_aging.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
@@ -36,6 +40,9 @@ class _ClientSettlementScreenState
   String _method = 'CASH';
   Set<String> _selectedInvoiceIds = {};
   bool _isLoading = false;
+  // One payment id per payment, kept when the person presses Record again
+  // after a failure, so a send that landed is recognised, not paid twice.
+  final ActionId _payId = ActionId('CP');
 
   // The last failed save, shown as the outcome card. What was typed stays in
   // the fields; nothing here is cleared on failure.
@@ -44,12 +51,51 @@ class _ClientSettlementScreenState
   bool _checking = false;
   // The client's balance as just re-read from the server by "Check client".
   double? _checkedOutstanding;
+  // The one small balance read made when the screen opens, so the amount owed
+  // is the server's and not a phone copy up to ten minutes old.
+  final _openRead = OpenReadGate();
 
   static String _todayIso() {
     final now = DateTime.now();
     return '${now.year.toString().padLeft(4, '0')}-'
         '${now.month.toString().padLeft(2, '0')}-'
         '${now.day.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshOnOpen();
+  }
+
+  /// One read of this client's balance when the screen opens. Offline or
+  /// failing, the cached figure stays and collecting is not blocked. Not
+  /// reported as an error: nothing was lost, and "Check client" is still there.
+  Future<void> _refreshOnOpen() async {
+    if (!_openRead.tryStart()) return;
+    final started = _openRead.token;
+    try {
+      final ctx = await ref.read(tenantContextProvider.future);
+      if (ctx == null) return;
+      final owes = await _readOutstanding(ctx.tenantId);
+      // A save or a "Check client" got a newer figure while this was out.
+      if (!mounted || owes == null || !_openRead.accepts(started)) return;
+      setState(() => _checkedOutstanding = owes);
+    } catch (e) {
+      debugPrint('[collect payment] balance read on open failed: $e');
+    }
+  }
+
+  /// The client's balance as the SERVER holds it now: one row, one column.
+  Future<double?> _readOutstanding(String tenantId) async {
+    final row = await supabase
+        .from('clients')
+        .select('outstanding_balance')
+        .eq('id', widget.client.id)
+        .eq('tenant_id', tenantId)
+        .maybeSingle()
+        .timeout(const Duration(seconds: 10));
+    return (row?['outstanding_balance'] as num?)?.toDouble();
   }
 
   @override
@@ -77,7 +123,8 @@ class _ClientSettlementScreenState
   /// Unpaid invoices PLUS part-paid/unpaid cash-type sales that were never
   /// converted to an invoice — those carry a real balance too, so the cashier
   /// must be able to see and settle them here. Synthetic rows get a `SALE:`
-  /// id prefix so _submit knows to allocate onto the sale row directly.
+  /// id prefix; ticked, they are sent to the server as they are (p_bills
+  /// takes an invoice id or 'SALE:' + sale id).
   List<Invoice> _unpaidInvoices(List<Invoice> all, List<Sale> sales) {
     final invRows = all
         .where((inv) =>
@@ -156,140 +203,66 @@ class _ClientSettlementScreenState
       );
       return;
     }
+    // A bill of this client still waiting on this phone (send_bills_mode)
+    // goes first: the payment is spread over the client's bills.
+    if (!await ensureClientBillsOnServer(context, widget.client.id)) return;
+    if (!mounted) return;
+    // A save is starting: an open-read still in flight is now older than it.
+    _openRead.supersede();
     setState(() {
       _isLoading = true;
       _failure = null;
     });
-    // For the outcome card: did any request of this action leave the phone,
-    // and did any WRITE already land? With bills ticked this action makes
-    // several writes one after another; once one has landed, a later failure
-    // can only be "May have saved".
+    // For the outcome card: did the request leave the phone? One call, so
+    // there is no earlier write that could have landed.
     var sent = false;
-    var writesOk = 0;
     String? tenantId;
+    final paymentId = _payId.forAction([
+      widget.client.id, amt, _method, _date, _notesController.text.trim(),
+      ...(_selectedInvoiceIds.toList()..sort()),
+    ].join('|'));
+    final resend = _payId.sentBefore;
+    var already = false;
     try {
       final ctx = await ref.read(tenantContextProvider.future);
       if (ctx == null) return;
       tenantId = ctx.tenantId;
 
-      // 1. Allocate payment across selected rows — real invoices first, then
-      //    SALE:-prefixed synthetic rows (part-paid cash sales without an
-      //    invoice). Mirrors web logic.
-      if (_selectedInvoiceIds.isNotEmpty) {
-        final realInvoiceIds =
-            _selectedInvoiceIds.where((x) => !x.startsWith('SALE:')).toList();
-        final saleOnlyIds = _selectedInvoiceIds
-            .where((x) => x.startsWith('SALE:'))
-            .map((x) => x.substring(5))
-            .toList();
-        double remaining = amt;
-
-        if (realInvoiceIds.isNotEmpty) {
-          sent = true;
-          final invRows = await supabase
-              .from('invoices')
-              .select('id, grand_total, paid_amount, sale_id')
-              .isFilter('deleted_at', null)
-              .inFilter('id', realInvoiceIds);
-          for (final inv in (invRows as List)) {
-            if (remaining <= 0) break;
-            final alreadyPaid = ((inv['paid_amount'] as num?)?.toDouble() ?? 0);
-            final gt = (inv['grand_total'] as num).toDouble();
-            final owed = gt - alreadyPaid;
-            if (owed <= 0) continue;
-            final allocating = remaining < owed ? remaining : owed;
-            final newPaid = alreadyPaid + allocating;
-            final status = newPaid >= gt ? 'PAID' : 'PARTIAL';
-            await supabase.from('invoices').update({
-              'paid_amount': newPaid,
-              'payment_status': status,
-            }).eq('id', inv['id'] as String);
-            writesOk++;
-            final saleId = inv['sale_id'] as String?;
-            if (saleId != null) {
-              await supabase.from('sales').update({
-                'paidAmount': newPaid,
-                'paymentStatus': status,
-              }).eq('id', saleId).eq('tenant_id', ctx.tenantId);
-              writesOk++;
-            }
-            remaining -= allocating;
-          }
+      // One settle_client_payment call, ticked or not. The server writes one
+      // receipt for the whole amount and spreads it: the ticked bills first,
+      // in tick order (p_bills, collect_with_bills.dart), then the client's
+      // open bills oldest first, then an advance. The phone writes no
+      // invoice, sale or payment row. Same function web and desktop use.
+      sent = true;
+      _payId.markSent();
+      final answer = await sendClientCollection(
+        (name, params) => supabase.rpc(name, params: params),
+        id: paymentId,
+        tenantId: ctx.tenantId,
+        clientId: widget.client.id,
+        amount: amt,
+        date: _date,
+        method: _method,
+        notes: _notesController.text,
+        recordedBy: supabase.auth.currentUser?.id,
+        bills: billsForServer(_selectedInvoiceIds),
+      );
+      final what = readSettleAnswer(answer, resend: resend);
+      if (what == SettleAnswer.notRecorded) {
+        // Another payment already used this id: this money is NOT in the
+        // books. Say so and stay on the form; the next try gets a new id.
+        _payId.done();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text(kSettleNotRecorded),
+            behavior: SnackBarBehavior.floating,
+            duration: Duration(seconds: 8),
+          ));
         }
-
-        // Selected cash sales (no invoice) — allocate directly on the sale
-        // rows; the outstanding trigger recomputes from these and the
-        // sale-ledger trigger reposts Cash & Bank. This portion must stay
-        // OUT of the client_payments audit row (the FIFO replay trigger
-        // re-allocates the whole pool across CREDIT sales — including it
-        // would double-count, and double-post Cash & Bank).
-        double saleAllocated = 0;
-        if (saleOnlyIds.isNotEmpty && remaining > 0) {
-          sent = true;
-          final saleRows = await supabase
-              .from('sales')
-              .select('id, "totalAmount", "paidAmount"')
-              .isFilter('deleted_at', null)
-              .inFilter('id', saleOnlyIds)
-              .eq('tenant_id', ctx.tenantId);
-          for (final sale in (saleRows as List)) {
-            if (remaining <= 0) break;
-            final alreadyPaid = ((sale['paidAmount'] as num?)?.toDouble() ?? 0);
-            final total = (sale['totalAmount'] as num).toDouble();
-            final owed = total - alreadyPaid;
-            if (owed <= 0) continue;
-            final allocating = remaining < owed ? remaining : owed;
-            final newPaid = alreadyPaid + allocating;
-            final status = newPaid >= total ? 'PAID' : 'PARTIAL';
-            await supabase.from('sales').update({
-              'paidAmount': newPaid,
-              'paymentStatus': status,
-              'lastPaymentDate': _date,
-            }).eq('id', sale['id'] as String).eq('tenant_id', ctx.tenantId);
-            writesOk++;
-            saleAllocated += allocating;
-            remaining -= allocating;
-          }
-        }
-
-        // 2. Audit record — credit/invoice portion only (cash-sale portion
-        //    excluded, see note above). The no-selection path below uses the
-        //    settle_client_payment RPC which inserts its own audit row.
-        final auditAmount = amt - saleAllocated;
-        if (auditAmount > 0.005) {
-          final paymentId = 'CP-${DateTime.now().millisecondsSinceEpoch}';
-          sent = true;
-          await supabase.from('client_payments').insert({
-            'id': paymentId,
-            'client_id': widget.client.id,
-            'tenant_id': ctx.tenantId,
-            'date': _date,
-            'amount': auditAmount,
-            'payment_method': _method,
-            'notes': _notesController.text.trim().isEmpty
-                ? null
-                : _notesController.text.trim(),
-          });
-        }
-      } else {
-        // No invoices selected — allocation lives server-side in the
-        // settle_client_payment RPC (FIFO across ALL unpaid/partial sales,
-        // credit AND part-paid cash/UPI, oldest first). Same implementation
-        // web and desktop use; it inserts the audit row itself.
-        sent = true;
-        await supabase.rpc('settle_client_payment', params: {
-          'p_id': 'CP-${DateTime.now().millisecondsSinceEpoch}',
-          'p_tenant_id': ctx.tenantId,
-          'p_client_id': widget.client.id,
-          'p_amount': amt,
-          'p_date': _date,
-          'p_method': _method,
-          'p_notes': _notesController.text.trim().isEmpty
-              ? null
-              : _notesController.text.trim(),
-          'p_recorded_by': supabase.auth.currentUser?.id,
-        });
+        return;
       }
+      already = what == SettleAnswer.alreadyRecorded;
+      _payId.done();
 
       ref.invalidate(clientPaymentsProvider);
       ref.invalidate(clientPaymentsForClientProvider(widget.client.id));
@@ -299,7 +272,9 @@ class _ClientSettlementScreenState
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('${Money.inr(amt)} payment recorded'),
+            content: Text(already
+                ? kSettleAlreadyRecorded
+                : '${Money.inr(amt)} payment recorded'),
             behavior: SnackBarBehavior.floating,
           ),
         );
@@ -308,12 +283,17 @@ class _ClientSettlementScreenState
     } catch (e, st) {
       // captureError prints the full error and stack first, then logs it.
       final report = await captureError(e, st,
+          // The server has no p_bills: nothing ran, nothing was written.
+          result: e is TickedBillsNotOnServer
+              ? ErrorResult(errorCodeInfo('DB-06'),
+                  outcome: errorCodeInfo('DB-06').outcome,
+                  serverReason: kTickedBillsNotOnServer)
+              : null,
           screen: 'Collect Payment',
           action: 'Record payment',
           tenantId: tenantId ?? ref.read(tenantContextProvider).valueOrNull?.tenantId,
           userId: supabase.auth.currentUser?.id,
-          sent: sent,
-          earlierWriteSucceeded: writesOk > 0);
+          sent: sent);
       if (mounted) {
         setState(() {
           _failure = report;
@@ -387,13 +367,7 @@ class _ClientSettlementScreenState
       final ctx = await ref.read(tenantContextProvider.future);
       if (ctx == null) return;
       tenantId = ctx.tenantId;
-      final row = await supabase
-          .from('clients')
-          .select('outstanding_balance')
-          .eq('id', widget.client.id)
-          .eq('tenant_id', ctx.tenantId)
-          .maybeSingle()
-          .timeout(const Duration(seconds: 10));
+      final owes = await _readOutstanding(ctx.tenantId);
       final pays = await supabase
           .from('client_payments')
           .select('id, date, amount, payment_method, created_at')
@@ -407,8 +381,8 @@ class _ClientSettlementScreenState
       ref.invalidate(clientPaymentsForClientProvider(widget.client.id));
       ref.invalidate(clientsProvider);
       ref.invalidate(invoicesProvider);
-      final owes = (row?['outstanding_balance'] as num?)?.toDouble();
       if (!mounted) return;
+      _openRead.supersede();
       setState(() => _checkedOutstanding = owes);
       await _showChecked(owes, (pays as List).cast<Map<String, dynamic>>());
     } catch (e, st) {

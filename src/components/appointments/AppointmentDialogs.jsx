@@ -136,7 +136,7 @@ export function BookDialog({ appointment, defaultDay, clients, staff, services, 
           </select>
           {addingClient && (
             <div className="mt-2 grid grid-cols-2 gap-3">
-              <Input autoFocus className={fieldCls} aria-label="Client name" placeholder="Client name"
+              <Input cased autoFocus className={fieldCls} aria-label="Client name" placeholder="Client name"
                 value={newClient.name} onChange={(e) => setNewClient({ ...newClient, name: e.target.value })} />
               <Input className={fieldCls} aria-label="Phone" placeholder="Phone (optional)" inputMode="tel"
                 value={newClient.phone} onChange={(e) => setNewClient({ ...newClient, phone: e.target.value })} />

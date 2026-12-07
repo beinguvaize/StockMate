@@ -13,6 +13,10 @@ import { CloseButton } from '../components/ui/SidePanel';
 import { Pill } from '../components/payroll/parts';
 import WriteFailure from '../components/invoices/WriteFailure';
 import { AccountIcon, Chips } from '../components/accounts/parts';
+import { NeedsInternetPage } from '../components/ui/NeedsInternet';
+import { HeldButton } from '../components/UpdatingState';
+import { useOnline, useRefill } from '../hooks/useNeedsInternet';
+import { WORDS, readState, unavailable, accountsFailedText } from '../lib/needsInternet';
 import {
   AddAccountDialog, EditAccountDialog, TransferDialog, EntryDialog, PayEmiDialog,
 } from '../components/accounts/AccountDialogs';
@@ -23,12 +27,19 @@ import {
  * What the cards and the ledger show is lib/accountsView; every save goes
  * through useAccounts exactly as before (this page adds no writes). A failed
  * save stays in its dialog with the real reason.
+ *
+ * Balances need the internet (approved offline-message boards A, D, E): when
+ * the ledger cannot be read the content area says so instead of a total, the
+ * cards or a zero. Offline it waits and fills in by itself when the internet
+ * returns; online but failed it says so with Try again and the real reason.
+ * Transfer is held offline (it starts from the balances); Add account still
+ * works, it is kept on this computer and sent later.
  */
 const Accounts = () => {
   const { currentTenantId } = useTenant();
   const { addNotification } = useNotifications();
   const {
-    accounts, txns, balances, loading, error, refetch,
+    accounts, txns, balances, loading, error, ledgerError, ledgerLoading, refetch,
     createAccount, updateAccount, removeAccount, setDefaultAccount, addTxn, transfer, loanPayments, payEMI,
   } = useAccounts(currentTenantId);
 
@@ -49,11 +60,20 @@ const Accounts = () => {
   const activeLoan = activeAcc?.type === 'LOAN' ? statsOf(activeAcc) : null;
   const bal = (id) => mergedBalance(id, accounts, balances);
 
+  const online = useOnline();
+  const ledger = readState({ error: ledgerError, loading: ledgerLoading, online });
+  // No balance to show: the whole content area says why (A offline, D failed).
+  const noLedger = unavailable(ledger) || ledger === 'getting';
+  const refilled = useRefill(ledger, WORDS.cash.label);
+  const transferHeld = ledger === 'offline' || ledger === 'getting';
+
   const openLedger = (id) => { setActive(id); setLedgerFilter('ALL'); };
   const reread = () => refetch?.();
   const done = (res, word) => {
     if (res?.error) return res;
     addNotification(word, 'success');
+    // Part of the write did not land (payEMI's interest expense): say so.
+    if (res?.warning) addNotification(res.warning, 'warning', 15000);
     return res;
   };
 
@@ -66,7 +86,14 @@ const Accounts = () => {
   };
 
   let body;
-  if (error && !loading) {
+  if (noLedger) {
+    // Before the accounts list's own error: with no internet both reads miss,
+    // and that is "needs internet", not a fault.
+    body = (
+      <NeedsInternetPage className="m-rise" state={ledger} error={ledgerError} onRetry={refetch}
+        words={{ ...WORDS.accounts, failedText: accountsFailedText(ledgerError) }} />
+    );
+  } else if (error && !loading) {
     // An error must not read as "still loading": the desktop app once sat on
     // "Loading accounts…" forever when the fetch failed.
     body = (
@@ -89,7 +116,7 @@ const Accounts = () => {
     );
   } else {
     body = (
-      <div className="m-rise grid gap-3 sm:grid-cols-2 lg:grid-cols-3" style={{ '--i': 2 }}>
+      <div className={cn('m-rise grid gap-3 rounded-[14px] sm:grid-cols-2 lg:grid-cols-3', refilled && 'ni-refill')} style={{ '--i': 2 }}>
         {cards.map((a) => {
           const isLoan = a.type === 'LOAN';
           const ls = isLoan ? statsOf(a) : null;
@@ -152,15 +179,19 @@ const Accounts = () => {
         </div>
         <div className="flex-1" />
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => setModal('transfer')}><ArrowRightLeft /> Transfer</Button>
+          <HeldButton held={transferHeld} reason={WORDS.accounts.transferHeld}>
+            <Button variant="outline" size="sm" onClick={() => setModal('transfer')}>{!transferHeld && <ArrowRightLeft />} Transfer</Button>
+          </HeldButton>
           <Button size="sm" onClick={() => setModal('add')}><Plus /> Add account</Button>
         </div>
       </div>
 
-      <div className="m-rise mb-4 flex items-baseline gap-3 rounded-[14px] border border-line px-[18px] py-4" style={{ '--i': 1 }}>
-        <span className="font-tight text-[11px] font-semibold uppercase tracking-[0.07em] text-mute">Total balance</span>
-        <b className="ml-auto font-tight text-[26px] font-semibold tracking-[-0.02em] tabular-nums text-ink">{inr(total)}</b>
-      </div>
+      {ledger === 'ok' && (
+        <div className={cn('m-rise mb-4 flex items-baseline gap-3 rounded-[14px] border border-line px-[18px] py-4', refilled && 'ni-refill')} style={{ '--i': 1 }}>
+          <span className="font-tight text-[11px] font-semibold uppercase tracking-[0.07em] text-mute">Total balance</span>
+          <b className="ml-auto font-tight text-[26px] font-semibold tracking-[-0.02em] tabular-nums text-ink">{inr(total)}</b>
+        </div>
+      )}
 
       {failure && (
         <div className="mb-3 flex items-start gap-2">
@@ -171,7 +202,7 @@ const Accounts = () => {
 
       {body}
 
-      {active && activeAcc && (
+      {active && activeAcc && !noLedger && (
         <section className="m-rise mt-4 overflow-hidden rounded-[14px] border border-line bg-surface" aria-label={`${activeAcc.name} ${activeLoan ? 'repayment history' : 'ledger'}`}>
           <div className="flex items-center gap-2.5 px-4 pt-3.5 pb-3">
             <h3 className="min-w-0 truncate font-tight text-[15px] font-semibold text-ink">{activeAcc.name} · {activeLoan ? 'repayment history' : 'ledger'}</h3>
@@ -289,7 +320,7 @@ const Accounts = () => {
           }} />
       )}
 
-      {modal === 'transfer' && (
+      {modal === 'transfer' && !transferHeld && (
         <TransferDialog open accounts={accounts} onClose={() => setModal(null)} onReread={reread}
           onSave={async (t) => {
             const res = done(await transfer(t), 'Transfer done');

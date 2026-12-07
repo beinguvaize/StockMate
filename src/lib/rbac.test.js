@@ -3,6 +3,7 @@ import { readFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { permits, ROLE_MODULES, RBAC_MODULE_MAP } from './rbac';
+import { canOpenWords } from './usersView';
 
 const src = join(dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel) => readFileSync(join(src, rel), 'utf8');
@@ -221,5 +222,32 @@ describe('inventory writes — mirrored in SQL by can_write_inventory(action)', 
   it('covers all three write actions', () => {
     const actions = new Set(cases.map(([, , action]) => action));
     expect([...actions].sort()).toEqual(['create', 'delete', 'edit']);
+  });
+});
+
+// usersView.canOpenWords() tells an owner, in words, what a login may open.
+// It is the fourth copy of this matrix (after permits(), the policies' SQL
+// helper and the nav), written in the same precedence order. Being prose it
+// cannot grant anything, so a stale line here misinforms rather than leaks --
+// which is exactly how the earlier copies drifted, so pin it too.
+describe('the words shown for a role agree with the matrix', () => {
+  const normalise = (s) => s.toLowerCase().replace(/[^a-z]/g, '');
+  const user = (roles) => ({ roles, status: 'ACTIVE' });
+
+  it.each([['SALES'], ['INVENTORY'], ['DRIVER']])('%s', (role) => {
+    const said = canOpenWords(user([role])).split(/,|;/).map(normalise).filter(Boolean);
+    expect(said.sort()).toEqual([...ROLE_MODULES[role]].map(normalise).sort());
+  });
+
+  it('STAFF says it views everything and edits only its three', () => {
+    const words = canOpenWords(user(['STAFF']));
+    expect(words).toMatch(/view every module/i);
+    // "...; edit Sales, Clients, Day Book" -- drop the leading verb.
+    const edits = words.split(';')[1].replace(/\s*edit\s+/i, ' ').split(',').map(normalise).filter(Boolean);
+    expect(edits.sort()).toEqual([...ROLE_MODULES.STAFF].map(normalise).sort());
+  });
+
+  it('an owner is told it is everything', () => {
+    expect(canOpenWords(user(['OWNER']))).toMatch(/every module/i);
   });
 });
