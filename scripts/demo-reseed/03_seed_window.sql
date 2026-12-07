@@ -56,7 +56,7 @@ $$;
 CREATE OR REPLACE FUNCTION pg_temp.demo_catalogue()
 RETURNS TABLE (pid text, sp numeric, cp numeric, rate numeric, sup text)
 LANGUAGE sql IMMUTABLE AS $$
-  VALUES
+  SELECT * FROM (VALUES
     ('DM-P-01', 270, 240,  5, 'DM-S-01'), ('DM-P-02', 135, 110,  5, 'DM-S-01'),
     ('DM-P-03',  48,  40,  5, 'DM-S-01'), ('DM-P-04',1320,1150,  5, 'DM-S-01'),
     ('DM-P-05', 155, 130,  5, 'DM-S-01'), ('DM-P-06',  62,  52, 12, 'DM-S-04'),
@@ -69,7 +69,7 @@ LANGUAGE sql IMMUTABLE AS $$
     ('DM-P-19',  40,  30, 18, 'DM-S-02'), ('DM-P-20',  58,  45, 12, 'DM-S-02'),
     ('DM-P-21',  40,  30, 28, 'DM-S-06'), ('DM-P-22',  20,  13, 18, 'DM-S-06'),
     ('DM-P-23',  45,  35, 18, 'DM-S-05'), ('DM-P-24', 180, 150,  0, 'DM-S-04')
-  AS v(pid, sp, cp, rate, sup)
+  ) AS v(pid, sp, cp, rate, sup)
 $$;
 
 -- Every bill in the window, with its lines as the POS sends them.
