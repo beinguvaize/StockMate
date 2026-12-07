@@ -8,9 +8,9 @@ import 'package:mobile_app/features/clients_suppliers/presentation/crm_screen.da
 import 'package:mobile_app/features/purchases/presentation/purchases_screen.dart';
 
 /// "GSTR-3B" (canvas): a month's tax on sales, less tax already paid on
-/// purchases. Both sides are the server's (get_gstr3b_outward and
-/// get_gstr3b_inward), the same figures as the web; neither is worked out on
-/// the phone.
+/// purchases. Both sides and the net are the server's (get_gstr3b_outward,
+/// get_gstr3b_inward and get_gstr3b_setoff), the same figures as the web;
+/// none is worked out on the phone.
 class Gstr3bScreen extends ConsumerStatefulWidget {
   const Gstr3bScreen({super.key});
 
@@ -101,6 +101,7 @@ class _Gstr3bScreenState extends ConsumerState<Gstr3bScreen> {
       builder: (context, params) {
         final outwardAsync = ref.watch(reportGstr3bOutwardProvider(params));
         final inwardAsync = ref.watch(reportGstr3bInwardProvider(params));
+        final setoffAsync = ref.watch(reportGstr3bSetoffProvider(params));
         final bar = ReportMonthBar(
             year: _year,
             month: _month,
@@ -110,17 +111,21 @@ class _Gstr3bScreenState extends ConsumerState<Gstr3bScreen> {
                 }));
 
         // Offline or refused: the reason, never a zero return.
-        final failed = outwardAsync.error ?? inwardAsync.error;
+        final failed =
+            outwardAsync.error ?? inwardAsync.error ?? setoffAsync.error;
         if (failed != null) {
           return Column(children: [bar, Expanded(child: ReportError(failed))]);
         }
-        if (!outwardAsync.hasValue || !inwardAsync.hasValue) {
+        if (!outwardAsync.hasValue ||
+            !inwardAsync.hasValue ||
+            !setoffAsync.hasValue) {
           return Column(
               children: [bar, const Expanded(child: ReportLoading())]);
         }
 
         final outward = outwardAsync.requireValue;
         final inward = inwardAsync.requireValue;
+        final setoff = setoffAsync.requireValue;
 
         // ── Section 3.1 / 3.2 — Outward supplies, from the server ─────────────────
         final outwardTaxable = outward.taxable;
@@ -138,10 +143,13 @@ class _Gstr3bScreenState extends ConsumerState<Gstr3bScreen> {
         final totalITC = inward.totalItc;
         final ineligibleItc = inward.ineligible;
 
-        // ── Section 6.1 — Net ───────────────────────────────────────────────────────
-        final netTaxDue =
-            (grossTax - totalITC).clamp(0.0, double.infinity);
-
+        // ── Section 6.1 — Net, from the server ─────────────────────────────────────
+        // Credit set off head by head (Sec 49 / Rule 88A): CGST credit never
+        // pays SGST and the other way round, so spare credit is carried
+        // forward rather than taken off the total.
+        final netTaxDue = setoff.cashTotal;
+        final itcUsed = setoff.itcUsedTotal;
+        final carried = setoff.leftoverTotal;
 
         final n = outward.interStateBills;
         return ListView(
@@ -174,10 +182,13 @@ class _Gstr3bScreenState extends ConsumerState<Gstr3bScreen> {
                 children: [
                   ReportLine('Tax on your sales', Money.inr(grossTax)),
                   ReportLine('Tax already paid on purchases (ITC)',
-                      '− ${Money.inr(totalITC)}',
+                      '− ${Money.inr(itcUsed)}',
                       color: reportGreen),
                   ReportLine('Net tax to pay', Money.inr(netTaxDue),
                       total: true),
+                  if (carried > 0)
+                    ReportLine('ITC carried to next month',
+                        Money.inr(carried)),
                 ],
               ),
             ),

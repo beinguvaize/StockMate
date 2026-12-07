@@ -9,6 +9,7 @@ import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/purchases/presentation/purchases_screen.dart';
 import 'package:mobile_app/features/reports/data/gstr3b_inward.dart';
 import 'package:mobile_app/features/reports/data/gstr3b_outward.dart';
+import 'package:mobile_app/features/reports/data/gstr3b_setoff.dart';
 import 'package:mobile_app/features/reports/data/report_providers.dart';
 import 'package:mobile_app/features/reports/presentation/gstr3b_screen.dart';
 
@@ -41,6 +42,13 @@ Future<void> _pump(WidgetTester t, Map<String, dynamic> inward) async {
       tenantContextProvider.overrideWith((ref) async => _owner),
       reportGstr3bOutwardProvider.overrideWith((ref, p) async => Gstr3bOutward.fromJson(_outward)),
       reportGstr3bInwardProvider.overrideWith((ref, p) async => Gstr3bInward.fromJson(inward)),
+      reportGstr3bSetoffProvider.overrideWith((ref, p) async => Gstr3bSetoff.fromJson(const {
+            'cash': {'igst': 0, 'cgst': 4267.60, 'sgst': 4267.60, 'cess': 0},
+            'cash_total': 8535.20,
+            'itc_used': {'igst': 0, 'cgst': 5442.40, 'sgst': 5442.40, 'cess': 0},
+            'leftover': {'igst': 0, 'cgst': 0, 'sgst': 0, 'cess': 0},
+            'leftover_total': 0,
+          })),
       purchasesProvider.overrideWith((ref, tenantId) async => <Purchase>[]),
     ],
     child: const MaterialApp(home: Gstr3bScreen()),

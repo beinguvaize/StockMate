@@ -9,6 +9,7 @@ import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/reports/data/gstr3b_inward.dart';
 import 'package:mobile_app/features/reports/data/gstr3b_outward.dart';
+import 'package:mobile_app/features/reports/data/gstr3b_setoff.dart';
 import 'package:mobile_app/features/reports/data/report_providers.dart';
 import 'package:mobile_app/features/reports/presentation/gstr3b_screen.dart';
 
@@ -44,6 +45,11 @@ Widget screen(Future<Gstr3bOutward> Function() outward) => ProviderScope(
         reportGstr3bOutwardProvider.overrideWith((ref, p) => outward()),
         reportGstr3bInwardProvider.overrideWith((ref, p) async => Gstr3bInward.fromJson(const {
               'itc': {'igst': 0, 'cgst': 0, 'sgst': 0, 'cess': 0},
+            })),
+        // No credit, so the server's cash is the 3.1(a) tax per head.
+        reportGstr3bSetoffProvider.overrideWith((ref, p) async => Gstr3bSetoff.fromJson(const {
+              'cash': {'igst': 420, 'cgst': 47.26, 'sgst': 47.25, 'cess': 0},
+              'cash_total': 514.51,
             })),
       ],
       child: const MaterialApp(home: Gstr3bScreen()),

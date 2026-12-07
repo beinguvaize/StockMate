@@ -11,6 +11,7 @@ import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/reports/data/gstr1_outward.dart';
 import 'package:mobile_app/features/reports/data/gstr3b_inward.dart';
 import 'package:mobile_app/features/reports/data/gstr3b_outward.dart';
+import 'package:mobile_app/features/reports/data/gstr3b_setoff.dart';
 import 'package:mobile_app/features/reports/data/report_providers.dart';
 import 'package:mobile_app/features/reports/presentation/gstr1_screen.dart';
 import 'package:mobile_app/features/reports/presentation/gstr3b_screen.dart';
@@ -132,6 +133,12 @@ void main() {
           tenantContextProvider.overrideWith((ref) async => _owner),
           reportGstr3bOutwardProvider.overrideWith((ref, p) async => Gstr3bOutward.fromJson(outward)),
           reportGstr3bInwardProvider.overrideWith((ref, p) async => Gstr3bInward.fromJson(inward)),
+          // The server set-off for these figures: CGST 95 - 90, SGST 95 - 90.
+          reportGstr3bSetoffProvider.overrideWith((ref, p) async => Gstr3bSetoff.fromJson(const {
+                'cash': {'igst': 0, 'cgst': 5, 'sgst': 5, 'cess': 0},
+                'cash_total': 10,
+                'itc_used': {'igst': 0, 'cgst': 90, 'sgst': 90, 'cess': 0},
+              })),
         ],
         child: const MaterialApp(home: Gstr3bScreen()),
       ));
@@ -152,6 +159,7 @@ void main() {
           tenantContextProvider.overrideWith((ref) async => _owner),
           reportGstr3bOutwardProvider.overrideWith((ref, p) async => Gstr3bOutward.fromJson(outward)),
           reportGstr3bInwardProvider.overrideWith((ref, p) async => throw Exception('Access denied')),
+          reportGstr3bSetoffProvider.overrideWith((ref, p) async => throw Exception('Access denied')),
         ],
         child: const MaterialApp(home: Gstr3bScreen()),
       ));
