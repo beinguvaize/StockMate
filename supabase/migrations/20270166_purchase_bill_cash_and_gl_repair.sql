@@ -55,6 +55,11 @@
 --       (id, tenant_id, account_id, date, direction, amount, mode, ref_type, ref_id, counter_account_id, note, created_at, location_id, updated_at)
 --     SELECT id, tenant_id, account_id, date, direction, amount, mode, ref_type, ref_id, counter_account_id, note, created_at, location_id, now()
 --       FROM snap.purchase_bill_cash_row_20270166;
+--     -- phones: the forward DELETE left a tombstone for the old row's id; a
+--     -- live row under a tombstoned id would be dropped again on sync.
+--     DELETE FROM public._sync_tombstones t USING snap.purchase_bill_cash_row_20270166 s
+--      WHERE t.tenant_id = s.tenant_id AND t.tbl = 'account_transactions' AND t.row_id = s.id
+--        AND t.deleted_at >= s.taken_at;
 --     FOR r IN SELECT DISTINCT tenant_id, reference_id FROM snap.purchase_bill_gl_journals_20270166 LOOP
 --       PERFORM public.gl_drop_source_journal(r.tenant_id, 'PURCHASE', r.reference_id);
 --     END LOOP;
