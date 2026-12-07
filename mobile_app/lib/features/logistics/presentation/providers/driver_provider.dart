@@ -30,7 +30,7 @@ final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async 
       // missing from this select, so _taxMode always fell back to
       // EXCLUSIVE and an INCLUSIVE tenant's checkout added tax on top of
       // a price that already contained it.
-      .select('currencySymbol, name, country, upi_id, bank_name, account_no, ifsc_code, tax_mode, bill_settings, gst_no, state')
+      .select('currencySymbol, name, country, upi_id, bank_name, account_no, ifsc_code, tax_mode, bill_settings, gst_no, state, state_code')
       .eq('tenant_id', tenantId)
       .maybeSingle()
       .timeout(const Duration(seconds: 8));
