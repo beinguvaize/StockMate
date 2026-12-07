@@ -44,7 +44,7 @@ const GeneralLedgerReport = () => {
   } = useGlSales(win.filters?.dateRange);
   const { data: expenses, loading: l2, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'expenses', select: '*', dateColumn: 'date', filters: win.filters });
   const { data: payroll, loading: l3, error: rdErr3, refetch: rdRe3 } = useReportData({ table: 'payroll', select: '*', dateColumn: 'processed_at', filters: win.filters });
-  const { data: purchases, loading: l4, error: rdErr4, refetch: rdRe4 } = useReportData({ table: 'purchases', select: 'id, date, total_amount, paid_amount, supplier_name, payment_type', dateColumn: 'date', filters: win.filters });
+  const { data: purchases, loading: l4, error: rdErr4, refetch: rdRe4 } = useReportData({ table: 'purchases', select: 'id, date, total_amount, paid_amount, supplier_name, payment_type, itc_eligible, prices_include_gst, cgst_amount, sgst_amount, igst_amount', dateColumn: 'date', filters: win.filters });
 
   // Money paid to suppliers and received from clients, as the server's GL
   // posts it (lib/glPaymentLines). Without these Payables only ever grew and

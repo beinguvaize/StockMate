@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isGlCreditPurchase, purchaseGlLines } from './glPurchaseLines';
+import { isGlCreditPurchase, purchaseGlLines, purchaseClaimableGst } from './glPurchaseLines';
 
 const creditSide = (p) => purchaseGlLines(p).find((l) => l.credit > 0);
 
@@ -42,5 +42,42 @@ describe('a purchase journal', () => {
   });
   it('falls back to amount when total_amount is absent', () => {
     expect(purchaseGlLines({ amount: 90, payment_type: 'CASH' })[0].debit).toBe(90);
+  });
+});
+
+describe('claimable GST goes to 1250 Input GST Receivable (20270165)', () => {
+  const regular = { total_amount: 1050, payment_type: 'CREDIT', cgst_amount: 25, sgst_amount: 25, igst_amount: 0,
+    itc_eligible: true, prices_include_gst: false };
+  const debit = (lines, code) => lines.filter((l) => l.accountCode === code).reduce((t, l) => t + l.debit, 0);
+  it('a claimable line splits Inventory and Input GST; the credit is the whole bill', () => {
+    const lines = purchaseGlLines(regular);
+    expect(debit(lines, '1200')).toBe(1000);
+    expect(debit(lines, '1250')).toBe(50);
+    expect(creditSide(regular)).toMatchObject({ accountCode: '2000', credit: 1050 });
+  });
+  it('price including GST splits the same way', () => {
+    expect(debit(purchaseGlLines({ ...regular, prices_include_gst: true }), '1250')).toBe(50);
+  });
+  it('IGST counts; a round-off stays in Inventory', () => {
+    const lines = purchaseGlLines({ ...regular, total_amount: 1180.6, cgst_amount: 0, sgst_amount: 0, igst_amount: 180 });
+    expect(debit(lines, '1200')).toBe(1000.6);
+    expect(debit(lines, '1250')).toBe(180);
+  });
+  it('not claimable, or saved before the GST basis existed: all to Inventory', () => {
+    for (const p of [{ ...regular, itc_eligible: false }, { ...regular, itc_eligible: null },
+                     { ...regular, prices_include_gst: null }, { ...regular, prices_include_gst: undefined }]) {
+      expect(purchaseClaimableGst(p)).toBe(0);
+      expect(purchaseGlLines(p).map((l) => l.accountCode)).toEqual(['1200', '2000']);
+    }
+  });
+  it('a negative line never uses Input GST', () => {
+    expect(purchaseClaimableGst({ ...regular, total_amount: -50 })).toBe(0);
+  });
+  it('the GST is never more than the bill', () => {
+    expect(purchaseClaimableGst({ ...regular, total_amount: 30 })).toBe(30);
+  });
+  it('debits equal credits with the split', () => {
+    const lines = purchaseGlLines({ ...regular, total_amount: 333.33, cgst_amount: 7.94, sgst_amount: 7.94 });
+    expect(Math.round(lines.reduce((t, l) => t + l.debit - l.credit, 0) * 100)).toBe(0);
   });
 });

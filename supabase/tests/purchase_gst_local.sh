@@ -5,6 +5,8 @@
 # Builds only the columns the purchase functions touch, installs production's
 # exact bodies (supabase/tests/prod_bodies_20261206/, each checked against
 # production's md5 of pg_get_functiondef as read on 6 Dec 2026), then:
+#   (after the cost test, a GL stage: gl_input_gst_before.sql on production's GL
+#   functions, then 20270165, then gl_input_gst_test.sql)
 #   1. purchase_gst_before.sql      bills and edits through TODAY's functions,
 #                                   the way today's web sends them; the stock
 #                                   costs they leave are kept in a table
@@ -154,3 +156,79 @@ echo "applied: 20270163_purchase_bill_total_with_gst.sql"
 OUT=$($PSQL -f "$HERE/purchase_gst_cost_test.sql" 2>&1 || true)
 echo "purchase_gst_cost_test.sql: $(echo "$OUT" | sed -n 's/.*ERROR: *//p' | head -1)"
 echo "$OUT" | grep -q 'ALL OK' || { echo "$OUT" | tail -8; exit 1; }
+
+# ── GL stage: purchase journals and 20270165 (Input GST Receivable) ─────────
+$PSQL <<'SQL'
+CREATE TYPE public.account_type AS ENUM ('ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE');
+CREATE TYPE public.normal_balance AS ENUM ('DEBIT', 'CREDIT');
+CREATE TABLE public.tenants (id uuid PRIMARY KEY, name text);
+CREATE TABLE public.gl_accounts (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id uuid NOT NULL REFERENCES public.tenants(id) ON DELETE CASCADE, code text NOT NULL, name text NOT NULL,
+  type public.account_type NOT NULL, category text NOT NULL, normal_balance public.normal_balance NOT NULL,
+  created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now(), UNIQUE (tenant_id, code));
+CREATE TABLE public.gl_journals (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id uuid NOT NULL REFERENCES public.tenants(id) ON DELETE CASCADE, date timestamptz NOT NULL DEFAULT now(),
+  reference_type text NOT NULL, reference_id text, description text, created_at timestamptz DEFAULT now());
+CREATE TABLE public.gl_lines (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id uuid NOT NULL REFERENCES public.tenants(id) ON DELETE CASCADE,
+  journal_id uuid NOT NULL REFERENCES public.gl_journals(id) ON DELETE CASCADE,
+  account_id uuid NOT NULL REFERENCES public.gl_accounts(id) ON DELETE RESTRICT,
+  debit numeric(15,2) NOT NULL DEFAULT 0 CHECK (debit >= 0), credit numeric(15,2) NOT NULL DEFAULT 0 CHECK (credit >= 0),
+  created_at timestamptz DEFAULT now());
+CREATE TABLE public.supplier_payments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id uuid,
+  purchase_id text, amount numeric, deleted_at timestamptz);
+SQL
+for f in gl_account_id gl_txn_date gl_is_credit_purchase gl_drop_source_journal gl_assert_journal_balanced \
+         purchase_paid_at_counter seed_tenant_chart_of_accounts gl_post_purchase_row gl_post_purchases; do
+  B=$(base64 < "$BODIES/gl/$f.def.sql" | tr -d '\n')
+  $PSQL -v b="$B" <<'SQL'
+SELECT convert_from(decode(:'b', 'base64'), 'UTF8') AS ddl \gset
+:ddl
+SQL
+done
+$PSQL <<'SQL'
+CREATE TRIGGER trg_seed_chart_of_accounts AFTER INSERT ON public.tenants
+  FOR EACH ROW EXECUTE FUNCTION public.seed_tenant_chart_of_accounts();
+CREATE CONSTRAINT TRIGGER trg_gl_assert_balanced AFTER INSERT OR UPDATE OR DELETE ON public.gl_lines
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.gl_assert_journal_balanced();
+CREATE TRIGGER trg_gl_purchases AFTER INSERT OR UPDATE OR DELETE ON public.purchases
+  FOR EACH ROW EXECUTE FUNCTION public.gl_post_purchases();
+REVOKE ALL ON FUNCTION public.gl_post_purchase_row(public.purchases), public.gl_post_purchases(),
+  public.seed_tenant_chart_of_accounts() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.gl_post_purchase_row(public.purchases), public.gl_post_purchases(),
+  public.seed_tenant_chart_of_accounts() TO service_role;
+REVOKE ALL ON FUNCTION public.purchase_paid_at_counter(uuid, text, numeric, numeric, text) FROM PUBLIC;
+SQL
+$PSQL -At <<'SQL' > "$DIR/gl_md5.txt"
+SELECT p.proname || ' ' || md5(pg_get_functiondef(p.oid)) FROM pg_proc p
+ WHERE p.pronamespace = 'public'::regnamespace
+   AND p.proname IN ('gl_account_id','gl_txn_date','gl_is_credit_purchase','gl_drop_source_journal',
+                     'gl_assert_journal_balanced','purchase_paid_at_counter','seed_tenant_chart_of_accounts',
+                     'gl_post_purchase_row','gl_post_purchases')
+ ORDER BY 1;
+SQL
+cat > "$DIR/gl_want.txt" <<'EOF2'
+gl_account_id ecc11dc4c28da0f97287e8435986835b
+gl_assert_journal_balanced a3f38655bdd9203267702efa3634fc72
+gl_drop_source_journal babc418d823c477200bd092e58504fd9
+gl_is_credit_purchase 2cb42ada6e7f7d112b40dc1c12bffa48
+gl_post_purchase_row 0cf522bd2981e027c7cfb12cc50624bb
+gl_post_purchases a06d01c580d58ca24a5a26ceb9a2006f
+gl_txn_date 87b2c426040dd974f0583d522ef870da
+purchase_paid_at_counter 8c57b40b21edd8fdc9c13273769ee7e5
+seed_tenant_chart_of_accounts ccb8317b0625615185b738bf7a533ebc
+EOF2
+diff "$DIR/gl_want.txt" "$DIR/gl_md5.txt" || { echo "the GL harness is not production's definitions" >&2; exit 1; }
+echo "GL definitions: production's (9 md5s match)"
+
+$PSQL -1 -f "$HERE/gl_input_gst_before.sql"
+echo "GL before: today's journals"
+$PSQL -1 -f "$MIG/20270165_input_gst_receivable_account.sql"
+echo "applied: 20270165_input_gst_receivable_account.sql"
+OUT=$($PSQL -f "$HERE/gl_input_gst_test.sql" 2>&1 || true)
+echo "gl_input_gst_test.sql: $(echo "$OUT" | sed -n 's/.*ERROR: *//p' | head -1)"
+echo "$OUT" | grep -q 'ALL OK' || { echo "$OUT" | tail -8; exit 1; }
+if $PSQL -1 -f "$MIG/20270165_input_gst_receivable_account.sql" >/dev/null 2>&1; then
+  echo "20270165 applied twice" >&2; exit 1
+fi
+echo "20270165 refuses a second run"
