@@ -35,7 +35,7 @@ import 'package:mobile_app/features/invoices/presentation/invoice_detail_screen.
 import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_actions.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_detail_screen.dart'
-    show receivedStatusActions;
+    show statusMoveActions;
 import 'package:mobile_app/features/returns/presentation/providers/returns_provider.dart';
 import 'package:mobile_app/features/returns/presentation/purchase_return_form_screen.dart';
 import 'package:mobile_app/features/returns/presentation/sales_returns_tab.dart';
@@ -718,23 +718,22 @@ void main() {
 
   // ── follow-up: purchases, server refusals, bill payments ──────────────────
   group('purchase order menu', () {
-    test('received: Mark pending and Mark ordered above Delete, which stays last',
-        () {
-      final a = purchaseMenuActions(extra: receivedStatusActions('RECEIVED'));
-      expect(a.map((x) => x.label),
-          ['Edit purchase', 'Mark pending', 'Mark ordered', 'Delete purchase']);
-      expect(a.first.held, kPurchaseEditHeld);
+    test('received: no Mark pending / Mark ordered, Delete stays last', () {
+      expect(statusMoveActions('RECEIVED'), isEmpty);
+      expect(statusMoveActions('COMPLETED'), isEmpty);
+      final a = purchaseMenuActions(extra: statusMoveActions('RECEIVED'));
+      expect(a.map((x) => x.label), ['Edit purchase', 'Delete purchase']);
       expect(a.last.danger, isTrue);
-      expect(a.where((x) => x.danger), hasLength(1));
-      // The divider goes before Delete only.
+    });
+
+    test('not yet received: the moves stay, never to the status it has', () {
+      expect(statusMoveActions('ORDERED').map((x) => x.label), ['Mark pending']);
+      expect(statusMoveActions('PENDING').map((x) => x.label), ['Mark ordered']);
+      final a = purchaseMenuActions(extra: statusMoveActions('ORDERED'));
+      expect(a.map((x) => x.label), ['Edit purchase', 'Mark pending', 'Delete purchase']);
       final entries = blRowMenuEntries(a);
       expect(entries.whereType<PopupMenuDivider>(), hasLength(1));
       expect(entries[entries.length - 2], isA<PopupMenuDivider>());
-    });
-
-    test('the same rule as the old row: no move to the status it has', () {
-      expect(receivedStatusActions('ORDERED').map((x) => x.label), ['Mark pending']);
-      expect(receivedStatusActions('PENDING').map((x) => x.label), ['Mark ordered']);
     });
   });
 

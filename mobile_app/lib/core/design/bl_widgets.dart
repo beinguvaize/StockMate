@@ -35,7 +35,8 @@ class BlTap extends StatelessWidget {
   }
 }
 
-enum BlButtonKind { primary, soft, danger, white }
+/// [dangerSolid]: the solid red main button of a refusal (`.btn.redb`).
+enum BlButtonKind { primary, soft, danger, dangerSolid, white }
 
 /// The pill button (`.btn`): 46 high, Inter Tight 600 15.
 class BlButton extends StatelessWidget {
@@ -61,6 +62,7 @@ class BlButton extends StatelessWidget {
       BlButtonKind.primary => (Bl.amber, Bl.white),
       BlButtonKind.soft => (const Color(0xFFEFEEEC), Bl.ink),
       BlButtonKind.danger => (const Color(0xFFFEF2F2), Bl.redDeep),
+      BlButtonKind.dangerSolid => (Bl.redDeep, Bl.white),
       BlButtonKind.white => (Bl.white, Bl.ink),
     };
     final enabled = onTap != null && !loading;
@@ -1086,6 +1088,9 @@ class BlStepFrame extends StatelessWidget {
   final VoidCallback? onNext;
   final VoidCallback onBack;
   final bool loading;
+
+  /// Shown above the button, outside the scroll (a running total).
+  final Widget? footer;
   const BlStepFrame({
     super.key,
     required this.title,
@@ -1097,6 +1102,7 @@ class BlStepFrame extends StatelessWidget {
     required this.onNext,
     required this.onBack,
     this.loading = false,
+    this.footer,
   });
 
   @override
@@ -1166,6 +1172,7 @@ class BlStepFrame extends StatelessWidget {
                   ),
                 ),
               ),
+              ?footer,
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
                 child:

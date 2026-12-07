@@ -3,6 +3,7 @@ import 'package:mobile_app/core/sync/open_read_gate.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_app/features/settings/presentation/sync_sheet.dart' show refusedForPhoneDate;
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/sync_errors.dart';
@@ -253,6 +254,8 @@ class _CashCollectionScreenState extends ConsumerState<CashCollectionScreen> {
       ),
     );
     if (confirmed != true || !mounted) return;
+    if (await refusedForPhoneDate(context, ref)) return;
+    if (!mounted) return;
 
     final tenantCtx = await ref.read(tenantContextProvider.future);
     if (tenantCtx == null) return;

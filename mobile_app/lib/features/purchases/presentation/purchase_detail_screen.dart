@@ -5,21 +5,44 @@ import 'package:mobile_app/core/utils/money.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/design/bl_row_menu.dart';
+import 'package:mobile_app/core/errors/bl_error_card.dart';
+import 'package:mobile_app/core/errors/error_capture.dart';
+import 'package:mobile_app/core/errors/error_codes.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/supplier_payments.dart'
     show canEditPurchases;
 import 'package:mobile_app/features/purchases/presentation/purchase_actions.dart';
 import 'package:mobile_app/features/purchases/presentation/purchases_screen.dart';
 import 'package:mobile_app/features/returns/presentation/purchase_return_form_screen.dart';
+import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart'
+    show tenantProfileProvider;
+import 'package:mobile_app/features/purchases/data/purchase_bill.dart';
+import 'package:mobile_app/features/purchases/data/purchase_gst.dart';
+import 'package:mobile_app/features/purchases/data/purchase_gst_server.dart';
+import 'package:mobile_app/features/purchases/presentation/edit_bill_gst_screen.dart';
+import 'package:mobile_app/features/purchases/presentation/purchase_gst_widgets.dart';
 
-/// A received order's status moves (the same rules as the old row): they
-/// live in the header menu, above Delete purchase.
-List<BlMenuAction> receivedStatusActions(String status) => [
-      if (status != 'PENDING')
-        const BlMenuAction('mark-pending', blClockIcon, 'Mark pending'),
-      if (status != 'ORDERED')
-        const BlMenuAction('mark-ordered', BlIcons.check, 'Mark ordered'),
-    ];
+/// The order-progress moves for the three-dot menu. A received purchase
+/// gets none: Mark pending / Mark ordered are labels only (no stock moves
+/// back), so offering them on a received bill only misleads. Purchases not
+/// yet received keep them (no move to the status it already has).
+List<BlMenuAction> statusMoveActions(String status) {
+  final s = status.toUpperCase();
+  if (s == 'RECEIVED' || s == 'COMPLETED') return const [];
+  return [
+    if (s != 'PENDING') const BlMenuAction('mark-pending', blClockIcon, 'Mark pending'),
+    if (s != 'ORDERED') const BlMenuAction('mark-ordered', BlIcons.check, 'Mark ordered'),
+  ];
+}
+
+/// The one write of an order-progress move (a label; no stock, balance or
+/// cash-book step reads it). Tests replace it.
+typedef PurchaseStatusWriter = Future<void> Function(String purchaseId, String status);
+
+final purchaseStatusWriterProvider = Provider<PurchaseStatusWriter>(
+    (ref) => (id, status) async {
+          await supabase.from('purchases').update({'status': status}).eq('id', id);
+        });
 
 class PurchaseDetailScreen extends ConsumerWidget {
   final Purchase purchase;
@@ -47,10 +70,7 @@ class PurchaseDetailScreen extends ConsumerWidget {
   /// plain write moves no money and no stock.
   Future<void> _updateStatus(BuildContext context, WidgetRef ref, String newStatus) async {
     try {
-      await supabase
-          .from('purchases')
-          .update({'status': newStatus})
-          .eq('id', purchase.id);
+      await ref.read(purchaseStatusWriterProvider)(purchase.id, newStatus);
 
       final tenantId = ref.read(tenantContextProvider).valueOrNull?.tenantId;
       if (tenantId != null) {
@@ -66,17 +86,19 @@ class PurchaseDetailScreen extends ConsumerWidget {
         );
         Navigator.of(context).pop();
       }
-    } catch (e) {
+    } catch (e, st) {
+      // The server's own reason, with its support code (a refusal such as
+      // "To cancel a purchase, delete it…" is DB-06). A dropped connection
+      // is "May have saved", never "Not saved".
+      final report = await captureError(e, st,
+          screen: 'Purchase Order',
+          action: 'Change order status to $newStatus',
+          tenantId: ref.read(tenantContextProvider).valueOrNull?.tenantId);
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-                'The order may not have changed. Check it before trying again. ($e)'),
-            backgroundColor: Bl.redDeep,
-            behavior: SnackBarBehavior.floating,
-            duration: const Duration(seconds: 6),
-          ),
-        );
+        await showErrorCardDialog(context,
+            report: report,
+            message: plainMessage(report.result,
+                noun: 'status change', checkWhere: 'the purchase list'));
       }
     }
   }
@@ -141,9 +163,96 @@ class PurchaseDetailScreen extends ConsumerWidget {
         ),
       );
 
+  Future<void> _addGst(BuildContext context, WidgetRef ref) async {
+    final done = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(builder: (_) => EditBillGstScreen(billId: purchase.billKey)),
+    );
+    if (done == true) {
+      ref.invalidate(purchaseBillProvider(purchase.billKey));
+      final tenantId = ref.read(tenantContextProvider).valueOrNull?.tenantId;
+      if (tenantId != null) ref.invalidate(purchasesProvider(tenantId));
+    }
+  }
+
+  /// Board 10: the bill's items and whether GST was recorded on them. Only
+  /// for a shop on regular GST.
+  List<Widget> _gstPart(BuildContext context, WidgetRef ref, PurchaseBill bill) {
+    final canAdd = PurchaseGstPayload.on && canEditPurchases(ref);
+    String q(double v) => v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toString();
+    String initials(String n) {
+      final w = n.trim().split(RegExp(r'\s+')).where((e) => e.isNotEmpty).toList();
+      if (w.isEmpty) return '?';
+      return (w.length == 1 ? w[0].substring(0, w[0].length.clamp(0, 2)) : '${w[0][0]}${w[1][0]}')
+          .toUpperCase();
+    }
+
+    return [
+      if (bill.anyWithoutGst)
+        GstAmberNote(
+          title: 'No GST recorded on this bill',
+          text: 'So no credit is counted for it in GSTR-3B. Add the GST rate on each line as printed on the bill.',
+          link: canAdd ? 'Add GST' : null,
+          onLink: canAdd ? () => _addGst(context, ref) : null,
+          margin: const EdgeInsets.fromLTRB(18, 14, 18, 0),
+        ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(18, 16, 18, 4),
+        child: Row(children: [
+          Expanded(child: Text('ITEMS', style: Bl.eyebrow)),
+          Text('${bill.lines.length} PRODUCT${bill.lines.length == 1 ? '' : 'S'}', style: Bl.eyebrow),
+        ]),
+      ),
+      for (final l in bill.lines)
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+          decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: Bl.sep))),
+          child: Row(children: [
+            Container(
+              width: 38,
+              height: 38,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(color: Bl.wellSoft, borderRadius: BorderRadius.circular(11)),
+              child: Text(initials(l.productName),
+                  style: Bl.tight(12, w: FontWeight.w700, ls: 0, c: Bl.ink3)),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(l.productName,
+                    maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: Bl.tight(14, w: FontWeight.w600)),
+                const SizedBox(height: 1),
+                Text('${q(l.quantity)} × ${Money.inr(l.unitPrice)}',
+                    style: Bl.inter(12, c: kGstMute)),
+              ]),
+            ),
+            Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+              Text(Money.inr(l.totalAmount), style: Bl.tight(14.5, w: FontWeight.w600)),
+              const SizedBox(height: 1),
+              Text(
+                  !l.hasGst
+                      ? 'GST not recorded'
+                      : l.taxRate != null
+                          ? 'GST ${gstPct(l.taxRate!)}'
+                          : 'GST recorded',
+                  style: Bl.inter(11.5, w: FontWeight.w500, c: kGstMute)),
+            ]),
+          ]),
+        ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // Rebuild once the role is known (canEditPurchases reads it).
+    ref.watch(tenantContextProvider);
+    ref.watch(purchaseGstServerProvider); // rebuild once the server is known
     final status = purchase.resolvedStatus;
+    final shop = PurchaseGstShop.fromProfile(ref.watch(tenantProfileProvider).valueOrNull);
+    final bill = shop.asksGst && status != 'CANCELLED'
+        ? ref.watch(purchaseBillProvider(purchase.billKey)).valueOrNull
+        : null;
     final name = purchase.supplierName ?? 'Unknown Supplier';
     final cancelled = status == 'CANCELLED';
     final pill = switch (status) {
@@ -172,8 +281,8 @@ class PurchaseDetailScreen extends ConsumerWidget {
           ),
         );
 
-    // A received bill (board 05): one row, Process return and Delete. Mark
-    // pending / Mark ordered sit in the header menu instead.
+    // A received bill (board 05): one row, Process return and Delete. No
+    // Mark pending / Mark ordered: they are labels and move no stock back.
     final received = showReturn && primaryLabel == null;
     final secondary = received
         ? <Widget>[
@@ -216,15 +325,19 @@ class PurchaseDetailScreen extends ConsumerWidget {
             BlBackHeader(
               title: 'Purchase Order',
               // Edit on the computer; Delete through delete_purchase.
-              trailing: canEditPurchases(ref) || received
+              // A received purchase has no status moves, so staff without
+              // the Purchases edit right get no menu there.
+              trailing: canEditPurchases(ref) ||
+                      (received && statusMoveActions(status).isNotEmpty)
                   ? Builder(
                       builder: (anchor) => BlRoundButton(blKebabIcon,
                           label: 'Purchase actions',
                           onTap: () async {
                             void mark(String v) => _updateStatus(context, ref,
                                 v == 'mark-pending' ? 'PENDING' : 'ORDERED');
-                            final extra =
-                                received ? receivedStatusActions(status) : const <BlMenuAction>[];
+                            final extra = received
+                                ? statusMoveActions(status)
+                                : const <BlMenuAction>[];
                             // Staff without the Purchases edit right moved the
                             // order before too: they get the status lines only.
                             if (!canEditPurchases(ref)) {
@@ -315,6 +428,7 @@ class PurchaseDetailScreen extends ConsumerWidget {
                         ],
                       ),
                     ),
+                    if (bill != null) ..._gstPart(context, ref, bill),
                     if (!cancelled)
                       _StatusTimeline(status: status)
                     else
@@ -382,6 +496,14 @@ class PurchaseDetailScreen extends ConsumerWidget {
                 padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
                 child: BlButton(primaryLabel,
                     onTap: () => _updateStatus(context, ref, primaryTarget!)),
+              )
+            else if (bill != null &&
+                bill.anyWithoutGst &&
+                PurchaseGstPayload.on &&
+                canEditPurchases(ref))
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
+                child: GstInkButton('Add GST', onTap: () => _addGst(context, ref)),
               ),
           ],
         ),

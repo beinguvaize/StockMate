@@ -22,6 +22,7 @@ import 'dart:async';
 import 'dart:io' show SocketException, HandshakeException;
 
 import 'package:http/http.dart' as http show ClientException;
+import 'package:mobile_app/features/purchases/data/purchase_gst.dart' show purchaseGstRefusal;
 import 'package:supabase_flutter/supabase_flutter.dart'
     show PostgrestException, AuthException, AuthRetryableFetchException;
 
@@ -178,6 +179,10 @@ RefusalInfo describeRefusal(String? lastError, {String? rpcName}) {
       'Collect a payment from the customer or raise their credit limit, then '
           'tap Retry. Or tap Discard and ring it again as a cash sale.',
     );
+  }
+  final gst = purchaseGstRefusal(raw);
+  if (gst != null) {
+    return RefusalInfo(gst.title, msg, gst.whatToDo);
   }
   if (raw.contains('Access denied') || raw.contains('42501') || raw.contains('permission denied')) {
     return RefusalInfo(

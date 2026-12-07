@@ -144,7 +144,12 @@ class TenantContext {
   final UserProfile userProfile;
   final Tenant tenant;
 
-  const TenantContext({required this.userProfile, required this.tenant});
+  /// False when this is the saved copy (the server could not be reached).
+  /// Only a context read from the server counts as an online check.
+  final bool fromServer;
+
+  const TenantContext(
+      {required this.userProfile, required this.tenant, this.fromServer = true});
 
   List<String> get userRoles => userProfile.roles;
   // Alias for desktop shell compatibility
@@ -236,7 +241,7 @@ final tenantContextProvider = FutureProvider<TenantContext?>((ref) async {
       if (u.tenantId.isEmpty) return null;
       // ignore: avoid_print
       print('[tenantContextProvider] server unreachable — using cached context');
-      return TenantContext(userProfile: u, tenant: t);
+      return TenantContext(userProfile: u, tenant: t, fromServer: false);
     } catch (_) {
       return null;
     }
