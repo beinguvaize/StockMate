@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { isCountableSale } from './reportUtils';
 import { useTenant } from '../../context/TenantContext';
 import useReportData from './useReportData';
+import useGstr3bOutward from './useGstr3bOutward';
 import { loadError } from '../../lib/reportsView';
 import PremiumReportView from './PremiumReportView';
 import ReportPeriodBar, { useReportPeriod } from './ReportPeriodBar';
@@ -55,11 +56,16 @@ const GSTR3BReport = () => {
     table: 'suppliers', select: 'id, name, gstin', nullFilters: { deleted_at: null },
   });
 
-  const loading = l1 || l2 || l3 || l4 || l5 || l6;
+  // Outward tax is the server's (get_gstr3b_outward): what each bill charged,
+  // returns netted. Sales, clients and invoices above feed only the GSTR-1
+  // side of the tie-out.
+  const { outward, loading: l7, error: rdErr7, refetch: rdRe7 } = useGstr3bOutward(period.range.from, period.range.to);
+
+  const loading = l1 || l2 || l3 || l4 || l5 || l6 || l7;
 
   const gstr3b = useMemo(
-    () => buildGSTR3B(sales, purchases, expenses, { businessState, clients, invoices, suppliers, taxMode }),
-    [sales, purchases, expenses, clients, invoices, suppliers, businessState, taxMode]
+    () => buildGSTR3B(outward, purchases, expenses, { businessState, suppliers }),
+    [outward, purchases, expenses, suppliers, businessState]
   );
 
   // Statutory credit set-off (Sec 49/49A/49B) → exact cash payable per head.
@@ -340,7 +346,7 @@ const GSTR3BReport = () => {
   };
 
   const gstin = businessProfile?.gst_no || businessProfile?.gstin || '';
-  const gstLoadError = loadError(rdErr1, rdErr2, rdErr3, rdErr4, rdErr5, rdErr6);
+  const gstLoadError = loadError(rdErr7, rdErr1, rdErr2, rdErr3, rdErr4, rdErr5, rdErr6);
   // Hidden while a load has failed: an export or a banner of zeros would
   // read as a real return.
   const fp = filingPeriod(period.range);
@@ -383,6 +389,10 @@ const GSTR3BReport = () => {
         </Banner>
       )}
 
+      {!gstLoadError && !loading && gstr3b.outwardNote && (
+        <p className="no-print mb-3 text-[12.5px] leading-snug text-mute">{gstr3b.outwardNote}</p>
+      )}
+
       {/* Compliance summary banner (reports-21) */}
       {!gstLoadError && (
         <div className="no-print mb-4 flex items-center gap-3 rounded-[14px] border border-[#CDEBD8] bg-good-soft px-3.5 py-3">
@@ -396,7 +406,7 @@ const GSTR3BReport = () => {
         </div>
       )}
 
-      <PremiumReportView error={gstLoadError} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); rdRe4(); rdRe5(); rdRe6(); }} title="GSTR-3B" tabs={[section3_1Tab, section3_2Tab, section4Tab, itcLedgerTab, setoffTab, section6_1Tab, tieoutTab]} />
+      <PremiumReportView error={gstLoadError} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); rdRe4(); rdRe5(); rdRe6(); rdRe7(); }} title="GSTR-3B" tabs={[section3_1Tab, section3_2Tab, section4Tab, itcLedgerTab, setoffTab, section6_1Tab, tieoutTab]} />
     </div>
   );
 };

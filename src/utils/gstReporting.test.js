@@ -42,35 +42,122 @@ const purchases = [
 const taxOf = (l) => l.cgst + l.sgst + l.igst;
 const r2 = (n) => Math.round(n * 100) / 100;
 
-describe('GSTR-3B on the fixed sample', () => {
-  const g3b = buildGSTR3B(sales, purchases, [], { businessState, clients, invoices, suppliers });
+describe('GSTR-1 on the fixed sample', () => {
   const g1 = buildGSTR1(sales, { businessState, clients, invoices });
-  const a = g3b.section3_1[0];
 
-  it('3.1(a) tax equals the sum of each invoice\'s tax', () => {
+  it('tax equals the sum of each invoice\'s tax', () => {
     const sumInvoices = r2(g1.lines.reduce((s, l) => s + taxOf(l), 0));
-    expect(r2(a.integratedTax + a.centralTax + a.stateTax)).toBe(sumInvoices);
+    expect(r2(g1.totals.cgst + g1.totals.sgst + g1.totals.igst)).toBe(sumInvoices);
     expect(sumInvoices).toBe(230.5); // 38.50 + 12.00 + 0 + 180
   });
 
   it('heads are the saved and line figures, not 18% of anything', () => {
-    expect(a.taxable).toBe(1359.99);  // 250 + 99.99 + 10 + 1000
-    expect(a.centralTax).toBe(109.25); // 19.25 + 90
-    expect(a.stateTax).toBe(109.25);
-    expect(a.integratedTax).toBe(12);
+    expect(g1.totals.taxable).toBe(1359.99);  // 250 + 99.99 + 10 + 1000
+    expect(g1.totals.cgst).toBe(109.25); // 19.25 + 90
+    expect(g1.totals.sgst).toBe(109.25);
+    expect(g1.totals.igst).toBe(12);
   });
 
   it('the bill with no saved rate is counted apart, value shown, no tax', () => {
-    expect(g3b.notRecorded.sales).toMatchObject({ bills: 1, lines: 1, value: 500, savedTax: 0 });
-    const nr = g3b.section3_1.find((r) => r.notRecorded);
-    expect(nr.row).toMatch(/Rate not recorded: 1 bill/);
-    expect(nr).toMatchObject({ taxable: 500, integratedTax: 0, centralTax: 0, stateTax: 0 });
-    // Nothing anywhere was bucketed at 18% for it.
+    expect(g1.notRecorded).toMatchObject({ bills: 1, lines: 1, value: 500, savedTax: 0 });
     const s4 = g1.lines.find((l) => l.saleId === 'S4');
     expect(s4.byRate).toEqual([]);
     expect(taxOf(s4)).toBe(0);
   });
+});
 
+// get_gstr3b_outward's answer for a made-up month (shape as the SQL returns it,
+// numbers as JSON numbers). Worked by hand.
+const outward = {
+  period_from: '2026-11-01', period_to: '2026-11-30', tax_mode: 'EXCLUSIVE', shop_state_set: true,
+  section3_1: {
+    a: { taxable: 3210.1, igst: 420, cgst: 47.26, sgst: 47.25, cess: 0 },
+    b: { taxable: 0, igst: 0, cgst: 0, sgst: 0, cess: 0 },
+    c: { taxable: 100, igst: 0, cgst: 0, sgst: 0, cess: 0 },
+    d: { taxable: 0, igst: 0, cgst: 0, sgst: 0, cess: 0 },
+    e: { taxable: 0, igst: 0, cgst: 0, sgst: 0, cess: 0 },
+  },
+  section3_2: [{ place_of_supply: 'Tamil Nadu', taxable: 1000, igst: 180 }],
+  by_rate: [],
+  counts: { bills: 13, bills_read: 2, bills_derived: 8, returns: 1, returns_counted: 1,
+    stored_differs_from_lines: 0, cess_not_counted: 1, party_state_not_compared: 0 },
+  saved_tax_no_rate: { bills: 1, taxable: 200, tax: 36, igst: 0, cgst: 18, sgst: 18 },
+  unknown: {
+    rate_not_recorded: { bills: 1, returns: 0, value: 100 },
+    no_lines_no_tax: { bills: 1, returns: 0, value: 50 },
+    gst_above_bill: { bills: 1, returns: 0, value: 50 },
+  },
+  no_gst_shop: { bills: 0, returns: 0, value: 0 },
+};
+
+describe('GSTR-3B outward side comes from the server', () => {
+  const g3b = buildGSTR3B(outward, purchases, [], { businessState, suppliers });
+  const a = g3b.section3_1[0];
+
+  it('3.1 rows are the server\'s figures, as returned', () => {
+    expect(a).toMatchObject({ row: '(a) Outward taxable supplies', taxable: 3210.1, integratedTax: 420, centralTax: 47.26, stateTax: 47.25, cess: 0 });
+    expect(g3b.section3_1[2]).toMatchObject({ taxable: 100, integratedTax: 0, centralTax: 0, stateTax: 0 });
+    expect(g3b.section3_1.slice(0, 5).map((r) => r.row[1])).toEqual(['a', 'b', 'c', 'd', 'e']);
+  });
+
+  it('3.2 is the server\'s inter-state unregistered rows', () => {
+    expect(g3b.section3_2).toEqual([{ recipientType: 'Unregistered', placeOfSupply: 'Tamil Nadu', taxable: 1000, igst: 180 }]);
+  });
+
+  it('saved bill tax with no rate shows as an info row inside (a)', () => {
+    const info = g3b.section3_1.find((r) => r.savedTaxIncluded);
+    expect(info).toMatchObject({ info: true, bills: 1, taxable: 200, centralTax: 18, stateTax: 18, integratedTax: 0 });
+    expect(info.row).toMatch(/1 bill$/);
+    expect(g3b.notRecorded.sales.savedTaxIncluded).toEqual({ bills: 1, taxable: 200, tax: 36 });
+  });
+
+  it('no saved rate and no lines both read "rate not recorded", outside (a), no tax', () => {
+    const nr = g3b.section3_1.find((r) => r.notRecorded);
+    expect(nr).toMatchObject({ bills: 2, taxable: 150, integratedTax: 0, centralTax: 0, stateTax: 0 });
+    expect(nr.row).toMatch(/Rate not recorded: 2 bills, not in 3.1\(a\)/);
+    expect(g3b.notRecorded.sales).toMatchObject({ bills: 2, value: 150 });
+  });
+
+  it('gross tax, ITC and net payable per head', () => {
+    expect(g3b.summary.grossTax).toBe(514.51);
+    expect(g3b.summary.totalTurnover).toBe(3210.1);
+    expect(g3b.summary.invoiceCount).toBe(13);
+    expect(g3b.summary.totalITC).toBe(180);
+    // IGST 420; CGST 47.26 - 90 -> 0; SGST 47.25 - 90 -> 0 (set-off is a separate step)
+    expect(g3b.summary.netTaxDue).toBe(420);
+  });
+
+  it('one plain note says what is derived and what is left out', () => {
+    expect(g3b.outwardNote).toBe(
+      "GST on 8 bills is worked out from each line's saved rate; the bill saved no GST amount. "
+      + '1 bill (₹50.00) left out: the GST on their lines is more than the bill. '
+      + 'Cess is not counted on 1 bill with a cess rate.');
+  });
+
+  it('a shop that charges no GST says so', () => {
+    const g = buildGSTR3B({ ...outward, section3_1: {}, counts: {}, unknown: {}, saved_tax_no_rate: {}, section3_2: [],
+      no_gst_shop: { bills: 2, returns: 1, value: 130 } }, [], [], { businessState });
+    expect(g.section3_1[0]).toMatchObject({ taxable: 0, integratedTax: 0, centralTax: 0, stateTax: 0 });
+    expect(g.outwardNote).toBe('This shop is set to charge no GST: 2 bills (₹130.00) are not in 3.1.');
+  });
+
+  it('never works GST out of sales: a sales list in its place gives nothing', () => {
+    const g = buildGSTR3B(sales, [], [], { businessState });
+    expect(g.summary.grossTax).toBe(0);
+    expect(g.summary.totalTurnover).toBe(0);
+    expect(g.section3_1.filter((r) => r.info || r.notRecorded)).toEqual([]);
+  });
+
+  it('before the server answers (or after it failed) every outward figure is zero, no rows invented', () => {
+    const g = buildGSTR3B(null, [], [], { businessState });
+    expect(g.section3_1).toHaveLength(5);
+    expect(g.section3_2).toEqual([]);
+    expect(g.outwardNote).toBe('');
+  });
+});
+
+describe('ITC on the fixed sample', () => {
+  const g3b = buildGSTR3B(null, purchases, [], { businessState, suppliers });
   it('ITC is the tax saved on registered-supplier bills only', () => {
     const net = g3b.section4[2];
     expect(net).toMatchObject({ centralTax: 90, stateTax: 90, integratedTax: 0 });
@@ -78,16 +165,6 @@ describe('GSTR-3B on the fixed sample', () => {
     expect(g3b.summary.ineligibleITC).toBe(50);
     expect(g3b.notRecorded.purchases).toEqual({ bills: 1, value: 590 });
     expect(g3b.section4.find((r) => r.notRecorded).row).toMatch(/1 purchase, no ITC taken/);
-  });
-
-  it('net payable is output less ITC per head', () => {
-    expect(g3b.summary.grossTax).toBe(230.5);
-    expect(g3b.summary.netTaxDue).toBe(r2((109.25 - 90) * 2 + 12));
-  });
-
-  it('GSTR-1 and GSTR-3B agree', () => {
-    expect(g1.totals.cgst).toBe(a.centralTax);
-    expect(g1.totals.igst).toBe(a.integratedTax);
   });
 });
 
@@ -215,7 +292,7 @@ describe('purchase tax saved on the line (20261201)', () => {
   });
 });
 
-describe('a sale with no rate but a saved tax amount (owner approved)', () => {
+describe('GSTR-1: a sale with no rate but a saved tax amount', () => {
   const nrSales = [
     // intra-state, whole bill unrated, tax saved: 3.1(a) gets 1000 + 90 + 90
     { id: 'T1', date: '2026-11-05', totalAmount: 1180, tax: 180, items: [{ qty: 1, rate: 1000 }] },
@@ -226,28 +303,6 @@ describe('a sale with no rate but a saved tax amount (owner approved)', () => {
     // a mixed bill: its saved tax cannot be apportioned, so the unrated line stays out
     { id: 'T4', date: '2026-11-08', totalAmount: 168, tax: 18, items: [{ qty: 1, rate: 100, taxRate: 18 }, { qty: 1, rate: 50 }] },
   ];
-  const g = buildGSTR3B(nrSales, [], [], { businessState, clients });
-  const a = g.section3_1[0];
-
-  it('counts the saved amount in 3.1(a), split by place of supply', () => {
-    // T4's rated line: 100 taxable, 9 + 9.
-    expect(a).toMatchObject({ taxable: 2100, centralTax: 99, stateTax: 99, integratedTax: 50 });
-    expect(g.summary.grossTax).toBe(248);
-  });
-
-  it('shows how many bills came in that way, outside the totals', () => {
-    const info = g.section3_1.find((r) => r.savedTaxIncluded);
-    expect(info).toMatchObject({ bills: 2, taxable: 2000, centralTax: 90, stateTax: 90, integratedTax: 50, info: true });
-    expect(info.row).toMatch(/2 bills/);
-    expect(g.notRecorded.sales.savedTaxIncluded).toEqual({ bills: 2, taxable: 2000, tax: 230 });
-  });
-
-  it('leaves only the bills with no saved tax on the "rate not recorded" line', () => {
-    expect(g.notRecorded.sales).toMatchObject({ bills: 2, value: 350 });
-    const nr = g.section3_1.find((r) => r.notRecorded);
-    expect(nr.row).toMatch(/Rate not recorded: 2 bills/);
-  });
-
   it('GSTR-1 is unchanged: those bills are still not in its rate tables', () => {
     const g1 = buildGSTR1(nrSales, { businessState, clients });
     expect(g1.totals).toMatchObject({ taxable: 100, cgst: 9, sgst: 9, igst: 0 });
