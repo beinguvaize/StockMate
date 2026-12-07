@@ -62,6 +62,14 @@ describe('estimate parts', () => {
     expect(out).toContain('Update estimate');
     expect(out).toContain('Rice 25 kg');
   });
+  it('editor: a line with no rate shows and charges GST 0%, never an assumed 18%', () => {
+    const noRate = { ...est, items: [{ id: 'P9', name: 'Loose item', qty: 1, rate: 1000 }] };
+    const out = r(<EstimateEditor estimate={noRate} tenantId="t1" clients={[]} products={[]} businessProfile={{ state: 'Karnataka' }} onSave={noop} onClose={noop} />);
+    expect(out).toContain('GST 0%');
+    expect(out).not.toContain('GST 18%');
+    expect(out).not.toContain('₹1,180');
+    expect(out).toContain('₹1,000.00');
+  });
 });
 
 describe('order parts', () => {

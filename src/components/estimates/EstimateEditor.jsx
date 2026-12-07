@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Search, Trash2, FileText } from 'lucide-react';
 import { Button } from '../ui/button';
 import WriteFailure from '../invoices/WriteFailure';
-import { calculateGST } from '../../lib/gstEngine';
+import { calculateGST, lineTaxRate } from '../../lib/gstEngine';
 import { resolvePrice } from '../../lib/priceResolver';
 import { supabase } from '../../lib/supabase';
 import { lbl, field } from '../../pages/purchases/lib/ui';
@@ -52,7 +52,8 @@ export default function EstimateEditor({ estimate, tenantId, clients = [], produ
     setLines((prev) => [...prev, {
       id: p.id, name: p.name, qty: 1,
       rate: Number(rate) || base,
-      taxRate: Number(p.taxRate ?? 18),
+      // The product's own rate, else 0 -- never an assumed 18 (shown on the line).
+      taxRate: lineTaxRate(p.taxRate),
       hsn_code: p.hsn_code || p.sku || '',
     }]);
     setProdSearch('');
@@ -174,7 +175,7 @@ export default function EstimateEditor({ estimate, tenantId, clients = [], produ
             {lines.map((l, i) => (
               <tr key={i} className="border-t border-sep">
                 <td className="px-3.5 py-2 text-mute tabular-nums">{i + 1}</td>
-                <td className="px-3.5 py-2"><b className="block font-semibold">{l.name}</b><small className="block text-[12px] text-mute">GST {l.taxRate}%</small></td>
+                <td className="px-3.5 py-2"><b className="block font-semibold">{l.name}</b><small className="block text-[12px] text-mute">GST {lineTaxRate(l.taxRate)}%</small></td>
                 <td className="px-2 py-2"><input type="number" min="1" aria-label={`Quantity of ${l.name}`} value={l.qty} onChange={(ev) => patchLine(i, { qty: Number(ev.target.value) })} className={`${field} h-8 text-right`} /></td>
                 <td className="px-2 py-2"><input type="number" min="0" aria-label={`Rate of ${l.name}`} value={l.rate} onChange={(ev) => patchLine(i, { rate: Number(ev.target.value) })} className={`${field} h-8 text-right`} /></td>
                 <td className="px-3.5 py-2 text-right font-tight font-medium tabular-nums">{rupees2(lineAmount(l), cur)}</td>
