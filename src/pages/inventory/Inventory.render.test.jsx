@@ -90,6 +90,17 @@ describe('inventory renders', () => {
     expect(t).toContain('Add price break');
   });
 
+  it('price breaks: only the owner gets the remove button (owner-only deletes)', () => {
+    const pid = PRICES[0].product_id;
+    const open = (canDelete) => renderToStaticMarkup(
+      <PriceListsTab products={PRODUCTS} priceLists={PRICES} onUpsert={async () => ({})} onDelete={async () => ({})}
+        canDelete={canDelete} defaultExpandedId={pid} />,
+    );
+    expect(open(true)).toContain('aria-label="Remove the');
+    expect(open(false)).not.toContain('aria-label="Remove the');
+    expect(open(false)).toContain('Add break for this product');
+  });
+
   it('GST rates: strip, chips, legend and rows of the "not set" list (gstrates-01)', () => {
     const list = [...PRODUCTS.slice(0, 2), { ...PRODUCTS[2], taxRate: 18 }];
     const html = renderToStaticMarkup(

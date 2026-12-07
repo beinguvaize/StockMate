@@ -12,6 +12,7 @@ import { supabase, restRpc, restInsert, restUpdate } from '../supabase.js';
 import { allOps, removeOp, bumpAttempts, getActiveOwner, activeShopId, opBelongsTo } from './outbox.js';
 import { putRecords, getMeta, setMeta, pruneCache } from './cache.js';
 import { DEVICE_TABLES, NO_DELTA } from './tiers.js';
+import { classifyError } from '../errorCodes.js';
 
 // Hard ceiling per network call during sync. supabase-js's auth queue can
 // deadlock on a stuck token refresh and hang a .from()/.rpc() call forever —
@@ -125,10 +126,14 @@ export async function pushOutbox() {
 
         // Non-network error: bump attempts, mark FAILED if we've hit the
         // ceiling so the UI can surface it for manual intervention.
+        // lastCode: the support code of the server's refusal (errorCodes.js,
+        // e.g. DB-02 for "Only the shop owner can delete ..."), shown beside
+        // the reason in Sync Diagnostics as SYNC-03 · <code>.
         const updatedAttempts = (op.attempts || 0) + 1;
         const failed = updatedAttempts > MAX_NON_NETWORK_ATTEMPTS;
         await bumpAttempts(op.opId, {
           lastError: String(err.message || err.details || err),
+          lastCode: classifyError(err).code,
           status: failed ? 'FAILED' : 'PENDING',
         });
         if (failed) {
