@@ -54,6 +54,18 @@ export const amountToWords = (amount) => {
 };
 
 /**
+ * The GST rate a sale line charges: the rate it carries (the product's own
+ * `taxRate`, copied onto the line), else 0. Never an assumed rate -- until
+ * Dec 2026 a line with no rate was charged 18%, GST nobody chose (owner's
+ * decision: no GST is ever invented). An explicit 0 stays 0. The phone's
+ * cart does the same (product.taxRate, default 0).
+ */
+export const lineTaxRate = (raw) => {
+  const r = parseFloat(raw);
+  return Number.isFinite(r) && r >= 0 ? r : 0;
+};
+
+/**
  * Comprehensive GST Calculation
  * Returns all tax components and summaries for an invoice.
  */
@@ -94,12 +106,9 @@ export const calculateGST = (items = [], businessState = '', clientState = '', o
     const qty = parseFloat(item.qty || item.quantity || 0);
     const rate = parseFloat(item.rate || item.sellingPrice || 0);
     const discPercent = parseFloat(item.discountPercent || 0);
-    // Honour an explicit 0% — `|| 18` wrongly treated 0 as "missing" and taxed
-    // GST-exempt items at 18%. Only fall back to 18 when truly absent.
-    const _tr = parseFloat(item.taxRate);
     // NONE: the shop does not file GST, so nothing is split out and the price
     // stands as the final figure -- the same rule the POS applies.
-    const taxRate = noTax ? 0 : (Number.isFinite(_tr) ? _tr : 18);
+    const taxRate = noTax ? 0 : lineTaxRate(item.taxRate);
     const hsn = item.hsn_code || item.sku || 'N/A';
 
     // Shared per-line math (same primitive the report engine uses).

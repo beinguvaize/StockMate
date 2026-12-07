@@ -23,6 +23,16 @@ export const documentGst = (lines, gstOn, businessState, partyState, taxMode) =>
   { taxMode: gstOn ? taxMode : 'NONE' },
 );
 
+/**
+ * A blank manual line (the "Add a line" row). Its GST rate starts at 0 and is
+ * typed in the line's rate box -- no rate is assumed (owner, Dec 2026; it
+ * started at 18% on a GST document).
+ */
+export const blankDocLine = (n) => ({
+  uid: `MB-${Date.now()}-${n}`, productId: null, name: '',
+  hsn: '', qty: 1, rate: 0, disc: 0, taxRate: 0,
+});
+
 /** Final payable = line totals + extra charges − bill discount. */
 export const documentFinalTotal = (gst, charges, billDiscount) =>
   Math.max(0, (Number(gst.grandTotal) || 0) + (Number(charges) || 0) - (Number(billDiscount) || 0));
