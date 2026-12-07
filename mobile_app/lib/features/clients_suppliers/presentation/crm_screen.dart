@@ -21,7 +21,9 @@ import 'package:mobile_app/features/clients_suppliers/presentation/client_detail
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 class CRMScreen extends ConsumerStatefulWidget {
-  const CRMScreen({super.key});
+  /// 0 clients, 1 suppliers.
+  final int initialTab;
+  const CRMScreen({super.key, this.initialTab = 0});
 
   @override
   ConsumerState<CRMScreen> createState() => _CRMScreenState();
@@ -31,7 +33,7 @@ const _kSwipeHintSeen = 'crm.swipeHintSeen';
 
 class _CRMScreenState extends ConsumerState<CRMScreen> {
   final _searchController = TextEditingController();
-  int _tab = 0; // 0 clients, 1 suppliers
+  late int _tab = widget.initialTab; // 0 clients, 1 suppliers
   int _filter = 0; // 0 owing, 1 settled, 2 all
   String _query = '';
   bool _showSwipeHint = false;
