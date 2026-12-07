@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/utils/money.dart';
+import 'package:mobile_app/features/reports/data/gstr3b_inward.dart';
 import 'package:mobile_app/features/reports/data/gstr3b_outward.dart';
 import 'package:mobile_app/features/reports/data/report_providers.dart';
 import 'package:mobile_app/features/reports/presentation/gstr3b_screen.dart';
@@ -41,8 +42,9 @@ Widget screen(Future<Gstr3bOutward> Function() outward) => ProviderScope(
       overrides: [
         tenantContextProvider.overrideWith((ref) async => _owner),
         reportGstr3bOutwardProvider.overrideWith((ref, p) => outward()),
-        reportPurchasesProvider.overrideWith((ref, p) async => const []),
-        reportSuppliersProvider.overrideWith((ref, p) async => const []),
+        reportGstr3bInwardProvider.overrideWith((ref, p) async => Gstr3bInward.fromJson(const {
+              'itc': {'igst': 0, 'cgst': 0, 'sgst': 0, 'cess': 0},
+            })),
       ],
       child: const MaterialApp(home: Gstr3bScreen()),
     );
