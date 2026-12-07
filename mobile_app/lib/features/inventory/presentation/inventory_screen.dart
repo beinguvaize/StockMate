@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/widgets/barcode_scanner_screen.dart';
 import 'package:mobile_app/widgets/motion/motion_curves.dart';
+import 'package:mobile_app/core/auth/feature_gate.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/database.dart';
 import 'package:mobile_app/core/database/offline_reads.dart';
@@ -857,6 +858,19 @@ class _ProductDetailSheetState extends ConsumerState<_ProductDetailSheet> {
 
   @override
   Widget build(BuildContext context) {
+    // The role matrix is the gate on every control that writes a product. A
+    // STAFF user has view on inventory and nothing more, so this sheet opens
+    // read-only for them: the products RLS policies carry no role dimension,
+    // so the server would let the write through if the sheet offered it.
+    final tctx = ref.watch(tenantContextProvider).valueOrNull;
+    final canWrite = tctx != null &&
+        canEdit('inventory', roles: tctx.roles, permissions: tctx.permissions);
+    final canDelete = tctx != null &&
+        canEdit('inventory',
+            roles: tctx.roles,
+            permissions: tctx.permissions,
+            action: 'delete');
+
     final p = widget.product;
     final isOut = StockLevels.isOutOfStock(p.stock);
     final isLow = StockLevels.isLow(p.stock);
@@ -1012,9 +1026,11 @@ class _ProductDetailSheetState extends ConsumerState<_ProductDetailSheet> {
               'Cost ${Money.inr(p.costPrice * p.conversionFactor!)} · sells ${Money.inr(p.sellingPrice * p.conversionFactor!)}'),
         _line('Tax rate', 'GST ${p.taxRate.toStringAsFixed(0)}%'),
         _line('Stock value at cost', Money.inr(p.stock * p.costPrice)),
-        const SizedBox(height: 14),
+        if (canWrite || canDelete) const SizedBox(height: 14),
+        if (canWrite || canDelete)
         Row(
           children: [
+            if (canWrite)
             Expanded(
               flex: 10,
               child: BlButton('Edit',
@@ -1030,11 +1046,13 @@ class _ProductDetailSheetState extends ConsumerState<_ProductDetailSheet> {
                     ).then((_) => ref.invalidate(productsProvider));
                   }),
             ),
-            const SizedBox(width: 8),
+            if (canWrite) const SizedBox(width: 8),
+            if (canWrite)
             Expanded(
                 flex: 14,
                 child: BlButton('Adjust stock', onTap: _showAdjustStock)),
-            const SizedBox(width: 8),
+            if (canWrite && canDelete) const SizedBox(width: 8),
+            if (canDelete)
             BlTap(
               label: 'Delete product',
               onTap: _isDeleting ? null : _confirmDelete,
