@@ -33,9 +33,9 @@ BEGIN
   END IF;
 
   -- A line saved before 20270163 (prices_include_gst NULL), cash.
-  INSERT INTO public.purchases (id, tenant_id, total_amount, date, payment_type, quantity, taxable_amount, tax_rate,
-                                cgst_amount, sgst_amount, igst_amount, itc_eligible)
-  VALUES ('glb-old', r, 945, '2026-11-01', 'CASH', 20, 900, 5, 22.5, 22.5, 0, true);
+  INSERT INTO public.purchases (id, tenant_id, total_amount, date, payment_type, paid_amount, quantity, taxable_amount,
+                                tax_rate, cgst_amount, sgst_amount, igst_amount, itc_eligible)
+  VALUES ('glb-old', r, 945, '2026-11-01', 'CASH', 945, 20, 900, 5, 22.5, 22.5, 0, true);
   IF public.t_gl('glb-old', '1200') <> 945 OR public.t_gl('glb-old', '1000') <> -945 THEN
     RAISE EXCEPTION 'before: old line should be Dr 1200 945 / Cr 1000 945';
   END IF;

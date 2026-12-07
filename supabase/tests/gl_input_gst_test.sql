@@ -1,4 +1,5 @@
--- Purchase journals after 20270165. Ends with RAISE 'ALL OK', which rolls
+-- Purchase journals after 20270165. Rows go in directly with paid_amount
+-- set as process_purchase sets it (production's column is NOT NULL DEFAULT 0). Ends with RAISE 'ALL OK', which rolls
 -- the test back. Run by purchase_gst_local.sh after gl_input_gst_before.sql.
 
 DO $test$
@@ -105,9 +106,9 @@ BEGIN
 
   -- 9. A shop whose chart lacks 1250 gets it on first use.
   DELETE FROM public.gl_accounts WHERE tenant_id = n AND code = '1250';
-  INSERT INTO public.purchases (id, tenant_id, total_amount, date, payment_type, quantity, taxable_amount, tax_rate,
-                                cgst_amount, sgst_amount, igst_amount, itc_eligible, prices_include_gst)
-  VALUES ('gl-prov', n, 112, '2026-12-02', 'CASH', 1, 100, 12, 6, 6, 0, true, false);
+  INSERT INTO public.purchases (id, tenant_id, total_amount, date, payment_type, paid_amount, quantity, taxable_amount,
+                                tax_rate, cgst_amount, sgst_amount, igst_amount, itc_eligible, prices_include_gst)
+  VALUES ('gl-prov', n, 112, '2026-12-02', 'CASH', 112, 1, 100, 12, 6, 6, 0, true, false);
   IF public.gl_account_id(n, '1250') IS NULL OR public.t_gl('gl-prov', '1250') <> 12 OR public.t_gl('gl-prov', '1200') <> 100 THEN
     RAISE EXCEPTION '9: 1250 not provisioned on first use';
   END IF;

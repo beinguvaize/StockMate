@@ -50,7 +50,8 @@
 --   edit_purchase_bill same signature; passes each line's round_off and
 --                      prices_include_gst keys through, and refuses a bill
 --                      whose round-offs add to more than 1.00 either way.
---   purchases          +prices_include_gst boolean, +round_off numeric(6,2)
+--   purchases          +prices_include_gst boolean, round_off numeric(6,2)
+--                      (production already has round_off, DEFAULT 0, all 0: taken over)
 --                      (CHECK abs <= 1.00).
 --
 -- Not changed: the cash book (post_purchase_to_ledger) and the GL
@@ -79,7 +80,9 @@
 -- with their old signatures after DROPping the new ones, then
 --   DROP FUNCTION public.purchase_line_stock_amount(uuid,numeric,numeric,boolean,numeric);
 --   DROP FUNCTION public.shop_gst_registration(uuid);
---   ALTER TABLE public.purchases DROP COLUMN round_off, DROP COLUMN prices_include_gst;
+--   ALTER TABLE public.purchases DROP CONSTRAINT purchases_round_off_limit, DROP COLUMN prices_include_gst;
+--   (round_off was already on production and dev before this, DEFAULT 0: keep it;
+--    set back any non-zero values first: UPDATE public.purchases SET round_off = 0 WHERE round_off <> 0;)
 
 CREATE OR REPLACE FUNCTION pg_temp.pgst_swap(p_src text, p_from text, p_to text, p_what text)
 RETURNS text LANGUAGE plpgsql AS $f$
@@ -116,8 +119,25 @@ BEGIN
     END IF;
   END LOOP;
   IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'purchases'
-               AND column_name IN ('prices_include_gst', 'round_off')) THEN
-    RAISE EXCEPTION 'purchases.prices_include_gst or purchases.round_off already exists: this migration has run, or something else added it';
+               AND column_name = 'prices_include_gst') THEN
+    RAISE EXCEPTION 'purchases.prices_include_gst already exists: this migration has run, or something else added it';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'purchases_round_off_limit'
+               AND conrelid = 'public.purchases'::regclass) THEN
+    RAISE EXCEPTION 'purchases_round_off_limit already exists: this migration has run';
+  END IF;
+  -- Production (and dev) already carry an unused purchases.round_off
+  -- numeric(6,2) DEFAULT 0, every value 0. Take it over only if it is exactly
+  -- that type and holds nothing but 0 / NULL; anything else is someone's data.
+  IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.purchases'::regclass
+               AND attname = 'round_off' AND NOT attisdropped) THEN
+    IF (SELECT format_type(atttypid, atttypmod) FROM pg_attribute
+         WHERE attrelid = 'public.purchases'::regclass AND attname = 'round_off' AND NOT attisdropped) <> 'numeric(6,2)' THEN
+      RAISE EXCEPTION 'purchases.round_off exists but is not numeric(6,2)';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.purchases WHERE COALESCE(round_off, 0) <> 0) THEN
+      RAISE EXCEPTION 'purchases.round_off exists and holds values other than 0: not taking it over';
+    END IF;
   END IF;
   IF to_regprocedure('public.purchase_line_stock_amount(uuid,numeric,numeric,boolean,numeric)') IS NOT NULL
      OR to_regprocedure('public.shop_gst_registration(uuid)') IS NOT NULL THEN
@@ -127,10 +147,13 @@ END
 $guard$;
 
 -- ── the two columns ─────────────────────────────────────────────────────────
+-- round_off may already be there (see the guard): IF NOT EXISTS, then the
+-- limit as its own constraint either way.
 ALTER TABLE public.purchases
   ADD COLUMN prices_include_gst boolean,
-  ADD COLUMN round_off numeric(6,2)
-    CONSTRAINT purchases_round_off_limit CHECK (round_off IS NULL OR abs(round_off) <= 1.00);
+  ADD COLUMN IF NOT EXISTS round_off numeric(6,2);
+ALTER TABLE public.purchases
+  ADD CONSTRAINT purchases_round_off_limit CHECK (round_off IS NULL OR abs(round_off) <= 1.00);
 
 COMMENT ON COLUMN public.purchases.prices_include_gst IS
   'The bill''s "Prices on the bill are": true With GST, false Before GST, NULL saved by an app that did not ask (or a shop with no GST fields). total_amount is the with-GST line total either way (20270163).';
