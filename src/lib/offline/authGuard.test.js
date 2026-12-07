@@ -60,3 +60,105 @@ describe('isGraceValid', () => {
     expect(isGraceValid({}, T0)).toBe(false);
   });
 });
+
+// ── Offline subscription gaps (clock, trial, login count) ────────────────
+import { offlineDaysLeft, clockMovedBack, CLOCK_SLACK_MS } from './authGuard.js';
+
+const H = 3600000;
+
+describe('clock moved back', () => {
+  it('gives no extra days: the allowance runs on the latest time seen', () => {
+    const seen = T0 + 20 * DAY;
+    const honest = graceInfo(bs('GROWTH'), seen, seen);
+    const rolled = graceInfo(bs('GROWTH'), T0 + 2 * DAY, seen); // clock set back 18 days
+    expect(rolled.daysLeft).toBe(honest.daysLeft);
+    expect(rolled.daysLeft).toBe(10);
+    expect(rolled.effectiveNow).toBe(seen);
+  });
+  it('rolled back past expiry stays expired', () => {
+    expect(graceInfo(bs('GROWTH'), T0 + DAY, T0 + 31 * DAY).expired).toBe(true);
+  });
+  it('a bill is refused only beyond the slack', () => {
+    expect(CLOCK_SLACK_MS).toBe(6 * H);
+    const seen = T0 + 5 * DAY;
+    expect(clockMovedBack(seen - 7 * H, seen)).toBe(true);
+    expect(clockMovedBack(seen - 5 * H, seen)).toBe(false);
+    expect(clockMovedBack(seen + H, seen)).toBe(false);
+    expect(clockMovedBack(T0, 0)).toBe(false); // nothing seen yet: never refuse
+  });
+});
+
+describe('clock frozen', () => {
+  it('a clock held still between launches still runs the allowance down', () => {
+    // The hourly tick and every write raised maxSeen to day 25; the clock now reads day 5 again.
+    const g = graceInfo(bs('GROWTH'), T0 + 5 * DAY, T0 + 25 * DAY);
+    expect(g.daysLeft).toBe(5);
+    expect(g.clockBack).toBe(true); // and the lock screen asks to fix the date
+  });
+});
+
+describe('time-zone change', () => {
+  it('moves nothing: Date.now() is UTC epoch, so a zone change is not a clock change', () => {
+    // A trip from India (UTC+5:30) to Dubai (UTC+4) changes wall time, not epoch.
+    const now = T0 + 3 * DAY;
+    const sameInstant = new Date(now).getTime();
+    expect(clockMovedBack(sameInstant, now)).toBe(false);
+    expect(graceInfo(bs('GROWTH'), sameInstant, now).clockBack).toBe(false);
+  });
+  it('even a whole-day zone hop (+14h to -12h wall time) is the same instant', () => {
+    const now = T0 + 3 * DAY;
+    expect(clockMovedBack(now, now)).toBe(false);
+  });
+  it('a small correction (a few minutes back) is inside the slack', () => {
+    const seen = T0 + 3 * DAY;
+    expect(clockMovedBack(seen - 10 * 60000, seen)).toBe(false);
+    expect(graceInfo(bs('GROWTH'), seen - 10 * 60000, seen).clockBack).toBe(false);
+  });
+});
+
+describe('trial ending inside the window', () => {
+  const V = Date.UTC(2026, 9, 1); // validated online 1 Oct 2026 (after enforcement start)
+  const trial = (trialEndDate) => ({ validatedAt: V, subscription: { plan: 'FREE', status: 'TRIAL', trialEndDate } });
+
+  it('caps the window where the trial lapses online (end + 7 days)', () => {
+    const g = graceInfo(trial('2026-10-11T00:00:00Z'), V);
+    expect(g.trialCapped).toBe(true);
+    expect(g.expiresAt).toBe(Date.UTC(2026, 9, 18)); // 11 Oct + 7
+    expect(g.graceDays).toBe(17);
+  });
+  it('never less than FREE 7 days from the online check', () => {
+    const g = graceInfo(trial('2026-09-20T00:00:00Z'), V); // lapsed 27 Sep, before validation
+    expect(g.expiresAt).toBe(V + 7 * DAY);
+    expect(g.graceDays).toBe(7);
+  });
+  it('a trial ending after the window keeps 30 days', () => {
+    const g = graceInfo(trial('2026-12-31T00:00:00Z'), V);
+    expect(g.trialCapped).toBe(false);
+    expect(g.graceDays).toBe(30);
+  });
+  it('a snapshot without a trial end date keeps 30 days (as before)', () => {
+    expect(graceInfo(trial(null), V).graceDays).toBe(30);
+  });
+  it('expires at the cap, not at 30 days', () => {
+    expect(graceInfo(trial('2026-10-11T00:00:00Z'), Date.UTC(2026, 9, 18)).expired).toBe(true);
+    expect(graceInfo(trial('2026-10-11T00:00:00Z'), Date.UTC(2026, 9, 18) - 1).expired).toBe(false);
+  });
+});
+
+describe('offlineDaysLeft (sign-in screen count)', () => {
+  it('uses the same count: 30 paid, 30 trial, 7 free', () => {
+    expect(offlineDaysLeft(bs('GROWTH'), T0)).toBe(30);
+    expect(offlineDaysLeft(bs('FREE', 'TRIAL'), T0)).toBe(30);
+    expect(offlineDaysLeft(bs('FREE'), T0)).toBe(7);
+    expect(offlineDaysLeft(bs('FREE'), T0 + 3 * DAY)).toBe(4);
+  });
+  it('follows the trial cap and the latest time seen', () => {
+    const V = Date.UTC(2026, 9, 1);
+    const b = { validatedAt: V, subscription: { plan: 'FREE', status: 'TRIAL', trialEndDate: '2026-10-11T00:00:00Z' } };
+    expect(offlineDaysLeft(b, V)).toBe(17);
+    expect(offlineDaysLeft(bs('GROWTH'), T0 + DAY, T0 + 20 * DAY)).toBe(10);
+  });
+  it('is 0 with no snapshot', () => {
+    expect(offlineDaysLeft(null, T0)).toBe(0);
+  });
+});

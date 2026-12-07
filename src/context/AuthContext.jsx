@@ -3,6 +3,7 @@ import { clearReadStore } from '../lib/readStore';
 import { dropShell } from '../lib/shellCache';
 import { supabase } from '../lib/supabase';
 import { realtimeEnabled } from '../lib/realtime';
+import { BLOCKED_STATUSES, blockedStatus, blockedMessage, actOnBlockedStatus, leaveSignOutReason } from '../lib/offline/statusBlock.js';
 
 // Reject a pending request after `ms` so a hung network call can never
 // freeze the app on the loading screen.
@@ -85,6 +86,9 @@ export const AuthProvider = ({ children }) => {
   // Desktop offline past its grace window: keep the user + cache, show a lock screen.
   const [offlineLock, setOfflineLock] = useState(null);
   const tenantIdRef = React.useRef(null);
+  // Desktop: the shop was stopped (suspended / cancelled / expired) while
+  // signed in. Acted on by the effect below once no bill is open.
+  const [statusBlock, setStatusBlock] = useState(null);
   // Shown once by ShopSwitchNotice (App.jsx) through the notification stack.
   const [shopNotice, setShopNotice] = useState(null);
   const applyShopSignIn = async (profile) => {
@@ -102,15 +106,22 @@ export const AuthProvider = ({ children }) => {
       const { isElectron, saveBootstrap } = await import('../lib/offline/authGuard.js');
       if (!isElectron()) return;
       const { data: tenantRow, error } = await supabase
-        .from('tenants').select('plan, status').eq('id', tenantId).maybeSingle();
+        .from('tenants').select('plan, status, trial_end_date').eq('id', tenantId).maybeSingle();
       if (error || !tenantRow) {
         console.warn('[auth] offline bootstrap not refreshed, tenant row unreadable:', error?.message || 'no row');
         return;
       }
       await saveBootstrap({
         userId: user.id, email: user.email, tenantId,
-        subscription: { plan: tenantRow.plan || 'FREE', status: tenantRow.status || 'ACTIVE' },
+        subscription: {
+          plan: tenantRow.plan || 'FREE',
+          status: tenantRow.status || 'ACTIVE',
+          // Caps the offline window at the trial's lapse (authGuard graceInfo).
+          trialEndDate: tenantRow.trial_end_date || null,
+        },
       });
+      // Same outcome as a refused sign-in, applied once no bill is open.
+      setStatusBlock(blockedStatus(tenantRow.status));
     } catch (err) {
       console.warn('[auth] offline bootstrap refresh failed:', err);
     }
@@ -439,11 +450,11 @@ export const AuthProvider = ({ children }) => {
             .eq('id', tenantId)
             .maybeSingle();
           const status = String(tenant?.status || 'ACTIVE').toUpperCase();
-          if (['SUSPENDED', 'CANCELLED', 'EXPIRED'].includes(status)) {
+          if (BLOCKED_STATUSES.includes(status)) {
             await supabase.auth.signOut();
             return {
               success: false,
-              error: `Account ${status.toLowerCase()}. Contact support to reactivate.`,
+              error: blockedMessage(status),
             };
           }
         }
@@ -501,6 +512,41 @@ export const AuthProvider = ({ children }) => {
     } catch (_) {/* ignore */}
     return { signedOut: true };
   };
+
+  // Desktop: the shop was stopped while signed in. Wait until no bill is
+  // open, send what is waiting, then sign out with the sign-in screen's
+  // words (lib/offline/statusBlock.js). Platform admins are never signed out.
+  useEffect(() => {
+    if (!statusBlock || !currentUser) return undefined;
+    if ((currentUser.roles || []).includes('GLOBAL_ADMIN')) return undefined;
+    let busy = false;
+    let done = false;
+    const attempt = async () => {
+      if (busy || done) return;
+      busy = true;
+      try {
+        const outcome = await actOnBlockedStatus(statusBlock, {
+          path: () => String(window.location.hash || '').replace(/^#/, '') || window.location.pathname,
+          modalOpen: () => !!document.querySelector('[aria-modal="true"], [role="dialog"]'),
+          sendWaiting: async () => {
+            const { pushOutbox } = await import('../lib/offline/syncEngine.js');
+            await withTimeout(pushOutbox(), 20000, 'send waiting changes');
+          },
+          leaveReason: (msg) => leaveSignOutReason(msg),
+          signOut: async () => { await logout({ force: true }); },
+        });
+        if (outcome === 'signed-out') { done = true; setStatusBlock(null); }
+      } catch (err) {
+        console.error('[auth] signing out a stopped shop failed:', err);
+      } finally {
+        busy = false;
+      }
+    };
+    attempt();
+    const timer = setInterval(attempt, 20000);
+    return () => { done = true; clearInterval(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statusBlock, currentUser]);
 
   const hasPermission = (moduleKey, action = 'view') => {
     if (!currentUser) return false;

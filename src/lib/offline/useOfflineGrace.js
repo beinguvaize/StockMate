@@ -4,7 +4,7 @@
  */
 import { useEffect, useState } from 'react';
 import { useOffline } from '../../context/OfflineContext.jsx';
-import { isElectron, loadBootstrap, graceInfo } from './authGuard.js';
+import { isElectron, loadBootstrap, graceInfo, touchMaxSeen } from './authGuard.js';
 
 /** Days left at which offline becomes a deadline worth warning about. */
 export const GRACE_WARN_DAYS = 7;
@@ -26,8 +26,12 @@ export function useOfflineGrace() {
         const b = await loadBootstrap();
         if (!alive || !b?.validatedAt) return;
         const now = Date.now();
+        // Hourly: record the latest time seen, and judge the window (and a
+        // clock moved back) against it, as the launch check does.
+        const maxSeen = await touchMaxSeen(now);
+        if (!alive) return;
         setInfo({
-          ...graceInfo(b, now),
+          ...graceInfo(b, now, maxSeen),
           daysOffline: Math.max(0, Math.floor((now - b.validatedAt) / 86400000)),
         });
       } catch (err) {

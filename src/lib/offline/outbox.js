@@ -72,7 +72,7 @@ export const opBelongsTo = (op, owner) => !!owner && opOwner(op) === owner;
  * mistaken for an UNCONFIRMED network failure: it is the one case where
  * "Not saved" is the truth.
  *
- * reason: 'disabled' | 'no-db' | 'quota' | 'write-failed' | 'not-read-back'
+ * reason: 'disabled' | 'no-db' | 'quota' | 'write-failed' | 'not-read-back' | 'clock-back'
  */
 export class LocalWriteError extends Error {
   constructor(reason, cause) {
@@ -90,6 +90,7 @@ const LOCAL_WRITE_MESSAGES = {
   quota: 'This computer\'s storage is full.',
   'write-failed': 'This computer could not store it.',
   'not-read-back': 'This computer could not store it (it was not there when checked).',
+  'clock-back': 'This computer\'s date and time are earlier than the last time it was used. Fix the date and time, then save the bill again.',
 };
 
 export const isLocalWriteError = (err) => err?.code === 'LOCAL_WRITE_FAILED';
