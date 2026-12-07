@@ -18,7 +18,8 @@ import { formatShortDateTime } from '../../lib/utils';
 const money = (n) => `₹${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const todayISO = () => new Date().toISOString().slice(0, 10);
 
-const emptyLine = () => ({ name: '', qty: 1, rate: 0, taxRate: 18 });
+// A new manual line starts at 0% GST, picked on the line (owner, Dec 2026: no rate is assumed).
+export const emptyLine = () => ({ name: '', qty: 1, rate: 0, taxRate: 0 });
 const initials = (name = '') => String(name).trim().split(/\s+/).slice(0, 2).map(w => w[0] || '').join('').toUpperCase() || '?';
 const dayLong = (ymd) => {
   const d = formatShortDateTime(String(ymd || '').slice(0, 10));

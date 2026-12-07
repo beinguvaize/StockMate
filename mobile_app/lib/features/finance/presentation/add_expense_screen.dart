@@ -17,6 +17,15 @@ import 'package:mobile_app/main.dart' show syncServiceProvider;
 import 'package:mobile_app/features/dashboard/presentation/providers/telemetry_provider.dart';
 import 'package:mobile_app/core/utils/shop_text_style.dart';
 
+/// The GST rate chip an expense opens on: its saved rate, else 0. No rate is
+/// assumed (owner, Dec 2026; it started at 18%). Same as the web form.
+String expenseInitialGstRate(double? rate) {
+  if (rate == null || rate <= 0) return '0';
+  return rate == rate.roundToDouble()
+      ? rate.toStringAsFixed(0)
+      : rate.toString();
+}
+
 class AddExpenseScreen extends ConsumerStatefulWidget {
   final Expense? expense; // non-null = edit mode
 
@@ -36,7 +45,7 @@ class _AddExpenseScreenState extends ConsumerState<AddExpenseScreen> {
   // Parity with web expense form.
   String _paymentMethod = 'CASH';           // CASH | UPI | BANK | CARD
   bool _gstClaimable = false;
-  String _gstRate = '18';
+  String _gstRate = expenseInitialGstRate(null);
   late final TextEditingController _gstinController;
   // Repeat: NONE | DAILY | MONTHLY. Daily can skip weekdays (ISO 1 = Mon …
   // 7 = Sun); all seven chosen is stored as "every day".
@@ -98,12 +107,7 @@ class _AddExpenseScreenState extends ConsumerState<AddExpenseScreen> {
     _gstinController = TextEditingController(text: gstin);
     if (e != null && ((e.gstAmount ?? 0) > 0 || gstin.isNotEmpty)) {
       _gstClaimable = true;
-      final rate = e.gstRate;
-      if (rate != null && rate > 0) {
-        _gstRate = rate == rate.roundToDouble()
-            ? rate.toStringAsFixed(0)
-            : rate.toString();
-      }
+      _gstRate = expenseInitialGstRate(e.gstRate);
     }
     _moreOpen = _gstClaimable || _excludeFromPl || _storeId != null;
   }
@@ -972,6 +976,7 @@ class _AddExpenseScreenState extends ConsumerState<AddExpenseScreen> {
                                 runSpacing: 8,
                                 children: [
                                   for (final r in {
+                                    '0',
                                     '5',
                                     '12',
                                     '18',
