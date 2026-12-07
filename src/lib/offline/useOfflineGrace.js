@@ -6,6 +6,14 @@ import { useEffect, useState } from 'react';
 import { useOffline } from '../../context/OfflineContext.jsx';
 import { isElectron, loadBootstrap, graceInfo } from './authGuard.js';
 
+/** Days left at which offline becomes a deadline worth warning about. */
+export const GRACE_WARN_DAYS = 7;
+
+/** The grace info when the deadline is near (banner + top bar), else null. */
+export function graceNearlyUp(g) {
+  return g && g.daysLeft <= GRACE_WARN_DAYS ? g : null;
+}
+
 export function useOfflineGrace() {
   const { online, pendingCount } = useOffline();
   const [info, setInfo] = useState(null);

@@ -46,6 +46,17 @@ export const isElectron = () => {
     || !!(typeof window !== 'undefined' && window.electron);
 };
 
+/**
+ * "Is this the desktop app's window", for UI that only the desktop shell
+ * shows (the one top-bar sync control). Electron, or the Tauri shell: Tauri
+ * injects __TAURI_INTERNALS__ before any page script runs (tauri-spike's
+ * lib/desktop/tauri.js asks the same thing). Deliberately NOT a change to
+ * isElectron(), which also decides local-first billing.
+ */
+export const isDesktopShell = () =>
+  isElectron()
+  || !!(typeof window !== 'undefined' && (window.__TAURI_INTERNALS__ || window.isTauri));
+
 /** The per-machine override: 'on' | 'off' | null when unset. */
 export function readOverride() {
   try {

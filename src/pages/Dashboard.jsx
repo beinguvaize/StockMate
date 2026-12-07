@@ -8,6 +8,8 @@ import DashboardBackupNotice from '../components/backup/FreshBackupNotice';
 import { useTenant } from '../context/TenantContext';
 import { supabase, invalidateRequestShare } from '../lib/supabase';
 import { isElectron } from '../lib/offline/hookAdapter';
+import { isDesktopShell } from '../lib/offline/mode';
+import { useOffline } from '../context/OfflineContext';
 import { useInventory } from '../hooks/useInventory';
 import { useSales } from '../hooks/useSales';
 import { usePurchases } from '../hooks/usePurchases';
@@ -413,6 +415,16 @@ const Dashboard = () => {
   // Realtime: auto-refresh dashboard when sales/expenses/payments change
   const refetchAllRef = useRef(refetchAll);
   useEffect(() => { refetchAllRef.current = refetchAll; }, [refetchAll]);
+
+  // Desktop app: no Refresh button here (the top bar's one sync control has
+  // Sync now). When a Sync now finishes, the figures are read again -- what
+  // the button did. Auto-sync does not trigger this.
+  const shell = isDesktopShell();
+  const { onSyncNowDone } = useOffline();
+  useEffect(() => {
+    if (!shell || !onSyncNowDone) return undefined;
+    return onSyncNowDone(() => refetchAllRef.current());
+  }, [shell, onSyncNowDone]);
   useEffect(() => {
     if (!currentTenantId || isElectron()) return;
     let timer;
@@ -748,10 +760,12 @@ const Dashboard = () => {
        </div>
      )}
      <div className="flex-1" />
-     <Button variant="secondary" size="icon-sm" onClick={refetchAll} title="Refresh all figures" aria-label="Refresh all figures"
-       className={isLoading ? 'opacity-50 pointer-events-none' : ''}>
-       <RefreshCw className={isLoading ? 'animate-spin' : ''} />
-     </Button>
+     {!shell && (
+       <Button variant="secondary" size="icon-sm" onClick={refetchAll} title="Refresh all figures" aria-label="Refresh all figures"
+         className={isLoading ? 'opacity-50 pointer-events-none' : ''}>
+         <RefreshCw className={isLoading ? 'animate-spin' : ''} />
+       </Button>
+     )}
    </div>
 
    {/* For the period: four figures, each compared with the period before. */}
