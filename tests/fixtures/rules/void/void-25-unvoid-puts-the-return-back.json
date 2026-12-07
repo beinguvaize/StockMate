@@ -1,0 +1,328 @@
+{
+  "id": "void-25-unvoid-puts-the-return-back",
+  "rule": "void_drops_returns",
+  "rule_md5": null,
+  "rule_source": "supabase/migrations/20270167_void_bill_drops_its_returns.sql",
+  "runs_on": "migrated",
+  "description": "4 returned, voided, then unvoided: the return comes back into the P&L and the GL with the bill. Same figures as void-14 (cost 43 - 35 = 8, returns 80), and the SALE_RETURN journal is posted again.",
+  "verified_against_sql": true,
+  "environment": {
+    "current_tenant_id": "11111111-1111-4111-8111-111111111111",
+    "is_global_admin": false,
+    "now": "2026-12-05T10:00:00+05:30"
+  },
+  "given": {
+    "users": [
+      {
+        "id": "22222222-2222-4222-8222-222222222222",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "roles": [
+          "OWNER"
+        ]
+      }
+    ],
+    "business_profile": [
+      {
+        "id": "BP-1",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "block_negative_stock": false,
+        "tax_mode": "EXCLUSIVE"
+      }
+    ],
+    "inventory_locations": [
+      {
+        "id": "33333333-3333-4333-8333-333333333333",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Main Warehouse",
+        "type": "WAREHOUSE",
+        "created_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "ACC-CASH",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Cash",
+        "type": "CASH",
+        "opening_balance": 0,
+        "is_default": true,
+        "created_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "suppliers": [
+      {
+        "id": "SUP-1",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Supplier One",
+        "balance": 0
+      }
+    ],
+    "clients": [
+      {
+        "id": "C-1",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Client One",
+        "credit_limit": 0,
+        "outstanding_balance": 100
+      }
+    ],
+    "products": [
+      {
+        "id": "P-SALT",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Salt",
+        "costPrice": 10,
+        "stock": 10,
+        "product_type": "STANDARD"
+      }
+    ],
+    "inventory_balances": [
+      {
+        "location_id": "33333333-3333-4333-8333-333333333333",
+        "product_id": "P-SALT",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "quantity": 10
+      }
+    ],
+    "product_batches": [
+      {
+        "id": "44444444-0000-4000-8000-000000000001",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "product_id": "P-SALT",
+        "purchase_id": null,
+        "received_date": "2026-11-01",
+        "unit_cost": 8,
+        "qty_received": 2,
+        "qty_remaining": 0,
+        "expiry_date": null,
+        "created_at": "2026-11-01T09:00:00Z"
+      },
+      {
+        "id": "44444444-0000-4000-8000-000000000002",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "product_id": "P-SALT",
+        "purchase_id": null,
+        "received_date": "2026-11-10",
+        "unit_cost": 9,
+        "qty_received": 10,
+        "qty_remaining": 7,
+        "expiry_date": null,
+        "created_at": "2026-11-10T09:00:00Z"
+      }
+    ],
+    "gl_accounts": [
+      {
+        "id": "55555555-0000-4000-8000-000000001000",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "1000",
+        "name": "Cash",
+        "type": "ASSET",
+        "category": "ASSET",
+        "normal_balance": "DEBIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000001100",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "1100",
+        "name": "Receivables",
+        "type": "ASSET",
+        "category": "ASSET",
+        "normal_balance": "DEBIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000001200",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "1200",
+        "name": "Inventory",
+        "type": "ASSET",
+        "category": "ASSET",
+        "normal_balance": "DEBIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000002000",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "2000",
+        "name": "Payables",
+        "type": "LIABILITY",
+        "category": "LIABILITY",
+        "normal_balance": "CREDIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000002200",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "2200",
+        "name": "GST payable",
+        "type": "LIABILITY",
+        "category": "LIABILITY",
+        "normal_balance": "CREDIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000004000",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "4000",
+        "name": "Sales",
+        "type": "INCOME",
+        "category": "INCOME",
+        "normal_balance": "CREDIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000005000",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "5000",
+        "name": "Cost of goods sold",
+        "type": "EXPENSE",
+        "category": "EXPENSE",
+        "normal_balance": "DEBIT"
+      }
+    ],
+    "sales": [
+      {
+        "id": "S-R",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "shopId": "C-1",
+        "totalAmount": 100,
+        "paidAmount": 0,
+        "paymentStatus": "UNPAID",
+        "paymentMethod": "CREDIT",
+        "date": "2026-11-20",
+        "created_at": "2026-11-20T10:00:00Z",
+        "totalCogs": 43,
+        "location_id": "33333333-3333-4333-8333-333333333333",
+        "items": [
+          {
+            "id": "P-SALT",
+            "name": "Salt",
+            "quantity": 5,
+            "rate": 20
+          }
+        ]
+      }
+    ],
+    "sale_items": [
+      {
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "sale_id": "S-R",
+        "line_no": 1,
+        "product_id": "P-SALT",
+        "product_name": "Salt",
+        "quantity": 5,
+        "rate": 20
+      }
+    ],
+    "sale_batch_consumption": [
+      {
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "sale_id": "S-R",
+        "product_id": "P-SALT",
+        "batch_id": "44444444-0000-4000-8000-000000000001",
+        "qty_taken": 2,
+        "unit_cost": 8,
+        "created_at": "2026-11-20T10:00:00Z"
+      },
+      {
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "sale_id": "S-R",
+        "product_id": "P-SALT",
+        "batch_id": "44444444-0000-4000-8000-000000000002",
+        "qty_taken": 3,
+        "unit_cost": 9,
+        "created_at": "2026-11-20T10:00:01Z"
+      }
+    ]
+  },
+  "when": [
+    {
+      "function": "process_sales_return",
+      "args": {
+        "p_id": "RET-01",
+        "p_tenant_id": "11111111-1111-4111-8111-111111111111",
+        "p_sale_id": "S-R",
+        "p_invoice_id": null,
+        "p_client_id": "C-1",
+        "p_client_name": "Client One",
+        "p_items": [
+          {
+            "id": "P-SALT",
+            "name": "Salt",
+            "quantity": 4,
+            "rate": 20
+          }
+        ],
+        "p_total_amount": 80,
+        "p_reason": "damaged",
+        "p_date": "2026-12-05"
+      }
+    },
+    {
+      "function": "void_sale",
+      "args": {
+        "p_id": "S-R",
+        "p_reason": "wrong bill",
+        "p_user_id": "22222222-2222-4222-8222-222222222222"
+      }
+    },
+    {
+      "function": "unvoid_sale",
+      "args": {
+        "p_id": "S-R",
+        "p_paid_amount": null,
+        "p_user_id": "22222222-2222-4222-8222-222222222222"
+      }
+    },
+    {
+      "function": "get_pl_ranged",
+      "args": {
+        "p_tenant_id": "11111111-1111-4111-8111-111111111111",
+        "p_from": "2026-11-01",
+        "p_to": "2026-12-31"
+      }
+    }
+  ],
+  "then": {
+    "error": null,
+    "returns": [
+      null,
+      null,
+      null,
+      {
+        "revenue_net": 20,
+        "cogs": 8,
+        "returns_total": 80
+      }
+    ],
+    "rows": {
+      "gl_journals": [
+        {
+          "match": {
+            "reference_type": "SALE",
+            "reference_id": "S-R"
+          },
+          "expect": {
+            "reference_type": "SALE"
+          }
+        },
+        {
+          "match": {
+            "reference_type": "SALE_RETURN",
+            "reference_id": "RET-01"
+          },
+          "expect": {
+            "reference_type": "SALE_RETURN"
+          }
+        }
+      ],
+      "gl_lines": [
+        {
+          "match": {
+            "account_id": "55555555-0000-4000-8000-000000005000",
+            "credit": 35
+          },
+          "expect": {
+            "debit": 0
+          }
+        }
+      ]
+    }
+  },
+  "derivation": "unvoid_sale clears voided_at; gl_post_sales sees the bill move back to counted and re-posts RET-01: Dr 4000 80, Cr 1100 80, Dr 1200 35, Cr 5000 35 (4 x 8.75 on the return line)."
+}

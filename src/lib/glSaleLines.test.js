@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   isGlPostedSale, saleGstAmount, returnGstAmount, saleGlEntry, saleReceiptGlEntry,
-  inferredSaleReceiptGlEntry, salesReturnGlEntry,
+  inferredSaleReceiptGlEntry, salesReturnGlEntry, isReturnOnVoidedBill,
 } from './glSaleLines';
 import { clientPaymentGlEntry } from './glPaymentLines';
 
@@ -131,6 +131,25 @@ describe('the sales return journal (gl_post_sales_returns)', () => {
   });
   it('a zero return posts nothing', () => {
     expect(salesReturnGlEntry({ id: 'CRN-4', total_amount: 0 }, items, null)).toBeNull();
+  });
+  // 20270167: a voided bill takes its returns out of the GL with it.
+  it.each([
+    ['voided_at set', { voided_at: '2026-11-12T10:00:00Z', status: null, paymentStatus: 'PAID' }],
+    ['status VOIDED', { voided_at: null, status: 'voided', paymentStatus: null }],
+    ['paymentStatus CANCELLED', { voided_at: null, status: null, paymentStatus: 'CANCELLED' }],
+  ])('a return on a voided bill posts nothing (%s)', (_, sale) => {
+    const r = { id: 'CRN-V', date: '2026-11-10', total_amount: 59, client_id: 'C1', sale_id: 'S1', sale };
+    expect(isReturnOnVoidedBill(r)).toBe(true);
+    expect(salesReturnGlEntry(r, items, 'EXCLUSIVE')).toBeNull();
+  });
+  it('a return on a counted bill, or with no bill, still posts', () => {
+    const counted = { id: 'CRN-C', date: '2026-11-10', total_amount: 59, client_id: 'C1', sale_id: 'S1',
+      sale: { voided_at: null, status: 'COMPLETED', paymentStatus: 'PAID' } };
+    expect(isReturnOnVoidedBill(counted)).toBe(false);
+    expect(salesReturnGlEntry(counted, items, 'EXCLUSIVE').lines.at(-1).credit).toBe(59);
+    const noBill = { id: 'CRN-N', date: '2026-11-10', total_amount: 59, client_id: null, sale_id: null, sale: null };
+    expect(isReturnOnVoidedBill(noBill)).toBe(false);
+    expect(salesReturnGlEntry(noBill, items, 'EXCLUSIVE')).not.toBeNull();
   });
 });
 
