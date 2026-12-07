@@ -525,6 +525,33 @@ export const setoffFromServer = (s) => {
  * set-off and the net tax to pay are get_gstr3b_setoff's (setoffFromServer).
  * The phone reads the same functions.
  */
+// ITC ledger, like the electronic credit ledger, per credit head:
+// Opening + Availed - Reversed - Utilised = Closing. Opening is 0 (no prior
+// period balance is carried yet). "Utilised" is the server's itc_used: the
+// credit that came OUT of this head (IGST credit paying CGST counts under
+// IGST), so with opening 0 the closing equals the server's leftover. Before
+// the server set-off has loaded (or when it failed) Utilised and Closing are
+// null, shown as a dash; nothing is worked out locally in their place.
+export const buildItcLedger = (gstr3b) => {
+  const A = gstr3b?.section4?.[0] || {};
+  const B = gstr3b?.section4?.[1] || {};
+  const setoff = gstr3b?.setoff || {};
+  const heads = [
+    { head: 'Integrated Tax (IGST)', k: 'integratedTax', uk: 'igst' },
+    { head: 'Central Tax (CGST)',    k: 'centralTax',    uk: 'cgst' },
+    { head: 'State/UT Tax (SGST)',   k: 'stateTax',      uk: 'sgst' },
+    { head: 'Cess',                  k: 'cess',          uk: 'cess' },
+  ];
+  return heads.map(({ head, k, uk }) => {
+    const opening = 0;
+    const availed = round2(A[k] || 0);
+    const reversed = round2(B[k] || 0);
+    const utilised = setoff.loaded ? round2(setoff.itcUsed?.[uk] || 0) : null;
+    const closing = utilised === null ? null : round2(opening + availed - reversed - utilised);
+    return { head, key: uk, opening, availed, reversed, utilised, closing };
+  });
+};
+
 export const buildGSTR3B = (outward = null, inward = null, setoffRaw = null) => {
   const out = outwardFromServer(outward);
   const taxableSupplies = out.taxableSupplies;

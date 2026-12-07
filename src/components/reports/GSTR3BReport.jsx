@@ -12,7 +12,7 @@ import {
   Landmark, Wallet, ArrowDownToLine, ArrowUpFromLine, Tag
 } from 'lucide-react';
 import { formatINR, round2 } from '../../utils/financialCalculations';
-import { buildGSTR3B, gstr1FromServer, downloadGSTR3BJSON, downloadGSTR3BExcel, shareGSTWithCA } from '../../utils/gstReporting';
+import { buildGSTR3B, buildItcLedger, gstr1FromServer, downloadGSTR3BJSON, downloadGSTR3BExcel, shareGSTWithCA } from '../../utils/gstReporting';
 import { Download, Share2, AlertTriangle } from 'lucide-react';
 import { filingPeriod } from '../../lib/gstPeriod';
 
@@ -90,30 +90,8 @@ const GSTR3BReport = () => {
     ];
   }, [gstr3b, gstr1]);
 
-  // ITC utilisation ledger — mirrors the electronic credit ledger:
-  // Opening + Availed − Reversed − Utilised = Closing, per head.
-  // Opening starts at 0 (the app does not yet carry a prior-period ITC balance).
-  // "Utilised" is still keyed by the tax paid (setoff.viaItc), as before this
-  // change; the credit actually used per head is setoff.itcUsed (not yet
-  // switched: see the open note on the ITC ledger).
-  const itcLedgerRows = useMemo(() => {
-    const A = gstr3b.section4?.[0] || {}; // ITC available (gross)
-    const B = gstr3b.section4?.[1] || {}; // ITC reversed
-    const heads = [
-      { head: 'Integrated Tax (IGST)', k: 'integratedTax', uk: 'igst' },
-      { head: 'Central Tax (CGST)',    k: 'centralTax',    uk: 'cgst' },
-      { head: 'State/UT Tax (SGST)',   k: 'stateTax',      uk: 'sgst' },
-      { head: 'Cess',                  k: 'cess',          uk: 'cess' },
-    ];
-    return heads.map(({ head, k, uk }) => {
-      const opening = 0;
-      const availed = round2(A[k] || 0);
-      const reversed = round2(B[k] || 0);
-      const utilised = round2(setoff.viaItc?.[uk] || 0);
-      const closing = round2(opening + availed - reversed - utilised);
-      return { head, opening, availed, reversed, utilised, closing };
-    });
-  }, [gstr3b, setoff]);
+  // ITC ledger per credit head; Utilised = server itc_used (see buildItcLedger).
+  const itcLedgerRows = useMemo(() => buildItcLedger(gstr3b), [gstr3b]);
 
   const netShown = (v) => (v === null || v === undefined ? '—' : formatINR(v));
 
@@ -334,8 +312,8 @@ const GSTR3BReport = () => {
       opening:  round2(itcLedgerRows.reduce((a, r) => a + r.opening, 0)),
       availed:  round2(itcLedgerRows.reduce((a, r) => a + r.availed, 0)),
       reversed: round2(itcLedgerRows.reduce((a, r) => a + r.reversed, 0)),
-      utilised: round2(itcLedgerRows.reduce((a, r) => a + r.utilised, 0)),
-      closing:  round2(itcLedgerRows.reduce((a, r) => a + r.closing, 0)),
+      utilised: setoff.loaded ? round2(itcLedgerRows.reduce((a, r) => a + r.utilised, 0)) : null,
+      closing:  setoff.loaded ? round2(itcLedgerRows.reduce((a, r) => a + r.closing, 0)) : null,
     },
     columns: [
       { key: 'head', label: 'Tax Head', width: 240,
@@ -349,7 +327,7 @@ const GSTR3BReport = () => {
       { key: 'utilised', label: 'Utilised', type: 'currency', align: 'right', width: 140,
         render: (val) => val > 0 ? <span className="font-semibold tabular-nums">({formatINR(val)})</span> : '—' },
       { key: 'closing',  label: 'Closing Balance', type: 'currency', align: 'right', width: 160,
-        render: (val) => <span className="font-semibold tabular-nums text-ink">{formatINR(val)}</span> },
+        render: (val) => (val === null || val === undefined ? '—' : <span className="font-semibold tabular-nums text-ink">{formatINR(val)}</span>) },
     ],
     kpis,
   };
