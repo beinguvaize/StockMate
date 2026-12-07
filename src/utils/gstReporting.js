@@ -489,31 +489,59 @@ export const inwardFromServer = (i) => {
 };
 
 /**
- * GSTR-3B is a summary return. The outward side is get_gstr3b_outward's
- * (outwardFromServer); ITC is get_gstr3b_inward's (inwardFromServer). The
- * phone reads the same two functions.
+ * The credit set-off is get_gstr3b_setoff's (gst_setoff on the server:
+ * Sec 49(5) with Rule 88A), never worked out here. Per head, as the server
+ * named it:
+ *   liability    3.1(a) tax (a reversal above the credit added, a head below
+ *                zero taken as nothing)
+ *   viaItc       tax paid through credit, by the tax it paid (6.1)
+ *   itcUsed      credit used, by the credit it came out of
+ *   cash         tax to pay in cash
+ *   itcClosing   credit carried forward
+ * `s` is the function's JSON, or null while it loads or after it failed: then
+ * every figure is null, so nothing can show a sum of its own.
  */
-export const buildGSTR3B = (outward = null, inward = null) => {
+const HEADS = ['igst', 'cgst', 'sgst', 'cess'];
+const byHead = (o) => Object.fromEntries(HEADS.map((h) => [h, m2(o?.[h])]));
+export const setoffFromServer = (s) => {
+  if (!s || typeof s !== 'object' || !s.cash) {
+    return { loaded: false, liability: null, viaItc: null, itcUsed: null, cash: null, itcClosing: null, cashTotal: null, leftoverTotal: null };
+  }
+  return {
+    loaded: true,
+    liability: byHead(s.liability),
+    viaItc: byHead(s.paid_via_itc),
+    itcUsed: byHead(s.itc_used),
+    cash: byHead(s.cash),
+    itcClosing: byHead(s.leftover),
+    cashTotal: m2(s.cash_total),
+    leftoverTotal: m2(s.leftover_total),
+  };
+};
+
+/**
+ * GSTR-3B is a summary return. The outward side is get_gstr3b_outward's
+ * (outwardFromServer); ITC is get_gstr3b_inward's (inwardFromServer); the
+ * set-off and the net tax to pay are get_gstr3b_setoff's (setoffFromServer).
+ * The phone reads the same functions.
+ */
+export const buildGSTR3B = (outward = null, inward = null, setoffRaw = null) => {
   const out = outwardFromServer(outward);
   const taxableSupplies = out.taxableSupplies;
   const inw = inwardFromServer(inward);
   const { itcByType, ineligibleByType, ineligibleITC, itcGrossByType, reversedByType } = inw;
   const itcNotRecorded = inw.notRecorded;
-
-  // 6.1 — Tax payable
-  const taxPayable = {
-    integratedTax: round2(Math.max(taxableSupplies.igst - itcByType.integratedTax, 0)),
-    centralTax: round2(Math.max(taxableSupplies.cgst - itcByType.centralTax, 0)),
-    stateTax: round2(Math.max(taxableSupplies.sgst - itcByType.stateTax, 0)),
-    cess: round2(Math.max((taxableSupplies.cess || 0) - itcByType.cess, 0)),
-  };
+  const setoff = setoffFromServer(setoffRaw);
 
   // Total tax liability (gross, before ITC)
   const grossTax = round2(taxableSupplies.cgst + taxableSupplies.sgst + taxableSupplies.igst);
   const totalITC = round2(itcByType.centralTax + itcByType.stateTax + itcByType.integratedTax);
-  const netTaxDue = round2(
-    taxPayable.integratedTax + taxPayable.centralTax + taxPayable.stateTax + taxPayable.cess
-  );
+  // The server's; null until it has loaded (the screen shows why, not a sum).
+  const netTaxDue = setoff.loaded ? setoff.cashTotal : null;
+  // 6.1: the tax, the part credit pays, the part paid in cash, per head.
+  const row61 = (row, h) => (setoff.loaded
+    ? { row, taxPayable: setoff.liability[h], paidThroughITC: setoff.viaItc[h], paidInCash: setoff.cash[h] }
+    : { row, taxPayable: null, paidThroughITC: null, paidInCash: null });
 
   return {
     section3_1: out.section3_1,
@@ -538,16 +566,18 @@ export const buildGSTR3B = (outward = null, inward = null) => {
     ],
     // Section 6.1 — Tax payable
     section6_1: [
-      { row: 'Integrated Tax', taxPayable: taxPayable.integratedTax, paidThroughITC: itcByType.integratedTax, paidInCash: Math.max(taxPayable.integratedTax, 0) },
-      { row: 'Central Tax', taxPayable: taxPayable.centralTax, paidThroughITC: itcByType.centralTax, paidInCash: Math.max(taxPayable.centralTax, 0) },
-      { row: 'State/UT Tax', taxPayable: taxPayable.stateTax, paidThroughITC: itcByType.stateTax, paidInCash: Math.max(taxPayable.stateTax, 0) },
-      { row: 'Cess', taxPayable: 0, paidThroughITC: 0, paidInCash: 0 },
+      row61('Integrated Tax', 'igst'),
+      row61('Central Tax', 'cgst'),
+      row61('State/UT Tax', 'sgst'),
+      row61('Cess', 'cess'),
     ],
+    setoff,
     summary: {
       grossTax,
       totalITC,
       ineligibleITC, // input tax on unregistered-supplier purchases — not claimable
       netTaxDue,
+      creditCarriedForward: setoff.loaded ? setoff.leftoverTotal : null,
       totalTurnover: taxableSupplies.taxable,
       invoiceCount: out.invoiceCount,
     },
@@ -720,48 +750,6 @@ export const reconcile2B = (books = {}, twoB = {}) => {
     atRiskItc: round2(rows.filter(r => r.status === 'MISSING IN 2B' || r.status === 'MISMATCH').reduce((a, r) => a + Math.max(0, r.booksItc - r.b2bItc), 0)),
   };
   return { rows, summary };
-};
-
-// ─────────────────────────────────────────────────────────────────────────────
-// GST credit set-off worksheet — applies the statutory utilisation order of
-// Sec 49 / 49A / 49B (post-2019): IGST credit clears IGST then CGST then SGST;
-// CGST credit clears CGST then IGST; SGST/UTGST credit clears SGST then IGST;
-// Cess only against Cess. Returns ITC used + cash payable + closing ITC by head.
-// Inputs are plain {igst,cgst,sgst,cess} liability + available-ITC objects.
-// ─────────────────────────────────────────────────────────────────────────────
-export const computeGstSetOff = (output = {}, itc = {}) => {
-  let li = Number(output.igst) || 0, lc = Number(output.cgst) || 0,
-      ls = Number(output.sgst) || 0, lcs = Number(output.cess) || 0;
-  let ci = Number(itc.igst) || 0, cc = Number(itc.cgst) || 0,
-      cs = Number(itc.sgst) || 0, ccs = Number(itc.cess) || 0;
-
-  const take = (avail, due) => Math.min(avail, due);
-  const u = { igstToIgst: 0, igstToCgst: 0, igstToSgst: 0, cgstToCgst: 0, cgstToIgst: 0, sgstToSgst: 0, sgstToIgst: 0, cessToCess: 0 };
-
-  // 1. IGST credit → IGST, CGST, SGST (in that order)
-  u.igstToIgst = take(ci, li); li -= u.igstToIgst; ci -= u.igstToIgst;
-  u.igstToCgst = take(ci, lc); lc -= u.igstToCgst; ci -= u.igstToCgst;
-  u.igstToSgst = take(ci, ls); ls -= u.igstToSgst; ci -= u.igstToSgst;
-  // 2. CGST credit → CGST, then IGST
-  u.cgstToCgst = take(cc, lc); lc -= u.cgstToCgst; cc -= u.cgstToCgst;
-  u.cgstToIgst = take(cc, li); li -= u.cgstToIgst; cc -= u.cgstToIgst;
-  // 3. SGST/UTGST credit → SGST, then IGST
-  u.sgstToSgst = take(cs, ls); ls -= u.sgstToSgst; cs -= u.sgstToSgst;
-  u.sgstToIgst = take(cs, li); li -= u.sgstToIgst; cs -= u.sgstToIgst;
-  // 4. Cess → Cess only
-  u.cessToCess = take(ccs, lcs); lcs -= u.cessToCess; ccs -= u.cessToCess;
-
-  return {
-    detail: u,
-    itcUsed: {
-      igst: round2(u.igstToIgst + u.cgstToIgst + u.sgstToIgst),
-      cgst: round2(u.cgstToCgst + u.igstToCgst),
-      sgst: round2(u.sgstToSgst + u.igstToSgst),
-      cess: round2(u.cessToCess),
-    },
-    cash: { igst: round2(li), cgst: round2(lc), sgst: round2(ls), cess: round2(lcs) },
-    itcClosing: { igst: round2(ci), cgst: round2(cc), sgst: round2(cs), cess: round2(ccs) },
-  };
 };
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -7,6 +7,8 @@ import { useTenant } from '../../context/TenantContext';
  *   get_gstr3b_outward  GSTR-3B 3.1: what each bill charged, returns netted
  *   get_gstr3b_inward   GSTR-3B 4:   GST each purchase bill saved, returns reversed
  *   get_gstr1_outward   GSTR-1:      one entry per bill, the same rule as 3.1
+ *   get_gstr3b_setoff   GSTR-3B 6.1: credit set-off (Sec 49 / Rule 88A) and
+ *                       the net tax to pay in cash, per head
  * Anything the books cannot tell is counted, never guessed. The client never
  * works GST out itself.
  *
@@ -29,6 +31,10 @@ export const readGstr3bInward = (rpc, tenantId, from, to) =>
 
 export const readGstr1Outward = (rpc, tenantId, from, to) =>
   readGst(rpc, 'get_gstr1_outward', tenantId, from, to, (d) => Array.isArray(d.bills) && !!d.totals, 'GSTR-1 figures came back empty');
+
+export const readGstr3bSetoff = (rpc, tenantId, from, to) =>
+  readGst(rpc, 'get_gstr3b_setoff', tenantId, from, to,
+    (d) => !!d.cash && !!d.liability && d.cash_total !== undefined && d.cash_total !== null, 'GSTR-3B tax to pay came back empty');
 
 /** { data, loading, error, refetch }; data is null until loaded or after a failure. */
 function useGstRead(read, label, from, to) {
@@ -78,4 +84,10 @@ export function useGstr3bInward(from, to) {
 export function useGstr1Outward(from, to) {
   const { data, ...rest } = useGstRead(readGstr1Outward, 'get_gstr1_outward', from, to);
   return { gstr1: data, ...rest };
+}
+
+/** { setoff, loading, error, refetch } */
+export function useGstr3bSetoff(from, to) {
+  const { data, ...rest } = useGstRead(readGstr3bSetoff, 'get_gstr3b_setoff', from, to);
+  return { setoff: data, ...rest };
 }

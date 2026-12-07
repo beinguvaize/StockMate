@@ -2,7 +2,7 @@ import React, { useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Section4Reminders } from './gstr3bReminders';
 import { useTenant } from '../../context/TenantContext';
-import useGstr3bOutward, { useGstr3bInward, useGstr1Outward } from './useGstr3bOutward';
+import useGstr3bOutward, { useGstr3bInward, useGstr1Outward, useGstr3bSetoff } from './useGstr3bOutward';
 import { loadError } from '../../lib/reportsView';
 import PremiumReportView from './PremiumReportView';
 import ReportPeriodBar, { useReportPeriod } from './ReportPeriodBar';
@@ -12,7 +12,7 @@ import {
   Landmark, Wallet, ArrowDownToLine, ArrowUpFromLine, Tag
 } from 'lucide-react';
 import { formatINR, round2 } from '../../utils/financialCalculations';
-import { buildGSTR3B, gstr1FromServer, downloadGSTR3BJSON, downloadGSTR3BExcel, shareGSTWithCA, computeGstSetOff } from '../../utils/gstReporting';
+import { buildGSTR3B, gstr1FromServer, downloadGSTR3BJSON, downloadGSTR3BExcel, shareGSTWithCA } from '../../utils/gstReporting';
 import { Download, Share2, AlertTriangle } from 'lucide-react';
 import { filingPeriod } from '../../lib/gstPeriod';
 
@@ -35,34 +35,31 @@ const GSTR3BReport = () => {
 
   // Every figure is the server's, the same functions the phone reads:
   // outward tax (get_gstr3b_outward), input tax as each purchase bill saved it
-  // (get_gstr3b_inward), and GSTR-1 per bill for the tie-out (get_gstr1_outward).
+  // (get_gstr3b_inward), GSTR-1 per bill for the tie-out (get_gstr1_outward),
+  // and the credit set-off with the net tax to pay (get_gstr3b_setoff): the
+  // tile, 6.1 and the set-off tab all show that one answer.
   const { outward, loading: l1, error: rdErr1, refetch: rdRe1 } = useGstr3bOutward(period.range.from, period.range.to);
   const { inward, loading: l2, error: rdErr2, refetch: rdRe2 } = useGstr3bInward(period.range.from, period.range.to);
   const { gstr1: g1Raw, loading: l3, error: rdErr3, refetch: rdRe3 } = useGstr1Outward(period.range.from, period.range.to);
+  const { setoff: setoffRaw, loading: l4, error: rdErr4, refetch: rdRe4 } = useGstr3bSetoff(period.range.from, period.range.to);
 
-  const loading = l1 || l2 || l3;
+  const loading = l1 || l2 || l3 || l4;
 
-  const gstr3b = useMemo(() => buildGSTR3B(outward, inward), [outward, inward]);
+  const gstr3b = useMemo(() => buildGSTR3B(outward, inward, setoffRaw), [outward, inward, setoffRaw]);
 
-  // Statutory credit set-off (Sec 49/49A/49B) → exact cash payable per head.
-  const setoff = useMemo(() => {
-    const out = gstr3b.section3_1?.[0] || {};
-    const net = gstr3b.section4?.[2] || {};
-    return computeGstSetOff(
-      { igst: out.integratedTax, cgst: out.centralTax, sgst: out.stateTax, cess: out.cess },
-      { igst: net.integratedTax, cgst: net.centralTax, sgst: net.stateTax, cess: net.cess },
-    );
-  }, [gstr3b]);
-
+  // The server's set-off (Sec 49 / Rule 88A). Not loaded: no rows, and the
+  // screen shows the load error instead.
+  const setoff = gstr3b.setoff;
   const setoffRows = useMemo(() => {
-    const out = gstr3b.section3_1?.[0] || {};
+    if (!setoff.loaded) return [];
+    const row = (head, h) => ({ head, liability: setoff.liability[h], viaItc: setoff.viaItc[h], cash: setoff.cash[h], carried: setoff.itcClosing[h] });
     return [
-      { head: 'Integrated Tax (IGST)', liability: out.integratedTax || 0, viaItc: setoff.itcUsed.igst, cash: setoff.cash.igst },
-      { head: 'Central Tax (CGST)',    liability: out.centralTax    || 0, viaItc: setoff.itcUsed.cgst, cash: setoff.cash.cgst },
-      { head: 'State/UT Tax (SGST)',   liability: out.stateTax      || 0, viaItc: setoff.itcUsed.sgst, cash: setoff.cash.sgst },
-      { head: 'Cess',                  liability: out.cess          || 0, viaItc: setoff.itcUsed.cess, cash: setoff.cash.cess },
+      row('Integrated Tax (IGST)', 'igst'),
+      row('Central Tax (CGST)', 'cgst'),
+      row('State/UT Tax (SGST)', 'sgst'),
+      row('Cess', 'cess'),
     ];
-  }, [gstr3b, setoff]);
+  }, [setoff]);
 
   // GSTR-1 ↔ GSTR-3B tie-out — the auditor's cross-check that the outward
   // tax filed in GSTR-1 agrees with GSTR-3B 3.1. GSTR-1 has no credit-note
@@ -96,6 +93,9 @@ const GSTR3BReport = () => {
   // ITC utilisation ledger — mirrors the electronic credit ledger:
   // Opening + Availed − Reversed − Utilised = Closing, per head.
   // Opening starts at 0 (the app does not yet carry a prior-period ITC balance).
+  // "Utilised" is still keyed by the tax paid (setoff.viaItc), as before this
+  // change; the credit actually used per head is setoff.itcUsed (not yet
+  // switched: see the open note on the ITC ledger).
   const itcLedgerRows = useMemo(() => {
     const A = gstr3b.section4?.[0] || {}; // ITC available (gross)
     const B = gstr3b.section4?.[1] || {}; // ITC reversed
@@ -109,11 +109,13 @@ const GSTR3BReport = () => {
       const opening = 0;
       const availed = round2(A[k] || 0);
       const reversed = round2(B[k] || 0);
-      const utilised = round2(setoff.itcUsed[uk] || 0);
+      const utilised = round2(setoff.viaItc?.[uk] || 0);
       const closing = round2(opening + availed - reversed - utilised);
       return { head, opening, availed, reversed, utilised, closing };
     });
   }, [gstr3b, setoff]);
+
+  const netShown = (v) => (v === null || v === undefined ? '—' : formatINR(v));
 
   // KPIs across all tabs
   const kpis = useMemo(() => ([
@@ -133,11 +135,11 @@ const GSTR3BReport = () => {
       chartData: [{ value: gstr3b.summary.totalITC }],
     },
     {
-      id: 'net', label: 'Net Tax Payable (Cash)', value: gstr3b.summary.netTaxDue,
+      id: 'net', label: 'Net Tax Payable (Cash)', value: gstr3b.summary.netTaxDue ?? 0,
       trend: 0,
       trendDir: gstr3b.summary.netTaxDue > 0 ? 'up' : 'down',
       color: gstr3b.summary.netTaxDue > 0 ? 'amber' : 'emerald',
-      chartData: [{ value: gstr3b.summary.netTaxDue }],
+      chartData: [{ value: gstr3b.summary.netTaxDue ?? 0 }],
     },
   ]), [gstr3b]);
 
@@ -239,17 +241,24 @@ const GSTR3BReport = () => {
   };
 
   // --- Section 6.1: Tax payment ---
+  // Tax payable is the 3.1 tax of the head; paid via ITC and in cash are the
+  // server's set-off, so the three columns add up across every row.
   const section6_1Tab = {
     id: 'GSTR3B_6_1',
     label: '6.1 — Tax Payment',
     icon: <Wallet size={18} />,
-    data: gstr3b.section6_1,
+    data: setoff.loaded ? gstr3b.section6_1 : [],
     loading,
-    totals: {
+    totals: setoff.loaded ? {
       taxPayable: round2(gstr3b.section6_1.reduce((a, r) => a + r.taxPayable, 0)),
       paidThroughITC: round2(gstr3b.section6_1.reduce((a, r) => a + r.paidThroughITC, 0)),
-      paidInCash: round2(gstr3b.section6_1.reduce((a, r) => a + r.paidInCash, 0)),
-    },
+      paidInCash: setoff.cashTotal,
+    } : null,
+    after: setoff.loaded && setoff.leftoverTotal > 0 ? (
+      <p className="mt-2.5 text-[12px] leading-snug text-mute">
+        Credit left after the set-off, carried to next month: {formatINR(setoff.leftoverTotal)}.
+      </p>
+    ) : null,
     columns: [
       { key: 'row', label: 'Description', width: 260,
         render: (val) => <span className="font-semibold text-ink uppercase tracking-tight text-[12px]">{val}</span> },
@@ -267,11 +276,12 @@ const GSTR3BReport = () => {
     icon: <Landmark size={18} />,
     data: setoffRows,
     loading,
-    totals: {
+    totals: setoff.loaded ? {
       liability: round2(setoffRows.reduce((a, r) => a + r.liability, 0)),
       viaItc: round2(setoffRows.reduce((a, r) => a + r.viaItc, 0)),
-      cash: round2(setoffRows.reduce((a, r) => a + r.cash, 0)),
-    },
+      cash: setoff.cashTotal,
+      carried: setoff.leftoverTotal,
+    } : null,
     columns: [
       { key: 'head', label: 'Tax Head', width: 320,
         render: (val) => <span className="font-semibold text-ink uppercase tracking-tight text-[12px]">{val}</span> },
@@ -281,6 +291,8 @@ const GSTR3BReport = () => {
         render: (val) => val > 0 ? <span className="font-semibold tabular-nums text-good-text">({formatINR(val)})</span> : '—' },
       { key: 'cash', label: 'Payable in Cash', type: 'currency', align: 'right', width: 180,
         render: (val) => <span className={`font-semibold tabular-nums ${val > 0 ? 'text-amber-text' : 'text-good-text'}`}>{formatINR(val)}</span> },
+      { key: 'carried', label: 'Credit Carried Forward', type: 'currency', align: 'right', width: 190,
+        render: (val) => val > 0 ? <span className="font-semibold tabular-nums text-good-text">{formatINR(val)}</span> : '—' },
     ],
     kpis,
   };
@@ -343,7 +355,7 @@ const GSTR3BReport = () => {
   };
 
   const gstin = businessProfile?.gst_no || businessProfile?.gstin || '';
-  const gstLoadError = loadError(rdErr1, rdErr2, rdErr3);
+  const gstLoadError = loadError(rdErr1, rdErr2, rdErr3, rdErr4);
   // Hidden while a load has failed: an export or a banner of zeros would
   // read as a real return.
   const fp = filingPeriod(period.range);
@@ -397,12 +409,12 @@ const GSTR3BReport = () => {
             {fig('Taxable Turnover', formatINR(gstr3b.summary.totalTurnover), 'text-ink')}
             {fig('Gross Tax', formatINR(gstr3b.summary.grossTax), 'text-bad-text')}
             {fig('ITC Available', formatINR(gstr3b.summary.totalITC), 'text-good-text')}
-            {fig('Net Payable', formatINR(gstr3b.summary.netTaxDue), 'text-amber-text')}
+            {fig('Net Payable', netShown(gstr3b.summary.netTaxDue), 'text-amber-text')}
           </div>
         </div>
       )}
 
-      <PremiumReportView error={gstLoadError} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); }} title="GSTR-3B" tabs={[section3_1Tab, section3_2Tab, section4Tab, itcLedgerTab, setoffTab, section6_1Tab, tieoutTab]} />
+      <PremiumReportView error={gstLoadError} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); rdRe4(); }} title="GSTR-3B" tabs={[section3_1Tab, section3_2Tab, section4Tab, itcLedgerTab, setoffTab, section6_1Tab, tieoutTab]} />
     </div>
   );
 };

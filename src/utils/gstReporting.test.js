@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   gstr1FromServer, buildGSTR3B, buildGSTR1PortalJSON, inwardFromServer,
-  purchaseTax, buildBooksInvoices, reconcile2BInvoices, recordedRate, rateLabel,
+  purchaseTax, buildBooksInvoices, reconcile2BInvoices, recordedRate, rateLabel, setoffFromServer,
 } from './gstReporting';
 
 // A fixed sample, worked by hand. Names and GSTINs are made up.
@@ -177,13 +177,14 @@ describe('GSTR-3B outward side comes from the server', () => {
     expect(g3b.notRecorded.sales).toMatchObject({ bills: 2, value: 150 });
   });
 
-  it('gross tax, ITC and net payable per head', () => {
+  it('gross tax and ITC; net is not worked out here without the server set-off', () => {
     expect(g3b.summary.grossTax).toBe(514.51);
     expect(g3b.summary.totalTurnover).toBe(3210.1);
     expect(g3b.summary.invoiceCount).toBe(13);
     expect(g3b.summary.totalITC).toBe(180);
-    // IGST 420; CGST 47.26 - 90 -> 0; SGST 47.25 - 90 -> 0 (set-off is a separate step)
-    expect(g3b.summary.netTaxDue).toBe(420);
+    expect(g3b.summary.netTaxDue).toBeNull();
+    expect(g3b.setoff.loaded).toBe(false);
+    expect(g3b.section6_1.every((r) => r.taxPayable === null && r.paidInCash === null)).toBe(true);
   });
 
   it('one plain note says what is derived and what is left out', () => {
@@ -307,5 +308,63 @@ describe('2B books from tax saved on the line (20261201)', () => {
     ], sup, '32');
     expect(arr).toHaveLength(1);
     expect(arr[0]).toMatchObject({ gstin: '33BBBBB1111B1Z6', inum: 'X1', taxable: 1000, igst: 180, itc: 180, notRecorded: false });
+  });
+});
+
+// The server's get_gstr3b_setoff answer for the fixture above (Sec 49 / Rule 88A):
+// CGST credit 90 pays CGST 47.26, the spare 42.74 goes to IGST; SGST credit 90
+// pays SGST 47.25, the spare 42.75 goes to IGST. IGST cash 420 - 85.49 = 334.51.
+const serverSetoff = {
+  rule: 'sec49_rule88a',
+  liability: { igst: 420, cgst: 47.26, sgst: 47.25, cess: 0 },
+  credit: { igst: 0, cgst: 90, sgst: 90, cess: 0 },
+  paid_via_itc: { igst: 85.49, cgst: 47.26, sgst: 47.25, cess: 0 },
+  itc_used: { igst: 0, cgst: 90, sgst: 90, cess: 0 },
+  cash: { igst: 334.51, cgst: 0, sgst: 0, cess: 0 },
+  cash_total: 334.51,
+  leftover: { igst: 0, cgst: 0, sgst: 0, cess: 0 },
+  leftover_total: 0,
+};
+
+describe('net tax to pay is the server set-off, read once', () => {
+  it('setoffFromServer maps every head, text figures and missing heads included', () => {
+    const s = setoffFromServer({ ...serverSetoff, cash: { igst: '334.51', cgst: 0, sgst: 0 } });
+    expect(s.loaded).toBe(true);
+    expect(s.cash).toEqual({ igst: 334.51, cgst: 0, sgst: 0, cess: 0 });
+    expect(s.viaItc.igst).toBe(85.49);
+    expect(s.itcUsed).toEqual({ igst: 0, cgst: 90, sgst: 90, cess: 0 });
+  });
+
+  it('no answer, or an answer without cash, is not loaded (no local sum in its place)', () => {
+    for (const bad of [null, undefined, {}, 'x', { liability: {} }]) {
+      const s = setoffFromServer(bad);
+      expect(s.loaded).toBe(false);
+      expect(s.cashTotal).toBeNull();
+    }
+  });
+
+  const g = buildGSTR3B(outward, inward, serverSetoff);
+
+  it('tile figure = server cash_total, not liability minus ITC', () => {
+    expect(g.summary.netTaxDue).toBe(334.51);
+    expect(g.summary.creditCarriedForward).toBe(0);
+  });
+
+  it('6.1 rows: tax payable = 3.1 tax; via ITC + cash adds up per head', () => {
+    const [i, c, s, x] = g.section6_1;
+    expect(i).toMatchObject({ taxPayable: 420, paidThroughITC: 85.49, paidInCash: 334.51 });
+    expect(c).toMatchObject({ taxPayable: 47.26, paidThroughITC: 47.26, paidInCash: 0 });
+    expect(s).toMatchObject({ taxPayable: 47.25, paidThroughITC: 47.25, paidInCash: 0 });
+    expect(x).toMatchObject({ taxPayable: 0, paidThroughITC: 0, paidInCash: 0 });
+    for (const r of g.section6_1) expect(Math.round((r.paidThroughITC + r.paidInCash) * 100)).toBe(Math.round(r.taxPayable * 100));
+  });
+
+  it('leftover credit is carried forward, never cash below zero', () => {
+    const spare = { ...serverSetoff, cash: { igst: 0, cgst: 0, sgst: 0, cess: 0 }, cash_total: 0,
+      leftover: { igst: 0, cgst: 60.49, sgst: 0, cess: 0 }, leftover_total: 60.49 };
+    const g2 = buildGSTR3B(outward, inward, spare);
+    expect(g2.summary.netTaxDue).toBe(0);
+    expect(g2.summary.creditCarriedForward).toBe(60.49);
+    expect(g2.setoff.itcClosing.cgst).toBe(60.49);
   });
 });
