@@ -217,8 +217,9 @@ describe('GSTR-3B outward side comes from the server', () => {
 
 describe('ITC comes from the server, as each purchase bill saved it', () => {
   const g3b = buildGSTR3B(null, inward);
-  it('4(A) and 4(C) are the server\'s ITC; 4(D) its no-credit tax', () => {
-    expect(g3b.section4[0]).toMatchObject({ centralTax: 90, stateTax: 90, integratedTax: 0 });
+  it('4(A) is before returns, 4(B) the returns, 4(C) the server\'s ITC; 4(D) its no-credit tax', () => {
+    expect(g3b.section4[0]).toMatchObject({ centralTax: 99, stateTax: 99, integratedTax: 0 });
+    expect(g3b.section4[1]).toMatchObject({ centralTax: 9, stateTax: 9, integratedTax: 0 });
     expect(g3b.section4[2]).toMatchObject({ centralTax: 90, stateTax: 90, integratedTax: 0 });
     expect(g3b.section4[3]).toMatchObject({ centralTax: 25, stateTax: 25, integratedTax: 0 });
     expect(g3b.summary.totalITC).toBe(180);
@@ -226,13 +227,15 @@ describe('ITC comes from the server, as each purchase bill saved it', () => {
   });
   it('purchases with no GST saved claim nothing and are counted', () => {
     expect(g3b.notRecorded.purchases).toEqual({ bills: 1, value: 590 });
-    expect(g3b.section4.find((r) => r.notRecorded).row).toMatch(/1 purchase, no ITC taken/);
+    expect(g3b.section4).toHaveLength(4);
+    expect(g3b.inwardReminders.notRecorded).toMatchObject({ bills: 1, value: 590 });
   });
   it('one plain note for returns and claims the books cannot back', () => {
     expect(g3b.inwardNote).toBe(
       '1 purchase return in this period take ₹18.00 off the ITC above. '
-      + '1 purchase return (₹100.00) returned bills with no GST saved, so nothing is taken off for them. '
-      + '1 purchase with GST saved but no valid supplier GSTIN: ₹50.00, not claimed.');
+      + '1 purchase return (₹100.00) returned bills with no GST saved, so nothing is taken off for them.');
+    // No GSTIN is a section 4 reminder line now, with its supplier list.
+    expect(g3b.inwardReminders.noGstin).toMatchObject({ bills: 1, tax: 50 });
   });
   it('before the server answers ITC is zero, nothing guessed', () => {
     const i = inwardFromServer(null);

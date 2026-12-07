@@ -456,9 +456,30 @@ export const inwardFromServer = (i) => {
   const retTax = m2((Number(rt.igst) || 0) + (Number(rt.cgst) || 0) + (Number(rt.sgst) || 0));
   if (Number(rt.netted) > 0) parts.push(`${plural(Number(rt.netted), 'purchase return')} in this period take ${formatINR(retTax)} off the ITC above.`);
   if (Number(rt.not_netted) > 0) parts.push(`${plural(Number(rt.not_netted), 'purchase return')} (${formatINR(m2(rt.not_netted_value))}) returned bills with no GST saved, so nothing is taken off for them.`);
-  if (Number(noGstin.bills) > 0) parts.push(`${plural(Number(noGstin.bills), 'purchase')} with GST saved but no valid supplier GSTIN: ${formatINR(m2(noGstin.tax))}, not claimed.`);
-  if (Number(noBill.bills) > 0) parts.push(`${plural(Number(noBill.bills), 'purchase')} claimed with no supplier bill number (${formatINR(m2(noBill.tax))}): GSTR-2B cannot match them.`);
+  // No GSTIN and no bill number are section 4 reminder lines now (board
+  // wpgst-07), each opening the bills or supplier behind it.
+  const keys = (v) => (Array.isArray(v) ? v.map(String) : []);
+  const before = i?.itc_before_returns || null;
+  const itcGrossByType = before
+    ? { integratedTax: m2(before.igst), centralTax: m2(before.cgst), stateTax: m2(before.sgst), cess: m2(itc.cess) }
+    : { ...itcByType };
+  const reversedByType = {
+    integratedTax: m2(itcGrossByType.integratedTax - itcByType.integratedTax),
+    centralTax: m2(itcGrossByType.centralTax - itcByType.centralTax),
+    stateTax: m2(itcGrossByType.stateTax - itcByType.stateTax),
+  };
   return {
+    itcGrossByType,
+    reversedByType,
+    recordedBills: Number(i?.recorded?.bills) || 0,
+    reminders: {
+      notRecorded: { bills: notRecorded.bills, value: notRecorded.value, billKeys: keys(nr.bill_keys) },
+      noGstin: {
+        bills: Number(noGstin.bills) || 0, tax: m2(noGstin.tax),
+        suppliers: Array.isArray(noGstin.suppliers) ? noGstin.suppliers.map((x) => ({ id: x.id, name: x.name, bills: Number(x.bills) || 0, tax: m2(x.tax) })) : [],
+      },
+      noBillNo: { bills: Number(noBill.bills) || 0, tax: m2(noBill.tax), billKeys: keys(noBill.bill_keys) },
+    },
     itcByType,
     ineligibleByType,
     ineligibleITC: m2(ineligibleByType.integratedTax + ineligibleByType.centralTax + ineligibleByType.stateTax),
@@ -476,7 +497,7 @@ export const buildGSTR3B = (outward = null, inward = null) => {
   const out = outwardFromServer(outward);
   const taxableSupplies = out.taxableSupplies;
   const inw = inwardFromServer(inward);
-  const { itcByType, ineligibleByType, ineligibleITC } = inw;
+  const { itcByType, ineligibleByType, ineligibleITC, itcGrossByType, reversedByType } = inw;
   const itcNotRecorded = inw.notRecorded;
 
   // 6.1 — Tax payable
@@ -498,18 +519,18 @@ export const buildGSTR3B = (outward = null, inward = null) => {
     section3_1: out.section3_1,
     section3_2: out.section3_2,
     // Section 4 — ITC
+    // Indices stay A, B, C, D: the ITC ledger, set-off and exports read
+    // [0] gross, [1] reversed, [2] net. A is before purchase returns, B the
+    // returns, so A - B = C = the server's ITC.
     section4: [
-      { row: '(A) ITC Available (whether in full or part)', integratedTax: itcByType.integratedTax, centralTax: itcByType.centralTax, stateTax: itcByType.stateTax, cess: 0 },
-      { row: '(B) ITC Reversed', integratedTax: 0, centralTax: 0, stateTax: 0, cess: 0 },
-      { row: '(C) Net ITC Available', integratedTax: itcByType.integratedTax, centralTax: itcByType.centralTax, stateTax: itcByType.stateTax, cess: 0 },
-      { row: '(D) Ineligible ITC (no GSTIN, or shop not on regular GST)', integratedTax: round2(ineligibleByType.integratedTax), centralTax: round2(ineligibleByType.centralTax), stateTax: round2(ineligibleByType.stateTax), cess: 0 },
-      // Not a return row: purchases with no saved tax claim no ITC at all.
-      ...(itcNotRecorded.bills > 0 ? [{
-        row: `Rate not recorded: ${itcNotRecorded.bills} purchase${itcNotRecorded.bills === 1 ? '' : 's'}, no ITC taken`,
-        integratedTax: 0, centralTax: 0, stateTax: 0, cess: 0,
-        notRecorded: true, bills: itcNotRecorded.bills, value: itcNotRecorded.value,
-      }] : []),
+      { row: '(A)(5) All other ITC', sub: 'From GST-registered suppliers, as each bill saved it', integratedTax: itcGrossByType.integratedTax, centralTax: itcGrossByType.centralTax, stateTax: itcGrossByType.stateTax, cess: 0 },
+      { row: '(B) ITC reversed', sub: 'Purchase returns in the period', integratedTax: reversedByType.integratedTax, centralTax: reversedByType.centralTax, stateTax: reversedByType.stateTax, cess: 0 },
+      { row: '(C) Net ITC available', integratedTax: itcByType.integratedTax, centralTax: itcByType.centralTax, stateTax: itcByType.stateTax, cess: 0, net: true },
+      { row: '(D) Not claimable', sub: 'Supplier with no GSTIN saved, or the shop not on regular GST', integratedTax: round2(ineligibleByType.integratedTax), centralTax: round2(ineligibleByType.centralTax), stateTax: round2(ineligibleByType.stateTax), cess: 0 },
     ],
+    // Section 4 reminder lines (board wpgst-07), with the bills behind them.
+    inwardReminders: inw.reminders,
+    inwardRecordedBills: inw.recordedBills,
     // Section 5 — exempt/nil
     section5: [
       { row: 'From a supplier under composition scheme, Exempt, Nil rated', interstate: 0, intrastate: 0 },
