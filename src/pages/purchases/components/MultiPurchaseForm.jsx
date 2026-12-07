@@ -14,6 +14,10 @@ import { priceCheck } from '../lib/priceCheck';
 import PriceCheckDialog from './PriceCheckDialog';
 import { useFocusAfterDialog } from '../lib/useFocusAfterDialog';
 import { computePurchaseLineTax, purchaseTaxParams, productRate } from '../../../lib/purchaseLineTax';
+import {
+  gstFieldsShown, defaultPricesIncludeGst, buildPurchaseBill, roundOffError, lineCaption,
+} from '../../../lib/purchaseGstBill';
+import { SupplierGstinLine, PricesBasisToggle, GstRateSelect, GstCheckBlock, NoGstShopBanner, NewBadge } from './PurchaseGstParts';
 
 const inr = (n) => `₹${Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 // A product's GST rate as the text the rate field holds; blank when it has none.
@@ -219,7 +223,14 @@ const emptyLine = () => ({
 
 // taxEnabled: the database stores purchase tax (usePurchases.taxColumns).
 // When false the form is exactly what it was: no rate field, nothing sent.
-const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [], onSave, loading, onCreateProduct, initialProductId = null, onBack, taxEnabled = false, business = null }) => {
+// billGst: the server keeps bill totals with GST (usePurchases.billGst,
+// 20270163). Only then is the bill sent as what is owed, with the price
+// choice and the round off; otherwise the old call goes out unchanged.
+const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [], onSave, loading, onCreateProduct, initialProductId = null, onBack, taxEnabled = false, billGst = false, business = null, onSaveSupplierGstin = null }) => {
+  const gstOn = taxEnabled && gstFieldsShown(business);
+  const serverReady = billGst === true;
+  const [pricesIncludeGst, setPricesIncludeGst] = useState(() => defaultPricesIncludeGst(business));
+  const [roundOff, setRoundOff] = useState('');
   const [header, setHeader] = useState({
     supplier_id:  '',
     location_id:  '',   // target warehouse
@@ -260,6 +271,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
     { key: 'product',  label: 'Product' },
     { key: 'qty',      label: 'Quantity' },
     { key: 'price',    label: 'Price each' },
+    { key: 'gst',      label: 'GST %' },
     { key: 'total',    label: 'Line total' },
     { key: 'expiry',   label: 'Expiry', optional: true },
     { key: 'remove',   label: '' },
@@ -327,31 +339,32 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
     prevLineCount.current = lines.length;
   }, [lines.length]);
 
-  // Grand total
-  const grandTotal = useMemo(() =>
-    lines.reduce((s, l) => s + (parseFloat(l.total_amount) || 0), 0), [lines]);
-
-  // GST per line, from the one shared rule. The amount is never changed by
-  // it: the line total is what is saved and what the stock costs.
+  // GST per line and for the bill, from the one shared rule
+  // (purchaseGstBill). The server works the stock cost out again itself.
   const supplierGstin = suppliers.find((x) => x.id === header.supplier_id)?.gstin || '';
+  const basis = serverReady ? pricesIncludeGst : undefined;
   const lineTax = (l) => computePurchaseLineTax({
-    amount: parseFloat(l.total_amount) || 0, rate: l.tax_rate, business: business || {}, supplierGstin,
+    amount: parseFloat(l.total_amount) || 0, rate: gstOn ? l.tax_rate : null, business: business || {}, supplierGstin, inclusive: basis,
   });
-  const taxSummary = useMemo(() => {
-    if (!taxEnabled) return null;
-    let tax = 0, itc = 0, onTop = 0, rated = 0, unrated = 0, interstate = false;
-    lines.forEach((l) => {
-      if (!l.linked_product_id || !(parseFloat(l.total_amount) > 0)) return;
-      const t = lineTax(l);
-      if (!t.recorded) { unrated += 1; return; }
-      rated += 1; tax += t.tax; onTop += t.taxOnTop;
-      if (t.itcEligible) itc += t.tax;
-      if (t.interstate) interstate = true;
-    });
-    return { tax, itc, onTop, rated, unrated, interstate };
-    // lineTax reads header.supplier_id and business through supplierGstin
+  const billFor = (ls) => buildPurchaseBill({
+    lines: ls.map((l) => ({ amount: parseFloat(l.total_amount) || 0, rate: gstOn ? l.tax_rate : null })),
+    business: business || {}, supplierGstin, pricesIncludeGst, roundOff: gstOn ? roundOff : 0,
+    serverReady, taxColumns: taxEnabled,
+  });
+  const shownLines = lines.filter((l) => l.linked_product_id && parseFloat(l.total_amount) > 0);
+  const bill = useMemo(() => billFor(shownLines),
+    // billFor reads these through closure
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [taxEnabled, lines, supplierGstin, business]);
+    [lines, supplierGstin, business, pricesIncludeGst, roundOff, gstOn, serverReady, taxEnabled]);
+  const grandTotal = bill.billTotal;
+  const roundOffMsg = gstOn && serverReady ? roundOffError(roundOff) : null;
+  // What one unit will cost in stock: before GST for a regular shop (the
+  // server's rule, mirrored for the cost-change preview), else as typed.
+  const costLine = (l) => {
+    if (!gstOn || !serverReady) return l;
+    const t = lineTax(l);
+    return t.recorded ? { ...l, total_amount: String(t.taxable) } : l;
+  };
 
   // ── Quick-create product ─────────────────────────────────────────────────────
   const handleQuickCreate = async (productData) => {
@@ -385,7 +398,8 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
     e.preventDefault();
     const valid = validLines();
     if (!valid.length) return;
-    const flagged = priceCheck(valid.map(l => ({ ...l, key: l._key })), purchases, products);
+    if (roundOffMsg) return;
+    const flagged = priceCheck(valid.map(l => ({ ...costLine(l), key: l._key })), purchases, products);
     if (flagged.length) { setPriceFlags(flagged); return; }
     proceed(valid);
   };
@@ -402,7 +416,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
   };
 
   const proceed = (valid) => {
-    const changes = priceChanges(valid, products);
+    const changes = priceChanges(valid.map(costLine), products);
     if (changes.length) { setReview(changes); return; }
     save(valid, []);
   };
@@ -418,15 +432,19 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
   const save = async (valid, priceUpdates) => {
     saveState.start();
     let res;
+    const built = billFor(valid);
     try { res = await onSave({
       priceUpdates,
       header,
-      items: valid.map(l => {
-        const total = parseFloat(l.total_amount);
+      items: valid.map((l, i) => {
+        const b = built.lines[i];
+        // What the supplier is owed for this line: with GST once the server
+        // has 20270163 (plus the round off on the one line carrying it), the
+        // typed amount otherwise.
+        const total = b.params.p_total_amount;
         let qty = parseFloat(l.quantity);
         // Bought by the alternate unit (e.g. packet): convert to the base unit
-        // for storage. total_amount is the money truth, so derive unit_price
-        // from the base qty to keep qty × price === total.
+        // for storage.
         const prod = products.find(p => p.id === l.linked_product_id);
         const conv = Number(prod?.conversion_factor);
         if (l.buyUnit === 'ALT' && prod?.secondary_unit && conv > 0) {
@@ -435,13 +453,18 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
         return {
           linked_product_id: l.linked_product_id,
           quantity:          qty,
-          unit_price:        qty > 0 ? total / qty : (parseFloat(l.unit_price) || 0),
+          // Informational: the server derives the stock cost itself.
+          unit_price:        qty > 0 ? b.stockAmount / qty : (parseFloat(l.unit_price) || 0),
           total_amount:      total,
           expiry_date:       l.expiry_date || null,
           // Empty when tax is off or the line has no rate: saved as before.
-          taxParams:         taxEnabled ? purchaseTaxParams(computePurchaseLineTax({
-            amount: total, rate: l.tax_rate, business: business || {}, supplierGstin,
-          })) : undefined,
+          taxParams:         gstOn ? purchaseTaxParams(b.tax) : undefined,
+          // p_prices_include_gst / p_round_off; usePurchases drops them
+          // unless the server has 20270163.
+          billGst:           serverReady ? {
+            p_prices_include_gst: b.params.p_prices_include_gst,
+            p_round_off: b.params.p_round_off,
+          } : undefined,
         };
       }),
     }); } catch (e) { saveState.fail(); throw e; }
@@ -472,7 +495,10 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
     <span className={`mr-2 inline-grid shrink-0 place-items-center rounded-full bg-ink font-tight font-semibold text-white ${small ? 'h-5 w-5 text-[11px]' : 'h-[22px] w-[22px] text-[12px]'}`}>{n}</span>
   );
   const sub = 'mt-1 block pl-0.5 text-[11.5px] leading-[1.35] text-mute';
-  const GRID = 'grid grid-cols-[118px_minmax(0,1fr)_74px_106px_94px_22px] gap-1.5';
+  const GRID = gstOn
+    ? 'grid grid-cols-[118px_minmax(0,1fr)_74px_96px_84px_104px_22px] gap-1.5'
+    : 'grid grid-cols-[118px_minmax(0,1fr)_74px_106px_94px_22px] gap-1.5';
+  const supplierRow = suppliers.find((x) => x.id === header.supplier_id) || null;
 
   return (
     <>
@@ -486,6 +512,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
         <h3 className="font-tight text-[20px] font-semibold tracking-[-0.02em]">New Purchase</h3>
         <span className="text-[12px] text-mute">One supplier, many products, saved together</span>
       </div>
+      {!gstFieldsShown(business) && <NoGstShopBanner business={business} />}
 
       <form onSubmit={handleSubmit} className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_284px]">
         <div className="min-w-0">
@@ -500,16 +527,19 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
                   <option value="">Select supplier...</option>
                   {suppliers.map(s0 => <option key={s0.id} value={s0.id}>{s0.name}</option>)}
                 </select>
+                {gstOn && supplierRow && (
+                  <SupplierGstinLine supplier={supplierRow} business={business} onSave={onSaveSupplierGstin} />
+                )}
               </div>
               <div>
                 <label htmlFor="pf-billno" className={lbl}>Supplier bill no.</label>
                 <input id="pf-billno" type="text" className={field}
                   placeholder="Supplier's invoice no." value={header.bill_no}
                   onChange={e => setHeader(h => ({ ...h, bill_no: e.target.value }))} />
-                <span className={hint}>For GSTR-2B matching</span>
+                <span className={hint}>As printed. Used to match GSTR-2B</span>
               </div>
               <div>
-                <label htmlFor="pf-date" className={lbl}>Date <span aria-hidden="true">*</span></label>
+                <label htmlFor="pf-date" className={lbl}>Bill date <span aria-hidden="true">*</span></label>
                 <input id="pf-date" required type="date" className={field}
                   value={header.date} onChange={e => setHeader(h => ({ ...h, date: e.target.value }))} />
               </div>
@@ -522,7 +552,12 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
                   {warehouses.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
                 </select>
               </div>
-              <div className="sm:col-span-2">
+              {gstOn && serverReady && (
+                <div className="sm:col-span-2">
+                  <PricesBasisToggle value={pricesIncludeGst} onChange={setPricesIncludeGst} />
+                </div>
+              )}
+              <div className={gstOn && serverReady ? 'sm:col-span-3' : 'sm:col-span-2'}>
                 <label htmlFor="pf-notes" className={lbl}>Notes</label>
                 <input id="pf-notes" type="text" className={field}
                   placeholder="Remarks" aria-label="Notes" value={header.notes}
@@ -544,8 +579,10 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
             <div className="overflow-x-auto">
               <div className="min-w-[620px]">
                 <div className={`${GRID} mt-1.5 border-b border-line pb-2 pt-3`}>
-                  {LINE_COLUMNS.filter(c => c.key !== 'expiry').map(c => (
-                    <span key={c.key} className={`font-tight text-[12px] font-semibold text-mute ${['qty', 'price', 'total'].includes(c.key) ? 'text-right' : ''}`}>{c.label}</span>
+                  {LINE_COLUMNS.filter(c => c.key !== 'expiry' && (gstOn || c.key !== 'gst')).map(c => (
+                    <span key={c.key} className={`font-tight text-[12px] font-semibold text-mute ${['qty', 'price', 'total'].includes(c.key) ? 'text-right' : ''}`}>
+                      {c.label}{c.key === 'gst' && <NewBadge />}
+                    </span>
                   ))}
                 </div>
 
@@ -553,7 +590,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
                   {lines.map((line, idx) => {
                     const product = products.find(p => p.id === line.linked_product_id);
                     // Per base unit, so a packet price is not compared with a piece cost.
-                    const unitCost = product ? lineUnitCost(line, product) : null;
+                    const unitCost = product ? lineUnitCost(costLine(line), product) : null;
                     const costPct = unitCost !== null && product?.costPrice > 0
                       ? ((unitCost - product.costPrice) / product.costPrice) * 100 : null;
                     const alt = line.buyUnit === 'ALT';
@@ -680,34 +717,29 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
                           )}
                         </div>
 
-                        {/* Line total, and its GST when the shop stores it */}
+                        {/* GST %: from the product, changed to match the paper bill */}
+                        {gstOn && (
+                          <div>
+                            <GstRateSelect value={line.tax_rate}
+                              fromProduct={!line.taxTouched && line.tax_rate !== '' && line.tax_rate === rateText(product)}
+                              onChange={(v) => updateLine(line._key, { tax_rate: v, taxTouched: true })} />
+                          </div>
+                        )}
+
+                        {/* Line total, and its GST */}
                         <div>
                           <input required type="number" min="0" step="0.01" placeholder="0.00" className={`${fieldSm} text-right`}
                             aria-label="Line total" data-line-total={line._key}
                             title="Type this or the price each — the other is worked out for you"
                             value={line.total_amount}
                             onChange={e => updateLine(line._key, { total_amount: e.target.value })} />
-                          {taxEnabled && (() => {
+                          {gstOn && parseFloat(line.total_amount) > 0 && (() => {
                             const t = lineTax(line);
                             return (
-                              <>
-                                <span className={`${sub} !pr-0.5 flex items-center justify-end gap-1 whitespace-nowrap`}>
-                                  <span>GST</span>
-                                  <input type="number" min="0" max="100" step="0.01" placeholder="—"
-                                    aria-label="GST rate, percent"
-                                    title="GST rate on this line. Filled from the product; change it to match the supplier's bill. Leave blank if the bill shows no rate."
-                                    className="h-6 w-[42px] rounded-md bg-well px-1 text-right text-[11.5px] tabular-nums text-ink outline-none focus:shadow-[inset_0_0_0_1.5px_var(--color-ink)]"
-                                    value={line.tax_rate}
-                                    onChange={e => updateLine(line._key, { tax_rate: e.target.value, taxTouched: true })} />
-                                  <span>%</span>
-                                </span>
-                                {t.recorded && parseFloat(line.total_amount) > 0 && (
-                                  <span data-testid="line-gst" className={`${sub} !mt-px !pr-0.5 text-right whitespace-nowrap tabular-nums`}
-                                    title={t.interstate ? `IGST ${inr(t.igst)}` : `CGST ${inr(t.cgst)} + SGST ${inr(t.sgst)}`}>
-                                    {t.inclusive ? 'incl. ' : '+ '}{inr(t.tax)}
-                                  </span>
-                                )}
-                              </>
+                              <span data-testid="line-gst" className={`${sub} !mt-px !pr-0.5 text-right whitespace-nowrap tabular-nums ${t.recorded ? '' : '!text-amber-text'}`}
+                                title={t.recorded ? (t.interstate ? `IGST ${inr(t.igst)}` : `CGST ${inr(t.cgst)} + SGST ${inr(t.sgst)}`) : undefined}>
+                                {lineCaption(t)}
+                              </span>
                             );
                           })()}
                         </div>
@@ -737,13 +769,18 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
 
         {/* ── Total and payment ─────────────────────────────────────────── */}
         <aside className={`${card} m-rise lg:sticky lg:top-3`} style={{ '--i': 2 }}>
-          <Eyebrow>Bill total</Eyebrow>
+          <Eyebrow>{gstOn ? 'Bill total, with GST' : 'Bill total'}</Eyebrow>
           <div className="mb-0.5 mt-1.5 font-tight text-[32px] font-semibold leading-[1.05] tracking-[-0.03em] tabular-nums">
             <RollingNumber text={`₹${grandTotal.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`} />
           </div>
           <span className="text-[12px] text-mute">
             {productCount} product{productCount === 1 ? '' : 's'}{supplierName ? ` from ${supplierName}` : ''}
           </span>
+
+          {gstOn && (
+            <GstCheckBlock bill={bill} supplierHasGstin={!!bill.supplier.valid}
+              roundOff={serverReady ? roundOff : null} onRoundOff={setRoundOff} roundOffMsg={roundOffMsg} />
+          )}
 
           <div className="mb-2 mt-[18px] flex items-center font-tight text-[11px] font-semibold uppercase tracking-[0.07em] text-mute">{stepNo(3, true)}Payment</div>
           <div role="radiogroup" aria-label="Payment type" className="flex flex-col gap-1.5">
@@ -773,34 +810,11 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
             value={header.paid_now}
             onChange={e => setHeader(h => ({ ...h, paid_now: e.target.value }))} />
 
-          <div className="mt-3.5 rounded-xl bg-tile px-3.5 py-3">
-            <div className="flex justify-between py-[3px] text-[13px] text-body">
-              <span>Grand total</span><span className="font-tight font-medium tabular-nums text-ink-2">{inr(grandTotal)}</span>
-            </div>
-            {taxSummary && taxSummary.rated > 0 && (
-              <div data-testid="bill-gst">
-                <div className="flex justify-between py-[3px] text-[13px] text-body">
-                  <span>{taxSummary.onTop > 0 ? 'GST on top' : 'GST included'}{taxSummary.interstate ? ' (IGST)' : ''}</span>
-                  <span className="font-tight font-medium tabular-nums text-ink-2">{inr(taxSummary.tax)}</span>
-                </div>
-                <div className="flex justify-between py-[3px] text-[13px] text-body">
-                  <span>Input tax credit</span>
-                  <span className="font-tight font-medium tabular-nums text-good-text">{inr(taxSummary.itc)}</span>
-                </div>
-                {taxSummary.itc < taxSummary.tax - 0.005 && (
-                  <p className="pt-0.5 text-[11.5px] leading-snug text-mute">
-                    {!supplierGstin ? 'No ITC: this supplier has no GSTIN on record.' : 'No ITC: the shop is not on regular GST.'}
-                  </p>
-                )}
-                {taxSummary.onTop > 0 && (
-                  <p className="pt-0.5 text-[11.5px] leading-snug text-mute">Prices are before GST. The GST is recorded for your returns but not added to the total above.</p>
-                )}
+          {(!gstOn || paidTyped > 0) && <div className="mt-3.5 rounded-xl bg-tile px-3.5 py-3">
+            {!gstOn && (
+              <div className="flex justify-between py-[3px] text-[13px] text-body">
+                <span>Grand total</span><span className="font-tight font-medium tabular-nums text-ink-2">{inr(grandTotal)}</span>
               </div>
-            )}
-            {taxSummary && taxSummary.unrated > 0 && (
-              <p className="pt-1 text-[11.5px] leading-snug text-mute">
-                {taxSummary.unrated} line{taxSummary.unrated === 1 ? ' has' : 's have'} no GST rate, so no tax is saved for {taxSummary.unrated === 1 ? 'it' : 'them'}.
-              </p>
             )}
             {paidTyped > 0 && grandTotal > 0 && (() => {
               const due = Math.max(0, grandTotal - paidTyped);
@@ -817,7 +831,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
                 </>
               );
             })()}
-          </div>
+          </div>}
 
           <SaveButton
             type="submit"
@@ -825,7 +839,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
             size="lg"
             status={saveState.status}
             idleLabel={`Save ${productCount} item${productCount !== 1 ? 's' : ''}${grandTotal > 0 ? ` · ₹${Math.round(grandTotal).toLocaleString('en-IN')}` : ''}`}
-            disabled={loading || !header.supplier_id || lines.every(l => !l.linked_product_id)}
+            disabled={loading || !!roundOffMsg || !header.supplier_id || lines.every(l => !l.linked_product_id)}
             className="mt-4 w-full font-tight !font-semibold !text-[14px]"
           />
         </aside>

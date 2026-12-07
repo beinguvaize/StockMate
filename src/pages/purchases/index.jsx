@@ -39,7 +39,7 @@ const PurchasesPage = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const { addNotification } = useNotifications();
-  const { purchases, purchaseReturns, suppliers, add: addPurchase, editPurchaseBill, supplierPayments, editSupplierPayment, deleteSupplierPayment, updateStatus: updatePurchaseStatus, remove: removePurchase, addReturn, payPurchase, loading: purLoading, taxColumns, refetch: refetchPurchases, moneyHold: purHold = NO_HOLD } = usePurchases(currentTenantId);
+  const { purchases, purchaseReturns, suppliers, add: addPurchase, editPurchaseBill, supplierPayments, editSupplierPayment, deleteSupplierPayment, updateStatus: updatePurchaseStatus, remove: removePurchase, addReturn, payPurchase, loading: purLoading, taxColumns, billGst, setSupplierGstin, refetch: refetchPurchases, moneyHold: purHold = NO_HOLD } = usePurchases(currentTenantId);
   const { products, inventoryLocations, loading: prodLoading, addProduct, setSellingPrice } = useInventory(currentTenantId);
   const warehouses = (inventoryLocations || []).filter(l => l.type === 'WAREHOUSE');
 
@@ -295,6 +295,9 @@ const PurchasesPage = () => {
         // The line's GST (computePurchaseLineTax). Sent only when the
         // database stores it; see usePurchases.taxColumns.
         taxParams:         item.taxParams || undefined,
+        // Price choice + round off (20270163); dropped by usePurchases
+        // unless the server has it.
+        billGst:           item.billGst || undefined,
       };
       const { error, queued } = await addPurchase(payload);
       if (queued && item.expiry_date) expiryMissed.push(`${productNameById[item.linked_product_id] || item.linked_product_id} (${fmtDate(item.expiry_date)})`);
@@ -501,7 +504,9 @@ const PurchasesPage = () => {
           initialProductId={reorderId}
           onBack={() => { setShowAddModal(false); setReorderId(null); }}
           taxEnabled={taxColumns === true}
+          billGst={billGst === true}
           business={businessProfile}
+          onSaveSupplierGstin={setSupplierGstin}
         />
       </div>
     );

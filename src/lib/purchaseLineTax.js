@@ -69,13 +69,14 @@ export function lineRate(raw) {
  *   itcEligible: boolean, supplierGstin: string|null, placeOfSupply: string|null
  * }}
  */
-export function computePurchaseLineTax({ amount = 0, rate = null, business = {}, supplierGstin = '' } = {}) {
+export function computePurchaseLineTax({ amount = 0, rate = null, business = {}, supplierGstin = '', inclusive: basis } = {}) {
   const amt = Number(amount) || 0;
   const taxRate = lineRate(rate);
   const mode = String(business?.tax_mode || 'EXCLUSIVE').trim().toUpperCase();
-  // NONE: the shop does not split tax on its own bills, so whatever it typed
-  // is the supplier's final figure, GST and all.
-  const inclusive = mode !== 'EXCLUSIVE';
+  // `inclusive` given: the bill's own "Prices on the bill are" choice.
+  // Not given (older callers): the shop's tax_mode. NONE: the shop does not
+  // split tax on its own bills, so whatever it typed is the final figure.
+  const inclusive = typeof basis === 'boolean' ? basis : mode !== 'EXCLUSIVE';
   const gstin = cleanGstin(supplierGstin);
   const supplierRegistered = isValidGstin(gstin);
   const home = shopStateCode(business);
