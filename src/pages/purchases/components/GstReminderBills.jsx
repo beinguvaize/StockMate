@@ -51,7 +51,7 @@ export default function GstReminderBills({
         <span className="inline-flex h-[34px] items-center gap-2 rounded-pill bg-ink pl-3.5 pr-2 font-tight text-[13px] font-semibold text-white">
           {label}{period ? ` · ${period}` : ''}
           <button type="button" aria-label="Back to all bills" onClick={onClose}
-            className="grid h-5 w-5 place-items-center rounded-full bg-white/20"><X size={11} strokeWidth={2.6} /></button>
+            className="grid h-5 w-5 place-items-center rounded-xl bg-white/20"><X size={11} strokeWidth={2.6} /></button>
         </span>
         <NewBadge />
         <label className={fbtn}>
