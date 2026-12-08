@@ -32,6 +32,7 @@ import ModifierSheet from './pos/ModifierSheet';
 import OutstandingPromptModal from './pos/OutstandingPromptModal';
 import ClientPicker from './pos/ClientPicker';
 import ItemPane from './pos/ItemPane';
+import { useHoldReportLauncher } from '../../../lib/reportLauncher';
 import BillPane from './pos/BillPane';
 import PaymentPane from './pos/PaymentPane';
 import SavedPane from './pos/SavedPane';
@@ -1067,6 +1068,9 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
 
   // ── Layout: fill the window, no band under it, nothing at the edge ─────
   const [fillRef, fillHeight] = useFillHeight();
+  // "Take payment" owns the bottom-right corner: keep the floating Report
+  // button off it. The item pane carries its own "Report a problem" link.
+  useHoldReportLauncher();
   const lineInfo = (item) => {
     const cost = fifoCosts[item.productId] ?? 0;
     const conv = convOf(item.productId);

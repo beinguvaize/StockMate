@@ -223,4 +223,7 @@ describe('the saved step (left pane)', () => {
     expect(html).toContain('Sends when the internet is back');
     expect(html).not.toContain('Make GST invoice');
   });
+  it('carries its own way to report a problem (the floating button is held off the register)', () => {
+    expect(items()).toContain('Report a problem');
+  });
 });
