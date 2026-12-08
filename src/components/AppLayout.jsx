@@ -1019,19 +1019,24 @@ const AppLayout = () => {
           Web redesign: on desktop the page is a white rounded panel inset in
           the grey frame, with the top bar at its head. On the phone it is
           simply the white page under the header. */}
-      {kioskMode ? (
-        <div className="flex flex-col flex-1">
-          <MainContent kioskMode={kioskMode} />
+      {/* ONE tree for both modes. This used to be two branches with
+          the page at a different depth in each, so entering full screen
+          REMOUNTED the page. The Sales page asks for full screen when it
+          mounts and leaves it when it unmounts, so on the desktop that was a
+          loop: full screen -> remount -> leave -> remount -> full screen ...
+          and the POS never settled. Only the classes and the top bar change
+          here; the page itself stays mounted. */}
+      <div className={kioskMode
+          ? 'flex flex-col flex-1'
+          : 'flex flex-col flex-1 transition-[padding] duration-200 ease-out motion-reduce:transition-none md:pl-[var(--rail-w)]'}
+        style={kioskMode ? undefined : { '--rail-w': `${railCollapsed ? 68 : RAIL_WIDE}px` }}>
+        <div className={kioskMode
+            ? 'flex flex-col flex-1'
+            : 'flex flex-col flex-1 min-w-0 bg-surface md:my-2.5 md:mr-2.5 md:rounded-2xl md:shadow-[0_0_0_1px_rgba(17,20,24,0.05),0_1px_3px_rgba(17,20,24,0.06)]'}>
+          {!kioskMode && <TopBar onOpenSearch={openSearch} />}
+          <MainContent key="main" kioskMode={kioskMode} />
         </div>
-      ) : (
-        <div className="flex flex-col flex-1 transition-[padding] duration-200 ease-out motion-reduce:transition-none md:pl-[var(--rail-w)]"
-          style={{ '--rail-w': `${railCollapsed ? 68 : RAIL_WIDE}px` }}>
-          <div className="flex flex-col flex-1 min-w-0 bg-surface md:my-2.5 md:mr-2.5 md:rounded-2xl md:shadow-[0_0_0_1px_rgba(17,20,24,0.05),0_1px_3px_rgba(17,20,24,0.06)]">
-            <TopBar onOpenSearch={openSearch} />
-            <MainContent kioskMode={kioskMode} />
-          </div>
-        </div>
-      )}
+      </div>
 
       <SearchPalette open={searchOpen} onClose={closeSearch} navItems={allNavItems}
         kinds={gates.search} tenantId={currentTenantId} basePath={basePath} />
