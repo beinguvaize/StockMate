@@ -113,7 +113,7 @@ describe('what the till says', () => {
     const guard = at('const plain = saleFailureMessage(result);');
     const ret = src.indexOf('return;', guard);
     expect(ret).toBeGreaterThan(guard);
-    expect(ret).toBeLessThan(at('setPrintSale({\n          id: saleId,'));
+    expect(ret).toBeLessThan(at('setPrintSale(slipSnapshot({'));
     expect(ret).toBeLessThan(at('setCart([]);\n      setDiscount'));
   });
 });

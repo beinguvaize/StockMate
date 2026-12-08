@@ -243,7 +243,7 @@ export default function BillRegister({
     w.document.write(`<!doctype html><title>Purchase bills</title><style>body{font:12px/1.4 Manrope,Arial,sans-serif;margin:24px;color:#111}h1{font-size:16px;margin:0 0 4px}p{color:#555;margin:0 0 12px}table{border-collapse:collapse;width:100%}th,td{padding:6px 8px;border-bottom:1px solid #ddd;text-align:left}th{background:#f6f5f3}.r{text-align:right;font-variant-numeric:tabular-nums}tfoot td{font-weight:700}</style>
       <h1>Purchase bills · ${esc(tabDef.label)}</h1><p>${isOpenTab ? 'Every open bill, any date' : `${esc(range.label)} · ${esc(fmtDate(range.from))} – ${esc(fmtDate(range.to))}`} · ${billsWord(list.length)}</p>
       <table><thead><tr><th>Bill no.</th><th>Date</th><th>Supplier</th><th>Status</th><th class=r>Amount</th><th class=r>Paid</th><th class=r>Due</th></tr></thead><tbody>${rows}</tbody>
-      <tfoot><tr><td colspan=4>Total</td><td class=r>${money(t.total)}</td><td class=r>${money(t.paid)}</td><td class=r>${money(t.due)}</td></tr></tfoot></table><script>window.print()</' + 'script>`);
+      <tfoot><tr><td colspan=4>Total</td><td class=r>${money(t.total)}</td><td class=r>${money(t.paid)}</td><td class=r>${money(t.due)}</td></tr></tfoot></table><script>window.print()<\/script>`);
     w.document.close();
   };
 
