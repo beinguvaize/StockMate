@@ -52,7 +52,7 @@ export function waitingToSend(pendingCount, failedCount) {
  * `grace` is useOfflineGrace's window (or null); `graceNear` is the same
  * window when it is close enough to warn about (graceNearlyUp), else null.
  */
-export function syncControlView({ online, syncing, pendingCount, failedCount = 0, failedBills = 0, grace = null, graceNear = null }) {
+export function syncControlView({ online, syncing, pendingCount, failedCount = 0, failedBills = 0, grace = null, graceNear = null, pendingBills = 0 }) {
   const notSent = failedLabel(failedCount, failedBills);
   const waiting = waitingToSend(pendingCount, failedCount);
   const g = grace || graceNear;
@@ -63,6 +63,11 @@ export function syncControlView({ online, syncing, pendingCount, failedCount = 0
   else if (!online) { tone = 'off'; label = 'Offline'; }
   else if (waiting > 0) { tone = 'wait'; label = `${waiting > 99 ? '99+' : waiting} to send`; }
   else if (syncing) { tone = 'busy'; label = 'Syncing'; }
+  // Offline with bills kept on this computer: say how many are waiting
+  // (POS redesign, 8 Dec: "Offline · 3 bills waiting to send").
+  if (!notSent && !online && pendingBills > 0) {
+    label += ` · ${pendingBills} bill${pendingBills === 1 ? '' : 's'} waiting to send`;
+  }
   return { tone, label, waiting, notSent };
 }
 

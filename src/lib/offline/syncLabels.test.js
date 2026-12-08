@@ -97,3 +97,18 @@ describe('syncedAgo', () => {
     expect(syncedAgo('2026-12-04T10:00:00+05:30', now)).toBe(null);
   });
 });
+
+describe('offline with bills kept on this computer', () => {
+  it('says how many bills are waiting, after the days left', () => {
+    expect(view({ online: false, pendingCount: 3, pendingBills: 3, grace: { daysLeft: 20 } }).label)
+      .toBe('Offline, 20 days left · 3 bills waiting to send');
+    expect(view({ online: false, pendingCount: 1, pendingBills: 1 }).label).toBe('Offline · 1 bill waiting to send');
+  });
+  it('online, or no bills waiting: the label is as before', () => {
+    expect(view({ online: false, pendingCount: 2, pendingBills: 0 }).label).toBe('Offline');
+    expect(view({ online: true, pendingCount: 2, pendingBills: 2 }).label).toBe('2 to send');
+  });
+  it('a refused bill still wins', () => {
+    expect(view({ online: false, pendingCount: 2, failedCount: 1, failedBills: 1, pendingBills: 1 }).label).toBe('1 bill not sent');
+  });
+});

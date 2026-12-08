@@ -242,7 +242,9 @@ const SalesPage = () => {
   const { users: staff = [], recordClientPayment } = usePeople(currentTenantId);
 
   const [activeTab, setActiveTab] = useState('pos'); // 'tables' | 'pos' | 'history' | 'returns'
-  // The builder's full-page checkout is open (the tabs step aside for it).
+  // The register's payment step is open. The tabs and banners stay (the
+  // redesigned register keeps the bill in view, no full-page checkout); this
+  // only holds back an update reload while a payment is being taken.
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   // The payment step is open: no update reload under it (lib/swUpdate.js).
   useEffect(() => { markUnsaved('pos-checkout', checkoutOpen); }, [checkoutOpen]);
@@ -290,7 +292,7 @@ const SalesPage = () => {
   // back to the account, where the bill's row comes into view. Read once,
   // then cleared so a reload or Back does not reopen it.
   const [handBack, setHandBack] = useState(() => location.state?.back || null);
-  const [openSaleId] = useState(() => location.state?.openSaleId || null);
+  const [openSaleId, setOpenSaleId] = useState(() => location.state?.openSaleId || null);
   const [pendingEditId, setPendingEditId] = useState(() => location.state?.editSaleId || null);
   useEffect(() => {
     if (location.state?.openSaleId || location.state?.editSaleId) {
@@ -446,21 +448,18 @@ const SalesPage = () => {
       <TopBarSlot>{todayFigures}</TopBarSlot>
       <div className="hidden sm:flex md:hidden mb-3">{todayFigures}</div>
 
-      {/* Checkout takes the page over, as in the approved design: the tabs
-          step aside while it is open and come back with "Back to cart". */}
-      {!checkoutOpen && (
-        <Tabs
-          ariaLabel="Sales"
-          className="m-rise mb-[18px] -mt-1 overflow-x-auto no-scrollbar"
-          items={tabItems}
-          value={activeTab}
-          onChange={(k) => { if (k === 'tables') setActiveTable(null); setActiveTab(k); }}
-        />
-      )}
+      {/* The register keeps its tabs on screen in every step. */}
+      <Tabs
+        ariaLabel="Sales"
+        className="m-rise mb-[18px] -mt-1 overflow-x-auto no-scrollbar"
+        items={tabItems}
+        value={activeTab}
+        onChange={(k) => { if (k === 'tables') setActiveTable(null); setActiveTab(k); }}
+      />
 
       {/* The save went through; reading it back did not. Say so, and offer
           the full re-read, rather than leaving the list quietly behind. */}
-      {salesStale && !checkoutOpen && (
+      {salesStale && (
         <div role="status" className="mb-3 flex items-center justify-between gap-3 rounded-xl border border-sep px-3.5 py-2.5 text-[12.5px] text-body">
           <span>{salesStale}</span>
           <button type="button" onClick={() => refetchSales()} className="shrink-0 font-semibold text-ink underline underline-offset-2">
@@ -485,7 +484,7 @@ const SalesPage = () => {
           />
         ) : activeTab === 'pos' ? (
           <>
-            {isResto && activeTable && !checkoutOpen && (
+            {isResto && activeTable && (
               <div className="m-rise flex items-center justify-between gap-3 mb-3 px-4 py-2.5 rounded-xl bg-amber-soft">
                 <span className="font-tight text-[13.5px] font-semibold text-ink">Table {activeTable.table.label}</span>
                 <Button variant="link" size="xs" className="px-0"
@@ -494,7 +493,7 @@ const SalesPage = () => {
                 </Button>
               </div>
             )}
-            {editingSale && !checkoutOpen && (
+            {editingSale && (
               <div className="m-rise flex items-center justify-between gap-3 mb-3 px-4 py-2.5 rounded-xl bg-amber-soft">
                 <span className="text-[13px] text-ink-2">
                   <b className="font-tight font-semibold text-ink">Editing sale #{String(editingSale.id).split('-').pop()}</b>
@@ -536,6 +535,14 @@ const SalesPage = () => {
               onEditDone={() => { if (handBack) goBack(); else { setEditingSale(null); setActiveTab('history'); } }}
               onRecordPayment={recordClientPayment}
               onCheckoutChange={setCheckoutOpen}
+              onOpenSale={(id) => { setOpenSaleId(id); setActiveTab('history'); }}
+              onMakeInvoice={(id) => {
+                // The sale row is in the list once it is read back; until then
+                // (just queued, offline) open it in History instead.
+                const sale = (sales || []).find(x => x.id === id);
+                if (sale) setConvertSale(sale);
+                else { setOpenSaleId(id); setActiveTab('history'); }
+              }}
             />
           </>
         ) : activeTab === 'history' ? (

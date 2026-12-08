@@ -81,16 +81,23 @@ export const lineTaxRate = (raw) => {
  * are already positional and a caller passing 'INCLUSIVE' into the wrong slot
  * would silently become a client state.
  */
+/**
+ * Inter-state only when BOTH states are known and differ. If the seller's
+ * state isn't set (common when the business profile is incomplete), default
+ * to intra-state (CGST+SGST) instead of dumping everything into IGST. The one
+ * place-of-supply rule: calculateGST and the POS totals both read it.
+ */
+export const isInterstateSupply = (businessState = '', clientState = '') => {
+  const b = typeof businessState === 'string' ? businessState.trim().toLowerCase() : '';
+  const c = typeof clientState === 'string' ? clientState.trim().toLowerCase() : '';
+  return b !== '' && c !== '' && b !== c;
+};
+
 export const calculateGST = (items = [], businessState = '', clientState = '', opts = {}) => {
   const mode = String(opts.taxMode || 'EXCLUSIVE').toUpperCase();
   const inclusive = mode === 'INCLUSIVE';
   const noTax = mode === 'NONE';
-  const safeBusinessState = typeof businessState === 'string' ? businessState.trim().toLowerCase() : '';
-  const safeClientState = typeof clientState === 'string' ? clientState.trim().toLowerCase() : '';
-  // Inter-state only when BOTH states are known and differ. If the seller's
-  // state isn't set (common when the business profile is incomplete), default
-  // to intra-state (CGST+SGST) instead of dumping everything into IGST.
-  const isInterstate = safeBusinessState !== '' && safeClientState !== '' && safeBusinessState !== safeClientState;
+  const isInterstate = isInterstateSupply(businessState, clientState);
   
   let subtotal = 0;
   let totalDiscount = 0;

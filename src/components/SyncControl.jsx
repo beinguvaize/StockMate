@@ -49,7 +49,7 @@ function lastSyncedWords(iso) {
 
 export default function SyncControl({ defaultOpen = false }) {
   const {
-    online, syncing, lastSyncAt, pendingCount, failedCount = 0, failedBills = 0,
+    online, syncing, lastSyncAt, pendingCount, failedCount = 0, failedBills = 0, pendingBills = 0,
     syncNow, autoSync, setAutoSync, autoSyncIntervalMs,
   } = useOffline();
   const grace = useOfflineGrace();
@@ -81,7 +81,7 @@ export default function SyncControl({ defaultOpen = false }) {
   // After the hooks: hooks run in the same order on every render.
   if (!showsSyncControl()) return null;
 
-  const view = syncControlView({ online, syncing, pendingCount, failedCount, failedBills, grace, graceNear: graceNearlyUp(grace) });
+  const view = syncControlView({ online, syncing, pendingCount, failedCount, failedBills, grace, graceNear: graceNearlyUp(grace), pendingBills });
   const t = TONE[view.tone];
   const ago = syncedAgo(lastSyncAt);
   const everyMin = Math.round((autoSyncIntervalMs || 0) / 60000);

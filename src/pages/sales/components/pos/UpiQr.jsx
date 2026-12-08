@@ -1,0 +1,56 @@
+import React from 'react';
+import { QRCodeSVG } from 'qrcode.react';
+import { ArrowUpRight } from 'lucide-react';
+import { Button } from '../../../../components/ui/button';
+import CopyButton from '../../../../components/motion/CopyButton';
+import { formatCurrency } from '../../../../lib/utils';
+
+/** The UPI payment QR (and "Show on customer screen"): the same as before, moved. */
+export default function UpiQr({ accounts, paymentAccountId, businessProfile, total }) {
+  // Resolve UPI ID: selected account's upi_id → global businessProfile.upi_id
+  const selectedUpiAcc = paymentAccountId
+    ? accounts.find(a => a.id === paymentAccountId)
+    : accounts.find(a => a.type === 'UPI' && !a.deleted_at);
+  const upiId = selectedUpiAcc?.upi_id || businessProfile?.upi_id;
+  if (!upiId) {
+    return (
+      <div className="mt-3 rounded-xl bg-amber-soft px-3.5 py-3 text-[12.5px] font-medium text-amber-text">
+        Add a UPI ID to this account (Settings, Cash and Bank) to show a payment QR.
+      </div>
+    );
+  }
+  const merchant = businessProfile?.businessName || businessProfile?.name || 'Merchant';
+  const note = `Sale ${formatCurrency(total)}`;
+  const upiUri =
+    `upi://pay?pa=${upiId}` +
+    `&pn=${encodeURIComponent(merchant)}` +
+    `&am=${Number(total).toFixed(2)}&cu=INR&tn=${encodeURIComponent(note)}`;
+  const popoutUrl =
+    `/embed/payqr?pa=${encodeURIComponent(upiId)}` +
+    `&pn=${encodeURIComponent(merchant)}` +
+    `&am=${Number(total).toFixed(2)}` +
+    `&tn=${encodeURIComponent(note)}` +
+    `&cur=${encodeURIComponent(businessProfile?.currencySymbol || '₹')}`;
+  return (
+    <div className="m-dialog mt-3 rounded-xl border border-line p-4 flex flex-col items-center gap-2.5">
+      <div className="bg-surface p-3 rounded-xl shadow-[0_0_0_1px_var(--color-line)]">
+        <QRCodeSVG value={upiUri} size={150} level="M" includeMargin={false} />
+      </div>
+      <div className="font-tight text-[15px] font-semibold text-ink tabular-nums">
+        {formatCurrency(total)}
+      </div>
+      <div className="text-[12px] text-body">
+        UPI: <b className="font-semibold text-ink">{upiId}</b><CopyButton value={upiId} label="Copy UPI ID" size={12} className="ml-1 align-middle" />
+        {selectedUpiAcc && <span className="text-mute"> · {selectedUpiAcc.name}</span>}
+      </div>
+      <Button variant="link" size="xs" className="px-0 h-auto"
+        onClick={() => window.open(
+          popoutUrl, 'payqr',
+          'width=520,height=720,menubar=no,toolbar=no,location=no,status=no'
+        )}
+      >
+        Show on customer screen <ArrowUpRight />
+      </Button>
+    </div>
+  );
+}

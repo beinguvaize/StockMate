@@ -755,9 +755,9 @@ const Navbar = () => {
  );
 };
 
-// Slim 40px bar shown in Electron when POS (Sales) is full-screen.
+// 56px bar shown in Electron when POS (Sales) is full-screen.
 const KioskBar = ({ onExit }) => (
-  <header className="sticky top-0 z-50 h-10 flex items-center justify-between px-4 bg-canvas/90 backdrop-blur-md border-b border-black/5 shrink-0">
+  <header className="sticky top-0 z-50 h-14 flex items-center justify-between px-4 bg-canvas/90 backdrop-blur-md border-b border-black/5 shrink-0">
     <img src={brandLogo()} alt="StockMate" className="h-5 w-auto object-contain" />
     {/* A page's own figures (TopBarSlot), as in the desktop top bar. */}
     <TopBarSlotTarget className="flex items-center min-w-0" />
@@ -885,9 +885,12 @@ const MainContent = ({ kioskMode = false }) => {
     : { txt: `Trial ends in ${billing.trialDaysLeft} day${billing.trialDaysLeft === 1 ? '' : 's'}. Add a plan to continue.`, cls: 'bg-ink-primary' };
   return (
     <main
+      data-kiosk={kioskMode ? '' : undefined}
       className={`flex-1 w-full ${
         kioskMode
-          ? 'p-0 overflow-hidden'
+          // Kiosk (full-screen POS): a 10px gutter on every side so nothing
+          // touches the window edge; the register fills the rest exactly.
+          ? 'px-2.5 pt-2.5 pb-2.5 overflow-hidden'
           : isSales
           ? 'px-4 sm:px-6 lg:px-7 py-2 md:pt-5 md:pb-4'
           : 'max-w-[1800px] mx-auto px-4 sm:px-6 lg:px-7 py-2 md:pt-5 md:pb-8'
