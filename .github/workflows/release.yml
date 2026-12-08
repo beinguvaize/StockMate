@@ -10,7 +10,44 @@ permissions:
   contents: write
 
 jobs:
+  # A test build lands in a DRAFT release. Publishing that draft is the release,
+  # and publishing creates the plain `vX.Y.Z` tag, which fires this workflow a
+  # second time. That second run would rebuild installers and upload them over
+  # the ones the owner already tried. So: if a PUBLISHED release with files
+  # already exists for this tag, there is nothing to build.
+  #
+  # Only on the first attempt. "Re-run jobs" on a half-failed release (one OS
+  # uploaded, the other did not) must still build, and that is attempt 2+.
+  # If the lookup itself fails, build: a duplicate build is the old behaviour,
+  # a silently skipped release would be worse.
+  already-published:
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.look.outputs.skip }}
+    steps:
+      - name: Look for a published release with files for this tag
+        id: look
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          skip=false
+          if [ "$ATTEMPT" = "1" ]; then
+            found=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+              --jq "[.[] | select(.tag_name == \"$TAG\" and .draft == false and (.assets | length) > 0)] | length" \
+              || echo lookup-failed)
+            echo "Published releases with files for $TAG: $found"
+            if printf '%s' "$found" | grep -Eqx '[1-9][0-9]*'; then
+              skip=true
+              echo "::notice::$TAG is already published with installers. Nothing to build."
+            fi
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+
   desktop:
+    needs: already-published
+    if: needs.already-published.outputs.skip != 'true'
     strategy:
       fail-fast: false
       matrix:
