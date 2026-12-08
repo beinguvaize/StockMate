@@ -43,6 +43,9 @@ Future<void> _pump(WidgetTester t, Map<String, dynamic> inward) async {
       reportGstr3bOutwardProvider.overrideWith((ref, p) async => Gstr3bOutward.fromJson(_outward)),
       reportGstr3bInwardProvider.overrideWith((ref, p) async => Gstr3bInward.fromJson(inward)),
       reportGstr3bSetoffProvider.overrideWith((ref, p) async => Gstr3bSetoff.fromJson(const {
+            'liability': {'igst': 0, 'cgst': 9710, 'sgst': 9710, 'cess': 0},
+            'credit': {'igst': 0, 'cgst': 5442.40, 'sgst': 5442.40, 'cess': 0},
+            'paid_via_itc': {'igst': 0, 'cgst': 5442.40, 'sgst': 5442.40, 'cess': 0},
             'cash': {'igst': 0, 'cgst': 4267.60, 'sgst': 4267.60, 'cess': 0},
             'cash_total': 8535.20,
             'itc_used': {'igst': 0, 'cgst': 5442.40, 'sgst': 5442.40, 'cess': 0},

@@ -4,6 +4,7 @@
 // reads the automatic INV-<sale> invoice copies.
 
 import 'package:flutter/material.dart';
+import 'package:mobile_app/core/errors/error_reporter.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
@@ -135,6 +136,9 @@ void main() {
           reportGstr3bInwardProvider.overrideWith((ref, p) async => Gstr3bInward.fromJson(inward)),
           // The server set-off for these figures: CGST 95 - 90, SGST 95 - 90.
           reportGstr3bSetoffProvider.overrideWith((ref, p) async => Gstr3bSetoff.fromJson(const {
+                'liability': {'igst': 0, 'cgst': 95, 'sgst': 95, 'cess': 0},
+                'credit': {'igst': 0, 'cgst': 90, 'sgst': 90, 'cess': 0},
+                'paid_via_itc': {'igst': 0, 'cgst': 90, 'sgst': 90, 'cess': 0},
                 'cash': {'igst': 0, 'cgst': 5, 'sgst': 5, 'cess': 0},
                 'cash_total': 10,
                 'itc_used': {'igst': 0, 'cgst': 90, 'sgst': 90, 'cess': 0},
@@ -143,8 +147,9 @@ void main() {
         child: const MaterialApp(home: Gstr3bScreen()),
       ));
       await tester.pumpAndSettle();
-      expect(find.text(Money.inr(180)), findsOneWidget); // From GST-registered suppliers
-      expect(find.text('− ${Money.inr(180)}'), findsOneWidget);
+      expect(find.text(Money.inr(180)), findsOneWidget); // Claimable, from GST-registered suppliers
+      // Used: once in the summary card, once in section 4.
+      expect(find.text('− ${Money.inr(180)}'), findsNWidgets(2));
       expect(find.text(Money.inr(50)), findsOneWidget); // Not claimable
       // No GST recorded is said once, as its own line, not again in the note.
       expect(find.textContaining('have no GST recorded'), findsOneWidget);
@@ -153,7 +158,8 @@ void main() {
       expect(find.textContaining('18%'), findsNothing);
     });
 
-    testWidgets('GSTR-3B: a failed ITC read shows its reason', (tester) async {
+    testWidgets('GSTR-3B: a failed ITC read shows the error card, not the raw error', (tester) async {
+      ErrorReporter.instance = ErrorReporter(store: MemoryErrorQueueStore(), sink: (_) async {});
       await tester.pumpWidget(ProviderScope(
         overrides: [
           tenantContextProvider.overrideWith((ref) async => _owner),
@@ -164,7 +170,10 @@ void main() {
         child: const MaterialApp(home: Gstr3bScreen()),
       ));
       await tester.pumpAndSettle();
-      expect(find.textContaining('Access denied'), findsOneWidget);
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('bl-error-card')), findsOneWidget);
+      expect(find.textContaining('Access denied'), findsNothing);
       expect(find.text('3.1 Outward supplies'), findsNothing);
     });
 

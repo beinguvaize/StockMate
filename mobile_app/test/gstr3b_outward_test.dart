@@ -2,7 +2,10 @@
 // function). Tax on sales is never worked out here, and a failed read shows
 // its reason instead of a zero return.
 
+import 'dart:io' show SocketException;
+
 import 'package:flutter/material.dart';
+import 'package:mobile_app/core/errors/error_reporter.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
@@ -48,6 +51,8 @@ Widget screen(Future<Gstr3bOutward> Function() outward) => ProviderScope(
             })),
         // No credit, so the server's cash is the 3.1(a) tax per head.
         reportGstr3bSetoffProvider.overrideWith((ref, p) async => Gstr3bSetoff.fromJson(const {
+              'liability': {'igst': 420, 'cgst': 47.26, 'sgst': 47.25, 'cess': 0},
+              'paid_via_itc': {'igst': 0, 'cgst': 0, 'sgst': 0, 'cess': 0},
               'cash': {'igst': 420, 'cgst': 47.26, 'sgst': 47.25, 'cess': 0},
               'cash_total': 514.51,
             })),
@@ -109,11 +114,16 @@ void main() {
       expect(find.textContaining("worked out from each line's saved rate"), findsOneWidget);
     });
 
-    testWidgets('offline: the reason shows, not a zero return', (tester) async {
-      await tester.pumpWidget(screen(() async => throw Exception('SocketException: Failed host lookup')));
+    testWidgets('offline: the error card (NET-01), not a zero return, never the raw error', (tester) async {
+      ErrorReporter.instance = ErrorReporter(store: MemoryErrorQueueStore(), sink: (_) async {});
+      await tester.pumpWidget(screen(() async => throw const SocketException('Failed host lookup')));
       await tester.pumpAndSettle();
-      expect(find.textContaining('Could not load this report'), findsOneWidget);
-      expect(find.textContaining('Failed host lookup'), findsOneWidget);
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('bl-error-card')), findsOneWidget);
+      expect(find.text('NET-01'), findsOneWidget);
+      expect(find.textContaining('Could not load GSTR-3B: no internet.'), findsOneWidget);
+      expect(find.textContaining('Failed host lookup'), findsNothing);
       expect(find.text('3.1 Outward supplies'), findsNothing);
     });
   });
