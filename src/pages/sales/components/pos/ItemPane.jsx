@@ -3,6 +3,7 @@ import { Search, ScanBarcode, Plus } from 'lucide-react';
 import { Badge } from '../../../../components/ui/badge';
 import { formatCurrency, formatShortDateTime, cn } from '../../../../lib/utils';
 import Kbd from './Kbd';
+import { openReportIssue } from '../../../../lib/reportLauncher';
 
 const secHead = 'font-tight text-[11px] font-semibold uppercase tracking-[0.07em] text-mute';
 
@@ -164,7 +165,8 @@ export default function ItemPane({
         )}
       </div>
 
-      <div className="shrink-0 flex flex-wrap gap-x-4 gap-y-1 pt-2.5 border-t border-sep text-[12px] text-body" aria-hidden="true">
+      <div className="shrink-0 flex items-start justify-between gap-4 pt-2.5 border-t border-sep text-[12px] text-body">
+      <div className="flex flex-wrap gap-x-4 gap-y-1" aria-hidden="true">
         <span><Kbd className="ml-0 mr-1">↑ ↓</Kbd>move</span>
         <span><Kbd className="ml-0 mr-1">Enter</Kbd>add</span>
         <span><Kbd className="ml-0 mr-1">F2</Kbd>search</span>
@@ -172,6 +174,13 @@ export default function ItemPane({
         <span><Kbd className="ml-0 mr-1">F6</Kbd>discount</span>
         <span><Kbd className="ml-0 mr-1">F8</Kbd>hold</span>
         <span><Kbd className="ml-0 mr-1">F10</Kbd>payment</span>
+      </div>
+      {/* The floating Report button is held off this screen (it would sit on
+          "Take payment"), so the way in lives here. */}
+      <button type="button" onClick={openReportIssue}
+        className="shrink-0 text-[12px] text-mute underline-offset-2 hover:text-ink-primary hover:underline">
+        Report a problem
+      </button>
       </div>
     </section>
   );
