@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { useDialogClose } from '../../../hooks/useDialogClose';
 import { createPortal } from 'react-dom';
 import { Printer, X } from 'lucide-react';
@@ -13,7 +13,7 @@ import { slipRows, slipLine, slipWords } from '../lib/slipSnapshot';
 // Portal'd to document.body so print CSS can isolate it from app chrome.
 const money = (n, sym = '₹') => `${sym}${Number(n || 0).toFixed(2)}`;
 
-const CashBillPrint = ({ sale, business = {}, onClose, currencySymbol = '₹', previewMode = false, paperOverride = null, receiptOverride = null, editable = false, onEditText = null, textsOverride = null }) => {
+const CashBillPrint = ({ sale, business = {}, onClose, currencySymbol = '₹', previewMode = false, paperOverride = null, receiptOverride = null, editable = false, onEditText = null, textsOverride = null, autoPrint = false }) => {
   useDialogClose(onClose, { enabled: !previewMode }); // previewMode renders inline
   const { currentTenantId } = useTenant();
   // Paper width from Settings → Print Settings (58/80mm; A4 falls back to 80).
@@ -51,6 +51,18 @@ const CashBillPrint = ({ sale, business = {}, onClose, currencySymbol = '₹', p
   const pay = (sale?.paymentMethod || sale?.payment_method || 'CASH').toUpperCase();
 
   const handlePrint = () => window.print();
+
+  // Print receipt on the POS saved screen (button or Ctrl+P): open the print
+  // dialog straight away and close the slip when it is done, so there is no
+  // receipt screen to dismiss. Nothing printed after a sale unless asked.
+  useEffect(() => {
+    if (!autoPrint || previewMode) return undefined;
+    const done = () => onClose?.();
+    window.addEventListener('afterprint', done);
+    const t = setTimeout(() => window.print(), 60);
+    return () => { clearTimeout(t); window.removeEventListener('afterprint', done); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoPrint]);
 
   const tree = (
     <div id={previewMode ? undefined : 'sale-print-portal'}

@@ -40,6 +40,7 @@ const OfflineContext = createContext({
   pendingCount: 0,
   failedCount: 0,
   failedBills: 0,
+  pendingBills: 0,
   keptOtherShop: 0,
   storagePersisted: null,
   syncNow: async () => {},
@@ -67,6 +68,8 @@ export function OfflineProvider({ children }) {
   // button shows them until they are dealt with in Sync Diagnostics.
   const [failedCount, setFailedCount] = useState(0);
   const [failedBills, setFailedBills] = useState(0);
+  // This shop's bills still waiting to go (refused ones left out).
+  const [pendingBills, setPendingBills] = useState(0);
   const [keptOtherShop, setKeptOtherShop] = useState(0);
   // navigator.storage.persist() result: true / false, null = not asked.
   const [storagePersisted, setStoragePersisted] = useState(null);
@@ -120,6 +123,7 @@ export function OfflineProvider({ children }) {
       setPendingCount(sum.mine);
       setFailedCount(sum.mineFailed);
       setFailedBills(sum.mineFailedBills);
+      setPendingBills(Math.max(0, (sum.mineBills || 0) - (sum.mineFailedBills || 0)));
       setKeptOtherShop(sum.otherShop);
     } catch (err) {
       // Summary needs the database; fall back to the plain count.
@@ -234,6 +238,7 @@ export function OfflineProvider({ children }) {
     pendingCount,
     failedCount,
     failedBills,
+    pendingBills,
     keptOtherShop,
     storagePersisted,
     refreshPendingCount,
