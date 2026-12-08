@@ -35,6 +35,10 @@ export function useFillHeight({ minWidth = 1024, minHeight = 520, gap = 10 } = {
     // Anything above it growing or shrinking moves its top.
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
     const main = el.closest('main');
+    // main itself too: entering or leaving full screen swaps the shell
+    // (top bar outside main goes, padding changes) after the window resize
+    // has already fired, so only main's own size change tells us top moved.
+    if (ro && main) ro.observe(main);
     if (ro && main) Array.from(main.children).forEach((c) => { if (!c.contains(el)) ro.observe(c); });
     if (ro && el.parentElement) Array.from(el.parentElement.children).forEach((c) => { if (c !== el) ro.observe(c); });
     return () => { cancelAnimationFrame(frame); window.removeEventListener('resize', measure); ro?.disconnect(); };
