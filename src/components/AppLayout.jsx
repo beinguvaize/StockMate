@@ -1,5 +1,6 @@
 import React, { useState, useRef, useCallback} from 'react';
 import { NavLink, Outlet, Navigate, useNavigate, useParams, useLocation} from 'react-router-dom';
+import { exitPosTarget } from '../lib/exitPos';
 import logoClear from '/logo-clear.png';
 import logoWhite from '/logo-white.png';
 import markClear from '/mark.png';
@@ -961,7 +962,7 @@ const AppLayout = () => {
   const handleExitPOS = useCallback(() => {
     // setKiosk(false) triggers leave-full-screen → kioskChange event → setKioskMode(false)
     window.electron?.window?.setKiosk(false);
-    navigate(-1);
+    navigate(exitPosTarget(window.history.state));
   }, [navigate]);
 
   // Desktop one-time bulk pull-down splash. After the first online sign-in

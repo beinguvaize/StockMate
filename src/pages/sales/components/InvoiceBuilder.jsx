@@ -26,6 +26,8 @@ import { useAuth } from '../../../context/AuthContext';
 import { supabase, restInsert } from '../../../lib/supabase';
 import { QRCodeSVG } from 'qrcode.react';
 import CashBillPrint from './CashBillPrint';
+import { slipSnapshot } from '../lib/slipSnapshot';
+import { stockShortfalls } from '../lib/stockPreflight';
 import CopyButton from '../../../components/motion/CopyButton';
 import SaveButton, { useSaveStatus } from '../../../components/motion/SaveButton';
 import RollingNumber from '../../../components/motion/RollingNumber';
@@ -796,14 +798,7 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
       return;
     }
     // Stock pre-flight — catches cases where stock changed since cart was built
-    const stockErrors = cart
-      .map(item => {
-        const available = getAvailableStock(item.productId);
-        return item.quantity > available
-          ? `${item.name}: need ${item.quantity}, only ${available} in stock`
-          : null;
-      })
-      .filter(Boolean);
+    const stockErrors = stockShortfalls(cart, getAvailableStock);
     if (stockErrors.length > 0) {
       addNotification(`Stock issue: ${stockErrors.join('; ')}`, 'error');
       return;
@@ -972,14 +967,14 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
 
       // Receipt snapshot — captured before the cart resets so the cashier
       // can print an 80mm bill for the sale that just completed.
+      // Built from saleData, the payload that was saved, so the slip's
+      // GST, discount, paid and client are the bill's own (slipSnapshot.js).
       if (!editId) {
-        setPrintSale({
-          id: saleId,
-          items: cart.map(i => ({ name: i.name, quantity: i.quantity, price: i.price })),
-          totalAmount: total,
-          date: new Date().toISOString(),
-          paymentMethod,
-        });
+        setPrintSale(slipSnapshot({
+          saleData,
+          clientName: allClients.find(c => c.id === selectedClientId)?.name || null,
+          taxMode,
+        }));
       }
 
       // Capture before state reset — needed for outstanding prompt.

@@ -7,6 +7,7 @@
 const { app, BrowserWindow, shell, Menu, ipcMain } = require('electron');
 const path = require('path');
 const { autoUpdater } = require('electron-updater');
+const { windowOpenAction, printWindowOptions } = require('./windowOpen.cjs');
 
 const isDev = !app.isPackaged && !process.env.ELECTRON_PREVIEW;
 
@@ -63,12 +64,25 @@ function createWindow() {
     mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
   }
 
-  // External links (target=_blank, window.open) open in the default browser.
+  // window.open from the page (see windowOpen.cjs):
+  //  - '' / about:blank: the app's own print window (KOT, reports, labels,
+  //    purchase registers write their printable page into it). Allowed,
+  //    locked down: no preload, no Node, sandboxed, cannot navigate or open
+  //    further windows.
+  //  - http(s): the default browser.
+  //  - anything else: denied.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http://') || url.startsWith('https://')) {
-      shell.openExternal(url);
+    const action = windowOpenAction(url);
+    if (action === 'print') {
+      return { action: 'allow', overrideBrowserWindowOptions: printWindowOptions(mainWindow) };
     }
+    if (action === 'external') shell.openExternal(url);
     return { action: 'deny' };
+  });
+  mainWindow.webContents.on('did-create-window', (child) => {
+    child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    child.webContents.on('will-navigate', (e) => e.preventDefault());
+    child.webContents.on('will-redirect', (e) => e.preventDefault());
   });
 
   // Block in-app navigation away from the bundled app.

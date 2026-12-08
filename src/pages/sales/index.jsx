@@ -22,7 +22,7 @@ import ConvertToInvoiceSheet from './components/ConvertToInvoiceSheet';
 import TablesFloor from './components/TablesFloor';
 import { useTables } from '../../hooks/useTables';
 import { useKOT } from '../../hooks/useKOT';
-import { printKOT } from '../../lib/kotPrint';
+import { printKOT, kotNotice } from '../../lib/kotPrint';
 import { deductRecipeIngredients } from '../../lib/recipeDeduct';
 import { calculateGST } from '../../lib/gstEngine';
 import { supabase } from '../../lib/supabase';
@@ -89,8 +89,16 @@ const SalesPage = () => {
       items,
     });
     if (error) { addNotification('KOT failed: ' + error.message, 'error'); return false; }
-    printKOT(data);
-    addNotification(`KOT #${data.ticket_no} sent to kitchen`, 'success');
+    let printed = false;
+    try {
+      printed = printKOT(data) !== false;
+    } catch (err) {
+      console.error('[KOT] print failed:', err);
+    }
+    const notice = kotNotice(data.ticket_no, printed);
+    addNotification(notice.text, notice.type, printed ? undefined : 15000);
+    // The ticket exists either way: mark the lines fired so a retry does not
+    // create a second ticket for the same dishes.
     return true;
   };
   const { sales, clients, invoices, salesReturns, placeSale, editSale, dispatchSale, createInvoice, updateInvoiceDelivery, deleteSale: removeSale, settleSale, processSalesReturn, reverseSalesReturn, convertSaleToInvoice, loading: salesLoading, stale: salesStale, refetch: refetchSales, moneyHold: salesHold = NO_HOLD } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
