@@ -802,6 +802,9 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
         deliveryFee:     parseFloat(deliveryDetails.fee) || 0,
         locationId:      storeId || null,
         discount:        discountAmt,
+        // The rule this total was worked out by: GST after the order
+        // discount (EXCLUSIVE). process_sale stores it; the books read it.
+        gstAfterDiscount: totals.gstAfterDiscount === true,
         serviceCharge:   serviceChargeAmt,
         // Preserve original sale date on edit; omit for new sales (RPC defaults to today).
         date: editId ? (editMeta?.date || null) : null,

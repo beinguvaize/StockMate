@@ -280,6 +280,10 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
         p_delivery_method: sale.fulfillmentType === 'DELIVERY' ? 'DELIVERY' : 'PICKUP',
         p_source_app: sourceApp,
         p_paid_amount: paidAmount,   // null when not set — RPC recomputes from payment_status
+        // GST worked out after the order discount (EXCLUSIVE, 20270170). Sent
+        // only when it is so, so a bill with nothing to say keeps the call
+        // every server version accepts.
+        ...(sale.gstAfterDiscount === true ? { p_gst_after_discount: true } : {}),
       };
 
       // Desktop is offline-first: never wait for the network at the counter.
@@ -416,6 +420,8 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
         p_shop_id:        clientId,
         p_user_id:        currentUser.id,
         p_tenant_id:      tenantId || null,
+        // The edited total's rule (see placeSale). Not sent: the old rule.
+        ...(sale.gstAfterDiscount === true ? { p_gst_after_discount: true } : {}),
       };
       // Desktop offline-first: queue the edit RPC (+ discount) all or nothing;
       // sync engine replays it. Local write failed: online -> server below,
@@ -424,7 +430,9 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
         const editDiscount = Number(sale.discount) || 0;
         const q = await queueFirst([
           { table: 'edit_sale', type: 'rpc', payload: editParams },
-          editDiscount > 0 ? { table: 'sales', type: 'update', payload: { id, discount: editDiscount } } : null,
+          // Always, as the online path does: a discount taken off on the edit
+          // must clear the old one, or the books keep taking it off.
+          { table: 'sales', type: 'update', payload: { id, discount: editDiscount } },
         ].filter(Boolean), `editSale ${id}`);
         if (q.stop) return { ...q.stop, id, notSaved: true };
         if (q.queued) {
