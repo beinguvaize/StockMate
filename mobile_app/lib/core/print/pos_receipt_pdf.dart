@@ -6,6 +6,7 @@
 // identical fallback slip instead of each hand-rolling their own.
 import 'dart:typed_data';
 
+import 'package:mobile_app/core/utils/order_discount.dart';
 import 'package:mobile_app/core/utils/units.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/settings/data/models/business_profile.dart';
@@ -153,6 +154,15 @@ class ReceiptTotals {
     sub = _r2(sub);
     tax = _r2(tax);
     final disc = _r2(discount < 0 ? 0 : discount);
+    // EXCLUSIVE bills made since 20270170 work GST out after the order
+    // discount. The receipt does not carry that flag, so it reads the
+    // recorded total: when it is the after-discount figure, that is the GST
+    // shown (older bills keep their own figure and print as before).
+    if (mode != 'NONE' && mode != 'INCLUSIVE' && disc > 0 && recordedTotal > 0) {
+      final after = _r2(gstAfterOrderDiscount(
+          [for (final it in items) it.lineTotal], [for (final it in items) it.taxRate], disc));
+      if ((_r2(recordedTotal) - _r2(sub + after - disc)).abs() <= 0.01) tax = after;
+    }
     final expected = _r2(sub + tax - disc);
     if (recordedTotal <= 0) return ReceiptTotals(sub, tax, disc, 0, expected);
     final total = _r2(recordedTotal);

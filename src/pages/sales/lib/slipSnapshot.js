@@ -45,6 +45,8 @@ export function slipSnapshot({ saleData, clientName = null, taxMode = 'EXCLUSIVE
     })),
     tax: mode === 'NONE' ? 0 : r2(s.tax),
     discount: r2(s.discount),
+    // GST worked out after the discount: the slip shows the discount first.
+    gstAfterDiscount: s.gstAfterDiscount === true,
     deliveryFee: r2(s.fulfillmentType === 'DELIVERY' ? s.deliveryFee : 0),
     serviceCharge: r2(s.serviceCharge),
     totalAmount: r2(s.totalAmount),
@@ -82,11 +84,13 @@ export function slipRows(sale) {
   }
 
   const tax = Number(sale.tax) || 0;
+  const discountFirst = sale.gstAfterDiscount === true && sale.discount > 0;
+  if (discountFirst) rows.push({ key: 'discount', label: 'Discount', amount: sale.discount, sign: '-' });
   if (sale.taxMode === 'EXCLUSIVE' && tax > 0) rows.push({ key: 'gst', label: 'GST', amount: tax, sign: '+' });
   if (sale.taxMode === 'INCLUSIVE' && tax > 0) rows.push({ key: 'gst', label: 'Incl. GST', amount: tax, sign: '' });
   if (sale.deliveryFee > 0) rows.push({ key: 'delivery', label: 'Delivery', amount: sale.deliveryFee, sign: '+' });
   if (sale.serviceCharge > 0) rows.push({ key: 'service', label: 'Service charge', amount: sale.serviceCharge, sign: '+' });
-  if (sale.discount > 0) rows.push({ key: 'discount', label: 'Discount', amount: sale.discount, sign: '-' });
+  if (sale.discount > 0 && !discountFirst) rows.push({ key: 'discount', label: 'Discount', amount: sale.discount, sign: '-' });
   rows.push({ key: 'total', label: 'TOTAL', amount: total, sign: '' });
 
   const paid = Number(sale.paidAmount) || 0;

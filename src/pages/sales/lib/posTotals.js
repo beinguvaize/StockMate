@@ -2,15 +2,18 @@
  * The POS bill's money, worked out in ONE place.
  * ==========================================================================
  *
- * Moved out of InvoiceBuilder unchanged (same formulas, same order), so the
- * totals panel and the save payload read the very same figures: the panel
- * shows `tax` / `taxable` / `total`, and handleCompleteSale sends them.
- * Nothing here is new maths; `totalsRows` only lays the figures out.
+ * The totals panel and the save payload read the very same figures: the
+ * panel shows `tax` / `taxable` / `total`, and handleCompleteSale sends them.
+ * `totalsRows` only lays the figures out.
  *
- *   EXCLUSIVE  price is before GST, GST added on top
+ *   EXCLUSIVE  price is before GST, GST added on top. An order discount
+ *              comes off the taxable value first and GST is worked out on
+ *              what is left (gstAfterDiscount: true, sent to process_sale).
  *   INCLUSIVE  price already holds GST, GST taken out of it
  *   NONE       the shop does not charge GST: no tax, the price is final
  */
+
+import { orderDiscountShares } from '../../../lib/orderDiscount';
 
 const num = (v) => Number(v) || 0;
 
@@ -23,26 +26,39 @@ export function computePosTotals(cart, { taxMode = 'EXCLUSIVE', deliveryFee = 0,
   const taxInclusive = taxMode === 'INCLUSIVE';
   const noGst = taxMode === 'NONE';
   const lines = Array.isArray(cart) ? cart : [];
-  const subtotal = lines.reduce((acc, item) => acc + (item.price * item.quantity), 0);
-  // Tax inclusive: price already contains GST -> extract tax from subtotal
-  // Tax exclusive: price is pre-tax -> add tax on top
-  const tax = noGst ? 0 : lines.reduce((acc, item) => {
-    const lineTotal = item.price * item.quantity;
-    const rate = item.taxRate / 100;
-    return acc + (taxInclusive
-      ? lineTotal - lineTotal / (1 + rate)   // extract GST
-      : lineTotal * rate);                    // add GST
-  }, 0);
-  const taxableAmount = taxInclusive ? subtotal - tax : subtotal;
+  const lineValues = lines.map((item) => num(item.price) * num(item.quantity));
+  const subtotal = lineValues.reduce((acc, v) => acc + v, 0);
   const deliveryFeeAmt = num(deliveryFee);
   // Restaurant service charge: % of subtotal (before discount).
   const serviceChargeAmt = subtotal * (num(serviceChargePct) / 100);
-  // NONE / INCLUSIVE: price is final, tax not added on top. EXCLUSIVE: add tax.
-  const grossTotal = ((taxInclusive || noGst) ? subtotal + deliveryFeeAmt : subtotal + tax + deliveryFeeAmt) + serviceChargeAmt;
+
+  if (!taxInclusive && !noGst) {
+    // EXCLUSIVE: the order discount reduces the taxable value and GST is
+    // worked out after it (lib/orderDiscount, the server's own rule,
+    // migration 20270170). The discount is never more than the goods.
+    const { discount: discountAmt, shares } = orderDiscountShares(lineValues, discount);
+    const tax = lines.reduce((acc, item, i) => acc + (lineValues[i] - shares[i]) * (num(item.taxRate) / 100), 0);
+    const taxableAmount = subtotal - discountAmt;
+    const total = taxableAmount + tax + deliveryFeeAmt + serviceChargeAmt;
+    // grossTotal: what the bill would be with no discount, for display only.
+    const grossTotal = subtotal + lines.reduce((acc, item, i) => acc + lineValues[i] * (num(item.taxRate) / 100), 0)
+      + deliveryFeeAmt + serviceChargeAmt;
+    return { subtotal, tax, taxableAmount, deliveryFeeAmt, serviceChargeAmt, grossTotal, discountAmt, total, gstAfterDiscount: true };
+  }
+
+  // INCLUSIVE: price already contains GST -> extract tax from subtotal.
+  // NONE: no tax. Both unchanged: the discount comes off the final figure.
+  const tax = noGst ? 0 : lines.reduce((acc, item, i) => {
+    const lineTotal = lineValues[i];
+    const rate = num(item.taxRate) / 100;
+    return acc + (lineTotal - lineTotal / (1 + rate));
+  }, 0);
+  const taxableAmount = subtotal - tax;
+  const grossTotal = subtotal + deliveryFeeAmt + serviceChargeAmt;
   // Flat order discount, clamped to [0, grossTotal].
   const discountAmt = Math.min(Math.max(parseFloat(discount) || 0, 0), grossTotal);
   const total = grossTotal - discountAmt;
-  return { subtotal, tax, taxableAmount, deliveryFeeAmt, serviceChargeAmt, grossTotal, discountAmt, total };
+  return { subtotal, tax, taxableAmount, deliveryFeeAmt, serviceChargeAmt, grossTotal, discountAmt, total, gstAfterDiscount: false };
 }
 
 const r2 = (n) => Math.round(num(n) * 100) / 100;
@@ -66,6 +82,13 @@ export function splitGst(tax) {
 export function totalsRows(t, { taxMode = 'EXCLUSIVE', interstate = false } = {}) {
   const rows = [];
   const gst = taxMode !== 'NONE';
+  // GST after the discount: the discount is taken off the items first, so it
+  // is shown before the taxable value it produced (items - discount = taxable).
+  const discountFirst = !!t.gstAfterDiscount && t.discountAmt > 0;
+  if (discountFirst) {
+    rows.push({ key: 'items', label: 'Items', amount: r2(t.subtotal) });
+    rows.push({ key: 'discount', label: 'Discount', amount: r2(t.discountAmt), sign: '-' });
+  }
   if (gst) {
     rows.push({ key: 'taxable', label: 'Taxable value', amount: r2(t.taxableAmount) });
     if (interstate) rows.push({ key: 'igst', label: 'IGST', amount: r2(t.tax) });
@@ -76,7 +99,7 @@ export function totalsRows(t, { taxMode = 'EXCLUSIVE', interstate = false } = {}
   }
   if (t.deliveryFeeAmt > 0) rows.push({ key: 'delivery', label: 'Delivery fee', amount: r2(t.deliveryFeeAmt) });
   if (t.serviceChargeAmt > 0) rows.push({ key: 'service', label: 'Service charge', amount: r2(t.serviceChargeAmt) });
-  if (t.discountAmt > 0) rows.push({ key: 'discount', label: 'Discount', amount: r2(t.discountAmt), sign: '-' });
+  if (t.discountAmt > 0 && !discountFirst) rows.push({ key: 'discount', label: 'Discount', amount: r2(t.discountAmt), sign: '-' });
   return rows;
 }
 

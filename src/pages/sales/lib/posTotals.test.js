@@ -31,12 +31,36 @@ describe('POS totals: INCLUSIVE (the drawing\'s bill)', () => {
 });
 
 describe('POS totals: EXCLUSIVE', () => {
-  const t = computePosTotals([{ price: 100, quantity: 1, taxRate: 18 }], { taxMode: 'EXCLUSIVE', discount: '10' });
-  it('GST on top, discount off the gross (as today)', () => {
-    expect(t).toMatchObject({ subtotal: 100, tax: 18, taxableAmount: 100, grossTotal: 118, discountAmt: 10, total: 108 });
+  it('no discount: GST on top of the lines', () => {
+    const t = computePosTotals([{ price: 100, quantity: 1, taxRate: 18 }], { taxMode: 'EXCLUSIVE' });
+    expect(t).toMatchObject({ subtotal: 100, tax: 18, taxableAmount: 100, discountAmt: 0, total: 118, gstAfterDiscount: true });
+    expect(rows(t, { taxMode: 'EXCLUSIVE' })).toEqual([['Taxable value', 100, ''], ['CGST', 9, ''], ['SGST', 9, '']]);
+  });
+  it('the order discount comes off the taxable value; GST on what is left', () => {
+    const t = computePosTotals([{ price: 100, quantity: 1, taxRate: 18 }], { taxMode: 'EXCLUSIVE', discount: '10' });
+    expect(t.subtotal).toBe(100);
+    expect(t.discountAmt).toBe(10);
+    expect(t.taxableAmount).toBe(90);
+    expect(t.tax).toBeCloseTo(16.2, 10);
+    expect(t.total).toBeCloseTo(106.2, 10);
     expect(rows(t, { taxMode: 'EXCLUSIVE' })).toEqual([
-      ['Taxable value', 100, ''], ['CGST', 9, ''], ['SGST', 9, ''], ['Discount', 10, '-'],
+      ['Items', 100, ''], ['Discount', 10, '-'], ['Taxable value', 90, ''], ['CGST', 8.1, ''], ['SGST', 8.1, ''],
     ]);
+  });
+  it('the sample bill: two rates, the discount spread by line value (DEV process_sale gave the same)', () => {
+    const t = computePosTotals([
+      { price: 250, quantity: 2, taxRate: 18 },
+      { price: 500, quantity: 1, taxRate: 5 },
+    ], { taxMode: 'EXCLUSIVE', discount: '100' });
+    // shares 50 + 50; GST 450 x 18% + 450 x 5% = 81 + 22.50
+    expect(Math.round(t.tax * 100) / 100).toBe(103.5);
+    expect(Math.round(t.total * 100) / 100).toBe(1003.5);
+    // the old rule charged 115.00 GST and 1015.00
+    expect(Math.round(t.grossTotal * 100) / 100).toBe(1115);
+  });
+  it('the discount is never more than the goods; delivery and service charge are not discounted or taxed', () => {
+    const t = computePosTotals([{ price: 100, quantity: 1, taxRate: 18 }], { taxMode: 'EXCLUSIVE', discount: '500', deliveryFee: 30 });
+    expect(t).toMatchObject({ discountAmt: 100, taxableAmount: 0, tax: 0, total: 30 });
   });
 });
 
