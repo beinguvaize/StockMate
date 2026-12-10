@@ -35,3 +35,13 @@ describe('amount chips', () => {
     expect(amountChips(1389, {}).find((c) => c.key === 'exact').value).toBe(1389);
   });
 });
+
+describe('owedAfterBill: same figures as the phone checkout (owed_with_this_bill_test.dart)', () => {
+  it('already owed + this bill - paid now, never below the old dues', () => {
+    expect(owedAfterBill(500, 1000, 300)).toBe(1200);
+    expect(owedAfterBill(500, 1000, 0)).toBe(1500);
+    expect(owedAfterBill(500, 1000, 1000)).toBe(500);
+    expect(owedAfterBill(500, 1000, 1200)).toBe(500);
+    expect(owedAfterBill(250.5, 389.25, 100)).toBe(539.75);
+  });
+});
