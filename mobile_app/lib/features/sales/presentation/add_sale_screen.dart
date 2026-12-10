@@ -122,6 +122,19 @@ double saleGrossTotal(Iterable<CartItem> cart, String? taxMode) {
   return (gross: gross, discount: d, net: (gross - d).clamp(0, double.infinity).toDouble());
 }
 
+/// What the client will owe once this bill is saved, as the checkout's
+/// "With this bill" says it: what they already owe, plus the part of this
+/// bill that is not paid now. [typedPaid] is the amount typed in "Amount
+/// paid" (null when left empty: a credit bill then pays nothing now, any
+/// other method pays the bill in full, as _submit records it). Paying more
+/// than the bill does not lower the old dues here. Same figure as the web's
+/// owedAfterBill + resolvePaid (src/pages/sales/lib/posPayment.js).
+double owedWithThisBill(double owes, double billTotal, double? typedPaid, {required bool credit}) {
+  final paidNow = typedPaid == null ? (credit ? 0.0 : billTotal) : (typedPaid < 0 ? 0.0 : typedPaid);
+  final onAccount = (billTotal - paidNow).clamp(0.0, double.infinity);
+  return ((owes + onAccount) * 100).round() / 100;
+}
+
 // ─── Cart model ───────────────────────────────────────────────────────────────
 
 class CartItem {
@@ -2036,7 +2049,7 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
                 color: const Color(0xFFFFF8E1),
                 borderRadius: BorderRadius.circular(12)),
             child: Text(
-                '${client.name ?? 'Customer'} already owes ${Money.inr(owes)} · With this bill ${Money.inr(owes + _netTotal)}',
+                '${client.name ?? 'Customer'} already owes ${Money.inr(owes)} · With this bill ${Money.inr(owedWithThisBill(owes, _netTotal, _effectivePaid, credit: credit))}',
                 style: Bl.inter(11.5,
                     w: FontWeight.w500, c: const Color(0xFF6B4E00))),
           ),
