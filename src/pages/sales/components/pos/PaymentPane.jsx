@@ -10,7 +10,9 @@ import UpiQr from './UpiQr';
 
 const secHead = 'font-tight text-[11px] font-semibold uppercase tracking-[0.07em] text-mute';
 const ICON = { CASH: Banknote, UPI: Smartphone, BANK: Landmark, CARD: CreditCard, CREDIT: FileText };
-const LABEL = { CASH: 'Cash', UPI: 'UPI', BANK: 'Bank', CARD: 'Card', CREDIT: 'Client credit' };
+// Tile words and the credit hint are the phone's (add_sale_screen.dart):
+// the phone's checkout is the approved wording.
+const LABEL = { CASH: 'Cash', UPI: 'UPI', BANK: 'Bank', CARD: 'Card', CREDIT: 'Credit' };
 
 const TONE = {
   due: 'bg-ink text-white', credit: 'bg-ink text-white', change: 'bg-good text-white',
@@ -116,7 +118,7 @@ export default function PaymentPane({
             <span className="absolute left-4 top-1/2 -translate-y-1/2 text-[20px] text-mute pointer-events-none">₹</span>
             <input id="co-amount" ref={amountRef} type="number" step="0.01" min="0" inputMode="decimal"
               data-pos-amount
-              placeholder={isCredit ? 'Nothing now' : 'Paid in full'}
+              placeholder={isCredit ? 'Optional. Rest goes on credit' : 'Paid in full'}
               value={amount} onChange={(e) => onAmount(e.target.value)}
               className="w-full h-[54px] rounded-[14px] bg-surface pl-10 pr-4 font-tight text-[20px] font-semibold text-ink tabular-nums outline-none shadow-[inset_0_0_0_1px_var(--color-line)] focus:shadow-[inset_0_0_0_2px_var(--color-ink)] placeholder:font-normal placeholder:text-mute" />
           </div>
