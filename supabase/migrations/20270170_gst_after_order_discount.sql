@@ -32,7 +32,10 @@
 --   Only EXCLUSIVE uses the shares. INCLUSIVE and NONE are unchanged.
 --
 -- WHAT CHANGES
---   1. sales.gst_after_discount boolean NOT NULL DEFAULT false.
+--   1. sales.gst_after_discount boolean DEFAULT false. Nullable on purpose:
+--      shop restore (_restore_from) inserts every column from the backup
+--      file, and a file made before this column existed carries none, so
+--      the value arrives NULL. NULL reads as false everywhere.
 --   2. sale_order_discount_shares(sale): each line's share of the discount
 --      (0 for every line of an unflagged bill). The one definition.
 --   3. sale_gst_amount: EXCLUSIVE line GST on line_total - share.
@@ -53,7 +56,7 @@
 -- on both), so this refuses to apply over a body it was not written for.
 
 ALTER TABLE public.sales
-  ADD COLUMN IF NOT EXISTS gst_after_discount boolean NOT NULL DEFAULT false;
+  ADD COLUMN IF NOT EXISTS gst_after_discount boolean DEFAULT false;
 
 COMMENT ON COLUMN public.sales.gst_after_discount IS
   'true: the order discount (sales.discount) reduces the taxable value and GST '
