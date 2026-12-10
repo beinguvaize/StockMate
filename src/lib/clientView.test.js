@@ -26,7 +26,7 @@ const pays = [
 ];
 
 describe('clientFacts / clientRows (today\'s rules, moved)', () => {
-  const facts = clientFacts(clients, sales, pays);
+  const facts = clientFacts(clients, sales, pays, NOW);
   const rows = clientRows(clients, facts, NOW);
 
   it('lists unpaid bills oldest first and dates the oldest', () => {

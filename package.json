@@ -104,10 +104,18 @@
       "allowToChangeInstallationDirectory": true
     },
     "mac": {
-      "target": "dmg",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
       "category": "public.app-category.business",
       "icon": "build/icon.icns",
-      "artifactName": "StockMate-${version}.${ext}"
+      "artifactName": "StockMate-${version}-${arch}.${ext}"
     }
   }
 }

@@ -165,8 +165,12 @@ describe('the payment step (left pane)', () => {
     const html = payment();
     expect(html).toContain('Alt 1');
     expect(html).toContain('Alt 4');
-    expect(html).toContain('Client credit');
+    expect(html).toContain('>Credit<');
+    expect(html).not.toContain('Client credit');
     expect(html).toContain('Nothing now');
+    // The credit hint is the phone's words (add_sale_screen.dart).
+    expect(html).toContain('placeholder="Optional. Rest goes on credit"');
+    expect(payment({ method: 'CASH' })).toContain('placeholder="Paid in full"');
     expect(html).toContain(formatCurrency(500));
     expect(html).toContain(formatCurrency(1000));
     expect(html).toContain('Save bill');
