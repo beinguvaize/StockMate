@@ -4,10 +4,11 @@
  *  - dev:  loads the Vite dev server (http://localhost:5173)
  *  - prod: loads the built dist/index.html (file://)
  */
-const { app, BrowserWindow, shell, Menu, ipcMain } = require('electron');
+const { app, BrowserWindow, shell, Menu, ipcMain, net } = require('electron');
 const path = require('path');
 const { autoUpdater } = require('electron-updater');
 const { windowOpenAction, printWindowOptions } = require('./windowOpen.cjs');
+const { checkMacRelease, isAllowedDownload } = require('./macUpdate.cjs');
 
 const isDev = !app.isPackaged && !process.env.ELECTRON_PREVIEW;
 
@@ -30,8 +31,36 @@ autoUpdater.on('download-progress',    (p) => sendStatus({ state: 'downloading',
 autoUpdater.on('update-downloaded',    (i) => sendStatus({ state: 'downloaded', version: i.version }));
 autoUpdater.on('error',                (e) => sendStatus({ state: 'error', message: String(e && e.message || e) }));
 
-function checkForUpdates() {
+/* ── Mac: unsigned, so no self-install (see macUpdate.cjs) ─────────────── */
+// electron-updater cannot install an unsigned Mac app (and the release has no
+// .zip for it), so on a Mac it only ever ended in "Update check failed". The
+// Mac reads the latest published release and offers the .dmg for its chip.
+// Windows keeps electron-updater, unchanged.
+const isMac = process.platform === 'darwin';
+let macDownloadUrl = null;
+let lastStatus = null;   // so a notice found before the page listened is not lost
+
+async function checkMac(manual) {
+  if (manual) sendStatus({ state: 'checking' });
+  const fetchImpl = (net && typeof net.fetch === 'function') ? net.fetch.bind(net) : globalThis.fetch;
+  const r = await checkMacRelease({ fetchImpl, currentVersion: app.getVersion(), arch: process.arch });
+  if (r && r.state === 'mac-available') {
+    macDownloadUrl = r.url;
+    lastStatus = { state: 'mac-available', version: r.version, file: r.file };
+    sendStatus(lastStatus);
+    return;
+  }
+  // Offline, GitHub unreachable or already current: quiet on open. Only a
+  // check the shop asked for says what happened.
+  if (!manual) return;
+  sendStatus(r && r.state === 'none'
+    ? { state: 'none' }
+    : { state: 'error', message: 'Could not reach the update server. Check the internet and try again.' });
+}
+
+function checkForUpdates(manual = false) {
   if (isDev) { sendStatus({ state: 'dev' }); return; }
+  if (isMac) { checkMac(manual); return; }
   autoUpdater.checkForUpdates().catch((err) => {
     sendStatus({ state: 'error', message: String(err && err.message || err) });
   });
@@ -125,7 +154,7 @@ app.whenReady().then(() => {
       {
         label: 'Help',
         submenu: [
-          { label: 'Check for Updates…', click: () => checkForUpdates() },
+          { label: 'Check for Updates…', click: () => checkForUpdates(true) },
         ],
       },
     ])
@@ -146,8 +175,19 @@ app.on('window-all-closed', () => {
 });
 
 /* ── IPC: renderer-triggered update actions ────────────────────────────── */
-ipcMain.handle('update:check', () => { checkForUpdates(); return true; });
-ipcMain.handle('update:install', () => { autoUpdater.quitAndInstall(); });
+ipcMain.handle('update:check', () => { checkForUpdates(true); return true; });
+ipcMain.handle('update:install', () => { if (!isMac) autoUpdater.quitAndInstall(); });
+// Mac: the notice found on open, for a page that started listening after it.
+ipcMain.handle('update:last', () => lastStatus);
+// Mac: open the installer (or the release page) in the browser. Only the URL
+// the check found, and only a GitHub release URL of this repo.
+ipcMain.handle('update:download', () => {
+  if (isMac && macDownloadUrl && isAllowedDownload(macDownloadUrl)) {
+    shell.openExternal(macDownloadUrl);
+    return true;
+  }
+  return false;
+});
 
 /* ── Troubleshoot menu → renderer ──────────────────────────────────────── */
 function sendTroubleshoot(action) {
