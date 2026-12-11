@@ -15,7 +15,7 @@
  * Plans a shop can buy without talking to anyone.
  *
  * ENTERPRISE joined this list when it stopped being "Custom" and got a
- * published price (Rs 3,999/yr, Oct 2026). A tier with a number on the
+ * published price (Rs 7,999/yr, Dec 2026). A tier with a number on the
  * pricing page and no checkout behind it is worse than either one alone.
  */
 export const SELF_SERVE_PLANS = ['GROWTH', 'PRO', 'ENTERPRISE'];
@@ -61,7 +61,7 @@ export const canManageBilling = (role) => ['OWNER', 'ADMIN'].includes(String(rol
  * Every paid plan now has a published price, so every paid plan gets a
  * checkout. ENTERPRISE used to be the exception -- priced per customer, so a
  * Buy button would have promised a number nobody had agreed. It now carries
- * Rs 3,999/yr on the pricing page, which is that agreement.
+ * Rs 7,999/yr on the pricing page, which is that agreement.
  *
  * The checkout still needs a billing_plan_map row per plan; without one the
  * edge function refuses, which is the correct failure and not this file's
