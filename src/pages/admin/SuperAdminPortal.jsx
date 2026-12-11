@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import ErrorDiagnosticsPanel from '../../components/admin/ErrorDiagnosticsPanel';
 import BugReportsAdmin from '../../components/admin/BugReportsAdmin';
+import PaymentsAdmin from '../../components/admin/PaymentsAdmin';
+import { paidPlanState, shopDateText } from '../../lib/paidPlan';
 
 const SuperAdminPortal = () => {
   const { currentUser, logout } = useAuth();
@@ -239,6 +241,13 @@ const SuperAdminPortal = () => {
               <Activity size={14} />
               DIAGNOSTICS
             </button>
+            <button
+              onClick={() => setActiveView('PAYMENTS')}
+              className={`flex items-center gap-2 px-6 py-2.5 rounded-pill text-[10px] font-black transition-all ${activeView === 'PAYMENTS' ? 'bg-ink-primary text-white' : 'text-muted-foreground hover:text-ink-primary'}`}
+            >
+              <Zap size={14} />
+              PAYMENTS
+            </button>
           </div>
           
           <div className="glass-panel border-black/5 bg-white px-6 py-4 flex items-center gap-4 shadow-sm">
@@ -332,6 +341,20 @@ const SuperAdminPortal = () => {
                             tenant.plan === 'PRO' ? 'bg-blue-50 text-blue-600' :
                             'bg-muted text-muted-foreground'
                           } border border-current`}>{tenant.plan || 'STARTER'}</span>
+                          {(() => {
+                            // Paid online: tenants.plan_paid_until (India date).
+                            const st = paidPlanState(tenant);
+                            if (!st) return null;
+                            const tag = st === 'ENDED' ? { t: 'ENDED · ON FREE', c: 'bg-red-50 text-red-600 border-red-200' }
+                              : st === 'GRACE' ? { t: 'IN GRACE', c: 'bg-amber-50 text-amber-700 border-amber-300' }
+                              : st === 'ENDING' ? { t: 'ENDS SOON', c: 'bg-amber-50 text-amber-700 border-amber-200' } : null;
+                            return (
+                              <div className="mt-1 flex flex-wrap items-center gap-1">
+                                <span className="text-[10px] font-bold text-muted-foreground">Paid until {shopDateText(tenant.plan_paid_until, 'Asia/Kolkata')}</span>
+                                {tag && <span className={`text-[9px] font-black px-1.5 py-0.5 rounded-full border ${tag.c}`}>{tag.t}</span>}
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="px-6 py-4">
                           <div className={`flex items-center gap-2 text-[10px] font-bold ${tenant.status === 'SUSPENDED' ? 'text-red-500' : 'text-emerald-600'}`}>
@@ -482,6 +505,10 @@ const SuperAdminPortal = () => {
               </div>
             </div>
           </>
+        ) : activeView === 'PAYMENTS' ? (
+          <div className="lg:col-span-3">
+            <PaymentsAdmin />
+          </div>
         ) : (
           <div className="lg:col-span-3">
             <ErrorDiagnosticsPanel />
@@ -533,9 +560,16 @@ const SuperAdminPortal = () => {
                       key={plan}
                       onClick={async () => {
                         try {
-                          const { error } = await supabase.from('tenants').update({ plan }).eq('id', selectedTenant.id);
+                          // A plan set by hand on a shop whose ONLINE plan has
+                          // lapsed or is in grace would still read as Free
+                          // (plan_paid_until is past), so the hand arrangement
+                          // replaces it: paid-until is cleared. Paid time still
+                          // running is left alone.
+                          const st = paidPlanState(selectedTenant);
+                          const patch = st === 'ENDED' || st === 'GRACE' ? { plan, plan_paid_until: null } : { plan };
+                          const { error } = await supabase.from('tenants').update(patch).eq('id', selectedTenant.id);
                           if (error) throw error;
-                          setSelectedTenant({ ...selectedTenant, plan });
+                          setSelectedTenant({ ...selectedTenant, ...patch });
                           fetchGlobalData();
                         } catch (err) {
                           console.error("Plan switch error:", err);
