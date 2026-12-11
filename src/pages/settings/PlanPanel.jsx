@@ -11,6 +11,7 @@ import { PanelHead, Stack, SCard, FormRow, Pill } from './parts';
 import UpgradeDialog from './UpgradeDialog';
 import { trialDaysLeft } from './lib/settingsLib';
 import { cn } from '../../lib/utils';
+import { paidPlanNotice, shopDateText } from '../../lib/paidPlan';
 
 /**
  * Plan & billing (approved settings-11): the plan, the trial, logins used
@@ -51,6 +52,7 @@ export default function PlanPanel() {
     return () => { live = false; };
   }, [mayAsk, currentTenant?.id]);
   const plan = currentTenant?.plan || 'STARTER';
+  const paidNotice = paidPlanNotice(currentTenant);
   const daysLeft = trialDaysLeft(currentTenant?.trial_end_date);
   const pct = maxUsers > 0 ? Math.min(100, Math.round((userCount / maxUsers) * 100)) : null;
 
@@ -65,11 +67,18 @@ export default function PlanPanel() {
           <FormRow label="Plan" text>
             <span className="inline-flex flex-wrap items-center gap-2">
               <b className="font-tight text-[14px] font-semibold text-ink">{PLANS[plan]?.label || plan}</b>
+              {paidNotice?.kind === 'GRACE' && <Pill tone="a">Ended · {paidNotice.graceLeft} day{paidNotice.graceLeft === 1 ? '' : 's'} of grace</Pill>}
+              {paidNotice?.kind === 'ENDED' && <Pill tone="a">Ended · on Free</Pill>}
               {currentTenant?.status === 'TRIAL' && daysLeft != null && (
                 <Pill tone="a">Trial · {daysLeft} day{daysLeft === 1 ? '' : 's'} left</Pill>
               )}
             </span>
           </FormRow>
+          {currentTenant?.plan_paid_until && (
+            <FormRow label="Paid until" hint={paidNotice ? paidNotice.text : undefined} text>
+              {shopDateText(currentTenant.plan_paid_until)}
+            </FormRow>
+          )}
           <FormRow label="Logins used" hint={maxUsers === -1 ? 'This plan has no login limit.' : maxUsers > 0 ? `This plan allows ${maxUsers} login${maxUsers === 1 ? '' : 's'}.` : undefined} text>
             {loading ? '—' : maxUsers > 0 ? (
               <>

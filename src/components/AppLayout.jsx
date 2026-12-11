@@ -9,6 +9,7 @@ import { useBilling } from '../hooks/useBilling';
 import { useAuth } from '../context/AuthContext';
 import { useTenant } from '../context/TenantContext';
 import SyncControl from './SyncControl';
+import PaidPlanBanner from './PaidPlanBanner';
 import TrialBanner from './TrialBanner';
 import { LayoutDashboard, Package, LogOut, Truck, BarChart3, Banknote, ShoppingCart, Wallet, Users as UsersIcon, Settings as SettingsIcon, BookOpen, ShoppingBag, Menu, X, ChevronDown, FileText, Sparkles, Shield, ScrollText, Upload, Factory, CalendarClock, ScanBarcode, PanelLeft, Plus, Landmark, ChefHat, FilePen, Car, Search } from 'lucide-react';
 import { useTheme } from '../hooks/useTheme';
@@ -873,8 +874,12 @@ const MainContent = ({ kioskMode = false }) => {
   const location = useLocation();
   const { tenantSlug } = useParams();
   const { currentTenant, trial, planInEffect } = useTenant();
-  const { hasRole } = useAuth();
+  const { hasRole, currentUser } = useAuth();
   const billing = useBilling(currentTenant?.id);
+  // A shop that has paid online is described by tenants.plan_paid_until; the
+  // older subscriptions row can still say TRIAL with a past trial_end, which
+  // used to put "Your subscription has expired" on a shop that had paid.
+  const paidOnline = !!currentTenant?.plan_paid_until;
   const isSales = location.pathname.endsWith('/sales') || location.pathname.endsWith('/van-sale');
   const basePath = tenantSlug ? `/${tenantSlug}` : '';
   const showBilling = !hasRole?.('GLOBAL_ADMIN') && (billing.expired || billing.pastDue || billing.trialEndingSoon);
@@ -905,6 +910,8 @@ const MainContent = ({ kioskMode = false }) => {
           one allowed to speak. */}
       {trial ? (
         <TrialBanner trial={trial} planInEffect={planInEffect} basePath={basePath} />
+      ) : paidOnline ? (
+        <PaidPlanBanner tenant={currentTenant} roles={currentUser?.roles} basePath={basePath} />
       ) : showBilling && (
         <div className={`${billingMsg.cls} text-white rounded-xl px-4 py-2.5 mb-4 flex items-center justify-between gap-3 flex-wrap`}>
           <span className="text-[13px] font-semibold">{billingMsg.txt}</span>

@@ -8,6 +8,7 @@ import { startCheckout, onlinePaymentAvailable } from '../../lib/razorpayCheckou
 import Dialog from '../../components/ui/Dialog';
 import { buttonVariants, Button } from '../../components/ui/button';
 import { cn } from '../../lib/utils';
+import { shopDateText, switchPlanWarning } from '../../lib/paidPlan';
 
 /**
  * Upgrade your plan (approved settings-17). Upgrades are arranged with us;
@@ -57,7 +58,7 @@ export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan t
         shopName: currentTenant?.name,
         prefill: currentUser?.email ? { email: currentUser.email } : undefined,
       });
-      if (r.status === 'paid') setNote({ tone: 'ok', text: `You are on ${PLANS[r.plan]?.label || r.plan}. Paid until ${r.periodEnd ? new Date(r.periodEnd).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' }) : 'one year from today'}.` });
+      if (r.status === 'paid') setNote({ tone: 'ok', text: `You are on ${PLANS[r.plan]?.label || r.plan}. Paid until ${r.periodEnd ? shopDateText(r.periodEnd) : 'one year from today'}.` });
       else if (r.status === 'failed') setNote({ tone: 'bad', text: `Payment not completed: ${r.message}` });
       else if (r.status === 'unconfirmed') setNote({ tone: 'warn', text: r.message });
       else if (r.status === 'error') setNote({ tone: 'bad', text: r.message });
@@ -81,6 +82,9 @@ export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan t
           <div className="min-w-0 flex-1">
             <b className="block font-tight text-[13.5px] font-semibold text-ink">{PLANS[id]?.label} · {priceText(PLANS[id]?.price)}</b>
             <small className="block text-[12px] text-mute">{blurb}</small>
+            {payOn && id !== current && switchPlanWarning(currentTenant, id) && (
+              <small className="mt-0.5 block text-[12px] text-warn">{switchPlanWarning(currentTenant, id)}</small>
+            )}
           </div>
           {payOn && (
             <Button size="sm" variant={id === current ? 'secondary' : 'default'} onClick={() => pay(id)} disabled={!!busy}>

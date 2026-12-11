@@ -232,6 +232,24 @@ export const trialLapseAt = (trialEndDate) => {
 };
 
 /**
+ * Days a plan bought online stays on after its paid year ends. Must match
+ * get_my_effective_plan() and grant_paid_plan() (20270174).
+ */
+export const PAID_GRACE_DAYS = 7;
+
+/**
+ * True once a plan paid online (tenants.plan_paid_until) is past its end by
+ * more than the grace days. NULL paid-until (never paid online: trials, plans
+ * arranged by hand) is never lapsed. The stored plan is not changed; renewing
+ * brings it back.
+ */
+export const isPaidPlanLapsed = (tenant, now = Date.now()) => {
+  const end = tenant?.plan_paid_until ? new Date(tenant.plan_paid_until).getTime() : NaN;
+  if (!Number.isFinite(end)) return false;
+  return now > end + PAID_GRACE_DAYS * 86400000;
+};
+
+/**
  * The plan a tenant should actually be gated on, which is not always the plan
  * stored on the row.
  *
@@ -243,10 +261,13 @@ export const trialLapseAt = (trialEndDate) => {
  *    taking away access they already have.
  *  · On trial, lapsed past grace -> FREE. They keep every row of their data;
  *    only the modules close.
+ *  · Paid online and past plan_paid_until + PAID_GRACE_DAYS -> FREE, whatever
+ *    the status, until renewed (same rule as get_my_effective_plan).
  */
 export const effectivePlan = (tenant) => {
   const stored = String(tenant?.plan || 'FREE').toUpperCase();
   const known = PLANS[stored] ? stored : 'FREE';
+  if (isPaidPlanLapsed(tenant)) return 'FREE';
   if (tenant?.status !== 'TRIAL' || !tenant?.trial_end_date) return known;
 
   if (isTrialLapsed(tenant)) return 'FREE';
