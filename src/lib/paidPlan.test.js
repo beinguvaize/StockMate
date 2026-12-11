@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { effectivePlan, isPaidPlanLapsed, PAID_GRACE_DAYS } from './tenancy';
-import { paidPlanNotice, shopDateText, switchPlanWarning } from './paidPlan';
+import { paidPlanNotice, shopDateText, switchPlanWarning, paidPlanState } from './paidPlan';
 
 const DAY = 86400000;
 const NOW = Date.parse('2027-06-01T06:00:00Z');
@@ -79,5 +79,15 @@ describe('switchPlanWarning (server rule: a different plan starts today)', () =>
     expect(switchPlanWarning(paid(100), 'PRO', opt)).toBeNull();
     expect(switchPlanWarning(paid(-3), 'ENTERPRISE', opt)).toBeNull();
     expect(switchPlanWarning({ plan: 'PRO' }, 'ENTERPRISE', opt)).toBeNull();
+  });
+});
+
+describe('paidPlanState (admin portal shop rows)', () => {
+  it.each([
+    [null, null], [100, 'PAID'], [31, 'PAID'], [30, 'ENDING'], [1, 'ENDING'],
+    [-1, 'GRACE'], [-6.9, 'GRACE'], [-7.1, 'ENDED'], [-400, 'ENDED'],
+  ])('%s days -> %s', (days, want) => {
+    const t = days === null ? { plan: 'ENTERPRISE', plan_paid_until: null } : paid(days);
+    expect(paidPlanState(t, { now: NOW })).toBe(want);
   });
 });

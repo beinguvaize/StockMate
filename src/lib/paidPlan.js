@@ -69,3 +69,20 @@ export function switchPlanWarning(tenant, targetPlan, { now = Date.now(), tz } =
   const next = PLANS[targetPlan]?.label || targetPlan;
   return `Your ${cur} plan is paid until ${shopDateText(end, tz)}. ${next} starts today for one year, and the paid time left on ${cur} is not carried over.`;
 }
+
+/**
+ * One word for a shop's online-paid plan, for the admin portal's shop rows:
+ *   null    never paid online (plan_paid_until NULL): plans set by hand or
+ *           trials, which never expire through this path
+ *   PAID    paid time left, more than 30 days
+ *   ENDING  30 days or fewer left
+ *   GRACE   ended, still inside the grace days (plan still on)
+ *   ENDED   past grace: the shop is on Free until it renews
+ */
+export function paidPlanState(tenant, { now = Date.now() } = {}) {
+  const end = tenant?.plan_paid_until ? new Date(tenant.plan_paid_until).getTime() : NaN;
+  if (!Number.isFinite(end)) return null;
+  if (now > end + PAID_GRACE_DAYS * DAY) return 'ENDED';
+  if (now >= end) return 'GRACE';
+  return Math.ceil((end - now) / DAY) <= RENEW_NOTICE_DAYS ? 'ENDING' : 'PAID';
+}
