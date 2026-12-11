@@ -1,6 +1,9 @@
-import React, { useState } from 'react';
-import { Check, Mail } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Check, Mail, CreditCard } from 'lucide-react';
 import { useTenant } from '../../context/TenantContext';
+import { useAuth } from '../../context/AuthContext';
+import { onlinePaymentSwitchedOff, canBuyPlan } from '../../lib/billing';
+import { onlinePaymentAvailable } from '../../lib/razorpayCheckout';
 import { usePlanLimits } from '../../hooks/usePlanLimits';
 import { PLANS } from '../../lib/tenancy';
 import { Button } from '../../components/ui/button';
@@ -36,6 +39,17 @@ export default function PlanPanel() {
   const { currentTenant } = useTenant();
   const { userCount, maxUsers, loading } = usePlanLimits();
   const [upgrade, setUpgrade] = useState(false);
+  // Online payment shows only when the server says this shop's owner may pay
+  // (the same question UpgradeDialog asks); any failure means no.
+  const { currentUser } = useAuth() || {};
+  const mayAsk = !onlinePaymentSwitchedOff() && canBuyPlan(currentUser?.roles);
+  const [payOn, setPayOn] = useState(false);
+  useEffect(() => {
+    if (!mayAsk) { setPayOn(false); return undefined; }
+    let live = true;
+    onlinePaymentAvailable().then((ok) => { if (live) setPayOn(ok); }).catch(() => { if (live) setPayOn(false); });
+    return () => { live = false; };
+  }, [mayAsk, currentTenant?.id]);
   const plan = currentTenant?.plan || 'STARTER';
   const daysLeft = trialDaysLeft(currentTenant?.trial_end_date);
   const pct = maxUsers > 0 ? Math.min(100, Math.round((userCount / maxUsers) * 100)) : null;
@@ -45,7 +59,9 @@ export default function PlanPanel() {
       <PanelHead title="Plan & billing" sub="Your plan, the trial, and what each plan includes." />
       <Stack>
         <SCard title="Current plan" sub="What this shop has, and how long the trial runs."
-          footer={<Button variant="outline" size="sm" onClick={() => setUpgrade(true)}><Mail aria-hidden="true" />Contact us</Button>}>
+          footer={payOn
+            ? <Button size="sm" onClick={() => setUpgrade(true)}><CreditCard aria-hidden="true" />Upgrade or renew</Button>
+            : <Button variant="outline" size="sm" onClick={() => setUpgrade(true)}><Mail aria-hidden="true" />Contact us</Button>}>
           <FormRow label="Plan" text>
             <span className="inline-flex flex-wrap items-center gap-2">
               <b className="font-tight text-[14px] font-semibold text-ink">{PLANS[plan]?.label || plan}</b>
@@ -64,7 +80,9 @@ export default function PlanPanel() {
               </>
             ) : <span className="tabular-nums">{userCount}</span>}
           </FormRow>
-          <FormRow label="Billing" hint="Online payments are coming soon." text>Contact us to upgrade or change plans.</FormRow>
+          {payOn
+            ? <FormRow label="Billing" hint="You pay once; nothing is taken next year unless you pay again." text>Pay online for one year by UPI or card.</FormRow>
+            : <FormRow label="Billing" hint="Online payments are coming soon." text>Contact us to upgrade or change plans.</FormRow>}
         </SCard>
 
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
