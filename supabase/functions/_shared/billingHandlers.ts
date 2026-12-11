@@ -14,7 +14,9 @@
  *    verify path and the webhook call it; whichever comes second is a no-op.
  *
  * Keys come from deps.env (Deno.env in production): RAZORPAY_KEY_ID,
- * RAZORPAY_KEY_SECRET, RAZORPAY_WEBHOOK_SECRET, RAZORPAY_MODE. The secret is
+ * RAZORPAY_KEY_SECRET, RAZORPAY_WEBHOOK_SECRET, RAZORPAY_MODE, and
+ * BILLING_TEST_TENANTS (comma-separated tenant ids allowed to pay while
+ * RAZORPAY_MODE is not exactly "live"; empty = nobody). The secret is
  * used for the HMAC and the basic-auth header only, and never logged or
  * returned. key_id is publishable and goes to the browser.
  */
@@ -62,6 +64,32 @@ async function readJson(req: Request): Promise<Record<string, unknown> | null> {
   } catch { return null; }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Test-mode guard
+// ─────────────────────────────────────────────────────────────────────────────
+// With test keys on a real database, any owner calling create-order directly
+// could "pay" with a test UPI id. So unless RAZORPAY_MODE is exactly "live",
+// only the shops listed in BILLING_TEST_TENANTS (comma-separated tenant ids)
+// may create an order or be granted a plan. An empty or missing list allows
+// nobody. In live mode the list is ignored. grant_paid_plan() repeats the same
+// check with the mode and list passed in, so the webhook cannot skip it.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export const billingMode = (env: BillingDeps["env"]): "live" | "test" =>
+  env("RAZORPAY_MODE") === "live" ? "live" : "test";
+
+export function testTenants(env: BillingDeps["env"]): string[] {
+  return String(env("BILLING_TEST_TENANTS") ?? "")
+    .split(",").map((t) => t.trim().toLowerCase()).filter((t) => UUID_RE.test(t));
+}
+
+export function tenantAllowed(env: BillingDeps["env"], tenantId: unknown): boolean {
+  if (billingMode(env) === "live") return true;
+  return testTenants(env).includes(String(tenantId ?? "").toLowerCase());
+}
+
+const NOT_OPEN = { error: "test_mode_not_allowed", message: "Online payment is not open for this shop yet." };
+
 const HINT_STATUS: Record<string, [number, string]> = {
   BAD_PLAN: [400, "bad_plan"],
   NOT_OWNER: [403, "not_owner"],
@@ -86,9 +114,21 @@ export async function handleCreateOrder(req: Request, deps: BillingDeps): Promis
     log("create-order: RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET not set");
     return reply(deps, { error: "not_configured", message: "Online payment is not set up yet." }, 500);
   }
-  const mode = deps.env("RAZORPAY_MODE") === "live" ? "live" : "test";
+  const mode = billingMode(deps.env);
 
   const body = await readJson(req);
+
+  // { action: "availability" }: may THIS signed-in person pay online? The
+  // Upgrade dialog asks before showing a Pay button. Same rules as an order:
+  // the shop's owner, and in test mode a listed shop. Never says why not.
+  if (body?.action === "availability") {
+    const t = await deps.rpc("billing_order_terms", { p_user_id: userId, p_plan: "PRO" });
+    if (t.error && !HINT_STATUS[String(t.error.hint ?? "")]) {
+      log("create-order: availability check failed", t.error.message);
+    }
+    const available = !t.error && tenantAllowed(deps.env, t.data?.tenant_id);
+    return reply(deps, { online_payment_available: available, mode });
+  }
   const plan = typeof body?.plan === "string" ? body.plan.trim().toUpperCase() : "";
   if (!plan) return reply(deps, { error: "bad_plan", message: "Pick a plan." }, 400);
 
@@ -99,6 +139,10 @@ export async function handleCreateOrder(req: Request, deps: BillingDeps): Promis
     if (mapped) return reply(deps, { error: mapped[1], message: terms.error.message }, mapped[0]);
     log("create-order: billing_order_terms failed", terms.error.message);
     return reply(deps, { error: "server_error", message: "Could not start the payment. Try again." }, 500);
+  }
+  if (!tenantAllowed(deps.env, terms.data?.tenant_id)) {
+    log("create-order: test mode, shop not in BILLING_TEST_TENANTS", terms.data?.tenant_id);
+    return reply(deps, NOT_OPEN, 403);
   }
   const amount = Number(terms.data?.amount_paise);
   const currency = String(terms.data?.currency ?? "INR");
@@ -189,6 +233,10 @@ export async function handleVerifyPayment(req: Request, deps: BillingDeps): Prom
     return reply(deps, { error: "server_error", status: "unconfirmed", message: "Could not confirm the payment yet." }, 500);
   }
   const o = own.data ?? {};
+  if (!tenantAllowed(deps.env, o.tenant_id)) {
+    log("verify-payment: test mode, shop not in BILLING_TEST_TENANTS", o.tenant_id);
+    return reply(deps, NOT_OPEN, 403);
+  }
   if (o.status === "paid" && o.razorpay_payment_id === paymentId) {
     return reply(deps, { ok: true, status: "paid", plan: o.plan, period_end: o.period_end, duplicate: true });
   }
@@ -218,6 +266,7 @@ export async function handleVerifyPayment(req: Request, deps: BillingDeps): Prom
   const g = await deps.rpc("grant_paid_plan", {
     p_razorpay_order_id: orderId, p_razorpay_payment_id: paymentId,
     p_amount_paise: Number(payment.amount), p_source: "verify",
+    p_mode: billingMode(deps.env), p_test_tenants: testTenants(deps.env),
   });
   if (g.error) {
     log("verify-payment: grant_paid_plan failed", orderId, g.error.message);
@@ -275,6 +324,8 @@ export async function handleWebhook(req: Request, deps: BillingDeps): Promise<Re
       p_source: "webhook",
       p_event_id: headerId ?? `${eventType}:${pay.id}`,
       p_payload: body,
+      p_mode: billingMode(deps.env),
+      p_test_tenants: testTenants(deps.env),
     });
     if (error) {
       // 500 so Razorpay retries: a database blip must not lose a payment.

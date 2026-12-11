@@ -6,6 +6,9 @@
  *
  * Secrets (set by the owner, never in this repo):
  *   supabase secrets set RAZORPAY_KEY_ID=... RAZORPAY_KEY_SECRET=... RAZORPAY_MODE=test
+ *   supabase secrets set BILLING_TEST_TENANTS=<tenant-uuid>[,<tenant-uuid>]  (test mode only)
+ *
+ * Also answers { action: "availability" } -> { online_payment_available }.
  */
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { handleCreateOrder } from "../_shared/billingHandlers.ts";

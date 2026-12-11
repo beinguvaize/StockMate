@@ -1,10 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Sparkles, Mail } from 'lucide-react';
 import { useTenant } from '../../context/TenantContext';
 import { useAuth } from '../../context/AuthContext';
 import { PLANS } from '../../lib/tenancy';
-import { onlinePaymentEnabled, canBuyPlan } from '../../lib/billing';
-import { startCheckout } from '../../lib/razorpayCheckout';
+import { onlinePaymentSwitchedOff, canBuyPlan } from '../../lib/billing';
+import { startCheckout, onlinePaymentAvailable } from '../../lib/razorpayCheckout';
 import Dialog from '../../components/ui/Dialog';
 import { buttonVariants, Button } from '../../components/ui/button';
 import { cn } from '../../lib/utils';
@@ -13,10 +13,11 @@ import { cn } from '../../lib/utils';
  * Upgrade your plan (approved settings-17). Upgrades are arranged with us;
  * "Contact sales" opens the same email the old upgrade box did.
  *
- * Online payment (pay once for a year through Razorpay) sits behind
- * VITE_ONLINE_PAYMENT, OFF by default: the drawn upgrade screens
- * (mockups/web-redesign/upgrade.html) are not approved yet. With the flag off
- * this dialog is exactly what it was.
+ * Online payment (pay once for a year through Razorpay) shows only when the
+ * server says this shop may pay (create-order availability: test keys allow
+ * the BILLING_TEST_TENANTS shops only). Until then, and whenever the build sets
+ * VITE_ONLINE_PAYMENT=off, this dialog is exactly what it was. The drawn
+ * upgrade screens (mockups/web-redesign/upgrade.html) are not approved yet.
  */
 const priceText = (p = '') => String(p).replace('/yr', ' a year');
 
@@ -34,7 +35,14 @@ const STAGE_TEXT = {
 export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan that fits' }) {
   const { currentTenant, reloadTenant } = useTenant();
   const { currentUser } = useAuth() || {};
-  const payOn = onlinePaymentEnabled() && canBuyPlan(currentUser?.roles);
+  const mayAsk = !onlinePaymentSwitchedOff() && canBuyPlan(currentUser?.roles);
+  const [payOn, setPayOn] = useState(false);
+  useEffect(() => {
+    if (!open || !mayAsk) { setPayOn(false); return undefined; }
+    let live = true;
+    onlinePaymentAvailable().then((ok) => { if (live) setPayOn(ok); }).catch(() => { if (live) setPayOn(false); });
+    return () => { live = false; };
+  }, [open, mayAsk, currentTenant?.id]);
   const [busy, setBusy] = useState(null);
   const [stage, setStage] = useState(null);
   const [note, setNote] = useState(null); // { tone, text }

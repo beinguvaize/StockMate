@@ -75,6 +75,16 @@ export async function callBillingFn(name, body, { fetchImpl = fetch, getToken, b
   }
 }
 
+/**
+ * May this signed-in person pay online for their shop right now? Asked of
+ * create-order ({ action: 'availability' }); any failure (function not
+ * deployed, offline, not configured) means no.
+ */
+export async function onlinePaymentAvailable({ call = callBillingFn } = {}) {
+  const r = await call('create-order', { action: 'availability' });
+  return !!(r.ok && r.data?.online_payment_available === true);
+}
+
 /** The order's row as the shop can read it (RLS: own shop only). */
 async function readOrderStatus(orderId) {
   const { data, error } = await supabase

@@ -83,12 +83,16 @@ export function renewalText(periodEnd) {
 }
 
 /**
- * Online payment (pay once for a year, Razorpay Orders) is behind a flag
- * that is OFF unless the build sets VITE_ONLINE_PAYMENT=on. No shop sees a
- * pay button until the owner approves the upgrade screens.
+ * Online payment (pay once for a year, Razorpay Orders).
+ *
+ * Whether a shop sees a Pay button is the SERVER's call, per shop: the
+ * create-order function answers { action: 'availability' } from its mode and
+ * BILLING_TEST_TENANTS allow-list (test keys: listed shops only; live: every
+ * owner). VITE_ONLINE_PAYMENT=off is a build-wide kill switch on top of that;
+ * unset or anything else defers to the server.
  */
-export const onlinePaymentEnabled = (env = import.meta.env) =>
-  String(env?.VITE_ONLINE_PAYMENT ?? '').trim().toLowerCase() === 'on';
+export const onlinePaymentSwitchedOff = (env = import.meta.env) =>
+  String(env?.VITE_ONLINE_PAYMENT ?? '').trim().toLowerCase() === 'off';
 
 /**
  * May this signed-in person pay for a plan? Only the shop's OWNER; the

@@ -7,7 +7,7 @@ import {
   hmacHex, safeEqual, checkoutSignatureOk, webhookSignatureOk, paymentMatchesOrder,
 } from '../../supabase/functions/_shared/razorpay.ts';
 import {
-  handleCreateOrder, handleVerifyPayment, handleWebhook,
+  handleCreateOrder, handleVerifyPayment, handleWebhook, tenantAllowed, testTenants, billingMode,
 } from '../../supabase/functions/_shared/billingHandlers.ts';
 
 const KEY_ID = 'rzp_test_fakeid';
@@ -28,7 +28,7 @@ function deps({ env = {}, user = USER, rpc = {}, fetch: f } = {}) {
   const logs = [];
   return {
     calls, logs,
-    env: (k) => ({ RAZORPAY_KEY_ID: KEY_ID, RAZORPAY_KEY_SECRET: KEY_SECRET, RAZORPAY_WEBHOOK_SECRET: WH_SECRET, RAZORPAY_MODE: 'test', ...env })[k] ?? undefined,
+    env: (k) => ({ RAZORPAY_KEY_ID: KEY_ID, RAZORPAY_KEY_SECRET: KEY_SECRET, RAZORPAY_WEBHOOK_SECRET: WH_SECRET, RAZORPAY_MODE: 'test', BILLING_TEST_TENANTS: TENANT, ...env })[k] ?? undefined,
     userIdFromToken: async () => user,
     rpc: async (fn, args) => {
       calls.rpc.push([fn, args]);
@@ -220,7 +220,7 @@ describe('verify-payment', () => {
     expect(d.calls.fetch[0][0]).toBe(`https://api.razorpay.com/v1/payments/${PAY}`);
     const g = d.calls.rpc.filter(([fn]) => fn === 'grant_paid_plan');
     expect(g).toHaveLength(1);
-    expect(g[0][1]).toEqual({ p_razorpay_order_id: ORDER, p_razorpay_payment_id: PAY, p_amount_paise: 299900, p_source: 'verify' });
+    expect(g[0][1]).toEqual({ p_razorpay_order_id: ORDER, p_razorpay_payment_id: PAY, p_amount_paise: 299900, p_source: 'verify', p_mode: 'test', p_test_tenants: [TENANT] });
   });
 
   it('Razorpay record does not match (amount / status) -> 400, nothing granted', async () => {
@@ -308,3 +308,80 @@ describe('razorpay-webhook', () => {
 });
 
 vi.mock('./supabase', () => ({ supabase: {} }));
+
+describe('test-mode guard (BILLING_TEST_TENANTS)', () => {
+  const OTHER = '00000000-0000-0000-0000-0000000000cc';
+  const envOf = (o) => (k) => o[k];
+  const okFetch = (url, init) => json({ id: 'order_NEW', amount: JSON.parse(init.body).amount, currency: 'INR' });
+  const termsFor = (tenant) => () => ({ data: { tenant_id: tenant, plan: 'PRO', amount_paise: 299900, currency: 'INR' }, error: null });
+
+  it('rules: listed allowed in test, unlisted refused, empty list refuses all, live ignores the list', () => {
+    expect(tenantAllowed(envOf({ RAZORPAY_MODE: 'test', BILLING_TEST_TENANTS: `${TENANT}, ${OTHER.toUpperCase()}` }), TENANT)).toBe(true);
+    expect(tenantAllowed(envOf({ RAZORPAY_MODE: 'test', BILLING_TEST_TENANTS: TENANT }), OTHER)).toBe(false);
+    expect(tenantAllowed(envOf({ RAZORPAY_MODE: 'test', BILLING_TEST_TENANTS: '' }), TENANT)).toBe(false);
+    expect(tenantAllowed(envOf({ RAZORPAY_MODE: 'test' }), TENANT)).toBe(false);
+    expect(tenantAllowed(envOf({ BILLING_TEST_TENANTS: TENANT }), TENANT)).toBe(true); // mode unset = test
+    expect(tenantAllowed(envOf({ RAZORPAY_MODE: 'LIVE', BILLING_TEST_TENANTS: '' }), TENANT)).toBe(false); // not exactly "live"
+    expect(tenantAllowed(envOf({ RAZORPAY_MODE: 'live' }), OTHER)).toBe(true);
+    expect(tenantAllowed(envOf({ RAZORPAY_MODE: 'live', BILLING_TEST_TENANTS: TENANT }), OTHER)).toBe(true);
+    expect(testTenants(envOf({ BILLING_TEST_TENANTS: `${TENANT},not-a-uuid,,` }))).toEqual([TENANT]);
+    expect(billingMode(envOf({ RAZORPAY_MODE: 'live ' }))).toBe('test');
+  });
+
+  it('create-order: listed shop gets an order in test mode', async () => {
+    const d = deps({ fetch: okFetch, rpc: { billing_order_terms: termsFor(TENANT), billing_record_order: () => ({ data: 'id', error: null }) } });
+    expect((await handleCreateOrder(post({ plan: 'PRO' }), d)).status).toBe(200);
+  });
+
+  it('create-order: unlisted shop refused 403 before Razorpay is called', async () => {
+    const d = deps({ fetch: okFetch, rpc: { billing_order_terms: termsFor(OTHER) } });
+    const r = await handleCreateOrder(post({ plan: 'PRO' }), d);
+    expect(r.status).toBe(403);
+    expect((await r.json()).message).toBe('Online payment is not open for this shop yet.');
+    expect(d.calls.fetch).toHaveLength(0);
+  });
+
+  it('create-order: empty list refuses everyone in test mode', async () => {
+    const d = deps({ env: { BILLING_TEST_TENANTS: '' }, fetch: okFetch, rpc: { billing_order_terms: termsFor(TENANT) } });
+    expect((await handleCreateOrder(post({ plan: 'PRO' }), d)).status).toBe(403);
+    expect(d.calls.fetch).toHaveLength(0);
+  });
+
+  it('create-order: live mode ignores the list and records mode=live', async () => {
+    const d = deps({ env: { RAZORPAY_MODE: 'live', BILLING_TEST_TENANTS: '' }, fetch: okFetch, rpc: { billing_order_terms: termsFor(OTHER), billing_record_order: () => ({ data: 'id', error: null }) } });
+    expect((await handleCreateOrder(post({ plan: 'PRO' }), d)).status).toBe(200);
+    expect(d.calls.rpc.find(([fn]) => fn === 'billing_record_order')[1].p_mode).toBe('live');
+  });
+
+  it('verify-payment: unlisted shop refused 403, nothing granted, Razorpay not asked', async () => {
+    const ORDER = 'order_A', PAY = 'pay_B';
+    const d = deps({
+      fetch: () => json({ order_id: ORDER, amount: 299900, currency: 'INR', status: 'captured' }),
+      rpc: { billing_order_for_payment: () => ({ data: { tenant_id: OTHER, plan: 'PRO', amount_paise: 299900, status: 'created' }, error: null }), grant_paid_plan: () => ({ data: { ok: true }, error: null }) },
+    });
+    const body = { razorpay_order_id: ORDER, razorpay_payment_id: PAY, razorpay_signature: await hmacHex(`${ORDER}|${PAY}`, KEY_SECRET) };
+    expect((await handleVerifyPayment(post(body), d)).status).toBe(403);
+    expect(d.calls.rpc.some(([fn]) => fn === 'grant_paid_plan')).toBe(false);
+    expect(d.calls.fetch).toHaveLength(0);
+  });
+
+  it('webhook: passes mode and list to grant_paid_plan, which refuses (DB guard)', async () => {
+    const d = deps({ env: { BILLING_TEST_TENANTS: '' }, rpc: { grant_paid_plan: () => ({ data: { ok: false, reason: 'test_tenant_not_allowed' }, error: null }) } });
+    const raw = JSON.stringify({ event: 'payment.captured', payload: { payment: { entity: { id: 'pay_W', order_id: 'order_W', amount: 199900 } } } });
+    const r = await handleWebhook(post(raw, { token: '', headers: { 'x-razorpay-signature': await hmacHex(raw, WH_SECRET) } }), d);
+    expect(r.status).toBe(200);
+    expect(d.calls.rpc[0][1]).toMatchObject({ p_mode: 'test', p_test_tenants: [] });
+    expect(d.logs.join('\n')).toContain('test_tenant_not_allowed');
+  });
+
+  it('availability: owner of a listed shop yes; unlisted, staff, live-any-owner as expected', async () => {
+    const ask = async (d) => (await (await handleCreateOrder(post({ action: 'availability' }), d)).json()).online_payment_available;
+    expect(await ask(deps({ rpc: { billing_order_terms: termsFor(TENANT) } }))).toBe(true);
+    expect(await ask(deps({ rpc: { billing_order_terms: termsFor(OTHER) } }))).toBe(false);
+    expect(await ask(deps({ env: { BILLING_TEST_TENANTS: '' }, rpc: { billing_order_terms: termsFor(TENANT) } }))).toBe(false);
+    expect(await ask(deps({ rpc: { billing_order_terms: () => ({ data: null, error: { message: 'Only the shop owner can buy a plan.', hint: 'NOT_OWNER' } }) } }))).toBe(false);
+    expect(await ask(deps({ env: { RAZORPAY_MODE: 'live', BILLING_TEST_TENANTS: '' }, rpc: { billing_order_terms: termsFor(OTHER) } }))).toBe(true);
+    const off = deps({ env: { RAZORPAY_KEY_SECRET: undefined } });
+    expect((await handleCreateOrder(post({ action: 'availability' }), off)).status).toBe(500);
+  });
+});

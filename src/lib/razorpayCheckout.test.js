@@ -1,8 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('./supabase', () => ({ supabase: {} }));
-const { startCheckout, confirmPayment } = await import('./razorpayCheckout');
-const { onlinePaymentEnabled, canBuyPlan, rupeesText } = await import('./billing');
+const { startCheckout, confirmPayment, onlinePaymentAvailable } = await import('./razorpayCheckout');
+const { onlinePaymentSwitchedOff, canBuyPlan, rupeesText } = await import('./billing');
 
 const created = { ok: true, status: 200, data: { order_id: 'order_A', amount: 299900, currency: 'INR', key_id: 'rzp_test_x' } };
 
@@ -15,11 +15,19 @@ const fakeRazorpay = (script) => function Razorpay(opts) {
 };
 
 describe('flag and who may pay', () => {
-  it('online payment is OFF unless VITE_ONLINE_PAYMENT=on', () => {
-    expect(onlinePaymentEnabled({})).toBe(false);
-    expect(onlinePaymentEnabled({ VITE_ONLINE_PAYMENT: 'true' })).toBe(false);
-    expect(onlinePaymentEnabled({ VITE_ONLINE_PAYMENT: 'on' })).toBe(true);
-    expect(onlinePaymentEnabled()).toBe(false); // this test build
+  it('VITE_ONLINE_PAYMENT=off is a kill switch; anything else defers to the server', () => {
+    expect(onlinePaymentSwitchedOff({ VITE_ONLINE_PAYMENT: 'off' })).toBe(true);
+    expect(onlinePaymentSwitchedOff({ VITE_ONLINE_PAYMENT: 'on' })).toBe(false);
+    expect(onlinePaymentSwitchedOff({})).toBe(false);
+  });
+  it('the Pay button needs the server to say yes for this shop', async () => {
+    const yes = vi.fn(async () => ({ ok: true, status: 200, data: { online_payment_available: true } }));
+    expect(await onlinePaymentAvailable({ call: yes })).toBe(true);
+    expect(yes).toHaveBeenCalledWith('create-order', { action: 'availability' });
+    expect(await onlinePaymentAvailable({ call: async () => ({ ok: true, status: 200, data: { online_payment_available: false } }) })).toBe(false);
+    expect(await onlinePaymentAvailable({ call: async () => ({ ok: false, status: 404, data: {} }) })).toBe(false);
+    expect(await onlinePaymentAvailable({ call: async () => ({ ok: false, status: 0, network: true, data: {} }) })).toBe(false);
+    expect(await onlinePaymentAvailable({ call: async () => ({ ok: true, status: 200, data: { online_payment_available: 'yes' } }) })).toBe(false);
   });
   it('only an OWNER may pay', () => {
     expect(canBuyPlan(['OWNER'])).toBe(true);
