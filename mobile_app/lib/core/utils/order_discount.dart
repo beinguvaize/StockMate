@@ -48,3 +48,18 @@ double gstAfterOrderDiscount(
   }
   return tax;
 }
+
+/// GST inside an INCLUSIVE bill after the order discount (20270171): each
+/// line's value less its share, with the GST taken out at the line's own
+/// rate (unrounded, as the server sums it).
+double gstInsideAfterOrderDiscount(
+    List<double> lineValues, List<double> taxRates, double discount) {
+  final s = orderDiscountShares(lineValues, discount);
+  var tax = 0.0;
+  for (var i = 0; i < lineValues.length; i++) {
+    final net = lineValues[i] - s.shares[i];
+    final r = taxRates[i];
+    if (r > 0) tax += net - net / (1 + r / 100);
+  }
+  return tax;
+}

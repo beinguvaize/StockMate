@@ -3,12 +3,13 @@ import { Minus, Plus } from 'lucide-react';
 import { Button } from '../../../components/ui/button';
 import { formatCurrency, todayISOInAppTZ } from '../../../lib/utils';
 import { returnClientOf } from '../../../lib/returnClient';
+import { returnRefund } from '../../../lib/returnRefund';
 
 /**
  * SalesReturnForm — accepts a sale record and lets user pick
  * which items to return + how many.
  */
-const SalesReturnForm = ({ sale, clients, products = [], onSave, loading, onCancel = null }) => {
+const SalesReturnForm = ({ sale, clients, products = [], onSave, loading, onCancel = null, taxMode = 'EXCLUSIVE' }) => {
   const items = useMemo(() => {
     if (!sale) return [];
     const raw = sale.items || [];
@@ -33,6 +34,7 @@ const SalesReturnForm = ({ sale, clients, products = [], onSave, loading, onCanc
         name:     it.name || it.productName || 'Item',
         maxQty:   qty,
         rate:     Math.round(derivedRate * 100) / 100,
+        taxRate:  Number(it.taxRate ?? it.tax_rate ?? 0) || 0,
         returnQty: 0,
       };
     });
@@ -51,13 +53,18 @@ const SalesReturnForm = ({ sale, clients, products = [], onSave, loading, onCanc
     setReturnItems(prev => prev.map((it, i) => i === idx ? { ...it, returnQty: val } : it));
   };
 
-  const returnTotal = useMemo(() => {
-    return returnItems.reduce((sum, it) => {
-      const q = parseFloat(it.returnQty);
-      if (isNaN(q) || q <= 0) return sum;
-      return sum + q * it.rate;
-    }, 0);
-  }, [returnItems]);
+  // The refund as the server records it (sales_return_refund_total): on a
+  // bill made by the GST-after-discount rule, the units' value less their
+  // share of the bill's discount, plus GST when prices were before GST.
+  // Any other bill: units x rate, as before.
+  const refund = useMemo(() => returnRefund(
+    sale,
+    returnItems
+      .map(it => ({ id: it.id, quantity: parseFloat(it.returnQty), rate: it.rate, taxRate: it.taxRate }))
+      .filter(l => !isNaN(l.quantity) && l.quantity > 0),
+    taxMode,
+  ), [sale, returnItems, taxMode]);
+  const returnTotal = refund.total;
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -87,6 +94,7 @@ const SalesReturnForm = ({ sale, clients, products = [], onSave, loading, onCanc
         name:     it.name,
         quantity: parseFloat(it.returnQty),
         rate:     it.rate,
+        taxRate:  it.taxRate,
       })),
       total_amount: Math.round(returnTotal * 100) / 100,
       reason,
@@ -174,6 +182,12 @@ const SalesReturnForm = ({ sale, clients, products = [], onSave, loading, onCanc
         <span>Total return value</span>
         <span className="tabular-nums">{formatCurrency(returnTotal)}</span>
       </div>
+      {refund.flagged && returnTotal > 0 && (refund.gst > 0 || refund.lines.some(l => l.share > 0)) && (
+        <small className="block mt-1 text-[12px] text-mute tabular-nums">
+          {refund.lines.some(l => l.share > 0) ? `Less ${formatCurrency(refund.lines.reduce((a, l) => a + l.share, 0))} of the bill's discount. ` : ''}
+          {refund.gst > 0 ? `${String(taxMode).toUpperCase() === 'INCLUSIVE' ? 'Includes' : 'Plus'} ${formatCurrency(refund.gst)} GST.` : ''}
+        </small>
+      )}
 
       <div className="grid grid-cols-2 gap-3 mt-3.5">
         <div>

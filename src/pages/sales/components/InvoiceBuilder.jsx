@@ -161,6 +161,17 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
   const [amountReceived, setAmountReceived] = useState('');
   // Order-level discount (flat amount). Subtracted from the gross total.
   const [discount, setDiscount] = useState('');
+  // Edit mode: the bill's own order discount is loaded with it. Without this
+  // an edit saved the bill with no discount (the field started blank) and
+  // the client then wrote 0 over sales.discount. The total and GST are then
+  // worked out again by today's rule and saved with its flag, so the stored
+  // total, discount and gst_after_discount always match each other.
+  useEffect(() => {
+    if (!editId || !editMeta) return;
+    const d = Number(editMeta.discount ?? 0);
+    setDiscount(d > 0 ? String(d) : '');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editId]);
   const [serviceChargePct, setServiceChargePct] = useState(0); // restaurant service charge %
   const [splitN, setSplitN] = useState(1); // split bill N ways (display aid)
   // Parked/held sales — persisted per device so a half-rung sale survives.
@@ -803,7 +814,8 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
         locationId:      storeId || null,
         discount:        discountAmt,
         // The rule this total was worked out by: GST after the order
-        // discount (EXCLUSIVE). process_sale stores it; the books read it.
+        // discount (EXCLUSIVE and INCLUSIVE). process_sale / edit_sale store
+        // it; the books read it.
         gstAfterDiscount: totals.gstAfterDiscount === true,
         serviceCharge:   serviceChargeAmt,
         // Preserve original sale date on edit; omit for new sales (RPC defaults to today).

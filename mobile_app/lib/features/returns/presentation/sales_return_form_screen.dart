@@ -7,6 +7,10 @@ import 'package:mobile_app/core/utils/units.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/utils/money.dart';
+import 'package:mobile_app/core/utils/return_refund.dart';
+import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart'
+    show tenantProfileProvider;
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/theme/colors.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
@@ -122,7 +126,59 @@ class _SalesReturnFormScreenState
     _date =
         '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
     _parsedItems = _parseItems(widget.invoice);
+    _loadBill();
   }
+
+  // The source bill's rule, discount and lines, read once from the server
+  // (the phone's saved copy of a sale does not keep them). Null until read,
+  // or when it could not be: the preview then shows units x rate, and the
+  // server still records the right refund (sales_return_refund_total).
+  Map<String, dynamic>? _bill;
+
+  Future<void> _loadBill() async {
+    final saleId = widget.invoice.saleId ??
+        (widget.invoice.isSaleSource ? widget.invoice.id : null);
+    if (saleId == null) return;
+    try {
+      final row = await Supabase.instance.client
+          .from('sales')
+          .select('gst_after_discount, discount, items')
+          .eq('id', saleId)
+          .maybeSingle();
+      if (mounted && row != null) setState(() => _bill = row);
+    } catch (e) {
+      debugPrint('[return] could not read the bill for its refund rule: $e');
+    }
+  }
+
+  String? get _taxMode {
+    final p = ref.read(tenantProfileProvider).valueOrNull;
+    return (p?['tax_mode'] as String?)?.toUpperCase();
+  }
+
+  double _taxRateOf(_ParsedItem it) =>
+      double.tryParse('${it.raw['taxRate'] ?? it.raw['tax_rate'] ?? 0}') ?? 0;
+
+  String _idOf(_ParsedItem it) =>
+      '${it.raw['id'] ?? it.raw['product_id'] ?? ''}';
+
+  ReturnRefund get _refund => returnRefund(
+        billItems: (_bill?['items'] as List?) ?? widget.invoice.items ?? const [],
+        billDiscount:
+            double.tryParse('${_bill?['discount'] ?? widget.invoice.discount}') ?? 0,
+        flagged: _bill?['gst_after_discount'] == true,
+        taxMode: _taxMode,
+        lines: [
+          for (int i = 0; i < _parsedItems.length; i++)
+            if ((_returnQtys[i] ?? 0) > 0)
+              (
+                id: _idOf(_parsedItems[i]),
+                quantity: _returnQtys[i]!.toDouble(),
+                rate: _parsedItems[i].rate,
+                taxRate: _taxRateOf(_parsedItems[i]),
+              ),
+        ],
+      );
 
   @override
   void dispose() {
@@ -132,14 +188,11 @@ class _SalesReturnFormScreenState
 
   // ── Computed return total ──────────────────────────────────────────────────
 
-  double get _returnTotal {
-    double total = 0;
-    for (int i = 0; i < _parsedItems.length; i++) {
-      final qty = _returnQtys[i] ?? 0;
-      total += _parsedItems[i].rate * qty;
-    }
-    return total;
-  }
+  // What the customer gets back: on a bill made by the GST-after-discount
+  // rule, the units less their share of its discount, plus GST when prices
+  // were before GST; any other bill, units x rate (lib/core/utils/
+  // return_refund.dart, the server's sales_return_refund_total).
+  double get _returnTotal => _refund.total;
 
   // ── Date picker ───────────────────────────────────────────────────────────
 
@@ -193,6 +246,7 @@ class _SalesReturnFormScreenState
           'name': item.raw['name'] ?? item.raw['product_name'] ?? '',
           'quantity': qty,
           'rate': item.rate,
+          'taxRate': _taxRateOf(item),
         });
       }
 

@@ -119,7 +119,10 @@ double saleGrossTotal(Iterable<CartItem> cart, String? taxMode) {
 ///              worked out on what is left (order_discount.dart, the server's
 ///              rule from 20270170): net = lines - discount + GST. The
 ///              discount is never more than the lines.
-///   INCLUSIVE / NONE  unchanged: the discount comes off [saleGrossTotal].
+///   INCLUSIVE  the order discount (which holds GST too) comes off each line
+///              in the same split, and GST is taken out of what is left
+///              (20270171): net = lines - discount, exactly.
+///   NONE       unchanged: the discount comes off [saleGrossTotal].
 /// gross is what the bill would be with no discount (display only).
 ({double gross, double discount, double net, double tax, bool gstAfterDiscount}) saleTotals(
     Iterable<CartItem> cart, String? taxMode, double discount) {
@@ -134,12 +137,18 @@ double saleGrossTotal(Iterable<CartItem> cart, String? taxMode) {
     return (gross: gross, discount: d, net: (lines - d + tax).clamp(0, double.infinity).toDouble(),
         tax: tax, gstAfterDiscount: true);
   }
+  if (mode == 'INCLUSIVE') {
+    final values = [for (final c in cart) c.lineTotal];
+    final rates = [for (final c in cart) c.product.taxRate.toDouble()];
+    final lines = values.fold(0.0, (a, b) => a + b);
+    final d = orderDiscountShares(values, discount).discount;
+    final tax = gstInsideAfterOrderDiscount(values, rates, d);
+    return (gross: gross, discount: d, net: (lines - d).clamp(0, double.infinity).toDouble(),
+        tax: tax, gstAfterDiscount: true);
+  }
   final d = discount.clamp(0, gross).toDouble();
-  final tax = mode == 'INCLUSIVE'
-      ? cart.fold(0.0, (s, c) => s + c.lineTotal - c.lineTotal / (1 + c.product.taxRate.toDouble() / 100))
-      : 0.0;
   return (gross: gross, discount: d, net: (gross - d).clamp(0, double.infinity).toDouble(),
-      tax: tax, gstAfterDiscount: false);
+      tax: 0.0, gstAfterDiscount: false);
 }
 
 /// What the client will owe once this bill is saved, as the checkout's
@@ -559,10 +568,11 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
         'p_items':           payloadItems,
         'p_total_amount':    netTotal,
         'p_discount':        discountAmt,
-        // GST worked out after the order discount (EXCLUSIVE, 20270170).
-        // Only when it applies, so a plain bill keeps the call every server
-        // version accepts.
-        if (totals.gstAfterDiscount && discountAmt > 0) 'p_gst_after_discount': true,
+        // GST worked out after the order discount (EXCLUSIVE and INCLUSIVE,
+        // 20270170 / 20270171). Sent on every GST bill, as the web does, so a
+        // return of it is worked out by the same rule (with or without a
+        // discount). A NONE shop's bill never carries it.
+        if (totals.gstAfterDiscount) 'p_gst_after_discount': true,
         'p_payment_method':  pm,
         'p_payment_status':  ps,
         'p_date':            dateStr,
@@ -726,7 +736,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
           'paymentStatus': paymentMethod == 'UPI' && upiConfirmed == true ? 'PAID' : ps,
           'totalAmount': netTotal,
           'discount': discountAmt,
-          'gst_after_discount': totals.gstAfterDiscount && discountAmt > 0,
+          'gst_after_discount': totals.gstAfterDiscount,
           'paidAmount': paymentMethod == 'CREDIT_SALE'
               ? (paidAmt ?? 0.0).clamp(0.0, netTotal)
               : (paymentMethod == 'UPI' && upiConfirmed != true ? 0.0 : netTotal),
@@ -1806,12 +1816,11 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
 
   double get _tax {
     // NONE (not filing GST) = no tax computed at all. EXCLUSIVE: GST after
-    // the order discount (saleTotals). INCLUSIVE: taken out of the price.
+    // the order discount (saleTotals). INCLUSIVE: taken out of the price
+    // less its share of the order discount.
     if (_taxMode == 'NONE') return 0;
     return saleTotals(_localCart, _taxMode, _discountAmount).tax;
   }
-
-  bool get _exclusive => _taxMode != 'NONE' && _taxMode != 'INCLUSIVE';
 
   double get _lines => _localCart.fold(0.0, (s, c) => s + c.lineTotal);
 
@@ -1821,12 +1830,13 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
     return saleGrossTotal(_localCart, _taxMode);
   }
 
-  // Bill-level discount in ₹ (flat amount or computed from %). EXCLUSIVE: off
-  // the items before GST, so never more than the items; else off the total.
+  // Bill-level discount in ₹ (flat amount or computed from %). A GST shop:
+  // off the items before GST is worked out, so never more than the items;
+  // NONE: off the total.
   double get _discountAmount {
     final v = double.tryParse(_discountCtrl.text.trim()) ?? 0;
     if (v <= 0) return 0;
-    final base = _exclusive ? _lines : _total;
+    final base = _taxMode != 'NONE' ? _lines : _total;
     final amt = _discountMode == 'PERCENT' ? base * v / 100 : v;
     return amt.clamp(0, base).toDouble();
   }
@@ -2222,16 +2232,18 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
         // plain bill goes straight to the total, as on the canvas.
         if (_tax > 0 || _discountAmount > 0) ...[
           const SizedBox(height: 6),
-          _kv(_taxMode == 'INCLUSIVE' ? 'Taxable' : 'Subtotal',
-              Money.inrExact(_subtotal)),
-          // EXCLUSIVE: the discount comes off before GST, so it is shown first.
-          if (_exclusive && _discountAmount > 0)
+          // INCLUSIVE with a discount: the items, less the discount, is the
+          // total; the GST inside it is shown after (incl).
+          _kv(_taxMode == 'INCLUSIVE' && _discountAmount <= 0 ? 'Taxable' : 'Subtotal',
+              Money.inrExact(_taxMode == 'INCLUSIVE' && _discountAmount > 0 ? _lines : _subtotal)),
+          // A GST shop: the discount comes off before GST, so it is shown first.
+          if (_taxMode != 'NONE' && _discountAmount > 0)
             _kv('Discount', '- ${Money.inrExact(_discountAmount)}'),
           if (_tax > 0)
             _kv(
                 'Tax (${_avgTaxRate.toStringAsFixed(_avgTaxRate % 1 == 0 ? 0 : 1)}%${_taxMode == 'INCLUSIVE' ? ' incl' : ''})',
                 Money.inrExact(_tax)),
-          if (!_exclusive && _discountAmount > 0)
+          if (_taxMode == 'NONE' && _discountAmount > 0)
             _kv('Discount', '- ${Money.inrExact(_discountAmount)}'),
         ],
         Container(

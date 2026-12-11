@@ -24,7 +24,8 @@ import { useTables } from '../../hooks/useTables';
 import { useKOT } from '../../hooks/useKOT';
 import { printKOT, kotNotice } from '../../lib/kotPrint';
 import { deductRecipeIngredients } from '../../lib/recipeDeduct';
-import { calculateGST } from '../../lib/gstEngine';
+import { counterInvoiceGst } from '../../lib/counterInvoice';
+import { editMetaOf } from './lib/editMeta';
 import { supabase } from '../../lib/supabase';
 import { readHandoff, saleIsConversion, markFailedWords } from '../../lib/convertHandoff';
 import { classifyWriteFailure } from '../../lib/writeOutcome';
@@ -158,22 +159,13 @@ const SalesPage = () => {
 
     if (needsInvoice) {
       const client = clients.find(c => c.id === saleData.clientId);
-      const draftItems = (saleData.items || []).map(i => ({
-        name:     i.name,
-        qty:      i.quantity,
-        // POS prices INCLUDE GST -- the same convention process_sale and the ITC
-        // back-out use. computeLineTax treats rate as exclusive and adds tax on
-        // top, which is how the duplicate invoices came out at exactly 1.18x the
-        // sale. Hand it the exclusive rate so the invoice total matches the sale.
-        rate:     (Number(i.price) || 0) / (1 + ((Number(i.taxRate) || 0) / 100)),
-        taxRate:  i.taxRate || 0,
-        cess:     Number(i.cess ?? i.cess_rate ?? 0),
-        sku:      i.sku || '',
-        hsn_code: i.hsn_code || '',
-        unit:     i.unit || 'PCS',
-      }));
-      // Single source of GST truth — keeps taxable/tax/grand consistent.
-      const gst = calculateGST(draftItems, businessProfile?.state || '', client?.state || '');
+      // The same taxable value and GST the sale was saved with (a bill is a
+      // sales row AND an invoices row; GSTR-3B reads this invoice first).
+      const gst = counterInvoiceGst(saleData, {
+        businessState: businessProfile?.state || '',
+        clientState: client?.state || '',
+        taxMode: businessProfile?.tax_mode || 'EXCLUSIVE',
+      });
 
       await createInvoice({
         sale_id:         result.id,
@@ -268,17 +260,7 @@ const SalesPage = () => {
       };
     });
   }, [editingSale]);
-  const editMeta = React.useMemo(() => editingSale ? {
-    clientId: editingSale.shopId || editingSale.clientId || editingSale.client_id || 'WALKIN',
-    paymentMethod: editingSale.paymentMethod || editingSale.payment_method || 'CASH',
-    // Preserve original sale date so editing doesn't silently move the sale
-    // to today (the builder defaults to todayISOInAppTZ() when date is absent).
-    date: editingSale.date || null,
-    // Original amount actually paid — prefilled so the edit keeps the real
-    // payment state. Lower it to turn a Paid sale into Pending/Partial.
-    paidAmount: Number(editingSale.paidAmount ?? editingSale.paid_amount ?? 0),
-    totalAmount: Number(editingSale.totalAmount ?? editingSale.total_amount ?? 0),
-  } : null, [editingSale]);
+  const editMeta = React.useMemo(() => editMetaOf(editingSale), [editingSale]);
 
   const returnedSaleIds = React.useMemo(
     () => new Set((salesReturns || []).map(r => r.sale_id).filter(Boolean)),
@@ -663,6 +645,7 @@ const SalesPage = () => {
             products={products}
             onSave={handleSalesReturn}
             loading={returnLoading}
+            taxMode={businessProfile?.tax_mode || 'EXCLUSIVE'}
             onCancel={() => setReturnSale(null)}
           />
         )}
