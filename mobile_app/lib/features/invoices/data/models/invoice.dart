@@ -13,6 +13,8 @@ class Invoice {
   final double paidAmount;    // amount already paid (partial or full)
   /// Bill-level discount in money, when the source sale carried one.
   final double discount;
+  /// The source sale was made by the GST-after-the-order-discount rule.
+  final bool gstAfterDiscount;
   /// Actual tender, when recorded. Null on historical sales and on
   /// anything rung from a phone older than v1.5.73.
   final double? amountReceived;
@@ -55,6 +57,7 @@ class Invoice {
     this.grandTotal = 0,
     this.paidAmount = 0,
     this.discount = 0,
+    this.gstAfterDiscount = false,
     this.amountReceived,
     this.paymentStatus = 'UNPAID',
     this.taxableAmount,
@@ -126,6 +129,7 @@ class Invoice {
       // Payment sheet then showed the full total, not the remaining due).
       paidAmount:    s.paidAmount ?? ((s.paymentStatus?.toUpperCase() == 'PAID') ? total : 0.0),
       discount:      s.discount ?? 0.0,
+      gstAfterDiscount: s.gstAfterDiscount,
       amountReceived: s.amountReceived,
       paymentStatus: s.paymentStatus?.toUpperCase() ?? 'UNPAID',
       taxableAmount: taxable,

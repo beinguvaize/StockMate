@@ -119,7 +119,10 @@ export const calculateGST = (items = [], businessState = '', clientState = '', o
     const hsn = item.hsn_code || item.sku || 'N/A';
 
     // Shared per-line math (same primitive the report engine uses).
-    const L = computeLineTax({ qty, rate, discountPercent: discPercent, taxRate, interstate: isInterstate, inclusive });
+    // discountAbs: a flat rupee amount off this line (a bill's order
+    // discount shared over its lines, lib/counterInvoice). A percent wins.
+    const discAbs = discPercent ? 0 : (parseFloat(item.discountAbs || 0) || 0);
+    const L = computeLineTax({ qty, rate, discountAbs: discAbs, discountPercent: discPercent, taxRate, interstate: isInterstate, inclusive });
     const itemSubtotal = L.gross;
     const itemDiscount = L.discount;
     const itemTaxable = L.taxable;

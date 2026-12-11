@@ -135,6 +135,7 @@ class ReceiptTotals {
     String? taxMode,
     double recordedTotal = 0,
     double discount = 0,
+    bool gstAfterDiscount = false,
   }) {
     final mode = (taxMode ?? 'EXCLUSIVE').toUpperCase();
     double sub = 0, tax = 0;
@@ -162,6 +163,16 @@ class ReceiptTotals {
       final after = _r2(gstAfterOrderDiscount(
           [for (final it in items) it.lineTotal], [for (final it in items) it.taxRate], disc));
       if ((_r2(recordedTotal) - _r2(sub + after - disc)).abs() <= 0.01) tax = after;
+    }
+    // INCLUSIVE bills made by the rule (20270171): GST is taken out of each
+    // line less its share of the discount. Only when the bill says so; an
+    // older INCLUSIVE bill prints the GST it was booked with.
+    if (mode == 'INCLUSIVE' && gstAfterDiscount && disc > 0) {
+      final lines = items.fold(0.0, (s, it) => s + it.lineTotal);
+      final inside = _r2(gstInsideAfterOrderDiscount(
+          [for (final it in items) it.lineTotal], [for (final it in items) it.taxRate], disc));
+      tax = inside;
+      sub = _r2(lines - inside);
     }
     final expected = _r2(sub + tax - disc);
     if (recordedTotal <= 0) return ReceiptTotals(sub, tax, disc, 0, expected);
@@ -231,6 +242,7 @@ Future<Uint8List> buildPosReceiptPdf(
     taxMode: noGst ? 'NONE' : taxMode,
     recordedTotal: invoice.grandTotal,
     discount: invoice.discount,
+    gstAfterDiscount: invoice.gstAfterDiscount,
   );
   final double grandTotal = totals.total;
   final double paidAmount = invoice.paidAmount;

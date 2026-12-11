@@ -30,6 +30,36 @@ describe('POS totals: INCLUSIVE (the drawing\'s bill)', () => {
   });
 });
 
+describe('POS totals: INCLUSIVE with an order discount (20270171)', () => {
+  const sample = [
+    { price: 250, quantity: 2, taxRate: 18 },
+    { price: 500, quantity: 1, taxRate: 5 },
+  ];
+  it('the bill drops by exactly the discount; GST comes out of each line less its share (DEV sale_gst_amount gave 90.07)', () => {
+    const t = computePosTotals(sample, { taxMode: 'INCLUSIVE', discount: '100' });
+    expect(t.gstAfterDiscount).toBe(true);
+    expect(t.total).toBe(900);
+    expect(t.discountAmt).toBe(100);
+    // shares 50 + 50: (450 - 450/1.18) + (450 - 450/1.05) = 68.64 + 21.43
+    expect(Math.round(t.tax * 100) / 100).toBe(90.07);
+    expect(Math.round(t.taxableAmount * 100) / 100).toBe(809.93);
+    // the old rule took GST out of the undiscounted lines: 100.08
+    expect(rows(t, { taxMode: 'INCLUSIVE' })).toEqual([
+      ['Items', 1000, ''], ['Discount', 100, '-'], ['Taxable value', 809.93, ''], ['CGST', 45.04, ''], ['SGST', 45.03, ''],
+    ]);
+  });
+  it('no discount: flagged, figures as before', () => {
+    const t = computePosTotals(cart, { taxMode: 'INCLUSIVE' });
+    expect(t.gstAfterDiscount).toBe(true);
+    expect(t.total).toBe(1389);
+    expect(Math.round(t.tax * 100) / 100).toBe(92.11);
+  });
+  it('the discount is never more than the goods; delivery is not discounted', () => {
+    const t = computePosTotals([{ price: 118, quantity: 1, taxRate: 18 }], { taxMode: 'INCLUSIVE', discount: '500', deliveryFee: 30 });
+    expect(t).toMatchObject({ discountAmt: 118, tax: 0, total: 30 });
+  });
+});
+
 describe('POS totals: EXCLUSIVE', () => {
   it('no discount: GST on top of the lines', () => {
     const t = computePosTotals([{ price: 100, quantity: 1, taxRate: 18 }], { taxMode: 'EXCLUSIVE' });

@@ -9,7 +9,9 @@
  *   EXCLUSIVE  price is before GST, GST added on top. An order discount
  *              comes off the taxable value first and GST is worked out on
  *              what is left (gstAfterDiscount: true, sent to process_sale).
- *   INCLUSIVE  price already holds GST, GST taken out of it
+ *   INCLUSIVE  price already holds GST, GST taken out of it. An order
+ *              discount comes off the lines first (same split) and GST is
+ *              taken out of what is left (gstAfterDiscount: true).
  *   NONE       the shop does not charge GST: no tax, the price is final
  */
 
@@ -46,14 +48,26 @@ export function computePosTotals(cart, { taxMode = 'EXCLUSIVE', deliveryFee = 0,
     return { subtotal, tax, taxableAmount, deliveryFeeAmt, serviceChargeAmt, grossTotal, discountAmt, total, gstAfterDiscount: true };
   }
 
-  // INCLUSIVE: price already contains GST -> extract tax from subtotal.
-  // NONE: no tax. Both unchanged: the discount comes off the final figure.
-  const tax = noGst ? 0 : lines.reduce((acc, item, i) => {
-    const lineTotal = lineValues[i];
-    const rate = num(item.taxRate) / 100;
-    return acc + (lineTotal - lineTotal / (1 + rate));
-  }, 0);
-  const taxableAmount = subtotal - tax;
+  if (taxInclusive) {
+    // INCLUSIVE: price already contains GST. The order discount (which also
+    // holds GST) comes off each line in the same split, and the GST is taken
+    // out of what is left, so the bill drops by exactly the discount and the
+    // taxable value and GST drop with it (migration 20270171).
+    const { discount: discountAmt, shares } = orderDiscountShares(lineValues, discount);
+    const tax = lines.reduce((acc, item, i) => {
+      const net = lineValues[i] - shares[i];
+      const rate = num(item.taxRate) / 100;
+      return acc + (net - net / (1 + rate));
+    }, 0);
+    const taxableAmount = subtotal - discountAmt - tax;
+    const grossTotal = subtotal + deliveryFeeAmt + serviceChargeAmt;
+    const total = grossTotal - discountAmt;
+    return { subtotal, tax, taxableAmount, deliveryFeeAmt, serviceChargeAmt, grossTotal, discountAmt, total, gstAfterDiscount: true };
+  }
+
+  // NONE: no tax; the discount comes off the final figure.
+  const tax = 0;
+  const taxableAmount = subtotal;
   const grossTotal = subtotal + deliveryFeeAmt + serviceChargeAmt;
   // Flat order discount, clamped to [0, grossTotal].
   const discountAmt = Math.min(Math.max(parseFloat(discount) || 0, 0), grossTotal);

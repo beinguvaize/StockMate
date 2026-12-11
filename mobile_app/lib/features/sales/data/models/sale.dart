@@ -9,6 +9,9 @@ class Sale {
   final List<dynamic>? items;
   final double? subtotal;
   final double? discount;
+  /// Made by the GST-after-the-order-discount rule (20270170 / 20270171).
+  /// False when the row does not say (the phone's saved copy does not keep it).
+  final bool gstAfterDiscount;
   final double? tax;
   final double? totalAmount;
   final double? paidAmount;
@@ -38,6 +41,7 @@ class Sale {
     this.items,
     this.subtotal,
     this.discount,
+    this.gstAfterDiscount = false,
     this.tax,
     this.totalAmount,
     this.paidAmount,
@@ -72,6 +76,7 @@ class Sale {
       items: json['items'] as List<dynamic>?,
       subtotal: (json['subtotal'] as num?)?.toDouble(),
       discount: (json['discount'] as num?)?.toDouble(),
+      gstAfterDiscount: json['gst_after_discount'] == true,
       tax: (json['tax'] as num?)?.toDouble(),
       totalAmount: (json['totalAmount'] as num?)?.toDouble(),
       paidAmount: (json['paidAmount'] as num?)?.toDouble(),

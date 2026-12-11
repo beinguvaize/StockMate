@@ -1,0 +1,89 @@
+/**
+ * The refund for a return from a bill, as the server will record it.
+ * ==========================================================================
+ *
+ * A bill made by the "GST after the order discount" rule (sales.
+ * gst_after_discount, migrations 20270170 / 20270171) charged each line its
+ * share of the order discount less, and GST on what was left. A return of
+ * some of its units gives back what the customer paid for them:
+ *
+ *   share     the product's part of the discount per unit sold x units back
+ *   net       units x rate - share
+ *   EXCLUSIVE refund = net + GST on net   (prices were before GST)
+ *   INCLUSIVE refund = net                (prices already held GST)
+ *
+ * The server works the same figure out from the lines it records
+ * (sales_return_refund_total) and that is the one stored; this copy is what
+ * the cashier sees before saving. Any other bill keeps the old figure:
+ * units x rate, nothing more.
+ *
+ * The phone has the same function (return_refund.dart).
+ */
+import { orderDiscountShares, roundPaisa } from './orderDiscount';
+
+const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+const pidOf = (it) => it?.productId ?? it?.product_id ?? it?.id ?? null;
+const rateOf = (it) => num(it?.rate ?? it?.price ?? it?.unitPrice ?? 0);
+
+/** True when the bill was made by the GST-after-discount rule. */
+export const billIsFlagged = (sale) => sale?.gst_after_discount === true || sale?.gstAfterDiscount === true;
+
+/**
+ * Per product on the bill: the GST rate it was charged (its first line's)
+ * and its discount share per unit sold.
+ */
+export function billProductTerms(sale) {
+  const items = Array.isArray(sale?.items) ? sale.items : [];
+  const values = items.map((it) => num(it.quantity) * rateOf(it));
+  const { shares } = billIsFlagged(sale)
+    ? orderDiscountShares(values, sale?.discount)
+    : { shares: values.map(() => 0) };
+  const byPid = new Map();
+  items.forEach((it, i) => {
+    const pid = pidOf(it);
+    if (pid == null) return;
+    const cur = byPid.get(pid) || { qty: 0, share: 0, taxRate: num(it.taxRate ?? it.tax_rate) };
+    cur.qty += num(it.quantity);
+    cur.share += shares[i];
+    byPid.set(pid, cur);
+  });
+  return byPid;
+}
+
+/**
+ * @param sale   the bill: items [{id, quantity, rate, taxRate}], discount,
+ *               gst_after_discount
+ * @param lines  what is going back: [{id, quantity, rate}]
+ * @param taxMode the shop's tax mode
+ * @returns {{ total, gst, flagged, lines: [{id, quantity, rate, taxRate, share}] }}
+ */
+export function returnRefund(sale, lines, taxMode = 'EXCLUSIVE') {
+  const flagged = billIsFlagged(sale);
+  const mode = String(taxMode || 'EXCLUSIVE').toUpperCase();
+  const terms = flagged ? billProductTerms(sale) : new Map();
+  let net = 0;
+  let gstOnTop = 0;
+  let gstInside = 0;
+  const out = (Array.isArray(lines) ? lines : []).map((l) => {
+    const qty = num(l.quantity);
+    const value = qty * num(l.rate);
+    const t = terms.get(l.id);
+    const taxRate = t ? t.taxRate : num(l.taxRate);
+    const share = t && t.qty > 0 && t.share > 0 ? Math.min(roundPaisa((qty * t.share) / t.qty), value) : 0;
+    const lineNet = value - share;
+    net += lineNet;
+    if (taxRate > 0) {
+      gstOnTop += lineNet * (taxRate / 100);
+      gstInside += lineNet - lineNet / (1 + taxRate / 100);
+    }
+    return { id: l.id, quantity: qty, rate: num(l.rate), taxRate, share };
+  });
+  if (!flagged) {
+    // The old figure, unchanged: units x rate.
+    return { total: roundPaisa(out.reduce((a, l) => a + l.quantity * l.rate, 0)), gst: 0, flagged, lines: out };
+  }
+  if (mode === 'NONE') return { total: roundPaisa(net), gst: 0, flagged, lines: out };
+  if (mode === 'INCLUSIVE') return { total: roundPaisa(net), gst: roundPaisa(gstInside), flagged, lines: out };
+  const gst = roundPaisa(gstOnTop);
+  return { total: roundPaisa(roundPaisa(net) + gst), gst, flagged, lines: out };
+}
