@@ -15,7 +15,7 @@
  * Plans a shop can buy without talking to anyone.
  *
  * ENTERPRISE joined this list when it stopped being "Custom" and got a
- * published price (Rs 3,999/yr, Oct 2026). A tier with a number on the
+ * published price (Rs 7,999/yr, Dec 2026). A tier with a number on the
  * pricing page and no checkout behind it is worse than either one alone.
  */
 export const SELF_SERVE_PLANS = ['GROWTH', 'PRO', 'ENTERPRISE'];
@@ -61,7 +61,7 @@ export const canManageBilling = (role) => ['OWNER', 'ADMIN'].includes(String(rol
  * Every paid plan now has a published price, so every paid plan gets a
  * checkout. ENTERPRISE used to be the exception -- priced per customer, so a
  * Buy button would have promised a number nobody had agreed. It now carries
- * Rs 3,999/yr on the pricing page, which is that agreement.
+ * Rs 7,999/yr on the pricing page, which is that agreement.
  *
  * The checkout still needs a billing_plan_map row per plan; without one the
  * edge function refuses, which is the correct failure and not this file's
@@ -81,3 +81,26 @@ export function renewalText(periodEnd) {
   if (Number.isNaN(d.getTime())) return null;
   return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' });
 }
+
+/**
+ * Online payment (pay once for a year, Razorpay Orders).
+ *
+ * Whether a shop sees a Pay button is the SERVER's call, per shop: the
+ * create-order function answers { action: 'availability' } from its mode and
+ * BILLING_TEST_TENANTS allow-list (test keys: listed shops only; live: every
+ * owner). VITE_ONLINE_PAYMENT=off is a build-wide kill switch on top of that;
+ * unset or anything else defers to the server.
+ */
+export const onlinePaymentSwitchedOff = (env = import.meta.env) =>
+  String(env?.VITE_ONLINE_PAYMENT ?? '').trim().toLowerCase() === 'off';
+
+/**
+ * May this signed-in person pay for a plan? Only the shop's OWNER; the
+ * create-order function enforces the same rule (billing_order_terms).
+ */
+export const canBuyPlan = (roles) =>
+  Array.isArray(roles) && roles.some((r) => String(r).toUpperCase() === 'OWNER');
+
+/** Paise -> "₹2,999.00". */
+export const rupeesText = (paise) =>
+  `₹${(Number(paise || 0) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;

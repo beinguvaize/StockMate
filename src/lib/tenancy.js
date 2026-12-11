@@ -56,7 +56,7 @@ export const PLANS = {
   },
   ENTERPRISE: {
     label: 'Enterprise',
-    price: '₹3,999/yr',
+    price: '₹7,999/yr',
     modules: [
       'dashboard', 'inventory', 'sales', 'clients', 'expenses', 'daybook', 'invoices',
       'purchases', 'suppliers', 'vehicles', 'orders', 'payroll', 'reports',
