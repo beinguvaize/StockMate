@@ -22,6 +22,7 @@ import { cn } from '../../lib/utils';
 const priceText = (p = '') => String(p).replace('/yr', ' a year');
 
 const OFFERS = [
+  ['GROWTH', 'Purchases, suppliers, payroll and reports, up to 3 users'],
   ['PRO', 'Multi-location stock, price lists, up to 5 users'],
   ['ENTERPRISE', 'Everything in Pro, API access, unlimited users'],
 ];
@@ -74,16 +75,16 @@ export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan t
         <a href={`mailto:pro@ledgr.pro?subject=Upgrade Request: ${currentTenant?.name || ''}`}
           className={cn(buttonVariants({ variant: payOn ? 'secondary' : 'default' }))}><Mail aria-hidden="true" />Contact sales</a>
       </>}>
-      {OFFERS.map(([id, blurb]) => (
+      {OFFERS.filter(([id]) => payOn || id !== 'GROWTH').map(([id, blurb]) => (
         <div key={id} className="flex items-center gap-3 border-t border-sep py-3 first:border-t-0">
           <span className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[10px] bg-tile text-ink-2"><Sparkles size={16} aria-hidden="true" /></span>
           <div className="min-w-0 flex-1">
             <b className="block font-tight text-[13.5px] font-semibold text-ink">{PLANS[id]?.label} · {priceText(PLANS[id]?.price)}</b>
             <small className="block text-[12px] text-mute">{blurb}</small>
           </div>
-          {payOn && id !== current && (
-            <Button size="sm" onClick={() => pay(id)} disabled={!!busy}>
-              {busy === id ? 'Paying…' : `Pay ${PLANS[id]?.price?.replace('/yr', '')}`}
+          {payOn && (
+            <Button size="sm" variant={id === current ? 'secondary' : 'default'} onClick={() => pay(id)} disabled={!!busy}>
+              {busy === id ? 'Paying…' : `${id === current ? 'Renew' : 'Pay'} ${PLANS[id]?.price?.replace('/yr', '')}`}
             </Button>
           )}
         </div>
