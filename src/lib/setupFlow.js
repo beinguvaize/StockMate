@@ -176,7 +176,7 @@ export const SETUP_PLANS = [
     locked: ['White label, API'],
   },
   {
-    id: 'ENTERPRISE', label: 'Enterprise', price: '₹3,999', per: '/ year', tagline: 'For several locations.',
+    id: 'ENTERPRISE', label: 'Enterprise', price: '₹7,999', per: '/ year', tagline: 'For several locations.',
     features: ['All Pro features', 'User management', 'Audit log', 'API access, white label', 'Priority support', 'Unlimited users'],
     locked: [],
   },
