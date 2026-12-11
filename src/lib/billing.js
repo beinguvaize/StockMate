@@ -81,3 +81,22 @@ export function renewalText(periodEnd) {
   if (Number.isNaN(d.getTime())) return null;
   return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' });
 }
+
+/**
+ * Online payment (pay once for a year, Razorpay Orders) is behind a flag
+ * that is OFF unless the build sets VITE_ONLINE_PAYMENT=on. No shop sees a
+ * pay button until the owner approves the upgrade screens.
+ */
+export const onlinePaymentEnabled = (env = import.meta.env) =>
+  String(env?.VITE_ONLINE_PAYMENT ?? '').trim().toLowerCase() === 'on';
+
+/**
+ * May this signed-in person pay for a plan? Only the shop's OWNER; the
+ * create-order function enforces the same rule (billing_order_terms).
+ */
+export const canBuyPlan = (roles) =>
+  Array.isArray(roles) && roles.some((r) => String(r).toUpperCase() === 'OWNER');
+
+/** Paise -> "₹2,999.00". */
+export const rupeesText = (paise) =>
+  `₹${(Number(paise || 0) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
