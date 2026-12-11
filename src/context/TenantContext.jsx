@@ -196,6 +196,17 @@ export const TenantProvider = ({ children }) => {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUserId]);
 
+  // Re-read the open shop's row (plan, status, paid-until) after something
+  // server-side changed it, e.g. a confirmed plan payment.
+  const reloadTenant = async () => {
+    if (!currentTenantId) return null;
+    const { data: tenant, error } = await supabase
+      .from('tenants').select('*').eq('id', currentTenantId).maybeSingle();
+    if (error) throw error;
+    if (tenant) setCurrentTenant(tenant);
+    return tenant;
+  };
+
   const resolveTenantBySlug = async (slug) => {
     if (!slug) return null;
     const { data: tenant } = await supabase
@@ -339,6 +350,7 @@ const isModuleAllowed = (moduleKey) => {
     businessProfile,
     loading,
     resolveTenantBySlug,
+    reloadTenant,
     impersonateTenant,
     stopImpersonating,
     isModuleAllowed,

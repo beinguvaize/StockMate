@@ -52,7 +52,7 @@ serve(async (req) => {
       //
       // ENTERPRISE used to be excluded here, on the grounds that it was a
       // conversation rather than a checkout. It stopped being one when it got
-      // a published price (Rs 3,999/yr, Oct 2026) -- the pricing page now
+      // a published price (now Rs 7,999/yr, Dec 2026) -- the pricing page now
       // offers a trial button rather than Contact sales, and src/lib/billing.js
       // returns a checkout for it. A plan with a number on the page and a 400
       // behind the button is the worse of the two failures.

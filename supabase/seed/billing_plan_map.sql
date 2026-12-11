@@ -25,8 +25,9 @@
 --
 --   bookledger.in/pricing      amount_paise
 --   Growth   Rs 1,999 / yr       199900
---   Pro      Rs 2,999 / yr       299900
---   Enterprise Rs 3,999 / yr     399900
+--   Pro      Rs 2,999 / yr       299900   (founder price, first 25 shops;
+--                                          planned to become 399900)
+--   Enterprise Rs 7,999 / yr     799900
 --
 -- Running it with a placeholder still in place is not dangerous -- Razorpay
 -- rejects an unknown plan id and the checkout returns a 502 -- but it is a
@@ -49,10 +50,10 @@ BEGIN;
 INSERT INTO public.billing_plan_map (razorpay_plan_id, plan, mode, amount_paise, period) VALUES
   ('plan_XXXX_GROWTH_TEST', 'GROWTH',     'test', 199900, 'yearly'),
   ('plan_XXXX_PRO_TEST',    'PRO',        'test', 299900, 'yearly'),
-  ('plan_XXXX_ENT_TEST',    'ENTERPRISE', 'test', 399900, 'yearly'),
+  ('plan_XXXX_ENT_TEST',    'ENTERPRISE', 'test', 799900, 'yearly'),
   ('plan_XXXX_GROWTH_LIVE', 'GROWTH',     'live', 199900, 'yearly'),
   ('plan_XXXX_PRO_LIVE',    'PRO',        'live', 299900, 'yearly'),
-  ('plan_XXXX_ENT_LIVE',    'ENTERPRISE', 'live', 399900, 'yearly')
+  ('plan_XXXX_ENT_LIVE',    'ENTERPRISE', 'live', 799900, 'yearly')
 ON CONFLICT (razorpay_plan_id) DO UPDATE
   SET plan         = EXCLUDED.plan,
       mode         = EXCLUDED.mode,
