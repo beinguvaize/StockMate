@@ -163,3 +163,14 @@ The workflow does not regenerate the Chrome reference on Windows, so the `a1_com
 **5. Memory on Windows.** `rss_kib()` now reads the working set with `GetProcessMemoryInfo` (`windows-sys` 0.61, Windows only). `mem_line()` prints `rss_kib`, `peak_working_set_kib` and `private_kib` on Windows, and `rss_kib=… (ps)` elsewhere. `a2_table --bench`, `a2_table --idle` and `a3_fallback` print it. The workflow gained an "A2 idle memory" step (software renderer, 5 s). Mac figures are unchanged (a2 bench 40,080 KiB; a3 software 94,720 KiB). Windows figures: see the rerun below.
 
 Windows first-run numbers for the record (software renderer, no GPU, same 50k-row bench). First paint 74.9 ms. Scroll frame median 2.74 ms (worst 3.90). Keyboard frames median 3.03 ms. Sort ≤ 21.2 ms. Filter per keystroke worst 25.4 ms. Full 1366×768 repaint median 2.40 ms. These are about 4–5× the Mac numbers but well inside one 60 Hz frame for scrolling. `a3_fallback default` on the GPU-less runner picked **software** by itself.
+
+**Windows rerun (run 49035090019, commit 6d63c6b): every step succeeded.** Memory from `GetProcessMemoryInfo`, KiB:
+
+| Measurement | Working set | Peak working set | Private |
+|---|---|---|---|
+| a2 bench, headless, 50k rows | 39,384 | 43,188 | 28,916 |
+| a2 idle, on-screen window, software renderer, 50k rows, after 5 s | 50,600 | 50,600 | 28,400 |
+| a3 default (picked software by itself) | 23,264 | 23,772 | 6,308 |
+| a3 forced software | 21,956 | 22,472 | 6,260 |
+
+So an on-screen 50k-row window is about 50 MB on the runner, against 169 MB on a 2× Retina Mac. The runner renders at scale 1 with no GPU, so this is not a like-for-like comparison. A4 self-test on Windows: 29 passed, 2 failed (the same two probes). B3: 6/6 new FTS tests pass. B2: 3/3 drawer tests pass.
