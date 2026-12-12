@@ -24,6 +24,50 @@ export component A1Window inherits Window {
     }
 }
 
+// ------------------------------------------------------------------ A1 Arabic
+// Same layout as A1Window (16px padding, 44px rows, 22px). `fam` empty = default (Inter -> per-script Noto fallback).
+export component A1Arabic inherits Window {
+    in property <[string]> lines;
+    in property <string> fam;
+    in property <bool> right-align: false;
+    width: 900px;
+    height: 32px + lines.length * 44px;
+    background: white;
+    for line[i] in lines: Text {
+        x: 16px;
+        y: 16px + i * 44px;
+        height: 44px;
+        width: parent.width - 32px;
+        vertical-alignment: center;
+        horizontal-alignment: right-align ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
+        font-size: 22px;
+        font-family: fam;
+        color: black;
+        text: line;
+        overflow: clip;
+        wrap: no-wrap;
+    }
+}
+
+// A receipt-style table: name | qty | price. Name cell right-aligned (RTL) and left-aligned (LTR) for comparison.
+export component A1ArabicTable inherits Window {
+    in property <[[string]]> rows;
+    in property <bool> name-right: true;
+    width: 900px;
+    height: 32px + rows.length * 44px;
+    background: white;
+    for r[i] in rows: Rectangle {
+        y: 16px + i * 44px; x: 16px; width: parent.width - 32px; height: 44px;
+        border-width: 1px; border-color: #bbb;
+        Rectangle { x: 0px; width: 420px; clip: true;
+            Text { width: parent.width - 16px; x: 8px; height: parent.height; vertical-alignment: center; horizontal-alignment: name-right ? TextHorizontalAlignment.right : TextHorizontalAlignment.left; font-size: 22px; color: black; text: r[0]; overflow: clip; wrap: no-wrap; } }
+        Rectangle { x: 420px; width: 120px; border-width: 1px; border-color: #bbb;
+            Text { width: parent.width - 16px; x: 8px; height: parent.height; vertical-alignment: center; horizontal-alignment: center; font-size: 22px; color: black; text: r[1]; } }
+        Rectangle { x: 540px; width: parent.width - 540px; border-width: 1px; border-color: #bbb;
+            Text { width: parent.width - 16px; x: 8px; height: parent.height; vertical-alignment: center; horizontal-alignment: right; font-size: 22px; color: black; text: r[2]; } }
+    }
+}
+
 export component A1Typing inherits Window {
     in-out property <string> typed <=> ti.text;
     out property <int> cursor <=> ti.cursor-position-byte-offset;

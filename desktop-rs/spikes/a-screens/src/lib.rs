@@ -26,6 +26,9 @@ const FONTS: &[(&str, &str)] = &[
     ("NotoSansKannada-Regular.ttf", "Knda"),
     ("NotoSansBengali-Regular.ttf", "Beng"),
     ("NotoSansGujarati-Regular.ttf", "Gujr"),
+    ("NotoSansArabic-Regular.ttf", "Arab"),
+    // "-" = registered by family name only (selectable with font-family), no fallback role
+    ("NotoNaskhArabic-Regular.ttf", "-"),
 ];
 
 /// Builds a font collection that contains ONLY the bundled fonts (no system fonts),
@@ -43,6 +46,9 @@ pub fn install_bundled_fonts() {
         let data = std::fs::read(format!("{FONT_DIR}/{file}")).expect("font file");
         let fams = collection.register_fonts(fontique::Blob::new(Arc::new(data)), None);
         let ids: Vec<_> = fams.iter().map(|f| f.0).collect();
+        if *script == "-" {
+            continue;
+        }
         if script.is_empty() {
             for id in ids {
                 if !base.contains(&id) {
@@ -221,6 +227,17 @@ pub fn mem_line() -> String {
 
 pub fn load_a1_strings() -> Vec<(String, String)> {
     include_str!("../data/a1_strings.tsv")
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            let (a, b) = l.split_once('\t').unwrap();
+            (a.to_string(), b.to_string())
+        })
+        .collect()
+}
+
+pub fn load_a1_arabic() -> Vec<(String, String)> {
+    include_str!("../data/a1_arabic.tsv")
         .lines()
         .filter(|l| !l.trim().is_empty())
         .map(|l| {

@@ -1,0 +1,23 @@
+product	أرز بسمتي ١ كجم
+product	سكر 5 كجم
+product	حليب طازج
+product	زيت دوار الشمس ١ لتر — شاي أحمر 250 جم
+join	بببب سسس عععع ههه ككك — بسم
+join	ع غ ه ك م ب (isolated) | عغه كمب (joined)
+lamalef	لا لأ لإ لآ — الله لابتوب كلاب
+harakat	مُحَمَّد بِسْمِ اللَّهِ الرَّحْمَٰنِ
+harakat	الْحَلِيبُ سُكَّرٌ أُرْزٌ
+mixed	Basmati أرز 5kg ₹450.00
+mixed	أرز Basmati 5kg ₹450.00
+mixed	‏Basmati أرز 5kg ₹450.00 (RLM prefix)
+mixed	الإجمالي: ₹1,234.50 (شامل الضريبة 5%)
+mixed	فاتورة رقم INV-2026/0042 بتاريخ 12-12-2026
+amount	الإجمالي: ⁦₹1,234.50⁩ (LRI isolate around the amount)
+amount	الإجمالي: ‎₹1,234.50 (LRM before the amount)
+amount	الإجمالي: 1,234.50 ₹ | الإجمالي: ₹ ١٬٢٣٤٫٥٠
+digits	Arabic-Indic: ١٢٣٤٥٦٧٨٩٠ ٠٫٥ ٣٬٥٠٠
+digits	Western: 1234567890 0.5 3,500
+digits	السعر: ٤٥٠٫٠٠ ر.س | السعر: 450.00 ر.س
+punct	(أرز) [سكر] {شاي} « حليب » "قهوة"
+hindi_control	चावल बासमती 5 किलो — श्री धर्मेंद्र क्ष त्र ज्ञ
+hindi_control	बासमती चावल ₹450.00, कृष्णा ट्रेडर्स, द्ध ह्र र्क

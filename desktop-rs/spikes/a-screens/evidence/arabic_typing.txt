@@ -1,0 +1,41 @@
+typed 'حليب طازج' per code point             text="حليب طازج" cps=[062D 0644 064A 0628 0020 0637 0627 0632 062C] cursor_byte=17 (after 9 code points) cursor_px_x=-
+LeftArrow #1                                 text="حليب طازج" cps=[062D 0644 064A 0628 0020 0637 0627 0632 062C] cursor_byte=15 (after 8 code points) cursor_px_x=[41]
+LeftArrow #2                                 text="حليب طازج" cps=[062D 0644 064A 0628 0020 0637 0627 0632 062C] cursor_byte=13 (after 7 code points) cursor_px_x=[50]
+LeftArrow #3                                 text="حليب طازج" cps=[062D 0644 064A 0628 0020 0637 0627 0632 062C] cursor_byte=11 (after 6 code points) cursor_px_x=[58]
+RightArrow #1                                text="حليب طازج" cps=[062D 0644 064A 0628 0020 0637 0627 0632 062C] cursor_byte=13 (after 7 code points) cursor_px_x=[50]
+RightArrow #2                                text="حليب طازج" cps=[062D 0644 064A 0628 0020 0637 0627 0632 062C] cursor_byte=15 (after 8 code points) cursor_px_x=[41]
+Home                                         text="حليب طازج" cps=[062D 0644 064A 0628 0020 0637 0627 0632 062C] cursor_byte=15 (after 8 code points) cursor_px_x=-
+RightArrow from Home                         text="حليب طازج" cps=[062D 0644 064A 0628 0020 0637 0627 0632 062C] cursor_byte=17 (after 9 code points) cursor_px_x=[24]
+End                                          text="حليب طازج" cps=[062D 0644 064A 0628 0020 0637 0627 0632 062C] cursor_byte=17 (after 9 code points) cursor_px_x=-
+Backspace #1 (at end)                        text="حليب طاز" cps=[062D 0644 064A 0628 0020 0637 0627 0632] cursor_byte=15 (after 8 code points) cursor_px_x=-
+Backspace #2                                 text="حليب طا" cps=[062D 0644 064A 0628 0020 0637 0627] cursor_byte=13 (after 7 code points) cursor_px_x=-
+LeftArrow x2 then                            text="حليب طا" cps=[062D 0644 064A 0628 0020 0637 0627] cursor_byte=9 (after 5 code points) cursor_px_x=[49]
+Delete (forward)                             text="حليب ا" cps=[062D 0644 064A 0628 0020 0627] cursor_byte=9 (after 5 code points) cursor_px_x=[30]
+Backspace mid-string                         text="حليبا" cps=[062D 0644 064A 0628 0627] cursor_byte=8 (after 4 code points) cursor_px_x=[32]
+typed 'مُحَمَّد' (with harakat)              text="م\u{64f}ح\u{64e}م\u{64e}\u{651}د" cps=[0645 064F 062D 064E 0645 064E 0651 062F] cursor_byte=16 (after 8 code points) cursor_px_x=[24]
+Backspace after harakat word                 text="م\u{64f}ح\u{64e}م\u{64e}\u{651}" cps=[0645 064F 062D 064E 0645 064E 0651] cursor_byte=14 (after 7 code points) cursor_px_x=-
+LeftArrow                                    text="م\u{64f}ح\u{64e}م\u{64e}\u{651}" cps=[0645 064F 062D 064E 0645 064E 0651] cursor_byte=8 (after 4 code points) cursor_px_x=[39]
+LeftArrow                                    text="م\u{64f}ح\u{64e}م\u{64e}\u{651}" cps=[0645 064F 062D 064E 0645 064E 0651] cursor_byte=4 (after 2 code points) cursor_px_x=[55]
+LeftArrow                                    text="م\u{64f}ح\u{64e}م\u{64e}\u{651}" cps=[0645 064F 062D 064E 0645 064E 0651] cursor_byte=0 (after 0 code points) cursor_px_x=[69]
+typed lam + alef                             text="لا" cps=[0644 0627] cursor_byte=4 (after 2 code points) cursor_px_x=[24]
+Backspace after lam-alef                     text="ل" cps=[0644] cursor_byte=2 (after 1 code points) cursor_px_x=[38]
+typed mixed 'أرز Basmati 5kg ₹450'           text="أرز Basmati 5kg ₹450" cps=[0623 0631 0632 0020 0042 0061 0073 006D 0061 0074 0069 0020 0035 006B 0067 0020 20B9 0034 0035 0030] cursor_byte=25 (after 20 code points) cursor_px_x=[244]
+mixed LeftArrow #1                           text="أرز Basmati 5kg ₹450" cps=[0623 0631 0632 0020 0042 0061 0073 006D 0061 0074 0069 0020 0035 006B 0067 0020 20B9 0034 0035 0030] cursor_byte=24 (after 19 code points) cursor_px_x=[227]
+mixed LeftArrow #2                           text="أرز Basmati 5kg ₹450" cps=[0623 0631 0632 0020 0042 0061 0073 006D 0061 0074 0069 0020 0035 006B 0067 0020 20B9 0034 0035 0030] cursor_byte=23 (after 18 code points) cursor_px_x=[212]
+mixed LeftArrow #3                           text="أرز Basmati 5kg ₹450" cps=[0623 0631 0632 0020 0042 0061 0073 006D 0061 0074 0069 0020 0035 006B 0067 0020 20B9 0034 0035 0030] cursor_byte=22 (after 17 code points) cursor_px_x=[195]
+mixed LeftArrow #4                           text="أرز Basmati 5kg ₹450" cps=[0623 0631 0632 0020 0042 0061 0073 006D 0061 0074 0069 0020 0035 006B 0067 0020 20B9 0034 0035 0030] cursor_byte=19 (after 16 code points) cursor_px_x=[181]
+mixed LeftArrow #5                           text="أرز Basmati 5kg ₹450" cps=[0623 0631 0632 0020 0042 0061 0073 006D 0061 0074 0069 0020 0035 006B 0067 0020 20B9 0034 0035 0030] cursor_byte=18 (after 15 code points) cursor_px_x=[174]
+mixed LeftArrow #6                           text="أرز Basmati 5kg ₹450" cps=[0623 0631 0632 0020 0042 0061 0073 006D 0061 0074 0069 0020 0035 006B 0067 0020 20B9 0034 0035 0030] cursor_byte=17 (after 14 code points) cursor_px_x=[158]
+mixed LeftArrow #7                           text="أرز Basmati 5kg ₹450" cps=[0623 0631 0632 0020 0042 0061 0073 006D 0061 0074 0069 0020 0035 006B 0067 0020 20B9 0034 0035 0030] cursor_byte=16 (after 13 code points) cursor_px_x=[144]
+mixed LeftArrow #8                           text="أرز Basmati 5kg ₹450" cps=[0623 0631 0632 0020 0042 0061 0073 006D 0061 0074 0069 0020 0035 006B 0067 0020 20B9 0034 0035 0030] cursor_byte=15 (after 12 code points) cursor_px_x=[129]
+mixed Home                                   text="أرز Basmati 5kg ₹450" cps=[0623 0631 0632 0020 0042 0061 0073 006D 0061 0074 0069 0020 0035 006B 0067 0020 20B9 0034 0035 0030] cursor_byte=15 (after 12 code points) cursor_px_x=-
+mixed RightArrow #1                          text="أرز Basmati 5kg ₹450" cps=[0623 0631 0632 0020 0042 0061 0073 006D 0061 0074 0069 0020 0035 006B 0067 0020 20B9 0034 0035 0030] cursor_byte=16 (after 13 code points) cursor_px_x=[144]
+mixed RightArrow #2                          text="أرز Basmati 5kg ₹450" cps=[0623 0631 0632 0020 0042 0061 0073 006D 0061 0074 0069 0020 0035 006B 0067 0020 20B9 0034 0035 0030] cursor_byte=17 (after 14 code points) cursor_px_x=[158]
+mixed RightArrow #3                          text="أرز Basmati 5kg ₹450" cps=[0623 0631 0632 0020 0042 0061 0073 006D 0061 0074 0069 0020 0035 006B 0067 0020 20B9 0034 0035 0030] cursor_byte=18 (after 15 code points) cursor_px_x=[174]
+mixed RightArrow #4                          text="أرز Basmati 5kg ₹450" cps=[0623 0631 0632 0020 0042 0061 0073 006D 0061 0074 0069 0020 0035 006B 0067 0020 20B9 0034 0035 0030] cursor_byte=19 (after 16 code points) cursor_px_x=[181]
+mixed RightArrow #5                          text="أرز Basmati 5kg ₹450" cps=[0623 0631 0632 0020 0042 0061 0073 006D 0061 0074 0069 0020 0035 006B 0067 0020 20B9 0034 0035 0030] cursor_byte=22 (after 17 code points) cursor_px_x=[195]
+mixed RightArrow #6                          text="أرز Basmati 5kg ₹450" cps=[0623 0631 0632 0020 0042 0061 0073 006D 0061 0074 0069 0020 0035 006B 0067 0020 20B9 0034 0035 0030] cursor_byte=23 (after 18 code points) cursor_px_x=[212]
+mixed RightArrow #7                          text="أرز Basmati 5kg ₹450" cps=[0623 0631 0632 0020 0042 0061 0073 006D 0061 0074 0069 0020 0035 006B 0067 0020 20B9 0034 0035 0030] cursor_byte=24 (after 19 code points) cursor_px_x=[227]
+mixed RightArrow #8                          text="أرز Basmati 5kg ₹450" cps=[0623 0631 0632 0020 0042 0061 0073 006D 0061 0074 0069 0020 0035 006B 0067 0020 20B9 0034 0035 0030] cursor_byte=25 (after 20 code points) cursor_px_x=[244]
+mixed Backspace                              text="أرز Basmati 5kg ₹45" cps=[0623 0631 0632 0020 0042 0061 0073 006D 0061 0074 0069 0020 0035 006B 0067 0020 20B9 0034 0035] cursor_byte=24 (after 19 code points) cursor_px_x=[227]
+committed 'سكر 5 كجم' in one event           text="سكر 5 كجم" cps=[0633 0643 0631 0020 0035 0020 0643 062C 0645] cursor_byte=15 (after 9 code points) cursor_px_x=[24]
