@@ -167,12 +167,12 @@ export const SETUP_PLANS = [
   },
   {
     id: 'GROWTH', label: 'Growth', price: '₹1,999', per: '/ year', tagline: 'For a shop finding its feet.', badge: 'Most popular',
-    features: ['All Free features', 'Purchases and suppliers', 'Payroll, reports', 'GSTR export', '1,000 invoices a month', '3 users'],
-    locked: ['Vehicles, manufacturing', 'Multi-location stock'],
+    features: ['All Free features', 'Purchases and suppliers', 'Reports', 'GSTR export', '1,000 invoices a month', '3 users'],
+    locked: ['Payroll', 'Vehicles, manufacturing', 'Multi-location stock'],
   },
   {
     id: 'PRO', label: 'Pro', price: '₹2,999', per: '/ year', tagline: 'For growing teams.',
-    features: ['All Growth features', 'Vehicles and routes', 'Estimates, manufacturing', 'Multi-location stock', 'Price lists, WAC costing', 'Unlimited invoices, 5 users'],
+    features: ['All Growth features', 'Payroll and attendance', 'Vehicles and routes', 'Estimates, manufacturing', 'Multi-location stock', 'Price lists, WAC costing', 'Unlimited invoices, 5 users'],
     locked: ['White label, API'],
   },
   {
@@ -192,14 +192,14 @@ export const planLabel = (id) =>
 const INCLUDES = {
   FREE: {
     items: ['Dashboard', 'Inventory', 'Sales, counter and GST invoices', 'Clients', 'Expenses and Day Book', '100 invoices a month'],
-    more: 'Purchases, suppliers, reports and payroll come with Growth.',
+    more: 'Purchases, suppliers and reports come with Growth; payroll with Pro.',
   },
   GROWTH: {
-    items: ['Dashboard and reports', 'Inventory and purchases', 'Sales, counter and GST invoices', 'Clients and suppliers', 'Expenses and Day Book', 'Payroll', 'GSTR export', '1,000 invoices a month'],
-    more: 'Vehicles, manufacturing and multi-location stock come with Pro.',
+    items: ['Dashboard and reports', 'Inventory and purchases', 'Sales, counter and GST invoices', 'Clients and suppliers', 'Expenses and Day Book', 'GSTR export', '1,000 invoices a month'],
+    more: 'Payroll, vehicles, manufacturing and multi-location stock come with Pro.',
   },
   PRO: {
-    items: ['Everything in Growth', 'Vehicles and routes', 'Estimates and manufacturing', 'Multi-location stock', 'Price lists and WAC costing', 'Unlimited invoices'],
+    items: ['Everything in Growth', 'Payroll and attendance', 'Vehicles and routes', 'Estimates and manufacturing', 'Multi-location stock', 'Price lists and WAC costing', 'Unlimited invoices'],
     more: 'API access, white label and audit log come with Enterprise.',
   },
   ENTERPRISE: {

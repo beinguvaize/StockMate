@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from './AuthContext';
-import { isModuleAvailable, effectivePlan, trialNotice } from '../lib/tenancy';
+import { effectivePlan, trialNotice, tenantHasModule, mayKeepPayroll } from '../lib/tenancy';
 import { normalizeType, resolveModules, isModuleEnabled, term } from '../lib/verticals';
 import { cacheClear as libCacheClear } from '../lib/cache';
 import { setAppTZ } from '../lib/utils';
@@ -259,12 +259,35 @@ export const TenantProvider = ({ children }) => {
   const trial = currentTenant ? trialNotice(currentTenant) : null;
   const planInEffect = currentTenant ? effectivePlan(currentTenant) : null;
 
+  // Payroll moved to Pro. A Growth shop that used it before the cut-over keeps
+  // it to the end of its paid period; only the server can see its rows, so ask
+  // it, and only for the shops that could qualify. null = not known yet.
+  const [payrollKept, setPayrollKept] = useState(null);
+  const askPayroll = currentTenant ? mayKeepPayroll(currentTenant) : false;
+  useEffect(() => {
+    setPayrollKept(null);
+    if (!askPayroll) return undefined;
+    let live = true;
+    supabase.rpc('payroll_grandfathered').then(({ data, error }) => {
+      if (!live) return;
+      if (error) {
+        // Unknown stays unknown (treated as yes): the server still refuses the
+        // writes it should. Logged, not swallowed.
+        console.warn('[plan] payroll_grandfathered failed:', error.message || error);
+        return;
+      }
+      setPayrollKept(data === true);
+    }, (err) => console.warn('[plan] payroll_grandfathered threw:', err?.message || err));
+    return () => { live = false; };
+  }, [currentTenant?.id, askPayroll]);
+
 const isModuleAllowed = (moduleKey) => {
     if (currentUser?.roles?.includes('GLOBAL_ADMIN')) return true;
     if (!currentTenant) return true;
     // The EFFECTIVE plan, not the stored one: a running trial grants more than
     // the row says, and a lapsed one grants less. See tenancy.effectivePlan.
-    return isModuleAvailable(effectivePlan(currentTenant), moduleKey);
+    // Payroll also follows the Growth grandfather rule (tenancy.mayKeepPayroll).
+    return tenantHasModule(currentTenant, moduleKey, { payrollKept });
   };
 
   // ── Vertical layer (Stage A) ──────────────────────────────────────────────
