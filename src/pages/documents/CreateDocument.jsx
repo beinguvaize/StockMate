@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ChevronLeft, AlertCircle, FileText, FileCheck, Wallet,
@@ -15,6 +15,8 @@ import InvoiceTemplate from '../../components/invoice/InvoiceTemplate';
 import { useTenant } from '../../context/TenantContext';
 import { useNotifications } from '../../context/NotificationContext';
 import { useSales } from '../../hooks/useSales';
+import { isElectron } from '../../lib/offline/hookAdapter';
+import { localFirstEnabled } from '../../lib/offline/mode';
 import { useInventory } from '../../hooks/useInventory';
 import { useEstimates } from '../../hooks/useEstimates';
 import { usePeople } from '../../hooks/usePeople';
@@ -71,7 +73,7 @@ const CreateDocument = () => {
   const [params] = useSearchParams();
   const { currentTenantId, currentTenant, businessProfile = {} } = useTenant();
   const { addNotification } = useNotifications();
-  const { clients = [], sales = [], invoices = [], placeSale, processSalesReturn, settleSale } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
+  const { clients = [], sales = [], invoices = [], placeSale, addWaitingInvoice, processSalesReturn, settleSale } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
   const { products = [] } = useInventory(currentTenantId);
   const { create: createEstimate } = useEstimates(currentTenantId);
   // Collect Payment's own call (settle_client_payment), reused for a payment
@@ -93,6 +95,9 @@ const CreateDocument = () => {
   const [received, setReceived] = useState('');     // partial amount received
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  // A second press before `saving` re-renders the button would place a second
+  // bill (each press makes a new id). The ref answers at once.
+  const inFlight = useRef(false);
   const [printBill, setPrintBill] = useState(null); // manual bill → invoice template preview
   // A failed save, said in a toast (approved newdoc-09, 10): the server's
   // reason, or "may have saved" with a way to the list.
@@ -157,6 +162,12 @@ const CreateDocument = () => {
 
   const handleSave = async () => {
     if (!canSave) { setTried(true); return; }
+    if (inFlight.current) return;
+    inFlight.current = true;
+    try { await saveDocument(); } finally { inFlight.current = false; }
+  };
+
+  const saveDocument = async () => {
     setFailure(null);
     setSaving(true);
     // A refusal says "Not saved" and the server's reason. A dropped connection
@@ -187,6 +198,18 @@ const CreateDocument = () => {
         if (res?.error) return fail(saleFailureMessage(res) || res.error.message);
         // No ledger write here: post_sale_to_ledger posted the paid amount
         // when process_sale inserted the sale.
+        if (res?.queued) {
+          // Kept on this device (desktop, or local-first web) and sent by the
+          // sync engine. The server writes the invoice and its number then;
+          // until that, the Invoices list shows it as waiting
+          // (lib/waitingInvoice), with no number.
+          await addWaitingInvoice({
+            saleId: res.id, clientId: party.id, items: lineItems(),
+            totalAmount: finalTotal, paidAmount: paidNow, date,
+          });
+          addNotification('Sales invoice saved on this device. It gets its number when it syncs.', 'success');
+          return navigate('/invoices');
+        }
         addNotification('Sales invoice saved', 'success');
         return navigate('/invoices');
       }
@@ -374,7 +397,13 @@ const CreateDocument = () => {
       {/* Doc-type switch */}
       <div role="group" aria-label="Document type" className="m-rise mb-4 flex flex-wrap gap-1.5" style={{ '--i': 1 }}>
         {Object.entries(DOC_TYPES).map(([k, d]) => (
-          <button key={k} type="button" aria-pressed={docType === k} onClick={() => { setDocType(k); setTried(false); }}
+          <button key={k} type="button" aria-pressed={docType === k} onClick={() => {
+              setDocType(k); setTried(false);
+              // A party typed for a manual bill is not one of the shop's
+              // clients: on any other document it would save as walk-in (a
+              // sales invoice with no invoice). Pick a client again.
+              if (!d.manual && party?.manual) setParty(null);
+            }}
             className={`m-press whitespace-nowrap rounded-pill px-3.5 py-[7px] font-tight text-[13px] font-semibold ${
               docType === k ? 'bg-ink text-white' : 'text-ink-2 shadow-[inset_0_0_0_1px_var(--color-line)] hover:bg-tile'
             }`}>{d.label}</button>
@@ -387,7 +416,8 @@ const CreateDocument = () => {
           <PartyPicker label={cfg.party} party={party} clients={clients} onChange={setParty} manual={cfg.manual} invalid={showMissing && missingParty} />
 
           <div className="grid grid-cols-2 content-start gap-x-4 gap-y-3 rounded-[14px] border border-line bg-surface px-5 py-[18px]">
-            <Field label={`${partyMeta} no.`} value="Given on save" muted />
+            <Field label={`${partyMeta} no.`} muted
+              value={cfg.save === 'invoice' && (isElectron() || localFirstEnabled()) ? 'Given when it syncs' : 'Given on save'} />
             <label className="block">
               <span className="block font-tight text-[11px] font-semibold uppercase tracking-[0.07em] text-mute">Date</span>
               <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="mt-[3px] h-8" aria-label="Date" />

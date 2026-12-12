@@ -115,6 +115,13 @@ export async function readCacheThenRevalidate(table, queryFn, onRefresh, opts = 
         if (table === 'sales' && op?.table === 'process_sale' && op?.payload?.p_id) {
           ids.add(op.payload.p_id);
         }
+        // ...and the invoice the server will write for a client's bill
+        // ('INV-' + p_id, lib/waitingInvoice). Only a row this device cached
+        // itself is put back (see `unsynced` below), so a bill with no
+        // waiting invoice adds nothing.
+        if (table === 'invoices' && op?.table === 'process_sale' && op?.payload?.p_id && op?.payload?.p_shop_id) {
+          ids.add(`INV-${op.payload.p_id}`);
+        }
       }
       return ids;
     } catch (err) {
