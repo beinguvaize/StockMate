@@ -88,22 +88,22 @@ export default function ClientPanel({
         )}
       </div>
 
-      <div className="mt-3 flex gap-2 [&>*]:flex-1">
-        {owes && can.collect && <Button onClick={() => onCollect(c)}>Collect payment</Button>}
-        <Button variant="secondary" onClick={() => onStatement(c)}>Statement</Button>
-      </div>
-
       {owes && (
         <button type="button" data-card onClick={() => onRemind(c)}
-          className="m-press mt-2 flex w-full items-center gap-3 rounded-[14px] px-4 py-3 text-left shadow-[inset_0_0_0_1px_var(--color-line)] hover:bg-tile">
+          className="m-press mt-3 flex w-full items-center gap-3 rounded-[14px] px-4 py-3 text-left shadow-[inset_0_0_0_1px_var(--color-line)] hover:bg-tile">
           <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-good-soft text-good-text"><MessageCircle size={16} /></span>
           <span className="min-w-0 flex-1">
             <b className="block font-tight text-[14px] font-semibold">Send a payment reminder</b>
-            <small className="block text-[12.5px] text-body">WhatsApp or SMS, message ready to send</small>
+            <small className="block text-[12.5px] text-body">{`WhatsApp or SMS · ${money(c._out, cur)} due${bills.length ? ` on ${bills.length} bill${bills.length === 1 ? '' : 's'}` : ''}`}</small>
           </span>
           <ChevronRight size={16} className="shrink-0 text-mute" />
         </button>
       )}
+
+      <div className="mt-2 flex gap-2 [&>*]:flex-1">
+        {owes && can.collect && <Button onClick={() => onCollect(c)}>Collect payment</Button>}
+        <Button variant="secondary" onClick={() => onStatement(c)}>Statement</Button>
+      </div>
 
       <Tabs className="mt-4" ariaLabel="Client" value={tab} onChange={setTab}
         items={[{ key: 'BILLS', label: 'Bills', count: bills.length }, { key: 'PAYMENTS', label: 'Payments', count: pays.length }, { key: 'DETAILS', label: 'Details' }]} />
