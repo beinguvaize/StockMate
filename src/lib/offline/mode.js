@@ -82,9 +82,20 @@ export function readOverride() {
 /** Tenants switched on at build time, as a set of ids. */
 export function allowlist() {
   const raw = (import.meta?.env?.VITE_LOCAL_FIRST_TENANTS ?? '').trim();
-  if (!raw) return new Set();
-  return new Set(raw.split(/[,\s]+/).filter(Boolean));
+  const fromBuild = raw ? raw.split(/[,\s]+/).filter(Boolean) : [];
+  return new Set([...BUILT_IN_TENANTS, ...fromBuild]);
 }
+
+/**
+ * Web shops switched on in the code itself, so a first trial does not depend
+ * on a hosting setting. One entry: the demo shop, which holds seeded data
+ * only. Add a real shop here only on the owner's word; removing an entry (or
+ * reverting this list) puts that shop back on reading straight from the
+ * server. The per-machine 'off' override still wins over this list.
+ */
+export const BUILT_IN_TENANTS = Object.freeze([
+  '3d666d92-f5b4-44c3-a811-270557ad2fc6', // demo shop
+]);
 
 /**
  * Decide, without touching module state. Exported so the rule itself is
