@@ -19,6 +19,7 @@ import AvatarPicker from './AvatarPicker';
 import WebSyncControl from './WebSyncControl';
 import { showsSyncControl } from '../lib/offline/mode';
 import OfflineGraceBanner from './OfflineGraceBanner';
+import UpdateNotice from './UpdateNotice';
 import OfflineLockScreen from './OfflineLockScreen';
 import { TopBarSlotProvider, TopBarSlotTarget } from './TopBarSlot';
 import { useOfflineGrace } from '../lib/offline/useOfflineGrace';
@@ -896,6 +897,9 @@ const MainContent = ({ kioskMode = false }) => {
           : 'max-w-[1800px] mx-auto px-4 sm:px-6 lg:px-7 py-2 md:pt-5 md:pb-8'
       }`}
     >
+      {/* Web only: this page runs an older build than the server's. In the
+          page flow, so it never covers a Save or Pay button. */}
+      <UpdateNotice />
       <OfflineGraceBanner />
       {/* One message about status, never two. The trial banner and the billing
           banner read from different tables that disagree -- only four tenants
