@@ -16,6 +16,7 @@ import { holdGate, heldResult, clientPaymentSalesKeys } from '../lib/moneyGate';
 import { createResendKeys, sendSalePayment } from '../lib/resendKeys';
 import { sendInvoicePayment, optimisticAfterPayment } from '../lib/invoicePayment';
 import { withTimeLimit } from '../lib/writeOutcome';
+import { waitingInvoiceRow, saleItemsForInvoice } from '../lib/waitingInvoice';
 
 // The reads, the merge rules and the column lists live in lib/salesStore.js.
 //
@@ -484,6 +485,29 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
       const cur = invoices.find((i) => i.id === invoiceId);
       if (cur) store.patchLocal('invoices', [{ ...cur, ...fields }]);
       return { success: true };
+    },
+
+    // The invoice of a bill placeSale just QUEUED on this device (New invoice
+    // screen): the row the server will write on sync, without its number
+    // (lib/waitingInvoice). Put in the device copy and on screen so the
+    // Invoices list shows it at once. Nothing is sent: the queued bill
+    // carries it. Returns the row, or null when the server will write none.
+    addWaitingInvoice: async ({ saleId, clientId, items, totalAmount, paidAmount, date }) => {
+      const client = clientId ? (clients.find((c) => c.id === clientId) || null) : null;
+      const row = waitingInvoiceRow({
+        saleId, tenantId, client, items: saleItemsForInvoice(items || []),
+        totalAmount, paidAmount, date: date || todayISOInAppTZ(),
+      });
+      if (!row) return null;
+      try {
+        await upsertCachedRow('invoices', row);
+      } catch (err) {
+        // The bill is queued either way; only the device copy of its invoice
+        // is missing, so it shows after the sync instead of now.
+        console.error('[addWaitingInvoice] could not keep the waiting invoice on this device:', err);
+      }
+      store.patchLocal('invoices', [row]);
+      return row;
     },
 
     createInvoice: async (draft) => {

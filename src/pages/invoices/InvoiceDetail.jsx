@@ -27,6 +27,8 @@ import { useInvoiceActions } from '../../components/invoices/useInvoiceActions';
 import InvoiceTemplate from '../../components/invoice/InvoiceTemplate';
 import POSReceipt from '../../components/invoice/POSReceipt';
 import EwayBillModal from '../../components/sales/EwayBillModal';
+import { Badge } from '../../components/ui/badge';
+import { isWaitingInvoice, WAITING_NUMBER, WAITING_REASON } from '../../lib/waitingInvoice';
 
 /**
  * One invoice, as a page (approved mockup invoices-17).
@@ -109,6 +111,10 @@ const InvoiceDetail = () => {
   // the GST document rules, so the page says what the paper says.
   const docTitle = isInvoiceModel(styleId) ? documentRules(businessProfile || {}).title : 'Tax invoice';
   const status = resolveInvoiceStatus(inv);
+  // Saved on this device, not on the server yet (lib/waitingInvoice). It has
+  // no number, so nothing that prints, sends or changes it runs until the
+  // sync: payment, print, share, reminder, e-Way, IRN, delivery, credit note.
+  const waiting = isWaitingInvoice(inv);
   const unpaid = status !== 'PAID';
   const out = invoiceOutstanding(inv);
   const total = Number(inv.grand_total) || 0;
@@ -148,7 +154,8 @@ const InvoiceDetail = () => {
         <div className="min-w-0">
           <BackLink onClick={() => navigate('/invoices')} />
           <h3 className="mt-2 flex flex-wrap items-center gap-2 font-tight text-[24px] font-semibold tracking-[-0.02em] text-ink">
-            {inv.invoice_number || 'Invoice'}
+            {waiting ? WAITING_NUMBER : (inv.invoice_number || 'Invoice')}
+            {waiting && <Badge tone="info" className="tracking-normal">Waiting to sync</Badge>}
             <InvoiceStatusPills inv={inv} status={status} showEway={false} className="flex flex-wrap gap-1 tracking-normal" />
           </h3>
           <p className="mt-1 text-[13px] text-body">
@@ -159,9 +166,9 @@ const InvoiceDetail = () => {
           </p>
         </div>
         <div className="ml-auto mt-1 flex flex-wrap items-center gap-2">
-          {unpaid && <Button variant="secondary" onClick={() => actions.remind(inv, client)} title="Send payment reminder (SMS/WhatsApp)"><BellRing /> Remind</Button>}
-          <Button variant="secondary" onClick={() => shareToWhatsApp(inv, client, businessProfile)}><Share2 /> Share</Button>
-          <div className="inline-flex gap-px">
+          {unpaid && !waiting && <Button variant="secondary" onClick={() => actions.remind(inv, client)} title="Send payment reminder (SMS/WhatsApp)"><BellRing /> Remind</Button>}
+          {!waiting && <Button variant="secondary" onClick={() => shareToWhatsApp(inv, client, businessProfile)}><Share2 /> Share</Button>}
+          {!waiting && <div className="inline-flex gap-px">
             <Button variant="secondary" className="rounded-r-none pr-3" onClick={() => openPrint(view)}><Printer /> Print</Button>
             <RowMenu label="Print options" width={200} trigger={({ ref, onClick, open }) => (
               <Button ref={ref} variant="secondary" className="rounded-l-none px-2.5" aria-label="Print options" aria-haspopup="menu" aria-expanded={open} onClick={onClick}>
@@ -175,11 +182,15 @@ const InvoiceDetail = () => {
                 </>
               )}
             </RowMenu>
-          </div>
+          </div>}
           <Button variant="secondary" onClick={duplicate}><Copy /> Duplicate</Button>
-          {unpaid && <Button onClick={() => setPayOpen(true)}>Record payment</Button>}
+          {unpaid && !waiting && <Button onClick={() => setPayOpen(true)}>Record payment</Button>}
         </div>
       </div>
+
+      {waiting && (
+        <p role="status" className="m-rise mb-3.5 rounded-xl border border-line bg-tile px-3.5 py-2.5 text-[13px] text-body">{WAITING_REASON}</p>
+      )}
 
       {/* Total / paid / balance */}
       <div className="m-rise mb-[18px] grid grid-cols-2 overflow-hidden rounded-[14px] border border-line lg:grid-cols-4" style={{ '--i': 1 }}>
@@ -223,7 +234,7 @@ const InvoiceDetail = () => {
         </div>
 
         <div className="grid gap-3">
-          {unpaid && (
+          {unpaid && !waiting && (
             <Card className="m-rise !px-[18px] !py-4" style={{ '--i': 3 }}>
               <h3 className="mb-1.5 font-tight text-[14.5px] font-semibold">Record a payment</h3>
               <div className="mt-2 flex gap-1.5">
@@ -289,7 +300,7 @@ const InvoiceDetail = () => {
             )}
           </Card>
 
-          <Card className="m-rise !px-[18px] !py-4" style={{ '--i': 5 }}>
+          {!waiting && <Card className="m-rise !px-[18px] !py-4" style={{ '--i': 5 }}>
             <Eyebrow className="mb-1">More actions</Eyebrow>
             <ActionLink icon={ReceiptText} hint="Return or price change"
               onClick={() => navigate(`/documents/new?type=CREDIT_NOTE${inv.client_id ? `&client=${encodeURIComponent(inv.client_id)}` : ''}`, { state: { from: inv.invoice_number || 'Invoice' } })}>
@@ -297,7 +308,7 @@ const InvoiceDetail = () => {
             </ActionLink>
             <ActionLink icon={FileText} hint={inv.eway_no ? 'Saved' : null} onClick={() => setEwayOpen(true)}>e-Way bill</ActionLink>
             <ActionLink icon={Copy} hint="New invoice, same items" onClick={duplicate}>Duplicate</ActionLink>
-          </Card>
+          </Card>}
 
           <Card className="m-rise !px-[18px] !py-4" style={{ '--i': 6 }}>
             <h3 className="mb-1.5 font-tight text-[14.5px] font-semibold">Activity</h3>
@@ -326,7 +337,7 @@ const InvoiceDetail = () => {
             </dl>
           </Card>
 
-          <Card className="m-rise !px-[18px] !py-4" style={{ '--i': 8 }}>
+          {!waiting && <Card className="m-rise !px-[18px] !py-4" style={{ '--i': 8 }}>
             <StatusRow label="E-invoice IRN"
               value={inv.irn_status === 'SUCCESS' ? `Generated · ${String(inv.irn || '').slice(0, 16)}…`
                 : inv.irn_status === 'FAILED' ? 'Failed'
@@ -350,7 +361,7 @@ const InvoiceDetail = () => {
               </div>
               <Switch checked={!!inv.delivery_required} onChange={() => actions.toggleDelivery(inv)} label="Needs delivery" />
             </div>
-          </Card>
+          </Card>}
         </div>
       </div>
 

@@ -14,7 +14,7 @@ import { shareToWhatsApp } from '../lib/gstEngine';
 import { formatCurrency, todayISOInAppTZ, formatShortDateTime } from '../lib/utils';
 import {
   resolveInvoiceStatus, invoiceOutstanding, inInvoiceDateRange, summarizeInvoices, filterInvoices,
-  pageOf, invoiceCsvRows,
+  pageOf, invoiceCsvRows, STATUS_LABEL, STATUS_TONE,
 } from '../lib/invoiceList';
 import InvoiceTemplate from '../components/invoice/InvoiceTemplate';
 import POSReceipt from '../components/invoice/POSReceipt';
@@ -28,6 +28,8 @@ import { RowMenu, MenuItem, MenuRule } from '../components/ui/RowMenu';
 import RecordPaymentDialog from '../components/invoices/RecordPaymentDialog';
 import InvoiceStatusPills from '../components/invoices/InvoiceStatusPills';
 import { useInvoiceActions } from '../components/invoices/useInvoiceActions';
+import { Badge } from '../components/ui/badge';
+import { isWaitingInvoice, WAITING_NUMBER, WAITING_REASON } from '../lib/waitingInvoice';
 
 const PAGE_SIZE = 50;
 
@@ -99,6 +101,9 @@ const Invoices = () => {
     const status = resolveInvoiceStatus(inv);
     const out    = invoiceOutstanding(inv);
     const unpaid = status !== 'PAID';
+    // Saved on this device, not on the server yet (lib/waitingInvoice): no
+    // number, and only Duplicate, until the sync.
+    const waiting = isWaitingInvoice(inv);
     return (
       <TableRow key={inv.id} onClick={() => navigate(`/invoices/${encodeURIComponent(inv.id)}`)} className="cursor-pointer">
         <TableCell className="whitespace-nowrap text-ink-2">
@@ -106,7 +111,9 @@ const Invoices = () => {
           {inv.due_date && unpaid && <span className="block mt-px text-[12px] text-mute">Due {shortDay(inv.due_date)}</span>}
         </TableCell>
         <TableCell>
-          <span className="font-tight text-[13.5px] font-semibold text-ink whitespace-nowrap">{inv.invoice_number}</span>
+          {waiting
+            ? <span className="font-tight text-[13.5px] font-semibold text-mute whitespace-nowrap" title={WAITING_REASON}>{WAITING_NUMBER}</span>
+            : <span className="font-tight text-[13.5px] font-semibold text-ink whitespace-nowrap">{inv.invoice_number}</span>}
         </TableCell>
         <TableCell>
           <span className="block font-tight text-[14px] font-semibold text-ink">{client?.name}</span>
@@ -118,10 +125,22 @@ const Invoices = () => {
             <span className="block mt-px font-tight text-[12px] font-semibold text-amber-text tabular-nums">Due {formatCurrency(out)}</span>
           )}
         </TableCell>
-        <TableCell><InvoiceStatusPills inv={inv} status={status} /></TableCell>
+        <TableCell>
+          {waiting
+            ? <span className="flex flex-wrap gap-1">
+                <Badge tone="info" title={WAITING_REASON}>Waiting to sync</Badge>
+                <Badge tone={STATUS_TONE[status]}>{STATUS_LABEL[status]}</Badge>
+              </span>
+            : <InvoiceStatusPills inv={inv} status={status} />}
+        </TableCell>
         <TableCell numeric className="w-12" onClick={e => e.stopPropagation()}>
           <RowMenu label={`Invoice ${inv.invoice_number || ''}`}>
-            {(close) => (
+            {(close) => (waiting ? (
+              <>
+                <p className="max-w-[260px] px-3 py-2 text-[12px] leading-snug text-mute">{WAITING_REASON}</p>
+                <MenuItem icon={Copy} hint="New invoice, same items" onClick={() => { close(); duplicate(inv); }}>Duplicate</MenuItem>
+              </>
+            ) : (
               <>
                 {unpaid && (
                   <MenuItem primary icon={CheckCircle2} hint={`${formatCurrency(out)} due`} onClick={() => { close(); setPayInv(inv); }}>
@@ -146,7 +165,7 @@ const Invoices = () => {
                   {inv.delivery_required ? 'Remove delivery flag' : 'Mark as requires delivery'}
                 </MenuItem>
               </>
-            )}
+            ))}
           </RowMenu>
         </TableCell>
       </TableRow>
