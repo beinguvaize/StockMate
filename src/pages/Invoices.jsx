@@ -49,13 +49,13 @@ const shortDay = (ymd) => formatShortDateTime(String(ymd || '').slice(0, 10)) ||
 const Invoices = () => {
   const navigate = useNavigate();
   const { currentTenantId, businessProfile, currentTenant } = useTenant();
-  const { invoices, markInvoicePaid, enqueueIrn, refetch: refetchInvoices } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
+  const { invoices, recordInvoicePayment, enqueueIrn, refetch: refetchInvoices } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
   const { clients }  = usePeople(currentTenantId);
   const [showRecurring, setShowRecurring] = useState(false);
   const [ewayInv, setEwayInv] = useState(null);
   const { addNotification } = useNotifications();
 
-  const actions = useInvoiceActions({ markInvoicePaid, enqueueIrn, refetch: refetchInvoices, businessProfile, notify: addNotification });
+  const actions = useInvoiceActions({ recordInvoicePayment, enqueueIrn, refetch: refetchInvoices, businessProfile, notify: addNotification });
 
   // view state
   const [viewingInvoice, setViewingInvoice] = useState(null);

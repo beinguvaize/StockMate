@@ -9,10 +9,9 @@ import WriteFailure from './WriteFailure';
 /**
  * Record payment on one invoice (approved mockup invoices-05).
  *
- * Only the look is new. The amount goes to `onRecord`, which is the Invoices
- * page's own settle step, unchanged: the full balance marks the invoice paid
- * (markInvoicePaid), anything less updates its paid amount. Whatever the
- * server says when it refuses is shown here in its own words.
+ * The amount goes to `onRecord`, the Invoices page's settle step: one call to
+ * the server's payment function, full or part (lib/invoicePayment). Whatever
+ * the server says when it refuses is shown here in its own words.
  */
 export default function RecordPaymentDialog({ invoice, clientName, onClose, onRecord, onReread }) {
   const [amount, setAmount] = useState(() => String(Math.max(0, (Number(invoice?.grand_total) || 0) - (Number(invoice?.paid_amount) || 0)) || ''));

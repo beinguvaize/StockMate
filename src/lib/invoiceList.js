@@ -128,7 +128,7 @@ export const invoiceCsvRows = (rows = [], clientName = (i) => i.client_name || '
 /**
  * What the Record payment dialog says about an amount before it is saved.
  * The checks are the page's old ones (a positive amount, no more than this
- * bill's balance); `full` is the case the page settles with markInvoicePaid.
+ * bill's balance); `full` says the payment clears the bill.
  */
 export function paymentCheck(inv, rawAmount) {
   const out = invoiceOutstanding(inv);
