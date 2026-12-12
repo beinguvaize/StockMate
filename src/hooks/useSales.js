@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { supabase, restRpc, restUpdate, restInsert } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { readCacheThenRevalidate, queueFirst, queueAfterTransportFailure, isOfflineError, decrementCachedStock, isElectron, upsertCachedRow, upsertCachedRows, removeCachedRows } from '../lib/offline/hookAdapter';
+import { localFirstEnabled } from '../lib/offline/mode';
 import { generateRef, todayISOInAppTZ } from '../lib/utils';
 import { sendSale } from '../lib/saleWrite';
 import useRefetchOnFocus from './useRefetchOnFocus';
@@ -36,12 +37,17 @@ import { withTimeLimit } from '../lib/writeOutcome';
 export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
   const { currentUser } = useAuth();
   const owner = useReadOwner();
-  const web = !isElectron();
+  // Bills from the copy on this device: desktop, or a web shop with
+  // local-first saving on (lib/offline/mode.js). Such a shop reads and keeps
+  // the full rows exactly as desktop does, so a sale still waiting to be sent
+  // shows in History and survives a reload. Every other web shop: unchanged.
+  const localCopy = isElectron() || localFirstEnabled();
+  const web = !localCopy;
   const store = useMemo(() => createSalesStore({
     client: supabase,
     tenantId,
     lean,
-    electron: isElectron(),
+    electron: localCopy,
     readCacheThenRevalidate,
     cache: { put: upsertCachedRows, remove: removeCachedRows },
     today: todayISOInAppTZ,
@@ -49,7 +55,7 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
     // Web: a return to the tab asks the shared probe first (lib/syncProbe).
     probe: web && readStore.handles(tenantId, 'sales') ? sharedProbe : null,
     learnRestore: (v) => (readStore.handles(tenantId, 'sales') ? readStore.learnRestore(v) : Promise.resolve(false)),
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- owner and web are stable
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- owner is stable; web follows tenantId
   }), [tenantId, lean]);
   // The snapshot remembers which store it came from: after a shop switch the
   // first render already shows the new (empty) store, never the old shop's rows.
@@ -308,8 +314,11 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
           ? { table: 'sales', type: 'update', payload: { id, amount_received: tendered } } : null,
       ].filter(Boolean);
 
+      // Queue first wherever bills are kept on the device: desktop (as
+      // before) or a web shop with local-first saving on. Ordinary web: the
+      // server first, unchanged.
       const out = await sendSale(
-        { isElectron, queueFirst, queueAfterTransportFailure, restRpc, isOfflineError },
+        { isElectron: () => isElectron() || localFirstEnabled(), queueFirst, queueAfterTransportFailure, restRpc, isOfflineError },
         { id, rpcParams, saleOps },
       );
       if (out.kind === 'notSaved') return { ...out.stop, id, notSaved: true };

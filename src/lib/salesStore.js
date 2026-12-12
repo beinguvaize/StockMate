@@ -69,7 +69,9 @@ const uniq = (xs) => [...new Set((xs || []).filter((x) => x != null && x !== '' 
  * @param {object} deps.client             a supabase-js client
  * @param {string} deps.tenantId
  * @param {boolean} [deps.lean]            totals-only screens (web)
- * @param {boolean} [deps.electron]        desktop keeps the full row (shared cache)
+ * @param {boolean} [deps.electron]        bills from the device copy (desktop, or a
+ *                                         local-first web shop): keeps the full row
+ *                                         (shared cache), no web probe
  * @param {Function} deps.readCacheThenRevalidate  offline/hookAdapter's, injected
  * @param {{ put: Function, remove: Function }} [deps.cache]  local-first cache merge
  * @param {() => string} [deps.today]      the shop's calendar day (daily reconcile)
