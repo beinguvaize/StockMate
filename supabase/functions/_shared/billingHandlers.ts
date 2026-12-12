@@ -17,6 +17,11 @@
  *    (_billing_quote, migration 20270181); the grant gives exactly that.
  *  - A FULL refund (refund.processed, issued by the owner in the Razorpay
  *    dashboard) is undone by revert_paid_plan(); partial refunds only log.
+ *  - A captured payment that buys NOTHING (another tab paid first, the shop
+ *    changed, ...: migration 20270182) is refunded in full automatically.
+ *    grant_paid_plan() decides and records the intent; billing_refund_claim()
+ *    hands one due refund to processRefund() below, which only makes the
+ *    Razorpay calls and stores the answer with billing_refund_record().
  *
  * Keys come from deps.env (Deno.env in production): RAZORPAY_KEY_ID,
  * RAZORPAY_KEY_SECRET, RAZORPAY_WEBHOOK_SECRET, RAZORPAY_MODE, and
@@ -121,6 +126,7 @@ export function quoteSummary(q: any) {
     kind: q?.kind ?? null,
     plan: q?.plan ?? null,
     from_plan: q?.from_plan ?? null,
+    from_paid_until: q?.from_paid_until ?? null,
     list_price_paise: q?.list_price_paise ?? null,
     new_part_paise: q?.new_part_paise ?? null,
     credit_paise: q?.credit_paise ?? null,
@@ -129,6 +135,127 @@ export function quoteSummary(q: any) {
     valid_until: q?.valid_until ?? null,
     minimum_applied: !!q?.minimum_applied,
   };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Automatic refund of a payment that bought nothing (migration 20270182)
+// ─────────────────────────────────────────────────────────────────────────────
+/** What the customer is told after paying for something that was not applied. */
+export const NOT_APPLIED_MESSAGE =
+  "This payment was not needed. Your plan had already changed. It is being refunded in full to the same payment method; refunds usually reach you in 5 to 7 working days.";
+
+export type RefundOutcome = {
+  status: string;           // requested | processed | failed | in_progress | not_due | done | no_refund | mode_mismatch | not_configured | error
+  refund_id?: string | null;
+  error?: string;
+};
+
+const rzError = (status: number, body: any) =>
+  `${status} ${body?.error?.code ?? ""}: ${body?.error?.description ?? "no description"}`.trim();
+
+/**
+ * Refund one payment in full if the database says a refund is due for it.
+ * Never decides whether to refund: billing_refund_claim() does (one caller at
+ * a time, right key mode, not already done). Steps:
+ *   1. read the payment back from Razorpay: if it is already refunded (a
+ *      retry after a lost answer, or the owner refunded it by hand), record
+ *      that instead of asking again;
+ *   2. otherwise POST /payments/:id/refund with X-Refund-Idempotency set to
+ *      the key the database gave (stable per payment), so a retried call can
+ *      never create a second refund;
+ *   3. store the answer, or the real failure reason (it stays retryable).
+ */
+export async function processRefund(deps: BillingDeps, paymentId: string): Promise<RefundOutcome> {
+  const log = logOf(deps);
+  const keyId = deps.env("RAZORPAY_KEY_ID");
+  const keySecret = deps.env("RAZORPAY_KEY_SECRET");
+  if (!keyId || !keySecret) {
+    log("refund: RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET not set; refund left pending", paymentId);
+    return { status: "not_configured" };
+  }
+  const claim = await deps.rpc("billing_refund_claim", { p_payment_id: paymentId, p_mode: billingMode(deps.env) });
+  if (claim.error) {
+    log("refund: billing_refund_claim failed", paymentId, claim.error.message);
+    return { status: "error", error: claim.error.message };
+  }
+  const c = claim.data ?? {};
+  if (!c.claimed) {
+    if (c.reason === "mode_mismatch") log("refund: payment belongs to the other key mode; left for a person", paymentId);
+    return { status: String(c.reason ?? c.status ?? "not_claimed"), refund_id: c.razorpay_refund_id ?? null };
+  }
+  const amount = Number(c.amount_paise);
+  const auth = basicAuth(keyId, keySecret);
+
+  const record = async (ok: boolean, refundId: string | null, refundStatus: string | null, err: string | null): Promise<RefundOutcome> => {
+    const rec = await deps.rpc("billing_refund_record", {
+      p_payment_id: paymentId, p_ok: ok, p_refund_id: refundId, p_refund_status: refundStatus, p_error: err,
+    });
+    if (rec.error) {
+      // The lease runs out and the next try reads the payment back first, so
+      // nothing is refunded twice; but say it loudly.
+      log("refund: could not store the result", paymentId, ok ? `refund ${refundId}` : err, rec.error.message);
+    }
+    if (!ok) {
+      log("refund: failed, will retry", paymentId, err);
+      return { status: "failed", error: err ?? undefined };
+    }
+    return { status: refundStatus === "processed" ? "processed" : "requested", refund_id: refundId };
+  };
+
+  // 1. Razorpay's own record of the payment.
+  let payment: any = null;
+  try {
+    const pr = await deps.fetch(`${RAZORPAY_API}/payments/${encodeURIComponent(paymentId)}`, { headers: { authorization: auth } });
+    try { payment = await pr.json(); } catch { /* empty body */ }
+    if (!pr.ok) return record(false, null, null, `payment read: ${rzError(pr.status, payment)}`);
+  } catch (e) {
+    return record(false, null, null, `payment read: Razorpay unreachable: ${String((e as Error)?.message ?? e)}`);
+  }
+  const refunded = Number(payment?.amount_refunded ?? 0);
+  if (refunded >= amount) {
+    return record(true, null, "requested", null);
+  }
+  if (refunded > 0) {
+    // Someone refunded part of it by hand. Asking for the full amount again
+    // would fail or over-refund: a person decides.
+    return record(false, null, null, `payment already partly refunded (${refunded} of ${amount} paise); refund the rest by hand`);
+  }
+  if (payment?.status !== "captured") {
+    return record(false, null, null, `payment is ${String(payment?.status ?? "unknown")}, not captured yet`);
+  }
+
+  // 2. The refund itself, idempotent at Razorpay.
+  try {
+    const rr = await deps.fetch(`${RAZORPAY_API}/payments/${encodeURIComponent(paymentId)}/refund`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: auth,
+        "X-Refund-Idempotency": String(c.idempotency_key),
+      },
+      body: JSON.stringify({
+        amount, speed: "normal",
+        notes: { reason: "plan_not_applied", why: String(c.reason ?? ""), order_id: String(c.order_id ?? "") },
+      }),
+    });
+    let refund: any = null;
+    try { refund = await rr.json(); } catch { /* empty body */ }
+    if (!rr.ok || !refund?.id) return record(false, null, null, `refund: ${rzError(rr.status, refund)}`);
+    if (refund.status === "failed") {
+      // The same key would only return this failed refund again: the database
+      // marks it failed and moves to a new key for the next try.
+      const f = await deps.rpc("billing_refund_failed", {
+        p_payment_id: paymentId, p_refund_id: String(refund.id),
+        p_error: "failed at once by Razorpay", p_mode: billingMode(deps.env),
+      });
+      if (f.error) log("refund: could not store the failure", paymentId, refund.id, f.error.message);
+      log("refund: Razorpay failed the refund at once, will retry with a new key", paymentId, refund.id);
+      return { status: "failed", refund_id: String(refund.id), error: "failed at Razorpay" };
+    }
+    return record(true, String(refund.id), String(refund.status ?? "pending"), null);
+  } catch (e) {
+    return record(false, null, null, `refund: Razorpay unreachable: ${String((e as Error)?.message ?? e)}`);
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -302,6 +429,9 @@ export async function handleVerifyPayment(req: Request, deps: BillingDeps): Prom
     return reply(deps, { error: "razorpay_error", status: "unconfirmed", message: "Could not confirm the payment yet." }, pr.status === 401 ? 500 : 502);
   }
   const match = paymentMatchesOrder(payment, orderId, Number(o.amount_paise));
+  if (!match.ok && match.reason === "status_refunded") {
+    return reply(deps, { error: "refunded", message: "This payment has already been refunded in full." }, 409);
+  }
   if (!match.ok) {
     log("verify-payment: payment does not match order", orderId, match.reason);
     return reply(deps, { error: "payment_mismatch", reason: match.reason, message: "This payment does not match the order." }, 400);
@@ -315,6 +445,16 @@ export async function handleVerifyPayment(req: Request, deps: BillingDeps): Prom
   if (g.error) {
     log("verify-payment: grant_paid_plan failed", orderId, g.error.message);
     return reply(deps, { error: "server_error", status: "unconfirmed", message: "Could not confirm the payment yet." }, 500);
+  }
+  if (!g.data?.ok && g.data?.not_applied) {
+    // Paid, but it bought nothing: refunded in full (or queued for retry).
+    log("verify-payment: payment not applied, refunding", orderId, g.data?.reason);
+    const refund = g.data?.refund_due ? await processRefund(deps, paymentId) : { status: "queued" };
+    return reply(deps, {
+      error: "not_applied", reason: g.data?.reason, refund: refund.status,
+      plan: g.data?.current_plan ?? null, plan_paid_until: g.data?.plan_paid_until ?? null,
+      message: NOT_APPLIED_MESSAGE,
+    }, 409);
   }
   if (!g.data?.ok) {
     log("verify-payment: grant refused", orderId, g.data?.reason);
@@ -376,9 +516,17 @@ export async function handleWebhook(req: Request, deps: BillingDeps): Promise<Re
       log("razorpay-webhook: grant_paid_plan failed", orderId, error.message);
       return new Response("rpc failed", { status: 500 });
     }
+    if (data?.refund_due) {
+      // Paid but not applied (or a redelivery while its refund is still due):
+      // refund it now. A failure is stored and retried by the sweep; the
+      // webhook is still acknowledged so Razorpay keeps delivering others.
+      const refund = await processRefund(deps, pay.id);
+      log("razorpay-webhook: payment not applied, refund", orderId, data?.reason ?? "redelivery", refund.status);
+      return text(JSON.stringify({ ...data, refund: refund.status }), 200);
+    }
     if (!data?.ok && data?.reason !== "unknown_order") {
-      // Not retryable (amount mismatch, second payment on a paid order):
-      // acknowledge, but leave a line to refund by hand.
+      // Not refunded automatically (payment already used for another order,
+      // key mode / test-shop guard): acknowledge, leave a line for a person.
       log("razorpay-webhook: order payment not granted", orderId, data?.reason);
     }
     return text(JSON.stringify(data ?? { ok: true }), 200);
@@ -388,8 +536,8 @@ export async function handleWebhook(req: Request, deps: BillingDeps): Promise<Re
   // refund.processed = the money has gone back. A FULL refund of one of our
   // orders puts the shop back to the plan it had before that order
   // (revert_paid_plan); a partial one changes nothing and is only logged.
-  // refund.created / refund.failed are acknowledged and ignored: a refund that
-  // is created can still fail.
+  // refund.created is acknowledged and ignored: a refund that is created can
+  // still fail. refund.failed is handled below.
   if (eventType === "refund.processed") {
     const refund = body?.payload?.refund?.entity;
     const pay = body?.payload?.payment?.entity;
@@ -410,7 +558,10 @@ export async function handleWebhook(req: Request, deps: BillingDeps): Promise<Re
       log("razorpay-webhook: revert_paid_plan failed", paymentId, error.message);
       return new Response("rpc failed", { status: 500 });
     }
-    if (data?.partial) {
+    if (data?.unapplied) {
+      // A payment that never granted anything: nothing to revert.
+      if (data?.partial) log("razorpay-webhook: partial refund of an unapplied payment", paymentId);
+    } else if (data?.partial) {
       log("razorpay-webhook: partial refund, plan unchanged", paymentId, data?.refunded_paise, "of", data?.amount_paise);
     } else if (data?.ok === false && data?.reason !== "unknown_order") {
       log("razorpay-webhook: refund not applied", paymentId, data?.reason);
@@ -418,6 +569,25 @@ export async function handleWebhook(req: Request, deps: BillingDeps): Promise<Re
       // Marked refunded, but the plan was left alone: a person must look.
       log("razorpay-webhook: refund recorded, plan NOT reverted", paymentId, data?.reason);
     }
+    return text(JSON.stringify(data ?? { ok: true }), 200);
+  }
+
+  // refund.failed: if it is one of OUR automatic refunds, make it due again
+  // (with a new idempotency key). Any other refund is only acknowledged.
+  if (eventType === "refund.failed") {
+    const refund = body?.payload?.refund?.entity;
+    const paymentId = refund?.payment_id ?? body?.payload?.payment?.entity?.id;
+    if (!paymentId) return text(JSON.stringify({ ok: true, ignored: eventType }), 200);
+    const { data, error } = await deps.rpc("billing_refund_failed", {
+      p_payment_id: paymentId, p_refund_id: refund?.id ?? null,
+      p_error: String(refund?.error_description ?? refund?.status_details?.description ?? refund?.status ?? ""),
+      p_mode: billingMode(deps.env),
+    });
+    if (error) {
+      log("razorpay-webhook: billing_refund_failed failed", paymentId, error.message);
+      return new Response("rpc failed", { status: 500 });
+    }
+    if (!data?.ignored) log("razorpay-webhook: automatic refund failed at Razorpay, will retry", paymentId, refund?.id);
     return text(JSON.stringify(data ?? { ok: true }), 200);
   }
 
@@ -440,4 +610,45 @@ export async function handleWebhook(req: Request, deps: BillingDeps): Promise<Re
     return new Response("rpc failed", { status: 500 });
   }
   return text(JSON.stringify(data), 200);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// billing-refund-retry (pg_cron every 10 minutes, only when a refund is due)
+// ─────────────────────────────────────────────────────────────────────────────
+// Body { action: "cron" }, header x-cron-secret checked against the vault
+// (billing_cron_secret_ok). Refunds every due payment of this key mode, up to
+// 10 per run. deps.background, when given (EdgeRuntime.waitUntil), lets the
+// function answer at once while the work finishes.
+export async function handleRefundRetry(
+  req: Request, deps: BillingDeps & { background?: (p: Promise<unknown>) => void },
+): Promise<Response> {
+  const log = logOf(deps);
+  const out = (b: unknown, status = 200) =>
+    new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
+  if (req.method !== "POST") return out({ error: "method_not_allowed" }, 405);
+  const given = req.headers.get("x-cron-secret") ?? "";
+  if (!given) return out({ error: "unauthorized" }, 401);
+  const chk = await deps.rpc("billing_cron_secret_ok", { p_secret: given });
+  if (chk.error) log("billing-refund-retry: cron key check failed", chk.error.message);
+  if (chk.data !== true) return out({ error: "unauthorized" }, 401);
+
+  const run = async () => {
+    const due = await deps.rpc("billing_refunds_due", { p_mode: billingMode(deps.env), p_limit: 10 });
+    if (due.error) {
+      log("billing-refund-retry: billing_refunds_due failed", due.error.message);
+      return { error: due.error.message };
+    }
+    const ids: string[] = (Array.isArray(due.data) ? due.data : [])
+      .map((x: unknown) => (typeof x === "string" ? x : (x as any)?.billing_refunds_due))
+      .filter((x: unknown): x is string => typeof x === "string" && x.length > 0);
+    const results: Record<string, string> = {};
+    for (const id of ids) results[id] = (await processRefund(deps, id)).status;
+    if (ids.length) log("billing-refund-retry: done", JSON.stringify(results));
+    return { tried: ids.length, results };
+  };
+  if (deps.background) {
+    deps.background(run().catch((e) => log("billing-refund-retry: crashed", String((e as Error)?.message ?? e))));
+    return out({ ok: true, started: true }, 202);
+  }
+  return out({ ok: true, ...(await run()) });
 }

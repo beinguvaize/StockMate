@@ -5,7 +5,7 @@ import { useAuth } from '../../context/AuthContext';
 import { PLANS } from '../../lib/tenancy';
 import {
   onlinePaymentSwitchedOff, canBuyPlan, changeAction, quoteLines, scheduledChangeText,
-  paidPeriodRunning, REFUSED_TEXT,
+  paidPeriodRunning, REFUSED_TEXT, notAppliedText,
 } from '../../lib/billing';
 import { startCheckout, onlinePaymentAvailable, getPlanQuote, setPlanAfterPeriod } from '../../lib/razorpayCheckout';
 import Dialog from '../../components/ui/Dialog';
@@ -136,10 +136,22 @@ export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan t
         refreshPlan: reloadTenant,
         shopName: currentTenant?.name,
         prefill: currentUser?.email ? { email: currentUser.email } : undefined,
+        expectedQuote: pick?.plan === planKey ? pick.quote : undefined,
       });
       if (r.status === 'paid') {
         setPick(null);
         setNote({ tone: 'ok', text: `You are on ${labelOf(r.plan)}. Paid until ${r.periodEnd ? new Date(r.periodEnd).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' }) : 'one year from today'}.` });
+      } else if (r.status === 'changed') {
+        // Razorpay was not opened: show the new price first.
+        try { await reloadTenant(); } catch { /* the new price is shown either way */ }
+        if (r.quote) setPick({ plan: planKey, quote: r.quote });
+        else setPick(null);
+        setNote({ tone: 'warn', text: r.message });
+      } else if (r.status === 'not_applied') {
+        // Paid, but it bought nothing: the server is refunding it in full.
+        setPick(null);
+        try { await reloadTenant(); } catch { /* the plan shows on next load */ }
+        setNote({ tone: 'warn', text: notAppliedText(r, labelOf) });
       } else if (r.status === 'failed') setNote({ tone: 'bad', text: `Payment not completed: ${r.message}` });
       else if (r.status === 'unconfirmed') setNote({ tone: 'warn', text: r.message });
       else if (r.status === 'error') setNote({ tone: 'bad', text: r.message });

@@ -9,8 +9,8 @@ import { PLANS } from '../../lib/tenancy';
 import { Button } from '../../components/ui/button';
 import { PanelHead, Stack, SCard, FormRow, Pill } from './parts';
 import UpgradeDialog, { PlanChangeNote } from './UpgradeDialog';
-import { setPlanAfterPeriod } from '../../lib/razorpayCheckout';
-import { shortDate } from '../../lib/billing';
+import { setPlanAfterPeriod, getOpenRefunds } from '../../lib/razorpayCheckout';
+import { shortDate, refundNoteText } from '../../lib/billing';
 import { trialDaysLeft } from './lib/settingsLib';
 import { cn } from '../../lib/utils';
 
@@ -52,6 +52,15 @@ export default function PlanPanel() {
     onlinePaymentAvailable().then((ok) => { if (live) setPayOn(ok); }).catch(() => { if (live) setPayOn(false); });
     return () => { live = false; };
   }, [mayAsk, currentTenant?.id]);
+  // Payments that bought nothing and are being refunded (20270182). Owner
+  // only; any failure just shows nothing.
+  const [refundNote, setRefundNote] = useState(null);
+  useEffect(() => {
+    if (!canBuyPlan(currentUser?.roles)) { setRefundNote(null); return undefined; }
+    let live = true;
+    getOpenRefunds().then((rows) => { if (live) setRefundNote(refundNoteText(rows)); });
+    return () => { live = false; };
+  }, [currentUser?.roles, currentTenant?.id, currentTenant?.plan, currentTenant?.plan_paid_until]);
   const [undoing, setUndoing] = useState(false);
   const [undoError, setUndoError] = useState(null);
   const undoChange = async () => {
@@ -104,6 +113,11 @@ export default function PlanPanel() {
               </>
             ) : <span className="tabular-nums">{userCount}</span>}
           </FormRow>
+          {refundNote && (
+            <FormRow label="Refund" text>
+              <p role="status" className="text-[12.5px] text-ink-2">{refundNote}</p>
+            </FormRow>
+          )}
           {payOn
             ? <FormRow label="Billing" hint="You pay once; nothing is taken next year unless you pay again." text>Pay online for one year by UPI or card.</FormRow>
             : <FormRow label="Billing" hint="Online payments are coming soon." text>Contact us to upgrade or change plans.</FormRow>}

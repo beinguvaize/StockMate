@@ -13,6 +13,12 @@
  *                        webhook will still grant the plan.
  *   status 'error'       the payment never started (not signed in, not the
  *                        owner, not configured). `message` says why.
+ *   status 'changed'     the server priced the order differently from the
+ *                        quote on screen (the plan changed meanwhile):
+ *                        Razorpay is NOT opened; `quote` is the new price.
+ *   status 'not_applied' the payment went through but bought nothing (paid
+ *                        in another tab first, plan changed): the server is
+ *                        refunding it in full. `plan` is the shop's plan now.
  *
  * The browser sends a plan key and nothing else: the price, the owner check
  * and the grant are all server-side (create-order, verify-payment,
@@ -23,6 +29,7 @@
  * (razorpayCheckout.test.js). The defaults are the real ones.
  */
 import { supabase } from './supabase';
+import { quoteChanged, QUOTE_CHANGED_TEXT } from './billing';
 
 export const CHECKOUT_SRC = 'https://checkout.razorpay.com/v1/checkout.js';
 const TIMEOUT_MS = 25000;
@@ -120,6 +127,13 @@ export async function confirmPayment(resp, {
       const row = await readOrder(body.razorpay_order_id);
       if (row?.status === 'paid') return { status: 'paid', plan: row.plan, periodEnd: row.period_end };
     } catch { /* the read can fail too; keep trying */ }
+    // Paid, but it bought nothing: the server is refunding it in full.
+    if (r.status === 409 && (r.data?.error === 'not_applied' || r.data?.error === 'refunded')) {
+      return {
+        status: 'not_applied', reason: r.data.reason || r.data.error, refund: r.data.refund ?? null,
+        message: r.data.message, plan: r.data.plan ?? null, planPaidUntil: r.data.plan_paid_until ?? null,
+      };
+    }
     // A definite answer from the server (bad signature, mismatch, refused
     // grant) will not change by asking again.
     if (!r.network && r.status > 0 && r.status < 500) break;
@@ -141,7 +155,7 @@ export async function confirmPayment(resp, {
  */
 export async function startCheckout(planKey, opts = {}) {
   const {
-    onStage = () => {}, refreshPlan = async () => {}, prefill, shopName,
+    onStage = () => {}, refreshPlan = async () => {}, prefill, shopName, expectedQuote,
     call = callBillingFn, loadScript = loadCheckoutScript, confirm = confirmPayment,
   } = opts;
 
@@ -155,6 +169,11 @@ export async function startCheckout(planKey, opts = {}) {
     };
   }
   const { order_id: orderId, amount, currency, key_id: keyId } = created.data;
+  // The order is priced on the shop as it is NOW. If that is not the price on
+  // screen (another tab or device changed the plan), do not open Razorpay.
+  if (expectedQuote && quoteChanged(expectedQuote, created.data.quote ?? { ...expectedQuote, amount_paise: amount })) {
+    return { status: 'changed', quote: created.data.quote ?? null, message: QUOTE_CHANGED_TEXT };
+  }
 
   let Razorpay;
   try {
@@ -225,4 +244,22 @@ export async function setPlanAfterPeriod(planKey, { client = supabase } = {}) {
   const { data, error } = await client.rpc('set_plan_after_period', { p_plan: planKey });
   if (error) throw error;
   return data;
+}
+
+/**
+ * The shop's refunds of payments that were not needed (billing_refunds,
+ * migration 20270182; RLS: own shop only), newest first. [] on any failure:
+ * this only adds a line to Plan & billing.
+ */
+export async function getOpenRefunds({ client = supabase } = {}) {
+  try {
+    const { data, error } = await client
+      .from('billing_refunds').select('amount_paise, status, created_at')
+      .neq('status', 'processed').order('created_at', { ascending: false }).limit(10);
+    if (error) throw error;
+    return data || [];
+  } catch (e) {
+    console.warn('[plan] could not read refunds:', e?.message || e);
+    return [];
+  }
 }

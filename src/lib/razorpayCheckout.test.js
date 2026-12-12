@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('./supabase', () => ({ supabase: {} }));
 const { startCheckout, confirmPayment, onlinePaymentAvailable } = await import('./razorpayCheckout');
-const { onlinePaymentSwitchedOff, canBuyPlan, rupeesText } = await import('./billing');
+const { onlinePaymentSwitchedOff, canBuyPlan, rupeesText, quoteChanged, notAppliedText, refundNoteText } = await import('./billing');
 
 const created = { ok: true, status: 200, data: { order_id: 'order_A', amount: 299900, currency: 'INR', key_id: 'rzp_test_x' } };
 
@@ -137,5 +137,46 @@ describe('plan change RPCs (20270181)', () => {
     await setPlanAfterPeriod(null, { client: ok });
     expect(calls[1]).toEqual(['set_plan_after_period', { p_plan: null }]);
     await expect(setPlanAfterPeriod('GROWTH', { client: bad })).rejects.toThrow();
+  });
+});
+
+describe('paid but not applied (20270182)', () => {
+  const shown = { kind: 'upgrade', plan: 'PRO', from_plan: 'GROWTH', from_paid_until: '2027-06-10T00:00:00+00:00', amount_paise: 50100, valid_until: '2027-06-10T00:00:00Z' };
+
+  it('quoteChanged: price, kind, plan or the state it was priced on; not the moving one-year date', () => {
+    expect(quoteChanged(shown, { ...shown, from_paid_until: '2027-06-10T00:00:00.000Z' })).toBe(false);
+    expect(quoteChanged({ ...shown, kind: 'new', valid_until: 'a' }, { ...shown, kind: 'new', valid_until: 'b' })).toBe(false);
+    expect(quoteChanged(shown, { ...shown, amount_paise: 50200 })).toBe(true);
+    expect(quoteChanged(shown, { ...shown, kind: 'renew' })).toBe(true);
+    expect(quoteChanged(shown, { ...shown, from_plan: 'PRO' })).toBe(true);
+    expect(quoteChanged(shown, { ...shown, from_paid_until: '2028-06-10T00:00:00Z' })).toBe(true);
+    expect(quoteChanged(null, shown)).toBe(false);
+  });
+
+  it('startCheckout: create-order priced it differently -> "changed", Razorpay never opens', async () => {
+    const loadScript = vi.fn();
+    const call = vi.fn(async () => ({ ...created, data: { ...created.data, amount: 299900, quote: { ...shown, kind: 'new', amount_paise: 299900 } } }));
+    const r = await startCheckout('PRO', { call, loadScript, expectedQuote: shown });
+    expect(r.status).toBe('changed');
+    expect(r.quote.amount_paise).toBe(299900);
+    expect(r.message).toMatch(/plan changed/);
+    expect(loadScript).not.toHaveBeenCalled();
+  });
+
+  it('confirmPayment: 409 not_applied -> not_applied with the server message and current plan, no retry', async () => {
+    const call = vi.fn(async () => ({ ok: false, status: 409, network: false, data: { error: 'not_applied', reason: 'order_superseded', refund: 'requested', plan: 'PRO', plan_paid_until: '2027-06-10T00:00:00Z', message: 'This payment was not needed.' } }));
+    const r = await confirmPayment({ razorpay_order_id: 'o', razorpay_payment_id: 'p', razorpay_signature: 's' }, { call, readOrder: async () => null, sleep: async () => {} });
+    expect(r).toMatchObject({ status: 'not_applied', plan: 'PRO', refund: 'requested' });
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(notAppliedText(r, (p) => (p === 'PRO' ? 'Pro' : p))).toBe('This payment was not needed. You are on Pro, paid until 10 Jun 2027.');
+  });
+
+  it('refundNoteText: plain words, nothing once processed', () => {
+    expect(refundNoteText([])).toBe(null);
+    expect(refundNoteText([{ amount_paise: 299900, status: 'processed' }])).toBe(null);
+    expect(refundNoteText([{ amount_paise: 299900, status: 'requested' }]))
+      .toBe('A payment of ₹2,999 was not needed because your plan had already changed. It is being refunded in full to the same payment method.');
+    expect(refundNoteText([{ amount_paise: 100, status: 'failed' }, { amount_paise: 200, status: 'pending' }])).toMatch(/^2 payments \(₹3 in all\)/);
+    expect(refundNoteText([{ amount_paise: 100, status: 'manual' }])).toMatch(/by hand/);
   });
 });
