@@ -14,6 +14,7 @@ import { readStore, sharedProbe } from '../lib/readStore';
 import { useFreshness, useReadOwner } from './useFreshness';
 import { holdGate, heldResult, clientPaymentSalesKeys } from '../lib/moneyGate';
 import { createResendKeys, sendSalePayment } from '../lib/resendKeys';
+import { sendInvoicePayment, optimisticAfterPayment } from '../lib/invoicePayment';
 import { withTimeLimit } from '../lib/writeOutcome';
 
 // The reads, the merge rules and the column lists live in lib/salesStore.js.
@@ -651,26 +652,60 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
       });
       return { success: true };
     },
-    markInvoicePaid: async (id) => {
-      if (!id) return { error: new Error('markInvoicePaid: id required') };
-      // Read grand_total first so paid_amount stays in sync with total.
-      const { data: inv, error: readErr } = await supabase
-        .from('invoices')
-        .select('grand_total')
-        .is('deleted_at', null)   // never mark a deleted invoice paid
-        .eq('id', id)
-        .eq('tenant_id', tenantId)
-        .single();
-      if (readErr) return { error: readErr };
-      const { error: updErr } = await restUpdate('invoices', {
-        status: 'PAID',
-        payment_status: 'PAID',
-        paid_amount: inv?.grand_total ?? 0,
-      }, { id, tenant_id: tenantId });
-      if (updErr) return { error: updErr };
-      // Paid amount and status read back from the server, with the client's
-      // balance, rather than set from this screen's copy.
-      await refreshRecords({ invoiceIds: [id], clientIds: [invoices.find((i) => i.id === id)?.client_id] });
+    // Record payment on an invoice (Invoices page and Invoice detail), full or
+    // part: ONE call to the server's payment function (lib/invoicePayment) --
+    // settle_client_payment on the bill for a client's invoice, else
+    // settle_sale_payment -- never a write of the invoice row. Queued first
+    // where bills are kept on the device; held online on an unconfirmed figure.
+    recordInvoicePayment: async (invoice, amount) => {
+      if (!tenantId) return { error: new Error('recordInvoicePayment: no tenant') };
+      const sale = invoice?.sale_id ? (data.find((s) => s.id === invoice.sale_id) || null) : null;
+      const out = await sendInvoicePayment({
+        localCopy: isElectron() || localFirstEnabled(),
+        offline: () => typeof navigator !== 'undefined' && navigator.onLine === false,
+        gate: moneyGate,
+        keys: settleKeys,
+        restRpc,
+        queueFirst,
+        queueAfterTransportFailure,
+        isOfflineError,
+      }, {
+        invoice, sale, amount, tenantId,
+        userId: currentUser?.id || null,
+        today: todayISOInAppTZ(),
+      });
+
+      if (out.kind === 'held') return { error: out.error, held: true };
+      if (out.kind === 'refused' || out.kind === 'rejected') return { error: out.error };
+      if (out.kind === 'notSaved') return { ...out.stop, notSaved: true };
+      // The server may have it: said as "could not confirm", with a re-read.
+      if (out.kind === 'unconfirmed') return { error: out.error, unconfirmed: true };
+
+      const clientId = out.plan.clientId;
+      if (out.kind === 'queued') {
+        // On the device: move the invoice, its bill and the client on screen
+        // AND in the device copy, so a reload or an offline read keeps them.
+        const client = clientId ? (clients.find((c) => c.id === clientId) || null) : null;
+        const rows = optimisticAfterPayment({ invoice, sale, client, amount: out.plan.amount });
+        await upsertCachedRow('invoices', rows.invoice);
+        store.patchLocal('invoices', [rows.invoice]);
+        if (rows.sale) {
+          await upsertCachedRow('sales', rows.sale);
+          store.patchLocal('sales', [rows.sale]);
+        }
+        if (rows.client) {
+          await upsertCachedRow('clients', rows.client);
+          store.patchLocal('clients', [rows.client]);
+        }
+        return { success: true, queued: true };
+      }
+      if (out.kind === 'queuedAfterDrop') return { success: true, queued: true };
+
+      // Sent: read back what the server wrote -- the bill, its invoices, the
+      // client, and the client's other open credit bills (a receipt can move
+      // them too).
+      const ids = [...new Set([out.plan.saleId, ...creditBillsOf(clientId)])];
+      await refreshRecords({ saleIds: ids, invoiceSaleIds: ids, invoiceIds: [invoice.id], clientIds: [clientId] });
       return { success: true };
     },
   };

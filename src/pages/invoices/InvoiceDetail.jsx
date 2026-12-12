@@ -55,9 +55,9 @@ const InvoiceDetail = () => {
   const navigate = useNavigate();
   const { currentTenantId, businessProfile, currentTenant } = useTenant();
   const { addNotification } = useNotifications();
-  const { invoices, salesReturns = [], loading, markInvoicePaid, enqueueIrn, refetch } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
+  const { invoices, salesReturns = [], loading, recordInvoicePayment, enqueueIrn, refetch } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
   const { clients = [], users: staff = [] } = usePeople(currentTenantId);
-  const actions = useInvoiceActions({ markInvoicePaid, enqueueIrn, refetch, businessProfile, notify: addNotification });
+  const actions = useInvoiceActions({ recordInvoicePayment, enqueueIrn, refetch, businessProfile, notify: addNotification });
 
   const inv = useMemo(() => (invoices || []).find((i) => String(i.id) === String(invoiceId)) || null, [invoices, invoiceId]);
   const client = useMemo(() => (inv ? (clients.find((c) => c.id === inv.client_id) || { name: inv.client_name || 'Walk-in' }) : null), [inv, clients]);

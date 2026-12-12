@@ -18,7 +18,7 @@ const INV = {
 vi.mock('../../lib/supabase', () => ({ supabase: { from: () => ({ select: () => ({ eq: () => ({ eq: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) }) }) }) } }));
 vi.mock('../../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 'T1', currentTenant: { plan: 'PRO' }, businessProfile: { name: 'Test Shop', gst_no: '29AAAAA0000A1Z5', state: 'Karnataka' } }) }));
 vi.mock('../../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification: () => {} }) }));
-vi.mock('../../hooks/useSales', () => ({ useSales: () => ({ invoices: [INV], salesReturns: [], loading: false, markInvoicePaid: async () => ({}), enqueueIrn: async () => ({}), refetch: () => {} }) }));
+vi.mock('../../hooks/useSales', () => ({ useSales: () => ({ invoices: [INV], salesReturns: [], loading: false, recordInvoicePayment: async () => ({}), enqueueIrn: async () => ({}), refetch: () => {} }) }));
 vi.mock('../../hooks/usePeople', () => ({ usePeople: () => ({ clients: [{ id: 'C1', name: 'Test Client', state: 'Karnataka', outstanding_balance: 680 }], users: [] }) }));
 
 globalThis.React = React;
