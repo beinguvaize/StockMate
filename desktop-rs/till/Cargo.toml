@@ -1,0 +1,28 @@
+[package]
+name = "bookledger-till"
+version = "0.1.0"
+edition = "2021"
+publish = false
+build = "build.rs"
+description = "bookledger native Windows till (screens on sample data; no storage, network or sign-in code yet)"
+
+[lib]
+name = "till"
+path = "src/lib.rs"
+
+[[bin]]
+name = "bookledger-till"
+path = "src/main.rs"
+
+[dependencies]
+# Same pin as the proof spikes (desktop-rs/spikes/a-screens on spike/rust-desktop-proof).
+# unstable-fontique-012: bundled-font collection with per-script fallbacks.
+# unstable-winit-030: raw key filter so Alt+1..4 route by physical key.
+slint = { version = "=1.19.1", features = ["renderer-software", "unstable-fontique-012", "unstable-winit-030"] }
+png = "0.17"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+[build-dependencies]
+slint-build = "=1.19.1"

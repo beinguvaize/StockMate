@@ -1,0 +1,10 @@
+Bundled fonts. The till loads only these files (system fonts are off), so text looks
+the same on every PC. All are under the SIL Open Font License 1.1.
+
+Inter-Regular/Medium/SemiBold/Bold.ttf   Inter, The Inter Project Authors     -> OFL-Inter.txt
+InterTight-Medium/SemiBold/Bold.ttf      Inter Tight, The Inter Project Authors -> OFL-Inter.txt
+NotoSansMalayalam-Regular/Bold.ttf       Noto Sans Malayalam, The Noto Project Authors -> OFL-Noto.txt
+NotoSansDevanagari-Regular/Bold.ttf      Noto Sans Devanagari, The Noto Project Authors -> OFL-Noto.txt
+
+Inter and Inter Tight static instances are the Google Fonts builds; Inter-Bold and the
+Noto files are the ones used by the proof spikes.
