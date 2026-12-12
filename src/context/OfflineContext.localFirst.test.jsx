@@ -56,6 +56,8 @@ async function mount(userAgent, { savedAutoSync = null } = {}) {
 }
 
 beforeEach(() => {
+  // Pins the listed-shops rule; 'every web shop' is pinned in mode.test.js.
+  vi.stubEnv('VITE_LOCAL_FIRST_ALL', 'off');
   calls.length = 0;
   summary.mockClear();
 });

@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 
 /**
@@ -16,6 +16,8 @@ afterEach(() => {
 });
 
 describe('showsSyncControl', () => {
+  // Pins the listed-shops rule; 'every web shop' is pinned in mode.test.js.
+  beforeEach(() => { vi.stubEnv('VITE_LOCAL_FIRST_ALL', 'off'); });
   it('an ordinary web shop: no (it gets WebSyncControl)', async () => {
     vi.stubEnv('VITE_LOCAL_FIRST_TENANTS', '');
     vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 Chrome/131' });
