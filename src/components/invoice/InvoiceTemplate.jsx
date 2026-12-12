@@ -20,6 +20,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import BillBarcode from './BillBarcode';
 import InvoiceModel from './invoiceModels';
 import { resolveInvoiceTemplate, isInvoiceModel } from '../../lib/printSettings';
+import { lineName } from '../../lib/invoicePrintData';
 
 const Totals = ({ k, v, bold }) => (
   <div className={`flex justify-between items-center py-0.5 ${bold ? 'font-bold' : ''}`}>
@@ -142,7 +143,7 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
       ? lineTotal - taxAmount
       : lineTotal;
     return {
-      name: item.name || 'Unnamed Product',
+      name: lineName(item),
       sku: item.sku || item.hsn || '',
       hsn_code: item.hsn_code || item.hsn || '---',
       qty, unit: item.unit || 'PCS', rate, taxRate,
