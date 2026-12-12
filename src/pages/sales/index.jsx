@@ -38,6 +38,7 @@ import { billBlocks, billRef } from '../../lib/billDelete';
 import { knownBalance } from '../../components/clients/paymentActions';
 import { isElectron } from '../../lib/offline/hookAdapter';
 import { NO_HOLD } from '../../lib/moneyGate';
+import { editFailureMessage } from './lib/saleSaveOutcome';
 
 const SalesPage = () => {
   // Maximize window to full-screen in Electron (POS kiosk mode).
@@ -324,7 +325,7 @@ const SalesPage = () => {
   }, [inventoryLocations]);
   const handleEditSale = async (saleData) => {
     const result = await editSale(editingSale.id, saleData);
-    if (result?.error) { addNotification('Update failed: ' + result.error.message, 'error'); return result; }
+    if (result?.error) { addNotification(editFailureMessage(result), 'error'); return result; }
     return result;
   };
 

@@ -428,18 +428,17 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
         p_tenant_id:      tenantId || null,
         // The edited total's rule (see placeSale). Not sent: the old rule.
         ...(sale.gstAfterDiscount === true ? { p_gst_after_discount: true } : {}),
+        // Saved by edit_sale in the same call (20270179). Always sent: 0
+        // clears a discount taken off on the edit.
+        p_discount:       Number(sale.discount) || 0,
       };
-      // Desktop offline-first: queue the edit RPC (+ discount) all or nothing;
-      // sync engine replays it. Local write failed: online -> server below,
+      // Desktop offline-first: queue the edit RPC (discount inside it); sync
+      // engine replays it. Local write failed: online -> server below,
       // offline -> "Not saved".
       if (isElectron()) {
-        const editDiscount = Number(sale.discount) || 0;
         const q = await queueFirst([
           { table: 'edit_sale', type: 'rpc', payload: editParams },
-          // Always, as the online path does: a discount taken off on the edit
-          // must clear the old one, or the books keep taking it off.
-          { table: 'sales', type: 'update', payload: { id, discount: editDiscount } },
-        ].filter(Boolean), `editSale ${id}`);
+        ], `editSale ${id}`);
         if (q.stop) return { ...q.stop, id, notSaved: true };
         if (q.queued) {
           // Unchanged: desktop re-reads its local cache (and revalidates).
@@ -448,11 +447,16 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
         }
       }
       const { error } = await restRpc('edit_sale', editParams);
-      if (error) { console.error('editSale RPC Error:', error); return { error }; }
-      // Record discount for reporting/receipts (edit_sale takes the net total).
-      const discountAmt = Number(sale.discount) || 0;
-      try { await restUpdate('sales', { discount: discountAmt }, { id, tenant_id: tenantId }); }
-      catch (e) { console.warn('discount persist skipped:', e?.message); }
+      if (error) {
+        console.error('editSale RPC Error:', error);
+        // No answer from the server: the edit may have committed. Say so and
+        // re-read the bill, never "Not saved".
+        if (isOfflineError(error)) {
+          refreshRecords({ saleIds: [id], invoiceSaleIds: [id], clientIds: [clientId, clientOfSale(id)] });
+          return { error, id, unconfirmed: true };
+        }
+        return { error };
+      }
       // The client may have changed on the edit: both balances moved.
       await refreshRecords({ saleIds: [id], invoiceSaleIds: [id], clientIds: [clientId, clientOfSale(id)] });
       return { success: true, id };
