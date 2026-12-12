@@ -1,0 +1,31 @@
+rule=Documented store=file (atomic rename) iterations=150 seed=1
+server stats: [("parent_reuse_returned_active", 28), ("reuse_in_interval", 40), ("rotated", 189)]
+successful API calls: 3198; transport errors: 0
+per kill point (runs, runs ending revoked): {"None / restart after interval": (14, 0), "None / restart immediate": (10, 0), "Some(AfterReplyBeforeSave) / restart after interval": (13, 0), "Some(AfterReplyBeforeSave) / restart immediate": (22, 0), "Some(AfterSave) / restart after interval": (11, 0), "Some(AfterSave) / restart immediate": (16, 0), "Some(AfterSendBeforeReply) / restart after interval": (13, 0), "Some(AfterSendBeforeReply) / restart immediate": (20, 0), "Some(BeforeSend) / restart after interval": (17, 0), "Some(BeforeSend) / restart immediate": (14, 0)}
+first revocation: none
+RESULT: PASS - session never revoked, never lost
+
+rule=Documented store=file (atomic rename) iterations=150 seed=2
+server stats: [("parent_reuse_returned_active", 39), ("reuse_in_interval", 19), ("rotated", 194)]
+successful API calls: 3171; transport errors: 0
+per kill point (runs, runs ending revoked): {"None / restart after interval": (12, 0), "None / restart immediate": (13, 0), "Some(AfterReplyBeforeSave) / restart after interval": (19, 0), "Some(AfterReplyBeforeSave) / restart immediate": (10, 0), "Some(AfterSave) / restart after interval": (16, 0), "Some(AfterSave) / restart immediate": (14, 0), "Some(AfterSendBeforeReply) / restart after interval": (16, 0), "Some(AfterSendBeforeReply) / restart immediate": (13, 0), "Some(BeforeSend) / restart after interval": (18, 0), "Some(BeforeSend) / restart immediate": (19, 0)}
+first revocation: none
+RESULT: PASS - session never revoked, never lost
+
+--- control: server WITHOUT the parent-token exception
+rule=IntervalOnly store=file (atomic rename) iterations=150 seed=1
+server stats: [("REVOKED", 1), ("reuse_in_interval", 4), ("rotated", 10)]
+successful API calls: 144; transport errors: 0
+per kill point (runs, runs ending revoked): {"None / restart after interval": (1, 0), "Some(AfterReplyBeforeSave) / restart after interval": (1, 0), "Some(AfterReplyBeforeSave) / restart immediate": (2, 0), "Some(AfterSave) / restart after interval": (1, 0), "Some(AfterSendBeforeReply) / restart after interval": (1, 1), "Some(AfterSendBeforeReply) / restart immediate": (2, 0), "Some(BeforeSend) / restart after interval": (1, 0), "Some(BeforeSend) / restart immediate": (1, 0)}
+first revocation: reuse of rt-1-11 outside interval (used 231.829208ms ago, active rt-1-13)
+RESULT: SESSION REVOKED/LOST
+
+keyring probe: keychain set+get+delete OK in 21.493916ms
+rule=Documented store=keyring (OS credential store) iterations=40 seed=3
+server stats: [("parent_reuse_returned_active", 8), ("reuse_in_interval", 9), ("rotated", 74)]
+successful API calls: 1092; transport errors: 0
+per kill point (runs, runs ending revoked): {"None / restart after interval": (7, 0), "None / restart immediate": (4, 0), "Some(AfterReplyBeforeSave) / restart after interval": (5, 0), "Some(AfterReplyBeforeSave) / restart immediate": (5, 0), "Some(AfterSave) / restart after interval": (6, 0), "Some(AfterSave) / restart immediate": (3, 0), "Some(AfterSendBeforeReply) / restart after interval": (1, 0), "Some(AfterSendBeforeReply) / restart immediate": (6, 0), "Some(BeforeSend) / restart after interval": (2, 0), "Some(BeforeSend) / restart immediate": (1, 0)}
+first revocation: none
+RESULT: PASS - session never revoked, never lost
+
+keyring run took 7.492166333s

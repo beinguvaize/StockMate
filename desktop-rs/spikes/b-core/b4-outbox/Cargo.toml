@@ -1,0 +1,9 @@
+[package]
+name = "b4-outbox"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+b3-db = { version = "0.1.0", path = "../b3-db" }
+rand = "0.9"
+serde_json = "1.0.157"

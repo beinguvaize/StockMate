@@ -1,0 +1,2 @@
+software idle_rss_kib=168704
+femtovg idle_rss_kib=113136

@@ -1,0 +1,127 @@
+# Proof-phase experiments for the Rust desktop till, run on Windows.
+# Throwaway: lives only on the spike branch, never on main.
+name: Rust proof (Windows)
+
+on:
+  push:
+    branches: ['spike/rust-desktop-proof']
+    paths:
+      - 'desktop-rs/**'
+      - '.github/workflows/rust-proof-windows.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-proof-windows
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}\desktop-rs\target
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Machine facts
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber | Format-List
+          Get-CimInstance Win32_VideoController | Select-Object Name, DriverVersion, AdapterRAM | Format-List
+          rustc --version; cargo --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            desktop-rs/spikes/a-screens -> ../../target
+          cache-on-failure: true
+
+      - name: Build screen experiments (release)
+        working-directory: desktop-rs/spikes/a-screens
+        run: cargo build --release --bins
+
+      - name: A1 text, software renderer
+        if: always()
+        continue-on-error: true
+        working-directory: desktop-rs/spikes/a-screens
+        run: ..\..\target\release\a1_text.exe --sw
+
+      - name: A1 typing
+        if: always()
+        continue-on-error: true
+        working-directory: desktop-rs/spikes/a-screens
+        run: ..\..\target\release\a1_text.exe --typing
+
+      - name: A2 50k table benchmark (software renderer)
+        if: always()
+        continue-on-error: true
+        working-directory: desktop-rs/spikes/a-screens
+        run: ..\..\target\release\a2_table.exe --bench
+
+      - name: A3 which renderer does Windows pick with no GPU
+        if: always()
+        continue-on-error: true
+        working-directory: desktop-rs/spikes/a-screens
+        run: ..\..\target\release\a3_fallback.exe default
+
+      - name: A3 forced software renderer
+        if: always()
+        continue-on-error: true
+        working-directory: desktop-rs/spikes/a-screens
+        env:
+          SLINT_BACKEND: winit-software
+        run: ..\..\target\release\a3_fallback.exe default
+
+      - name: A4 till self-test
+        if: always()
+        continue-on-error: true
+        working-directory: desktop-rs/spikes/a-screens
+        run: ..\..\target\release\a4_till.exe --selftest
+
+      - name: Binary sizes
+        if: always()
+        shell: pwsh
+        run: Get-ChildItem desktop-rs\target\release\*.exe | Select-Object Name, @{n='MB';e={[math]::Round($_.Length/1MB,1)}} | Format-Table
+
+      - name: B3 money and database tests
+        if: always()
+        continue-on-error: true
+        working-directory: desktop-rs/spikes/b-core/b3-db
+        run: cargo test --release
+
+      - name: B4 offline sending chaos test
+        if: always()
+        continue-on-error: true
+        working-directory: desktop-rs/spikes/b-core/b4-outbox
+        run: cargo test --release
+
+      - name: B5 sign-in renewal test
+        if: always()
+        continue-on-error: true
+        working-directory: desktop-rs/spikes/b-core/b5-auth
+        run: cargo test --release
+
+      - name: B2 receipt bytes build and run
+        if: always()
+        continue-on-error: true
+        working-directory: desktop-rs/spikes/b-core/b2-receipt
+        run: cargo run --release
+
+      - name: B1 invoice PDF build and run
+        if: always()
+        continue-on-error: true
+        working-directory: desktop-rs/spikes/b-core/b1-invoice
+        run: cargo run --release
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-evidence
+          path: |
+            desktop-rs/spikes/a-screens/evidence/**
+            desktop-rs/spikes/b-core/evidence/**
+          if-no-files-found: warn

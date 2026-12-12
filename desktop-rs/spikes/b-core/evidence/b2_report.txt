@@ -1,0 +1,12 @@
+paper  mode       bytes  raster_rows  text_lines  paper_mm  est. print time by link (paper speed 200 mm/s)
+80mm   Hybrid      28317          371          28       216  USB/LAN 1.08s | BT-SPP 20KB/s 1.42s | serial 115200 2.46s | serial 9600 29.5s   (built in 7.664958ms)
+80mm   Raster      97735         1351           0       234  USB/LAN 1.17s | BT-SPP 20KB/s 4.89s | serial 115200 8.48s | serial 9600 101.8s   (built in 12.216084ms)
+80mm   NaiveText    2165            0          39       217  USB/LAN 1.09s | BT-SPP 20KB/s 1.09s | serial 115200 1.09s | serial 9600 2.3s   (built in 469.792µs)
+       ^ naive text mode sent 531 non-ASCII bytes (UTF-8 Indian script) the printer prints as code-page garbage
+58mm   Hybrid      18217          353          30       216  USB/LAN 1.08s | BT-SPP 20KB/s 1.08s | serial 115200 1.58s | serial 9600 19.0s   (built in 3.639375ms)
+58mm   Raster      63967         1323           0       225  USB/LAN 1.12s | BT-SPP 20KB/s 3.20s | serial 115200 5.55s | serial 9600 66.6s   (built in 10.5865ms)
+58mm   NaiveText    1835            0          42       223  USB/LAN 1.11s | BT-SPP 20KB/s 1.11s | serial 115200 1.11s | serial 9600 1.9s   (built in 335.5µs)
+       ^ naive text mode sent 531 non-ASCII bytes (UTF-8 Indian script) the printer prints as code-page garbage
+
+raster shaping (rustybuzz) vs CoreText glyph ids: 31/31 strings identical
+checks: PASS (no unknown commands, cut + drawer kick + UPI QR + EAN-13 decoded in every stream)

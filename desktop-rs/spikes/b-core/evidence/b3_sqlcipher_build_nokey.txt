@@ -1,0 +1,11 @@
+sqlite 3.54.1, cipher=4.21.0 community, key=false
+50,000 products loaded in 596.276583ms
+prefix search english    500 queries: p50 410.125µs p95 1.623208ms max 1.720208ms (avg 20 hits, top-20)
+prefix search malayalam  500 queries: p50 405.541µs p95 736µs max 838.584µs (avg 20 hits, top-20)
+prefix search hindi      500 queries: p50 403.25µs p95 610.083µs max 786.5µs (avg 20 hits, top-20)
+prefix search tamil      500 queries: p50 406.541µs p95 446.5µs max 524.875µs (avg 20 hits, top-20)
+barcode exact lookup 10,000 queries: p50 1.667µs p95 2.291µs max 7.334µs
+2,000 bills x 5 lines saved (one txn each, WAL, synchronous=NORMAL): 136.51025ms (68.255µs/bill)
+FTS correctness: 100 prefix queries matched a brute-force scan exactly
+DB file size: 11.9 MB
+plaintext product name visible in file: true

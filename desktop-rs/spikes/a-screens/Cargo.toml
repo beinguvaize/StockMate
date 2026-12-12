@@ -1,0 +1,22 @@
+[package]
+name = "a-screens"
+version = "0.1.0"
+edition = "2021"
+publish = false
+build = "build.rs"
+
+# Throwaway proof spike (group A: screens). Not part of any workspace.
+[workspace]
+
+[dependencies]
+# default features keep: winit backend, FemtoVG (OpenGL) GPU renderer, software renderer, accessibility
+slint = { version = "=1.19.1", features = ["renderer-software", "unstable-fontique-012"] }
+png = "0.17"
+
+[build-dependencies]
+slint-build = "=1.19.1"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 4

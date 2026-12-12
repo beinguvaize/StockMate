@@ -1,0 +1,29 @@
+=== tokenizer: unicode61 remove_diacritics 2
+
+thread 'main' (6749288) panicked at src/bin/bench.rs:74:17:
+assertion `left == right` failed: FTS count != brute force for malayalam prefix മു
+  left: 3444
+ right: 1183
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+=== tokenizer: unicode61 remove_diacritics 0
+
+thread 'main' (6749316) panicked at src/bin/bench.rs:74:17:
+assertion `left == right` failed: FTS count != brute force for malayalam prefix മു
+  left: 3444
+ right: 1183
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+=== tokenizer: unicode61 remove_diacritics 0 categories 'L* N* Co M*'
+sqlite 3.55.0, cipher=none, key=false
+50,000 products loaded in 543.093334ms
+prefix search english    500 queries: p50 351.042µs p95 1.389667ms max 1.493583ms (avg 20 hits, top-20)
+prefix search malayalam  500 queries: p50 364.875µs p95 649.5µs max 922.5µs (avg 20 hits, top-20)
+prefix search hindi      500 queries: p50 348.834µs p95 401.625µs max 671.834µs (avg 20 hits, top-20)
+prefix search tamil      500 queries: p50 354.042µs p95 377.791µs max 396.25µs (avg 20 hits, top-20)
+barcode exact lookup 10,000 queries: p50 1.584µs p95 2.166µs max 22.916µs
+2,000 bills x 5 lines saved (one txn each, WAL, synchronous=NORMAL): 138.88825ms (69.444µs/bill)
+FTS correctness: 100 prefix queries matched a brute-force scan exactly
+DB file size: 11.9 MB
+plaintext product name visible in file: true
+

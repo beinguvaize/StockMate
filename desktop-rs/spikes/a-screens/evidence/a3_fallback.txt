@@ -1,0 +1,8 @@
+mode=default SLINT_BACKEND=None select=Ok(())
+renderer=GPU (FemtoVG/OpenGL) snapshot=1800x152
+mode=software SLINT_BACKEND=None select=Ok(())
+renderer=software snapshot=1800x152
+mode=impossible-gl SLINT_BACKEND=None select=Ok(())
+renderer=GPU (FemtoVG/OpenGL) snapshot=1800x152
+mode=default SLINT_BACKEND=Some("winit-software") select=Ok(())
+renderer=software snapshot=1800x152

@@ -1,0 +1,15 @@
+seed=20261212 devices=2 bills=2400 (poison/refusable=27) fault_rate=0.35 elapsed=18.544511417s
+server: 2373 bills written, 692 duplicate deliveries answered {duplicate:true}
+sender steps=3864; ambiguous failures where the server HAD written=383
+faults injected: [("delay", 218), ("drop_before", 225), ("e401", 233), ("e503_before", 206), ("ok", 2407), ("write_502", 221), ("write_drop", 253)]
+kills: {"AfterMarkUnconfirmed": 41, "AfterPick": 58, "AfterReplyBeforeSave": 49, "AfterSendBeforeReply": 49}
+RESULT: PASS - every bill on the server exactly once, FIFO per device, none lost, none stuck, no ambiguous failure reported as not saved
+
+--- second seed
+seed=99 devices=3 bills=2100 (poison/refusable=18) fault_rate=0.5 elapsed=18.028695125s
+server: 2082 bills written, 947 duplicate deliveries answered {duplicate:true}
+sender steps=4201; ambiguous failures where the server HAD written=470
+faults injected: [("delay", 327), ("drop_before", 375), ("e401", 319), ("e503_before", 349), ("ok", 2080), ("write_502", 319), ("write_drop", 336)]
+kills: {"AfterMarkUnconfirmed": 42, "AfterPick": 45, "AfterReplyBeforeSave": 64, "AfterSendBeforeReply": 61}
+RESULT: PASS - every bill on the server exactly once, FIFO per device, none lost, none stuck, no ambiguous failure reported as not saved
+

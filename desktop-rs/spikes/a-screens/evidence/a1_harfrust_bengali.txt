@@ -1,0 +1,18 @@
+Bengali ra-phala check, shaping the same NotoSansBengali-Regular.ttf directly with HarfRust (no Slint).
+Glyph 70 = hasanta (virama), 51 = RA. A correct result has neither: the ra-phala is a below-base form.
+
+harfrust 0.12.0 (the version Slint 1.19.1 -> parley 0.12 pins):
+  শ্রী   glyphs=[53, 70, 51, 61]          WRONG (visible hasanta + full RA)
+  ত্র    glyphs=[40, 70, 51]              WRONG
+  ক্ষ    glyphs=[135]                     ok
+  র্ক    glyphs=[25, 132]                 ok (reph)
+  ন্দ্র  glyphs=[349, 42, 324, 70, 51]    WRONG
+  Devanagari श्री [317, 33], त्र [304]   ok
+
+harfrust 0.16.2 (latest on crates.io, 12 Dec 2026):
+  শ্রী   glyphs=[246, 281, 61]            ok
+  ত্র    glyphs=[154]                     ok
+  ন্দ্র  glyphs=[349, 224, 324, 288]      ok
+
+Reference renderer (Chrome = HarfBuzz) draws all of them correctly with the same font file.
+Rerun: tools/harfrust_check (set version in Cargo.toml to =0.12.0 and use the 0.12 API to reproduce the bug).

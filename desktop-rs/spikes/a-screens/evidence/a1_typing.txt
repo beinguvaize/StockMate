@@ -1,0 +1,8 @@
+typed ക്ഷ ന്റെ കൊ per code point   text="ക\u{d4d}ഷന\u{d4d}റെകൊ" cps=[0D15 0D4D 0D37 0D28 0D4D 0D31 0D46 0D15 0D4A] cursor_byte=27 (= after 9 code points)
+after 1 Backspace                  text="ക\u{d4d}ഷന\u{d4d}റെക" cps=[0D15 0D4D 0D37 0D28 0D4D 0D31 0D46 0D15] cursor_byte=24 (= after 8 code points)
+after 1 LeftArrow                  text="ക\u{d4d}ഷന\u{d4d}റെക" cps=[0D15 0D4D 0D37 0D28 0D4D 0D31 0D46 0D15] cursor_byte=21 (= after 7 code points)
+after 2 LeftArrow                  text="ക\u{d4d}ഷന\u{d4d}റെക" cps=[0D15 0D4D 0D37 0D28 0D4D 0D31 0D46 0D15] cursor_byte=9 (= after 3 code points)
+committed 'श्री कि' in one event   text="श\u{94d}री कि" cps=[0936 094D 0930 0940 0020 0915 093F] cursor_byte=19 (= after 7 code points)
+after 1 Backspace                  text="श\u{94d}री क" cps=[0936 094D 0930 0940 0020 0915] cursor_byte=16 (= after 6 code points)
+Tamil கொ then LeftArrow            text="கொ" cps=[0B95 0BCA] cursor_byte=0 (= after 0 code points)
+then Delete                        text="" cps=[] cursor_byte=0 (= after 0 code points)

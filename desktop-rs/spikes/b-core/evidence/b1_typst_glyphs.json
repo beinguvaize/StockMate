@@ -1,0 +1,774 @@
+[
+  {
+    "lang": "ml",
+    "runs": [
+      {
+        "font": "Noto Sans Malayalam",
+        "gids": [
+          205
+        ],
+        "text": "ന്റ"
+      }
+    ],
+    "text": "ന്റ"
+  },
+  {
+    "lang": "ml",
+    "runs": [
+      {
+        "font": "Noto Sans Malayalam",
+        "gids": [
+          167
+        ],
+        "text": "ക്ഷ"
+      }
+    ],
+    "text": "ക്ഷ"
+  },
+  {
+    "lang": "ml",
+    "runs": [
+      {
+        "font": "Noto Sans Malayalam",
+        "gids": [
+          223
+        ],
+        "text": "ള്ള"
+      }
+    ],
+    "text": "ള്ള"
+  },
+  {
+    "lang": "ml",
+    "runs": [
+      {
+        "font": "Noto Sans Malayalam",
+        "gids": [
+          116
+        ],
+        "text": "ൺ"
+      }
+    ],
+    "text": "ൺ"
+  },
+  {
+    "lang": "ml",
+    "runs": [
+      {
+        "font": "Noto Sans Malayalam",
+        "gids": [
+          117
+        ],
+        "text": "ൻ"
+      }
+    ],
+    "text": "ൻ"
+  },
+  {
+    "lang": "ml",
+    "runs": [
+      {
+        "font": "Noto Sans Malayalam",
+        "gids": [
+          118
+        ],
+        "text": "ർ"
+      }
+    ],
+    "text": "ർ"
+  },
+  {
+    "lang": "ml",
+    "runs": [
+      {
+        "font": "Noto Sans Malayalam",
+        "gids": [
+          119
+        ],
+        "text": "ൽ"
+      }
+    ],
+    "text": "ൽ"
+  },
+  {
+    "lang": "ml",
+    "runs": [
+      {
+        "font": "Noto Sans Malayalam",
+        "gids": [
+          120
+        ],
+        "text": "ൾ"
+      }
+    ],
+    "text": "ൾ"
+  },
+  {
+    "lang": "ml",
+    "runs": [
+      {
+        "font": "Noto Sans Malayalam",
+        "gids": [
+          17,
+          71,
+          205
+        ],
+        "text": "എന്റെ"
+      },
+      {
+        "font": "Inter",
+        "gids": [
+          1777
+        ],
+        "text": " "
+      },
+      {
+        "font": "Noto Sans Malayalam",
+        "gids": [
+          23,
+          33
+        ],
+        "text": "കട"
+      }
+    ],
+    "text": "എന്റെ കട"
+  },
+  {
+    "lang": "ml",
+    "runs": [
+      {
+        "font": "Noto Sans Malayalam",
+        "gids": [
+          167,
+          66,
+          50,
+          58,
+          64,
+          25,
+          118
+        ],
+        "text": "ക്ഷീരസാഗർ"
+      },
+      {
+        "font": "Inter",
+        "gids": [
+          1777
+        ],
+        "text": " "
+      },
+      {
+        "font": "Noto Sans Malayalam",
+        "gids": [
+          71,
+          42,
+          219,
+          77
+        ],
+        "text": "നെയ്യ്"
+      }
+    ],
+    "text": "ക്ഷീരസാഗർ നെയ്യ്"
+  },
+  {
+    "lang": "ml",
+    "runs": [
+      {
+        "font": "Noto Sans Malayalam",
+        "gids": [
+          71,
+          55,
+          223,
+          6
+        ],
+        "text": "വെള്ളം"
+      },
+      {
+        "font": "Inter",
+        "gids": [
+          1777
+        ],
+        "text": " "
+      },
+      {
+        "font": "Noto Sans Malayalam",
+        "gids": [
+          23,
+          67,
+          208,
+          65
+        ],
+        "text": "കുപ്പി"
+      }
+    ],
+    "text": "വെള്ളം കുപ്പി"
+  },
+  {
+    "lang": "ml",
+    "runs": [
+      {
+        "font": "Noto Sans Malayalam",
+        "gids": [
+          23,
+          116,
+          48,
+          57,
+          65
+        ],
+        "text": "കൺമഷി"
+      }
+    ],
+    "text": "കൺമഷി"
+  },
+  {
+    "lang": "ml",
+    "runs": [
+      {
+        "font": "Noto Sans Malayalam",
+        "gids": [
+          44,
+          68,
+          55,
+          117,
+          44,
+          54,
+          6
+        ],
+        "text": "പൂവൻപഴം"
+      }
+    ],
+    "text": "പൂവൻപഴം"
+  },
+  {
+    "lang": "ml",
+    "runs": [
+      {
+        "font": "Noto Sans Malayalam",
+        "gids": [
+          42,
+          68,
+          119
+        ],
+        "text": "നൂൽ"
+      }
+    ],
+    "text": "നൂൽ"
+  },
+  {
+    "lang": "ml",
+    "runs": [
+      {
+        "font": "Noto Sans Malayalam",
+        "gids": [
+          44,
+          49,
+          51,
+          67,
+          23,
+          120
+        ],
+        "text": "പയറുകൾ"
+      }
+    ],
+    "text": "പയറുകൾ"
+  },
+  {
+    "lang": "ml",
+    "runs": [
+      {
+        "font": "Noto Sans Malayalam",
+        "gids": [
+          162,
+          56,
+          66
+        ],
+        "text": "ശ്രീ"
+      },
+      {
+        "font": "Inter",
+        "gids": [
+          1777
+        ],
+        "text": " "
+      },
+      {
+        "font": "Noto Sans Malayalam",
+        "gids": [
+          23,
+          69,
+          57,
+          77,
+          37,
+          117
+        ],
+        "text": "കൃഷ്ണൻ"
+      },
+      {
+        "font": "Inter",
+        "gids": [
+          1777
+        ],
+        "text": " "
+      },
+      {
+        "font": "Noto Sans Malayalam",
+        "gids": [
+          72,
+          231,
+          64,
+          54,
+          77,
+          58,
+          77
+        ],
+        "text": "സ്റ്റോഴ്സ്"
+      }
+    ],
+    "text": "ശ്രീ കൃഷ്ണൻ സ്റ്റോഴ്സ്"
+  },
+  {
+    "lang": "hi",
+    "runs": [
+      {
+        "font": "Noto Sans Devanagari",
+        "gids": [
+          90
+        ],
+        "text": "क्ष"
+      }
+    ],
+    "text": "क्ष"
+  },
+  {
+    "lang": "hi",
+    "runs": [
+      {
+        "font": "Noto Sans Devanagari",
+        "gids": [
+          304
+        ],
+        "text": "त्र"
+      }
+    ],
+    "text": "त्र"
+  },
+  {
+    "lang": "hi",
+    "runs": [
+      {
+        "font": "Noto Sans Devanagari",
+        "gids": [
+          56,
+          506
+        ],
+        "text": "र्क"
+      }
+    ],
+    "text": "र्क"
+  },
+  {
+    "lang": "hi",
+    "runs": [
+      {
+        "font": "Noto Sans Devanagari",
+        "gids": [
+          545,
+          56
+        ],
+        "text": "कि"
+      }
+    ],
+    "text": "कि"
+  },
+  {
+    "lang": "hi",
+    "runs": [
+      {
+        "font": "Noto Sans Devanagari",
+        "gids": [
+          317,
+          33
+        ],
+        "text": "श्री"
+      }
+    ],
+    "text": "श्री"
+  },
+  {
+    "lang": "hi",
+    "runs": [
+      {
+        "font": "Noto Sans Devanagari",
+        "gids": [
+          317,
+          33
+        ],
+        "text": "श्री"
+      },
+      {
+        "font": "Inter",
+        "gids": [
+          1777
+        ],
+        "text": " "
+      },
+      {
+        "font": "Noto Sans Devanagari",
+        "gids": [
+          58,
+          70,
+          40,
+          85
+        ],
+        "text": "गणेश"
+      },
+      {
+        "font": "Inter",
+        "gids": [
+          1777
+        ],
+        "text": " "
+      },
+      {
+        "font": "Noto Sans Devanagari",
+        "gids": [
+          90,
+          33,
+          82
+        ],
+        "text": "क्षीर"
+      },
+      {
+        "font": "Inter",
+        "gids": [
+          1777
+        ],
+        "text": " "
+      },
+      {
+        "font": "Noto Sans Devanagari",
+        "gids": [
+          78,
+          31,
+          87,
+          80,
+          71,
+          33
+        ],
+        "text": "बासमती"
+      },
+      {
+        "font": "Inter",
+        "gids": [
+          1777
+        ],
+        "text": " "
+      },
+      {
+        "font": "Noto Sans Devanagari",
+        "gids": [
+          61,
+          31,
+          84,
+          83
+        ],
+        "text": "चावल"
+      }
+    ],
+    "text": "श्री गणेश क्षीर बासमती चावल"
+  },
+  {
+    "lang": "hi",
+    "runs": [
+      {
+        "font": "Noto Sans Devanagari",
+        "gids": [
+          545,
+          304,
+          77,
+          83,
+          31
+        ],
+        "text": "त्रिफला"
+      },
+      {
+        "font": "Inter",
+        "gids": [
+          1777
+        ],
+        "text": " "
+      },
+      {
+        "font": "Noto Sans Devanagari",
+        "gids": [
+          61,
+          35,
+          70,
+          506
+        ],
+        "text": "चूर्ण"
+      }
+    ],
+    "text": "त्रिफला चूर्ण"
+  },
+  {
+    "lang": "hi",
+    "runs": [
+      {
+        "font": "Noto Sans Devanagari",
+        "gids": [
+          5,
+          56,
+          506
+        ],
+        "text": "अर्क"
+      },
+      {
+        "font": "Inter",
+        "gids": [
+          1777
+        ],
+        "text": " "
+      },
+      {
+        "font": "Noto Sans Devanagari",
+        "gids": [
+          58,
+          34,
+          83,
+          31,
+          78
+        ],
+        "text": "गुलाब"
+      },
+      {
+        "font": "Inter",
+        "gids": [
+          1777
+        ],
+        "text": " "
+      },
+      {
+        "font": "Noto Sans Devanagari",
+        "gids": [
+          63,
+          83
+        ],
+        "text": "जल"
+      }
+    ],
+    "text": "अर्क गुलाब जल"
+  },
+  {
+    "lang": "hi",
+    "runs": [
+      {
+        "font": "Noto Sans Devanagari",
+        "gids": [
+          545,
+          56,
+          85,
+          546,
+          80,
+          85
+        ],
+        "text": "किशमिश"
+      }
+    ],
+    "text": "किशमिश"
+  },
+  {
+    "lang": "hi",
+    "runs": [
+      {
+        "font": "Noto Sans Devanagari",
+        "gids": [
+          317,
+          33
+        ],
+        "text": "श्री"
+      },
+      {
+        "font": "Inter",
+        "gids": [
+          1777
+        ],
+        "text": " "
+      },
+      {
+        "font": "Noto Sans Devanagari",
+        "gids": [
+          545,
+          304,
+          84,
+          40,
+          70,
+          33
+        ],
+        "text": "त्रिवेणी"
+      },
+      {
+        "font": "Inter",
+        "gids": [
+          1777
+        ],
+        "text": " "
+      },
+      {
+        "font": "Noto Sans Devanagari",
+        "gids": [
+          66,
+          508,
+          40,
+          68,
+          87,
+          506
+        ],
+        "text": "ट्रेडर्स"
+      }
+    ],
+    "text": "श्री त्रिवेणी ट्रेडर्स"
+  },
+  {
+    "lang": "ta",
+    "runs": [
+      {
+        "font": "Noto Sans Tamil",
+        "gids": [
+          46,
+          18,
+          41
+        ],
+        "text": "கொ"
+      }
+    ],
+    "text": "கொ"
+  },
+  {
+    "lang": "ta",
+    "runs": [
+      {
+        "font": "Noto Sans Tamil",
+        "gids": [
+          48,
+          18
+        ],
+        "text": "கை"
+      }
+    ],
+    "text": "கை"
+  },
+  {
+    "lang": "ta",
+    "runs": [
+      {
+        "font": "Noto Sans Tamil",
+        "gids": [
+          163
+        ],
+        "text": "ஸ்ரீ"
+      }
+    ],
+    "text": "ஸ்ரீ"
+  },
+  {
+    "lang": "ta",
+    "runs": [
+      {
+        "font": "Noto Sans Tamil",
+        "gids": [
+          163
+        ],
+        "text": "ஸ்ரீ"
+      },
+      {
+        "font": "Inter",
+        "gids": [
+          1777
+        ],
+        "text": " "
+      },
+      {
+        "font": "Noto Sans Tamil",
+        "gids": [
+          7,
+          83,
+          23,
+          41,
+          93
+        ],
+        "text": "ஆண்டாள்"
+      },
+      {
+        "font": "Inter",
+        "gids": [
+          1777
+        ],
+        "text": " "
+      },
+      {
+        "font": "Noto Sans Tamil",
+        "gids": [
+          46,
+          18,
+          41,
+          84,
+          25,
+          29,
+          92,
+          145
+        ],
+        "text": "கொத்தமல்லி"
+      },
+      {
+        "font": "Inter",
+        "gids": [
+          1777
+        ],
+        "text": " "
+      },
+      {
+        "font": "Noto Sans Tamil",
+        "gids": [
+          123,
+          93
+        ],
+        "text": "தூள்"
+      }
+    ],
+    "text": "ஸ்ரீ ஆண்டாள் கொத்தமல்லி தூள்"
+  },
+  {
+    "lang": "ta",
+    "runs": [
+      {
+        "font": "Noto Sans Tamil",
+        "gids": [
+          48,
+          18,
+          84,
+          25,
+          32,
+          167
+        ],
+        "text": "கைத்தறி"
+      },
+      {
+        "font": "Inter",
+        "gids": [
+          1777
+        ],
+        "text": " "
+      },
+      {
+        "font": "Noto Sans Tamil",
+        "gids": [
+          122,
+          83,
+          116
+        ],
+        "text": "துண்டு"
+      }
+    ],
+    "text": "கைத்தறி துண்டு"
+  }
+]

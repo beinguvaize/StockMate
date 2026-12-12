@@ -1,0 +1,1 @@
+upi://pay?pa=entekada@okaxis&pn=Ente%20Kada&am=3603.00&cu=INR&tn=INV-2026-00421

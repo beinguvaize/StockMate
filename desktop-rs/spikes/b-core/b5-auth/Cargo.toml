@@ -1,0 +1,9 @@
+[package]
+name = "b5-auth"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+keyring = "4.2.0"
+rand = "0.9"
+serde_json = "1.0.157"

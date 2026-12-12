@@ -1,0 +1,22 @@
+=== NEGATIVE CONTROL B4_BUG=no_fifo
+seed=11 devices=2 bills=300 (poison/refusable=3) fault_rate=0.35 elapsed=2.446901625s
+server: 297 bills written, 73 duplicate deliveries answered {duplicate:true}
+sender steps=468; ambiguous failures where the server HAD written=48
+faults injected: [("delay", 19), ("drop_before", 29), ("e401", 25), ("e503_before", 23), ("ok", 300), ("write_502", 29), ("write_drop", 25)]
+kills: {"AfterMarkUnconfirmed": 10, "AfterPick": 5, "AfterReplyBeforeSave": 4, "AfterSendBeforeReply": 1}
+RESULT: FAIL
+dev-0: server saw bills out of FIFO order
+dev-1: server saw bills out of FIFO order
+=== NEGATIVE CONTROL B4_BUG=transport_is_failure
+seed=11 devices=2 bills=300 (poison/refusable=2) fault_rate=0.35 elapsed=2.221401375s
+server: 259 bills written, 3 duplicate deliveries answered {duplicate:true}
+sender steps=335; ambiguous failures where the server HAD written=0
+faults injected: [("delay", 12), ("drop_before", 25), ("e401", 19), ("e503_before", 18), ("ok", 214), ("write_502", 20), ("write_drop", 17)]
+kills: {"AfterMarkUnconfirmed": 2, "AfterPick": 4, "AfterReplyBeforeSave": 3, "AfterSendBeforeReply": 3}
+RESULT: FAIL
+SAL-dev-0-00007-9c1aaf9b: on server 0 times (want exactly 1)
+SAL-dev-0-00007-9c1aaf9b: ended 'refused' (stuck or wrong)
+SAL-dev-0-00007-9c1aaf9b: was shown 'refused' but it is saved
+SAL-dev-0-00009-e6b7e4e5: ended 'refused' (stuck or wrong)
+SAL-dev-0-00009-e6b7e4e5: was shown 'refused' but it is saved
+SAL-dev-0-00013-1d9a02d0: ended 'refused' (stuck or wrong)

@@ -1,0 +1,119 @@
+ESC @  initialise
+GS v 0  RASTER 384x40 dots (1920 bytes)
+ESC a 1  justify
+ESC E 1  bold
+TEXT 1 bold "Ente Kada Supermarket"
+ESC d 1  print + feed 1 line(s)
+ESC E 0  bold
+ESC a 1  justify
+TEXT 1 "Near Mananchira, Kozhikode"
+ESC d 1  print + feed 1 line(s)
+TEXT 1 "673001"
+ESC d 1  print + feed 1 line(s)
+ESC a 1  justify
+TEXT 1 "GSTIN 32AAACK1234L1Z5  Ph"
+ESC d 1  print + feed 1 line(s)
+TEXT 1 "9847012345"
+ESC d 1  print + feed 1 line(s)
+ESC a 1  justify
+ESC E 1  bold
+TEXT 1 bold "TAX INVOICE"
+ESC d 1  print + feed 1 line(s)
+ESC E 0  bold
+ESC a 0  justify
+TEXT 0 "INV/26-27/00421   12-12-26 16:05"
+ESC d 1  print + feed 1 line(s)
+GS v 0  RASTER 384x35 dots (1680 bytes)
+ESC a 0  justify
+TEXT 0 "--------------------------------"
+ESC d 1  print + feed 1 line(s)
+GS v 0  RASTER 384x35 dots (1680 bytes)
+ESC a 0  justify
+TEXT 0 "  2 x 20.00  GST 18%       47.20"
+ESC d 1  print + feed 1 line(s)
+GS v 0  RASTER 384x35 dots (1680 bytes)
+ESC a 0  justify
+TEXT 0 "  1 x 325.00  GST 12%     364.00"
+ESC d 1  print + feed 1 line(s)
+GS v 0  RASTER 384x35 dots (1680 bytes)
+ESC a 0  justify
+TEXT 0 "  3 x 45.00  GST 18%      159.30"
+ESC d 1  print + feed 1 line(s)
+GS v 0  RASTER 384x35 dots (1680 bytes)
+ESC a 0  justify
+TEXT 0 "  1 x 540.00  GST 5%      567.00"
+ESC d 1  print + feed 1 line(s)
+GS v 0  RASTER 384x35 dots (1680 bytes)
+ESC a 0  justify
+TEXT 0 "  2 x 120.00  GST 12%     268.80"
+ESC d 1  print + feed 1 line(s)
+GS v 0  RASTER 384x35 dots (1680 bytes)
+ESC a 0  justify
+TEXT 0 "  4 x 40.00  GST 5%       168.00"
+ESC d 1  print + feed 1 line(s)
+GS v 0  RASTER 384x35 dots (1680 bytes)
+ESC a 0  justify
+TEXT 0 "  1 x 180.00  GST 5%      189.00"
+ESC d 1  print + feed 1 line(s)
+ESC a 0  justify
+TEXT 0 "Parle-G Biscuit 250g"
+ESC d 1  print + feed 1 line(s)
+ESC a 0  justify
+TEXT 0 "  5 x 25.00  GST 18%      147.50"
+ESC d 1  print + feed 1 line(s)
+ESC a 0  justify
+TEXT 0 "--------------------------------"
+ESC d 1  print + feed 1 line(s)
+ESC a 0  justify
+TEXT 0 "Taxable value           1,745.00"
+ESC d 1  print + feed 1 line(s)
+ESC a 0  justify
+TEXT 0 "CGST                       82.90"
+ESC d 1  print + feed 1 line(s)
+ESC a 0  justify
+TEXT 0 "SGST                       82.90"
+ESC d 1  print + feed 1 line(s)
+ESC a 0  justify
+TEXT 0 "Round off                   0.20"
+ESC d 1  print + feed 1 line(s)
+ESC a 0  justify
+ESC E 1  bold
+TEXT 0 bold "TOTAL Rs                1,911.00"
+ESC d 1  print + feed 1 line(s)
+ESC E 0  bold
+ESC a 0  justify
+TEXT 0 "--------------------------------"
+ESC d 1  print + feed 1 line(s)
+ESC a 0  justify
+TEXT 0 "GST rate  taxable    CGST  SGST"
+ESC d 1  print + feed 1 line(s)
+ESC a 0  justify
+TEXT 0 "5%  880.00           22.00 22.00"
+ESC d 1  print + feed 1 line(s)
+ESC a 0  justify
+TEXT 0 "12%  565.00          33.90 33.90"
+ESC d 1  print + feed 1 line(s)
+ESC a 0  justify
+TEXT 0 "18%  300.00          27.00 27.00"
+ESC d 1  print + feed 1 line(s)
+ESC a 0  justify
+TEXT 0 "--------------------------------"
+ESC d 1  print + feed 1 line(s)
+ESC a 1  justify
+TEXT 1 "Scan to pay with UPI"
+ESC d 1  print + feed 1 line(s)
+ESC a 1  justify
+GS ( k  QR fn 49/65
+GS ( k  QR module size 5
+GS ( k  QR fn 49/69
+GS ( k  QR store "upi://pay?pa=entekada@okaxis&pn=Ente%20Kada&am=1911.00&cu=INR&tn=INV00421"
+GS ( k  QR PRINT
+GS w 3  (barcode/layout setting)
+GS h 102  (barcode/layout setting)
+GS f 0  (barcode/layout setting)
+GS H 2  (barcode/layout setting)
+GS k 2  BARCODE "890100004213"
+GS v 0  RASTER 384x33 dots (1584 bytes)
+ESC d 3  print + feed 3 line(s)
+ESC p m=0 t1=25 t2=250  CASH DRAWER KICK (pin 2, on 50 ms, off 500 ms)
+GS V 65  CUT (full)

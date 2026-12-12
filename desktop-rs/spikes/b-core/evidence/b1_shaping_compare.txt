@@ -1,0 +1,95 @@
+per script: ml: 16/16, hi: 10/10, ta: 5/5; total diffs: 0
+
+MATCH [ml] ന്റ
+    typst    [205]
+    coretext [205] fonts=['NotoSansMalayalam-Regular']
+MATCH [ml] ക്ഷ
+    typst    [167]
+    coretext [167] fonts=['NotoSansMalayalam-Regular']
+MATCH [ml] ള്ള
+    typst    [223]
+    coretext [223] fonts=['NotoSansMalayalam-Regular']
+MATCH [ml] ൺ
+    typst    [116]
+    coretext [116] fonts=['NotoSansMalayalam-Regular']
+MATCH [ml] ൻ
+    typst    [117]
+    coretext [117] fonts=['NotoSansMalayalam-Regular']
+MATCH [ml] ർ
+    typst    [118]
+    coretext [118] fonts=['NotoSansMalayalam-Regular']
+MATCH [ml] ൽ
+    typst    [119]
+    coretext [119] fonts=['NotoSansMalayalam-Regular']
+MATCH [ml] ൾ
+    typst    [120]
+    coretext [120] fonts=['NotoSansMalayalam-Regular']
+MATCH [ml] എന്റെ കട
+    typst    [17, 71, 205, 23, 33]
+    coretext [17, 71, 205, 23, 33] fonts=['NotoSansMalayalam-Regular']
+MATCH [ml] ക്ഷീരസാഗർ നെയ്യ്
+    typst    [167, 66, 50, 58, 64, 25, 118, 71, 42, 219, 77]
+    coretext [167, 66, 50, 58, 64, 25, 118, 71, 42, 219, 77] fonts=['NotoSansMalayalam-Regular']
+MATCH [ml] വെള്ളം കുപ്പി
+    typst    [71, 55, 223, 6, 23, 67, 208, 65]
+    coretext [71, 55, 223, 6, 23, 67, 208, 65] fonts=['NotoSansMalayalam-Regular']
+MATCH [ml] കൺമഷി
+    typst    [23, 116, 48, 57, 65]
+    coretext [23, 116, 48, 57, 65] fonts=['NotoSansMalayalam-Regular']
+MATCH [ml] പൂവൻപഴം
+    typst    [44, 68, 55, 117, 44, 54, 6]
+    coretext [44, 68, 55, 117, 44, 54, 6] fonts=['NotoSansMalayalam-Regular']
+MATCH [ml] നൂൽ
+    typst    [42, 68, 119]
+    coretext [42, 68, 119] fonts=['NotoSansMalayalam-Regular']
+MATCH [ml] പയറുകൾ
+    typst    [44, 49, 51, 67, 23, 120]
+    coretext [44, 49, 51, 67, 23, 120] fonts=['NotoSansMalayalam-Regular']
+MATCH [ml] ശ്രീ കൃഷ്ണൻ സ്റ്റോഴ്സ്
+    typst    [162, 56, 66, 23, 69, 57, 77, 37, 117, 72, 231, 64, 54, 77, 58, 77]
+    coretext [162, 56, 66, 23, 69, 57, 77, 37, 117, 72, 231, 64, 54, 77, 58, 77] fonts=['NotoSansMalayalam-Regular']
+MATCH [hi] क्ष
+    typst    [90]
+    coretext [90] fonts=['NotoSansDevanagari-Regular']
+MATCH [hi] त्र
+    typst    [304]
+    coretext [304] fonts=['NotoSansDevanagari-Regular']
+MATCH [hi] र्क
+    typst    [56, 506]
+    coretext [56, 506] fonts=['NotoSansDevanagari-Regular']
+MATCH [hi] कि
+    typst    [545, 56]
+    coretext [545, 56] fonts=['NotoSansDevanagari-Regular']
+MATCH [hi] श्री
+    typst    [317, 33]
+    coretext [317, 33] fonts=['NotoSansDevanagari-Regular']
+MATCH [hi] श्री गणेश क्षीर बासमती चावल
+    typst    [317, 33, 58, 70, 40, 85, 90, 33, 82, 78, 31, 87, 80, 71, 33, 61, 31, 84, 83]
+    coretext [317, 33, 58, 70, 40, 85, 90, 33, 82, 78, 31, 87, 80, 71, 33, 61, 31, 84, 83] fonts=['NotoSansDevanagari-Regular']
+MATCH [hi] त्रिफला चूर्ण
+    typst    [545, 304, 77, 83, 31, 61, 35, 70, 506]
+    coretext [545, 304, 77, 83, 31, 61, 35, 70, 506] fonts=['NotoSansDevanagari-Regular']
+MATCH [hi] अर्क गुलाब जल
+    typst    [5, 56, 506, 58, 34, 83, 31, 78, 63, 83]
+    coretext [5, 56, 506, 58, 34, 83, 31, 78, 63, 83] fonts=['NotoSansDevanagari-Regular']
+MATCH [hi] किशमिश
+    typst    [545, 56, 85, 546, 80, 85]
+    coretext [545, 56, 85, 546, 80, 85] fonts=['NotoSansDevanagari-Regular']
+MATCH [hi] श्री त्रिवेणी ट्रेडर्स
+    typst    [317, 33, 545, 304, 84, 40, 70, 33, 66, 508, 40, 68, 87, 506]
+    coretext [317, 33, 545, 304, 84, 40, 70, 33, 66, 508, 40, 68, 87, 506] fonts=['NotoSansDevanagari-Regular']
+MATCH [ta] கொ
+    typst    [46, 18, 41]
+    coretext [46, 18, 41] fonts=['NotoSansTamil-Regular']
+MATCH [ta] கை
+    typst    [48, 18]
+    coretext [48, 18] fonts=['NotoSansTamil-Regular']
+MATCH [ta] ஸ்ரீ
+    typst    [163]
+    coretext [163] fonts=['NotoSansTamil-Regular']
+MATCH [ta] ஸ்ரீ ஆண்டாள் கொத்தமல்லி தூள்
+    typst    [163, 7, 83, 23, 41, 93, 46, 18, 41, 84, 25, 29, 92, 145, 123, 93]
+    coretext [163, 7, 83, 23, 41, 93, 46, 18, 41, 84, 25, 29, 92, 145, 123, 93] fonts=['NotoSansTamil-Regular']
+MATCH [ta] கைத்தறி துண்டு
+    typst    [48, 18, 84, 25, 32, 167, 122, 83, 116]
+    coretext [48, 18, 84, 25, 32, 167, 122, 83, 116] fonts=['NotoSansTamil-Regular']

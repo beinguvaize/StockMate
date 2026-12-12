@@ -1,0 +1,260 @@
+// Group A screen spikes. One file so one build.rs compile covers every binary.
+import { StandardTableView, LineEdit, Button, AboutSlint } from "std-widgets.slint";
+
+// ------------------------------------------------------------------ A1: Indic text
+// Layout mirrors tools/a1_reference.html exactly: 16px padding, 44px rows, 22px text, 900px wide.
+export component A1Window inherits Window {
+    in property <[string]> lines;
+    width: 900px;
+    height: 32px + lines.length * 44px;
+    background: white;
+    // no font-family set anywhere: text uses the generic family = bundled Inter,
+    // Indic clusters fall back per script to the bundled Noto fonts.
+    for line[i] in lines: Text {
+        x: 16px;
+        y: 16px + i * 44px;
+        height: 44px;
+        width: parent.width - 32px;
+        vertical-alignment: center;
+        font-size: 22px;
+        color: black;
+        text: line;
+        overflow: clip;
+        wrap: no-wrap;
+    }
+}
+
+export component A1Typing inherits Window {
+    in-out property <string> typed <=> ti.text;
+    out property <int> cursor <=> ti.cursor-position-byte-offset;
+    width: 900px;
+    height: 120px;
+    background: white;
+    forward-focus: ti;
+    Text { x: 16px; y: 8px; text: "Type here (IME test): Malayalam / Hindi / Tamil"; font-size: 14px; color: #555; }
+    Rectangle {
+        x: 16px; y: 36px; width: parent.width - 32px; height: 56px;
+        border-width: 1px; border-color: #888; border-radius: 4px;
+        ti := TextInput { x: 8px; width: parent.width - 16px; vertical-alignment: center; font-size: 26px; color: black; }
+    }
+    public function focus-input() { ti.focus(); }
+}
+
+// ------------------------------------------------------------------ A2: large table
+export component A2Window inherits Window {
+    in property <[[StandardListViewItem]]> rows;
+    in-out property <int> current-row <=> table.current-row;
+    in-out property <string> filter-text <=> filter.text;
+    in property <string> status;
+    in-out property <length> viewport-y <=> table.content-y;
+    callback filter-edited(string);
+    callback sort-ascending(int);
+    callback sort-descending(int);
+    title: "A2 – 50,000 products";
+    preferred-width: 1366px;
+    preferred-height: 768px;
+    forward-focus: filter;
+
+    public function page(delta: int) {
+        table.set-current-row(max(0, min(rows.length - 1, table.current-row + delta)));
+    }
+
+    // Outer scope catches the keys the built-in table rejects (PageUp/PageDown/Home/End),
+    // and Up/Down while the filter field has focus.
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.PageDown) { page(14); return accept; }
+            if (e.text == Key.PageUp) { page(-14); return accept; }
+            if (e.text == Key.DownArrow) { page(1); return accept; }
+            if (e.text == Key.UpArrow) { page(-1); return accept; }
+            if (e.text == Key.End && e.modifiers.control) { page(rows.length); return accept; }
+            if (e.text == Key.Home && e.modifiers.control) { page(-rows.length); return accept; }
+            reject
+        }
+        VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 8px;
+                filter := LineEdit {
+                    placeholder-text: "Filter by name or code…";
+                    edited(t) => { root.filter-edited(t); }
+                }
+                Text { text: root.status; vertical-alignment: center; min-width: 360px; }
+            }
+            table := StandardTableView {
+                columns: [
+                    { title: "Name", min-width: 520px },
+                    { title: "Code", min-width: 140px },
+                    { title: "Price (₹)", min-width: 160px },
+                    { title: "Stock", min-width: 120px },
+                ];
+                rows: root.rows;
+                sort-ascending(c) => { root.sort-ascending(c); }
+                sort-descending(c) => { root.sort-descending(c); }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ A4: till
+export struct CartLine { name: string, qty: int, amount: string }
+
+export component CustomerDisplay inherits Window {
+    in property <[CartLine]> lines;
+    in property <string> total;
+    in property <string> message;
+    title: "Customer display";
+    preferred-width: 640px;
+    preferred-height: 400px;
+    background: #0f172a;
+    VerticalLayout {
+        padding: 20px;
+        spacing: 8px;
+        Text { text: "bookledger"; color: #94a3b8; font-size: 18px; }
+        for l in root.lines: HorizontalLayout {
+            Text { text: l.name; color: white; font-size: 22px; horizontal-stretch: 1; }
+            Text { text: "×" + l.qty; color: #cbd5e1; font-size: 22px; min-width: 60px; }
+            Text { text: l.amount; color: white; font-size: 22px; min-width: 140px; horizontal-alignment: right; }
+        }
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            Text { text: root.message; color: #fbbf24; font-size: 20px; horizontal-stretch: 1; }
+            Text { text: "Total " + root.total; color: #4ade80; font-size: 34px; font-weight: 700; }
+        }
+    }
+}
+
+export component TillWindow inherits Window {
+    in property <[CartLine]> lines;
+    in property <string> total;
+    in-out property <string> search <=> search-box.text;
+    in-out property <string> last-action;
+    in-out property <bool> dialog-open;
+    out property <bool> search-has-focus: search-box.has-focus;
+    out property <bool> dialog-input-has-focus: qty-input.has-focus;
+    in-out property <string> dialog-qty;
+    callback action(string);         // "F2", "F3", ..., "Alt+1", "add:<text>", "dialog-ok:<qty>"
+    title: "A4 – till";
+    preferred-width: 1024px;
+    preferred-height: 640px;
+
+    public function refocus() { search-box.focus(); }
+    public function open-dialog() {
+        root.dialog-open = true;
+        qty-input.text = "1";
+        qty-input.focus();
+        qty-input.select-all();
+    }
+    public function close-dialog(ok: bool) {
+        if (ok) { root.action("dialog-ok:" + qty-input.text); }
+        root.dialog-open = false;
+        search-box.focus();
+    }
+
+    // Global shortcuts. Key events bubble from the focused element up to here when
+    // the focused element rejects them.
+    in property <bool> alt-via-capture: false;   // selftest flips this to compare both approaches
+    shortcuts := FocusScope {
+        // Runs BEFORE the focused child (LineEdit) sees the key.
+        capture-key-pressed(e) => {
+            if (root.dialog-open) {
+                // focus trap: Esc closes, Tab/Shift+Tab cannot leave the dialog, F-keys are swallowed
+                if (e.text == Key.Escape) { close-dialog(false); return accept; }
+                if (e.text == Key.Tab || e.text == Key.Backtab) { qty-input.focus(); return accept; }
+                if (e.text == Key.F2 || e.text == Key.F3 || e.text == Key.F6 || e.text == Key.F8 || e.text == Key.F10) { return accept; }
+                return reject;
+            }
+            if (root.alt-via-capture && e.modifiers.alt && (e.text == "1" || e.text == "2" || e.text == "3" || e.text == "4")) {
+                root.action("Alt+" + e.text); return accept;
+            }
+            reject
+        }
+        // Idiomatic 1.19 shortcuts. They only fire if no child accepted the key first.
+        KeyBinding { keys: @keys(F2); enabled: !root.dialog-open; activated => { root.action("F2"); } }
+        KeyBinding { keys: @keys(F3); enabled: !root.dialog-open; activated => { open-dialog(); root.action("F3"); } }
+        KeyBinding { keys: @keys(F6); enabled: !root.dialog-open; activated => { root.action("F6"); } }
+        KeyBinding { keys: @keys(F8); enabled: !root.dialog-open; activated => { root.action("F8"); } }
+        KeyBinding { keys: @keys(F10); enabled: !root.dialog-open; activated => { root.action("F10"); } }
+        KeyBinding { keys: @keys(Alt + "1"); activated => { root.action("Alt+1"); } }
+        KeyBinding { keys: @keys(Alt + "2"); activated => { root.action("Alt+2"); } }
+        KeyBinding { keys: @keys(Alt + "3"); activated => { root.action("Alt+3"); } }
+        KeyBinding { keys: @keys(Alt + "4"); activated => { root.action("Alt+4"); } }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { search-box.text = ""; search-box.focus(); return accept; }
+            reject
+        }
+
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                search-box := LineEdit {
+                    placeholder-text: "Scan or search (always focused)…";
+                    font-size: 18px;
+                    accepted(t) => { root.action("add:" + t); self.text = ""; }
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                // Buttons: clicking them would steal focus, so each one hands it back.
+                Button { text: "F2 Hold"; clicked => { root.action("F2"); search-box.focus(); } }
+                Button { text: "F3 Qty"; clicked => { open-dialog(); root.action("F3"); } }
+                Button { text: "F6 Discount"; clicked => { root.action("F6"); search-box.focus(); } }
+                Button { text: "F8 Customer"; clicked => { root.action("F8"); search-box.focus(); } }
+                Button { text: "F10 Pay"; clicked => { root.action("F10"); search-box.focus(); } }
+                Button { text: "Alt+1 Cash"; clicked => { root.action("Alt+1"); search-box.focus(); } }
+                Button { text: "Alt+2 UPI"; clicked => { root.action("Alt+2"); search-box.focus(); } }
+                Button { text: "Alt+3 Card"; clicked => { root.action("Alt+3"); search-box.focus(); } }
+                Button { text: "Alt+4 Credit"; clicked => { root.action("Alt+4"); search-box.focus(); } }
+            }
+            Text { text: "Last action: " + root.last-action; font-size: 16px; }
+            Rectangle {
+                vertical-stretch: 1;
+                border-width: 1px; border-color: #ccc;
+                VerticalLayout {
+                    padding: 8px;
+                    for l in root.lines: HorizontalLayout {
+                        Text { text: l.name; horizontal-stretch: 1; font-size: 16px; }
+                        Text { text: "×" + l.qty; min-width: 50px; font-size: 16px; }
+                        Text { text: l.amount; min-width: 120px; horizontal-alignment: right; font-size: 16px; }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                }
+            }
+            HorizontalLayout {
+                Text { text: "Total " + root.total; font-size: 26px; font-weight: 700; horizontal-stretch: 1; }
+                AboutSlint { max-height: 60px; preferred-width: 160px; }
+            }
+        }
+
+    // Modal dialog (inside the shortcuts FocusScope so its capture-key-pressed sees keys aimed at the dialog): a full-window overlay that eats pointer input and keeps keyboard focus inside.
+    dialog := Rectangle {
+        visible: root.dialog-open;
+        background: #00000080;
+        TouchArea { }  // swallow clicks behind the dialog
+        Rectangle {
+            width: 360px; height: 180px;
+            background: white; border-radius: 8px;
+            VerticalLayout {
+                padding: 16px; spacing: 10px;
+                Text { text: "Change quantity (Enter = OK, Esc = cancel)"; }
+                Rectangle {
+                    height: 40px; border-width: 1px; border-color: #888;
+                    // TextInput rather than LineEdit so we can read has-focus from outside
+                    qty-input := TextInput {
+                        x: 6px; width: parent.width - 12px; vertical-alignment: center; font-size: 18px;
+                        accepted => { close-dialog(true); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button { text: "OK"; clicked => { close-dialog(true); } }
+                    Button { text: "Cancel"; clicked => { close-dialog(false); } }
+                }
+            }
+        }
+    }
+}
+}

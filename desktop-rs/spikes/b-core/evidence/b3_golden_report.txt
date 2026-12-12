@@ -1,0 +1,34 @@
+golden cases: 534/549 pass exactly (7180 per-line GST figures checked)
+  billdisc     3/3
+  doc          17/18
+  odisc        10/10
+  purchase     18/18
+  random-doc   486/500
+
+hard mismatches: 0
+
+web float artefacts (exact engine rounds the true half-paisa away from zero): 22
+  DIFF doc:discountAboveTotal :: subtotal: rust=14999 paise (exact 149.985000) web=149.98 (14998 paise) -- exact value is x.xx5: Postgres/exact rounds away from zero, JS float renders it below the half
+  DIFF doc:discountAboveTotal :: taxable: rust=14999 paise (exact 149.985000) web=149.98 (14998 paise) -- exact value is x.xx5: Postgres/exact rounds away from zero, JS float renders it below the half
+  DIFF doc:discountAboveTotal :: line0.taxable: rust=14999 paise (exact 149.985000) web=149.98499999999999 (14998 paise) -- exact value is x.xx5: Postgres/exact rounds away from zero, JS float renders it below the half
+  DIFF random:50 :: cgst: rust=923 paise (exact 9.225000) web=9.22 (922 paise) -- exact value is x.xx5: Postgres/exact rounds away from zero, JS float renders it below the half
+  DIFF random:50 :: sgst: rust=923 paise (exact 9.225000) web=9.22 (922 paise) -- exact value is x.xx5: Postgres/exact rounds away from zero, JS float renders it below the half
+  DIFF random:78 :: line3.taxable: rust=9938 paise (exact 99.375000) web=99.37499999999999 (9937 paise) -- exact value is x.xx5: Postgres/exact rounds away from zero, JS float renders it below the half
+  DIFF random:128 :: line3.taxable: rust=818963 paise (exact 8189.625000) web=8189.624999999998 (818962 paise) -- exact value is x.xx5: Postgres/exact rounds away from zero, JS float renders it below the half
+  DIFF random:128 :: line3.igst: rust=98276 paise (exact 982.755000) web=982.7549999999997 (98275 paise) -- exact value is x.xx5: Postgres/exact rounds away from zero, JS float renders it below the half
+  DIFF random:248 :: discount: rust=202040 paise (exact 2020.395000) web=2020.39 (202039 paise) -- exact value is x.xx5: Postgres/exact rounds away from zero, JS float renders it below the half
+  DIFF random:278 :: discount: rust=249998 paise (exact 2499.975000) web=2499.97 (249997 paise) -- exact value is x.xx5: Postgres/exact rounds away from zero, JS float renders it below the half
+  DIFF random:298 :: line3.taxable: rust=528913 paise (exact 5289.125000) web=5289.124999999999 (528912 paise) -- exact value is x.xx5: Postgres/exact rounds away from zero, JS float renders it below the half
+  DIFF random:312 :: line2.cgst: rust=52568 paise (exact 525.675000) web=525.675 (52567 paise) -- exact value is x.xx5: Postgres/exact rounds away from zero, JS float renders it below the half
+  DIFF random:312 :: line2.sgst: rust=52568 paise (exact 525.675000) web=525.675 (52567 paise) -- exact value is x.xx5: Postgres/exact rounds away from zero, JS float renders it below the half
+  DIFF random:336 :: line1.taxable: rust=31859 paise (exact 318.585000) web=318.585 (31858 paise) -- exact value is x.xx5: Postgres/exact rounds away from zero, JS float renders it below the half
+  DIFF random:361 :: line0.taxable: rust=2014793 paise (exact 20147.925000) web=20147.924999999996 (2014792 paise) -- exact value is x.xx5: Postgres/exact rounds away from zero, JS float renders it below the half
+  DIFF random:368 :: roundOff: rust=12 paise (exact 0.115000) web=0.11 (11 paise) -- exact value is x.xx5: Postgres/exact rounds away from zero, JS float renders it below the half
+  DIFF random:394 :: discount: rust=58217 paise (exact 582.165000) web=582.16 (58216 paise) -- exact value is x.xx5: Postgres/exact rounds away from zero, JS float renders it below the half
+  DIFF random:394 :: roundOff: rust=-32 paise (exact -0.315000) web=-0.31 (-31 paise) -- exact value is x.xx5: Postgres/exact rounds away from zero, JS float renders it below the half
+  DIFF random:408 :: roundOff: rust=2 paise (exact 0.015000) web=0.01 (1 paise) -- exact value is x.xx5: Postgres/exact rounds away from zero, JS float renders it below the half
+  DIFF random:448 :: line0.cgst: rust=118838 paise (exact 1188.375000) web=1188.3749999999998 (118837 paise) -- exact value is x.xx5: Postgres/exact rounds away from zero, JS float renders it below the half
+  DIFF random:448 :: line0.sgst: rust=118838 paise (exact 1188.375000) web=1188.3749999999998 (118837 paise) -- exact value is x.xx5: Postgres/exact rounds away from zero, JS float renders it below the half
+  DIFF random:478 :: taxable: rust=996294 paise (exact 9962.935000) web=9962.93 (996293 paise) -- exact value is x.xx5: Postgres/exact rounds away from zero, JS float renders it below the half
+
+web-compat f64 engine (bit-identical per-line floats + toFixed totals): 518/518 doc carts; fails: []

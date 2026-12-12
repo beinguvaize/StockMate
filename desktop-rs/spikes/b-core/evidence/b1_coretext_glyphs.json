@@ -1,0 +1,447 @@
+[
+  {
+    "fonts" : [
+      "NotoSansMalayalam-Regular"
+    ],
+    "gids" : [
+      205
+    ],
+    "lang" : "ml",
+    "text" : "ന്റ"
+  },
+  {
+    "fonts" : [
+      "NotoSansMalayalam-Regular"
+    ],
+    "gids" : [
+      167
+    ],
+    "lang" : "ml",
+    "text" : "ക്ഷ"
+  },
+  {
+    "fonts" : [
+      "NotoSansMalayalam-Regular"
+    ],
+    "gids" : [
+      223
+    ],
+    "lang" : "ml",
+    "text" : "ള്ള"
+  },
+  {
+    "fonts" : [
+      "NotoSansMalayalam-Regular"
+    ],
+    "gids" : [
+      116
+    ],
+    "lang" : "ml",
+    "text" : "ൺ"
+  },
+  {
+    "fonts" : [
+      "NotoSansMalayalam-Regular"
+    ],
+    "gids" : [
+      117
+    ],
+    "lang" : "ml",
+    "text" : "ൻ"
+  },
+  {
+    "fonts" : [
+      "NotoSansMalayalam-Regular"
+    ],
+    "gids" : [
+      118
+    ],
+    "lang" : "ml",
+    "text" : "ർ"
+  },
+  {
+    "fonts" : [
+      "NotoSansMalayalam-Regular"
+    ],
+    "gids" : [
+      119
+    ],
+    "lang" : "ml",
+    "text" : "ൽ"
+  },
+  {
+    "fonts" : [
+      "NotoSansMalayalam-Regular"
+    ],
+    "gids" : [
+      120
+    ],
+    "lang" : "ml",
+    "text" : "ൾ"
+  },
+  {
+    "fonts" : [
+      "NotoSansMalayalam-Regular"
+    ],
+    "gids" : [
+      17,
+      71,
+      205,
+      23,
+      33
+    ],
+    "lang" : "ml",
+    "text" : "എന്റെ കട"
+  },
+  {
+    "fonts" : [
+      "NotoSansMalayalam-Regular"
+    ],
+    "gids" : [
+      167,
+      66,
+      50,
+      58,
+      64,
+      25,
+      118,
+      71,
+      42,
+      219,
+      77
+    ],
+    "lang" : "ml",
+    "text" : "ക്ഷീരസാഗർ നെയ്യ്"
+  },
+  {
+    "fonts" : [
+      "NotoSansMalayalam-Regular"
+    ],
+    "gids" : [
+      71,
+      55,
+      223,
+      6,
+      23,
+      67,
+      208,
+      65
+    ],
+    "lang" : "ml",
+    "text" : "വെള്ളം കുപ്പി"
+  },
+  {
+    "fonts" : [
+      "NotoSansMalayalam-Regular"
+    ],
+    "gids" : [
+      23,
+      116,
+      48,
+      57,
+      65
+    ],
+    "lang" : "ml",
+    "text" : "കൺമഷി"
+  },
+  {
+    "fonts" : [
+      "NotoSansMalayalam-Regular"
+    ],
+    "gids" : [
+      44,
+      68,
+      55,
+      117,
+      44,
+      54,
+      6
+    ],
+    "lang" : "ml",
+    "text" : "പൂവൻപഴം"
+  },
+  {
+    "fonts" : [
+      "NotoSansMalayalam-Regular"
+    ],
+    "gids" : [
+      42,
+      68,
+      119
+    ],
+    "lang" : "ml",
+    "text" : "നൂൽ"
+  },
+  {
+    "fonts" : [
+      "NotoSansMalayalam-Regular"
+    ],
+    "gids" : [
+      44,
+      49,
+      51,
+      67,
+      23,
+      120
+    ],
+    "lang" : "ml",
+    "text" : "പയറുകൾ"
+  },
+  {
+    "fonts" : [
+      "NotoSansMalayalam-Regular"
+    ],
+    "gids" : [
+      162,
+      56,
+      66,
+      23,
+      69,
+      57,
+      77,
+      37,
+      117,
+      72,
+      231,
+      64,
+      54,
+      77,
+      58,
+      77
+    ],
+    "lang" : "ml",
+    "text" : "ശ്രീ കൃഷ്ണൻ സ്റ്റോഴ്സ്"
+  },
+  {
+    "fonts" : [
+      "NotoSansDevanagari-Regular"
+    ],
+    "gids" : [
+      90
+    ],
+    "lang" : "hi",
+    "text" : "क्ष"
+  },
+  {
+    "fonts" : [
+      "NotoSansDevanagari-Regular"
+    ],
+    "gids" : [
+      304
+    ],
+    "lang" : "hi",
+    "text" : "त्र"
+  },
+  {
+    "fonts" : [
+      "NotoSansDevanagari-Regular"
+    ],
+    "gids" : [
+      56,
+      506
+    ],
+    "lang" : "hi",
+    "text" : "र्क"
+  },
+  {
+    "fonts" : [
+      "NotoSansDevanagari-Regular"
+    ],
+    "gids" : [
+      545,
+      56
+    ],
+    "lang" : "hi",
+    "text" : "कि"
+  },
+  {
+    "fonts" : [
+      "NotoSansDevanagari-Regular"
+    ],
+    "gids" : [
+      317,
+      33
+    ],
+    "lang" : "hi",
+    "text" : "श्री"
+  },
+  {
+    "fonts" : [
+      "NotoSansDevanagari-Regular"
+    ],
+    "gids" : [
+      317,
+      33,
+      58,
+      70,
+      40,
+      85,
+      90,
+      33,
+      82,
+      78,
+      31,
+      87,
+      80,
+      71,
+      33,
+      61,
+      31,
+      84,
+      83
+    ],
+    "lang" : "hi",
+    "text" : "श्री गणेश क्षीर बासमती चावल"
+  },
+  {
+    "fonts" : [
+      "NotoSansDevanagari-Regular"
+    ],
+    "gids" : [
+      545,
+      304,
+      77,
+      83,
+      31,
+      61,
+      35,
+      70,
+      506
+    ],
+    "lang" : "hi",
+    "text" : "त्रिफला चूर्ण"
+  },
+  {
+    "fonts" : [
+      "NotoSansDevanagari-Regular"
+    ],
+    "gids" : [
+      5,
+      56,
+      506,
+      58,
+      34,
+      83,
+      31,
+      78,
+      63,
+      83
+    ],
+    "lang" : "hi",
+    "text" : "अर्क गुलाब जल"
+  },
+  {
+    "fonts" : [
+      "NotoSansDevanagari-Regular"
+    ],
+    "gids" : [
+      545,
+      56,
+      85,
+      546,
+      80,
+      85
+    ],
+    "lang" : "hi",
+    "text" : "किशमिश"
+  },
+  {
+    "fonts" : [
+      "NotoSansDevanagari-Regular"
+    ],
+    "gids" : [
+      317,
+      33,
+      545,
+      304,
+      84,
+      40,
+      70,
+      33,
+      66,
+      508,
+      40,
+      68,
+      87,
+      506
+    ],
+    "lang" : "hi",
+    "text" : "श्री त्रिवेणी ट्रेडर्स"
+  },
+  {
+    "fonts" : [
+      "NotoSansTamil-Regular"
+    ],
+    "gids" : [
+      46,
+      18,
+      41
+    ],
+    "lang" : "ta",
+    "text" : "கொ"
+  },
+  {
+    "fonts" : [
+      "NotoSansTamil-Regular"
+    ],
+    "gids" : [
+      48,
+      18
+    ],
+    "lang" : "ta",
+    "text" : "கை"
+  },
+  {
+    "fonts" : [
+      "NotoSansTamil-Regular"
+    ],
+    "gids" : [
+      163
+    ],
+    "lang" : "ta",
+    "text" : "ஸ்ரீ"
+  },
+  {
+    "fonts" : [
+      "NotoSansTamil-Regular"
+    ],
+    "gids" : [
+      163,
+      7,
+      83,
+      23,
+      41,
+      93,
+      46,
+      18,
+      41,
+      84,
+      25,
+      29,
+      92,
+      145,
+      123,
+      93
+    ],
+    "lang" : "ta",
+    "text" : "ஸ்ரீ ஆண்டாள் கொத்தமல்லி தூள்"
+  },
+  {
+    "fonts" : [
+      "NotoSansTamil-Regular"
+    ],
+    "gids" : [
+      48,
+      18,
+      84,
+      25,
+      32,
+      167,
+      122,
+      83,
+      116
+    ],
+    "lang" : "ta",
+    "text" : "கைத்தறி துண்டு"
+  }
+]

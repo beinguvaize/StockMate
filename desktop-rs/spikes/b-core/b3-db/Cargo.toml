@@ -1,0 +1,16 @@
+[package]
+name = "b3-db"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+rand = "0.9"
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
+
+[features]
+sqlcipher = ["rusqlite/bundled-sqlcipher-vendored-openssl"]
+
+[[bin]]
+name = "b3-bench"
+path = "src/bin/bench.rs"

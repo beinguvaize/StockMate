@@ -1,0 +1,3 @@
+pages=1 grand_total_paise=360300
+cold compile=22.755583ms pdf_export=3.627208ms png_render(150dpi)=20.83075ms warm compile+pdf=3.349875ms
+pdf_bytes=128729 png_bytes=305061

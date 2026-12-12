@@ -1,0 +1,18 @@
+first_paint_ms=50.9 (data generated+model set at 47.0 ms, 50,000 rows)
+scroll_wheel_frame_ms median=0.56 p95=0.63 worst=0.73 (300 frames, viewport_y=-28800)
+scroll_smallstep_frame_ms median=0.54 p95=0.58 worst=0.61 (300 frames of 12px)
+keyboard_frame_ms median=0.64 p95=0.67 worst=0.68; row 1 -> Down x50 -> 51 -> PageDown x50 -> 751
+sort col=0 asc=true: model 4.3 ms + frame 1.2 ms = 5.6 ms
+sort col=0 asc=false: model 4.2 ms + frame 1.3 ms = 5.5 ms
+sort col=1 asc=true: model 0.3 ms + frame 1.2 ms = 1.6 ms
+sort col=1 asc=false: model 0.2 ms + frame 1.3 ms = 1.5 ms
+sort col=2 asc=true: model 1.0 ms + frame 1.2 ms = 2.2 ms
+sort col=2 asc=false: model 0.9 ms + frame 1.2 ms = 2.1 ms
+sort col=3 asc=true: model 0.7 ms + frame 1.3 ms = 2.0 ms
+sort col=3 asc=false: model 0.7 ms + frame 1.2 ms = 1.9 ms
+filter 'basmati' per-keystroke ms [4.4, 3.4, 3.3, 2.9, 3.2, 3.0, 2.8] worst=4.4 -> 2835 rows
+filter 'അരി' per-keystroke ms [3.2, 3.1, 3.0] worst=3.2 -> 464 rows
+filter 'p0123' per-keystroke ms [6.5, 6.5, 3.8, 2.9, 2.8] worst=6.5 -> 100 rows
+filter via key events into LineEdit 'tata' ms [5.6, 3.7, 3.2, 2.8] -> 3111 rows, field='tata'
+full_repaint_1366x768_ms median=0.48 p95=0.51 worst=0.53
+rss_kib=40080
