@@ -1,0 +1,162 @@
+import React from 'react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { installMiniDom } from '../../test/miniDom.js';
+
+/**
+ * "Invoice only" on the New invoice screen (approved drawing, Dec 2026).
+ *
+ * Mounted with every data hook stubbed. The save hooks are spies: switch on
+ * must save through the old Manual bill path (createEstimate, doc_type
+ * MANUAL_INVOICE) and never call placeSale; switch off is today's sale.
+ * miniDom fires no events, so a click calls the element's React onClick.
+ */
+
+const state = {};
+vi.mock('../../lib/supabase', () => ({ supabase: { from: () => ({}), rpc: async () => ({}) } }));
+vi.mock('../../context/TenantContext', () => ({
+  useTenant: () => ({ currentTenantId: 't1', currentTenant: { plan: 'PRO' }, businessProfile: { state: 'Kerala', tax_mode: 'EXCLUSIVE', name: 'Test Shop' } }),
+}));
+vi.mock('../../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification: state.notify }) }));
+vi.mock('../../hooks/useSales', () => ({
+  useSales: () => ({
+    clients: state.clients, sales: [], invoices: state.invoices,
+    placeSale: state.placeSale, addWaitingInvoice: vi.fn(), processSalesReturn: vi.fn(), settleSale: vi.fn(),
+  }),
+}));
+vi.mock('../../hooks/useInventory', () => ({ useInventory: () => ({ products: [] }) }));
+vi.mock('../../hooks/useEstimates', () => ({ useEstimates: () => ({ create: state.createEstimate }) }));
+vi.mock('../../hooks/usePeople', () => ({ usePeople: () => ({ recordClientPayment: vi.fn() }) }));
+vi.mock('../../lib/offline/hookAdapter', () => ({ isElectron: () => false }));
+vi.mock('../../lib/offline/mode', () => ({ localFirstEnabled: () => false }));
+vi.mock('../../lib/gstEngine', async (orig) => ({ ...(await orig()), shareToWhatsApp: (...a) => state.share(...a) }));
+// The full-screen viewer portals and lays out an A4 sheet; its words are enough here.
+vi.mock('../../components/invoice/InvoiceTemplate', () => ({
+  default: ({ title, subtitle, invoice }) => <div data-testid="created">{title}|{subtitle}|{invoice.invoice_number}</div>,
+}));
+
+globalThis.React = React;
+const { MemoryRouter } = await import('react-router-dom');
+const { default: CreateDocument } = await import('./CreateDocument.jsx');
+
+const CLIENT = { id: 'c1', name: 'Client A', state: 'Kerala', gstin: '32ABCDE1234F1Z5' };
+const SOURCE = {
+  id: 'inv1', invoice_number: 'INV-0001', client_id: 'c1', invoice_date: '2026-12-01',
+  items: [{ productId: 'p1', name: 'Rice', qty: 2, rate: 100, taxRate: 5, hsn_code: '1006' }],
+};
+
+let dom; let root; let act;
+const walk = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const c of n.childNodes || []) walk(c, pred, out); return out; };
+const find = (pred) => walk(dom.container, pred)[0];
+const text = () => dom.container.textContent;
+const props = (el) => el[Object.keys(el).find((k) => k.startsWith('__reactProps$'))];
+const click = async (el) => act(async () => { props(el).onClick({ preventDefault() {}, stopPropagation() {} }); });
+const sw = () => find((n) => n.getAttribute?.('role') === 'switch' && n.getAttribute('aria-label') === 'Invoice only');
+const buttonByText = (t) => find((n) => n.nodeName === 'BUTTON' && n.textContent.trim() === t);
+const saveButton = () => buttonByText('Create invoice') || find((n) => n.nodeName === 'BUTTON' && /^Save /.test(n.textContent.trim()));
+
+const mount = async (path) => {
+  const { createRoot } = await import('react-dom/client');
+  root = createRoot(dom.container);
+  await act(async () => { root.render(<MemoryRouter initialEntries={[path]}><CreateDocument /></MemoryRouter>); });
+};
+
+beforeEach(async () => {
+  dom = installMiniDom();
+  ({ act } = await import('react'));
+  state.clients = [CLIENT];
+  state.invoices = [SOURCE];
+  state.notify = vi.fn();
+  state.share = vi.fn();
+  state.placeSale = vi.fn(async () => ({ id: 'S1' }));
+  state.createEstimate = vi.fn(async () => ({ error: null, id: 'EST-1' }));
+});
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  root = null;
+  dom.cleanup();
+});
+
+describe('Invoice only switch', () => {
+  it('opens off on a sales invoice, with today\'s payment controls and no Manual bill chip', async () => {
+    await mount('/documents/new?type=SALES_INVOICE&duplicate=inv1');
+    expect(sw().getAttribute('aria-checked')).toBe('false');
+    expect(text()).toContain('Make and print the invoice without changing stock or payments.');
+    expect(text()).toContain('Mark paid');
+    expect(text()).toContain('Create sales invoice');
+    expect(buttonByText('Manual bill')).toBeUndefined();
+  });
+
+  it('is not shown on other document types', async () => {
+    await mount('/documents/new?type=QUOTATION');
+    expect(sw()).toBeUndefined();
+  });
+
+  it('switch on: payment controls go, wording changes, save goes the manual path and never placeSale', async () => {
+    await mount('/documents/new?type=SALES_INVOICE&duplicate=inv1');
+    await click(sw());
+    expect(sw().getAttribute('aria-checked')).toBe('true');
+    expect(text()).toContain('Stock and payments will not change.');
+    expect(text()).not.toContain('Mark paid');
+    expect(text()).toContain('No payment is kept on this invoice');
+    expect(text()).toContain('Needed for an invoice');
+    expect(text()).toContain('Create invoice');
+
+    await click(saveButton());
+    expect(state.placeSale).not.toHaveBeenCalled();
+    expect(state.createEstimate).toHaveBeenCalledTimes(1);
+    const row = state.createEstimate.mock.calls[0][0];
+    expect(row.doc_type).toBe('MANUAL_INVOICE');
+    expect(row.status).toBe('ACCEPTED');
+    expect(row.estimate_number).toMatch(/^MB-[0-9A-Z]+$/);
+    expect(row.client_id).toBe('c1');
+    expect(row.client_name).toBe('Client A');
+    expect(row.estimate_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(row.grand_total).toBe(210);
+    // No payment field travels with it.
+    expect(row).not.toHaveProperty('paidAmount');
+    expect(row).not.toHaveProperty('paid_amount');
+    // Created state: Print and Share, on the invoice layout.
+    expect(text()).toContain('Invoice created');
+    expect(text()).toContain('Stock not changed');
+    expect(state.share).not.toHaveBeenCalled();
+  });
+
+  it('switch off saves the real sale as today', async () => {
+    await mount('/documents/new?type=SALES_INVOICE&duplicate=inv1');
+    await click(saveButton());
+    expect(state.createEstimate).not.toHaveBeenCalled();
+    expect(state.placeSale).toHaveBeenCalledTimes(1);
+  });
+
+  it('customer is required: no party, nothing is saved and it says so', async () => {
+    state.invoices = [];
+    await mount('/documents/new?type=SALES_INVOICE');
+    await click(sw());
+    await click(saveButton());
+    expect(state.createEstimate).not.toHaveBeenCalled();
+    expect(state.placeSale).not.toHaveBeenCalled();
+    expect(text()).toContain('Add a party and at least one item to save');
+  });
+
+  it('a save the server refuses shows the real reason', async () => {
+    state.createEstimate = vi.fn(async () => ({ error: { message: 'permission denied for table estimates' } }));
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await mount('/documents/new?type=MANUAL_INVOICE&duplicate=inv1');
+    await click(saveButton());
+    expect(text()).toContain('permission denied for table estimates');
+    expect(text()).not.toContain('Invoice created');
+    expect(err).toHaveBeenCalled();
+    err.mockRestore();
+  });
+});
+
+describe('Old Manual bill links', () => {
+  it.each(['MANUAL_INVOICE', 'MANUAL_BILL'])('?type=%s lands on Sales invoice with Invoice only on', async (t) => {
+    await mount(`/documents/new?type=${t}`);
+    expect(sw().getAttribute('aria-checked')).toBe('true');
+    const pressed = find((n) => n.nodeName === 'BUTTON' && n.getAttribute('aria-pressed') === 'true');
+    expect(pressed.textContent).toBe('Sales invoice');
+    expect(text()).toContain('Create invoice');
+    expect(text()).toContain('Invoice only');
+  });
+});

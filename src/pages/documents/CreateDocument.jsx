@@ -4,9 +4,12 @@ import {
   ChevronLeft, AlertCircle, FileText, FileCheck, Wallet,
   RotateCcw, ReceiptText, Truck, FileSpreadsheet, FilePen, Copy,
 } from 'lucide-react';
+import {
+  INVOICE_ONLY_DOC_TYPE, isLegacyManualType, invoiceOnlyNumber, invoiceOnlyPartyMissing, invoiceOnlyClient,
+} from '../../lib/invoiceOnly';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
-import { Seg } from '../../components/documents/DocParts';
+import { Seg, Switch } from '../../components/documents/DocParts';
 import { classifyWriteFailure } from '../../lib/writeOutcome';
 import { duplicateInvoiceDraft } from '../../lib/duplicateInvoice';
 import { formatShortDateTime, todayISOInAppTZ, generateRef } from '../../lib/utils';
@@ -42,14 +45,19 @@ const DOC_TYPES = {
   CREDIT_NOTE:     { label: 'Credit note',      prefix: 'CN',  icon: ReceiptText,     gst: true,  stock: 'NONE', party: 'Credit to', save: 'return' },
   DELIVERY_CHALLAN:{ label: 'Delivery challan', prefix: 'DC',  icon: Truck,           gst: false, stock: 'OUT',  party: 'Ship to',   save: 'estimate' },
   PROFORMA:        { label: 'Proforma',         prefix: 'PI',  icon: FileSpreadsheet, gst: true,  stock: 'NONE', party: 'Bill to',   save: 'estimate' },
-  MANUAL_INVOICE:  { label: 'Manual bill',      prefix: 'MB',  icon: FilePen,         gst: true,  stock: 'NONE', party: 'Bill to',   save: 'manual', manual: true },
 };
+
+// "Invoice only" (approved Dec 2026): the switch on Sales invoice. It is the
+// old Manual bill type, merged: same save path (an estimates row, doc_type
+// MANUAL_INVOICE, status ACCEPTED), so no stock, payment, customer balance,
+// books or GST return changes. Not a chip of its own any more.
+const INVOICE_ONLY = { label: 'Invoice', prefix: 'MB', icon: FilePen, gst: true, stock: 'NONE', party: 'Bill to', save: 'manual', manual: true };
 
 // Where each save path's documents are listed: the page a successful save
 // already goes to, offered when a save could not be confirmed so the user can
 // look before saving again.
 const LIST_FOR_SAVE = {
-  invoice: ['/invoices', 'Invoices'], estimate: ['/estimates', 'Estimates'], manual: ['/estimates', 'Estimates'],
+  invoice: ['/invoices', 'Invoices'], estimate: ['/estimates', 'Estimates'], manual: ['/invoices', 'Invoices'],
   return: ['/sales', 'Sales'], payment: ['/clients', 'Clients'],
 };
 
@@ -59,7 +67,6 @@ const totalsNote = (docType, party) => {
   if (docType === 'CREDIT_NOTE' && party?.name) return `Credits ${party.name}'s account. The items go back into stock.`;
   if (docType === 'SALES_RETURN' && party?.name) return `Goes back into stock and is credited to ${party.name}'s account.`;
   if (docType === 'DELIVERY_CHALLAN') return 'A challan goes with the goods. No GST and no bill: make the invoice later.';
-  if (docType === 'MANUAL_INVOICE') return 'A manual bill is not a sale: no stock, GST return or ledger entry.';
   return undefined;
 };
 
@@ -80,9 +87,15 @@ const CreateDocument = () => {
   // in against a credit sale. No second copy of that write lives here.
   const { recordClientPayment } = usePeople(currentTenantId);
 
-  const initialType = DOC_TYPES[params.get('type')] ? params.get('type') : 'SALES_INVOICE';
+  // An old Manual bill link (?type=MANUAL_INVOICE, or MANUAL_BILL) opens
+  // Sales invoice with Invoice only on. Otherwise the switch always opens off.
+  const typeParam = params.get('type');
+  const legacyManual = isLegacyManualType(typeParam);
+  const initialType = DOC_TYPES[typeParam] ? typeParam : 'SALES_INVOICE';
   const [docType, setDocType] = useState(initialType);
-  const cfg = DOC_TYPES[docType];
+  const [invoiceOnly, setInvoiceOnly] = useState(legacyManual);
+  const onlyOn = docType === 'SALES_INVOICE' && invoiceOnly;
+  const cfg = onlyOn ? INVOICE_ONLY : DOC_TYPES[docType];
 
   const [party, setParty] = useState(null);
   const [date, setDate] = useState(todayISO());
@@ -128,12 +141,15 @@ const CreateDocument = () => {
   const tenantTaxMode = String(businessProfile?.tax_mode || 'EXCLUSIVE').toUpperCase();
   const [taxMode, setTaxMode] = useState(tenantTaxMode);
   useEffect(() => { setTaxMode(tenantTaxMode); }, [tenantTaxMode]);
-  const taxModeLocked = cfg.save === 'invoice';
+  // Invoice only shows the same GST as the sales invoice would: the shop's
+  // own mode, not changeable here (as drawn).
+  const taxModeLocked = cfg.save === 'invoice' || onlyOn;
+  const docTaxMode = onlyOn ? tenantTaxMode : taxMode;
 
   // Live GST totals — single source of truth, recomputed from the lines.
   // (lib/documentTotals: the same expressions, moved there unchanged.)
-  const gst = useMemo(() => documentGst(lines, cfg.gst, businessState, party?.state, taxMode),
-    [lines, cfg.gst, businessState, party, taxMode]);
+  const gst = useMemo(() => documentGst(lines, cfg.gst, businessState, party?.state, docTaxMode),
+    [lines, cfg.gst, businessState, party, docTaxMode]);
 
   // Final payable = line totals + extra charges − bill discount.
   const finalTotal = documentFinalTotal(gst, charges, billDiscount);
@@ -156,7 +172,9 @@ const CreateDocument = () => {
     discountPercent: Number(l.disc) || 0,
   }));
 
-  const canSave = !saving && party?.name && (
+  // Invoice only needs a real customer: blank or "Walk-in" is not one.
+  const partyMissing = onlyOn ? invoiceOnlyPartyMissing(party) : !party?.name;
+  const canSave = !saving && !partyMissing && (
     cfg.save === 'payment' ? Number(payAmount) > 0 : lines.length > 0
   );
 
@@ -234,11 +252,12 @@ const CreateDocument = () => {
       }
 
       if (cfg.save === 'manual') {
-        // Manual bill — non-posting. Stored in estimates (excluded from GST
-        // reports / sales / stock); printed on the invoice template.
-        const num = `MB-${Date.now().toString(36).toUpperCase()}`;
+        // Invoice only (was Manual bill) — non-posting. Stored in estimates
+        // (excluded from GST reports / sales / stock); printed on the invoice
+        // template. Never placeSale: nothing here touches stock or money.
+        const num = invoiceOnlyNumber();
         res = await createEstimate({
-          doc_type: 'MANUAL_INVOICE', estimate_number: num,
+          doc_type: INVOICE_ONLY_DOC_TYPE, estimate_number: num, estimate_date: date,
           client_id: party.id || null, client_name: party.name, client_gstin: party.gstin || null,
           place_of_supply: party.state || businessState || null, is_interstate: interstate,
           items: gst.items, taxable_amount: gst.taxable, tax_total: gst.totalTax,
@@ -247,8 +266,8 @@ const CreateDocument = () => {
           round_off: gst.roundOff, grand_total: finalTotal, notes: notes || null,
           status: 'ACCEPTED',
         });
-        if (res?.error) return fail(res.error.message);
-        addNotification('Manual bill saved', 'success');
+        if (res?.error) { console.error('[invoice only] save failed', res.error); return fail(res.error.message || res.error); }
+        addNotification(res?.queued ? `Invoice ${num} saved on this device. It syncs when online.` : `Invoice ${num} created`, 'success');
         // Show the printable invoice (no navigation — keep it on screen).
         setPrintBill({
           invoice_number: num, invoice_date: date, client_name: party.name,
@@ -345,7 +364,7 @@ const CreateDocument = () => {
   const goBack = () => navigate(-1);
   const partyMeta = cfg.noItems ? 'Payment' : cfg.label;
   // What is missing, said beside Save once Save was pressed (newdoc-08).
-  const missingParty = !party?.name;
+  const missingParty = partyMissing;
   const missingBody = cfg.save === 'payment' ? !(Number(payAmount) > 0) : lines.length === 0;
   const showMissing = tried && !saving && (missingParty || missingBody);
   const missingWords = cfg.save === 'payment'
@@ -362,6 +381,9 @@ const CreateDocument = () => {
           <ChevronLeft size={15} /> {backLabel}
         </button>
         <h3 className="font-tight text-[20px] font-semibold tracking-[-0.02em] text-ink">Create {cfg.label.toLowerCase()}</h3>
+        {onlyOn && (
+          <span className="rounded-pill bg-ink px-2.5 py-[3px] font-tight text-[11.5px] font-semibold text-white">Invoice only</span>
+        )}
         <span className="flex-1" />
         {showMissing && (
           <span role="status" className="inline-flex items-center gap-2 text-[12.5px] text-bad-text">
@@ -373,7 +395,7 @@ const CreateDocument = () => {
             press: it then says what is missing instead of doing nothing. */}
         <Button aria-disabled={!canSave} disabled={saving} onClick={handleSave}
           className={!canSave && !saving ? 'opacity-40' : undefined}>
-          {saving ? 'Saving…' : `Save ${cfg.label.toLowerCase()}`}
+          {saving ? 'Saving…' : onlyOn ? 'Create invoice' : `Save ${cfg.label.toLowerCase()}`}
         </Button>
       </div>
 
@@ -395,14 +417,14 @@ const CreateDocument = () => {
       )}
 
       {/* Doc-type switch */}
-      <div role="group" aria-label="Document type" className="m-rise mb-4 flex flex-wrap gap-1.5" style={{ '--i': 1 }}>
+      <div role="group" aria-label="Document type" className={`m-rise ${docType === 'SALES_INVOICE' ? 'mb-3' : 'mb-4'} flex flex-wrap gap-1.5`} style={{ '--i': 1 }}>
         {Object.entries(DOC_TYPES).map(([k, d]) => (
           <button key={k} type="button" aria-pressed={docType === k} onClick={() => {
               setDocType(k); setTried(false);
-              // A party typed for a manual bill is not one of the shop's
+              // A party typed for an invoice only is not one of the shop's
               // clients: on any other document it would save as walk-in (a
               // sales invoice with no invoice). Pick a client again.
-              if (!d.manual && party?.manual) setParty(null);
+              if (party?.manual && !(k === 'SALES_INVOICE' && invoiceOnly)) setParty(null);
             }}
             className={`m-press whitespace-nowrap rounded-pill px-3.5 py-[7px] font-tight text-[13px] font-semibold ${
               docType === k ? 'bg-ink text-white' : 'text-ink-2 shadow-[inset_0_0_0_1px_var(--color-line)] hover:bg-tile'
@@ -410,10 +432,29 @@ const CreateDocument = () => {
         ))}
       </div>
 
+      {/* Invoice only switch (approved drawing, board 1 and 2): Sales invoice only. */}
+      {docType === 'SALES_INVOICE' && (
+        <div className={`m-rise mb-4 flex max-w-[760px] items-center gap-3.5 rounded-[14px] px-4 py-3 ${
+          onlyOn ? 'border-[1.5px] border-ink bg-surface' : 'border border-line bg-tile'}`} style={{ '--i': 1 }}>
+          <Switch id="invoice-only" checked={onlyOn} label="Invoice only" onChange={(v) => {
+            setInvoiceOnly(v); setTried(false);
+            // Back to a real sale: a typed customer is not a client. Items stay.
+            if (!v && party?.manual) setParty(null);
+          }} />
+          <label htmlFor="invoice-only" className="min-w-0 cursor-pointer">
+            <b className="block font-tight text-[14px] font-semibold text-ink">Invoice only</b>
+            <span className={`text-[12.5px] ${onlyOn ? 'font-medium text-ink-2' : 'text-body'}`}>
+              {onlyOn ? 'Stock and payments will not change.' : 'Make and print the invoice without changing stock or payments.'}
+            </span>
+          </label>
+        </div>
+      )}
+
       <div className="flex flex-col gap-4">
         {/* Party + meta */}
         <div className="m-rise grid gap-4 md:grid-cols-2" style={{ '--i': 2 }}>
-          <PartyPicker label={cfg.party} party={party} clients={clients} onChange={setParty} manual={cfg.manual} invalid={showMissing && missingParty} />
+          <PartyPicker label={cfg.party} party={party} clients={clients} onChange={setParty} manual={cfg.manual} invalid={showMissing && missingParty}
+            hint={onlyOn ? 'Needed for an invoice' : undefined} />
 
           <div className="grid grid-cols-2 content-start gap-x-4 gap-y-3 rounded-[14px] border border-line bg-surface px-5 py-[18px]">
             <Field label={`${partyMeta} no.`} muted
@@ -466,28 +507,37 @@ const CreateDocument = () => {
             markPaid={markPaid} setMarkPaid={setMarkPaid} payMethod={payMethod} setPayMethod={setPayMethod}
             charges={charges} setCharges={setCharges} billDiscount={billDiscount} setBillDiscount={setBillDiscount}
             received={received} setReceived={setReceived}
-            taxMode={taxMode} setTaxMode={setTaxMode} taxModeLocked={taxModeLocked}
-            taxModeHint={taxModeLocked
-              ? 'Set by your GST settings; a sales invoice is taxed when it is saved.'
-              : undefined}
-            note={totalsNote(docType, party)} />
+            taxMode={docTaxMode} setTaxMode={setTaxMode} taxModeLocked={taxModeLocked}
+            taxModeHint={onlyOn
+              ? 'Set by your GST settings.'
+              : taxModeLocked
+                ? 'Set by your GST settings; a sales invoice is taxed when it is saved.'
+                : undefined}
+            note={onlyOn ? undefined : totalsNote(docType, party)}
+            footer={onlyOn ? (
+              <div role="note" className="mt-3 rounded-xl border border-dashed border-faint px-3.5 py-3 text-[12.5px] text-body">
+                <b className="block font-tight text-[13px] font-semibold text-ink">No payment is kept on this invoice</b>
+                Nothing goes to the cash book or to {party?.name && !partyMissing ? `${party.name}'s` : "the customer's"} balance. Stock stays as it is.
+              </div>
+            ) : null} />
         </div>
         )}
       </div>
 
-      {/* Manual bill: the saved bill on the shop's invoice layout (approved
-          newdoc-07). The template is its own full-screen viewer. */}
+      {/* Invoice only, created (approved drawing, board 3): the saved bill on
+          the shop's invoice layout, Print first, Share on WhatsApp beside it.
+          The template is its own full-screen viewer. */}
       {printBill && (
         <InvoiceTemplate
           invoice={printBill}
           businessProfile={businessProfile}
-          client={{ name: printBill.client_name, gst_no: printBill.client_gstin, state: printBill.place_of_supply }}
-          title={`Manual bill ${printBill.invoice_number}`}
-          subtitle="Saved. Shown on your invoice layout."
+          client={invoiceOnlyClient(printBill)}
+          title="Invoice created"
+          subtitle={`Invoice only · ${printBill.invoice_number} · ${printBill.client_name} · Stock not changed · No payment recorded`}
           printLabel="Print"
           onPrint={() => window.print()}
-          onShare={() => shareToWhatsApp(printBill, { name: printBill.client_name, gst_no: printBill.client_gstin, state: printBill.place_of_supply }, businessProfile)}
-          onClose={() => { setPrintBill(null); navigate('/estimates'); }}
+          onShare={() => shareToWhatsApp(printBill, invoiceOnlyClient(printBill), businessProfile)}
+          onClose={() => { setPrintBill(null); navigate('/invoices'); }}
         />
       )}
 

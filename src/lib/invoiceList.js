@@ -12,22 +12,24 @@ import { parseLocalDate } from './utils';
 export const isPaidStatus = (s) => s === 'PAID';
 
 /** This bill's balance: total less what was paid on it, never below zero. */
-export const invoiceOutstanding = (inv) =>
-  Math.max(0, (Number(inv?.grand_total) || 0) - (Number(inv?.paid_amount) || 0));
+export const invoiceOutstanding = (inv) => (inv?.invoice_only ? 0
+  : Math.max(0, (Number(inv?.grand_total) || 0) - (Number(inv?.paid_amount) || 0)));
 
 /**
  * PAID / PARTIAL / OVERDUE / UNPAID, exactly as the page decided it before:
  * paid wins, then part paid, then a due date that has passed, else pending.
+ * An "Invoice only" row (lib/invoiceOnly) keeps no payment: INVOICE_ONLY.
  */
 export function resolveInvoiceStatus(inv, now = new Date()) {
+  if (inv?.invoice_only) return 'INVOICE_ONLY';
   if (isPaidStatus(inv?.payment_status)) return 'PAID';
   if (inv?.payment_status === 'PARTIAL') return 'PARTIAL';
   if (inv?.due_date && parseLocalDate(inv.due_date) < now) return 'OVERDUE';
   return 'UNPAID';
 }
 
-export const STATUS_LABEL = { PAID: 'Paid', PARTIAL: 'Part paid', UNPAID: 'Pending', OVERDUE: 'Overdue' };
-export const STATUS_TONE = { PAID: 'good', PARTIAL: 'warn', UNPAID: 'neutral', OVERDUE: 'bad' };
+export const STATUS_LABEL = { PAID: 'Paid', PARTIAL: 'Part paid', UNPAID: 'Pending', OVERDUE: 'Overdue', INVOICE_ONLY: 'No payment kept' };
+export const STATUS_TONE = { PAID: 'good', PARTIAL: 'warn', UNPAID: 'neutral', OVERDUE: 'bad', INVOICE_ONLY: 'neutral' };
 
 export const DELIVERY_LABEL = { DELIVERED: 'Delivered', IN_TRANSIT: 'In transit' };
 export const deliveryPill = (inv) => {
@@ -57,12 +59,18 @@ export function inInvoiceDateRange(inv, dateFilter, customRange = {}, today) {
   return true;
 }
 
-/** The four figures at the top, plus the counts the filter pills show. */
+/**
+ * The figures at the top, plus the counts the filter pills show. "Invoice
+ * only" rows are left out of every money figure (they keep no payment) and
+ * counted on their own: onlyAmt / onlyCt. `allCt` is every row in the window.
+ */
 export function summarizeInvoices(invoices = [], inRange = () => true, now = new Date()) {
   let revenue = 0, paidAmt = 0, paidCt = 0, unpaidCt = 0, unpaidAmt = 0, overdue = 0, overdueCt = 0;
+  let onlyAmt = 0, onlyCt = 0;
   for (const inv of invoices) {
     if (!inRange(inv)) continue;
     const gt = Number(inv.grand_total) || 0;
+    if (inv.invoice_only) { onlyAmt += gt; onlyCt++; continue; }
     revenue += gt;
     const st = resolveInvoiceStatus(inv, now);
     if (st === 'PAID') { paidAmt += gt; paidCt++; continue; }
@@ -70,7 +78,8 @@ export function summarizeInvoices(invoices = [], inRange = () => true, now = new
     unpaidAmt += invoiceOutstanding(inv);
     if (st === 'OVERDUE') { overdue += invoiceOutstanding(inv); overdueCt++; }
   }
-  return { revenue, paidAmt, paidCt, unpaidCt, unpaidAmt, overdue, overdueCt, count: paidCt + unpaidCt };
+  const count = paidCt + unpaidCt;
+  return { revenue, paidAmt, paidCt, unpaidCt, unpaidAmt, overdue, overdueCt, count, onlyAmt, onlyCt, allCt: count + onlyCt };
 }
 
 /**
