@@ -22,8 +22,8 @@ import { cn } from '../../lib/utils';
 const priceText = (p = '') => String(p).replace('/yr', ' a year');
 
 const OFFERS = [
-  ['GROWTH', 'Purchases, suppliers, payroll and reports, up to 3 users'],
-  ['PRO', 'Multi-location stock, price lists, up to 5 users'],
+  ['GROWTH', 'Purchases, suppliers and reports, up to 3 users'],
+  ['PRO', 'Payroll, multi-location stock, price lists, up to 5 users'],
   ['ENTERPRISE', 'Everything in Pro, API access, unlimited users'],
 ];
 
