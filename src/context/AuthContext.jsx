@@ -33,10 +33,17 @@ async function prepareShopForSignIn(profile) {
   }
   const ownerKey = outbox.ownerKeyFor(profile);
   try {
-    const { localFirstEnabled, isElectron } = await import('../lib/offline/mode.js');
+    const { localFirstEnabled, localFirstFor, isElectron } = await import('../lib/offline/mode.js');
     // Only where a local cache + outbox are in use. Elsewhere just record the
     // owner, so a web op queued after a failed send is tagged too.
-    if (!(isElectron() || localFirstEnabled())) {
+    //
+    // localFirstFor(the profile's shop) as well as localFirstEnabled(): sign-in
+    // runs before TenantProvider has resolved the shop, so on the web
+    // localFirstEnabled() still answered for "no shop" (false) here. A web shop
+    // in the rollout then took this early return and skipped the syncNow
+    // below, so bills waiting from before a reload were never sent at
+    // sign-in. Desktop: isElectron() is true, same branch as before.
+    if (!(isElectron() || localFirstEnabled() || localFirstFor(profile?.tenant_id))) {
       outbox.setActiveOwner(ownerKey);
       return null;
     }

@@ -115,10 +115,26 @@ export function decideLocalFirst({ tenantId, electron, override, allow } = {}) {
 }
 
 /**
+ * The answer for a given tenant, without touching module state: what
+ * configureLocalFirst(tenantId) would set. For sign-in, which runs in
+ * AuthProvider BEFORE TenantProvider has resolved (and configured) the shop,
+ * so localFirstEnabled() there still holds the "no tenant" answer.
+ */
+export function localFirstFor(tenantId) {
+  return decideLocalFirst({
+    tenantId: tenantId || null,
+    electron: isElectron(),
+    override: readOverride(),
+    allow: allowlist(),
+  });
+}
+
+/**
  * Called when the tenant resolves (and again when it changes).
  * Returns the resolved boolean so the caller can log what it got.
  */
 export function configureLocalFirst(tenantId) {
+  const before = localFirstEnabled();
   _tenantId = tenantId || null;
   _enabled = decideLocalFirst({
     tenantId: _tenantId,
@@ -126,7 +142,51 @@ export function configureLocalFirst(tenantId) {
     override: readOverride(),
     allow: allowlist(),
   });
+  if (_enabled !== before) notifyChange();
   return _enabled;
+}
+
+/*
+ * Who wants to know when the answer flips (OfflineProvider starts and stops
+ * the sync engine on it). Told on a microtask, never synchronously: the flip
+ * happens inside TenantProvider's render, and a listener that set React state
+ * right there would be updating one component while rendering another.
+ */
+const _listeners = new Set();
+function notifyChange() {
+  if (!_listeners.size) return;
+  const run = () => {
+    for (const fn of [..._listeners]) {
+      try { fn(); } catch (err) { console.error('[offline/mode] a local-first listener failed:', err); }
+    }
+  };
+  if (typeof queueMicrotask === 'function') queueMicrotask(run);
+  else Promise.resolve().then(run);
+}
+
+/** Subscribe to changes of localFirstEnabled(). Returns the unsubscribe. */
+export function onLocalFirstChange(fn) {
+  _listeners.add(fn);
+  return () => { _listeners.delete(fn); };
+}
+
+/**
+ * configureLocalFirst, but only when the tenant differs from the one already
+ * configured (or nothing is configured yet). Safe to call during render.
+ *
+ * WHY DURING RENDER. It used to run only from TenantProvider's effect. React
+ * runs a child's effects BEFORE its parent's, so on the commit where the
+ * tenant first resolved, every screen and OfflineProvider below asked
+ * localFirstEnabled() while it still held the answer for "no tenant": false on
+ * the web. A web shop in the rollout then read straight from the server and
+ * never started the sync engine. Asked in the provider's render, the answer is
+ * right before any child renders. Desktop is unaffected: Electron's answer is
+ * true before and after.
+ */
+export function ensureLocalFirstFor(tenantId) {
+  const id = tenantId || null;
+  if (_enabled !== null && _tenantId === id) return _enabled;
+  return configureLocalFirst(id);
 }
 
 /**
@@ -144,8 +204,10 @@ export function localFirstEnabled() {
 
 /** For tests and for the Troubleshoot menu. */
 export function resetLocalFirst() {
+  const before = localFirstEnabled();
   _enabled = null;
   _tenantId = null;
+  if (localFirstEnabled() !== before) notifyChange();
 }
 
 export function localFirstState() {

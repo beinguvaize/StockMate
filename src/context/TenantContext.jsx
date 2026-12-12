@@ -6,7 +6,7 @@ import { normalizeType, resolveModules, isModuleEnabled, term } from '../lib/ver
 import { cacheClear as libCacheClear } from '../lib/cache';
 import { setAppTZ } from '../lib/utils';
 import { goHref } from '../lib/nav';
-import { configureLocalFirst } from '../lib/offline/mode';
+import { ensureLocalFirstFor } from '../lib/offline/mode';
 import { loadShopTextStyle, caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 import { syncReadScope } from '../lib/readStore';
 import { readShell, saveShell, dropShell } from '../lib/shellCache';
@@ -63,10 +63,15 @@ export const TenantProvider = ({ children }) => {
   // cached boolean rather than recomputing per call, because they sit in
   // render paths and on every write -- so something has to tell them, and the
   // moment the tenant is known is that something.
+  //
+  // Set during render (idempotent, recomputed only when the tenant changes),
+  // like syncReadScope above: an effect here ran AFTER the children's effects
+  // on the commit the tenant resolved, so the sync engine and the sales list
+  // below still saw the "no tenant" answer (mode.js ensureLocalFirstFor).
+  const localFirstOn = ensureLocalFirstFor(currentTenantId);
   useEffect(() => {
-    const on = configureLocalFirst(currentTenantId);
-    if (on) console.info('[offline] local-first billing is ON for this tenant');
-  }, [currentTenantId]);
+    if (localFirstOn) console.info('[offline] local-first billing is ON for this tenant');
+  }, [currentTenantId, localFirstOn]);
 
   // The shop's Text style (Proper Case by default) for name-like fields.
   // loadShopTextStyle logs its own read failure and never throws a refusal.

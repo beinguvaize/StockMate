@@ -27,7 +27,7 @@ vi.mock('../lib/offline/outbox.js', () => ({
 }));
 vi.mock('../lib/offline/db.js', () => ({ persistStorage: async () => true }));
 vi.mock('../lib/offline/hookAdapter.js', () => ({ isElectron: () => true }));
-vi.mock('../lib/offline/mode.js', () => ({ localFirstEnabled: () => true }));
+vi.mock('../lib/offline/mode.js', () => ({ localFirstEnabled: () => true, onLocalFirstChange: () => () => {} }));
 
 globalThis.React = React;
 
