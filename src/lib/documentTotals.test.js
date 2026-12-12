@@ -129,7 +129,7 @@ describe('saved document lines keep the picked product', () => {
 
   it('the figures are unchanged by carrying the name', () => {
     const withName = documentGst(picked, true, 'Kerala', 'Kerala', 'EXCLUSIVE');
-    const without = documentGst(picked.map(({ name, productId, ...l }) => l), true, 'Kerala', 'Kerala', 'EXCLUSIVE');
+    const without = documentGst(picked.map(({ name: _name, productId: _productId, ...l }) => l), true, 'Kerala', 'Kerala', 'EXCLUSIVE');
     expect({ ...withName, items: undefined }).toEqual({ ...without, items: undefined });
   });
 

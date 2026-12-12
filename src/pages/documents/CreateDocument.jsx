@@ -5,7 +5,7 @@ import {
   RotateCcw, ReceiptText, Truck, FileSpreadsheet, FilePen, Copy,
 } from 'lucide-react';
 import {
-  INVOICE_ONLY_DOC_TYPE, isLegacyManualType, invoiceOnlyNumber, invoiceOnlyPartyMissing, invoiceOnlyClient,
+  isLegacyManualType, invoiceOnlyPartyMissing, invoiceOnlyClient, invoiceOnlyDoc,
 } from '../../lib/invoiceOnly';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
@@ -82,7 +82,7 @@ const CreateDocument = () => {
   const { addNotification } = useNotifications();
   const { clients = [], sales = [], invoices = [], placeSale, addWaitingInvoice, processSalesReturn, settleSale } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
   const { products = [] } = useInventory(currentTenantId);
-  const { create: createEstimate } = useEstimates(currentTenantId);
+  const { create: createEstimate, createInvoiceOnly } = useEstimates(currentTenantId);
   // Collect Payment's own call (settle_client_payment), reused for a payment
   // in against a credit sale. No second copy of that write lives here.
   const { recordClientPayment } = usePeople(currentTenantId);
@@ -111,6 +111,10 @@ const CreateDocument = () => {
   // A second press before `saving` re-renders the button would place a second
   // bill (each press makes a new id). The ref answers at once.
   const inFlight = useRef(false);
+  // Invoice only: one id per document, sent again on a retry, so a save that
+  // did land (connection dropped after) is answered with its number instead
+  // of making a second invoice with a second number.
+  const onlyDocId = useRef(null);
   const [printBill, setPrintBill] = useState(null); // manual bill → invoice template preview
   // A failed save, said in a toast (approved newdoc-09, 10): the server's
   // reason, or "may have saved" with a way to the list.
@@ -255,19 +259,23 @@ const CreateDocument = () => {
         // Invoice only (was Manual bill) — non-posting. Stored in estimates
         // (excluded from GST reports / sales / stock); printed on the invoice
         // template. Never placeSale: nothing here touches stock or money.
-        const num = invoiceOnlyNumber();
-        res = await createEstimate({
-          doc_type: INVOICE_ONLY_DOC_TYPE, estimate_number: num, estimate_date: date,
-          client_id: party.id || null, client_name: party.name, client_gstin: party.gstin || null,
-          place_of_supply: party.state || businessState || null, is_interstate: interstate,
-          items: gst.items, taxable_amount: gst.taxable, tax_total: gst.totalTax,
-          cgst_amount: gst.cgst, sgst_amount: gst.sgst, igst_amount: gst.igst,
-          discount_total: (gst.totalDiscount || 0) + (Number(billDiscount) || 0),
-          round_off: gst.roundOff, grand_total: finalTotal, notes: notes || null,
-          status: 'ACCEPTED',
-        });
-        if (res?.error) { console.error('[invoice only] save failed', res.error); return fail(res.error.message || res.error); }
-        addNotification(res?.queued ? `Invoice ${num} saved on this device. It syncs when online.` : `Invoice ${num} created`, 'success');
+        // The server saves it and gives the shop's next MB- number; it needs
+        // the server (no number, no invoice), so offline it is not saved.
+        if (!onlyDocId.current) onlyDocId.current = genId('EST');
+        res = await createInvoiceOnly(onlyDocId.current, invoiceOnlyDoc({
+          party, date, businessState, interstate, gst, billDiscount, finalTotal, notes,
+        }));
+        if (res?.error) { console.error('[invoice only] create_invoice_only failed', res.error); return fail(res.error); }
+        onlyDocId.current = null;
+        const num = res.number;
+        if (!res.created) {
+          // A resend of an invoice that was already saved: show the list, where
+          // the saved one is, not this screen's copy.
+          addNotification(`This invoice was already saved as ${num}.`, 'success');
+          setSaving(false);
+          return navigate('/invoices');
+        }
+        addNotification(`Invoice ${num} created`, 'success');
         // Show the printable invoice (no navigation — keep it on screen).
         setPrintBill({
           invoice_number: num, invoice_date: date, client_name: party.name,

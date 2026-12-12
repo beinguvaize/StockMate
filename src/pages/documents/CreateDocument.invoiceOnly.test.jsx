@@ -6,8 +6,9 @@ import { installMiniDom } from '../../test/miniDom.js';
  * "Invoice only" on the New invoice screen (approved drawing, Dec 2026).
  *
  * Mounted with every data hook stubbed. The save hooks are spies: switch on
- * must save through the old Manual bill path (createEstimate, doc_type
- * MANUAL_INVOICE) and never call placeSale; switch off is today's sale.
+ * must save through createInvoiceOnly (the server's create_invoice_only,
+ * which numbers it MB-0001...) and never call placeSale; switch off is
+ * today's sale.
  * miniDom fires no events, so a click calls the element's React onClick.
  */
 
@@ -24,7 +25,7 @@ vi.mock('../../hooks/useSales', () => ({
   }),
 }));
 vi.mock('../../hooks/useInventory', () => ({ useInventory: () => ({ products: [] }) }));
-vi.mock('../../hooks/useEstimates', () => ({ useEstimates: () => ({ create: state.createEstimate }) }));
+vi.mock('../../hooks/useEstimates', () => ({ useEstimates: () => ({ create: state.createEstimate, createInvoiceOnly: state.createInvoiceOnly }) }));
 vi.mock('../../hooks/usePeople', () => ({ usePeople: () => ({ recordClientPayment: vi.fn() }) }));
 vi.mock('../../lib/offline/hookAdapter', () => ({ isElectron: () => false }));
 vi.mock('../../lib/offline/mode', () => ({ localFirstEnabled: () => false }));
@@ -69,6 +70,7 @@ beforeEach(async () => {
   state.share = vi.fn();
   state.placeSale = vi.fn(async () => ({ id: 'S1' }));
   state.createEstimate = vi.fn(async () => ({ error: null, id: 'EST-1' }));
+  state.createInvoiceOnly = vi.fn(async (id) => ({ error: null, id, number: 'MB-0042', created: true }));
 });
 afterEach(async () => {
   await act(async () => root?.unmount());
@@ -103,15 +105,22 @@ describe('Invoice only switch', () => {
 
     await click(saveButton());
     expect(state.placeSale).not.toHaveBeenCalled();
-    expect(state.createEstimate).toHaveBeenCalledTimes(1);
-    const row = state.createEstimate.mock.calls[0][0];
-    expect(row.doc_type).toBe('MANUAL_INVOICE');
-    expect(row.status).toBe('ACCEPTED');
-    expect(row.estimate_number).toMatch(/^MB-[0-9A-Z]+$/);
+    expect(state.createEstimate).not.toHaveBeenCalled();
+    expect(state.createInvoiceOnly).toHaveBeenCalledTimes(1);
+    const [id, row] = state.createInvoiceOnly.mock.calls[0];
+    expect(id).toMatch(/^EST/);
+    // Number, type and status are the server's.
+    expect(row).not.toHaveProperty('estimate_number');
+    expect(row).not.toHaveProperty('doc_type');
     expect(row.client_id).toBe('c1');
     expect(row.client_name).toBe('Client A');
     expect(row.estimate_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(row.grand_total).toBe(210);
+    // The picked product's name is saved with the line (owner report, Dec 2026).
+    expect(row.items.map((i) => i.name)).toEqual(['Rice']);
+    expect(row.items[0].productId).toBe('p1');
+    // The created invoice shows the server's number.
+    expect(text()).toContain('MB-0042');
     // No payment field travels with it.
     expect(row).not.toHaveProperty('paidAmount');
     expect(row).not.toHaveProperty('paid_amount');
@@ -125,6 +134,7 @@ describe('Invoice only switch', () => {
     await mount('/documents/new?type=SALES_INVOICE&duplicate=inv1');
     await click(saveButton());
     expect(state.createEstimate).not.toHaveBeenCalled();
+    expect(state.createInvoiceOnly).not.toHaveBeenCalled();
     expect(state.placeSale).toHaveBeenCalledTimes(1);
   });
 
@@ -133,19 +143,39 @@ describe('Invoice only switch', () => {
     await mount('/documents/new?type=SALES_INVOICE');
     await click(sw());
     await click(saveButton());
-    expect(state.createEstimate).not.toHaveBeenCalled();
+    expect(state.createInvoiceOnly).not.toHaveBeenCalled();
     expect(state.placeSale).not.toHaveBeenCalled();
     expect(text()).toContain('Add a party and at least one item to save');
   });
 
   it('a save the server refuses shows the real reason', async () => {
-    state.createEstimate = vi.fn(async () => ({ error: { message: 'permission denied for table estimates' } }));
+    state.createInvoiceOnly = vi.fn(async (id) => ({ error: new Error('permission denied for function create_invoice_only'), id }));
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
     await mount('/documents/new?type=MANUAL_INVOICE&duplicate=inv1');
     await click(saveButton());
-    expect(text()).toContain('permission denied for table estimates');
+    expect(text()).toContain('permission denied for function create_invoice_only');
     expect(text()).not.toContain('Invoice created');
     expect(err).toHaveBeenCalled();
+    err.mockRestore();
+  });
+});
+
+describe('Invoice only running number: retry and offline', () => {
+  it('a retry after an unconfirmed save resends the SAME id; the server answers with the number it gave', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    state.createInvoiceOnly = vi.fn()
+      .mockImplementationOnce(async (id) => ({ error: new TypeError('Failed to fetch'), id }))
+      .mockImplementationOnce(async (id) => ({ error: null, id, number: 'MB-0007', created: false }));
+    await mount('/documents/new?type=MANUAL_INVOICE&duplicate=inv1');
+    await click(saveButton());
+    // Offline / dropped: not claimed lost, not given a number.
+    expect(text()).toContain("Couldn't confirm this invoice");
+    expect(text()).not.toContain('Invoice created');
+    await click(saveButton());
+    const [a, b] = state.createInvoiceOnly.mock.calls;
+    expect(b[0]).toBe(a[0]);
+    expect(state.notify).toHaveBeenCalledWith('This invoice was already saved as MB-0007.', 'success');
+    expect(text()).not.toContain('Invoice created');
     err.mockRestore();
   });
 });
