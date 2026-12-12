@@ -404,7 +404,7 @@ describe('plan change (20270181): create-order', () => {
     const body = await r.json();
     expect(body.amount).toBe(50100);
     expect(body.quote).toEqual({
-      kind: 'upgrade', plan: 'PRO', from_plan: 'GROWTH', list_price_paise: 299900, new_part_paise: 150300,
+      kind: 'upgrade', plan: 'PRO', from_plan: 'GROWTH', from_paid_until: null, list_price_paise: 299900, new_part_paise: 150300,
       credit_paise: 100200, amount_paise: 50100, days_left: 183, valid_until: '2027-12-12T06:30:00Z', minimum_applied: false,
     });
     expect(d.calls.rpc.find(([fn]) => fn === 'billing_record_order')[1].p_amount_paise).toBe(50100);
@@ -494,12 +494,16 @@ describe('plan change (20270181): refund webhook', () => {
     expect(d2.calls.rpc).toHaveLength(0);
   });
 
-  it('refund.created / refund.failed are acknowledged and change nothing', async () => {
+  it('refund.created is acknowledged and changes nothing', async () => {
     const d = deps();
-    for (const event of ['refund.created', 'refund.failed']) {
-      expect((await send({ ...refundEvent(50100), event }, d)).status).toBe(200);
-    }
+    expect((await send({ ...refundEvent(50100), event: 'refund.created' }, d)).status).toBe(200);
     expect(d.calls.rpc).toHaveLength(0);
+  });
+
+  it('refund.failed goes to billing_refund_failed (20270182); not ours = ignored, 200', async () => {
+    const d = deps({ rpc: { billing_refund_failed: () => ({ data: { ok: true, ignored: true }, error: null }) } });
+    expect((await send({ ...refundEvent(50100), event: 'refund.failed' }, d)).status).toBe(200);
+    expect(d.calls.rpc).toEqual([['billing_refund_failed', { p_payment_id: 'pay_R', p_refund_id: 'rfnd_1', p_error: 'processed', p_mode: 'test' }]]);
   });
 
   it('live mode passes mode live (a test refund never reverts a live order)', async () => {

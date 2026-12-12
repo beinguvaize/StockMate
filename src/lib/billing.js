@@ -201,3 +201,61 @@ export function quoteLines(q, labelOf = (p) => p) {
   rows.push({ label: 'Valid until', value: shortDate(q.valid_until) || '—' });
   return { rows, note, payPaise: Number(q.amount_paise) };
 }
+
+// ── Paid but not applied (migration 20270182) ───────────────────────────────
+// A payment that bought nothing (another tab paid first, the plan changed) is
+// refunded in full by the server. These only decide what to SAY about it.
+
+const timeOf = (v) => {
+  if (v == null || v === '') return null;
+  const t = new Date(v).getTime();
+  return Number.isFinite(t) ? t : String(v);
+};
+
+/**
+ * Did the price or what it buys change between the quote the customer saw
+ * and the one create-order just priced the order on? If so, do not open
+ * Razorpay: show the new price first.
+ */
+export function quoteChanged(shown, fresh) {
+  if (!shown || !fresh) return false;
+  return Number(shown.amount_paise) !== Number(fresh.amount_paise)
+    || String(shown.kind ?? '') !== String(fresh.kind ?? '')
+    || planKey(shown.plan) !== planKey(fresh.plan)
+    || (shown.from_plan !== undefined && fresh.from_plan !== undefined
+        && planKey(shown.from_plan) !== planKey(fresh.from_plan))
+    // valid_until is NOT compared: for a new year it is "one year from now"
+    // and moves by the second. The state it was priced on is what matters.
+    || (shown.from_paid_until !== undefined && fresh.from_paid_until !== undefined
+        && timeOf(shown.from_paid_until) !== timeOf(fresh.from_paid_until));
+}
+
+export const QUOTE_CHANGED_TEXT =
+  'Your plan changed since this price was shown. Check the new price and pay again if you still want it.';
+
+/**
+ * After a payment that was not applied: the server's plain message, then the
+ * plan the shop is on now.
+ */
+export function notAppliedText(r, labelOf = (p) => p) {
+  const base = r?.message || 'This payment was not needed. It is being refunded in full to the same payment method.';
+  if (!r?.plan) return base;
+  const until = shortDate(r.planPaidUntil);
+  return `${base} You are on ${labelOf(planKey(r.plan))}${until ? `, paid until ${until}` : ''}.`;
+}
+
+/**
+ * The line on Plan & billing for refunds still on their way, or null.
+ * rows: the shop's own billing_refunds rows (amount_paise, status).
+ */
+export function refundNoteText(rows) {
+  const open = (rows || []).filter((r) => r && r.status !== 'processed');
+  if (!open.length) return null;
+  const total = open.reduce((a, r) => a + Number(r.amount_paise || 0), 0);
+  const one = open.length === 1;
+  const what = one ? `A payment of ${wholeRupees(total)} was` : `${open.length} payments (${wholeRupees(total)} in all) were`;
+  if (open.some((r) => r.status === 'manual')) {
+    return `${what} not needed. We are refunding ${one ? 'it' : 'them'} by hand to the same payment method; contact us if you have a question.`;
+  }
+  return `${what} not needed because your plan had already changed. ${one ? 'It is' : 'They are'} being refunded in full to the same payment method.`;
+}

@@ -174,8 +174,9 @@ BEGIN
 
   SELECT amount_paise INTO n FROM public.billing_orders WHERE razorpay_order_id = 'order_up2_' || k;
   g := public.grant_paid_plan('order_up2_' || k, 'pay_up2_' || k, n, 'verify', NULL, '{}', 'test', allowed);
-  IF g->>'reason' <> 'order_stale' THEN RAISE EXCEPTION 'FAIL g4 stale: %', g; END IF;
-  ok := ok || 'g4 second tab''s upgrade (priced on old state) not granted: order_stale'::text;
+  -- 20270182: the first grant marks this order superseded (was order_stale).
+  IF g->>'reason' NOT IN ('order_stale', 'order_superseded') THEN RAISE EXCEPTION 'FAIL g4 stale: %', g; END IF;
+  ok := ok || 'g4 second tab''s upgrade (priced on old state) not granted: superseded'::text;
 
   -- ── r: refund of the upgrade ───────────────────────────────────────────
   SELECT amount_paise INTO n FROM public.billing_orders WHERE razorpay_order_id = 'order_up1_' || k;
