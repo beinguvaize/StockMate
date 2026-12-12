@@ -1,0 +1,63 @@
+name: rust-till-windows
+
+# Builds and exercises the native till (desktop-rs/till) on Windows.
+# Only runs for the till branch; nothing is released from here.
+on:
+  push:
+    branches: ['feat/rust-till-ui']
+    paths:
+      - 'desktop-rs/**'
+      - '.github/workflows/rust-till-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  till:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: desktop-rs
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-rs -> target
+
+      - name: Build release
+        run: cargo build --release --locked -p bookledger-till
+
+      - name: Unit tests
+        run: cargo test --release --locked -p bookledger-till
+
+      - name: Self-test (synthetic keys through the real window, software renderer)
+        run: |
+          .\target\release\bookledger-till.exe --selftest
+          if ($LASTEXITCODE -ne 0) { throw "selftest failed" }
+
+      - name: Screenshots
+        run: |
+          .\target\release\bookledger-till.exe --shots "$env:GITHUB_WORKSPACE\till-shots"
+          if ($LASTEXITCODE -ne 0) { throw "shots failed" }
+          Get-ChildItem "$env:GITHUB_WORKSPACE\till-shots" | Select-Object Name, Length | Format-Table -AutoSize
+
+      - name: Exe size and memory
+        run: |
+          $exe = Get-Item .\target\release\bookledger-till.exe
+          "exe_bytes=$($exe.Length)  exe_mib=$([math]::Round($exe.Length / 1MB, 2))"
+          # working set is printed by the program itself (GetProcessMemoryInfo) at the end of --selftest
+          .\target\release\bookledger-till.exe --selftest | Select-String "selftest:"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: till-shots
+          path: till-shots/*.png
+          if-no-files-found: error

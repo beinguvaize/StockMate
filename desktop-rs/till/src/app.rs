@@ -501,7 +501,10 @@ impl Till {
     }
 
     pub fn drop_open(&self) -> bool {
-        self.search_focused() && !self.search.trim().is_empty()
+        let (_, q) = split_qty_prefix(&self.search);
+        let q = q.trim();
+        // No list while a barcode is being scanned (a run of 8+ digits).
+        self.search_focused() && !q.is_empty() && !(q.len() >= 8 && q.chars().all(|c| c.is_ascii_digit()))
     }
 
     fn set_search(&mut self, s: &str) {

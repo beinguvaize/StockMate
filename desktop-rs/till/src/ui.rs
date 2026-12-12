@@ -1,0 +1,513 @@
+//! Bridge between the controller (`app::Till`) and the Slint window: decodes keys,
+//! copies state into the `S` global after every event, keeps focus where it belongs,
+//! and runs the 4-second toast timer.
+
+use crate::app::{Dialog, Key, Mods, Screen, SyncDemo, Till, Toast};
+use crate::store::Method;
+use crate::{CartRow, CashierRow, CountRow, CustRow, DropRow, HeldRow, MethodRow, SplitRow, TillWindow, S};
+use slint::platform::Key as SK;
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+/// Turns the text Slint puts in a key event into a till key.
+pub fn decode(text: &str) -> Key {
+    let named: [(SK, Key); 22] = [
+        (SK::Return, Key::Enter),
+        (SK::Escape, Key::Esc),
+        (SK::Tab, Key::Tab),
+        (SK::Backtab, Key::BackTab),
+        (SK::UpArrow, Key::Up),
+        (SK::DownArrow, Key::Down),
+        (SK::LeftArrow, Key::Left),
+        (SK::RightArrow, Key::Right),
+        (SK::Backspace, Key::Backspace),
+        (SK::Delete, Key::Delete),
+        (SK::F1, Key::F(1)),
+        (SK::F2, Key::F(2)),
+        (SK::F3, Key::F(3)),
+        (SK::F4, Key::F(4)),
+        (SK::F5, Key::F(5)),
+        (SK::F6, Key::F(6)),
+        (SK::F7, Key::F(7)),
+        (SK::F8, Key::F(8)),
+        (SK::F9, Key::F(9)),
+        (SK::F10, Key::F(10)),
+        (SK::F11, Key::F(11)),
+        (SK::F12, Key::F(12)),
+    ];
+    for (sk, k) in named {
+        if SharedString::from(sk).as_str() == text {
+            return k;
+        }
+    }
+    if text == "\r" {
+        return Key::Enter;
+    }
+    // Any other private-use code point is a Slint special key (Home, Shift, ...).
+    let special = text.chars().any(|c| ('\u{F700}'..='\u{F8FF}').contains(&c) || c.is_control());
+    if text.is_empty() || special {
+        Key::Other
+    } else {
+        Key::Char(text.to_string())
+    }
+}
+
+/// Mouse on a control that shows a key: the same as pressing it.
+pub fn named_press(name: &str) -> Option<(Key, Mods)> {
+    let none = Mods::default();
+    let ctrl = Mods { ctrl: true, ..Default::default() };
+    Some(match name {
+        "Enter" => (Key::Enter, none),
+        "Esc" => (Key::Esc, none),
+        "Del" => (Key::Delete, none),
+        "Plus" => (Key::Char("+".into()), none),
+        "Ctrl+P" => (Key::Char("p".into()), ctrl),
+        "Ctrl+W" => (Key::Char("w".into()), ctrl),
+        "Ctrl+N" => (Key::Char("n".into()), ctrl),
+        f if f.starts_with('F') => (Key::F(f[1..].parse().ok()?), none),
+        _ => return None,
+    })
+}
+
+fn pct(bp: u32) -> String {
+    if bp % 100 == 0 {
+        format!("{}%", bp / 100)
+    } else {
+        format!("{}.{}%", bp / 100, (bp % 100) / 10)
+    }
+}
+
+fn initials(name: &str) -> String {
+    let mut it = name.split_whitespace().filter_map(|w| w.chars().next());
+    let a = it.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+    let b = it.next().filter(|c| c.is_alphabetic()).map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+    format!("{a}{b}")
+}
+
+fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
+    ModelRc::from(Rc::new(VecModel::from(v)))
+}
+
+/// Splits a product name around the typed query, for the amber highlight. Only for
+/// plain-ASCII names: an Indic name is never cut inside a cluster.
+fn highlight(name: &str, q: &str) -> (String, String, String) {
+    let q = q.trim();
+    if q.is_empty() || !name.is_ascii() || !q.is_ascii() {
+        return (name.to_string(), String::new(), String::new());
+    }
+    match name.to_ascii_lowercase().find(&q.to_ascii_lowercase()) {
+        Some(i) => (name[..i].to_string(), name[i..i + q.len()].to_string(), name[i + q.len()..].to_string()),
+        None => (name.to_string(), String::new(), String::new()),
+    }
+}
+
+/// Copies the whole till state into the window.
+pub fn render(t: &mut Till, ui: &TillWindow) {
+    let s = ui.global::<S>();
+    let f = |m: i64| SharedString::from(t.cur.format(m));
+    let now = t.clock.now();
+
+    // shell
+    s.set_screen(t.screen as i32);
+    s.set_dialog(t.dialog as i32);
+    s.set_shop_name(t.store.shop_name().into());
+    s.set_till_name(t.store.till_name().into());
+    s.set_cashier_name(t.cashier.as_ref().map(|c| c.name.clone()).unwrap_or_default().into());
+    let shift = t.store.shift();
+    s.set_shift_open(shift.is_some() && t.screen as i32 >= Screen::Billing as i32);
+    let (shift_total, shift_bills) = t.shift_figures();
+    s.set_shift_total(f(shift_total));
+    s.set_shift_bills(shift_bills as i32);
+    let held = t.store.held();
+    s.set_held_count(held.len() as i32);
+    s.set_sync_state(t.sync_demo as i32);
+    s.set_problem_bill(t.last_saved.as_ref().map(|b| b.number.clone()).unwrap_or_else(|| t.store.peek_bill_number(&now)).into());
+    s.set_printer_bad(t.printer_bad);
+    s.set_drawer_bad(t.drawer_bad);
+    s.set_tax_label(t.tax.label.into());
+    s.set_tax_split(t.tax.split_in_two);
+    s.set_currency_symbol(t.cur.symbol.trim_end().into());
+    s.set_msg(t.msg.0 as i32);
+    s.set_msg_arg(t.msg.1.clone().into());
+    s.set_wd(now.weekday as i32);
+    s.set_day(now.day as i32);
+    s.set_mon(now.month as i32);
+    s.set_time(now.hhmm().into());
+
+    // sign in
+    s.set_cashiers(model(
+        t.cashiers
+            .iter()
+            .map(|c| CashierRow { name: c.name.clone().into(), initial: initials(&c.name).into(), owner: c.role == crate::store::Role::Owner })
+            .collect(),
+    ));
+    s.set_cashier_sel(t.cashier_sel as i32);
+    s.set_pin_step(t.pin_step);
+    s.set_pin_len(t.pin.len() as i32);
+
+    // open shift
+    if t.screen == Screen::OpenShift {
+        let values = t.count_values();
+        let notes = t.cur.notes;
+        s.set_counts(model(
+            t.counts
+                .iter()
+                .enumerate()
+                .map(|(i, v)| CountRow {
+                    label: if i < notes.len() { t.cur.format_short(notes[i]).into() } else { SharedString::new() },
+                    value: v.clone().into(),
+                    amount: f(values[i]),
+                    coins: i == notes.len(),
+                })
+                .collect(),
+        ));
+        s.set_count_sel(t.count_sel as i32);
+        s.set_count_fresh(t.count_fresh);
+        let total = t.opening_total();
+        s.set_opening_total(f(total));
+        match t.store.last_close_cash() {
+            Some(last) => {
+                s.set_last_close(f(last));
+                s.set_open_diff_kind(if total == last { 1 } else if total > last { 2 } else { 3 });
+                s.set_open_diff(f((total - last).abs()));
+            }
+            None => {
+                s.set_last_close("".into());
+                s.set_open_diff_kind(0);
+            }
+        }
+    }
+
+    // billing
+    if t.search_dirty {
+        s.set_search_text(t.search.clone().into());
+        t.search_dirty = false;
+    }
+    s.set_bill_no(t.store.peek_bill_number(&now).into());
+    s.set_lines(model(
+        t.bill
+            .lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| CartRow {
+                n: i as i32 + 1,
+                name: l.name.clone().into(),
+                code: l.code.clone().into(),
+                qty: l.qty.to_string().into(),
+                rate: f(l.rate),
+                tax: pct(l.tax_bp).into(),
+                amount: f(l.amount()),
+            })
+            .collect(),
+    ));
+    s.set_cart_cur(t.cart_cur as i32);
+    let cust = t.bill.customer_id.and_then(|id| t.store.customer(id));
+    s.set_has_customer(cust.is_some());
+    if let Some(c) = &cust {
+        s.set_cust_name(c.name.clone().into());
+        s.set_cust_initials(initials(&c.name).into());
+        s.set_cust_owes(f(c.owes));
+        s.set_cust_owes_any(c.owes > 0);
+        s.set_cust_phone(c.phone_last4.clone().into());
+    }
+    let tot = t.bill.totals();
+    s.set_items(tot.items as i32);
+    s.set_units(tot.units as i32);
+    s.set_gross(f(tot.gross));
+    s.set_discount(f(-tot.discount));
+    s.set_has_discount(tot.discount > 0);
+    s.set_taxable(f(tot.taxable));
+    s.set_tax_a(f(tot.tax_halves.0));
+    s.set_tax_b(f(tot.tax_halves.1));
+    s.set_tax_total(f(tot.tax));
+    s.set_total(f(tot.total));
+    s.set_bill_empty(t.bill.is_empty());
+    s.set_drop_open(t.drop_open());
+    let (_, q) = crate::app::split_qty_prefix(&t.search);
+    s.set_drop(model(
+        t.drop
+            .iter()
+            .map(|p| {
+                let (pre, hit, post) = highlight(&p.name, q);
+                DropRow {
+                    pre: pre.into(),
+                    hit: hit.into(),
+                    post: post.into(),
+                    code: p.code.clone().into(),
+                    stock: p.stock.to_string().into(),
+                    stock_kind: if p.stock <= 0 { 2 } else if p.stock < 5 { 1 } else { 0 },
+                    tax: pct(p.tax_bp).into(),
+                    price: f(p.rate),
+                }
+            })
+            .collect(),
+    ));
+    s.set_drop_cur(t.drop_cur as i32);
+    s.set_drop_total(t.drop_total as i32);
+    s.set_catalog_size(t.store.product_count() as i32);
+
+    // qty dialog
+    if t.dialog == Dialog::Qty && t.cart_cur < t.bill.lines.len() {
+        let l = &t.bill.lines[t.cart_cur];
+        let p = t.store.product(l.product_id);
+        s.set_q_n(t.cart_cur as i32 + 1);
+        s.set_q_name(l.name.clone().into());
+        s.set_q_code(l.code.clone().into());
+        s.set_q_tax(pct(l.tax_bp).into());
+        s.set_q_stock(p.map(|p| p.stock).unwrap_or(0).to_string().into());
+        s.set_q_cost(f(l.cost));
+        s.set_q_qty(t.q_qty.clone().into());
+        s.set_q_rate(t.q_rate.clone().into());
+        s.set_q_field(t.q_field as i32);
+        s.set_q_fresh(t.q_fresh);
+        let (qty, rate) = t.q_values();
+        s.set_q_total(f(qty * rate));
+    }
+
+    // payment dialog
+    if t.dialog == Dialog::Pay {
+        let (take, change, after) = t.p_current();
+        s.set_p_total(f(tot.total));
+        s.set_p_items(tot.items as i32);
+        s.set_p_cust(cust.as_ref().map(|c| c.name.clone()).unwrap_or_default().into());
+        s.set_p_method(t.p_method as i32);
+        s.set_p_input(t.p_input.clone().into());
+        s.set_p_fresh(t.p_fresh);
+        let mut rows: Vec<SplitRow> = t.p_splits.iter().map(|(m, a)| SplitRow { method: *m as i32, amount: f(*a), taking: false }).collect();
+        if take > 0 {
+            rows.push(SplitRow { method: t.p_method as i32, amount: f(take), taking: true });
+        }
+        s.set_p_splits(model(rows));
+        s.set_p_left(f(after.max(0)));
+        let cash = t.p_method == Method::Cash;
+        s.set_p_cash(cash);
+        s.set_p_change(f(if cash { change } else { after.max(0) }));
+        let mut subs: Vec<SharedString> = Vec::new();
+        for i in 0..4 {
+            let m = Method::from_index(i);
+            let mut a: i64 = t.p_splits.iter().filter(|s| s.0 == m).map(|s| s.1).sum();
+            if t.p_method == m {
+                a += take;
+            }
+            let sub = if a > 0 {
+                t.cur.format(a)
+            } else if m == Method::Credit {
+                cust.as_ref().map(|c| c.name.clone()).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            subs.push(sub.into());
+        }
+        s.set_p_tile_sub(model(subs));
+        let left = t.p_left_before();
+        let chips = t.p_chips();
+        s.set_p_chips(model(vec![
+            SharedString::from(t.cur.format_short(left)),
+            chips.first().map(|c| t.cur.format_short(*c)).unwrap_or_default().into(),
+            chips.get(1).map(|c| t.cur.format_short(*c)).unwrap_or_default().into(),
+        ]));
+    }
+
+    // held bills
+    s.set_held(model(
+        held.iter()
+            .map(|h| {
+                let c = h.bill.customer_id.and_then(|id| t.store.customer(id));
+                HeldRow {
+                    at: h.held_at.hhmm().into(),
+                    customer: c.as_ref().map(|c| c.name.clone()).unwrap_or_default().into(),
+                    walk_in: c.is_none(),
+                    items: h.bill.lines.len() as i32,
+                    total: f(h.bill.totals().total),
+                }
+            })
+            .collect(),
+    ));
+    s.set_h_cur(t.h_cur as i32);
+    s.set_current_items(t.bill.lines.len() as i32);
+
+    // customer
+    if t.dialog == Dialog::Customer {
+        let rows = t.store.customers(&t.c_query);
+        s.set_c_query(t.c_query.clone().into());
+        s.set_c_rows(model(
+            rows.iter()
+                .map(|c| CustRow {
+                    name: c.name.clone().into(),
+                    initial: c.name.chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default().into(),
+                    phone: c.phone_last4.clone().into(),
+                    gstin: c.gstin.clone().into(),
+                    owes: f(c.owes),
+                    owes_any: c.owes > 0,
+                })
+                .collect(),
+        ));
+        s.set_c_cur(t.c_cur.min(rows.len().saturating_sub(1)) as i32);
+        s.set_c_quick(t.c_quick);
+        s.set_c_field(t.c_field as i32);
+        s.set_qa_name(t.qa[0].clone().into());
+        s.set_qa_phone(t.qa[1].clone().into());
+        s.set_qa_gstin(t.qa[2].clone().into());
+    }
+
+    // discount
+    if t.dialog == Dialog::Discount {
+        s.set_d_input(t.d_input.clone().into());
+        s.set_d_gross(f(tot.gross));
+    }
+
+    // close shift
+    if t.screen == Screen::CloseShift {
+        let by = t.by_method();
+        let expected = t.expected_cash();
+        let counted = t.cur.parse(&t.cs_counted);
+        let signed = |d: i64| -> SharedString {
+            if d > 0 {
+                format!("+{}", t.cur.format(d)).into()
+            } else {
+                t.cur.format(d).into()
+            }
+        };
+        let (diff_s, diff_kind) = match counted {
+            Some(c) => (signed(c - expected), if c == expected { 1 } else if c < expected { 2 } else { 3 }),
+            None => (SharedString::from("—"), 0),
+        };
+        s.set_cs_rows(model(vec![
+            MethodRow { method: 0, expected: f(expected), counted: SharedString::new(), diff: diff_s.clone(), diff_kind },
+            MethodRow { method: 1, expected: f(by[1]), counted: f(by[1]), diff: f(0), diff_kind: 1 },
+            MethodRow { method: 2, expected: f(by[2]), counted: f(by[2]), diff: f(0), diff_kind: 1 },
+            MethodRow { method: 3, expected: f(by[3]), counted: "—".into(), diff: "—".into(), diff_kind: 0 },
+        ]));
+        s.set_cs_counted(t.cs_counted.clone().into());
+        s.set_cs_counted_placeholder(f(expected));
+        s.set_cs_field(t.cs_field as i32);
+        s.set_cs_note(t.cs_note.clone().into());
+        s.set_cs_opening(f(shift.as_ref().map(|s| s.opening_cash).unwrap_or(0)));
+        s.set_cs_cash_sales(f(by[0]));
+        s.set_cs_refunds(f(0));
+        s.set_cs_expected(f(expected));
+        s.set_cs_diff(diff_s);
+        s.set_cs_diff_abs(f(counted.map(|c| (c - expected).abs()).unwrap_or(0)));
+        s.set_cs_diff_kind(diff_kind);
+        let bills = t.store.shift_bills();
+        let sales: i64 = bills.iter().map(|b| b.totals.total).sum();
+        s.set_cs_sales(f(sales));
+        s.set_cs_returns(f(0));
+        s.set_cs_discounts(f(bills.iter().map(|b| b.totals.discount).sum()));
+        s.set_cs_held(held.len() as i32);
+        s.set_cs_net(f(sales));
+        s.set_cs_bills(bills.len() as i32);
+        s.set_cs_from(shift.map(|s| s.opened_at.hhmm()).unwrap_or_default().into());
+    }
+
+    // toast
+    match &t.toast {
+        None => s.set_toast(false),
+        Some(Toast::Saved { number, total, change }) => {
+            s.set_toast(true);
+            s.set_toast_kind(0);
+            s.set_toast_bill(number.clone().into());
+            s.set_toast_total(f(*total));
+            s.set_toast_change(f(*change));
+            s.set_toast_has_change(*change > 0);
+        }
+        Some(Toast::Msg(m, arg)) => {
+            s.set_toast(true);
+            s.set_toast_kind(1);
+            s.set_toast_msg(*m as i32);
+            s.set_toast_arg(arg.clone().into());
+        }
+    }
+    let _ = SyncDemo::Synced;
+    ui.invoke_refocus();
+}
+
+/// Shared handle the callbacks use.
+pub struct Ui {
+    pub till: Rc<RefCell<Till>>,
+    pub win: slint::Weak<TillWindow>,
+    toast_timer: slint::Timer,
+    toast_seq: Cell<u64>,
+}
+
+impl Ui {
+    pub fn handle(self: &Rc<Self>, k: Key, m: Mods) -> bool {
+        let used = self.till.borrow_mut().key(k, m);
+        self.after();
+        used
+    }
+
+    /// Render and (re)start the toast timer if a new toast appeared.
+    pub fn after(self: &Rc<Self>) {
+        let Some(win) = self.win.upgrade() else { return };
+        let seq = {
+            let mut t = self.till.borrow_mut();
+            render(&mut t, &win);
+            t.toast_seq
+        };
+        if seq != self.toast_seq.get() {
+            self.toast_seq.set(seq);
+            let me = Rc::downgrade(self);
+            self.toast_timer.start(slint::TimerMode::SingleShot, std::time::Duration::from_secs(4), move || {
+                if let Some(me) = me.upgrade() {
+                    let still = me.till.borrow().toast_seq == seq;
+                    if still {
+                        me.till.borrow_mut().hide_toast();
+                        me.after();
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// Connects the window's callbacks to the till and draws the first frame.
+pub fn wire(win: &TillWindow, till: Till) -> Rc<Ui> {
+    let ui = Rc::new(Ui { till: Rc::new(RefCell::new(till)), win: win.as_weak(), toast_timer: slint::Timer::default(), toast_seq: Cell::new(0) });
+    let s = win.global::<S>();
+    let u = ui.clone();
+    s.on_key(move |text, alt, ctrl, shift| u.handle(decode(&text), Mods { alt, ctrl, shift }));
+    let u = ui.clone();
+    s.on_search_edited(move |text| {
+        u.till.borrow_mut().search_edited(&text);
+        u.after();
+    });
+    let u = ui.clone();
+    s.on_pick(move |what, i| {
+        u.till.borrow_mut().pick(&what, i.max(0) as usize);
+        u.after();
+    });
+    let u = ui.clone();
+    s.on_press(move |name| {
+        if let Some((k, m)) = named_press(&name) {
+            u.handle(k, m);
+        }
+    });
+    ui.after();
+    ui
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_special_keys() {
+        assert_eq!(decode(SharedString::from(SK::F10).as_str()), Key::F(10));
+        assert_eq!(decode(SharedString::from(SK::Return).as_str()), Key::Enter);
+        assert_eq!(decode(SharedString::from(SK::Shift).as_str()), Key::Other);
+        assert_eq!(decode("a"), Key::Char("a".into()));
+        assert_eq!(decode("ക"), Key::Char("ക".into()));
+        assert_eq!(named_press("F12"), Some((Key::F(12), Mods::default())));
+    }
+
+    #[test]
+    fn highlight_only_ascii() {
+        assert_eq!(highlight("Sunflower oil 1 L", "sun"), ("".into(), "Sun".into(), "flower oil 1 L".into()));
+        assert_eq!(highlight("വെളിച്ചെണ്ണ 1L", "വെ").1, "");
+        assert_eq!(pct(500), "5%");
+        assert_eq!(pct(1250), "12.5%");
+        assert_eq!(initials("Ramesh K."), "RK");
+    }
+}
