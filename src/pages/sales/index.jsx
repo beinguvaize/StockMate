@@ -25,6 +25,7 @@ import { useKOT } from '../../hooks/useKOT';
 import { printKOT, kotNotice } from '../../lib/kotPrint';
 import { deductRecipeIngredients } from '../../lib/recipeDeduct';
 import { counterInvoiceGst } from '../../lib/counterInvoice';
+import { serverWroteInvoice } from '../../lib/serverInvoice';
 import { editMetaOf } from './lib/editMeta';
 import { supabase } from '../../lib/supabase';
 import { readHandoff, saleIsConversion, markFailedWords } from '../../lib/convertHandoff';
@@ -135,15 +136,28 @@ const SalesPage = () => {
     // Six sales carried duplicates before this was caught, and a client
     // statement billed both.
     //
-    // So only create when the server did not: a delivery that was paid in full
-    // leaves nothing outstanding and therefore has no server invoice. When the
-    // server did create one, add the delivery details to THAT row instead of
-    // writing a second document.
+    // So only create when the server did not. Since 20270176 the server also
+    // writes it, PAID, for a named client's bill paid in full; before that a
+    // paid delivery had no server invoice. A paid bill of a named client asks
+    // the server (lib/serverInvoice), so the page is right before and after
+    // the migration. When the server did create one, add the delivery details
+    // to THAT row instead of writing a second document.
     const totalAmount   = Number(saleData.totalAmount ?? result?.totalAmount ?? 0);
     const paidAmount    = Number(saleData.paidAmount ?? (isCredit ? 0 : totalAmount));
-    const serverInvoiced = Boolean(hasClient) && (totalAmount - paidAmount) > 0.005;
+    const mayCreate     = (isCredit && hasClient) || isDelivery;
+    const serverInvoiced = mayCreate && await serverWroteInvoice({
+      hasClient: Boolean(hasClient),
+      owes: (totalAmount - paidAmount) > 0.005,
+      queued: Boolean(result?.queued),
+      probe: async () => {
+        const { data, error } = await supabase.from('invoices').select('id')
+          .eq('tenant_id', currentTenantId).eq('id', `INV-${result.id}`).maybeSingle();
+        if (error) throw error;
+        return !!data;
+      },
+    });
 
-    const needsInvoice = ((isCredit && hasClient) || isDelivery) && !serverInvoiced;
+    const needsInvoice = mayCreate && !serverInvoiced;
 
     if (serverInvoiced && isDelivery) {
       await updateInvoiceDelivery(`INV-${result.id}`, {
