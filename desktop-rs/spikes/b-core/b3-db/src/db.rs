@@ -21,17 +21,27 @@ CREATE TABLE IF NOT EXISTS products (
 CREATE UNIQUE INDEX IF NOT EXISTS products_barcode ON products(barcode) WHERE barcode IS NOT NULL;
 CREATE VIRTUAL TABLE IF NOT EXISTS products_fts USING fts5(
   name, content='products', content_rowid='rowid',
-  tokenize = "unicode61 remove_diacritics 2", prefix = '2 3'
+  tokenize = "@TOKENIZER@", prefix = '2 3'
+);
+-- Mid-word ("infix") search: a second index over the same rows with the trigram
+-- tokenizer. Trigrams are made of code points, so it works for any script; queries
+-- shorter than 3 code points cannot use it and fall back to a LIKE scan (see search()).
+CREATE VIRTUAL TABLE IF NOT EXISTS products_tri USING fts5(
+  name, content='products', content_rowid='rowid', tokenize = 'trigram'
 );
 CREATE TRIGGER IF NOT EXISTS products_ai AFTER INSERT ON products BEGIN
   INSERT INTO products_fts(rowid, name) VALUES (new.rowid, new.name);
+  INSERT INTO products_tri(rowid, name) VALUES (new.rowid, new.name);
 END;
 CREATE TRIGGER IF NOT EXISTS products_ad AFTER DELETE ON products BEGIN
   INSERT INTO products_fts(products_fts, rowid, name) VALUES ('delete', old.rowid, old.name);
+  INSERT INTO products_tri(products_tri, rowid, name) VALUES ('delete', old.rowid, old.name);
 END;
 CREATE TRIGGER IF NOT EXISTS products_au AFTER UPDATE OF name ON products BEGIN
   INSERT INTO products_fts(products_fts, rowid, name) VALUES ('delete', old.rowid, old.name);
   INSERT INTO products_fts(rowid, name) VALUES (new.rowid, new.name);
+  INSERT INTO products_tri(products_tri, rowid, name) VALUES ('delete', old.rowid, old.name);
+  INSERT INTO products_tri(rowid, name) VALUES (new.rowid, new.name);
 END;
 CREATE TABLE IF NOT EXISTS bills (
   id                  TEXT PRIMARY KEY,            -- client-made id (UUID), the idempotency key
@@ -90,8 +100,37 @@ pub fn open_with(path: &str, key: Option<&str>, tokenizer: &str) -> Result<Conne
     if let Some(k) = key {
         c.pragma_update(None, "key", k)?;
     }
-    c.execute_batch(&SCHEMA.replace("unicode61 remove_diacritics 2", &tokenizer.replace('"', "\"\"")))?;
+    c.execute_batch(&SCHEMA.replace("@TOKENIZER@", &tokenizer.replace('"', "\"\"")))?;
     Ok(c)
+}
+
+/// How a search matched, for tests and for the UI to explain itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchKind { Prefix, Infix, Like }
+
+/// Product search as the till does it: every word typed must start a word in the name
+/// (FTS5 prefix query on the Indic-safe tokenizer). If that finds nothing, fall back to
+/// "appears anywhere in the name" (trigram index, or a LIKE scan for 1-2 code points).
+/// The query is quoted, so FTS syntax characters typed by a cashier cannot break it.
+pub fn search(c: &Connection, q: &str, limit: i64) -> Result<(SearchKind, Vec<String>)> {
+    let words: Vec<&str> = q.split_whitespace().collect();
+    if words.is_empty() { return Ok((SearchKind::Prefix, vec![])); }
+    let quote = |w: &str| format!("\"{}\"", w.replace('"', "\"\""));
+    let prefix = words.iter().map(|w| format!("{}*", quote(w))).collect::<Vec<_>>().join(" ");
+    let mut st = c.prepare_cached("SELECT p.id FROM products_fts f JOIN products p ON p.rowid = f.rowid WHERE products_fts MATCH ?1 ORDER BY rank, p.id LIMIT ?2")?;
+    let ids: Vec<String> = st.query_map(params![prefix, limit], |r| r.get(0))?.collect::<Result<_>>()?;
+    if !ids.is_empty() { return Ok((SearchKind::Prefix, ids)); }
+    let needle = q.trim();
+    if needle.chars().count() >= 3 {
+        let mut st = c.prepare_cached("SELECT p.id FROM products_tri t JOIN products p ON p.rowid = t.rowid WHERE products_tri MATCH ?1 ORDER BY p.id LIMIT ?2")?;
+        let ids = st.query_map(params![quote(needle), limit], |r| r.get(0))?.collect::<Result<_>>()?;
+        Ok((SearchKind::Infix, ids))
+    } else {
+        let esc = needle.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+        let mut st = c.prepare_cached("SELECT id FROM products WHERE name LIKE ?1 ESCAPE '\\' ORDER BY id LIMIT ?2")?;
+        let ids = st.query_map(params![format!("%{esc}%"), limit], |r| r.get(0))?.collect::<Result<_>>()?;
+        Ok((SearchKind::Like, ids))
+    }
 }
 
 pub struct CartLine {

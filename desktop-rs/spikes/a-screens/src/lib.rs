@@ -159,13 +159,64 @@ pub fn size(w: u32, h: u32) -> PhysicalSize {
     PhysicalSize::new(w, h)
 }
 
-/// Current resident set size of this process in KiB (via `ps`, macOS/Linux).
+/// Current resident memory of this process in KiB.
+/// Windows: working set from GetProcessMemoryInfo (what Task Manager calls "Memory
+/// (private working set)" is smaller; this is the full working set, like `Get-Process`'s WS).
+/// macOS/Linux: RSS via `ps`.
+#[cfg(windows)]
+pub fn rss_kib() -> u64 {
+    win_mem().0
+}
+#[cfg(not(windows))]
 pub fn rss_kib() -> u64 {
     let out = std::process::Command::new("ps")
         .args(["-o", "rss=", "-p", &std::process::id().to_string()])
         .output()
         .ok();
     out.and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok()).unwrap_or(0)
+}
+
+/// Peak resident memory in KiB where the OS reports it cheaply (Windows: PeakWorkingSetSize).
+/// Returns None elsewhere.
+pub fn peak_rss_kib() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        Some(win_mem().1)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// (working set KiB, peak working set KiB, private bytes KiB) of the current process.
+#[cfg(windows)]
+pub fn win_mem() -> (u64, u64, u64) {
+    use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut c: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+    let cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    c.cb = cb;
+    // SAFETY: GetCurrentProcess returns a pseudo-handle that needs no closing; `c` is a
+    // properly sized, writable PROCESS_MEMORY_COUNTERS.
+    let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut c, cb) };
+    if ok == 0 {
+        return (0, 0, 0);
+    }
+    ((c.WorkingSetSize / 1024) as u64, (c.PeakWorkingSetSize / 1024) as u64, (c.PagefileUsage / 1024) as u64)
+}
+
+/// One line for logs: "rss_kib=… [peak_kib=… private_kib=…]".
+pub fn mem_line() -> String {
+    #[cfg(windows)]
+    {
+        let (ws, peak, private) = win_mem();
+        format!("rss_kib={ws} peak_working_set_kib={peak} private_kib={private} (GetProcessMemoryInfo)")
+    }
+    #[cfg(not(windows))]
+    {
+        format!("rss_kib={} (ps)", rss_kib())
+    }
 }
 
 pub fn load_a1_strings() -> Vec<(String, String)> {

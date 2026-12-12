@@ -154,7 +154,11 @@ export component TillWindow inherits Window {
 
     // Global shortcuts. Key events bubble from the focused element up to here when
     // the focused element rejects them.
-    in property <bool> alt-via-capture: false;   // selftest flips this to compare both approaches
+    // Alt+1..4 are caught here, before the focused LineEdit can type the digit. ON by default
+    // (this is the shipped path). The selftest turns it off once to probe KeyBinding alone.
+    // On a real keyboard the Rust winit filter (a4_till.rs, route_key) catches Alt/Option+digit
+    // by PHYSICAL key first, so macOS never delivers "¡" etc. into the till.
+    in property <bool> alt-via-capture: true;
     shortcuts := FocusScope {
         // Runs BEFORE the focused child (LineEdit) sees the key.
         capture-key-pressed(e) => {

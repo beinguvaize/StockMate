@@ -125,3 +125,41 @@ Two things block a "yes" today:
 - Windows tests showing the software fallback not triggering on a GPU-less VM, or frame times on-screen far above the headless numbers.
 - Narrator seeing nothing.
 - A legal reading that a dedicated till counts as an "Embedded System" under the royalty-free licence, while the commercial licence is unaffordable.
+
+## Windows run + follow-ups (12 Dec 2026)
+
+First Windows run: GitHub Actions run 49026691875, `windows-latest` (Windows Server 2025, no GPU). Every step ran.
+
+**1. Indic text on Windows: same as Mac, pixel for pixel.** The Windows `a1_slint_sw.png` is byte-identical to the Mac one (same SHA-1, `e10844fb…`). Bundled fonts plus `system_fonts: false` plus the software renderer make output independent of the OS.
+
+| Script | Windows vs Mac |
+|---|---|
+| Malayalam | same (correct) |
+| Devanagari | same (correct) |
+| Tamil | same (correct) |
+| Telugu | same (correct) |
+| Kannada | same (correct) |
+| Gujarati | same (correct) |
+| Mixed / ₹ | same (correct) |
+| Bengali | same, so **the same ra-phala fault** (visible hasanta + full র) |
+
+The workflow does not regenerate the Chrome reference on Windows, so the `a1_compare_*.png` files in the artifact are the Mac ones. The GPU renderer was not run on Windows (no GPU on the runner).
+
+**2. Bengali ra-phala: fixed on Slint master, not in any release yet.**
+- Bisect with the same font, harfrust alone: 0.12.0 and 0.13.3 are **wrong**; 0.14.0, 0.15.0, 0.16.0, 0.16.1 and 0.16.2 are **correct** (`শ্রী → [246, 281, 61]`). The fix landed in harfrust 0.14.0.
+- Chain (crates.io, 12 Dec 2026): parley_engine 0.12 → harfrust ^0.12 (bad); parley_engine 0.13 → harfrust ^0.15 (good); parley_engine 0.14 → harfrust ^0.16.1 (good). **Slint 1.19.1 is still the newest release** and uses parley 0.12.
+- A cargo `[patch]` on 1.19.1 cannot do it: harfrust 0.12 → 0.14 is a semver-breaking jump with a different API (`ShaperData`/`UnicodeBuffer` became `ShaperFont`/`Buffer`), and harfrust's `read-fonts` must match `skrifa`'s inside parley_engine. It would mean forking parley_engine 0.12. Not attempted.
+- **Slint master** (commit `608f0cc`, 12 Dec 2026, version 1.20.0 unreleased) uses parley 0.14 → harfrust 0.16.2. Built a scratch copy of this spike against it. Three edits were needed: the git dependency, the feature name `unstable-fontique-012` → `unstable-fontique-013`, and `slint::fontique_012` → `slint::fontique_013` in `src/lib.rs`. No `.slint` changes.
+- **Result:** all three faulty Bengali lines now match the Chrome/HarfBuzz reference width (+4.3 / +14.4 / +19.4 % → +0.0 %). The other 28 lines are pixel-identical to 1.19.1 (0 changed pixels). Evidence: `evidence/a1_bengali_slint_master.png` (reference / 1.19.1 / master for each Bengali line), `evidence/a1_slint_master_metrics.txt`; script `tools/a1_compare_master.py`. Checked on macOS only; the master build was not run on Windows.
+- **What fixes it for us:** the first Slint release built on parley ≥ 0.13 (expected 1.20). Re-run `a1_compare` on that release before turning Bengali on.
+
+**4. Alt+1..4 till shortcuts: keycode-based, plain path passes.** `a4_till --selftest` on Mac: **29 passed, 2 failed** (`evidence/a4_selftest.txt`). Both failures are kept on purpose as probes, and the reason is printed on the line.
+- The plain path that ships: the `capture-key-pressed` handler is now **on by default**, so Alt+digit is caught before the search box types it. The 4 checks that failed before now pass.
+- Real keyboards: `route_key()` in `a4_till.rs` decides on the **physical key** (`KeyCode::Digit1..4` and `Numpad1..4`) with Alt held. On a real window it runs in a winit filter (`on_winit_window_event`, cargo feature `unstable-winit-030`) before Slint sees the key, fires the action and swallows press and release. So Option+1 on a Mac (text "¡", or other symbols on other layouts) and Alt+1 on Windows both mean "pay cash". Ctrl+Alt+digit is not treated as a shortcut, because on Windows that is AltGr, which some Indian layouts use to type characters.
+- New checks that pass: Option+1..4 as physical keys with the macOS texts ¡ ™ £ ¢, Numpad3 + Alt, Ctrl+Alt+2 not routed (types the character), and 3 without Alt types "3".
+- Kept failing, with reasons: (a) `KeyBinding` alone with the capture handler off. In Slint 1.19.1 the focused LineEdit accepts "1" first. (b) "¡" pushed straight into Slint with no winit filter. Slint's `KeyEvent` carries only text, no key code.
+- **Not verified:** headless tests drive `route_key()` and Slint, not winit's real key delivery. The winit filter compiles and is wired in, but a real Alt+1 / Option+1 press on a physical keyboard is still owed on both OSes. It is also unconfirmed whether macOS delivers Option+digit as an IME commit rather than a key event while a text field has focus.
+
+**5. Memory on Windows.** `rss_kib()` now reads the working set with `GetProcessMemoryInfo` (`windows-sys` 0.61, Windows only). `mem_line()` prints `rss_kib`, `peak_working_set_kib` and `private_kib` on Windows, and `rss_kib=… (ps)` elsewhere. `a2_table --bench`, `a2_table --idle` and `a3_fallback` print it. The workflow gained an "A2 idle memory" step (software renderer, 5 s). Mac figures are unchanged (a2 bench 40,080 KiB; a3 software 94,720 KiB). Windows figures: see the rerun below.
+
+Windows first-run numbers for the record (software renderer, no GPU, same 50k-row bench). First paint 74.9 ms. Scroll frame median 2.74 ms (worst 3.90). Keyboard frames median 3.03 ms. Sort ≤ 21.2 ms. Filter per keystroke worst 25.4 ms. Full 1366×768 repaint median 2.40 ms. These are about 4–5× the Mac numbers but well inside one 60 Hz frame for scrolling. `a3_fallback default` on the GPU-less runner picked **software** by itself.

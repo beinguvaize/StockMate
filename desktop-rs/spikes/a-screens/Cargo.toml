@@ -10,8 +10,11 @@ build = "build.rs"
 
 [dependencies]
 # default features keep: winit backend, FemtoVG (OpenGL) GPU renderer, software renderer, accessibility
-slint = { version = "=1.19.1", features = ["renderer-software", "unstable-fontique-012"] }
+slint = { version = "=1.19.1", features = ["renderer-software", "unstable-fontique-012", "unstable-winit-030"] }
 png = "0.17"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 
 [build-dependencies]
 slint-build = "=1.19.1"

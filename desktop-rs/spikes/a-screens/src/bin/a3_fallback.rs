@@ -28,7 +28,7 @@ fn run() -> Result<String, slint::PlatformError> {
     slint::Timer::single_shot(Duration::from_millis(600), move || {
         let ui = w.unwrap();
         let snap = ui.window().take_snapshot().map(|s| format!("{}x{}", s.width(), s.height())).unwrap_or_else(|e| format!("snapshot error: {e}"));
-        *o2.borrow_mut() = format!("renderer={} snapshot={snap}", renderer_kind(&ui));
+        *o2.borrow_mut() = format!("renderer={} snapshot={snap} {}", renderer_kind(&ui), mem_line());
         slint::quit_event_loop().unwrap();
     });
     slint::run_event_loop()?;

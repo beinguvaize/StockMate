@@ -18,6 +18,16 @@ pub const P58: Paper = Paper { name: "58mm", dots: 384, cols: 32 };
 
 pub struct Item { pub name: &'static str, pub qty: i64, pub rate: i64, pub gst: i64 }
 
+/// Cash-drawer kick, ESC/POS "ESC p m t1 t2" (Generate pulse):
+///   1B 70  m=00 (drawer connector pin 2)  t1=19h (25 x 2 ms = 50 ms on)  t2=FAh (250 x 2 ms = 500 ms off)
+/// Spec: Epson ESC/POS Command Reference, "ESC p":
+///   https://download4.epson.biz/sec_pubs/pos/reference_en/escpos/esc_lp.html
+/// (that page refuses automated fetches; the 5-byte form is the documented one.)
+/// escpos 0.20.2 (latest on crates.io and upstream main as of 12 Dec 2026) emits only
+/// `1B 70 m` from cash_drawer(), so a printer would read the next two bytes (here the start
+/// of the cut command) as t1 t2. We send these bytes ourselves instead.
+pub const DRAWER_KICK_PIN2: [u8; 5] = [0x1B, 0x70, 0x00, 0x19, 0xFA];
+
 pub fn items() -> Vec<Item> {
     vec![
         Item { name: "വെള്ളം കുപ്പി 1L", qty: 2, rate: 2000, gst: 18 },
@@ -163,10 +173,52 @@ pub fn build(paper: &Paper, mode: Mode, path: &std::path::Path) -> Built {
     p.ean13("890100004213").unwrap();
     out_line!("നന്ദി, വീണ്ടും വരിക! धन्यवाद! நன்றி!", Align::Center, false, false);
     p.feeds(3).unwrap();
-    // escpos 0.20.2 cash_drawer() emits ESC p m WITHOUT the two pulse-time bytes the
-    // command requires, so the printer would swallow the next two bytes. Send it by hand.
-    p.custom(&[0x1B, 0x70, 0x00, 0x19, 0xFA]).unwrap();
+    // escpos 0.20.2 cash_drawer() is 2 bytes short (see DRAWER_KICK_PIN2). Send it by hand.
+    p.custom(&DRAWER_KICK_PIN2).unwrap();
     p.print_cut().unwrap();
     drop(p);
     Built { bytes: std::fs::read(path).unwrap(), raster_rows, text_lines }
+}
+
+#[cfg(test)]
+mod drawer_tests {
+    use super::*;
+    use escpos::utils::CashDrawer;
+
+    fn crate_bytes(tag: &str, f: impl FnOnce(&mut Printer<FileDriver>)) -> Vec<u8> {
+        let path = std::env::temp_dir().join(format!("b2_drawer_{}_{tag}.bin", std::process::id()));
+        std::fs::write(&path, b"").unwrap(); // FileDriver needs the file to exist
+        {
+            let d = FileDriver::open(&path).unwrap();
+            let mut p = Printer::new(d, Protocol::default(), Some(PrinterOptions::default()));
+            f(&mut p);
+            p.print().unwrap();
+        }
+        let b = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        b
+    }
+
+    #[test]
+    fn drawer_kick_bytes_are_pinned() {
+        assert_eq!(DRAWER_KICK_PIN2, [0x1B, 0x70, 0x00, 0x19, 0xFA]);
+        assert!(DRAWER_KICK_PIN2[3] <= DRAWER_KICK_PIN2[4], "spec: off-time t2 should not be shorter than on-time t1");
+    }
+
+    #[test]
+    fn our_kick_reaches_the_stream_whole_and_before_the_cut() {
+        let b = crate_bytes("ours", |p| { p.custom(&DRAWER_KICK_PIN2).unwrap(); p.print_cut().unwrap(); });
+        let at = b.windows(5).position(|w| w == DRAWER_KICK_PIN2).expect("5-byte kick present");
+        // GS V (cut) must start right after our 5 bytes, not be eaten as t1 t2.
+        assert_eq!(&b[at + 5..at + 7], &[0x1D, 0x56], "cut follows the kick: {:02X?}", &b[at..]);
+    }
+
+    /// Documents the crate bug. If a future escpos fixes cash_drawer(), this fails: then
+    /// switch back to the crate call and delete the workaround.
+    #[test]
+    fn escpos_crate_cash_drawer_is_still_two_bytes_short() {
+        let b = crate_bytes("crate", |p| { p.cash_drawer(CashDrawer::Pin2).unwrap(); p.print_cut().unwrap(); });
+        let at = b.windows(2).position(|w| w == [0x1B, 0x70]).expect("ESC p present");
+        assert_eq!(&b[at..at + 5], &[0x1B, 0x70, 0x00, 0x1D, 0x56], "crate emits ESC p 0 then the cut (GS V) as t1 t2: {:02X?}", &b[at..]);
+    }
 }

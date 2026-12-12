@@ -194,7 +194,7 @@ fn main() {
             let _app = setup(&ui);
             ui.window().set_size(slint::LogicalSize::new(1366.0, 768.0));
             slint::Timer::single_shot(Duration::from_secs(secs), || {
-                println!("idle_rss_kib={}", rss_kib());
+                println!("idle {}", mem_line());
                 slint::quit_event_loop().unwrap();
             });
             ui.run().unwrap();
@@ -361,5 +361,5 @@ fn bench(t0: Instant) {
     }
     let (m, p95, worst) = stats(&mut fr);
     println!("full_repaint_1366x768_ms median={m:.2} p95={p95:.2} worst={worst:.2}");
-    println!("rss_kib={}", rss_kib());
+    println!("{}", mem_line());
 }

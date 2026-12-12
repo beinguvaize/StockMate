@@ -267,3 +267,68 @@ Intermediate figures are exact rationals (`money::Q`, i128). They are rounded on
 | **Outbox design** (unconfirmed-before-send, idempotent ids, one sender) | **Keep**; it proved itself. |
 | **keyring 4.2** | **Keep.** It worked non-interactively on macOS. Store only the refresh token on Windows because of the blob limit. |
 | **serde_json** | **Keep, with `float_roundtrip`** enabled anywhere money passes through JSON. |
+
+---
+
+## Windows run + follow-ups (12 Dec 2026)
+
+First Windows run: GitHub Actions run 49026691875 (`windows-latest`, Windows Server 2025). B1–B5 ran.
+
+### B3: Indic product search (FTS5)
+- The tokenizer fix is now in the schema itself: `tokenize = "unicode61 remove_diacritics 0 categories 'L* N* Co M*'"`. It is no longer a runtime string replace of the old default. `B3_TOKENIZER` still overrides it.
+- **Mid-word search added:** a second FTS5 index, `products_tri`, uses the `trigram` tokenizer over the same rows and is kept in step by the same triggers. `db::search()` works in three steps:
+  1. Word-prefix search: every typed word must start a word in the name.
+  2. If that finds nothing, "anywhere in the name" through the trigram index.
+  3. For 1–2 code points, which are too short for trigrams, a `LIKE` scan.
+  The query is always quoted, so cashier input such as `"`, `*`, `(`, `NEAR(` or `%` cannot break it.
+- **New tests, `tests/fts_indic.rs`: 6 tests, all pass.** They use 16 products: Malayalam, Hindi, Tamil and English names.
+  - Prefix tests:
+    - Malayalam മു / മ / മഞ്ഞ / വെളി / കുത്ത
+    - Hindi दा / मूं / मूंग दा / पाउ / मि
+    - Tamil மி / தூ / எண்ண / பொன்
+    - English basm
+  - Mid-word tests:
+    - Malayalam പ്പൊടി / പൊടി
+    - Hindi मती / र्च
+    - Tamil ன்னி / மல்லி / ண்ணெ
+  - The 2-code-point `LIKE` fallback: ൾപ, ल्, ளக.
+  - Hostile input.
+  - A brute-force cross-check of every word prefix of every product word.
+  - A negative control: the old tokenizer over-matches മു and மி.
+- Forcing the old tokenizer (`B3_TOKENIZER="unicode61 remove_diacritics 2"`) makes 4 of the 6 tests fail, so they can catch the fault.
+- **Cost of the trigram index** (50k products, Mac): load 0.54 s → 1.40 s, DB file 11.9 MB → 16.8 MB. Prefix search p50 is unchanged at 0.35–0.36 ms.
+- Not handled: the same Malayalam chillu typed as the atomic form vs the old ZWJ form is two different strings. Names and queries would need NFC plus chillu normalisation before indexing if shops mix keyboards.
+
+### B2: escpos drawer kick
+- escpos **0.20.2 is still the newest** on crates.io, and upstream `main` (commit `46a82c3`, 25 Nov 2026) still has `ESC_CASH_DRAWER_2 = [ESC, b'p', 0]`. There is no fix to take.
+- Our bytes are now a named constant, `receipt::DRAWER_KICK_PIN2 = 1B 70 00 19 FA`: pin 2, 50 ms on, 500 ms off. The comment cites Epson's ESC/POS reference for `ESC p` (https://download4.epson.biz/sec_pubs/pos/reference_en/escpos/esc_lp.html). That page refuses automated fetches (HTTP 403), so the spec was not re-read in this session.
+- 3 unit tests (`cargo test` in `b2-receipt`, all pass):
+  - The exact 5 bytes are pinned.
+  - In a real stream, our kick is followed directly by the cut (`1D 56`).
+  - The crate's `cash_drawer()` still emits `1B 70 00` with the cut swallowed as t1 t2. This test fails if a future escpos fixes it, which is the signal to drop the workaround.
+- Receipt `.bin` outputs are byte-identical to before. The workflow now runs `cargo test` for b2.
+
+### B3: the 15 one-paisa carts (owner decision, no rule picked)
+"Exact" is what Postgres `ROUND(numeric, 2)` and the desktop exact engine give. "Web" is what the browser shows today, because the double sits just below the half. In every row the true value ends in exactly 5 at the third decimal place. **No grand total differs.** Where `roundOff` differs, the rupee-rounded total is the same.
+
+| # | Cart | Figure(s) | True value (₹) | Exact / Postgres (₹) | Web today (₹) |
+|---|---|---|---|---|---|
+| 1 | doc:discountAboveTotal (pinned in the web's own test) | subtotal, taxable, line0.taxable | 149.985 | 149.99 | 149.98 |
+| 2 | random:50 | cgst, sgst | 9.225 | 9.23 | 9.22 |
+| 3 | random:78 | line3.taxable | 99.375 | 99.38 | 99.37 |
+| 4 | random:128 | line3.taxable | 8,189.625 | 8,189.63 | 8,189.62 |
+|   |  | line3.igst | 982.755 | 982.76 | 982.75 |
+| 5 | random:248 | discount | 2,020.395 | 2,020.40 | 2,020.39 |
+| 6 | random:278 | discount | 2,499.975 | 2,499.98 | 2,499.97 |
+| 7 | random:298 | line3.taxable | 5,289.125 | 5,289.13 | 5,289.12 |
+| 8 | random:312 | line2.cgst, line2.sgst | 525.675 | 525.68 | 525.67 |
+| 9 | random:336 | line1.taxable | 318.585 | 318.59 | 318.58 |
+| 10 | random:361 | line0.taxable | 20,147.925 | 20,147.93 | 20,147.92 |
+| 11 | random:368 | roundOff | 0.115 | 0.12 | 0.11 |
+| 12 | random:394 | discount | 582.165 | 582.17 | 582.16 |
+|   |  | roundOff | −0.315 | −0.32 | −0.31 |
+| 13 | random:408 | roundOff | 0.015 | 0.02 | 0.01 |
+| 14 | random:448 | line0.cgst, line0.sgst | 1,188.375 | 1,188.38 | 1,188.37 |
+| 15 | random:478 | taxable | 9,962.935 | 9,962.94 | 9,962.93 |
+
+22 figures in 15 carts; the source is `evidence/b3_golden_report.txt`. Both engines are implemented (`calculate_gst` exact, `calculate_gst_webcompat` browser-identical). The owner picks which one the desktop prints.

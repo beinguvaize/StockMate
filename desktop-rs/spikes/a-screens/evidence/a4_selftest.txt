@@ -5,15 +5,23 @@ PASS F2 fires while typing focus is in search  last=F2 search_focus=true
 PASS F6 fires while typing focus is in search  last=F6 search_focus=true
 PASS F8 fires while typing focus is in search  last=F8 search_focus=true
 PASS F10 fires while typing focus is in search  last=F10 search_focus=true
-FAIL Alt+1 (text '1')  last=F10 search='1'
-FAIL Alt+2 (text '2')  last=F10 search='12'
-FAIL Alt+3 (text '3')  last=F10 search='123'
-FAIL Alt+4 (text '4')  last=F10 search='1234'
+PASS Alt+1 (text '1')  last=Alt+1 search=''
+PASS Alt+2 (text '2')  last=Alt+2 search=''
+PASS Alt+3 (text '3')  last=Alt+3 search=''
+PASS Alt+4 (text '4')  last=Alt+4 search=''
 PASS Alt+1 via capture-key-pressed  last=Alt+1 search=''
 PASS Alt+2 via capture-key-pressed  last=Alt+2 search=''
 PASS Alt+3 via capture-key-pressed  last=Alt+3 search=''
 PASS Alt+4 via capture-key-pressed  last=Alt+4 search=''
-FAIL Alt+1 as macOS delivers it (text '¡')  last=Alt+4 search='¡' (expected to fail without a keycode-based mapping)
+FAIL PROBE Alt+1 via KeyBinding alone (capture handler off)  last='' search='1' (Slint 1.19.1 limit: the focused LineEdit accepts '1' before KeyBinding sees it; not the shipped path)
+FAIL PROBE Alt+1 as macOS delivers it (text '¡') straight into Slint  last='' search='¡' (no key code in Slint's KeyEvent; the real app routes by physical key in the winit filter, checked below)
+PASS keycode Digit1 + Option (macOS text '¡') -> Alt+1  last='Alt+1' search=''
+PASS keycode Digit2 + Option (macOS text '™') -> Alt+2  last='Alt+2' search=''
+PASS keycode Digit3 + Option (macOS text '£') -> Alt+3  last='Alt+3' search=''
+PASS keycode Digit4 + Option (macOS text '¢') -> Alt+4  last='Alt+4' search=''
+PASS keycode Numpad3 + Alt -> Alt+3  last='Alt+3' search=''
+PASS keycode Ctrl+Alt+2 (AltGr on Windows) is NOT a shortcut  last='' search='²'
+PASS keycode 3 without Alt types '3'  last='' search='3'
 PASS F3 opens dialog, focus inside  open=true dlg_focus=true
 PASS F2 swallowed while dialog open  last=F3
 PASS Tab x5 + Shift+Tab keep focus inside dialog  search_focus=false dlg_focus=true
@@ -21,4 +29,4 @@ PASS Enter in dialog applies qty and closes  open=false last=dialog-ok:3
 PASS focus returned to search  
 PASS Esc cancels dialog, focus back to search  open=false search_focus=true
 PASS customer display total after qty change  display=₹314.65 till=₹314.65
-selftest: 18 passed, 5 failed
+selftest: 29 passed, 2 failed
