@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   isLegacyManualType, invoiceOnlyNumber, invoiceOnlyPartyMissing, isInvoiceOnlyEstimate,
-  invoiceOnlyRow, invoiceOnlyPrintBill,
+  invoiceOnlyRow, invoiceOnlyPrintBill, invoiceOnlySaveResult, invoiceOnlyDoc,
 } from './invoiceOnly';
 import { summarizeInvoices, filterInvoices, resolveInvoiceStatus, invoiceOutstanding, invoiceCsvRows, STATUS_LABEL } from './invoiceList';
 
@@ -86,5 +86,31 @@ describe('Invoices figures leave Invoice only out', () => {
   it('exports with nothing outstanding', () => {
     const [r] = invoiceCsvRows([invoiceOnlyRow(est())], (i) => i.client_name, NOW);
     expect(r).toMatchObject({ invoice: 'MB-ABC', outstanding: 0, paid_amount: 0, status: 'INVOICE_ONLY' });
+  });
+});
+
+describe('server running number (create_invoice_only)', () => {
+  it('a new save takes the server\'s number', () => {
+    expect(invoiceOnlySaveResult('EST-1', { id: 'EST-1', estimate_number: 'MB-0042', created: true }, null))
+      .toEqual({ error: null, id: 'EST-1', number: 'MB-0042', created: true });
+  });
+  it('a resend answers with the number already given, not a new one', () => {
+    const r = invoiceOnlySaveResult('EST-1', { id: 'EST-1', estimate_number: 'MB-0042', created: false }, null);
+    expect(r).toMatchObject({ error: null, number: 'MB-0042', created: false });
+  });
+  it('keeps the real error; an answer with no number is an error, never a blank invoice', () => {
+    const e = new Error('Failed to fetch');
+    expect(invoiceOnlySaveResult('EST-1', null, e)).toEqual({ error: e, id: 'EST-1' });
+    expect(invoiceOnlySaveResult('EST-1', {}, null).error.message).toMatch(/no number/);
+    expect(invoiceOnlySaveResult('EST-1', null, null).error).toBeTruthy();
+  });
+  it('sends the screen\'s document with its item names; number, type and status are the server\'s', () => {
+    const gst = { items: [{ name: 'Rice', productId: 'p1', qty: 1, rate: 10 }], taxable: 10, totalTax: 0, cgst: 0, sgst: 0, igst: 0, roundOff: 0, totalDiscount: 1 };
+    const d = invoiceOnlyDoc({ party: { id: 'c1', name: 'Client A', state: 'Kerala' }, date: '2026-12-12', businessState: 'Kerala', interstate: false, gst, billDiscount: '2', finalTotal: 8, notes: '' });
+    expect(d).toMatchObject({ client_id: 'c1', client_name: 'Client A', estimate_date: '2026-12-12', place_of_supply: 'Kerala', discount_total: 3, grand_total: 8, notes: null });
+    expect(d.items[0].name).toBe('Rice');
+    expect(d).not.toHaveProperty('estimate_number');
+    expect(d).not.toHaveProperty('doc_type');
+    expect(d).not.toHaveProperty('status');
   });
 });

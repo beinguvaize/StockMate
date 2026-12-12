@@ -3,8 +3,9 @@
  *
  * It is the old "Manual bill" under a new switch on the New invoice screen
  * (owner approved the merge, Dec 2026). Same storage as before: a row in
- * `estimates` with doc_type MANUAL_INVOICE and status ACCEPTED, numbered on
- * the device. No sale, no invoice row, so no stock, payment, customer
+ * `estimates` with doc_type MANUAL_INVOICE and status ACCEPTED. Since Dec
+ * 2026 the server numbers it, MB-0001, MB-0002, ... per shop
+ * (create_invoice_only); older rows keep their device-made MB-<code>. No sale, no invoice row, so no stock, payment, customer
  * balance, books or GST return is touched. Nothing in this file writes.
  */
 import { shopDay } from './estimateView';
@@ -19,8 +20,35 @@ export const INVOICE_ONLY_DOC_TYPE = 'MANUAL_INVOICE';
  */
 export const isLegacyManualType = (t) => t === 'MANUAL_INVOICE' || t === 'MANUAL_BILL';
 
-/** The number, made on the device (unchanged from Manual bill). */
+/** The OLD number, made on the device. Kept to read old rows; new ones are numbered by the server. */
 export const invoiceOnlyNumber = (now = Date.now()) => `MB-${now.toString(36).toUpperCase()}`;
+
+/**
+ * create_invoice_only's answer, as the page uses it. A refusal or a dropped
+ * connection keeps the real error (never swallowed). An answer without a
+ * number is an error too: the page must not print an invoice with none.
+ * `created: false` is a resend of a document the server already has.
+ */
+export function invoiceOnlySaveResult(id, data, error) {
+  if (error) return { error, id };
+  const number = data && typeof data === 'object' ? data.estimate_number : null;
+  if (!number) return { error: new Error('The server saved no number for this invoice.'), id };
+  return { error: null, id: data.id || id, number, created: data.created !== false };
+}
+
+/**
+ * The document sent to create_invoice_only. doc_type, status and number are
+ * the server's; everything else is what the screen shows.
+ */
+export const invoiceOnlyDoc = ({ party = {}, date, businessState, interstate, gst, billDiscount, finalTotal, notes }) => ({
+  estimate_date: date || null,
+  client_id: party.id || null, client_name: party.name, client_gstin: party.gstin || null,
+  place_of_supply: party.state || businessState || null, is_interstate: !!interstate,
+  items: gst.items, taxable_amount: gst.taxable, tax_total: gst.totalTax,
+  cgst_amount: gst.cgst, sgst_amount: gst.sgst, igst_amount: gst.igst,
+  discount_total: (gst.totalDiscount || 0) + (Number(billDiscount) || 0),
+  round_off: gst.roundOff, grand_total: finalTotal, notes: notes || null,
+});
 
 /**
  * Customer is required: a name that is blank, or just "Walk-in", is not a

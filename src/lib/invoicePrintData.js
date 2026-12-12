@@ -28,6 +28,18 @@ const num = (v) => {
 };
 const present = (v) => v !== undefined && v !== null && v !== '' && Number.isFinite(parseFloat(v));
 
+/**
+ * A printed line's name. Lines are saved by several screens under different
+ * keys (name; productName / product_name on older or imported rows), so read
+ * each before falling back. Lines with no name stored at all (Invoice only /
+ * Manual bill and quotations saved before Dec 2026 kept neither the name nor
+ * the product id) still print the fallback: there is nothing to look up.
+ */
+export const lineName = (item) => {
+  const n = item && (item.name || item.productName || item.product_name || item.item_name);
+  return (typeof n === 'string' ? n.trim() : n) || 'Unnamed Product';
+};
+
 const DEFAULT_TERMS = (state) => [
   'Goods once sold will not be taken back.',
   `All disputes subject to ${state || 'local'} jurisdiction.`,
@@ -52,7 +64,7 @@ export function buildInvoicePrintData({ invoice = {}, business = {}, client = nu
     const f = lineFigures(item, { taxMode, interstate: isInterstate });
     const discPct = num(item.discountPercent ?? item.discount_percent);
     return {
-      name: item.name || 'Unnamed Product',
+      name: lineName(item),
       note: item.description || item.desc || item.note || (item.sku && item.sku !== item.hsn_code ? `SKU ${item.sku}` : ''),
       hsn: item.hsn_code || item.hsn || '',
       unit: item.unit || 'PCS',

@@ -13,9 +13,17 @@
  */
 import { calculateGST } from './gstEngine';
 
-/** Live GST totals for the builder's lines (calculateGST, as the page called it). */
+/**
+ * Live GST totals for the builder's lines (calculateGST, as the page called it).
+ *
+ * gst.items is what Invoice only, Quotation, Proforma and Delivery challan
+ * SAVE as their lines, so each line carries its name and product id through.
+ * Until Dec 2026 they were dropped here (since the Manual bill, June 2026),
+ * and every saved line printed as "Unnamed Product". No figure changes.
+ */
 export const documentGst = (lines, gstOn, businessState, partyState, taxMode) => calculateGST(
   lines.map((l) => ({
+    name: l.name || '', productId: l.productId ?? null,
     qty: l.qty, rate: l.rate, discountPercent: l.disc,
     taxRate: gstOn ? l.taxRate : 0, hsn_code: l.hsn,
   })),
