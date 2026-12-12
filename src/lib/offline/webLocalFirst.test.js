@@ -100,6 +100,8 @@ beforeAll(async () => {
   }));
   vi.stubEnv('VITE_SUPABASE_URL', 'https://fake.supabase.co');
   vi.stubEnv('VITE_SUPABASE_ANON_KEY', 'anon');
+  // These pin the listed-shops rule; 'every web shop' is pinned in mode.test.js.
+  vi.stubEnv('VITE_LOCAL_FIRST_ALL', 'off');
   globalThis.fetch = fetchImpl;
   await loadModules();
 });

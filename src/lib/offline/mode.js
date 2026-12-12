@@ -106,12 +106,23 @@ export const BUILT_IN_TENANTS = Object.freeze([
  * the fallback -- read straight from the server -- is the behaviour that has
  * been running for a year.
  */
-export function decideLocalFirst({ tenantId, electron, override, allow } = {}) {
+export function decideLocalFirst({ tenantId, electron, override, allow, all = false } = {}) {
   if (override === 'off') return false;
   if (override === 'on') return true;
   if (electron) return true;
   if (!tenantId) return false;
+  if (all) return true;
   return (allow || new Set()).has(tenantId);
+}
+
+/**
+ * Every web shop bills from the device (owner's decision, 12 Dec 2026), not
+ * only the listed ones. The way back without a code change: build with
+ * VITE_LOCAL_FIRST_ALL=off, and the list above decides again. One machine can
+ * still be taken out with the 'off' override.
+ */
+export function webForAll() {
+  return String(import.meta?.env?.VITE_LOCAL_FIRST_ALL ?? '').trim().toLowerCase() !== 'off';
 }
 
 /**
@@ -126,6 +137,7 @@ export function localFirstFor(tenantId) {
     electron: isElectron(),
     override: readOverride(),
     allow: allowlist(),
+    all: webForAll(),
   });
 }
 
@@ -141,6 +153,7 @@ export function configureLocalFirst(tenantId) {
     electron: isElectron(),
     override: readOverride(),
     allow: allowlist(),
+    all: webForAll(),
   });
   if (_enabled !== before) notifyChange();
   return _enabled;
