@@ -366,15 +366,10 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
       if (out.kind === 'unconfirmed') return { error: out.error, id, unconfirmed: true };
       if (out.kind === 'rejected') return { error: out.error };
 
-      // source_app is now persisted by process_sale itself — no follow-up update needed.
-      // Discount is stored separately (process_sale takes the already-net total);
-      // a tiny follow-up UPDATE records the discount amount for reporting/receipts.
-      if (discountAmt > 0) {
-        try {
-          const { error: dErr } = await restUpdate('sales', { discount: discountAmt }, { id });
-          if (dErr) console.error('placeSale: discount persist failed:', dErr);
-        } catch (e) { console.error('placeSale: discount persist threw:', e); }
-      }
+      // source_app and the discount are saved by process_sale itself, in the
+      // same call as the bill (p_discount -> sales.discount). There is no
+      // second write: it used to be a follow-up UPDATE whose failure was only
+      // logged while the screen said the sale saved.
       // Read back this one sale (lines, totals, totalCogs, paid, status,
       // invoice_id), the invoice process_sale may have written, and the
       // client whose balance moved. Fire-and-forget: the checkout button does
