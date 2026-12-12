@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { decideLocalFirst } from './mode.js';
+import { decideLocalFirst, allowlist, BUILT_IN_TENANTS } from './mode.js';
 
 /**
  * Who bills from the local database, and who still reads the server.
@@ -121,5 +121,21 @@ describe('the cross-tab sync lock', () => {
       .rejects.toThrow('push failed');
 
     expect(await withSyncLock(async () => 'second', locks)).toBe('second');
+  });
+});
+
+describe('web shops switched on in the code', () => {
+  it('lists the demo shop and nothing else', () => {
+    expect(BUILT_IN_TENANTS).toEqual(['3d666d92-f5b4-44c3-a811-270557ad2fc6']);
+  });
+
+  it('the demo shop is on in a browser; any other shop is not', () => {
+    const allow = allowlist();
+    expect(decideLocalFirst({ tenantId: BUILT_IN_TENANTS[0], electron: false, override: null, allow })).toBe(true);
+    expect(decideLocalFirst({ tenantId: 'some-other-shop', electron: false, override: null, allow })).toBe(false);
+  });
+
+  it("one machine's 'off' still takes the demo shop out", () => {
+    expect(decideLocalFirst({ tenantId: BUILT_IN_TENANTS[0], electron: false, override: 'off', allow: allowlist() })).toBe(false);
   });
 });
