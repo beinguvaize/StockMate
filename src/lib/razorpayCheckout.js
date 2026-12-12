@@ -205,3 +205,24 @@ export async function startCheckout(planKey, opts = {}) {
     rzp.open();
   });
 }
+
+/**
+ * The server's price for moving to `planKey` (get_plan_quote, migration
+ * 20270181): kind, breakdown, pay-now amount and valid-until. Throws on
+ * failure; the caller shows the reason and offers no Pay button.
+ */
+export async function getPlanQuote(planKey, { client = supabase } = {}) {
+  const { data, error } = await client.rpc('get_plan_quote', { p_plan: planKey });
+  if (error) throw error;
+  return data;
+}
+
+/**
+ * Choose the plan this shop moves to when its paid period ends (a lower plan,
+ * or 'FREE' to cancel); null undoes the choice. No payment, no refund.
+ */
+export async function setPlanAfterPeriod(planKey, { client = supabase } = {}) {
+  const { data, error } = await client.rpc('set_plan_after_period', { p_plan: planKey });
+  if (error) throw error;
+  return data;
+}

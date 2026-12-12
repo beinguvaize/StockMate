@@ -154,7 +154,7 @@ describe('create-order', () => {
     expect(d.calls.fetch[0][0]).toBe('https://api.razorpay.com/v1/orders');
     expect(d.calls.fetch[0][1].headers.authorization).toBe('Basic ' + btoa(`${KEY_ID}:${KEY_SECRET}`));
     const body = await r.json();
-    expect(body).toEqual({ order_id: 'order_NEW', amount: 299900, currency: 'INR', key_id: KEY_ID, plan: 'PRO' });
+    expect(body).toMatchObject({ order_id: 'order_NEW', amount: 299900, currency: 'INR', key_id: KEY_ID, plan: 'PRO' });
     expect(JSON.stringify(body)).not.toContain(KEY_SECRET);
     const rec = d.calls.rpc.find(([fn]) => fn === 'billing_record_order')[1];
     expect(rec).toMatchObject({ p_user_id: USER, p_plan: 'PRO', p_razorpay_order_id: 'order_NEW', p_amount_paise: 299900, p_mode: 'test' });
@@ -383,5 +383,128 @@ describe('test-mode guard (BILLING_TEST_TENANTS)', () => {
     expect(await ask(deps({ env: { RAZORPAY_MODE: 'live', BILLING_TEST_TENANTS: '' }, rpc: { billing_order_terms: termsFor(OTHER) } }))).toBe(true);
     const off = deps({ env: { RAZORPAY_KEY_SECRET: undefined } });
     expect((await handleCreateOrder(post({ action: 'availability' }), off)).status).toBe(500);
+  });
+});
+
+
+describe('plan change (20270181): create-order', () => {
+  const okFetch = (url, init) => json({ id: 'order_UP', amount: JSON.parse(init.body).amount, currency: 'INR' });
+  const upgradeTerms = () => ({ data: {
+    tenant_id: TENANT, plan: 'PRO', currency: 'INR', kind: 'upgrade', from_plan: 'GROWTH',
+    list_price_paise: 299900, new_part_paise: 150300, credit_paise: 100200, amount_paise: 50100,
+    days_left: 183, valid_until: '2027-12-12T06:30:00Z', minimum_applied: false, segments: [{ order_id: 'x' }],
+  }, error: null });
+
+  it('charges the server\'s prorated amount and returns the breakdown it was priced on', async () => {
+    const d = deps({ fetch: okFetch, rpc: { billing_order_terms: upgradeTerms, billing_record_order: () => ({ data: 'id', error: null }) } });
+    const r = await handleCreateOrder(post({ plan: 'PRO', amount: 1 }), d);
+    expect(r.status).toBe(200);
+    expect(JSON.parse(d.calls.fetch[0][1].body).amount).toBe(50100);
+    expect(JSON.parse(d.calls.fetch[0][1].body).notes.kind).toBe('upgrade');
+    const body = await r.json();
+    expect(body.amount).toBe(50100);
+    expect(body.quote).toEqual({
+      kind: 'upgrade', plan: 'PRO', from_plan: 'GROWTH', list_price_paise: 299900, new_part_paise: 150300,
+      credit_paise: 100200, amount_paise: 50100, days_left: 183, valid_until: '2027-12-12T06:30:00Z', minimum_applied: false,
+    });
+    expect(d.calls.rpc.find(([fn]) => fn === 'billing_record_order')[1].p_amount_paise).toBe(50100);
+  });
+
+  it('a lower plan while paid (or below a hand-set plan) is refused 409 before Razorpay', async () => {
+    for (const refused of ['DOWNGRADE_SCHEDULE', 'MANAGED_PLAN']) {
+      const d = deps({ fetch: okFetch, rpc: { billing_order_terms: () => ({ data: { tenant_id: TENANT, plan: 'GROWTH', refused, amount_paise: null }, error: null }) } });
+      const r = await handleCreateOrder(post({ plan: 'GROWTH' }), d);
+      expect(r.status).toBe(409);
+      expect((await r.json()).error).toBe(refused.toLowerCase());
+      expect(d.calls.fetch).toHaveLength(0);
+    }
+  });
+
+  it('availability is not blocked by a refused quote (the owner may still upgrade)', async () => {
+    const d = deps({ rpc: { billing_order_terms: () => ({ data: { tenant_id: TENANT, plan: 'PRO', refused: 'DOWNGRADE_SCHEDULE' }, error: null }) } });
+    const r = await handleCreateOrder(post({ action: 'availability' }), d);
+    expect((await r.json()).online_payment_available).toBe(true);
+  });
+
+  it('billing_record_order refusing after Razorpay made the order: 500, logged, no payment started', async () => {
+    const d = deps({ fetch: okFetch, rpc: { billing_order_terms: upgradeTerms, billing_record_order: () => ({ data: null, error: { message: 'x', hint: 'DOWNGRADE_SCHEDULE' } }) } });
+    const r = await handleCreateOrder(post({ plan: 'PRO' }), d);
+    expect(r.status).toBe(500); // recorded after Razorpay made the order: logged, payment not started
+    expect(d.logs.join('\n')).toContain('could not record order');
+  });
+});
+
+describe('plan change (20270181): refund webhook', () => {
+  const refundEvent = (amount_refunded, extra = {}) => ({
+    event: 'refund.processed',
+    payload: {
+      refund: { entity: { id: 'rfnd_1', payment_id: 'pay_R', amount: amount_refunded, status: 'processed' } },
+      payment: { entity: { id: 'pay_R', order_id: 'order_R', amount: 50100, amount_refunded, refund_status: amount_refunded >= 50100 ? 'full' : 'partial' } },
+    },
+    ...extra,
+  });
+  const send = async (obj, d, { sig, eventId } = {}) => {
+    const raw = JSON.stringify(obj);
+    const headers = { 'x-razorpay-signature': sig ?? await hmacHex(raw, WH_SECRET) };
+    if (eventId) headers['x-razorpay-event-id'] = eventId;
+    return handleWebhook(post(raw, { token: '', headers }), d);
+  };
+
+  it('full refund -> revert_paid_plan with the payment, total refunded, event id and mode', async () => {
+    const d = deps({ rpc: { revert_paid_plan: () => ({ data: { ok: true, reverted: true, plan: 'GROWTH' }, error: null }) } });
+    const r = await send(refundEvent(50100), d, { eventId: 'evt_rf' });
+    expect(r.status).toBe(200);
+    expect(d.calls.rpc).toHaveLength(1);
+    expect(d.calls.rpc[0][0]).toBe('revert_paid_plan');
+    expect(d.calls.rpc[0][1]).toMatchObject({ p_razorpay_payment_id: 'pay_R', p_refunded_paise: 50100, p_refund_id: 'rfnd_1', p_event_id: 'evt_rf', p_mode: 'test' });
+  });
+
+  it('partial refund -> passed through, plan unchanged, logged', async () => {
+    const d = deps({ rpc: { revert_paid_plan: () => ({ data: { ok: true, partial: true, refunded_paise: 100, amount_paise: 50100 }, error: null }) } });
+    expect((await send(refundEvent(100), d)).status).toBe(200);
+    expect(d.calls.rpc[0][1].p_refunded_paise).toBe(100);
+    expect(d.logs.join('\n')).toContain('partial refund');
+  });
+
+  it('replayed refund event: the database says duplicate, answered 200 once more', async () => {
+    let n = 0;
+    const d = deps({ rpc: { revert_paid_plan: () => ({ data: n++ ? { ok: true, duplicate: true } : { ok: true, reverted: true }, error: null }) } });
+    expect((await send(refundEvent(50100), d, { eventId: 'evt_same' })).status).toBe(200);
+    expect((await send(refundEvent(50100), d, { eventId: 'evt_same' })).status).toBe(200);
+    expect(d.calls.rpc.map(([, a]) => a.p_event_id)).toEqual(['evt_same', 'evt_same']);
+  });
+
+  it('without the header the event id is the refund id (deterministic)', async () => {
+    const d = deps({ rpc: { revert_paid_plan: () => ({ data: { ok: true }, error: null }) } });
+    await send(refundEvent(50100), d);
+    expect(d.calls.rpc[0][1].p_event_id).toBe('refund.processed:rfnd_1');
+  });
+
+  it('a recorded refund the database could not revert is logged for a person', async () => {
+    const d = deps({ rpc: { revert_paid_plan: () => ({ data: { ok: true, reverted: false, reason: 'later_orders_exist' }, error: null }) } });
+    expect((await send(refundEvent(50100), d)).status).toBe(200);
+    expect(d.logs.join('\n')).toContain('plan NOT reverted');
+  });
+
+  it('database error -> 500 so Razorpay retries; bad signature -> 400 and no call', async () => {
+    const d = deps({ rpc: { revert_paid_plan: () => ({ data: null, error: { message: 'boom' } }) } });
+    expect((await send(refundEvent(50100), d)).status).toBe(500);
+    const d2 = deps({ rpc: { revert_paid_plan: () => ({ data: { ok: true }, error: null }) } });
+    expect((await send(refundEvent(50100), d2, { sig: 'deadbeef' })).status).toBe(400);
+    expect(d2.calls.rpc).toHaveLength(0);
+  });
+
+  it('refund.created / refund.failed are acknowledged and change nothing', async () => {
+    const d = deps();
+    for (const event of ['refund.created', 'refund.failed']) {
+      expect((await send({ ...refundEvent(50100), event }, d)).status).toBe(200);
+    }
+    expect(d.calls.rpc).toHaveLength(0);
+  });
+
+  it('live mode passes mode live (a test refund never reverts a live order)', async () => {
+    const d = deps({ env: { RAZORPAY_MODE: 'live' }, rpc: { revert_paid_plan: () => ({ data: { ok: true }, error: null }) } });
+    await send(refundEvent(50100), d);
+    expect(d.calls.rpc[0][1].p_mode).toBe('live');
   });
 });

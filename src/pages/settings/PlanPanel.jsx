@@ -8,7 +8,9 @@ import { usePlanLimits } from '../../hooks/usePlanLimits';
 import { PLANS } from '../../lib/tenancy';
 import { Button } from '../../components/ui/button';
 import { PanelHead, Stack, SCard, FormRow, Pill } from './parts';
-import UpgradeDialog from './UpgradeDialog';
+import UpgradeDialog, { PlanChangeNote } from './UpgradeDialog';
+import { setPlanAfterPeriod } from '../../lib/razorpayCheckout';
+import { shortDate } from '../../lib/billing';
 import { trialDaysLeft } from './lib/settingsLib';
 import { cn } from '../../lib/utils';
 
@@ -36,7 +38,7 @@ const splitPrice = (price = '') => {
 };
 
 export default function PlanPanel() {
-  const { currentTenant } = useTenant();
+  const { currentTenant, reloadTenant } = useTenant();
   const { userCount, maxUsers, loading } = usePlanLimits();
   const [upgrade, setUpgrade] = useState(false);
   // Online payment shows only when the server says this shop's owner may pay
@@ -50,6 +52,17 @@ export default function PlanPanel() {
     onlinePaymentAvailable().then((ok) => { if (live) setPayOn(ok); }).catch(() => { if (live) setPayOn(false); });
     return () => { live = false; };
   }, [mayAsk, currentTenant?.id]);
+  const [undoing, setUndoing] = useState(false);
+  const [undoError, setUndoError] = useState(null);
+  const undoChange = async () => {
+    setUndoing(true); setUndoError(null);
+    try { await setPlanAfterPeriod(null); await reloadTenant(); }
+    catch (e) {
+      console.warn('[plan] undo scheduled change failed:', e?.message || e);
+      setUndoError(e?.message || 'Could not undo the change. Try again.');
+    } finally { setUndoing(false); }
+  };
+  const paidUntil = currentTenant?.status !== 'TRIAL' ? shortDate(currentTenant?.plan_paid_until) : null;
   const plan = currentTenant?.plan || 'STARTER';
   const daysLeft = trialDaysLeft(currentTenant?.trial_end_date);
   const pct = maxUsers > 0 ? Math.min(100, Math.round((userCount / maxUsers) * 100)) : null;
@@ -70,6 +83,17 @@ export default function PlanPanel() {
               )}
             </span>
           </FormRow>
+          {paidUntil && (
+            <FormRow label="Paid until" text>
+              <span className="tabular-nums">{paidUntil}</span>
+              {currentTenant?.plan_after_period && (
+                <div className="mt-1.5">
+                  <PlanChangeNote tenant={currentTenant} canChange={canBuyPlan(currentUser?.roles)} onUndo={undoChange} busy={undoing} />
+                  {undoError && <p role="alert" className="mt-1 text-[12.5px] text-bad">{undoError}</p>}
+                </div>
+              )}
+            </FormRow>
+          )}
           <FormRow label="Logins used" hint={maxUsers === -1 ? 'This plan has no login limit.' : maxUsers > 0 ? `This plan allows ${maxUsers} login${maxUsers === 1 ? '' : 's'}.` : undefined} text>
             {loading ? '—' : maxUsers > 0 ? (
               <>

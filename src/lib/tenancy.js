@@ -234,6 +234,35 @@ export const trialLapseAt = (trialEndDate) => {
   return from + TRIAL_GRACE_DAYS * 86400000;
 };
 
+// ── Paid period end (pay once for a year, migration 20270181) ────────────────
+//
+// A plan bought online runs to plan_paid_until. At that moment the shop moves
+// to plan_after_period if the owner chose one (downgrade, or FREE to cancel);
+// PLAN_GRACE_DAYS later a shop that did not renew is FREE. The database's
+// get_my_effective_plan() applies the same rule to every server gate, and an
+// hourly job writes it into tenants.plan so the phone agrees. Never applies to
+// a trial, nor to a plan with no paid-until date (set up by hand).
+
+/** Days after the paid-until date before an unrenewed shop drops to FREE.
+ *  Owner decision; must match billing_grace_days() in the database. */
+export const PLAN_GRACE_DAYS = 3;
+
+const DAY_MS = 86400000;
+
+/**
+ * The plan a PAID period's end imposes right now, or null when it imposes
+ * nothing (not a paid period, or the period is still running).
+ */
+export const paidPeriodPlan = (tenant, now = Date.now()) => {
+  if (!tenant || tenant.status === 'TRIAL' || !tenant.plan_paid_until) return null;
+  const until = new Date(tenant.plan_paid_until).getTime();
+  if (!Number.isFinite(until) || now < until) return null;
+  if (now >= until + PLAN_GRACE_DAYS * DAY_MS) return 'FREE';
+  const next = String(tenant.plan_after_period || '').toUpperCase();
+  if (!next) return null; // in grace: keeps its plan
+  return PLANS[next] && next !== 'STARTER' ? next : 'FREE';
+};
+
 /**
  * The plan a tenant should actually be gated on, which is not always the plan
  * stored on the row.
@@ -250,6 +279,8 @@ export const trialLapseAt = (trialEndDate) => {
 export const effectivePlan = (tenant) => {
   const stored = String(tenant?.plan || 'FREE').toUpperCase();
   const known = PLANS[stored] ? stored : 'FREE';
+  const paid = paidPeriodPlan(tenant);
+  if (paid) return paid;
   if (tenant?.status !== 'TRIAL' || !tenant?.trial_end_date) return known;
 
   if (isTrialLapsed(tenant)) return 'FREE';

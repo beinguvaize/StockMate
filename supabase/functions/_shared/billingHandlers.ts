@@ -12,6 +12,11 @@
  *  - OWNER-only is billing_order_terms() too (the database, not this file).
  *  - The GRANT is grant_paid_plan(), idempotent on the payment id. Both the
  *    verify path and the webhook call it; whichever comes second is a no-op.
+ *  - What an order BUYS (new year, renewal, or an upgrade for the days left)
+ *    is decided and stored by the database when the order is recorded
+ *    (_billing_quote, migration 20270181); the grant gives exactly that.
+ *  - A FULL refund (refund.processed, issued by the owner in the Razorpay
+ *    dashboard) is undone by revert_paid_plan(); partial refunds only log.
  *
  * Keys come from deps.env (Deno.env in production): RAZORPAY_KEY_ID,
  * RAZORPAY_KEY_SECRET, RAZORPAY_WEBHOOK_SECRET, RAZORPAY_MODE, and
@@ -95,7 +100,36 @@ const HINT_STATUS: Record<string, [number, string]> = {
   NOT_OWNER: [403, "not_owner"],
   NOT_YOUR_ORDER: [403, "not_your_order"],
   AMOUNT_MISMATCH: [500, "amount_mismatch"],
+  DOWNGRADE_SCHEDULE: [409, "downgrade_schedule"],
+  MANAGED_PLAN: [409, "managed_plan"],
 };
+
+// Why a plan cannot be bought online right now (billing_order_terms answers
+// `refused` instead of a price). Said plainly; the dialog offers the way out.
+const REFUSED: Record<string, string> = {
+  DOWNGRADE_SCHEDULE: "Your current plan is paid for. To move to a lower plan, choose it to start when your paid period ends.",
+  MANAGED_PLAN: "Your plan was set up with us. Contact us to change it.",
+};
+
+/**
+ * The breakdown the customer is shown before paying, from the server's own
+ * quote (billing_order_terms -> _billing_quote, migration 20270181). The
+ * browser never sends an amount; it shows these numbers and pays this order.
+ */
+export function quoteSummary(q: any) {
+  return {
+    kind: q?.kind ?? null,
+    plan: q?.plan ?? null,
+    from_plan: q?.from_plan ?? null,
+    list_price_paise: q?.list_price_paise ?? null,
+    new_part_paise: q?.new_part_paise ?? null,
+    credit_paise: q?.credit_paise ?? null,
+    amount_paise: q?.amount_paise ?? null,
+    days_left: q?.days_left ?? null,
+    valid_until: q?.valid_until ?? null,
+    minimum_applied: !!q?.minimum_applied,
+  };
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // create-order
@@ -144,6 +178,13 @@ export async function handleCreateOrder(req: Request, deps: BillingDeps): Promis
     log("create-order: test mode, shop not in BILLING_TEST_TENANTS", terms.data?.tenant_id);
     return reply(deps, NOT_OPEN, 403);
   }
+  const refused = terms.data?.refused ? String(terms.data.refused) : "";
+  if (refused) {
+    return reply(deps, {
+      error: refused.toLowerCase(),
+      message: REFUSED[refused] ?? "This plan cannot be bought online right now.",
+    }, 409);
+  }
   const amount = Number(terms.data?.amount_paise);
   const currency = String(terms.data?.currency ?? "INR");
   if (!Number.isInteger(amount) || amount < 100) {
@@ -159,7 +200,7 @@ export async function handleCreateOrder(req: Request, deps: BillingDeps): Promis
       body: JSON.stringify({
         amount, currency,
         receipt: `bl_${String(terms.data.tenant_id).slice(0, 8)}_${Date.now()}`.slice(0, 40),
-        notes: { tenant_id: String(terms.data.tenant_id), plan },
+        notes: { tenant_id: String(terms.data.tenant_id), plan, kind: String(terms.data?.kind ?? "") },
       }),
     });
   } catch (e) {
@@ -191,7 +232,10 @@ export async function handleCreateOrder(req: Request, deps: BillingDeps): Promis
     return reply(deps, { error: "server_error", message: "Could not start the payment. Try again." }, 500);
   }
 
-  return reply(deps, { order_id: order.id, amount, currency, key_id: keyId, plan });
+  return reply(deps, {
+    order_id: order.id, amount, currency, key_id: keyId, plan,
+    quote: quoteSummary(terms.data),
+  });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -336,6 +380,43 @@ export async function handleWebhook(req: Request, deps: BillingDeps): Promise<Re
       // Not retryable (amount mismatch, second payment on a paid order):
       // acknowledge, but leave a line to refund by hand.
       log("razorpay-webhook: order payment not granted", orderId, data?.reason);
+    }
+    return text(JSON.stringify(data ?? { ok: true }), 200);
+  }
+
+  // ── Refunds (issued by the owner in the Razorpay dashboard) ──────────────
+  // refund.processed = the money has gone back. A FULL refund of one of our
+  // orders puts the shop back to the plan it had before that order
+  // (revert_paid_plan); a partial one changes nothing and is only logged.
+  // refund.created / refund.failed are acknowledged and ignored: a refund that
+  // is created can still fail.
+  if (eventType === "refund.processed") {
+    const refund = body?.payload?.refund?.entity;
+    const pay = body?.payload?.payment?.entity;
+    const paymentId = refund?.payment_id ?? pay?.id;
+    if (!paymentId) return text(JSON.stringify({ ok: true, ignored: eventType }), 200);
+    // The payment's running total refunded, when Razorpay sends it; else this
+    // refund's own amount.
+    const refunded = Number(pay?.amount_refunded ?? refund?.amount);
+    const { data, error } = await deps.rpc("revert_paid_plan", {
+      p_razorpay_payment_id: paymentId,
+      p_refunded_paise: Number.isFinite(refunded) ? Math.trunc(refunded) : null,
+      p_refund_id: refund?.id ?? null,
+      p_event_id: headerId ?? `refund.processed:${refund?.id ?? paymentId}`,
+      p_payload: body,
+      p_mode: billingMode(deps.env),
+    });
+    if (error) {
+      log("razorpay-webhook: revert_paid_plan failed", paymentId, error.message);
+      return new Response("rpc failed", { status: 500 });
+    }
+    if (data?.partial) {
+      log("razorpay-webhook: partial refund, plan unchanged", paymentId, data?.refunded_paise, "of", data?.amount_paise);
+    } else if (data?.ok === false && data?.reason !== "unknown_order") {
+      log("razorpay-webhook: refund not applied", paymentId, data?.reason);
+    } else if (data?.reverted === false) {
+      // Marked refunded, but the plan was left alone: a person must look.
+      log("razorpay-webhook: refund recorded, plan NOT reverted", paymentId, data?.reason);
     }
     return text(JSON.stringify(data ?? { ok: true }), 200);
   }
