@@ -30,6 +30,8 @@ import InvoiceStatusPills from '../components/invoices/InvoiceStatusPills';
 import { useInvoiceActions } from '../components/invoices/useInvoiceActions';
 import { Badge } from '../components/ui/badge';
 import { isWaitingInvoice, WAITING_NUMBER, WAITING_REASON } from '../lib/waitingInvoice';
+import { useEstimates } from '../hooks/useEstimates';
+import { isInvoiceOnlyEstimate, invoiceOnlyRow, invoiceOnlyPrintBill, invoiceOnlyClient } from '../lib/invoiceOnly';
 
 const PAGE_SIZE = 50;
 
@@ -53,6 +55,12 @@ const Invoices = () => {
   const { currentTenantId, businessProfile, currentTenant } = useTenant();
   const { invoices, recordInvoicePayment, enqueueIrn, refetch: refetchInvoices } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
   const { clients }  = usePeople(currentTenantId);
+  // "Invoice only" bills (lib/invoiceOnly) live in estimates, not invoices.
+  // Read with the Estimates page's own hook and listed here, tagged; they
+  // are left out of every money figure.
+  const { estimates = [] } = useEstimates(currentTenantId);
+  const onlyRows = useMemo(() => estimates.filter(isInvoiceOnlyEstimate).map(invoiceOnlyRow), [estimates]);
+  const allRows = useMemo(() => [...(invoices || []), ...onlyRows], [invoices, onlyRows]);
   const [showRecurring, setShowRecurring] = useState(false);
   const [ewayInv, setEwayInv] = useState(null);
   const { addNotification } = useNotifications();
@@ -80,10 +88,10 @@ const Invoices = () => {
   const today = todayISOInAppTZ();
   const inDateRange = useCallback((inv) => inInvoiceDateRange(inv, dateFilter, customRange, today), [dateFilter, customRange, today]);
 
-  const summary = useMemo(() => summarizeInvoices(invoices, inDateRange), [invoices, inDateRange]);
+  const summary = useMemo(() => summarizeInvoices(allRows, inDateRange), [allRows, inDateRange]);
   const filtered = useMemo(
-    () => filterInvoices(invoices, { inRange: inDateRange, status: statusFilter, query: searchTerm, clientName }),
-    [invoices, inDateRange, statusFilter, searchTerm, clientName],
+    () => filterInvoices(allRows, { inRange: inDateRange, status: statusFilter, query: searchTerm, clientName }),
+    [allRows, inDateRange, statusFilter, searchTerm, clientName],
   );
   useEffect(() => { setPage(0); }, [dateFilter, customRange, statusFilter, searchTerm]);
   const pg = pageOf(filtered, page, PAGE_SIZE);
@@ -94,9 +102,43 @@ const Invoices = () => {
   const duplicate = (inv) => navigate(`/documents/new?type=SALES_INVOICE&duplicate=${encodeURIComponent(inv.id)}`, { state: { from: 'Invoices' } });
 
   const openPrint = (inv) => { setViewingInvoice(inv); setInvoiceMode('gst'); };
+  // An "Invoice only" bill prints and shares as Manual bill always did.
+  const [onlyBill, setOnlyBill] = useState(null);
+  const openOnly = (row) => setOnlyBill(invoiceOnlyPrintBill(row));
+  const shareOnly = (row) => { const b = invoiceOnlyPrintBill(row); shareToWhatsApp(b, invoiceOnlyClient(b), businessProfile); };
+
+  const renderOnlyRow = (inv) => (
+    <TableRow key={inv.id} onClick={() => openOnly(inv)} className="cursor-pointer">
+      <TableCell className="whitespace-nowrap text-ink-2">{shortDay(inv.invoice_date)}</TableCell>
+      <TableCell>
+        <span className="inline-flex flex-wrap items-center gap-1.5">
+          <span className="font-tight text-[13.5px] font-semibold text-ink whitespace-nowrap">{inv.invoice_number}</span>
+          <span title="Stock and payments were not changed"
+            className="whitespace-nowrap rounded-pill border border-dashed border-faint px-2 py-px font-tight text-[11px] font-semibold text-body">Invoice only</span>
+        </span>
+      </TableCell>
+      <TableCell>
+        <span className="block font-tight text-[14px] font-semibold text-ink">{inv.client_name || clientName(inv) || '—'}</span>
+        <span className="font-tight text-[12px] font-medium tracking-[0.01em] text-mute">{inv.client_gstin || 'URD'}</span>
+      </TableCell>
+      <TableCell numeric className="whitespace-nowrap"><span className="text-ink">{formatCurrency(inv.grand_total)}</span></TableCell>
+      <TableCell><Badge tone={STATUS_TONE.INVOICE_ONLY}>{STATUS_LABEL.INVOICE_ONLY}</Badge></TableCell>
+      <TableCell numeric className="w-12" onClick={e => e.stopPropagation()}>
+        <RowMenu label={`Invoice ${inv.invoice_number || ''}`}>
+          {(close) => (
+            <>
+              <MenuItem icon={Printer} onClick={() => { close(); openOnly(inv); }}>View and print</MenuItem>
+              <MenuItem icon={Share2} onClick={() => { close(); shareOnly(inv); }}>Share on WhatsApp</MenuItem>
+            </>
+          )}
+        </RowMenu>
+      </TableCell>
+    </TableRow>
+  );
 
   // ── row ───────────────────────────────────────────────────────────
   const renderRow = (inv) => {
+    if (inv.invoice_only) return renderOnlyRow(inv);
     const client = clientOf(inv);
     const status = resolveInvoiceStatus(inv);
     const out    = invoiceOutstanding(inv);
@@ -176,7 +218,7 @@ const Invoices = () => {
   return (
     <div className="flex flex-col pb-16">
       {/* Summary */}
-      <FigureStrip cols={4} className="m-rise mb-5" style={{ '--i': 1 }}>
+      <FigureStrip cols={5} className="m-rise mb-5" style={{ '--i': 1 }}>
         <Figure label="Total billed" value={formatCurrency(summary.revenue)}
           sub={`${summary.count.toLocaleString('en-IN')} ${summary.count === 1 ? 'invoice' : 'invoices'}`} />
         <Figure label="Collected" value={<span className="text-good-text">{formatCurrency(summary.paidAmt)}</span>}
@@ -184,6 +226,8 @@ const Invoices = () => {
         <Figure label="Outstanding" value={<span className="text-amber-text">{formatCurrency(summary.unpaidAmt)}</span>}
           sub={summary.unpaidCt > 0 ? `${summary.unpaidCt.toLocaleString('en-IN')} ${summary.unpaidCt === 1 ? 'invoice' : 'invoices'}` : 'nothing due'} />
         <Figure label="Overdue" value={<span className="text-bad-text">{formatCurrency(summary.overdue)}</span>} sub="past the due date" />
+        <Figure label="Invoice only" value={formatCurrency(summary.onlyAmt)}
+          sub={`${summary.onlyCt.toLocaleString('en-IN')} ${summary.onlyCt === 1 ? 'invoice' : 'invoices'} · not in the figures`} />
       </FigureStrip>
 
       {/* Date range + recurring / export / new */}
@@ -224,10 +268,11 @@ const Invoices = () => {
           value={statusFilter}
           onChange={setStatusFilter}
           items={[
-            { key: 'ALL', label: 'All', count: summary.count },
+            { key: 'ALL', label: 'All', count: summary.allCt },
             { key: 'PAID', label: 'Paid', count: summary.paidCt },
             { key: 'UNPAID', label: 'Pending', count: summary.unpaidCt },
             { key: 'OVERDUE', label: 'Overdue', count: summary.overdueCt },
+            { key: 'INVOICE_ONLY', label: 'Invoice only', count: summary.onlyCt },
           ]}
         />
         <div className="flex-1" />
@@ -302,6 +347,14 @@ const Invoices = () => {
             </div>
           )}
         </div>
+      )}
+
+      {onlyBill && (
+        <InvoiceTemplate invoice={onlyBill} businessProfile={businessProfile} client={invoiceOnlyClient(onlyBill)}
+          subtitle={`Invoice only · ${onlyBill.client_name || ''} · stock and payments not changed`}
+          onPrint={() => window.print()}
+          onShare={() => shareToWhatsApp(onlyBill, invoiceOnlyClient(onlyBill), businessProfile)}
+          onClose={() => setOnlyBill(null)} />
       )}
 
       {/* Invoice viewer */}
