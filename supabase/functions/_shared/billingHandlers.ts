@@ -33,6 +33,7 @@
 import {
   basicAuth, checkoutSignatureOk, paymentMatchesOrder, RAZORPAY_API, webhookSignatureOk,
 } from "./razorpay.ts";
+import { sendRefundAlerts } from "./refundAlerts.ts";
 
 type RpcError = { message: string; hint?: string | null; code?: string | null } | null;
 export type BillingDeps = {
@@ -632,7 +633,7 @@ export async function handleRefundRetry(
   if (chk.error) log("billing-refund-retry: cron key check failed", chk.error.message);
   if (chk.data !== true) return out({ error: "unauthorized" }, 401);
 
-  const run = async () => {
+  const refunds = async () => {
     const due = await deps.rpc("billing_refunds_due", { p_mode: billingMode(deps.env), p_limit: 10 });
     if (due.error) {
       log("billing-refund-retry: billing_refunds_due failed", due.error.message);
@@ -645,6 +646,20 @@ export async function handleRefundRetry(
     for (const id of ids) results[id] = (await processRefund(deps, id)).status;
     if (ids.length) log("billing-refund-retry: done", JSON.stringify(results));
     return { tried: ids.length, results };
+  };
+  // Operator alerts (20270183) go AFTER the refund work, so the mail reports
+  // what this sweep left, and a mail problem can never hold up a refund.
+  const run = async () => {
+    let out: Record<string, unknown>;
+    try { out = await refunds(); } catch (e) {
+      log("billing-refund-retry: refunds crashed", String((e as Error)?.message ?? e));
+      out = { error: String((e as Error)?.message ?? e) };
+    }
+    try { out.alerts = await sendRefundAlerts(deps); } catch (e) {
+      log("billing-refund-retry: alerts crashed", String((e as Error)?.message ?? e));
+      out.alerts = { error: String((e as Error)?.message ?? e) };
+    }
+    return out;
   };
   if (deps.background) {
     deps.background(run().catch((e) => log("billing-refund-retry: crashed", String((e as Error)?.message ?? e))));
