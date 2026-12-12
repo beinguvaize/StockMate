@@ -124,3 +124,18 @@ describe('confirmPayment never says "not paid" on an unconfirmed result', () => 
     expect(r).toEqual({ status: 'paid', plan: 'GROWTH', periodEnd: 'y' });
   });
 });
+
+describe('plan change RPCs (20270181)', () => {
+  it('getPlanQuote asks get_plan_quote for the plan and throws the error, never a guess', async () => {
+    const { getPlanQuote, setPlanAfterPeriod } = await import('./razorpayCheckout');
+    const calls = [];
+    const ok = { rpc: async (fn, args) => { calls.push([fn, args]); return { data: { kind: 'upgrade', amount_paise: 50100 }, error: null }; } };
+    expect(await getPlanQuote('PRO', { client: ok })).toEqual({ kind: 'upgrade', amount_paise: 50100 });
+    expect(calls[0]).toEqual(['get_plan_quote', { p_plan: 'PRO' }]);
+    const bad = { rpc: async () => ({ data: null, error: new Error('Only the shop owner can buy or change a plan.') }) };
+    await expect(getPlanQuote('PRO', { client: bad })).rejects.toThrow(/owner/);
+    await setPlanAfterPeriod(null, { client: ok });
+    expect(calls[1]).toEqual(['set_plan_after_period', { p_plan: null }]);
+    await expect(setPlanAfterPeriod('GROWTH', { client: bad })).rejects.toThrow();
+  });
+});

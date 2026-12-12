@@ -104,3 +104,100 @@ export const canBuyPlan = (roles) =>
 /** Paise -> "₹2,999.00". */
 export const rupeesText = (paise) =>
   `₹${(Number(paise || 0) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+// ── Changing plan (migration 20270181) ──────────────────────────────────────
+// The PRICE of a change is the server's (get_plan_quote / create-order, the
+// same _billing_quote rule). These only decide what to SAY about it.
+
+const RANK = { FREE: 0, STARTER: 1, GROWTH: 1, PRO: 2, ENTERPRISE: 3 };
+const planKey = (p) => {
+  const k = String(p || 'FREE').toUpperCase();
+  return k === 'STARTER' ? 'GROWTH' : k;
+};
+
+/** "12 Dec 2027", or null. */
+export function shortDate(at) {
+  if (!at) return null;
+  const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
+}
+
+/** Paise -> "₹1,503" (the quote is always whole rupees). */
+export const wholeRupees = (paise) =>
+  `₹${Math.round(Number(paise || 0) / 100).toLocaleString('en-IN')}`;
+
+/** True while a paid (online) period is running for this shop. */
+export function paidPeriodRunning(tenant, now = Date.now()) {
+  if (!tenant || tenant.status === 'TRIAL' || !tenant.plan_paid_until) return false;
+  const t = new Date(tenant.plan_paid_until).getTime();
+  return Number.isFinite(t) && t > now && planKey(tenant.plan) !== 'FREE';
+}
+
+/**
+ * What the button next to `target` should do, before asking the server:
+ *   renew | upgrade | buy      -> get a quote, then pay
+ *   schedule                   -> a lower plan while a paid period runs:
+ *                                 change when the period ends (no payment)
+ *   scheduled                  -> that change is already chosen
+ *   contact                    -> lower than a plan set up by hand
+ * The server has the last word (it refuses what this would not offer).
+ */
+export function changeAction(target, tenant, now = Date.now()) {
+  const to = planKey(target);
+  const cur = planKey(tenant?.plan);
+  const running = paidPeriodRunning(tenant, now);
+  const trial = tenant?.status === 'TRIAL';
+  if (running) {
+    if (to === cur) return 'renew';
+    if (RANK[to] > RANK[cur]) return 'upgrade';
+    return planKey(tenant?.plan_after_period) === to && tenant?.plan_after_period ? 'scheduled' : 'schedule';
+  }
+  if (!trial && !tenant?.plan_paid_until && cur !== 'FREE' && RANK[to] < RANK[cur]) return 'contact';
+  return 'buy';
+}
+
+/**
+ * The plain line for a scheduled change, or null:
+ * "Your Pro plan continues until 12 Dec 2027, then changes to Growth."
+ */
+export function scheduledChangeText(tenant, labelOf = (p) => p) {
+  if (!tenant?.plan_after_period || !tenant?.plan_paid_until) return null;
+  const from = labelOf(planKey(tenant.plan));
+  const to = planKey(tenant.plan_after_period);
+  const when = shortDate(tenant.plan_paid_until);
+  if (to === 'FREE') return `Your ${from} plan continues until ${when}, then moves to Free.`;
+  return `Your ${from} plan continues until ${when}, then changes to ${labelOf(to)}. Pay for ${labelOf(to)} then to keep it.`;
+}
+
+/** Why the server would not sell a plan online, in plain words. */
+export const REFUSED_TEXT = {
+  DOWNGRADE_SCHEDULE: 'Your current plan is paid for. Choose a lower plan to start when your paid period ends.',
+  MANAGED_PLAN: 'Your plan was set up with us. Contact us to change it.',
+};
+
+/**
+ * The breakdown shown before paying, from the server's quote.
+ * Returns { rows: [{ label, value, strong? }], note, payPaise } or null.
+ * Upgrade rows add up: new part - credit = pay now.
+ */
+export function quoteLines(q, labelOf = (p) => p) {
+  if (!q || q.refused || q.amount_paise == null) return null;
+  const to = labelOf(planKey(q.plan));
+  const rows = [{ label: `${to} plan`, value: `${wholeRupees(q.list_price_paise)} a year` }];
+  let note;
+  if (q.kind === 'upgrade') {
+    const days = Number(q.days_left || 0);
+    rows.push({ label: `${to} for the ${days} day${days === 1 ? '' : 's'} left`, value: wholeRupees(q.new_part_paise) });
+    rows.push({ label: `Credit for ${labelOf(planKey(q.from_plan))} already paid`, value: `−${wholeRupees(q.credit_paise)}` });
+    note = 'Your paid-until date stays the same.';
+    if (q.minimum_applied) note += ' ₹1 is the smallest payment Razorpay takes.';
+  } else if (q.kind === 'renew') {
+    note = 'Adds one year after your current paid-until date.';
+  } else {
+    note = 'One year from the day you pay.';
+  }
+  rows.push({ label: 'Pay now', value: wholeRupees(q.amount_paise), strong: true });
+  rows.push({ label: 'Valid until', value: shortDate(q.valid_until) || '—' });
+  return { rows, note, payPaise: Number(q.amount_paise) };
+}
