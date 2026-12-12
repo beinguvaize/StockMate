@@ -1,0 +1,371 @@
+// Shared parts: icons, key-cap hint, pill, buttons, dialog shell, toast, table rows.
+// Layout rule: alignment comes from layouts (start/end), not from absolute x offsets,
+// so a later right-to-left mirror stays possible. Overlays are centred or use equal
+// margins on both sides.
+import { Tok } from "tokens.slint";
+
+// Icons from the mockup (24x24 stroke icons, rects/circles turned into path commands).
+export global Icons {
+    out property <string> search: "M4 11a7 7 0 1 0 14 0a7 7 0 1 0 -14 0 M20 20l-3.5-3.5";
+    out property <string> scan: "M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 8v8M11 8v8M15 8v8M18 8v8";
+    out property <string> printer: "M6 9V3h12v6 M5 9h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2z M7 14h10v7H7z";
+    out property <string> drawer: "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M3 12h18M10 15.5h4";
+    out property <string> lock: "M6 11h12a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2z M8 11V7a4 4 0 0 1 8 0v4";
+    out property <string> cloud: "M7 18h10a4 4 0 0 0 .5-8 6 6 0 0 0-11.5 2A3 3 0 0 0 7 18z";
+    out property <string> cloud-off: "M3 3l18 18M8 8a6 6 0 0 0-2 4 3 3 0 0 0 1 6h10M17.5 10a4 4 0 0 1 2 6.5";
+    out property <string> check: "M5 12l5 5 9-10";
+    out property <string> refresh: "M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4";
+    out property <string> alert: "M12 3L2 20h20L12 3z M12 10v4M12 17h.01";
+    out property <string> phone: "M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z M11 18h2";
+    out property <string> cash: "M4 6h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z M9.5 12a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0";
+    out property <string> card: "M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M2 10h20";
+    out property <string> user: "M8 8a4 4 0 1 0 8 0a4 4 0 1 0 -8 0 M4 21a8 8 0 0 1 16 0";
+    out property <string> monitor: "M4 4h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M8 21h8M12 17v4";
+    out property <string> doc: "M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z M14 3v6h6M8 13h8M8 17h5";
+    out property <string> clock: "M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0 M12 7v5l3 2";
+    out property <string> plus: "M12 5v14M5 12h14";
+}
+
+export component Icon inherits Path {
+    in property <length> size: 16px;
+    width: size;
+    height: size;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    stroke: Tok.ink2;
+    stroke-width: 1.75px;
+    stroke-line-cap: round;
+    fill: transparent;
+}
+
+// Key-cap hint, the web's Kbd: white cap with a 1px ring; translucent on dark/amber.
+export component Kbd inherits Rectangle {
+    in property <string> text;
+    in property <bool> dark;
+    in property <length> font-size: Tok.fs-key;
+    height: 16px;
+    background: dark ? Tok.on-dark-key : Tok.surface;
+    border-radius: Tok.r-key;
+    border-width: dark ? 0 : 1px;
+    border-color: Tok.key-ring;
+    HorizontalLayout {
+        padding-left: 5px;
+        padding-right: 5px;
+        Text {
+            text: root.text;
+            font-family: Tok.font-tight;
+            font-weight: 600;
+            font-size: root.font-size;
+            color: dark ? #fff : Tok.body;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+// Pill: 0 green, 1 amber, 2 red, 3 info, 4 neutral tile
+export component Pill inherits Rectangle {
+    in property <string> text;
+    in property <int> kind;
+    height: 21px;
+    border-radius: Tok.r-pill;
+    background: kind == 0 ? Tok.green-soft : kind == 1 ? Tok.amber-soft : kind == 2 ? Tok.red-soft : kind == 3 ? Tok.info-soft : Tok.tile;
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        Text {
+            text: root.text;
+            font-family: Tok.font-tight;
+            font-weight: 600;
+            font-size: 11.5px;
+            vertical-alignment: center;
+            color: kind == 0 ? Tok.green-text : kind == 1 ? Tok.amber-deep : kind == 2 ? Tok.red-text : kind == 3 ? Tok.info-text : Tok.body;
+        }
+    }
+}
+
+// Button. kind: 0 primary (amber), 1 secondary (grey well), 2 dark.
+// spread: label at the start, key (and value) at the end, like the web's big buttons.
+export component Btn inherits Rectangle {
+    in property <string> text;
+    in property <string> value;          // optional figure shown before the key cap
+    in property <string> key;
+    in property <int> kind;
+    in property <bool> disabled;
+    in property <bool> spread;
+    in property <length> font-size: Tok.fs-btn;
+    callback clicked();
+    height: Tok.btn-h;
+    border-radius: Tok.r-pill;
+    background: kind == 0 ? (disabled ? Tok.amber-disabled : Tok.amber) : kind == 1 ? Tok.well : Tok.ink;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { if (!root.disabled) { root.clicked(); } }
+    }
+    HorizontalLayout {
+        padding-left: root.spread ? 20px : 18px;
+        padding-right: root.spread ? 20px : 18px;
+        spacing: 8px;
+        alignment: root.spread ? stretch : center;
+        Text {
+            text: root.text;
+            font-family: Tok.font-tight;
+            font-weight: 600;
+            font-size: root.font-size;
+            vertical-alignment: center;
+            color: kind == 1 ? Tok.ink : #fff;
+            horizontal-stretch: root.spread ? 1 : 0;
+        }
+        if root.value != "": Text {
+            text: root.value;
+            font-family: Tok.font-tight;
+            font-weight: 600;
+            font-size: root.font-size;
+            vertical-alignment: center;
+            color: kind == 1 ? Tok.ink : #fff;
+        }
+        if root.key != "": VerticalLayout {
+            alignment: center;
+            Kbd { text: root.key; dark: kind != 1; }
+        }
+    }
+}
+
+// Small uppercase section label.
+export component Eyebrow inherits Text {
+    font-family: Tok.font-tight;
+    font-weight: 600;
+    font-size: Tok.fs-eyebrow;
+    letter-spacing: 0.07 * 11px;
+    color: Tok.mute;
+}
+
+// A table header cell.
+export component Th inherits Text {
+    font-family: Tok.font-tight;
+    font-weight: 600;
+    font-size: Tok.fs-th;
+    color: Tok.mute;
+    vertical-alignment: center;
+}
+
+// Table row background: bottom separator; the cursor row is amber-soft with a 3px amber
+// edge at the start side.
+export component RowBg inherits Rectangle {
+    in property <bool> cur;
+    in property <bool> last-sep: true;
+    in property <length> row-height: Tok.row-h;
+    callback clicked();
+    height: row-height;
+    background: cur ? Tok.amber-soft : transparent;
+    TouchArea { clicked => { root.clicked(); } }
+    if root.cur: HorizontalLayout {
+        Rectangle { width: 3px; background: Tok.amber; }
+        Rectangle { }
+    }
+    VerticalLayout {
+        alignment: end;
+        Rectangle { height: root.last-sep ? 1px : 0; background: Tok.sep; }
+    }
+    @children
+}
+
+// Typed value with a drawn caret (number boxes are fed by the till's key handler, so no
+// native text field is needed for them). focused draws the 2px ink ring.
+export component ValueBox inherits Rectangle {
+    in property <string> text;
+    in property <string> prefix;
+    in property <string> placeholder;
+    in property <bool> focused;
+    in property <bool> selected;   // value will be replaced by the next key (drawn highlighted)
+    in property <length> font-size: 22px;
+    in property <TextHorizontalAlignment> align: left;
+    callback clicked();
+    height: 54px;
+    border-radius: Tok.r-big;
+    background: Tok.surface;
+    border-width: focused ? 2px : 1px;
+    border-color: focused ? Tok.ink : Tok.line;
+    TouchArea { clicked => { root.clicked(); } mouse-cursor: MouseCursor.text; }
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 6px;
+        alignment: root.align == TextHorizontalAlignment.right ? end : start;
+        if root.prefix != "": Text {
+            text: root.prefix;
+            font-size: root.font-size;
+            color: Tok.mute;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            background: root.focused && root.selected && root.text != "" ? Tok.amber-soft : transparent;
+            border-radius: 4px;
+            HorizontalLayout {
+                Text {
+                    text: root.text == "" ? root.placeholder : root.text;
+                    font-family: Tok.font-tight;
+                    font-weight: root.text == "" ? 400 : 600;
+                    font-size: root.font-size;
+                    color: root.text == "" ? Tok.mute : Tok.ink;
+                    vertical-alignment: center;
+                }
+            }
+        }
+        if root.focused && !root.selected: VerticalLayout {
+            alignment: center;
+            Rectangle { width: 1.5px; height: root.font-size * 0.9; background: Tok.ink; }
+        }
+    }
+}
+
+// Dialog shell: dims the window, swallows clicks behind it, white card with a title row
+// and the Esc key cap. Keyboard focus is trapped by the till's key handler (every key is
+// consumed while a dialog is open), not by focus juggling.
+export component DialogShell inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <length> card-width: 470px;
+    in property <length> top: 150px;
+    callback close();
+    background: Tok.dim;
+    TouchArea { }
+    card := Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: min(root.top, max(10px, (parent.height - self.height) / 2));
+        width: min(root.card-width, parent.width - 20px);
+        height: inner.preferred-height;
+        background: Tok.surface;
+        border-radius: Tok.r-card;
+        border-width: 1px;
+        border-color: Tok.line;
+        drop-shadow-blur: 60px;
+        drop-shadow-offset-y: 20px;
+        drop-shadow-color: #1E1B2E40;
+        inner := VerticalLayout {
+            padding-top: 22px;
+            padding-bottom: 22px;
+            padding-left: 24px;
+            padding-right: 24px;
+            spacing: 12px;
+            HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    text: root.title;
+                    font-family: Tok.font-tight;
+                    font-weight: 600;
+                    font-size: Tok.fs-dialog;
+                    letter-spacing: -0.4px;
+                    color: Tok.ink;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.subtitle;
+                    font-size: 13px;
+                    color: Tok.mute;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Kbd {
+                        text: @tr("Esc");
+                        TouchArea { clicked => { root.close(); } }
+                    }
+                }
+            }
+            @children
+        }
+    }
+}
+
+// Dark pill toast near the bottom of the work area.
+export component Toast inherits Rectangle {
+    in property <string> text;
+    in property <string> trail;       // after the divider, e.g. "Reprint"
+    in property <string> trail-key;
+    in property <bool> good: true;
+    height: 42px;
+    border-radius: Tok.r-pill;
+    background: Tok.ink;
+    drop-shadow-blur: 30px;
+    drop-shadow-offset-y: 12px;
+    drop-shadow-color: #11141880;
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Icon { commands: root.good ? Icons.check : Icons.alert; stroke: root.good ? Tok.green-bright : Tok.amber; size: 15px; }
+        }
+        Text {
+            text: root.text;
+            color: #fff;
+            font-size: Tok.fs-btn;
+            vertical-alignment: center;
+        }
+        if root.trail != "": HorizontalLayout {
+            spacing: 8px;
+            padding-left: 10px;
+            Rectangle { width: 1px; background: #FFFFFF33; }
+            Text { text: root.trail; color: Tok.on-dark-mute; font-size: Tok.fs-btn; vertical-alignment: center; }
+            VerticalLayout { alignment: center; Kbd { text: root.trail-key; dark: true; } }
+        }
+    }
+}
+
+// Avatar circle with initials.
+export component Avatar inherits Rectangle {
+    in property <string> text;
+    in property <bool> grey;
+    in property <length> size: 32px;
+    width: size;
+    height: size;
+    border-radius: size / 2;
+    background: grey ? Tok.well : Tok.amber-soft;
+    Text {
+        text: root.text;
+        font-family: Tok.font-tight;
+        font-weight: 600;
+        font-size: size <= 26px ? 11px : 12px;
+        color: grey ? Tok.body : Tok.amber-deep;
+    }
+}
+
+// Hint in a footer: key cap + label.
+export component Hint inherits HorizontalLayout {
+    in property <string> key;
+    in property <string> label;
+    spacing: 4px;
+    VerticalLayout { alignment: center; Kbd { text: root.key; } }
+    Text { text: root.label; font-size: Tok.fs-xs; color: Tok.body; vertical-alignment: center; }
+}
+
+// Label / figure row for totals boxes.
+export component SumRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> strong;
+    in property <bool> negative;
+    in property <length> font-size: 13.5px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+    Text {
+        text: root.label;
+        font-size: root.font-size;
+        color: root.strong ? Tok.ink : Tok.body;
+        font-weight: root.strong ? 600 : 400;
+        horizontal-stretch: 1;
+        vertical-alignment: center;
+    }
+    Text {
+        text: root.value;
+        font-family: Tok.font-tight;
+        font-size: root.font-size;
+        font-weight: root.strong ? 600 : 500;
+        color: root.negative ? Tok.neg : root.strong ? Tok.ink : Tok.ink2;
+        vertical-alignment: center;
+    }
+}

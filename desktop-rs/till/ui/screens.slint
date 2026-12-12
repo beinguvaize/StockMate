@@ -1,0 +1,960 @@
+import { Tok } from "tokens.slint";
+import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, ValueBox, Avatar, Hint, SumRow } from "components.slint";
+import { S, Words } from "state.slint";
+import { Wordmark } from "topbar.slint";
+
+// White card used by the sign-in and open-shift screens.
+component Card inherits Rectangle {
+    background: Tok.surface;
+    border-radius: Tok.r-card;
+    border-width: 1px;
+    border-color: Tok.line;
+    drop-shadow-blur: 40px;
+    drop-shadow-offset-y: 10px;
+    drop-shadow-color: #1E1B2E1F;
+}
+
+// White pane / rail on the grey frame.
+export component Pane inherits Rectangle {
+    background: Tok.surface;
+    border-radius: Tok.r-card;
+    border-width: 1px;
+    border-color: Tok.line;
+    clip: true;
+}
+
+component ErrorLine inherits Text {
+    in property <int> code;
+    text: Words.msg(code, S.msg-arg);
+    visible: code != 0;
+    height: code != 0 ? self.preferred-height : 0;
+    color: Tok.red-text;
+    font-size: 13px;
+    wrap: word-wrap;
+}
+
+// ------------------------------------------------------------------ 1 sign in
+
+export component SignInScreen inherits Rectangle {
+    VerticalLayout {
+        alignment: center;
+        spacing: 14px;
+        HorizontalLayout {
+            alignment: center;
+            Card {
+                width: 460px;
+                VerticalLayout {
+                    padding-top: 30px;
+                    padding-bottom: 30px;
+                    padding-left: 32px;
+                    padding-right: 32px;
+                    spacing: 0;
+                    HorizontalLayout { alignment: start; Wordmark { big: true; } }
+                    Rectangle { height: 14px; }
+                    Eyebrow { text: @tr("Shop").to-uppercase(); }
+                    Rectangle { height: 8px; }
+                    Rectangle {
+                        background: Tok.tile;
+                        border-radius: Tok.r-card;
+                        VerticalLayout {
+                            padding: 10px;
+                            padding-left: 12px;
+                            Text { text: S.shop-name; font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: Tok.ink; }
+                            Text { text: @tr("Linked to this PC · change in Settings"); font-size: 12px; color: Tok.mute; }
+                        }
+                    }
+                    Rectangle { height: 14px; }
+                    Eyebrow { text: @tr("Who is billing").to-uppercase(); }
+                    Rectangle { height: 8px; }
+                    VerticalLayout {
+                        spacing: 6px;
+                        for c[i] in S.cashiers: Rectangle {
+                            property <bool> on: i == S.cashier-sel;
+                            height: 46px;
+                            border-radius: Tok.r-card;
+                            border-width: on ? 2px : 1px;
+                            border-color: on ? Tok.amber : Tok.line;
+                            background: on ? Tok.amber-tint : Tok.surface;
+                            TouchArea { clicked => { S.pick("cashier", i); } mouse-cursor: pointer; }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 10px;
+                                VerticalLayout { alignment: center; Avatar { text: c.initial; grey: !on; } }
+                                Text { text: c.name; font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: Tok.ink; vertical-alignment: center; horizontal-stretch: 1; }
+                                Text { text: c.owner ? @tr("Owner") : @tr("Cashier"); font-size: 12px; color: Tok.mute; vertical-alignment: center; }
+                                VerticalLayout { alignment: center; Kbd { text: i + 1; } }
+                            }
+                        }
+                    }
+                    Rectangle { height: 14px; }
+                    Eyebrow { text: @tr("PIN").to-uppercase(); }
+                    Rectangle { height: 8px; }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        for k in 4: Rectangle {
+                            width: 56px;
+                            height: 56px;
+                            border-radius: Tok.r-big;
+                            border-width: S.pin-step && k == S.pin-len ? 2px : 1px;
+                            border-color: S.pin-step && k == S.pin-len ? Tok.ink : Tok.line;
+                            if k < S.pin-len: Rectangle { width: 12px; height: 12px; border-radius: 6px; background: Tok.ink; }
+                        }
+                    }
+                    Rectangle { height: S.msg != 0 ? 10px : 0; }
+                    ErrorLine { code: S.msg; }
+                    Rectangle { height: 22px; }
+                    Btn {
+                        text: @tr("Open till");
+                        key: @tr("Enter");
+                        spread: true;
+                        height: Tok.btn-big-h;
+                        border-radius: Tok.r-big;
+                        font-size: 16px;
+                        clicked => { S.press("Enter"); }
+                    }
+                    Rectangle { height: 14px; }
+                    Text {
+                        text: @tr("PIN is checked on this PC, so the till opens without internet.");
+                        font-size: Tok.fs-sm;
+                        color: Tok.mute;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 6px;
+            VerticalLayout { alignment: center; Icon { commands: Icons.monitor; size: 15px; } }
+            Text { text: @tr("This till:"); font-size: 13px; color: Tok.ink2; vertical-alignment: center; }
+            Text { text: S.till-name; font-size: 13px; font-weight: 600; color: Tok.ink2; vertical-alignment: center; }
+            Text { text: "·"; font-size: 13px; color: Tok.ink2; vertical-alignment: center; }
+            Text { text: @tr("set once by the owner"); font-size: 13px; color: Tok.mute; vertical-alignment: center; }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ 2 open shift
+
+export component OpenShiftScreen inherits Rectangle {
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            Card {
+                width: 620px;
+                VerticalLayout {
+                    padding-top: 26px;
+                    padding-bottom: 20px;
+                    padding-left: 30px;
+                    padding-right: 30px;
+                    spacing: 0;
+                    HorizontalLayout {
+                        spacing: 12px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            Text { text: @tr("Open shift"); font-family: Tok.font-tight; font-weight: 600; font-size: Tok.fs-h2; letter-spacing: -0.44px; color: Tok.ink; }
+                            Text { text: S.till-name + " · " + S.cashier-name + " · " + Words.date-time(S.wd, S.day, S.mon, S.time); font-size: 12.5px; color: Tok.mute; }
+                        }
+                        if S.last-close != "": VerticalLayout {
+                            alignment: start;
+                            Pill { kind: 1; text: @tr("Last close: {} left in drawer", S.last-close); }
+                        }
+                    }
+                    Rectangle { height: 22px; }
+                    Eyebrow { text: @tr("Opening cash in the drawer").to-uppercase(); }
+                    Rectangle { height: 8px; }
+                    HorizontalLayout {
+                        height: 26px;
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        Th { text: @tr("Note"); horizontal-stretch: 1; }
+                        Th { text: @tr("Count"); width: 90px; horizontal-alignment: right; }
+                        Th { text: @tr("Amount"); width: 150px; horizontal-alignment: right; }
+                    }
+                    Rectangle { height: 1px; background: Tok.line; }
+                    for r[i] in S.counts: RowBg {
+                        row-height: 33px;
+                        clicked => { S.pick("count", i); }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            Text { text: r.coins ? @tr("Coins") : r.label; font-size: 14px; color: Tok.ink; vertical-alignment: center; horizontal-stretch: 1; }
+                            VerticalLayout {
+                                alignment: center;
+                                width: 90px;
+                                HorizontalLayout {
+                                    alignment: end;
+                                    Rectangle {
+                                        width: 72px;
+                                        height: 27px;
+                                        border-radius: Tok.r-input;
+                                        border-width: i == S.count-sel ? 2px : 1px;
+                                        border-color: i == S.count-sel ? Tok.ink : Tok.line;
+                                        HorizontalLayout {
+                                            padding-left: 8px;
+                                            padding-right: 8px;
+                                            alignment: end;
+                                            spacing: 1px;
+                                            Text {
+                                                text: (r.coins ? S.currency-symbol : "") + r.value;
+                                                font-family: Tok.font-tight;
+                                                font-weight: 600;
+                                                font-size: 14px;
+                                                color: Tok.ink;
+                                                vertical-alignment: center;
+                                            }
+                                            if i == S.count-sel && !S.count-fresh: VerticalLayout { alignment: center; Rectangle { width: 1.5px; height: 15px; background: Tok.ink; } }
+                                        }
+                                    }
+                                }
+                            }
+                            Text { text: r.amount; width: 150px; font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                        }
+                    }
+                    Rectangle { height: 12px; }
+                    Rectangle { height: 1px; background: Tok.line; }
+                    Rectangle { height: 12px; }
+                    HorizontalLayout {
+                        Text { text: @tr("Opening cash"); font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: Tok.ink; vertical-alignment: bottom; horizontal-stretch: 1; }
+                        Text { text: S.opening-total; font-family: Tok.font-tight; font-weight: 600; font-size: 28px; letter-spacing: -0.56px; color: Tok.ink; }
+                    }
+                    if S.open-diff-kind != 0: od := HorizontalLayout {
+                        padding-top: 6px;
+                        spacing: 6px;
+                        property <color> fg: S.open-diff-kind == 1 ? Tok.green-text : Tok.amber-deep;
+                        VerticalLayout { alignment: center; Icon { commands: S.open-diff-kind == 1 ? Icons.check : Icons.alert; size: 13px; stroke: od.fg; } }
+                        Text {
+                            text: S.open-diff-kind == 1 ? @tr("Matches what was left at the last close.")
+                                : S.open-diff-kind == 2 ? @tr("{} more than was left at the last close.", S.open-diff)
+                                : @tr("{} less than was left at the last close.", S.open-diff);
+                            font-size: 13px;
+                            color: od.fg;
+                        }
+                    }
+                    Rectangle { height: 22px; }
+                    HorizontalLayout {
+                        Btn { text: @tr("Skip count"); key: @tr("Esc"); kind: 1; height: 50px; border-radius: Tok.r-big; font-size: 15px; clicked => { S.press("Esc"); } }
+                        Rectangle { horizontal-stretch: 1; }
+                        Btn { text: @tr("Start shift"); key: @tr("Enter"); height: 50px; border-radius: Tok.r-big; font-size: 15px; clicked => { S.press("Enter"); } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ 3-5 billing
+
+component Banner inherits Rectangle {
+    // 1 offline, 2 sending, 3 checking, 4 refused
+    in property <int> kind;
+    height: 38px;
+    border-radius: Tok.r-card;
+    background: kind == 1 ? Tok.amber-soft : kind == 2 ? Tok.info-soft : kind == 3 ? Tok.tile : Tok.red-soft;
+    border-width: kind == 3 ? 1px : 0;
+    border-color: Tok.line;
+    property <color> fg: kind == 1 ? Tok.amber-deep : kind == 2 ? Tok.info-text : kind == 3 ? Tok.ink2 : Tok.red-text;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Icon { size: 15px; stroke: root.fg; commands: kind == 1 ? Icons.cloud-off : kind == 2 ? Icons.refresh : kind == 3 ? Icons.clock : Icons.alert; }
+        }
+        Text {
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            font-size: 13.5px;
+            color: root.fg;
+            overflow: elide;
+            text: kind == 1 ? @tr("Working offline — {} bills waiting to send. Billing carries on; they send by themselves when the internet is back.", S.sync-waiting)
+                : kind == 2 ? @tr("Back online — sending bills: {} of {} sent.", S.sync-sent, S.sync-waiting)
+                : kind == 3 ? @tr("{} is not confirmed yet — checking with the server. The bill is on this PC; don't bill it again.", S.problem-bill)
+                : @tr("{} was refused by the server (code {}). It stays on this PC. Needs the owner.", S.problem-bill, S.problem-code);
+        }
+        if kind == 1: Text { text: @tr("Last sent {}", S.last-sent); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
+        if kind == 2: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 160px;
+                height: 6px;
+                border-radius: 3px;
+                background: #fff;
+                HorizontalLayout {
+                    alignment: start;
+                    Rectangle { width: S.sync-waiting > 0 ? parent.width * S.sync-sent / S.sync-waiting : 0; background: Tok.info; border-radius: 3px; }
+                }
+            }
+        }
+        if kind == 3: HorizontalLayout {
+            spacing: 6px;
+            Text { text: @tr("Checking…"); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
+            VerticalLayout { alignment: center; Kbd { text: @tr("Ctrl H"); } }
+            Text { text: @tr("see bill"); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
+        }
+        if kind == 4: HorizontalLayout {
+            spacing: 6px;
+            Text { text: @tr("Ref {}", S.problem-ref); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
+            VerticalLayout { alignment: center; Kbd { text: @tr("Ctrl H"); } }
+            Text { text: @tr("details"); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
+        }
+    }
+}
+
+// Cart table column widths (shared by header and rows).
+global Col {
+    out property <length> n: 40px;
+    out property <length> qty: 70px;
+    out property <length> rate: 100px;
+    out property <length> tax: 64px;
+    out property <length> amount: 116px;
+}
+
+export component BillingScreen inherits Rectangle {
+    out property <bool> search-focused: search.has-focus;
+    public function focus-search() { search.focus(); }
+
+    HorizontalLayout {
+        padding-left: Tok.gap;
+        padding-right: Tok.gap;
+        padding-bottom: Tok.gap;
+        spacing: Tok.gap;
+
+        // ---------------- left pane: search + cart table
+        pane := Pane {
+            horizontal-stretch: 1;
+            VerticalLayout {
+                padding-top: 16px;
+                padding-bottom: 16px;
+                padding-left: 18px;
+                padding-right: 18px;
+                spacing: 12px;
+                // search box
+                Rectangle {
+                    height: Tok.search-h;
+                    border-radius: Tok.r-big;
+                    background: search.has-focus ? Tok.surface : Tok.well;
+                    border-width: search.has-focus ? 2px : 0;
+                    border-color: Tok.ink;
+                    TouchArea { clicked => { search.focus(); } mouse-cursor: MouseCursor.text; }
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 10px;
+                        spacing: 10px;
+                        VerticalLayout { alignment: center; Icon { commands: Icons.search; size: 16px; stroke: Tok.ink2; } }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            search := TextInput {
+                                y: (parent.height - self.height) / 2;
+                                height: self.preferred-height;
+                                text <=> S.search-text;
+                                single-line: true;
+                                font-size: 15px;
+                                font-weight: 500;
+                                color: Tok.ink;
+                                selection-background-color: Tok.amber-soft;
+                                selection-foreground-color: Tok.ink;
+                                edited => { S.search-edited(self.text); }
+                                accessible-role: text-input;
+                                accessible-label: @tr("Scan a barcode or type an item name");
+                            }
+                            if S.search-text == "": Text {
+                                x: 0;
+                                text: @tr("Scan a barcode or type an item name");
+                                font-size: 15px;
+                                color: Tok.mute;
+                                vertical-alignment: center;
+                                height: parent.height;
+                                width: parent.width;
+                                horizontal-alignment: left;
+                            }
+                        }
+                        VerticalLayout { alignment: center; Kbd { text: "F2"; } }
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 32px;
+                                height: 32px;
+                                border-radius: Tok.r-input;
+                                background: Tok.surface;
+                                border-width: 1px;
+                                border-color: Tok.line;
+                                Icon { commands: Icons.scan; size: 16px; }
+                            }
+                        }
+                    }
+                }
+                if S.sync-state != 0: Banner { kind: S.sync-state; }
+                // table header (rows follow directly below it)
+                VerticalLayout {
+                    spacing: 0;
+                    vertical-stretch: 0;
+                    HorizontalLayout {
+                        height: 26px;
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        Th { text: "#"; width: Col.n; }
+                        Th { text: @tr("Item"); horizontal-stretch: 1; }
+                        Th { text: @tr("Qty"); width: Col.qty; horizontal-alignment: right; }
+                        Th { text: @tr("Rate"); width: Col.rate; horizontal-alignment: right; }
+                        Th { text: S.tax-label; width: Col.tax; horizontal-alignment: right; }
+                        Th { text: @tr("Amount"); width: Col.amount; horizontal-alignment: right; }
+                    }
+                    Rectangle { height: 1px; background: Tok.line; }
+                }
+                // rows, or the empty state
+                Rectangle {
+                    vertical-stretch: 1;
+                    if S.lines.length == 0: VerticalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        HorizontalLayout { alignment: center; Icon { commands: Icons.scan; size: 28px; stroke: Tok.faint; } }
+                        Text { text: @tr("New bill"); font-family: Tok.font-tight; font-weight: 600; font-size: 18px; color: Tok.ink2; horizontal-alignment: center; }
+                        Text { text: @tr("Scan or type. Enter adds the item. Nothing else needs the mouse."); font-size: 13px; color: Tok.mute; horizontal-alignment: center; }
+                    }
+                    flick := Flickable {
+                        content-height: S.lines.length * Tok.row-h;
+                        property <int> cc: S.cart-cur;
+                        changed cc => {
+                            // keep the selected line in view (no animation)
+                            if (-self.content-y > cc * Tok.row-h) {
+                                self.content-y = -cc * Tok.row-h;
+                            } else if (-self.content-y + self.height < (cc + 1) * Tok.row-h) {
+                                self.content-y = self.height - (cc + 1) * Tok.row-h;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: start;
+                            for l[i] in S.lines: RowBg {
+                                cur: i == S.cart-cur;
+                                clicked => { S.pick("line", i); }
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    Text { text: l.n; width: Col.n; font-size: 12.5px; color: Tok.mute; vertical-alignment: center; }
+                                    HorizontalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 8px;
+                                        Text { text: l.name; font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: Tok.ink; vertical-alignment: center; overflow: elide; }
+                                        Text { text: l.code; font-size: 12px; color: Tok.mute; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                    }
+                                    Text { text: l.qty; width: Col.qty; font-family: Tok.font-tight; font-weight: 600; font-size: 15px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                                    Text { text: l.rate; width: Col.rate; font-family: Tok.font-tight; font-size: 14px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                                    Text { text: l.tax; width: Col.tax; font-size: 12.5px; color: Tok.mute; horizontal-alignment: right; vertical-alignment: center; }
+                                    Text { text: l.amount; width: Col.amount; font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                                }
+                            }
+                        }
+                    }
+                }
+                // key hints
+                VerticalLayout {
+                    vertical-stretch: 0;
+                    spacing: 10px;
+                    Rectangle { height: 1px; background: Tok.sep; }
+                    HorizontalLayout {
+                        spacing: 16px;
+                        Hint { key: "↑ ↓"; label: @tr("line"); }
+                        Hint { key: @tr("Enter"); label: @tr("add"); }
+                        Hint { key: "F4"; label: @tr("qty / rate"); }
+                        Hint { key: @tr("Del"); label: @tr("remove"); }
+                        Hint { key: "F3"; label: @tr("customer"); }
+                        Hint { key: "F6"; label: @tr("discount"); }
+                        Hint { key: "F8"; label: @tr("hold"); }
+                        Hint { key: "F10"; label: @tr("payment"); }
+                        Rectangle { horizontal-stretch: 1; }
+                        Hint { key: @tr("Ctrl P"); label: @tr("reprint last"); }
+                    }
+                }
+            }
+
+            // ------------- search results dropped over the cart
+            if S.drop-open: Rectangle {
+                x: 18px;
+                y: 16px + Tok.search-h + 6px;
+                width: parent.width - 36px;
+                height: drop-col.preferred-height;
+                background: Tok.surface;
+                border-radius: Tok.r-card;
+                border-width: 1px;
+                border-color: Tok.line;
+                drop-shadow-blur: 60px;
+                drop-shadow-offset-y: 20px;
+                drop-shadow-color: #1E1B2E40;
+                drop-col := VerticalLayout {
+                    padding-top: 6px;
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    HorizontalLayout {
+                        height: 30px;
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        Th { text: @tr("Item"); horizontal-stretch: 1; }
+                        Th { text: @tr("In stock"); width: 110px; horizontal-alignment: right; }
+                        Th { text: S.tax-label; width: 54px; horizontal-alignment: right; }
+                        Th { text: @tr("Price"); width: 90px; horizontal-alignment: right; }
+                        Rectangle { width: 76px; }
+                    }
+                    Rectangle { height: 1px; background: Tok.line; }
+                    if S.drop.length == 0: Text {
+                        height: 44px;
+                        text: @tr("No item matches “{}”.", S.search-text);
+                        color: Tok.mute;
+                        font-size: 13.5px;
+                        vertical-alignment: center;
+                        horizontal-alignment: center;
+                    }
+                    for d[i] in S.drop: RowBg {
+                        cur: i == S.drop-cur;
+                        row-height: 38px;
+                        clicked => { S.pick("drop", i); }
+                        property <bool> out: d.stock-kind == 2;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 0;
+                            HorizontalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 8px;
+                                HorizontalLayout {
+                                    spacing: 0;
+                                    if d.pre != "": Text { text: d.pre; font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: out ? Tok.faint : Tok.ink; vertical-alignment: center; }
+                                    if d.hit != "": VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                        height: 20px;
+                                        background: Tok.amber-soft;
+                                        border-radius: 3px;
+                                        HorizontalLayout { Text { text: d.hit; font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: out ? Tok.faint : Tok.ink; vertical-alignment: center; } }
+                                    } }
+                                    if d.post != "": Text { text: d.post; font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: out ? Tok.faint : Tok.ink; vertical-alignment: center; }
+                                }
+                                Text { text: d.code; font-size: 12px; color: out ? Tok.faint : Tok.mute; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                            }
+                            HorizontalLayout {
+                                width: 110px;
+                                alignment: end;
+                                if d.stock-kind == 0: Text { text: d.stock; font-size: 13.5px; color: Tok.body; vertical-alignment: center; }
+                                if d.stock-kind == 1: VerticalLayout { alignment: center; Pill { kind: 1; text: @tr("{} left", d.stock); } }
+                                if d.stock-kind == 2: VerticalLayout { alignment: center; Pill { kind: 2; text: @tr("Out of stock"); } }
+                            }
+                            Text { text: d.tax; width: 54px; font-size: 13px; color: out ? Tok.faint : Tok.body; horizontal-alignment: right; vertical-alignment: center; }
+                            Text { text: d.price; width: 90px; font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: out ? Tok.faint : Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                            Text { text: i == S.drop-cur ? @tr("Enter") : ""; width: 76px; font-family: Tok.font-tight; font-weight: 600; font-size: 12px; color: Tok.amber-deep; horizontal-alignment: right; vertical-alignment: center; }
+                        }
+                    }
+                    HorizontalLayout {
+                        height: 34px;
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 16px;
+                        Hint { key: "↑ ↓"; label: @tr("move"); }
+                        Hint { key: @tr("Enter"); label: @tr("add 1"); }
+                        Hint { key: "*"; label: @tr("then qty, e.g. 3* sun → 3"); }
+                        Hint { key: @tr("Esc"); label: @tr("close"); }
+                        Rectangle { horizontal-stretch: 1; }
+                        Text { text: @tr("{} of {} items", S.drop-total, S.catalog-size); font-size: 12px; color: Tok.body; vertical-alignment: center; }
+                    }
+                }
+            }
+        }
+
+        // ---------------- right rail: the bill
+        Pane {
+            width: Tok.rail-w;
+            VerticalLayout {
+                // header
+                HorizontalLayout {
+                    padding-top: 14px;
+                    padding-bottom: 10px;
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    spacing: 8px;
+                    Text { text: @tr("Bill"); font-family: Tok.font-tight; font-weight: 600; font-size: Tok.fs-h3; color: Tok.ink; vertical-alignment: center; }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 21px;
+                            border-radius: Tok.r-pill;
+                            background: Tok.tile;
+                            HorizontalLayout { padding-left: 9px; padding-right: 9px; Text { text: S.bill-no; font-size: 13px; font-weight: 600; color: Tok.body; vertical-alignment: center; } }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    VerticalLayout {
+                        alignment: center;
+                        Btn { text: @tr("Hold"); key: "F8"; kind: 1; height: 28px; font-size: 12.5px; clicked => { S.press("F8"); } }
+                    }
+                }
+                // customer
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    padding-bottom: 6px;
+                    Rectangle {
+                        background: Tok.tile;
+                        border-radius: Tok.r-card;
+                        TouchArea { clicked => { S.press("F3"); } mouse-cursor: pointer; }
+                        HorizontalLayout {
+                            padding: 10px;
+                            padding-left: 12px;
+                            spacing: 10px;
+                            VerticalLayout {
+                                alignment: center;
+                                if S.has-customer: Avatar { text: S.cust-initials; }
+                                if !S.has-customer: Rectangle {
+                                    width: 32px;
+                                    height: 32px;
+                                    border-radius: 16px;
+                                    background: Tok.surface;
+                                    border-width: 1px;
+                                    border-color: Tok.line;
+                                    Icon { commands: Icons.user; size: 15px; stroke: Tok.body; }
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                Text { text: S.has-customer ? S.cust-name : @tr("Walk-in customer"); font-family: Tok.font-tight; font-weight: 600; font-size: 13.5px; color: Tok.ink; overflow: elide; }
+                                if !S.has-customer: Text { text: @tr("No customer on this bill"); font-size: 12px; color: Tok.mute; }
+                                if S.has-customer: Text {
+                                    text: (S.cust-owes-any ? @tr("Owes {}", S.cust-owes) + " · " : "") + "•••• " + S.cust-phone;
+                                    font-size: 12px;
+                                    color: Tok.mute;
+                                    overflow: elide;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                if S.has-customer: Kbd { text: "F3"; }
+                                if !S.has-customer: Rectangle {
+                                    height: 28px;
+                                    border-radius: Tok.r-pill;
+                                    background: Tok.well;
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 10px;
+                                        spacing: 8px;
+                                        Text { text: @tr("Customer"); font-family: Tok.font-tight; font-weight: 600; font-size: 12.5px; color: Tok.ink; vertical-alignment: center; }
+                                        VerticalLayout { alignment: center; Kbd { text: "F3"; } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // body
+                Rectangle {
+                    vertical-stretch: 1;
+                    if S.bill-empty: VerticalLayout {
+                        alignment: center;
+                        padding-left: 30px;
+                        padding-right: 30px;
+                        spacing: 6px;
+                        HorizontalLayout { alignment: center; Icon { commands: Icons.scan; size: 24px; stroke: Tok.faint; } }
+                        Text { text: @tr("Scan a barcode or type to search"); font-family: Tok.font-tight; font-weight: 600; font-size: 14.5px; color: Tok.ink2; horizontal-alignment: center; }
+                        Text { text: @tr("Items you add appear on the left. The search box is ready."); font-size: 12.5px; color: Tok.mute; horizontal-alignment: center; wrap: word-wrap; }
+                    }
+                    if !S.bill-empty: VerticalLayout {
+                        alignment: start;
+                        padding-top: 6px;
+                        padding-left: 18px;
+                        padding-right: 18px;
+                        spacing: 0;
+                        SumRow { label: @tr("{} items · {} units", S.items, S.units); value: S.gross; }
+                        if S.has-discount: HorizontalLayout {
+                            padding-top: 4px;
+                            padding-bottom: 4px;
+                            spacing: 6px;
+                            Text { text: @tr("Bill discount"); font-size: 13.5px; color: Tok.body; vertical-alignment: center; }
+                            VerticalLayout { alignment: center; Kbd { text: "F6"; } }
+                            Rectangle { horizontal-stretch: 1; }
+                            Text { text: S.discount; font-family: Tok.font-tight; font-size: 13.5px; font-weight: 500; color: Tok.neg; vertical-alignment: center; }
+                        }
+                        SumRow { label: @tr("Taxable value"); value: S.taxable; }
+                        if S.tax-split: SumRow { label: @tr("CGST"); value: S.tax-a; }
+                        if S.tax-split: SumRow { label: @tr("SGST"); value: S.tax-b; }
+                        if !S.tax-split: SumRow { label: S.tax-label; value: S.tax-total; }
+                        Text { text: @tr("Prices include {}.", S.tax-label); font-size: 12px; color: Tok.mute; }
+                    }
+                }
+                // device notes
+                VerticalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    padding-bottom: S.printer-bad || S.drawer-bad ? 8px : 0;
+                    spacing: 8px;
+                    if S.printer-bad: Rectangle {
+                        background: Tok.red-soft;
+                        border-radius: Tok.r-card;
+                        HorizontalLayout {
+                            padding: 10px;
+                            padding-left: 12px;
+                            spacing: 10px;
+                            VerticalLayout { alignment: start; padding-top: 2px; Icon { commands: Icons.printer; size: 14px; stroke: Tok.red-text; } }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: @tr("Printer: paper out. Bills still save. Load paper, then Ctrl P prints the last bill.");
+                                font-size: 12.5px;
+                                color: Tok.red-text;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                    if S.drawer-bad: Rectangle {
+                        background: Tok.amber-soft;
+                        border-radius: Tok.r-card;
+                        HorizontalLayout {
+                            padding: 10px;
+                            padding-left: 12px;
+                            spacing: 10px;
+                            VerticalLayout { alignment: start; padding-top: 2px; Icon { commands: Icons.drawer; size: 14px; stroke: Tok.amber-deep; } }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: @tr("Drawer not connected. Open it by key. Ctrl D tries again.");
+                                font-size: 12.5px;
+                                color: Tok.amber-deep;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+                // footer: total + take payment
+                Rectangle { height: 1px; background: Tok.line; }
+                VerticalLayout {
+                    padding-top: 12px;
+                    padding-bottom: 16px;
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    spacing: 12px;
+                    HorizontalLayout {
+                        Text { text: @tr("Total"); font-family: Tok.font-tight; font-weight: 600; font-size: 16px; color: Tok.ink; vertical-alignment: bottom; horizontal-stretch: 1; }
+                        Text { text: S.total; font-family: Tok.font-tight; font-weight: 600; font-size: Tok.fs-total; letter-spacing: -1.2px; color: Tok.ink; }
+                    }
+                    Btn {
+                        text: @tr("Take payment");
+                        value: S.bill-empty ? "" : S.total;
+                        key: "F10";
+                        spread: true;
+                        disabled: S.bill-empty;
+                        height: 52px;
+                        border-radius: Tok.r-big;
+                        font-size: 16px;
+                        clicked => { S.press("F10"); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ 13 close shift
+
+export component CloseShiftScreen inherits Rectangle {
+    HorizontalLayout {
+        padding-left: Tok.gap;
+        padding-right: Tok.gap;
+        padding-bottom: Tok.gap;
+        spacing: Tok.gap;
+        Pane {
+            horizontal-stretch: 1;
+            VerticalLayout {
+                padding-top: 16px;
+                padding-bottom: 16px;
+                padding-left: 18px;
+                padding-right: 18px;
+                spacing: 0;
+                Text { text: @tr("Close shift"); font-family: Tok.font-tight; font-weight: 600; font-size: 20px; letter-spacing: -0.4px; color: Tok.ink; }
+                Text {
+                    text: S.till-name + " · " + S.cashier-name + " · " + S.cs-from + " – " + S.time + " · " + @tr("{} bills", S.cs-bills);
+                    font-size: 12px;
+                    color: Tok.mute;
+                }
+                Rectangle { height: 24px; }
+                HorizontalLayout {
+                    height: 26px;
+                    Th { text: @tr("Paid by"); horizontal-stretch: 1; }
+                    Th { text: @tr("Expected"); width: 160px; horizontal-alignment: right; }
+                    Th { text: @tr("Counted"); width: 160px; horizontal-alignment: right; }
+                    Th { text: @tr("Difference"); width: 150px; horizontal-alignment: right; }
+                }
+                Rectangle { height: 1px; background: Tok.line; }
+                for r[i] in S.cs-rows: RowBg {
+                    row-height: 38px;
+                    HorizontalLayout {
+                        Text { text: r.method == 3 ? @tr("Credit (on account)") : Words.method(r.method); font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: Tok.ink; vertical-alignment: center; horizontal-stretch: 1; }
+                        Text { text: r.expected; width: 160px; font-family: Tok.font-tight; font-size: 14px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                        HorizontalLayout {
+                            width: 160px;
+                            alignment: end;
+                            if r.method == 0: VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 28px;
+                                    border-radius: Tok.r-input;
+                                    border-width: S.cs-field == 0 ? 2px : 1px;
+                                    border-color: S.cs-field == 0 ? Tok.ink : Tok.line;
+                                    TouchArea { clicked => { S.pick("cs-field", 0); } }
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        spacing: 1px;
+                                        Text {
+                                            text: S.cs-counted == "" ? S.cs-counted-placeholder : S.currency-symbol + S.cs-counted;
+                                            font-family: Tok.font-tight;
+                                            font-weight: 600;
+                                            font-size: 14px;
+                                            color: S.cs-counted == "" ? Tok.mute : Tok.ink;
+                                            vertical-alignment: center;
+                                        }
+                                        if S.cs-field == 0: VerticalLayout { alignment: center; Rectangle { width: 1.5px; height: 15px; background: Tok.ink; } }
+                                    }
+                                }
+                            }
+                            if r.method != 0: Text { text: r.counted; font-family: Tok.font-tight; font-size: 14px; color: Tok.ink; vertical-alignment: center; }
+                        }
+                        Text {
+                            text: r.diff;
+                            width: 150px;
+                            font-family: Tok.font-tight;
+                            font-weight: 600;
+                            font-size: 14px;
+                            color: r.diff-kind == 2 ? Tok.neg : r.diff-kind == 3 ? Tok.green-text : Tok.ink;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                Rectangle { height: 30px; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        background: Tok.tile;
+                        border-radius: Tok.r-card;
+                        VerticalLayout {
+                            padding: 14px;
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            alignment: start;
+                            Eyebrow { text: @tr("Cash expected").to-uppercase(); }
+                            Rectangle { height: 6px; }
+                            SumRow { label: @tr("Opening cash"); value: S.cs-opening; }
+                            SumRow { label: @tr("Cash sales"); value: S.cs-cash-sales; }
+                            SumRow { label: @tr("Cash refunds"); value: S.cs-refunds; }
+                            Rectangle { height: 1px; background: Tok.line; }
+                            SumRow { label: @tr("Expected in drawer"); value: S.cs-expected; strong: true; }
+                        }
+                    }
+                    dpanel := Rectangle {
+                        horizontal-stretch: 1;
+                        background: S.cs-diff-kind == 1 ? Tok.green-soft : Tok.amber-soft;
+                        border-radius: Tok.r-card;
+                        property <color> fg: S.cs-diff-kind == 1 ? Tok.green-text : Tok.amber-deep;
+                        VerticalLayout {
+                            padding: 14px;
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            spacing: 6px;
+                            alignment: start;
+                            Eyebrow { text: @tr("Difference").to-uppercase(); color: dpanel.fg; }
+                            Text { text: S.cs-diff; font-family: Tok.font-tight; font-weight: 600; font-size: 32px; letter-spacing: -0.8px; color: dpanel.fg; }
+                            Text {
+                                text: S.cs-diff-kind == 1 ? @tr("Counted cash matches.")
+                                    : S.cs-diff-kind == 2 ? @tr("Short by {}. Add a note for the owner:", S.cs-diff-abs)
+                                    : S.cs-diff-kind == 3 ? @tr("Over by {}. Add a note for the owner:", S.cs-diff-abs)
+                                    : @tr("Type the cash you counted.");
+                                font-size: 12.5px;
+                                color: dpanel.fg;
+                                wrap: word-wrap;
+                            }
+                            Rectangle {
+                                height: 34px;
+                                background: Tok.surface;
+                                border-radius: Tok.r-card;
+                                border-width: S.cs-field == 1 ? 2px : 0;
+                                border-color: Tok.ink;
+                                TouchArea { clicked => { S.pick("cs-field", 1); } }
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 1px;
+                                    Text { text: S.cs-note == "" && S.cs-field != 1 ? @tr("Note for the owner (Tab)") : S.cs-note; font-size: 13px; color: S.cs-note == "" ? Tok.mute : Tok.ink2; vertical-alignment: center; overflow: elide; }
+                                    if S.cs-field == 1: VerticalLayout { alignment: center; Rectangle { width: 1.5px; height: 15px; background: Tok.ink; } }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+                        }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+                Rectangle { height: 1px; background: Tok.sep; }
+                Rectangle { height: 10px; }
+                HorizontalLayout {
+                    spacing: 16px;
+                    Hint { key: "Tab"; label: @tr("next"); }
+                    Hint { key: @tr("Ctrl P"); label: @tr("print summary"); }
+                    Hint { key: "F10"; label: @tr("close shift"); }
+                    Hint { key: @tr("Esc"); label: @tr("back to billing"); }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+        }
+        Pane {
+            width: Tok.rail-w;
+            VerticalLayout {
+                VerticalLayout {
+                    padding-top: 14px;
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    spacing: 0;
+                    Text { text: @tr("Shift total"); font-family: Tok.font-tight; font-weight: 600; font-size: Tok.fs-h3; color: Tok.ink; }
+                    Rectangle { height: 12px; }
+                    SumRow { label: @tr("Sales"); value: S.cs-sales; }
+                    SumRow { label: @tr("Returns"); value: S.cs-returns; }
+                    SumRow { label: @tr("Discounts given"); value: S.cs-discounts; }
+                    SumRow { label: @tr("Bills waiting to send"); value: "0"; }
+                    SumRow { label: @tr("Held bills left"); value: S.cs-held; }
+                    Rectangle { height: 12px; }
+                    Rectangle {
+                        background: S.cs-held > 0 ? Tok.amber-soft : Tok.tile;
+                        border-radius: Tok.r-card;
+                        HorizontalLayout {
+                            padding: 10px;
+                            padding-left: 12px;
+                            spacing: 8px;
+                            VerticalLayout { alignment: center; Icon { commands: S.cs-held > 0 ? Icons.alert : Icons.check; size: 13px; stroke: S.cs-held > 0 ? Tok.amber-deep : Tok.ink2; } }
+                            Text {
+                                text: S.cs-held > 0 ? @tr("Held bills stay on this PC for the next shift.") : @tr("All bills sent. Safe to close.");
+                                font-size: 13px;
+                                color: S.cs-held > 0 ? Tok.amber-deep : Tok.ink2;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+                Rectangle { height: 1px; background: Tok.line; }
+                VerticalLayout {
+                    padding-top: 12px;
+                    padding-bottom: 16px;
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    spacing: 12px;
+                    HorizontalLayout {
+                        Text { text: @tr("Net"); font-family: Tok.font-tight; font-weight: 600; font-size: 16px; color: Tok.ink; vertical-alignment: bottom; horizontal-stretch: 1; }
+                        Text { text: S.cs-net; font-family: Tok.font-tight; font-weight: 600; font-size: Tok.fs-total; letter-spacing: -1.2px; color: Tok.ink; }
+                    }
+                    Btn { text: @tr("Print summary"); key: @tr("Ctrl P"); kind: 1; spread: true; height: 44px; border-radius: Tok.r-big; font-size: 15px; clicked => { S.press("Ctrl+P"); } }
+                    Btn { text: @tr("Close shift"); key: "F10"; kind: 2; spread: true; height: 50px; border-radius: Tok.r-big; font-size: 15px; clicked => { S.press("F10"); } }
+                }
+            }
+        }
+    }
+}

@@ -1,1 +1,87 @@
-export component TillWindow inherits Window { }
+// bookledger till: main window. Screens on sample data (see src/app.rs for behaviour).
+import { Tok } from "tokens.slint";
+import { Toast } from "components.slint";
+import { S, Words } from "state.slint";
+import { TopBar } from "topbar.slint";
+import { SignInScreen, OpenShiftScreen, BillingScreen, CloseShiftScreen } from "screens.slint";
+import { QtyDialog, PayDialog, HeldDialog, CustomerDialog, DiscountDialog, AboutDialog } from "dialogs.slint";
+
+export { S, Words }
+
+export component TillWindow inherits Window {
+    title: @tr("bookledger till");
+    preferred-width: 1366px;
+    preferred-height: 768px;
+    min-width: 1280px;
+    min-height: 720px;
+    background: Tok.frame;
+    default-font-family: Tok.font-ui;
+    default-font-size: Tok.fs-body;
+
+    out property <bool> search-has-focus: billing.search-focused;
+    out property <bool> sink-has-focus: sink.has-focus;
+
+    // Called by Rust after every event: the search box owns focus on the billing screen
+    // with no dialog open; everywhere else an invisible sink inside the key scope does,
+    // so the till's key handler (capture-key-pressed below) sees every key first.
+    public function refocus() {
+        if (S.screen == 2 && S.dialog == 0) {
+            billing.focus-search();
+        } else {
+            sink.focus();
+        }
+    }
+
+    keys := FocusScope {
+        // Runs BEFORE the focused child (the search box). The till decides; a key it does
+        // not use goes on to the search box to be typed.
+        capture-key-pressed(e) => {
+            if (S.key(e.text, e.modifiers.alt, e.modifiers.control, e.modifiers.shift)) {
+                return accept;
+            }
+            return reject;
+        }
+
+        sink := FocusScope {
+            width: 0;
+            height: 0;
+        }
+
+        VerticalLayout {
+            TopBar {
+                tabs: S.screen >= 2;
+                active: S.screen == 3 ? 3 : S.dialog == 3 ? 1 : S.screen == 2 ? 0 : -1;
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                if S.screen == 0: SignInScreen { }
+                if S.screen == 1: OpenShiftScreen { }
+                billing := BillingScreen { visible: S.screen == 2; }
+                if S.screen == 3: CloseShiftScreen { }
+            }
+        }
+
+        if S.screen == 2 && S.dialog == 1: QtyDialog { }
+        if S.screen == 2 && S.dialog == 2: PayDialog { }
+        if S.screen == 2 && S.dialog == 3: HeldDialog { }
+        if S.screen == 2 && S.dialog == 4: CustomerDialog { }
+        if S.screen == 2 && S.dialog == 5: DiscountDialog { }
+        if S.dialog == 6: AboutDialog { }
+
+        if S.toast: HorizontalLayout {
+            y: parent.height - 62px - 42px;
+            height: 42px;
+            alignment: center;
+            Toast {
+                good: S.toast-kind == 0;
+                text: S.toast-kind == 0
+                    ? (S.toast-has-change
+                        ? @tr("{} saved · {} · change {}", S.toast-bill, S.toast-total, S.toast-change)
+                        : @tr("{} saved · {}", S.toast-bill, S.toast-total))
+                    : Words.msg(S.toast-msg, S.toast-arg);
+                trail: S.toast-kind == 0 ? @tr("Reprint") : "";
+                trail-key: @tr("Ctrl P");
+            }
+        }
+    }
+}

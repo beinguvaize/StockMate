@@ -1,0 +1,206 @@
+import { Tok } from "tokens.slint";
+import { Icon, Icons, Kbd } from "components.slint";
+import { S } from "state.slint";
+
+export component Wordmark inherits HorizontalLayout {
+    in property <bool> big;
+    spacing: 7px;
+    VerticalLayout {
+        alignment: center;
+        Rectangle { width: big ? 22px : 18px; height: self.width; border-radius: 5px; background: Tok.amber; }
+    }
+    Text {
+        text: "bookledger";   // brand name, not translated
+        font-family: Tok.font-tight;
+        font-weight: 700;
+        font-size: big ? 22px : 17px;
+        letter-spacing: big ? -0.66px : -0.51px;
+        color: Tok.ink;
+        vertical-alignment: center;
+    }
+}
+
+// One tab of the dark-pill segment: label, optional count, key cap.
+component Tab inherits Rectangle {
+    in property <string> label;
+    in property <string> count;
+    in property <string> key;
+    in property <bool> on;
+    height: 34px;
+    border-radius: Tok.r-pill;
+    background: on ? Tok.ink : transparent;
+    TouchArea { clicked => { S.press(root.key); } mouse-cursor: pointer; }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 4px;
+        spacing: 6px;
+        Text {
+            text: root.label;
+            font-family: Tok.font-tight;
+            font-weight: 600;
+            font-size: 12.5px;
+            letter-spacing: -0.3px;
+            color: on ? #fff : Tok.body;
+            vertical-alignment: center;
+        }
+        if root.count != "": Text {
+            text: root.count;
+            font-size: 12px;
+            color: on ? Tok.on-dark-mute : Tok.mute;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 26px;
+                border-radius: Tok.r-pill;
+                background: on ? #FFFFFF26 : Tok.surface;
+                border-width: on ? 0 : 1px;
+                border-color: Tok.key-ring;
+                HorizontalLayout {
+                    padding-left: 9px;
+                    padding-right: 9px;
+                    Text {
+                        text: root.key;
+                        font-family: Tok.font-tight;
+                        font-weight: 600;
+                        font-size: 12px;
+                        color: on ? #fff : Tok.ink2;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Device state: a green icon when fine, a red pill with words when not.
+component Device inherits Rectangle {
+    in property <string> icon;
+    in property <bool> bad;
+    in property <string> problem;
+    height: 30px;
+    border-radius: Tok.r-pill;
+    background: bad ? Tok.red-soft : transparent;
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        spacing: 5px;
+        VerticalLayout { alignment: center; Icon { commands: root.icon; size: 15px; stroke: root.bad ? Tok.red-text : Tok.green-text; } }
+        if root.bad: Text {
+            text: root.problem;
+            font-family: Tok.font-tight;
+            font-weight: 600;
+            font-size: 12px;
+            color: Tok.red-text;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component TopBar inherits Rectangle {
+    // which tab is lit: 0 billing, 1 held, 3 close shift; -1 none
+    in property <int> active: 0;
+    in property <bool> tabs: true;
+    height: Tok.topbar-h;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 12px;
+        spacing: 16px;
+        Wordmark { }
+        if root.tabs: VerticalLayout {
+          alignment: center;
+          horizontal-stretch: 0;
+          Rectangle {
+            border-radius: Tok.r-pill;
+            background: Tok.well;
+            HorizontalLayout {
+                padding: 3px;
+                spacing: 4px;
+                alignment: start;
+                Tab { label: @tr("Billing"); key: "F1"; on: root.active == 0; }
+                Tab { label: @tr("Held bills"); count: S.held-count; key: "F7"; on: root.active == 1; }
+                Tab { label: @tr("Returns"); key: "F9"; on: false; }
+                Tab { label: @tr("Close shift"); key: "F12"; on: root.active == 3; }
+            }
+          }
+        }
+        if S.shift-open: HorizontalLayout {
+            spacing: 12px;
+            horizontal-stretch: 0;
+            alignment: start;
+            HorizontalLayout {
+                spacing: 4px;
+                horizontal-stretch: 0;
+                Text { text: @tr("Shift"); font-size: Tok.fs-sm; color: Tok.body; vertical-alignment: center; }
+                Text { text: S.shift-total; font-size: 13px; font-weight: 600; color: Tok.ink; vertical-alignment: center; font-family: Tok.font-tight; }
+            }
+            VerticalLayout { alignment: center; Rectangle { width: 1px; height: 18px; background: Tok.top-sep; } }
+            HorizontalLayout {
+                spacing: 4px;
+                horizontal-stretch: 0;
+                Text { text: S.shift-bills; font-size: 13px; font-weight: 600; color: Tok.ink; vertical-alignment: center; font-family: Tok.font-tight; }
+                Text { text: @tr("bills"); font-size: Tok.fs-sm; color: Tok.body; vertical-alignment: center; }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            VerticalLayout { alignment: center; Device { icon: Icons.printer; bad: S.printer-bad; problem: @tr("Paper out"); } }
+            VerticalLayout { alignment: center; Device { icon: Icons.drawer; bad: S.drawer-bad; problem: @tr("Drawer not connected"); } }
+            VerticalLayout {
+                alignment: center;
+                sync := Rectangle {
+                    height: 30px;
+                    border-radius: Tok.r-pill;
+                    background: S.sync-state == 0 ? Tok.surface : S.sync-state == 1 ? Tok.amber-soft : S.sync-state == 4 ? Tok.red-soft : Tok.info-soft;
+                    border-width: S.sync-state == 0 ? 1px : 0;
+                    border-color: Tok.line;
+                    property <color> fg: S.sync-state == 0 ? Tok.green-text : S.sync-state == 1 ? Tok.amber-deep : S.sync-state == 4 ? Tok.red-text : Tok.info-text;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 6px;
+                        VerticalLayout {
+                            alignment: center;
+                            Icon {
+                                size: 14px;
+                                stroke: sync.fg;
+                                commands: S.sync-state == 0 ? Icons.cloud : S.sync-state == 1 ? Icons.cloud-off : S.sync-state == 4 ? Icons.alert : Icons.refresh;
+                            }
+                        }
+                        Text {
+                            text: S.sync-state == 0 ? @tr("Synced")
+                                : S.sync-state == 1 ? @tr("Offline · {} waiting", S.sync-waiting)
+                                : S.sync-state == 2 ? @tr("Sending {} / {}", S.sync-sent, S.sync-waiting)
+                                : S.sync-state == 3 ? @tr("1 checking")
+                                : @tr("1 needs owner");
+                            font-family: Tok.font-tight;
+                            font-weight: 600;
+                            font-size: 12.5px;
+                            color: sync.fg;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+            if S.cashier-name != "": VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 30px;
+                    border-radius: Tok.r-pill;
+                    background: Tok.ink;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 6px;
+                        Text { text: S.till-name; color: #fff; font-family: Tok.font-tight; font-weight: 600; font-size: 12.5px; vertical-alignment: center; }
+                        Text { text: "· " + S.cashier-name; color: #fff; font-family: Tok.font-tight; font-weight: 500; font-size: 12.5px; vertical-alignment: center; }
+                        VerticalLayout { alignment: center; Icon { commands: Icons.lock; size: 13px; stroke: #FFFFFF99; } }
+                    }
+                }
+            }
+        }
+    }
+}

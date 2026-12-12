@@ -1,0 +1,221 @@
+// Everything the Rust side shows, in one global, plus the translated words for codes the
+// Rust side sends. Rust never builds visible sentences: it sends data (names, numbers,
+// formatted money) and message codes; every sentence is an @tr() string here or in a
+// screen file (English source text).
+
+export struct CashierRow { name: string, initial: string, owner: bool }
+export struct CountRow { label: string, value: string, amount: string, coins: bool }
+export struct CartRow { n: int, name: string, code: string, qty: string, rate: string, tax: string, amount: string }
+// stock-kind: 0 in stock (stock = count), 1 low (stock = count left), 2 out of stock
+export struct DropRow { pre: string, hit: string, post: string, code: string, stock: string, stock-kind: int, tax: string, price: string }
+export struct SplitRow { method: int, amount: string, taking: bool }
+export struct HeldRow { at: string, customer: string, walk-in: bool, items: int, total: string }
+export struct CustRow { name: string, initial: string, phone: string, gstin: string, owes: string, owes-any: bool }
+// diff-kind: 0 none (no count, shows —), 1 equal, 2 short, 3 over
+export struct MethodRow { method: int, expected: string, counted: string, diff: string, diff-kind: int }
+
+export global S {
+    // ---- shell
+    in property <int> screen;              // 0 sign in, 1 open shift, 2 billing, 3 close shift
+    in property <int> dialog;              // 0 none, 1 qty, 2 pay, 3 held, 4 customer, 5 discount, 6 about
+    in property <string> shop-name;
+    in property <string> till-name;
+    in property <string> cashier-name;
+    in property <bool> shift-open;
+    in property <string> shift-total;
+    in property <int> shift-bills;
+    in property <int> held-count;
+    in property <int> sync-state;          // 0 synced, 1 offline, 2 sending, 3 checking, 4 needs owner (demo, F11)
+    in property <int> sync-waiting: 14;
+    in property <int> sync-sent: 9;
+    in property <string> last-sent: "10:58";
+    in property <string> problem-bill;
+    in property <string> problem-code: "SALE-STOCK-02";
+    in property <string> problem-ref: "7Q4-KD2";
+    in property <bool> printer-bad;
+    in property <bool> drawer-bad;
+    in property <string> tax-label: "GST";
+    in property <bool> tax-split: true;
+    in property <string> currency-symbol: "₹";
+    in property <int> msg;
+    in property <string> msg-arg;
+    // clock (names are translated here)
+    in property <int> wd;
+    in property <int> day;
+    in property <int> mon;
+    in property <string> time;
+
+    // ---- sign in
+    in property <[CashierRow]> cashiers;
+    in property <int> cashier-sel;
+    in property <bool> pin-step;
+    in property <int> pin-len;
+
+    // ---- open shift
+    in property <[CountRow]> counts;
+    in property <int> count-sel;
+    in property <bool> count-fresh;
+    in property <string> last-close;
+    in property <string> opening-total;
+    in property <int> open-diff-kind;      // 0 unknown, 1 matches, 2 more, 3 less
+    in property <string> open-diff;
+
+    // ---- billing
+    in-out property <string> search-text;
+    in property <string> bill-no;
+    in property <[CartRow]> lines;
+    in property <int> cart-cur;
+    in property <bool> has-customer;
+    in property <string> cust-name;
+    in property <string> cust-initials;
+    in property <string> cust-owes;
+    in property <bool> cust-owes-any;
+    in property <string> cust-phone;
+    in property <int> items;
+    in property <int> units;
+    in property <string> gross;
+    in property <string> discount;
+    in property <bool> has-discount;
+    in property <string> taxable;
+    in property <string> tax-a;
+    in property <string> tax-b;
+    in property <string> tax-total;
+    in property <string> total;
+    in property <bool> bill-empty: true;
+    in property <bool> drop-open;
+    in property <[DropRow]> drop;
+    in property <int> drop-cur;
+    in property <int> drop-total;
+    in property <int> catalog-size;
+
+    // ---- qty / rate dialog
+    in property <int> q-n;
+    in property <string> q-name;
+    in property <string> q-code;
+    in property <string> q-tax;
+    in property <string> q-stock;
+    in property <string> q-cost;
+    in property <string> q-qty;
+    in property <string> q-rate;
+    in property <int> q-field;
+    in property <bool> q-fresh;
+    in property <string> q-total;
+
+    // ---- payment dialog
+    in property <string> p-total;
+    in property <int> p-items;
+    in property <string> p-cust;
+    in property <int> p-method;
+    in property <string> p-input;
+    in property <bool> p-fresh;
+    in property <[SplitRow]> p-splits;
+    in property <string> p-left;
+    in property <string> p-change;
+    in property <bool> p-cash;
+    in property <[string]> p-tile-sub;
+    in property <[string]> p-chips;       // [exact, round 1, round 2]
+
+    // ---- held bills dialog
+    in property <[HeldRow]> held;
+    in property <int> h-cur;
+    in property <int> current-items;
+
+    // ---- customer dialog
+    in property <string> c-query;
+    in property <[CustRow]> c-rows;
+    in property <int> c-cur;
+    in property <bool> c-quick;
+    in property <int> c-field;
+    in property <string> qa-name;
+    in property <string> qa-phone;
+    in property <string> qa-gstin;
+
+    // ---- discount dialog
+    in property <string> d-input;
+    in property <string> d-gross;
+
+    // ---- close shift
+    in property <[MethodRow]> cs-rows;
+    in property <string> cs-counted;
+    in property <string> cs-counted-placeholder;
+    in property <int> cs-field;
+    in property <string> cs-note;
+    in property <string> cs-opening;
+    in property <string> cs-cash-sales;
+    in property <string> cs-refunds;
+    in property <string> cs-expected;
+    in property <string> cs-diff;
+    in property <string> cs-diff-abs;
+    in property <int> cs-diff-kind;
+    in property <string> cs-sales;
+    in property <string> cs-returns;
+    in property <string> cs-discounts;
+    in property <int> cs-held;
+    in property <string> cs-net;
+    in property <int> cs-bills;
+    in property <string> cs-from;
+
+    // ---- toast
+    in property <bool> toast;
+    in property <int> toast-kind;          // 0 bill saved, 1 message
+    in property <string> toast-bill;
+    in property <string> toast-total;
+    in property <string> toast-change;
+    in property <bool> toast-has-change;
+    in property <int> toast-msg;
+    in property <string> toast-arg;
+
+    // ---- to Rust
+    // A key press: text as Slint delivers it, plus alt / control / shift. Returns true
+    // when the till used it (then the focused search box does not type it).
+    callback key(string, bool, bool, bool) -> bool;
+    callback search-edited(string);
+    // Mouse on rows, tiles and chips.
+    callback pick(string, int);
+    // Mouse on a control that has a key: behaves exactly like that key ("F10", "Enter").
+    callback press(string);
+}
+
+export global Words {
+    public pure function method(i: int) -> string {
+        if (i == 1) { return @tr("UPI"); }
+        if (i == 2) { return @tr("Card"); }
+        if (i == 3) { return @tr("Credit"); }
+        return @tr("Cash");
+    }
+    public pure function weekday(i: int) -> string {
+        return [@tr("Sun"), @tr("Mon"), @tr("Tue"), @tr("Wed"), @tr("Thu"), @tr("Fri"), @tr("Sat")][i];
+    }
+    public pure function month(i: int) -> string {
+        return [@tr("Jan"), @tr("Feb"), @tr("Mar"), @tr("Apr"), @tr("May"), @tr("Jun"), @tr("Jul"), @tr("Aug"), @tr("Sep"), @tr("Oct"), @tr("Nov"), @tr("Dec")][i - 1];
+    }
+    // "Sat 12 Dec, 09:02"
+    public pure function date-time(wd: int, day: int, mon: int, time: string) -> string {
+        return @tr("{0} {1} {2}, {3}", weekday(wd), day, month(mon), time);
+    }
+    public pure function msg(code: int, arg: string) -> string {
+        if (code == 1) { return @tr("Wrong PIN. Try again."); }
+        if (code == 2) { return @tr("Type all 4 digits of the PIN."); }
+        if (code == 3) { return @tr("No item matches “{}”.", arg); }
+        if (code == 4) { return @tr("{} shows no stock on this PC. Added anyway.", arg); }
+        if (code == 5) { return @tr("Rate below cost needs the owner's PIN."); }
+        if (code == 6) { return @tr("Pick a customer first (F3) to put this on credit."); }
+        if (code == 7) { return @tr("That is more than the {} left to take.", arg); }
+        if (code == 8) { return @tr("Returns are not in this build yet."); }
+        if (code == 9) { return @tr("Quantity must be at least 1."); }
+        if (code == 10) { return @tr("The discount can't be more than the bill."); }
+        if (code == 11) { return @tr("Nothing to hold: the bill is empty."); }
+        if (code == 12) { return @tr("The bill is empty."); }
+        if (code == 13) { return @tr("Type a name first."); }
+        if (code == 14) { return @tr("Shift closed."); }
+        if (code == 15) { return @tr("Bill held. F7 brings it back."); }
+        if (code == 16) { return @tr("Held bill recalled."); }
+        if (code == 17) { return @tr("Printing is not in this build yet."); }
+        if (code == 18) { return @tr("The cash drawer is not in this build yet."); }
+        if (code == 19) { return @tr("Held bill deleted."); }
+        if (code == 20) { return @tr("Press Del again to delete this held bill."); }
+        if (code == 21) { return @tr("No held bills."); }
+        if (code == 22) { return @tr("Type a rate."); }
+        return "";
+    }
+}
