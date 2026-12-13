@@ -37,6 +37,8 @@ pub struct Status {
 enum Job {
     Receipt(Box<Receipt>),
     Kick,
+    /// A printer test slip (settings dialog).
+    Test(Vec<crate::receipt::Row>),
 }
 
 struct Shared {
@@ -142,6 +144,15 @@ impl Spool {
         true
     }
 
+    /// Queues a test slip (the settings dialog's Print test).
+    pub fn test(&mut self, rows: Vec<crate::receipt::Row>) -> bool {
+        if !self.settings().is_set() {
+            return false;
+        }
+        self.queue(Job::Test(rows));
+        true
+    }
+
     /// Ctrl+P with a failed receipt waiting: send it again (taken off the failed slot;
     /// it comes back if it fails again).
     pub fn retry_failed(&mut self) -> Option<String> {
@@ -179,6 +190,10 @@ fn run(shared: &Arc<Mutex<Shared>>, job: Job, currency: &Currency, label: &str, 
     let mut t = transport::open(&settings.target);
     let res = match &job {
         Job::Kick => t.send("drawer", &printer::kick(settings.pin)),
+        Job::Test(rows) => {
+            let ts = ts.get_or_insert_with(Typesetter::new);
+            t.send("test", &printer::rows_job(rows, settings.paper, settings.mode, ts))
+        }
         Job::Receipt(r) => {
             let look = Look { words: &words, currency, tax_label: label };
             let ts = ts.get_or_insert_with(Typesetter::new);
@@ -206,10 +221,22 @@ fn run(shared: &Arc<Mutex<Shared>>, job: Job, currency: &Currency, label: &str, 
         (Job::Receipt(r), Ok(())) => {
             st.printer = None;
             st.printed += 1;
-            if st.failed.as_ref().map(|x| x.number == r.number).unwrap_or(false) {
-                st.failed = None;
+            // the failed one is either this (done) or older: then it is listed as
+            // missed (reprint from F9) and Ctrl+P goes back to "reprint the last bill"
+            if let Some(old) = st.failed.take() {
+                if old.number != r.number && !st.missed.contains(&old.number) {
+                    st.missed.push(old.number);
+                }
             }
             st.missed.retain(|n| n != &r.number);
+        }
+        (Job::Test(_), Ok(())) => {
+            st.printer = None;
+            st.printed += 1;
+        }
+        (Job::Test(_), Err(f)) => {
+            eprintln!("bookledger till: test slip did not print: {f}");
+            st.printer = Some(f);
         }
         (Job::Receipt(r), Err(f)) => {
             eprintln!("bookledger till: receipt {} did not print: {f}", r.number);
@@ -308,6 +335,25 @@ mod tests {
         let st = s.status();
         assert!(st.printer.is_some(), "{st:?}");
         assert_eq!(st.failed.map(|r| r.number), Some("C1/26-27/9".into()));
+    }
+
+    #[test]
+    fn a_later_bill_that_prints_lists_the_failed_one_as_missed() {
+        let port = FakePrinter::closed_port();
+        let mut s = spool_to(port, Mode::Text);
+        s.print(receipt("C1/26-27/1"));
+        assert!(s.wait_idle(10_000));
+        let fake = FakePrinter::start_on(port, Behaviour::Normal).expect("rebind");
+        s.print(receipt("C1/26-27/2"));
+        assert!(s.wait_idle(10_000));
+        let st = s.status();
+        assert!(st.printer.is_none() && st.failed.is_none());
+        assert_eq!(st.missed, vec!["C1/26-27/1".to_string()]);
+        // reprinting it (F9) takes it off the list
+        s.print(receipt("C1/26-27/1"));
+        assert!(s.wait_idle(10_000));
+        assert!(s.status().missed.is_empty());
+        assert_eq!(fake.wait_jobs(2).len(), 2);
     }
 
     #[test]

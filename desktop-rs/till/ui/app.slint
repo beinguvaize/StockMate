@@ -4,9 +4,10 @@ import { Toast } from "components.slint";
 import { S, Words } from "state.slint";
 import { TopBar } from "topbar.slint";
 import { SignInScreen, OpenShiftScreen, BillingScreen, CloseShiftScreen, BlockedScreen, ShopSignInScreen } from "screens.slint";
-import { QtyDialog, PayDialog, HeldDialog, CustomerDialog, DiscountDialog, AboutDialog, BillsDialog, VoidDialog, ReturnDialog } from "dialogs.slint";
+import { QtyDialog, PayDialog, HeldDialog, CustomerDialog, DiscountDialog, AboutDialog, BillsDialog, VoidDialog, ReturnDialog, PrinterDialog, NoSaleDialog } from "dialogs.slint";
+import { RcptWords } from "receipt.slint";
 
-export { S, Words }
+export { S, Words, RcptWords }
 
 export component TillWindow inherits Window {
     title: @tr("bookledger till");
@@ -72,6 +73,8 @@ export component TillWindow inherits Window {
         if S.screen == 2 && S.dialog == 7: BillsDialog { }
         if S.screen == 2 && S.dialog == 8: VoidDialog { }
         if S.screen == 2 && S.dialog == 9: ReturnDialog { }
+        if S.screen == 2 && S.dialog == 10: PrinterDialog { }
+        if S.screen == 2 && S.dialog == 11: NoSaleDialog { }
 
         // NotificationStack: bottom right, 24px from the edges
         if S.toast: Toast {

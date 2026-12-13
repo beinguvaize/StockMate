@@ -1,6 +1,6 @@
 import { Tok } from "tokens.slint";
 import { Icon, Icons, Kbd, UiText, TightText, NumText } from "components.slint";
-import { S } from "state.slint";
+import { S, Words } from "state.slint";
 
 // The web's logo image (public/logo-clear.png, 923x224): book mark + two-weight
 // "bookledger" wordmark. Top bar 26px tall (AppLayout), sign-in screens larger.
@@ -55,15 +55,19 @@ component Tab inherits Rectangle {
 component Device inherits Rectangle {
     in property <string> icon;
     in property <bool> bad;
+    in property <bool> off;      // nothing set up: grey, not green
     in property <string> problem;
+    in property <int> which;     // 0 printer, 1 drawer
     height: 30px;
     border-radius: Tok.r-pill;
-    background: bad ? Tok.red-soft : transparent;
+    background: bad ? Tok.red-soft : ta.has-hover ? Tok.well : transparent;
+    // printer: settings; drawer: as Ctrl D (retry, or no sale)
+    ta := TouchArea { clicked => { S.pick("device", root.which); } mouse-cursor: pointer; }
     HorizontalLayout {
         padding-left: 9px;
         padding-right: 9px;
         spacing: 5px;
-        VerticalLayout { alignment: center; Icon { commands: root.icon; size: 15px; stroke: root.bad ? Tok.red-text : Tok.green-text; } }
+        VerticalLayout { alignment: center; Icon { commands: root.icon; size: 15px; stroke: root.bad ? Tok.red-text : root.off ? Tok.mute : Tok.green-text; } }
         if root.bad: TightText {
             text: root.problem;
             font-weight: 600;
@@ -123,8 +127,8 @@ export component TopBar inherits Rectangle {
         HorizontalLayout {
             spacing: 8px;
             alignment: end;
-            VerticalLayout { alignment: center; Device { icon: Icons.printer; bad: S.printer-bad; problem: @tr("Paper out"); } }
-            VerticalLayout { alignment: center; Device { icon: Icons.drawer; bad: S.drawer-bad; problem: @tr("Drawer not connected"); } }
+            VerticalLayout { alignment: center; Device { icon: Icons.printer; which: 0; bad: S.printer-bad; off: !S.printer-set; problem: Words.print-fault(S.printer-fault); } }
+            VerticalLayout { alignment: center; Device { icon: Icons.drawer; which: 1; bad: S.drawer-bad; off: !S.printer-set; problem: @tr("Drawer did not open"); } }
             // not on the blocked screen: its figures would come from a stand-in store
             if S.screen != 4: VerticalLayout {
                 alignment: center;

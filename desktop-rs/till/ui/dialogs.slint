@@ -242,7 +242,7 @@ export component PayDialog inherits DialogShell {
                     }
                 }
             }
-            Btn { text: @tr("Save bill"); key: @tr("Enter"); spread: true; size: 3; height: Tok.btn-big-h; radius: Tok.r-big; clicked => { S.press("Enter"); } }
+            Btn { text: S.printer-set ? @tr("Save and print") : @tr("Save bill"); key: @tr("Enter"); spread: true; size: 3; height: Tok.btn-big-h; radius: Tok.r-big; clicked => { S.press("Enter"); } }
         }
     }
 }
@@ -504,8 +504,9 @@ export component BillsDialog inherits DialogShell {
     ErrorText { }
     UiText { text: @tr("Void works only while a bill is still waiting on this PC, with a supervisor's PIN. Its number stays used and is sent as voided."); font-size: 12px; color: Tok.mute; wrap: word-wrap; }
     DialogFooter {
-        Btn { text: @tr("Void bill"); key: @tr("Del"); kind: 1; width: (parent.width - 8px) / 2; clicked => { S.press("Del"); } }
-        Btn { text: @tr("Return items"); key: @tr("Enter"); width: (parent.width - 8px) / 2; clicked => { S.press("Enter"); } }
+        Btn { text: @tr("Reprint"); key: @tr("Ctrl P"); kind: 1; width: (parent.width - 16px) / 3; clicked => { S.press("Ctrl+P"); } }
+        Btn { text: @tr("Void bill"); key: @tr("Del"); kind: 1; width: (parent.width - 16px) / 3; clicked => { S.press("Del"); } }
+        Btn { text: @tr("Return items"); key: @tr("Enter"); width: (parent.width - 16px) / 3; clicked => { S.press("Enter"); } }
     }
 }
 
@@ -651,5 +652,184 @@ export component ReturnDialog inherits DialogShell {
     DialogFooter {
         Btn { text: @tr("Everything left"); key: @tr("Ctrl A"); kind: 1; width: (parent.width - 8px) / 2; clicked => { S.press("Ctrl+A"); } }
         Btn { text: @tr("Save return"); key: @tr("Enter"); width: (parent.width - 8px) / 2; clicked => { S.press("Enter"); } }
+    }
+}
+
+// ------------------------------------------------------------------ 10 printer settings
+
+// One row of choices; the lit one is the setting. Click = S.pick("pf-choice", field * 16 + i).
+component Seg inherits Rectangle {
+    in property <[string]> options;
+    in property <int> selected;
+    in property <int> field;
+    in property <bool> focused;
+    height: 36px;
+    border-radius: Tok.r-input;
+    background: Tok.well;
+    border-width: focused ? 2px : 0;
+    border-color: Tok.ink;
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 3px;
+        for o[i] in root.options: Rectangle {
+            horizontal-stretch: 1;
+            border-radius: Tok.r-input - 2px;
+            background: i == root.selected ? Tok.surface : ta.has-hover ? Tok.well-hover : transparent;
+            drop-shadow-blur: i == root.selected ? 2px : 0;
+            drop-shadow-color: Tok.key-lip;
+            ta := TouchArea { clicked => { S.pick("pf-choice", root.field * 16 + i); } mouse-cursor: pointer; }
+            TightText { text: o; font-size: 13px; font-weight: i == root.selected ? 600 : 500; color: i == root.selected ? Tok.ink : Tok.ink2; horizontal-alignment: center; vertical-alignment: center; }
+        }
+    }
+}
+
+component PfRow inherits HorizontalLayout {
+    in property <string> label;
+    spacing: 14px;
+    VerticalLayout { width: 150px; alignment: center; Eyebrow { text: root.label.to-uppercase(); } }
+    VerticalLayout { horizontal-stretch: 1; alignment: center; @children }
+}
+
+export component PrinterDialog inherits DialogShell {
+    title: @tr("Receipt printer");
+    subtitle: @tr("Bills always save first. Printing never stops a sale.");
+    card-width: 640px;
+    close => { S.press("Esc"); }
+    PfRow {
+        label: @tr("Printer");
+        Seg { field: 0; focused: S.pf-field == 0; selected: S.pf-kind; options: [@tr("None"), @tr("Windows printer"), @tr("Network"), @tr("Folder")]; }
+    }
+    if S.pf-kind == 1: PfRow {
+        label: @tr("Which printer");
+        VerticalLayout {
+            spacing: 4px;
+            Rectangle {
+                border-radius: Tok.r-input;
+                border-width: S.pf-field == 1 ? 2px : 1px;
+                border-color: S.pf-field == 1 ? Tok.ink : Tok.line;
+                VerticalLayout {
+                    padding: 4px;
+                    for p[i] in S.pf-printers: Rectangle {
+                        height: 30px;
+                        border-radius: Tok.r-input - 2px;
+                        background: i == S.pf-pick ? Tok.amber-tint : pta.has-hover ? Tok.tile : transparent;
+                        pta := TouchArea { clicked => { S.pick("pf-choice", 16 + i); } mouse-cursor: pointer; }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            UiText { text: p; font-size: 13px; color: Tok.ink; vertical-alignment: center; overflow: elide; font-weight: i == S.pf-pick ? 600 : 400; }
+                        }
+                    }
+                    if S.pf-printers.length == 0: UiText {
+                        height: 30px;
+                        text: S.pf-list-error != "" ? @tr("Could not list printers: {}", S.pf-list-error)
+                            : S.pf-windows ? @tr("Windows lists no printers. Install the printer's driver first.")
+                            : @tr("Windows printers are listed only on Windows.");
+                        font-size: 12.5px;
+                        color: Tok.mute;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            UiText { text: @tr("← → picks. The receipt goes to the printer as it is (RAW)."); font-size: 11.5px; color: Tok.mute; }
+        }
+    }
+    if S.pf-kind == 2: PfRow {
+        label: @tr("Address");
+        HorizontalLayout {
+            spacing: 8px;
+            FieldBox { horizontal-stretch: 1; text: S.pf-host; placeholder: @tr("e.g. 192.168.1.50"); focused: S.pf-field == 2; clicked => { S.pick("pf-field", 2); } }
+            FieldBox { width: 110px; text: S.pf-port; placeholder: "9100"; focused: S.pf-field == 3; clicked => { S.pick("pf-field", 3); } }
+        }
+    }
+    if S.pf-kind == 3: PfRow {
+        label: @tr("Folder");
+        VerticalLayout {
+            spacing: 4px;
+            FieldBox { text: S.pf-folder; placeholder: @tr("e.g. C:\\till-prints"); focused: S.pf-field == 4; clicked => { S.pick("pf-field", 4); } }
+            UiText { text: @tr("Each receipt is written there as a file of printer bytes. For trying the till without a printer."); font-size: 11.5px; color: Tok.mute; wrap: word-wrap; }
+        }
+    }
+    if S.pf-kind != 0: PfRow {
+        label: @tr("Paper");
+        Seg { field: 5; focused: S.pf-field == 5; selected: S.pf-paper; options: [@tr("80 mm"), @tr("58 mm")]; }
+    }
+    if S.pf-kind != 0: PfRow {
+        label: @tr("Print as");
+        VerticalLayout {
+            spacing: 4px;
+            Seg { field: 6; focused: S.pf-field == 6; selected: S.pf-mode; options: [@tr("Picture (all languages)"), @tr("Text (English only)")]; }
+            UiText {
+                text: S.pf-mode == 0 ? @tr("Malayalam, Hindi and English names print as on screen.") : @tr("Faster on old printers. Names not in English print as ?.");
+                font-size: 11.5px;
+                color: Tok.mute;
+                wrap: word-wrap;
+            }
+        }
+    }
+    if S.pf-kind != 0: PfRow {
+        label: @tr("Cash drawer");
+        Seg { field: 7; focused: S.pf-field == 7; selected: S.pf-drawer ? 1 : 0; options: [@tr("Do not open"), @tr("Open on cash sale")]; }
+    }
+    if S.pf-kind != 0 && S.pf-drawer: PfRow {
+        label: @tr("Drawer cable");
+        Seg { field: 8; focused: S.pf-field == 8; selected: S.pf-pin; options: [@tr("Pin 2 (most drawers)"), @tr("Pin 5")]; }
+    }
+    ErrorText { }
+    HorizontalLayout {
+        spacing: 16px;
+        Hint { key: "Tab"; label: @tr("next"); }
+        Hint { key: "← →"; label: @tr("change"); }
+    }
+    DialogFooter {
+        Btn { text: @tr("Print test"); key: "F5"; kind: 1; width: (parent.width - 16px) / 3; disabled: S.pf-kind == 0; clicked => { S.press("F5"); } }
+        Btn { text: @tr("Cancel"); key: @tr("Esc"); kind: 1; width: (parent.width - 16px) / 3; clicked => { S.press("Esc"); } }
+        Btn { text: @tr("Save"); key: @tr("Enter"); width: (parent.width - 16px) / 3; clicked => { S.press("Enter"); } }
+    }
+}
+
+// ------------------------------------------------------------------ 11 no sale (Ctrl D)
+
+export component NoSaleDialog inherits DialogShell {
+    title: @tr("Open the cash drawer");
+    subtitle: @tr("No sale");
+    card-width: 520px;
+    close => { S.press("Esc"); }
+    UiText { text: @tr("A supervisor's PIN and a reason are needed. Who opened it, when and why is kept on this PC."); font-size: 13px; color: Tok.ink2; wrap: word-wrap; }
+    HorizontalLayout {
+        spacing: 14px;
+        VerticalLayout {
+            spacing: 6px;
+            width: 170px;
+            Eyebrow { text: @tr("Supervisor PIN").to-uppercase(); }
+            Rectangle {
+                height: 46px;
+                border-radius: Tok.r-input;
+                background: Tok.surface;
+                border-width: S.ns-field == 0 ? 2px : 1px;
+                border-color: S.ns-field == 0 ? Tok.ink : Tok.line;
+                TouchArea { clicked => { S.pick("ns-field", 0); } }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 12px;
+                    for d in 4: VerticalLayout {
+                        alignment: center;
+                        Rectangle { width: 12px; height: 12px; border-radius: 6px; background: d < S.ns-pin-len ? Tok.ink : Tok.well; }
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            horizontal-stretch: 1;
+            Eyebrow { text: @tr("Reason").to-uppercase(); }
+            FieldBox { height: 46px; text: S.ns-reason; placeholder: @tr("e.g. change for a 500 note"); focused: S.ns-field == 1; clicked => { S.pick("ns-field", 1); } }
+        }
+    }
+    ErrorText { }
+    DialogFooter {
+        Btn { text: @tr("Back"); key: @tr("Esc"); kind: 1; width: (parent.width - 8px) / 2; clicked => { S.press("Esc"); } }
+        Btn { text: @tr("Open drawer"); key: @tr("Enter"); width: (parent.width - 8px) / 2; clicked => { S.press("Enter"); } }
     }
 }

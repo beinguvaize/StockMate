@@ -182,6 +182,11 @@ pub struct Words {
     pub upi: String,
     pub thanks: String,
     pub voided: String,
+    /// The printer test slip (settings dialog).
+    pub test_title: String,
+    /// "{}" = "80 mm, 48 characters"-style detail, filled with the paper width.
+    pub test_paper: String,
+    pub test_ok: String,
     /// CASH, UPI, CARD, CREDIT (index = Method as usize).
     pub methods: [String; 4],
     pub months: [String; 12],
@@ -233,6 +238,9 @@ impl Words {
             upi: s("UPI: {}"),
             thanks: s("Thank you! Visit again."),
             voided: s("*** VOIDED ***"),
+            test_title: s("Printer test"),
+            test_paper: s("Paper: {} mm"),
+            test_ok: s("If this is clear, the printer is ready."),
             methods: [s("CASH"), s("UPI"), s("CARD"), s("CREDIT")],
             months: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].map(s),
             am: s("am"),
@@ -409,6 +417,24 @@ pub fn rows(r: &Receipt, w: &Words, cur: &Currency, tax_label: &str) -> Vec<Row>
         out.push(Row::Center { text: fill(&w.upi, r.shop.upi_id.trim()), bold: false, size: Size::Normal });
     }
     out
+}
+
+/// The printer test slip: shop name, paper width, a full-width rule, money on the
+/// right edge and the Indian scripts the till prints (raster mode).
+pub fn test_rows(shop: &Shop, w: &Words, cur: &Currency, paper: Paper) -> Vec<Row> {
+    vec![
+        Row::Center { text: shop.name.trim().to_uppercase(), bold: true, size: Size::Large },
+        Row::Rule,
+        Row::Center { text: w.test_title.to_uppercase(), bold: true, size: Size::Normal },
+        Row::Center { text: fill(&w.test_paper, paper.code()), bold: false, size: Size::Normal },
+        Row::Rule,
+        Row::Head { item: w.item.to_uppercase(), qty: w.qty.to_uppercase(), rate: w.rate.to_uppercase(), amt: w.amt.to_uppercase() },
+        Row::Item { name: "മലയാളം · हिन्दी · English".into(), qty: "1".into(), rate: cur.format_number(1_00), amount: cur.format_number(1_00) },
+        Row::Rule,
+        Row::Pair { left: w.total.clone(), right: cur.format(1_00), bold: true, size: Size::Tall },
+        Row::Rule,
+        Row::Center { text: w.test_ok.clone(), bold: false, size: Size::Normal },
+    ]
 }
 
 // ---------------------------------------------------------------------------- text mode

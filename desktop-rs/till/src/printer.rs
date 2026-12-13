@@ -225,6 +225,14 @@ pub fn receipt_job(r: &Receipt, look: &Look, paper: Paper, mode: Mode, ts: &mut 
     }
 }
 
+/// Any rows (the printer test slip) as a job.
+pub fn rows_job(rows: &[receipt::Row], paper: Paper, mode: Mode, ts: &mut Typesetter) -> Vec<u8> {
+    match mode {
+        Mode::Text => text_job(&receipt::text_lines(&receipt::ascii_rows(rows), paper.cols())),
+        Mode::Raster => raster_job(&raster::render(ts, rows, paper)),
+    }
+}
+
 /// The receipt as a picture (preview and tests).
 pub fn receipt_picture(r: &Receipt, look: &Look, paper: Paper, ts: &mut Typesetter) -> Bitmap {
     raster::render(ts, &receipt::rows(r, look.words, look.currency, look.tax_label), paper)

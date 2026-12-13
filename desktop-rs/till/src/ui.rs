@@ -6,7 +6,7 @@ use crate::app::{Banner, Dialog, Key, Mods, NetView, Screen, SyncDemo, Till, Toa
 use crate::bill::{format_qty, MILLI};
 use crate::secure::OpenFail;
 use crate::store::{Method, SendState};
-use crate::{BillRow, CartRow, CashierRow, CountRow, CustRow, DropRow, HeldRow, MethodRow, RetRow, SplitRow, TillWindow, S};
+use crate::{BillRow, CartRow, CashierRow, CountRow, CustRow, DropRow, HeldRow, MethodRow, RcptWords, RetRow, SplitRow, TillWindow, S};
 use slint::platform::Key as SK;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
@@ -208,6 +208,17 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
     let _ = Banner::None;
     s.set_printer_bad(t.printer_bad);
     s.set_drawer_bad(t.drawer_bad);
+    s.set_printer_set(t.printer_set());
+    {
+        let ps = &t.print_status;
+        // a demo fault (Shift+F11) has no reason: shown as "offline"
+        s.set_printer_fault(ps.printer.as_ref().map(|f| f.kind.code()).unwrap_or(2));
+        s.set_printer_detail(ps.printer.as_ref().map(|f| f.detail.clone()).unwrap_or_default().into());
+        s.set_printer_job(ps.failed.as_ref().map(|r| r.number.clone()).unwrap_or_default().into());
+        s.set_printer_missed(ps.missed.join(", ").into());
+        s.set_drawer_fault(ps.drawer.as_ref().map(|f| f.kind.code()).unwrap_or(2));
+        s.set_drawer_detail(ps.drawer.as_ref().map(|f| f.detail.clone()).unwrap_or_default().into());
+    }
     s.set_tax_label(t.tax.label.into());
     s.set_tax_split(t.tax.split_in_two);
     s.set_currency_symbol(t.cur.symbol.trim_end().into());
@@ -565,6 +576,28 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
         }
     }
 
+    if t.dialog == Dialog::Printer {
+        let p = &t.pform;
+        s.set_pf_kind(p.kind as i32);
+        s.set_pf_printers(model(p.printers.iter().map(|x| SharedString::from(x.as_str())).collect()));
+        s.set_pf_pick(p.pick as i32);
+        s.set_pf_list_error(p.list_error.clone().into());
+        s.set_pf_windows(cfg!(windows));
+        s.set_pf_host(p.host.clone().into());
+        s.set_pf_port(p.port.clone().into());
+        s.set_pf_folder(p.folder.clone().into());
+        s.set_pf_paper(p.paper as i32);
+        s.set_pf_mode(p.mode as i32);
+        s.set_pf_drawer(p.drawer);
+        s.set_pf_pin(p.pin as i32);
+        s.set_pf_field(p.field as i32);
+    }
+    if t.dialog == Dialog::NoSale {
+        s.set_ns_pin_len(t.ns_pin.len() as i32);
+        s.set_ns_reason(t.ns_reason.clone().into());
+        s.set_ns_field(t.ns_field as i32);
+    }
+
     // toast
     match &t.toast {
         None => s.set_toast(false),
@@ -603,9 +636,71 @@ pub struct Ui {
     pub sync: Option<crate::sync::SyncHandle>,
     sync_timer: slint::Timer,
     sync_seq: Cell<u64>,
+    /// Reads the print queue's state (it works on its own thread).
+    print_timer: slint::Timer,
+}
+
+/// The receipt's words as the screens translate them (`ui/receipt.slint`).
+pub fn receipt_words(win: &TillWindow) -> crate::receipt::Words {
+    let g = win.global::<RcptWords>();
+    let list = |m: ModelRc<SharedString>| -> Vec<String> { (0..slint::Model::row_count(&m)).filter_map(|i| slint::Model::row_data(&m, i)).map(|x| x.to_string()).collect() };
+    let methods = list(g.get_methods());
+    let months = list(g.get_months());
+    let en = crate::receipt::Words::english();
+    let pick4 = |v: &Vec<String>, d: &[String; 4]| -> [String; 4] { std::array::from_fn(|i| v.get(i).cloned().unwrap_or_else(|| d[i].clone())) };
+    let pick12 = |v: &Vec<String>, d: &[String; 12]| -> [String; 12] { std::array::from_fn(|i| v.get(i).cloned().unwrap_or_else(|| d[i].clone())) };
+    crate::receipt::Words {
+        cash_bill: g.get_cash_bill().into(),
+        credit_bill: g.get_credit_bill().into(),
+        return_slip: g.get_return_slip().into(),
+        bill_no: g.get_bill_no().into(),
+        return_no: g.get_return_no().into(),
+        against: g.get_against().into(),
+        cust: g.get_cust().into(),
+        walk_in: g.get_walk_in().into(),
+        pay: g.get_pay().into(),
+        refund_by: g.get_refund_by().into(),
+        cashier: g.get_cashier().into(),
+        item: g.get_item().into(),
+        qty: g.get_qty().into(),
+        rate: g.get_rate().into(),
+        amt: g.get_amt().into(),
+        items_qty: g.get_items_qty().into(),
+        subtotal: g.get_subtotal().into(),
+        discount: g.get_discount().into(),
+        tax_added: g.get_tax_added().into(),
+        tax_incl: g.get_tax_incl().into(),
+        total: g.get_total().into(),
+        refund_total: g.get_refund_total().into(),
+        paid: g.get_paid().into(),
+        balance_due: g.get_balance_due().into(),
+        cash_received: g.get_cash_received().into(),
+        change_returned: g.get_change_returned().into(),
+        footer_cash: g.get_footer_cash().into(),
+        footer_credit: g.get_footer_credit().into(),
+        tel: g.get_tel().into(),
+        upi: g.get_upi().into(),
+        thanks: g.get_thanks().into(),
+        voided: g.get_voided().into(),
+        test_title: g.get_test_title().into(),
+        test_paper: g.get_test_paper().into(),
+        test_ok: g.get_test_ok().into(),
+        methods: pick4(&methods, &en.methods),
+        months: pick12(&months, &en.months),
+        am: g.get_am().into(),
+        pm: g.get_pm().into(),
+    }
 }
 
 impl Ui {
+    /// Copies the print queue's state in; redraws if it changed.
+    pub fn poll_print(self: &Rc<Self>) {
+        let changed = self.till.borrow_mut().poll_print();
+        if changed {
+            self.after();
+        }
+    }
+
     pub fn handle(self: &Rc<Self>, k: Key, m: Mods) -> bool {
         let used = self.till.borrow_mut().key(k, m);
         self.after();
@@ -670,7 +765,17 @@ pub fn wire_with_sync(win: &TillWindow, mut till: Till, sync: Option<crate::sync
         sync,
         sync_timer: slint::Timer::default(),
         sync_seq: Cell::new(u64::MAX),
+        print_timer: slint::Timer::default(),
     });
+    ui.till.borrow().spool.set_words(receipt_words(win));
+    {
+        let me = Rc::downgrade(&ui);
+        ui.print_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(300), move || {
+            if let Some(me) = me.upgrade() {
+                me.poll_print();
+            }
+        });
+    }
     if ui.sync.is_some() {
         let me = Rc::downgrade(&ui);
         ui.sync_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(500), move || {

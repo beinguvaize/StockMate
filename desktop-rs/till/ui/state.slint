@@ -59,6 +59,16 @@ export global S {
     in property <bool> si-refused;     // linking refused (another shop, series ...)
     in property <bool> printer-bad;
     in property <bool> drawer-bad;
+    // printing: a printer is set (the pay button says "Save and print"); why the last
+    // job failed (1 not set, 2 unreachable, 3 no answer, 4 cut off, 5 not found in
+    // Windows, 6 other; 0 = the demo fault) with the system's own words
+    in property <bool> printer-set;
+    in property <int> printer-fault;
+    in property <string> printer-detail;
+    in property <string> printer-job;      // the bill that did not print (Ctrl P)
+    in property <string> printer-missed;   // earlier bills that did not print (F9)
+    in property <int> drawer-fault;
+    in property <string> drawer-detail;
     in property <string> tax-label: "GST";
     in property <bool> tax-split: true;
     in property <string> currency-symbol: "₹";
@@ -204,6 +214,28 @@ export global S {
     in property <string> r-total;
     in property <bool> r-has-customer;
 
+    // ---- printer settings (dialog 10). kind: 0 none, 1 Windows printer, 2 network, 3 folder
+    // fields: 0 kind, 1 printer, 2 address, 3 port, 4 folder, 5 paper, 6 print as,
+    // 7 drawer on cash, 8 drawer pin
+    in property <int> pf-kind;
+    in property <[string]> pf-printers;
+    in property <int> pf-pick;
+    in property <string> pf-list-error;
+    in property <bool> pf-windows;         // this PC is Windows (its printers can be listed)
+    in property <string> pf-host;
+    in property <string> pf-port;
+    in property <string> pf-folder;
+    in property <int> pf-paper;            // 0 80 mm, 1 58 mm
+    in property <int> pf-mode;             // 0 picture, 1 text
+    in property <bool> pf-drawer;
+    in property <int> pf-pin;              // 0 pin 2, 1 pin 5
+    in property <int> pf-field;
+
+    // ---- no sale (dialog 11)
+    in property <int> ns-pin-len;
+    in property <string> ns-reason;
+    in property <int> ns-field;
+
     // ---- toast
     in property <bool> toast;
     in property <int> toast-kind;          // 0 bill saved, 1 message, 2 return saved
@@ -254,6 +286,20 @@ export global Words {
         if (i == 4) { return @tr("Void"); }
         return @tr("Waiting");
     }
+    // Short words for the top-bar pill.
+    public pure function print-fault(code: int) -> string {
+        if (code == 2) { return @tr("Printer offline"); }
+        if (code == 3) { return @tr("Printer not answering"); }
+        if (code == 4) { return @tr("Printer cut off"); }
+        if (code == 5) { return @tr("Printer not found"); }
+        if (code == 6) { return @tr("Printer error"); }
+        return @tr("Not printing");
+    }
+    // The note under the bill: what happened (the system's words follow on their own line).
+    public pure function print-note(code: int, job: string) -> string {
+        if (job != "") { return @tr("{}. Bills still save. Bill {} did not print: fix the printer, then Ctrl P prints it.", print-fault(code), job); }
+        return @tr("{}. Bills still save. Fix the printer, then Ctrl P prints the last bill.", print-fault(code));
+    }
     public pure function msg(code: int, arg: string) -> string {
         if (code == 1) { return @tr("Wrong PIN. Try again."); }
         if (code == 2) { return @tr("Type all 4 digits of the PIN."); }
@@ -271,8 +317,8 @@ export global Words {
         if (code == 14) { return @tr("Shift closed."); }
         if (code == 15) { return @tr("Bill held. F7 brings it back."); }
         if (code == 16) { return @tr("Held bill recalled."); }
-        if (code == 17) { return @tr("Printing is not in this build yet."); }
-        if (code == 18) { return @tr("The cash drawer is not in this build yet."); }
+        if (code == 17) { return @tr("No printer is set. Click the printer icon at the top (Ctrl Shift P) to choose one."); }
+        if (code == 18) { return @tr("Trying the drawer again."); }
         if (code == 19) { return @tr("Held bill deleted."); }
         if (code == 20) { return @tr("Press Del again to delete this held bill."); }
         if (code == 21) { return @tr("No held bills."); }
@@ -298,6 +344,16 @@ export global Words {
         if (code == 44) { return @tr("A credit refund needs a bill with a customer."); }
         if (code == 46) { return @tr("Server settings not used: {}", arg); }
         if (code == 45) { return @tr("Refused items will be sent to the server again."); }
+        if (code == 47) { return @tr("Printer settings saved."); }
+        if (code == 48) { return @tr("Printing bill {} again.", arg); }
+        if (code == 49) { return @tr("Drawer opened. Recorded on this PC."); }
+        if (code == 50) { return @tr("Printing the shift summary is not in this build yet."); }
+        if (code == 51) { return @tr("Pick a printer from the list."); }
+        if (code == 52) { return @tr("Type the printer's address and port (usually 9100)."); }
+        if (code == 53) { return @tr("Type a folder for the print files."); }
+        if (code == 54) { return @tr("Test slip sent. The top bar shows if it did not reach the printer."); }
+        if (code == 55) { return @tr("Bill {} is saved, but its receipt could not be read back. Reprint it from F9.", arg); }
+        if (code == 56) { return @tr("Type why the drawer is being opened."); }
         return "";
     }
 }

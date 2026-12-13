@@ -609,6 +609,7 @@ export component BillingScreen inherits Rectangle {
                         Hint { key: "F10"; label: @tr("payment"); }
                         Rectangle { horizontal-stretch: 1; }
                         Hint { key: @tr("Ctrl P"); label: @tr("reprint last"); }
+                        Hint { key: @tr("Ctrl D"); label: @tr("open drawer"); }
                     }
                 }
             }
@@ -810,7 +811,7 @@ export component BillingScreen inherits Rectangle {
                 VerticalLayout {
                     padding-left: 14px;
                     padding-right: 14px;
-                    padding-bottom: S.printer-bad || S.drawer-bad ? 8px : 0;
+                    padding-bottom: S.printer-bad || S.drawer-bad || S.printer-missed != "" ? 8px : 0;
                     spacing: 8px;
                     if S.printer-bad: Rectangle {
                         background: Tok.red-soft;
@@ -820,11 +821,32 @@ export component BillingScreen inherits Rectangle {
                             padding-left: 12px;
                             spacing: 10px;
                             VerticalLayout { alignment: start; padding-top: 2px; Icon { commands: Icons.printer; size: 14px; stroke: Tok.red-text; } }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                UiText {
+                                    text: Words.print-note(S.printer-fault, S.printer-job);
+                                    font-size: 12.5px;
+                                    color: Tok.red-text;
+                                    wrap: word-wrap;
+                                }
+                                if S.printer-detail != "": UiText { text: S.printer-detail; font-size: 11.5px; color: Tok.red-text; opacity: 0.8; wrap: word-wrap; }
+                            }
+                        }
+                    }
+                    if S.printer-missed != "": Rectangle {
+                        background: Tok.amber-soft;
+                        border-radius: Tok.r-card;
+                        HorizontalLayout {
+                            padding: 10px;
+                            padding-left: 12px;
+                            spacing: 10px;
+                            VerticalLayout { alignment: start; padding-top: 2px; Icon { commands: Icons.printer; size: 14px; stroke: Tok.amber-deep; } }
                             UiText {
                                 horizontal-stretch: 1;
-                                text: @tr("Printer: paper out. Bills still save. Load paper, then Ctrl P prints the last bill.");
+                                text: @tr("Did not print: {}. Reprint from F9 (Ctrl P on the bill).", S.printer-missed);
                                 font-size: 12.5px;
-                                color: Tok.red-text;
+                                color: Tok.amber-deep;
                                 wrap: word-wrap;
                             }
                         }
@@ -837,12 +859,16 @@ export component BillingScreen inherits Rectangle {
                             padding-left: 12px;
                             spacing: 10px;
                             VerticalLayout { alignment: start; padding-top: 2px; Icon { commands: Icons.drawer; size: 14px; stroke: Tok.amber-deep; } }
-                            UiText {
+                            VerticalLayout {
                                 horizontal-stretch: 1;
-                                text: @tr("Drawer not connected. Open it by key. Ctrl D tries again.");
-                                font-size: 12.5px;
-                                color: Tok.amber-deep;
-                                wrap: word-wrap;
+                                spacing: 2px;
+                                UiText {
+                                    text: @tr("The drawer did not open. Open it by key. Ctrl D tries again.");
+                                    font-size: 12.5px;
+                                    color: Tok.amber-deep;
+                                    wrap: word-wrap;
+                                }
+                                if S.drawer-detail != "": UiText { text: S.drawer-detail; font-size: 11.5px; color: Tok.amber-deep; opacity: 0.8; wrap: word-wrap; }
                             }
                         }
                     }

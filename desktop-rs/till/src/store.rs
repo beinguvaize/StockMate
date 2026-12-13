@@ -22,6 +22,7 @@
 
 use crate::bill::{refund_share, Bill, Line, TaxMode, Totals};
 use crate::clock::Stamp;
+use crate::receipt::{DocKind, DocLine, Receipt, Shop};
 use crate::sample;
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBehavior};
 
@@ -300,6 +301,32 @@ pub trait TillStore {
     fn void_bill(&mut self, bill_id: &str, by: &Cashier, reason: &str, at: Stamp) -> Result<(), StoreError>;
     /// `qty` per bill line (thousandths, 0 = not returned).
     fn save_return(&mut self, at: Stamp, bill_id: &str, qty: &[i64], method: Method) -> Result<SavedReturn, StoreError>;
+
+    // ---- printing (receipt.rs, printer.rs)
+
+    /// The shop's details as the web's slip prints them (from the server's profile).
+    fn shop(&self) -> Shop;
+    /// A saved bill as its receipt: every figure as stored when it was saved.
+    fn bill_receipt(&self, bill_id: &str) -> Option<Receipt>;
+    /// A saved return as its slip (stored refund per line and in total).
+    fn return_receipt(&self, return_id: &str) -> Option<Receipt>;
+    fn print_settings(&self) -> crate::printer::Settings;
+    fn save_print_settings(&mut self, s: &crate::printer::Settings) -> Result<(), StoreError>;
+    /// "No sale": the drawer opened with no bill, with a supervisor's PIN and a reason.
+    /// Kept on this PC only (the server contract has no place for it).
+    fn record_no_sale(&mut self, at: Stamp, cashier_id: u32, supervisor_id: u32, reason: &str) -> Result<(), StoreError>;
+    /// Newest first.
+    fn no_sales(&self, limit: usize) -> Vec<NoSale>;
+}
+
+/// A drawer opened with no bill ("no sale").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoSale {
+    pub at: Stamp,
+    pub cashier_id: u32,
+    pub supervisor_id: u32,
+    pub reason: String,
+    pub shift_id: Option<String>,
 }
 
 // ---------------------------------------------------------------------------- schema
@@ -559,6 +586,22 @@ CREATE TABLE stock_balances (
   qty_milli   INTEGER NOT NULL CHECK (typeof(qty_milli) = 'integer')
 );
 CREATE INDEX stock_balances_product ON stock_balances(product_sid);
+"#,
+    ),
+    (
+        3,
+        r#"
+-- "No sale" drawer opens (12 Dec 2026): who, when, why, which supervisor allowed it.
+-- On this PC only: the server contract has no table for it (nothing here is sent).
+CREATE TABLE drawer_opens (
+  id            INTEGER PRIMARY KEY,
+  at_unix       INTEGER NOT NULL,
+  offset_min    INTEGER NOT NULL,
+  cashier_id    INTEGER NOT NULL,
+  supervisor_id INTEGER NOT NULL,
+  reason        TEXT NOT NULL,
+  shift_id      TEXT
+);
 "#,
     ),
 ];
@@ -1392,6 +1435,161 @@ impl TillStore for SqlStore {
         raise_high_water(&tx, at.unix).map_err(db_err)?;
         tx.commit().map_err(db_err)?;
         Ok(SavedReturn { id, number, bill_id: bill_id.to_string(), bill_number: bill.number, at, amount, method })
+    }
+
+    fn shop(&self) -> Shop {
+        self.shop_details()
+    }
+    fn bill_receipt(&self, bill_id: &str) -> Option<Receipt> {
+        self.bill_receipt_inner(bill_id)
+    }
+    fn return_receipt(&self, return_id: &str) -> Option<Receipt> {
+        self.return_receipt_inner(return_id)
+    }
+    fn print_settings(&self) -> crate::printer::Settings {
+        crate::printer::Settings::from_rows(|k| self.setting(k))
+    }
+    fn save_print_settings(&mut self, s: &crate::printer::Settings) -> Result<(), StoreError> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_err)?;
+        for (k, v) in s.to_rows() {
+            tx.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", params![k, v]).map_err(db_err)?;
+        }
+        tx.commit().map_err(db_err)
+    }
+    fn record_no_sale(&mut self, at: Stamp, cashier_id: u32, supervisor_id: u32, reason: &str) -> Result<(), StoreError> {
+        let shift = self.open_shift_id();
+        self.conn
+            .execute(
+                "INSERT INTO drawer_opens (at_unix, offset_min, cashier_id, supervisor_id, reason, shift_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![at.unix, offset_of(&at), cashier_id, supervisor_id, reason, shift],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+    fn no_sales(&self, limit: usize) -> Vec<NoSale> {
+        let Ok(mut st) = self.conn.prepare_cached("SELECT at_unix, offset_min, cashier_id, supervisor_id, reason, shift_id FROM drawer_opens ORDER BY id DESC LIMIT ?1") else { return vec![] };
+        st.query_map([limit as i64], |r| {
+            Ok(NoSale { at: Stamp::from_unix(r.get(0)?, r.get(1)?), cashier_id: r.get::<_, i64>(2)? as u32, supervisor_id: r.get::<_, i64>(3)? as u32, reason: r.get(4)?, shift_id: r.get(5)? })
+        })
+        .map(|it| it.filter_map(Result::ok).collect())
+        .unwrap_or_default()
+    }
+}
+
+impl SqlStore {
+    fn cashier_name(&self, id: i64) -> String {
+        self.cashiers.iter().find(|c| c.0.id as i64 == id).map(|c| c.0.name.clone()).unwrap_or_default()
+    }
+    fn customer_name(&self, id: Option<i64>) -> Option<String> {
+        let id = id?;
+        self.conn.query_row("SELECT name FROM customers WHERE id = ?1", [id], |r| r.get::<_, String>(0)).optional().ok().flatten()
+    }
+}
+
+fn method_of(code: &str) -> Method {
+    match code {
+        "upi" => Method::Upi,
+        "card" => Method::Card,
+        "credit" => Method::Credit,
+        _ => Method::Cash,
+    }
+}
+
+impl SqlStore {
+    pub(crate) fn shop_details(&self) -> Shop {
+        Shop {
+            name: TillStore::shop_name(self),
+            address: self.setting("shop_address").unwrap_or_default(),
+            phone: self.setting("shop_phone").unwrap_or_default(),
+            upi_id: self.setting("shop_upi_id").unwrap_or_default(),
+            footer: self.setting("receipt_footer").unwrap_or_default(),
+        }
+    }
+
+    pub(crate) fn bill_receipt_inner(&self, bill_id: &str) -> Option<Receipt> {
+        type Head = (String, i64, i64, i64, Option<i64>, i64, i64, i64, i64, i64, String, String);
+        let h: Head = self
+            .conn
+            .query_row(
+                "SELECT number, at_unix, offset_min, cashier_id, customer_id, gross, discount, tax, total, change_given, status, tax_mode FROM bills WHERE id = ?1",
+                [bill_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?)),
+            )
+            .optional()
+            .ok()
+            .flatten()?;
+        let (number, at, off, cashier, cust, gross, discount, tax, total, change, status, mode) = h;
+        // the stored line amount, as saved (never qty x rate again)
+        let mut st = self.conn.prepare_cached("SELECT name, qty_milli, rate, amount FROM bill_lines WHERE bill_id = ?1 ORDER BY line_no").ok()?;
+        let lines: Vec<DocLine> = st
+            .query_map([bill_id], |r| Ok(DocLine { name: r.get(0)?, qty: r.get(1)?, rate: r.get(2)?, amount: r.get(3)? }))
+            .ok()?
+            .filter_map(Result::ok)
+            .collect();
+        Some(Receipt {
+            kind: DocKind::Sale,
+            number,
+            at: Stamp::from_unix(at, off),
+            counter: TillStore::till_name(self),
+            cashier: self.cashier_name(cashier),
+            customer: self.customer_name(cust),
+            mode: TaxMode::parse(&mode),
+            lines,
+            gross,
+            discount,
+            tax,
+            total,
+            payments: self.payments(bill_id),
+            change,
+            voided: status == "void",
+            shop: self.shop_details(),
+        })
+    }
+
+    pub(crate) fn return_receipt_inner(&self, return_id: &str) -> Option<Receipt> {
+        type Head = (String, String, i64, i64, i64, String, String, Option<i64>, String, i64);
+        let h: Head = self
+            .conn
+            .query_row(
+                "SELECT r.number, r.bill_id, r.at_unix, r.offset_min, r.amount, r.method, b.number, b.customer_id, b.tax_mode, s.cashier_id
+                 FROM returns r JOIN bills b ON b.id = r.bill_id JOIN shifts s ON s.id = r.shift_id WHERE r.id = ?1",
+                [return_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)),
+            )
+            .optional()
+            .ok()
+            .flatten()?;
+        let (number, bill_id, at, off, amount, method, bill_number, cust, mode, cashier) = h;
+        let mut st = self
+            .conn
+            .prepare_cached(
+                "SELECT l.name, rl.qty_milli, l.rate, rl.amount FROM return_lines rl JOIN bill_lines l ON l.bill_id = ?2 AND l.line_no = rl.line_no
+                 WHERE rl.return_id = ?1 ORDER BY rl.line_no",
+            )
+            .ok()?;
+        let lines: Vec<DocLine> = st
+            .query_map(params![return_id, bill_id], |r| Ok(DocLine { name: r.get(0)?, qty: r.get(1)?, rate: r.get(2)?, amount: r.get(3)? }))
+            .ok()?
+            .filter_map(Result::ok)
+            .collect();
+        Some(Receipt {
+            kind: DocKind::Return { bill_number, method: method_of(&method) },
+            number,
+            at: Stamp::from_unix(at, off),
+            counter: TillStore::till_name(self),
+            cashier: self.cashier_name(cashier),
+            customer: self.customer_name(cust),
+            mode: TaxMode::parse(&mode),
+            lines,
+            gross: amount,
+            discount: 0,
+            tax: 0,
+            total: amount,
+            payments: vec![],
+            change: 0,
+            voided: false,
+            shop: self.shop_details(),
+        })
     }
 }
 
