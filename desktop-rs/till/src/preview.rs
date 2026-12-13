@@ -153,3 +153,34 @@ fn run_inner(dir: &Path) -> std::io::Result<Vec<String>> {
     }
     Ok(out)
 }
+
+/// `--spool-check NAME EXPECTED`: lists the printers Windows has, sends a sample receipt
+/// (raster job, 80 mm) to printer NAME through the spooler as RAW, and writes the same
+/// bytes to EXPECTED so a test can compare what reached the printer's port.
+pub fn spool_check(name: &str, expected: &Path) -> i32 {
+    match crate::transport::installed_printers() {
+        Ok(v) => println!("printers: {v:?}"),
+        Err(f) => println!("printers: could not list: {f}"),
+    }
+    let mut s = shop_store(TaxMode::Inclusive);
+    let l = vec![product_line(&s, "OIL-CN1", 1000), product_line(&s, "RICE-BS5", 1000)];
+    let id = save(&mut s, Stamp::civil(2026, 12, 12, 16, 5, 330), l, 0, None, &[], None);
+    let r = s.bill_receipt(&id).expect("receipt");
+    let words = Words::english();
+    let look = Look { words: &words, currency: &INR, tax_label: GST.label };
+    let bytes = printer::receipt_job(&r, &look, Paper::Mm80, Mode::Raster, &mut Typesetter::new());
+    if let Err(e) = std::fs::write(expected, &bytes) {
+        eprintln!("spool-check: {e}");
+        return 1;
+    }
+    match crate::transport::open(&crate::printer::Target::Windows(name.to_string())).send("bookledger spool check", &bytes) {
+        Ok(()) => {
+            println!("spool-check: {} bytes handed to {name}", bytes.len());
+            0
+        }
+        Err(f) => {
+            println!("spool-check: {f}");
+            1
+        }
+    }
+}

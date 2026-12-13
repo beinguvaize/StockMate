@@ -65,6 +65,30 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "shots failed" }
           Get-ChildItem "$env:GITHUB_WORKSPACE\till-shots" | Select-Object Name, Length | Format-Table -AutoSize
 
+      - name: Receipt preview (80 / 58 mm pictures and printer bytes)
+        run: |
+          .\target\release\bookledger-till.exe --receipt-preview "$env:GITHUB_WORKSPACE\till-receipts"
+          if ($LASTEXITCODE -ne 0) { throw "receipt preview failed" }
+
+      # The Windows spooler path (OpenPrinter / StartDocPrinter RAW / WritePrinter) with no
+      # printer: a "Generic / Text Only" printer whose port is a file. The bytes in the
+      # file must be exactly the bytes the till sent (RAW = untouched).
+      - name: Spooler RAW check (printer on a file port)
+        continue-on-error: true
+        run: |
+          $port = "$env:RUNNER_TEMP\till-raw.prn"
+          Add-PrinterDriver -Name "Generic / Text Only"
+          Add-PrinterPort -Name $port
+          Add-Printer -Name "TillRawCheck" -DriverName "Generic / Text Only" -PortName $port
+          .\target\release\bookledger-till.exe --spool-check TillRawCheck "$env:RUNNER_TEMP\expected.bin"
+          if ($LASTEXITCODE -ne 0) { throw "spool-check could not send" }
+          for ($i = 0; $i -lt 30 -and -not ((Test-Path $port) -and (Get-Item $port).Length -gt 0); $i++) { Start-Sleep -Seconds 1 }
+          $got = [IO.File]::ReadAllBytes($port)
+          $want = [IO.File]::ReadAllBytes("$env:RUNNER_TEMP\expected.bin")
+          "spooler wrote $($got.Length) bytes, till sent $($want.Length)"
+          if ($got.Length -ne $want.Length -or [Convert]::ToBase64String($got) -ne [Convert]::ToBase64String($want)) { throw "spooler bytes differ" }
+          "spooler RAW: identical"
+
       - name: Exe size and memory
         run: |
           $exe = Get-Item .\target\release\bookledger-till.exe
@@ -76,6 +100,12 @@ jobs:
         with:
           name: till-shots
           path: till-shots/*.png
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: till-receipts
+          path: till-receipts/*
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4

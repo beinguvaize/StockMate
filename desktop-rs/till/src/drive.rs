@@ -434,6 +434,9 @@ pub fn selftest() -> i32 {
         c.check("closed shift kept with counted cash", t.store.shift().is_none() && t.store.last_close_cash() == Some(471_963), format!("{:?}", t.store.last_close_cash()));
     }
 
+    // ---- printing: receipt + drawer through a pretend network printer (fakeprinter.rs)
+    print_flow(&d, &mut c);
+
     // ---- linked shop vs the local mock server: sign in, register, pull, bill offline,
     // come online, all sent (synccheck.rs)
     crate::synccheck::linked_flow(&mut |name, ok, detail| c.check(&format!("sync: {name}"), ok, detail));
@@ -447,6 +450,118 @@ pub fn selftest() -> i32 {
     } else {
         1
     }
+}
+
+/// Waits for the print queue, then lets the UI read it (as its 300 ms timer does).
+fn settle_print(d: &Driver) -> bool {
+    let idle = d.h.till.borrow().spool.wait_idle(20_000);
+    d.h.poll_print();
+    idle
+}
+
+fn print_flow(d: &Driver, c: &mut Checks) {
+    use crate::fakeprinter::{Behaviour, FakePrinter};
+    let s = d.s();
+    c.check("receipt words from the screens' translations match the English source", ui::receipt_words(&d.ui) == crate::receipt::Words::english(), "");
+    // a new shift (the last one was closed above)
+    d.text("1");
+    d.typ("1111");
+    d.key(SK::Return);
+    d.typ("2");
+    d.key(SK::Return);
+    c.check("print: billing again, no printer set", s.get_screen() == 2 && !s.get_printer_set(), format!("screen={} set={}", s.get_screen(), s.get_printer_set()));
+
+    // set a network printer from the top-bar printer icon
+    let mut fake = FakePrinter::start(Behaviour::Normal);
+    let port = fake.port();
+    s.invoke_pick("device".into(), 0);
+    c.check("print: the printer icon opens printer settings", s.get_dialog() == 10, format!("dialog={}", s.get_dialog()));
+    d.key(SK::RightArrow);
+    d.key(SK::RightArrow);
+    d.key(SK::Tab);
+    d.typ("127.0.0.1");
+    d.key(SK::Tab);
+    for _ in 0..4 {
+        d.key(SK::Backspace);
+    }
+    d.typ(&port.to_string());
+    d.key(SK::Return);
+    c.check("print: network printer saved", s.get_dialog() == 0 && s.get_toast_msg() == 47 && s.get_printer_set(), format!("dialog={} toast={} set={}", s.get_dialog(), s.get_toast_msg(), s.get_printer_set()));
+
+    // save -> drawer kick + receipt queued -> bytes at the printer
+    let waiting = s.get_sync_waiting();
+    d.add("sugar 1");
+    d.key(SK::F10);
+    d.key(SK::Return);
+    let bill = s.get_toast_bill().to_string();
+    c.check("print: bill saved first", s.get_toast_kind() == 0 && s.get_sync_waiting() == waiting + 1, format!("{bill} waiting={}", s.get_sync_waiting()));
+    c.check("print: queue empties", settle_print(d), "");
+    let jobs = fake.wait_jobs(2);
+    c.check(
+        "print: printer got the drawer kick, then the receipt picture",
+        jobs.len() == 2 && jobs[0] == crate::printer::DRAWER_KICK_PIN2.to_vec() && jobs[1].starts_with(&[0x1B, 0x40, 0x1D, 0x76, 0x30, 0x00, 72, 0]) && jobs[1].ends_with(&[0x1D, 0x56, 0x41, 0x00]),
+        format!("jobs={} sizes={:?}", jobs.len(), jobs.iter().map(Vec::len).collect::<Vec<_>>()),
+    );
+    c.check("print: no problem shown", !s.get_printer_bad() && !s.get_drawer_bad(), "");
+
+    // the printer is switched off: the bill still saves, the problem shows with its reason
+    drop(fake);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    d.add("sugar 1");
+    d.key(SK::F10);
+    d.key(SK::Return);
+    let bill2 = s.get_toast_bill().to_string();
+    c.check("print: printer off, bill saved anyway", s.get_toast_kind() == 0 && s.get_sync_waiting() == waiting + 2 && bill2 != bill, format!("{bill2} waiting={}", s.get_sync_waiting()));
+    settle_print(d);
+    c.check(
+        "print: printer problem shown with the real reason and the bill to print",
+        s.get_printer_bad() && s.get_printer_fault() == 2 && s.get_printer_job() == bill2.as_str() && !s.get_printer_detail().is_empty() && s.get_drawer_bad(),
+        format!("bad={} fault={} job={} detail={}", s.get_printer_bad(), s.get_printer_fault(), s.get_printer_job(), s.get_printer_detail()),
+    );
+
+    // back on: Ctrl+P prints that bill (once), Ctrl+D tries the drawer again
+    fake = match FakePrinter::start_on(port, Behaviour::Normal) {
+        Ok(f) => f,
+        Err(e) => {
+            c.check("print: printer back on the same port", false, e.to_string());
+            return;
+        }
+    };
+    d.ctrl("p");
+    c.check("print: Ctrl+P reprints the bill that did not print", s.get_toast_msg() == 48 && s.get_toast_arg() == bill2.as_str(), format!("toast={} {}", s.get_toast_msg(), s.get_toast_arg()));
+    d.ctrl("d");
+    c.check("print: Ctrl+D tries the failed drawer again", s.get_toast_msg() == 18, format!("toast={}", s.get_toast_msg()));
+    settle_print(d);
+    let jobs = fake.wait_jobs(2);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let jobs_after = fake.jobs();
+    c.check(
+        "print: retry delivered once (receipt + kick), problem cleared",
+        jobs.len() == 2 && jobs_after.len() == 2 && jobs.iter().filter(|j| j.len() > 5).count() == 1 && !s.get_printer_bad() && !s.get_drawer_bad(),
+        format!("jobs={} bad={}/{}", jobs_after.len(), s.get_printer_bad(), s.get_drawer_bad()),
+    );
+
+    // no sale: supervisor PIN + reason, kept on this PC, then the drawer opens
+    let mark = d.h.till.borrow().store.outbox_mark();
+    d.ctrl("d");
+    c.check("print: Ctrl+D opens 'no sale'", s.get_dialog() == 11, format!("dialog={}", s.get_dialog()));
+    d.typ("9999");
+    d.typ("change for 500");
+    d.key(SK::Return);
+    settle_print(d);
+    let opens = d.h.till.borrow().store.no_sales(5);
+    c.check(
+        "print: no sale recorded locally (not queued for the server), drawer kicked",
+        s.get_toast_msg() == 49 && opens.len() == 1 && d.h.till.borrow().store.outbox_mark() == mark && fake.wait_jobs(3).len() == 3,
+        format!("toast={} opens={} jobs={}", s.get_toast_msg(), opens.len(), fake.jobs().len()),
+    );
+
+    // F9: reprint a chosen bill
+    d.key(SK::F9);
+    d.ctrl("p");
+    settle_print(d);
+    d.key(SK::Escape);
+    c.check("print: F9 + Ctrl+P reprints the chosen bill", fake.wait_jobs(4).len() == 4 && s.get_toast_msg() == 48, format!("jobs={} toast={}", fake.jobs().len(), s.get_toast_msg()));
 }
 
 // ---------------------------------------------------------------------------- shots
@@ -564,6 +679,28 @@ pub fn shots(dir: PathBuf) -> i32 {
     d.shift_key(SK::F11);
     d.shot(&dir, "15-printer-drawer-problem");
     d.shift_key(SK::F11);
+    // printer settings (a network printer typed in) and "no sale"
+    d.s().invoke_pick("device".into(), 0);
+    d.key(SK::RightArrow);
+    d.key(SK::RightArrow);
+    d.key(SK::Tab);
+    d.typ("192.168.1.50");
+    d.shot(&dir, "15b-printer-settings");
+    d.key(SK::Escape); // not saved: nothing is sent to that address
+    // "no sale" needs a printer: a folder one for the picture, removed again after
+    let set = |p: crate::printer::Settings| {
+        let mut t = d.h.till.borrow_mut();
+        t.store.save_print_settings(&p).expect("print settings");
+        t.spool.set_settings(p);
+    };
+    set(crate::printer::Settings { target: crate::printer::Target::Folder(dir.join("prints").to_string_lossy().into()), ..Default::default() });
+    d.ctrl("d");
+    d.typ("99");
+    d.shot(&dir, "15c-no-sale");
+    d.key(SK::Escape);
+    set(crate::printer::Settings::default());
+    d.h.till.borrow_mut().hide_toast();
+    d.h.after();
 
     d.clock.advance_minutes(560);
     d.key(SK::F12);
