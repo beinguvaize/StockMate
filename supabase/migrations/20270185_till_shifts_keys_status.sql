@@ -21,16 +21,23 @@
 --    handed out once, plus the highest bill number the server has seen per
 --    year, so a reinstalled till can tell where it stopped.
 --
--- 3. SPARE KEY (decision 7). _till_key_escrow keeps a copy of each till's
---    database key, as the till hands it over (wrapped or not: wrap_scheme
---    says which; see the contract and the report). Any signed-in login of
---    the shop may deposit for a till REGISTERED to that shop (the till runs
---    as a cashier); keys are only added, never replaced (a new key is a new
---    version). Only the shop's OWNER may fetch, only within 10 minutes of
---    signing in (or with a second factor), at most 5 fetches per shop per
---    hour, and every call, allowed or refused, is logged. Refusals are
---    RETURNED ({ok:false, reason}) so the log row is kept. Leading
---    underscores: never in shop backups, no grants to anon or authenticated.
+-- 3. SPARE KEY (decision 7, option A). _till_key_escrow keeps a copy of each
+--    till's database key, WRAPPED by the till-key edge function with a key
+--    the database never sees (secret TILL_KEY_WRAP_KEY; docs/till-key-escrow.md).
+--    The database accepts and returns only the function's envelope
+--    ('tkw1.<kid>.<nonce>.<ciphertext>', enforced by a CHECK on the table and
+--    by till_key_deposit), so neither a dump nor a direct RPC call yields a
+--    usable key. The till calls the function, never these RPCs; the function
+--    calls them with the caller's own JWT, so the rules below still decide.
+--    Any signed-in login of the shop may deposit for a till REGISTERED to
+--    that shop (the till runs as a cashier); keys are only added, never
+--    replaced (a new key is a new version; "same key again" is decided by a
+--    keyed fingerprint the function makes). Only the shop's OWNER may fetch,
+--    only within 10 minutes of signing in (or with a second factor), at most
+--    5 fetches per shop per hour, and every call, allowed or refused, is
+--    logged (no key material in the log). Refusals are RETURNED ({ok:false,
+--    reason}) so the log row is kept. Leading underscores: never in shop
+--    backups, no grants to anon or authenticated.
 --
 -- 4. till_status: plan, offline allowance (7 or 30 days, as web and phone),
 --    server time, the till's series and the shop settings the till needs.
@@ -344,8 +351,13 @@ CREATE TABLE public._till_key_escrow (
   tenant_id    uuid        NOT NULL,
   device_id    uuid        NOT NULL,
   version      integer     NOT NULL CHECK (version >= 1),
-  wrapped_key  text        NOT NULL CHECK (length(wrapped_key) BETWEEN 16 AND 4096),
-  wrap_scheme  text        NOT NULL CHECK (wrap_scheme ~ '^[a-z0-9][a-z0-9-]{0,31}$'),
+  -- Only the till-key function's envelope: tkw1.<kid>.<nonce>.<ciphertext+tag>
+  -- (a 16 to 256 byte key). A raw key cannot be stored, by anyone.
+  -- (Postgres regexes stop at {,255}: the ciphertext's upper bound is the length cap.)
+  wrapped_key  text        NOT NULL CHECK (wrapped_key ~ '^tkw1\.[0-9a-f]{8}\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{43,}$'
+                                           AND length(wrapped_key) <= 394),
+  -- HMAC-SHA256 by the function's key (base64url): "same key again?" only.
+  key_fp       text        NOT NULL CHECK (key_fp ~ '^[A-Za-z0-9_-]{43}$'),
   deposited_by text        NOT NULL,
   deposited_at timestamptz NOT NULL DEFAULT now(),
   revoked_at   timestamptz,
@@ -382,7 +394,17 @@ END
 $function$;
 REVOKE ALL ON FUNCTION public._till_key_log(uuid, uuid, text, integer, text) FROM PUBLIC, anon, authenticated;
 
-CREATE FUNCTION public.till_key_deposit(p_device_id uuid, p_wrapped_key text, p_wrap_scheme text)
+-- Two steps, both made by the till-key function with the caller's JWT:
+--   1. (p_device_id, p_key_fp): same live key already held -> duplicate;
+--      else {ready, tenant_id, next_version} so the function can bind the
+--      shop, till and version into the wrap. Logged as outcome 'ready'.
+--   2. (+ p_version, p_wrapped_key): stores the envelope as that version, or
+--      'version_conflict' if another deposit got there first (the function
+--      starts again). Anything that is not a tkw1 envelope -> 'not_wrapped'.
+-- A raw key is never accepted, and the old (uuid, text, text) form is gone.
+DROP FUNCTION IF EXISTS public.till_key_deposit(uuid, text, text);
+CREATE FUNCTION public.till_key_deposit(p_device_id uuid, p_key_fp text, p_version integer DEFAULT NULL::integer,
+                                        p_wrapped_key text DEFAULT NULL::text)
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY DEFINER
@@ -390,8 +412,8 @@ CREATE FUNCTION public.till_key_deposit(p_device_id uuid, p_wrapped_key text, p_
 AS $function$
 DECLARE
   v_tenant uuid := public.current_tenant_id();
-  v_last   public._till_key_escrow;
-  v_ver    integer;
+  v_dup    integer;
+  v_next   integer;
 BEGIN
   IF v_tenant IS NULL OR auth.uid() IS NULL THEN
     RETURN public._till_key_log(NULL, p_device_id, 'deposit', NULL, 'not_signed_in');
@@ -399,22 +421,33 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM public._shop_devices WHERE tenant_id = v_tenant AND device_id = p_device_id AND kind = 'DESKTOP') THEN
     RETURN public._till_key_log(v_tenant, p_device_id, 'deposit', NULL, 'device_unknown');
   END IF;
-  IF p_wrapped_key IS NULL OR length(p_wrapped_key) NOT BETWEEN 16 AND 4096
-     OR p_wrap_scheme IS NULL OR p_wrap_scheme !~ '^[a-z0-9][a-z0-9-]{0,31}$' THEN
+  IF p_key_fp IS NULL OR p_key_fp !~ '^[A-Za-z0-9_-]{43}$' OR (p_wrapped_key IS NULL) <> (p_version IS NULL) THEN
     RETURN public._till_key_log(v_tenant, p_device_id, 'deposit', NULL, 'invalid');
   END IF;
-  PERFORM pg_advisory_xact_lock(hashtextextended('till_key:' || v_tenant::text || ':' || p_device_id::text, 0));
-  SELECT * INTO v_last FROM public._till_key_escrow
-   WHERE tenant_id = v_tenant AND device_id = p_device_id ORDER BY version DESC LIMIT 1;
-  IF FOUND AND v_last.revoked_at IS NULL AND v_last.wrapped_key = p_wrapped_key AND v_last.wrap_scheme = p_wrap_scheme THEN
-    PERFORM public._till_key_log(v_tenant, p_device_id, 'deposit', v_last.version, 'ok');
-    RETURN jsonb_build_object('ok', true, 'duplicate', true, 'version', v_last.version);
+  IF p_wrapped_key IS NOT NULL AND (p_wrapped_key !~ '^tkw1\.[0-9a-f]{8}\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{43,}$'
+                                    OR length(p_wrapped_key) > 394) THEN
+    RETURN public._till_key_log(v_tenant, p_device_id, 'deposit', NULL, 'not_wrapped');
   END IF;
-  v_ver := COALESCE(v_last.version, 0) + 1;
-  INSERT INTO public._till_key_escrow (tenant_id, device_id, version, wrapped_key, wrap_scheme, deposited_by)
-  VALUES (v_tenant, p_device_id, v_ver, p_wrapped_key, p_wrap_scheme, (auth.uid())::text);
-  PERFORM public._till_key_log(v_tenant, p_device_id, 'deposit', v_ver, 'ok');
-  RETURN jsonb_build_object('ok', true, 'duplicate', false, 'version', v_ver);
+  PERFORM pg_advisory_xact_lock(hashtextextended('till_key:' || v_tenant::text || ':' || p_device_id::text, 0));
+  SELECT max(version) FILTER (WHERE key_fp = p_key_fp AND revoked_at IS NULL), COALESCE(max(version), 0) + 1
+    INTO v_dup, v_next
+    FROM public._till_key_escrow WHERE tenant_id = v_tenant AND device_id = p_device_id;
+  IF v_dup IS NOT NULL THEN
+    PERFORM public._till_key_log(v_tenant, p_device_id, 'deposit', v_dup, 'ok');
+    RETURN jsonb_build_object('ok', true, 'duplicate', true, 'version', v_dup);
+  END IF;
+  IF p_wrapped_key IS NULL THEN
+    PERFORM public._till_key_log(v_tenant, p_device_id, 'deposit', v_next, 'ready');
+    RETURN jsonb_build_object('ok', true, 'duplicate', false, 'ready', true, 'tenant_id', v_tenant, 'next_version', v_next);
+  END IF;
+  IF p_version <> v_next THEN
+    RETURN public._till_key_log(v_tenant, p_device_id, 'deposit', p_version, 'version_conflict')
+           || jsonb_build_object('next_version', v_next);
+  END IF;
+  INSERT INTO public._till_key_escrow (tenant_id, device_id, version, wrapped_key, key_fp, deposited_by)
+  VALUES (v_tenant, p_device_id, v_next, p_wrapped_key, p_key_fp, (auth.uid())::text);
+  PERFORM public._till_key_log(v_tenant, p_device_id, 'deposit', v_next, 'ok');
+  RETURN jsonb_build_object('ok', true, 'duplicate', false, 'version', v_next);
 END
 $function$;
 
@@ -443,13 +476,15 @@ BEGIN
        WHERE tenant_id = v_t AND action = 'fetch' AND outcome = 'ok' AND at > now() - interval '1 hour') >= 5 THEN
     RETURN public._till_key_log(v_t, p_device_id, 'fetch', NULL, 'rate_limited');
   END IF;
-  SELECT jsonb_agg(jsonb_build_object('version', version, 'wrapped_key', wrapped_key, 'wrap_scheme', wrap_scheme,
+  -- Envelopes only: the till-key function opens them with the shop, till and
+  -- version as additional data, so tenant_id is handed back for that.
+  SELECT jsonb_agg(jsonb_build_object('version', version, 'wrapped_key', wrapped_key,
                                       'deposited_at', deposited_at) ORDER BY version DESC)
     INTO v_keys
     FROM public._till_key_escrow WHERE tenant_id = v_t AND device_id = p_device_id AND revoked_at IS NULL;
   IF v_keys IS NULL THEN RETURN public._till_key_log(v_t, p_device_id, 'fetch', NULL, 'not_found'); END IF;
   PERFORM public._till_key_log(v_t, p_device_id, 'fetch', (v_keys -> 0 ->> 'version')::int, 'ok');
-  RETURN jsonb_build_object('ok', true, 'device_id', p_device_id, 'keys', v_keys);
+  RETURN jsonb_build_object('ok', true, 'tenant_id', v_t, 'device_id', p_device_id, 'keys', v_keys);
 END
 $function$;
 
@@ -546,7 +581,7 @@ DO $g$
 DECLARE f text;
 BEGIN
   FOREACH f IN ARRAY ARRAY['till_shift_open(jsonb)', 'till_shift_close(jsonb)', 'till_register(uuid, text)',
-                           'till_key_deposit(uuid, text, text)', 'till_key_fetch(uuid)', 'till_key_revoke(uuid, integer)',
+                           'till_key_deposit(uuid, text, integer, text)', 'till_key_fetch(uuid)', 'till_key_revoke(uuid, integer)',
                            'till_key_log_list()', 'till_status(uuid)'] LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION public.%s FROM PUBLIC, anon', f);
     EXECUTE format('GRANT EXECUTE ON FUNCTION public.%s TO authenticated, service_role', f);

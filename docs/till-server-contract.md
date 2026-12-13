@@ -350,29 +350,86 @@ Cash refunds from returns are not yet tied to a shift (returns carry no
 
 ---
 
-## 9. Spare copy of the till's database key (decision 7)
+## 9. Spare copy of the till's database key (decision 7, option A)
 
-### `till_key_deposit(p_device_id uuid, p_wrapped_key text, p_wrap_scheme text) -> jsonb`
+The till does NOT call RPCs for its key. It calls the `till-key` edge
+function, which wraps the key with a server secret the database never holds
+(AES-256-GCM; see `docs/till-key-escrow.md`). The database only ever stores
+and returns the function's envelope, so the RPCs below are useless for
+reading or planting a key directly.
 
-Any login of the shop, for a till registered to the shop. `p_wrapped_key`
-16 to 4,096 characters; `p_wrap_scheme` names how it is wrapped
-(`[a-z0-9-]`, up to 32; see the Director's decision on wrapping). Keys are
-only added: the same key again → `duplicate: true`; a different key → a new
-`version`.
+```
+POST {SUPABASE_URL}/functions/v1/till-key
+apikey: <anon key>
+Authorization: Bearer <access token of the signed-in login>
+Content-Type: application/json
+```
 
-→ `{ "ok": true, "duplicate": false, "version": 1 }` or
-`{ "ok": false, "reason": "device_unknown" | "invalid" | "not_signed_in" }`.
+Every response carries `Cache-Control: no-store`; do not cache or log the
+body of a `fetch` answer.
 
-### `till_key_fetch(p_device_id uuid) -> jsonb` (owner only)
+### deposit (any login of the shop, for a till registered to the shop)
 
-Only a shop OWNER, only within 10 minutes of signing in (or with a second
-factor), at most 5 successful fetches per shop per hour. Every call is
-logged, allowed or refused.
+```json
+{ "action": "deposit", "device_id": "<till uuid>", "key": "<base64 of the raw key, 16 to 256 bytes>" }
+```
 
-→ `{ "ok": true, "device_id": "…", "keys": [ { "version": 2, "wrapped_key": "…", "wrap_scheme": "…", "deposited_at": "…" }, … ] }`
-(newest first; try each) or `{ "ok": false, "reason": "not_owner" | "reauth_required" | "rate_limited" | "not_found" }`.
+→ `200 { "ok": true, "duplicate": false, "version": 1, "kid": "<wrap key id>" }`
+or `200 { "ok": true, "duplicate": true, "version": 1 }` (this key is
+already held). Keys are only added: a different key → a new `version`.
+Deposit again on every start (cheap when duplicate): after the server's wrap
+key is rotated, that next deposit stores the same key as a new version under
+the new wrap key.
 
-### `till_key_revoke(p_device_id uuid, p_version integer default null) -> jsonb` (owner)
+### fetch (shop OWNER only)
+
+```json
+{ "action": "fetch", "device_id": "<till uuid>" }
+```
+
+Only within 10 minutes of signing in (or with a second factor), at most 5
+successful fetches per shop per hour. →
+`200 { "ok": true, "device_id": "…", "usable": 2, "keys": [ { "version": 2, "key": "<base64>", "kid": "…", "deposited_at": "…", "rewrap_due": false }, { "version": 1, "kid": "…", "deposited_at": "…", "error": "TILL_KEY_UNWRAP_FAILED" } ] }`
+(newest first; try each `key`; an entry with `error` has no key).
+
+### revoke (OWNER)
+
+```json
+{ "action": "revoke", "device_id": "<till uuid>", "version": 2 }
+```
+
+`version` optional (all live versions). → `200 { "ok": true }`.
+
+### Error codes (body `{ "ok": false, "code": "…", "reason"?: "…" }`)
+
+| HTTP | code | meaning |
+|---|---|---|
+| 400 | `TILL_KEY_BAD_REQUEST` | not JSON, unknown action, device_id not a uuid, bad version |
+| 400 | `TILL_KEY_BAD_KEY` | `key` not base64 or not 16 to 256 bytes |
+| 401 | `TILL_KEY_UNAUTHENTICATED` / `TILL_KEY_NOT_SIGNED_IN` | no or dead session |
+| 403 | `TILL_KEY_NOT_OWNER` | fetch/revoke by a login that is not the owner |
+| 403 | `TILL_KEY_REAUTH_REQUIRED` | owner must sign in again (or use the second factor) |
+| 404 | `TILL_KEY_DEVICE_UNKNOWN` | till not registered to this shop |
+| 404 | `TILL_KEY_NOT_FOUND` | no live key for this till |
+| 405 | `TILL_KEY_METHOD` | not POST |
+| 409 | `TILL_KEY_VERSION_CONFLICT` | three deposits raced; send again |
+| 429 | `TILL_KEY_RATE_LIMITED` | 5 fetches this hour already |
+| 502 | `TILL_KEY_SERVER_ERROR` | database call failed; retry later |
+| 503 | `TILL_KEY_WRAP_KEY_MISSING` / `TILL_KEY_WRAP_KEY_PREVIOUS_INVALID` | server secret not set or malformed; nothing was stored |
+
+Retry 5xx and 409 later with the same body; 4xx other than 409/429 are final.
+
+### The RPCs behind it (called only by the function, with the caller's JWT)
+
+- `till_key_deposit(p_device_id uuid, p_key_fp text, p_version integer default null, p_wrapped_key text default null) -> jsonb`:
+  step 1 (no envelope) → `duplicate` or `{ready, tenant_id, next_version}`;
+  step 2 stores a `tkw1.` envelope as exactly that version
+  (`version_conflict` otherwise). Anything that is not an envelope →
+  `not_wrapped`. Also `device_unknown`, `invalid`, `not_signed_in`.
+- `till_key_fetch(p_device_id uuid) -> jsonb`: envelopes only, with
+  `tenant_id` for the binding; refusals `not_owner`, `reauth_required`,
+  `rate_limited`, `not_found`.
+- `till_key_revoke(p_device_id uuid, p_version integer default null) -> jsonb` (owner).
 ### `till_key_log_list() -> jsonb` (owner): the last 500 deposits, fetches and revokes.
 
 ---

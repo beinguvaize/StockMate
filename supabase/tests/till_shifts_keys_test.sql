@@ -10,8 +10,10 @@
 --   h  shifts: open is idempotent; close with a bill still missing is
 --      provisional; closing again after it arrives re-works the figures, goes
 --      final and flags a counted/expected difference; unknown shift refused
---   k  spare key: staff's till deposits (idempotent, new key = new version,
---      unknown till refused); staff, an owner without a fresh sign-in and
+--   k  spare key: only tkw1 envelopes go in (a raw key is refused by the
+--      RPC and by the table); staff's till deposits (ready -> version-bound
+--      store, idempotent by fingerprint, new key = new version, unknown till
+--      refused); staff, an owner without a fresh sign-in and
 --      another shop's owner cannot fetch; the owner with a fresh sign-in gets
 --      every live version; 5 fetches an hour; revoke; every call logged; no
 --      direct table access for signed-in logins
@@ -43,6 +45,9 @@ DECLARE
   bat  text := to_char(now() - interval '1 hour', 'YYYY-MM-DD"T"HH24:MI:SSOF');
   r    jsonb;
   b3   jsonb;
+  fp1  text := repeat('A', 43); fp2 text := repeat('B', 43);
+  env1 text := 'tkw1.0a1b2c3d.' || repeat('n', 16) || '.' || repeat('c', 64);
+  env2 text := 'tkw1.0a1b2c3d.' || repeat('m', 16) || '.' || repeat('d', 64);
   n    bigint;
   i    int;
   ok   text[] := ARRAY[]::text[];
@@ -115,13 +120,36 @@ BEGIN
   ok := ok || 'h: open idempotent; close provisional with a bill missing; repeat goes final, keeps the count, flags -20 CASH; unknown refused'::text;
 
   -- ── k. the spare key ─────────────────────────────────────────────────────
-  r := public.till_key_deposit(d1, repeat('a', 64), 'none');
+  -- The till-key function wraps; here we play its part with made-up but
+  -- well-formed envelopes (the database cannot tell them apart, by design).
+  r := public.till_key_deposit(d1, fp1);
+  PERFORM pg_temp.eq('k1 ready', r->>'ready', 'true');
+  PERFORM pg_temp.eq('k1 next version', (r->>'next_version')::int, 1);
+  PERFORM pg_temp.eq('k1 tenant for the binding', (r->>'tenant_id')::uuid, t);
+  r := public.till_key_deposit(d1, fp1, 1, repeat('a', 64));
+  PERFORM pg_temp.eq('k1 raw key refused', r->>'reason', 'not_wrapped');
+  r := public.till_key_deposit(d1, fp1, 1, encode(sha256(convert_to(tag, 'UTF8')), 'base64'));
+  PERFORM pg_temp.eq('k1 raw base64 key refused', r->>'reason', 'not_wrapped');
+  PERFORM pg_temp.eq('k1 old plaintext signature gone', to_regprocedure('public.till_key_deposit(uuid,text,text)') IS NULL, true);
+  r := public.till_key_deposit(d1, fp1, 2, env1);
+  PERFORM pg_temp.eq('k1 wrong version', r->>'reason', 'version_conflict');
+  r := public.till_key_deposit(d1, fp1, 1, env1);
   PERFORM pg_temp.eq('k1 deposit', r->>'version', '1');
-  r := public.till_key_deposit(d1, repeat('a', 64), 'none');
+  PERFORM pg_temp.eq('k1 stored is the envelope', (SELECT wrapped_key FROM public._till_key_escrow WHERE tenant_id = t AND device_id = d1 AND version = 1), env1);
+  BEGIN
+    INSERT INTO public._till_key_escrow (tenant_id, device_id, version, wrapped_key, key_fp, deposited_by)
+    VALUES (t, d1, 99, encode(sha256(convert_to(tag, 'UTF8')), 'base64'), fp1, 'x');
+    RAISE EXCEPTION 'FAIL k1: the table took a raw key';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  r := public.till_key_deposit(d1, fp1);
   PERFORM pg_temp.eq('k2 same again', r->>'duplicate', 'true');
-  r := public.till_key_deposit(d1, repeat('b', 64), 'none');
+  PERFORM pg_temp.eq('k2 same version', r->>'version', '1');
+  r := public.till_key_deposit(d1, fp2);
+  PERFORM pg_temp.eq('k3 new key ready', (r->>'next_version')::int, 2);
+  r := public.till_key_deposit(d1, fp2, 2, env2);
   PERFORM pg_temp.eq('k3 new key new version', r->>'version', '2');
-  r := public.till_key_deposit(gen_random_uuid(), repeat('c', 64), 'none');
+  r := public.till_key_deposit(gen_random_uuid(), fp1);
   PERFORM pg_temp.eq('k4 unknown till', r->>'reason', 'device_unknown');
   r := public.till_key_fetch(d1);
   PERFORM pg_temp.eq('k5 staff', r->>'reason', 'not_owner');
@@ -138,7 +166,8 @@ BEGIN
   r := public.till_key_fetch(d1);
   PERFORM pg_temp.eq('k8 owner fresh', r->>'ok', 'true');
   PERFORM pg_temp.eq('k8 newest first', (r->'keys'->0->>'version')::int || '/' || (r->'keys'->1->>'version')::int, '2/1');
-  PERFORM pg_temp.eq('k8 key', r->'keys'->1->>'wrapped_key', repeat('a', 64));
+  PERFORM pg_temp.eq('k8 envelope only', r->'keys'->1->>'wrapped_key', env1);
+  PERFORM pg_temp.eq('k8 tenant for the binding', (r->>'tenant_id')::uuid, t);
   FOR i IN 1..4 LOOP r := public.till_key_fetch(d1); END LOOP;
   r := public.till_key_fetch(d1);
   PERFORM pg_temp.eq('k9 sixth fetch in the hour', r->>'reason', 'rate_limited');
@@ -146,9 +175,11 @@ BEGIN
   PERFORM pg_temp.eq('k10 revoke', r->>'ok', 'true');
   PERFORM pg_temp.eq('k10 live versions', (SELECT count(*) FROM public._till_key_escrow WHERE tenant_id = t AND revoked_at IS NULL), 1::bigint);
   n := (SELECT count(*) FROM public._till_key_escrow_log WHERE tenant_id = t);
-  PERFORM pg_temp.eq('k11 every call logged (4 deposits, 9 fetches, 1 revoke)', n, 14::bigint);
-  PERFORM pg_temp.eq('k11 refused ones too', (SELECT count(*) FROM public._till_key_escrow_log WHERE tenant_id = t AND outcome <> 'ok'), 5::bigint);
-  PERFORM pg_temp.eq('k11 owner reads the log', jsonb_array_length(public.till_key_log_list()), 14);
+  PERFORM pg_temp.eq('k11 every call logged (9 deposits, 9 fetches, 1 revoke)', n, 19::bigint);
+  PERFORM pg_temp.eq('k11 refused and ready ones too', (SELECT count(*) FROM public._till_key_escrow_log WHERE tenant_id = t AND outcome <> 'ok'), 10::bigint);
+  PERFORM pg_temp.eq('k11 no key material in the log', EXISTS (SELECT 1 FROM public._till_key_escrow_log l WHERE tenant_id = t
+                       AND (l::text LIKE '%tkw1%' OR l::text LIKE '%' || fp1 || '%' OR l::text LIKE '%aaaaaaaa%')), false);
+  PERFORM pg_temp.eq('k11 owner reads the log', jsonb_array_length(public.till_key_log_list()), 19);
   PERFORM pg_temp.as_user(s);
   BEGIN
     PERFORM public.till_key_log_list();
@@ -162,7 +193,7 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN NULL;
   END;
   EXECUTE 'RESET ROLE';
-  ok := ok || 'k: deposit by staff''s till (idempotent, versions, unknown till refused); fetch only by the owner with a fresh sign-in; other shop not found; 5/hour; revoke; 14 calls logged incl. 5 refused; no table access'::text;
+  ok := ok || 'k: only envelopes accepted (raw and raw base64 refused, table CHECK refuses a raw key, old signature gone); deposit by staff''s till (ready, version check, idempotent by fingerprint, versions, unknown till refused); fetch returns envelopes only, only to the owner with a fresh sign-in; other shop not found; 5/hour; revoke; 19 calls logged incl. 10 not ok, none holding key material; no table access'::text;
 
   -- ── j. signatures, grants, backups ───────────────────────────────────────
   IF EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace
@@ -174,6 +205,7 @@ BEGIN
   IF has_function_privilege('anon', 'public.till_key_fetch(uuid)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.till_shift_close(jsonb)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.till_status(uuid)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.till_key_deposit(uuid,text,integer,text)', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public._till_key_log(uuid,uuid,text,integer,text)', 'EXECUTE') THEN
     RAISE EXCEPTION 'FAIL j2: grants too wide';
   END IF;
