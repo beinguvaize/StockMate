@@ -1,11 +1,16 @@
 //! --selftest and --shots: drive the real window headlessly with synthetic key events
 //! through the software renderer. Same code paths as a real keyboard, minus winit.
+//!
+//! The self-test runs on a real encrypted database file in a temp folder (key from a
+//! test key file: the OS credential store is probed separately), and restarts the store
+//! mid-flow. The screenshots use the in-memory sample store.
 
 use crate::app::Till;
-use crate::clock::{FixedClock, Stamp};
+use crate::clock::{Clock, FixedClock, Stamp};
 use crate::headless;
 use crate::money::{GST, INR};
-use crate::store::MemoryStore;
+use crate::secure::{open_till_store, probe_os_store, KeySource, OpenFail};
+use crate::store::{MemoryStore, TillStore};
 use crate::ui::{self, Ui};
 use crate::{TillWindow, S};
 use slint::platform::software_renderer::MinimalSoftwareWindow;
@@ -23,12 +28,16 @@ pub struct Driver {
     pub h_px: u32,
 }
 
-pub fn start() -> Driver {
+pub fn sample_clock() -> Rc<FixedClock> {
+    Rc::new(FixedClock::at(Stamp::civil(2026, 12, 12, 9, 2, 330)))
+}
+
+pub fn start(store: Box<dyn TillStore>, clock: Rc<FixedClock>) -> Driver {
     crate::fonts::install();
     let platform = headless::install();
     let ui = TillWindow::new().expect("window");
-    let clock = Rc::new(FixedClock::at(Stamp { year: 2026, month: 12, day: 12, hour: 9, minute: 2, weekday: 6 }));
-    let till = Till::new(Box::new(MemoryStore::sample()), clock.clone(), INR, GST);
+    let mut till = Till::new(store, clock.clone(), INR, GST);
+    till.demo_keys = true;
     let h = ui::wire(&ui, till);
     let win = platform.windows.borrow()[0].clone();
     win.set_size(slint::PhysicalSize::new(1366, 768));
@@ -110,9 +119,36 @@ impl Checks {
     }
 }
 
+fn selftest_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("bookledger-till-selftest-{}", std::process::id()))
+}
+
+fn open_selftest_store(clock: &FixedClock) -> Result<crate::store::SqlStore, OpenFail> {
+    let dir = selftest_dir();
+    open_till_store(&dir, &KeySource::TestFile(dir.join("test.key")), clock.now().unix)
+}
+
 pub fn selftest() -> i32 {
-    let d = start();
     let mut c = Checks { pass: 0, fail: 0 };
+    // The OS credential store (Windows Credential Manager / macOS Keychain): write,
+    // read back, delete a throwaway entry. TILL_KEYRING_OPTIONAL=1 (CI without a
+    // logged-in user session) reports a failure without failing the run.
+    match probe_os_store() {
+        Ok(()) => c.check("OS credential store: write, read back, delete", true, ""),
+        Err(e) if std::env::var("TILL_KEYRING_OPTIONAL").as_deref() == Ok("1") => println!("SKIP OS credential store unusable here: {e}"),
+        Err(e) => c.check("OS credential store: write, read back, delete", false, e),
+    }
+    let _ = std::fs::remove_dir_all(selftest_dir());
+    let clock = sample_clock();
+    let store = match open_selftest_store(&clock) {
+        Ok(st) => st,
+        Err(e) => {
+            println!("FAIL open encrypted test database  {e:?}");
+            return 1;
+        }
+    };
+    let d = start(Box::new(store), clock);
+    d.h.till.borrow_mut().demo_keys = false;
     let s = d.s();
     let t0 = std::time::Instant::now();
 
@@ -230,7 +266,96 @@ pub fn selftest() -> i32 {
     d.key(SK::Escape);
     c.check("Esc goes back to billing with search focused", s.get_screen() == 2 && d.ui.get_search_has_focus(), "");
 
+    c.check("top bar counts 1 bill waiting to send", s.get_sync_state() == 1 && s.get_sync_waiting() == 1, format!("state={} waiting={}", s.get_sync_state(), s.get_sync_waiting()));
+
+    // ---- a loose item by weight, and a packet that cannot be halved
+    d.add("0.5*tomato loose");
+    c.check("0.5* adds half a kilo of a loose item", s.get_lines().row_data(0).map(|l| l.qty == "0.5" && l.amount == "₹22.63").unwrap_or(false), s.get_lines().row_data(0).map(|l| format!("{} {}", l.qty, l.amount)).unwrap_or_default());
+    d.add("0.5*sugar 1");
+    c.check("a packet is not halved", s.get_lines().row_count() == 1 && s.get_toast_msg() == 25, format!("lines={} toast={}", s.get_lines().row_count(), s.get_toast_msg()));
+    d.key(SK::Escape);
+    d.add("3*sunrise cream");
+    c.check("stock below zero is marked, not blocked", s.get_lines().row_count() == 2 && s.get_lines().row_data(1).map(|l| l.below_zero).unwrap_or(false), format!("lines={}", s.get_lines().row_count()));
+    d.key(SK::F10);
+    d.key(SK::Return);
+    c.check("bill 2 saved", s.get_toast_bill() == "C1/26-27/2" && s.get_sync_waiting() == 2, format!("{} waiting={}", s.get_toast_bill(), s.get_sync_waiting()));
+    d.add("sugar 1");
+    d.key(SK::F10);
+    d.key(SK::Return);
+    c.check("bill 3 saved, 3 waiting", s.get_toast_bill() == "C1/26-27/3" && s.get_sync_waiting() == 3, format!("{} waiting={}", s.get_toast_bill(), s.get_sync_waiting()));
+
+    // ---- hold one bill and leave another in progress, then restart the store
+    d.add("tea powder 100");
+    d.key(SK::F8);
+    d.add("2*sugar 1");
+    let held_before = s.get_held_count();
+    c.check("held bills before restart", held_before == 2, format!("held={held_before}"));
+    {
+        let mut t = d.h.till.borrow_mut();
+        // close the database (drop the store), then open the same file again
+        t.store = Box::new(MemoryStore::sample());
+        let clock = d.clock.clone();
+        match open_selftest_store(&clock) {
+            Ok(st) => {
+                let mut fresh = Till::new(Box::new(st), clock, INR, GST);
+                fresh.demo_keys = false;
+                *t = fresh;
+            }
+            Err(e) => {
+                drop(t);
+                c.check("reopen the encrypted database", false, format!("{e:?}"));
+                return 1;
+            }
+        }
+    }
+    d.h.after();
+    c.check("after restart: sign in again, data still there", s.get_screen() == 0, format!("screen={}", s.get_screen()));
+    c.check("after restart: 3 bills waiting to send", s.get_sync_waiting() == 3 && s.get_sync_state() == 1, format!("waiting={}", s.get_sync_waiting()));
+    c.check("after restart: held bills still there", s.get_held_count() == held_before && s.get_held().row_data(1).map(|h| h.items == 1).unwrap_or(false), format!("held={}", s.get_held_count()));
+    d.text("1");
+    d.typ("1111");
+    d.key(SK::Return);
+    c.check("after restart: the open shift goes straight to billing", s.get_screen() == 2 && s.get_shift_bills() == 3, format!("screen={} bills={}", s.get_screen(), s.get_shift_bills()));
+    c.check("after restart: bill in progress restored", s.get_lines().row_count() == 1 && s.get_toast() && s.get_toast_msg() == 39, format!("lines={} toast={}", s.get_lines().row_count(), s.get_toast_msg()));
+    c.check("after restart: numbers continue", s.get_bill_no() == "C1/26-27/4", s.get_bill_no());
+    d.key(SK::F10);
+    d.key(SK::Return);
+    c.check("bill 4 saved after restart", s.get_toast_bill() == "C1/26-27/4" && s.get_sync_waiting() == 4, format!("{} waiting={}", s.get_toast_bill(), s.get_sync_waiting()));
+
+    // ---- void bill 4 (newest) with the supervisor PIN
+    d.key(SK::F9);
+    c.check("F9 lists the bills on this PC", s.get_dialog() == 7 && s.get_b_rows().row_count() == 4, format!("dialog={} rows={}", s.get_dialog(), s.get_b_rows().row_count()));
+    d.key(SK::Delete);
+    d.typ("2222");
+    d.key(SK::Return);
+    c.check("a cashier PIN cannot void", s.get_dialog() == 8 && s.get_msg() == 30, format!("dialog={} msg={}", s.get_dialog(), s.get_msg()));
+    d.typ("9999");
+    d.typ("customer left");
+    d.key(SK::Return);
+    c.check("supervisor voids a waiting bill", s.get_dialog() == 0 && s.get_toast_msg() == 32 && s.get_toast_arg() == "C1/26-27/4", format!("toast={} {}", s.get_toast_msg(), s.get_toast_arg()));
+    c.check("the voided bill leaves the shift total", s.get_shift_bills() == 3, format!("bills={}", s.get_shift_bills()));
+
+    // ---- return 1 sugar from bill 3
+    d.key(SK::F9);
+    d.key(SK::DownArrow);
+    d.key(SK::Return);
+    c.check("Enter opens the return for bill 3", s.get_dialog() == 9 && s.get_r_number() == "C1/26-27/3", format!("dialog={} {}", s.get_dialog(), s.get_r_number()));
+    d.typ("1");
+    c.check("refund shown as typed", s.get_r_total() == "₹46.00", s.get_r_total());
+    d.key(SK::Return);
+    c.check("return saved with its own number", s.get_toast_kind() == 2 && s.get_toast_bill() == "C1/26-27/R1", format!("kind={} {}", s.get_toast_kind(), s.get_toast_bill()));
+    d.key(SK::F12);
+    c.check("close shift: expected cash = opening + cash - refund", s.get_cs_expected() == "₹4,719.63" && s.get_cs_refunds() == "\u{2212}₹46.00", format!("{} {}", s.get_cs_expected(), s.get_cs_refunds()));
+    d.typ("4719.63");
+    d.key(SK::F10);
+    c.check("shift closed", s.get_screen() == 0, format!("screen={}", s.get_screen()));
+    {
+        let t = d.h.till.borrow();
+        c.check("closed shift kept with counted cash", t.store.shift().is_none() && t.store.last_close_cash() == Some(471_963), format!("{:?}", t.store.last_close_cash()));
+    }
+
     let ms = t0.elapsed().as_millis();
+    let _ = std::fs::remove_dir_all(selftest_dir());
     println!("selftest: {} passed, {} failed ({} ms, {})", c.pass, c.fail, ms, headless::mem_line());
     if c.fail == 0 {
         0
@@ -243,7 +368,7 @@ pub fn selftest() -> i32 {
 
 pub fn shots(dir: PathBuf) -> i32 {
     std::fs::create_dir_all(&dir).expect("create shots dir");
-    let mut d = start();
+    let mut d = start(Box::new(MemoryStore::sample()), sample_clock());
 
     d.shot(&dir, "01-sign-in");
     d.text("1");
@@ -363,6 +488,53 @@ pub fn shots(dir: PathBuf) -> i32 {
     d.ev(SK::Control.into(), false);
     d.shot(&dir, "16-about");
     d.key(SK::Escape);
+
+    // bills on this PC, void, return
+    d.key(SK::F9);
+    d.shot(&dir, "17-bills-on-this-pc");
+    d.key(SK::Delete);
+    d.typ("99");
+    d.key(SK::Tab);
+    d.typ("Customer changed mind");
+    d.shot(&dir, "18-void");
+    d.key(SK::Escape);
+    d.key(SK::Return);
+    d.typ("1");
+    d.key(SK::DownArrow);
+    d.key(SK::DownArrow);
+    d.typ("2");
+    d.shot(&dir, "19-return");
+    d.key(SK::Escape);
+    d.key(SK::Escape);
+
+    // loose item by weight + a line that takes stock below zero
+    d.key(SK::F8);
+    d.text("x");
+    d.key(SK::Escape);
+    for q in ["0.75*onion loose", "1.250*raw rice loose", "3*sunrise cream", "sugar 1"] {
+        d.add(q);
+    }
+    d.shot(&dir, "20-loose-and-below-zero");
+
+    // offline banners from the real rules: 2 days without the server, then the limit
+    d.clock.advance_minutes(2 * 24 * 60);
+    d.h.after();
+    d.shot(&dir, "21-offline-2-days");
+    d.clock.advance_minutes(29 * 24 * 60);
+    d.h.after();
+    d.shot(&dir, "22-offline-limit-reached");
+    d.clock.set(Stamp::civil(2026, 12, 12, 1, 0, 330)); // 8 h before the last bill
+    d.h.after();
+    d.shot(&dir, "23-clock-behind");
+
+    // the blocking screen when the key is missing
+    {
+        let mut t = d.h.till.borrow_mut();
+        let clock = d.clock.clone();
+        *t = Till::blocked(OpenFail::KeyMissing(PathBuf::from("%LOCALAPPDATA%\\bookledger\\till\\till.db")), Box::new(MemoryStore::sample()), clock, INR, GST);
+    }
+    d.h.after();
+    d.shot(&dir, "24-blocked-key-missing");
 
     println!("shots: done ({})", headless::mem_line());
     0

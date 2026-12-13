@@ -35,13 +35,20 @@ jobs:
       - name: Build release
         run: cargo build --release --locked -p bookledger-till
 
-      - name: Unit tests
+      # SQLCipher is built from source with its own OpenSSL (openssl-src): needs Perl
+      # (Strawberry Perl is on windows-latest); without NASM it builds with no-asm.
+      - name: Unit tests (money, numbering, store, secure file, short crash test)
         run: cargo test --release --locked -p bookledger-till
 
       - name: Self-test (synthetic keys through the real window, software renderer)
         run: |
           .\target\release\bookledger-till.exe --selftest
           if ($LASTEXITCODE -ne 0) { throw "selftest failed" }
+
+      - name: Crash test (kill a saving till 300 times, check the file after each)
+        run: |
+          .\target\release\bookledger-till.exe --chaos 300
+          if ($LASTEXITCODE -ne 0) { throw "chaos failed" }
 
       - name: Screenshots
         run: |

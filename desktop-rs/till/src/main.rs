@@ -1,18 +1,26 @@
 //! bookledger till.
 //!
-//!   bookledger-till               the till window (GPU renderer, software if no OpenGL 2)
-//!   bookledger-till --software    force the software renderer
-//!   bookledger-till --selftest    drive the UI headlessly through a full sale; exit 1 on failure
-//!   bookledger-till --shots DIR   save a PNG of each screen (1366x768, plus 1920x1080 billing)
+//!   bookledger-till                 the till window (GPU renderer, software if no OpenGL 2)
+//!   bookledger-till --software      force the software renderer
+//!   bookledger-till --data-dir DIR  keep the database in DIR instead of the per-user folder
+//!   bookledger-till --selftest      drive the UI headlessly through sales, a void, a return
+//!                                   and a restart on a real encrypted file; exit 1 on failure
+//!   bookledger-till --shots DIR     save a PNG of each screen (1366x768, plus 1920x1080 billing)
+//!   bookledger-till --chaos N [DIR] crash test: kill a saving child N times, check the file
 //!
-//! Debug keys: F11 cycles the connection banners, Shift+F11 toggles printer/drawer faults,
-//! Ctrl+Shift+A shows About. Sample PINs: Anil 1111, Shabna 2222, Owner 9999.
+//! The database is `till.db` in the per-user app data folder (see `secure.rs`), encrypted;
+//! its key is in the OS credential store.
+//!
+//! Demo keys (debug builds, or `--demo-keys`): F11 cycles the sending banners,
+//! Shift+F11 toggles printer/drawer faults. Ctrl+Shift+A shows About.
+//! Sample PINs: Anil 1111, Shabna 2222, Owner (supervisor) 9999.
 
 use slint::ComponentHandle;
 use std::rc::Rc;
 use till::app::{Key, Mods, Till};
-use till::clock::SystemClock;
+use till::clock::{Clock, SystemClock};
 use till::money::{GST, INR};
+use till::secure::{default_dir, open_till_store, KeySource};
 use till::store::MemoryStore;
 use till::TillWindow;
 
@@ -70,6 +78,17 @@ fn main() {
         let dir = args.get(i + 1).cloned().unwrap_or_else(|| "till-shots".into());
         std::process::exit(till::drive::shots(dir.into()));
     }
+    if let Some(i) = args.iter().position(|a| a == "--chaos-child") {
+        let dir = std::path::PathBuf::from(args.get(i + 1).cloned().unwrap_or_default());
+        let seed = args.get(i + 2).and_then(|x| x.parse().ok()).unwrap_or(1);
+        let pause = args.get(i + 3).and_then(|x| x.parse().ok()).unwrap_or(0);
+        std::process::exit(till::chaos::child(&dir, seed, pause));
+    }
+    if let Some(i) = args.iter().position(|a| a == "--chaos") {
+        let n = args.get(i + 1).and_then(|x| x.parse().ok()).unwrap_or(300);
+        let dir = args.get(i + 2).filter(|x| !x.starts_with("--")).map(std::path::PathBuf::from);
+        std::process::exit(till::chaos::main(n, dir));
+    }
 
     till::fonts::install();
     if args.iter().any(|a| a == "--software") {
@@ -77,7 +96,17 @@ fn main() {
     }
     let win = TillWindow::new().expect("create window");
     // India: UTC+05:30. (A GCC build would set its own offset and Currency.)
-    let till = Till::new(Box::new(MemoryStore::sample()), Rc::new(SystemClock { offset_minutes: 330 }), INR, GST);
+    let clock = Rc::new(SystemClock { offset_minutes: 330 });
+    let dir = match args.iter().position(|a| a == "--data-dir") {
+        Some(i) => args.get(i + 1).map(std::path::PathBuf::from).unwrap_or_else(default_dir),
+        None => default_dir(),
+    };
+    let mut till = match open_till_store(&dir, &KeySource::OsStore, clock.now().unix) {
+        Ok(store) => Till::new(Box::new(store), clock, INR, GST),
+        // Never a fresh empty file over one whose key is missing: a blocking message.
+        Err(fail) => Till::blocked(fail, Box::new(MemoryStore::sample()), clock, INR, GST),
+    };
+    till.demo_keys = cfg!(debug_assertions) || args.iter().any(|a| a == "--demo-keys");
     let ui = till::ui::wire(&win, till);
     install_alt_digit_filter(&win, ui.clone());
     win.show().expect("show window");
