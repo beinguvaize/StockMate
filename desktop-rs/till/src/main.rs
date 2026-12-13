@@ -171,8 +171,12 @@ fn main() {
 
 /// `--status`: what an owner or support needs to see, without secrets.
 fn status(dir: &std::path::Path) -> i32 {
-    use till::store::TillStore;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    // never make a new till file just to report on it
+    if !dir.join(till::secure::DB_FILE).exists() {
+        println!("data folder: {}\nno till data here yet", dir.display());
+        return 1;
+    }
     let s = match open_till_store(dir, &KeySource::OsStore, now) {
         Ok(s) => s,
         Err(e) => {
@@ -180,35 +184,12 @@ fn status(dir: &std::path::Path) -> i32 {
             return 1;
         }
     };
-    let (waiting, unconfirmed, refused, sent) = till::outbox::counts(s.conn()).unwrap_or((-1, -1, -1, -1));
-    let held = till::outbox::held_count(s.conn()).unwrap_or(-1);
     let cfg = match till::config::Config::load(dir) {
         Ok(Some(c)) => c.url,
         Ok(None) => "not set (the till works on its own)".into(),
         Err(e) => format!("not usable: {e}"),
     };
-    let last = s.offline_clock().last_sync_unix;
     let signed_in = till::sync::secret_store(dir, &till::sync::Secrets::Os).map(|x| matches!(x.load(), Ok(Some(_)))).unwrap_or(false);
-    println!("data folder:      {}", dir.display());
-    println!("server:           {cfg}");
-    println!("linked shop id:   {}", s.setting("link_tenant").filter(|x| !x.is_empty()).unwrap_or_else(|| "not linked".into()));
-    println!("device id:        {}", s.setting("device_id").unwrap_or_else(|| "not made yet".into()));
-    println!("till series:      {}", s.till_code());
-    println!("next bill number: {}", s.peek_bill_number(&till::clock::Stamp::from_unix(now, 330)));
-    println!("signed in:        {}", if signed_in { "yes" } else { "no" });
-    println!("waiting:          {waiting} (of them held behind a refusal: {held})");
-    println!("unconfirmed:      {unconfirmed}");
-    println!("refused:          {refused}");
-    println!("sent:             {sent}");
-    for r in s.refused().iter().take(20) {
-        println!("  refused #{} {} {} {}: {}", r.seq, r.kind, r.number, r.code, r.message);
-    }
-    match last {
-        Some(u) => {
-            let t = till::clock::Stamp::from_unix(u, 330);
-            println!("last sync:        {:04}-{:02}-{:02} {} (IST)", t.year, t.month, t.day, t.hhmm());
-        }
-        None => println!("last sync:        never"),
-    }
+    print!("{}", till::synccheck::status_report(&s, dir, &cfg, signed_in, now));
     0
 }

@@ -89,6 +89,40 @@ fn sell(s: &mut SqlStore, ps: &[crate::store::Product], cust: Option<u32>, how: 
     s.save_bill(now, b, pays, 0).map_err(|e| e.to_string())
 }
 
+// ---------------------------------------------------------------------------- --status
+
+/// The `--status` text: no tokens, keys or passwords, only ids and counts.
+pub fn status_report(s: &SqlStore, dir: &Path, server: &str, signed_in: bool, now_unix: i64) -> String {
+    use std::fmt::Write;
+    let (waiting, unconfirmed, refused, sent) = crate::outbox::counts(s.conn()).unwrap_or((-1, -1, -1, -1));
+    let held = crate::outbox::held_count(s.conn()).unwrap_or(-1);
+    let mut o = String::new();
+    let _ = writeln!(o, "data folder:      {}", dir.display());
+    let _ = writeln!(o, "server:           {server}");
+    let _ = writeln!(o, "linked shop id:   {}", s.setting("link_tenant").filter(|x| !x.is_empty()).unwrap_or_else(|| "not linked".into()));
+    let _ = writeln!(o, "device id:        {}", s.setting("device_id").unwrap_or_else(|| "not made yet".into()));
+    let _ = writeln!(o, "till series:      {}", s.till_code());
+    let _ = writeln!(o, "next bill number: {}", s.peek_bill_number(&crate::clock::Stamp::from_unix(now_unix, 330)));
+    let _ = writeln!(o, "signed in:        {}", if signed_in { "yes" } else { "no" });
+    let _ = writeln!(o, "waiting:          {waiting} (held behind a refusal: {held})");
+    let _ = writeln!(o, "unconfirmed:      {unconfirmed}");
+    let _ = writeln!(o, "refused:          {refused}");
+    let _ = writeln!(o, "sent:             {sent}");
+    for r in s.refused().iter().take(20) {
+        let _ = writeln!(o, "  refused #{} {} {} {}: {}", r.seq, r.kind, r.number, r.code, r.message);
+    }
+    match s.offline_clock().last_sync_unix {
+        Some(u) => {
+            let t = crate::clock::Stamp::from_unix(u, 330);
+            let _ = writeln!(o, "last sync:        {:04}-{:02}-{:02} {} (IST)", t.year, t.month, t.day, t.hhmm());
+        }
+        None => {
+            let _ = writeln!(o, "last sync:        never");
+        }
+    }
+    o
+}
+
 // ---------------------------------------------------------------------------- selftest
 
 /// The linked-shop flow: sign in -> register -> pull -> bill with the server unreachable
@@ -178,6 +212,14 @@ pub fn linked_flow(check: &mut dyn FnMut(&str, bool, String)) {
         done && b13.is_ok() && b14.is_ok() && b15.is_ok() && refused.len() == 1 && refused[0].code == "BILL_NO_TAKEN" && m.with(|x| x.sales.len()) == 14,
         format!("refused={:?} server={}", refused.iter().map(|r| (&r.number, &r.code)).collect::<Vec<_>>(), m.with(|x| x.sales.len())),
     );
+    let rep = status_report(&s, &dir, &m.url, true, now.unix);
+    let session = std::fs::read_to_string(dir.join("session.test")).unwrap_or_default();
+    let token = serde_json::from_str::<serde_json::Value>(&session).ok().and_then(|v| v["r"].as_str().map(str::to_string)).unwrap_or_else(|| "rt-".into());
+    check(
+        "--status shows shop, series, counts, last sync and no secrets",
+        rep.contains(mock::TENANT) && rep.contains("till series:      C1") && rep.contains("refused:          1") && !rep.contains(&token) && !rep.contains(mock::ANON) && !rep.contains(mock::PASSWORD) && !rep.contains("never"),
+        rep.lines().take(3).collect::<Vec<_>>().join(" | "),
+    );
     // ---- another shop's login is refused for this file
     let other = test_spec(&dir, &m.url, fast_knobs());
     drop(h);
@@ -210,6 +252,7 @@ pub struct ChaosReport {
     pub writes: u64,
     pub faults: u64,
     pub faults_after_commit: u64,
+    pub write_faults: u64,
     pub refused: usize,
     pub problems: Vec<String>,
 }
@@ -306,7 +349,7 @@ pub fn chaos_child(dir: &Path, url: &str, seed: u64, mode: &str) -> i32 {
         }
         h.wake();
         // a busy counter, not a flood: the sender has to keep up through the faults
-        std::thread::sleep(Duration::from_millis(8 + roll(25)));
+        std::thread::sleep(Duration::from_millis(3 + roll(10)));
     }
 }
 
@@ -421,6 +464,7 @@ pub fn chaos_run(n: usize, dir: &Path) -> ChaosReport {
         rep.writes = s.writes;
         rep.faults = s.faults_hit;
         rep.faults_after_commit = s.faults_after_commit;
+        rep.write_faults = s.write_faults;
     });
     println!("sync-chaos: {} ms", t0.elapsed().as_millis());
     rep
@@ -430,10 +474,10 @@ pub fn chaos_main(n: usize, dir: Option<PathBuf>) -> i32 {
     let dir = dir.unwrap_or_else(|| std::env::temp_dir().join(format!("bookledger-till-sync-chaos-{}", std::process::id())));
     println!("sync-chaos: {n} kills in {}", dir.display());
     let r = chaos_run(n, &dir);
-    let pct = if r.writes > 0 { r.faults as f64 * 100.0 / r.writes as f64 } else { 0.0 };
+    let pct = if r.writes > 0 { r.write_faults as f64 * 100.0 / r.writes as f64 } else { 0.0 };
     println!(
-        "sync-chaos: runs={} kills={} bills={} voids={} returns={} shifts={} customers={} server_writes={} faults={} ({pct:.1}%) after_commit={} refused={} problems={}",
-        r.runs, r.kills, r.bills, r.voids, r.returns, r.shifts, r.customers, r.writes, r.faults, r.faults_after_commit, r.refused, r.problems.len()
+        "sync-chaos: runs={} kills={} bills={} voids={} returns={} shifts={} customers={} server_writes={} write_faults={} ({pct:.1}% of writes) after_commit={} all_faults={} refused={} problems={}",
+        r.runs, r.kills, r.bills, r.voids, r.returns, r.shifts, r.customers, r.writes, r.write_faults, r.faults_after_commit, r.faults, r.refused, r.problems.len()
     );
     for p in r.problems.iter().take(30) {
         println!("  PROBLEM {p}");

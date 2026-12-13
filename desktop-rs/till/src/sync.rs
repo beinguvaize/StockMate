@@ -703,3 +703,14 @@ fn classify_plain(reply: &crate::api::Reply) -> Result<Value, Outcome> {
         },
     }
 }
+
+/// STUB — `till_key_deposit(p_device_id, p_wrapped_key, p_wrap_scheme)` (contract: the
+/// server keeps a wrapped copy of the till's database key for recovery).
+///
+/// NOT BUILT, ON PURPOSE. This till never sends its database key, wrapped or not: the
+/// wrapping scheme is not agreed and sending the key is a security decision for the
+/// owner. Nothing calls this; the self-test and the crash test check that the server
+/// never receives a key deposit.
+pub fn key_deposit_stub() -> Result<(), &'static str> {
+    Err("till_key_deposit is not built: the database key is never sent")
+}

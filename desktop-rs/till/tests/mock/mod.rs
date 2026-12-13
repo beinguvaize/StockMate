@@ -131,6 +131,8 @@ pub struct State {
     pub writes: u64,
     pub faults_hit: u64,
     pub faults_after_commit: u64,
+    /// Faults on waiting-list writes only (the rate the crash test reports).
+    pub write_faults: u64,
     pub requests: u64,
     pub password_logins: u64,
     pub refreshes: u64,
@@ -817,6 +819,9 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
             _ => Fault::None,
         }
     };
+    if is_write && fault != Fault::None {
+        st.write_faults += 1;
+    }
     match fault {
         Fault::DropBefore => {
             st.faults_hit += 1;

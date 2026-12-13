@@ -125,7 +125,7 @@ pub enum Msg {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Banner {
     None = 0,
-    /// demo only (F11): the sender does not exist yet
+    /// the server cannot be reached and bills are waiting (under 24 h)
     Offline = 1,
     Sending = 2,
     Checking = 3,
@@ -182,8 +182,8 @@ pub struct NetView {
 }
 
 /// Pretend connection states, cycled with F11 (demo keys only: debug builds,
-/// `--demo-keys` and `--shots`) so the sending banners can be reviewed before the
-/// sender exists. Nothing here sends anything.
+/// `--demo-keys` and `--shots`, and only on a till with no server configured) so the
+/// banners can be reviewed. Nothing here sends anything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SyncDemo {
     Synced = 0,
