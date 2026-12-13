@@ -31,6 +31,7 @@ pub mod printer;
 pub mod transport;
 pub mod spool;
 pub mod fakeprinter;
+pub mod preview;
 /// The test server (tests/mock). Loopback only; used by tests, `--selftest` and
 /// `--sync-chaos`.
 #[path = "../tests/mock/mod.rs"]

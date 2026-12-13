@@ -9,6 +9,7 @@
 //!   bookledger-till --chaos N [DIR] crash test: kill a saving child N times, check the file
 //!   bookledger-till --sync-chaos N [DIR]  sync crash test against the local mock server
 //!   bookledger-till --status        linked shop, till series, waiting counts, last sync (no secrets)
+//!   bookledger-till --receipt-preview DIR  sample receipts as PNG + printer bytes, 80 and 58 mm
 //!
 //! Server: BOOKLEDGER_SUPABASE_URL and BOOKLEDGER_SUPABASE_ANON_KEY, from the environment
 //! or from `till-config.txt` (NAME=value lines) in the data folder. Neither set: the till
@@ -84,6 +85,10 @@ fn main() {
     if let Some(i) = args.iter().position(|a| a == "--shots") {
         let dir = args.get(i + 1).cloned().unwrap_or_else(|| "till-shots".into());
         std::process::exit(till::drive::shots(dir.into()));
+    }
+    if let Some(i) = args.iter().position(|a| a == "--receipt-preview") {
+        let dir = args.get(i + 1).cloned().unwrap_or_else(|| "till-receipts".into());
+        std::process::exit(till::preview::run(std::path::Path::new(&dir)));
     }
     if let Some(i) = args.iter().position(|a| a == "--chaos-child") {
         let dir = std::path::PathBuf::from(args.get(i + 1).cloned().unwrap_or_default());
