@@ -1,0 +1,440 @@
+# Till server contract
+
+What the Rust till calls on the server, and what it gets back. Server side:
+`supabase/migrations/20270184_till_sales.sql` and
+`supabase/migrations/20270185_till_shifts_keys_status.sql`. Tests:
+`supabase/tests/till_sales_test.sql`, `supabase/tests/till_shifts_keys_test.sql`.
+Design it implements: the approved till offline design (decisions 1 to 10).
+
+The till writes no money, stock or accounts entries itself. It sends bills;
+the server works out totals, stock, cost, the customer's balance, the cash
+book and the GL, exactly as for a web sale.
+
+## 1. How to call
+
+Every call is a Supabase RPC:
+
+```
+POST {SUPABASE_URL}/rest/v1/rpc/<function>
+apikey: <anon key>
+Authorization: Bearer <access token of the signed-in login>
+x-bookledger-device: <this till's device id>      (every call; stamps sales.device_id)
+Content-Type: application/json
+
+{ "<argument name>": <value>, ... }
+```
+
+All ids the till makes are its own (UUID v4 recommended). Money and
+quantities may be sent as JSON numbers or as decimal strings (`"341.42"`);
+strings are safer for exact paise. Up to 15 digits before and 6 after the
+point.
+
+## 2. Three kinds of answer
+
+| What came back | Meaning | What the till does |
+|---|---|---|
+| HTTP 200, `ok: true` | Done (or already done: `duplicate: true`) | Mark confirmed, remove from the waiting list |
+| HTTP 200, `ok: false, refused: true` | The server said no. The bill and the reason are kept on the server (`exception_id`) and the owner sees it | Set the bill aside ("Needs the owner"), keep its follow-ups (void, return) waiting with it, carry on with the rest. Retry only when the owner asks |
+| HTTP error (4xx/5xx, timeout, no answer) | Nothing was decided, or the answer was lost | Send the SAME item with the SAME id again later. Never "Not saved" |
+
+HTTP errors that are NOT retry-worthy, because the call itself is malformed:
+`TILL_BILL_INVALID` raised before an id could be read (no or bad `sale_id`,
+`return_id`, `shift_id`), and `Access denied` (not signed in, or the login
+has no shop). Those are bugs or sign-in problems: show them, do not loop.
+
+Passing conditions (deadlock, serialization failure, lock timeout,
+statement timeout, out of resources, connection) are always raised as HTTP
+errors so the till simply sends again.
+
+## 3. Order of sending
+
+One sender per till, oldest first. A customer made at the till is sent
+(normal `clients` insert, own id) before the first bill that names it. A
+shift open goes before the shift's bills; the close after them. A void or a
+return goes after its bill.
+
+---
+
+## 4. Registration and status
+
+### `till_register(p_device_id uuid, p_label text default null) -> jsonb`
+
+First sign-in on a PC. The till makes `device_id` once and keeps it. Any
+login of the shop may call it. Idempotent: the same device always gets the
+same prefix; a new install is a new device and gets the next prefix (C1,
+C2, ... never handed out twice).
+
+```json
+{ "device_id": "…", "kind": "DESKTOP", "prefix": "C1", "label": "Till 1",
+  "series": [ { "fy": "26-27", "highest": 194 } ],
+  "tenant_id": "…", "key_versions": 1, "server_time": "2026-12-12T05:11:00Z" }
+```
+
+`series[].highest` is the highest bill number the server has received from
+this till per financial year. Bill numbers are `<prefix>/<yy-yy>/<n>`, for
+example `C1/26-27/194`: financial year April to March from the bill's own
+date in India, `n` without padding, restarting at 1 every 1 April, at most
+16 characters.
+
+Errors (raised): `DEVICE_INVALID`, `DEVICE_LIMIT`, `Access denied`.
+
+### `till_status(p_device_id uuid default null) -> jsonb`
+
+Read only. Call on start and after each reconnect.
+
+```json
+{ "server_time": "…", "tenant_id": "…",
+  "user": { "id": "…", "name": "…", "roles": ["OWNER"], "is_owner": true, "can_review": true },
+  "plan": "PRO", "offline_days": 30, "offline_banner_after_hours": 24,
+  "clock_back_limit_hours": 6, "clock_warn_minutes": 10,
+  "sale_time_window": { "past_days": 60, "future_minutes": 10 },
+  "shop": { "tax_mode": "EXCLUSIVE", "block_negative_stock": true,
+            "gst_registration_type": "REGULAR", "state_code": "32" },
+  "device": { "device_id": "…", "kind": "DESKTOP", "prefix": "C1", "label": "Till 1",
+              "series": [ { "fy": "26-27", "highest": 194 } ],
+              "refused_open": 0, "key_versions": 1 } }
+```
+
+`offline_days` is the same rule web and phone use: 30 for GROWTH, PRO,
+ENTERPRISE (a trial counts as PRO), else 7. Counted from the last time the
+till reached the server. `server_time` is what the till compares its clock
+with (warn above `clock_warn_minutes`).
+
+---
+
+## 5. Bill maths
+
+### `till_bill_totals(p_lines jsonb, p_bill_discount numeric default 0, p_tax_mode text default 'EXCLUSIVE') -> jsonb`
+
+The exact rule the server books by. The till must implement the same rule
+to print the same total. Callable online to check the till's own maths.
+
+Per line: `rate = unit_price` (or, with a line discount,
+`ROUND(unit_price - line_discount / qty, 4)`), `value = qty × rate`, exact.
+`subtotal = Σ value`. ROUND is half away from zero (0.945 → 0.95,
+1.005 → 1.01, 2.675 → 2.68).
+
+| Tax mode | Bill discount `d` | GST | Total |
+|---|---|---|---|
+| EXCLUSIVE | `min(max(ROUND(disc,2),0), ROUND(subtotal,2))`, split over the lines by value: each share `ROUND(d × value / subtotal, 2)`, the LAST line takes `d − Σ other shares` | `Σ (value − share) × gst%` | `ROUND(subtotal − d + GST, 2)` |
+| INCLUSIVE | same split | `Σ net − net / (1 + gst%)`, `net = value − share` | `ROUND(subtotal − d, 2)` |
+| NONE | `min(max(ROUND(disc,2),0), subtotal)` | 0 | `ROUND(subtotal − d, 2)` |
+
+GST is rounded only as a whole (`ROUND(Σ, 2)`), never per line. The tax mode
+is the shop's (`till_status.shop.tax_mode`).
+
+```json
+// p_lines: [{"qty":1,"unit_price":100,"gst_rate":18},{"qty":1,"unit_price":50,"gst_rate":5}], 10, 'EXCLUSIVE'
+{ "tax_mode": "EXCLUSIVE", "subtotal": 150.00, "discount": 10, "taxable": 140.00,
+  "gst": 19.13, "total": 159.13, "gst_after_discount": true,
+  "lines": [ { "rate": 100, "value": 100, "discount_share": 6.67, "gst": 16.80 },
+             { "rate": 50,  "value": 50,  "discount_share": 3.33, "gst": 2.33 } ] }
+```
+
+Error (raised): `TILL_BILL_INVALID` (no lines, quantity ≤ 0, negative price,
+discount above the line, GST outside 0 to 100).
+
+---
+
+## 6. Sending a bill
+
+### `till_process_sale(p_bill jsonb) -> jsonb`
+
+```json
+{ "p_bill": {
+  "sale_id": "3f6c0b9e-6a0e-4f43-9f7e-2b1d1f0c7a11",
+  "device_id": "9b2e…",
+  "bill_no": "C1/26-27/194",
+  "billed_at": "2026-12-12T10:41:07+05:30",
+  "offline": true,
+  "customer_id": null,
+  "cashier_id": "e1d4…",
+  "shift_id": "5a0c…",
+  "location_id": null,
+  "lines": [
+    { "product_id": "PRD-123", "qty": "2", "unit_price": "62.00", "gst_rate": 5 },
+    { "product_id": "PRD-456", "qty": "0.750", "unit_price": "120", "gst_rate": 0,
+      "line_discount": "5", "name": "Loose dal", "hsn": "0713" }
+  ],
+  "bill_discount": "0",
+  "payments": [ { "method": "CASH", "amount": "215.20" } ],
+  "cash_tendered": "500",
+  "client_total": "215.20"
+} }
+```
+
+| Field | Required | Notes |
+|---|---|---|
+| `sale_id` | yes | 8 to 64 of `A-Z a-z 0-9 - _`, first a letter or digit. THE idempotency key; never reuse |
+| `device_id` | yes | This till, registered to this shop |
+| `bill_no` | yes | In this till's series (`<prefix>/…`); year must match `billed_at`'s date in India |
+| `billed_at` | yes | ISO 8601 with offset. The bill's own time |
+| `offline` | no (false) | true when the bill was made with no server answer. Changes refusals into flags (below) |
+| `customer_id` | if any amount is unpaid | A `clients.id` of this shop |
+| `cashier_id` | no | A login of this shop: the bill is booked by them; otherwise by the signed-in login (the raw id is kept) |
+| `shift_id` | no | The open shift; used by the shift's expected cash |
+| `location_id` | no | Stock location; default the shop's first warehouse (as web) |
+| `lines[]` | 1 to 500 | `product_id` (of this shop; a deleted product is fine), `qty` > 0 (fractions fine), `unit_price` as billed, `gst_rate` (default 0), `line_discount` rupees off the line (default 0), optional `name`, `hsn` (default from the product) |
+| `bill_discount` | no | Rupees off the bill |
+| `payments[]` | no | `{method, amount}`; method CASH, UPI, CARD, BANK, CHEQUE or CREDIT. Amounts as applied to the bill (not cash handed over) |
+| `cash_tendered` | no | Cash handed over (change = tendered − cash due); stored on the bill |
+| `client_total` | no | The till's own total, compared with the server's |
+
+What the server does:
+
+1. Same `sale_id` already saved for this shop → `duplicate: true` with the
+   stored figures, nothing changes. If the bill sent this time differs from
+   the one saved, `payload_differs: true` and a `DUPLICATE_DIFFERS` flag
+   keeps the new copy for the owner; it is NOT applied.
+2. Works the total out with `till_bill_totals` from the line prices ON THE
+   BILL (never today's price list). The till's own total is never trusted.
+3. Books the payment: one method → that method. Several methods → the
+   largest (CASH first on a tie), flagged `TENDER_BOOKED_DIFFERENTLY`; the
+   exact split is kept on `till_sales.payments` and used for the shift. Any
+   CREDIT tender with money still owed → a credit bill (as on web: the part
+   paid now becomes a customer payment booked as CASH). No payments and a
+   customer → credit bill. Paid less than the total with no customer →
+   refused `TILL_UNPAID_NEEDS_CUSTOMER`.
+4. Posts through `process_sale`, the function web and phone use: stock per
+   location, FIFO batch cost, cash book, GL, invoice. Tagged
+   `source_app = 'TILL'` with the bill number.
+
+For this bill (EXCLUSIVE shop): line 1 = 2 × 62 = 124, GST 5% = 6.20; line 2
+rate = ROUND(120 − 5 / 0.75, 4) = 113.3333, value 0.75 × 113.3333 = 84.999975;
+total = ROUND(208.999975 + 6.20, 2) = 215.20.
+
+Answer (accepted):
+
+```json
+{ "ok": true, "duplicate": false, "sale_id": "3f6c…", "bill_no": "C1/26-27/194",
+  "total": 215.20, "gst": 6.20, "discount": 0, "paid": 215.20, "status": "PAID",
+  "payment_method": "CASH", "flags": ["STOCK_BELOW_ZERO"], "server_time": "…" }
+```
+
+Flags (the bill IS saved; the owner sees each one):
+
+| Flag | When |
+|---|---|
+| `STOCK_BELOW_ZERO` | Sold more than the server's stock. Offline: always accepted. Online: accepted only if the shop does not stop sales below zero. Stock reads 0, not negative (process_sale keeps it at 0, unchanged); the shortfall is in the flag |
+| `CREDIT_LIMIT_PASSED` | Offline bill took a customer past their credit limit |
+| `TOTAL_DIFFERS` | `client_total` ≠ server total. The server's is booked |
+| `TENDER_BOOKED_DIFFERENTLY` | Split tender, part-paid credit bill paid other than cash, or payments above the total |
+| `SALE_TIME_NOT_KEPT` | `billed_at` more than 60 days old or 10 minutes ahead: booked on the bill's own date, but its time is the arrival time |
+
+Answer (refused, kept for the owner):
+
+```json
+{ "ok": false, "refused": true, "sale_id": "3f6c…", "code": "NEGATIVE_STOCK_BLOCKED",
+  "message": "NEGATIVE_STOCK_BLOCKED: Rice 5kg has 0.00 in stock and this bill needs 1.00",
+  "exception_id": "…", "server_time": "…" }
+```
+
+Sending the same bill again after the owner fixes the cause is allowed; if it
+is then accepted, its refusal closes itself.
+
+Refusal codes:
+
+| Code | Meaning |
+|---|---|
+| `TILL_BILL_INVALID` | A field is missing or malformed (the message names it) |
+| `TILL_DEVICE_UNKNOWN` | `device_id` is not a till of this shop |
+| `TILL_BILL_SERIES_MISMATCH` | `bill_no` is not in this till's series |
+| `BILL_NO_INVALID` | Not `<prefix>/<yy-yy>/<n>` or longer than 16 |
+| `BILL_NO_WRONG_YEAR` | The year in the number is not the year of `billed_at` in India |
+| `BILL_NO_TAKEN` | The number is already on another bill of this shop |
+| `BILL_NO_UNKNOWN_SERIES` | No device of this shop numbers that series |
+| `TILL_SALE_ID_TAKEN` | The id belongs to another shop's bill |
+| `TILL_CUSTOMER_UNKNOWN` | `customer_id` not in this shop (send the customer first) |
+| `TILL_LOCATION_UNKNOWN` | `location_id` not a location of this shop |
+| `TILL_PRODUCT_UNKNOWN` | A line names a product this shop does not have |
+| `TILL_UNPAID_NEEDS_CUSTOMER` | Money owed on a bill with no customer |
+| `NEGATIVE_STOCK_BLOCKED` | ONLINE bill, shop stops sales below zero |
+| `CREDIT_LIMIT_EXCEEDED` | ONLINE bill past the customer's credit limit |
+| `ACCESS_DENIED`, `SERVER_REFUSED` | Anything else; the message is the server's own words |
+
+The bill is never half saved: a refusal undoes everything for that bill.
+
+---
+
+## 7. Void and return (decision 8)
+
+### `till_void_sale(p_sale_id text, p_reason text default null) -> jsonb`
+
+Void a bill the server already has (a bill still waiting on the PC is voided
+there and sent as the bill followed by this call). Wraps `void_sale`: stock
+and batches back, credit undone, invoice cancelled.
+
+```json
+{ "ok": true, "duplicate": false, "sale_id": "3f6c…", "bill_no": "C1/26-27/194",
+  "voided_at": "…", "server_time": "…" }
+```
+
+Repeat → `duplicate: true`. Refused codes: `TILL_SALE_UNKNOWN` (send the
+bill first), plus anything `void_sale` raises.
+
+### `till_process_return(p_return jsonb) -> jsonb`
+
+```json
+{ "p_return": {
+  "return_id": "8d1e…",
+  "sale_id": "3f6c…",
+  "returned_at": "2026-12-12T12:02:00+05:30",
+  "reason": "damaged",
+  "lines": [ { "product_id": "PRD-123", "qty": "1" } ],
+  "client_total": "65.10"
+} }
+```
+
+The till sends product and quantity only. Name, rate, GST rate and HSN come
+from the ORIGINAL bill's line. The refund is worked out by the server
+(`process_sales_return`'s own rule for EXCLUSIVE/INCLUSIVE bills: the lines'
+value less their share of the bill discount, plus GST; for NONE bills the
+lines' value less their share of the bill discount). Wraps
+`process_sales_return`: stock and cost back, customer credited or cash out.
+
+```json
+{ "ok": true, "duplicate": false, "return_id": "8d1e…", "sale_id": "3f6c…",
+  "total_amount": 65.10, "server_time": "…" }
+```
+
+Repeat → `duplicate: true` (with `reversed` if the owner reversed it).
+Refused codes: `TILL_SALE_UNKNOWN`, `TILL_RETURN_ON_VOID`,
+`TILL_RETURN_NOT_ON_BILL`, `TILL_RETURN_TOO_MANY` (more than sold less what
+was already returned), `TILL_BILL_INVALID`, `TILL_SALE_ID_TAKEN`.
+A differing `client_total` is flagged `TOTAL_DIFFERS` (accepted).
+
+---
+
+## 8. Shifts
+
+### `till_shift_open(p_shift jsonb) -> jsonb`
+
+```json
+{ "p_shift": { "shift_id": "5a0c…", "device_id": "9b2e…", "opened_at": "2026-12-12T09:00:00+05:30",
+               "opening_cash": "1000", "cashier_id": "e1d4…" } }
+```
+→ `{ "ok": true, "duplicate": false, "shift_id": "…", "opened_at": "…", "opening_cash": 1000 }`.
+Refused: `TILL_DEVICE_UNKNOWN`, `TILL_BILL_INVALID`, `TILL_SALE_ID_TAKEN`.
+
+### `till_shift_close(p_shift jsonb) -> jsonb`
+
+```json
+{ "p_shift": { "shift_id": "5a0c…", "closed_at": "2026-12-12T21:00:00+05:30",
+               "counted":  { "CASH": "1160", "UPI": "50" },
+               "expected": { "CASH": "1160", "UPI": "50" },
+               "bills_on_till": 3, "note": "" } }
+```
+
+`counted` and `expected` are `{method: amount}` (CASH, UPI, CARD, BANK,
+CHEQUE). The server works out its own expected figure from the bills it has
+for the shift: `CASH = opening_cash + cash payments`, other methods their
+payments, voided bills left out, CREDIT never counted.
+
+```json
+{ "ok": true, "duplicate": false, "shift_id": "…",
+  "counted": { "CASH": 1160, "UPI": 50 }, "expected_client": { … },
+  "expected_server": { "CASH": 1140, "UPI": 50 }, "difference": { "CASH": 20, "UPI": 0 },
+  "bills_on_till": 3, "bills_on_server": 2, "provisional": true, "server_time": "…" }
+```
+
+`provisional: true` while the server has fewer of the shift's bills than
+the till. Send the same close again once the waiting list is empty: the
+count first sent stands, the server's figures are worked out again, and it
+turns final (`duplicate: true`). A non-zero difference is flagged
+`SHIFT_DIFFERENCE` for the owner (it settles itself if a later close
+matches). Drawer counts write no money anywhere. Refused:
+`TILL_SHIFT_UNKNOWN` (send the open first), `TILL_BILL_INVALID`.
+
+Cash refunds from returns are not yet tied to a shift (returns carry no
+`shift_id`); the till shows them in its own close.
+
+---
+
+## 9. Spare copy of the till's database key (decision 7)
+
+### `till_key_deposit(p_device_id uuid, p_wrapped_key text, p_wrap_scheme text) -> jsonb`
+
+Any login of the shop, for a till registered to the shop. `p_wrapped_key`
+16 to 4,096 characters; `p_wrap_scheme` names how it is wrapped
+(`[a-z0-9-]`, up to 32; see the Director's decision on wrapping). Keys are
+only added: the same key again → `duplicate: true`; a different key → a new
+`version`.
+
+→ `{ "ok": true, "duplicate": false, "version": 1 }` or
+`{ "ok": false, "reason": "device_unknown" | "invalid" | "not_signed_in" }`.
+
+### `till_key_fetch(p_device_id uuid) -> jsonb` (owner only)
+
+Only a shop OWNER, only within 10 minutes of signing in (or with a second
+factor), at most 5 successful fetches per shop per hour. Every call is
+logged, allowed or refused.
+
+→ `{ "ok": true, "device_id": "…", "keys": [ { "version": 2, "wrapped_key": "…", "wrap_scheme": "…", "deposited_at": "…" }, … ] }`
+(newest first; try each) or `{ "ok": false, "reason": "not_owner" | "reauth_required" | "rate_limited" | "not_found" }`.
+
+### `till_key_revoke(p_device_id uuid, p_version integer default null) -> jsonb` (owner)
+### `till_key_log_list() -> jsonb` (owner): the last 500 deposits, fetches and revokes.
+
+---
+
+## 10. What the owner's web and phone will call (screens not built)
+
+### `till_exceptions_list(p_status text default 'OPEN', p_limit integer default 200) -> jsonb`
+
+Owner, or a custom login allowed to edit sales. `p_status` OPEN, RESOLVED or
+ALL.
+
+```json
+{ "open_count": 3, "refused_open": 1,
+  "items": [ { "id": "…", "op": "SALE", "ref_id": "3f6c…", "sale_id": "3f6c…",
+               "device_id": "…", "bill_no": "C1/26-27/194", "kind": "REFUSED",
+               "code": "BILL_NO_TAKEN", "message": "…", "detail": { … },
+               "payload": { …the bill as sent… }, "status": "OPEN", "attempts": 2,
+               "first_at": "…", "last_at": "…" } ] }
+```
+
+### `till_exception_resolve(p_id uuid, p_note text default null) -> jsonb`
+
+Marks one row resolved ("Set aside" for a refusal). Idempotent.
+
+Rows are also readable directly (`till_bill_exceptions`, RLS: same people);
+`till_sales` and `till_shift_sessions` are readable by every login of the
+shop. None of the three is writable by any app login.
+
+---
+
+## 11. Pulling products, prices, customers and stock
+
+Nothing new is needed for these; the till uses what the phone uses.
+
+1. `phone_sync_probe(p_tenant_id uuid, p_since jsonb)` (exists): for each
+   table name in `p_since` (`{"products": "<last max updated_at>", …}`) it
+   answers `{c: rows changed since (up to 1000), m: newest updated_at}` and,
+   for `business_profile, client_payments, day_book, inventory_balances,
+   product_batches, purchase_returns, route_stops, users`, the ids deleted
+   since (`d`). Covers `products, clients, inventory_balances,
+   inventory_locations, business_profile, users, invoices, sales` and more.
+   Also returns `now` and `restored_at` (a shop restore: re-read everything).
+2. For each table with `c > 0`, read the changed rows:
+   `GET /rest/v1/products?tenant_id=eq.<t>&updated_at=gt.<since>&order=updated_at.asc&limit=1000`.
+3. Tables the probe does not list, read the same way by `updated_at`:
+   `price_lists`, `party_price_lists`, `item_units`, `product_categories`.
+   `product_aliases` (barcode aliases) has no `updated_at`: re-read it whole
+   (it is small) on each refresh.
+4. Plan and offline allowance: `till_status` (section 4).
+
+Stock on the till = the server's `inventory_balances` for the till's
+location, minus what this till sold since. Deleted products are soft
+deleted (`deleted_at`) and still sell.
+
+---
+
+## 12. Not in this contract yet
+
+- Split tender booked across methods in the cash book (today: largest
+  method, flagged; the split is kept on `till_sales.payments`).
+- Cess on till lines (the web does not add cess to the total either).
+- Supervisor PIN verifiers, drawer no-sale opens, and a printed shift report.
+- Cash refunds from returns tied to a shift.
+- A list of missing bill numbers per till (the server keeps the highest
+  number per series; a gap list is a small follow-up on `till_sales`).
