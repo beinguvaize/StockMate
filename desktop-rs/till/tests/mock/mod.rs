@@ -22,6 +22,9 @@
 
 #![allow(dead_code)]
 
+/// The server's bill maths, independently (big rationals). The mock books by it.
+pub mod reference;
+
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
@@ -138,6 +141,8 @@ pub struct State {
     pub refreshes: u64,
     pub revocations: u64,
     pub total_differs: u64,
+    /// "bill: till X server Y" for each TOTAL_DIFFERS (for the report).
+    pub total_differs_seen: Vec<String>,
     pub refuse_products: HashSet<String>,
     pub key_deposits: u64,
     /// Seconds added to the real clock for `server_time` / `now`.
@@ -368,42 +373,38 @@ impl State {
             _ => {}
         }
         let products: HashSet<String> = self.tables.get("products").map(|t| t.iter().filter_map(|r| r["id"].as_str().map(str::to_string)).collect()).unwrap_or_default();
-        let mut lines = Vec::new();
         let mut sold: HashMap<String, i64> = HashMap::new();
-        for l in b["lines"].as_array().cloned().unwrap_or_default() {
+        let lines = b["lines"].as_array().cloned().unwrap_or_default();
+        for l in &lines {
             let pid = l["product_id"].as_str().unwrap_or("").to_string();
             if !products.contains(&pid) || self.refuse_products.contains(&pid) {
                 return self.refuse("sale", sid, "TILL_PRODUCT_UNKNOWN", &format!("product {pid} not found"));
             }
-            let q = qmilli(&l["qty"]);
-            *sold.entry(pid).or_default() += q;
-            lines.push(crate::bill::Line {
-                product_id: 0,
-                name: String::new(),
-                code: String::new(),
-                qty: q,
-                loose: q % 1000 != 0,
-                rate: crate::wire::scaled(&l["unit_price"], 2).unwrap_or(0),
-                tax_bp: crate::wire::scaled(&l["gst_rate"], 2).unwrap_or(0) as u32,
-                cost: 0,
-            });
+            *sold.entry(pid).or_default() += qmilli(&l["qty"]);
         }
         let pays = b["payments"].as_array().cloned().unwrap_or_default();
         if pays.iter().any(|p| p["method"] == "CREDIT") && cust.is_none() {
             return self.refuse("sale", sid, "TILL_UNPAID_NEEDS_CUSTOMER", "credit needs a customer");
         }
-        let mode = crate::bill::TaxMode::parse(&self.tax_mode);
-        let bill = crate::bill::Bill { lines, discount: crate::wire::scaled(&b["bill_discount"], 2).unwrap_or(0), customer_id: None, mode };
-        let total = bill.totals().total;
+        // The server works the bill out itself, from the prices ON THE BILL, by
+        // till_bill_totals (contract s6 step 2): here the independent reference.
+        let disc = reference::till_num(&b["bill_discount"]);
+        let tot = match reference::till_bill_totals(&Value::Array(lines), disc.as_ref(), &self.tax_mode) {
+            Ok(t) => t,
+            Err(m) => return self.refuse("sale", sid, "TILL_BILL_INVALID", m.trim_start_matches("TILL_BILL_INVALID: ")),
+        };
+        let total = reference::paise(&tot.total).unwrap_or(i64::MIN);
+        let gst = reference::paise(&tot.gst).unwrap_or(i64::MIN);
         let mut flags = Vec::new();
-        if crate::wire::scaled(&b["client_total"], 2) != Some(total) {
+        if reference::till_num(&b["client_total"]) != Some(tot.total.clone()) {
             self.total_differs += 1;
+            self.total_differs_seen.push(format!("{no}: till {} server {}", b["client_total"], crate::wire::money(total)));
             flags.push("TOTAL_DIFFERS".to_string());
         }
         self.bill_nos.insert(no.clone(), sid.to_string());
         self.sales.insert(sid.to_string(), Sale { bill_no: no.clone(), shift_id: shift, voided: false, sold, returned: HashMap::new(), body: b.clone(), flags: flags.clone() });
         self.applied("sale", sid);
-        (200, json!({"ok": true, "duplicate": false, "sale_id": sid, "bill_no": no, "total": crate::wire::money(total), "flags": flags, "server_time": self.server_time()}))
+        (200, json!({"ok": true, "duplicate": false, "sale_id": sid, "bill_no": no, "total": crate::wire::money(total), "gst": crate::wire::money(gst), "flags": flags, "server_time": self.server_time()}))
     }
 
     fn void(&mut self, b: &Value) -> (u16, Value) {

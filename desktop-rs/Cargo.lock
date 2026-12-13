@@ -584,6 +584,10 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
  "keyring",
+ "num-bigint",
+ "num-integer",
+ "num-rational",
+ "num-traits",
  "png 0.17.16",
  "reqwest",
  "rusqlite",

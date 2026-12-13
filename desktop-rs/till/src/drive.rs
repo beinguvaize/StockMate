@@ -357,6 +357,7 @@ pub fn selftest() -> i32 {
     // ---- linked shop vs the local mock server: sign in, register, pull, bill offline,
     // come online, all sent (synccheck.rs)
     crate::synccheck::linked_flow(&mut |name, ok, detail| c.check(&format!("sync: {name}"), ok, detail));
+    crate::synccheck::tax_mode_flow(&mut |name, ok, detail| c.check(&format!("sync: {name}"), ok, detail));
 
     let ms = t0.elapsed().as_millis();
     let _ = std::fs::remove_dir_all(selftest_dir());

@@ -766,21 +766,31 @@ impl SqlStore {
     fn bills_where(&self, tail: &str, args: &[&dyn rusqlite::ToSql]) -> Vec<SavedBill> {
         let sql = format!(
             "SELECT b.id, b.number, b.at_unix, b.offset_min, b.customer_id, b.discount, b.change_given, b.status,
-                    COALESCE((SELECT state FROM outbox o WHERE o.op_id = b.id), 'waiting'), b.tax_mode
+                    COALESCE((SELECT state FROM outbox o WHERE o.op_id = b.id), 'waiting'), b.tax_mode,
+                    b.gross, b.total, b.taxable, b.tax
              FROM bills b {tail}"
         );
         let Ok(mut st) = self.conn.prepare_cached(&sql) else { return vec![] };
-        type Head = (String, String, i64, i64, Option<i64>, i64, i64, String, String, String);
+        type Head = (String, String, i64, i64, Option<i64>, i64, i64, String, String, String, [i64; 4]);
         let heads: Vec<Head> = st
-            .query_map(args, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)))
+            .query_map(args, |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, [r.get(10)?, r.get(11)?, r.get(12)?, r.get(13)?]))
+            })
             .map(|it| it.filter_map(Result::ok).collect())
             .unwrap_or_default();
         heads
             .into_iter()
-            .map(|(id, number, at, off, cust, discount, change, status, state, mode)| {
+            .map(|(id, number, at, off, cust, discount, change, status, state, mode, [gross, total, taxable, tax])| {
                 let bill = Bill { lines: self.read_lines("bill_lines", "bill_id", &id), discount, customer_id: opt_u32(cust), mode: TaxMode::parse(&mode) };
                 let payments = self.payments(&id);
-                let totals = bill.totals();
+                // The figures the bill was SAVED with (what was paid and sent), never
+                // worked out again: a saved bill does not move if the maths ever does.
+                let mut totals = bill.totals();
+                totals.gross = gross;
+                totals.total = total;
+                totals.taxable = taxable;
+                totals.tax = tax;
+                totals.tax_halves = crate::money::halves(tax);
                 SavedBill {
                     voided: status == "void",
                     send: SendState::parse(&state),

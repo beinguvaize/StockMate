@@ -238,6 +238,67 @@ pub fn linked_flow(check: &mut dyn FnMut(&str, bool, String)) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Each tax mode against the mock, which books by the independent reference of the
+/// server's SQL: bills with several loose lines, mixed GST and bill discounts must all
+/// arrive with the server's total (no TOTAL_DIFFERS).
+pub fn tax_mode_flow(check: &mut dyn FnMut(&str, bool, String)) {
+    for (k, mode) in ["INCLUSIVE", "NONE"].into_iter().enumerate() {
+        let dir = std::env::temp_dir().join(format!("bookledger-till-selftest-mode-{k}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = Mock::start(11 + k as u64);
+        m.seed_catalogue(120);
+        m.with(|s| s.tax_mode = mode.into());
+        let now = SystemClock { offset_minutes: 330 }.now();
+        let mut s = match open_till_store(&dir, &key_source(&dir), now.unix) {
+            Ok(s) => s,
+            Err(e) => return check("open a test till file", false, format!("{e:?}")),
+        };
+        let h = match test_spec(&dir, &m.url, fast_knobs()).and_then(sync::start) {
+            Ok(h) => h,
+            Err(e) => return check("start the sync thread", false, e),
+        };
+        h.sign_in(mock::EMAIL.into(), mock::PASSWORD.into());
+        let linked = wait(&h, Duration::from_secs(10), |st| st.phase == Phase::Linked && st.pulls >= 1);
+        let _ = s.open_shift(Shift { id: String::new(), cashier_id: 1, opened_at: now, opening_cash: 0, count_skipped: false });
+        let all = s.search_products("Item", 120).0;
+        let loose: Vec<_> = all.iter().filter(|p| p.loose).cloned().collect();
+        let packs: Vec<_> = all.iter().filter(|p| !p.loose).cloned().collect();
+        let (mut saved, mut old_rule_differs) = (0, 0);
+        for i in 0..15usize {
+            let mut b = Bill { lines: Vec::new(), discount: 0, customer_id: None, mode: s.tax_mode() };
+            for j in 0..(2 + i % 3) {
+                let p = &loose[(i * 3 + j) % loose.len().max(1)];
+                b.add(line(p, 1 + ((i * 7919 + j * 104_729) % 2_500) as i64));
+            }
+            b.add(line(&packs[i % packs.len().max(1)], MILLI * (1 + i as i64 % 3)));
+            if i % 2 == 0 {
+                b.discount = (b.totals().gross / 13).max(1);
+            }
+            // the old per-line rounding, to show this flow would catch a difference
+            let old: i64 = b.lines.iter().map(Line::amount).sum::<i64>() - b.discount;
+            let t = b.totals().total;
+            old_rule_differs += (b.mode == TaxMode::Inclusive && old != t) as usize;
+            if s.save_bill(now, b, vec![(Method::Cash, t)], 0).is_ok() {
+                saved += 1;
+            }
+        }
+        h.wake();
+        let done = wait(&h, Duration::from_secs(20), |_| owed(&s) == 0);
+        let (sales, differs, seen) = m.with(|x| (x.sales.len(), x.total_differs, x.total_differs_seen.first().cloned().unwrap_or_default()));
+        check(
+            &format!("{mode}: 15 bills with loose lines and discounts booked with the server's totals"),
+            linked && done && saved == 15 && sales == 15 && differs == 0,
+            format!("linked={linked} saved={saved} server={sales} TOTAL_DIFFERS={differs} {seen}"),
+        );
+        if mode == "INCLUSIVE" {
+            check("INCLUSIVE: the old per-line rounding would have differed on some of them", old_rule_differs > 0, format!("{old_rule_differs} of 15"));
+        }
+        h.stop();
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 // ---------------------------------------------------------------------------- chaos
 
 #[derive(Debug, Default)]
@@ -363,6 +424,11 @@ pub fn chaos_run(n: usize, dir: &Path) -> ChaosReport {
     let mut rep = ChaosReport::default();
     let m = Mock::start(0x5EED_0F5E_ED00 ^ n as u64);
     m.seed_catalogue(150);
+    // The shop's tax mode for the whole run (a bill keeps the mode it was rung up in).
+    // INCLUSIVE by default: most shops, and the mode with weighed lines to round.
+    let mode = std::env::var("TILL_CHAOS_TAX_MODE").ok().filter(|v| ["INCLUSIVE", "EXCLUSIVE", "NONE"].contains(&v.as_str())).unwrap_or_else(|| "INCLUSIVE".into());
+    println!("sync-chaos: shop tax mode {mode}");
+    m.with(|s| s.tax_mode = mode.clone());
     let fy = SystemClock { offset_minutes: 330 }.now().fy();
     m.with(|s| {
         s.faults = Faults::heavy(1200);
@@ -449,6 +515,10 @@ pub fn chaos_run(n: usize, dir: &Path) -> ChaosReport {
             rep.problems.extend(v.problems);
             for p in crate::store::integrity_problems(c) {
                 rep.problems.push(format!("file: {p}"));
+            }
+            let (differs, seen) = m.with(|s| (s.total_differs, s.total_differs_seen.iter().take(3).cloned().collect::<Vec<_>>()));
+            if differs > 0 {
+                rep.problems.push(format!("{differs} bills flagged TOTAL_DIFFERS by the server: {seen:?}"));
             }
             let revoked = m.with(|s| s.revocations);
             if revoked > 0 {

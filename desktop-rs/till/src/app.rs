@@ -1858,7 +1858,7 @@ impl Till {
     /// Refund per line for what is typed, worked out like the store does.
     pub fn r_refunds(&self) -> Vec<i64> {
         let Some(b) = &self.r_bill else { return vec![] };
-        let shares = b.bill.discount_shares();
+        let nets = b.bill.line_nets();
         let want = self.r_values();
         b.bill
             .lines
@@ -1867,7 +1867,7 @@ impl Till {
             .map(|(i, l)| {
                 let left = l.qty - self.r_before[i];
                 let q = want[i].min(left.max(0));
-                refund_share(l.amount() - shares[i], l.qty, self.r_before[i], q)
+                refund_share(nets[i], l.qty, self.r_before[i], q)
             })
             .collect()
     }

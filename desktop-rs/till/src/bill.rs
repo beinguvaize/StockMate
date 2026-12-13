@@ -3,20 +3,37 @@
 //! The shop's tax mode (from the server's `till_status.shop.tax_mode`) decides what a
 //! line's price means; each bill keeps the mode it was rung up in.
 //!
-//! * INCLUSIVE (the till's own rule, used before a shop is linked): prices include tax.
-//!   The bill discount is shared across lines in proportion to their amounts, then tax
-//!   is taken out of each tax-rate group, so the figures match the web bill rail:
-//!   9 items, ₹2,000.00 − ₹20.00 = ₹1,980.00, taxable ₹1,874.57, CGST ₹52.72, SGST ₹52.71.
-//! * EXCLUSIVE and NONE: the server's own rule, copied from the till server contract
-//!   (docs/till-server-contract.md, section 5, `till_bill_totals`), so the till prints
-//!   the total the server books:
-//!   `value = qty × rate` exact; `subtotal = Σ value`;
-//!   `d = min(max(ROUND(disc,2),0), ROUND(subtotal,2))`, split over the lines by value,
-//!   each share `ROUND(d × value / subtotal, 2)`, the LAST line takes `d − Σ others`;
-//!   EXCLUSIVE: `GST = ROUND(Σ (value − share) × gst%, 2)` (rounded only as a whole),
-//!   `total = ROUND(subtotal − d + GST, 2)`; NONE: GST 0, `total = ROUND(subtotal − d, 2)`.
+//! ONE rule for every mode: the server's. [`server_rule`] is `public.till_bill_totals`
+//! (supabase/migrations/20270184_till_sales.sql; contract section 5) done step by step
+//! in exact integers, so the figures on screen, on the saved bill and in `client_total`
+//! are the figures the server books:
+//!
+//! 1. Per line: `rate = unit_price`, or with a line discount
+//!    `ROUND(unit_price − line_discount / qty, 4)`; `value = qty × rate`, EXACT (a loose
+//!    line keeps its fraction of a paisa). `subtotal = Σ value`, exact.
+//! 2. Bill discount: EXCLUSIVE / INCLUSIVE `d = min(max(disc, 0), ROUND(subtotal, 2))`
+//!    (0 if either is 0), shared over the lines by value: each share
+//!    `ROUND(d × value / subtotal, 2)`, the LAST line takes `d − Σ other shares`.
+//!    NONE: `d = min(max(disc, 0), subtotal)` (exact), no shares.
+//! 3. GST per line on `net = value − share`: EXCLUSIVE `net × gst%`, INCLUSIVE
+//!    `net − net / (1 + gst%)`; summed EXACTLY, never rounded per line.
+//! 4. Rounded once each, half away from zero at the paisa:
+//!    `gst = ROUND(Σ GST, 2)`;
+//!    EXCLUSIVE `total = ROUND(subtotal − d + Σ GST, 2)`, `taxable = ROUND(subtotal − d, 2)`;
+//!    INCLUSIVE `total = ROUND(subtotal − d, 2)`, `taxable = ROUND(subtotal − d − Σ GST, 2)`;
+//!    NONE `total = taxable = ROUND(subtotal − d, 2)`, `gst = 0`.
+//! 5. The GST is shown as two halves (CGST, SGST), the first taking the odd paisa (the
+//!    server's function does not split it; this is the web bill's split).
+//!
+//! Because taxable and GST are each rounded on their own, `taxable + gst` can differ
+//! from `total` by one paisa (a loose line's fraction of a paisa, or a GST of exactly
+//! half a paisa). The till shows the server's three figures as they are.
 
-use crate::money::{allocate, halves, round_div, split_inclusive};
+use crate::money::{halves, round_div};
+use num_bigint::BigInt;
+use num_integer::Integer;
+use num_traits::{Signed, ToPrimitive, Zero};
+
 
 /// What a line's price means (the shop's setting on the server).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -137,17 +154,21 @@ impl Line {
     }
 }
 
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Totals {
     pub items: usize,
     /// Packets counted whole; each loose (weighed) line counts as 1.
     pub units: i64,
-    /// Sum of line amounts before the bill discount.
+    /// The server's `subtotal`: ROUND(Σ qty × rate, 2), before the bill discount.
     pub gross: i64,
+    /// The server's bill discount `d` (to the paisa).
     pub discount: i64,
-    /// What the customer pays.
+    /// What the customer pays (the server's `total`).
     pub total: i64,
+    /// The server's `taxable`.
     pub taxable: i64,
+    /// The server's `gst`.
     pub tax: i64,
     /// tax split in two (CGST, SGST); the first takes the odd minor unit.
     pub tax_halves: (i64, i64),
@@ -163,9 +184,160 @@ pub struct Bill {
     pub mode: TaxMode,
 }
 
-/// qty (thousandths) × rate (minor units): exact value in thousandths of a minor unit.
-fn value_milli(l: &Line) -> i128 {
-    l.qty as i128 * l.rate as i128
+// ---------------------------------------------------------------------------- the rule
+
+/// Exact line values are kept in units of 10^-7 rupee (10^-5 paisa): a quantity has 3
+/// decimals and a rate on the bill at most 4, so qty × rate is always a whole number of
+/// these. One paisa = `PAISA` units.
+pub const PAISA: i128 = 100_000;
+
+/// One line as the server's rule reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RuleLine {
+    /// Quantity in thousandths, > 0.
+    pub qty_milli: i64,
+    /// Unit price in 10^-4 rupee (₹62.00 = 620_000). The till's prices are whole paise
+    /// (`rate × 100`); the finer unit lets the server's own test cases (₹0.335) run here.
+    pub price_e4: i64,
+    /// Rupees off the line, in paise (0 = none). At most qty × price.
+    pub line_discount: i64,
+    /// GST rate in basis points (5% = 500), 0 to 10,000.
+    pub gst_bp: u32,
+}
+
+impl RuleLine {
+    pub fn of(l: &Line) -> RuleLine {
+        RuleLine { qty_milli: l.qty, price_e4: l.rate * 100, line_discount: 0, gst_bp: l.tax_bp }
+    }
+}
+
+/// What `till_bill_totals` answers, in integers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RuleTotals {
+    /// Rate on the bill per line, 10^-4 rupee.
+    pub rate_e4: Vec<i64>,
+    /// qty × rate per line, exact, in [`PAISA`] units.
+    pub value: Vec<i128>,
+    /// ROUND(subtotal, 2), paise.
+    pub subtotal: i64,
+    /// The discount `d` exactly, in [`PAISA`] units (whole paise except a NONE bill
+    /// whose discount is capped at a subtotal with a fraction of a paisa).
+    pub discount_exact: i128,
+    /// Each line's share of the discount, paise (all 0 in NONE: the SQL does not split).
+    pub shares: Vec<i64>,
+    pub taxable: i64,
+    pub gst: i64,
+    pub total: i64,
+}
+
+/// Half away from zero, on big integers (`d` > 0). Same rule as `money::round_div`.
+fn round_big(n: &BigInt, d: &BigInt) -> i64 {
+    let (q, r) = (n / d, n % d);
+    let twice: BigInt = r.abs() * 2;
+    let q = if &twice >= d {
+        if n.is_negative() {
+            q - 1
+        } else {
+            q + 1
+        }
+    } else {
+        q
+    };
+    // A bill's figures are i64 paise; anything outside is not a bill.
+    q.to_i64().unwrap_or(if q.is_negative() { i64::MIN } else { i64::MAX })
+}
+
+/// `public.till_bill_totals(lines, bill_discount, tax_mode)` in exact integers. See the
+/// module notes for the steps; the comments name the SQL statement each step mirrors.
+pub fn server_rule(lines: &[RuleLine], bill_discount: i64, mode: TaxMode) -> RuleTotals {
+    let n = lines.len();
+    let mut out = RuleTotals { rate_e4: Vec::with_capacity(n), value: Vec::with_capacity(n), shares: vec![0; n], ..Default::default() };
+    // r[i] := CASE WHEN ld = 0 THEN p ELSE ROUND(p - ld / q, 4) END;  v[i] := q * r[i];
+    // In 10^-4 rupee: p − ld/q = (P4·Q − 10^5·L) / Q  (P4 price, L paise, Q thousandths).
+    let mut sub: i128 = 0;
+    for l in lines {
+        let q = (l.qty_milli as i128).max(1); // the till never has qty <= 0 (parse_qty)
+        let r = if l.line_discount == 0 { l.price_e4 as i128 } else { round_div(l.price_e4 as i128 * q - PAISA * l.line_discount as i128, q) as i128 };
+        let v = q * r; // (Q/10^3)·(R/10^4) rupee = Q·R units of 10^-7 rupee
+        out.rate_e4.push(r as i64);
+        out.value.push(v);
+        sub += v;
+    }
+    out.subtotal = round_div(sub, PAISA);
+    let disc = bill_discount.max(0) as i128 * PAISA; // GREATEST(ROUND(disc, 2), 0): paise already
+    if mode == TaxMode::None {
+        // d := LEAST(..., v_sub);  v_total := ROUND(v_sub - d, 2);
+        let d = disc.min(sub);
+        out.discount_exact = d;
+        out.total = round_div(sub - d, PAISA);
+        out.taxable = out.total; // ROUND(v_sub - d, 2)
+        out.gst = 0;
+        return out;
+    }
+    // d := LEAST(..., ROUND(v_sub, 2)); IF d <= 0 OR v_sub <= 0 THEN d := 0;
+    let mut d = (disc / PAISA).min(out.subtotal as i128);
+    if d <= 0 || sub <= 0 {
+        d = 0;
+    }
+    out.discount_exact = d * PAISA;
+    out.shares = split(d as i64, &out.value, sub);
+    let net: Vec<i128> = out.value.iter().zip(&out.shares).map(|(v, s)| v - *s as i128 * PAISA).collect();
+    let after = sub - d * PAISA; // v_sub - d, exact
+    match mode {
+        TaxMode::Exclusive => {
+            // t[i] := (v[i] - s[i]) * (gr[i] / 100.0)  =  net · bp / 10^4
+            let tn: i128 = lines.iter().zip(&net).filter(|(l, _)| l.gst_bp > 0).map(|(l, x)| x * l.gst_bp as i128).sum();
+            out.gst = round_div(tn, 10_000 * PAISA);
+            out.total = round_div(after * 10_000 + tn, 10_000 * PAISA); // ROUND(v_sub - d + v_tax, 2)
+            out.taxable = round_div(after, PAISA); // ROUND(v_sub - d, 2)
+        }
+        _ => {
+            // t[i] := net - net / (1 + gr[i] / 100.0)  =  net · bp / (10^4 + bp), summed
+            // exactly: over the least common multiple of the (10^4 + bp) in use.
+            let mut groups: Vec<(u32, i128)> = Vec::new();
+            for (l, x) in lines.iter().zip(&net) {
+                if l.gst_bp == 0 {
+                    continue;
+                }
+                match groups.iter_mut().find(|g| g.0 == l.gst_bp) {
+                    Some(g) => g.1 += x,
+                    None => groups.push((l.gst_bp, *x)),
+                }
+            }
+            let den = groups.iter().fold(BigInt::from(1), |acc, g| acc.lcm(&BigInt::from(10_000 + g.0 as i64)));
+            let mut num = BigInt::zero();
+            for (bp, x) in &groups {
+                let part = &den / BigInt::from(10_000 + *bp as i64);
+                num += BigInt::from(*x) * BigInt::from(*bp) * part;
+            }
+            let scale = &den * BigInt::from(PAISA);
+            out.gst = round_big(&num, &scale); // ROUND(v_tax, 2)
+            out.total = round_div(after, PAISA); // ROUND(v_sub - d, 2)
+            out.taxable = round_big(&(BigInt::from(after) * &den - &num), &scale); // ROUND(v_sub - d - v_tax, 2)
+        }
+    }
+    out
+}
+
+/// The SQL's discount split: line i < last gets ROUND(d × v[i] / v_sub, 2), the last line
+/// `d − Σ others` (which can be a paisa or more off its proportion, even below zero when
+/// many shares round up; that is the server's rule and is kept).
+fn split(d: i64, value: &[i128], sub: i128) -> Vec<i64> {
+    let n = value.len();
+    let mut shares = vec![0i64; n];
+    if n == 0 || d == 0 || sub <= 0 {
+        return shares;
+    }
+    let mut given = 0i64;
+    for (i, v) in value.iter().enumerate() {
+        if i + 1 == n {
+            shares[i] = d - given;
+        } else {
+            shares[i] = round_div(d as i128 * v, sub);
+            given += shares[i];
+        }
+    }
+    shares
 }
 
 impl Bill {
@@ -186,118 +358,60 @@ impl Bill {
         }
     }
 
-    /// Each line's share of the bill discount, in line order (adds up to the discount).
-    pub fn discount_shares(&self) -> Vec<i64> {
-        match self.mode {
-            TaxMode::Inclusive => {
-                let gross: i64 = self.lines.iter().map(Line::amount).sum();
-                let discount = self.discount.clamp(0, gross.max(0));
-                allocate(discount, &self.lines.iter().map(Line::amount).collect::<Vec<_>>())
-            }
-            _ => self.server_split().1,
-        }
+    /// This bill through the server's rule.
+    pub fn rule(&self) -> RuleTotals {
+        let lines: Vec<RuleLine> = self.lines.iter().map(RuleLine::of).collect();
+        server_rule(&lines, self.discount, self.mode)
     }
 
-    /// The server's rule (contract section 5): the discount actually applied and its
-    /// split over the lines by exact value, the last line taking what is left.
-    fn server_split(&self) -> (i64, Vec<i64>) {
-        let sub: i128 = self.lines.iter().map(value_milli).sum();
-        let sub_rounded = round_div(sub, 1000);
-        // NONE caps at the exact subtotal, the taxed modes at ROUND(subtotal, 2); in
-        // whole paise both are the same cap.
-        let d = self.discount.clamp(0, sub_rounded.max(0));
-        let n = self.lines.len();
-        let mut shares = vec![0i64; n];
-        if n == 0 || d == 0 || sub <= 0 {
-            return (d, shares);
+    /// Each line's share of the bill discount, in line order (adds up to the discount).
+    /// EXCLUSIVE / INCLUSIVE: the server's split. NONE: the server's totals do not split
+    /// the discount, but a return needs each line's part of it, so the same split is
+    /// used on the discount the server applied.
+    pub fn discount_shares(&self) -> Vec<i64> {
+        let r = self.rule();
+        match self.mode {
+            TaxMode::None => split(round_div(r.discount_exact, PAISA), &r.value, r.value.iter().sum()),
+            _ => r.shares,
         }
-        let mut given = 0i64;
-        for (i, l) in self.lines.iter().enumerate() {
-            if i + 1 == n {
-                shares[i] = d - given;
-            } else {
-                shares[i] = round_div(d as i128 * value_milli(l), sub);
-                given += shares[i];
-            }
-        }
-        (d, shares)
     }
 
     /// Each line's amount after its discount share, tax included, in line order: what a
     /// full return of the line refunds (the server works out its own refund).
     pub fn line_nets(&self) -> Vec<i64> {
-        let shares = self.discount_shares();
-        match self.mode {
-            TaxMode::Exclusive => self
-                .lines
-                .iter()
-                .zip(&shares)
-                .map(|(l, s)| {
-                    let net_milli = value_milli(l) - *s as i128 * 1000;
-                    round_div(net_milli * (10_000 + l.tax_bp as i128), 1000 * 10_000)
-                })
-                .collect(),
-            TaxMode::None => self.lines.iter().zip(&shares).map(|(l, s)| round_div(value_milli(l) - *s as i128 * 1000, 1000)).collect(),
-            TaxMode::Inclusive => self.lines.iter().zip(&shares).map(|(l, s)| l.amount() - s).collect(),
-        }
-    }
-
-    pub fn totals(&self) -> Totals {
-        if self.mode != TaxMode::Inclusive {
-            return self.server_totals();
-        }
-        let gross: i64 = self.lines.iter().map(Line::amount).sum();
-        let discount = self.discount.clamp(0, gross.max(0));
-        let shares = self.discount_shares();
-        // Group the net (after discount share) amounts by tax rate, then split each group once.
-        let mut groups: Vec<(u32, i64)> = Vec::new();
-        for (l, s) in self.lines.iter().zip(shares.iter()) {
-            let net = l.amount() - s;
-            match groups.iter_mut().find(|g| g.0 == l.tax_bp) {
-                Some(g) => g.1 += net,
-                None => groups.push((l.tax_bp, net)),
-            }
-        }
-        let (mut taxable, mut tax) = (0, 0);
-        for (bp, net) in groups {
-            let (t, x) = split_inclusive(net, bp);
-            taxable += t;
-            tax += x;
-        }
-        Totals {
-            items: self.lines.len(),
-            units: self.lines.iter().map(|l| if l.loose { 1 } else { l.qty / MILLI }).sum(),
-            gross,
-            discount,
-            total: gross - discount,
-            taxable,
-            tax,
-            tax_halves: halves(tax),
-        }
-    }
-
-    /// EXCLUSIVE / NONE, exactly as the server books (see the module notes).
-    fn server_totals(&self) -> Totals {
-        let sub: i128 = self.lines.iter().map(value_milli).sum();
-        let (d, shares) = self.server_split();
-        let tax = match self.mode {
-            TaxMode::Exclusive => {
-                // Σ (value − share) × gst%, in thousandths of a paisa × 10,000; rounded once.
-                let s: i128 = self.lines.iter().zip(&shares).map(|(l, sh)| (value_milli(l) - *sh as i128 * 1000) * l.tax_bp as i128).sum();
-                round_div(s, 1000 * 10_000)
-            }
-            _ => 0,
+        let r = self.rule();
+        let shares = match self.mode {
+            TaxMode::None => split(round_div(r.discount_exact, PAISA), &r.value, r.value.iter().sum()),
+            _ => r.shares.clone(),
         };
-        let total = round_div(sub - d as i128 * 1000 + tax as i128 * 1000, 1000);
+        self.lines
+            .iter()
+            .zip(r.value.iter().zip(&shares))
+            .map(|(l, (v, s))| {
+                let net = v - *s as i128 * PAISA;
+                match self.mode {
+                    TaxMode::Exclusive => round_div(net * (10_000 + l.tax_bp as i128), 10_000 * PAISA),
+                    _ => round_div(net, PAISA),
+                }
+            })
+            .collect()
+    }
+
+    /// The bill's figures: the server's rule, every mode.
+    pub fn totals(&self) -> Totals {
+        if self.lines.is_empty() {
+            return Totals::default();
+        }
+        let r = self.rule();
         Totals {
             items: self.lines.len(),
             units: self.lines.iter().map(|l| if l.loose { 1 } else { l.qty / MILLI }).sum(),
-            gross: round_div(sub, 1000),
-            discount: d,
-            total,
-            taxable: total - tax,
-            tax,
-            tax_halves: halves(tax),
+            gross: r.subtotal,
+            discount: round_div(r.discount_exact, PAISA),
+            total: r.total,
+            taxable: r.taxable,
+            tax: r.gst,
+            tax_halves: halves(r.gst),
         }
     }
 }
@@ -402,10 +516,14 @@ mod tests {
     }
 
     #[test]
-    fn taxable_plus_tax_is_total_for_many_bills() {
+    fn taxable_plus_tax_is_within_a_paisa_of_total() {
+        // The server rounds taxable and GST separately: when the exact GST ends in
+        // exactly half a paisa (possible even on whole packets at one rate, e.g. 12%:
+        // net × 12/112), taxable + GST is the total plus one paisa. Never more.
         let mut seed = 7u64;
-        for _ in 0..500 {
-            let mut b = Bill::default();
+        let mut off = 0;
+        for k in 0..1500 {
+            let mut b = Bill { mode: [TaxMode::Inclusive, TaxMode::Exclusive, TaxMode::None][k % 3], ..Bill::default() };
             for i in 0..(seed % 9 + 1) {
                 seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
                 let bp = [0, 500, 1200, 1800, 2800][(seed >> 33) as usize % 5];
@@ -413,9 +531,225 @@ mod tests {
             }
             b.discount = (seed >> 50) as i64 % 5_000;
             let t = b.totals();
-            assert_eq!(t.taxable + t.tax, t.total);
+            assert!((t.taxable + t.tax - t.total).abs() <= 1, "{b:?}");
+            off += (t.taxable + t.tax != t.total) as usize;
             assert_eq!(t.tax_halves.0 + t.tax_halves.1, t.tax);
+            assert_eq!(t.gross - t.discount, if b.mode == TaxMode::Exclusive { t.total - t.tax } else { t.total });
         }
+        assert!(off < 30, "{off} bills a paisa off");
+    }
+
+    fn rl(qty_milli: i64, price_e4: i64, line_discount: i64, gst_bp: u32) -> RuleLine {
+        RuleLine { qty_milli, price_e4, line_discount, gst_bp }
+    }
+
+    /// supabase/tests/till_sales_test.sql, part a, as fixed vectors on the till's rule.
+    #[test]
+    fn the_servers_own_test_cases() {
+        // a1 EXCLUSIVE 0.90 + 5% = 0.945 -> 0.95
+        assert_eq!(server_rule(&[rl(1000, 9_000, 0, 500)], 0, TaxMode::Exclusive).total, 95);
+        // a2 INCLUSIVE 3 × 0.335 = 1.005 -> 1.01
+        let a2 = server_rule(&[rl(3000, 3_350, 0, 1200)], 0, TaxMode::Inclusive);
+        assert_eq!(a2.total, 101);
+        // a3 NONE 2.675 -> 2.68
+        assert_eq!(server_rule(&[rl(1000, 26_750, 0, 0)], 0, TaxMode::None).total, 268);
+        // a4 shares 6.67 / 3.33, GST 19.13, total 159.13
+        let a4 = server_rule(&[rl(1000, 1_000_000, 0, 1800), rl(1000, 500_000, 0, 500)], 1_000, TaxMode::Exclusive);
+        assert_eq!((a4.shares.clone(), a4.gst, a4.total, a4.subtotal, a4.taxable), (vec![667, 333], 1_913, 15_913, 15_000, 14_000));
+        // a5 line discount: rate ROUND(10 − 1/3, 4) = 9.6667, total 29.0001 -> 29.00
+        let a5 = server_rule(&[rl(3000, 100_000, 100, 0)], 0, TaxMode::None);
+        assert_eq!((a5.rate_e4[0], a5.total), (96_667, 2_900));
+        // a6 the discount is capped at the goods
+        assert_eq!(server_rule(&[rl(1000, 1_000_000, 0, 1800)], 50_000, TaxMode::Exclusive).total, 0);
+        // a7 0.125 × 41 = 5.125 + 5% = 5.38125 -> 5.38
+        assert_eq!(server_rule(&[rl(125, 410_000, 0, 500)], 0, TaxMode::Exclusive).total, 538);
+        // contract s6: 2 × 62 at 5% + 0.75 × ROUND(120 − 5/0.75, 4) = 215.20
+        let c = server_rule(&[rl(2000, 620_000, 0, 500), rl(750, 1_200_000, 500, 0)], 0, TaxMode::Exclusive);
+        assert_eq!((c.rate_e4[1], c.value[1], c.total, c.gst), (1_133_333, 849_999_750, 21_520, 620));
+    }
+
+    /// The case this rule exists for: several loose lines on an INCLUSIVE bill. Rounding
+    /// each line first gives 22.63 + 16.58 = 39.21; the server rounds the exact
+    /// 22.625 + 16.575 = 39.200 once.
+    #[test]
+    fn inclusive_loose_lines_round_once() {
+        let loose = |id: u32, qty: i64, rate: i64, bp: u32| Line { product_id: id, name: format!("p{id}"), code: String::new(), qty, loose: true, rate, tax_bp: bp, cost: 0 };
+        let b = Bill { lines: vec![loose(1, 500, 4_525, 500), loose(2, 500, 3_315, 500)], discount: 0, customer_id: None, mode: TaxMode::Inclusive };
+        assert_eq!(b.lines.iter().map(Line::amount).sum::<i64>(), 3_921, "per line, the old way");
+        let t = b.totals();
+        assert_eq!((t.gross, t.total), (3_920, 3_920));
+        // GST 39.20 × 5/105 = 1.8666.. -> 1.87; taxable 37.333.. -> 37.33
+        assert_eq!((t.tax, t.taxable), (187, 3_733));
+        // three loose lines at mixed rates with a bill discount
+        let b = Bill {
+            lines: vec![loose(1, 1_250, 4_599, 500), loose(2, 333, 12_345, 1200), loose(3, 2_005, 2_999, 1800), l(4, 2, 6_200, 500)],
+            discount: 1_111,
+            customer_id: None,
+            mode: TaxMode::Inclusive,
+        };
+        let r = b.rule();
+        // values: 57.4875, 41.10885, 60.12995, 124.00 -> subtotal 282.7263 -> 282.73
+        assert_eq!(r.subtotal, 28_273);
+        assert_eq!(r.total, 27_162); // ROUND(282.7263 − 11.11, 2) = 271.6163 -> 271.62
+        assert_eq!(r.shares.iter().sum::<i64>(), 1_111);
+        let reference = crate::mock::reference::till_bill_totals(
+            &serde_json::json!([
+                {"qty":"1.25","unit_price":"45.99","gst_rate":5},
+                {"qty":"0.333","unit_price":"123.45","gst_rate":12},
+                {"qty":"2.005","unit_price":"29.99","gst_rate":18},
+                {"qty":"2","unit_price":"62.00","gst_rate":5}
+            ]),
+            crate::mock::reference::decimal("11.11").as_ref(),
+            "INCLUSIVE",
+        )
+        .unwrap();
+        let p = |x: &num_rational::BigRational| crate::mock::reference::paise(x).unwrap();
+        assert_eq!((p(&reference.total), p(&reference.gst), p(&reference.taxable)), (r.total, r.gst, r.taxable));
+    }
+
+    /// NONE caps the discount at the EXACT subtotal: 2.675 with ₹2.68 off is 0, not −0.01.
+    #[test]
+    fn none_caps_at_the_exact_subtotal() {
+        let r = server_rule(&[rl(1000, 26_750, 0, 0)], 268, TaxMode::None);
+        assert_eq!((r.total, r.discount_exact, r.subtotal), (0, 26_750_000, 268)); // 267.5 paise
+    }
+
+    /// Optional, not run by default: compares the till's rule with answers a REAL Postgres
+    /// gave for `till_bill_totals` (the migration's own SQL). Set TILL_PG_CARTS (one JSON
+    /// cart per line: {"id","mode","disc","lines":[[qty_milli, price_e4, line_disc, bp]]})
+    /// and TILL_PG_OUT (tab-separated: id, subtotal, discount, taxable, gst, total,
+    /// "rate|value|share;..." as Postgres printed them), then
+    /// `cargo test --release -p bookledger-till -- --ignored real_postgres`.
+    #[test]
+    #[ignore]
+    fn real_postgres_agrees() {
+        use crate::mock::reference::decimal;
+        use num_rational::BigRational;
+        let (Ok(carts), Ok(out)) = (std::env::var("TILL_PG_CARTS"), std::env::var("TILL_PG_OUT")) else { panic!("set TILL_PG_CARTS and TILL_PG_OUT") };
+        let carts = std::fs::read_to_string(carts).unwrap();
+        let out = std::fs::read_to_string(out).unwrap();
+        let e7 = |x: i128| BigRational::new(x.into(), (PAISA * 100).into());
+        let pz = |x: i64| BigRational::new(x.into(), 100.into());
+        let (mut n, mut bad) = (0, 0);
+        for (c, o) in carts.lines().zip(out.lines()) {
+            let v: serde_json::Value = serde_json::from_str(c).unwrap();
+            let f: Vec<&str> = o.split('\t').collect();
+            assert_eq!(v["id"].as_i64().unwrap().to_string(), f[0]);
+            let lines: Vec<RuleLine> = v["lines"].as_array().unwrap().iter().map(|l| rl(l[0].as_i64().unwrap(), l[1].as_i64().unwrap(), l[2].as_i64().unwrap(), l[3].as_u64().unwrap() as u32)).collect();
+            let mode = TaxMode::parse(v["mode"].as_str().unwrap());
+            let r = server_rule(&lines, v["disc"].as_i64().unwrap(), mode);
+            let d = |s: &str| decimal(s).unwrap();
+            let mut ok = d(f[1]) == pz(r.subtotal) && d(f[2]) == e7(r.discount_exact) && d(f[3]) == pz(r.taxable) && d(f[4]) == pz(r.gst) && d(f[5]) == pz(r.total);
+            for (i, part) in f[6].split(';').enumerate() {
+                let x: Vec<&str> = part.split('|').collect();
+                ok &= d(x[0]) == BigRational::new(r.rate_e4[i].into(), 10_000.into()) && d(x[1]) == e7(r.value[i]) && d(x[2]) == pz(r.shares[i]);
+            }
+            n += 1;
+            if !ok {
+                bad += 1;
+                if bad <= 3 {
+                    eprintln!("MISMATCH {o}\n  till {r:?}");
+                }
+            }
+        }
+        println!("real postgres: {n} carts, {bad} mismatches");
+        assert!(n > 0 && bad == 0);
+    }
+
+    // ------------------------------------------------------------------ property test
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n.max(1)
+        }
+    }
+
+    fn dec(v: i128, places: u32) -> String {
+        let neg = v < 0;
+        let a = v.unsigned_abs();
+        let p = 10u128.pow(places);
+        let s = if places == 0 { format!("{a}") } else { format!("{}.{:0w$}", a / p, a % p, w = places as usize) };
+        if neg {
+            format!("-{s}")
+        } else {
+            s
+        }
+    }
+
+    /// Random carts through the till's rule and through the independent big-rational
+    /// reference of the SQL (tests/mock/reference.rs): every figure must be equal.
+    #[test]
+    fn property_matches_the_independent_reference() {
+        use crate::mock::reference::{paise, till_bill_totals, decimal};
+        use num_rational::BigRational;
+        const CASES: usize = 20_000;
+        const RATES: [u32; 13] = [0, 10, 25, 100, 150, 300, 500, 600, 750, 1200, 1800, 2800, 4000];
+        let mut g = Rng(0x00C0_FFEE_D00D_F00D);
+        let (mut mismatches, mut loose_inclusive, mut capped, mut line_disc) = (0usize, 0usize, 0usize, 0usize);
+        for case in 0..CASES {
+            let mode = [TaxMode::Inclusive, TaxMode::Exclusive, TaxMode::None][case % 3];
+            let n = 1 + g.below(12) as usize;
+            let mut lines = Vec::new();
+            let mut json = Vec::new();
+            let mut loose_n = 0;
+            for _ in 0..n {
+                let loose = g.below(2) == 0;
+                let qty = if loose { 1 + g.below(20_000) as i64 } else { 1000 * (1 + g.below(12) as i64) };
+                loose_n += loose as usize;
+                // whole paise mostly (the till's prices), sometimes 3-4 decimals (the SQL allows them)
+                let price_e4 = match g.below(10) {
+                    0 => g.below(10_000_000) as i64,
+                    1 => 0,
+                    _ => 100 * g.below(200_000) as i64,
+                };
+                let bp = RATES[g.below(RATES.len() as u64) as usize];
+                // line discount: at most qty × price (in paise: 1000·L ≤ Q·P4/100)
+                let max_ld = (qty as i128 * price_e4 as i128 / 100_000) as i64;
+                let ld = if g.below(4) == 0 && max_ld > 0 { 1 + g.below(max_ld as u64) as i64 } else { 0 };
+                line_disc += (ld > 0) as usize;
+                lines.push(rl(qty, price_e4, ld, bp));
+                let mut o = serde_json::json!({"qty": dec(qty as i128, 3), "unit_price": dec(price_e4 as i128, 4), "gst_rate": dec(bp as i128, 2)});
+                if ld > 0 {
+                    o["line_discount"] = serde_json::Value::String(dec(ld as i128, 2));
+                }
+                json.push(o);
+            }
+            let sub_paise: i128 = lines.iter().map(|l| l.qty_milli as i128 * l.price_e4 as i128).sum::<i128>() / PAISA;
+            let disc = match g.below(5) {
+                0 => 0,
+                1 => (sub_paise + 1 + g.below(1000) as i128) as i64, // above the subtotal: capped
+                _ => g.below(sub_paise.max(1) as u64 + 1) as i64,
+            };
+            capped += (disc as i128 > sub_paise) as usize;
+            loose_inclusive += (mode == TaxMode::Inclusive && loose_n >= 2) as usize;
+            let mine = server_rule(&lines, disc, mode);
+            let want = till_bill_totals(&serde_json::Value::Array(json), decimal(&dec(disc as i128, 2)).as_ref(), mode.code()).expect("a valid cart");
+            let e7 = |x: i128| BigRational::new(x.into(), (PAISA * 100).into());
+            let ok = paise(&want.subtotal) == Some(mine.subtotal)
+                && paise(&want.total) == Some(mine.total)
+                && paise(&want.gst) == Some(mine.gst)
+                && paise(&want.taxable) == Some(mine.taxable)
+                && want.discount == e7(mine.discount_exact)
+                && want.lines.iter().zip(0..).all(|(w, i)| {
+                    w.rate == BigRational::new(mine.rate_e4[i].into(), 10_000.into()) && w.value == e7(mine.value[i]) && paise(&w.discount_share) == Some(mine.shares[i])
+                });
+            if !ok {
+                mismatches += 1;
+                if mismatches <= 3 {
+                    eprintln!("MISMATCH case {case} mode {mode:?} disc {disc} lines {lines:?}\n  till {mine:?}\n  reference total {} gst {} taxable {}", want.total, want.gst, want.taxable);
+                }
+            }
+        }
+        println!("property: {CASES} carts, {mismatches} mismatches ({loose_inclusive} INCLUSIVE with 2+ loose lines, {capped} discount above the subtotal, {line_disc} line discounts)");
+        assert_eq!(mismatches, 0);
+        assert!(loose_inclusive > 2_000 && capped > 1_000 && line_disc > 10_000);
     }
 
     #[test]
