@@ -107,8 +107,10 @@ class _CRMScreenState extends ConsumerState<CRMScreen> {
       );
 
   /// Total, how many owe, and the three-band age bar.
+  /// [total] null: the list is not known yet, so no figure is shown. A ₹0
+  /// there once made a cashier add an existing client a second time.
   Widget _summary({
-    required double total,
+    required double? total,
     required String caption,
     required double a,
     required double b,
@@ -127,7 +129,7 @@ class _CRMScreenState extends ConsumerState<CRMScreen> {
             textBaseline: TextBaseline.alphabetic,
             children: [
               Expanded(
-                child: Text(Money.inr(total),
+                child: Text(total == null ? '—' : Money.inr(total),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style:
@@ -189,14 +191,15 @@ class _CRMScreenState extends ConsumerState<CRMScreen> {
                 behavior: HitTestBehavior.opaque, onTap: onTap, child: body));
   }
 
-  Widget _filterPill(int i, String label, int count) {
+  /// [count] null: the list is not known yet, so no count is shown.
+  Widget _filterPill(int i, String label, int? count) {
     final on = _filter == i;
     return Padding(
       padding: const EdgeInsets.only(right: 8),
       child: Semantics(
         button: true,
         selected: on,
-        label: '$label, $count',
+        label: count == null ? label : '$label, $count',
         excludeSemantics: true,
         child: BlTap(
           onTap: () => setState(() => _filter = i),
@@ -216,7 +219,8 @@ class _CRMScreenState extends ConsumerState<CRMScreen> {
                         w: FontWeight.w600,
                         ls: 0,
                         c: on ? Bl.white : const Color(0xFF303030))),
-                const SizedBox(width: 5),
+                if (count != null) const SizedBox(width: 5),
+                if (count != null)
                 Text('$count',
                     style: Bl.tight(12,
                         w: FontWeight.w500,
@@ -282,6 +286,8 @@ class _CRMScreenState extends ConsumerState<CRMScreen> {
     final failed = isClient
         ? clientsAsync.hasError && !clientsAsync.hasValue
         : suppliersAsync.hasError && !suppliersAsync.hasValue;
+    // No list yet (loading or failed): no total and no counts, never ₹0 / 0.
+    final known = isClient ? clientsAsync.hasValue : suppliersAsync.hasValue;
 
     final List<Widget> rows;
     if (isClient) {
@@ -408,9 +414,10 @@ class _CRMScreenState extends ConsumerState<CRMScreen> {
                   padding: const EdgeInsets.only(bottom: 16),
                   children: [
                     _summary(
-                      total: total,
-                      caption:
-                          '${isClient ? 'to collect' : 'to pay'} · $owingCount $noun${owingCount == 1 ? '' : 's'}',
+                      total: known ? total : null,
+                      caption: known
+                          ? '${isClient ? 'to collect' : 'to pay'} · $owingCount $noun${owingCount == 1 ? '' : 's'}'
+                          : (isClient ? 'to collect' : 'to pay'),
                       a: band((x) => x.d0to30),
                       b: band((x) => x.d31to60),
                       c: band((x) => x.d60plus),
@@ -473,10 +480,11 @@ class _CRMScreenState extends ConsumerState<CRMScreen> {
                         scrollDirection: Axis.horizontal,
                         child: Row(
                           children: [
-                            _filterPill(
-                                0, isClient ? 'Owes you' : 'You owe', owingCount),
-                            _filterPill(1, 'Settled', allCount - owingCount),
-                            _filterPill(2, 'All', allCount),
+                            _filterPill(0, isClient ? 'Owes you' : 'You owe',
+                                known ? owingCount : null),
+                            _filterPill(1, 'Settled',
+                                known ? allCount - owingCount : null),
+                            _filterPill(2, 'All', known ? allCount : null),
                           ],
                         ),
                       ),
@@ -489,12 +497,17 @@ class _CRMScreenState extends ConsumerState<CRMScreen> {
                                 color: Bl.amber, strokeWidth: 2)),
                       )
                     else if (failed)
-                      Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Text(
-                            'Could not load ${noun}s. Check your internet and try again.',
-                            textAlign: TextAlign.center,
-                            style: Bl.inter(13.5, c: Bl.redDeep, h: 1.5)),
+                      BlTap(
+                        key: const Key('crm-load-failed'),
+                        label: 'Try again',
+                        onTap: _refreshAll,
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Text(
+                              'Could not load ${noun}s. Check your internet and tap to try again.',
+                              textAlign: TextAlign.center,
+                              style: Bl.inter(13.5, c: Bl.redDeep, h: 1.5)),
+                        ),
                       )
                     else if (rows.isEmpty)
                       BlEmpty(
