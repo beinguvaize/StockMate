@@ -239,7 +239,7 @@ pub fn linked_flow(check: &mut dyn FnMut(&str, bool, String)) {
         k.map(|k| x.key_store.get(&dev).map(|v| v == &vec![mock::key_fingerprint(&dev, k.bytes())]).unwrap_or(false)).unwrap_or(false)
     });
     check(
-        "spare key copy: the database key deposited once, well formed, never echoed",
+        "spare key copy: the database key deposited once this start, well formed, never echoed",
         kept && versions == 1 && calls == 1 && bad == 0 && echoed == 0 && direct == 0 && fp_ok && s.setting(crate::keycopy::DONE_VERSION).as_deref() == Some("1"),
         format!("recorded={kept} versions={versions} calls={calls} bad={bad} echoed={echoed} direct_rpc={direct} same_key={fp_ok}"),
     );

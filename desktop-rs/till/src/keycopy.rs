@@ -8,9 +8,12 @@
 //!
 //! Rules kept here:
 //! * TLS only (plain http only to this machine's test server).
-//! * Once per key: when the server says it holds the key (`duplicate` included), this
-//!   PC records "deposited at <time>, version N" and never sends it again. The key itself
-//!   is never stored anywhere but the OS credential store.
+//! * Once per program start: when the server says it holds the key (`duplicate`
+//!   included), this PC records "deposited at <time>, version N" and sends nothing more
+//!   until the next start. Sending again at each start lets the server re-wrap the key
+//!   after it rotates its wrapping key (docs/till-key-escrow.md); the server keeps one
+//!   version per key, so a repeat is answered `duplicate`. The key itself is never
+//!   stored anywhere but the OS credential store.
 //! * Never blocks billing: it runs on the sync thread after the waiting list, a failure
 //!   only schedules a retry (backoff; slowly while the server is not ready), and nothing
 //!   is shown to the cashier. `--status` shows the state.
@@ -316,7 +319,7 @@ mod live {
     }
 
     #[test]
-    fn deposited_exactly_once_even_after_a_restart() {
+    fn deposited_once_per_start_server_holds_one_version() {
         let t = setup("once", |_| {});
         let h = start(&t);
         assert!(deposited(&t, &h));
@@ -327,11 +330,34 @@ mod live {
         assert_eq!(t.s.setting(DONE_VERSION).as_deref(), Some("1"));
         assert!(status_line(&t.s).starts_with("deposited ") && status_line(&t.s).ends_with(", version 1"));
         no_key_anywhere(&t, &h);
-        h.stop();
-        // next start: recorded as held, never sent again
-        let h = start(&t);
+        // within this start: never sent again
+        h.wake();
         std::thread::sleep(Duration::from_millis(800));
         assert_eq!(t.m.with(|x| x.key_calls), 1);
+        h.stop();
+        // next start: sent once more, answered duplicate, still one version on the server
+        let h = start(&t);
+        assert!(wait(&h, Duration::from_secs(10), |_| t.m.with(|x| x.key_calls) >= 2));
+        std::thread::sleep(Duration::from_millis(800));
+        assert_eq!((versions(&t), t.m.with(|x| x.key_calls), t.m.with(|x| x.key_deposits)), (1, 2, 1));
+        assert_eq!(t.s.setting(DONE_VERSION).as_deref(), Some("1"));
+        no_key_anywhere(&t, &h);
+        done(t, h);
+    }
+
+    #[test]
+    fn rotated_wrap_key_rewraps_at_the_next_start() {
+        let t = setup("rewrap", |_| {});
+        let h = start(&t);
+        assert!(deposited(&t, &h));
+        assert_eq!(t.m.with(|x| (x.key_rewraps, x.key_wrap_gen.values().copied().collect::<Vec<_>>())), (0, vec![1]));
+        h.stop();
+        // the owner rotates the server's wrapping key; the till is restarted
+        t.m.with(|x| x.wrap_gen = 2);
+        let h = start(&t);
+        assert!(wait(&h, Duration::from_secs(10), |_| t.m.with(|x| x.key_rewraps) == 1));
+        assert_eq!((versions(&t), t.m.with(|x| x.key_wrap_gen.values().copied().collect::<Vec<_>>())), (1, vec![2]));
+        no_key_anywhere(&t, &h);
         done(t, h);
     }
 

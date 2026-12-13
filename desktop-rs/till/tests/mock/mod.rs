@@ -222,6 +222,12 @@ pub struct State {
     pub key_store: HashMap<String, Vec<u64>>,
     /// The function answers 503 TILL_KEY_WRAP_KEY_MISSING (the secret is not set).
     pub wrap_key_missing: bool,
+    /// Generation of the server's wrapping key (raise it to "rotate" the secret).
+    pub wrap_gen: u32,
+    /// device -> generation of the wrapping key its held key is wrapped under.
+    pub key_wrap_gen: HashMap<String, u32>,
+    /// Held keys re-wrapped under a newer wrapping key by a repeat deposit.
+    pub key_rewraps: u64,
     /// The function does not answer at all.
     pub key_fn_down: bool,
     /// Faults for the next till-key calls, in order (then the usual random ones).
@@ -654,11 +660,19 @@ impl State {
             _ => return fail(404, "TILL_KEY_DEVICE_UNKNOWN"),
         }
         let fp = key_fingerprint(&dev, &key);
-        let held = self.key_store.entry(dev).or_default();
+        let gen = self.wrap_gen.max(1);
+        let held = self.key_store.entry(dev.clone()).or_default();
         if let Some(i) = held.iter().position(|f| *f == fp) {
+            // a repeat deposit of a held key: re-wrapped if the wrapping key was rotated
+            let g = self.key_wrap_gen.entry(dev).or_insert(gen);
+            if *g < gen {
+                *g = gen;
+                self.key_rewraps += 1;
+            }
             return (200, json!({"ok": true, "duplicate": true, "version": i + 1}));
         }
         held.push(fp);
+        self.key_wrap_gen.insert(dev, gen);
         let version = held.len();
         self.key_deposits += 1;
         (200, json!({"ok": true, "duplicate": false, "version": version, "kid": "0badc0de"}))

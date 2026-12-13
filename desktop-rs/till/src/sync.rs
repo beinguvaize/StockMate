@@ -13,8 +13,8 @@
 //!      tax mode, server time;
 //!   3. send the waiting list, oldest first, one at a time (`outbox`, `wire`, `api`);
 //!   4. provisional shift closes again once the list is empty;
-//!   5. the spare copy of the database key (`keycopy`), once, when due; never shown to
-//!      the cashier and never in the way of the waiting list;
+//!   5. the spare copy of the database key (`keycopy`), once per program start, when
+//!      due; never shown to the cashier and never in the way of the waiting list;
 //!   6. pull what changed (`pull`) when due (after linking, then every few minutes);
 //!   7. sleep: until woken (new bill, sign-in, "send again"), the next retry (backoff
 //!      with jitter after a failure, up to 5 minutes), or the network coming back (a
@@ -261,10 +261,12 @@ struct Worker {
     /// Something was confirmed or refused in this round: the line works, so the next
     /// try after a failure starts from the shortest wait again.
     progress: bool,
-    /// Spare key copy: next try not before this; `key_final` = stop until the next start.
+    /// Spare key copy: next try not before this; `key_final` = stop until the next start;
+    /// `key_done` = the server confirmed it (stored or `duplicate`) since this start.
     key_next: Option<Instant>,
     key_backoff: Backoff,
     key_final: bool,
+    key_done: bool,
 }
 
 impl Worker {
@@ -312,6 +314,7 @@ impl Worker {
             key_next: None,
             key_backoff,
             key_final: false,
+            key_done: false,
         };
         let mut backoff = Backoff { min: w.spec.knobs.backoff_min, max: w.spec.knobs.backoff_max, n: 0 };
         loop {
@@ -634,7 +637,10 @@ impl Worker {
     }
 
     fn key_pending(&self) -> bool {
-        !self.key_final && self.store.setting(keycopy::DONE_UNIX).is_none() && !self.link.tenant_id.is_empty()
+        // Once per program start (docs/till-key-escrow.md): a rotation of the server's
+        // wrapping key re-wraps this till's key at the next start, even if it was
+        // deposited before. The record on this PC is for --status only.
+        !self.key_final && !self.key_done && !self.link.tenant_id.is_empty()
     }
 
     /// How long until the spare key copy is due (None = nothing to do).
@@ -691,6 +697,7 @@ impl Worker {
                     Ok(()) => {
                         self.key_state("");
                         self.key_backoff.reset();
+                        self.key_done = true;
                     }
                     Err(e) => {
                         // the server holds it; recording failed: ask again (it answers duplicate)
