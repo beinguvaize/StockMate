@@ -111,9 +111,10 @@ impl Transport for Tcp {
             }
         }
         let Some(mut s) = stream else {
+            // Not connected = not reachable, whether refused or timed out (Windows retries
+            // a refused connect for ~2 s, so a closed port can look like a timeout there).
             let detail = last.map(|e| e.to_string()).unwrap_or_else(|| "no address".into());
-            let kind = if detail.to_lowercase().contains("timed out") { FaultKind::Timeout } else { FaultKind::Unreachable };
-            return Err(Fault { kind, detail: format!("{}:{}: {detail}", self.host, self.port) });
+            return Err(Fault { kind: FaultKind::Unreachable, detail: format!("{}:{}: {detail}", self.host, self.port) });
         };
         let _ = s.set_write_timeout(Some(self.write));
         let _ = s.set_nodelay(true);
