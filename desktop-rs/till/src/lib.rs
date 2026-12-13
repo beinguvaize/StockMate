@@ -23,6 +23,7 @@ pub mod outbox;
 pub mod link;
 pub mod pull;
 pub mod sync;
+pub mod keycopy;
 pub mod synccheck;
 /// The test server (tests/mock). Loopback only; used by tests, `--selftest` and
 /// `--sync-chaos`.

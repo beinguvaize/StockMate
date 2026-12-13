@@ -120,7 +120,10 @@ fn new_key() -> Result<String, String> {
 
 fn apply_key(c: &Connection, key: &str) -> rusqlite::Result<()> {
     // Raw-key form: x'<64 hex>'. The key is only ever in this pragma and in memory.
-    c.execute_batch(&format!("PRAGMA key = \"x'{key}'\";"))
+    let mut pragma = format!("PRAGMA key = \"x'{key}'\";");
+    let r = c.execute_batch(&pragma);
+    crate::keycopy::wipe_string(&mut pragma);
+    r
 }
 
 /// True if this connection can read the file (i.e. the key is right).
@@ -134,7 +137,7 @@ pub fn open_till_store(dir: &Path, src: &KeySource, now_unix: i64) -> Result<Sql
     let db = dir.join(DB_FILE);
     let exists = db.exists();
     let key = load_key(src, &db).map_err(OpenFail::KeyStore)?;
-    let key = match (exists, key) {
+    let mut key = match (exists, key) {
         (true, None) => return Err(OpenFail::KeyMissing(db)),
         (_, Some(k)) => k,
         (false, None) => {
@@ -148,8 +151,9 @@ pub fn open_till_store(dir: &Path, src: &KeySource, now_unix: i64) -> Result<Sql
         }
     };
     let mut c = Connection::open(&db).map_err(|e| OpenFail::Io(e.to_string()))?;
-    apply_key(&c, &key).map_err(|e| OpenFail::Io(e.to_string()))?;
-    drop(key);
+    let applied = apply_key(&c, &key);
+    crate::keycopy::wipe_string(&mut key);
+    applied.map_err(|e| OpenFail::Io(e.to_string()))?;
     if let Err(e) = readable(&c) {
         return Err(match e.sqlite_error_code() {
             Some(ErrorCode::NotADatabase) => OpenFail::KeyWrong(db),
@@ -160,6 +164,25 @@ pub fn open_till_store(dir: &Path, src: &KeySource, now_unix: i64) -> Result<Sql
     let mut s = SqlStore::from_connection(c);
     s.seed_if_empty(now_unix).map_err(|e| OpenFail::Io(e.to_string()))?;
     Ok(s)
+}
+
+/// The database key of the till whose data folder is `dir`, as raw bytes (wiped when
+/// dropped), for the spare copy on the server. Errors never contain the key.
+pub fn database_key(dir: &Path, src: &KeySource) -> Result<crate::keycopy::SecretBytes, String> {
+    let mut hex = load_key(src, &dir.join(DB_FILE)).map_err(|e| format!("the credential store failed: {e}"))?.ok_or("there is no database key on this PC")?;
+    let ok = hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit());
+    let mut out = Vec::with_capacity(32);
+    if ok {
+        for pair in hex.as_bytes().chunks(2) {
+            let d = |c: u8| (c as char).to_digit(16).unwrap_or(0) as u8;
+            out.push(d(pair[0]) << 4 | d(pair[1]));
+        }
+    }
+    crate::keycopy::wipe_string(&mut hex);
+    if !ok {
+        return Err("the database key is not in the expected form".into());
+    }
+    Ok(crate::keycopy::SecretBytes::new(out))
 }
 
 /// Writes, reads back and deletes a throwaway entry in the OS credential store.

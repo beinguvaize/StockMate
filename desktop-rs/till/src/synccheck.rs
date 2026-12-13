@@ -36,6 +36,7 @@ pub fn fast_knobs() -> Knobs {
         reach_every: Duration::from_millis(100),
         page: 50,
         auth_margin: Duration::from_millis(500),
+        key_slow: Duration::from_millis(300),
     }
 }
 
@@ -91,6 +92,38 @@ fn sell(s: &mut SqlStore, ps: &[crate::store::Product], cust: Option<u32>, how: 
 
 // ---------------------------------------------------------------------------- --status
 
+/// Every way the test database key could show up as text: hex (both cases), base64
+/// (standard and url-safe, with and without padding). Test keys only.
+pub fn key_forms(dir: &Path) -> Vec<String> {
+    let Ok(k) = crate::secure::database_key(dir, &key_source(dir)) else { return vec![] };
+    let hex: String = k.bytes().iter().map(|b| format!("{b:02x}")).collect();
+    let body = crate::keycopy::deposit_body("x", &k);
+    let text = String::from_utf8_lossy(body.bytes()).to_string();
+    let b64 = text.split("\"key\":\"").nth(1).unwrap_or("").trim_end_matches("\"}").to_string();
+    let url = b64.replace('+', "-").replace('/', "_");
+    let mut v = vec![hex.to_uppercase(), hex, b64.trim_end_matches('=').to_string(), url.trim_end_matches('=').to_string(), b64, url];
+    v.retain(|x| x.len() >= 16);
+    v
+}
+
+/// Everything this till keeps as text where a person or a log could read it: the
+/// settings table, the waiting list's notes and answers, and the sync thread's status.
+pub fn everything_shown(s: &SqlStore, h: &SyncHandle) -> Result<String, String> {
+    let mut out = String::new();
+    let c = s.conn();
+    for sql in ["SELECT key || '=' || value FROM settings", "SELECT COALESCE(code,'') || ' ' || COALESCE(last_error,'') || ' ' || COALESCE(result,'') FROM outbox"] {
+        let mut st = c.prepare(sql).map_err(|e| e.to_string())?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+        for r in rows {
+            out.push_str(&r.map_err(|e| e.to_string())?);
+            out.push('\n');
+        }
+    }
+    let st = h.status();
+    out.push_str(&format!("{} {} {} {}", st.error, st.stopped, st.sign_in_error, st.link_error));
+    Ok(out)
+}
+
 /// The `--status` text: no tokens, keys or passwords, only ids and counts.
 pub fn status_report(s: &SqlStore, dir: &Path, server: &str, signed_in: bool, now_unix: i64) -> String {
     use std::fmt::Write;
@@ -108,6 +141,7 @@ pub fn status_report(s: &SqlStore, dir: &Path, server: &str, signed_in: bool, no
     let _ = writeln!(o, "unconfirmed:      {unconfirmed}");
     let _ = writeln!(o, "refused:          {refused}");
     let _ = writeln!(o, "sent:             {sent}");
+    let _ = writeln!(o, "spare key copy:   {}", crate::keycopy::status_line(s));
     for r in s.refused().iter().take(20) {
         let _ = writeln!(o, "  refused #{} {} {} {}: {}", r.seq, r.kind, r.number, r.code, r.message);
     }
@@ -197,7 +231,18 @@ pub fn linked_flow(check: &mut dyn FnMut(&str, bool, String)) {
     check("server totals equal the till's (EXCLUSIVE rule)", totals_ok, m.with(|s| format!("sales={} differs={}", s.sales.len(), s.total_differs)));
     let last = s.offline_clock().last_sync_unix.unwrap_or(0);
     check("last successful sync recorded", last >= now.unix - 5, format!("{last}"));
-    check("key deposit not sent (stub)", m.with(|s| s.key_deposits == 0), String::new());
+    let kept = wait(&h, Duration::from_secs(10), |_| s.setting(crate::keycopy::DONE_UNIX).is_some());
+    let (versions, calls, bad, echoed, direct) = m.with(|x| (x.key_store.values().map(Vec::len).sum::<usize>(), x.key_calls, x.key_bad, x.key_echoed, x.key_rpc_direct));
+    let fp_ok = m.with(|x| {
+        let dev = s.setting("device_id").unwrap_or_default();
+        let k = crate::secure::database_key(&dir, &key_source(&dir)).ok();
+        k.map(|k| x.key_store.get(&dev).map(|v| v == &vec![mock::key_fingerprint(&dev, k.bytes())]).unwrap_or(false)).unwrap_or(false)
+    });
+    check(
+        "spare key copy: the database key deposited once, well formed, never echoed",
+        kept && versions == 1 && calls == 1 && bad == 0 && echoed == 0 && direct == 0 && fp_ok && s.setting(crate::keycopy::DONE_VERSION).as_deref() == Some("1"),
+        format!("recorded={kept} versions={versions} calls={calls} bad={bad} echoed={echoed} direct_rpc={direct} same_key={fp_ok}"),
+    );
     // ---- refused: kept, shown, later bills carry on
     m.with(|s| s.take_bill_no(&format!("C1/{}/{}", now.fy(), 14)));
     let _ = s.open_shift(Shift { id: String::new(), cashier_id: 1, opened_at: now, opening_cash: 0, count_skipped: false });
@@ -215,9 +260,21 @@ pub fn linked_flow(check: &mut dyn FnMut(&str, bool, String)) {
     let rep = status_report(&s, &dir, &m.url, true, now.unix);
     let session = std::fs::read_to_string(dir.join("session.test")).unwrap_or_default();
     let token = serde_json::from_str::<serde_json::Value>(&session).ok().and_then(|v| v["r"].as_str().map(str::to_string)).unwrap_or_else(|| "rt-".into());
+    let shown = everything_shown(&s, &h).unwrap_or_else(|e| format!("UNREADABLE {e}"));
+    let forms = key_forms(&dir);
+    let key_seen = forms.len() != 6 || shown.starts_with("UNREADABLE") || forms.iter().any(|k| rep.contains(k.as_str()) || shown.contains(k.as_str()));
     check(
-        "--status shows shop, series, counts, last sync and no secrets",
-        rep.contains(mock::TENANT) && rep.contains("till series:      C1") && rep.contains("refused:          1") && !rep.contains(&token) && !rep.contains(mock::ANON) && !rep.contains(mock::PASSWORD) && !rep.contains("never"),
+        "--status shows shop, series, counts, last sync, the spare key copy and no secrets",
+        rep.contains(mock::TENANT)
+            && rep.contains("till series:      C1")
+            && rep.contains("refused:          1")
+            && rep.contains("spare key copy:   deposited ")
+            && rep.contains(", version 1")
+            && !rep.contains(&token)
+            && !rep.contains(mock::ANON)
+            && !rep.contains(mock::PASSWORD)
+            && !rep.contains("never")
+            && !key_seen,
         rep.lines().take(3).collect::<Vec<_>>().join(" | "),
     );
     // ---- another shop's login is refused for this file
@@ -486,9 +543,11 @@ pub fn chaos_run(n: usize, dir: &Path) -> ChaosReport {
     let td = Instant::now();
     let out = std::process::Command::new(&exe).args(["--sync-chaos-child"]).arg(dir).arg(&m.url).arg("1").arg("drain").output();
     println!("sync-chaos: drain of {backlog} owed rows took {} ms", td.elapsed().as_millis());
+    let mut drain_text = String::new();
     match out {
         Ok(o) => {
             let text = String::from_utf8_lossy(&o.stdout);
+            drain_text = format!("{text}{}", String::from_utf8_lossy(&o.stderr));
             print!("{text}");
             if !o.status.success() {
                 rep.problems.push(format!("drain did not finish: {} {}", text.trim(), String::from_utf8_lossy(&o.stderr).trim()));
@@ -524,8 +583,15 @@ pub fn chaos_run(n: usize, dir: &Path) -> ChaosReport {
             if revoked > 0 {
                 rep.problems.push(format!("the server revoked the sign-in {revoked} times (a renewal was lost and not recovered)"));
             }
-            if m.with(|s| s.key_deposits) > 0 {
-                rep.problems.push("the database key was deposited (it must not be sent)".into());
+            // the spare key copy: one version on the server, recorded here, never echoed
+            let (versions, bad, echoed, direct, calls) = m.with(|x| (x.key_store.values().map(Vec::len).sum::<usize>(), x.key_bad, x.key_echoed, x.key_rpc_direct, x.key_calls));
+            println!("sync-chaos: spare key copy: {calls} calls, {versions} version(s) held, recorded here: {}", crate::keycopy::status_line(&s));
+            if versions != 1 || bad != 0 || echoed != 0 || direct != 0 || s.setting(crate::keycopy::DONE_UNIX).is_none() {
+                rep.problems.push(format!("spare key copy: versions={versions} malformed={bad} echoed={echoed} direct_rpc={direct} recorded={:?}", s.setting(crate::keycopy::DONE_UNIX)));
+            }
+            let rep_text = status_report(&s, dir, &m.url, true, now.unix);
+            if key_forms(dir).iter().any(|k| rep_text.contains(k.as_str()) || drain_text.contains(k.as_str())) {
+                rep.problems.push("the database key appears in --status or the till's output".into());
             }
         }
         Err(e) => rep.problems.push(format!("the file does not open after the run: {e:?}")),

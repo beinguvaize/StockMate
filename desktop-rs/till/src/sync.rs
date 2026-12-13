@@ -13,8 +13,10 @@
 //!      tax mode, server time;
 //!   3. send the waiting list, oldest first, one at a time (`outbox`, `wire`, `api`);
 //!   4. provisional shift closes again once the list is empty;
-//!   5. pull what changed (`pull`) when due (after linking, then every few minutes);
-//!   6. sleep: until woken (new bill, sign-in, "send again"), the next retry (backoff
+//!   5. the spare copy of the database key (`keycopy`), once, when due; never shown to
+//!      the cashier and never in the way of the waiting list;
+//!   6. pull what changed (`pull`) when due (after linking, then every few minutes);
+//!   7. sleep: until woken (new bill, sign-in, "send again"), the next retry (backoff
 //!      with jitter after a failure, up to 5 minutes), or the network coming back (a
 //!      5-second reachability check of the server while it cannot be reached).
 //!
@@ -24,6 +26,7 @@ use crate::api::{classify, Api, Outcome};
 use crate::auth::{Auth, AuthError, FileSecret, KeyringSecret, SecretStore};
 use crate::config::Config;
 use crate::link::{self, LinkError};
+use crate::keycopy;
 use crate::outbox;
 use crate::pull::{self, PullError};
 use crate::secure::{self, KeySource};
@@ -57,6 +60,8 @@ pub struct Knobs {
     pub reach_every: Duration,
     pub page: usize,
     pub auth_margin: Duration,
+    /// Spare key copy: wait this long between tries while the server is not ready.
+    pub key_slow: Duration,
 }
 
 impl Knobs {
@@ -70,6 +75,7 @@ impl Knobs {
             reach_every: Duration::from_secs(5),
             page: 1000,
             auth_margin: Duration::from_secs(60),
+            key_slow: Duration::from_secs(30 * 60),
         }
     }
 }
@@ -255,6 +261,10 @@ struct Worker {
     /// Something was confirmed or refused in this round: the line works, so the next
     /// try after a failure starts from the shortest wait again.
     progress: bool,
+    /// Spare key copy: next try not before this; `key_final` = stop until the next start.
+    key_next: Option<Instant>,
+    key_backoff: Backoff,
+    key_final: bool,
 }
 
 impl Worker {
@@ -288,7 +298,21 @@ impl Worker {
             s.ready = true;
             s.linked = linked;
         });
-        let mut w = Worker { link: Link { tenant_id: tenant, device_id: device }, spec, store, api, auth, st, status_done: false, last_pull: None, progress: false };
+        let key_backoff = Backoff { min: spec.knobs.backoff_min, max: spec.knobs.backoff_max, n: 0 };
+        let mut w = Worker {
+            link: Link { tenant_id: tenant, device_id: device },
+            spec,
+            store,
+            api,
+            auth,
+            st,
+            status_done: false,
+            last_pull: None,
+            progress: false,
+            key_next: None,
+            key_backoff,
+            key_final: false,
+        };
         let mut backoff = Backoff { min: w.spec.knobs.backoff_min, max: w.spec.knobs.backoff_max, n: 0 };
         loop {
             // Not signed in: nothing to do but wait for the sign-in screen.
@@ -319,7 +343,8 @@ impl Worker {
                 Burst::Done => {
                     backoff.reset();
                     let until_pull = w.last_pull.map(|t| w.spec.knobs.pull_every.saturating_sub(t.elapsed())).unwrap_or(Duration::ZERO);
-                    w.spec.knobs.idle.min(until_pull.max(Duration::from_millis(50)))
+                    let until_key = w.key_wait().unwrap_or(Duration::MAX);
+                    w.spec.knobs.idle.min(until_pull.min(until_key).max(Duration::from_millis(50)))
                 }
                 Burst::Offline(_) => backoff.next(),
                 Burst::Stop(_) => w.spec.knobs.backoff_max,
@@ -553,6 +578,7 @@ impl Worker {
                 }
             }
         }
+        self.key_copy().await;
         let due = self.last_pull.map(|t| t.elapsed() >= self.spec.knobs.pull_every).unwrap_or(true);
         if due {
             match self.pull().await {
@@ -603,6 +629,92 @@ impl Worker {
                 self.last_pull = Some(Instant::now());
                 set(&self.st, |s| s.error = format!("reading the shop's data: {w}"));
                 Ok(())
+            }
+        }
+    }
+
+    fn key_pending(&self) -> bool {
+        !self.key_final && self.store.setting(keycopy::DONE_UNIX).is_none() && !self.link.tenant_id.is_empty()
+    }
+
+    /// How long until the spare key copy is due (None = nothing to do).
+    fn key_wait(&self) -> Option<Duration> {
+        if !self.key_pending() {
+            return None;
+        }
+        Some(self.key_next.map(|t| t.saturating_duration_since(Instant::now())).unwrap_or(Duration::ZERO))
+    }
+
+    fn key_state(&mut self, v: &str) {
+        if let Err(e) = self.store.set_setting(keycopy::STATE, v) {
+            // the state line of --status only; the next try writes it again
+            set(&self.st, |s| s.error = format!("recording the spare key copy state on this PC failed: {e}"));
+        }
+    }
+
+    /// The spare copy of the database key (keycopy.rs): one try when due. Never returns
+    /// a failure to the round: billing and the waiting list do not wait for it.
+    async fn key_copy(&mut self) {
+        if self.key_wait() != Some(Duration::ZERO) {
+            return;
+        }
+        let token = match self.auth.token(&self.api).await {
+            Ok(t) => t,
+            Err(e) => {
+                let why = format!("sign-in: {e}");
+                self.key_state(&format!("retry: {why}"));
+                self.key_next = Some(Instant::now() + self.key_backoff.next());
+                return;
+            }
+        };
+        let key = match secure::database_key(&self.spec.dir, &self.spec.key) {
+            Ok(k) => k,
+            Err(why) => {
+                self.key_state(&format!("refused: {why}"));
+                self.key_final = true;
+                return;
+            }
+        };
+        let reply = match keycopy::send(&self.api, &self.spec.cfg, &token, &self.link.device_id, key).await {
+            Ok(r) => r,
+            Err(why) => {
+                self.key_state(&format!("refused: {why}"));
+                self.key_final = true;
+                return;
+            }
+        };
+        match keycopy::classify(&reply) {
+            keycopy::Deposit::Done { version, .. } => {
+                let now = now_unix();
+                let r = self.store.set_setting(keycopy::DONE_VERSION, &version.to_string()).and_then(|_| self.store.set_setting(keycopy::DONE_UNIX, &now.to_string()));
+                match r {
+                    Ok(()) => {
+                        self.key_state("");
+                        self.key_backoff.reset();
+                    }
+                    Err(e) => {
+                        // the server holds it; recording failed: ask again (it answers duplicate)
+                        self.key_state(&format!("retry: recording it on this PC failed: {e}"));
+                        self.key_next = Some(Instant::now() + self.key_backoff.next());
+                    }
+                }
+            }
+            keycopy::Deposit::NotReady => {
+                self.key_state("not_ready");
+                self.key_next = Some(Instant::now() + self.spec.knobs.key_slow);
+            }
+            keycopy::Deposit::Retry(why) => {
+                self.key_state(&format!("retry: {why}"));
+                self.key_next = Some(Instant::now() + self.key_backoff.next());
+            }
+            keycopy::Deposit::Auth => {
+                self.auth.expire(&token).await;
+                self.key_state("retry: the sign-in was not accepted; renewing");
+                self.key_next = Some(Instant::now() + self.key_backoff.next());
+            }
+            keycopy::Deposit::Final(why) => {
+                self.key_state(&format!("refused: {why}"));
+                self.key_final = true;
             }
         }
     }
@@ -704,13 +816,3 @@ fn classify_plain(reply: &crate::api::Reply) -> Result<Value, Outcome> {
     }
 }
 
-/// STUB — `till_key_deposit(p_device_id, p_wrapped_key, p_wrap_scheme)` (contract: the
-/// server keeps a wrapped copy of the till's database key for recovery).
-///
-/// NOT BUILT, ON PURPOSE. This till never sends its database key, wrapped or not: the
-/// wrapping scheme is not agreed and sending the key is a security decision for the
-/// owner. Nothing calls this; the self-test and the crash test check that the server
-/// never receives a key deposit.
-pub fn key_deposit_stub() -> Result<(), &'static str> {
-    Err("till_key_deposit is not built: the database key is never sent")
-}

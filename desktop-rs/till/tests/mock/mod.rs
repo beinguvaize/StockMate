@@ -7,9 +7,13 @@
 //!   and any other reuse revoking the whole family (proof b5-auth rules).
 //! * PostgREST-style `POST /rest/v1/rpc/<fn>` for till_register, till_status,
 //!   till_process_sale, till_void_sale, till_process_return, till_shift_open,
-//!   till_shift_close, phone_sync_probe, till_key_deposit; `POST /rest/v1/clients`
+//!   till_shift_close, phone_sync_probe; `POST /rest/v1/clients`
 //!   (insert, ignore duplicates) and `GET /rest/v1/<table>` changed-row reads with the
 //!   filters the till uses (tenant_id=eq, updated_at=gt, the keyset `or=`, order, limit).
+//! * The `till-key` edge function (`POST /functions/v1/till-key`, action `deposit`,
+//!   contract s9): checks the key is well formed (standard base64, 16 to 256 bytes),
+//!   keeps only a fingerprint of it per till and version, never echoes it. It can be
+//!   "not ready" (TILL_KEY_WRAP_KEY_MISSING), down, or drop scripted answers.
 //! * Fault injection on every write: no answer before doing it, 503 before, 401 before,
 //!   answer dropped AFTER commit, 502 after commit, answer cut off mid-body after commit,
 //!   answer slower than the client's timeout after commit, and duplicate delivery.
@@ -32,6 +36,9 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// The spare-key edge function's path.
+pub const KEY_FN: &str = "/functions/v1/till-key";
 
 /// Test value: the "publishable key" of the mock.
 pub const ANON: &str = "mock-anon-key-for-tests";
@@ -68,6 +75,65 @@ impl Faults {
     pub fn heavy(slow_ms: u64) -> Faults {
         Faults { drop_before: 6, fail_503: 6, expire_401: 3, drop_after: 10, fail_502_after: 6, cut_after: 4, slow_after: 2, duplicate: 3, slow_ms }
     }
+}
+
+/// Scripted faults for the till-key function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyFault {
+    /// No answer, nothing done.
+    DropBefore,
+    /// Stored, then the answer is lost.
+    DropAfter,
+    /// 502 before doing anything.
+    BadGateway,
+}
+
+/// What the mock keeps instead of a key: a keyed hash (test only; the real function
+/// uses HMAC-SHA256 with a subkey of its wrap key).
+pub fn key_fingerprint(device: &str, key: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    "mock-till-key-fp-v1".hash(&mut h);
+    device.hash(&mut h);
+    key.hash(&mut h);
+    h.finish()
+}
+
+/// Standard base64 with padding (what the function's b64decode accepts) -> bytes.
+fn b64_strict(s: &str) -> Option<Vec<u8>> {
+    let b = s.as_bytes();
+    if b.is_empty() || b.len() % 4 != 0 {
+        return None;
+    }
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => (c - b'A') as u32,
+            b'a'..=b'z' => (c - b'a' + 26) as u32,
+            b'0'..=b'9' => (c - b'0' + 52) as u32,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        })
+    };
+    let pad = b.iter().rev().take_while(|c| **c == b'=').count();
+    if pad > 2 || b[..b.len() - pad].contains(&b'=') {
+        return None;
+    }
+    let mut out = Vec::with_capacity(b.len() / 4 * 3);
+    for chunk in b.chunks(4) {
+        let mut n = 0u32;
+        let mut k = 0;
+        for &c in chunk {
+            n <<= 6;
+            if c != b'=' {
+                n |= val(c)?;
+                k += 1;
+            }
+        }
+        let bytes = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
+        out.extend_from_slice(&bytes[..k - 1]);
+    }
+    Some(out)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,7 +210,24 @@ pub struct State {
     /// "bill: till X server Y" for each TOTAL_DIFFERS (for the report).
     pub total_differs_seen: Vec<String>,
     pub refuse_products: HashSet<String>,
+    /// Key versions stored by the till-key function (all tills).
     pub key_deposits: u64,
+    /// Calls to the till-key function (any answer).
+    pub key_calls: u64,
+    /// Keys received that were not well formed.
+    pub key_bad: u64,
+    /// The RPC behind the function called directly (the till must never do that).
+    pub key_rpc_direct: u64,
+    /// device -> fingerprints of the keys held, version = index + 1. Never the key.
+    pub key_store: HashMap<String, Vec<u64>>,
+    /// The function answers 503 TILL_KEY_WRAP_KEY_MISSING (the secret is not set).
+    pub wrap_key_missing: bool,
+    /// The function does not answer at all.
+    pub key_fn_down: bool,
+    /// Faults for the next till-key calls, in order (then the usual random ones).
+    pub key_script: std::collections::VecDeque<KeyFault>,
+    /// An answer of the function contained the key (must stay 0).
+    pub key_echoed: u64,
     /// Seconds added to the real clock for `server_time` / `now`.
     pub clock_offset: i64,
 }
@@ -546,6 +629,41 @@ impl State {
         (200, json!({"device_id": dev, "kind": "DESKTOP", "prefix": prefix, "label": label, "series": series, "tenant_id": tenant, "key_versions": [], "server_time": self.server_time()}))
     }
 
+    /// `till-key` function, action deposit (contract s9).
+    fn till_key(&mut self, user: &str, b: &Value) -> (u16, Value) {
+        self.key_calls += 1;
+        let fail = |status: u16, code: &str| (status, json!({"ok": false, "code": code}));
+        let dev = b["device_id"].as_str().unwrap_or("").to_string();
+        let uuid_ok = dev.len() == 36 && dev.chars().enumerate().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { c == '-' } else { c.is_ascii_hexdigit() });
+        if b["action"] != "deposit" || !uuid_ok {
+            return fail(400, "TILL_KEY_BAD_REQUEST");
+        }
+        if self.wrap_key_missing {
+            return fail(503, "TILL_KEY_WRAP_KEY_MISSING");
+        }
+        let key = match b["key"].as_str().and_then(b64_strict) {
+            Some(k) if (16..=256).contains(&k.len()) => k,
+            _ => {
+                self.key_bad += 1;
+                return fail(400, "TILL_KEY_BAD_KEY");
+            }
+        };
+        let tenant = self.tenant_of(user);
+        match self.devices.get(&dev) {
+            Some((_, _, t)) if *t == tenant => {}
+            _ => return fail(404, "TILL_KEY_DEVICE_UNKNOWN"),
+        }
+        let fp = key_fingerprint(&dev, &key);
+        let held = self.key_store.entry(dev).or_default();
+        if let Some(i) = held.iter().position(|f| *f == fp) {
+            return (200, json!({"ok": true, "duplicate": true, "version": i + 1}));
+        }
+        held.push(fp);
+        let version = held.len();
+        self.key_deposits += 1;
+        (200, json!({"ok": true, "duplicate": false, "version": version, "kid": "0badc0de"}))
+    }
+
     fn status(&mut self, user: &str, b: &Value) -> (u16, Value) {
         let tenant = self.tenant_of(user);
         let dev = b["p_device_id"].as_str().unwrap_or("");
@@ -809,8 +927,26 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
     };
     let body: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
     let write_fn = req.path.strip_prefix("/rest/v1/rpc/").filter(|f| f.starts_with("till_") && *f != "till_status" && *f != "till_register");
-    let is_write = write_fn.is_some() || (req.method == "POST" && req.path == "/rest/v1/clients");
-    let fault = if is_write {
+    let key_fn = req.path == KEY_FN;
+    let is_write = write_fn.is_some() || (req.method == "POST" && req.path == "/rest/v1/clients") || key_fn;
+    let scripted = if key_fn { st.key_script.pop_front() } else { None };
+    let fault = if key_fn && st.key_fn_down {
+        st.key_calls += 1;
+        Fault::DropBefore
+    } else if let Some(k) = scripted {
+        match k {
+            KeyFault::DropBefore => {
+                st.key_calls += 1;
+                Fault::DropBefore
+            }
+            KeyFault::DropAfter => Fault::DropAfter,
+            KeyFault::BadGateway => {
+                st.key_calls += 1;
+                drop(st);
+                return write_resp(&mut s, 502, &json!({"message": "Bad Gateway"}), false);
+            }
+        }
+    } else if is_write {
         st.writes += 1;
         st.pick_fault()
     } else {
@@ -852,14 +988,16 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
                 "till_register" => st.register(&user, &body),
                 "till_status" => st.status(&user, &body),
                 "phone_sync_probe" => st.probe(&user, &body),
-                "till_key_deposit" => {
-                    st.key_deposits += 1;
-                    (200, json!({"ok": true}))
+                "till_key_deposit" | "till_key_fetch" => {
+                    st.key_rpc_direct += 1;
+                    (403, json!({"code": "42501", "message": "Access denied"}))
                 }
                 _ => (404, json!({"code": "PGRST202", "message": format!("Could not find the function public.{f}")})),
             }
         } else if req.method == "POST" && req.path == "/rest/v1/clients" {
             st.client_insert(&user, &body)
+        } else if req.method == "POST" && req.path == KEY_FN {
+            st.till_key(&user, &body)
         } else if req.method == "GET" {
             let t = req.path.strip_prefix("/rest/v1/").unwrap_or("");
             st.read(&user, t, &req.query)
@@ -878,6 +1016,16 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
     if !matches!(fault, Fault::None | Fault::Duplicate) {
         st.faults_hit += 1;
         st.faults_after_commit += 1;
+    }
+    if key_fn {
+        // never echo the key, in any answer
+        if let Some(k) = body["key"].as_str().filter(|k| !k.is_empty()) {
+            if out.to_string().contains(k) {
+                st.key_echoed += 1;
+                out = json!({"ok": false, "code": "TILL_KEY_SERVER_ERROR"});
+                code = 500;
+            }
+        }
     }
     let slow = st.faults.slow_ms;
     drop(st);

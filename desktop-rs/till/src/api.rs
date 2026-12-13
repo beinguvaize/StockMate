@@ -238,6 +238,13 @@ impl Api {
         self.send(self.with_keys(rb, Some(token))).await
     }
 
+    /// POST {url}/functions/v1/<name> (an edge function) with a JSON body, the user's
+    /// sign-in. The body is moved into the request (no copy kept here).
+    pub async fn function(&self, token: &str, name: &str, body: Vec<u8>) -> Reply {
+        let rb = self.http.post(format!("{}/functions/v1/{name}", self.base)).header("Content-Type", "application/json").body(body);
+        self.send(self.with_keys(rb, Some(token))).await
+    }
+
     /// Runs a call through `call` with the waiting-list rules.
     pub async fn waiting_call(&self, token: &str, call: &crate::wire::Call) -> Reply {
         match call {
