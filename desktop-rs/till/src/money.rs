@@ -66,10 +66,12 @@ pub const VAT: TaxConfig = TaxConfig { label: "VAT", split_in_two: false };
 /// THE rounding rule of the till: `n / d` rounded to the nearest integer, a half
 /// rounded away from zero (so 0.5 paise -> 1 paisa, -0.5 -> -1).
 ///
-/// OWNER HAS NOT YET CHOSEN the half-paisa rule (half away from zero, half to even,
-/// or always down). Every tax split, discount share and tax half in this crate calls
-/// this function and nothing else, so changing the rule is a one-line change here
-/// (plus the unit tests that pin it).
+/// RULE CHOSEN (owner, offline design decision 6, 12 Dec 2026): follow the database.
+/// Postgres `ROUND(numeric, 2)` rounds a half away from zero at the paisa, on exact
+/// decimals, so the till does the same on exact integers: 149.985 -> 149.99,
+/// -0.315 -> -0.32. (The web rounds some x.xx5 values down because of binary floats;
+/// that is a web fault, not a rule to copy.) Every line amount, tax split, discount
+/// share, tax half and refund share in this crate calls this function and nothing else.
 pub fn round_div(n: i128, d: i128) -> i64 {
     assert!(d > 0, "round_div needs a positive divisor");
     let q = n / d;
@@ -290,6 +292,30 @@ mod tests {
         assert_eq!(round_div(-5, 10), -1);
         assert_eq!(round_div(-4, 10), 0);
         assert_eq!(round_div(7, 2), 4);
+    }
+
+    /// The half-paisa cases from the proof's web comparison (RESULTS.md, B3): the true
+    /// value ends in exactly 5 at the third decimal; the database rounds it up in size.
+    #[test]
+    fn half_paisa_follows_the_database() {
+        // values in tenths of a paisa, divided by 10 -> paise
+        assert_eq!(round_div(149_985, 10), 14_999); // 149.985 -> 149.99 (web shows 149.98)
+        assert_eq!(round_div(9_225, 10), 923); // 9.225 -> 9.23
+        assert_eq!(round_div(99_375, 10), 9_938); // 99.375 -> 99.38
+        assert_eq!(round_div(818_962_5, 10), 818_963); // 8,189.625 -> 8,189.63
+        assert_eq!(round_div(115, 10), 12); // round off 0.115 -> 0.12
+        assert_eq!(round_div(15, 10), 2); // 0.015 -> 0.02
+        assert_eq!(round_div(-315, 10), -32); // -0.315 -> -0.32 (away from zero)
+        assert_eq!(round_div(-5, 10), -1);
+        // one tenth either side of a half is ordinary rounding
+        assert_eq!(round_div(149_984, 10), 14_998);
+        assert_eq!(round_div(149_986, 10), 14_999);
+        // 0.5 kg at ₹45.25 = ₹22.625 -> ₹22.63 (qty in thousandths x rate / 1000)
+        assert_eq!(round_div(500 * 4_525, 1000), 2_263);
+        // 0.333 kg at ₹10.15 = 3.37995 -> 3.38
+        assert_eq!(round_div(333 * 1_015, 1000), 338);
+        // big values do not overflow (i128 inside)
+        assert_eq!(round_div(i64::MAX as i128 * 3, 3), i64::MAX);
     }
 
     #[test]

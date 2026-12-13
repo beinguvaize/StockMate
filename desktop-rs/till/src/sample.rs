@@ -1,5 +1,7 @@
-//! Sample data for the in-memory store: a kirana catalogue of 200+ items (some with
-//! Malayalam and Hindi names), three till users and a few customers. All made up.
+//! Sample data, seeded into the till's database on first run (real products and
+//! customers come from the server later): a kirana catalogue of 200+ items (some with
+//! Malayalam and Hindi names, some sold loose by weight), three till users and a few
+//! customers. All made up.
 //! Sample PINs are for the demo only; real PINs come with the sign-in design.
 
 use crate::store::{Cashier, Customer, Product, Role};
@@ -30,6 +32,17 @@ const FIXED: &[(&str, &str, i64, u32, i64, i64)] = &[
     ("आटा 10 kg", "ATTA-HI10", 52_000, 500, 9, 46_000),
     ("हल्दी पाउडर 100 g", "SPC-HL1", 3_800, 500, 3, 2_900),
     ("शक्कर 1 kg", "SUG-HI1", 4_700, 500, 70, 4_000),
+];
+
+/// Loose items, priced per kg and sold by weight (0.5, 1.250 ...):
+/// (name, code, price per kg in paise, tax bp, stock in grams, cost per kg in paise)
+const LOOSE: &[(&str, &str, i64, u32, i64, i64)] = &[
+    ("Onion loose (kg)", "VEG-ONION", 4_000, 0, 25_000, 3_000),
+    ("Potato loose (kg)", "VEG-POTATO", 3_500, 0, 40_000, 2_600),
+    ("Tomato loose (kg)", "VEG-TOMATO", 4_525, 0, 12_500, 3_400),
+    ("Sugar loose (kg)", "SUG-LOOSE", 4_400, 500, 50_000, 3_900),
+    ("Raw rice loose (kg)", "RICE-LOOSE", 5_200, 0, 80_000, 4_500),
+    ("ഉള്ളി loose (kg)", "VEG-ML-ONION", 4_000, 0, 9_000, 3_000),
 ];
 
 /// Families sold in several sizes: (name, code prefix, tax bp, [(size, price paise)])
@@ -92,12 +105,14 @@ const FAMILIES: &[(&str, &str, u32, &[(&str, i64)])] = &[
 pub fn products() -> Vec<Product> {
     let mut v = Vec::new();
     let mut id = 1u32;
-    let mut push = |name: String, code: String, rate: i64, tax_bp: u32, stock: i64, cost: i64| {
+    // stock is given in whole units (or grams for loose items) and kept in thousandths
+    let mut push_any = |name: String, code: String, rate: i64, tax_bp: u32, stock_milli: i64, cost: i64, loose: bool| {
         // 13-digit barcode starting 890 (India's GS1 prefix), made up from the id.
         let barcode = format!("890{:010}", 4_100_000_000u64 + id as u64 * 37);
-        v.push(Product { id, name, code, barcode, rate, tax_bp, stock, cost });
+        v.push(Product { id, name, code, barcode, rate, tax_bp, stock: stock_milli, cost, loose });
         id += 1;
     };
+    let mut push = |name: String, code: String, rate: i64, tax_bp: u32, stock: i64, cost: i64| push_any(name, code, rate, tax_bp, stock * 1000, cost, false);
     for (name, code, rate, bp, stock, cost) in FIXED {
         push(name.to_string(), code.to_string(), *rate, *bp, *stock, *cost);
     }
@@ -114,6 +129,9 @@ pub fn products() -> Vec<Product> {
             let stock = ((fi * 11 + si * 5) % 45) as i64;
             push(format!("{name} premium {size}"), format!("P{prefix}{}", si + 1), rate, *bp, stock, rate * 85 / 100);
         }
+    }
+    for (name, code, rate, bp, grams, cost) in LOOSE {
+        push_any(name.to_string(), code.to_string(), *rate, *bp, *grams, *cost, true);
     }
     v
 }
