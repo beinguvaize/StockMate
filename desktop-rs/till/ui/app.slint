@@ -73,11 +73,10 @@ export component TillWindow inherits Window {
         if S.screen == 2 && S.dialog == 8: VoidDialog { }
         if S.screen == 2 && S.dialog == 9: ReturnDialog { }
 
-        if S.toast: HorizontalLayout {
-            y: parent.height - 62px - 42px;
-            height: 42px;
-            alignment: center;
-            Toast {
+        // NotificationStack: bottom right, 24px from the edges
+        if S.toast: Toast {
+            x: parent.width - self.width - 24px;
+            y: parent.height - self.height - 24px;
                 good: S.toast-kind == 0 || S.toast-kind == 2;
                 text: S.toast-kind == 0
                     ? (S.toast-has-change
@@ -88,7 +87,6 @@ export component TillWindow inherits Window {
                     : Words.msg(S.toast-msg, S.toast-arg);
                 trail: S.toast-kind == 0 ? @tr("Reprint") : "";
                 trail-key: @tr("Ctrl P");
-            }
         }
     }
 }
