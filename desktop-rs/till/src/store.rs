@@ -660,6 +660,11 @@ impl SqlStore {
         &self.conn
     }
 
+    /// For the sync thread's own transactions (pull pages, link).
+    pub fn conn_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
     /// First run: the sample catalogue, customers and default settings, in one step.
     /// (Real products and customers come from the server's "what changed" sync later.)
     pub fn seed_if_empty(&mut self, now_unix: i64) -> Result<bool, StoreError> {

@@ -79,6 +79,15 @@ fn os_entry(db: &Path) -> Result<keyring::Entry, String> {
     keyring::Entry::new(SERVICE, &account_for(db)).map_err(|e| e.to_string())
 }
 
+/// The credential-store entry for the shop sign-in (refresh token) of the till whose
+/// data folder is `dir`. Same naming rule as the database key, so a test folder never
+/// touches the real till's sign-in.
+pub fn session_entry(dir: &Path) -> Result<keyring::Entry, String> {
+    let db = dir.join(DB_FILE);
+    let account = if db.parent() == Some(default_dir().as_path()) { "shop-session".to_string() } else { format!("shop-session {}", db.display()) };
+    keyring::Entry::new(SERVICE, &account).map_err(|e| e.to_string())
+}
+
 /// Reads the key. Ok(None) = there is no key.
 fn load_key(src: &KeySource, db: &Path) -> Result<Option<String>, String> {
     match src {

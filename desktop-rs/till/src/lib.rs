@@ -15,5 +15,13 @@ pub mod fonts;
 pub mod headless;
 pub mod ui;
 pub mod drive;
+pub mod config;
+pub mod wire;
+pub mod api;
+pub mod auth;
+pub mod outbox;
+pub mod link;
+pub mod pull;
+pub mod sync;
 
 slint::include_modules!();
