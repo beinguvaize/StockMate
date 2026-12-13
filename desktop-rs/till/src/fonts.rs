@@ -13,6 +13,11 @@ const FONTS: &[(&[u8], &str)] = &[
     (include_bytes!("../fonts/InterTight-Medium.ttf"), "-"),
     (include_bytes!("../fonts/InterTight-SemiBold.ttf"), "-"),
     (include_bytes!("../fonts/InterTight-Bold.ttf"), "-"),
+    // same-width digits (fonts/freeze_tnum.py): "Inter Tnum", "Inter Tight Tnum"
+    (include_bytes!("../fonts/InterTnum-Regular.ttf"), "-"),
+    (include_bytes!("../fonts/InterTnum-Medium.ttf"), "-"),
+    (include_bytes!("../fonts/InterTightTnum-Medium.ttf"), "-"),
+    (include_bytes!("../fonts/InterTightTnum-SemiBold.ttf"), "-"),
     (include_bytes!("../fonts/NotoSansMalayalam-Regular.ttf"), "Mlym"),
     (include_bytes!("../fonts/NotoSansMalayalam-Bold.ttf"), "Mlym"),
     (include_bytes!("../fonts/NotoSansDevanagari-Regular.ttf"), "Deva"),

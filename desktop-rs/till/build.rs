@@ -3,6 +3,9 @@ fn main() {
     // Translations: every visible string in ui/ is @tr("..."), English source text.
     // To bundle languages later: add .with_bundled_translations("lang") here and put
     // lang/<lang>/LC_MESSAGES/bookledger-till.po files in the package.
-    let cfg = slint_build::CompilerConfiguration::new().with_style("fluent".into());
+    // The logo (assets/logo-clear.png, the web's own file) is embedded in the exe.
+    let cfg = slint_build::CompilerConfiguration::new()
+        .with_style("fluent".into())
+        .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles);
     slint_build::compile_with_config("ui/app.slint", cfg).unwrap();
 }
