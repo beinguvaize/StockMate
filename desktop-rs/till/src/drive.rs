@@ -217,6 +217,86 @@ pub fn selftest() -> i32 {
     c.check("focus back in search after the dialog", d.ui.get_search_has_focus(), "");
     c.check("total after qty change", s.get_total() == "₹1,467.00", s.get_total());
 
+    // ---- Tab: the highlighted line's quantity edited in place
+    let qty_of = |i: usize| s.get_lines().row_data(i).map(|l| l.qty.to_string()).unwrap_or_default();
+    d.add("onion loose");
+    c.check("the line just added is highlighted", s.get_cart_cur() == 5 && s.get_lines().row_count() == 6, format!("cur={}", s.get_cart_cur()));
+    d.key(SK::Tab);
+    c.check(
+        "Tab edits that line's quantity in place, selected, focus off the search box",
+        s.get_qe_active() && s.get_qe_line() == 5 && s.get_qe_text() == "1" && s.get_qe_fresh() && !d.ui.get_search_has_focus() && d.ui.get_sink_has_focus(),
+        format!("active={} line={} text={} fresh={}", s.get_qe_active(), s.get_qe_line(), s.get_qe_text(), s.get_qe_fresh()),
+    );
+    d.typ("0.5");
+    d.key(SK::Return);
+    c.check(
+        "a weighed item takes 0.5; Enter confirms, focus back in search",
+        !s.get_qe_active() && qty_of(5) == "0.5" && d.ui.get_search_has_focus() && s.get_search_text().is_empty(),
+        format!("qty={} active={} search='{}'", qty_of(5), s.get_qe_active(), s.get_search_text()),
+    );
+    d.key(SK::Tab);
+    d.typ("1.250");
+    d.key(SK::Tab);
+    c.check("thousandths taken, Tab confirms too", !s.get_qe_active() && qty_of(5) == "1.25", qty_of(5));
+    d.key(SK::Tab);
+    d.typ("7");
+    d.key(SK::Escape);
+    c.check("Esc puts the old quantity back", !s.get_qe_active() && qty_of(5) == "1.25" && d.ui.get_search_has_focus(), qty_of(5));
+    d.key(SK::UpArrow);
+    d.key(SK::Tab);
+    d.typ("1.5");
+    d.key(SK::Return);
+    c.check(
+        "a packet item refuses a decimal: stays editing with a message",
+        s.get_qe_active() && s.get_qe_line() == 4 && s.get_qe_msg() == 1 && s.get_qe_text() == "1.5" && qty_of(4) == "1",
+        format!("active={} line={} msg={} text={} qty={}", s.get_qe_active(), s.get_qe_line(), s.get_qe_msg(), s.get_qe_text(), qty_of(4)),
+    );
+    for _ in 0..3 {
+        d.key(SK::Backspace);
+    }
+    d.typ("0");
+    d.key(SK::Return);
+    c.check("0 is refused with the Del hint, still editing", s.get_qe_active() && s.get_qe_msg() == 2 && qty_of(4) == "1", format!("msg={} qty={}", s.get_qe_msg(), qty_of(4)));
+    d.key(SK::Backspace);
+    d.typ("2");
+    d.key(SK::UpArrow);
+    c.check(
+        "Up confirms and moves to the line above, still editing",
+        qty_of(4) == "2" && s.get_qe_active() && s.get_qe_line() == 3 && s.get_cart_cur() == 3 && s.get_qe_fresh(),
+        format!("qty={} line={} cur={}", qty_of(4), s.get_qe_line(), s.get_cart_cur()),
+    );
+    d.key(SK::DownArrow);
+    d.typ("1");
+    d.key(SK::DownArrow);
+    c.check("Down confirms and moves to the line below", qty_of(4) == "1" && s.get_qe_active() && s.get_qe_line() == 5, format!("qty={} line={}", qty_of(4), s.get_qe_line()));
+    d.key(SK::Escape);
+    c.check("focus back in search after the edit", !s.get_qe_active() && d.ui.get_search_has_focus(), "");
+    s.invoke_pick("line-qty".into(), 1);
+    c.check("a click on a quantity starts the same edit", s.get_qe_active() && s.get_qe_line() == 1 && s.get_cart_cur() == 1, format!("line={}", s.get_qe_line()));
+    d.key(SK::Escape);
+    d.typ("sun");
+    d.key(SK::Tab);
+    c.check("Tab with the result list showing does not edit", !s.get_qe_active() && s.get_drop_open() && s.get_search_text() == "sun", format!("active={} search='{}'", s.get_qe_active(), s.get_search_text()));
+    d.key(SK::Escape);
+    d.key(SK::F4);
+    d.key(SK::Tab);
+    c.check("Tab in a dialog keeps the dialog's meaning", s.get_dialog() == 1 && !s.get_qe_active() && s.get_q_field() == 1, format!("dialog={} q_field={}", s.get_dialog(), s.get_q_field()));
+    d.key(SK::Escape);
+    let lines_before = s.get_lines().row_count();
+    d.typ(&toor);
+    d.key(SK::Return);
+    c.check(
+        "a scanner's digits + Enter still add the item",
+        !s.get_qe_active() && s.get_lines().row_count() == lines_before && qty_of(2) == "2" && s.get_cart_cur() == 2,
+        format!("lines={} toor qty={}", s.get_lines().row_count(), qty_of(2)),
+    );
+    d.text("-");
+    for _ in 0..3 {
+        d.key(SK::DownArrow);
+    }
+    d.key(SK::Delete);
+    c.check("back to the 5-line bill", s.get_lines().row_count() == 5 && s.get_total() == "₹1,467.00", format!("lines={} total={}", s.get_lines().row_count(), s.get_total()));
+
     // ---- hold, start another bill, recall
     d.key(SK::F8);
     c.check("F8 holds the bill", s.get_lines().row_count() == 0 && s.get_held_count() == 1, format!("lines={} held={}", s.get_lines().row_count(), s.get_held_count()));
@@ -421,6 +501,13 @@ pub fn shots(dir: PathBuf) -> i32 {
     }
     d.key(SK::F4);
     d.shot(&dir, "06-qty-rate-dialog");
+    d.key(SK::Escape);
+    // Tab: the quantity edited in place (selected: typing replaces it)
+    d.key(SK::Tab);
+    d.shot(&dir, "06b-qty-inline-edit");
+    d.typ("2.5");
+    d.key(SK::Return);
+    d.shot(&dir, "06c-qty-inline-edit-refused");
     d.key(SK::Escape);
 
     d.key(SK::F10);

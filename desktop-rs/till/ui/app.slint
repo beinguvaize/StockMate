@@ -25,7 +25,7 @@ export component TillWindow inherits Window {
     // with no dialog open; everywhere else an invisible sink inside the key scope does,
     // so the till's key handler (capture-key-pressed below) sees every key first.
     public function refocus() {
-        if (S.screen == 2 && S.dialog == 0) {
+        if (S.screen == 2 && S.dialog == 0 && !S.qe-active) {
             billing.focus-search();
         } else {
             sink.focus();

@@ -286,6 +286,19 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             .collect(),
     ));
     s.set_cart_cur(t.cart_cur as i32);
+    match &t.qty_edit {
+        Some(e) => {
+            s.set_qe_active(true);
+            s.set_qe_line(e.line as i32);
+            s.set_qe_text(e.text.clone().into());
+            s.set_qe_fresh(e.fresh);
+            s.set_qe_msg(e.msg as i32);
+        }
+        None => {
+            s.set_qe_active(false);
+            s.set_qe_msg(0);
+        }
+    }
     let cust = t.bill.customer_id.and_then(|id| t.store.customer(id));
     s.set_has_customer(cust.is_some());
     if let Some(c) = &cust {

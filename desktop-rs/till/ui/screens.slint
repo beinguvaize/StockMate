@@ -540,8 +540,50 @@ export component BillingScreen inherits Rectangle {
                                         Text { text: l.code; font-size: 12px; color: Tok.mute; vertical-alignment: center; horizontal-stretch: l.below-zero ? 0 : 1; overflow: elide; }
                                         if l.below-zero: VerticalLayout { alignment: center; Pill { kind: 2; text: @tr("stock below zero"); } }
                                         if l.below-zero: Rectangle { horizontal-stretch: 1; }
+                                        if S.qe-active && S.qe-line == i && S.qe-msg != 0: VerticalLayout {
+                                            alignment: center;
+                                            Pill {
+                                                kind: 2;
+                                                text: S.qe-msg == 1 ? @tr("Whole numbers only") : S.qe-msg == 2 ? @tr("0 is not a quantity: Del removes the line") : @tr("Type a quantity (weighed items: up to 3 decimals)");
+                                            }
+                                        }
                                     }
-                                    Text { text: l.qty; width: Col.qty; font-family: Tok.font-tight; font-weight: 600; font-size: 15px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                                    // quantity: Tab (or a click) edits it in place
+                                    Rectangle {
+                                        width: Col.qty;
+                                        property <bool> editing: S.qe-active && S.qe-line == i;
+                                        if !editing: Text { x: 0; width: parent.width; height: parent.height; text: l.qty; font-family: Tok.font-tight; font-weight: 600; font-size: 15px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                                        if !editing: TouchArea { clicked => { S.pick("line-qty", i); } mouse-cursor: text; }
+                                        if editing: Rectangle {
+                                            x: 8px;
+                                            y: (parent.height - 30px) / 2;
+                                            width: parent.width - 8px;
+                                            height: 30px;
+                                            border-radius: Tok.r-input;
+                                            background: Tok.surface;
+                                            border-width: 2px;
+                                            border-color: S.qe-msg != 0 ? Tok.amber-deep : Tok.amber;
+                                            accessible-role: text-input;
+                                            accessible-label: @tr("Quantity");
+                                            accessible-value: S.qe-text;
+                                            HorizontalLayout {
+                                                padding-left: 6px;
+                                                padding-right: 8px;
+                                                alignment: end;
+                                                spacing: 1px;
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    Rectangle {
+                                                        height: 20px;
+                                                        background: S.qe-fresh ? Tok.amber-disabled : transparent;
+                                                        border-radius: 3px;
+                                                        HorizontalLayout { Text { text: S.qe-text; font-family: Tok.font-tight; font-weight: 600; font-size: 15px; color: Tok.ink; vertical-alignment: center; } }
+                                                    }
+                                                }
+                                                if !S.qe-fresh: VerticalLayout { alignment: center; Rectangle { width: 2px; height: 18px; background: Tok.ink; } }
+                                            }
+                                        }
+                                    }
                                     Text { text: l.rate; width: Col.rate; font-family: Tok.font-tight; font-size: 14px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
                                     Text { text: l.tax; width: Col.tax; font-size: 12.5px; color: Tok.mute; horizontal-alignment: right; vertical-alignment: center; }
                                     Text { text: l.amount; width: Col.amount; font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
@@ -559,6 +601,7 @@ export component BillingScreen inherits Rectangle {
                         spacing: 16px;
                         Hint { key: "↑ ↓"; label: @tr("line"); }
                         Hint { key: @tr("Enter"); label: @tr("add"); }
+                        Hint { key: "Tab"; label: @tr("qty"); }
                         Hint { key: "F4"; label: @tr("qty / rate"); }
                         Hint { key: @tr("Del"); label: @tr("remove"); }
                         Hint { key: "F3"; label: @tr("customer"); }

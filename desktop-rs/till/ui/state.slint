@@ -90,6 +90,13 @@ export global S {
     in property <string> bill-no;
     in property <[CartRow]> lines;
     in property <int> cart-cur;
+    // inline quantity edit (Tab): the line, what is typed, selected (typing replaces),
+    // and why it is not taken: 0 none, 1 whole numbers only, 2 zero (Del removes), 3 not a quantity
+    in property <bool> qe-active;
+    in property <int> qe-line;
+    in property <string> qe-text;
+    in property <bool> qe-fresh;
+    in property <int> qe-msg;
     in property <bool> has-customer;
     in property <string> cust-name;
     in property <string> cust-initials;

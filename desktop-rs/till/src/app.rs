@@ -49,6 +49,30 @@ pub enum Screen {
     ShopSignIn = 5,
 }
 
+/// Why an inline quantity is not taken (shown under the cell; the edit stays open).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum QtyEditMsg {
+    #[default]
+    None = 0,
+    /// A packet item: whole numbers only.
+    WholeOnly = 1,
+    /// Zero: press Del to remove the line instead.
+    Zero = 2,
+    /// Not a quantity (empty, or more than 3 decimals on a weighed item).
+    Bad = 3,
+}
+
+/// The inline quantity edit on the billing screen (Tab, or a click on a quantity).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QtyEdit {
+    pub line: usize,
+    /// What is typed (starts as the current quantity).
+    pub text: String,
+    /// The text is selected: the next digit replaces it.
+    pub fresh: bool,
+    pub msg: QtyEditMsg,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialog {
     None = 0,
@@ -228,6 +252,8 @@ pub struct Till {
     pub drop: Vec<Product>,
     pub drop_total: usize,
     pub drop_cur: usize,
+    /// Tab: the highlighted line's quantity edited in place (None = not editing).
+    pub qty_edit: Option<QtyEdit>,
 
     // qty / rate dialog
     pub q_qty: String,
@@ -336,6 +362,7 @@ impl Till {
             drop: vec![],
             drop_total: 0,
             drop_cur: 0,
+            qty_edit: None,
             q_qty: String::new(),
             q_rate: String::new(),
             q_field: 0,
@@ -489,7 +516,7 @@ impl Till {
 
     /// True when the search box should own keyboard focus (typing goes to it).
     pub fn search_focused(&self) -> bool {
-        self.screen == Screen::Billing && self.dialog == Dialog::None
+        self.screen == Screen::Billing && self.dialog == Dialog::None && self.qty_edit.is_none()
     }
 
     // ------------------------------------------------------------------ keys
@@ -650,6 +677,10 @@ impl Till {
             }
             Screen::Blocked => true,
             Screen::Billing => match self.dialog {
+                Dialog::None if self.qty_edit.is_some() => {
+                    self.key_qty_edit(k, m);
+                    true
+                }
                 Dialog::None => self.key_billing(k, m),
                 Dialog::Qty => {
                     self.key_qty(k, m);
@@ -983,6 +1014,18 @@ impl Till {
                 }
                 true
             }
+            // Tab: edit the highlighted line's quantity in place. With the result list
+            // showing, Tab keeps its old meaning (goes to the search box); an empty
+            // cart: nothing happens.
+            Key::Tab if !m.shift => {
+                if self.drop_open() && !self.drop.is_empty() {
+                    return false;
+                }
+                if !self.bill.lines.is_empty() {
+                    self.start_qty_edit(self.cart_cur);
+                }
+                true
+            }
             Key::Char(ref c) if !searching && (c == "+" || c == "-") && !self.bill.lines.is_empty() => {
                 let l = &mut self.bill.lines[self.cart_cur];
                 if c == "+" {
@@ -1098,6 +1141,106 @@ impl Till {
             self.show_toast(Toast::Msg(Msg::BillHeld, String::new()));
         }
         true
+    }
+
+    // ------------------------------------------------------------------ inline qty
+
+    /// Starts the inline quantity edit on line `i`, the quantity selected.
+    pub fn start_qty_edit(&mut self, i: usize) {
+        if self.screen != Screen::Billing || self.dialog != Dialog::None {
+            return;
+        }
+        if let Some(l) = self.bill.lines.get(i) {
+            self.cart_cur = i;
+            self.qty_edit = Some(QtyEdit { line: i, text: format_qty(l.qty), fresh: true, msg: QtyEditMsg::None });
+        }
+    }
+
+    /// Takes the typed quantity onto the line. False (and the reason shown) if it is
+    /// not a quantity this item can have; the edit then stays open.
+    fn commit_qty_edit(&mut self) -> bool {
+        let Some(e) = self.qty_edit.as_mut() else { return true };
+        let Some(l) = self.bill.lines.get_mut(e.line) else {
+            self.qty_edit = None;
+            return true;
+        };
+        match parse_qty(&e.text, l.loose) {
+            Some(q) => {
+                l.qty = q;
+                e.msg = QtyEditMsg::None;
+                true
+            }
+            None => {
+                let zero = !e.text.is_empty() && e.text.chars().all(|c| c == '0' || c == '.') && e.text.chars().any(|c| c == '0');
+                e.msg = if zero {
+                    QtyEditMsg::Zero
+                } else if !l.loose && e.text.contains('.') {
+                    QtyEditMsg::WholeOnly
+                } else {
+                    QtyEditMsg::Bad
+                };
+                e.fresh = false;
+                false
+            }
+        }
+    }
+
+    fn key_qty_edit(&mut self, k: Key, m: Mods) {
+        let n = self.bill.lines.len();
+        let Some(line) = self.qty_edit.as_ref().map(|e| e.line) else { return };
+        if line >= n {
+            self.qty_edit = None;
+            return;
+        }
+        match k {
+            // the old value stays: nothing was changed on the line yet
+            Key::Esc => self.qty_edit = None,
+            Key::Enter | Key::Tab | Key::BackTab => {
+                if self.commit_qty_edit() {
+                    self.qty_edit = None;
+                }
+            }
+            Key::Up | Key::Down => {
+                if self.commit_qty_edit() {
+                    let next = if k == Key::Up { line.saturating_sub(1) } else { (line + 1).min(n - 1) };
+                    self.start_qty_edit(next);
+                }
+            }
+            Key::Delete => {
+                self.qty_edit = None;
+                self.remove_line(line);
+            }
+            Key::Backspace => {
+                let loose = self.bill.lines[line].loose;
+                if let Some(e) = self.qty_edit.as_mut() {
+                    if e.fresh {
+                        e.text.clear();
+                    } else {
+                        e.text.pop();
+                    }
+                    e.fresh = false;
+                    e.msg = if !loose && e.text.contains('.') { QtyEditMsg::WholeOnly } else { QtyEditMsg::None };
+                }
+            }
+            Key::Char(ref c) if !m.ctrl && !m.alt => {
+                let loose = self.bill.lines[line].loose;
+                if let Some(e) = self.qty_edit.as_mut() {
+                    let base = if e.fresh { String::new() } else { e.text.clone() };
+                    let next = format!("{base}{c}");
+                    // A packet item's decimal point is typed and SHOWN refused (never a
+                    // silently dropped key: "2.5" must not become 25); Enter keeps the edit.
+                    if accepts_qty_typing(&next, true) {
+                        e.msg = if !loose && next.contains('.') { QtyEditMsg::WholeOnly } else { QtyEditMsg::None };
+                        e.text = next;
+                        e.fresh = false;
+                    } else if c.chars().all(|x| x.is_ascii_digit() || x == '.') {
+                        e.msg = if !loose && next.contains('.') { QtyEditMsg::WholeOnly } else { QtyEditMsg::Bad };
+                    }
+                }
+            }
+            // everything else (F keys, Alt+digit ...) waits until the edit is done
+            _ => {}
+        }
     }
 
     // ------------------------------------------------------------------ qty / rate
@@ -1664,7 +1807,20 @@ impl Till {
             "drop" => self.pick_drop(i),
             "line" => {
                 if i < self.bill.lines.len() {
+                    if self.qty_edit.is_some() && !self.commit_qty_edit() {
+                        return;
+                    }
+                    self.qty_edit = None;
                     self.cart_cur = i;
+                }
+            }
+            // a click on a line's quantity: the same inline edit as Tab
+            "line-qty" => {
+                if i < self.bill.lines.len() && self.dialog == Dialog::None {
+                    if self.qty_edit.is_some() && !self.commit_qty_edit() {
+                        return;
+                    }
+                    self.start_qty_edit(i);
                 }
             }
             "qty-field" => {
