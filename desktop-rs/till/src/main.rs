@@ -12,6 +12,10 @@
 //!   bookledger-till --receipt-preview DIR  sample receipts as PNG + printer bytes, 80 and 58 mm
 //!   bookledger-till --spool-check NAME FILE  send a sample receipt RAW to Windows printer NAME
 //!
+//! Animations: printer dialog (Ctrl Shift P) -> Animations: Auto (default) / On / Off,
+//! kept on this PC. Auto follows Windows' "Show animations" and turns itself off if the
+//! first dialogs draw slower than 25 frames a second (see motion.rs).
+//!
 //! Server: BOOKLEDGER_SUPABASE_URL and BOOKLEDGER_SUPABASE_ANON_KEY, from the environment
 //! or from `till-config.txt` (NAME=value lines) in the data folder. Neither set: the till
 //! works on its own with the sample shop. There is no built-in server address, and the
@@ -57,6 +61,12 @@ fn install_alt_digit_filter(win: &TillWindow, ui: Rc<till::ui::Ui>) {
     use std::cell::Cell;
     let mods = Cell::new((false, false, false));
     win.window().on_winit_window_event(move |_, ev| match ev {
+        // Windows' "Show animations" may have changed while the till was in the back
+        W::Focused(true) => {
+            ui.fx.reread_os();
+            ui.after();
+            EventResult::Propagate
+        }
         W::ModifiersChanged(m) => {
             let st = m.state();
             mods.set((st.alt_key(), st.control_key(), st.super_key()));

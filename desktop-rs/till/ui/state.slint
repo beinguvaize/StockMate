@@ -247,6 +247,26 @@ export global S {
     in property <int> toast-msg;
     in property <string> toast-arg;
 
+    // ---- motion (tokens.slint Motion). Rust sets these only while motion is on, so with
+    // motion off every one keeps its resting value and nothing moves.
+    in property <bool> snap;               // a key finished any running enter / exit now
+    in property <bool> arrive: true;       // false for an instant before a screen arrives
+    in property <bool> banner-in: true;    // false for an instant before a banner arrives
+    in property <int> flash-line: -1;      // the cart line a scan just landed on
+    in property <bool> flash-on;
+    in property <bool> change-glow;        // change to give just became known (Pay)
+    in property <string> key-echo;         // "Enter", "Esc", "Del", "F10", "Ctrl+P" ...
+    in property <length> shake-x;          // PIN row offset after a wrong PIN
+    in property <bool> sync-done;          // all bills just sent
+    in property <bool> device-pulse;       // printer / drawer problem just started
+    in property <bool> held-pulse;         // a bill was just held
+    in property <bool> motion-probe;       // measure frames (auto mode, first dialogs)
+    callback frame();
+    // Animations row (printer dialog, field 9): 0 auto, 1 on, 2 off; auto turned it off
+    // on this PC at this many ms a frame (0 = not)
+    in property <int> pf-motion;
+    in property <int> motion-slow-ms;
+
     // ---- to Rust
     // A key press: text as Slint delivers it, plus alt / control / shift. Returns true
     // when the till used it (then the focused search box does not type it).
@@ -259,6 +279,17 @@ export global S {
 }
 
 export global Words {
+    // A key as its cap shows it: Rust names keys ("Enter", "Ctrl+P"), caps are
+    // translated. F-keys are not translated.
+    public pure function cap(id: string) -> string {
+        if (id == "Enter") { return @tr("Enter"); }
+        if (id == "Esc") { return @tr("Esc"); }
+        if (id == "Del") { return @tr("Del"); }
+        if (id == "Ctrl+P") { return @tr("Ctrl P"); }
+        if (id == "Ctrl+W") { return @tr("Ctrl W"); }
+        if (id == "Ctrl+A") { return @tr("Ctrl A"); }
+        return id;
+    }
     public pure function method(i: int) -> string {
         if (i == 1) { return @tr("UPI"); }
         if (i == 2) { return @tr("Card"); }

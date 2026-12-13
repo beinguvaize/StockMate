@@ -1,4 +1,4 @@
-import { Tok } from "tokens.slint";
+import { Tok, Motion, Ease } from "tokens.slint";
 import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, ValueBox, DialogShell, DialogFooter, Avatar, Hint, SumRow, UiText, TightText, NumText, UiNumText } from "components.slint";
 import { S, Words } from "state.slint";
 import { AboutSlint } from "std-widgets.slint";
@@ -6,6 +6,10 @@ import { AboutSlint } from "std-widgets.slint";
 component ErrorText inherits UiText {
     text: Words.msg(S.msg, S.msg-arg);
     visible: S.msg != 0;
+    // fades in (height instant: no layout motion); gone at once
+    property <float> a: S.msg != 0 ? 1 : 0;
+    animate a { duration: S.msg != 0 ? Motion.text : 0ms; easing: Ease.out; enabled: Motion.on; }
+    opacity: self.a;
     height: S.msg != 0 ? self.preferred-height : 0;
     color: Tok.red-text;
     font-size: 13px;
@@ -222,6 +226,12 @@ export component PayDialog inherits DialogShell {
                 height: 64px;
                 border-radius: Tok.r-card;
                 background: S.p-cash ? Tok.green : Tok.tile;
+                // change to give just became known: a soft green glow that fades away (spec
+                // 5.5); the figure is final on frame one
+                property <float> glow: S.change-glow ? 1 : 0;
+                animate glow { duration: S.change-glow ? 0ms : Motion.fade; easing: Ease.out; enabled: Motion.on; }
+                drop-shadow-blur: 16px;
+                drop-shadow-color: Tok.green.with-alpha(0.33 * self.glow);
                 HorizontalLayout {
                     padding-left: 20px;
                     padding-right: 20px;
@@ -532,6 +542,8 @@ export component VoidDialog inherits DialogShell {
                 border-color: S.v-field == 0 ? Tok.ink : Tok.line;
                 TouchArea { clicked => { S.pick("void-field", 0); } }
                 HorizontalLayout {
+                    x: S.shake-x;
+                    animate x { duration: 75ms; easing: Ease.out; enabled: Motion.on; }
                     alignment: center;
                     spacing: 12px;
                     for d in 4: VerticalLayout {
@@ -776,6 +788,24 @@ export component PrinterDialog inherits DialogShell {
         label: @tr("Drawer cable");
         Seg { field: 8; focused: S.pf-field == 8; selected: S.pf-pin; options: [@tr("Pin 2 (most drawers)"), @tr("Pin 5")]; }
     }
+    // not the printer's: how the till moves (spec 8). One row, saved with the rest.
+    Rectangle { height: 1px; background: Tok.sep; }
+    PfRow {
+        label: @tr("Animations");
+        VerticalLayout {
+            spacing: 4px;
+            Seg { field: 9; focused: S.pf-field == 9; selected: S.pf-motion; options: [@tr("Auto"), @tr("On"), @tr("Off")]; }
+            UiText {
+                text: S.pf-motion == 0 && S.motion-slow-ms > 0 ? @tr("Turned off: this PC draws slowly ({} ms a frame). On turns them on anyway.", S.motion-slow-ms)
+                    : S.pf-motion == 0 ? @tr("On, unless Windows has animations off or this PC draws too slowly.")
+                    : S.pf-motion == 1 ? @tr("On, unless Windows has animations off.")
+                    : @tr("Everything appears at once.");
+                font-size: 11.5px;
+                color: Tok.mute;
+                wrap: word-wrap;
+            }
+        }
+    }
     ErrorText { }
     HorizontalLayout {
         spacing: 16px;
@@ -811,6 +841,8 @@ export component NoSaleDialog inherits DialogShell {
                 border-color: S.ns-field == 0 ? Tok.ink : Tok.line;
                 TouchArea { clicked => { S.pick("ns-field", 0); } }
                 HorizontalLayout {
+                    x: S.shake-x;
+                    animate x { duration: 75ms; easing: Ease.out; enabled: Motion.on; }
                     alignment: center;
                     spacing: 12px;
                     for d in 4: VerticalLayout {

@@ -312,6 +312,9 @@ pub trait TillStore {
     fn return_receipt(&self, return_id: &str) -> Option<Receipt>;
     fn print_settings(&self) -> crate::printer::Settings;
     fn save_print_settings(&mut self, s: &crate::printer::Settings) -> Result<(), StoreError>;
+    /// A setting of this PC only (never sent, never pulled), e.g. `ui_motion`.
+    fn local_setting(&self, key: &str) -> Option<String>;
+    fn save_local_setting(&mut self, key: &str, value: &str) -> Result<(), StoreError>;
     /// "No sale": the drawer opened with no bill, with a supervisor's PIN and a reason.
     /// Kept on this PC only (the server contract has no place for it).
     fn record_no_sale(&mut self, at: Stamp, cashier_id: u32, supervisor_id: u32, reason: &str) -> Result<(), StoreError>;
@@ -1448,6 +1451,12 @@ impl TillStore for SqlStore {
     }
     fn print_settings(&self) -> crate::printer::Settings {
         crate::printer::Settings::from_rows(|k| self.setting(k))
+    }
+    fn local_setting(&self, key: &str) -> Option<String> {
+        self.setting(key)
+    }
+    fn save_local_setting(&mut self, key: &str, value: &str) -> Result<(), StoreError> {
+        self.set_setting(key, value)
     }
     fn save_print_settings(&mut self, s: &crate::printer::Settings) -> Result<(), StoreError> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_err)?;

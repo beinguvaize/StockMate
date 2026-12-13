@@ -83,3 +83,36 @@ export global Tok {
     out property <length> btn-big-h: 52px;    // Take payment / Save bill
     out property <length> field-h: 36px;      // Input
 }
+
+// Motion (rust-desktop-plan/till-motion-spec.md). One switch: Rust sets `on` from the
+// local setting (Auto / On / Off), the OS "show animations" choice and the weak-PC
+// probe; tests run with it off. Every `animate` in the till has `enabled: Motion.on`,
+// so with it off every property jumps straight to its final value.
+// Curves are the web's (index.css:616-617): `out` for things arriving, `move` for things
+// moving on screen. No ease-in, no overshoot.
+// (`property <easing>` works in a global in 1.19.1, but cannot be exposed to Rust, so the
+// curves sit in their own global that Rust never sees.)
+export global Ease {
+    out property <easing> out: cubic-bezier(0.23, 1, 0.32, 1);
+    out property <easing> move: cubic-bezier(0.77, 0, 0.175, 1);
+}
+
+export global Motion {
+    in property <bool> on: true;
+    out property <duration> press: 160ms;     // web --dur-press
+    out property <duration> echo: 100ms;      // key-cap echo
+    out property <duration> hover: 160ms;     // web --dur-hover
+    out property <duration> quick: 120ms;     // per-bill dialogs (Qty, Pay), dim out
+    out property <duration> dim-in: 180ms;    // occasional dialogs' dim
+    out property <duration> dialog: 220ms;    // web --dur-dialog
+    out property <duration> exit: 140ms;      // ~60% of an enter
+    out property <duration> toast-in: 260ms;
+    out property <duration> toast-out: 160ms;
+    out property <duration> text: 160ms;      // error lines, busy words
+    out property <duration> banner: 200ms;
+    out property <duration> arrive: 240ms;    // sign-in / open shift / first billing
+    // The brief caps every animation under 300 ms, so the spec's 500-600 ms washes are
+    // 280 ms here; they still start only after the result is final.
+    out property <duration> fade: 280ms;      // decorative wash fading away (never blocks)
+    out property <duration> progress: 280ms;  // sending bar, linear
+}

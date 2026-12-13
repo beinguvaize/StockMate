@@ -33,6 +33,10 @@ pub fn sample_clock() -> Rc<FixedClock> {
 }
 
 pub fn start(store: Box<dyn TillStore>, clock: Rc<FixedClock>) -> Driver {
+    // tests see settled frames only, unless a motion check turned motion on
+    if crate::motion::test_mode() == crate::motion::TestMode::Real {
+        crate::motion::set_test_mode(crate::motion::TestMode::Off);
+    }
     crate::fonts::install();
     let platform = headless::install();
     let ui = TillWindow::new().expect("window");

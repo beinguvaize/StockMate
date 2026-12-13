@@ -164,6 +164,27 @@ pub enum Msg {
     NoSaleReason = 56,
 }
 
+/// Local setting keys for the Animations choice and auto mode's verdict.
+pub const MOTION_KEY: &str = "ui_motion";
+pub const MOTION_SLOW_KEY: &str = "ui_motion_slow_ms";
+
+fn motion_from_str(v: &str) -> Option<u8> {
+    match v {
+        "auto" => Some(0),
+        "on" => Some(1),
+        "off" => Some(2),
+        _ => None,
+    }
+}
+
+fn motion_to_str(p: u8) -> &'static str {
+    match p {
+        1 => "on",
+        2 => "off",
+        _ => "auto",
+    }
+}
+
 /// Printer settings dialog fields.
 pub mod pf {
     pub const KIND: usize = 0;
@@ -175,6 +196,8 @@ pub mod pf {
     pub const MODE: usize = 6;
     pub const DRAWER: usize = 7;
     pub const PIN: usize = 8;
+    /// Not the printer's: the till's Animations choice (0 auto, 1 on, 2 off).
+    pub const MOTION: usize = 9;
 }
 
 /// The printer settings dialog as typed (saved only on Enter).
@@ -198,6 +221,8 @@ pub struct PrintForm {
     /// 0 = pin 2, 1 = pin 5
     pub pin: usize,
     pub field: usize,
+    /// Animations: 0 auto, 1 on, 2 off (saved with the printer settings, on this PC only).
+    pub motion: usize,
 }
 
 impl PrintForm {
@@ -253,6 +278,7 @@ impl PrintForm {
                 v.push(pf::PIN);
             }
         }
+        v.push(pf::MOTION);
         v
     }
 
@@ -294,6 +320,7 @@ impl PrintForm {
             pf::MODE => self.mode = 1 - self.mode,
             pf::DRAWER => self.drawer = !self.drawer,
             pf::PIN => self.pin = 1 - self.pin,
+            pf::MOTION => self.motion = cyc(self.motion, 3),
             _ => {}
         }
     }
@@ -384,6 +411,14 @@ pub struct Till {
     pub toast: Option<Toast>,
     /// Bumped whenever a new toast is shown, so the UI can restart its 4 s timer.
     pub toast_seq: u64,
+    /// Bumped when a scan lands on a cart line (added, or the same item again, or +):
+    /// the UI washes that line once (decoration only; the line is final already).
+    pub flash_seq: u64,
+    pub flash_line: usize,
+    /// Animations on this PC: 0 auto, 1 on, 2 off (local setting `ui_motion`).
+    pub motion_pref: u8,
+    /// Auto mode turned motion off on this PC: the measured ms per frame (0 = not).
+    pub motion_slow_ms: u32,
 
     // sign in
     pub cashiers: Vec<Cashier>,
@@ -497,6 +532,8 @@ const DROP_ROWS: usize = 8;
 
 impl Till {
     pub fn new(store: Box<dyn TillStore>, clock: Rc<dyn Clock>, cur: Currency, tax: TaxConfig) -> Till {
+        let motion_pref = store.local_setting(MOTION_KEY).and_then(|v| motion_from_str(&v)).unwrap_or(0);
+        let motion_slow_ms = store.local_setting(MOTION_SLOW_KEY).and_then(|v| v.parse().ok()).unwrap_or(0);
         let cashiers = store.cashiers();
         let notes = cur.notes.len();
         let spool = Spool::new(store.print_settings(), cur.clone(), tax.label);
@@ -510,6 +547,10 @@ impl Till {
             msg: (Msg::None, String::new()),
             toast: None,
             toast_seq: 0,
+            flash_seq: 0,
+            flash_line: 0,
+            motion_pref,
+            motion_slow_ms,
             cashiers,
             cashier_sel: 0,
             pin_step: false,
@@ -1211,6 +1252,8 @@ impl Till {
                 let l = &mut self.bill.lines[self.cart_cur];
                 if c == "+" {
                     l.qty += MILLI;
+                    self.flash_seq += 1;
+                    self.flash_line = self.cart_cur;
                 } else if l.qty > MILLI {
                     l.qty -= MILLI;
                 }
@@ -1282,6 +1325,28 @@ impl Till {
             cost: p.cost,
         });
         self.cart_cur = i;
+        self.flash_seq += 1;
+        self.flash_line = i;
+    }
+
+    /// Saves the Animations choice (0 auto, 1 on, 2 off). Choosing again re-measures:
+    /// a PC that auto turned off is tried again.
+    pub fn save_motion_pref(&mut self, pref: u8) -> Result<(), StoreError> {
+        let pref = pref.min(2);
+        self.store.save_local_setting(MOTION_KEY, motion_to_str(pref))?;
+        if pref != self.motion_pref {
+            self.store.save_local_setting(MOTION_SLOW_KEY, "0")?;
+            self.motion_slow_ms = 0;
+        }
+        self.motion_pref = pref;
+        Ok(())
+    }
+
+    /// Auto mode measured slow drawing: motion stays off on this PC (kept across restarts).
+    pub fn note_motion_slow(&mut self, ms: u32) {
+        self.motion_slow_ms = ms.max(1);
+        // best effort: if it cannot be kept it is simply measured again next start
+        let _ = self.store.save_local_setting(MOTION_SLOW_KEY, &self.motion_slow_ms.to_string());
     }
 
     /// Mouse: click a dropdown row.
@@ -2074,6 +2139,7 @@ impl Till {
                     pf::MODE => self.pform.mode = opt.min(1),
                     pf::DRAWER => self.pform.drawer = opt == 1,
                     pf::PIN => self.pform.pin = opt.min(1),
+                    pf::MOTION => self.pform.motion = opt.min(2),
                     _ => {}
                 }
                 self.clear_msg();
@@ -2504,6 +2570,7 @@ impl Till {
             Err(f) => (vec![], f.detail),
         };
         self.pform = PrintForm::from_settings(&self.spool.settings(), list, err);
+        self.pform.motion = self.motion_pref as usize;
         self.dialog = Dialog::Printer;
         self.clear_msg();
     }
@@ -2560,7 +2627,7 @@ impl Till {
                 }
             },
             Key::Enter => match self.pform.settings() {
-                Ok(s) => match self.store.save_print_settings(&s) {
+                Ok(s) => match self.store.save_print_settings(&s).and_then(|()| self.save_motion_pref(self.pform.motion as u8)) {
                     Ok(()) => {
                         self.spool.set_settings(s);
                         self.dialog = Dialog::None;

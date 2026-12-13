@@ -1,4 +1,4 @@
-import { Tok } from "tokens.slint";
+import { Tok, Motion, Ease } from "tokens.slint";
 import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, ValueBox, Avatar, Hint, SumRow, UiText, TightText, NumText, UiNumText } from "components.slint";
 import { S, Words } from "state.slint";
 import { Wordmark } from "topbar.slint";
@@ -32,6 +32,10 @@ component ErrorLine inherits UiText {
     in property <int> code;
     text: Words.msg(code, S.msg-arg);
     visible: code != 0;
+    // fades in (its height is instant: no layout motion); gone at once
+    property <float> a: code != 0 ? 1 : 0;
+    animate a { duration: code != 0 ? Motion.text : 0ms; easing: Ease.out; enabled: Motion.on; }
+    opacity: self.a;
     height: code != 0 ? self.preferred-height : 0;
     color: Tok.red-text;
     font-size: 13px;
@@ -95,7 +99,12 @@ export component SignInScreen inherits Rectangle {
                     Rectangle { height: 14px; }
                     Eyebrow { text: @tr("PIN").to-uppercase(); }
                     Rectangle { height: 8px; }
-                    HorizontalLayout {
+                    // a wrong PIN shakes the row once (Rust steps S.shake-x; spec 5.3)
+                    Rectangle {
+                      height: 56px;
+                      HorizontalLayout {
+                        x: S.shake-x;
+                        animate x { duration: 75ms; easing: Ease.out; enabled: Motion.on; }
                         spacing: 10px;
                         alignment: start;
                         for k in 4: Rectangle {
@@ -106,6 +115,7 @@ export component SignInScreen inherits Rectangle {
                             border-color: S.pin-step && k == S.pin-len ? Tok.ink : Tok.line;
                             if k < S.pin-len: Rectangle { width: 12px; height: 12px; border-radius: 6px; background: Tok.ink; }
                         }
+                      }
                     }
                     Rectangle { height: S.msg != 0 ? 10px : 0; }
                     ErrorLine { code: S.msg; }
@@ -340,14 +350,21 @@ component Banner inherits Rectangle {
     // 1 offline, 2 sending, 3 checking, 4 refused, 5 no contact 24 h+,
     // 6 offline limit reached, 7 clock behind, 8 clock behind 6 h+, 9 signed out
     in property <int> kind;
+    // arrival (spec 5.6): 0 -> 1 as the banner arrives; the text slides in 6 px. Its height
+    // is instant: animating it would slide the whole cart under the cashier.
+    in property <float> reveal: 1;
     property <bool> stop: kind == 6 || kind == 8;
     height: 38px;
+    opacity: root.reveal;
     border-radius: Tok.r-card;
     background: kind == 1 || kind == 5 || kind == 7 ? Tok.amber-soft : kind == 2 ? Tok.info-soft : kind == 3 ? Tok.tile : Tok.red-soft;
+    animate background { duration: Motion.banner; easing: Ease.out; enabled: Motion.on; }
     border-width: kind == 3 ? 1px : 0;
     border-color: Tok.line;
     property <color> fg: kind == 1 || kind == 5 || kind == 7 ? Tok.amber-deep : kind == 2 ? Tok.info-text : kind == 3 ? Tok.ink2 : Tok.red-text;
+    animate fg { duration: Motion.banner; easing: Ease.out; enabled: Motion.on; }
     HorizontalLayout {
+        x: (1 - root.reveal) * -6px;
         padding-left: 14px;
         padding-right: 14px;
         spacing: 10px;
@@ -382,7 +399,13 @@ component Banner inherits Rectangle {
                 background: #fff;
                 HorizontalLayout {
                     alignment: start;
-                    Rectangle { width: S.sync-waiting > 0 ? parent.width * min(1, S.sync-sent / S.sync-waiting) : 0; background: Tok.info; border-radius: 3px; }
+                    Rectangle {
+                        width: S.sync-waiting > 0 ? parent.width * min(1, S.sync-sent / S.sync-waiting) : 0;
+                        // glides to each new figure (alone in its layout: nothing else moves)
+                        animate width { duration: Motion.progress; easing: linear; enabled: Motion.on; }
+                        background: Tok.info;
+                        border-radius: 3px;
+                    }
                 }
             }
         }
@@ -412,6 +435,10 @@ global Col {
 
 export component BillingScreen inherits Rectangle {
     out property <bool> search-focused: search.has-focus;
+    // the banner arriving: Rust drops S.banner-in for an instant as a banner appears
+    property <float> banner-a: S.banner-in ? 1 : 0;
+    animate banner-a { duration: S.banner-in ? Motion.banner : 0ms; easing: Ease.out; enabled: Motion.on; }
+    out property <float> banner-opacity: root.banner-a;
     public function focus-search() { search.focus(); }
 
     HorizontalLayout {
@@ -484,7 +511,7 @@ export component BillingScreen inherits Rectangle {
                         }
                     }
                 }
-                if S.banner != 0: Banner { kind: S.banner; }
+                if S.banner != 0: Banner { kind: S.banner; reveal: root.banner-a; }
                 // table header, rows right under its rule (ItemPane: no gap)
                 VerticalLayout {
                     spacing: 0;
@@ -526,6 +553,7 @@ export component BillingScreen inherits Rectangle {
                             alignment: start;
                             for l[i] in S.lines: RowBg {
                                 cur: i == S.cart-cur;
+                                flash: S.flash-on && i == S.flash-line;
                                 clicked => { S.pick("line", i); }
                                 HorizontalLayout {
                                     padding-left: 10px;
@@ -882,7 +910,14 @@ export component BillingScreen inherits Rectangle {
                     spacing: 10px;
                     HorizontalLayout {
                         TightText { text: @tr("Total"); font-weight: 600; font-size: 15px; color: Tok.ink; vertical-alignment: bottom; horizontal-stretch: 1; }
-                        NumText { text: S.total; font-weight: 600; font-size: Tok.fs-total; color: Tok.ink; }
+                        // a scan changed the total: an amber tint behind the figure fades away
+                        // (spec 5.2). The figure itself never moves or fades.
+                        Rectangle {
+                            property <float> t: S.flash-on ? 1 : 0;
+                            animate t { duration: S.flash-on ? 0ms : Motion.fade; easing: Ease.out; enabled: Motion.on; }
+                            if self.t > 0: Rectangle { x: -6px; width: parent.width + 12px; border-radius: 6px; background: Tok.amber-soft; opacity: parent.t; }
+                            HorizontalLayout { NumText { text: S.total; font-weight: 600; font-size: Tok.fs-total; color: Tok.ink; } }
+                        }
                     }
                     // BillPane: lg button, 52px, 14px corners, 15px, px-5
                     Btn {

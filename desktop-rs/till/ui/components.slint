@@ -4,7 +4,8 @@
 // margins on both sides.
 // Every value here is the web app's (StockMate src/index.css + src/components/ui/*);
 // the file named beside a value is where the web sets it.
-import { Tok } from "tokens.slint";
+import { Tok, Motion, Ease } from "tokens.slint";
+import { S, Words } from "state.slint";
 
 // ---------------------------------------------------------------- text
 // Slint has no inherited letter-spacing, so every Text is one of these four.
@@ -147,8 +148,12 @@ export component Btn inherits Rectangle {
     height: size == 1 ? 32px : size == 2 ? 28px : size == 3 ? 48px : Tok.btn-h;
     opacity: disabled ? 0.5 : 1;
     property <bool> hover: ta.has-hover && !disabled;
-    property <float> s: ta.pressed && !disabled ? 0.96 : 1;
-    animate s { duration: 160ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
+    // key-cap echo (spec 5.1): the key this button owns was pressed on the keyboard; the
+    // action has already happened, this only shows which button it was (Rust clears it
+    // after 100 ms; never set while motion is off)
+    property <bool> echo: S.key-echo != "" && root.key != "" && !root.disabled && Words.cap(S.key-echo) == root.key;
+    property <float> s: (ta.pressed && !disabled) || echo ? 0.96 : 1;
+    animate s { duration: ta.pressed ? Motion.press : Motion.echo; easing: Ease.out; enabled: Motion.on; }
     property <color> fill: kind == 0 ? (hover ? Tok.amber-hover : Tok.amber)
         : kind == 1 ? (hover ? Tok.well-hover : Tok.well)
         : kind == 2 ? (hover ? Tok.ink-hover : Tok.ink)
@@ -164,7 +169,7 @@ export component Btn inherits Rectangle {
         y: (root.height - self.height) / 2;
         border-radius: root.radius < 0 ? self.height / 2 : root.radius * root.s;
         background: root.fill;
-        animate background { duration: 160ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
+        animate background { duration: Motion.hover; easing: Ease.out; enabled: Motion.on; }
         border-width: root.kind == 3 ? 1px : 0;
         border-color: Tok.line;
     }
@@ -209,13 +214,13 @@ export component CloseButton inherits Rectangle {
     width: 32px;
     height: 32px;
     property <float> s: ta.pressed ? 0.96 : 1;
-    animate s { duration: 160ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
+    animate s { duration: Motion.press; easing: Ease.out; enabled: Motion.on; }
     Rectangle {
         width: root.width * root.s;
         height: self.width;
         border-radius: self.width / 2;
         background: ta.has-hover ? Tok.well-hover : Tok.well;
-        animate background { duration: 160ms; easing: cubic-bezier(0.23, 1, 0.32, 1); }
+        animate background { duration: Motion.hover; easing: Ease.out; enabled: Motion.on; }
     }
     Icon { commands: Icons.x; size: 14px; stroke: Tok.ink2; }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
@@ -238,13 +243,19 @@ export component Th inherits TightText {
 
 // Table row (ItemPane): 44px, bottom rule `sep`, hover `tile`; the cursor row is
 // amber-soft with a 3px amber edge at the start side.
+// flash: the line a scan just landed on (spec 5.2). The row is final on frame one; an
+// amber wash behind its text then fades away. The cursor colour itself never animates.
 export component RowBg inherits Rectangle {
     in property <bool> cur;
+    in property <bool> flash;
     in property <bool> last-sep: true;
     in property <length> row-height: Tok.row-h;
     callback clicked();
     height: row-height;
     background: cur ? Tok.amber-soft : ta.has-hover ? Tok.tile : transparent;
+    property <float> wash: root.flash ? 1 : 0;
+    animate wash { duration: root.flash ? 0ms : Motion.fade; easing: Ease.out; enabled: Motion.on; }
+    if root.wash > 0: Rectangle { background: #E8890C24; opacity: root.wash; }
     ta := TouchArea { clicked => { root.clicked(); } }
     if root.cur: HorizontalLayout {
         Rectangle { width: 3px; background: Tok.amber; }
@@ -322,7 +333,7 @@ export component DialogShell inherits Rectangle {
     in property <length> card-width: 500px;
     in property <length> title-size: Tok.fs-dialog;
     callback close();
-    background: Tok.dim;
+    // the dim is the window's own persistent scrim (app.slint), so it can fade out
     TouchArea { }
     card := Rectangle {
         x: (parent.width - self.width) / 2;
@@ -399,6 +410,22 @@ export component Toast inherits Rectangle {
     in property <string> trail;       // e.g. "Reprint"
     in property <string> trail-key;
     in property <bool> good: true;
+    // bill saved: a check fades into the icon tile (spec 5.4); shown = the toast is up
+    in property <bool> tick;
+    in property <bool> shown;
+    // how far the toast has arrived (0 gone .. 1 there). The opacity reads the tick's level
+    // too, only so that it is always evaluated (a zero-opacity toast draws nothing, so a
+    // binding inside it would otherwise wake from a stale value); 1 + tick >= level.
+    in property <float> level: 1;
+    opacity: min(root.level, 1 + root.tick-a);
+    property <float> tick-a: root.shown && root.tick ? 1 : 0;
+    // in: after 60 ms; out: only once the toast itself has faded
+    animate tick-a {
+        delay: root.shown ? 60ms : Motion.toast-out;
+        duration: root.shown ? Motion.text : 0ms;
+        easing: Ease.out;
+        enabled: Motion.on;
+    }
     width: 340px;
     height: col.preferred-height;
     border-radius: 6px;
@@ -419,7 +446,8 @@ export component Toast inherits Rectangle {
                 height: 36px;
                 border-radius: 8px;
                 background: root.good ? #F0FDF4 : #FEF2F2;
-                Icon { commands: root.good ? Icons.cart : Icons.alert-circle; stroke: root.good ? #16A34A : #DC2626; size: 18px; }
+                if !root.tick: Icon { commands: root.good ? Icons.cart : Icons.alert-circle; stroke: root.good ? #16A34A : #DC2626; size: 18px; }
+                if root.tick: Icon { commands: Icons.check; stroke: #16A34A; size: 18px; opacity: root.tick-a; }
             }
         }
         VerticalLayout {

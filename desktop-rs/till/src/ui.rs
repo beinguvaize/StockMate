@@ -219,6 +219,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
         s.set_drawer_fault(ps.drawer.as_ref().map(|f| f.kind.code()).unwrap_or(2));
         s.set_drawer_detail(ps.drawer.as_ref().map(|f| f.detail.clone()).unwrap_or_default().into());
     }
+    s.set_motion_slow_ms(t.motion_slow_ms as i32);
     s.set_tax_label(t.tax.label.into());
     s.set_tax_split(t.tax.split_in_two);
     s.set_currency_symbol(t.cur.symbol.trim_end().into());
@@ -591,6 +592,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
         s.set_pf_drawer(p.drawer);
         s.set_pf_pin(p.pin as i32);
         s.set_pf_field(p.field as i32);
+        s.set_pf_motion(p.motion as i32);
     }
     if t.dialog == Dialog::NoSale {
         s.set_ns_pin_len(t.ns_pin.len() as i32);
@@ -626,6 +628,18 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
     ui.invoke_refocus();
 }
 
+/// The name a key's cap goes by (`Words.cap` in state.slint), for the key-cap echo.
+fn echo_id(k: &Key, m: Mods) -> String {
+    match k {
+        Key::Enter => "Enter".into(),
+        Key::Esc => "Esc".into(),
+        Key::Delete => "Del".into(),
+        Key::F(n) if !m.shift && !m.ctrl && !m.alt => format!("F{n}"),
+        Key::Char(c) if m.ctrl && !m.alt && !m.shift && c.len() == 1 => format!("Ctrl+{}", c.to_ascii_uppercase()),
+        _ => String::new(),
+    }
+}
+
 /// Shared handle the callbacks use.
 pub struct Ui {
     pub till: Rc<RefCell<Till>>,
@@ -638,6 +652,8 @@ pub struct Ui {
     sync_seq: Cell<u64>,
     /// Reads the print queue's state (it works on its own thread).
     print_timer: slint::Timer,
+    /// The motion switch and the motions Rust steps (motion.rs).
+    pub fx: Rc<crate::motion::Fx>,
 }
 
 /// The receipt's words as the screens translate them (`ui/receipt.slint`).
@@ -702,13 +718,23 @@ impl Ui {
     }
 
     pub fn handle(self: &Rc<Self>, k: Key, m: Mods) -> bool {
+        let echo = echo_id(&k, m);
         let used = self.till.borrow_mut().key(k, m);
-        self.after();
+        self.after_input(true);
+        if used {
+            self.fx.key_echo(&echo);
+        }
         used
     }
 
     /// Render and (re)start the toast timer if a new toast appeared.
     pub fn after(self: &Rc<Self>) {
+        self.after_input(false);
+    }
+
+    /// As [`Self::after`]; `from_key`: this follows a key or a click (it finishes any
+    /// enter still running, see motion.rs).
+    pub fn after_input(self: &Rc<Self>, from_key: bool) {
         let Some(win) = self.win.upgrade() else { return };
         let seq = {
             let mut t = self.till.borrow_mut();
@@ -727,8 +753,17 @@ impl Ui {
                     h.wake();
                 }
             }
+            // the motion switch first, so this redraw already obeys it
+            if let Some(ms) = self.fx.slow.take() {
+                t.note_motion_slow(ms);
+            }
+            self.fx.set_switch(t.motion_pref, t.motion_slow_ms);
             render(&mut t, &win);
-            t.toast_seq
+            let change_known = t.dialog == Dialog::Pay && t.p_method == Method::Cash && t.p_current().1 > 0;
+            let seen = crate::motion::Observed { flash_seq: t.flash_seq, flash_line: t.flash_line, change_known };
+            drop(t);
+            self.fx.after_render(&seen, from_key);
+            self.till.borrow().toast_seq
         };
         if seq != self.toast_seq.get() {
             self.toast_seq.set(seq);
@@ -766,6 +801,7 @@ pub fn wire_with_sync(win: &TillWindow, mut till: Till, sync: Option<crate::sync
         sync_timer: slint::Timer::default(),
         sync_seq: Cell::new(u64::MAX),
         print_timer: slint::Timer::default(),
+        fx: crate::motion::Fx::new(win),
     });
     ui.till.borrow().spool.set_words(receipt_words(win));
     {
@@ -803,12 +839,12 @@ pub fn wire_with_sync(win: &TillWindow, mut till: Till, sync: Option<crate::sync
     let u = ui.clone();
     s.on_search_edited(move |text| {
         u.till.borrow_mut().search_edited(&text);
-        u.after();
+        u.after_input(true);
     });
     let u = ui.clone();
     s.on_pick(move |what, i| {
         u.till.borrow_mut().pick(&what, i.max(0) as usize);
-        u.after();
+        u.after_input(true);
     });
     let u = ui.clone();
     s.on_press(move |name| {
