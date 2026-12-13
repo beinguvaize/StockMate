@@ -1,11 +1,51 @@
 //! The bill being rung up, and its totals. Pure data + arithmetic, no UI, no storage.
 //!
-//! Prices INCLUDE tax (as on the web app). The bill discount is shared across lines in
-//! proportion to their amounts, then tax is taken out of each tax-rate group, so the
-//! figures match the web bill rail: 9 items, ₹2,000.00 − ₹20.00 = ₹1,980.00,
-//! taxable ₹1,874.57, CGST ₹52.72, SGST ₹52.71.
+//! The shop's tax mode (from the server's `till_status.shop.tax_mode`) decides what a
+//! line's price means; each bill keeps the mode it was rung up in.
+//!
+//! * INCLUSIVE (the till's own rule, used before a shop is linked): prices include tax.
+//!   The bill discount is shared across lines in proportion to their amounts, then tax
+//!   is taken out of each tax-rate group, so the figures match the web bill rail:
+//!   9 items, ₹2,000.00 − ₹20.00 = ₹1,980.00, taxable ₹1,874.57, CGST ₹52.72, SGST ₹52.71.
+//! * EXCLUSIVE and NONE: the server's own rule, copied from the till server contract
+//!   (docs/till-server-contract.md, section 5, `till_bill_totals`), so the till prints
+//!   the total the server books:
+//!   `value = qty × rate` exact; `subtotal = Σ value`;
+//!   `d = min(max(ROUND(disc,2),0), ROUND(subtotal,2))`, split over the lines by value,
+//!   each share `ROUND(d × value / subtotal, 2)`, the LAST line takes `d − Σ others`;
+//!   EXCLUSIVE: `GST = ROUND(Σ (value − share) × gst%, 2)` (rounded only as a whole),
+//!   `total = ROUND(subtotal − d + GST, 2)`; NONE: GST 0, `total = ROUND(subtotal − d, 2)`.
 
 use crate::money::{allocate, halves, round_div, split_inclusive};
+
+/// What a line's price means (the shop's setting on the server).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TaxMode {
+    /// Price includes GST (the till's rule before a shop is linked).
+    #[default]
+    Inclusive,
+    /// GST is added on top of the price.
+    Exclusive,
+    /// No GST on the bill.
+    None,
+}
+
+impl TaxMode {
+    pub fn parse(s: &str) -> TaxMode {
+        match s.trim().to_ascii_uppercase().as_str() {
+            "EXCLUSIVE" => TaxMode::Exclusive,
+            "NONE" => TaxMode::None,
+            _ => TaxMode::Inclusive,
+        }
+    }
+    pub fn code(self) -> &'static str {
+        match self {
+            TaxMode::Inclusive => "INCLUSIVE",
+            TaxMode::Exclusive => "EXCLUSIVE",
+            TaxMode::None => "NONE",
+        }
+    }
+}
 
 /// Quantities are integer thousandths ("milli-units"): 1 packet = 1000, 0.5 kg = 500,
 /// 1.250 kg = 1250. No floats.
@@ -119,6 +159,13 @@ pub struct Bill {
     /// Flat bill discount, minor units. Never more than the gross.
     pub discount: i64,
     pub customer_id: Option<u32>,
+    /// What the prices mean on this bill (set when its first line is added).
+    pub mode: TaxMode,
+}
+
+/// qty (thousandths) × rate (minor units): exact value in thousandths of a minor unit.
+fn value_milli(l: &Line) -> i128 {
+    l.qty as i128 * l.rate as i128
 }
 
 impl Bill {
@@ -141,12 +188,64 @@ impl Bill {
 
     /// Each line's share of the bill discount, in line order (adds up to the discount).
     pub fn discount_shares(&self) -> Vec<i64> {
-        let gross: i64 = self.lines.iter().map(Line::amount).sum();
-        let discount = self.discount.clamp(0, gross.max(0));
-        allocate(discount, &self.lines.iter().map(Line::amount).collect::<Vec<_>>())
+        match self.mode {
+            TaxMode::Inclusive => {
+                let gross: i64 = self.lines.iter().map(Line::amount).sum();
+                let discount = self.discount.clamp(0, gross.max(0));
+                allocate(discount, &self.lines.iter().map(Line::amount).collect::<Vec<_>>())
+            }
+            _ => self.server_split().1,
+        }
+    }
+
+    /// The server's rule (contract section 5): the discount actually applied and its
+    /// split over the lines by exact value, the last line taking what is left.
+    fn server_split(&self) -> (i64, Vec<i64>) {
+        let sub: i128 = self.lines.iter().map(value_milli).sum();
+        let sub_rounded = round_div(sub, 1000);
+        // NONE caps at the exact subtotal, the taxed modes at ROUND(subtotal, 2); in
+        // whole paise both are the same cap.
+        let d = self.discount.clamp(0, sub_rounded.max(0));
+        let n = self.lines.len();
+        let mut shares = vec![0i64; n];
+        if n == 0 || d == 0 || sub <= 0 {
+            return (d, shares);
+        }
+        let mut given = 0i64;
+        for (i, l) in self.lines.iter().enumerate() {
+            if i + 1 == n {
+                shares[i] = d - given;
+            } else {
+                shares[i] = round_div(d as i128 * value_milli(l), sub);
+                given += shares[i];
+            }
+        }
+        (d, shares)
+    }
+
+    /// Each line's amount after its discount share, tax included, in line order: what a
+    /// full return of the line refunds (the server works out its own refund).
+    pub fn line_nets(&self) -> Vec<i64> {
+        let shares = self.discount_shares();
+        match self.mode {
+            TaxMode::Exclusive => self
+                .lines
+                .iter()
+                .zip(&shares)
+                .map(|(l, s)| {
+                    let net_milli = value_milli(l) - *s as i128 * 1000;
+                    round_div(net_milli * (10_000 + l.tax_bp as i128), 1000 * 10_000)
+                })
+                .collect(),
+            TaxMode::None => self.lines.iter().zip(&shares).map(|(l, s)| round_div(value_milli(l) - *s as i128 * 1000, 1000)).collect(),
+            TaxMode::Inclusive => self.lines.iter().zip(&shares).map(|(l, s)| l.amount() - s).collect(),
+        }
     }
 
     pub fn totals(&self) -> Totals {
+        if self.mode != TaxMode::Inclusive {
+            return self.server_totals();
+        }
         let gross: i64 = self.lines.iter().map(Line::amount).sum();
         let discount = self.discount.clamp(0, gross.max(0));
         let shares = self.discount_shares();
@@ -176,11 +275,67 @@ impl Bill {
             tax_halves: halves(tax),
         }
     }
+
+    /// EXCLUSIVE / NONE, exactly as the server books (see the module notes).
+    fn server_totals(&self) -> Totals {
+        let sub: i128 = self.lines.iter().map(value_milli).sum();
+        let (d, shares) = self.server_split();
+        let tax = match self.mode {
+            TaxMode::Exclusive => {
+                // Σ (value − share) × gst%, in thousandths of a paisa × 10,000; rounded once.
+                let s: i128 = self.lines.iter().zip(&shares).map(|(l, sh)| (value_milli(l) - *sh as i128 * 1000) * l.tax_bp as i128).sum();
+                round_div(s, 1000 * 10_000)
+            }
+            _ => 0,
+        };
+        let total = round_div(sub - d as i128 * 1000 + tax as i128 * 1000, 1000);
+        Totals {
+            items: self.lines.len(),
+            units: self.lines.iter().map(|l| if l.loose { 1 } else { l.qty / MILLI }).sum(),
+            gross: round_div(sub, 1000),
+            discount: d,
+            total,
+            taxable: total - tax,
+            tax,
+            tax_halves: halves(tax),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The contract's worked example (section 5): EXCLUSIVE, ₹100 at 18% + ₹50 at 5%,
+    /// ₹10 off the bill -> shares 6.67 / 3.33, GST 19.13, total 159.13.
+    #[test]
+    fn exclusive_matches_the_server_example() {
+        let mut b = Bill { lines: vec![l(1, 1, 10_000, 1800), l(2, 1, 5_000, 500)], discount: 1_000, customer_id: None, mode: TaxMode::Exclusive };
+        assert_eq!(b.discount_shares(), vec![667, 333]);
+        let t = b.totals();
+        assert_eq!((t.gross, t.discount, t.tax, t.total), (15_000, 1_000, 1_913, 15_913));
+        assert_eq!(t.taxable + t.tax, t.total);
+        // NONE: no GST, discount capped at the subtotal
+        b.mode = TaxMode::None;
+        assert_eq!((b.totals().tax, b.totals().total), (0, 14_000));
+        b.discount = 99_999;
+        assert_eq!(b.totals().total, 0);
+        // contract line 1 of the sale example: 2 × 62 at 5% = 124 + 6.20
+        let b = Bill { lines: vec![l(1, 2, 6_200, 500)], discount: 0, customer_id: None, mode: TaxMode::Exclusive };
+        assert_eq!((b.totals().tax, b.totals().total), (620, 13_020));
+        // a full return of an EXCLUSIVE line refunds its value less its share, plus GST
+        let b = Bill { lines: vec![l(1, 1, 10_000, 1800), l(2, 1, 5_000, 500)], discount: 1_000, customer_id: None, mode: TaxMode::Exclusive };
+        assert_eq!(b.line_nets(), vec![11_013, 4_900]); // 93.33 × 1.18 = 110.1294; 46.67 × 1.05 = 49.0035
+    }
+
+    /// Weighed lines: the value is exact (0.75 × 113.3333) and only the total is rounded.
+    #[test]
+    fn exclusive_rounds_only_the_total() {
+        let loose = Line { product_id: 9, name: "dal".into(), code: String::new(), qty: 750, loose: true, rate: 11_333, tax_bp: 0, cost: 0 };
+        let b = Bill { lines: vec![l(1, 2, 6_200, 500), loose], discount: 0, customer_id: None, mode: TaxMode::Exclusive };
+        // 124 + 6.20 + 0.75 × 113.33 (= 84.9975) = 215.1975 -> 215.20
+        assert_eq!(b.totals().total, 21_520);
+    }
 
     fn l(id: u32, qty: i64, rate: i64, bp: u32) -> Line {
         Line { product_id: id, name: format!("p{id}"), code: String::new(), qty: qty * MILLI, loose: false, rate, tax_bp: bp, cost: 0 }
@@ -202,6 +357,7 @@ mod tests {
             ],
             discount: 2_000,
             customer_id: None,
+            mode: TaxMode::Inclusive,
         }
     }
 
@@ -223,14 +379,14 @@ mod tests {
     fn no_discount_no_lines() {
         let t = Bill::default().totals();
         assert_eq!(t, Totals::default());
-        let b = Bill { lines: vec![l(1, 3, 10_500, 500)], discount: 0, customer_id: None };
+        let b = Bill { lines: vec![l(1, 3, 10_500, 500)], discount: 0, customer_id: None, mode: TaxMode::Inclusive };
         let t = b.totals();
         assert_eq!((t.total, t.taxable, t.tax), (31_500, 30_000, 1_500));
     }
 
     #[test]
     fn discount_never_exceeds_gross() {
-        let b = Bill { lines: vec![l(1, 1, 1_000, 0)], discount: 5_000, customer_id: None };
+        let b = Bill { lines: vec![l(1, 1, 1_000, 0)], discount: 5_000, customer_id: None, mode: TaxMode::Inclusive };
         assert_eq!(b.totals().total, 0);
     }
 
@@ -295,7 +451,7 @@ mod tests {
         // 0.5 kg at ₹45.25 = ₹22.625 -> ₹22.63 (half away from zero)
         let line = Line { product_id: 1, name: "onion".into(), code: String::new(), qty: 500, loose: true, rate: 4_525, tax_bp: 0, cost: 0 };
         assert_eq!(line.amount(), 2_263);
-        let b = Bill { lines: vec![line, l(2, 2, 100, 0)], discount: 0, customer_id: None };
+        let b = Bill { lines: vec![line, l(2, 2, 100, 0)], discount: 0, customer_id: None, mode: TaxMode::Inclusive };
         let t = b.totals();
         assert_eq!((t.units, t.gross), (3, 2_463));
     }

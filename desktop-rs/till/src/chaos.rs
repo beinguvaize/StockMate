@@ -16,7 +16,7 @@
 //! The database key comes from a key file in the test folder (`KeySource::TestFile`):
 //! test-only, the till itself always uses the OS credential store.
 
-use crate::bill::{Bill, Line, MILLI};
+use crate::bill::{Bill, Line, TaxMode, MILLI};
 use crate::clock::{Clock, SystemClock};
 use crate::secure::{open_till_store, KeySource};
 use crate::store::{integrity_problems, Method, Shift, SqlStore, TillStore, CHAOS_PAUSE_US};
@@ -94,7 +94,7 @@ pub fn child(dir: &Path, seed: u64, pause_us: u64) -> i32 {
             }
         } else if op < 80 {
             let Some(p) = s.product(1 + rng.below(products) as u32) else { continue };
-            let bill = Bill { lines: vec![Line { product_id: p.id, name: p.name, code: p.code, qty: MILLI, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost }], discount: 0, customer_id: None };
+            let bill = Bill { lines: vec![Line { product_id: p.id, name: p.name, code: p.code, qty: MILLI, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost }], discount: 0, customer_id: None, mode: TaxMode::Inclusive };
             log("B hold\n".into());
             match s.hold(now, bill) {
                 Ok(id) => log(format!("C hold {id}\n")),

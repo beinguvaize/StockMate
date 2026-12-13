@@ -886,6 +886,10 @@ impl Till {
 
     /// `qty` in thousandths. The price is copied onto the line here and never re-read.
     pub fn add_product(&mut self, p: &Product, qty: i64) {
+        if self.bill.lines.is_empty() {
+            // A bill keeps the shop's tax mode from its first line on.
+            self.bill.mode = self.store.tax_mode();
+        }
         let i = self.bill.add(Line {
             product_id: p.id,
             name: p.name.clone(),
