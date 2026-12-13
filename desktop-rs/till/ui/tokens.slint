@@ -12,14 +12,17 @@ export global Tok {
     out property <color> frame: #F4F3F1;      // window background ("grey")
     out property <color> surface: #FFFFFF;
     out property <color> well: #F1F1F1;
+    out property <color> well-hover: #E8E8E7;   // secondary button hover
+    out property <color> ink-hover: #2A2F35;    // dark button hover
     out property <color> tile: #F7F7F6;
     out property <color> sep: #F0EFED;
     out property <color> line: #EDEDED;
     out property <color> amber: #E8890C;
+    out property <color> amber-hover: #D67D08;  // button.jsx default hover
     out property <color> amber-deep: #B45309;
     out property <color> amber-soft: #FFF1DE;
     out property <color> amber-tint: #FFFAF2;
-    out property <color> amber-disabled: #F4C896;  // amber at 45% on white (.btn.dis)
+    out property <color> amber-select: #F4C486;    // typed-over value highlight (amber at 50% on white)
     out property <color> green: #16A34A;
     out property <color> green-text: #12803B;
     out property <color> green-soft: #E6F6EC;
@@ -32,14 +35,20 @@ export global Tok {
     out property <color> info-soft: #E8EFFD;
     out property <color> neg: #D01040;        // money owed / negative
     out property <color> key-ring: #1114181F; // rgba(17,20,24,.12)
-    out property <color> dim: #11141852;      // rgba(17,20,24,.32) behind dialogs
-    out property <color> top-sep: #E2E1DE;
+    out property <color> dim: #11141847;      // rgba(17,20,24,.28) behind dialogs (Dialog.jsx)
+    out property <color> key-lip: #11141814;  // rgba(17,20,24,.08) 1px bottom lip of a key cap
+    out property <color> shadow-dialog: #11141873;   // 0 24px 60px -20px rgba(17,20,24,.45)
+    out property <color> shadow-pop: #11141859;      // 0 16px 40px -16px rgba(17,20,24,.35)
     out property <color> on-dark-key: #FFFFFF33;
     out property <color> on-dark-mute: #FFFFFFB3;
 
     // type
     out property <string> font-ui: "Inter";
     out property <string> font-tight: "Inter Tight";
+    // Copies with same-width digits built in (fonts/freeze_tnum.py), for figures: the
+    // web sets tabular-nums on every money / quantity figure.
+    out property <string> font-num: "Inter Tnum";
+    out property <string> font-tight-num: "Inter Tight Tnum";
     out property <length> fs-body: 14px;
     out property <length> fs-sm: 12.5px;
     out property <length> fs-xs: 12px;
@@ -49,15 +58,18 @@ export global Tok {
     out property <length> fs-btn: 13.5px;
     out property <length> fs-h3: 17px;
     out property <length> fs-h2: 22px;
-    out property <length> fs-dialog: 20px;
-    out property <length> fs-total: 40px;
-    out property <length> fs-money: 48px;
+    out property <length> fs-dialog: 18px;    // Dialog.jsx title
+    out property <length> fs-total: 28px;     // BillPane total
+    out property <length> fs-money: 44px;     // PaymentPane money panel
     out property <length> fs-change: 40px;
+    out property <length> fs-big-btn: 15px;   // Take payment / Save bill / lg button
 
     // radii
-    out property <length> r-card: 8px;
-    out property <length> r-big: 14px;
-    out property <length> r-input: 10px;
+    out property <length> r-card: 8px;        // panes, tiles (rounded-xl clamp)
+    out property <length> r-big: 14px;        // search box, amount box, big buttons, Card
+    out property <length> r-input: 10px;      // Input / small fields (input.jsx)
+    out property <length> r-auth: 10px;       // sign-in primary button (AuthParts)
+    out property <length> r-dialog: 18px;     // Dialog.jsx
     out property <length> r-key: 5px;
     out property <length> r-pill: 999px;
 
@@ -66,7 +78,8 @@ export global Tok {
     out property <length> topbar-h: 52px;
     out property <length> rail-w: 392px;
     out property <length> search-h: 50px;
-    out property <length> row-h: 42px;
+    out property <length> row-h: 44px;        // h-11 table rows (ItemPane)
     out property <length> btn-h: 40px;
-    out property <length> btn-big-h: 56px;
+    out property <length> btn-big-h: 52px;    // Take payment / Save bill
+    out property <length> field-h: 36px;      // Input
 }
