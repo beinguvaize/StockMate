@@ -1,10 +1,10 @@
-// bookledger till: main window. Screens on sample data (see src/app.rs for behaviour).
+// bookledger till: main window (see src/app.rs for behaviour).
 import { Tok } from "tokens.slint";
 import { Toast } from "components.slint";
 import { S, Words } from "state.slint";
 import { TopBar } from "topbar.slint";
-import { SignInScreen, OpenShiftScreen, BillingScreen, CloseShiftScreen } from "screens.slint";
-import { QtyDialog, PayDialog, HeldDialog, CustomerDialog, DiscountDialog, AboutDialog } from "dialogs.slint";
+import { SignInScreen, OpenShiftScreen, BillingScreen, CloseShiftScreen, BlockedScreen } from "screens.slint";
+import { QtyDialog, PayDialog, HeldDialog, CustomerDialog, DiscountDialog, AboutDialog, BillsDialog, VoidDialog, ReturnDialog } from "dialogs.slint";
 
 export { S, Words }
 
@@ -49,8 +49,8 @@ export component TillWindow inherits Window {
 
         VerticalLayout {
             TopBar {
-                tabs: S.screen >= 2;
-                active: S.screen == 3 ? 3 : S.dialog == 3 ? 1 : S.screen == 2 ? 0 : -1;
+                tabs: S.screen == 2 || S.screen == 3;
+                active: S.screen == 3 ? 3 : S.dialog == 3 ? 1 : S.dialog >= 7 && S.dialog <= 9 ? 2 : S.screen == 2 ? 0 : -1;
             }
             Rectangle {
                 vertical-stretch: 1;
@@ -58,6 +58,7 @@ export component TillWindow inherits Window {
                 if S.screen == 1: OpenShiftScreen { }
                 billing := BillingScreen { visible: S.screen == 2; }
                 if S.screen == 3: CloseShiftScreen { }
+                if S.screen == 4: BlockedScreen { }
             }
         }
 
@@ -67,17 +68,22 @@ export component TillWindow inherits Window {
         if S.screen == 2 && S.dialog == 4: CustomerDialog { }
         if S.screen == 2 && S.dialog == 5: DiscountDialog { }
         if S.dialog == 6: AboutDialog { }
+        if S.screen == 2 && S.dialog == 7: BillsDialog { }
+        if S.screen == 2 && S.dialog == 8: VoidDialog { }
+        if S.screen == 2 && S.dialog == 9: ReturnDialog { }
 
         if S.toast: HorizontalLayout {
             y: parent.height - 62px - 42px;
             height: 42px;
             alignment: center;
             Toast {
-                good: S.toast-kind == 0;
+                good: S.toast-kind == 0 || S.toast-kind == 2;
                 text: S.toast-kind == 0
                     ? (S.toast-has-change
                         ? @tr("{} saved · {} · change {}", S.toast-bill, S.toast-total, S.toast-change)
                         : @tr("{} saved · {}", S.toast-bill, S.toast-total))
+                    : S.toast-kind == 2
+                    ? @tr("Return {} saved · refund {} by {}", S.toast-bill, S.toast-total, Words.method(S.toast-method))
                     : Words.msg(S.toast-msg, S.toast-arg);
                 trail: S.toast-kind == 0 ? @tr("Reprint") : "";
                 trail-key: @tr("Ctrl P");

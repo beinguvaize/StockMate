@@ -412,6 +412,12 @@ export component CustomerDialog inherits DialogShell {
             }
         }
     }
+    HorizontalLayout {
+        spacing: 6px;
+        alignment: start;
+        VerticalLayout { alignment: center; Kbd { text: @tr("Ctrl R"); } }
+        Text { text: @tr("Receive old dues (needs the internet)"); font-size: 12.5px; color: Tok.mute; vertical-alignment: center; }
+    }
     ErrorText { }
     HorizontalLayout {
         Btn { text: @tr("Walk-in"); key: @tr("Ctrl W"); kind: 1; height: 46px; border-radius: Tok.r-big; font-size: 14.5px; clicked => { S.press("Ctrl+W"); } }
@@ -453,6 +459,214 @@ export component AboutDialog inherits DialogShell {
     card-width: 460px;
     top: 160px;
     close => { S.press("Esc"); }
-    Text { text: @tr("bookledger till · sample data only. Nothing is saved or sent."); font-size: 13px; color: Tok.ink2; wrap: word-wrap; }
+    Text { text: @tr("bookledger till · bills are saved on this PC, encrypted. Sending them to the server is not built yet, so they wait on this PC. Products are sample data."); font-size: 13px; color: Tok.ink2; wrap: word-wrap; }
     HorizontalLayout { alignment: center; AboutSlint { max-height: 220px; } }
+}
+
+// ------------------------------------------------------------------ bills on this PC (F9)
+
+export component BillsDialog inherits DialogShell {
+    title: @tr("Bills on this PC");
+    subtitle: @tr("newest first · returns and voids work only on these");
+    card-width: 760px;
+    top: 70px;
+    close => { S.press("Esc"); }
+    VerticalLayout {
+        HorizontalLayout {
+            height: 28px;
+            padding-left: 10px;
+            padding-right: 10px;
+            Th { text: @tr("Bill"); width: 160px; }
+            Th { text: @tr("Time"); width: 120px; }
+            Th { text: @tr("Items"); width: 60px; horizontal-alignment: right; }
+            Th { text: @tr("Total"); width: 130px; horizontal-alignment: right; }
+            Rectangle { width: 24px; }
+            Th { text: @tr("Sending"); horizontal-stretch: 1; }
+        }
+        Rectangle { height: 1px; background: Tok.line; }
+        Flickable {
+            height: min(S.b-rows.length, 9) * 38px;
+            content-height: S.b-rows.length * 38px;
+            content-y: S.b-cur >= 9 ? -(S.b-cur - 8) * 38px : 0;
+            VerticalLayout {
+                alignment: start;
+                for b[i] in S.b-rows: RowBg {
+                    cur: i == S.b-cur;
+                    row-height: 38px;
+                    clicked => { S.pick("bill", i); }
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        Text { text: b.number; width: 160px; font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: b.state == 4 ? Tok.mute : Tok.ink; vertical-alignment: center; }
+                        Text { text: Words.day-time(b.day, b.mon, b.at); width: 120px; font-size: 13.5px; color: Tok.body; vertical-alignment: center; }
+                        Text { text: b.items; width: 60px; font-size: 14px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                        Text { text: b.total; width: 130px; font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: b.state == 4 ? Tok.mute : Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                        Rectangle { width: 24px; }
+                        HorizontalLayout {
+                            horizontal-stretch: 1;
+                            alignment: start;
+                            VerticalLayout { alignment: center; Pill { kind: b.state == 0 ? 1 : b.state == 1 ? 3 : b.state == 2 ? 0 : b.state == 3 ? 2 : 4; text: Words.send-state(b.state); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ErrorText { }
+    Text { text: @tr("Void works only while a bill is still waiting on this PC, with a supervisor's PIN. Its number stays used and is sent as voided."); font-size: 12px; color: Tok.mute; wrap: word-wrap; }
+    HorizontalLayout {
+        Btn { text: @tr("Void bill"); key: @tr("Del"); kind: 1; height: 46px; border-radius: Tok.r-big; font-size: 14.5px; clicked => { S.press("Del"); } }
+        Rectangle { horizontal-stretch: 1; }
+        Btn { text: @tr("Return items"); key: @tr("Enter"); height: 46px; border-radius: Tok.r-big; font-size: 14.5px; clicked => { S.press("Enter"); } }
+    }
+}
+
+// ------------------------------------------------------------------ void (from F9, Del)
+
+export component VoidDialog inherits DialogShell {
+    title: @tr("Void bill {}", S.v-number);
+    subtitle: S.v-total;
+    card-width: 520px;
+    top: 140px;
+    close => { S.press("Esc"); }
+    Text { text: @tr("A supervisor's PIN and a reason are needed. The bill stays on record under its number, marked void, and the void is sent to the server."); font-size: 13px; color: Tok.ink2; wrap: word-wrap; }
+    HorizontalLayout {
+        spacing: 14px;
+        VerticalLayout {
+            spacing: 6px;
+            width: 170px;
+            Eyebrow { text: @tr("Supervisor PIN").to-uppercase(); }
+            Rectangle {
+                height: 46px;
+                border-radius: Tok.r-input;
+                background: Tok.surface;
+                border-width: S.v-field == 0 ? 2px : 1px;
+                border-color: S.v-field == 0 ? Tok.ink : Tok.line;
+                TouchArea { clicked => { S.pick("void-field", 0); } }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 12px;
+                    for d in 4: VerticalLayout {
+                        alignment: center;
+                        Rectangle { width: 12px; height: 12px; border-radius: 6px; background: d < S.v-pin-len ? Tok.ink : Tok.well; }
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            horizontal-stretch: 1;
+            Eyebrow { text: @tr("Reason").to-uppercase(); }
+            FieldBox { height: 46px; text: S.v-reason; placeholder: @tr("e.g. wrong items rung up"); focused: S.v-field == 1; clicked => { S.pick("void-field", 1); } }
+        }
+    }
+    ErrorText { }
+    HorizontalLayout {
+        Btn { text: @tr("Back"); key: @tr("Esc"); kind: 1; height: 46px; border-radius: Tok.r-big; font-size: 14.5px; clicked => { S.press("Esc"); } }
+        Rectangle { horizontal-stretch: 1; }
+        Btn { text: @tr("Void bill"); key: @tr("Enter"); kind: 2; height: 46px; border-radius: Tok.r-big; font-size: 14.5px; clicked => { S.press("Enter"); } }
+    }
+}
+
+// ------------------------------------------------------------------ return (from F9, Enter)
+
+component RefundTile inherits Rectangle {
+    in property <int> method;
+    in property <bool> on;
+    in property <bool> disabled;
+    height: 40px;
+    border-radius: Tok.r-input;
+    border-width: on ? 2px : 1px;
+    border-color: on ? Tok.amber : Tok.line;
+    background: on ? Tok.amber-tint : disabled ? Tok.tile : Tok.surface;
+    TouchArea { clicked => { S.pick("ret-method", root.method); } mouse-cursor: pointer; }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 6px;
+        Text { text: Words.method(root.method); font-family: Tok.font-tight; font-weight: 600; font-size: 13.5px; color: disabled ? Tok.mute : Tok.ink; vertical-alignment: center; horizontal-stretch: 1; }
+        VerticalLayout { alignment: center; Kbd { text: @tr("Alt {}", root.method + 1); font-size: 10px; } }
+    }
+}
+
+export component ReturnDialog inherits DialogShell {
+    title: @tr("Return from {}", S.r-number);
+    subtitle: @tr("type the quantity coming back on each line");
+    card-width: 820px;
+    top: 50px;
+    close => { S.press("Esc"); }
+    VerticalLayout {
+        HorizontalLayout {
+            height: 28px;
+            padding-left: 10px;
+            padding-right: 10px;
+            spacing: 8px;
+            Th { text: @tr("Item"); horizontal-stretch: 1; }
+            Th { text: @tr("Sold"); width: 70px; horizontal-alignment: right; }
+            Th { text: @tr("Returned"); width: 80px; horizontal-alignment: right; }
+            Th { text: @tr("Return now"); width: 110px; horizontal-alignment: right; }
+            Th { text: @tr("Refund"); width: 120px; horizontal-alignment: right; }
+        }
+        Rectangle { height: 1px; background: Tok.line; }
+        for r[i] in S.r-rows: RowBg {
+            cur: i == S.r-cur;
+            row-height: 42px;
+            clicked => { S.pick("ret-line", i); }
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 8px;
+                Text { text: r.name; font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: r.done ? Tok.mute : Tok.ink; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                Text { text: r.sold; width: 70px; font-size: 14px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                Text { text: r.done ? @tr("all") : r.before; width: 80px; font-size: 14px; color: Tok.mute; horizontal-alignment: right; vertical-alignment: center; }
+                HorizontalLayout {
+                    width: 110px;
+                    alignment: end;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 80px;
+                            height: 30px;
+                            border-radius: Tok.r-input;
+                            background: i == S.r-cur && S.r-fresh && r.qty != "" ? Tok.amber-soft : Tok.surface;
+                            border-width: i == S.r-cur ? 2px : 1px;
+                            border-color: i == S.r-cur ? Tok.ink : Tok.line;
+                            HorizontalLayout {
+                                padding-right: 8px;
+                                alignment: end;
+                                Text { text: r.qty == "" ? "0" : r.qty; font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: r.qty == "" ? Tok.mute : Tok.ink; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                }
+                Text { text: r.refund; width: 120px; font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Eyebrow { text: @tr("Refund by").to-uppercase(); vertical-alignment: center; width: 80px; }
+        RefundTile { method: 0; on: S.r-method == 0; }
+        RefundTile { method: 1; on: S.r-method == 1; }
+        RefundTile { method: 2; on: S.r-method == 2; }
+        RefundTile { method: 3; on: S.r-method == 3; disabled: !S.r-has-customer; }
+    }
+    Rectangle {
+        height: 56px;
+        border-radius: Tok.r-card;
+        background: Tok.ink;
+        HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            Text { text: @tr("Refund").to-uppercase(); font-family: Tok.font-tight; font-weight: 600; font-size: 11px; letter-spacing: 0.77px; color: Tok.on-dark-mute; vertical-alignment: center; horizontal-stretch: 1; }
+            Text { text: S.r-total; font-family: Tok.font-tight; font-weight: 600; font-size: 26px; color: #fff; vertical-alignment: center; }
+        }
+    }
+    ErrorText { }
+    HorizontalLayout {
+        Btn { text: @tr("Everything left"); key: @tr("Ctrl A"); kind: 1; height: 46px; border-radius: Tok.r-big; font-size: 14.5px; clicked => { S.press("Ctrl+A"); } }
+        Rectangle { horizontal-stretch: 1; }
+        Btn { text: @tr("Save return"); key: @tr("Enter"); height: 46px; border-radius: Tok.r-big; font-size: 14.5px; clicked => { S.press("Enter"); } }
+    }
+    Text { text: @tr("Only bills stored on this PC can be returned here. The return is saved as its own document and sent after its bill."); font-size: 12px; color: Tok.mute; wrap: word-wrap; }
 }

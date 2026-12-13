@@ -250,21 +250,23 @@ export component OpenShiftScreen inherits Rectangle {
 // ------------------------------------------------------------------ 3-5 billing
 
 component Banner inherits Rectangle {
-    // 1 offline, 2 sending, 3 checking, 4 refused
+    // 1 offline, 2 sending, 3 checking, 4 refused (1-2 demo only until the sender exists)
+    // 5 no contact 24 h+, 6 offline limit reached, 7 clock behind, 8 clock behind 6 h+
     in property <int> kind;
+    property <bool> stop: kind == 6 || kind == 8;
     height: 38px;
     border-radius: Tok.r-card;
-    background: kind == 1 ? Tok.amber-soft : kind == 2 ? Tok.info-soft : kind == 3 ? Tok.tile : Tok.red-soft;
+    background: kind == 1 || kind == 5 || kind == 7 ? Tok.amber-soft : kind == 2 ? Tok.info-soft : kind == 3 ? Tok.tile : Tok.red-soft;
     border-width: kind == 3 ? 1px : 0;
     border-color: Tok.line;
-    property <color> fg: kind == 1 ? Tok.amber-deep : kind == 2 ? Tok.info-text : kind == 3 ? Tok.ink2 : Tok.red-text;
+    property <color> fg: kind == 1 || kind == 5 || kind == 7 ? Tok.amber-deep : kind == 2 ? Tok.info-text : kind == 3 ? Tok.ink2 : Tok.red-text;
     HorizontalLayout {
         padding-left: 14px;
         padding-right: 14px;
         spacing: 10px;
         VerticalLayout {
             alignment: center;
-            Icon { size: 15px; stroke: root.fg; commands: kind == 1 ? Icons.cloud-off : kind == 2 ? Icons.refresh : kind == 3 ? Icons.clock : Icons.alert; }
+            Icon { size: 15px; stroke: root.fg; commands: kind == 1 || kind == 5 || kind == 6 ? Icons.cloud-off : kind == 2 ? Icons.refresh : kind == 3 || kind == 7 || kind == 8 ? Icons.clock : Icons.alert; }
         }
         Text {
             horizontal-stretch: 1;
@@ -275,9 +277,14 @@ component Banner inherits Rectangle {
             text: kind == 1 ? @tr("Working offline — {} bills waiting to send. Billing carries on; they send by themselves when the internet is back.", S.sync-waiting)
                 : kind == 2 ? @tr("Back online — sending bills: {} of {} sent.", S.sync-sent, S.sync-waiting)
                 : kind == 3 ? @tr("{} is not confirmed yet — checking with the server. The bill is on this PC; don't bill it again.", S.problem-bill)
-                : @tr("{} was refused by the server (code {}). It stays on this PC. Needs the owner.", S.problem-bill, S.problem-code);
+                : kind == 4 ? @tr("{} was refused by the server (code {}). It stays on this PC. Needs the owner.", S.problem-bill, S.problem-code)
+                : kind == 5 ? @tr("No contact with the server since {}. Billing carries on; {} bills are safe on this PC.", Words.day-time(S.banner-day, S.banner-mon, S.banner-time), S.sync-waiting)
+                : kind == 6 ? @tr("Offline for {} days: new bills are stopped until this till connects once. Waiting bills are safe.", S.banner-days)
+                : kind == 7 ? @tr("This PC's clock is behind the last bill time. Check the date and time.")
+                : @tr("This PC's date and time are earlier than the last time it was used. Fix the date and time, then make the bill again.");
         }
         if kind == 1: Text { text: @tr("Last sent {}", S.last-sent); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
+        if kind == 5: Text { text: @tr("{} of {} days used", S.banner-days, S.banner-plan); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
         if kind == 2: VerticalLayout {
             alignment: center;
             Rectangle {
@@ -389,7 +396,7 @@ export component BillingScreen inherits Rectangle {
                         }
                     }
                 }
-                if S.sync-state != 0: Banner { kind: S.sync-state; }
+                if S.banner != 0: Banner { kind: S.banner; }
                 // table header (rows follow directly below it)
                 VerticalLayout {
                     spacing: 0;
@@ -441,7 +448,9 @@ export component BillingScreen inherits Rectangle {
                                         horizontal-stretch: 1;
                                         spacing: 8px;
                                         Text { text: l.name; font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: Tok.ink; vertical-alignment: center; overflow: elide; }
-                                        Text { text: l.code; font-size: 12px; color: Tok.mute; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                        Text { text: l.code; font-size: 12px; color: Tok.mute; vertical-alignment: center; horizontal-stretch: l.below-zero ? 0 : 1; overflow: elide; }
+                                        if l.below-zero: VerticalLayout { alignment: center; Pill { kind: 2; text: @tr("stock below zero"); } }
+                                        if l.below-zero: Rectangle { horizontal-stretch: 1; }
                                     }
                                     Text { text: l.qty; width: Col.qty; font-family: Tok.font-tight; font-weight: 600; font-size: 15px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
                                     Text { text: l.rate; width: Col.rate; font-family: Tok.font-tight; font-size: 14px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
@@ -918,21 +927,25 @@ export component CloseShiftScreen inherits Rectangle {
                     SumRow { label: @tr("Sales"); value: S.cs-sales; }
                     SumRow { label: @tr("Returns"); value: S.cs-returns; }
                     SumRow { label: @tr("Discounts given"); value: S.cs-discounts; }
-                    SumRow { label: @tr("Bills waiting to send"); value: "0"; }
+                    SumRow { label: @tr("Bills waiting to send"); value: S.cs-waiting; }
                     SumRow { label: @tr("Held bills left"); value: S.cs-held; }
                     Rectangle { height: 12px; }
                     Rectangle {
-                        background: S.cs-held > 0 ? Tok.amber-soft : Tok.tile;
+                        background: S.cs-held > 0 || S.cs-waiting > 0 ? Tok.amber-soft : Tok.tile;
                         border-radius: Tok.r-card;
                         HorizontalLayout {
                             padding: 10px;
                             padding-left: 12px;
                             spacing: 8px;
-                            VerticalLayout { alignment: center; Icon { commands: S.cs-held > 0 ? Icons.alert : Icons.check; size: 13px; stroke: S.cs-held > 0 ? Tok.amber-deep : Tok.ink2; } }
+                            VerticalLayout { alignment: center; Icon { commands: S.cs-held > 0 || S.cs-waiting > 0 ? Icons.alert : Icons.check; size: 13px; stroke: S.cs-held > 0 || S.cs-waiting > 0 ? Tok.amber-deep : Tok.ink2; } }
                             Text {
-                                text: S.cs-held > 0 ? @tr("Held bills stay on this PC for the next shift.") : @tr("All bills sent. Safe to close.");
+                                text: S.cs-waiting > 0
+                                    ? (S.cs-held > 0
+                                        ? @tr("Provisional: {} bills not yet sent; they stay safe on this PC. Held bills stay for the next shift.", S.cs-waiting)
+                                        : @tr("Provisional: {} bills not yet sent; they stay safe on this PC.", S.cs-waiting))
+                                    : S.cs-held > 0 ? @tr("Held bills stay on this PC for the next shift.") : @tr("All bills sent. Safe to close.");
                                 font-size: 13px;
-                                color: S.cs-held > 0 ? Tok.amber-deep : Tok.ink2;
+                                color: S.cs-held > 0 || S.cs-waiting > 0 ? Tok.amber-deep : Tok.ink2;
                                 wrap: word-wrap;
                                 horizontal-stretch: 1;
                             }
@@ -953,6 +966,59 @@ export component CloseShiftScreen inherits Rectangle {
                     }
                     Btn { text: @tr("Print summary"); key: @tr("Ctrl P"); kind: 1; spread: true; height: 44px; border-radius: Tok.r-big; font-size: 15px; clicked => { S.press("Ctrl+P"); } }
                     Btn { text: @tr("Close shift"); key: "F10"; kind: 2; spread: true; height: 50px; border-radius: Tok.r-big; font-size: 15px; clicked => { S.press("F10"); } }
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ blocked (data cannot be opened)
+
+export component BlockedScreen inherits Rectangle {
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            Card {
+                width: 640px;
+                VerticalLayout {
+                    padding: 32px;
+                    spacing: 14px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+                        VerticalLayout { alignment: center; Icon { commands: Icons.lock; size: 20px; stroke: Tok.red-text; } }
+                        Text {
+                            text: S.block-kind == 1 || S.block-kind == 2 ? @tr("The till's data is locked") : @tr("The till cannot open its data");
+                            font-family: Tok.font-tight;
+                            font-weight: 600;
+                            font-size: 22px;
+                            color: Tok.ink;
+                        }
+                    }
+                    Text {
+                        wrap: word-wrap;
+                        font-size: 15px;
+                        color: Tok.ink2;
+                        text: S.block-kind == 1 ? @tr("This till's data file is encrypted, and its key is missing from this PC's safe store (Windows Credential Manager). The till will not start a new, empty file over it, so no saved or waiting bill is lost.")
+                            : S.block-kind == 2 ? @tr("The key in this PC's safe store does not open this till's data file. Nothing was changed, and the till will not start a new, empty file over it.")
+                            : S.block-kind == 3 ? @tr("This PC's safe store (Windows Credential Manager) could not be used, so the till cannot unlock its data. Nothing was changed.")
+                            : @tr("The till's data file could not be opened. Nothing was changed.");
+                    }
+                    Rectangle {
+                        background: Tok.red-soft;
+                        border-radius: Tok.r-card;
+                        VerticalLayout {
+                            padding: 12px;
+                            Text { text: @tr("Do not delete the data file. Call bookledger support before doing anything else on this PC."); wrap: word-wrap; font-size: 14px; font-weight: 600; color: Tok.red-text; }
+                        }
+                    }
+                    Text {
+                        text: S.block-kind <= 2 ? @tr("File: {}", S.block-detail) : @tr("Reason: {}", S.block-detail);
+                        wrap: word-wrap;
+                        font-size: 12.5px;
+                        color: Tok.mute;
+                    }
                 }
             }
         }

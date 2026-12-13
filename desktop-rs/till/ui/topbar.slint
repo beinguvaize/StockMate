@@ -120,7 +120,7 @@ export component TopBar inherits Rectangle {
                 alignment: start;
                 Tab { label: @tr("Billing"); key: "F1"; on: root.active == 0; }
                 Tab { label: @tr("Held bills"); count: S.held-count; key: "F7"; on: root.active == 1; }
-                Tab { label: @tr("Returns"); key: "F9"; on: false; }
+                Tab { label: @tr("Returns"); key: "F9"; on: root.active == 2; }
                 Tab { label: @tr("Close shift"); key: "F12"; on: root.active == 3; }
             }
           }
@@ -149,7 +149,8 @@ export component TopBar inherits Rectangle {
             alignment: end;
             VerticalLayout { alignment: center; Device { icon: Icons.printer; bad: S.printer-bad; problem: @tr("Paper out"); } }
             VerticalLayout { alignment: center; Device { icon: Icons.drawer; bad: S.drawer-bad; problem: @tr("Drawer not connected"); } }
-            VerticalLayout {
+            // not on the blocked screen: its figures would come from a stand-in store
+            if S.screen != 4: VerticalLayout {
                 alignment: center;
                 sync := Rectangle {
                     height: 30px;
@@ -171,11 +172,11 @@ export component TopBar inherits Rectangle {
                             }
                         }
                         Text {
-                            text: S.sync-state == 0 ? @tr("Synced")
-                                : S.sync-state == 1 ? @tr("Offline · {} waiting", S.sync-waiting)
+                            text: S.sync-state == 0 ? (S.sync-ever ? @tr("All bills sent") : @tr("Nothing waiting to send"))
+                                : S.sync-state == 1 ? @tr("{n} bill waiting to send" | "{n} bills waiting to send" % S.sync-waiting)
                                 : S.sync-state == 2 ? @tr("Sending {} / {}", S.sync-sent, S.sync-waiting)
-                                : S.sync-state == 3 ? @tr("1 checking")
-                                : @tr("1 needs owner");
+                                : S.sync-state == 3 ? @tr("Checking · {} waiting", S.sync-waiting)
+                                : @tr("Needs owner · {} waiting", S.sync-waiting);
                             font-family: Tok.font-tight;
                             font-weight: 600;
                             font-size: 12.5px;

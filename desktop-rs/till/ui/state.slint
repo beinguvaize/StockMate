@@ -5,7 +5,8 @@
 
 export struct CashierRow { name: string, initial: string, owner: bool }
 export struct CountRow { label: string, value: string, amount: string, coins: bool }
-export struct CartRow { n: int, name: string, code: string, qty: string, rate: string, tax: string, amount: string }
+// below-zero: this line takes this till's stock figure below zero (marked, never blocked)
+export struct CartRow { n: int, name: string, code: string, qty: string, rate: string, tax: string, amount: string, below-zero: bool }
 // stock-kind: 0 in stock (stock = count), 1 low (stock = count left), 2 out of stock
 export struct DropRow { pre: string, hit: string, post: string, code: string, stock: string, stock-kind: int, tax: string, price: string }
 export struct SplitRow { method: int, amount: string, taking: bool }
@@ -13,11 +14,17 @@ export struct HeldRow { at: string, customer: string, walk-in: bool, items: int,
 export struct CustRow { name: string, initial: string, phone: string, gstin: string, owes: string, owes-any: bool }
 // diff-kind: 0 none (no count, shows —), 1 equal, 2 short, 3 over
 export struct MethodRow { method: int, expected: string, counted: string, diff: string, diff-kind: int }
+// state: 0 waiting on this PC, 1 sent, not confirmed, 2 sent, 3 refused, 4 void
+export struct BillRow { number: string, at: string, day: int, mon: int, items: int, total: string, state: int }
+export struct RetRow { name: string, sold: string, before: string, qty: string, refund: string, done: bool }
 
 export global S {
     // ---- shell
-    in property <int> screen;              // 0 sign in, 1 open shift, 2 billing, 3 close shift
-    in property <int> dialog;              // 0 none, 1 qty, 2 pay, 3 held, 4 customer, 5 discount, 6 about
+    in property <int> screen;              // 0 sign in, 1 open shift, 2 billing, 3 close shift, 4 blocked
+    in property <int> dialog;              // 0 none, 1 qty, 2 pay, 3 held, 4 customer, 5 discount, 6 about, 7 bills, 8 void, 9 return
+    // blocked: 1 key missing, 2 key does not open the file, 3 safe store unusable, 4 file unusable
+    in property <int> block-kind;
+    in property <string> block-detail;
     in property <string> shop-name;
     in property <string> till-name;
     in property <string> cashier-name;
@@ -25,8 +32,18 @@ export global S {
     in property <string> shift-total;
     in property <int> shift-bills;
     in property <int> held-count;
-    in property <int> sync-state;          // 0 synced, 1 offline, 2 sending, 3 checking, 4 needs owner (demo, F11)
-    in property <int> sync-waiting: 14;
+    // 0 nothing waiting, 1 bills waiting, 2 sending (demo), 3 checking, 4 needs owner
+    in property <int> sync-state;
+    in property <bool> sync-ever;          // the till has reached the server at least once
+    in property <int> sync-waiting;
+    // strip under the search box: 0 none, 1-4 sending states (demo), 5 offline 24 h+,
+    // 6 offline limit reached, 7 clock behind (warning), 8 clock behind 6 h+ (stop)
+    in property <int> banner;
+    in property <int> banner-days;
+    in property <int> banner-plan;
+    in property <int> banner-day;
+    in property <int> banner-mon;
+    in property <string> banner-time;
     in property <int> sync-sent: 9;
     in property <string> last-sent: "10:58";
     in property <string> problem-bill;
@@ -154,10 +171,28 @@ export global S {
     in property <string> cs-net;
     in property <int> cs-bills;
     in property <string> cs-from;
+    in property <int> cs-waiting;
+
+    // ---- bills on this PC (F9), void, return
+    in property <[BillRow]> b-rows;
+    in property <int> b-cur;
+    in property <string> v-number;
+    in property <string> v-total;
+    in property <int> v-pin-len;
+    in property <string> v-reason;
+    in property <int> v-field;
+    in property <string> r-number;
+    in property <[RetRow]> r-rows;
+    in property <int> r-cur;
+    in property <bool> r-fresh;
+    in property <int> r-method;
+    in property <string> r-total;
+    in property <bool> r-has-customer;
 
     // ---- toast
     in property <bool> toast;
-    in property <int> toast-kind;          // 0 bill saved, 1 message
+    in property <int> toast-kind;          // 0 bill saved, 1 message, 2 return saved
+    in property <int> toast-method;
     in property <string> toast-bill;
     in property <string> toast-total;
     in property <string> toast-change;
@@ -193,6 +228,17 @@ export global Words {
     public pure function date-time(wd: int, day: int, mon: int, time: string) -> string {
         return @tr("{0} {1} {2}, {3}", weekday(wd), day, month(mon), time);
     }
+    // "12 Dec, 09:02"
+    public pure function day-time(day: int, mon: int, time: string) -> string {
+        return @tr("{0} {1}, {2}", day, month(mon), time);
+    }
+    public pure function send-state(i: int) -> string {
+        if (i == 1) { return @tr("Sent, not confirmed"); }
+        if (i == 2) { return @tr("Sent"); }
+        if (i == 3) { return @tr("Refused"); }
+        if (i == 4) { return @tr("Void"); }
+        return @tr("Waiting");
+    }
     public pure function msg(code: int, arg: string) -> string {
         if (code == 1) { return @tr("Wrong PIN. Try again."); }
         if (code == 2) { return @tr("Type all 4 digits of the PIN."); }
@@ -202,7 +248,7 @@ export global Words {
         if (code == 6) { return @tr("Pick a customer first (F3) to put this on credit."); }
         if (code == 7) { return @tr("That is more than the {} left to take.", arg); }
         if (code == 8) { return @tr("Returns are not in this build yet."); }
-        if (code == 9) { return @tr("Quantity must be at least 1."); }
+        if (code == 9) { return @tr("Type a quantity above zero (whole numbers for packed items)."); }
         if (code == 10) { return @tr("The discount can't be more than the bill."); }
         if (code == 11) { return @tr("Nothing to hold: the bill is empty."); }
         if (code == 12) { return @tr("The bill is empty."); }
@@ -216,6 +262,25 @@ export global Words {
         if (code == 20) { return @tr("Press Del again to delete this held bill."); }
         if (code == 21) { return @tr("No held bills."); }
         if (code == 22) { return @tr("Type a rate."); }
+        if (code == 23) { return @tr("Not saved on this PC: {}. The bill is still on screen.", arg); }
+        if (code == 24) { return @tr("Not saved on this PC: the disk is full. The bill is still on screen."); }
+        if (code == 25) { return @tr("{} is sold in whole units.", arg); }
+        if (code == 26) { return @tr("This till has not reached the server for {} days. New bills are stopped until it connects once. Waiting bills are safe.", arg); }
+        if (code == 27) { return @tr("This PC's date and time are earlier than the last time it was used. Fix the date and time, then make the bill again."); }
+        if (code == 28) { return @tr("Voiding a sent bill needs the internet."); }
+        if (code == 29) { return @tr("This bill is already void."); }
+        if (code == 30) { return @tr("That is not a supervisor's PIN."); }
+        if (code == 31) { return @tr("Type a reason for the void."); }
+        if (code == 32) { return @tr("Bill {} voided. Its number stays used.", arg); }
+        if (code == 34) { return @tr("Only {} left to return on this line.", arg); }
+        if (code == 35) { return @tr("Type a quantity to return on at least one line."); }
+        if (code == 36) { return @tr("This bill is void: nothing to return."); }
+        if (code == 37) { return @tr("Receiving old dues needs the internet."); }
+        if (code == 38) { return @tr("Could not save on this PC: {}.", arg); }
+        if (code == 39) { return @tr("Bill in progress restored: {} items.", arg); }
+        if (code == 41) { return @tr("No bills on this PC yet."); }
+        if (code == 42) { return @tr("This bill has a return against it, so it cannot be voided."); }
+        if (code == 44) { return @tr("A credit refund needs a bill with a customer."); }
         return "";
     }
 }
