@@ -60,7 +60,11 @@ pub fn collection(shared: bool) -> fontique::Collection {
     collection
 }
 
-/// Must run before the Slint platform is created.
+/// Must run before the Slint platform is created. Once per process (a second call, by a
+/// test that opens a second window, does nothing).
 pub fn install() {
-    slint::fontique_012::set_shared_collection(collection(true)).expect("fonts must be installed before the platform");
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        slint::fontique_012::set_shared_collection(collection(true)).expect("fonts must be installed before the platform");
+    });
 }

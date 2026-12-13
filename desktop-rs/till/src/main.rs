@@ -11,6 +11,7 @@
 //!   bookledger-till --status        linked shop, till series, waiting counts, last sync (no secrets)
 //!   bookledger-till --receipt-preview DIR  sample receipts as PNG + printer bytes, 80 and 58 mm
 //!   bookledger-till --spool-check NAME FILE  send a sample receipt RAW to Windows printer NAME
+//!   bookledger-till --motion-frames DIR  (debug builds only) a few frames of each animation as PNGs
 //!
 //! Animations: printer dialog (Ctrl Shift P) -> Animations: Auto (default) / On / Off,
 //! kept on this PC. Auto follows Windows' "Show animations" and turns itself off if the
@@ -96,6 +97,12 @@ fn main() {
     if let Some(i) = args.iter().position(|a| a == "--shots") {
         let dir = args.get(i + 1).cloned().unwrap_or_else(|| "till-shots".into());
         std::process::exit(till::drive::shots(dir.into()));
+    }
+    // debug builds only: a few frames of each motion as PNGs (for review)
+    #[cfg(debug_assertions)]
+    if let Some(i) = args.iter().position(|a| a == "--motion-frames") {
+        let dir = args.get(i + 1).cloned().unwrap_or_else(|| "till-motion".into());
+        std::process::exit(till::motioncheck::frames(std::path::Path::new(&dir)));
     }
     if let Some(i) = args.iter().position(|a| a == "--receipt-preview") {
         let dir = args.get(i + 1).cloned().unwrap_or_else(|| "till-receipts".into());

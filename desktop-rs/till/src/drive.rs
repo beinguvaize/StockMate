@@ -43,7 +43,7 @@ pub fn start(store: Box<dyn TillStore>, clock: Rc<FixedClock>) -> Driver {
     let mut till = Till::new(store, clock.clone(), INR, GST);
     till.demo_keys = true;
     let h = ui::wire(&ui, till);
-    let win = platform.windows.borrow()[0].clone();
+    let win = platform.windows.borrow().last().expect("window").clone();
     win.set_size(slint::PhysicalSize::new(1366, 768));
     ui.show().expect("show");
     ui.invoke_refocus();
@@ -51,7 +51,7 @@ pub fn start(store: Box<dyn TillStore>, clock: Rc<FixedClock>) -> Driver {
 }
 
 impl Driver {
-    fn ev(&self, text: SharedString, down: bool) {
+    pub fn ev(&self, text: SharedString, down: bool) {
         let e = if down { WindowEvent::KeyPressed { text } } else { WindowEvent::KeyReleased { text } };
         self.win.dispatch_event(e);
     }
@@ -445,6 +445,11 @@ pub fn selftest() -> i32 {
     // come online, all sent (synccheck.rs)
     crate::synccheck::linked_flow(&mut |name, ok, detail| c.check(&format!("sync: {name}"), ok, detail));
     crate::synccheck::tax_mode_flow(&mut |name, ok, detail| c.check(&format!("sync: {name}"), ok, detail));
+
+    // ---- motion on, on the test clock (motioncheck.rs): first-frame keys, type-ahead,
+    // settled frames, idle; then the software renderer's frame times
+    crate::motioncheck::checks(&mut |name, ok, detail| c.check(name, ok, detail));
+    crate::motioncheck::timing();
 
     let ms = t0.elapsed().as_millis();
     let _ = std::fs::remove_dir_all(selftest_dir());
