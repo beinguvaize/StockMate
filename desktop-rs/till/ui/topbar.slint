@@ -1,23 +1,17 @@
 import { Tok } from "tokens.slint";
-import { Icon, Icons, Kbd } from "components.slint";
+import { Icon, Icons, Kbd, UiText, TightText, NumText } from "components.slint";
 import { S } from "state.slint";
 
-export component Wordmark inherits HorizontalLayout {
+// The web's logo image (public/logo-clear.png, 923x224): book mark + two-weight
+// "bookledger" wordmark. Top bar 26px tall (AppLayout), sign-in screens larger.
+export component Wordmark inherits Image {
     in property <bool> big;
-    spacing: 7px;
-    VerticalLayout {
-        alignment: center;
-        Rectangle { width: big ? 22px : 18px; height: self.width; border-radius: 5px; background: Tok.amber; }
-    }
-    Text {
-        text: "bookledger";   // brand name, not translated
-        font-family: Tok.font-tight;
-        font-weight: 700;
-        font-size: big ? 22px : 17px;
-        letter-spacing: big ? -0.66px : -0.51px;
-        color: Tok.ink;
-        vertical-alignment: center;
-    }
+    source: @image-url("../assets/logo-clear.png");
+    height: big ? 34px : 26px;
+    width: self.height * 923 / 224;
+    image-fit: contain;
+    accessible-role: image;
+    accessible-label: "bookledger";   // brand name, not translated
 }
 
 // One tab of the dark-pill segment: label, optional count, key cap.
@@ -26,50 +20,33 @@ component Tab inherits Rectangle {
     in property <string> count;
     in property <string> key;
     in property <bool> on;
+    // the web's segmented control (PaymentPane fulfilment): 13px Inter Tight 600, px-3,
+    // on = ink / white, off = body, hover ink
     height: 34px;
     border-radius: Tok.r-pill;
     background: on ? Tok.ink : transparent;
-    TouchArea { clicked => { S.press(root.key); } mouse-cursor: pointer; }
+    ta := TouchArea { clicked => { S.press(root.key); } mouse-cursor: pointer; }
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 4px;
+        padding-left: 12px;
+        padding-right: 10px;
         spacing: 6px;
-        Text {
+        TightText {
             text: root.label;
-            font-family: Tok.font-tight;
             font-weight: 600;
-            font-size: 12.5px;
-            letter-spacing: -0.3px;
-            color: on ? #fff : Tok.body;
+            font-size: 13px;
+            color: on ? #fff : ta.has-hover ? Tok.ink : Tok.body;
             vertical-alignment: center;
         }
-        if root.count != "": Text {
+        if root.count != "": NumText {
             text: root.count;
             font-size: 12px;
+            font-weight: 500;
             color: on ? Tok.on-dark-mute : Tok.mute;
             vertical-alignment: center;
         }
         VerticalLayout {
             alignment: center;
-            Rectangle {
-                height: 26px;
-                border-radius: Tok.r-pill;
-                background: on ? #FFFFFF26 : Tok.surface;
-                border-width: on ? 0 : 1px;
-                border-color: Tok.key-ring;
-                HorizontalLayout {
-                    padding-left: 9px;
-                    padding-right: 9px;
-                    Text {
-                        text: root.key;
-                        font-family: Tok.font-tight;
-                        font-weight: 600;
-                        font-size: 12px;
-                        color: on ? #fff : Tok.ink2;
-                        vertical-alignment: center;
-                    }
-                }
-            }
+            Kbd { text: root.key; dark: root.on; }
         }
     }
 }
@@ -87,9 +64,8 @@ component Device inherits Rectangle {
         padding-right: 9px;
         spacing: 5px;
         VerticalLayout { alignment: center; Icon { commands: root.icon; size: 15px; stroke: root.bad ? Tok.red-text : Tok.green-text; } }
-        if root.bad: Text {
+        if root.bad: TightText {
             text: root.problem;
-            font-family: Tok.font-tight;
             font-weight: 600;
             font-size: 12px;
             color: Tok.red-text;
@@ -107,7 +83,7 @@ export component TopBar inherits Rectangle {
         padding-left: 16px;
         padding-right: 12px;
         spacing: 16px;
-        Wordmark { }
+        VerticalLayout { alignment: center; Wordmark { } }
         if root.tabs: VerticalLayout {
           alignment: center;
           horizontal-stretch: 0;
@@ -132,15 +108,15 @@ export component TopBar inherits Rectangle {
             HorizontalLayout {
                 spacing: 4px;
                 horizontal-stretch: 0;
-                Text { text: @tr("Shift"); font-size: Tok.fs-sm; color: Tok.body; vertical-alignment: center; }
-                Text { text: S.shift-total; font-size: 13px; font-weight: 600; color: Tok.ink; vertical-alignment: center; font-family: Tok.font-tight; }
+                UiText { text: @tr("Shift"); font-size: Tok.fs-sm; color: Tok.body; vertical-alignment: center; }
+                NumText { text: S.shift-total; font-size: 13px; font-weight: 600; color: Tok.ink; vertical-alignment: center; }
             }
-            VerticalLayout { alignment: center; Rectangle { width: 1px; height: 18px; background: Tok.top-sep; } }
+            VerticalLayout { alignment: center; Rectangle { width: 1px; height: 18px; background: Tok.line; } }
             HorizontalLayout {
                 spacing: 4px;
                 horizontal-stretch: 0;
-                Text { text: S.shift-bills; font-size: 13px; font-weight: 600; color: Tok.ink; vertical-alignment: center; font-family: Tok.font-tight; }
-                Text { text: @tr("bills"); font-size: Tok.fs-sm; color: Tok.body; vertical-alignment: center; }
+                NumText { text: S.shift-bills; font-size: 13px; font-weight: 600; color: Tok.ink; vertical-alignment: center; }
+                UiText { text: @tr("bills"); font-size: Tok.fs-sm; color: Tok.body; vertical-alignment: center; }
             }
         }
         Rectangle { horizontal-stretch: 1; }
@@ -152,24 +128,30 @@ export component TopBar inherits Rectangle {
             // not on the blocked screen: its figures would come from a stand-in store
             if S.screen != 4: VerticalLayout {
                 alignment: center;
+                // SyncControl.jsx: quiet = no fill, body Inter 500 + 7px green dot; waiting =
+                // amber-soft / amber-text + amber dot; busy (sending, checking) = amber-soft /
+                // amber-text with a turning-arrows mark; needs owner = red-soft / red-text + dot.
                 sync := Rectangle {
+                    property <bool> quiet: S.sync-state == 0;
+                    property <bool> bad: S.sync-state == 4;
+                    property <bool> busy: S.sync-state == 2 || S.sync-state == 3;
+                    property <color> fg: quiet ? Tok.body : bad ? Tok.red-text : Tok.amber-deep;
                     height: 30px;
                     border-radius: Tok.r-pill;
-                    background: S.sync-state == 0 ? Tok.surface : S.sync-state == 1 ? Tok.amber-soft : S.sync-state == 4 ? Tok.red-soft : Tok.info-soft;
-                    border-width: S.sync-state == 0 ? 1px : 0;
-                    border-color: Tok.line;
-                    property <color> fg: S.sync-state == 0 ? Tok.green-text : S.sync-state == 1 ? Tok.amber-deep : S.sync-state == 4 ? Tok.red-text : Tok.info-text;
+                    background: quiet ? transparent : bad ? Tok.red-soft : Tok.amber-soft;
                     HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        spacing: 6px;
+                        padding-left: 9px;
+                        padding-right: sync.quiet ? 11px : 9px;
+                        spacing: 7px;
                         VerticalLayout {
                             alignment: center;
-                            Icon {
-                                size: 14px;
-                                stroke: sync.fg;
-                                commands: S.sync-state == 0 ? Icons.cloud : S.sync-state == 1 ? Icons.cloud-off : S.sync-state == 4 ? Icons.alert : Icons.refresh;
+                            if !sync.busy: Rectangle {
+                                width: 7px;
+                                height: 7px;
+                                border-radius: 3.5px;
+                                background: sync.quiet ? Tok.green : sync.bad ? Tok.red : Tok.amber;
                             }
+                            if sync.busy: Icon { size: 12px; stroke: sync.fg; commands: Icons.refresh; }
                         }
                         Text {
                             text: S.sync-state == 0 ? (S.sync-ever ? @tr("All bills sent") : @tr("Nothing waiting to send"))
@@ -177,9 +159,10 @@ export component TopBar inherits Rectangle {
                                 : S.sync-state == 2 ? @tr("Sending {} / {}", S.sync-sent, S.sync-waiting)
                                 : S.sync-state == 3 ? @tr("Checking · {} waiting", S.sync-waiting)
                                 : @tr("Needs owner · {} waiting", S.sync-waiting);
-                            font-family: Tok.font-tight;
-                            font-weight: 600;
+                            font-family: sync.quiet ? Tok.font-num : Tok.font-tight-num;
+                            font-weight: sync.quiet ? 500 : 600;
                             font-size: 12.5px;
+                            letter-spacing: sync.quiet ? -0.125px : -0.25px;
                             color: sync.fg;
                             vertical-alignment: center;
                         }
@@ -196,8 +179,8 @@ export component TopBar inherits Rectangle {
                         padding-left: 12px;
                         padding-right: 12px;
                         spacing: 6px;
-                        Text { text: S.till-name; color: #fff; font-family: Tok.font-tight; font-weight: 600; font-size: 12.5px; vertical-alignment: center; }
-                        Text { text: "· " + S.cashier-name; color: #fff; font-family: Tok.font-tight; font-weight: 500; font-size: 12.5px; vertical-alignment: center; }
+                        TightText { text: S.till-name; color: #fff; font-weight: 600; font-size: 12.5px; vertical-alignment: center; }
+                        TightText { text: "· " + S.cashier-name; color: #fff; font-weight: 500; font-size: 12.5px; vertical-alignment: center; }
                         VerticalLayout { alignment: center; Icon { commands: Icons.lock; size: 13px; stroke: #FFFFFF99; } }
                     }
                 }

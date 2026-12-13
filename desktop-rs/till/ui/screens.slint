@@ -1,17 +1,22 @@
 import { Tok } from "tokens.slint";
-import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, ValueBox, Avatar, Hint, SumRow } from "components.slint";
+import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, ValueBox, Avatar, Hint, SumRow, UiText, TightText, NumText, UiNumText } from "components.slint";
 import { S, Words } from "state.slint";
 import { Wordmark } from "topbar.slint";
 
-// White card used by the sign-in and open-shift screens.
+// White card used by the sign-in and open-shift screens (card.jsx: 14px corners,
+// 1px hairline, no shadow).
 component Card inherits Rectangle {
     background: Tok.surface;
-    border-radius: Tok.r-card;
+    border-radius: Tok.r-big;
     border-width: 1px;
     border-color: Tok.line;
-    drop-shadow-blur: 40px;
-    drop-shadow-offset-y: 10px;
-    drop-shadow-color: #1E1B2E1F;
+}
+
+// Label over a sign-in box (AuthParts AuthField: 13px Inter 500 ink-2, 6px above the box).
+component FieldLabel inherits UiText {
+    font-size: 13px;
+    font-weight: 500;
+    color: Tok.ink2;
 }
 
 // White pane / rail on the grey frame.
@@ -23,7 +28,7 @@ export component Pane inherits Rectangle {
     clip: true;
 }
 
-component ErrorLine inherits Text {
+component ErrorLine inherits UiText {
     in property <int> code;
     text: Words.msg(code, S.msg-arg);
     visible: code != 0;
@@ -59,8 +64,8 @@ export component SignInScreen inherits Rectangle {
                         VerticalLayout {
                             padding: 10px;
                             padding-left: 12px;
-                            Text { text: S.shop-name; font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: Tok.ink; }
-                            Text { text: @tr("Linked to this PC · change in Settings"); font-size: 12px; color: Tok.mute; }
+                            TightText { text: S.shop-name; font-weight: 600; font-size: 14px; color: Tok.ink; }
+                            UiText { text: @tr("Linked to this PC · change in Settings"); font-size: 12px; color: Tok.mute; }
                         }
                     }
                     Rectangle { height: 14px; }
@@ -81,8 +86,8 @@ export component SignInScreen inherits Rectangle {
                                 padding-right: 10px;
                                 spacing: 10px;
                                 VerticalLayout { alignment: center; Avatar { text: c.initial; grey: !on; } }
-                                Text { text: c.name; font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: Tok.ink; vertical-alignment: center; horizontal-stretch: 1; }
-                                Text { text: c.owner ? @tr("Owner") : @tr("Cashier"); font-size: 12px; color: Tok.mute; vertical-alignment: center; }
+                                TightText { text: c.name; font-weight: 600; font-size: 14px; color: Tok.ink; vertical-alignment: center; horizontal-stretch: 1; }
+                                UiText { text: c.owner ? @tr("Owner") : @tr("Cashier"); font-size: 12px; color: Tok.mute; vertical-alignment: center; }
                                 VerticalLayout { alignment: center; Kbd { text: i + 1; } }
                             }
                         }
@@ -108,14 +113,12 @@ export component SignInScreen inherits Rectangle {
                     Btn {
                         text: @tr("Open till");
                         key: @tr("Enter");
-                        spread: true;
-                        height: Tok.btn-big-h;
-                        border-radius: Tok.r-big;
-                        font-size: 16px;
+                        size: 3;
+                        radius: Tok.r-auth;
                         clicked => { S.press("Enter"); }
                     }
                     Rectangle { height: 14px; }
-                    Text {
+                    UiText {
                         text: @tr("PIN is checked on this PC, so the till opens without internet.");
                         font-size: Tok.fs-sm;
                         color: Tok.mute;
@@ -129,10 +132,10 @@ export component SignInScreen inherits Rectangle {
             alignment: center;
             spacing: 6px;
             VerticalLayout { alignment: center; Icon { commands: Icons.monitor; size: 15px; } }
-            Text { text: @tr("This till:"); font-size: 13px; color: Tok.ink2; vertical-alignment: center; }
-            Text { text: S.till-name; font-size: 13px; font-weight: 600; color: Tok.ink2; vertical-alignment: center; }
-            Text { text: "·"; font-size: 13px; color: Tok.ink2; vertical-alignment: center; }
-            Text { text: @tr("set once by the owner"); font-size: 13px; color: Tok.mute; vertical-alignment: center; }
+            UiText { text: @tr("This till:"); font-size: 13px; color: Tok.ink2; vertical-alignment: center; }
+            UiText { text: S.till-name; font-size: 13px; font-weight: 600; color: Tok.ink2; vertical-alignment: center; }
+            UiText { text: "·"; font-size: 13px; color: Tok.ink2; vertical-alignment: center; }
+            UiText { text: @tr("set once by the owner"); font-size: 13px; color: Tok.mute; vertical-alignment: center; }
         }
     }
 }
@@ -158,36 +161,36 @@ export component ShopSignInScreen inherits Rectangle {
                     spacing: 0;
                     HorizontalLayout { alignment: start; Wordmark { big: true; } }
                     Rectangle { height: 14px; }
-                    Text { text: S.si-relink ? @tr("Sign in again") : @tr("Link this till to your shop"); font-family: Tok.font-tight; font-weight: 600; font-size: Tok.fs-h2; color: Tok.ink; }
+                    TightText { text: S.si-relink ? @tr("Sign in again") : @tr("Link this till to your shop"); font-weight: 600; font-size: 28px; color: Tok.ink; }
                     Rectangle { height: 6px; }
-                    Text {
+                    UiText {
                         text: S.si-relink
                             ? @tr("The server ended this PC's sign-in. Bills keep waiting on this PC and send after you sign in.")
                             : @tr("Use the shop owner's bookledger sign-in. This is needed once on this PC.");
-                        font-size: 13px;
-                        color: Tok.ink2;
+                        font-size: 14px;
+                        color: Tok.body;
                         wrap: word-wrap;
                     }
-                    Rectangle { height: 18px; }
-                    Eyebrow { text: @tr("Email").to-uppercase(); }
-                    Rectangle { height: 8px; }
-                    ValueBox { text: S.si-email; placeholder: @tr("owner@example.com"); focused: S.si-field == 0; font-size: 17px; clicked => { S.pick("si-field", 0); } }
+                    Rectangle { height: 24px; }
+                    FieldLabel { text: @tr("Email"); }
+                    Rectangle { height: 6px; }
+                    ValueBox { text: S.si-email; placeholder: @tr("owner@example.com"); focused: S.si-field == 0; plain: true; height: 46px; border-radius: Tok.r-card; pad: 14px; font-size: 14.5px; clicked => { S.pick("si-field", 0); } }
                     Rectangle { height: 14px; }
-                    Eyebrow { text: @tr("Password").to-uppercase(); }
-                    Rectangle { height: 8px; }
+                    FieldLabel { text: @tr("Password"); }
+                    Rectangle { height: 6px; }
                     Rectangle {
-                        height: 54px;
-                        border-radius: Tok.r-big;
+                        height: 46px;
+                        border-radius: Tok.r-card;
                         background: Tok.surface;
                         border-width: S.si-field == 1 ? 2px : 1px;
                         border-color: S.si-field == 1 ? Tok.ink : Tok.line;
                         TouchArea { clicked => { S.pick("si-field", 1); } mouse-cursor: MouseCursor.text; }
                         HorizontalLayout {
-                            padding-left: 16px;
-                            padding-right: 16px;
+                            padding-left: 14px;
+                            padding-right: 14px;
                             spacing: 5px;
                             alignment: start;
-                            if S.si-pass-len == 0: Text { text: @tr("Password"); font-size: 17px; color: Tok.mute; vertical-alignment: center; }
+                            if S.si-pass-len == 0: Text { text: @tr("Password"); font-size: 14.5px; color: Tok.mute; vertical-alignment: center; }
                             for i in min(S.si-pass-len, 36): VerticalLayout {
                                 alignment: center;
                                 Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Tok.ink; }
@@ -199,20 +202,18 @@ export component ShopSignInScreen inherits Rectangle {
                         }
                     }
                     Rectangle { height: S.si-error != "" || S.si-busy ? 12px : 0; }
-                    if S.si-busy: Text { text: @tr("Signing in…"); font-size: 13px; color: Tok.ink2; }
-                    if S.si-error != "": Text { text: S.si-refused ? @tr("Not linked: {}", S.si-error) : S.si-error; font-size: 13px; color: Tok.red-text; wrap: word-wrap; }
+                    if S.si-busy: UiText { text: @tr("Signing in…"); font-size: 13px; color: Tok.ink2; }
+                    if S.si-error != "": UiText { text: S.si-refused ? @tr("Not linked: {}", S.si-error) : S.si-error; font-size: 13px; color: Tok.red-text; wrap: word-wrap; }
                     Rectangle { height: 22px; }
                     Btn {
                         text: S.si-field == 0 ? @tr("Next") : @tr("Sign in");
                         key: @tr("Enter");
-                        spread: true;
-                        height: Tok.btn-big-h;
-                        border-radius: Tok.r-big;
-                        font-size: 16px;
+                        size: 3;
+                        radius: Tok.r-auth;
                         clicked => { S.press("Enter"); }
                     }
                     Rectangle { height: 14px; }
-                    Text {
+                    UiText {
                         text: S.si-relink ? @tr("Esc goes back to billing; bills keep waiting on this PC.") : @tr("Tab moves between the boxes. Cashiers still sign in with their PIN on this PC.");
                         font-size: Tok.fs-sm;
                         color: Tok.mute;
@@ -244,8 +245,8 @@ export component OpenShiftScreen inherits Rectangle {
                         spacing: 12px;
                         VerticalLayout {
                             horizontal-stretch: 1;
-                            Text { text: @tr("Open shift"); font-family: Tok.font-tight; font-weight: 600; font-size: Tok.fs-h2; letter-spacing: -0.44px; color: Tok.ink; }
-                            Text { text: S.till-name + " · " + S.cashier-name + " · " + Words.date-time(S.wd, S.day, S.mon, S.time); font-size: 12.5px; color: Tok.mute; }
+                            TightText { text: @tr("Open shift"); font-weight: 600; font-size: Tok.fs-h2; color: Tok.ink; }
+                            UiText { text: S.till-name + " · " + S.cashier-name + " · " + Words.date-time(S.wd, S.day, S.mon, S.time); font-size: 12.5px; color: Tok.mute; }
                         }
                         if S.last-close != "": VerticalLayout {
                             alignment: start;
@@ -256,7 +257,7 @@ export component OpenShiftScreen inherits Rectangle {
                     Eyebrow { text: @tr("Opening cash in the drawer").to-uppercase(); }
                     Rectangle { height: 8px; }
                     HorizontalLayout {
-                        height: 26px;
+                        height: 31px;
                         padding-left: 10px;
                         padding-right: 10px;
                         Th { text: @tr("Note"); horizontal-stretch: 1; }
@@ -265,12 +266,11 @@ export component OpenShiftScreen inherits Rectangle {
                     }
                     Rectangle { height: 1px; background: Tok.line; }
                     for r[i] in S.counts: RowBg {
-                        row-height: 33px;
                         clicked => { S.pick("count", i); }
                         HorizontalLayout {
                             padding-left: 10px;
                             padding-right: 10px;
-                            Text { text: r.coins ? @tr("Coins") : r.label; font-size: 14px; color: Tok.ink; vertical-alignment: center; horizontal-stretch: 1; }
+                            UiText { text: r.coins ? @tr("Coins") : r.label; font-size: 14px; color: Tok.ink; vertical-alignment: center; horizontal-stretch: 1; }
                             VerticalLayout {
                                 alignment: center;
                                 width: 90px;
@@ -278,7 +278,7 @@ export component OpenShiftScreen inherits Rectangle {
                                     alignment: end;
                                     Rectangle {
                                         width: 72px;
-                                        height: 27px;
+                                        height: 30px;
                                         border-radius: Tok.r-input;
                                         border-width: i == S.count-sel ? 2px : 1px;
                                         border-color: i == S.count-sel ? Tok.ink : Tok.line;
@@ -287,9 +287,8 @@ export component OpenShiftScreen inherits Rectangle {
                                             padding-right: 8px;
                                             alignment: end;
                                             spacing: 1px;
-                                            Text {
+                                            NumText {
                                                 text: (r.coins ? S.currency-symbol : "") + r.value;
-                                                font-family: Tok.font-tight;
                                                 font-weight: 600;
                                                 font-size: 14px;
                                                 color: Tok.ink;
@@ -300,22 +299,22 @@ export component OpenShiftScreen inherits Rectangle {
                                     }
                                 }
                             }
-                            Text { text: r.amount; width: 150px; font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                            NumText { text: r.amount; width: 150px; font-weight: 600; font-size: 14px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
                         }
                     }
                     Rectangle { height: 12px; }
                     Rectangle { height: 1px; background: Tok.line; }
                     Rectangle { height: 12px; }
                     HorizontalLayout {
-                        Text { text: @tr("Opening cash"); font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: Tok.ink; vertical-alignment: bottom; horizontal-stretch: 1; }
-                        Text { text: S.opening-total; font-family: Tok.font-tight; font-weight: 600; font-size: 28px; letter-spacing: -0.56px; color: Tok.ink; }
+                        TightText { text: @tr("Opening cash"); font-weight: 600; font-size: 14px; color: Tok.ink; vertical-alignment: bottom; horizontal-stretch: 1; }
+                        NumText { text: S.opening-total; font-weight: 600; font-size: 28px; color: Tok.ink; }
                     }
                     if S.open-diff-kind != 0: od := HorizontalLayout {
                         padding-top: 6px;
                         spacing: 6px;
                         property <color> fg: S.open-diff-kind == 1 ? Tok.green-text : Tok.amber-deep;
                         VerticalLayout { alignment: center; Icon { commands: S.open-diff-kind == 1 ? Icons.check : Icons.alert; size: 13px; stroke: od.fg; } }
-                        Text {
+                        UiText {
                             text: S.open-diff-kind == 1 ? @tr("Matches what was left at the last close.")
                                 : S.open-diff-kind == 2 ? @tr("{} more than was left at the last close.", S.open-diff)
                                 : @tr("{} less than was left at the last close.", S.open-diff);
@@ -325,9 +324,9 @@ export component OpenShiftScreen inherits Rectangle {
                     }
                     Rectangle { height: 22px; }
                     HorizontalLayout {
-                        Btn { text: @tr("Skip count"); key: @tr("Esc"); kind: 1; height: 50px; border-radius: Tok.r-big; font-size: 15px; clicked => { S.press("Esc"); } }
+                        Btn { text: @tr("Skip count"); key: @tr("Esc"); kind: 1; size: 3; clicked => { S.press("Esc"); } }
                         Rectangle { horizontal-stretch: 1; }
-                        Btn { text: @tr("Start shift"); key: @tr("Enter"); height: 50px; border-radius: Tok.r-big; font-size: 15px; clicked => { S.press("Enter"); } }
+                        Btn { text: @tr("Start shift"); key: @tr("Enter"); size: 3; clicked => { S.press("Enter"); } }
                     }
                 }
             }
@@ -356,7 +355,7 @@ component Banner inherits Rectangle {
             alignment: center;
             Icon { size: 15px; stroke: root.fg; commands: kind == 1 || kind == 5 || kind == 6 || kind == 9 ? Icons.cloud-off : kind == 2 ? Icons.refresh : kind == 3 || kind == 7 || kind == 8 ? Icons.clock : Icons.alert; }
         }
-        Text {
+        UiText {
             horizontal-stretch: 1;
             vertical-alignment: center;
             font-size: 13.5px;
@@ -372,8 +371,8 @@ component Banner inherits Rectangle {
                 : kind == 9 ? @tr("Signed out of the shop on this PC — {} bills are waiting here, safe. The owner signs in again with F8 on the cashier screen.", S.sync-waiting)
                 : @tr("This PC's date and time are earlier than the last time it was used. Fix the date and time, then make the bill again.");
         }
-        if kind == 1: Text { text: @tr("Last sent {}", S.last-sent); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
-        if kind == 5: Text { text: @tr("{} of {} days used", S.banner-days, S.banner-plan); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
+        if kind == 1: UiText { text: @tr("Last sent {}", S.last-sent); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
+        if kind == 5: UiText { text: @tr("{} of {} days used", S.banner-days, S.banner-plan); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
         if kind == 2: VerticalLayout {
             alignment: center;
             Rectangle {
@@ -383,21 +382,21 @@ component Banner inherits Rectangle {
                 background: #fff;
                 HorizontalLayout {
                     alignment: start;
-                    Rectangle { width: S.sync-waiting > 0 ? parent.width * S.sync-sent / S.sync-waiting : 0; background: Tok.info; border-radius: 3px; }
+                    Rectangle { width: S.sync-waiting > 0 ? parent.width * min(1, S.sync-sent / S.sync-waiting) : 0; background: Tok.info; border-radius: 3px; }
                 }
             }
         }
         if kind == 3: HorizontalLayout {
             spacing: 6px;
-            Text { text: @tr("Checking…"); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
+            UiText { text: @tr("Checking…"); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
             VerticalLayout { alignment: center; Kbd { text: @tr("Ctrl H"); } }
-            Text { text: @tr("see bill"); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
+            UiText { text: @tr("see bill"); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
         }
         if kind == 4: HorizontalLayout {
             spacing: 6px;
-            Text { text: @tr("Ref {}", S.problem-ref); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
+            UiText { text: @tr("Ref {}", S.problem-ref); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
             VerticalLayout { alignment: center; Kbd { text: @tr("Ctrl H"); } }
-            Text { text: @tr("details"); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
+            UiText { text: @tr("details"); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
         }
     }
 }
@@ -442,7 +441,7 @@ export component BillingScreen inherits Rectangle {
                         padding-left: 16px;
                         padding-right: 10px;
                         spacing: 10px;
-                        VerticalLayout { alignment: center; Icon { commands: Icons.search; size: 16px; stroke: Tok.ink2; } }
+                        VerticalLayout { alignment: center; Icon { commands: Icons.search; size: 17px; stroke: Tok.mute; } }
                         Rectangle {
                             horizontal-stretch: 1;
                             search := TextInput {
@@ -450,8 +449,8 @@ export component BillingScreen inherits Rectangle {
                                 height: self.preferred-height;
                                 text <=> S.search-text;
                                 single-line: true;
-                                font-size: 15px;
-                                font-weight: 500;
+                                font-size: 14.5px;
+                                font-weight: 400;
                                 color: Tok.ink;
                                 selection-background-color: Tok.amber-soft;
                                 selection-foreground-color: Tok.ink;
@@ -462,7 +461,7 @@ export component BillingScreen inherits Rectangle {
                             if S.search-text == "": Text {
                                 x: 0;
                                 text: @tr("Scan a barcode or type an item name");
-                                font-size: 15px;
+                                font-size: 14.5px;
                                 color: Tok.mute;
                                 vertical-alignment: center;
                                 height: parent.height;
@@ -480,18 +479,18 @@ export component BillingScreen inherits Rectangle {
                                 background: Tok.surface;
                                 border-width: 1px;
                                 border-color: Tok.line;
-                                Icon { commands: Icons.scan; size: 16px; }
+                                Icon { commands: Icons.scan; size: 16px; stroke: Tok.mute; }
                             }
                         }
                     }
                 }
                 if S.banner != 0: Banner { kind: S.banner; }
-                // table header (rows follow directly below it)
+                // table header, rows right under its rule (ItemPane: no gap)
                 VerticalLayout {
                     spacing: 0;
-                    vertical-stretch: 0;
+                    vertical-stretch: 1;
                     HorizontalLayout {
-                        height: 26px;
+                        height: 31px;
                         padding-left: 10px;
                         padding-right: 10px;
                         Th { text: "#"; width: Col.n; }
@@ -502,7 +501,6 @@ export component BillingScreen inherits Rectangle {
                         Th { text: @tr("Amount"); width: Col.amount; horizontal-alignment: right; }
                     }
                     Rectangle { height: 1px; background: Tok.line; }
-                }
                 // rows, or the empty state
                 Rectangle {
                     vertical-stretch: 1;
@@ -510,8 +508,8 @@ export component BillingScreen inherits Rectangle {
                         alignment: center;
                         spacing: 6px;
                         HorizontalLayout { alignment: center; Icon { commands: Icons.scan; size: 28px; stroke: Tok.faint; } }
-                        Text { text: @tr("New bill"); font-family: Tok.font-tight; font-weight: 600; font-size: 18px; color: Tok.ink2; horizontal-alignment: center; }
-                        Text { text: @tr("Scan or type. Enter adds the item. Nothing else needs the mouse."); font-size: 13px; color: Tok.mute; horizontal-alignment: center; }
+                        TightText { text: @tr("New bill"); font-weight: 600; font-size: 18px; color: Tok.ink2; horizontal-alignment: center; }
+                        UiText { text: @tr("Scan or type. Enter adds the item. Nothing else needs the mouse."); font-size: 13px; color: Tok.mute; horizontal-alignment: center; }
                     }
                     flick := Flickable {
                         content-height: S.lines.length * Tok.row-h;
@@ -532,12 +530,12 @@ export component BillingScreen inherits Rectangle {
                                 HorizontalLayout {
                                     padding-left: 10px;
                                     padding-right: 10px;
-                                    Text { text: l.n; width: Col.n; font-size: 12.5px; color: Tok.mute; vertical-alignment: center; }
+                                    UiNumText { text: l.n; width: Col.n; font-size: 12.5px; color: Tok.mute; vertical-alignment: center; }
                                     HorizontalLayout {
                                         horizontal-stretch: 1;
                                         spacing: 8px;
-                                        Text { text: l.name; font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: Tok.ink; vertical-alignment: center; overflow: elide; }
-                                        Text { text: l.code; font-size: 12px; color: Tok.mute; vertical-alignment: center; horizontal-stretch: l.below-zero ? 0 : 1; overflow: elide; }
+                                        TightText { text: l.name; font-weight: 600; font-size: 13.5px; color: Tok.ink; vertical-alignment: center; overflow: elide; }
+                                        UiText { text: l.code; font-size: 12px; color: Tok.mute; vertical-alignment: center; horizontal-stretch: l.below-zero ? 0 : 1; overflow: elide; }
                                         if l.below-zero: VerticalLayout { alignment: center; Pill { kind: 2; text: @tr("stock below zero"); } }
                                         if l.below-zero: Rectangle { horizontal-stretch: 1; }
                                         if S.qe-active && S.qe-line == i && S.qe-msg != 0: VerticalLayout {
@@ -552,7 +550,7 @@ export component BillingScreen inherits Rectangle {
                                     Rectangle {
                                         width: Col.qty;
                                         property <bool> editing: S.qe-active && S.qe-line == i;
-                                        if !editing: Text { x: 0; width: parent.width; height: parent.height; text: l.qty; font-family: Tok.font-tight; font-weight: 600; font-size: 15px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                                        if !editing: NumText { x: 0; width: parent.width; height: parent.height; text: l.qty; font-weight: 600; font-size: 13.5px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
                                         if !editing: TouchArea { clicked => { S.pick("line-qty", i); } mouse-cursor: text; }
                                         if editing: Rectangle {
                                             x: 8px;
@@ -575,22 +573,23 @@ export component BillingScreen inherits Rectangle {
                                                     alignment: center;
                                                     Rectangle {
                                                         height: 20px;
-                                                        background: S.qe-fresh ? Tok.amber-disabled : transparent;
+                                                        background: S.qe-fresh ? Tok.amber-select : transparent;
                                                         border-radius: 3px;
-                                                        HorizontalLayout { Text { text: S.qe-text; font-family: Tok.font-tight; font-weight: 600; font-size: 15px; color: Tok.ink; vertical-alignment: center; } }
+                                                        HorizontalLayout { NumText { text: S.qe-text; font-weight: 600; font-size: 13.5px; color: Tok.ink; vertical-alignment: center; } }
                                                     }
                                                 }
                                                 if !S.qe-fresh: VerticalLayout { alignment: center; Rectangle { width: 2px; height: 18px; background: Tok.ink; } }
                                             }
                                         }
                                     }
-                                    Text { text: l.rate; width: Col.rate; font-family: Tok.font-tight; font-size: 14px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
-                                    Text { text: l.tax; width: Col.tax; font-size: 12.5px; color: Tok.mute; horizontal-alignment: right; vertical-alignment: center; }
-                                    Text { text: l.amount; width: Col.amount; font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                                    NumText { text: l.rate; width: Col.rate; font-weight: 500; font-size: 13.5px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                                    UiNumText { text: l.tax; width: Col.tax; font-size: 13.5px; color: Tok.body; horizontal-alignment: right; vertical-alignment: center; }
+                                    NumText { text: l.amount; width: Col.amount; font-weight: 600; font-size: 13.5px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
                                 }
                             }
                         }
                     }
+                }
                 }
                 // key hints
                 VerticalLayout {
@@ -624,9 +623,10 @@ export component BillingScreen inherits Rectangle {
                 border-radius: Tok.r-card;
                 border-width: 1px;
                 border-color: Tok.line;
-                drop-shadow-blur: 60px;
-                drop-shadow-offset-y: 20px;
-                drop-shadow-color: #1E1B2E40;
+                drop-shadow-offset-y: 16px;
+                drop-shadow-blur: 40px;
+                drop-shadow-spread: -16px;
+                drop-shadow-color: Tok.shadow-pop;
                 drop-col := VerticalLayout {
                     padding-top: 6px;
                     padding-left: 6px;
@@ -642,7 +642,7 @@ export component BillingScreen inherits Rectangle {
                         Rectangle { width: 76px; }
                     }
                     Rectangle { height: 1px; background: Tok.line; }
-                    if S.drop.length == 0: Text {
+                    if S.drop.length == 0: UiText {
                         height: 44px;
                         text: @tr("No item matches “{}”.", S.search-text);
                         color: Tok.mute;
@@ -652,7 +652,6 @@ export component BillingScreen inherits Rectangle {
                     }
                     for d[i] in S.drop: RowBg {
                         cur: i == S.drop-cur;
-                        row-height: 38px;
                         clicked => { S.pick("drop", i); }
                         property <bool> out: d.stock-kind == 2;
                         HorizontalLayout {
@@ -664,29 +663,29 @@ export component BillingScreen inherits Rectangle {
                                 spacing: 8px;
                                 HorizontalLayout {
                                     spacing: 0;
-                                    if d.pre != "": Text { text: d.pre; font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: out ? Tok.faint : Tok.ink; vertical-alignment: center; }
+                                    if d.pre != "": TightText { text: d.pre; font-weight: 600; font-size: 13.5px; color: out ? Tok.faint : Tok.ink; vertical-alignment: center; }
                                     if d.hit != "": VerticalLayout {
                                         alignment: center;
                                         Rectangle {
                                         height: 20px;
                                         background: Tok.amber-soft;
                                         border-radius: 3px;
-                                        HorizontalLayout { Text { text: d.hit; font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: out ? Tok.faint : Tok.ink; vertical-alignment: center; } }
+                                        HorizontalLayout { TightText { text: d.hit; font-weight: 600; font-size: 13.5px; color: out ? Tok.faint : Tok.ink; vertical-alignment: center; } }
                                     } }
-                                    if d.post != "": Text { text: d.post; font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: out ? Tok.faint : Tok.ink; vertical-alignment: center; }
+                                    if d.post != "": TightText { text: d.post; font-weight: 600; font-size: 13.5px; color: out ? Tok.faint : Tok.ink; vertical-alignment: center; }
                                 }
-                                Text { text: d.code; font-size: 12px; color: out ? Tok.faint : Tok.mute; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                UiText { text: d.code; font-size: 12px; color: out ? Tok.faint : Tok.mute; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                             }
                             HorizontalLayout {
                                 width: 110px;
                                 alignment: end;
-                                if d.stock-kind == 0: Text { text: d.stock; font-size: 13.5px; color: Tok.body; vertical-alignment: center; }
+                                if d.stock-kind == 0: UiNumText { text: d.stock; font-size: 13.5px; color: Tok.ink2; vertical-alignment: center; }
                                 if d.stock-kind == 1: VerticalLayout { alignment: center; Pill { kind: 1; text: @tr("{} left", d.stock); } }
                                 if d.stock-kind == 2: VerticalLayout { alignment: center; Pill { kind: 2; text: @tr("Out of stock"); } }
                             }
-                            Text { text: d.tax; width: 54px; font-size: 13px; color: out ? Tok.faint : Tok.body; horizontal-alignment: right; vertical-alignment: center; }
-                            Text { text: d.price; width: 90px; font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: out ? Tok.faint : Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
-                            Text { text: i == S.drop-cur ? @tr("Enter") : ""; width: 76px; font-family: Tok.font-tight; font-weight: 600; font-size: 12px; color: Tok.amber-deep; horizontal-alignment: right; vertical-alignment: center; }
+                            UiNumText { text: d.tax; width: 54px; font-size: 13.5px; color: out ? Tok.faint : Tok.body; horizontal-alignment: right; vertical-alignment: center; }
+                            NumText { text: d.price; width: 90px; font-weight: 600; font-size: 13.5px; color: out ? Tok.faint : Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                            TightText { text: i == S.drop-cur ? @tr("Enter") : ""; width: 76px; font-weight: 600; font-size: 12px; color: Tok.amber-deep; horizontal-alignment: right; vertical-alignment: center; }
                         }
                     }
                     HorizontalLayout {
@@ -699,7 +698,7 @@ export component BillingScreen inherits Rectangle {
                         Hint { key: "*"; label: @tr("then qty, e.g. 3* sun → 3"); }
                         Hint { key: @tr("Esc"); label: @tr("close"); }
                         Rectangle { horizontal-stretch: 1; }
-                        Text { text: @tr("{} of {} items", S.drop-total, S.catalog-size); font-size: 12px; color: Tok.body; vertical-alignment: center; }
+                        UiText { text: @tr("{} of {} items", S.drop-total, S.catalog-size); font-size: 12px; color: Tok.body; vertical-alignment: center; }
                     }
                 }
             }
@@ -716,20 +715,15 @@ export component BillingScreen inherits Rectangle {
                     padding-left: 18px;
                     padding-right: 18px;
                     spacing: 8px;
-                    Text { text: @tr("Bill"); font-family: Tok.font-tight; font-weight: 600; font-size: Tok.fs-h3; color: Tok.ink; vertical-alignment: center; }
+                    TightText { text: @tr("Bill"); font-weight: 600; font-size: Tok.fs-h3; color: Tok.ink; vertical-alignment: center; }
                     VerticalLayout {
                         alignment: center;
-                        Rectangle {
-                            height: 21px;
-                            border-radius: Tok.r-pill;
-                            background: Tok.tile;
-                            HorizontalLayout { padding-left: 9px; padding-right: 9px; Text { text: S.bill-no; font-size: 13px; font-weight: 600; color: Tok.body; vertical-alignment: center; } }
-                        }
+                        Pill { kind: 4; text: S.bill-no; }
                     }
                     Rectangle { horizontal-stretch: 1; }
                     VerticalLayout {
                         alignment: center;
-                        Btn { text: @tr("Hold"); key: "F8"; kind: 1; height: 28px; font-size: 12.5px; clicked => { S.press("F8"); } }
+                        Btn { text: @tr("Hold"); key: "F8"; kind: 1; size: 2; clicked => { S.press("F8"); } }
                     }
                 }
                 // customer
@@ -752,18 +746,16 @@ export component BillingScreen inherits Rectangle {
                                     width: 32px;
                                     height: 32px;
                                     border-radius: 16px;
-                                    background: Tok.surface;
-                                    border-width: 1px;
-                                    border-color: Tok.line;
+                                    background: Tok.well;
                                     Icon { commands: Icons.user; size: 15px; stroke: Tok.body; }
                                 }
                             }
                             VerticalLayout {
                                 horizontal-stretch: 1;
                                 alignment: center;
-                                Text { text: S.has-customer ? S.cust-name : @tr("Walk-in customer"); font-family: Tok.font-tight; font-weight: 600; font-size: 13.5px; color: Tok.ink; overflow: elide; }
-                                if !S.has-customer: Text { text: @tr("No customer on this bill"); font-size: 12px; color: Tok.mute; }
-                                if S.has-customer: Text {
+                                TightText { text: S.has-customer ? S.cust-name : @tr("Walk-in customer"); font-weight: 600; font-size: 13.5px; color: Tok.ink; overflow: elide; }
+                                if !S.has-customer: UiText { text: @tr("No customer on this bill"); font-size: 12px; color: Tok.mute; }
+                                if S.has-customer: UiText {
                                     text: (S.cust-owes-any ? @tr("Owes {}", S.cust-owes) + " · " : "") + "•••• " + S.cust-phone;
                                     font-size: 12px;
                                     color: Tok.mute;
@@ -773,18 +765,8 @@ export component BillingScreen inherits Rectangle {
                             VerticalLayout {
                                 alignment: center;
                                 if S.has-customer: Kbd { text: "F3"; }
-                                if !S.has-customer: Rectangle {
-                                    height: 28px;
-                                    border-radius: Tok.r-pill;
-                                    background: Tok.well;
-                                    HorizontalLayout {
-                                        padding-left: 12px;
-                                        padding-right: 10px;
-                                        spacing: 8px;
-                                        Text { text: @tr("Customer"); font-family: Tok.font-tight; font-weight: 600; font-size: 12.5px; color: Tok.ink; vertical-alignment: center; }
-                                        VerticalLayout { alignment: center; Kbd { text: "F3"; } }
-                                    }
-                                }
+                                // ClientPicker: secondary xs button with a white fill
+                                if !S.has-customer: Btn { text: @tr("Customer"); key: "F3"; kind: 6; size: 2; clicked => { S.press("F3"); } }
                             }
                         }
                     }
@@ -798,8 +780,8 @@ export component BillingScreen inherits Rectangle {
                         padding-right: 30px;
                         spacing: 6px;
                         HorizontalLayout { alignment: center; Icon { commands: Icons.scan; size: 24px; stroke: Tok.faint; } }
-                        Text { text: @tr("Scan a barcode or type to search"); font-family: Tok.font-tight; font-weight: 600; font-size: 14.5px; color: Tok.ink2; horizontal-alignment: center; }
-                        Text { text: @tr("Items you add appear on the left. The search box is ready."); font-size: 12.5px; color: Tok.mute; horizontal-alignment: center; wrap: word-wrap; }
+                        TightText { text: @tr("Scan a barcode or type to search"); font-weight: 600; font-size: 14.5px; color: Tok.ink2; horizontal-alignment: center; }
+                        UiText { text: @tr("Items you add appear on the left. The search box is ready."); font-size: 12.5px; color: Tok.mute; horizontal-alignment: center; wrap: word-wrap; }
                     }
                     if !S.bill-empty: VerticalLayout {
                         alignment: start;
@@ -809,19 +791,19 @@ export component BillingScreen inherits Rectangle {
                         spacing: 0;
                         SumRow { label: @tr("{} items · {} units", S.items, S.units); value: S.gross; }
                         if S.has-discount: HorizontalLayout {
-                            padding-top: 4px;
-                            padding-bottom: 4px;
+                            padding-top: 3px;
+                            padding-bottom: 3px;
                             spacing: 6px;
-                            Text { text: @tr("Bill discount"); font-size: 13.5px; color: Tok.body; vertical-alignment: center; }
+                            UiText { text: @tr("Bill discount"); font-size: 13px; color: Tok.body; vertical-alignment: center; }
                             VerticalLayout { alignment: center; Kbd { text: "F6"; } }
                             Rectangle { horizontal-stretch: 1; }
-                            Text { text: S.discount; font-family: Tok.font-tight; font-size: 13.5px; font-weight: 500; color: Tok.neg; vertical-alignment: center; }
+                            NumText { text: S.discount; font-size: 13px; font-weight: 500; color: Tok.red-text; vertical-alignment: center; }
                         }
                         SumRow { label: @tr("Taxable value"); value: S.taxable; }
                         if S.tax-split: SumRow { label: @tr("CGST"); value: S.tax-a; }
                         if S.tax-split: SumRow { label: @tr("SGST"); value: S.tax-b; }
                         if !S.tax-split: SumRow { label: S.tax-label; value: S.tax-total; }
-                        Text { text: @tr("Prices include {}.", S.tax-label); font-size: 12px; color: Tok.mute; }
+                        UiText { text: @tr("Prices include {}.", S.tax-label); font-size: 12px; color: Tok.mute; }
                     }
                 }
                 // device notes
@@ -838,7 +820,7 @@ export component BillingScreen inherits Rectangle {
                             padding-left: 12px;
                             spacing: 10px;
                             VerticalLayout { alignment: start; padding-top: 2px; Icon { commands: Icons.printer; size: 14px; stroke: Tok.red-text; } }
-                            Text {
+                            UiText {
                                 horizontal-stretch: 1;
                                 text: @tr("Printer: paper out. Bills still save. Load paper, then Ctrl P prints the last bill.");
                                 font-size: 12.5px;
@@ -855,7 +837,7 @@ export component BillingScreen inherits Rectangle {
                             padding-left: 12px;
                             spacing: 10px;
                             VerticalLayout { alignment: start; padding-top: 2px; Icon { commands: Icons.drawer; size: 14px; stroke: Tok.amber-deep; } }
-                            Text {
+                            UiText {
                                 horizontal-stretch: 1;
                                 text: @tr("Drawer not connected. Open it by key. Ctrl D tries again.");
                                 font-size: 12.5px;
@@ -872,20 +854,21 @@ export component BillingScreen inherits Rectangle {
                     padding-bottom: 16px;
                     padding-left: 18px;
                     padding-right: 18px;
-                    spacing: 12px;
+                    spacing: 10px;
                     HorizontalLayout {
-                        Text { text: @tr("Total"); font-family: Tok.font-tight; font-weight: 600; font-size: 16px; color: Tok.ink; vertical-alignment: bottom; horizontal-stretch: 1; }
-                        Text { text: S.total; font-family: Tok.font-tight; font-weight: 600; font-size: Tok.fs-total; letter-spacing: -1.2px; color: Tok.ink; }
+                        TightText { text: @tr("Total"); font-weight: 600; font-size: 15px; color: Tok.ink; vertical-alignment: bottom; horizontal-stretch: 1; }
+                        NumText { text: S.total; font-weight: 600; font-size: Tok.fs-total; color: Tok.ink; }
                     }
+                    // BillPane: lg button, 52px, 14px corners, 15px, px-5
                     Btn {
                         text: @tr("Take payment");
                         value: S.bill-empty ? "" : S.total;
                         key: "F10";
                         spread: true;
                         disabled: S.bill-empty;
-                        height: 52px;
-                        border-radius: Tok.r-big;
-                        font-size: 16px;
+                        size: 3;
+                        height: Tok.btn-big-h;
+                        radius: Tok.r-big;
                         clicked => { S.press("F10"); }
                     }
                 }
@@ -910,15 +893,15 @@ export component CloseShiftScreen inherits Rectangle {
                 padding-left: 18px;
                 padding-right: 18px;
                 spacing: 0;
-                Text { text: @tr("Close shift"); font-family: Tok.font-tight; font-weight: 600; font-size: 20px; letter-spacing: -0.4px; color: Tok.ink; }
-                Text {
+                TightText { text: @tr("Close shift"); font-weight: 600; font-size: 20px; color: Tok.ink; }
+                UiText {
                     text: S.till-name + " · " + S.cashier-name + " · " + S.cs-from + " – " + S.time + " · " + @tr("{} bills", S.cs-bills);
                     font-size: 12px;
                     color: Tok.mute;
                 }
                 Rectangle { height: 24px; }
                 HorizontalLayout {
-                    height: 26px;
+                    height: 31px;
                     Th { text: @tr("Paid by"); horizontal-stretch: 1; }
                     Th { text: @tr("Expected"); width: 160px; horizontal-alignment: right; }
                     Th { text: @tr("Counted"); width: 160px; horizontal-alignment: right; }
@@ -926,10 +909,9 @@ export component CloseShiftScreen inherits Rectangle {
                 }
                 Rectangle { height: 1px; background: Tok.line; }
                 for r[i] in S.cs-rows: RowBg {
-                    row-height: 38px;
                     HorizontalLayout {
-                        Text { text: r.method == 3 ? @tr("Credit (on account)") : Words.method(r.method); font-family: Tok.font-tight; font-weight: 600; font-size: 14px; color: Tok.ink; vertical-alignment: center; horizontal-stretch: 1; }
-                        Text { text: r.expected; width: 160px; font-family: Tok.font-tight; font-size: 14px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                        TightText { text: r.method == 3 ? @tr("Credit (on account)") : Words.method(r.method); font-weight: 600; font-size: 14px; color: Tok.ink; vertical-alignment: center; horizontal-stretch: 1; }
+                        NumText { text: r.expected; width: 160px; font-size: 14px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
                         HorizontalLayout {
                             width: 160px;
                             alignment: end;
@@ -945,9 +927,8 @@ export component CloseShiftScreen inherits Rectangle {
                                         padding-left: 8px;
                                         padding-right: 8px;
                                         spacing: 1px;
-                                        Text {
+                                        NumText {
                                             text: S.cs-counted == "" ? S.cs-counted-placeholder : S.currency-symbol + S.cs-counted;
-                                            font-family: Tok.font-tight;
                                             font-weight: 600;
                                             font-size: 14px;
                                             color: S.cs-counted == "" ? Tok.mute : Tok.ink;
@@ -957,12 +938,11 @@ export component CloseShiftScreen inherits Rectangle {
                                     }
                                 }
                             }
-                            if r.method != 0: Text { text: r.counted; font-family: Tok.font-tight; font-size: 14px; color: Tok.ink; vertical-alignment: center; }
+                            if r.method != 0: NumText { text: r.counted; font-size: 14px; color: Tok.ink; vertical-alignment: center; }
                         }
-                        Text {
+                        NumText {
                             text: r.diff;
                             width: 150px;
-                            font-family: Tok.font-tight;
                             font-weight: 600;
                             font-size: 14px;
                             color: r.diff-kind == 2 ? Tok.neg : r.diff-kind == 3 ? Tok.green-text : Tok.ink;
@@ -1004,8 +984,8 @@ export component CloseShiftScreen inherits Rectangle {
                             spacing: 6px;
                             alignment: start;
                             Eyebrow { text: @tr("Difference").to-uppercase(); color: dpanel.fg; }
-                            Text { text: S.cs-diff; font-family: Tok.font-tight; font-weight: 600; font-size: 32px; letter-spacing: -0.8px; color: dpanel.fg; }
-                            Text {
+                            NumText { text: S.cs-diff; font-weight: 600; font-size: 32px; color: dpanel.fg; }
+                            UiText {
                                 text: S.cs-diff-kind == 1 ? @tr("Counted cash matches.")
                                     : S.cs-diff-kind == 2 ? @tr("Short by {}. Add a note for the owner:", S.cs-diff-abs)
                                     : S.cs-diff-kind == 3 ? @tr("Over by {}. Add a note for the owner:", S.cs-diff-abs)
@@ -1014,12 +994,13 @@ export component CloseShiftScreen inherits Rectangle {
                                 color: dpanel.fg;
                                 wrap: word-wrap;
                             }
+                            // Input (input.jsx): 36px, 10px corners, hairline ring, 2px ink on focus
                             Rectangle {
-                                height: 34px;
+                                height: Tok.field-h;
                                 background: Tok.surface;
-                                border-radius: Tok.r-card;
-                                border-width: S.cs-field == 1 ? 2px : 0;
-                                border-color: Tok.ink;
+                                border-radius: Tok.r-input;
+                                border-width: S.cs-field == 1 ? 2px : 1px;
+                                border-color: S.cs-field == 1 ? Tok.ink : Tok.line;
                                 TouchArea { clicked => { S.pick("cs-field", 1); } }
                                 HorizontalLayout {
                                     padding-left: 10px;
@@ -1054,7 +1035,9 @@ export component CloseShiftScreen inherits Rectangle {
                     padding-left: 18px;
                     padding-right: 18px;
                     spacing: 0;
-                    Text { text: @tr("Shift total"); font-family: Tok.font-tight; font-weight: 600; font-size: Tok.fs-h3; color: Tok.ink; }
+                    vertical-stretch: 0;
+                    alignment: start;
+                    TightText { text: @tr("Shift total"); font-weight: 600; font-size: Tok.fs-h3; color: Tok.ink; }
                     Rectangle { height: 12px; }
                     SumRow { label: @tr("Sales"); value: S.cs-sales; }
                     SumRow { label: @tr("Returns"); value: S.cs-returns; }
@@ -1070,7 +1053,7 @@ export component CloseShiftScreen inherits Rectangle {
                             padding-left: 12px;
                             spacing: 8px;
                             VerticalLayout { alignment: center; Icon { commands: S.cs-held > 0 || S.cs-waiting > 0 ? Icons.alert : Icons.check; size: 13px; stroke: S.cs-held > 0 || S.cs-waiting > 0 ? Tok.amber-deep : Tok.ink2; } }
-                            Text {
+                            UiText {
                                 text: S.cs-waiting > 0
                                     ? (S.cs-held > 0
                                         ? @tr("Provisional: {} bills not yet sent; they stay safe on this PC. Held bills stay for the next shift.", S.cs-waiting)
@@ -1091,13 +1074,13 @@ export component CloseShiftScreen inherits Rectangle {
                     padding-bottom: 16px;
                     padding-left: 18px;
                     padding-right: 18px;
-                    spacing: 12px;
+                    spacing: 10px;
                     HorizontalLayout {
-                        Text { text: @tr("Net"); font-family: Tok.font-tight; font-weight: 600; font-size: 16px; color: Tok.ink; vertical-alignment: bottom; horizontal-stretch: 1; }
-                        Text { text: S.cs-net; font-family: Tok.font-tight; font-weight: 600; font-size: Tok.fs-total; letter-spacing: -1.2px; color: Tok.ink; }
+                        TightText { text: @tr("Net"); font-weight: 600; font-size: 15px; color: Tok.ink; vertical-alignment: bottom; horizontal-stretch: 1; }
+                        NumText { text: S.cs-net; font-weight: 600; font-size: Tok.fs-total; color: Tok.ink; }
                     }
-                    Btn { text: @tr("Print summary"); key: @tr("Ctrl P"); kind: 1; spread: true; height: 44px; border-radius: Tok.r-big; font-size: 15px; clicked => { S.press("Ctrl+P"); } }
-                    Btn { text: @tr("Close shift"); key: "F10"; kind: 2; spread: true; height: 50px; border-radius: Tok.r-big; font-size: 15px; clicked => { S.press("F10"); } }
+                    Btn { text: @tr("Print summary"); key: @tr("Ctrl P"); kind: 1; size: 3; spread: true; radius: Tok.r-big; clicked => { S.press("Ctrl+P"); } }
+                    Btn { text: @tr("Close shift"); key: "F10"; kind: 2; size: 3; spread: true; height: Tok.btn-big-h; radius: Tok.r-big; clicked => { S.press("F10"); } }
                 }
             }
         }
@@ -1120,15 +1103,14 @@ export component BlockedScreen inherits Rectangle {
                         spacing: 10px;
                         alignment: start;
                         VerticalLayout { alignment: center; Icon { commands: Icons.lock; size: 20px; stroke: Tok.red-text; } }
-                        Text {
+                        TightText {
                             text: S.block-kind == 1 || S.block-kind == 2 ? @tr("The till's data is locked") : @tr("The till cannot open its data");
-                            font-family: Tok.font-tight;
                             font-weight: 600;
                             font-size: 22px;
                             color: Tok.ink;
                         }
                     }
-                    Text {
+                    UiText {
                         wrap: word-wrap;
                         font-size: 15px;
                         color: Tok.ink2;
@@ -1142,10 +1124,10 @@ export component BlockedScreen inherits Rectangle {
                         border-radius: Tok.r-card;
                         VerticalLayout {
                             padding: 12px;
-                            Text { text: @tr("Do not delete the data file. Call bookledger support before doing anything else on this PC."); wrap: word-wrap; font-size: 14px; font-weight: 600; color: Tok.red-text; }
+                            UiText { text: @tr("Do not delete the data file. Call bookledger support before doing anything else on this PC."); wrap: word-wrap; font-size: 14px; font-weight: 600; color: Tok.red-text; }
                         }
                     }
-                    Text {
+                    UiText {
                         text: S.block-kind <= 2 ? @tr("File: {}", S.block-detail) : @tr("Reason: {}", S.block-detail);
                         wrap: word-wrap;
                         font-size: 12.5px;
