@@ -137,6 +137,94 @@ export component SignInScreen inherits Rectangle {
     }
 }
 
+// ------------------------------------------------------------------ 5 shop sign-in
+// Once per PC: the owner signs the till in to the shop. Typed on the keyboard like every
+// other screen (the till's key handler owns the keys). The password shows as dots and is
+// never stored; the till keeps only the sign-in the server hands back, in the OS
+// credential store.
+
+export component ShopSignInScreen inherits Rectangle {
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            Card {
+                width: 480px;
+                VerticalLayout {
+                    padding-top: 30px;
+                    padding-bottom: 30px;
+                    padding-left: 32px;
+                    padding-right: 32px;
+                    spacing: 0;
+                    HorizontalLayout { alignment: start; Wordmark { big: true; } }
+                    Rectangle { height: 14px; }
+                    Text { text: S.si-relink ? @tr("Sign in again") : @tr("Link this till to your shop"); font-family: Tok.font-tight; font-weight: 600; font-size: Tok.fs-h2; color: Tok.ink; }
+                    Rectangle { height: 6px; }
+                    Text {
+                        text: S.si-relink
+                            ? @tr("The server ended this PC's sign-in. Bills keep waiting on this PC and send after you sign in.")
+                            : @tr("Use the shop owner's bookledger sign-in. This is needed once on this PC.");
+                        font-size: 13px;
+                        color: Tok.ink2;
+                        wrap: word-wrap;
+                    }
+                    Rectangle { height: 18px; }
+                    Eyebrow { text: @tr("Email").to-uppercase(); }
+                    Rectangle { height: 8px; }
+                    ValueBox { text: S.si-email; placeholder: @tr("owner@example.com"); focused: S.si-field == 0; font-size: 17px; clicked => { S.pick("si-field", 0); } }
+                    Rectangle { height: 14px; }
+                    Eyebrow { text: @tr("Password").to-uppercase(); }
+                    Rectangle { height: 8px; }
+                    Rectangle {
+                        height: 54px;
+                        border-radius: Tok.r-big;
+                        background: Tok.surface;
+                        border-width: S.si-field == 1 ? 2px : 1px;
+                        border-color: S.si-field == 1 ? Tok.ink : Tok.line;
+                        TouchArea { clicked => { S.pick("si-field", 1); } mouse-cursor: MouseCursor.text; }
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            spacing: 5px;
+                            alignment: start;
+                            if S.si-pass-len == 0: Text { text: @tr("Password"); font-size: 17px; color: Tok.mute; vertical-alignment: center; }
+                            for i in min(S.si-pass-len, 36): VerticalLayout {
+                                alignment: center;
+                                Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Tok.ink; }
+                            }
+                            if S.si-field == 1: VerticalLayout {
+                                alignment: center;
+                                Rectangle { width: 1.5px; height: 15px; background: Tok.ink; }
+                            }
+                        }
+                    }
+                    Rectangle { height: S.si-error != "" || S.si-busy ? 12px : 0; }
+                    if S.si-busy: Text { text: @tr("Signing in…"); font-size: 13px; color: Tok.ink2; }
+                    if S.si-error != "": Text { text: S.si-refused ? @tr("Not linked: {}", S.si-error) : S.si-error; font-size: 13px; color: Tok.red-text; wrap: word-wrap; }
+                    Rectangle { height: 22px; }
+                    Btn {
+                        text: S.si-field == 0 ? @tr("Next") : @tr("Sign in");
+                        key: @tr("Enter");
+                        spread: true;
+                        height: Tok.btn-big-h;
+                        border-radius: Tok.r-big;
+                        font-size: 16px;
+                        clicked => { S.press("Enter"); }
+                    }
+                    Rectangle { height: 14px; }
+                    Text {
+                        text: S.si-relink ? @tr("Esc goes back to billing; bills keep waiting on this PC.") : @tr("Tab moves between the boxes. Cashiers still sign in with their PIN on this PC.");
+                        font-size: Tok.fs-sm;
+                        color: Tok.mute;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+}
+
 // ------------------------------------------------------------------ 2 open shift
 
 export component OpenShiftScreen inherits Rectangle {
@@ -250,8 +338,8 @@ export component OpenShiftScreen inherits Rectangle {
 // ------------------------------------------------------------------ 3-5 billing
 
 component Banner inherits Rectangle {
-    // 1 offline, 2 sending, 3 checking, 4 refused (1-2 demo only until the sender exists)
-    // 5 no contact 24 h+, 6 offline limit reached, 7 clock behind, 8 clock behind 6 h+
+    // 1 offline, 2 sending, 3 checking, 4 refused, 5 no contact 24 h+,
+    // 6 offline limit reached, 7 clock behind, 8 clock behind 6 h+, 9 signed out
     in property <int> kind;
     property <bool> stop: kind == 6 || kind == 8;
     height: 38px;
@@ -266,7 +354,7 @@ component Banner inherits Rectangle {
         spacing: 10px;
         VerticalLayout {
             alignment: center;
-            Icon { size: 15px; stroke: root.fg; commands: kind == 1 || kind == 5 || kind == 6 ? Icons.cloud-off : kind == 2 ? Icons.refresh : kind == 3 || kind == 7 || kind == 8 ? Icons.clock : Icons.alert; }
+            Icon { size: 15px; stroke: root.fg; commands: kind == 1 || kind == 5 || kind == 6 || kind == 9 ? Icons.cloud-off : kind == 2 ? Icons.refresh : kind == 3 || kind == 7 || kind == 8 ? Icons.clock : Icons.alert; }
         }
         Text {
             horizontal-stretch: 1;
@@ -281,6 +369,7 @@ component Banner inherits Rectangle {
                 : kind == 5 ? @tr("No contact with the server since {}. Billing carries on; {} bills are safe on this PC.", Words.day-time(S.banner-day, S.banner-mon, S.banner-time), S.sync-waiting)
                 : kind == 6 ? @tr("Offline for {} days: new bills are stopped until this till connects once. Waiting bills are safe.", S.banner-days)
                 : kind == 7 ? @tr("This PC's clock is behind the last bill time. Check the date and time.")
+                : kind == 9 ? @tr("Signed out of the shop on this PC — {} bills are waiting here, safe. The owner signs in again with F8 on the cashier screen.", S.sync-waiting)
                 : @tr("This PC's date and time are earlier than the last time it was used. Fix the date and time, then make the bill again.");
         }
         if kind == 1: Text { text: @tr("Last sent {}", S.last-sent); font-size: 12.5px; color: root.fg; vertical-alignment: center; }

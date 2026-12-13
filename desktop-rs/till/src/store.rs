@@ -290,6 +290,8 @@ pub trait TillStore {
     fn tax_mode(&self) -> TaxMode;
     /// What the server refused, oldest first ("Needs the owner").
     fn refused(&self) -> Vec<RefusedItem>;
+    /// Highest waiting-list row number: changes whenever something new is to be sent.
+    fn outbox_mark(&self) -> i64;
 
     /// This PC's bills, newest first.
     fn recent_bills(&self, limit: usize) -> Vec<SavedBill>;
@@ -1252,6 +1254,9 @@ impl TillStore for SqlStore {
     fn tax_mode(&self) -> TaxMode {
         self.setting("tax_mode").map(|m| TaxMode::parse(&m)).unwrap_or_default()
     }
+    fn outbox_mark(&self) -> i64 {
+        self.conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM outbox", [], |r| r.get(0)).unwrap_or(0)
+    }
     fn refused(&self) -> Vec<RefusedItem> {
         let Ok(mut st) = self.conn.prepare_cached(
             "SELECT o.seq, o.kind, COALESCE(b.number, r.number, o.ref_id), COALESCE(o.code, ''), COALESCE(o.last_error, '')
@@ -1425,11 +1430,13 @@ pub fn integrity_problems(c: &Connection) -> Vec<String> {
         p.push(format!("{n} orphan bill lines"));
     }
     // gap-free, unique numbers per series and year, and the series counter matches
-    let n = q("SELECT COUNT(*) FROM (SELECT series, fy, COUNT(*) c, MIN(n) lo, MAX(n) hi, COUNT(DISTINCT n) d FROM bills GROUP BY series, fy) WHERE lo != 1 OR hi != c OR d != c");
+    let n = q("SELECT COUNT(*) FROM (SELECT series, fy, COUNT(*) c, MIN(n) lo, MAX(n) hi, COUNT(DISTINCT n) d FROM bills GROUP BY series, fy) WHERE hi - lo + 1 != c OR d != c OR (lo != 1 AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'link_tenant'))");
+    // (a linked till starts after the highest number the server already has)
     if n != 0 {
         p.push(format!("{n} bill series with a gap or a repeat"));
     }
-    let n = q("SELECT COUNT(*) FROM series s WHERE s.series NOT LIKE '%R' AND s.last_n != (SELECT COALESCE(MAX(n),0) FROM bills b WHERE b.series = s.series AND b.fy = s.fy)");
+    let n = q("SELECT COUNT(*) FROM series s WHERE s.series NOT LIKE '%R' AND (s.last_n < (SELECT COALESCE(MAX(n),0) FROM bills b WHERE b.series = s.series AND b.fy = s.fy)
+                      OR (s.last_n != (SELECT COALESCE(MAX(n),0) FROM bills b WHERE b.series = s.series AND b.fy = s.fy) AND NOT EXISTS (SELECT 1 FROM settings WHERE key = 'link_tenant')))");
     if n != 0 {
         p.push(format!("{n} series counters out of step with the bills"));
     }

@@ -131,6 +131,10 @@ pub struct SyncStatus {
     pub pulls: u64,
     /// Last time the server answered (this PC's clock), 0 = not in this run.
     pub last_ok_unix: i64,
+    /// The thread has read the file (the fields below mean something).
+    pub ready: bool,
+    /// This file is linked to a shop.
+    pub linked: bool,
 }
 
 pub struct SyncHandle {
@@ -248,6 +252,9 @@ struct Worker {
     link: Link,
     status_done: bool,
     last_pull: Option<Instant>,
+    /// Something was confirmed or refused in this round: the line works, so the next
+    /// try after a failure starts from the shortest wait again.
+    progress: bool,
 }
 
 impl Worker {
@@ -276,7 +283,12 @@ impl Worker {
         };
         let auth = Auth::new(secrets).with_margin(spec.knobs.auth_margin);
         let tenant = link::linked_tenant(&store).unwrap_or_default();
-        let mut w = Worker { link: Link { tenant_id: tenant, device_id: device }, spec, store, api, auth, st, status_done: false, last_pull: None };
+        let linked = !tenant.is_empty();
+        set(&st, |s| {
+            s.ready = true;
+            s.linked = linked;
+        });
+        let mut w = Worker { link: Link { tenant_id: tenant, device_id: device }, spec, store, api, auth, st, status_done: false, last_pull: None, progress: false };
         let mut backoff = Backoff { min: w.spec.knobs.backoff_min, max: w.spec.knobs.backoff_max, n: 0 };
         loop {
             // Not signed in: nothing to do but wait for the sign-in screen.
@@ -298,7 +310,11 @@ impl Worker {
                     }
                 }
             }
+            w.progress = false;
             let outcome = w.round().await;
+            if w.progress {
+                backoff.reset();
+            }
             let delay = match &outcome {
                 Burst::Done => {
                     backoff.reset();
@@ -346,10 +362,12 @@ impl Worker {
                 drop(password);
                 match r {
                     Ok(_) => {
+                        // linked (or refused) by the next round's till_status / till_register
                         self.status_done = false;
                         set(&self.st, |s| {
-                            s.phase = Phase::Linked;
+                            s.phase = Phase::SigningIn;
                             s.online = true;
+                            s.error.clear();
                         });
                     }
                     Err(e) => {
@@ -433,41 +451,66 @@ impl Worker {
     async fn link(&mut self) -> Result<(), Burst> {
         let token = self.token().await?;
         let body = format!("{{\"p_device_id\":{}}}", wire::js(&self.link.device_id));
-        let v = self.rpc_json(&token, "till_status", &body).await?;
-        let status = link::parse_status(&v).map_err(|e| self.link_refused(e))?;
-        link::check_tenant(&self.store, &status.tenant_id).map_err(|e| self.link_refused(e))?;
-        let registered = self.store.setting("till_prefix").map(|p| !p.is_empty()).unwrap_or(false) && !self.link.tenant_id.is_empty();
-        let device_known = v.pointer("/device/prefix").and_then(Value::as_str).map(|p| !p.is_empty()).unwrap_or(false);
-        if !registered || !device_known {
-            let label = self.store.setting("till_label").filter(|l| !l.is_empty());
-            let body = format!("{{\"p_device_id\":{},\"p_label\":{}}}", wire::js(&self.link.device_id), label.as_deref().map(wire::js).unwrap_or_else(|| "null".into()));
-            let r = self.rpc_json(&token, "till_register", &body).await?;
-            let reg = link::parse_register(&r).map_err(|e| self.link_refused(e))?;
-            link::apply_register(&mut self.store, &reg, now_unix()).map_err(|e| self.link_refused(e))?;
-            self.link.tenant_id = reg.tenant_id.clone();
-            self.last_pull = None; // first link: read everything now
+        let v = self.rpc_json(&token, "till_status", &body).await.map_err(|b| self.link_stop(b))?;
+        match self.apply_link(&token, &v).await {
+            Ok(()) => {}
+            Err(Ok(b)) => return Err(self.link_stop(b)),
+            Err(Err(e)) => return Err(self.link_refused(e).await),
         }
-        link::apply_status(&mut self.store, &status, now_unix()).map_err(|e| self.link_refused(e))?;
-        self.touch(status.server_time);
         self.status_done = true;
         set(&self.st, |s| {
             s.phase = Phase::Linked;
+            s.linked = true;
             s.link_error.clear();
         });
         Ok(())
     }
 
-    fn link_refused(&mut self, e: LinkError) -> Burst {
+    /// Err(Ok(burst)): a call failed; Err(Err(link error)): this file refuses the link.
+    async fn apply_link(&mut self, token: &str, v: &Value) -> Result<(), Result<Burst, LinkError>> {
+        let status = link::parse_status(v).map_err(Err)?;
+        link::check_tenant(&self.store, &status.tenant_id).map_err(Err)?;
+        let registered = self.store.setting("till_prefix").map(|p| !p.is_empty()).unwrap_or(false) && !self.link.tenant_id.is_empty();
+        let device_known = v.pointer("/device/prefix").and_then(Value::as_str).map(|p| !p.is_empty()).unwrap_or(false);
+        if !registered || !device_known {
+            let label = self.store.setting("till_label").filter(|l| !l.is_empty());
+            let body = format!("{{\"p_device_id\":{},\"p_label\":{}}}", wire::js(&self.link.device_id), label.as_deref().map(wire::js).unwrap_or_else(|| "null".into()));
+            let r = self.rpc_json(token, "till_register", &body).await.map_err(Ok)?;
+            let reg = link::parse_register(&r).map_err(Err)?;
+            link::apply_register(&mut self.store, &reg, now_unix()).map_err(Err)?;
+            self.link.tenant_id = reg.tenant_id.clone();
+            self.last_pull = None; // first link: read everything now
+        }
+        link::apply_status(&mut self.store, &status, now_unix()).map_err(Err)?;
+        self.touch(status.server_time);
+        Ok(())
+    }
+
+    /// A call during linking failed. Before the first link, a refusal the till cannot
+    /// fix (Access denied, DEVICE_LIMIT ...) is shown on the sign-in screen.
+    fn link_stop(&self, b: Burst) -> Burst {
+        if let (Burst::Stop(why), true) = (&b, self.link.tenant_id.is_empty()) {
+            let why = why.clone();
+            set(&self.st, |s| {
+                s.phase = Phase::LinkRefused;
+                s.link_error = why;
+            });
+        }
+        b
+    }
+
+    async fn link_refused(&mut self, e: LinkError) -> Burst {
         let why = e.to_string();
-        let other_shop = matches!(e, LinkError::OtherShop);
+        if matches!(e, LinkError::OtherShop) {
+            // Never keep another shop's sign-in on this file: nothing is sent under it.
+            if let Err(x) = self.auth.forget().await {
+                set(&self.st, |s| s.error = format!("could not forget the other shop's sign-in: {x}"));
+            }
+        }
         set(&self.st, |s| {
             s.phase = Phase::LinkRefused;
             s.link_error = why.clone();
         });
-        if other_shop {
-            // Never keep another shop's sign-in on this file: nothing is sent under it.
-            let _ = futures_lite_block(self.auth.forget());
-        }
         Burst::Stop(why)
     }
 
@@ -581,7 +624,10 @@ impl Worker {
             };
             set(&self.st, |s| s.sending = Some((sent, total.max(sent + 1))));
             match self.send_row(&row).await {
-                Burst::Done => sent += 1,
+                Burst::Done => {
+                    sent += 1;
+                    self.progress = true;
+                }
                 other => return other,
             }
         }
@@ -655,25 +701,5 @@ fn classify_plain(reply: &crate::api::Reply) -> Result<Value, Outcome> {
             Outcome::Confirmed { body, .. } => Ok(body),
             o => Err(o),
         },
-    }
-}
-
-/// Runs a tiny future to completion on the current thread (used for a forget() from a
-/// non-async place inside the worker; it does no I/O beyond the credential store).
-fn futures_lite_block<F: std::future::Future>(f: F) -> F::Output {
-    use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
-    fn noop(_: *const ()) {}
-    fn clone(p: *const ()) -> RawWaker {
-        RawWaker::new(p, &VT)
-    }
-    static VT: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
-    let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VT)) };
-    let mut cx = Context::from_waker(&waker);
-    let mut f = std::pin::pin!(f);
-    loop {
-        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
-            return v;
-        }
-        std::thread::yield_now();
     }
 }

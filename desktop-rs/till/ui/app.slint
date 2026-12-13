@@ -3,7 +3,7 @@ import { Tok } from "tokens.slint";
 import { Toast } from "components.slint";
 import { S, Words } from "state.slint";
 import { TopBar } from "topbar.slint";
-import { SignInScreen, OpenShiftScreen, BillingScreen, CloseShiftScreen, BlockedScreen } from "screens.slint";
+import { SignInScreen, OpenShiftScreen, BillingScreen, CloseShiftScreen, BlockedScreen, ShopSignInScreen } from "screens.slint";
 import { QtyDialog, PayDialog, HeldDialog, CustomerDialog, DiscountDialog, AboutDialog, BillsDialog, VoidDialog, ReturnDialog } from "dialogs.slint";
 
 export { S, Words }
@@ -59,6 +59,7 @@ export component TillWindow inherits Window {
                 billing := BillingScreen { visible: S.screen == 2; }
                 if S.screen == 3: CloseShiftScreen { }
                 if S.screen == 4: BlockedScreen { }
+                if S.screen == 5: ShopSignInScreen { }
             }
         }
 

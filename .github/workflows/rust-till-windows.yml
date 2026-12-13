@@ -16,7 +16,7 @@ permissions:
 jobs:
   till:
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 75
     defaults:
       run:
         shell: pwsh
@@ -37,7 +37,7 @@ jobs:
 
       # SQLCipher is built from source with its own OpenSSL (openssl-src): needs Perl
       # (Strawberry Perl is on windows-latest); without NASM it builds with no-asm.
-      - name: Unit tests (money, numbering, store, secure file, short crash test)
+      - name: Unit tests (money, numbering, store, secure file, sync outcomes, short crash tests)
         run: cargo test --release --locked -p bookledger-till
 
       - name: Self-test (synthetic keys through the real window, software renderer)
@@ -49,6 +49,15 @@ jobs:
         run: |
           .\target\release\bookledger-till.exe --chaos 300
           if ($LASTEXITCODE -ne 0) { throw "chaos failed" }
+
+      # Against the local mock server (127.0.0.1 only; no real server, no credentials):
+      # ~40% of writes fail (more than half AFTER the server committed), the till process
+      # is killed 200 times mid-bill / mid-send / mid-renewal; then every bill must be on
+      # the server exactly once, in order, refusals recorded, nothing lost.
+      - name: Sync crash test (200 kills, faults, against the mock server)
+        run: |
+          .\target\release\bookledger-till.exe --sync-chaos 200
+          if ($LASTEXITCODE -ne 0) { throw "sync chaos failed" }
 
       - name: Screenshots
         run: |

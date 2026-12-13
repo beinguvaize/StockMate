@@ -45,6 +45,8 @@ pub enum Screen {
     CloseShift = 3,
     /// The data file cannot be opened: a blocking message, nothing else works.
     Blocked = 4,
+    /// The shop's sign-in (email + password), once per PC, before the first link.
+    ShopSignIn = 5,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +116,9 @@ pub enum Msg {
     NoBills = 41,
     HasReturns = 42,
     CreditRefundNeedsCustomer = 44,
+    RetryRefused = 45,
+    /// arg: the reason
+    ServerSetup = 46,
 }
 
 /// The strip under the search box (offline limits, clock, waiting list).
@@ -133,6 +138,8 @@ pub enum Banner {
     ClockWarn = 7,
     /// PC clock is more than 6 h behind: new bills stopped
     ClockStop = 8,
+    /// The server ended this PC's sign-in: bills wait until the owner signs in again
+    SignedOut = 9,
 }
 
 /// Offline-limit and clock figures for the banner (decision 2, clock rule).
@@ -157,6 +164,21 @@ pub enum Toast {
     Saved { number: String, total: i64, change: i64 },
     Returned { number: String, amount: i64, method: Method },
     Msg(Msg, String),
+}
+
+/// What the sync thread last said (copied in by the UI twice a second).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NetView {
+    pub phase: crate::sync::Phase,
+    pub online: bool,
+    /// (sent in this burst, owed when it started)
+    pub sending: Option<(u32, u32)>,
+    pub sign_in_error: String,
+    pub link_error: String,
+    pub error: String,
+    /// The sync thread has read the file; `linked` is known.
+    pub ready: bool,
+    pub linked: bool,
 }
 
 /// Pretend connection states, cycled with F11 (demo keys only: debug builds,
@@ -267,6 +289,20 @@ pub struct Till {
     restored: usize,
     /// Why the data could not be opened (Screen::Blocked).
     pub blocked: Option<OpenFail>,
+
+    // server link (None: no server configured; the till works on its own)
+    pub net: Option<NetView>,
+    /// Something new is on the waiting list: the UI wakes the sender.
+    pub wake: bool,
+    outbox_mark: i64,
+    /// Shop sign-in screen: typed email and password (password never stored).
+    pub si_email: String,
+    pub si_password: String,
+    pub si_field: usize,
+    /// Typed sign-in for the UI to hand to the sync thread (taken once).
+    pub si_submit: Option<(String, String)>,
+    /// The owner asked for refused items to be sent again (taken once by the UI).
+    pub retry_refused: bool,
 }
 
 const DROP_ROWS: usize = 8;
@@ -339,6 +375,14 @@ impl Till {
             saved_cart: Bill::default(),
             restored: 0,
             blocked: None,
+            net: None,
+            wake: false,
+            outbox_mark: 0,
+            si_email: String::new(),
+            si_password: String::new(),
+            si_field: 0,
+            si_submit: None,
+            retry_refused: false,
         }
         .restore_cart()
     }
@@ -391,16 +435,26 @@ impl Till {
         let secs = (eff - since_unix).max(0);
         let days = secs / 86_400;
         let w = self.store.waiting();
+        let net = self.net.as_ref();
+        let signed_out = net.map(|n| n.phase == crate::sync::Phase::SignedOut).unwrap_or(false);
+        let sending = net.and_then(|n| n.sending).is_some();
+        let offline = net.map(|n| !n.online).unwrap_or(false);
         let banner = if behind > CLOCK_STOP_SECS {
             Banner::ClockStop
         } else if days >= oc.plan_days {
             Banner::HardStop
         } else if behind > CLOCK_WARN_SECS {
             Banner::ClockWarn
+        } else if signed_out {
+            Banner::SignedOut
         } else if w.refused > 0 {
             Banner::Refused
-        } else if w.unconfirmed > 0 {
+        } else if sending && w.bills > 0 {
+            Banner::Sending
+        } else if w.unconfirmed > 0 && !offline {
             Banner::Checking
+        } else if offline && w.bills > 0 && secs < BANNER_AFTER_SECS {
+            Banner::Offline
         } else if secs >= BANNER_AFTER_SECS {
             Banner::Offline24
         } else {
@@ -445,7 +499,93 @@ impl Till {
     pub fn key(&mut self, k: Key, m: Mods) -> bool {
         let used = self.key_inner(k, m);
         self.persist_cart();
+        self.note_outbox();
         used
+    }
+
+    /// A start-up problem (server settings unusable ...): shown, never swallowed.
+    pub fn note_problem(&mut self, why: &str) {
+        eprintln!("bookledger till: {why}");
+        self.show_toast(Toast::Msg(Msg::ServerSetup, why.to_string()));
+    }
+
+    /// Sets `wake` when a save put something new on the waiting list.
+    pub fn note_outbox(&mut self) {
+        if self.net.is_none() || self.screen == Screen::Blocked {
+            return;
+        }
+        let mark = self.store.outbox_mark();
+        if mark != self.outbox_mark {
+            self.outbox_mark = mark;
+            self.wake = true;
+        }
+    }
+
+    /// The sync thread's latest state. Moves to the shop sign-in screen when this PC
+    /// has no sign-in and is not linked yet (nothing may be billed before the link).
+    pub fn set_net(&mut self, v: NetView) {
+        use crate::sync::Phase;
+        // Not linked yet: nothing may be billed before the link (the sample shop's bills
+        // would block it), so the shop sign-in screen stays until linked.
+        let first_link = v.ready && !v.linked && v.phase != Phase::Failed;
+        if first_link && matches!(self.screen, Screen::SignIn | Screen::OpenShift) {
+            self.screen = Screen::ShopSignIn;
+            self.pin_step = false;
+            self.pin.clear();
+        }
+        if self.screen == Screen::ShopSignIn && v.linked && v.phase != Phase::SignedOut {
+            self.screen = Screen::SignIn;
+            self.si_email.clear();
+            self.si_field = 0;
+            self.cashiers = self.store.cashiers();
+        }
+        let was_failed = self.net.as_ref().map(|n| n.phase == Phase::Failed).unwrap_or(false);
+        if v.phase == Phase::Failed && !was_failed {
+            // the network thread could not start: say why (bills still save on this PC)
+            self.show_toast(Toast::Msg(Msg::ServerSetup, v.error.clone()));
+        }
+        self.net = Some(v);
+    }
+
+    fn key_shop_sign_in(&mut self, k: Key, m: Mods) {
+        use crate::sync::Phase;
+        let busy = self.net.as_ref().map(|n| n.phase == Phase::SigningIn).unwrap_or(false);
+        if busy {
+            return;
+        }
+        match k {
+            Key::Tab | Key::BackTab | Key::Up | Key::Down => self.si_field = 1 - self.si_field.min(1),
+            Key::Backspace => {
+                if self.si_field == 0 {
+                    self.si_email.pop();
+                } else {
+                    self.si_password.pop();
+                }
+            }
+            Key::Char(ref c) if !m.ctrl && !m.alt => {
+                if self.si_field == 0 {
+                    if self.si_email.chars().count() < 120 && !c.chars().any(char::is_whitespace) {
+                        self.si_email.push_str(c);
+                    }
+                } else if self.si_password.chars().count() < 200 {
+                    self.si_password.push_str(c);
+                }
+            }
+            Key::Enter => {
+                if self.si_field == 0 {
+                    self.si_field = 1;
+                } else if !self.si_email.trim().is_empty() && !self.si_password.is_empty() {
+                    // handed to the sync thread once; this copy is cleared now
+                    self.si_submit = Some((self.si_email.trim().to_string(), std::mem::take(&mut self.si_password)));
+                }
+            }
+            // Linked before and only signed out: back to billing (bills keep waiting).
+            Key::Esc if self.net.as_ref().map(|n| n.phase == Phase::SignedOut).unwrap_or(false) => {
+                self.si_password.clear();
+                self.screen = Screen::SignIn;
+            }
+            _ => {}
+        }
     }
 
     fn key_inner(&mut self, k: Key, m: Mods) -> bool {
@@ -473,6 +613,12 @@ impl Till {
             }
             return true;
         }
+        if m.ctrl && m.shift && is_char(&k, "r") && self.net.is_some() && self.store.waiting().refused > 0 {
+            // the owner has the refused items sent again (contract: only when asked)
+            self.retry_refused = true;
+            self.show_toast(Toast::Msg(Msg::RetryRefused, String::new()));
+            return true;
+        }
         if m.ctrl && m.shift && is_char(&k, "a") {
             self.dialog = if self.dialog == Dialog::About { Dialog::None } else { Dialog::About };
             return true;
@@ -480,7 +626,18 @@ impl Till {
         let _ = had_toast;
         match self.screen {
             Screen::SignIn => {
-                self.key_sign_in(k, m);
+                // F8: the shop sign-in, when the server asks for it
+                let need = self.net.as_ref().map(|n| matches!(n.phase, crate::sync::Phase::SignedOut | crate::sync::Phase::NeedSignIn)).unwrap_or(false);
+                if k == Key::F(8) && need {
+                    self.screen = Screen::ShopSignIn;
+                    self.si_field = if self.si_email.is_empty() { 0 } else { 1 };
+                } else {
+                    self.key_sign_in(k, m);
+                }
+                true
+            }
+            Screen::ShopSignIn => {
+                self.key_shop_sign_in(k, m);
                 true
             }
             Screen::OpenShift => {
@@ -1497,6 +1654,7 @@ impl Till {
         self.hide_toast();
         match what {
             "cashier" => self.pick_cashier(i),
+            "si-field" if self.screen == Screen::ShopSignIn => self.si_field = i.min(1),
             "count" => {
                 if i < self.counts.len() {
                     self.count_sel = i;
@@ -1864,6 +2022,51 @@ mod tests {
     use crate::clock::FixedClock;
     use crate::money::{GST, INR};
     use crate::store::MemoryStore;
+
+    #[test]
+    fn shop_sign_in_hands_over_once_and_keeps_no_password() {
+        use crate::sync::Phase;
+        let mut t = till();
+        t.set_net(NetView { phase: Phase::NeedSignIn, ready: true, ..Default::default() });
+        assert_eq!(t.screen, Screen::ShopSignIn, "not linked: the shop sign-in comes first");
+        for c in "owner@shop.in".chars() {
+            press(&mut t, ch(&c.to_string()));
+        }
+        press(&mut t, Key::Enter);
+        for c in "pw-123".chars() {
+            press(&mut t, ch(&c.to_string()));
+        }
+        assert_eq!(t.si_password.len(), 6);
+        press(&mut t, Key::Esc);
+        assert_eq!(t.screen, Screen::ShopSignIn, "no way round the first link");
+        press(&mut t, Key::Enter);
+        assert_eq!(t.si_submit, Some(("owner@shop.in".into(), "pw-123".into())));
+        assert!(t.si_password.is_empty(), "the screen's copy is cleared at once");
+        t.si_submit = None;
+        t.set_net(NetView { phase: Phase::SigningIn, ready: true, ..Default::default() });
+        assert_eq!(t.screen, Screen::ShopSignIn);
+        t.set_net(NetView { phase: Phase::Linked, online: true, ready: true, linked: true, ..Default::default() });
+        assert_eq!(t.screen, Screen::SignIn, "linked: on to the cashier PIN");
+        // signed out later: billing carries on, F8 opens the sign-in, Esc goes back
+        t.set_net(NetView { phase: Phase::SignedOut, ready: true, linked: true, ..Default::default() });
+        assert_eq!(t.screen, Screen::SignIn);
+        assert_eq!(t.offline_view().banner, Banner::SignedOut);
+        press(&mut t, Key::F(8));
+        assert_eq!(t.screen, Screen::ShopSignIn);
+        press(&mut t, Key::Esc);
+        assert_eq!(t.screen, Screen::SignIn);
+    }
+
+    #[test]
+    fn a_save_wakes_the_sender() {
+        let mut t = till();
+        t.net = Some(NetView::default());
+        t.note_outbox();
+        t.wake = false;
+        t.store.open_shift(crate::store::Shift { id: String::new(), cashier_id: 1, opened_at: t.clock.now(), opening_cash: 0, count_skipped: false }).unwrap();
+        t.note_outbox();
+        assert!(t.wake);
+    }
 
     fn till() -> Till {
         till_with_clock().0

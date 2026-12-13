@@ -14,7 +14,9 @@
 //!   A bill that is merely UNCONFIRMED does hold everything behind it (it is the oldest
 //!   owed row, so it is sent again first).
 //! * A shift close the server answered as provisional is sent again once nothing else
-//!   is owed (contract s8), at most once per round.
+//!   is owed (contract s8), at most once per round. A shift with a refused bill stays
+//!   provisional (the server will never have that bill) until the owner has the refused
+//!   bill sent again; it is not re-sent in a loop meanwhile.
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -112,7 +114,9 @@ pub fn rechecks(c: &Connection) -> rusqlite::Result<Vec<OutRow>> {
     if owed > 0 {
         return Ok(vec![]);
     }
-    let mut st = c.prepare("SELECT seq, op_id, kind, ref_id, payload, state, attempts FROM outbox WHERE recheck = 1 AND state = 'sent' ORDER BY seq")?;
+    let mut st = c.prepare("SELECT seq, op_id, kind, ref_id, payload, state, attempts FROM outbox o WHERE o.recheck = 1 AND o.state = 'sent'
+           AND NOT EXISTS (SELECT 1 FROM bills b JOIN outbox s ON s.op_id = b.id AND s.kind = 'sale' WHERE b.shift_id = o.ref_id AND s.state <> 'sent')
+         ORDER BY o.seq")?;
     let v = st.query_map([], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(v)
 }

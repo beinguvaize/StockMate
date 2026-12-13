@@ -2,7 +2,7 @@
 //! copies state into the `S` global after every event, keeps focus where it belongs,
 //! and runs the 4-second toast timer.
 
-use crate::app::{Banner, Dialog, Key, Mods, Screen, SyncDemo, Till, Toast};
+use crate::app::{Banner, Dialog, Key, Mods, NetView, Screen, SyncDemo, Till, Toast};
 use crate::bill::{format_qty, MILLI};
 use crate::secure::OpenFail;
 use crate::store::{Method, SendState};
@@ -149,12 +149,17 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
         waiting.problem_number.clone()
     }
     .into());
-    if t.demo_keys && t.sync_demo != SyncDemo::Synced {
+    // Real sender state. The F11 review states only show on a till with no server
+    // configured (debug builds, --demo-keys, --shots); a linked till always shows the truth.
+    let sending = t.net.as_ref().and_then(|n| n.sending);
+    if t.demo_keys && t.net.is_none() && t.sync_demo != SyncDemo::Synced {
         s.set_sync_state(t.sync_demo as i32);
         s.set_banner(t.sync_demo as i32);
     } else {
         s.set_sync_state(if waiting.refused > 0 {
             4
+        } else if sending.is_some() && waiting.bills > 0 {
+            2
         } else if waiting.unconfirmed > 0 {
             3
         } else if waiting.bills > 0 {
@@ -163,7 +168,38 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             0
         });
         s.set_banner(view.banner as i32);
+        if t.net.is_some() {
+            if let (Banner::Sending, Some((sent, total))) = (view.banner, sending) {
+                s.set_sync_waiting(total as i32);
+                s.set_sync_sent(sent.min(total) as i32);
+            }
+            let refused = if waiting.refused > 0 { t.store.refused() } else { vec![] };
+            s.set_problem_code(waiting.problem_code.clone().into());
+            s.set_problem_ref(refused.first().map(|r| format!("{}", r.seq)).unwrap_or_default().into());
+            let last = t.store.offline_clock().last_sync_unix;
+            s.set_last_sent(last.map(|u| crate::clock::Stamp::from_unix(u, t.clock.offset_minutes()).hhmm()).unwrap_or_else(|| "—".into()).into());
+        }
     }
+    // shop sign-in (screen 5): the password is shown as dots only
+    let net = t.net.clone().unwrap_or_default();
+    s.set_si_email(t.si_email.clone().into());
+    s.set_si_pass_len(t.si_password.chars().count() as i32);
+    s.set_si_field(t.si_field as i32);
+    s.set_si_busy(net.phase == crate::sync::Phase::SigningIn || t.si_submit.is_some());
+    s.set_si_error(
+        if !net.link_error.is_empty() {
+            net.link_error.clone()
+        } else if !net.sign_in_error.is_empty() {
+            net.sign_in_error.clone()
+        } else if net.phase == crate::sync::Phase::SigningIn {
+            net.error.clone() // signed in, still reaching the server to link
+        } else {
+            String::new()
+        }
+        .into(),
+    );
+    s.set_si_relink(net.phase == crate::sync::Phase::SignedOut);
+    s.set_si_refused(net.phase == crate::sync::Phase::LinkRefused);
     s.set_banner_days(view.days as i32);
     s.set_banner_plan(view.plan_days as i32);
     s.set_banner_day(view.since.day as i32);
@@ -550,6 +586,10 @@ pub struct Ui {
     pub win: slint::Weak<TillWindow>,
     toast_timer: slint::Timer,
     toast_seq: Cell<u64>,
+    /// The thread that talks to the server (None: no server configured).
+    pub sync: Option<crate::sync::SyncHandle>,
+    sync_timer: slint::Timer,
+    sync_seq: Cell<u64>,
 }
 
 impl Ui {
@@ -564,6 +604,21 @@ impl Ui {
         let Some(win) = self.win.upgrade() else { return };
         let seq = {
             let mut t = self.till.borrow_mut();
+            if let Some(h) = &self.sync {
+                // hand over what the screens asked for; never block on the network
+                if let Some((email, password)) = t.si_submit.take() {
+                    h.sign_in(email, password);
+                    let v = NetView { phase: crate::sync::Phase::SigningIn, ..t.net.clone().unwrap_or_default() };
+                    t.set_net(v);
+                }
+                if std::mem::take(&mut t.wake) {
+                    h.wake();
+                }
+                if std::mem::take(&mut t.retry_refused) {
+                    h.retry_refused();
+                    h.wake();
+                }
+            }
             render(&mut t, &win);
             t.toast_seq
         };
@@ -585,7 +640,45 @@ impl Ui {
 
 /// Connects the window's callbacks to the till and draws the first frame.
 pub fn wire(win: &TillWindow, till: Till) -> Rc<Ui> {
-    let ui = Rc::new(Ui { till: Rc::new(RefCell::new(till)), win: win.as_weak(), toast_timer: slint::Timer::default(), toast_seq: Cell::new(0) });
+    wire_with_sync(win, till, None)
+}
+
+/// As [`wire`], with the server sync thread: its state is read twice a second.
+pub fn wire_with_sync(win: &TillWindow, mut till: Till, sync: Option<crate::sync::SyncHandle>) -> Rc<Ui> {
+    if sync.is_some() {
+        till.net = Some(NetView::default());
+        till.note_outbox();
+    }
+    let ui = Rc::new(Ui {
+        till: Rc::new(RefCell::new(till)),
+        win: win.as_weak(),
+        toast_timer: slint::Timer::default(),
+        toast_seq: Cell::new(0),
+        sync,
+        sync_timer: slint::Timer::default(),
+        sync_seq: Cell::new(u64::MAX),
+    });
+    if ui.sync.is_some() {
+        let me = Rc::downgrade(&ui);
+        ui.sync_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(500), move || {
+            let Some(me) = me.upgrade() else { return };
+            let Some(st) = me.sync.as_ref().map(|h| h.status()) else { return };
+            if st.seq != me.sync_seq.get() {
+                me.sync_seq.set(st.seq);
+                me.till.borrow_mut().set_net(NetView {
+                    phase: st.phase,
+                    online: st.online,
+                    sending: st.sending,
+                    sign_in_error: st.sign_in_error,
+                    link_error: st.link_error,
+                    error: st.error,
+                    ready: st.ready,
+                    linked: st.linked,
+                });
+                me.after();
+            }
+        });
+    }
     let s = win.global::<S>();
     let u = ui.clone();
     s.on_key(move |text, alt, ctrl, shift| u.handle(decode(&text), Mods { alt, ctrl, shift }));

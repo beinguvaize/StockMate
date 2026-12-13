@@ -20,7 +20,7 @@ export struct RetRow { name: string, sold: string, before: string, qty: string, 
 
 export global S {
     // ---- shell
-    in property <int> screen;              // 0 sign in, 1 open shift, 2 billing, 3 close shift, 4 blocked
+    in property <int> screen;              // 0 sign in, 1 open shift, 2 billing, 3 close shift, 4 blocked, 5 shop sign-in
     in property <int> dialog;              // 0 none, 1 qty, 2 pay, 3 held, 4 customer, 5 discount, 6 about, 7 bills, 8 void, 9 return
     // blocked: 1 key missing, 2 key does not open the file, 3 safe store unusable, 4 file unusable
     in property <int> block-kind;
@@ -49,6 +49,14 @@ export global S {
     in property <string> problem-bill;
     in property <string> problem-code: "SALE-STOCK-02";
     in property <string> problem-ref: "7Q4-KD2";
+    // shop sign-in (screen 5)
+    in property <string> si-email;
+    in property <int> si-pass-len;
+    in property <int> si-field;
+    in property <bool> si-busy;
+    in property <string> si-error;     // the server's or the OS's words
+    in property <bool> si-relink;      // signed out of a linked till: Esc goes back
+    in property <bool> si-refused;     // linking refused (another shop, series ...)
     in property <bool> printer-bad;
     in property <bool> drawer-bad;
     in property <string> tax-label: "GST";
@@ -281,6 +289,8 @@ export global Words {
         if (code == 41) { return @tr("No bills on this PC yet."); }
         if (code == 42) { return @tr("This bill has a return against it, so it cannot be voided."); }
         if (code == 44) { return @tr("A credit refund needs a bill with a customer."); }
+        if (code == 46) { return @tr("Server settings not used: {}", arg); }
+        if (code == 45) { return @tr("Refused items will be sent to the server again."); }
         return "";
     }
 }

@@ -23,5 +23,10 @@ pub mod outbox;
 pub mod link;
 pub mod pull;
 pub mod sync;
+pub mod synccheck;
+/// The test server (tests/mock). Loopback only; used by tests, `--selftest` and
+/// `--sync-chaos`.
+#[path = "../tests/mock/mod.rs"]
+pub mod mock;
 
 slint::include_modules!();

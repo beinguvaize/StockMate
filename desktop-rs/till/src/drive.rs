@@ -354,6 +354,10 @@ pub fn selftest() -> i32 {
         c.check("closed shift kept with counted cash", t.store.shift().is_none() && t.store.last_close_cash() == Some(471_963), format!("{:?}", t.store.last_close_cash()));
     }
 
+    // ---- linked shop vs the local mock server: sign in, register, pull, bill offline,
+    // come online, all sent (synccheck.rs)
+    crate::synccheck::linked_flow(&mut |name, ok, detail| c.check(&format!("sync: {name}"), ok, detail));
+
     let ms = t0.elapsed().as_millis();
     let _ = std::fs::remove_dir_all(selftest_dir());
     println!("selftest: {} passed, {} failed ({} ms, {})", c.pass, c.fail, ms, headless::mem_line());
@@ -526,6 +530,25 @@ pub fn shots(dir: PathBuf) -> i32 {
     d.clock.set(Stamp::civil(2026, 12, 12, 1, 0, 330)); // 8 h before the last bill
     d.h.after();
     d.shot(&dir, "23-clock-behind");
+
+    // the server link: shop sign-in (first link), then a signed-out banner
+    {
+        let mut t = d.h.till.borrow_mut();
+        let clock = d.clock.clone();
+        clock.set(Stamp::civil(2026, 12, 12, 9, 2, 330));
+        *t = Till::new(Box::new(MemoryStore::sample()), clock, INR, GST);
+        t.set_net(crate::app::NetView { phase: crate::sync::Phase::NeedSignIn, ready: true, ..Default::default() });
+    }
+    d.typ("owner@shop.in");
+    d.key(SK::Return);
+    d.typ("secret12");
+    d.shot(&dir, "25-shop-sign-in");
+    {
+        let mut t = d.h.till.borrow_mut();
+        t.set_net(crate::app::NetView { phase: crate::sync::Phase::NeedSignIn, ready: true, sign_in_error: "sign-in refused: HTTP 400: Invalid login credentials".into(), ..Default::default() });
+    }
+    d.h.after();
+    d.shot(&dir, "26-shop-sign-in-refused");
 
     // the blocking screen when the key is missing
     {
