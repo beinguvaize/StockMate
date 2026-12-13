@@ -25,6 +25,12 @@ pub mod pull;
 pub mod sync;
 pub mod keycopy;
 pub mod synccheck;
+pub mod receipt;
+pub mod raster;
+pub mod printer;
+pub mod transport;
+pub mod spool;
+pub mod fakeprinter;
 /// The test server (tests/mock). Loopback only; used by tests, `--selftest` and
 /// `--sync-chaos`.
 #[path = "../tests/mock/mod.rs"]

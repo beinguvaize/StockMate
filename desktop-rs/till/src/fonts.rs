@@ -24,9 +24,11 @@ const FONTS: &[(&[u8], &str)] = &[
     (include_bytes!("../fonts/NotoSansDevanagari-Bold.ttf"), "Deva"),
 ];
 
-/// Must run before the Slint platform is created.
-pub fn install() {
-    let mut collection = fontique::Collection::new(fontique::CollectionOptions { shared: true, system_fonts: false });
+/// The till's font collection: the bundled fonts, the UI families as the generic
+/// sans-serif, and the Indic fonts as per-script fallbacks. Used by the screens (through
+/// [`install`]) and by the receipt raster (`raster.rs`), so both draw the same glyphs.
+pub fn collection(shared: bool) -> fontique::Collection {
+    let mut collection = fontique::Collection::new(fontique::CollectionOptions { shared, system_fonts: false });
     let mut ui_families = Vec::new();
     for (bytes, script) in FONTS {
         let fams = collection.register_fonts(fontique::Blob::new(Arc::new(bytes.to_vec())), None);
@@ -55,5 +57,10 @@ pub fn install() {
     for g in [fontique::GenericFamily::SansSerif, fontique::GenericFamily::SystemUi] {
         collection.set_generic_families(g, ui_families.clone().into_iter());
     }
-    slint::fontique_012::set_shared_collection(collection).expect("fonts must be installed before the platform");
+    collection
+}
+
+/// Must run before the Slint platform is created.
+pub fn install() {
+    slint::fontique_012::set_shared_collection(collection(true)).expect("fonts must be installed before the platform");
 }

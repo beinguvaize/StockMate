@@ -104,6 +104,13 @@ impl Currency {
         }
     }
 
+    /// `format` without the symbol: "1,23,456.50", "−20.00" (receipt rate and amount
+    /// columns, where the web prints bare figures).
+    pub fn format_number(&self, minor: i64) -> String {
+        let s = self.format(minor);
+        s.replacen(self.symbol, "", 1)
+    }
+
     /// Like `format`, but drops the decimals when they are all zero ("₹500" for a note).
     pub fn format_short(&self, minor: i64) -> String {
         if minor % self.unit() == 0 {
@@ -247,6 +254,9 @@ mod tests {
         assert_eq!(INR.format(-2_000), "\u{2212}₹20.00");
         assert_eq!(INR.format_short(50_000), "₹500");
         assert_eq!(INR.format_short(50_050), "₹500.50");
+        assert_eq!(INR.format_number(12_345_650), "1,23,456.50");
+        assert_eq!(INR.format_number(-2_000), "\u{2212}20.00");
+        assert_eq!(KWD.format_number(1_234_500), "1,234.500");
     }
 
     #[test]
