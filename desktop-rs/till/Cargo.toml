@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 build = "build.rs"
-description = "bookledger native Windows till (screens on sample data; no storage, network or sign-in code yet)"
+description = "bookledger native Windows till (local encrypted store and waiting list; no network or sign-in code yet)"
 
 [lib]
 name = "till"
@@ -20,6 +20,15 @@ path = "src/main.rs"
 # unstable-winit-030: raw key filter so Alt+1..4 route by physical key.
 slint = { version = "=1.19.1", features = ["renderer-software", "unstable-fontique-012", "unstable-winit-030"] }
 png = "0.17"
+# Local database: SQLite with SQLCipher (encrypted), built from source with its own
+# OpenSSL so nothing has to be installed on the shop PC. Same pin as the proof (b3-db).
+rusqlite = { version = "0.44", default-features = false, features = ["bundled-sqlcipher-vendored-openssl", "cache"] }
+# The database key lives in the OS credential store (Windows Credential Manager,
+# macOS Keychain), never in a file. Same pin as the proof (b5-auth).
+keyring = "4.2.0"
+# Client-made ids (UUID v7: time-ordered) for bills, returns and waiting-list rows.
+uuid = { version = "1", features = ["v7"] }
+getrandom = "0.3"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
