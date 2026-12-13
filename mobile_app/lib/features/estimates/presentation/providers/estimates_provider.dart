@@ -1,6 +1,5 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/database/shop_list.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 
 class EstimateModel {
@@ -43,21 +42,20 @@ class EstimateModel {
 }
 
 final estimatesProvider = FutureProvider<List<EstimateModel>>((ref) async {
-  final ctx = await ref.watch(tenantContextProvider.future);
-  if (ctx == null) return [];
-  try {
-    final rows = await supabase
-        .from('estimates')
-        .select('id, estimate_number, client_name, doc_type, grand_total, status, estimate_date')
-        .eq('tenant_id', ctx.tenantId)
-        .isFilter('deleted_at', null)
-        .order('created_at', ascending: false)
-        .limit(200);
-    return (rows as List).map((r) => EstimateModel.fromJson(r as Map<String, dynamic>)).toList();
-  } catch (e) {
-    // Rethrown: an empty list would read as "nothing here yet" when the
-    // truth is that it could not be loaded.
-    debugPrint('[estimatesProvider] failed: $e');
-    rethrow;
-  }
+  final ctx = await requireShop(ref, 'estimatesProvider');
+  // Rethrows a failure; a zero-row answer from a lapsed sign-in is not
+  // shown as "nothing here yet" (shop_list.dart).
+  return loadShopList<EstimateModel>(
+    tag: 'estimatesProvider',
+    online: () async {
+      final rows = await supabase
+          .from('estimates')
+          .select('id, estimate_number, client_name, doc_type, grand_total, status, estimate_date')
+          .eq('tenant_id', ctx.tenantId)
+          .isFilter('deleted_at', null)
+          .order('created_at', ascending: false)
+          .limit(200);
+      return (rows as List).map((r) => EstimateModel.fromJson(r as Map<String, dynamic>)).toList();
+    },
+  );
 });
