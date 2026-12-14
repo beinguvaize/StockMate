@@ -67,32 +67,7 @@ pub struct Customer {
     pub owes: i64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Method {
-    Cash = 0,
-    Upi = 1,
-    Card = 2,
-    Credit = 3,
-}
-
-impl Method {
-    pub fn from_index(i: i32) -> Method {
-        match i {
-            1 => Method::Upi,
-            2 => Method::Card,
-            3 => Method::Credit,
-            _ => Method::Cash,
-        }
-    }
-    fn code(self) -> &'static str {
-        match self {
-            Method::Cash => "cash",
-            Method::Upi => "upi",
-            Method::Card => "card",
-            Method::Credit => "credit",
-        }
-    }
-}
+pub use bookledger_core::method::Method;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeldBill {

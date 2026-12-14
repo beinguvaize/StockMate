@@ -1,0 +1,10 @@
+//! bookledger core: the till's screen-free logic, shared by the desktop till and (later)
+//! the browser. No screen, database, network, file, printer or system-clock code here:
+//! "now" comes in through the `clock::Clock` trait, whose system-time reader stays in
+//! the till.
+
+pub mod bill;
+pub mod clock;
+pub mod method;
+pub mod money;
+pub mod receipt;

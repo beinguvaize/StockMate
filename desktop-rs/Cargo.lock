@@ -579,9 +579,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bookledger-core"
+version = "0.1.0"
+dependencies = [
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+]
+
+[[package]]
 name = "bookledger-till"
 version = "0.1.0"
 dependencies = [
+ "bookledger-core",
  "escpos",
  "getrandom 0.3.4",
  "keyring",
