@@ -1,0 +1,40 @@
+name: rust-core-wasm
+
+# Proves the till's screen-free logic (desktop-rs/core, package bookledger-core) builds
+# for the browser (wasm32-unknown-unknown) and that its tests pass. No bindings, no JS,
+# nothing published: build, test, print the size of what was built.
+on:
+  push:
+    branches: ['feat/rust-core-split']
+    paths:
+      - 'desktop-rs/**'
+      - '.github/workflows/rust-core-wasm.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  core-wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: desktop-rs
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Add the browser target
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Build the core for the browser
+        run: cargo build --locked -p bookledger-core --target wasm32-unknown-unknown --release
+
+      - name: Size of the built artefact
+        run: ls -l target/wasm32-unknown-unknown/release/*.rlib target/wasm32-unknown-unknown/release/*.wasm 2>/dev/null || true
+
+      - name: Core tests (native)
+        run: cargo test --locked -p bookledger-core
