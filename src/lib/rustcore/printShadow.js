@@ -65,17 +65,48 @@ export function slipShadow(sale, rows) {
 /**
  * @param sale  the saved sales row (discount, delivery_method, items)
  * @param r     what POSReceipt worked out: { taxMode, items: [{qty, rate, taxRate}],
- *              taxable, totalTax, grandTotal, discount }
+ *              taxable, totalTax, grandTotal, discount, rows? } where rows (a
+ *              sale with a bill discount only) are the rows it printed
+ *              between Subtotal and TOTAL (components/invoice/receiptTotals.js)
  */
 export function receiptShadow(sale, r) {
   if (!sale) return { bill: { skip: 'no-sale' }, printed: {} };
   if (String(sale.delivery_method || '').toUpperCase() === 'DELIVERY') return { bill: { skip: 'delivery-fee-not-stored' }, printed: {} };
   if (hasCess(sale.items)) return { bill: { skip: 'cess' }, printed: {} };
   const m = mode(r.taxMode);
+  if (Array.isArray(r.rows)) return discountedReceipt(sale, r, m);
   const half = printedPaise(r.totalTax / 2);
   const printed = m === 'NONE'
     ? { subtotal: printedPaise(r.taxable), discount: printedPaise(r.discount), total: printedPaise(r.grandTotal) }
     : { taxable: printedPaise(r.taxable), cgst: half, sgst: half, discount: printedPaise(r.discount), total: printedPaise(r.grandTotal) };
+  return {
+    bill: {
+      taxMode: m,
+      lines: (r.items || []).map((i) => ({ quantity: i.qty, price: i.rate, taxRate: i.taxRate })),
+      discount: sale.discount ?? 0,
+    },
+    printed,
+  };
+}
+
+/**
+ * A saved sale with a bill discount: POSReceipt prints the rows from
+ * receiptTotals.js (r.rows). Only what is printed is compared: the Subtotal
+ * when it is the lines' total (the core's subtotal), the Discount, CGST and
+ * SGST when printed, and TOTAL. A bill saved under the old rule (GST on the
+ * full lines, sales.gst_after_discount false) is skipped: the core works GST
+ * out after the discount only, so it has no answer for such a bill.
+ */
+function discountedReceipt(sale, r, m) {
+  const flagged = sale.gst_after_discount === true || sale.gstAfterDiscount === true;
+  if (m !== 'NONE' && !flagged) return { bill: { skip: 'gst-before-discount-rule' }, printed: {} };
+  const row = (k) => r.rows.find((x) => x.key === k);
+  const printed = {};
+  if (row('subtotal')?.means === 'items') printed.subtotal = printedPaise(row('subtotal').amount);
+  if (row('discount')) printed.discount = printedPaise(row('discount').amount);
+  if (row('cgst')) printed.cgst = printedPaise(row('cgst').amount);
+  if (row('sgst')) printed.sgst = printedPaise(row('sgst').amount);
+  printed.total = printedPaise(r.grandTotal);
   return {
     bill: {
       taxMode: m,
