@@ -10,12 +10,13 @@ import { useTenant } from '../context/TenantContext';
 import {
   DEMO_TENANT_ID, FLAG_KEY, shadowEnabled, shadowStats, shadowDifferences, clearShadowRecord,
 } from '../lib/rustcore/shadow';
+import { DRIVE_FLAG_KEY, driveEnabled } from '../lib/rustcore/flag';
 import { summarise, reportText } from '../lib/rustcore/report';
 
 const APP_VERSION = import.meta.env?.VITE_APP_VERSION || 'dev';
 
 function readAll(tenantId) {
-  return { stats: shadowStats(), diffs: shadowDifferences(), on: shadowEnabled(tenantId) };
+  return { stats: shadowStats(), diffs: shadowDifferences(), on: shadowEnabled(tenantId), driveOn: driveEnabled(tenantId) };
 }
 
 const btn = 'flex items-center gap-2 px-3 py-2 rounded-pill border border-black/10 text-sm font-bold hover:bg-canvas/40 disabled:opacity-40';
@@ -42,6 +43,18 @@ const RustCoreDiagnostics = () => {
       if (on) localStorage.setItem(FLAG_KEY, '1');
       else localStorage.removeItem(FLAG_KEY);
       setStatus(on ? 'Switched on for this browser.' : 'Switched off for this browser.');
+    } catch {
+      setStatus('This browser does not allow saving the switch.');
+    }
+    refresh();
+  };
+
+  // Stage 3a: the core drives the POS screen's sums (its own switch).
+  const setDrive = (on) => {
+    try {
+      if (on) localStorage.setItem(DRIVE_FLAG_KEY, '1');
+      else localStorage.removeItem(DRIVE_FLAG_KEY);
+      setStatus(on ? 'Drive switched on for this browser.' : 'Drive switched off for this browser.');
     } catch {
       setStatus('This browser does not allow saving the switch.');
     }
@@ -94,7 +107,26 @@ const RustCoreDiagnostics = () => {
         </span>
       </div>
 
+      <div className="mb-4 px-4 py-2 rounded-lg border border-black/8 text-sm text-ink-primary flex items-center justify-between gap-3">
+        <span>Core drives the POS screen's sums in this browser: <b>{data.driveOn ? 'on' : 'off'}</b></span>
+        <button onClick={() => setDrive(!data.driveOn)} className={btn}>{data.driveOn ? 'Turn off' : 'Turn on'}</button>
+      </div>
+
       {status && <div className="mb-4 px-4 py-2 rounded-lg bg-canvas/60 text-sm text-ink-primary">{status}</div>}
+
+      <div className="bg-white rounded-xl border border-black/8 p-4 mb-4" data-testid="drive-row">
+        <h2 className="text-sm font-bold text-ink-primary mb-1">Drive (POS screen)</h2>
+        <p className="text-sm tabular-nums">
+          Driven by the core <b>{s.drive.driven}</b> · fell back to the web's figure <b>{s.drive.fellBack}</b>
+        </p>
+        {s.drive.reasons.length > 0 && (
+          <ul className="mt-1 space-y-0.5 text-sm tabular-nums">
+            {s.drive.reasons.map((r) => (
+              <li key={r.reason}><b>{r.n}</b> {r.reason} <span className="text-muted-foreground">{r.label}</span></li>
+            ))}
+          </ul>
+        )}
+      </div>
 
       {s.unknownDifferences > 0 && (
         <div className="mb-4 px-4 py-2 rounded-lg bg-amber-50 border border-amber-200 text-sm text-amber-800">

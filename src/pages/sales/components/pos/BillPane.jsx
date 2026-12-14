@@ -20,13 +20,16 @@ const timeOf = (ts) => {
  *   items    lines can be changed
  *   payment  read only ("× 2"), "Go back to change it"
  *   saved    the next bill, already open and empty
+ * `shownTotal` is the total to PRINT (stage 3a: the Rust core's when it
+ * agrees, lib/rustcore/drive); `total` stays the posTotals figure for the
+ * per-guest split. Absent, the total is printed as before.
  */
 export default function BillPane({
   stage, cart, lineInfo, selectedUid, onSelect, onStep, onQtyCommit, onPrice, onRemove, onToggleUnit,
   clientPicker, parked, onResume, onRemoveHeld, onHold,
   stores, storeId, onStore, tableLabel, onSendKOT, unsentKOTCount,
   resto, serviceChargePct, onServiceCharge, splitN, onSplit,
-  rows, total, note, discount, onDiscount, discountOpen, onDiscountOpen, discountRef, showGst,
+  rows, total, shownTotal, note, discount, onDiscount, discountOpen, onDiscountOpen, discountRef, showGst,
   belowCostNames, floorWarn, isOwner, onTakePayment, canPay,
 }) {
   const linesRef = useRef(null);
@@ -227,7 +230,7 @@ export default function BillPane({
           ))}
           <div className="flex justify-between items-baseline mt-1.5 pt-2.5 border-t border-sep font-tight font-semibold text-ink">
             <span className="text-[15px]">Total</span>
-            <span className="text-[28px] tracking-[-0.02em] tabular-nums" data-testid="pos-total">{formatCurrency(total)}</span>
+            <span className="text-[28px] tracking-[-0.02em] tabular-nums" data-testid="pos-total">{formatCurrency(shownTotal ?? total)}</span>
           </div>
           {cart.length > 0 && <p className="mt-0.5 text-[12px] text-mute">{note}</p>}
         </div>
@@ -254,7 +257,7 @@ export default function BillPane({
           <Button size="lg" disabled={stage !== 'items' || cart.length === 0 || blocked || canPay === false} onClick={onTakePayment}
             aria-keyshortcuts="F10" className="w-full justify-between !h-[52px] !rounded-[14px] px-5 !text-[15px]" data-testid="pos-take-payment">
             <span>Take payment</span>
-            <span className="inline-flex items-center tabular-nums">{cart.length > 0 ? formatCurrency(total) : ''}<Kbd onDark>F10</Kbd></span>
+            <span className="inline-flex items-center tabular-nums">{cart.length > 0 ? formatCurrency(shownTotal ?? total) : ''}<Kbd onDark>F10</Kbd></span>
           </Button>
         )}
       </div>

@@ -402,7 +402,8 @@ function logOnce(kind, err) {
   }
 }
 
-function loadCore() {
+/** Loads the core once (a separate chunk + .wasm); shared with drive.js. */
+export function loadCore() {
   if (!corePromise) {
     // A separate chunk and a separate .wasm asset: nothing of the core is in the
     // main bundle, and nothing is fetched until the switch is on.

@@ -24,3 +24,20 @@ export function shadowEnabled(tenantId, storage = browserStorage()) {
     return false;
   }
 }
+
+/**
+ * Stage 3a's switch, separate from the shadow's: the Rust core DRIVES the POS
+ * screen's sums (drive.js). Same rule: the demo shop AND this browser's
+ * localStorage['bl.rustDrive'] === '1'. Off for every real shop.
+ */
+export const DRIVE_FLAG_KEY = 'bl.rustDrive';
+
+/** True only for the demo shop with the drive flag set. Never throws. */
+export function driveEnabled(tenantId, storage = browserStorage()) {
+  try {
+    if (tenantId !== DEMO_TENANT_ID || !storage) return false;
+    return storage.getItem(DRIVE_FLAG_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
