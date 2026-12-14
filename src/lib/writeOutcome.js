@@ -42,6 +42,10 @@ export function isTransportFailure(err) {
   // while offline: nothing left this computer, so "Not saved" is the truth.
   // See offline/outbox.js LocalWriteError.
   if (err.code === 'LOCAL_WRITE_FAILED') return false;
+  // A write held back because its bill is still in this device's outbox
+  // (lib/returnWaitsForBill): it was never sent, so it did not go through,
+  // offline or not.
+  if (err.code === 'BILL_NOT_UPLOADED') return false;
   const msg = String(err.message || err).toLowerCase();
   if (
     msg.includes('network') ||

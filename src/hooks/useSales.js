@@ -4,7 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { readCacheThenRevalidate, queueFirst, queueAfterTransportFailure, isOfflineError, decrementCachedStock, isElectron, upsertCachedRow, upsertCachedRows, removeCachedRows } from '../lib/offline/hookAdapter';
 import { localFirstEnabled } from '../lib/offline/mode';
 import { allOps } from '../lib/offline/outbox';
-import { sendReturnAfterBill, isBillWaitingError } from '../lib/returnWaitsForBill';
+import { sendReturnAfterBill, sendAfterBill, isBillWaitingError } from '../lib/returnWaitsForBill';
 import { generateRef, todayISOInAppTZ } from '../lib/utils';
 import { sendSale } from '../lib/saleWrite';
 import useRefetchOnFocus from './useRefetchOnFocus';
@@ -108,6 +108,23 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
         && (Number(s.paidAmount) || 0) < (Number(s.totalAmount) || 0)).map((s) => s.id).slice(0, 200)
     : []);
 
+  // A write that names a bill waits while that bill is still in this
+  // device's outbox (lib/returnWaitsForBill): the EXISTING sync is asked to
+  // send it, and the write goes once it has left. Nothing here changes the
+  // queue, the sync or what is queued.
+  const billDeps = () => ({
+    localCopy: isElectron() || localFirstEnabled(),
+    readOps: allOps,
+    flush: async () => (await import('../lib/offline/syncEngine.js')).syncNow(),
+    online: () => !(typeof navigator !== 'undefined' && navigator.onLine === false),
+  });
+  // "Still being saved" for the server's "Sale ... not found" only when this
+  // device has the bill; else the server's words stand.
+  const knownHere = (saleId) => !!saleId && data.some((s) => s.id === saleId);
+  const afterBill = (saleId, rpc, send) => sendAfterBill(billDeps(), saleId, send, {
+    rpc, label: 'sales', mapMissing: knownHere(saleId),
+  });
+
   // Back to the tab after 30 s: rows changed since the last read, not all rows.
   const onFocus = useCallback(() => { store.refreshChanged(); }, [store]);
   useRefetchOnFocus(onFocus);
@@ -178,12 +195,16 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
   // error is handed back as is. It needs the server (no offline queue): a
   // bill's stock and money are reversed there and nowhere else. A stall reads
   // as "could not confirm" (withTimeLimit), never as not deleted.
+  //
+  // A bill still in this device's outbox is uploaded first (afterBill), then
+  // deleted; it is never cancelled out of the queue. The time limit covers
+  // the delete only, not the wait for the bill.
   const remove = async (id) => {
     let res;
     try {
-      res = await withTimeLimit(restRpc('delete_sale', {
+      res = await afterBill(id, 'delete_sale', () => withTimeLimit(restRpc('delete_sale', {
         p_id: id, p_tenant_id: tenantId, p_user_id: currentUser?.id || null,
-      }));
+      })));
     } catch (err) {
       console.error('[sales] delete_sale failed:', err);
       return { error: err };
@@ -203,7 +224,9 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
      // One op id per payment (lib/resendKeys): pressing Pay again for the
      // same amount after an error resends the same id, and the server records
      // it once even if the first try had landed.
-     const { error } = await sendSalePayment(restRpc, settleKeys, { saleId, amount, tenantId });
+     // A bill still in the outbox is uploaded first (afterBill).
+     const { error } = await afterBill(saleId, 'settle_sale_payment',
+       () => sendSalePayment(restRpc, settleKeys, { saleId, amount, tenantId }));
      if (!error) {
        const clientId = clientOfSale(saleId);
        const ids = [...new Set([saleId, ...creditBillsOf(clientId)])];
@@ -448,9 +471,15 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
           return { success: true, id, queued: true };
         }
       }
-      const { error } = await restRpc('edit_sale', editParams);
+      // A bill still in the outbox (web local-first) is uploaded first, else
+      // edit_sale is refused for a sale it does not have (afterBill).
+      const { error } = await afterBill(id, 'edit_sale', () => restRpc('edit_sale', editParams));
       if (error) {
         console.error('editSale RPC Error:', error);
+        // Not sent, or refused for a bill not on the server yet: nothing was
+        // written. Before isOfflineError, which reads ANY error as "may have
+        // gone through" while the browser is offline.
+        if (isBillWaitingError(error)) return { error, id };
         // No answer from the server: the edit may have committed. Say so and
         // re-read the bill, never "Not saved".
         if (isOfflineError(error)) {
@@ -620,7 +649,8 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
     convertSaleToInvoice: async (saleId, opts = {}) => {
       if (!saleId) return { error: new Error('convertSaleToInvoice: saleId required') };
       if (!currentUser?.id) return { error: new Error('convertSaleToInvoice: not authenticated') };
-      const { data, error } = await restRpc('convert_sale_to_invoice', {
+      // A bill still in the outbox is uploaded first (afterBill).
+      const { data, error } = await afterBill(saleId, 'convert_sale_to_invoice', () => restRpc('convert_sale_to_invoice', {
         p_sale_id:         saleId,
         p_user_id:         currentUser.id,
         p_client_id:       opts.client_id        ?? null,
@@ -632,7 +662,7 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
         p_due_days:        opts.due_days         ?? 0,
         p_notes:           opts.notes            ?? null,
         p_phone:           opts.phone            ?? null,
-      });
+      }));
       if (error) return { error };
       await refreshRecords({ saleIds: [saleId], invoiceSaleIds: [saleId], clientIds: [opts.client_id, clientOfSale(saleId)] });
       return { success: true, ...data };
@@ -642,12 +672,7 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
       // A bill still in this device's outbox is sent first (the existing
       // sync), else the server refuses the return for a missing sale
       // (lib/returnWaitsForBill).
-      const { error: rpcErr } = await sendReturnAfterBill({
-        localCopy: isElectron() || localFirstEnabled(),
-        readOps: allOps,
-        flush: async () => (await import('../lib/offline/syncEngine.js')).syncNow(),
-        online: () => !(typeof navigator !== 'undefined' && navigator.onLine === false),
-      }, ret.sale_id || null, () => restRpc('process_sales_return', {
+      const { error: rpcErr } = await sendReturnAfterBill(billDeps(), ret.sale_id || null, () => restRpc('process_sales_return', {
         p_id:           ret.id,
         p_tenant_id:    tenantId,
         p_sale_id:      ret.sale_id || null,
