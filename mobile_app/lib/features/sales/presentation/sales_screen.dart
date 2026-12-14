@@ -15,6 +15,7 @@ import 'package:mobile_app/features/sales/data/models/sale.dart';
 import 'package:mobile_app/features/sales/presentation/bill_actions.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
 import 'package:mobile_app/features/sales/presentation/sales_view.dart';
+import 'package:mobile_app/features/sales/presentation/till_bills_screen.dart';
 
 // This font pads a tabular '1' visibly ("₹8,1 10"), so figures stay proportional.
 
@@ -228,6 +229,9 @@ class _SalesScreenState extends ConsumerState<SalesScreen> {
               padding: EdgeInsets.fromLTRB(16, 4, 16, 4),
             ),
           ),
+          // Board P1: bills the desktop till sent that were refused or
+          // flagged. Nothing for a shop with no till.
+          const SliverToBoxAdapter(child: TillBillsCard()),
           SliverPersistentHeader(
             pinned: true,
             delegate: _PinnedHeader(
