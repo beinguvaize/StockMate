@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, it, expect, beforeAll } from 'vitest';
 import { computePosTotals } from '../../pages/sales/lib/posTotals';
-import { compareBill } from './shadow';
+import { compareBill, classify, CLASSES } from './shadow';
 import * as core from './pkg/bookledger_core_wasm.js';
 
 /**
@@ -127,6 +127,11 @@ const KNOWN = {
 };
 
 const N = 5000;
+// Stage 2's generated run, as it came out on 14 Dec 2026 (see the stage 2 describe).
+const STAGE2_EXPECTED = {
+  counts: { same: 2871, different: 129, skipped: 0, 'core-error': 0 },
+  classes: { 'float-half-paisa': 102, 'none-subpaisa-discount': 27 },
+};
 
 describe('the Rust core and the web POS give the same bill totals', () => {
   it(`${N} generated bills: the same, or a known class of difference`, () => {
@@ -139,6 +144,8 @@ describe('the Rust core and the web POS give the same bill totals', () => {
       counts[res.status] += 1;
       if (res.status === 'different') {
         const c = causeOf(bill, res);
+        // The shadow's own labelling (what the diagnostics page shows) agrees.
+        expect(classify(core, 'pos-screen', res.bill, bill.discount, res)).toBe(c);
         const cur = classes[c] || (classes[c] = { count: 0, smallest: null });
         cur.count += 1;
         if (!cur.smallest || sizeOf(bill) < sizeOf(cur.smallest.bill)) cur.smallest = { bill, fields: res.fields, web: res.web, core: res.core };
@@ -189,5 +196,62 @@ describe('the Rust core and the web POS give the same bill totals', () => {
       }
     }
     process.stderr.write(`[same-answer] typed bills: 2000, ${off} differ (float-half-paisa) ${JSON.stringify(smallest)}\n`);
+  });
+});
+
+/**
+ * Stage 2: the bills stage 1 skipped. Packet prices (a packet price divided by
+ * the packet size: long decimals, sent to the core as the decimal text the
+ * server stores), a delivery fee and a restaurant service charge. None may be
+ * skipped any more, and every difference must be one of the known classes.
+ */
+function genStage2(r) {
+  const n = pick(r, [1, 2, 3, 5]);
+  const cart = Array.from({ length: n }, () => {
+    if (r() < 0.6) {
+      // a packet line: the till stores the per-piece price and the pieces
+      const conv = pick(r, [2, 3, 6, 7, 9, 12, 24, 30]);
+      const packPrice = pick(r, [int(r, 10, 9999), int(r, 1000, 99999) / 100]);
+      return { price: packPrice / conv, quantity: int(r, 1, 5) * conv, taxRate: pick(r, RATES) };
+    }
+    return { price: genPrice(r), quantity: genQty(r), taxRate: pick(r, RATES) };
+  });
+  const deliveryFee = pick(r, [0, 0, int(r, 10, 99), int(r, 100, 9999) / 100]);
+  const serviceChargePct = pick(r, [0, 0, 5, 7.5, 10, 12.5]);
+  return { cart, taxMode: pick(r, MODES), discount: genDiscount(r, cart), deliveryFee, serviceChargePct };
+}
+
+describe('stage 2: packet prices, delivery fee and service charge', () => {
+  it('3000 generated bills: none skipped, every difference a known class', () => {
+    const r = rng(20261214);
+    const counts = { same: 0, different: 0, skipped: 0, 'core-error': 0 };
+    const classes = {};
+    const longPrices = { lines: 0 };
+    for (let k = 0; k < 3000; k++) {
+      const bill = genStage2(r);
+      const opts = { taxMode: bill.taxMode, discount: bill.discount, deliveryFee: bill.deliveryFee, serviceChargePct: bill.serviceChargePct };
+      const res = compareBill(core, bill.cart, opts, computePosTotals(bill.cart, opts));
+      counts[res.status] += 1;
+      if (res.bill) longPrices.lines += res.bill.lines.filter((l) => 'price' in l).length;
+      if (res.status === 'different') {
+        const c = classify(core, 'pos-screen', res.bill, bill.discount, res);
+        classes[c] = (classes[c] || 0) + 1;
+        expect([c, CLASSES[c]?.known]).toEqual([c, true]);
+      }
+    }
+    process.stderr.write(`[same-answer stage 2] 3000 bills ${JSON.stringify(counts)} ${JSON.stringify(classes)} long-price lines ${longPrices.lines}\n`);
+    expect(counts.skipped).toBe(0);
+    expect(counts['core-error']).toBe(0);
+    expect(longPrices.lines).toBeGreaterThan(1000); // the packet case really is exercised
+    // Today's numbers; a change either way is worth a look.
+    expect({ counts, classes }).toEqual(STAGE2_EXPECTED);
+  });
+
+  it('the delivery and service rows are compared, and agree on plain bills', () => {
+    const cart = [{ price: 100 / 3, quantity: 3, taxRate: 5 }];
+    const opts = { taxMode: 'EXCLUSIVE', discount: '', deliveryFee: 40, serviceChargePct: 10 };
+    const res = compareBill(core, cart, opts, computePosTotals(cart, opts));
+    expect(res.status).toBe('same');
+    expect(res.web).toMatchObject({ delivery: 4000, service: 1000, total: 15500 });
   });
 });

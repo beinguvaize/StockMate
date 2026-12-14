@@ -140,6 +140,7 @@ const ReceiptEmbed = () => {
         client={state.client || { name: 'Walk-in' }}
         tendered={tendered}
         onClose={() => {}}
+        shadowSale={state.sale}
       />
     </div>
   );

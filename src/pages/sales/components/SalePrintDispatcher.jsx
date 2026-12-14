@@ -24,6 +24,7 @@ const SalePrintDispatcher = ({ sale, client, business, onClose }) => {
       businessProfile={business}
       client={safeClient}
       onClose={onClose}
+      shadowSale={sale}
     />
   );
 };
