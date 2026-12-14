@@ -6,10 +6,11 @@ name: rust-core-wasm
 # pkg/ folder as a workflow artefact. Nothing is published or deployed.
 on:
   push:
-    branches: ['feat/rust-core-split']
+    branches: ['feat/rust-core-split', 'feat/rust-core-stage2']
     paths:
       - 'desktop-rs/**'
       - '.github/workflows/rust-core-wasm.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
