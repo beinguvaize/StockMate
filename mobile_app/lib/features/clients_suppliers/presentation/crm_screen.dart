@@ -18,6 +18,8 @@ import 'package:mobile_app/features/clients_suppliers/presentation/client_aging_
 import 'package:mobile_app/features/clients_suppliers/presentation/client_payments_screen.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/client_settlement_screen.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/client_detail_sheet.dart';
+import 'package:mobile_app/features/clients_suppliers/presentation/duplicate_client_sheet.dart'
+    show DupChoice;
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 class CRMScreen extends ConsumerStatefulWidget {
@@ -74,13 +76,19 @@ class _CRMScreenState extends ConsumerState<CRMScreen> {
   }
 
   void _openAdd() {
-    Navigator.push(
+    Navigator.push<Object?>(
       context,
       MaterialPageRoute(
         builder: (_) =>
             _tab == 0 ? const AddClientScreen() : const AddSupplierScreen(),
       ),
-    ).then((_) => _refreshAll());
+    ).then((result) {
+      _refreshAll();
+      // The duplicate client warning's Open: that client's account.
+      if (mounted && result is DupChoice && result.client != null) {
+        _showClientDetail(result.client!);
+      }
+    });
   }
 
   void _showClientDetail(Client client) {

@@ -43,6 +43,9 @@ class BlIcons {
   static const lock =
       '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/>';
 
+  static const clock = '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>';
+  static const bill =
+      '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>';
   static const users =
       '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0113 0M16 5.2a3.5 3.5 0 010 5.6M18.5 20a6.5 6.5 0 00-2.5-5"/>';
   static const cash = '<path d="M3 7h18v10H3z"/><circle cx="12" cy="12" r="2.6"/>';

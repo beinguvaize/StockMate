@@ -23,6 +23,8 @@ import 'package:mobile_app/core/widgets/barcode_scanner_screen.dart';
 import 'package:drift/drift.dart' show OrderingTerm;
 import 'package:mobile_app/features/clients_suppliers/data/models/client.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/add_client_screen.dart';
+import 'package:mobile_app/features/clients_suppliers/presentation/duplicate_client_sheet.dart'
+    show DupChoice;
 import 'package:mobile_app/core/database/offline_reads.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/auth/offline_guard.dart' show billingScreensOpen;
@@ -2459,10 +2461,17 @@ class _ClientPickerSheetState extends State<_ClientPickerSheet> {
 
   Future<void> _openAddClient() async {
     final before = _clients.map((c) => c.id).toSet();
-    await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const AddClientScreen()),
+    final result = await Navigator.of(context).push<Object?>(
+      MaterialPageRoute(
+          builder: (_) => const AddClientScreen(fromSale: true)),
     );
     if (!mounted) return;
+    // The duplicate client warning's "Use <name> on this bill": that client,
+    // even one still waiting to send (the bill queues behind it).
+    if (result is DupChoice && result.client != null) {
+      widget.onSelected(result.client);
+      return;
+    }
     await _loadClients();
     // Auto-select the newly created client + close picker.
     final added = _clients.where((c) => !before.contains(c.id)).toList();
