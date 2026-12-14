@@ -1,0 +1,237 @@
+//! INDEPENDENT reference of the server's bill maths: `public.till_bill_totals` in
+//! `supabase/migrations/20270184_till_sales.sql` (branch of PR 346), transliterated
+//! statement by statement into big rationals. It shares NO code with the till's own
+//! `bill::server_rule` (which works in scaled integers): it reads the decimals as text,
+//! keeps every value exact, and rounds only where the SQL says ROUND.
+//!
+//! Used by the mock server (so `--selftest` and `--sync-chaos` flag TOTAL_DIFFERS the
+//! way the real server would) and by the property test in `bill.rs`.
+//!
+//! Postgres `ROUND(numeric, k)` rounds a half away from zero; that is [`round`] here.
+//! (Postgres divides numerics to a finite number of digits; the exact rationals here are
+//! the rule the SQL means. A separate one-off run against a real Postgres agreed.)
+
+use num_bigint::BigInt;
+use num_rational::BigRational;
+use num_traits::{One, Signed, Zero};
+use serde_json::Value;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefLine {
+    pub rate: BigRational,
+    pub value: BigRational,
+    pub discount_share: BigRational,
+    /// ROUND(line gst, 2) as the SQL reports it per line.
+    pub gst: BigRational,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefTotals {
+    pub tax_mode: String,
+    pub subtotal: BigRational,
+    pub discount: BigRational,
+    pub taxable: BigRational,
+    pub gst: BigRational,
+    pub total: BigRational,
+    pub lines: Vec<RefLine>,
+}
+
+fn ten_pow(k: u32) -> BigInt {
+    num_traits::pow(BigInt::from(10), k as usize)
+}
+
+/// Exact decimal text ("-12.345", "7", "1.5e2") -> rational. None if not a decimal.
+pub fn decimal(text: &str) -> Option<BigRational> {
+    let t = text.trim();
+    let (neg, t) = match t.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, t),
+    };
+    let (mant, exp) = match t.split_once(['e', 'E']) {
+        Some((m, e)) => (m, e.trim_start_matches('+').parse::<i32>().ok()?),
+        None => (t, 0),
+    };
+    let (w, f) = mant.split_once('.').unwrap_or((mant, ""));
+    if (w.is_empty() && f.is_empty()) || !w.bytes().all(|c| c.is_ascii_digit()) || !f.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let digits: BigInt = format!("0{w}{f}").parse().ok()?;
+    let p = exp - f.len() as i32;
+    let mut r = if p >= 0 { BigRational::from_integer(digits * ten_pow(p as u32)) } else { BigRational::new(digits, ten_pow((-p) as u32)) };
+    if neg {
+        r = -r;
+    }
+    Some(r)
+}
+
+/// `public._till_num(jsonb)`: a JSON number, or a string matching
+/// `^-?[0-9]{1,15}(\.[0-9]{1,6})?$`; anything else is NULL.
+pub fn till_num(v: &Value) -> Option<BigRational> {
+    match v {
+        Value::Number(n) => decimal(&n.to_string()),
+        Value::String(s) => {
+            let b = s.as_bytes();
+            let body = s.strip_prefix('-').unwrap_or(s);
+            let (w, f) = match body.split_once('.') {
+                Some((w, f)) => (w, Some(f)),
+                None => (body, None),
+            };
+            let ok_w = (1..=15).contains(&w.len()) && w.bytes().all(|c| c.is_ascii_digit());
+            let ok_f = f.map(|f| (1..=6).contains(&f.len()) && f.bytes().all(|c| c.is_ascii_digit())).unwrap_or(true);
+            if !b.is_empty() && ok_w && ok_f {
+                decimal(s)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Postgres `ROUND(x, k)` on numeric: half away from zero.
+pub fn round(x: &BigRational, k: u32) -> BigRational {
+    let scale = ten_pow(k);
+    let y = x * BigRational::from_integer(scale.clone());
+    let half = BigRational::new(BigInt::one(), BigInt::from(2));
+    let mag = (y.abs() + half).floor();
+    let v = if y.is_negative() { -mag } else { mag };
+    v / BigRational::from_integer(scale)
+}
+
+fn r(n: i64) -> BigRational {
+    BigRational::from_integer(BigInt::from(n))
+}
+
+/// `till_bill_totals(p_lines, p_bill_discount, p_tax_mode)`. Err = the SQL raises
+/// TILL_BILL_INVALID.
+pub fn till_bill_totals(p_lines: &Value, p_bill_discount: Option<&BigRational>, p_tax_mode: &str) -> Result<RefTotals, String> {
+    let m = p_tax_mode.trim().to_uppercase();
+    let mut v_mode = if m.is_empty() { "EXCLUSIVE".to_string() } else { m };
+    if !["EXCLUSIVE", "INCLUSIVE", "NONE"].contains(&v_mode.as_str()) {
+        v_mode = "EXCLUSIVE".into();
+    }
+    let arr = match p_lines.as_array() {
+        Some(a) if !a.is_empty() => a,
+        _ => return Err("TILL_BILL_INVALID: a bill needs at least one line".into()),
+    };
+    let n = arr.len();
+    let (mut rr, mut v, mut gr) = (Vec::new(), Vec::new(), Vec::new());
+    let mut v_sub = BigRational::zero();
+    for (i, e) in arr.iter().enumerate() {
+        let q = till_num(&e["qty"]);
+        let p = till_num(&e["unit_price"]);
+        let ld = till_num(&e["line_discount"]).unwrap_or_else(BigRational::zero);
+        let g = till_num(&e["gst_rate"]).unwrap_or_else(BigRational::zero);
+        let (q, p) = match (q, p) {
+            (Some(q), Some(p)) => (q, p),
+            _ => return Err(format!("TILL_BILL_INVALID: line {} has a bad quantity, price, discount or GST rate", i + 1)),
+        };
+        if q <= BigRational::zero() || p < BigRational::zero() || ld < BigRational::zero() || ld > &q * &p || g < BigRational::zero() || g > r(100) {
+            return Err(format!("TILL_BILL_INVALID: line {} has a bad quantity, price, discount or GST rate", i + 1));
+        }
+        // r[i] := CASE WHEN ld = 0 THEN p ELSE ROUND(p - ld / q, 4) END;
+        let ri = if ld.is_zero() { p } else { round(&(p - &ld / &q), 4) };
+        // v[i] := q * r[i];
+        let vi = &q * &ri;
+        v_sub += &vi;
+        rr.push(ri);
+        v.push(vi);
+        gr.push(g);
+    }
+    let disc_in = p_bill_discount.cloned().unwrap_or_else(BigRational::zero);
+    let mut s = vec![BigRational::zero(); n];
+    let mut t = vec![BigRational::zero(); n];
+    let d: BigRational;
+    let mut v_tax = BigRational::zero();
+    let v_total: BigRational;
+    if v_mode == "NONE" {
+        // d := LEAST(GREATEST(ROUND(COALESCE(p_bill_discount, 0), 2), 0), v_sub);
+        d = round(&disc_in, 2).max(BigRational::zero()).min(v_sub.clone());
+        v_total = round(&(&v_sub - &d), 2);
+    } else {
+        // d := LEAST(GREATEST(ROUND(COALESCE(p_bill_discount, 0), 2), 0), ROUND(v_sub, 2));
+        let mut dd = round(&disc_in, 2).max(BigRational::zero()).min(round(&v_sub, 2));
+        if dd <= BigRational::zero() || v_sub <= BigRational::zero() {
+            dd = BigRational::zero();
+        }
+        d = dd;
+        let mut v_oth = BigRational::zero();
+        for i in 0..n {
+            if d.is_zero() {
+                s[i] = BigRational::zero();
+            } else if i + 1 < n {
+                s[i] = round(&(&d * &v[i] / &v_sub), 2);
+                v_oth += &s[i];
+            } else {
+                s[i] = &d - &v_oth;
+            }
+        }
+        let hundred = r(100);
+        for i in 0..n {
+            let net = &v[i] - &s[i];
+            t[i] = if gr[i] <= BigRational::zero() {
+                BigRational::zero()
+            } else if v_mode == "INCLUSIVE" {
+                // (v - s) - (v - s) / (1 + g / 100.0)
+                &net - &net / (BigRational::one() + &gr[i] / &hundred)
+            } else {
+                // (v - s) * (g / 100.0)
+                &net * (&gr[i] / &hundred)
+            };
+            v_tax += &t[i];
+        }
+        v_total = if v_mode == "INCLUSIVE" { round(&(&v_sub - &d), 2) } else { round(&(&v_sub - &d + &v_tax), 2) };
+    }
+    let lines = (0..n).map(|i| RefLine { rate: rr[i].clone(), value: v[i].clone(), discount_share: s[i].clone(), gst: round(&t[i], 2) }).collect();
+    let taxable = if v_mode == "INCLUSIVE" { round(&(&v_sub - &d - &v_tax), 2) } else { round(&(&v_sub - &d), 2) };
+    Ok(RefTotals { subtotal: round(&v_sub, 2), discount: d, taxable, gst: round(&v_tax, 2), total: v_total, lines, tax_mode: v_mode })
+}
+
+/// A rational that is a whole number of paise, as paise. None otherwise.
+pub fn paise(x: &BigRational) -> Option<i64> {
+    let y = x * r(100);
+    if y.is_integer() {
+        i64::try_from(y.to_integer()).ok()
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn tot(lines: Value, disc: &str, mode: &str) -> RefTotals {
+        till_bill_totals(&lines, decimal(disc).as_ref(), mode).unwrap()
+    }
+    fn d(s: &str) -> BigRational {
+        decimal(s).unwrap()
+    }
+
+    /// supabase/tests/till_sales_test.sql, part a (the reference itself, before the till).
+    #[test]
+    fn reference_passes_the_sql_tests() {
+        assert_eq!(tot(json!([{"qty":1,"unit_price":0.90,"gst_rate":5}]), "0", "EXCLUSIVE").total, d("0.95"));
+        assert_eq!(tot(json!([{"qty":3,"unit_price":"0.335","gst_rate":12}]), "0", "INCLUSIVE").total, d("1.01"));
+        assert_eq!(tot(json!([{"qty":1,"unit_price":2.675}]), "0", "NONE").total, d("2.68"));
+        let a4 = tot(json!([{"qty":1,"unit_price":100,"gst_rate":18},{"qty":1,"unit_price":50,"gst_rate":5}]), "10", "EXCLUSIVE");
+        assert_eq!((a4.lines[0].discount_share.clone(), a4.lines[1].discount_share.clone()), (d("6.67"), d("3.33")));
+        assert_eq!((a4.gst, a4.total), (d("19.13"), d("159.13")));
+        let a5 = tot(json!([{"qty":3,"unit_price":10,"line_discount":1}]), "0", "NONE");
+        assert_eq!((a5.lines[0].rate.clone(), a5.total), (d("9.6667"), d("29.00")));
+        assert_eq!(tot(json!([{"qty":1,"unit_price":100,"gst_rate":18}]), "500", "EXCLUSIVE").total, d("0"));
+        assert_eq!(tot(json!([{"qty":0.125,"unit_price":"41.00","gst_rate":5}]), "0", "EXCLUSIVE").total, d("5.38"));
+        assert!(till_bill_totals(&json!([{"qty":-1,"unit_price":10}]), None, "NONE").unwrap_err().starts_with("TILL_BILL_INVALID"));
+        assert!(till_bill_totals(&json!([]), None, "NONE").is_err());
+        assert!(till_bill_totals(&json!([{"qty":1,"unit_price":10,"line_discount":11}]), None, "NONE").is_err());
+        assert!(till_bill_totals(&json!([{"qty":"1.1234567","unit_price":10}]), None, "NONE").is_err(), "string with 7 decimals is not a number to the SQL");
+        // contract s6 example: 215.20
+        let c = tot(json!([{"qty":"2","unit_price":"62.00","gst_rate":5},{"qty":"0.750","unit_price":"120","gst_rate":0,"line_discount":"5"}]), "0", "EXCLUSIVE");
+        assert_eq!((c.lines[1].rate.clone(), c.total), (d("113.3333"), d("215.20")));
+        assert_eq!(round(&d("-0.315"), 2), d("-0.32"));
+        assert_eq!(round(&d("1.005"), 2), d("1.01"));
+        assert_eq!(paise(&d("2.68")), Some(268));
+        assert_eq!(paise(&d("2.675")), None);
+    }
+}

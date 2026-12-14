@@ -1,0 +1,115 @@
+name: rust-till-windows
+
+# Builds and exercises the native till (desktop-rs/till) on Windows.
+# Only runs for the till branch; nothing is released from here.
+on:
+  push:
+    branches: ['main', 'feat/rust-till-ui']
+    paths:
+      - 'desktop-rs/**'
+      - '.github/workflows/rust-till-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  till:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: desktop-rs
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-rs -> target
+
+      - name: Build release
+        run: cargo build --release --locked -p bookledger-till
+
+      # SQLCipher is built from source with its own OpenSSL (openssl-src): needs Perl
+      # (Strawberry Perl is on windows-latest); without NASM it builds with no-asm.
+      - name: Unit tests (money, numbering, store, secure file, sync outcomes, short crash tests)
+        run: cargo test --release --locked -p bookledger-till
+
+      - name: Self-test (synthetic keys through the real window, software renderer)
+        run: |
+          .\target\release\bookledger-till.exe --selftest
+          if ($LASTEXITCODE -ne 0) { throw "selftest failed" }
+
+      - name: Crash test (kill a saving till 300 times, check the file after each)
+        run: |
+          .\target\release\bookledger-till.exe --chaos 300
+          if ($LASTEXITCODE -ne 0) { throw "chaos failed" }
+
+      # Against the local mock server (127.0.0.1 only; no real server, no credentials):
+      # ~40% of writes fail (more than half AFTER the server committed), the till process
+      # is killed 200 times mid-bill / mid-send / mid-renewal; then every bill must be on
+      # the server exactly once, in order, refusals recorded, nothing lost.
+      - name: Sync crash test (200 kills, faults, against the mock server)
+        run: |
+          .\target\release\bookledger-till.exe --sync-chaos 200
+          if ($LASTEXITCODE -ne 0) { throw "sync chaos failed" }
+
+      - name: Screenshots
+        run: |
+          .\target\release\bookledger-till.exe --shots "$env:GITHUB_WORKSPACE\till-shots"
+          if ($LASTEXITCODE -ne 0) { throw "shots failed" }
+          Get-ChildItem "$env:GITHUB_WORKSPACE\till-shots" | Select-Object Name, Length | Format-Table -AutoSize
+
+      - name: Receipt preview (80 / 58 mm pictures and printer bytes)
+        run: |
+          .\target\release\bookledger-till.exe --receipt-preview "$env:GITHUB_WORKSPACE\till-receipts"
+          if ($LASTEXITCODE -ne 0) { throw "receipt preview failed" }
+
+      # The Windows spooler path (OpenPrinter / StartDocPrinter RAW / WritePrinter) with no
+      # printer: a "Generic / Text Only" printer whose port is a file. The bytes in the
+      # file must be exactly the bytes the till sent (RAW = untouched).
+      - name: Spooler RAW check (printer on a file port)
+        continue-on-error: true
+        run: |
+          $port = "$env:RUNNER_TEMP\till-raw.prn"
+          Add-PrinterDriver -Name "Generic / Text Only"
+          Add-PrinterPort -Name $port
+          Add-Printer -Name "TillRawCheck" -DriverName "Generic / Text Only" -PortName $port
+          .\target\release\bookledger-till.exe --spool-check TillRawCheck "$env:RUNNER_TEMP\expected.bin"
+          if ($LASTEXITCODE -ne 0) { throw "spool-check could not send" }
+          for ($i = 0; $i -lt 30 -and -not ((Test-Path $port) -and (Get-Item $port).Length -gt 0); $i++) { Start-Sleep -Seconds 1 }
+          $got = [IO.File]::ReadAllBytes($port)
+          $want = [IO.File]::ReadAllBytes("$env:RUNNER_TEMP\expected.bin")
+          "spooler wrote $($got.Length) bytes, till sent $($want.Length)"
+          if ($got.Length -ne $want.Length -or [Convert]::ToBase64String($got) -ne [Convert]::ToBase64String($want)) { throw "spooler bytes differ" }
+          "spooler RAW: identical"
+
+      - name: Exe size and memory
+        run: |
+          $exe = Get-Item .\target\release\bookledger-till.exe
+          "exe_bytes=$($exe.Length)  exe_mib=$([math]::Round($exe.Length / 1MB, 2))"
+          # working set is printed by the program itself (GetProcessMemoryInfo) at the end of --selftest
+          .\target\release\bookledger-till.exe --selftest | Select-String "selftest:"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: till-shots
+          path: till-shots/*.png
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: till-receipts
+          path: till-receipts/*
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bookledger-till-windows-test
+          path: desktop-rs/target/release/bookledger-till.exe
+          if-no-files-found: error
