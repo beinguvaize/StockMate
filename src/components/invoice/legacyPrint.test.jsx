@@ -19,6 +19,12 @@ import { LEGACY_INVOICE, LEGACY_CLIENT, LEGACY_SHOPS, LEGACY_SALE } from './lega
  * /embed/receipt renders. Shops cover a registered one, one with no GSTIN,
  * one with tax mode NONE, and one that saved other print settings but never a
  * design.
+ *
+ * Changed on purpose since (print faults, Dec 2026; the owner's request): the
+ * classic totals' GST label no longer names the first line's rate on a bill
+ * with mixed rates ("CGST", not "CGST @2.5%"), and a GST split into CGST and
+ * SGST gives the odd paisa to CGST so the halves add up (82.86 + 82.85, not
+ * 82.86 + 82.86). The fixture was edited for exactly those cells.
  */
 globalThis.React = React;
 

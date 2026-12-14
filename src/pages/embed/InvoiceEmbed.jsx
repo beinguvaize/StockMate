@@ -10,6 +10,7 @@ import html2canvas from 'html2canvas-pro';
 import { useParams } from 'react-router-dom';
 import InvoiceTemplate from '../../components/invoice/InvoiceTemplate';
 import { supabase } from '../../lib/supabase';
+import { withSaleDiscount } from '../../lib/invoiceBillDiscount';
 
 const InvoiceEmbed = () => {
   const { invoiceId } = useParams();
@@ -82,14 +83,22 @@ const InvoiceEmbed = () => {
         if (iErr) throw iErr;
         if (!invoice) throw new Error('Invoice not found');
 
-        const [bizRes, cliRes] = await Promise.all([
+        const [bizRes, cliRes, saleRes] = await Promise.all([
           supabase.from('business_profile').select('*').eq('tenant_id', invoice.tenant_id).maybeSingle(),
           invoice.client_id
             ? supabase.from('clients').select('*').is('deleted_at', null).eq('id', invoice.client_id).maybeSingle()
             : Promise.resolve({ data: null }),
+          // The bill's discount, which the invoice row does not keep
+          // (lib/invoiceBillDiscount). Read only; if it cannot be read the
+          // invoice prints as before.
+          invoice.sale_id
+            ? supabase.from('sales').select('id, discount, gst_after_discount, delivery_method')
+              .eq('id', invoice.sale_id).eq('tenant_id', invoice.tenant_id).maybeSingle()
+              .then((r) => r, () => ({ data: null }))
+            : Promise.resolve({ data: null }),
         ]);
         if (cancelled) return;
-        setState({ loading: false, invoice, client: cliRes?.data || null, business: bizRes?.data || null, error: null });
+        setState({ loading: false, invoice: withSaleDiscount(invoice, saleRes?.data || null), client: cliRes?.data || null, business: bizRes?.data || null, error: null });
       } catch (e) {
         if (!cancelled) setState({ loading: false, invoice: null, client: null, business: null, error: String(e.message || e) });
       }

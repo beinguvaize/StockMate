@@ -81,7 +81,7 @@ function oneBill(bill, interstate) {
 
 function runSet(gen, seed, n) {
   const r = rng(seed);
-  const tally = { bills: 0, driven: 0, fellBack: 0, reasons: {}, classes: {}, payloadSame: 0, screenSame: 0 };
+  const tally = { bills: 0, driven: 0, fellBack: 0, reasons: {}, classes: {}, payloadSame: 0, screenSame: 0, negZero: 0 };
   for (let k = 0; k < n; k++) {
     const bill = gen(r);
     for (const interstate of [false, true]) {
@@ -93,6 +93,8 @@ function runSet(gen, seed, n) {
       expect(JSON.stringify(bill.cart)).toBe(o.cartBefore);
       if (o.onPayload === o.offPayload) tally.payloadSame += 1;
       if (o.onScreen === o.offScreen) tally.screenSame += 1;
+      // The screen never prints a minus zero (formatCurrency, lib/utils noNegZero).
+      if (o.offScreen.includes('-0.00') || o.onScreen.includes('-0.00')) tally.negZero += 1;
       if (o.d.source === 'core') {
         tally.driven += 1;
         expect(o.d.rows).not.toBe(o.rows); // new objects from the core
@@ -140,6 +142,12 @@ describe('stage 3a: generated bills, drive on vs off', () => {
     expect(t.driven).toBeGreaterThan(t.bills * 0.9);
     expect(t.reasons['core-error'] || 0).toBe(0);
     expect(t.reasons.failed || 0).toBe(0);
+    // "-0.00" on a fully discounted bill made 408 of these bills fall back as
+    // shown-text-differs (412 before the formatter fix). What remains is a
+    // NONE bill whose total is an exact half paisa (e.g. 1292.185): toFixed
+    // and the screen's toLocaleString round it apart. Not a minus zero.
+    expect(t.negZero).toBe(0);
+    expect(t.reasons['shown-text-differs'] || 0).toBe(4);
   }, 120_000); // slow build machines: thousands of bills
 
   it('stage 2 bills (3000 x 2: packet prices, delivery fee, service charge): payload and screen identical', () => {
@@ -152,6 +160,9 @@ describe('stage 3a: generated bills, drive on vs off', () => {
     expect(t.reasons['delivery-fee']).toBeGreaterThan(0);
     expect(t.reasons['service-charge']).toBeGreaterThan(0);
     expect(t.reasons.failed || 0).toBe(0);
+    // 18 fell back for "-0.00" before the formatter fix; none now.
+    expect(t.negZero).toBe(0);
+    expect(t.reasons['shown-text-differs'] || 0).toBe(0);
   }, 120_000); // slow build machines: thousands of bills
 
   it('the three known 1 paisa classes fall back to the web figure', () => {

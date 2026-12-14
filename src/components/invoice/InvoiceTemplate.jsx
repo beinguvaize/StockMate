@@ -22,6 +22,9 @@ import InvoiceModel from './invoiceModels';
 import { resolveInvoiceTemplate, isInvoiceModel } from '../../lib/printSettings';
 import { lineName, buildInvoicePrintData } from '../../lib/invoicePrintData';
 import ShadowProbe from '../../lib/rustcore/ShadowProbe';
+import { invoiceDiscountTotals } from '../../lib/invoiceBillDiscount';
+import { splitGst } from '../../pages/sales/lib/posTotals';
+import { noNegZero } from '../../lib/utils';
 
 const Totals = ({ k, v, bold }) => (
   <div className={`flex justify-between items-center py-0.5 ${bold ? 'font-bold' : ''}`}>
@@ -170,12 +173,31 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
   const storedSgst     = parseFloat(invoice.sgst_amount ?? invoice.sgst ?? 0);
   const storedIgst     = parseFloat(invoice.igst_amount ?? invoice.igst ?? 0);
 
-  // Use stored values when non-zero; else derive from items
+  // Use stored values when non-zero; else derive from items. A derived GST
+  // is rounded to the paisa once and split with the odd paisa on CGST
+  // (posTotals splitGst), so CGST + SGST add up to the GST printed; halving
+  // the unrounded figure could print 1 paisa short.
   const taxableAmount  = storedTaxable > 0 ? storedTaxable : derivedTaxable;
   const totalTax       = storedTax     > 0 ? storedTax     : derivedTax;
-  const cgstAmount     = storedCgst    > 0 ? storedCgst    : (isInterstate ? 0 : derivedTax / 2);
-  const sgstAmount     = storedSgst    > 0 ? storedSgst    : (isInterstate ? 0 : derivedTax / 2);
+  const derivedHalves  = splitGst(totalTax);
+  const cgstAmount     = storedCgst    > 0 ? storedCgst    : (isInterstate ? 0 : derivedHalves.cgst);
+  const sgstAmount     = storedSgst    > 0 ? storedSgst    : (isInterstate ? 0 : derivedHalves.sgst);
   const igstAmount     = storedIgst    > 0 ? storedIgst    : (isInterstate ? derivedTax : 0);
+
+  // An invoice raised from a bill with a bill discount (the invoice row keeps
+  // none; lib/invoiceBillDiscount copies it from the bill): the totals print
+  // Subtotal, Discount and the GST by the bill's own rule, adding up to the
+  // stored total, as the bill's receipt does. Otherwise null: as before.
+  const billTotals = invoiceDiscountTotals(invoice, { items, taxMode, interstate: !!isInterstate });
+
+  // The classic totals' GST label: the rate when every line has the same one;
+  // with mixed rates a plain "CGST" (as the other layouts print), since the
+  // first line's rate is not the bill's.
+  const taxRates = [...new Set(items.map((i) => Number(i.taxRate) || 0))];
+  const oneRate = taxRates.length === 1 ? taxRates[0] : null;
+  const gstLabel = (name, divisor) => (oneRate != null ? `${name} @${oneRate / divisor}%` : name);
+  // Text only: a figure that rounds to 0.00 prints 0.00, never -0.00.
+  const f2 = (n) => noNegZero(parseFloat(n) || 0).toFixed(2);
 
   const emptyRowsNeeded = Math.max(0, minRows - items.length);
 
@@ -195,7 +217,9 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
     items,
     totals: { taxable: taxableAmount, cgst: cgstAmount, sgst: sgstAmount, igst: igstAmount,
               totalTax, grand: grandTotal > 0 ? grandTotal : taxableAmount + totalTax,
-              roundOff, paid: paidAmount },
+              roundOff, paid: paidAmount,
+              // A discounted bill: the rows the totals print instead (see billTotals).
+              rows: billTotals ? billTotals.rows : null },
     isInterstate,
     amountWords: amountToWords(grandTotal > 0 ? grandTotal : taxableAmount + totalTax),
   };
@@ -217,12 +241,13 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
               return ps.invoiceShadow(invoice, {
                 taxMode, items: d.lines, taxable: d.totals.taxable, totalTax: d.totals.totalTax,
                 cgst: d.totals.cgst, sgst: d.totals.sgst, igst: d.totals.igst, grand: d.totals.payable,
-                interstate: d.meta.isInterstate, rateSummary: d.rateSummary,
+                interstate: d.meta.isInterstate, rateSummary: d.rateSummary, rows: d.discountRows,
               });
             }
             return ps.invoiceShadow(invoice, {
               taxMode, items, taxable: taxableAmount, totalTax, cgst: cgstAmount, sgst: sgstAmount, igst: igstAmount,
               grand: grandTotal > 0 ? grandTotal : taxableAmount + totalTax, interstate: !!isInterstate,
+              rows: billTotals ? billTotals.rows : null,
             });
           }} />
       )}
@@ -402,8 +427,9 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
                   const rate = parseFloat(item.rate || 0);
                   const taxable = parseFloat(item.taxable ?? qty * rate);
                   const totalTaxItem = parseFloat(item.taxAmount || 0);
-                  const cgstI = (invoice.is_interstate || invoice.isInterstate) ? 0 : totalTaxItem / 2;
-                  const sgstI = cgstI;
+                  const halvesI = splitGst(totalTaxItem);
+                  const cgstI = (invoice.is_interstate || invoice.isInterstate) ? 0 : halvesI.cgst;
+                  const sgstI = (invoice.is_interstate || invoice.isInterstate) ? 0 : halvesI.sgst;
                   const igstI = (invoice.is_interstate || invoice.isInterstate) ? totalTaxItem : 0;
                   return (
                     <tr key={idx} className="border-b border-slate-200">
@@ -525,18 +551,24 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
                 )}
               </div>
               <div className="p-3 text-[11px]">
-                <Totals k="Subtotal" v={`₹${parseFloat(taxableAmount).toFixed(2)}`} />
+                {billTotals ? billTotals.rows.map((r) => (
+                  <Totals key={r.key} k={r.label} v={`${r.sign === '-' ? '- ' : ''}₹${f2(r.amount)}`} />
+                )) : (
+                <>
+                <Totals k="Subtotal" v={`₹${f2(taxableAmount)}`} />
                 {totalTax > 0 && (
                   (invoice.is_interstate || invoice.isInterstate) ? (
-                    <Totals k={`IGST @${items[0]?.taxRate ?? 0}%`} v={`₹${parseFloat(igstAmount).toFixed(2)}`} />
+                    <Totals k={gstLabel('IGST', 1)} v={`₹${f2(igstAmount)}`} />
                   ) : (
                     <>
-                      <Totals k={`CGST @${(items[0]?.taxRate ?? 0) / 2}%`} v={`₹${parseFloat(cgstAmount).toFixed(2)}`} />
-                      <Totals k={`SGST @${(items[0]?.taxRate ?? 0) / 2}%`} v={`₹${parseFloat(sgstAmount).toFixed(2)}`} />
+                      <Totals k={gstLabel('CGST', 2)} v={`₹${f2(cgstAmount)}`} />
+                      <Totals k={gstLabel('SGST', 2)} v={`₹${f2(sgstAmount)}`} />
                     </>
                   )
                 )}
-                {roundOff !== 0 && <Totals k="Round Off" v={`₹${parseFloat(roundOff).toFixed(2)}`} />}
+                </>
+                )}
+                {!billTotals && roundOff !== 0 && <Totals k="Round Off" v={`₹${parseFloat(roundOff).toFixed(2)}`} />}
                 {invOpts.partyBalance && Math.abs(outstandingBalance) > 0.004 && (
                   <>
                     <Totals k="Previous Balance" v={`₹${parseFloat(outstandingBalance).toFixed(2)}`} />

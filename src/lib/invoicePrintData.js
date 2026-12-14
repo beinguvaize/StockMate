@@ -19,8 +19,10 @@ import {
   documentRules, lineFigures, taxSummaryByRate, taxLabels, stateWithCode, reverseChargeText,
 } from './gstDocument';
 import { amountToWords } from './gstEngine';
-import { formatDate } from './utils';
+import { formatDate, noNegZero } from './utils';
 import { lockedOptsFor, DOC_TYPE_KEYS } from './printSettings';
+import { invoiceDiscountTotals } from './invoiceBillDiscount';
+import { splitGst } from '../pages/sales/lib/posTotals';
 
 const num = (v) => {
   const n = parseFloat(v);
@@ -91,11 +93,26 @@ export function buildInvoicePrintData({ invoice = {}, business = {}, client = nu
   const storedSgst = num(inv.sgst_amount ?? inv.sgst);
   const storedIgst = num(inv.igst_amount ?? inv.igst);
   const grandTotal = num(inv.grand_total ?? inv.grandTotal);
-  const taxable = storedTaxable > 0 ? storedTaxable : derivedTaxable;
-  const totalTax = storedTax > 0 ? storedTax : derivedTax;
-  const cgst = storedCgst > 0 ? storedCgst : (isInterstate ? 0 : derivedTax / 2);
-  const sgst = storedSgst > 0 ? storedSgst : (isInterstate ? 0 : derivedTax / 2);
-  const igst = storedIgst > 0 ? storedIgst : (isInterstate ? derivedTax : 0);
+  // An invoice raised from a discounted bill (lib/invoiceBillDiscount): the
+  // taxable value, GST and tax by rate after the discount by the bill's rule,
+  // and the rows the totals print (Subtotal, Discount, GST), adding up to the
+  // stored total. null: as before.
+  const billTotals = invoiceDiscountTotals(inv, {
+    items: lines.map((l) => ({ qty: l.qty, rate: l.rate, taxRate: l.taxRate })),
+    taxMode, interstate: isInterstate, showTax,
+  });
+  let taxable = storedTaxable > 0 ? storedTaxable : derivedTaxable;
+  let totalTax = storedTax > 0 ? storedTax : derivedTax;
+  // A derived GST is rounded once and split with the odd paisa on CGST
+  // (posTotals splitGst), so the halves add up to the GST printed.
+  const halves = splitGst(totalTax);
+  let cgst = storedCgst > 0 ? storedCgst : (isInterstate ? 0 : halves.cgst);
+  let sgst = storedSgst > 0 ? storedSgst : (isInterstate ? 0 : halves.sgst);
+  let igst = storedIgst > 0 ? storedIgst : (isInterstate ? derivedTax : 0);
+  if (billTotals) {
+    ({ taxable, cgst, sgst, igst } = billTotals);
+    totalTax = billTotals.gst;
+  }
   const payable = grandTotal > 0 ? grandTotal : taxable + totalTax;
   const roundOff = num(inv.round_off ?? inv.roundOff);
   const paid = num(inv.paid_amount);
@@ -157,7 +174,8 @@ export function buildInvoicePrintData({ invoice = {}, business = {}, client = nu
       isInterstate,
     },
     lines,
-    rateSummary: taxSummaryByRate(lines),
+    rateSummary: billTotals ? billTotals.rateSummary : taxSummaryByRate(lines),
+    discountRows: billTotals ? billTotals.rows : null,
     totals: { taxable, cgst, sgst, igst, totalTax, roundOff, payable, paid, balance, previous },
     amountWords: amountToWords(payable),
     upiUri, due,
@@ -170,6 +188,6 @@ export function buildInvoicePrintData({ invoice = {}, business = {}, client = nu
 }
 
 /** Rupee figures as the models print them: 12,345.60 (no symbol). */
-export const amt = (n) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+export const amt = (n) => noNegZero(Number(n || 0)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 /** With the rupee sign, for totals: ₹12,345.60. */
 export const rupees = (n) => `₹${amt(n)}`;

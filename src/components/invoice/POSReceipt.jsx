@@ -8,6 +8,10 @@ import { formatDate, formatTime } from '../../lib/utils';
 import BillBarcode from './BillBarcode';
 import ShadowProbe from '../../lib/rustcore/ShadowProbe';
 import { receiptDiscountRows } from './receiptTotals';
+import { invoiceBillDiscount } from '../../lib/invoiceBillDiscount';
+import { roundPaisa } from '../../lib/orderDiscount';
+import { splitGst } from '../../pages/sales/lib/posTotals';
+import { noNegZero } from '../../lib/utils';
 
 const LINE  = '--------------------------------';
 const DLINE = '================================';
@@ -156,20 +160,36 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
   ));
   // A saved sale with a bill discount: the rows between Subtotal and TOTAL
   // follow the rule the bill was saved under (sales.gst_after_discount) and
-  // add up to the stored total (receiptTotals.js). Any other receipt, and a
-  // sale with no discount, prints exactly as before.
-  const saleTotals = invoice.from_sale === true && discount > 0
+  // add up to the stored total (receiptTotals.js). An invoice raised from a
+  // discounted bill prints the same way, from the bill's discount copied on
+  // to it (lib/invoiceBillDiscount: the invoice row keeps none). Any other
+  // receipt, and a bill with no discount, prints as before.
+  const billDisc = invoice.from_sale === true
+    ? { discount, gstAfterDiscount: invoice.gst_after_discount === true, delivery: invoice.is_delivery === true }
+    : invoiceBillDiscount(invoice);
+  const saleTotals = billDisc && billDisc.discount > 0
     ? receiptDiscountRows({
-      items, taxMode, discount,
-      gstAfterDiscount: invoice.gst_after_discount === true,
+      items, taxMode, discount: billDisc.discount,
+      gstAfterDiscount: billDisc.gstAfterDiscount,
       grandTotal,
-      delivery: invoice.is_delivery === true,
+      delivery: billDisc.delivery,
       showDiscount: s.show_discount,
       showTaxBreakdown: s.show_tax_breakdown,
     })
     : null;
 
-  const fmt  = (n) => n.toFixed(2);
+  // No bill discount: the GST is rounded to the paisa once and split with the
+  // odd paisa on CGST (posTotals splitGst), so CGST + SGST add up to the GST
+  // the total holds. Halving the unrounded GST printed 41.52 + 41.52 under a
+  // GST of 83.05. On an INCLUSIVE shop the taxable value printed is the
+  // lines less that same rounded GST, so Subtotal + CGST + SGST = the lines.
+  const gstPrinted = roundPaisa(totalTax);
+  const { cgst: cgstPrinted, sgst: sgstPrinted } = splitGst(gstPrinted);
+  const itemsTotal = items.reduce((acc, i) => acc + i.qty * i.rate, 0);
+  const taxablePrinted = inclusive ? roundPaisa(roundPaisa(itemsTotal) - gstPrinted) : taxable;
+
+  // Text only: a figure that rounds to 0.00 prints 0.00, never -0.00.
+  const fmt  = (n) => noNegZero(n).toFixed(2);
 
   // The actual receipt body — same markup in both modes.
   const sheet = (
@@ -183,7 +203,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
         {/* Rust core second opinion on this saved sale (renders nothing). */}
         {shadowSale && (
           <ShadowProbe where="receipt" tenantId={shadowSale.tenant_id || biz.tenant_id} billId={shadowSale.id}
-            build={(ps) => ps.receiptShadow(shadowSale, { taxMode, items, taxable, totalTax, grandTotal, discount, rows: saleTotals?.rows })} />
+            build={(ps) => ps.receiptShadow(shadowSale, { taxMode, items, taxable: taxablePrinted, totalTax, cgst: cgstPrinted, sgst: sgstPrinted, grandTotal, discount, rows: saleTotals?.rows })} />
         )}
         {/* ── Business Header ─────────────────────────────── */}
         <div className="text-center mb-1">
@@ -276,7 +296,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
         <div className="text-[10px] space-y-0.5">
           <div className="flex justify-between">
             <span>{L('subtotal', 'Subtotal')}</span>
-            <span>{fmt(s.show_tax_breakdown && totalTax > 0 ? taxable : taxable + totalTax)}</span>
+            <span>{fmt(s.show_tax_breakdown && totalTax > 0 ? taxablePrinted : taxable + totalTax)}</span>
           </div>
           {s.show_discount && discount > 0 && (
             <div className="flex justify-between">
@@ -288,11 +308,11 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
             <>
               <div className="flex justify-between">
                 <span>CGST</span>
-                <span>{fmt(totalTax / 2)}</span>
+                <span>{fmt(cgstPrinted)}</span>
               </div>
               <div className="flex justify-between">
                 <span>SGST</span>
-                <span>{fmt(totalTax / 2)}</span>
+                <span>{fmt(sgstPrinted)}</span>
               </div>
             </>
           )}
