@@ -70,3 +70,5 @@ fn:client_refund_limit(*                    PR-353  20270188_refund_client_credi
 fn:process_sales_return(*                   PR-353  20270189_return_with_refund.sql
 fn:reverse_sales_return(*                   PR-353  20270189_return_with_refund.sql
 fn:void_sale(*                              PR-353  20270189_return_with_refund.sql
+fn:_trg_sales_refund_guard(*                PR-353  20270190_sales_refund_guard.sql
+trg:sales.trg_sales_refund_guard            PR-353  20270190_sales_refund_guard.sql

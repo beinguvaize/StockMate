@@ -274,6 +274,23 @@ BEGIN
   PERFORM pg_temp.eqt('9 reverse refused', s, 'RETURN_HAS_REFUND|Money was paid back on this return. Delete that refund first, then undo the return.');
   s := pg_temp.try(format('SELECT public.void_sale(%L, ''rf test'', %L::uuid)', k || 'S1', u));
   PERFORM pg_temp.eqt('9 void refused', s, 'RETURN_HAS_REFUND|Money was paid back on a return of this bill. Delete that refund first, then void the bill.');
+  -- 9b (20270190): edit_sale already refuses a bill with a return; a direct
+  -- write on the bill (REST, any member) is refused while the refund lives
+  s := pg_temp.try(format('SELECT public.edit_sale(p_id => %L, p_items => ''[]''::jsonb, p_total_amount => 500, p_payment_method => ''CASH'', p_payment_status => ''PAID'', p_paid_amount => 500, p_date => ''2026-12-01'', p_shop_id => %L, p_user_id => %L::uuid, p_tenant_id => %L::uuid)',
+                          k || 'S1', c[1], u, t));
+  PERFORM pg_temp.eqt('9b edit_sale refused', s, '|Cannot edit a sale that has returns. Reverse the return first.');
+  FOR s IN SELECT unnest(ARRAY[
+      format('UPDATE public.sales SET voided_at = now() WHERE id = %L', k || 'S1'),
+      format('DELETE FROM public.sales WHERE id = %L', k || 'S1'),
+      format('UPDATE public.sales SET deleted_at = now() WHERE id = %L', k || 'S1'),
+      format('UPDATE public.sales SET "shopId" = %L WHERE id = %L', c[2], k || 'S1'),
+      format('UPDATE public.sales SET "totalAmount" = 500 WHERE id = %L', k || 'S1')]) LOOP
+    PERFORM pg_temp.eqt('9b direct write refused: ' || s, pg_temp.try(s),
+      'RETURN_HAS_REFUND|Money was paid back on a return of this bill. Delete that refund first, then edit the bill.');
+  END LOOP;
+  PERFORM pg_temp.eqt('9b other columns still writable', pg_temp.try(format('UPDATE public.sales SET note = note WHERE id = %L', k || 'S1')), 'OK');
+  PERFORM pg_temp.bal('9b balance unchanged', c[1], 0);
+  ok := ok || '9b: edit_sale refused (bill has a return); direct void / delete / soft delete / client change / total change refused RETURN_HAS_REFUND; balance stays 0'::text;
   -- the state without the refund: as if only the return had been made
   v := pg_temp.bal('9 with refund', c[1], 0);
   r := public.delete_client_refund(t, 'RFD-' || k || 'R1');
