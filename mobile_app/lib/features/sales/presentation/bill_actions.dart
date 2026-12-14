@@ -81,6 +81,9 @@ bool irnBlocks(String? irn, String? irnStatus) =>
 /// The heading over the reason in the refused sheet (board 13).
 String? billRefusalHeading(String? code) => switch (code) {
       'BILL_HAS_RETURN' => 'It has a return',
+      // Phone 10: a return with money paid back. The phone has no undo of a
+      // return; this is the safety net for void_sale refusing it.
+      'RETURN_HAS_REFUND' => 'It has a refund',
       'BILL_IS_GST_INVOICE' => 'It is a GST invoice',
       'BILL_HAS_IRN' => 'It has an e-invoice number',
       'BILL_WAITING' => 'It is still on this phone',
@@ -90,6 +93,7 @@ String? billRefusalHeading(String? code) => switch (code) {
 /// Refusals the server gives for a bill that cannot be deleted at all.
 const billHeldCodes = {
   'BILL_HAS_RETURN',
+  'RETURN_HAS_REFUND',
   'BILL_IS_GST_INVOICE',
   'BILL_HAS_IRN',
   'BILL_DELETE_NOT_ALLOWED',
