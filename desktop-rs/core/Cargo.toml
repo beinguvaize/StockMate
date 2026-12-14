@@ -1,0 +1,21 @@
+[package]
+name = "bookledger-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "bookledger screen-free logic (money, bill maths, clock, receipt model): no screen, database, network, file or printer code, so it also builds for the browser (wasm32)"
+
+[lib]
+name = "bookledger_core"
+path = "src/lib.rs"
+
+[features]
+# Receipt samples for the till's own tests (spool.rs). Off in every real build.
+test-support = []
+
+[dependencies]
+# Exact bill maths (moved from the till with bill.rs; same versions). All pure Rust and
+# build for wasm32-unknown-unknown.
+num-bigint = "0.4"
+num-integer = "0.1"
+num-traits = "0.2"
