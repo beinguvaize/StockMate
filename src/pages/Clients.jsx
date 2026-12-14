@@ -114,6 +114,8 @@ export default function Clients() {
     return (
       <ClientForm client={form.client} addClient={addClient} updateClient={updateClient} onCancel={closeForm}
         onReread={refetch}
+        clients={clients} tenantId={currentTenantId} cur={cur}
+        onOpenClient={(c) => { closeForm(); goAccount(c); }}
         onSaved={(how, data) => {
           addNotification(how === 'added' ? `${data.name} was added.` : 'Changes saved.', 'success');
           closeForm();

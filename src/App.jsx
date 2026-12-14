@@ -30,9 +30,12 @@ const CreateDocument   = lazy(() => import('./pages/documents/CreateDocument.jsx
 const Accounts         = lazy(() => import('./pages/Accounts.jsx'));
 const Inventory        = lazy(() => import('./pages/inventory/index.jsx'));
 const Sales            = lazy(() => import('./pages/sales/index.jsx'));
+const TillBills        = lazy(() => import('./pages/sales/TillBills.jsx'));
 const Expenses         = lazy(() => import('./pages/Expenses'));
 const SettingsHub      = lazy(() => import('./pages/settings/SettingsHub'));
 const SyncDiagnostics  = lazy(() => import('./pages/SyncDiagnostics'));
+// Rust core shadow counts: demo shop only, no menu item (lib/rustcore).
+const RustCoreDiagnostics = lazy(() => import('./pages/RustCoreDiagnostics'));
 const SaaSLogin        = lazy(() => import('./pages/SaaSLogin'));
 // Bare-shell print routes consumed by the mobile WebView → printToPdf
 // pipeline so phone-printed receipts/invoices match the web pixel-for-
@@ -40,6 +43,7 @@ const SaaSLogin        = lazy(() => import('./pages/SaaSLogin'));
 // the mobile WebView injects into localStorage before navigation.
 const ReceiptEmbed     = lazy(() => import('./pages/embed/ReceiptEmbed'));
 const InvoiceEmbed     = lazy(() => import('./pages/embed/InvoiceEmbed'));
+const RefundEmbed      = lazy(() => import('./pages/embed/RefundEmbed'));
 // Customer-facing UPI QR for dual-monitor POS. Param-only, no auth.
 const PayQrScreen      = lazy(() => import('./pages/embed/PayQrScreen'));
 const Vehicles         = lazy(() => import('./pages/Vehicles'));
@@ -237,6 +241,7 @@ function AppRoutes() {
     <Routes>
       <Route path="/" element={<RootRedirect />} />
       <Route path="/embed/receipt/:saleId"    element={<ReceiptEmbed />} />
+      <Route path="/embed/refund/:refundId"   element={<RefundEmbed />} />
       <Route path="/embed/invoice/:invoiceId" element={<InvoiceEmbed />} />
       <Route path="/embed/payqr"              element={<PayQrScreen />} />
       <Route path="/login" element={<GuestRoute><Login /></GuestRoute>} />
@@ -261,11 +266,13 @@ function AppRoutes() {
         <Route path="kds" element={<ProtectedRoute><KDS /></ProtectedRoute>} />
         <Route path="appointments" element={<ProtectedRoute><Appointments /></ProtectedRoute>} />
         <Route path="sales" element={<ProtectedRoute><Sales /></ProtectedRoute>} />
+        <Route path="sales/till-bills" element={<ProtectedRoute><TillBills /></ProtectedRoute>} />
         <Route path="expenses" element={<ProtectedRoute><Expenses /></ProtectedRoute>} />
         <Route path="settings" element={<ProtectedRoute><SettingsHub /></ProtectedRoute>} />
         <Route path="settings/invoice" element={<ProtectedRoute><CustomiseInvoice /></ProtectedRoute>} />
         {/* /settings-classic retired — the hub embeds Settings sections directly. */}
         <Route path="sync-diagnostics" element={<ProtectedRoute><SyncDiagnostics /></ProtectedRoute>} />
+        <Route path="sync-diagnostics/rust-core" element={<ProtectedRoute><RustCoreDiagnostics /></ProtectedRoute>} />
         <Route path="audit-log" element={<ProtectedRoute><AuditLog /></ProtectedRoute>} />
         <Route path="users" element={<ProtectedRoute><SettingsHub initialTab="users" /></ProtectedRoute>} />
         <Route path="clients" element={<ProtectedRoute><Clients /></ProtectedRoute>} />

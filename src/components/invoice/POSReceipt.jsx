@@ -6,6 +6,8 @@ import { X, Printer } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { formatDate, formatTime } from '../../lib/utils';
 import BillBarcode from './BillBarcode';
+import ShadowProbe from '../../lib/rustcore/ShadowProbe';
+import { receiptDiscountRows } from './receiptTotals';
 
 const LINE  = '--------------------------------';
 const DLINE = '================================';
@@ -53,7 +55,11 @@ const lbl = (labels, key, def) => {
 // tendered: optional transient value (number) — when set + > grand total,
 // receipt renders "Tendered / Change" rows. Lost after print since cash
 // tendered isn't stored on the sale row.
-const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null, bare = false }) => {
+// shadowSale: the saved sales row this receipt prints, from the callers that
+// print a saved sale (SalePrintDispatcher, /embed/receipt). Only the Rust core
+// shadow reads it (lib/rustcore, off unless the demo shop and the browser
+// flag); nothing on the receipt comes from it.
+const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null, bare = false, shadowSale = null }) => {
   useDialogClose(onClose, { enabled: !bare }); // bare renders inline, not as an overlay
   const biz = businessProfile || {};
   const cli = client || { name: invoice?.client_name || 'Walk-in' };
@@ -148,6 +154,20 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
   const discount = Math.max(0, parseFloat(
     invoice.discount_total ?? invoice.discountTotal ?? invoice.discount ?? 0
   ));
+  // A saved sale with a bill discount: the rows between Subtotal and TOTAL
+  // follow the rule the bill was saved under (sales.gst_after_discount) and
+  // add up to the stored total (receiptTotals.js). Any other receipt, and a
+  // sale with no discount, prints exactly as before.
+  const saleTotals = invoice.from_sale === true && discount > 0
+    ? receiptDiscountRows({
+      items, taxMode, discount,
+      gstAfterDiscount: invoice.gst_after_discount === true,
+      grandTotal,
+      delivery: invoice.is_delivery === true,
+      showDiscount: s.show_discount,
+      showTaxBreakdown: s.show_tax_breakdown,
+    })
+    : null;
 
   const fmt  = (n) => n.toFixed(2);
 
@@ -160,6 +180,11 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
         : 'bg-white font-mono text-[11px] leading-tight px-3 py-4 shadow-2xl'}
       style={{ fontFamily: "'Courier New', Courier, monospace", width: `${pwPx}px` }}
     >
+        {/* Rust core second opinion on this saved sale (renders nothing). */}
+        {shadowSale && (
+          <ShadowProbe where="receipt" tenantId={shadowSale.tenant_id || biz.tenant_id} billId={shadowSale.id}
+            build={(ps) => ps.receiptShadow(shadowSale, { taxMode, items, taxable, totalTax, grandTotal, discount, rows: saleTotals?.rows })} />
+        )}
         {/* ── Business Header ─────────────────────────────── */}
         <div className="text-center mb-1">
           {s.show_business_name && <div className="text-[14px] font-black uppercase tracking-wide">{biz.name || 'BUSINESS NAME'}</div>}
@@ -238,6 +263,16 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
             = total). When the breakdown is HIDDEN, printing the base made
             the receipt look wrong (e.g. Subtotal 4894.07 → TOTAL 5775 with
             nothing in between) — show the gross sum instead. */}
+        {saleTotals ? (
+          <div className="text-[10px] space-y-0.5">
+            {saleTotals.rows.map((r) => (
+              <div key={r.key} className="flex justify-between">
+                <span>{r.key === 'subtotal' ? L('subtotal', 'Subtotal') : r.label}</span>
+                <span>{r.sign === '-' ? `- ${fmt(r.amount)}` : fmt(r.amount)}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
         <div className="text-[10px] space-y-0.5">
           <div className="flex justify-between">
             <span>{L('subtotal', 'Subtotal')}</span>
@@ -268,6 +303,7 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
             </div>
           )}
         </div>
+        )}
 
         <div className="text-[10px] my-1">{DLINE}</div>
         <div className="flex justify-between text-[13px] font-black">

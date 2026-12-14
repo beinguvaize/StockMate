@@ -4,7 +4,7 @@ import { cn } from '../../lib/utils';
 
 /**
  * Status pill, web redesign: soft fill, darker text of the same hue.
- *   tone: good (green) | warn (amber) | bad (red) | info (blue) | neutral
+ *   tone: good (green) | warn (amber) | bad (red) | info (blue) | out (slate) | neutral
  * `variant` kept for the shadcn names (default/secondary/destructive/outline).
  */
 const badgeVariants = cva(
@@ -18,6 +18,7 @@ const badgeVariants = cva(
         info:    'bg-info-soft text-info-text',
         neutral: 'bg-well text-body',
         dark:    'bg-ink text-white',
+        out:     'bg-out-soft text-out',   // money going out (refunds): slate
       },
     },
     defaultVariants: { tone: 'neutral' },

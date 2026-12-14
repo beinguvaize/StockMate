@@ -27,6 +27,9 @@ const titleCase = (v) => String(v)
   .toLowerCase().replace(/_/g, ' ')
   .replace(/^./, (c) => c.toUpperCase());
 
+/** A refund's method on the statement (Cash, UPI or Bank only). */
+const REFUND_METHOD_LABEL = { CASH: 'Cash', UPI: 'UPI', BANK: 'Bank' };
+
 export const METHOD_LABEL = {
   CASH: 'Cash', CARD: 'Card', UPI: 'UPI',
   BANK: 'Bank Transfer', CHEQUE: 'Cheque',
@@ -80,6 +83,7 @@ export function parseItems(v) {
 export function buildClientStatement({
   client, sales = [], invoices = [], paymentHistory = [], saleReceipts = [],
   salesReturns = [],
+  refunds = [],
   includeSettled = false,
 } = {}) {
   if (!client) return [];
@@ -359,15 +363,39 @@ export function buildClientStatement({
     bills: allocationsOf(p),
   }));
 
+  // ── Money paid back (client_refunds, 20270186) ───────────────────────────
+  // A refund hands the customer's credit back: their balance moves back
+  // toward zero by its amount (the server's _client_balance adds live
+  // refunds). It has its own column, Paid back, so Billed stays bills only.
+  // A return and the refund made with it are on the same day; the refund is
+  // listed after its return.
+  (refunds || [])
+    .filter((f) => f && String(f.client_id ?? '') === cid && !f.deleted_at && num(f.amount) > 0)
+    .forEach((f) => rows.push({
+      id: `${f.id}-refund`,
+      refundId: f.id,
+      date: String(f.date || f.created_at || '').slice(0, 10),
+      created_at: f.created_at,
+      description: `Refund paid ${amountText(f.amount)} · ${REFUND_METHOD_LABEL[String(f.method || '').toUpperCase()] || 'Cash'}`
+        + `${f.return_id ? ` — for return #${String(f.return_id).split('-').pop()}` : ''}${f.notes ? ` — ${f.notes}` : ''}`,
+      debit: 0,
+      credit: 0,
+      paidBack: num(f.amount),
+      type: 'REFUND',
+      refund: f,
+    }));
+
+  const order = { REFUND: 1 };
   rows.sort((a, b) => {
     const da = a.date || a.created_at || '';
     const db = b.date || b.created_at || '';
-    return da < db ? -1 : da > db ? 1 : 0;
+    if (da !== db) return da < db ? -1 : 1;
+    return (order[a.type] || 0) - (order[b.type] || 0);
   });
 
   let balance = 0;
   return rows.map((r) => {
-    balance += r.debit - r.credit;
+    balance += r.debit + (r.paidBack || 0) - r.credit;
     return { ...r, balance };
   });
 }

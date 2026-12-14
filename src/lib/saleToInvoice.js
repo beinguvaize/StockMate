@@ -80,6 +80,18 @@ export function saleToInvoice(sale) {
       ? 'PAID'
       : String(sale.paymentStatus || 'UNPAID').toUpperCase(),
     round_off: 0,
+    // The bill discount and the rule its total was worked out by. Without
+    // these the receipt read no discount (it looks for discount_total) and
+    // printed GST on the full lines under a total that had the discount in
+    // it. gst_after_discount is the saved row's column (the queued payload
+    // calls it gstAfterDiscount); absent or NULL reads as the old rule.
+    discount_total: Math.max(0, num(sale.discount)),
+    gst_after_discount: sale.gst_after_discount === true || sale.gstAfterDiscount === true,
+    // A delivery's fee is in the total and kept nowhere else on the row.
+    is_delivery: String(sale.delivery_method || sale.fulfillmentType || '').toUpperCase() === 'DELIVERY',
+    // This came from a saved sale: POSReceipt prints its discount by the
+    // sale's own rule (receiptTotals.js). Invoices keep their old print.
+    from_sale: true,
   };
 }
 

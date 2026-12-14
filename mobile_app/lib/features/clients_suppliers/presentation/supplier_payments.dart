@@ -20,6 +20,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/feature_gate.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/database/shop_list.dart';
 import 'package:mobile_app/core/design/bl_row_menu.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/sync/money_actions.dart';
@@ -146,8 +147,7 @@ List<SupplierPayment> supplierPaymentGroup(
 
 final supplierPaymentsProvider =
     FutureProvider.family<List<SupplierPayment>, String>((ref, supplierId) async {
-  final ctx = await ref.watch(tenantContextProvider.future);
-  if (ctx == null) return [];
+  final ctx = await requireShop(ref, 'supplierPaymentsProvider');
   final rows = await ref
       .read(moneyActionsProvider)
       .supplierPayments(ctx.tenantId, supplierId);

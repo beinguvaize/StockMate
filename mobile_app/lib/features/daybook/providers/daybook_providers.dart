@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/database/shop_list.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/daybook/data/daybook_models.dart';
 import 'package:mobile_app/features/daybook/data/daybook_repository.dart';
@@ -17,8 +18,7 @@ final daybookRepositoryProvider = Provider<DaybookRepository>((ref) {
 });
 
 final dayBookListProvider = FutureProvider.autoDispose<List<DayBookRecord>>((ref) async {
-  final ctx = await ref.watch(tenantContextProvider.future);
-  if (ctx == null) return [];
+  final ctx = await requireShop(ref, 'dayBookListProvider');
   return ref.read(daybookRepositoryProvider).fetchDayBookList(ctx.tenantId);
 });
 

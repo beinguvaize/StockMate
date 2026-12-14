@@ -5,6 +5,7 @@ import 'package:drift/drift.dart' show OrderingTerm;
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/delta_sync.dart';
 import 'package:mobile_app/core/database/offline_reads.dart';
+import 'package:mobile_app/core/database/shop_list.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/client.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/client_payment.dart';
@@ -30,81 +31,84 @@ int compareClientRows(Map<String, dynamic> a, Map<String, dynamic> b) {
 // Clients: the delta sync keeps the phone's copy current, fetching only the
 // clients that changed (delta_sync.dart). With no network the synced copy is
 // shown; failing that the local Drift cache (populated by the offline cache
-// round). UI stays usable offline as long as a previous online session
-// warmed the cache.
+// round). Never an empty list for "could not tell" (shop_list.dart): no shop
+// yet, a zero-row answer from a lapsed session, or offline with nothing
+// saved all leave the last good list on screen or show the error state.
 final clientsProvider = FutureProvider<List<Client>>((ref) async {
-  final ctx = await ref.watch(tenantContextProvider.future);
-  if (ctx == null) return [];
+  final ctx = await requireShop(ref, 'clientsProvider');
   final delta = ref.read(deltaSyncProvider);
+  List<Client> fromRows(List<Map<String, dynamic>> rows) =>
+      (rows..sort(compareClientRows)).map(Client.fromJson).toList();
 
-  try {
-    final held = await delta.listOrNull(ctx.tenantId, DeltaSpec.clients);
-    if (held != null) {
-      return (held..sort(compareClientRows)).map(Client.fromJson).toList();
-    }
-    final response = await supabase
-        .from('clients')
-        .select().isFilter('deleted_at', null)
-        .eq('tenant_id', ctx.tenantId)
-        .order('name', ascending: true);
-    SyncMeter.count((response as List).length);
-    return response.map((data) => Client.fromJson(data)).toList();
-  } catch (e) {
-    final held = await delta.heldOrNull(ctx.tenantId, DeltaSpec.clients);
-    debugPrint('[clientsProvider] online failed, using '
-        '${held != null ? 'the synced copy' : 'Drift cache'}: $e');
-    if (held != null) {
-      return (held..sort(compareClientRows)).map(Client.fromJson).toList();
-    }
-    final db = ref.read(databaseProvider);
-    final rows = await (db.select(db.clients)
-          ..where((t) => t.tenantId.equals(ctx.tenantId))
-          ..orderBy([(t) => OrderingTerm(expression: t.name)]))
-        .get();
-    return rows
-        .map((r) => Client.fromJson({
-              'id': r.id,
-              'tenant_id': r.tenantId,
-              'name': r.name,
-              'email': r.email,
-              'phone': r.phone,
-              'address': r.address,
-              'balance': r.balance,
-              'outstanding_balance': r.outstandingBalance,
-            }))
-        .toList();
-  }
+  return loadShopList<Client>(
+    tag: 'clientsProvider',
+    online: () async {
+      final held = await delta.listOrNull(ctx.tenantId, DeltaSpec.clients);
+      if (held != null) return fromRows(held);
+      final response = await supabase
+          .from('clients')
+          .select().isFilter('deleted_at', null)
+          .eq('tenant_id', ctx.tenantId)
+          .order('name', ascending: true);
+      SyncMeter.count((response as List).length);
+      return response.map((data) => Client.fromJson(data)).toList();
+    },
+    held: () async {
+      final held = await delta.heldOrNull(ctx.tenantId, DeltaSpec.clients);
+      return held == null ? null : fromRows(held);
+    },
+    cache: () async {
+      final db = ref.read(databaseProvider);
+      final rows = await (db.select(db.clients)
+            ..where((t) => t.tenantId.equals(ctx.tenantId))
+            ..orderBy([(t) => OrderingTerm(expression: t.name)]))
+          .get();
+      return rows
+          .map((r) => Client.fromJson({
+                'id': r.id,
+                'tenant_id': r.tenantId,
+                'name': r.name,
+                'email': r.email,
+                'phone': r.phone,
+                'address': r.address,
+                'balance': r.balance,
+                'outstanding_balance': r.outstandingBalance,
+              }))
+          .toList();
+    },
+  );
 });
 
 final suppliersProvider = FutureProvider<List<Supplier>>((ref) async {
-  final ctx = await ref.watch(tenantContextProvider.future);
-  if (ctx == null) return [];
-
-  try {
-    final response = await supabase
-        .from('suppliers')
-        .select().isFilter('deleted_at', null)
-        .eq('tenant_id', ctx.tenantId)
-        .order('name', ascending: true);
-    return (response as List).map((data) => Supplier.fromJson(data)).toList();
-  } catch (e) {
-    debugPrint('[suppliersProvider] online failed, using Drift cache: $e');
-    final db = ref.read(databaseProvider);
-    final rows = await (db.select(db.suppliers)
-          ..where((t) => t.tenantId.equals(ctx.tenantId))
-          ..orderBy([(t) => OrderingTerm(expression: t.name)]))
-        .get();
-    return rows
-        .map((r) => Supplier.fromJson({
-              'id': r.id,
-              'tenant_id': r.tenantId,
-              'name': r.name,
-              'contact_person': r.contactPerson,
-              'phone': r.phone,
-              'balance': r.balance,
-            }))
-        .toList();
-  }
+  final ctx = await requireShop(ref, 'suppliersProvider');
+  return loadShopList<Supplier>(
+    tag: 'suppliersProvider',
+    online: () async {
+      final response = await supabase
+          .from('suppliers')
+          .select().isFilter('deleted_at', null)
+          .eq('tenant_id', ctx.tenantId)
+          .order('name', ascending: true);
+      return (response as List).map((data) => Supplier.fromJson(data)).toList();
+    },
+    cache: () async {
+      final db = ref.read(databaseProvider);
+      final rows = await (db.select(db.suppliers)
+            ..where((t) => t.tenantId.equals(ctx.tenantId))
+            ..orderBy([(t) => OrderingTerm(expression: t.name)]))
+          .get();
+      return rows
+          .map((r) => Supplier.fromJson({
+                'id': r.id,
+                'tenant_id': r.tenantId,
+                'name': r.name,
+                'contact_person': r.contactPerson,
+                'phone': r.phone,
+                'balance': r.balance,
+              }))
+          .toList();
+    },
+  );
 });
 
 /// What each supplier is still owed, derived from the bills.
@@ -174,28 +178,29 @@ double supplierOutstanding(Supplier s, Map<String, double>? derived) =>
     derived == null ? (s.balance ?? 0) : (derived[s.id] ?? 0);
 
 final clientPaymentsProvider = FutureProvider<List<ClientPayment>>((ref) async {
-  final ctx = await ref.watch(tenantContextProvider.future);
-  if (ctx == null) return [];
-  try {
-    final response = await supabase
-        .from('client_payments')
-        .select()
-        .eq('tenant_id', ctx.tenantId)
-        .isFilter('deleted_at', null)
-        .order('created_at', ascending: false)
-        .limit(500);
-    return (response as List).map((d) => ClientPayment.fromJson(d as Map<String, dynamic>)).toList();
-  } catch (e) {
-    debugPrint('[clientPaymentsProvider] online failed, using Drift cache: $e');
-    final rows = await cachedClientPayments(ref.read(databaseProvider), ctx.tenantId);
-    return rows.map(ClientPayment.fromJson).toList();
-  }
+  final ctx = await requireShop(ref, 'clientPaymentsProvider');
+  return loadShopList<ClientPayment>(
+    tag: 'clientPaymentsProvider',
+    online: () async {
+      final response = await supabase
+          .from('client_payments')
+          .select()
+          .eq('tenant_id', ctx.tenantId)
+          .isFilter('deleted_at', null)
+          .order('created_at', ascending: false)
+          .limit(500);
+      return (response as List).map((d) => ClientPayment.fromJson(d as Map<String, dynamic>)).toList();
+    },
+    cache: () async {
+      final rows = await cachedClientPayments(ref.read(databaseProvider), ctx.tenantId);
+      return rows.map(ClientPayment.fromJson).toList();
+    },
+  );
 });
 
 final clientPaymentsForClientProvider =
     FutureProvider.family<List<ClientPayment>, String>((ref, clientId) async {
-  final ctx = await ref.watch(tenantContextProvider.future);
-  if (ctx == null) return [];
+  final ctx = await requireShop(ref, 'clientPaymentsForClient');
   try {
     final response = await supabase
         .from('client_payments')
@@ -206,6 +211,8 @@ final clientPaymentsForClientProvider =
         .order('date', ascending: true);
     return (response as List).map((d) => ClientPayment.fromJson(d as Map<String, dynamic>)).toList();
   } catch (e) {
+    // One client with no payments is ordinary, so an empty cache here is
+    // shown as empty (the statement still lists the bills).
     debugPrint('[clientPaymentsForClient] online failed, using Drift cache: $e');
     final rows = await cachedClientPayments(
         ref.read(databaseProvider), ctx.tenantId, clientId: clientId);

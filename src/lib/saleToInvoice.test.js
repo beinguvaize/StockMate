@@ -77,3 +77,28 @@ describe('robustness', () => {
     expect(m.grand_total).toBe(0);
   });
 });
+
+describe('the bill discount', () => {
+  it('carries the discount and the rule the bill was saved under', () => {
+    const m = saleToInvoice(sale({ discount: 550, gst_after_discount: true }));
+    expect(m.discount_total).toBe(550);
+    expect(m.gst_after_discount).toBe(true);
+    expect(m.from_sale).toBe(true);
+  });
+
+  it('reads the queued payload spelling, and an absent or NULL flag as the old rule', () => {
+    expect(saleToInvoice(sale({ discount: '12.5', gstAfterDiscount: true })).gst_after_discount).toBe(true);
+    expect(saleToInvoice(sale({ discount: 10, gst_after_discount: null })).gst_after_discount).toBe(false);
+    expect(saleToInvoice(sale({ discount: '12.5' })).discount_total).toBe(12.5);
+  });
+
+  it('no discount reads as 0, never negative', () => {
+    expect(saleToInvoice(sale()).discount_total).toBe(0);
+    expect(saleToInvoice(sale({ discount: -5 })).discount_total).toBe(0);
+  });
+
+  it('says when the sale was a delivery (its fee is in the total only)', () => {
+    expect(saleToInvoice(sale({ delivery_method: 'DELIVERY' })).is_delivery).toBe(true);
+    expect(saleToInvoice(sale({ delivery_method: 'PICKUP' })).is_delivery).toBe(false);
+  });
+});

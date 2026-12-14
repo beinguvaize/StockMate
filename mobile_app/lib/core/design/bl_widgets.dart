@@ -1091,6 +1091,10 @@ class BlStepFrame extends StatelessWidget {
 
   /// Shown above the button, outside the scroll (a running total).
   final Widget? footer;
+
+  /// Shown under the header, above the step bars (where the form was
+  /// opened from).
+  final Widget? banner;
   const BlStepFrame({
     super.key,
     required this.title,
@@ -1103,6 +1107,7 @@ class BlStepFrame extends StatelessWidget {
     required this.onBack,
     this.loading = false,
     this.footer,
+    this.banner,
   });
 
   @override
@@ -1112,6 +1117,7 @@ class BlStepFrame extends StatelessWidget {
           child: Column(
             children: [
               BlBackHeader(title: title, onBack: onBack),
+              ?banner,
               Padding(
                 padding: const EdgeInsets.fromLTRB(18, 4, 18, 0),
                 child: Column(

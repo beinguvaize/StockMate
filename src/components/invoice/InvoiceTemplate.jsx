@@ -20,7 +20,8 @@ import { QRCodeSVG } from 'qrcode.react';
 import BillBarcode from './BillBarcode';
 import InvoiceModel from './invoiceModels';
 import { resolveInvoiceTemplate, isInvoiceModel } from '../../lib/printSettings';
-import { lineName } from '../../lib/invoicePrintData';
+import { lineName, buildInvoicePrintData } from '../../lib/invoicePrintData';
+import ShadowProbe from '../../lib/rustcore/ShadowProbe';
 
 const Totals = ({ k, v, bold }) => (
   <div className={`flex justify-between items-center py-0.5 ${bold ? 'font-bold' : ''}`}>
@@ -205,6 +206,26 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
       className={previewMode
         ? 'relative w-full flex flex-col items-center bg-transparent overflow-hidden'
         : 'fixed inset-0 z-[60] flex flex-col items-center bg-[#E6E5E2] overflow-hidden animate-fade-in print:bg-white print:p-0'}>
+      {/* Rust core second opinion on a saved invoice (renders nothing). The
+          figures handed over are the ones this page prints: the models'
+          (buildInvoicePrintData, with the GST per rate) or the classic ones above. */}
+      {!editable && invoice.id && (
+        <ShadowProbe where="invoice" tenantId={invoice.tenant_id || safeBusiness.tenant_id} billId={invoice.id}
+          build={(ps) => {
+            if (isModel) {
+              const d = buildInvoicePrintData({ invoice, business: safeBusiness, client: client || null });
+              return ps.invoiceShadow(invoice, {
+                taxMode, items: d.lines, taxable: d.totals.taxable, totalTax: d.totals.totalTax,
+                cgst: d.totals.cgst, sgst: d.totals.sgst, igst: d.totals.igst, grand: d.totals.payable,
+                interstate: d.meta.isInterstate, rateSummary: d.rateSummary,
+              });
+            }
+            return ps.invoiceShadow(invoice, {
+              taxMode, items, taxable: taxableAmount, totalTax, cgst: cgstAmount, sgst: sgstAmount, igst: igstAmount,
+              grand: grandTotal > 0 ? grandTotal : taxableAmount + totalTax, interstate: !!isInterstate,
+            });
+          }} />
+      )}
       <style dangerouslySetInnerHTML={{ __html: `
         .inv-theme-modern  { --inv: #2563EB; }
         .inv-theme-emerald { --inv: #0F766E; }

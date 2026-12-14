@@ -1,15 +1,39 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { Minus, Plus } from 'lucide-react';
 import { Button } from '../../../components/ui/button';
+import WriteFailure from '../../../components/invoices/WriteFailure';
 import { formatCurrency, todayISOInAppTZ } from '../../../lib/utils';
 import { returnClientOf } from '../../../lib/returnClient';
 import { returnRefund } from '../../../lib/returnRefund';
+import {
+  settleState, startingMethod, refundAmountProblem, refundFinePrint, returnButtonLabel, amountOf, refundFailure,
+} from '../../../lib/clientRefund';
+import ReturnSettle from './ReturnSettle';
 
 /**
  * SalesReturnForm — accepts a sale record and lets user pick
  * which items to return + how many.
+ *
+ * Cash return and refund (mockup Web 1, Web 6): "How do you settle this?"
+ * under Date and Reason. A named client keeps the return as credit (as
+ * before) or takes money back now, up to client_refund_limit (read from the
+ * server for this return's value; `readLimit`). A walk-in gets the full value
+ * back. Needs a connection: offline, or when the limit cannot be read, only
+ * Keep as credit is offered, with the reason.
+ *
+ *   readLimit(value) -> Promise<{ limit } | { error }>
+ *   canRefund        can_refund(): true / false / null (still asking)
+ *   online           navigator.onLine
+ *   owingOn          names of the client's bills still owing (display)
+ *   clientBalance    the client's stored balance (display)
+ *   failure          the last failed save (the page keeps the form open)
+ *   onReread         re-read after an unconfirmed save
  */
-const SalesReturnForm = ({ sale, clients, products = [], onSave, loading, onCancel = null, taxMode = 'EXCLUSIVE' }) => {
+const SalesReturnForm = ({
+  sale, clients, products = [], onSave, loading, onCancel = null, taxMode = 'EXCLUSIVE',
+  readLimit = null, canRefund = null, online = true, owingOn = [], clientBalance = null,
+  failure = null, onReread = null, cur = '₹',
+}) => {
   const items = useMemo(() => {
     if (!sale) return [];
     const raw = sale.items || [];
@@ -65,6 +89,57 @@ const SalesReturnForm = ({ sale, clients, products = [], onSave, loading, onCanc
     taxMode,
   ), [sale, returnItems, taxMode]);
   const returnTotal = refund.total;
+  const walkIn = !client.id;
+  const value = Math.round(returnTotal * 100) / 100;
+
+  // ── Settle: credit or money back ──
+  const [choice, setChoice] = useState('credit');
+  const [method, setMethod] = useState(() => startingMethod(sale));
+  const [amount, setAmount] = useState('');
+  const amountTouched = useRef(false);
+  const [lim, setLim] = useState({ value: null, limit: null, error: null, loading: false });
+  const asked = useRef(0);
+
+  const fetchLimit = useCallback(async (v) => {
+    if (!readLimit || walkIn || !(v > 0) || !online || canRefund === false) return;
+    const n = ++asked.current;
+    setLim((p) => ({ ...p, value: v, loading: true, error: null }));
+    const res = await readLimit(v);
+    if (n !== asked.current) return; // a newer value was asked for
+    if (res?.error) {
+      console.error('[returns] client_refund_limit failed:', res.error);
+      setLim({ value: v, limit: null, error: String(res.error?.message || res.error), loading: false });
+    } else {
+      setLim({ value: v, limit: res.limit, error: null, loading: false });
+    }
+  }, [readLimit, walkIn, online, canRefund]);
+
+  // The most depends on the return's value: ask again when it settles.
+  useEffect(() => {
+    if (walkIn || !(value > 0)) return undefined;
+    const t = setTimeout(() => fetchLimit(value), 300);
+    return () => clearTimeout(t);
+  }, [value, walkIn, fetchLimit]);
+
+  const limitNow = lim.value === value ? lim.limit : null;
+  const state = walkIn ? null : settleState({
+    online, canRefund, limit: limitNow, limitError: lim.value === value ? lim.error : null,
+    loading: lim.loading || lim.value !== value, value,
+    salePaid: Number(sale?.paidAmount ?? sale?.paid_amount ?? (String(sale?.paymentMethod || '').toUpperCase() === 'CREDIT' ? 0 : sale?.totalAmount)) || 0,
+  });
+  // Money back is only possible with both cards on screen.
+  const giveBack = walkIn || (choice === 'back' && state?.mode === 'choice');
+  // The amount starts at the most (Phone 1), until the person types.
+  useEffect(() => {
+    if (!amountTouched.current && limitNow != null) setAmount(limitNow > 0 ? String(limitNow) : '');
+  }, [limitNow]);
+  const setAmountTyped = (v) => { amountTouched.current = true; setAmount(v); };
+
+  const sorted = failure ? refundFailure(failure) : null;
+  const unconfirmed = sorted?.kind === 'unconfirmed';
+  const serverLine = sorted?.kind === 'overLimit' ? sorted.message : '';
+  const amountProblem = giveBack && !walkIn ? refundAmountProblem(amount, limitNow, cur) : '';
+  const fine = giveBack && !walkIn ? refundFinePrint({ limit: limitNow, amount }) : '';
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -99,7 +174,12 @@ const SalesReturnForm = ({ sale, clients, products = [], onSave, loading, onCanc
       total_amount: Math.round(returnTotal * 100) / 100,
       reason,
       date,
+      // Money back: a walk-in sends the method only (the server pays the
+      // full value back); a named client sends the amount and method.
+      ...(walkIn ? { refund_method: method } : {}),
+      ...(!walkIn && giveBack ? { refund_amount: amountOf(amount), refund_method: method } : {}),
     };
+    if (!walkIn && giveBack && amountProblem) return;
     onSave(payload);
   };
 
@@ -214,14 +294,35 @@ const SalesReturnForm = ({ sale, clients, products = [], onSave, loading, onCanc
         </div>
       </div>
 
-      <div className="flex gap-2 mt-5 [&>*]:flex-1">
-        {onCancel && <Button variant="secondary" onClick={onCancel} disabled={loading}>Cancel</Button>}
-        <Button
-          type="submit"
-          disabled={loading || returnTotal <= 0}
-        >
-          {loading ? 'Processing' : `Process return${returnTotal > 0 ? ' · ' + formatCurrency(returnTotal) : ''}`}
-        </Button>
+      <ReturnSettle walkIn={walkIn} value={value} cur={cur} state={state} choice={choice}
+        onChoice={(c) => setChoice(c)} method={method} onMethod={setMethod}
+        amount={amount} onAmount={setAmountTyped} limit={limitNow} owingOn={owingOn}
+        clientName={client.name || ''} balance={clientBalance} serverLine={serverLine}
+        onRetryLimit={() => fetchLimit(value)} disabled={loading || unconfirmed} />
+      {giveBack && !walkIn && amountProblem && !amountProblem.startsWith('Only') && (
+        <p className="mt-2 text-[12.5px] text-body" data-testid="amount-hint">{amountProblem}</p>
+      )}
+
+      {failure && sorted?.kind === 'billWaiting' && (
+        <p role="alert" data-testid="bill-waiting" className="mt-3 rounded-[10px] bg-amber-soft px-3 py-2.5 text-[12.5px] text-amber-text">
+          {sorted.message}
+        </p>
+      )}
+      {failure && (sorted?.kind === 'unconfirmed' || sorted?.kind === 'refused' || sorted?.kind === 'hasRefund') && (
+        <WriteFailure error={failure} noun="return" className="mt-3" onReread={onReread || undefined} />
+      )}
+
+      <div className="mt-5 flex flex-wrap items-center gap-2">
+        {fine && <p className="mr-auto basis-full text-[12px] text-mute sm:basis-auto sm:max-w-[280px]">{fine}</p>}
+        <div className="flex flex-1 gap-2 [&>*]:flex-1">
+          {onCancel && <Button variant="secondary" onClick={onCancel} disabled={loading}>Cancel</Button>}
+          <Button
+            type="submit"
+            disabled={loading || returnTotal <= 0 || unconfirmed || (giveBack && !walkIn && !!amountProblem)}
+          >
+            {returnButtonLabel({ busy: loading, value, giveBack, amount: walkIn ? value : amount, cur })}
+          </Button>
+        </div>
       </div>
     </form>
   );
