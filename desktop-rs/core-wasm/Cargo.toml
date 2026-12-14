@@ -16,3 +16,9 @@ bookledger-core = { path = "../core" }
 wasm-bindgen = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# The Rust compiler's wasm32 target now emits bulk-memory and the other post-MVP
+# features by default; wasm-pack's bundled wasm-opt validates against the MVP unless
+# told. These flags only name the features the compiler already used. -Oz: smallest.
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = ["-Oz", "--enable-bulk-memory", "--enable-mutable-globals", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--enable-reference-types", "--enable-multivalue"]
