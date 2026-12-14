@@ -4,8 +4,14 @@
 // is sent first, with the bills queued before it, and the action carries on.
 // Only when that send fails is the action refused, with the reason.
 //
-// A bill that is not waiting (at_once, the default) is untouched: these are
-// no-ops and every action behaves exactly as in 1.7.41.
+// In the default at-once mode a bill made offline is queued as
+// 'rpc:process_sale'. The same guard sends it first through the ordinary
+// queue ([SyncService.ensureSaleOnServer]); offline, or still not sent after
+// a short wait, the action is not sent and "This bill is still being saved.
+// Try again in a moment." shows. A bill already on the server: no-op.
+//
+// Print and share have a layout built on this phone, so a bill still on the
+// phone prints from it ([ensureBillForPrint]) instead of being refused.
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -35,11 +41,29 @@ Future<bool> _run(BuildContext context, Future<void> Function(SyncService) send)
   }
 }
 
-/// Sale [saleId] on the server first. False (and the reason shown) if not.
+/// Sale [saleId] on the server first, whether it is a waiting bill or a sale
+/// queued at once. False (and the reason shown) if not.
 Future<bool> ensureBillOnServer(BuildContext context, String? saleId) =>
     saleId == null || saleId.isEmpty
         ? Future.value(true)
-        : _run(context, (s) => s.ensureBillSent(saleId));
+        : _run(context, (s) => s.ensureSaleOnServer(saleId));
+
+/// Before print or share: true when the bill is on the server (use the web
+/// layout); null when a sale queued at once is still on this phone (offline,
+/// or not sent yet): print from this phone, nothing is refused; false when
+/// it cannot be printed (a waiting bill that could not be sent, as before,
+/// or a bill the server refused), with the reason shown.
+Future<bool?> ensureBillForPrint(BuildContext context, String? saleId) async {
+  if (saleId == null || saleId.isEmpty) return true;
+  try {
+    await _svc(context).ensureSaleOnServer(saleId);
+    return true;
+  } on BillNotSentException catch (e) {
+    if (!e.refused && e.reason == SyncService.kBillStillSaving) return null;
+    if (context.mounted) _say(context, e.reason);
+    return false;
+  }
+}
 
 /// Before a return: sale [saleId] on the server first, whether it is a
 /// waiting bill or a sale queued at once because it could not be sent

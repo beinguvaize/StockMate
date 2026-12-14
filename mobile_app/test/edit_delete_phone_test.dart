@@ -48,7 +48,13 @@ import 'package:mobile_app/features/settings/presentation/providers/settings_pro
 import 'package:mobile_app/main.dart' show syncServiceProvider;
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
-class _FakeSync extends Fake implements SyncService {}
+class _FakeSync extends Fake implements SyncService {
+  // The bill is on the server (nothing queued at once): the delete sheet's
+  // guard lets it through. The queued case: bill_guard_at_once_test.
+  @override
+  Future<void> ensureSaleOnServer(String saleId,
+      {Duration wait = SyncService.kBillSendWait}) async {}
+}
 
 class _FakeApi implements MoneyActionsApi {
   bool online = true;
@@ -843,6 +849,7 @@ void main() {
       addTearDown(t.view.reset);
       await t.pumpWidget(ProviderScope(
         overrides: [
+          syncServiceProvider.overrideWithValue(_FakeSync()),
           moneyActionsProvider.overrideWithValue(api),
           tenantContextProvider.overrideWith((ref) async => _owner),
           suppliersProvider.overrideWith((ref) async => []),
