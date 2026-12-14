@@ -1,0 +1,400 @@
+// Everything the Rust side shows, in one global, plus the translated words for codes the
+// Rust side sends. Rust never builds visible sentences: it sends data (names, numbers,
+// formatted money) and message codes; every sentence is an @tr() string here or in a
+// screen file (English source text).
+
+export struct CashierRow { name: string, initial: string, owner: bool }
+export struct CountRow { label: string, value: string, amount: string, coins: bool }
+// below-zero: this line takes this till's stock figure below zero (marked, never blocked)
+export struct CartRow { n: int, name: string, code: string, qty: string, rate: string, tax: string, amount: string, below-zero: bool }
+// stock-kind: 0 in stock (stock = count), 1 low (stock = count left), 2 out of stock
+export struct DropRow { pre: string, hit: string, post: string, code: string, stock: string, stock-kind: int, tax: string, price: string }
+export struct SplitRow { method: int, amount: string, taking: bool }
+export struct HeldRow { at: string, customer: string, walk-in: bool, items: int, total: string }
+export struct CustRow { name: string, initial: string, phone: string, gstin: string, owes: string, owes-any: bool }
+// diff-kind: 0 none (no count, shows —), 1 equal, 2 short, 3 over
+export struct MethodRow { method: int, expected: string, counted: string, diff: string, diff-kind: int }
+// state: 0 waiting on this PC, 1 sent, not confirmed, 2 sent, 3 refused, 4 void
+export struct BillRow { number: string, at: string, day: int, mon: int, items: int, total: string, state: int }
+export struct RetRow { name: string, sold: string, before: string, qty: string, refund: string, done: bool }
+
+export global S {
+    // ---- shell
+    in property <int> screen;              // 0 sign in, 1 open shift, 2 billing, 3 close shift, 4 blocked, 5 shop sign-in
+    in property <int> dialog;              // 0 none, 1 qty, 2 pay (the panel in the rail, not a dialog), 3 held, 4 customer, 5 discount, 6 about, 7 bills, 8 void, 9 return
+    // blocked: 1 key missing, 2 key does not open the file, 3 safe store unusable, 4 file unusable
+    in property <int> block-kind;
+    in property <string> block-detail;
+    in property <string> shop-name;
+    in property <string> till-name;
+    in property <string> cashier-name;
+    in property <bool> shift-open;
+    in property <string> shift-total;
+    in property <int> shift-bills;
+    in property <int> held-count;
+    // 0 nothing waiting, 1 bills waiting, 2 sending (demo), 3 checking, 4 needs owner
+    in property <int> sync-state;
+    in property <bool> sync-ever;          // the till has reached the server at least once
+    in property <int> sync-waiting;
+    // strip under the search box: 0 none, 1-4 sending states (demo), 5 offline 24 h+,
+    // 6 offline limit reached, 7 clock behind (warning), 8 clock behind 6 h+ (stop)
+    in property <int> banner;
+    in property <int> banner-days;
+    in property <int> banner-plan;
+    in property <int> banner-day;
+    in property <int> banner-mon;
+    in property <string> banner-time;
+    in property <int> sync-sent: 9;
+    in property <string> last-sent: "10:58";
+    in property <string> problem-bill;
+    in property <string> problem-code: "SALE-STOCK-02";
+    in property <string> problem-ref: "7Q4-KD2";
+    // shop sign-in (screen 5)
+    in property <string> si-email;
+    in property <int> si-pass-len;
+    in property <int> si-field;
+    in property <bool> si-busy;
+    in property <string> si-error;     // the server's or the OS's words
+    in property <bool> si-relink;      // signed out of a linked till: Esc goes back
+    in property <bool> si-refused;     // linking refused (another shop, series ...)
+    in property <bool> printer-bad;
+    in property <bool> drawer-bad;
+    // printing: a printer is set (the pay button says "Save and print"); why the last
+    // job failed (1 not set, 2 unreachable, 3 no answer, 4 cut off, 5 not found in
+    // Windows, 6 other; 0 = the demo fault) with the system's own words
+    in property <bool> printer-set;
+    in property <int> printer-fault;
+    in property <string> printer-detail;
+    in property <string> printer-job;      // the bill that did not print (Ctrl P)
+    in property <string> printer-missed;   // earlier bills that did not print (F9)
+    in property <int> drawer-fault;
+    in property <string> drawer-detail;
+    in property <string> tax-label: "GST";
+    in property <bool> tax-split: true;
+    in property <string> currency-symbol: "₹";
+    in property <int> msg;
+    in property <string> msg-arg;
+    // clock (names are translated here)
+    in property <int> wd;
+    in property <int> day;
+    in property <int> mon;
+    in property <string> time;
+
+    // ---- sign in
+    in property <[CashierRow]> cashiers;
+    in property <int> cashier-sel;
+    in property <bool> pin-step;
+    in property <int> pin-len;
+
+    // ---- open shift
+    in property <[CountRow]> counts;
+    in property <int> count-sel;
+    in property <bool> count-fresh;
+    in property <string> last-close;
+    in property <string> opening-total;
+    in property <int> open-diff-kind;      // 0 unknown, 1 matches, 2 more, 3 less
+    in property <string> open-diff;
+
+    // ---- billing
+    in-out property <string> search-text;
+    in property <string> bill-no;
+    in property <[CartRow]> lines;
+    in property <int> cart-cur;
+    // inline quantity edit (Tab): the line, what is typed, selected (typing replaces),
+    // and why it is not taken: 0 none, 1 whole numbers only, 2 zero (Del removes), 3 not a quantity
+    in property <bool> qe-active;
+    in property <int> qe-line;
+    in property <string> qe-text;
+    in property <bool> qe-fresh;
+    in property <int> qe-msg;
+    in property <bool> has-customer;
+    in property <string> cust-name;
+    in property <string> cust-initials;
+    in property <string> cust-owes;
+    in property <bool> cust-owes-any;
+    in property <string> cust-phone;
+    in property <int> items;
+    in property <int> units;
+    in property <string> gross;
+    in property <string> discount;
+    in property <bool> has-discount;
+    in property <string> taxable;
+    in property <string> tax-a;
+    in property <string> tax-b;
+    in property <string> tax-total;
+    in property <string> total;
+    in property <bool> bill-empty: true;
+    in property <bool> drop-open;
+    in property <[DropRow]> drop;
+    in property <int> drop-cur;
+    in property <int> drop-total;
+    in property <int> catalog-size;
+
+    // ---- qty / rate dialog
+    in property <int> q-n;
+    in property <string> q-name;
+    in property <string> q-code;
+    in property <string> q-tax;
+    in property <string> q-stock;
+    in property <string> q-cost;
+    in property <string> q-qty;
+    in property <string> q-rate;
+    in property <int> q-field;
+    in property <bool> q-fresh;
+    in property <string> q-total;
+
+    // ---- payment panel (dialog 2: the bill rail becomes the tender, the bill is locked)
+    in property <string> p-total;
+    in property <int> p-items;
+    in property <string> p-cust;
+    in property <int> p-method;
+    in property <string> p-input;
+    in property <bool> p-fresh;
+    in property <[SplitRow]> p-splits;
+    in property <string> p-left;
+    in property <string> p-change;
+    in property <bool> p-cash;
+    in property <[string]> p-tile-sub;
+    in property <[string]> p-chips;       // [exact, round 1, round 2]
+    // result block: 0 no change due, 1 change to give (p-change, customer gave p-gave),
+    // 2 part payment (Enter keeps p-take and asks for the rest; p-after left after it)
+    in property <int> p-state;
+    in property <string> p-gave;
+    in property <string> p-take;
+    in property <string> p-after;
+    in property <string> p-left-before;   // still to take before the amount being typed
+    in property <int> p-split-count;      // parts already kept
+    in property <float> p-got;            // bar: share of the total already kept
+    in property <float> p-now;            // bar: share the amount being typed takes
+
+    // ---- held bills dialog
+    in property <[HeldRow]> held;
+    in property <int> h-cur;
+    in property <int> current-items;
+
+    // ---- customer dialog
+    in property <string> c-query;
+    in property <[CustRow]> c-rows;
+    in property <int> c-cur;
+    in property <bool> c-quick;
+    in property <int> c-field;
+    in property <string> qa-name;
+    in property <string> qa-phone;
+    in property <string> qa-gstin;
+
+    // ---- discount dialog
+    in property <string> d-input;
+    in property <string> d-gross;
+
+    // ---- close shift
+    in property <[MethodRow]> cs-rows;
+    in property <string> cs-counted;
+    in property <string> cs-counted-placeholder;
+    in property <int> cs-field;
+    in property <string> cs-note;
+    in property <string> cs-opening;
+    in property <string> cs-cash-sales;
+    in property <string> cs-refunds;
+    in property <string> cs-expected;
+    in property <string> cs-diff;
+    in property <string> cs-diff-abs;
+    in property <int> cs-diff-kind;
+    in property <string> cs-sales;
+    in property <string> cs-returns;
+    in property <string> cs-discounts;
+    in property <int> cs-held;
+    in property <string> cs-net;
+    in property <int> cs-bills;
+    in property <string> cs-from;
+    in property <int> cs-waiting;
+
+    // ---- bills on this PC (F9), void, return
+    in property <[BillRow]> b-rows;
+    in property <int> b-cur;
+    in property <string> v-number;
+    in property <string> v-total;
+    in property <int> v-pin-len;
+    in property <string> v-reason;
+    in property <int> v-field;
+    in property <string> r-number;
+    in property <[RetRow]> r-rows;
+    in property <int> r-cur;
+    in property <bool> r-fresh;
+    in property <int> r-method;
+    in property <string> r-total;
+    in property <bool> r-has-customer;
+
+    // ---- printer settings (dialog 10). kind: 0 none, 1 Windows printer, 2 network, 3 folder
+    // fields: 0 kind, 1 printer, 2 address, 3 port, 4 folder, 5 paper, 6 print as,
+    // 7 drawer on cash, 8 drawer pin
+    in property <int> pf-kind;
+    in property <[string]> pf-printers;
+    in property <int> pf-pick;
+    in property <string> pf-list-error;
+    in property <bool> pf-windows;         // this PC is Windows (its printers can be listed)
+    in property <string> pf-host;
+    in property <string> pf-port;
+    in property <string> pf-folder;
+    in property <int> pf-paper;            // 0 80 mm, 1 58 mm
+    in property <int> pf-mode;             // 0 picture, 1 text
+    in property <bool> pf-drawer;
+    in property <int> pf-pin;              // 0 pin 2, 1 pin 5
+    in property <int> pf-field;
+
+    // ---- no sale (dialog 11)
+    in property <int> ns-pin-len;
+    in property <string> ns-reason;
+    in property <int> ns-field;
+
+    // ---- toast
+    in property <bool> toast;
+    in property <int> toast-kind;          // 0 bill saved, 1 message, 2 return saved
+    in property <int> toast-method;
+    in property <string> toast-bill;
+    in property <string> toast-total;
+    in property <string> toast-change;
+    in property <bool> toast-has-change;
+    in property <int> toast-msg;
+    in property <string> toast-arg;
+
+    // ---- motion (tokens.slint Motion). Rust sets these only while motion is on, so with
+    // motion off every one keeps its resting value and nothing moves.
+    in property <bool> snap;               // a key finished any running enter / exit now
+    in property <bool> arrive: true;       // false for an instant before a screen arrives
+    in property <bool> banner-in: true;    // false for an instant before a banner arrives
+    in property <int> flash-line: -1;      // the cart line a scan just landed on
+    in property <bool> flash-on;
+    in property <bool> change-glow;        // change to give just became known (Pay)
+    in property <string> key-echo;         // "Enter", "Esc", "Del", "F10", "Ctrl+P" ...
+    in property <length> shake-x;          // PIN row offset after a wrong PIN
+    in property <bool> sync-done;          // all bills just sent
+    in property <bool> device-pulse;       // printer / drawer problem just started
+    in property <bool> held-pulse;         // a bill was just held
+    in property <bool> motion-probe;       // measure frames (auto mode, first dialogs)
+    callback frame();
+    // Animations row (printer dialog, field 9): 0 auto, 1 on, 2 off; auto turned it off
+    // on this PC at this many ms a frame (0 = not)
+    in property <int> pf-motion;
+    in property <int> motion-slow-ms;
+
+    // ---- to Rust
+    // A key press: text as Slint delivers it, plus alt / control / shift. Returns true
+    // when the till used it (then the focused search box does not type it).
+    callback key(string, bool, bool, bool) -> bool;
+    callback search-edited(string);
+    // Mouse on rows, tiles and chips.
+    callback pick(string, int);
+    // Mouse on a control that has a key: behaves exactly like that key ("F10", "Enter").
+    callback press(string);
+}
+
+export global Words {
+    // A key as its cap shows it: Rust names keys ("Enter", "Ctrl+P"), caps are
+    // translated. F-keys are not translated.
+    public pure function cap(id: string) -> string {
+        if (id == "Enter") { return @tr("Enter"); }
+        if (id == "Esc") { return @tr("Esc"); }
+        if (id == "Del") { return @tr("Del"); }
+        if (id == "Ctrl+P") { return @tr("Ctrl P"); }
+        if (id == "Ctrl+W") { return @tr("Ctrl W"); }
+        if (id == "Ctrl+A") { return @tr("Ctrl A"); }
+        return id;
+    }
+    public pure function method(i: int) -> string {
+        if (i == 1) { return @tr("UPI"); }
+        if (i == 2) { return @tr("Card"); }
+        if (i == 3) { return @tr("Credit"); }
+        return @tr("Cash");
+    }
+    public pure function weekday(i: int) -> string {
+        return [@tr("Sun"), @tr("Mon"), @tr("Tue"), @tr("Wed"), @tr("Thu"), @tr("Fri"), @tr("Sat")][i];
+    }
+    public pure function month(i: int) -> string {
+        return [@tr("Jan"), @tr("Feb"), @tr("Mar"), @tr("Apr"), @tr("May"), @tr("Jun"), @tr("Jul"), @tr("Aug"), @tr("Sep"), @tr("Oct"), @tr("Nov"), @tr("Dec")][i - 1];
+    }
+    // "Sat 12 Dec, 09:02"
+    public pure function date-time(wd: int, day: int, mon: int, time: string) -> string {
+        return @tr("{0} {1} {2}, {3}", weekday(wd), day, month(mon), time);
+    }
+    // "12 Dec, 09:02"
+    public pure function day-time(day: int, mon: int, time: string) -> string {
+        return @tr("{0} {1}, {2}", day, month(mon), time);
+    }
+    public pure function send-state(i: int) -> string {
+        if (i == 1) { return @tr("Sent, not confirmed"); }
+        if (i == 2) { return @tr("Sent"); }
+        if (i == 3) { return @tr("Refused"); }
+        if (i == 4) { return @tr("Void"); }
+        return @tr("Waiting");
+    }
+    // Short words for the top-bar pill.
+    public pure function print-fault(code: int) -> string {
+        if (code == 2) { return @tr("Printer offline"); }
+        if (code == 3) { return @tr("Printer not answering"); }
+        if (code == 4) { return @tr("Printer cut off"); }
+        if (code == 5) { return @tr("Printer not found"); }
+        if (code == 6) { return @tr("Printer error"); }
+        return @tr("Not printing");
+    }
+    // The note under the bill: what happened (the system's words follow on their own line).
+    public pure function print-note(code: int, job: string) -> string {
+        if (job != "") { return @tr("{}. Bills still save. Bill {} did not print: fix the printer, then Ctrl P prints it.", print-fault(code), job); }
+        return @tr("{}. Bills still save. Fix the printer, then Ctrl P prints the last bill.", print-fault(code));
+    }
+    public pure function msg(code: int, arg: string) -> string {
+        if (code == 1) { return @tr("Wrong PIN. Try again."); }
+        if (code == 2) { return @tr("Type all 4 digits of the PIN."); }
+        if (code == 3) { return @tr("No item matches “{}”.", arg); }
+        if (code == 4) { return @tr("{} shows no stock on this PC. Added anyway.", arg); }
+        if (code == 5) { return @tr("Rate below cost needs the owner's PIN."); }
+        if (code == 6) { return @tr("Pick a customer first (F3) to put this on credit."); }
+        if (code == 7) { return @tr("That is more than the {} left to take.", arg); }
+        if (code == 8) { return @tr("Returns are not in this build yet."); }
+        if (code == 9) { return @tr("Type a quantity above zero (whole numbers for packed items)."); }
+        if (code == 10) { return @tr("The discount can't be more than the bill."); }
+        if (code == 11) { return @tr("Nothing to hold: the bill is empty."); }
+        if (code == 12) { return @tr("The bill is empty."); }
+        if (code == 13) { return @tr("Type a name first."); }
+        if (code == 14) { return @tr("Shift closed."); }
+        if (code == 15) { return @tr("Bill held. F7 brings it back."); }
+        if (code == 16) { return @tr("Held bill recalled."); }
+        if (code == 17) { return @tr("No printer is set. Click the printer icon at the top (Ctrl Shift P) to choose one."); }
+        if (code == 18) { return @tr("Trying the drawer again."); }
+        if (code == 19) { return @tr("Held bill deleted."); }
+        if (code == 20) { return @tr("Press Del again to delete this held bill."); }
+        if (code == 21) { return @tr("No held bills."); }
+        if (code == 22) { return @tr("Type a rate."); }
+        if (code == 23) { return @tr("Not saved on this PC: {}. The bill is still on screen.", arg); }
+        if (code == 24) { return @tr("Not saved on this PC: the disk is full. The bill is still on screen."); }
+        if (code == 25) { return @tr("{} is sold in whole units.", arg); }
+        if (code == 26) { return @tr("This till has not reached the server for {} days. New bills are stopped until it connects once. Waiting bills are safe.", arg); }
+        if (code == 27) { return @tr("This PC's date and time are earlier than the last time it was used. Fix the date and time, then make the bill again."); }
+        if (code == 28) { return @tr("Voiding a sent bill needs the internet."); }
+        if (code == 29) { return @tr("This bill is already void."); }
+        if (code == 30) { return @tr("That is not a supervisor's PIN."); }
+        if (code == 31) { return @tr("Type a reason for the void."); }
+        if (code == 32) { return @tr("Bill {} voided. Its number stays used.", arg); }
+        if (code == 34) { return @tr("Only {} left to return on this line.", arg); }
+        if (code == 35) { return @tr("Type a quantity to return on at least one line."); }
+        if (code == 36) { return @tr("This bill is void: nothing to return."); }
+        if (code == 37) { return @tr("Receiving old dues needs the internet."); }
+        if (code == 38) { return @tr("Could not save on this PC: {}.", arg); }
+        if (code == 39) { return @tr("Bill in progress restored: {} items.", arg); }
+        if (code == 41) { return @tr("No bills on this PC yet."); }
+        if (code == 42) { return @tr("This bill has a return against it, so it cannot be voided."); }
+        if (code == 44) { return @tr("A credit refund needs a bill with a customer."); }
+        if (code == 46) { return @tr("Server settings not used: {}", arg); }
+        if (code == 45) { return @tr("Refused items will be sent to the server again."); }
+        if (code == 47) { return @tr("Printer settings saved."); }
+        if (code == 48) { return @tr("Printing bill {} again.", arg); }
+        if (code == 49) { return @tr("Drawer opened. Recorded on this PC."); }
+        if (code == 50) { return @tr("Printing the shift summary is not in this build yet."); }
+        if (code == 51) { return @tr("Pick a printer from the list."); }
+        if (code == 52) { return @tr("Type the printer's address and port (usually 9100)."); }
+        if (code == 53) { return @tr("Type a folder for the print files."); }
+        if (code == 54) { return @tr("Test slip sent. The top bar shows if it did not reach the printer."); }
+        if (code == 55) { return @tr("Bill {} is saved, but its receipt could not be read back. Reprint it from F9.", arg); }
+        if (code == 56) { return @tr("Type why the drawer is being opened."); }
+        return "";
+    }
+}

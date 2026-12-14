@@ -1,0 +1,175 @@
+// bookledger till: main window (see src/app.rs for behaviour).
+import { Tok, Motion, Ease } from "tokens.slint";
+import { Toast } from "components.slint";
+import { S, Words } from "state.slint";
+import { TopBar } from "topbar.slint";
+import { SignInScreen, OpenShiftScreen, BillingScreen, CloseShiftScreen, BlockedScreen, ShopSignInScreen } from "screens.slint";
+import { QtyDialog, HeldDialog, CustomerDialog, DiscountDialog, AboutDialog, BillsDialog, VoidDialog, ReturnDialog, PrinterDialog, NoSaleDialog } from "dialogs.slint";
+import { RcptWords } from "receipt.slint";
+import { PayWords } from "paypanel.slint";
+
+export { S, Words, RcptWords, Motion }
+
+export component TillWindow inherits Window {
+    title: @tr("bookledger till");
+    preferred-width: 1366px;
+    preferred-height: 768px;
+    min-width: 1280px;
+    min-height: 720px;
+    background: Tok.frame;
+    default-font-family: Tok.font-ui;
+    default-font-size: Tok.fs-body;
+
+    out property <bool> search-has-focus: billing.search-focused;
+    out property <bool> sink-has-focus: sink.has-focus;
+
+    // ---- motion (rust-desktop-plan/till-motion-spec.md 5.3, 5.4, 5.8)
+    // A dialog is up. Qty (F4) is the cashier's hot path: it and its dim appear and go
+    // with no motion. Pay (F10) is not a dialog: the payment panel takes the bill rail's
+    // place with nothing dimmed; its contents are readable on frame one (half opacity),
+    // full in 120 ms, no movement. Every other dialog rises 8 px and fades in over 220 ms on a
+    // dim that fades in over 180 ms. Cards leave on the frame they close; the dim fades
+    // out over 120 ms. The dim and the layers live all the time, so Esc mid-enter simply
+    // reverses. S.snap (set by Rust on any key that does not itself open or close a
+    // dialog) puts every one of them at its final value at once: type-ahead never meets a
+    // half-faded card. (Each layer always reads its animated value, even while S.snap
+    // holds it at the end: bindings are lazy, and one not read during a snap would wake
+    // from a stale value. Hence max(anim * 0, final) rather than snap ? final : anim.)
+    property <bool> dlg: S.dialog == 6 || (S.screen == 2 && S.dialog != 0 && S.dialog != 2);
+    property <bool> qty-up: S.screen == 2 && S.dialog == 1;
+    property <bool> pay-up: S.screen == 2 && S.dialog == 2;
+    property <bool> occ-up: root.dlg && !root.qty-up;
+    property <float> dim-a: root.dlg ? 1 : 0;
+    animate dim-a {
+        duration: !root.dlg ? Motion.quick : root.qty-up ? 0ms : Motion.dim-in;
+        easing: Ease.out;
+        enabled: Motion.on;
+    }
+    property <float> pay-a: root.pay-up ? 1 : 0.5;
+    animate pay-a { duration: root.pay-up ? Motion.quick : 0ms; easing: Ease.out; enabled: Motion.on; }
+    property <float> occ-a: root.occ-up ? 1 : 0;
+    animate occ-a { duration: root.occ-up ? Motion.dialog : 0ms; easing: Ease.out; enabled: Motion.on; }
+    // the screen arriving (sign-in, open shift, first billing): Rust drops S.arrive for one
+    // turn, then raises it
+    property <float> arrive-a: S.arrive ? 1 : 0;
+    animate arrive-a { duration: S.arrive ? Motion.arrive : 0ms; easing: Ease.out; enabled: Motion.on; }
+    // values as drawn, for the self-test
+    out property <float> dim-opacity: scrim.opacity;
+    out property <float> occ-opacity: occ-layer.opacity;
+    property <float> pay-level: max(root.pay-a * (S.snap ? 0 : 1), S.snap ? 1 : 0);
+    out property <float> pay-opacity: pay-layer.opacity;
+    // the payment panel, for the self-test: Save's words and whether the bill is locked
+    out property <string> pay-save-label: PayWords.save-label();
+    out property <bool> bill-locked: billing.locked;
+    out property <int> lines-above: billing.lines-above;
+    out property <float> stage-opacity: stage.opacity;
+    out property <float> toast-opacity: toast.level;
+    out property <float> banner-opacity: billing.banner-opacity;
+    // Auto mode's weak-PC probe (spec 8): while Rust raises S.motion-probe (only during the
+    // first few dialog enters of a session) this binding reads the animation clock, so the
+    // handler runs once per event-loop turn = once per drawn frame. Idle, it reads nothing.
+    property <duration> probe: S.motion-probe ? animation-tick() : 0ms;
+    changed probe => { S.frame(); }
+
+    // Called by Rust after every event: the search box owns focus on the billing screen
+    // with no dialog open; everywhere else an invisible sink inside the key scope does,
+    // so the till's key handler (capture-key-pressed below) sees every key first.
+    public function refocus() {
+        if (S.screen == 2 && S.dialog == 0 && !S.qe-active) {
+            billing.focus-search();
+        } else {
+            sink.focus();
+        }
+    }
+
+    keys := FocusScope {
+        // Runs BEFORE the focused child (the search box). The till decides; a key it does
+        // not use goes on to the search box to be typed.
+        capture-key-pressed(e) => {
+            // paying: PgUp / PgDn scroll the locked bill (the view only)
+            if (S.screen == 2 && S.dialog == 2 && !e.modifiers.alt && !e.modifiers.control) {
+                if (e.text == Key.PageUp) { billing.page(-1); return accept; }
+                if (e.text == Key.PageDown) { billing.page(1); return accept; }
+            }
+            if (S.key(e.text, e.modifiers.alt, e.modifiers.control, e.modifiers.shift)) {
+                return accept;
+            }
+            return reject;
+        }
+
+        sink := FocusScope {
+            width: 0;
+            height: 0;
+        }
+
+        VerticalLayout {
+            TopBar {
+                tabs: S.screen == 2 || S.screen == 3;
+                active: S.screen == 3 ? 3 : S.dialog == 3 ? 1 : S.dialog >= 7 && S.dialog <= 9 ? 2 : S.screen == 2 ? 0 : -1;
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                stage := Rectangle {
+                    property <float> a: max(root.arrive-a * (S.snap ? 0 : 1), S.snap ? 1 : 0);
+                    opacity: self.a;
+                    y: (1 - self.a) * 8px;
+                    if S.screen == 0: SignInScreen { }
+                    if S.screen == 1: OpenShiftScreen { }
+                    billing := BillingScreen { visible: S.screen == 2; pay-level: root.pay-level; }
+                    if S.screen == 3: CloseShiftScreen { }
+                    if S.screen == 4: BlockedScreen { }
+                    if S.screen == 5: ShopSignInScreen { }
+                }
+            }
+        }
+
+        scrim := Rectangle {
+            background: Tok.dim;
+            opacity: max(root.dim-a * (S.snap ? 0 : 1), S.snap && root.dlg ? 1 : 0);
+            visible: self.opacity > 0;
+            // swallows clicks behind a dialog; not while it fades out
+            TouchArea { enabled: root.dlg; }
+        }
+        if S.screen == 2 && S.dialog == 1: QtyDialog { }
+        // Empty, always drawn: keeps the payment panel's fade-in value read every frame
+        // (bindings are lazy; one nobody reads would wake from a stale value). The panel
+        // itself is in the billing screen.
+        pay-layer := Rectangle { opacity: root.pay-level; }
+        occ-layer := Rectangle {
+            property <float> a: max(root.occ-a * (S.snap ? 0 : 1), S.snap && root.occ-up ? 1 : 0);
+            opacity: self.a;
+            y: (1 - self.a) * 8px;
+            if S.screen == 2 && S.dialog == 3: HeldDialog { }
+            if S.screen == 2 && S.dialog == 4: CustomerDialog { }
+            if S.screen == 2 && S.dialog == 5: DiscountDialog { }
+            if S.dialog == 6: AboutDialog { }
+            if S.screen == 2 && S.dialog == 7: BillsDialog { }
+            if S.screen == 2 && S.dialog == 8: VoidDialog { }
+            if S.screen == 2 && S.dialog == 9: ReturnDialog { }
+            if S.screen == 2 && S.dialog == 10: PrinterDialog { }
+            if S.screen == 2 && S.dialog == 11: NoSaleDialog { }
+        }
+
+        // NotificationStack: bottom right, 24px from the edges. Lives all the time so it
+        // can leave as well as arrive (spec 5.4); Rust keeps the last words while it fades.
+        toast := Toast {
+            property <float> a: S.toast ? 1 : 0;
+            animate a { duration: S.toast ? Motion.toast-in : Motion.toast-out; easing: Ease.out; enabled: Motion.on; }
+            level: self.a;
+            shown: S.toast;
+            tick: S.toast-kind == 0;
+            x: parent.width - self.width - 24px;
+            y: parent.height - self.height - 24px + (1 - self.a) * (S.toast ? 16px : 8px);
+                good: S.toast-kind == 0 || S.toast-kind == 2;
+                text: S.toast-kind == 0
+                    ? (S.toast-has-change
+                        ? @tr("{} saved · {} · change {}", S.toast-bill, S.toast-total, S.toast-change)
+                        : @tr("{} saved · {}", S.toast-bill, S.toast-total))
+                    : S.toast-kind == 2
+                    ? @tr("Return {} saved · refund {} by {}", S.toast-bill, S.toast-total, Words.method(S.toast-method))
+                    : Words.msg(S.toast-msg, S.toast-arg);
+                trail: S.toast-kind == 0 ? @tr("Reprint") : "";
+                trail-key: @tr("Ctrl P");
+        }
+    }
+}

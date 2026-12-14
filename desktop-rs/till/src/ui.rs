@@ -1,0 +1,904 @@
+//! Bridge between the controller (`app::Till`) and the Slint window: decodes keys,
+//! copies state into the `S` global after every event, keeps focus where it belongs,
+//! and runs the 4-second toast timer.
+
+use crate::app::{Banner, Dialog, Key, Mods, NetView, PayResult, Screen, SyncDemo, Till, Toast};
+use crate::bill::{format_qty, MILLI};
+use crate::secure::OpenFail;
+use crate::store::{Method, SendState};
+use crate::{BillRow, CartRow, CashierRow, CountRow, CustRow, DropRow, HeldRow, MethodRow, RcptWords, RetRow, SplitRow, TillWindow, S};
+use slint::platform::Key as SK;
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+/// Turns the text Slint puts in a key event into a till key.
+pub fn decode(text: &str) -> Key {
+    let named: [(SK, Key); 22] = [
+        (SK::Return, Key::Enter),
+        (SK::Escape, Key::Esc),
+        (SK::Tab, Key::Tab),
+        (SK::Backtab, Key::BackTab),
+        (SK::UpArrow, Key::Up),
+        (SK::DownArrow, Key::Down),
+        (SK::LeftArrow, Key::Left),
+        (SK::RightArrow, Key::Right),
+        (SK::Backspace, Key::Backspace),
+        (SK::Delete, Key::Delete),
+        (SK::F1, Key::F(1)),
+        (SK::F2, Key::F(2)),
+        (SK::F3, Key::F(3)),
+        (SK::F4, Key::F(4)),
+        (SK::F5, Key::F(5)),
+        (SK::F6, Key::F(6)),
+        (SK::F7, Key::F(7)),
+        (SK::F8, Key::F(8)),
+        (SK::F9, Key::F(9)),
+        (SK::F10, Key::F(10)),
+        (SK::F11, Key::F(11)),
+        (SK::F12, Key::F(12)),
+    ];
+    for (sk, k) in named {
+        if SharedString::from(sk).as_str() == text {
+            return k;
+        }
+    }
+    if text == "\r" {
+        return Key::Enter;
+    }
+    // Any other private-use code point is a Slint special key (Home, Shift, ...).
+    let special = text.chars().any(|c| ('\u{F700}'..='\u{F8FF}').contains(&c) || c.is_control());
+    if text.is_empty() || special {
+        Key::Other
+    } else {
+        Key::Char(text.to_string())
+    }
+}
+
+/// Mouse on a control that shows a key: the same as pressing it.
+pub fn named_press(name: &str) -> Option<(Key, Mods)> {
+    let none = Mods::default();
+    let ctrl = Mods { ctrl: true, ..Default::default() };
+    Some(match name {
+        "Enter" => (Key::Enter, none),
+        "Esc" => (Key::Esc, none),
+        "Del" => (Key::Delete, none),
+        "Plus" => (Key::Char("+".into()), none),
+        "Ctrl+P" => (Key::Char("p".into()), ctrl),
+        "Ctrl+W" => (Key::Char("w".into()), ctrl),
+        "Ctrl+N" => (Key::Char("n".into()), ctrl),
+        "Ctrl+A" => (Key::Char("a".into()), ctrl),
+        "Ctrl+R" => (Key::Char("r".into()), ctrl),
+        f if f.starts_with('F') => (Key::F(f[1..].parse().ok()?), none),
+        _ => return None,
+    })
+}
+
+fn pct(bp: u32) -> String {
+    if bp % 100 == 0 {
+        format!("{}%", bp / 100)
+    } else {
+        format!("{}.{}%", bp / 100, (bp % 100) / 10)
+    }
+}
+
+fn initials(name: &str) -> String {
+    let mut it = name.split_whitespace().filter_map(|w| w.chars().next());
+    let a = it.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+    let b = it.next().filter(|c| c.is_alphabetic()).map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+    format!("{a}{b}")
+}
+
+fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
+    ModelRc::from(Rc::new(VecModel::from(v)))
+}
+
+/// Splits a product name around the typed query, for the amber highlight. Only for
+/// plain-ASCII names: an Indic name is never cut inside a cluster.
+fn highlight(name: &str, q: &str) -> (String, String, String) {
+    let q = q.trim();
+    if q.is_empty() || !name.is_ascii() || !q.is_ascii() {
+        return (name.to_string(), String::new(), String::new());
+    }
+    match name.to_ascii_lowercase().find(&q.to_ascii_lowercase()) {
+        Some(i) => (name[..i].to_string(), name[i..i + q.len()].to_string(), name[i + q.len()..].to_string()),
+        None => (name.to_string(), String::new(), String::new()),
+    }
+}
+
+/// Copies the whole till state into the window.
+pub fn render(t: &mut Till, ui: &TillWindow) {
+    let s = ui.global::<S>();
+    let f = |m: i64| SharedString::from(t.cur.format(m));
+    let now = t.clock.now();
+
+    // blocked: the data file cannot be opened
+    if let Some(b) = &t.blocked {
+        let (kind, detail) = match b {
+            OpenFail::KeyMissing(p) => (1, p.display().to_string()),
+            OpenFail::KeyWrong(p) => (2, p.display().to_string()),
+            OpenFail::KeyStore(why) => (3, why.clone()),
+            OpenFail::Io(why) => (4, why.clone()),
+        };
+        s.set_block_kind(kind);
+        s.set_block_detail(detail.into());
+    }
+
+    // shell
+    s.set_screen(t.screen as i32);
+    s.set_dialog(t.dialog as i32);
+    s.set_shop_name(t.store.shop_name().into());
+    s.set_till_name(t.store.till_name().into());
+    s.set_cashier_name(t.cashier.as_ref().map(|c| c.name.clone()).unwrap_or_default().into());
+    let shift = t.store.shift();
+    s.set_shift_open(shift.is_some() && t.screen as i32 >= Screen::Billing as i32);
+    let (shift_total, shift_bills) = t.shift_figures();
+    s.set_shift_total(f(shift_total));
+    s.set_shift_bills(shift_bills as i32);
+    let held = t.store.held();
+    s.set_held_count(held.len() as i32);
+    // waiting list and offline limits: real figures; F11 (demo keys) shows the sender's
+    // future states over them for review
+    let waiting = t.store.waiting();
+    let view = t.offline_view();
+    s.set_sync_waiting(waiting.bills as i32);
+    s.set_sync_ever(t.store.offline_clock().last_sync_unix.is_some());
+    s.set_problem_bill(if waiting.problem_number.is_empty() {
+        t.last_saved.as_ref().map(|b| b.number.clone()).unwrap_or_else(|| t.store.peek_bill_number(&now))
+    } else {
+        waiting.problem_number.clone()
+    }
+    .into());
+    // Real sender state. The F11 review states only show on a till with no server
+    // configured (debug builds, --demo-keys, --shots); a linked till always shows the truth.
+    let sending = t.net.as_ref().and_then(|n| n.sending);
+    if t.demo_keys && t.net.is_none() && t.sync_demo != SyncDemo::Synced {
+        s.set_sync_state(t.sync_demo as i32);
+        s.set_banner(t.sync_demo as i32);
+    } else {
+        s.set_sync_state(if waiting.refused > 0 {
+            4
+        } else if sending.is_some() && waiting.bills > 0 {
+            2
+        } else if waiting.unconfirmed > 0 {
+            3
+        } else if waiting.bills > 0 {
+            1
+        } else {
+            0
+        });
+        s.set_banner(view.banner as i32);
+        if t.net.is_some() {
+            if let (Banner::Sending, Some((sent, total))) = (view.banner, sending) {
+                s.set_sync_waiting(total as i32);
+                s.set_sync_sent(sent.min(total) as i32);
+            }
+            let refused = if waiting.refused > 0 { t.store.refused() } else { vec![] };
+            s.set_problem_code(waiting.problem_code.clone().into());
+            s.set_problem_ref(refused.first().map(|r| format!("{}", r.seq)).unwrap_or_default().into());
+            let last = t.store.offline_clock().last_sync_unix;
+            s.set_last_sent(last.map(|u| crate::clock::Stamp::from_unix(u, t.clock.offset_minutes()).hhmm()).unwrap_or_else(|| "—".into()).into());
+        }
+    }
+    // shop sign-in (screen 5): the password is shown as dots only
+    let net = t.net.clone().unwrap_or_default();
+    s.set_si_email(t.si_email.clone().into());
+    s.set_si_pass_len(t.si_password.chars().count() as i32);
+    s.set_si_field(t.si_field as i32);
+    s.set_si_busy(net.phase == crate::sync::Phase::SigningIn || t.si_submit.is_some());
+    s.set_si_error(
+        if !net.link_error.is_empty() {
+            net.link_error.clone()
+        } else if !net.sign_in_error.is_empty() {
+            net.sign_in_error.clone()
+        } else if net.phase == crate::sync::Phase::SigningIn {
+            net.error.clone() // signed in, still reaching the server to link
+        } else {
+            String::new()
+        }
+        .into(),
+    );
+    s.set_si_relink(net.phase == crate::sync::Phase::SignedOut);
+    s.set_si_refused(net.phase == crate::sync::Phase::LinkRefused);
+    s.set_banner_days(view.days as i32);
+    s.set_banner_plan(view.plan_days as i32);
+    s.set_banner_day(view.since.day as i32);
+    s.set_banner_mon(view.since.month as i32);
+    s.set_banner_time(view.since.hhmm().into());
+    let _ = Banner::None;
+    s.set_printer_bad(t.printer_bad);
+    s.set_drawer_bad(t.drawer_bad);
+    s.set_printer_set(t.printer_set());
+    {
+        let ps = &t.print_status;
+        // a demo fault (Shift+F11) has no reason: shown as "offline"
+        s.set_printer_fault(ps.printer.as_ref().map(|f| f.kind.code()).unwrap_or(2));
+        s.set_printer_detail(ps.printer.as_ref().map(|f| f.detail.clone()).unwrap_or_default().into());
+        s.set_printer_job(ps.failed.as_ref().map(|r| r.number.clone()).unwrap_or_default().into());
+        s.set_printer_missed(ps.missed.join(", ").into());
+        s.set_drawer_fault(ps.drawer.as_ref().map(|f| f.kind.code()).unwrap_or(2));
+        s.set_drawer_detail(ps.drawer.as_ref().map(|f| f.detail.clone()).unwrap_or_default().into());
+    }
+    s.set_motion_slow_ms(t.motion_slow_ms as i32);
+    s.set_tax_label(t.tax.label.into());
+    s.set_tax_split(t.tax.split_in_two);
+    s.set_currency_symbol(t.cur.symbol.trim_end().into());
+    s.set_msg(t.msg.0 as i32);
+    s.set_msg_arg(t.msg.1.clone().into());
+    s.set_wd(now.weekday as i32);
+    s.set_day(now.day as i32);
+    s.set_mon(now.month as i32);
+    s.set_time(now.hhmm().into());
+
+    // sign in
+    s.set_cashiers(model(
+        t.cashiers
+            .iter()
+            .map(|c| CashierRow { name: c.name.clone().into(), initial: initials(&c.name).into(), owner: c.role == crate::store::Role::Owner })
+            .collect(),
+    ));
+    s.set_cashier_sel(t.cashier_sel as i32);
+    s.set_pin_step(t.pin_step);
+    s.set_pin_len(t.pin.len() as i32);
+
+    // open shift
+    if t.screen == Screen::OpenShift {
+        let values = t.count_values();
+        let notes = t.cur.notes;
+        s.set_counts(model(
+            t.counts
+                .iter()
+                .enumerate()
+                .map(|(i, v)| CountRow {
+                    label: if i < notes.len() { t.cur.format_short(notes[i]).into() } else { SharedString::new() },
+                    value: v.clone().into(),
+                    amount: f(values[i]),
+                    coins: i == notes.len(),
+                })
+                .collect(),
+        ));
+        s.set_count_sel(t.count_sel as i32);
+        s.set_count_fresh(t.count_fresh);
+        let total = t.opening_total();
+        s.set_opening_total(f(total));
+        match t.store.last_close_cash() {
+            Some(last) => {
+                s.set_last_close(f(last));
+                s.set_open_diff_kind(if total == last { 1 } else if total > last { 2 } else { 3 });
+                s.set_open_diff(f((total - last).abs()));
+            }
+            None => {
+                s.set_last_close("".into());
+                s.set_open_diff_kind(0);
+            }
+        }
+    }
+
+    // billing
+    if t.search_dirty {
+        s.set_search_text(t.search.clone().into());
+        t.search_dirty = false;
+    }
+    s.set_bill_no(t.store.peek_bill_number(&now).into());
+    s.set_lines(model(
+        t.bill
+            .lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| CartRow {
+                n: i as i32 + 1,
+                name: l.name.clone().into(),
+                code: l.code.clone().into(),
+                qty: format_qty(l.qty).into(),
+                rate: f(l.rate),
+                tax: pct(l.tax_bp).into(),
+                amount: f(l.amount()),
+                below_zero: t.line_below_zero(i),
+            })
+            .collect(),
+    ));
+    s.set_cart_cur(t.cart_cur as i32);
+    match &t.qty_edit {
+        Some(e) => {
+            s.set_qe_active(true);
+            s.set_qe_line(e.line as i32);
+            s.set_qe_text(e.text.clone().into());
+            s.set_qe_fresh(e.fresh);
+            s.set_qe_msg(e.msg as i32);
+        }
+        None => {
+            s.set_qe_active(false);
+            s.set_qe_msg(0);
+        }
+    }
+    let cust = t.bill.customer_id.and_then(|id| t.store.customer(id));
+    s.set_has_customer(cust.is_some());
+    if let Some(c) = &cust {
+        s.set_cust_name(c.name.clone().into());
+        s.set_cust_initials(initials(&c.name).into());
+        s.set_cust_owes(f(c.owes));
+        s.set_cust_owes_any(c.owes > 0);
+        s.set_cust_phone(c.phone_last4.clone().into());
+    }
+    let tot = t.bill.totals();
+    s.set_items(tot.items as i32);
+    s.set_units(tot.units as i32);
+    s.set_gross(f(tot.gross));
+    s.set_discount(f(-tot.discount));
+    s.set_has_discount(tot.discount > 0);
+    s.set_taxable(f(tot.taxable));
+    s.set_tax_a(f(tot.tax_halves.0));
+    s.set_tax_b(f(tot.tax_halves.1));
+    s.set_tax_total(f(tot.tax));
+    s.set_total(f(tot.total));
+    s.set_bill_empty(t.bill.is_empty());
+    s.set_drop_open(t.drop_open());
+    let (_, q) = crate::app::split_qty_prefix(&t.search);
+    s.set_drop(model(
+        t.drop
+            .iter()
+            .map(|p| {
+                let (pre, hit, post) = highlight(&p.name, q);
+                DropRow {
+                    pre: pre.into(),
+                    hit: hit.into(),
+                    post: post.into(),
+                    code: p.code.clone().into(),
+                    stock: format_qty(p.stock).into(),
+                    stock_kind: if p.stock <= 0 { 2 } else if p.stock < 5 * MILLI { 1 } else { 0 },
+                    tax: pct(p.tax_bp).into(),
+                    price: f(p.rate),
+                }
+            })
+            .collect(),
+    ));
+    s.set_drop_cur(t.drop_cur as i32);
+    s.set_drop_total(t.drop_total as i32);
+    s.set_catalog_size(t.store.product_count() as i32);
+
+    // qty dialog
+    if t.dialog == Dialog::Qty && t.cart_cur < t.bill.lines.len() {
+        let l = &t.bill.lines[t.cart_cur];
+        let p = t.store.product(l.product_id);
+        s.set_q_n(t.cart_cur as i32 + 1);
+        s.set_q_name(l.name.clone().into());
+        s.set_q_code(l.code.clone().into());
+        s.set_q_tax(pct(l.tax_bp).into());
+        s.set_q_stock(format_qty(p.map(|p| p.stock).unwrap_or(0)).into());
+        s.set_q_cost(f(l.cost));
+        s.set_q_qty(t.q_qty.clone().into());
+        s.set_q_rate(t.q_rate.clone().into());
+        s.set_q_field(t.q_field as i32);
+        s.set_q_fresh(t.q_fresh);
+        let (qty, rate) = t.q_values();
+        let probe = crate::bill::Line { qty, rate, ..l.clone() };
+        s.set_q_total(f(probe.amount()));
+    }
+
+    // payment dialog
+    if t.dialog == Dialog::Pay {
+        let (take, change, after) = t.p_current();
+        s.set_p_total(f(tot.total));
+        s.set_p_items(tot.items as i32);
+        s.set_p_cust(cust.as_ref().map(|c| c.name.clone()).unwrap_or_default().into());
+        s.set_p_method(t.p_method as i32);
+        s.set_p_input(t.p_input.clone().into());
+        s.set_p_fresh(t.p_fresh);
+        let mut rows: Vec<SplitRow> = t.p_splits.iter().map(|(m, a)| SplitRow { method: *m as i32, amount: f(*a), taking: false }).collect();
+        if take > 0 {
+            rows.push(SplitRow { method: t.p_method as i32, amount: f(take), taking: true });
+        }
+        s.set_p_splits(model(rows));
+        s.set_p_left(f(after.max(0)));
+        let cash = t.p_method == Method::Cash;
+        s.set_p_cash(cash);
+        s.set_p_change(f(if cash { change } else { after.max(0) }));
+        let mut subs: Vec<SharedString> = Vec::new();
+        for i in 0..4 {
+            let m = Method::from_index(i);
+            let mut a: i64 = t.p_splits.iter().filter(|s| s.0 == m).map(|s| s.1).sum();
+            if t.p_method == m {
+                a += take;
+            }
+            let sub = if a > 0 {
+                t.cur.format(a)
+            } else if m == Method::Credit {
+                cust.as_ref().map(|c| c.name.clone()).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            subs.push(sub.into());
+        }
+        s.set_p_tile_sub(model(subs));
+        let left = t.p_left_before();
+        let chips = t.p_chips();
+        s.set_p_chips(model(vec![
+            SharedString::from(t.cur.format_short(left)),
+            chips.first().map(|c| t.cur.format_short(*c)).unwrap_or_default().into(),
+            chips.get(1).map(|c| t.cur.format_short(*c)).unwrap_or_default().into(),
+        ]));
+        // the panel's result block and split bar (figures from p_current, nothing new)
+        s.set_p_left_before(f(left));
+        s.set_p_split_count(t.p_splits.len() as i32);
+        let whole = tot.total.max(1) as f32;
+        let got: i64 = t.p_splits.iter().map(|s| s.1).sum();
+        s.set_p_got((got as f32 / whole).clamp(0.0, 1.0));
+        s.set_p_now((take.max(0) as f32 / whole).clamp(0.0, 1.0));
+        match t.p_result() {
+            PayResult::NoChange => {
+                s.set_p_state(0);
+                s.set_p_change(f(0));
+            }
+            PayResult::Change { change, gave } => {
+                s.set_p_state(1);
+                s.set_p_change(f(change));
+                s.set_p_gave(f(gave));
+            }
+            PayResult::Part { take, after } => {
+                s.set_p_state(2);
+                s.set_p_take(f(take));
+                s.set_p_after(f(after));
+            }
+        }
+    }
+
+    // held bills
+    s.set_held(model(
+        held.iter()
+            .map(|h| {
+                let c = h.bill.customer_id.and_then(|id| t.store.customer(id));
+                HeldRow {
+                    at: h.held_at.hhmm().into(),
+                    customer: c.as_ref().map(|c| c.name.clone()).unwrap_or_default().into(),
+                    walk_in: c.is_none(),
+                    items: h.bill.lines.len() as i32,
+                    total: f(h.bill.totals().total),
+                }
+            })
+            .collect(),
+    ));
+    s.set_h_cur(t.h_cur as i32);
+    s.set_current_items(t.bill.lines.len() as i32);
+
+    // customer
+    if t.dialog == Dialog::Customer {
+        let rows = t.store.customers(&t.c_query);
+        s.set_c_query(t.c_query.clone().into());
+        s.set_c_rows(model(
+            rows.iter()
+                .map(|c| CustRow {
+                    name: c.name.clone().into(),
+                    initial: c.name.chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default().into(),
+                    phone: c.phone_last4.clone().into(),
+                    gstin: c.gstin.clone().into(),
+                    owes: f(c.owes),
+                    owes_any: c.owes > 0,
+                })
+                .collect(),
+        ));
+        s.set_c_cur(t.c_cur.min(rows.len().saturating_sub(1)) as i32);
+        s.set_c_quick(t.c_quick);
+        s.set_c_field(t.c_field as i32);
+        s.set_qa_name(t.qa[0].clone().into());
+        s.set_qa_phone(t.qa[1].clone().into());
+        s.set_qa_gstin(t.qa[2].clone().into());
+    }
+
+    // discount
+    if t.dialog == Dialog::Discount {
+        s.set_d_input(t.d_input.clone().into());
+        s.set_d_gross(f(tot.gross));
+    }
+
+    // close shift
+    if t.screen == Screen::CloseShift {
+        let by = t.by_method();
+        let refunds = t.refunds_by_method();
+        let expected = t.expected_cash();
+        let counted = t.cur.parse(&t.cs_counted);
+        let signed = |d: i64| -> SharedString {
+            if d > 0 {
+                format!("+{}", t.cur.format(d)).into()
+            } else {
+                t.cur.format(d).into()
+            }
+        };
+        let (diff_s, diff_kind) = match counted {
+            Some(c) => (signed(c - expected), if c == expected { 1 } else if c < expected { 2 } else { 3 }),
+            None => (SharedString::from("—"), 0),
+        };
+        s.set_cs_rows(model(vec![
+            MethodRow { method: 0, expected: f(expected), counted: SharedString::new(), diff: diff_s.clone(), diff_kind },
+            MethodRow { method: 1, expected: f(by[1] - refunds[1]), counted: f(by[1] - refunds[1]), diff: f(0), diff_kind: 1 },
+            MethodRow { method: 2, expected: f(by[2] - refunds[2]), counted: f(by[2] - refunds[2]), diff: f(0), diff_kind: 1 },
+            MethodRow { method: 3, expected: f(by[3] - refunds[3]), counted: "—".into(), diff: "—".into(), diff_kind: 0 },
+        ]));
+        s.set_cs_counted(t.cs_counted.clone().into());
+        s.set_cs_counted_placeholder(f(expected));
+        s.set_cs_field(t.cs_field as i32);
+        s.set_cs_note(t.cs_note.clone().into());
+        s.set_cs_opening(f(shift.as_ref().map(|s| s.opening_cash).unwrap_or(0)));
+        s.set_cs_cash_sales(f(by[0]));
+        s.set_cs_refunds(f(-refunds[0]));
+        s.set_cs_expected(f(expected));
+        s.set_cs_diff(diff_s);
+        s.set_cs_diff_abs(f(counted.map(|c| (c - expected).abs()).unwrap_or(0)));
+        s.set_cs_diff_kind(diff_kind);
+        let bills: Vec<_> = t.store.shift_bills().into_iter().filter(|b| !b.voided).collect();
+        let sales: i64 = bills.iter().map(|b| b.totals.total).sum();
+        let returns: i64 = refunds.iter().sum();
+        s.set_cs_sales(f(sales));
+        s.set_cs_returns(f(-returns));
+        s.set_cs_discounts(f(bills.iter().map(|b| b.totals.discount).sum()));
+        s.set_cs_held(held.len() as i32);
+        s.set_cs_net(f(sales - returns));
+        s.set_cs_waiting(waiting.bills as i32);
+        s.set_cs_bills(bills.len() as i32);
+        s.set_cs_from(shift.map(|s| s.opened_at.hhmm()).unwrap_or_default().into());
+    }
+
+    // bills on this PC (F9)
+    if matches!(t.dialog, Dialog::Bills | Dialog::Void) {
+        s.set_b_rows(model(
+            t.b_rows
+                .iter()
+                .map(|b| BillRow {
+                    number: b.number.clone().into(),
+                    at: b.at.hhmm().into(),
+                    day: b.at.day as i32,
+                    mon: b.at.month as i32,
+                    items: b.bill.lines.len() as i32,
+                    total: f(b.totals.total),
+                    state: if b.voided {
+                        4
+                    } else {
+                        match b.send {
+                            SendState::Waiting | SendState::Cancelled => 0,
+                            SendState::Unconfirmed => 1,
+                            SendState::Sent => 2,
+                            SendState::Refused => 3,
+                        }
+                    },
+                })
+                .collect(),
+        ));
+        s.set_b_cur(t.b_cur as i32);
+    }
+    if t.dialog == Dialog::Void {
+        if let Some(b) = t.b_rows.get(t.b_cur) {
+            s.set_v_number(b.number.clone().into());
+            s.set_v_total(f(b.totals.total));
+        }
+        s.set_v_pin_len(t.v_pin.len() as i32);
+        s.set_v_reason(t.v_reason.clone().into());
+        s.set_v_field(t.v_field as i32);
+    }
+    if t.dialog == Dialog::Return {
+        if let Some(b) = &t.r_bill {
+            let refunds = t.r_refunds();
+            s.set_r_number(b.number.clone().into());
+            s.set_r_rows(model(
+                b.bill
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .map(|(i, l)| RetRow {
+                        name: l.name.clone().into(),
+                        sold: format_qty(l.qty).into(),
+                        before: if t.r_before[i] > 0 { format_qty(t.r_before[i]) } else { String::new() }.into(),
+                        qty: t.r_qty[i].clone().into(),
+                        refund: if refunds[i] > 0 { f(refunds[i]) } else { SharedString::new() },
+                        done: t.r_before[i] >= l.qty,
+                    })
+                    .collect(),
+            ));
+            s.set_r_cur(t.r_cur as i32);
+            s.set_r_fresh(t.r_fresh);
+            s.set_r_method(t.r_method as i32);
+            s.set_r_total(f(refunds.iter().sum()));
+            s.set_r_has_customer(b.bill.customer_id.is_some());
+        }
+    }
+
+    if t.dialog == Dialog::Printer {
+        let p = &t.pform;
+        s.set_pf_kind(p.kind as i32);
+        s.set_pf_printers(model(p.printers.iter().map(|x| SharedString::from(x.as_str())).collect()));
+        s.set_pf_pick(p.pick as i32);
+        s.set_pf_list_error(p.list_error.clone().into());
+        s.set_pf_windows(cfg!(windows));
+        s.set_pf_host(p.host.clone().into());
+        s.set_pf_port(p.port.clone().into());
+        s.set_pf_folder(p.folder.clone().into());
+        s.set_pf_paper(p.paper as i32);
+        s.set_pf_mode(p.mode as i32);
+        s.set_pf_drawer(p.drawer);
+        s.set_pf_pin(p.pin as i32);
+        s.set_pf_field(p.field as i32);
+        s.set_pf_motion(p.motion as i32);
+    }
+    if t.dialog == Dialog::NoSale {
+        s.set_ns_pin_len(t.ns_pin.len() as i32);
+        s.set_ns_reason(t.ns_reason.clone().into());
+        s.set_ns_field(t.ns_field as i32);
+    }
+
+    // toast
+    match &t.toast {
+        None => s.set_toast(false),
+        Some(Toast::Saved { number, total, change }) => {
+            s.set_toast(true);
+            s.set_toast_kind(0);
+            s.set_toast_bill(number.clone().into());
+            s.set_toast_total(f(*total));
+            s.set_toast_change(f(*change));
+            s.set_toast_has_change(*change > 0);
+        }
+        Some(Toast::Returned { number, amount, method }) => {
+            s.set_toast(true);
+            s.set_toast_kind(2);
+            s.set_toast_bill(number.clone().into());
+            s.set_toast_total(f(*amount));
+            s.set_toast_method(*method as i32);
+        }
+        Some(Toast::Msg(m, arg)) => {
+            s.set_toast(true);
+            s.set_toast_kind(1);
+            s.set_toast_msg(*m as i32);
+            s.set_toast_arg(arg.clone().into());
+        }
+    }
+    ui.invoke_refocus();
+}
+
+/// The name a key's cap goes by (`Words.cap` in state.slint), for the key-cap echo.
+fn echo_id(k: &Key, m: Mods) -> String {
+    match k {
+        Key::Enter => "Enter".into(),
+        Key::Esc => "Esc".into(),
+        Key::Delete => "Del".into(),
+        Key::F(n) if !m.shift && !m.ctrl && !m.alt => format!("F{n}"),
+        Key::Char(c) if m.ctrl && !m.alt && !m.shift && c.len() == 1 => format!("Ctrl+{}", c.to_ascii_uppercase()),
+        _ => String::new(),
+    }
+}
+
+/// Shared handle the callbacks use.
+pub struct Ui {
+    pub till: Rc<RefCell<Till>>,
+    pub win: slint::Weak<TillWindow>,
+    toast_timer: slint::Timer,
+    toast_seq: Cell<u64>,
+    /// The thread that talks to the server (None: no server configured).
+    pub sync: Option<crate::sync::SyncHandle>,
+    sync_timer: slint::Timer,
+    sync_seq: Cell<u64>,
+    /// Reads the print queue's state (it works on its own thread).
+    print_timer: slint::Timer,
+    /// The motion switch and the motions Rust steps (motion.rs).
+    pub fx: Rc<crate::motion::Fx>,
+}
+
+/// The receipt's words as the screens translate them (`ui/receipt.slint`).
+pub fn receipt_words(win: &TillWindow) -> crate::receipt::Words {
+    let g = win.global::<RcptWords>();
+    let list = |m: ModelRc<SharedString>| -> Vec<String> { (0..slint::Model::row_count(&m)).filter_map(|i| slint::Model::row_data(&m, i)).map(|x| x.to_string()).collect() };
+    let methods = list(g.get_methods());
+    let months = list(g.get_months());
+    let en = crate::receipt::Words::english();
+    let pick4 = |v: &Vec<String>, d: &[String; 4]| -> [String; 4] { std::array::from_fn(|i| v.get(i).cloned().unwrap_or_else(|| d[i].clone())) };
+    let pick12 = |v: &Vec<String>, d: &[String; 12]| -> [String; 12] { std::array::from_fn(|i| v.get(i).cloned().unwrap_or_else(|| d[i].clone())) };
+    crate::receipt::Words {
+        cash_bill: g.get_cash_bill().into(),
+        credit_bill: g.get_credit_bill().into(),
+        return_slip: g.get_return_slip().into(),
+        bill_no: g.get_bill_no().into(),
+        return_no: g.get_return_no().into(),
+        against: g.get_against().into(),
+        cust: g.get_cust().into(),
+        walk_in: g.get_walk_in().into(),
+        pay: g.get_pay().into(),
+        refund_by: g.get_refund_by().into(),
+        cashier: g.get_cashier().into(),
+        item: g.get_item().into(),
+        qty: g.get_qty().into(),
+        rate: g.get_rate().into(),
+        amt: g.get_amt().into(),
+        items_qty: g.get_items_qty().into(),
+        subtotal: g.get_subtotal().into(),
+        discount: g.get_discount().into(),
+        tax_added: g.get_tax_added().into(),
+        tax_incl: g.get_tax_incl().into(),
+        total: g.get_total().into(),
+        refund_total: g.get_refund_total().into(),
+        paid: g.get_paid().into(),
+        balance_due: g.get_balance_due().into(),
+        cash_received: g.get_cash_received().into(),
+        change_returned: g.get_change_returned().into(),
+        footer_cash: g.get_footer_cash().into(),
+        footer_credit: g.get_footer_credit().into(),
+        tel: g.get_tel().into(),
+        upi: g.get_upi().into(),
+        thanks: g.get_thanks().into(),
+        voided: g.get_voided().into(),
+        test_title: g.get_test_title().into(),
+        test_paper: g.get_test_paper().into(),
+        test_ok: g.get_test_ok().into(),
+        methods: pick4(&methods, &en.methods),
+        months: pick12(&months, &en.months),
+        am: g.get_am().into(),
+        pm: g.get_pm().into(),
+    }
+}
+
+impl Ui {
+    /// Copies the print queue's state in; redraws if it changed.
+    pub fn poll_print(self: &Rc<Self>) {
+        let changed = self.till.borrow_mut().poll_print();
+        if changed {
+            self.after();
+        }
+    }
+
+    pub fn handle(self: &Rc<Self>, k: Key, m: Mods) -> bool {
+        let echo = echo_id(&k, m);
+        let used = self.till.borrow_mut().key(k, m);
+        self.after_input(true);
+        if used {
+            self.fx.key_echo(&echo);
+        }
+        used
+    }
+
+    /// Render and (re)start the toast timer if a new toast appeared.
+    pub fn after(self: &Rc<Self>) {
+        self.after_input(false);
+    }
+
+    /// As [`Self::after`]; `from_key`: this follows a key or a click (it finishes any
+    /// enter still running, see motion.rs).
+    pub fn after_input(self: &Rc<Self>, from_key: bool) {
+        let Some(win) = self.win.upgrade() else { return };
+        let seq = {
+            let mut t = self.till.borrow_mut();
+            if let Some(h) = &self.sync {
+                // hand over what the screens asked for; never block on the network
+                if let Some((email, password)) = t.si_submit.take() {
+                    h.sign_in(email, password);
+                    let v = NetView { phase: crate::sync::Phase::SigningIn, ..t.net.clone().unwrap_or_default() };
+                    t.set_net(v);
+                }
+                if std::mem::take(&mut t.wake) {
+                    h.wake();
+                }
+                if std::mem::take(&mut t.retry_refused) {
+                    h.retry_refused();
+                    h.wake();
+                }
+            }
+            // the motion switch first, so this redraw already obeys it
+            if let Some(ms) = self.fx.slow.take() {
+                t.note_motion_slow(ms);
+            }
+            self.fx.set_switch(t.motion_pref, t.motion_slow_ms);
+            render(&mut t, &win);
+            let change_known = t.dialog == Dialog::Pay && t.p_method == Method::Cash && t.p_current().1 > 0;
+            let seen = crate::motion::Observed { flash_seq: t.flash_seq, flash_line: t.flash_line, change_known };
+            drop(t);
+            self.fx.after_render(&seen, from_key);
+            self.till.borrow().toast_seq
+        };
+        if seq != self.toast_seq.get() {
+            self.toast_seq.set(seq);
+            let me = Rc::downgrade(self);
+            self.toast_timer.start(slint::TimerMode::SingleShot, std::time::Duration::from_secs(4), move || {
+                if let Some(me) = me.upgrade() {
+                    let still = me.till.borrow().toast_seq == seq;
+                    if still {
+                        me.till.borrow_mut().hide_toast();
+                        me.after();
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// Connects the window's callbacks to the till and draws the first frame.
+pub fn wire(win: &TillWindow, till: Till) -> Rc<Ui> {
+    wire_with_sync(win, till, None)
+}
+
+/// As [`wire`], with the server sync thread: its state is read twice a second.
+pub fn wire_with_sync(win: &TillWindow, mut till: Till, sync: Option<crate::sync::SyncHandle>) -> Rc<Ui> {
+    if sync.is_some() {
+        till.net = Some(NetView::default());
+        till.note_outbox();
+    }
+    let ui = Rc::new(Ui {
+        till: Rc::new(RefCell::new(till)),
+        win: win.as_weak(),
+        toast_timer: slint::Timer::default(),
+        toast_seq: Cell::new(0),
+        sync,
+        sync_timer: slint::Timer::default(),
+        sync_seq: Cell::new(u64::MAX),
+        print_timer: slint::Timer::default(),
+        fx: crate::motion::Fx::new(win),
+    });
+    ui.till.borrow().spool.set_words(receipt_words(win));
+    {
+        let me = Rc::downgrade(&ui);
+        ui.print_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(300), move || {
+            if let Some(me) = me.upgrade() {
+                me.poll_print();
+            }
+        });
+    }
+    if ui.sync.is_some() {
+        let me = Rc::downgrade(&ui);
+        ui.sync_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(500), move || {
+            let Some(me) = me.upgrade() else { return };
+            let Some(st) = me.sync.as_ref().map(|h| h.status()) else { return };
+            if st.seq != me.sync_seq.get() {
+                me.sync_seq.set(st.seq);
+                me.till.borrow_mut().set_net(NetView {
+                    phase: st.phase,
+                    online: st.online,
+                    sending: st.sending,
+                    sign_in_error: st.sign_in_error,
+                    link_error: st.link_error,
+                    error: st.error,
+                    ready: st.ready,
+                    linked: st.linked,
+                });
+                me.after();
+            }
+        });
+    }
+    let s = win.global::<S>();
+    let u = ui.clone();
+    s.on_key(move |text, alt, ctrl, shift| u.handle(decode(&text), Mods { alt, ctrl, shift }));
+    let u = ui.clone();
+    s.on_search_edited(move |text| {
+        u.till.borrow_mut().search_edited(&text);
+        u.after_input(true);
+    });
+    let u = ui.clone();
+    s.on_pick(move |what, i| {
+        u.till.borrow_mut().pick(&what, i.max(0) as usize);
+        u.after_input(true);
+    });
+    let u = ui.clone();
+    s.on_press(move |name| {
+        if let Some((k, m)) = named_press(&name) {
+            u.handle(k, m);
+        }
+    });
+    ui.after();
+    ui
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_special_keys() {
+        assert_eq!(decode(SharedString::from(SK::F10).as_str()), Key::F(10));
+        assert_eq!(decode(SharedString::from(SK::Return).as_str()), Key::Enter);
+        assert_eq!(decode(SharedString::from(SK::Shift).as_str()), Key::Other);
+        assert_eq!(decode("a"), Key::Char("a".into()));
+        assert_eq!(decode("ക"), Key::Char("ക".into()));
+        assert_eq!(named_press("F12"), Some((Key::F(12), Mods::default())));
+    }
+
+    #[test]
+    fn highlight_only_ascii() {
+        assert_eq!(highlight("Sunflower oil 1 L", "sun"), ("".into(), "Sun".into(), "flower oil 1 L".into()));
+        assert_eq!(highlight("വെളിച്ചെണ്ണ 1L", "വെ").1, "");
+        assert_eq!(pct(500), "5%");
+        assert_eq!(pct(1250), "12.5%");
+        assert_eq!(initials("Ramesh K."), "RK");
+    }
+}
