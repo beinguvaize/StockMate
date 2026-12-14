@@ -32,9 +32,12 @@ const CashFlowReport = () => {
   // bills paid at the counter and later supplier payments, as posted.
   const { data: billOut, loading: l4, error: rdErr4, refetch: rdRe4 } = useReportData({ table: 'account_transactions', select: 'id, date, direction, amount, ref_type', dateColumn: 'date', filters: win.filters, params: { ref_type: 'PURCHASE', direction: 'OUT' } });
   const { data: payOut, loading: l6, error: rdErr6, refetch: rdRe6 } = useReportData({ table: 'account_transactions', select: 'id, date, direction, amount, ref_type', dateColumn: 'date', filters: win.filters, params: { ref_type: 'SUPPLIER_PAYMENT', direction: 'OUT' } });
+  // Money paid back to customers (cash return and refund): the cash-book rows
+  // the refund trigger posts, ref_type CLIENT_REFUND, direction OUT.
+  const { data: refundOut, loading: l7, error: rdErr7, refetch: rdRe7 } = useReportData({ table: 'account_transactions', select: 'id, date, direction, amount, ref_type', dateColumn: 'date', filters: win.filters, params: { ref_type: 'CLIENT_REFUND', direction: 'OUT' } });
   const { data: vehicles, loading: l5, error: rdErr5, refetch: rdRe5 } = useReportData({ table: 'vehicles', select: '*' });
 
-  const loading = l1 || l2 || l3 || l4 || l5 || l6;
+  const loading = l1 || l2 || l3 || l4 || l5 || l6 || l7;
 
   const cashFlow = useMemo(() => {
     // --- Operating inflows ---
@@ -58,6 +61,8 @@ const CashFlowReport = () => {
 
     const supplierTxns = [...(billOut || []), ...(payOut || [])];
     const paidPurchases = supplierCashOut(supplierTxns);
+    const refundRows = (refundOut || []).filter((t) => String(t.ref_type || '').toUpperCase() === 'CLIENT_REFUND' && String(t.direction || '').toUpperCase() === 'OUT');
+    const totalRefunds = refundRows.reduce((a, t) => a + (Number(t.amount) || 0), 0);
 
     // --- Investing ---
     const vehiclePurchases = vehicles.reduce((a, v) => a + (Number(v.book_value ?? v.cost ?? 0)), 0);
@@ -93,6 +98,10 @@ const CashFlowReport = () => {
     });
     // Supplier money out, the same rows as the statement line above.
     addSupplierOutByMonth(monthly, supplierTxns, getKey);
+    refundRows.forEach((t) => {
+      const k = getKey(t.date);
+      if (monthly[k]) monthly[k].Outflow += Number(t.amount) || 0;
+    });
     Object.values(monthly).forEach((m) => { m.Net = round2(m.Inflow - m.Outflow); });
 
     // --- Build the statement ---
@@ -102,6 +111,7 @@ const CashFlowReport = () => {
       { section: 'OPERATING', label: 'Cash paid to suppliers (paid purchases)', amount: round2(-paidPurchases), direction: 'OUT' },
       { section: 'OPERATING', label: 'Cash paid for operating expenses', amount: round2(-totalExpenses), direction: 'OUT' },
       { section: 'OPERATING', label: 'Cash paid to employees (payroll)', amount: round2(-totalPayroll), direction: 'OUT' },
+      { section: 'OPERATING', label: 'Cash paid back to customers (refunds)', amount: round2(-totalRefunds), direction: 'OUT' },
     ];
     const operatingNet = operatingLines.reduce((a, l) => a + l.amount, 0);
 
@@ -135,11 +145,11 @@ const CashFlowReport = () => {
       financingNet: round2(financingNet),
       netChange,
       totalInflow: round2(cashSales),
-      totalOutflow: round2(paidPurchases + totalExpenses + totalPayroll + vehiclePurchases),
+      totalOutflow: round2(paidPurchases + totalExpenses + totalPayroll + vehiclePurchases + totalRefunds),
       monthly: Object.values(monthly),
       creditSales: round2(creditSales),
     };
-  }, [sales, expenses, payroll, billOut, payOut, vehicles]);
+  }, [sales, expenses, payroll, billOut, payOut, refundOut, vehicles]);
 
   const kpis = [
     {
@@ -235,7 +245,7 @@ const CashFlowReport = () => {
     ],
   };
 
-  return <PremiumReportView error={loadError(rdErr1, rdErr2, rdErr3, rdErr4, rdErr5, rdErr6)} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); rdRe4(); rdRe5(); rdRe6(); }} dateWindow={win} title="Cash Flow" tabs={[cashTab]} />;
+  return <PremiumReportView error={loadError(rdErr1, rdErr2, rdErr3, rdErr4, rdErr5, rdErr6, rdErr7)} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); rdRe4(); rdRe5(); rdRe6(); rdRe7(); }} dateWindow={win} title="Cash Flow" tabs={[cashTab]} />;
 };
 
 export default CashFlowReport;

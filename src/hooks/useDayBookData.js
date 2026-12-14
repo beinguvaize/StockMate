@@ -44,6 +44,9 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
   const [clientPayments, setClientPayments]   = useState([]);
   const [supplierPayments, setSupplierPayments] = useState([]);
   const [saleReceipts, setSaleReceipts]       = useState([]); // ledger rows for sales, by day received
+  // Money paid back to customers (cash return and refund): the cash-book
+  // rows the refund trigger posts, ref_type CLIENT_REFUND, direction OUT.
+  const [clientRefunds, setClientRefunds]     = useState([]);
   const [dayBook, setDayBook]                 = useState([]); // day_book records (for lookups)
   // Money rows of the days between the drawer's last count and selectedDate,
   // so a carried opening adds every one of them (not only days with a row).
@@ -106,22 +109,24 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
       // One read of every money table for the dates `on` picks: `q` narrows
       // the server query, `test` the same range again over cached rows.
       const readRows = async (q, test) => {
-        const [sRes, eRes, pRes, cpRes, spRes, stRes] = await Promise.all([
+        const [sRes, eRes, pRes, cpRes, spRes, stRes, rfRes] = await Promise.all([
           fetchWithCache('sales', () => q(supabase.from('sales').select(SEL_SALES).is('deleted_at', null).eq('tenant_id', tenantId))),
           fetchWithCache('expenses', () => q(supabase.from('expenses').select(SEL_EXPENSE).is('deleted_at', null).eq('tenant_id', tenantId))),
           fetchWithCache('purchases', () => q(supabase.from('purchases').select(SEL_PURCHASE).is('deleted_at', null).eq('tenant_id', tenantId))),
           fetchWithCache('client_payments', () => q(supabase.from('client_payments').select(SEL_CLIENTPAY).is('deleted_at', null).eq('tenant_id', tenantId))),
           fetchWithCache('supplier_payments', () => q(supabase.from('supplier_payments').select(SEL_SUPPLIERPAY).eq('tenant_id', tenantId).is('deleted_at', null))),
           fetchWithCache('account_transactions', () => q(supabase.from('account_transactions').select(SEL_SALETXN).eq('tenant_id', tenantId).eq('ref_type', 'SALE'))),
+          fetchWithCache('account_transactions', () => q(supabase.from('account_transactions').select(SEL_SALETXN).eq('tenant_id', tenantId).eq('ref_type', 'CLIENT_REFUND'))),
         ]);
         const k = keep(test);
-        const failed = [sRes, eRes, pRes, cpRes, spRes, stRes].find((r) => r?.error);
+        const failed = [sRes, eRes, pRes, cpRes, spRes, stRes, rfRes].find((r) => r?.error);
         if (failed) console.error('[daybook] a read of the day failed:', failed.error);
         return {
           error: failed ? failed.error : null,
           sales: k(sRes.data), expenses: k(eRes.data), purchases: k(pRes.data),
           clientPayments: k(cpRes.data), supplierPayments: k(spRes.data),
           saleReceipts: keepTxn(test)(stRes.data).filter(r => r.tenant_id === tenantId && r.ref_type === 'SALE'),
+          clientRefunds: keepTxn(test)(rfRes.data).filter(r => r.tenant_id === tenantId && r.ref_type === 'CLIENT_REFUND'),
         };
       };
 
@@ -142,6 +147,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
       setClientPayments(day.clientPayments);
       setSupplierPayments(day.supplierPayments);
       setSaleReceipts(day.saleReceipts);
+      setClientRefunds(day.clientRefunds);
       setGap(between);
       const readErr = bookError.current || day.error || between.error || null;
       setError(readErr ? (readErr.message || String(readErr)) : null);
@@ -187,7 +193,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
   };
 
   return {
-    sales, expenses, purchases, clientPayments, supplierPayments, saleReceipts, dayBook, gap,
+    sales, expenses, purchases, clientPayments, supplierPayments, saleReceipts, clientRefunds, dayBook, gap,
     loading,
     error,
     refetch: fetchDay,

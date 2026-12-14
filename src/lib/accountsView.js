@@ -105,3 +105,10 @@ export const settleBanks = (accounts = [], selfId) =>
 
 export const canTransfer = (f) => num(f?.amount) > 0 && !!f?.from && f.from !== f.to;
 export const canSaveEntry = (f) => num(f?.amount) > 0;
+
+/**
+ * A cash-book row's kind, as words. Only the kinds that read badly raw are
+ * named; any other ref_type shows as it is stored, as before.
+ */
+const REF_TYPE_WORDS = { CLIENT_REFUND: 'Refund to customer' };
+export const refTypeLabel = (refType) => REF_TYPE_WORDS[String(refType || '').toUpperCase()] || refType || '';

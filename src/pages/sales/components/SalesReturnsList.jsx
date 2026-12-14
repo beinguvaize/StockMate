@@ -9,7 +9,9 @@ import { Button } from '../../../components/ui/button';
  * Read-only register so processed returns are visible (the original
  * complaint: returns "weren't doing anything" because nothing showed them).
  */
-const SalesReturnsList = ({ returns = [], onReverse = null }) => {
+const SalesReturnsList = ({ returns = [], onReverse = null, paidBack = null }) => {
+  // Cash return and refund: money paid back on a return, by return id.
+  const backOf = (r) => (paidBack && typeof paidBack.get === 'function' ? paidBack.get(String(r.id)) || 0 : 0);
   const [q, setQ] = useState('');
   const [busyId, setBusyId] = useState(null);
   const [openId, setOpenId] = useState(null);
@@ -110,7 +112,12 @@ const SalesReturnsList = ({ returns = [], onReverse = null }) => {
                 <TableCell>{r.client_name || 'Walk-in'}</TableCell>
                 <TableCell numeric>{itemCount(r)}</TableCell>
                 <TableCell className="max-w-[220px] truncate text-ink-2">{r.reason || '—'}</TableCell>
-                <TableCell numeric>{formatCurrency(r.total_amount)}</TableCell>
+                <TableCell numeric>
+                  {formatCurrency(r.total_amount)}
+                  {backOf(r) > 0 && (
+                    <small className="block whitespace-nowrap text-[12px] font-medium text-out" data-testid="paid-back">{formatCurrency(backOf(r))} paid back</small>
+                  )}
+                </TableCell>
                 {onReverse && (
                   <TableCell numeric>
                     <Button
