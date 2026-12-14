@@ -35,7 +35,10 @@
  * thing be unit tested without rendering anything.
  */
 
-const money = (n) => Number(n || 0).toFixed(2);
+import { noNegZero } from './utils';
+import { splitGst } from '../pages/sales/lib/posTotals';
+
+const money = (n) => noNegZero(Number(n || 0)).toFixed(2);
 const num = (v) => parseFloat(v || 0);
 
 /** Is this bill interstate? Both spellings are in the wild. */
@@ -77,11 +80,11 @@ export const COLUMN_DEFS = {
 
   cgst:    { id: 'cgst',    header: 'CGST',     align: 'right',  width: 'w-20',
              visible: ({ invoice }) => !isInterstate(invoice),
-             value: (it) => money(num(it.taxAmount) / 2) },
+             value: (it) => money(splitGst(num(it.taxAmount)).cgst) },
 
   sgst:    { id: 'sgst',    header: 'SGST',     align: 'right',  width: 'w-20',
              visible: ({ invoice }) => !isInterstate(invoice),
-             value: (it) => money(num(it.taxAmount) / 2) },
+             value: (it) => money(splitGst(num(it.taxAmount)).sgst) },
 
   amount:  { id: 'amount',  header: 'Amount',   align: 'right',  width: 'w-24',
              value: (it) => money(it.total) },

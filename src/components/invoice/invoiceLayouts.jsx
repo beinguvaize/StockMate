@@ -1,5 +1,6 @@
 import React from 'react';
 import { resolveColumns, SIMPLE_INVOICE_COLUMNS } from '../../lib/invoiceColumns';
+import { noNegZero } from '../../lib/utils';
 
 // Alternative A4 tax-invoice layouts (structurally distinct designs).
 // Each receives a prepared data pack `d` from InvoiceTemplate plus the
@@ -20,7 +21,7 @@ export const Editable = ({ on, value, onChange, className = '', style }) =>
     <span className={className} style={style}>{value}</span>
   );
 
-const money = (n) => `₹${Number(n || 0).toFixed(2)}`;
+const money = (n) => `₹${noNegZero(Number(n || 0)).toFixed(2)}`;
 
 export const DEFAULT_INV_OPTS = {
   logo: true, gstin: true, hsn: true, clientAddr: true, phone: true,
@@ -33,7 +34,15 @@ export const DEFAULT_INV_OPTS = {
 };
 export const ACCENT_SWATCHES = ['#0f172a', '#166534', '#0e7490', '#7e22ce', '#b91c1c', '#4f46e5', '#b45309', '#c2410c'];
 
-const TotalsRows = ({ d, labelCls = 'text-slate-500', valCls = '' }) => (
+const TotalsRows = ({ d, labelCls = 'text-slate-500', valCls = '' }) => (d.totals.rows ? (
+  // A discounted bill (lib/invoiceBillDiscount): Subtotal, Discount and the
+  // GST by the bill's rule, adding up to the stored total.
+  <>
+    {d.totals.rows.map((r) => (
+      <div key={r.key} className="flex justify-between py-0.5"><span className={labelCls}>{r.label}</span><span className={valCls}>{r.sign === '-' ? '- ' : ''}{money(r.amount)}</span></div>
+    ))}
+  </>
+) : (
   <>
     <div className="flex justify-between py-0.5"><span className={labelCls}>Taxable Amount</span><span className={valCls}>{money(d.totals.taxable)}</span></div>
     {d.isInterstate ? (
@@ -48,7 +57,7 @@ const TotalsRows = ({ d, labelCls = 'text-slate-500', valCls = '' }) => (
       <div className="flex justify-between py-0.5"><span className={labelCls}>Round Off</span><span className={valCls}>{money(d.totals.roundOff)}</span></div>
     )}
   </>
-);
+));
 
 export const BalanceRows = ({ d, opts, labelCls = 'text-slate-500' }) =>
   opts.partyBalance && Math.abs(d.partyBalance) > 0.004 ? (

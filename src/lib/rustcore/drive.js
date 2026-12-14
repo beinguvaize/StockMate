@@ -43,7 +43,7 @@ export const FALLBACK_REASONS = {
   'core-failed': 'The Rust core did not load in this browser',
   'core-error': 'The core refused the bill',
   differs: 'The core and the web differ on a figure (see the difference list)',
-  'shown-text-differs': 'Same paise, but the screen would print it differently (e.g. -0.00)',
+  'shown-text-differs': 'Same paise, but the screen would print it differently (a half paisa total that toFixed and the screen round apart)',
   'row-not-covered': 'The screen shows a row the core does not work out',
   'gst-before-discount': 'The bill uses the old GST-before-discount rule',
   'delivery-fee': 'A delivery fee (not compared in stage 1)',

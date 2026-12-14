@@ -27,8 +27,10 @@
  * service charge, which the sale row does not keep, or a paisa of rounding)
  * prints as its own row instead of being hidden.
  *
- * Display only. Bills with no discount never come here: POSReceipt prints
- * them exactly as before.
+ * Display only. Bills with no discount never come here. An invoice raised
+ * from a discounted bill prints by this same rule (lib/invoiceBillDiscount,
+ * which copies the bill's discount on to the invoice: the row keeps none),
+ * on the receipt and on every A4 layout (interstate: one IGST row).
  */
 import { orderDiscountShares, roundPaisa } from '../../lib/orderDiscount';
 import { splitGst } from '../../pages/sales/lib/posTotals';
@@ -45,6 +47,8 @@ const paise = (n) => Math.round(num(n) * 100);
  * @param o.delivery           the sale was a delivery (its fee is in the total)
  * @param o.showDiscount       bill setting: print the Discount row
  * @param o.showTaxBreakdown   bill setting: print CGST / SGST
+ * @param o.interstate         an other-state bill (A4 invoices): one IGST row
+ *                             in place of CGST + SGST
  * @returns {{ rows: Array<{key, label, amount, sign, means?}>, discount, gst, cgst, sgst }}
  *   sign '+' adds, '-' takes off, 'info' is shown and not added (GST inside
  *   an INCLUSIVE price). The Subtotal row is first and is the base. Its
@@ -54,7 +58,7 @@ const paise = (n) => Math.round(num(n) * 100);
  */
 export function receiptDiscountRows({
   items, taxMode = 'EXCLUSIVE', discount = 0, gstAfterDiscount = false, grandTotal = 0,
-  delivery = false, showDiscount = true, showTaxBreakdown = true,
+  delivery = false, showDiscount = true, showTaxBreakdown = true, interstate = false,
 }) {
   const mode = String(taxMode || 'EXCLUSIVE').toUpperCase();
   const lines = Array.isArray(items) ? items : [];
@@ -67,15 +71,20 @@ export function receiptDiscountRows({
   const split = after ? orderDiscountShares(values, discount) : null;
   const d = after ? split.discount : roundPaisa(Math.max(0, num(discount)));
 
-  let gst = 0;
-  if (mode !== 'NONE') {
-    gst = roundPaisa(lines.reduce((acc, item, i) => {
-      const net = values[i] - (after ? split.shares[i] : 0);
-      const rate = num(item.taxRate) / 100;
-      return acc + (mode === 'INCLUSIVE' ? net - net / (1 + rate) : net * rate);
-    }, 0));
-  }
+  // Each line's value after its share of the discount (the full value under
+  // the old rule) and the GST on it, unrounded: an A4 invoice's tax-by-rate
+  // table is built from these.
+  const nets = values.map((v, i) => v - (after ? split.shares[i] : 0));
+  const lineGst = lines.map((item, i) => {
+    if (mode === 'NONE') return 0;
+    const rate = num(item.taxRate) / 100;
+    return mode === 'INCLUSIVE' ? nets[i] - nets[i] / (1 + rate) : nets[i] * rate;
+  });
+  const gst = mode === 'NONE' ? 0 : roundPaisa(lineGst.reduce((a, b) => a + b, 0));
   const { cgst, sgst } = splitGst(gst);
+  const gstRowsOf = (prefix, sign) => (interstate
+    ? [{ key: 'igst', label: `${prefix}IGST`, amount: gst, sign }]
+    : [{ key: 'cgst', label: `${prefix}CGST`, amount: cgst, sign }, { key: 'sgst', label: `${prefix}SGST`, amount: sgst, sign }]);
   const showTax = showTaxBreakdown && gst > 0 && mode !== 'NONE';
 
   let subtotal;
@@ -90,7 +99,7 @@ export function receiptDiscountRows({
   } else if (mode === 'EXCLUSIVE') {
     subtotal = itemsTotal;
     means = 'items';
-    const gstRows = [{ key: 'cgst', label: 'CGST', amount: cgst, sign: '+' }, { key: 'sgst', label: 'SGST', amount: sgst, sign: '+' }];
+    const gstRows = gstRowsOf('', '+');
     if (after) body.push(discRow, ...gstRows);
     else body.push(...gstRows, discRow);
   } else if (after) {
@@ -98,15 +107,13 @@ export function receiptDiscountRows({
     // it is shown and not added (as the slip shows "Incl. GST").
     subtotal = itemsTotal;
     means = 'items';
-    body.push(discRow,
-      { key: 'cgst', label: 'Incl. CGST', amount: cgst, sign: 'info' },
-      { key: 'sgst', label: 'Incl. SGST', amount: sgst, sign: 'info' });
+    body.push(discRow, ...gstRowsOf('Incl. ', 'info'));
   } else {
     // INCLUSIVE, old rule: as printed before (the lines less the GST inside
     // them, then CGST and SGST), with the discount after GST.
     subtotal = roundPaisa(itemsTotal - gst);
     means = 'taxable';
-    body.push({ key: 'cgst', label: 'CGST', amount: cgst, sign: '+' }, { key: 'sgst', label: 'SGST', amount: sgst, sign: '+' }, discRow);
+    body.push(...gstRowsOf('', '+'), discRow);
   }
 
   // The shop switched the Discount row off: the subtotal is printed after it,
@@ -127,7 +134,11 @@ export function receiptDiscountRows({
     const label = delivery ? 'Delivery fee' : Math.abs(rest) < 1 ? 'Round Off' : 'Other charges';
     rows.push({ key: 'other', label, amount: rest, sign: '+' });
   }
-  return { rows, discount: d, gst, cgst, sgst };
+  return {
+    rows, discount: d, gst,
+    cgst: interstate ? 0 : cgst, sgst: interstate ? 0 : sgst, igst: interstate ? gst : 0,
+    nets, lineGst, after,
+  };
 }
 
 export default receiptDiscountRows;
