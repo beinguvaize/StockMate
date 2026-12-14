@@ -6,6 +6,7 @@ import { X, Printer } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { formatDate, formatTime } from '../../lib/utils';
 import BillBarcode from './BillBarcode';
+import ShadowProbe from '../../lib/rustcore/ShadowProbe';
 
 const LINE  = '--------------------------------';
 const DLINE = '================================';
@@ -53,7 +54,11 @@ const lbl = (labels, key, def) => {
 // tendered: optional transient value (number) — when set + > grand total,
 // receipt renders "Tendered / Change" rows. Lost after print since cash
 // tendered isn't stored on the sale row.
-const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null, bare = false }) => {
+// shadowSale: the saved sales row this receipt prints, from the callers that
+// print a saved sale (SalePrintDispatcher, /embed/receipt). Only the Rust core
+// shadow reads it (lib/rustcore, off unless the demo shop and the browser
+// flag); nothing on the receipt comes from it.
+const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null, bare = false, shadowSale = null }) => {
   useDialogClose(onClose, { enabled: !bare }); // bare renders inline, not as an overlay
   const biz = businessProfile || {};
   const cli = client || { name: invoice?.client_name || 'Walk-in' };
@@ -160,6 +165,11 @@ const POSReceipt = ({ invoice, businessProfile, client, onClose, tendered = null
         : 'bg-white font-mono text-[11px] leading-tight px-3 py-4 shadow-2xl'}
       style={{ fontFamily: "'Courier New', Courier, monospace", width: `${pwPx}px` }}
     >
+        {/* Rust core second opinion on this saved sale (renders nothing). */}
+        {shadowSale && (
+          <ShadowProbe where="receipt" tenantId={shadowSale.tenant_id || biz.tenant_id} billId={shadowSale.id}
+            build={(ps) => ps.receiptShadow(shadowSale, { taxMode, items, taxable, totalTax, grandTotal, discount })} />
+        )}
         {/* ── Business Header ─────────────────────────────── */}
         <div className="text-center mb-1">
           {s.show_business_name && <div className="text-[14px] font-black uppercase tracking-wide">{biz.name || 'BUSINESS NAME'}</div>}
