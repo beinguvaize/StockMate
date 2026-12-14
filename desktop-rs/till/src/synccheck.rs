@@ -411,8 +411,12 @@ pub fn chaos_child(dir: &Path, url: &str, seed: u64, mode: &str) -> i32 {
             st.phase == Phase::Linked && owed(&s) == 0
         });
         let st = h.status();
-        println!("drain: phase={:?} owed={} error={}", st.phase, owed(&s), st.error);
-        return if ok && st.phase == Phase::Linked && owed(&s) == 0 { 0 } else { 2 };
+        let left = owed(&s);
+        // `last_error` is the last transient failure (the faults never stop); not a verdict.
+        println!("drain: phase={:?} owed={left} last_error={}", st.phase, st.error);
+        // The thread must be gone before this process exits (SyncHandle::shutdown).
+        h.stop();
+        return if ok && st.phase == Phase::Linked && left == 0 { 0 } else { 2 };
     }
     // linked and the catalogue pulled before the first bill
     if !wait(&h, Duration::from_secs(60), |st| st.phase == Phase::Linked && s.product_count() > 0) {
@@ -550,7 +554,7 @@ pub fn chaos_run(n: usize, dir: &Path) -> ChaosReport {
             drain_text = format!("{text}{}", String::from_utf8_lossy(&o.stderr));
             print!("{text}");
             if !o.status.success() {
-                rep.problems.push(format!("drain did not finish: {} {}", text.trim(), String::from_utf8_lossy(&o.stderr).trim()));
+                rep.problems.push(format!("drain did not finish ({}): {} {}", o.status, text.trim(), String::from_utf8_lossy(&o.stderr).trim()));
             }
         }
         Err(e) => rep.problems.push(format!("drain could not start: {e}")),

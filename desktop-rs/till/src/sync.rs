@@ -146,8 +146,15 @@ pub struct SyncStatus {
 pub struct SyncHandle {
     tx: UnboundedSender<Cmd>,
     status: Arc<Mutex<SyncStatus>>,
-    join: Option<std::thread::JoinHandle<()>>,
+    /// Fired (or dropped) to end the worker at its next await, even mid-round.
+    quit: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    /// Disconnects once the thread has dropped its runtime and closed its file.
+    done: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    join: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
+
+/// How long closing the till waits for the network thread to let go.
+pub const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
 
 impl SyncHandle {
     pub fn wake(&self) {
@@ -164,17 +171,44 @@ impl SyncHandle {
     }
     /// Asks the thread to finish and waits for it (a request in flight is abandoned:
     /// its row is already marked unconfirmed and is sent again next start).
-    pub fn stop(mut self) {
+    pub fn stop(self) {
+        self.shutdown(Duration::from_secs(3600));
+    }
+
+    /// Ends the network thread now and waits up to `limit` for it to be gone. A request
+    /// in flight is abandoned at its await (its row stays unconfirmed and goes again,
+    /// same id, next start); every local write is a whole transaction, so this is no
+    /// worse than the PC losing power. Call before the process exits: exiting with the
+    /// thread still inside the database or the network stack can crash in the C
+    /// libraries' exit-time cleanup. Returns true once the thread has finished.
+    pub fn shutdown(&self, limit: Duration) -> bool {
+        if let Some(q) = self.quit.lock().ok().and_then(|mut q| q.take()) {
+            let _ = q.send(());
+        }
         let _ = self.tx.send(Cmd::Quit);
-        if let Some(j) = self.join.take() {
-            let _ = j.join();
+        let Some(done) = self.done.lock().ok().and_then(|mut d| d.take()) else {
+            return true; // already shut down
+        };
+        match done.recv_timeout(limit) {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if let Ok(mut d) = self.done.lock() {
+                    *d = Some(done);
+                }
+                false
+            }
+            _ => {
+                if let Some(j) = self.join.lock().ok().and_then(|mut j| j.take()) {
+                    let _ = j.join();
+                }
+                true
+            }
         }
     }
 }
 
 impl Drop for SyncHandle {
     fn drop(&mut self) {
-        let _ = self.tx.send(Cmd::Quit);
+        self.shutdown(SHUTDOWN_WAIT);
     }
 }
 
@@ -182,9 +216,13 @@ pub fn start(spec: Spec) -> Result<SyncHandle, String> {
     let (tx, rx) = unbounded_channel();
     let status = Arc::new(Mutex::new(SyncStatus::default()));
     let st = status.clone();
+    let (quit_tx, quit_rx) = tokio::sync::oneshot::channel::<()>();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     let join = std::thread::Builder::new()
         .name("till-sync".into())
         .spawn(move || {
+            // Declared first, dropped last: after the runtime and the worker's file.
+            let _done = done_tx;
             let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 Ok(rt) => rt,
                 Err(e) => {
@@ -195,10 +233,20 @@ pub fn start(spec: Spec) -> Result<SyncHandle, String> {
                     return;
                 }
             };
-            rt.block_on(Worker::run(spec, rx, st));
+            // Quit wins over a round in progress (Cmd::Quit alone is only seen between rounds).
+            rt.block_on(async {
+                tokio::select! {
+                    biased;
+                    _ = quit_rx => {}
+                    _ = Worker::run(spec, rx, st) => {}
+                }
+            });
+            // The worker and its file are gone; do not wait on a DNS lookup still in
+            // the blocking pool (it touches neither the database nor OpenSSL).
+            rt.shutdown_background();
         })
         .map_err(|e| format!("could not start the network thread: {e}"))?;
-    Ok(SyncHandle { tx, status, join: Some(join) })
+    Ok(SyncHandle { tx, status, quit: Mutex::new(Some(quit_tx)), done: Mutex::new(Some(done_rx)), join: Mutex::new(Some(join)) })
 }
 
 fn set(st: &Arc<Mutex<SyncStatus>>, f: impl FnOnce(&mut SyncStatus)) {
@@ -823,3 +871,71 @@ fn classify_plain(reply: &crate::api::Reply) -> Result<Value, Outcome> {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use crate::clock::{Clock, SystemClock};
+    use crate::mock::{self, Faults, Mock};
+    use crate::secure::open_till_store;
+    use crate::store::{Shift, TillStore};
+    use crate::synccheck::{fast_knobs, key_source, owed, test_spec, wait};
+    use std::time::{Duration, Instant};
+
+    fn state_of(s: &crate::store::SqlStore, kind: &str) -> String {
+        s.conn().query_row("SELECT state FROM outbox WHERE kind = ?1", [kind], |r| r.get(0)).unwrap_or_default()
+    }
+
+    /// Closing the till while a send is in flight: the network thread ends there and then
+    /// (the process may exit right after; a thread still inside the database or the
+    /// network stack then crashed in the C libraries' exit-time cleanup, SIGSEGV seen in
+    /// --sync-chaos). Nothing is lost and nothing is applied twice: the row in flight
+    /// stays unconfirmed and goes again, same id, at the next start.
+    #[test]
+    fn closing_mid_send_stops_the_thread_and_loses_nothing() {
+        let dir = std::env::temp_dir().join(format!("till-sync-close-mid-send-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = Mock::start(5);
+        m.seed_catalogue(20);
+        let now = SystemClock { offset_minutes: 330 }.now();
+        let mut s = open_till_store(&dir, &key_source(&dir), now.unix).unwrap();
+        // the slow answer below must stay in flight, not time out
+        let knobs = super::Knobs { timeout: Duration::from_secs(10), ..fast_knobs() };
+        let h = super::start(test_spec(&dir, &m.url, knobs).unwrap()).unwrap();
+        h.sign_in(mock::EMAIL.into(), mock::PASSWORD.into());
+        assert!(wait(&h, Duration::from_secs(10), |st| st.phase == super::Phase::Linked && st.pulls >= 1), "{:?}", h.status());
+
+        // every write: the server commits it, then answers only after 1.5 s
+        m.with(|x| x.faults = Faults { slow_after: 100, slow_ms: 1500, ..Faults::none() });
+        let writes0 = m.with(|x| x.writes);
+        s.open_shift(Shift { id: String::new(), cashier_id: 1, opened_at: now, opening_cash: 0, count_skipped: false }).unwrap();
+        s.add_customer("Close Test", "9876543210", "", now).unwrap();
+        h.wake();
+        assert!(wait(&h, Duration::from_secs(5), |_| m.with(|x| x.writes) > writes0), "the shift open never reached the server");
+        assert!(m.with(|x| x.shifts.len()) == 1, "the server should have committed the shift open");
+
+        // the till closes now, with that answer still on its way
+        let t = Instant::now();
+        drop(h);
+        let closed_in = t.elapsed();
+        let requests = m.with(|x| x.requests);
+        // past the moment the slow answer arrives: a thread still running would now
+        // record it and send the customer
+        std::thread::sleep(Duration::from_millis(2500));
+        assert_eq!(m.with(|x| x.requests), requests, "the network thread kept sending after the till was closed");
+        assert!(closed_in < Duration::from_millis(1200), "closing waited {closed_in:?} for the request in flight");
+        assert_eq!(state_of(&s, "shift_open"), "unconfirmed", "the row in flight must stay unconfirmed (it may be on the server)");
+        assert_eq!(state_of(&s, "customer"), "waiting");
+
+        // next start: both go, the shift open again under its own id, applied once
+        m.with(|x| x.faults = Faults::none());
+        let h = super::start(test_spec(&dir, &m.url, fast_knobs()).unwrap()).unwrap();
+        assert!(wait(&h, Duration::from_secs(10), |_| owed(&s) == 0), "{:?}", h.status());
+        h.stop();
+        let v = mock::verify(&m, s.conn());
+        assert!(v.problems.is_empty(), "{:?}", v.problems);
+        assert_eq!((state_of(&s, "shift_open").as_str(), state_of(&s, "customer").as_str()), ("sent", "sent"));
+        assert_eq!(m.with(|x| (x.shifts.len(), x.clients.len())), (1, 1));
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

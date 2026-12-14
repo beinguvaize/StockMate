@@ -195,6 +195,11 @@ fn main() {
     win.show().expect("show window");
     win.invoke_refocus();
     win.run().expect("event loop");
+    // The window is closed. Let the network thread go before the process exits (the
+    // UI may hold its handle in a cycle and never drop it); see SyncHandle::shutdown.
+    if let Some(h) = ui.sync.as_ref() {
+        h.shutdown(till::sync::SHUTDOWN_WAIT);
+    }
 }
 
 /// `--status`: what an owner or support needs to see, without secrets.
