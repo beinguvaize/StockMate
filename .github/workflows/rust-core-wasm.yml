@@ -1,8 +1,9 @@
 name: rust-core-wasm
 
 # Proves the till's screen-free logic (desktop-rs/core, package bookledger-core) builds
-# for the browser (wasm32-unknown-unknown) and that its tests pass. No bindings, no JS,
-# nothing published: build, test, print the size of what was built.
+# for the browser (wasm32-unknown-unknown) and that its tests pass, then builds the
+# one-function browser binding (desktop-rs/core-wasm) with wasm-pack and uploads its
+# pkg/ folder as a workflow artefact. Nothing is published or deployed.
 on:
   push:
     branches: ['feat/rust-core-split']
@@ -36,5 +37,41 @@ jobs:
       - name: Size of the built artefact
         run: ls -l target/wasm32-unknown-unknown/release/*.rlib target/wasm32-unknown-unknown/release/*.wasm 2>/dev/null || true
 
-      - name: Core tests (native)
-        run: cargo test --locked -p bookledger-core
+      - name: Core and binding tests (native)
+        run: cargo test --locked -p bookledger-core -p bookledger-core-wasm
+
+      - name: Install wasm-pack
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+
+      - name: Build the browser binding
+        run: wasm-pack build core-wasm --target web --release
+
+      - name: Record what the package was built from
+        run: |
+          {
+            echo "source_branch=${GITHUB_REF_NAME}"
+            echo "source_commit=${GITHUB_SHA}"
+            echo "workflow_run=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "build_command=cd desktop-rs && wasm-pack build core-wasm --target web --release"
+            echo "wasm_pack=$(wasm-pack --version)"
+            echo "rustc=$(rustc --version)"
+          } > core-wasm/pkg/BUILD_INFO.txt
+          cat core-wasm/pkg/BUILD_INFO.txt
+
+      - name: Size of the browser binding
+        run: |
+          ls -l core-wasm/pkg
+          f=core-wasm/pkg/bookledger_core_wasm_bg.wasm
+          echo "wasm raw bytes: $(wc -c < "$f")"
+          echo "wasm gzip -9 bytes: $(gzip -9 -c "$f" | wc -c)"
+          echo "### bookledger-core-wasm: $(wc -c < "$f") bytes raw, $(gzip -9 -c "$f" | wc -c) bytes gzipped" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: bookledger-core-wasm-pkg
+          path: desktop-rs/core-wasm/pkg/
+          if-no-files-found: error
+          include-hidden-files: true
