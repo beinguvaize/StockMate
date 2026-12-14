@@ -34,6 +34,8 @@ const TillBills        = lazy(() => import('./pages/sales/TillBills.jsx'));
 const Expenses         = lazy(() => import('./pages/Expenses'));
 const SettingsHub      = lazy(() => import('./pages/settings/SettingsHub'));
 const SyncDiagnostics  = lazy(() => import('./pages/SyncDiagnostics'));
+// Rust core shadow counts: demo shop only, no menu item (lib/rustcore).
+const RustCoreDiagnostics = lazy(() => import('./pages/RustCoreDiagnostics'));
 const SaaSLogin        = lazy(() => import('./pages/SaaSLogin'));
 // Bare-shell print routes consumed by the mobile WebView → printToPdf
 // pipeline so phone-printed receipts/invoices match the web pixel-for-
@@ -268,6 +270,7 @@ function AppRoutes() {
         <Route path="settings/invoice" element={<ProtectedRoute><CustomiseInvoice /></ProtectedRoute>} />
         {/* /settings-classic retired — the hub embeds Settings sections directly. */}
         <Route path="sync-diagnostics" element={<ProtectedRoute><SyncDiagnostics /></ProtectedRoute>} />
+        <Route path="sync-diagnostics/rust-core" element={<ProtectedRoute><RustCoreDiagnostics /></ProtectedRoute>} />
         <Route path="audit-log" element={<ProtectedRoute><AuditLog /></ProtectedRoute>} />
         <Route path="users" element={<ProtectedRoute><SettingsHub initialTab="users" /></ProtectedRoute>} />
         <Route path="clients" element={<ProtectedRoute><Clients /></ProtectedRoute>} />

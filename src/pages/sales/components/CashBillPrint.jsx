@@ -6,6 +6,7 @@ import { formatDate, refTail } from '../../../lib/utils';
 import { Editable, DEFAULT_DOC_TEXTS } from '../../../components/invoice/invoiceLayouts';
 import { useTenant } from '../../../context/TenantContext';
 import { slipRows, slipLine, slipWords } from '../lib/slipSnapshot';
+import ShadowProbe from '../../../lib/rustcore/ShadowProbe';
 
 // 80mm thermal-style slip printed right after a POS sale. Its figures are the
 // saved bill's (see ../lib/slipSnapshot): GST, discount, paid and balance
@@ -83,6 +84,10 @@ const CashBillPrint = ({ sale, business = {}, onClose, currencySymbol = '₹', p
 
       {/* Receipt sheet — thermal, width from print settings */}
       <div className={`print-sheet bg-card px-4 py-5 text-[11px] tabular-nums text-black leading-snug ${previewMode ? "shadow-sm mt-0 border border-border" : "shadow-xl mt-20"}`} style={{ width: paperMm }}>
+        {/* Rust core second opinion on the bill just saved (renders nothing). */}
+        {!previewMode && sale?.id && (
+          <ShadowProbe where="pos" tenantId={currentTenantId} billId={sale.id} build={(ps) => ps.slipShadow(sale, rows)} />
+        )}
         <div className={`text-center border-b ${div_} pb-2 mb-2`}>
           <div className={`uppercase ${headerCls}`}>{business.name || 'BUSINESS'}</div>
           {business.address && <div className="text-[10px] leading-tight mt-0.5">{business.address}</div>}

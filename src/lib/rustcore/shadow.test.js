@@ -131,7 +131,8 @@ describe('with the real core', () => {
     expect(saved).toHaveLength(1);
     expect(saved[0]).toMatchObject({ fields: ['subtotal', 'total', 'taxable'], web: { total: 100 }, core: { total: 101 } });
     expect(JSON.stringify(saved[0])).not.toMatch(/Someone/);
-    expect(Object.keys(saved[0]).sort()).toEqual(['appVersion', 'at', 'core', 'fields', 'input', 'web']);
+    expect(Object.keys(saved[0]).sort()).toEqual(['appVersion', 'at', 'cls', 'core', 'fields', 'input', 'known', 'web', 'where']);
+    expect(saved[0]).toMatchObject({ where: 'pos-screen', cls: 'float-half-paisa', known: true });
     expect(warn).toHaveBeenCalledTimes(1);
     for (let i = 0; i < RING_MAX + 5; i++) recordDifference({ n: i }, storage);
     const ring = JSON.parse(storage.getItem(RING_KEY));
@@ -141,12 +142,26 @@ describe('with the real core', () => {
 });
 
 describe('mapping the web bill', () => {
-  it('skips what the core does not have', () => {
-    expect(toCoreBill(CART, { taxMode: 'EXCLUSIVE', deliveryFee: 30 })).toEqual({ skip: 'delivery-fee' });
-    expect(toCoreBill(CART, { taxMode: 'EXCLUSIVE', serviceChargePct: 10 })).toEqual({ skip: 'service-charge' });
+  it('skips only what the core cannot take exactly', () => {
     expect(toCoreBill([], { taxMode: 'EXCLUSIVE' })).toEqual({ skip: 'empty' });
-    expect(toCoreBill([{ price: 1 / 3, quantity: 1, taxRate: 0 }], {})).toEqual({ skip: 'price' });
     expect(toCoreBill([{ price: 1, quantity: 0.0005, taxRate: 0 }], {})).toEqual({ skip: 'quantity' });
+    // A price whose shortest text is in exponent form is not what the server stores as a rate.
+    expect(toCoreBill([{ price: 1e-7, quantity: 1, taxRate: 0 }], {})).toEqual({ skip: 'price' });
+    expect(toCoreBill([{ price: 123456789.123456, quantity: 1, taxRate: 0 }], {})).toEqual({ skip: 'price' });
+    expect(toCoreBill(CART, { taxMode: 'EXCLUSIVE', deliveryFee: 1e-7 })).toEqual({ skip: 'delivery-fee' });
+    expect(toCoreBill(CART, { taxMode: 'EXCLUSIVE', deliveryFee: -5 })).toEqual({ skip: 'delivery-fee' });
+    expect(toCoreBill(CART, { taxMode: 'EXCLUSIVE', serviceChargePct: 7.125 })).toEqual({ skip: 'service-charge' });
+    expect(toCoreBill(CART, { taxMode: 'EXCLUSIVE', serviceChargePct: 150 })).toEqual({ skip: 'service-charge' });
+  });
+
+  it('stage 2: packet prices, a delivery fee and a service charge are mapped, not skipped', () => {
+    // ₹100 a packet of 3: the price the server stores is the double's shortest text.
+    expect(toCoreBill([{ price: 100 / 3, quantity: 3, taxRate: 5 }], {}).bill.lines[0])
+      .toEqual({ qty_milli: 3000, price: '33.333333333333336', line_discount_paise: 0, gst_bp: 500 });
+    const b = toCoreBill(CART, { taxMode: 'EXCLUSIVE', deliveryFee: 30, serviceChargePct: 7.5 }).bill;
+    expect(b).toMatchObject({ delivery_fee: '30', service_charge_bp: 750 });
+    // A bill stage 1 took is sent exactly as before (no new keys).
+    expect(Object.keys(toCoreBill(CART, OPTS).bill).sort()).toEqual(['bill_discount_paise', 'lines', 'tax_mode']);
   });
 
   it('turns rupees, quantities and rates into the core integers', () => {
