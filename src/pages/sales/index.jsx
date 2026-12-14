@@ -13,6 +13,7 @@ import { Button } from '../../components/ui/button';
 import { Tabs } from '../../components/ui/Tabs';
 import Dialog from '../../components/ui/Dialog';
 import TopBarSlot from '../../components/TopBarSlot';
+import TillRefusedBanner from '../../components/sales/TillRefusedBanner';
 import InvoiceBuilder from './components/InvoiceBuilder';
 import InvoiceList from './components/InvoiceList';
 import SalePrintDispatcher from './components/SalePrintDispatcher';
@@ -453,6 +454,9 @@ const SalesPage = () => {
         value={activeTab}
         onChange={(k) => { if (k === 'tables') setActiveTable(null); setActiveTab(k); }}
       />
+
+      {/* Desktop till bills refused by the server (owner only; none for a shop without a till). */}
+      <TillRefusedBanner />
 
       {/* The save went through; reading it back did not. Say so, and offer
           the full re-read, rather than leaving the list quietly behind. */}
