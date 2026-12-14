@@ -233,18 +233,33 @@ pub fn checks(c: &mut dyn FnMut(&str, bool, String)) {
         format!("dialog={} dim={}", s.get_dialog(), d.ui.get_dim_opacity()),
     );
 
-    // ---- Pay (F10): keys from frame one; the first digit finishes the fade-in
+    // ---- Pay (F10): the panel in the rail's place, never a dim; keys from frame one;
+    // the first digit finishes the fade-in
+    settle(&p, &d); // Qty's dim has gone
     d.key(SK::F10);
     let pay0 = d.ui.get_pay_opacity();
-    c("motion: Pay is readable on its first frame (half, no movement)", s.get_dialog() == 2 && (0.45..0.55).contains(&pay0), format!("pay={pay0}"));
+    c(
+        "motion: the payment panel is readable on its first frame (half, no movement, no dim)",
+        s.get_dialog() == 2 && (0.45..0.55).contains(&pay0) && d.ui.get_dim_opacity() == 0.0,
+        format!("pay={pay0} dim={}", d.ui.get_dim_opacity()),
+    );
     d.typ("500");
     c(
-        "motion: digits typed on Pay's first frame are taken and show it fully",
-        s.get_p_input() == "500" && d.ui.get_pay_opacity() == 1.0 && d.ui.get_dim_opacity() == 1.0,
+        "motion: digits typed on the panel's first frame are taken and show it fully",
+        s.get_p_input() == "500" && d.ui.get_pay_opacity() == 1.0 && d.ui.get_dim_opacity() == 0.0,
         format!("input='{}' pay={} dim={}", s.get_p_input(), d.ui.get_pay_opacity(), d.ui.get_dim_opacity()),
     );
+    settle(&p, &d);
+    let px = settled_differs(&d);
+    c("motion: the payment panel (change glow included) ends pixel-equal to motion off", px == 0, format!("{px} px differ"));
     d.key(SK::Escape);
-    c("motion: Esc closes Pay at once", s.get_dialog() == 0, String::new());
+    p.advance(60);
+    c("motion: Esc closes the panel at once, nothing to fade", s.get_dialog() == 0 && d.ui.get_dim_opacity() == 0.0, format!("dim={}", d.ui.get_dim_opacity()));
+    settle(&p, &d);
+    // a dialog's dim fading out (was shown after Pay; now after the customer dialog)
+    d.key(SK::F3);
+    settle(&p, &d);
+    d.key(SK::Escape);
     p.advance(60);
     let dim = d.ui.get_dim_opacity();
     c("motion: the dim fades out behind the live bill", dim > 0.0 && dim < 1.0, format!("dim={dim}"));

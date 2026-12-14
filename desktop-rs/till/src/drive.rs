@@ -314,20 +314,69 @@ pub fn selftest() -> i32 {
     c.check("recall brings the 5-line bill back", s.get_lines().row_count() == 5 && s.get_total() == "₹1,467.00", format!("lines={} total={}", s.get_lines().row_count(), s.get_total()));
     c.check("the open bill was held first, nothing lost", s.get_held_count() == 1 && s.get_held().row_data(0).map(|h| h.items == 1).unwrap_or(false), format!("held={}", s.get_held_count()));
 
-    // ---- pay: UPI 1,000 + cash 500 tendered
+    // ---- pay: UPI 1,000 + cash 500 tendered, in the payment panel (no dialog)
+    let bill_view = |d: &Driver| {
+        let s = d.s();
+        let lines: Vec<String> = s.get_lines().iter().map(|l| format!("{} {} {}", l.name, l.qty, l.amount)).collect();
+        format!("{lines:?} cur={} total={} search='{}' held={} cust={}", s.get_cart_cur(), s.get_total(), s.get_search_text(), s.get_held_count(), s.get_cust_name())
+    };
+    d.key(SK::UpArrow);
+    d.typ("sun");
+    let before = bill_view(&d);
     d.key(SK::F10);
-    c.check("F10 opens payment", s.get_dialog() == 2 && s.get_p_total() == "₹1,467.00", format!("dialog={} total={}", s.get_dialog(), s.get_p_total()));
+    c.check(
+        "F10 opens the payment panel in the rail's place: nothing dimmed, bill locked",
+        s.get_dialog() == 2 && s.get_p_total() == "₹1,467.00" && d.ui.get_dim_opacity() == 0.0 && d.ui.get_bill_locked() && !s.get_drop_open() && d.ui.get_sink_has_focus(),
+        format!("dialog={} total={} dim={} locked={} drop={}", s.get_dialog(), s.get_p_total(), d.ui.get_dim_opacity(), d.ui.get_bill_locked(), s.get_drop_open()),
+    );
+    c.check(
+        "an empty amount: no change due, Save bill (no printer set)",
+        s.get_p_state() == 0 && d.ui.get_pay_save_label() == "Save bill" && s.get_p_change() == "₹0.00",
+        format!("state={} label='{}'", s.get_p_state(), d.ui.get_pay_save_label()),
+    );
+    for k in [SK::Delete, SK::UpArrow, SK::DownArrow, SK::Tab, SK::F4, SK::F6, SK::F8, SK::F3] {
+        d.key(k);
+    }
+    d.text("-");
+    d.typ("x");
+    c.check("paying: keys do not edit, move, hold or search the bill", bill_view(&d) == before && s.get_dialog() == 2 && !s.get_qe_active(), bill_view(&d));
+    s.invoke_pick("line".into(), 0);
+    s.invoke_pick("line-qty".into(), 2);
+    s.invoke_press("Del".into());
+    s.invoke_press("F8".into());
+    c.check("paying: clicks on rows, quantities and buttons change nothing", bill_view(&d) == before && s.get_dialog() == 2 && !s.get_qe_active(), bill_view(&d));
+    d.key(SK::Escape);
+    c.check(
+        "Esc: back to the bill exactly as it was, rail back, search and its list back",
+        s.get_dialog() == 0 && bill_view(&d) == before && !d.ui.get_bill_locked() && d.ui.get_search_has_focus() && s.get_drop_open(),
+        format!("dialog={} {}", s.get_dialog(), bill_view(&d)),
+    );
+    d.key(SK::Escape); // clears "sun"
+    d.key(SK::F10);
     d.alt("2");
     c.check("Alt+2 picks UPI", s.get_p_method() == 1, format!("method={}", s.get_p_method()));
     d.typ("1000");
+    c.check(
+        "less than the total: part payment shown, Save says keep it and take the rest",
+        s.get_p_state() == 2 && s.get_p_after() == "₹467.00" && d.ui.get_pay_save_label() == "Keep ₹1,000.00, take the rest",
+        format!("state={} after={} label='{}'", s.get_p_state(), s.get_p_after(), d.ui.get_pay_save_label()),
+    );
     d.text("+");
-    c.check("+ adds a UPI split, back to cash", s.get_p_splits().row_count() >= 1 && s.get_p_method() == 0, format!("splits={} method={}", s.get_p_splits().row_count(), s.get_p_method()));
+    c.check(
+        "+ adds a UPI split, back to cash; the split bar shows what is left",
+        s.get_p_splits().row_count() >= 1 && s.get_p_method() == 0 && s.get_p_split_count() == 1 && s.get_p_left_before() == "₹467.00" && s.get_p_state() == 0,
+        format!("splits={} method={} left={}", s.get_p_splits().row_count(), s.get_p_method(), s.get_p_left_before()),
+    );
     d.typ("500");
-    c.check("change shown for cash", s.get_p_change() == "₹33.00" && s.get_p_left() == "₹0.00", format!("change={} left={}", s.get_p_change(), s.get_p_left()));
+    c.check(
+        "change shown for cash: customer gave, change to give, Save bill",
+        s.get_p_change() == "₹33.00" && s.get_p_left() == "₹0.00" && s.get_p_state() == 1 && s.get_p_gave() == "₹500.00" && d.ui.get_pay_save_label() == "Save bill",
+        format!("change={} left={} state={} gave={} label='{}'", s.get_p_change(), s.get_p_left(), s.get_p_state(), s.get_p_gave(), d.ui.get_pay_save_label()),
+    );
     d.alt("4");
     c.check("credit refused without a customer", s.get_p_method() == 0 && s.get_msg() == 6, format!("method={} msg={}", s.get_p_method(), s.get_msg()));
     d.key(SK::Return);
-    c.check("Enter saves: dialog closed, cart empty", s.get_dialog() == 0 && s.get_lines().row_count() == 0, format!("dialog={} lines={}", s.get_dialog(), s.get_lines().row_count()));
+    c.check("Enter saves: panel closed, rail back, cart empty", s.get_dialog() == 0 && !d.ui.get_bill_locked() && s.get_lines().row_count() == 0, format!("dialog={} lines={}", s.get_dialog(), s.get_lines().row_count()));
     c.check("saved toast with bill number, total and change", s.get_toast() && s.get_toast_kind() == 0 && s.get_toast_bill() == "C1/26-27/1" && s.get_toast_total() == "₹1,467.00" && s.get_toast_change() == "₹33.00", format!("{} {} {}", s.get_toast_bill(), s.get_toast_total(), s.get_toast_change()));
     c.check("next bill number shown", s.get_bill_no() == "C1/26-27/2", s.get_bill_no());
     c.check("shift figures count the saved bill", s.get_shift_total() == "₹1,467.00" && s.get_shift_bills() == 1, format!("{} / {}", s.get_shift_total(), s.get_shift_bills()));
@@ -501,6 +550,7 @@ fn print_flow(d: &Driver, c: &mut Checks) {
     let waiting = s.get_sync_waiting();
     d.add("sugar 1");
     d.key(SK::F10);
+    c.check("print: with a printer set, the panel's button says Save and print", d.ui.get_pay_save_label() == "Save and print", d.ui.get_pay_save_label());
     d.key(SK::Return);
     let bill = s.get_toast_bill().to_string();
     c.check("print: bill saved first", s.get_toast_kind() == 0 && s.get_sync_waiting() == waiting + 1, format!("{bill} waiting={}", s.get_sync_waiting()));
@@ -793,6 +843,78 @@ pub fn shots(dir: PathBuf) -> i32 {
     d.h.after();
     d.shot(&dir, "24-blocked-key-missing");
 
+    pay_shots(&dir);
+
     println!("shots: done ({})", headless::mem_line());
     0
+}
+
+/// The payment panel (F10) in the approved mockup's states (payment-rework option E):
+/// a 9-line bill with a customer paid exact, with change, as a split; then a 30-line
+/// bill; plus a narrow window, a refused method and a long customer name.
+fn pay_shots(dir: &std::path::Path) {
+    let mut d = start(Box::new(MemoryStore::sample()), sample_clock());
+    d.text("1");
+    d.typ("1111");
+    d.key(SK::Return);
+    d.key(SK::Escape); // skip the count: billing
+    for q in ["wheat atta 5", "sona masoori rice 5", "toor dal 1", "2*sugar 1", "groundnut oil 1", "tea powder 250", "4*glucose biscuits 100", "matchbox 1", "2*coriander powder 100"] {
+        d.add(q);
+    }
+    d.key(SK::F3);
+    d.typ("ram");
+    d.key(SK::Return);
+    d.key(SK::F10);
+    d.shot(dir, "30-pay-exact");
+    // the customer hands over the next ₹500 note above the total
+    let total = d.h.till.borrow().bill.totals().total;
+    let gave = (total / 50_000 + 1) * 500;
+    d.typ(&gave.to_string());
+    d.shot(dir, "31-pay-change-due");
+    d.size(1920, 1080);
+    d.shot(dir, "31b-pay-change-due-1920x1080");
+    d.size(1366, 768);
+    // split: ₹800 by UPI kept, ₹300 cash being typed
+    d.key(SK::Escape);
+    d.key(SK::F10);
+    d.alt("2");
+    d.typ("800");
+    d.text("+");
+    d.typ("300");
+    d.shot(dir, "32-pay-split");
+    d.size(1280, 720);
+    d.shot(dir, "32b-pay-split-1280x720");
+    d.size(1366, 768);
+    d.key(SK::Escape);
+    d.shot(dir, "33-pay-esc-back-to-bill");
+
+    // a 30-line wholesale bill, no customer
+    d.key(SK::F8);
+    d.text("x");
+    d.key(SK::Escape);
+    for q in [
+        "6*atta 10", "4*sona masoori rice 25", "20*toor dal 1", "10*moong dal 1", "10*chana dal 1", "8*urad dal 1", "10*masoor dal 1", "2*groundnut oil 5",
+        "24*sunflower oil 1", "12*coconut oil 500", "5*tea powder 1 kg", "4*filter coffee 500", "30*iodised", "10*jaggery 1", "10*poha 1", "10*rava 1",
+        "10*maida 1", "6*besan 1", "10*turmeric powder 200", "10*chilli powder 200", "10*coriander powder 200", "12*mustard seeds 100", "12*cumin seeds 100",
+        "48*glucose biscuits 100", "10*detergent powder 2", "36*toilet soap 100", "10*matchbox 10", "6*tamarind 500", "10*marie biscuits 250", "12*milk 1",
+    ] {
+        d.add(q);
+    }
+    println!("pay shots: long bill has {} lines", d.s().get_lines().row_count());
+    d.key(SK::F10);
+    d.shot(dir, "34-pay-long-bill");
+    // where the mockup is silent: a refused method, a long customer name
+    d.alt("4");
+    d.shot(dir, "35-pay-credit-refused");
+    d.key(SK::Escape);
+    d.key(SK::F3);
+    d.ctrl("n");
+    d.typ("Sri Venkateswara Wholesale Provisions and General Stores");
+    d.key(SK::Tab);
+    d.typ("9000012345");
+    d.key(SK::Return);
+    d.key(SK::F10);
+    d.alt("4");
+    d.shot(dir, "36-pay-long-customer-name-credit");
+    d.key(SK::Escape);
 }

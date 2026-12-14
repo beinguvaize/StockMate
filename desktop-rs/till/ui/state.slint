@@ -21,7 +21,7 @@ export struct RetRow { name: string, sold: string, before: string, qty: string, 
 export global S {
     // ---- shell
     in property <int> screen;              // 0 sign in, 1 open shift, 2 billing, 3 close shift, 4 blocked, 5 shop sign-in
-    in property <int> dialog;              // 0 none, 1 qty, 2 pay, 3 held, 4 customer, 5 discount, 6 about, 7 bills, 8 void, 9 return
+    in property <int> dialog;              // 0 none, 1 qty, 2 pay (the panel in the rail, not a dialog), 3 held, 4 customer, 5 discount, 6 about, 7 bills, 8 void, 9 return
     // blocked: 1 key missing, 2 key does not open the file, 3 safe store unusable, 4 file unusable
     in property <int> block-kind;
     in property <string> block-detail;
@@ -143,7 +143,7 @@ export global S {
     in property <bool> q-fresh;
     in property <string> q-total;
 
-    // ---- payment dialog
+    // ---- payment panel (dialog 2: the bill rail becomes the tender, the bill is locked)
     in property <string> p-total;
     in property <int> p-items;
     in property <string> p-cust;
@@ -156,6 +156,16 @@ export global S {
     in property <bool> p-cash;
     in property <[string]> p-tile-sub;
     in property <[string]> p-chips;       // [exact, round 1, round 2]
+    // result block: 0 no change due, 1 change to give (p-change, customer gave p-gave),
+    // 2 part payment (Enter keeps p-take and asks for the rest; p-after left after it)
+    in property <int> p-state;
+    in property <string> p-gave;
+    in property <string> p-take;
+    in property <string> p-after;
+    in property <string> p-left-before;   // still to take before the amount being typed
+    in property <int> p-split-count;      // parts already kept
+    in property <float> p-got;            // bar: share of the total already kept
+    in property <float> p-now;            // bar: share the amount being typed takes
 
     // ---- held bills dialog
     in property <[HeldRow]> held;

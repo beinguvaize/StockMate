@@ -2,7 +2,7 @@
 //! copies state into the `S` global after every event, keeps focus where it belongs,
 //! and runs the 4-second toast timer.
 
-use crate::app::{Banner, Dialog, Key, Mods, NetView, Screen, SyncDemo, Till, Toast};
+use crate::app::{Banner, Dialog, Key, Mods, NetView, PayResult, Screen, SyncDemo, Till, Toast};
 use crate::bill::{format_qty, MILLI};
 use crate::secure::OpenFail;
 use crate::store::{Method, SendState};
@@ -417,6 +417,29 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             chips.first().map(|c| t.cur.format_short(*c)).unwrap_or_default().into(),
             chips.get(1).map(|c| t.cur.format_short(*c)).unwrap_or_default().into(),
         ]));
+        // the panel's result block and split bar (figures from p_current, nothing new)
+        s.set_p_left_before(f(left));
+        s.set_p_split_count(t.p_splits.len() as i32);
+        let whole = tot.total.max(1) as f32;
+        let got: i64 = t.p_splits.iter().map(|s| s.1).sum();
+        s.set_p_got((got as f32 / whole).clamp(0.0, 1.0));
+        s.set_p_now((take.max(0) as f32 / whole).clamp(0.0, 1.0));
+        match t.p_result() {
+            PayResult::NoChange => {
+                s.set_p_state(0);
+                s.set_p_change(f(0));
+            }
+            PayResult::Change { change, gave } => {
+                s.set_p_state(1);
+                s.set_p_change(f(change));
+                s.set_p_gave(f(gave));
+            }
+            PayResult::Part { take, after } => {
+                s.set_p_state(2);
+                s.set_p_take(f(take));
+                s.set_p_after(f(after));
+            }
+        }
     }
 
     // held bills
