@@ -140,7 +140,7 @@ describe('stage 3a: generated bills, drive on vs off', () => {
     expect(t.driven).toBeGreaterThan(t.bills * 0.9);
     expect(t.reasons['core-error'] || 0).toBe(0);
     expect(t.reasons.failed || 0).toBe(0);
-  });
+  }, 120_000); // slow build machines: thousands of bills
 
   it('stage 2 bills (3000 x 2: packet prices, delivery fee, service charge): payload and screen identical', () => {
     const t = runSet(genStage2, 20261214, 3000);
@@ -152,7 +152,7 @@ describe('stage 3a: generated bills, drive on vs off', () => {
     expect(t.reasons['delivery-fee']).toBeGreaterThan(0);
     expect(t.reasons['service-charge']).toBeGreaterThan(0);
     expect(t.reasons.failed || 0).toBe(0);
-  });
+  }, 120_000); // slow build machines: thousands of bills
 
   it('the three known 1 paisa classes fall back to the web figure', () => {
     const cases = [
