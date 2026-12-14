@@ -7,7 +7,7 @@ import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/units.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/sync/money_actions.dart'
-    show isMissingFunction, refusalCode;
+    show isMissingFunction, refusalCode, serverReason;
 import 'package:mobile_app/core/sync/money_refresh.dart';
 import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/utils/money.dart';
@@ -163,6 +163,15 @@ class _SalesReturnFormScreenState
   Timer? _limitTimer;
 
   String? _error;
+
+  /// The server refused the amount (REFUND_OVER_CREDIT / _OVER_RETURN): its
+  /// sentence, shown as the red line under the amount until it changes.
+  String? _amountRefusal;
+
+  /// An unclear answer: the slide stays off until "Check again" has read
+  /// the return by its id. The server treats a resend of the same id as a
+  /// replay even if the items or amount changed, so a resend before the
+  /// re-read could look accepted while doing nothing new.
   bool _unclear = false;
   bool _checking = false;
 
@@ -473,12 +482,16 @@ class _SalesReturnFormScreenState
       debugPrint('[return] $_returnId failed: $e');
       if (!mounted) return;
       final kind = refundFailureKind(e);
+      final inline = kRefundInlineHints.contains(refusalCode(e));
       setState(() {
         _isLoading = false;
         _unclear = kind == RefundFailure.unclear;
-        _error = e is String
-            ? e
-            : refundFailureText(e, where: 'Returns');
+        _amountRefusal = inline ? serverReason(e) : null;
+        _error = inline
+            ? null
+            : e is String
+                ? e
+                : refundFailureText(e, where: 'Returns');
       });
       // Refused over the amount: the balance moved since it was read.
       if (kRefundAmountHints.contains(refusalCode(e))) _scheduleLimit(now: true);
@@ -607,6 +620,7 @@ class _SalesReturnFormScreenState
             ),
         ],
         cashLine: cashBookLine(paid.amount, method, paid.date),
+        refundId: paid.id,
       ),
     ));
   }
@@ -981,6 +995,7 @@ class _SalesReturnFormScreenState
     void fill() => setState(() {
           _amount.text = amountText(plan.limit);
           _amountTouched = false;
+          _amountRefusal = null;
         });
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -995,8 +1010,10 @@ class _SalesReturnFormScreenState
             color: Bl.white,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
-                color: over ? Bl.redDeep : const Color(0xFFE6E5E2),
-                width: over ? 2 : 1.5),
+                color: over || _amountRefusal != null
+                    ? Bl.redDeep
+                    : const Color(0xFFE6E5E2),
+                width: over || _amountRefusal != null ? 2 : 1.5),
           ),
           child: Row(
             children: [
@@ -1006,7 +1023,10 @@ class _SalesReturnFormScreenState
                 child: TextField(
                   key: const ValueKey('refund-amount'),
                   controller: _amount,
-                  onChanged: (_) => setState(() => _amountTouched = true),
+                  onChanged: (_) => setState(() {
+                    _amountTouched = true;
+                    _amountRefusal = null;
+                  }),
                   keyboardType:
                       const TextInputType.numberWithOptions(decimal: true),
                   inputFormatters: [
@@ -1032,7 +1052,15 @@ class _SalesReturnFormScreenState
             ],
           ),
         ),
-        if (over)
+        if (_amountRefusal != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Semantics(
+              liveRegion: true,
+              child: RefundReasonLine(_amountRefusal!, color: Bl.redDeep),
+            ),
+          )
+        else if (over)
           Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Semantics(
@@ -1491,7 +1519,7 @@ class _SalesReturnFormScreenState
                   BlSlide(
                     _isLoading ? 'Processing' : slideLabel,
                     key: const ValueKey('return-slide'),
-                    enabled: slideOn && !_isLoading && !_checking,
+                    enabled: slideOn && !_isLoading && !_checking && !_unclear,
                     onConfirmed: _submit,
                   ),
                 ],

@@ -14,7 +14,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
-import 'package:mobile_app/core/sync/money_actions.dart' show refusalCode;
+import 'package:mobile_app/core/sync/money_actions.dart' show refusalCode, serverReason;
 import 'package:mobile_app/core/sync/money_refresh.dart';
 import 'package:mobile_app/core/utils/ids.dart' show newId;
 import 'package:mobile_app/features/clients_suppliers/data/models/client.dart';
@@ -37,6 +37,7 @@ Future<bool> showPayBackSheet(BuildContext context, Client client) async {
             subtitle: done.subtitle,
             rows: done.rows,
             cashLine: done.cashLine,
+            refundId: done.refundId,
           )));
   return true;
 }
@@ -46,6 +47,7 @@ typedef DoneArgs = ({
   String subtitle,
   List<DoneRow> rows,
   String? cashLine,
+  String? refundId,
 });
 
 class PayBackSheet extends ConsumerStatefulWidget {
@@ -69,8 +71,11 @@ class _PayBackSheetState extends ConsumerState<PayBackSheet> {
   bool _loading = true;
   bool _busy = false;
   bool _sent = false;
+  // An unclear answer keeps the slide off until "Check again" has read the
+  // refund by its id (see the return form for why).
   bool _unclear = false;
   String? _error;
+  String? _amountRefusal;
 
   String get _name => widget.client.name ?? 'This client';
 
@@ -194,10 +199,16 @@ class _PayBackSheetState extends ConsumerState<PayBackSheet> {
       debugPrint('[pay-back] $_refundId failed: $e');
       if (!mounted) return;
       final kind = refundFailureKind(e);
+      final inline = kRefundInlineHints.contains(refusalCode(e));
       setState(() {
         _busy = false;
         _unclear = kind == RefundFailure.unclear;
-        _error = e is String ? e : refundFailureText(e, where: 'the statement');
+        _amountRefusal = inline ? serverReason(e) : null;
+        _error = inline
+            ? null
+            : e is String
+                ? e
+                : refundFailureText(e, where: 'the statement');
       });
       // A refusal about the amount: the balance moved since the sheet
       // opened. Read the most again so the screen shows today's figure.
@@ -233,6 +244,7 @@ class _PayBackSheetState extends ConsumerState<PayBackSheet> {
           (label: 'Left on their account', small: null, value: leftOnAccountText(-left), out: false),
       ],
       cashLine: cashBookLine(amount, method, date),
+      refundId: _refundId,
     ));
   }
 
@@ -340,7 +352,7 @@ class _PayBackSheetState extends ConsumerState<PayBackSheet> {
                     decoration: BoxDecoration(
                       color: Bl.wellSoft,
                       borderRadius: BorderRadius.circular(16),
-                      border: over
+                      border: over || _amountRefusal != null
                           ? Border.all(color: Bl.redDeep, width: 2)
                           : null,
                     ),
@@ -354,7 +366,8 @@ class _PayBackSheetState extends ConsumerState<PayBackSheet> {
                           child: TextField(
                             key: const ValueKey('pay-back-amount'),
                             controller: _amount,
-                            onChanged: (_) => setState(() {}),
+                            onChanged: (_) =>
+                                setState(() => _amountRefusal = null),
                             keyboardType: const TextInputType.numberWithOptions(
                                 decimal: true),
                             inputFormatters: [
@@ -374,7 +387,9 @@ class _PayBackSheetState extends ConsumerState<PayBackSheet> {
                       ],
                     ),
                   ),
-                  if (over)
+                  if (_amountRefusal != null)
+                    RefundReasonLine(_amountRefusal!, color: Bl.redDeep)
+                  else if (over)
                     RefundReasonLine(overLimitText(limit, held: true),
                         color: Bl.redDeep),
                   Padding(
@@ -429,7 +444,7 @@ class _PayBackSheetState extends ConsumerState<PayBackSheet> {
           const SizedBox(height: 14),
           BlSlide(slideLabel,
               key: const ValueKey('pay-back-slide'),
-              enabled: ready && check == AmountCheck.ok && !_busy,
+              enabled: ready && check == AmountCheck.ok && !_busy && !_unclear,
               onConfirmed: _pay),
         ],
       ),

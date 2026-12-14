@@ -48,13 +48,13 @@ RefundMethod refundMethodFromWire(String? s) => switch ((s ?? '').toUpperCase())
       _ => RefundMethod.cash,
     };
 
-/// Phone 7: a walk-in's "Paid with" starts on how the bill was paid. A card
-/// or bank transfer goes back by bank; anything unknown starts on Cash.
+/// Phone 7: a walk-in's "Paid with" starts on how the bill was paid, the
+/// same rule as the web form: UPI by UPI, a bank transfer by bank, anything
+/// else (card and cheque included) on Cash.
 RefundMethod walkInStartMethod(String? billMethod) =>
     switch ((billMethod ?? '').toUpperCase()) {
       'UPI' => RefundMethod.upi,
-      'BANK' || 'CARD' || 'CHEQUE' || 'TRANSFER' || 'NEFT' || 'RTGS' =>
-        RefundMethod.bank,
+      'BANK' || 'TRANSFER' || 'NEFT' || 'RTGS' => RefundMethod.bank,
       _ => RefundMethod.cash,
     };
 
@@ -267,6 +267,10 @@ const kRefundHints = {
   'RETURN_HAS_REFUND',
   'REFUND_NO_ID',
 };
+
+/// Refusals shown as the red line under the amount, in the server's words
+/// (the web does the same).
+const kRefundInlineHints = {'REFUND_OVER_CREDIT', 'REFUND_OVER_RETURN'};
 
 /// Refusals the person fixes by changing the amount (the screen re-reads the
 /// limit, because the balance moved since it was read).

@@ -5,15 +5,18 @@
 // Colours: amber for the action, slate for money going out, green only for
 // money coming in, red only for a wrong amount and for Delete refund.
 //
-// Print slip / Share slip are NOT here: the phone prints through the web
-// app's embed pages (/embed/receipt, /embed/invoice) and there is no refund
-// slip page there yet. Adding the buttons with nothing behind them would be
-// worse than leaving them out.
+// Print slip / Share slip go through the web app's /embed/refund/:refundId
+// page (web PR 356), the same way receipts use /embed/receipt. There is no
+// phone-made fallback slip: if the page is missing or unreachable the phone
+// says so plainly, and the refund itself is unaffected.
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_app/core/print/web_print_service.dart';
+import 'package:printing/printing.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/sync/money_refresh.dart';
@@ -32,6 +35,89 @@ const kInfoIcon = '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.6v.4"/>
 const kRefundTrashIcon =
     '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>';
 const _tickIcon = '<path d="M5 12.5l4.5 4.5L19 7.5"/>';
+const kPrintIcon =
+    '<path d="M7 9V4h10v5"/><rect x="4" y="9" width="16" height="8" rx="2"/><path d="M7 14h10v6H7z"/>';
+const kShareIcon = '<path d="M12 15V4M8 8l4-4 4 4M5 13v6h14v-6"/>';
+
+/// The slip as PDF bytes, from the web app's refund slip page.
+typedef RefundSlipRenderer = Future<Uint8List?> Function(String refundId);
+
+/// Hands the PDF to the printer ([share] false) or the share sheet.
+typedef RefundSlipOutput = Future<void> Function(
+    Uint8List bytes, String refundId, bool share);
+
+final refundSlipRendererProvider =
+    Provider<RefundSlipRenderer>((ref) => WebPrintService.renderRefundPdf);
+
+final refundSlipOutputProvider = Provider<RefundSlipOutput>((ref) =>
+    (bytes, id, share) => share
+        ? Printing.sharePdf(bytes: bytes, filename: 'refund-$id.pdf')
+        // Like the receipt: no fixed page format, the PDF is sized to the slip.
+        : Printing.layoutPdf(onLayout: (_) async => bytes));
+
+/// Said when the slip cannot be made. The refund is saved either way.
+const kSlipFailed =
+    'Could not make the slip. The refund is saved. Check your internet, or the '
+    'web app may not have the refund slip yet.';
+
+/// Print or share one refund's slip. Never fails silently: a missing page,
+/// no session or no internet ends in [kSlipFailed].
+Future<void> printRefundSlip(BuildContext context, WidgetRef ref,
+    String refundId, {required bool share}) async {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  try {
+    final bytes = await ref.read(refundSlipRendererProvider)(refundId);
+    if (bytes == null || bytes.isEmpty) throw Exception('empty slip');
+    await ref.read(refundSlipOutputProvider)(bytes, refundId, share);
+  } catch (e) {
+    debugPrint('[refund-slip] $refundId failed: $e');
+    messenger?.showSnackBar(const SnackBar(
+        key: ValueKey('refund-slip-failed'),
+        content: Text(kSlipFailed),
+        behavior: SnackBarBehavior.floating,
+        duration: Duration(seconds: 6)));
+  }
+}
+
+/// The Print slip / Share pair under the done screen.
+class RefundSlipButtons extends ConsumerStatefulWidget {
+  final String refundId;
+  const RefundSlipButtons({super.key, required this.refundId});
+
+  @override
+  ConsumerState<RefundSlipButtons> createState() => _RefundSlipButtonsState();
+}
+
+class _RefundSlipButtonsState extends ConsumerState<RefundSlipButtons> {
+  bool _busy = false;
+
+  Future<void> _go(bool share) async {
+    setState(() => _busy = true);
+    await printRefundSlip(context, ref, widget.refundId, share: share);
+    if (mounted) setState(() => _busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) => Row(
+        children: [
+          Expanded(
+            child: BlButton('Print slip',
+                key: const ValueKey('refund-print-slip'),
+                kind: BlButtonKind.soft,
+                leading: const BlIcon(kPrintIcon, size: 17),
+                onTap: _busy ? null : () => _go(false)),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: BlButton('Share',
+                key: const ValueKey('refund-share-slip'),
+                kind: BlButtonKind.soft,
+                leading: const BlIcon(kShareIcon, size: 17),
+                onTap: _busy ? null : () => _go(true)),
+          ),
+        ],
+      );
+}
 
 const _mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -226,12 +312,16 @@ class RefundDoneScreen extends StatelessWidget {
   final String subtitle;
   final List<DoneRow> rows;
   final String? cashLine;
+
+  /// The refund this screen is about, for Print slip / Share.
+  final String? refundId;
   const RefundDoneScreen({
     super.key,
     required this.title,
     required this.subtitle,
     required this.rows,
     this.cashLine,
+    this.refundId,
   });
 
   @override
@@ -327,6 +417,10 @@ class RefundDoneScreen extends StatelessWidget {
                     ),
                   ),
                 const Spacer(),
+                if (refundId != null) ...[
+                  RefundSlipButtons(refundId: refundId!),
+                  const SizedBox(height: 10),
+                ],
                 BlButton('Done',
                     key: const ValueKey('refund-done'),
                     onTap: () => Navigator.of(context).pop()),
@@ -371,6 +465,29 @@ Future<bool> showRefundSheet(
 String refundTitle(ClientRefund r) =>
     'Refund paid ${rupees(r.amount)} · ${refundMethodFromWire(r.method).label}';
 
+Widget _actionRow(Key key, String icon, String label, VoidCallback onTap) =>
+    Semantics(
+      button: true,
+      label: label,
+      excludeSemantics: true,
+      child: BlTap(
+        key: key,
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 14),
+          decoration: const BoxDecoration(
+              border: Border(bottom: BorderSide(color: Bl.sep))),
+          child: Row(
+            children: [
+              BlIcon(icon, size: 18, color: Bl.ink),
+              const SizedBox(width: 12),
+              Text(label, style: Bl.tight(15, w: FontWeight.w600)),
+            ],
+          ),
+        ),
+      ),
+    );
+
 class _RefundSheet extends ConsumerWidget {
   final ClientRefund refund;
   final String clientName;
@@ -398,6 +515,12 @@ class _RefundSheet extends ConsumerWidget {
         Text('$clientName · ${dayAndTime(refund.date, refund.createdAt)}',
             style: Bl.inter(13.5, c: Bl.body, h: 1.45)),
         const SizedBox(height: 8),
+        _actionRow(const ValueKey('refund-print-action'), kPrintIcon,
+            'Print slip',
+            () => printRefundSlip(context, ref, refund.id, share: false)),
+        _actionRow(const ValueKey('refund-share-action'), kShareIcon,
+            'Share slip',
+            () => printRefundSlip(context, ref, refund.id, share: true)),
         if (owner)
           Semantics(
             button: true,

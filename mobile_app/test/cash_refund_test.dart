@@ -10,6 +10,7 @@
 // Every figure here is made up.
 
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -31,6 +32,7 @@ import 'package:mobile_app/features/refunds/data/client_refund.dart';
 import 'package:mobile_app/features/refunds/data/refund_rules.dart';
 import 'package:mobile_app/features/refunds/data/refunds_api.dart';
 import 'package:mobile_app/features/refunds/presentation/pay_back_sheet.dart';
+import 'package:mobile_app/features/refunds/presentation/refund_widgets.dart';
 import 'package:mobile_app/features/returns/data/models/sales_return.dart';
 import 'package:mobile_app/features/returns/presentation/sales_return_form_screen.dart';
 import 'package:mobile_app/features/returns/presentation/sales_returns_tab.dart';
@@ -296,7 +298,8 @@ void main() {
       expect(accountAfterText(200), 'Owes ₹200');
       expect(leftOnAccountText(-160), '₹160 in advance');
       expect(walkInStartMethod('UPI'), RefundMethod.upi);
-      expect(walkInStartMethod('CARD'), RefundMethod.bank);
+      expect(walkInStartMethod('CARD'), RefundMethod.cash);
+      expect(walkInStartMethod('NEFT'), RefundMethod.bank);
       expect(walkInStartMethod(null), RefundMethod.cash);
     });
 
@@ -439,6 +442,8 @@ void main() {
       expect(find.text('Paid back in cash'), findsOneWidget);
       expect(find.text('Settled · ₹0'), findsOneWidget);
       expect(find.text('₹860 goes out of the cash book today.'), findsOneWidget);
+      expect(find.byKey(const ValueKey('refund-print-slip')), findsOneWidget);
+      expect(find.byKey(const ValueKey('refund-share-slip')), findsOneWidget);
     });
 
     testWidgets('Phone 8: over the most is red, and the slide stays off',
@@ -542,6 +547,19 @@ void main() {
       expect(api.limitReads, greaterThan(before));
     });
 
+    testWidgets('other refusals: the server words in the box', (t) async {
+      api.limit = (v) => v ?? 0;
+      api.returnOutcomes.add(_refused(
+          'This login cannot pay money back.', 'REFUND_NOT_ALLOWED'));
+      await pump(t);
+      await pickTwo(t);
+      await t.tap(find.byKey(const ValueKey('settle-back')));
+      await t.pumpAndSettle();
+      await _slide(t, slide);
+      expect(find.byKey(const ValueKey('refund-error')), findsOneWidget);
+      expect(find.text('This login cannot pay money back.'), findsOneWidget);
+    });
+
     testWidgets('unclear: "may have gone through", re-read finds it, done',
         (t) async {
       api.limit = (v) => v ?? 0;
@@ -569,9 +587,11 @@ void main() {
       await pump(t);
       await pickTwo(t);
       await _slide(t, slide);
+      expect(_slideOn(t, slide), isFalse);
       await t.tap(find.byKey(const ValueKey('refund-check-again')));
       await t.pumpAndSettle();
       expect(find.textContaining('Not recorded yet'), findsOneWidget);
+      expect(_slideOn(t, slide), isTrue);
       await _slide(t, slide);
       expect(api.returns, hasLength(2));
       expect(api.returns[0]['id'], api.returns[1]['id']);
@@ -691,7 +711,8 @@ void main() {
       expect(_slideOn(t, slide), isFalse);
     });
 
-    testWidgets('refused: the server sentence', (t) async {
+    testWidgets('refused over credit: the server sentence as the red line',
+        (t) async {
       api.creditOutcomes.add(_refused(
           'Test Client holds only ₹300 now. Pay back at most that.',
           'REFUND_OVER_CREDIT'));
@@ -712,6 +733,11 @@ void main() {
       await pump(t);
       await _slide(t, slide);
       expect(find.textContaining('May have gone through'), findsOneWidget);
+      // Off until the refund has been read by its id.
+      expect(_slideOn(t, slide), isFalse);
+      await t.tap(find.byKey(const ValueKey('refund-check-again')));
+      await t.pumpAndSettle();
+      expect(find.textContaining('Not paid back yet'), findsOneWidget);
       await _slide(t, slide);
       expect(api.credits, hasLength(2));
       expect(api.credits[0]['id'], api.credits[1]['id']);
@@ -773,7 +799,8 @@ void main() {
         ];
     });
 
-    Future<void> pump(WidgetTester t, List<String> roles) async {
+    Future<void> pump(WidgetTester t, List<String> roles,
+        {List<Override> slip = const []}) async {
       t.view.physicalSize = const Size(400, 2000);
       t.view.devicePixelRatio = 1.0;
       addTearDown(t.view.reset);
@@ -798,6 +825,7 @@ void main() {
           saleReceiptsForClientProvider.overrideWith((ref, id) async => []),
           productsProvider.overrideWith((ref) async => []),
           businessProfileProvider.overrideWith((ref) async => null),
+          ...slip,
         ],
         child: MaterialApp(home: ClientStatementSheet(client: client)),
       ));
@@ -811,6 +839,43 @@ void main() {
       expect(find.textContaining('for #S1 return'), findsOneWidget);
       expect(find.text('Returned · 1 return'), findsOneWidget);
       expect(find.text('Paid back · 1 refund'), findsOneWidget);
+    });
+
+    testWidgets('a refund sorts after its return on the same day', (t) async {
+      await pump(t, ['OWNER']);
+      // Newest first on screen: the refund sits above the return.
+      final refundY = t.getTopLeft(find.text('Refund paid ₹860 · Cash')).dy;
+      final returnY = t.getTopLeft(find.text('Sales return · #S1')).dy;
+      expect(refundY, lessThan(returnY));
+    });
+
+    testWidgets('the sheet prints and shares the slip by refund id', (t) async {
+      final out = <(String, bool)>[];
+      await pump(t, ['STAFF'], slip: [
+        refundSlipRendererProvider
+            .overrideWithValue((id) async => Uint8List.fromList([1, 2, 3])),
+        refundSlipOutputProvider
+            .overrideWithValue((bytes, id, share) async => out.add((id, share))),
+      ]);
+      await t.tap(find.byKey(const ValueKey('refund-row-RFD-CRN-1')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('refund-print-action')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('refund-share-action')));
+      await t.pumpAndSettle();
+      expect(out, [('RFD-CRN-1', false), ('RFD-CRN-1', true)]);
+    });
+
+    testWidgets('no slip page on the web yet: says so plainly', (t) async {
+      await pump(t, ['OWNER'], slip: [
+        refundSlipRendererProvider.overrideWithValue(
+            (id) async => throw Exception('Embed page never signalled readiness')),
+      ]);
+      await t.tap(find.byKey(const ValueKey('refund-row-RFD-CRN-1')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('refund-print-action')));
+      await t.pumpAndSettle();
+      expect(find.text(kSlipFailed), findsOneWidget);
     });
 
     testWidgets('owner: the sheet has Delete refund; delete slides', (t) async {

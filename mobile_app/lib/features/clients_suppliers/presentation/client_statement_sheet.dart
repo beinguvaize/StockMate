@@ -972,7 +972,13 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
       }
 
       // Sort ascending by date string (ISO YYYY-MM-DD sorts lexicographically).
-      rows.sort((a, b) => a.date.compareTo(b.date));
+      // Stable on the order added, so on the same day a refund (added after
+      // the returns) sorts after the return it settles, as on the web.
+      final order = {for (var i = 0; i < rows.length; i++) rows[i]: i};
+      rows.sort((a, b) {
+        final c = a.date.compareTo(b.date);
+        return c != 0 ? c : order[a]!.compareTo(order[b]!);
+      });
 
       // Running balance. Bills older than this phone holds are carried in
       // front, so the last balance is what the client owes today.
