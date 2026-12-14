@@ -30,6 +30,7 @@ const CreateDocument   = lazy(() => import('./pages/documents/CreateDocument.jsx
 const Accounts         = lazy(() => import('./pages/Accounts.jsx'));
 const Inventory        = lazy(() => import('./pages/inventory/index.jsx'));
 const Sales            = lazy(() => import('./pages/sales/index.jsx'));
+const TillBills        = lazy(() => import('./pages/sales/TillBills.jsx'));
 const Expenses         = lazy(() => import('./pages/Expenses'));
 const SettingsHub      = lazy(() => import('./pages/settings/SettingsHub'));
 const SyncDiagnostics  = lazy(() => import('./pages/SyncDiagnostics'));
@@ -261,6 +262,7 @@ function AppRoutes() {
         <Route path="kds" element={<ProtectedRoute><KDS /></ProtectedRoute>} />
         <Route path="appointments" element={<ProtectedRoute><Appointments /></ProtectedRoute>} />
         <Route path="sales" element={<ProtectedRoute><Sales /></ProtectedRoute>} />
+        <Route path="sales/till-bills" element={<ProtectedRoute><TillBills /></ProtectedRoute>} />
         <Route path="expenses" element={<ProtectedRoute><Expenses /></ProtectedRoute>} />
         <Route path="settings" element={<ProtectedRoute><SettingsHub /></ProtectedRoute>} />
         <Route path="settings/invoice" element={<ProtectedRoute><CustomiseInvoice /></ProtectedRoute>} />
