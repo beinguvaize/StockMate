@@ -303,6 +303,11 @@ const SalesReturnForm = ({
         <p className="mt-2 text-[12.5px] text-body" data-testid="amount-hint">{amountProblem}</p>
       )}
 
+      {failure && sorted?.kind === 'billWaiting' && (
+        <p role="alert" data-testid="bill-waiting" className="mt-3 rounded-[10px] bg-amber-soft px-3 py-2.5 text-[12.5px] text-amber-text">
+          {sorted.message}
+        </p>
+      )}
       {failure && (sorted?.kind === 'unconfirmed' || sorted?.kind === 'refused' || sorted?.kind === 'hasRefund') && (
         <WriteFailure error={failure} noun="return" className="mt-3" onReread={onReread || undefined} />
       )}
