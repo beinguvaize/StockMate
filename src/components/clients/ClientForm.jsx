@@ -10,6 +10,8 @@ import { cn } from '../../lib/utils';
 import { money } from '../../lib/clientView';
 import { Pill } from '../payroll/parts';
 import { ClientAvatar } from './parts';
+import DuplicateClientDialog from './DuplicateClientDialog';
+import { safeFindDuplicateClients } from '../../lib/duplicateClient';
 
 /**
  * Add Client / Edit Client (approved mockup clients-14), the page today's
@@ -57,12 +59,14 @@ const Section = ({ no, title, sub, children }) => (
   </div>
 );
 
-export default function ClientForm({ client = null, addClient, updateClient, onCancel, onSaved, onReread }) {
+export default function ClientForm({ client = null, addClient, updateClient, onCancel, onSaved, onReread, clients = [], tenantId, onOpenClient, cur }) {
   const editing = !!client;
   const [f, setF] = useState(() => (client ? formFromClient(client) : EMPTY_CLIENT));
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState('');
   const [failure, setFailure] = useState(null);
+  // The duplicate client warning: matches found on Add client, or null.
+  const [dupes, setDupes] = useState(null);
   useEffect(() => { setF(client ? formFromClient(client) : EMPTY_CLIENT); setProblem(''); setFailure(null); }, [client]);
   useDialogClose(() => { if (!saving) onCancel(); }, { lockScroll: false });
 
@@ -74,6 +78,18 @@ export default function ClientForm({ client = null, addClient, updateClient, onC
     if (saving) return;
     setProblem(''); setFailure(null);
     if (!f.name.trim() || f.name.trim().length < 2) { setProblem('Business name must be at least 2 characters.'); return; }
+    // Only when ADDING: a live client of this shop that looks like the same
+    // person shows the warning first. A failed check never blocks the add.
+    if (!editing) {
+      const found = safeFindDuplicateClients(f, clients, { tenantId });
+      if (found.length) { setDupes(found); return; }
+    }
+    await save();
+  };
+
+  const addAnyway = () => { setDupes(null); save(); };
+
+  const save = async () => {
     setSaving(true);
     try {
       const data = { ...f };
@@ -190,6 +206,10 @@ export default function ClientForm({ client = null, addClient, updateClient, onC
           <Button variant="secondary" onClick={onCancel} disabled={saving} className="w-full">Cancel</Button>
         </div>
       </div>
+      <DuplicateClientDialog matches={dupes} cur={cur}
+        onClose={() => setDupes(null)}
+        onAddAnyway={addAnyway}
+        onPick={(c) => { setDupes(null); onOpenClient?.(c); }} />
     </form>
   );
 }

@@ -8,6 +8,8 @@ import { formatCurrency, generateRef, cn } from '../../../../lib/utils';
 import { nameBlur } from '../../../../lib/shopTextStyle';
 import { useNotifications } from '../../../../context/NotificationContext';
 import Kbd from './Kbd';
+import DuplicateClientDialog from '../../../../components/clients/DuplicateClientDialog';
+import { safeFindDuplicateClients } from '../../../../lib/duplicateClient';
 
 const initialsOf = (name) => String(name || '?').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase() || '?';
 
@@ -40,6 +42,10 @@ export default function ClientPicker({
   const [newCust, setNewCust] = useState({ type: 'B2C', name: '', phone: '', aadhaar: '', gstin: '' });
   const [err, setErr] = useState('');
   const shake = useShake(err);
+  // The duplicate client warning: matches found on Save and select, or null.
+  const [dupes, setDupes] = useState(null);
+  const dupesOpen = useRef(false);
+  useEffect(() => { dupesOpen.current = !!dupes; }, [dupes]);
   useEffect(() => { setErr(''); }, [newCust]);
 
   const selected = selectedId !== 'WALKIN' ? clients.find((c) => c.id === selectedId) : null;
@@ -51,7 +57,7 @@ export default function ClientPicker({
   // A click outside closes the list (as before).
   useEffect(() => {
     if (!open) return undefined;
-    const h = (e) => { if (wrapRef.current && !wrapRef.current.contains(e.target)) { onOpenChange(false); setQ(''); setShowAdd(false); } };
+    const h = (e) => { if (dupesOpen.current) return; if (wrapRef.current && !wrapRef.current.contains(e.target)) { onOpenChange(false); setQ(''); setShowAdd(false); } };
     document.addEventListener('mousedown', h);
     return () => document.removeEventListener('mousedown', h);
   }, [open, onOpenChange]);
@@ -67,6 +73,22 @@ export default function ClientPicker({
     if (newCust.type === 'B2C' && newCust.aadhaar.trim() && newCust.aadhaar.replace(/\s/g, '').length !== 12) {
       setErr('Aadhaar must be 12 digits.'); return;
     }
+    // A live client of this shop that looks like the same person shows the
+    // warning first; the main action puts them on this bill. A failed check
+    // never blocks the add.
+    const found = safeFindDuplicateClients({ name, phone }, clients, { tenantId: currentTenantId });
+    if (found.length) { setDupes(found); return; }
+    await insert(name, phone);
+  };
+
+  const addAnyway = () => { setDupes(null); insert(newCust.name.trim(), newCust.phone.trim()); };
+  const useExisting = (c) => {
+    setDupes(null);
+    setNewCust({ type: 'B2C', name: '', phone: '', aadhaar: '', gstin: '' });
+    pick(c.id);
+  };
+
+  const insert = async (name, phone) => {
     setSaving(true);
     const id = generateRef('CLI');
     const row = {
@@ -205,6 +227,10 @@ export default function ClientPicker({
           )}
         </div>
       )}
+      <DuplicateClientDialog matches={dupes} action="use"
+        onClose={() => setDupes(null)}
+        onAddAnyway={addAnyway}
+        onPick={useExisting} />
     </div>
   );
 }
