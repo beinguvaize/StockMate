@@ -72,3 +72,6 @@ fn:reverse_sales_return(*                   PR-353  20270189_return_with_refund.
 fn:void_sale(*                              PR-353  20270189_return_with_refund.sql
 fn:_trg_sales_refund_guard(*                PR-353  20270190_sales_refund_guard.sql
 trg:sales.trg_sales_refund_guard            PR-353  20270190_sales_refund_guard.sql
+
+# PR 360 -- a bill line can be returned only as many times as it was sold (20270191); on dev, not yet on prod
+fn:process_sales_return(*                   PR-360  20270191_return_qty_limit.sql
