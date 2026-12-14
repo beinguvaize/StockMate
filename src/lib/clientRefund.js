@@ -13,6 +13,7 @@
  */
 import { money } from './clientView';
 import { isTransportFailure } from './writeOutcome';
+import { isBillWaitingError } from './returnWaitsForBill';
 
 /** Cash, UPI or Bank only (no cheque, no card), in the boards' order. */
 export const REFUND_METHODS = Object.freeze([['CASH', 'Cash'], ['BANK', 'Bank'], ['UPI', 'UPI']]);
@@ -206,12 +207,20 @@ export const hintOf = (err) => {
  *   kind 'hasRefund'    RETURN_HAS_REFUND: the Web 5 dialog
  *   kind 'overLimit'    REFUND_OVER_CREDIT / REFUND_OVER_RETURN: the inline
  *                       over-limit line, in the server's words
+ *   kind 'billWaiting'  the return's bill is still in this device's outbox
+ *                       (not sent), or the server refused it for a bill it
+ *                       does not have yet: plain words, nothing was written
+ *                       (lib/returnWaitsForBill)
  *   kind 'refused'      anything else the server refused: its own message
- * `message` is always the server's (or the browser's) own words.
+ * `message` is always the server's (or the browser's) own words, except for
+ * 'billWaiting', whose raw database text is kept on err.cause and logged.
  */
 export function refundFailure(err) {
   const raw = err && typeof err === 'object' ? err.message : err;
   const message = String(raw || '').trim() || 'The server refused it and gave no reason.';
+  // Before the transport check: offline, every error reads as "may have gone
+  // through", and this one provably did not.
+  if (isBillWaitingError(err)) return { kind: 'billWaiting', hint: null, message };
   if (isTransportFailure(err)) return { kind: 'unconfirmed', hint: null, message };
   const hint = hintOf(err);
   if (hint === 'RETURN_HAS_REFUND') return { kind: 'hasRefund', hint, message };

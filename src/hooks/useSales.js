@@ -3,6 +3,8 @@ import { supabase, restRpc, restUpdate, restInsert } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { readCacheThenRevalidate, queueFirst, queueAfterTransportFailure, isOfflineError, decrementCachedStock, isElectron, upsertCachedRow, upsertCachedRows, removeCachedRows } from '../lib/offline/hookAdapter';
 import { localFirstEnabled } from '../lib/offline/mode';
+import { allOps } from '../lib/offline/outbox';
+import { sendReturnAfterBill, isBillWaitingError } from '../lib/returnWaitsForBill';
 import { generateRef, todayISOInAppTZ } from '../lib/utils';
 import { sendSale } from '../lib/saleWrite';
 import useRefetchOnFocus from './useRefetchOnFocus';
@@ -637,7 +639,15 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
     },
     processSalesReturn: async (ret) => {
       if (!tenantId) return { error: new Error('processSalesReturn: no tenant') };
-      const { error: rpcErr } = await restRpc('process_sales_return', {
+      // A bill still in this device's outbox is sent first (the existing
+      // sync), else the server refuses the return for a missing sale
+      // (lib/returnWaitsForBill).
+      const { error: rpcErr } = await sendReturnAfterBill({
+        localCopy: isElectron() || localFirstEnabled(),
+        readOps: allOps,
+        flush: async () => (await import('../lib/offline/syncEngine.js')).syncNow(),
+        online: () => !(typeof navigator !== 'undefined' && navigator.onLine === false),
+      }, ret.sale_id || null, () => restRpc('process_sales_return', {
         p_id:           ret.id,
         p_tenant_id:    tenantId,
         p_sale_id:      ret.sale_id || null,
@@ -653,9 +663,13 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
         // a walk-in's is refunded in full by the server (method as chosen).
         ...(ret.refund_amount > 0 ? { p_refund_amount: ret.refund_amount } : {}),
         ...(ret.refund_method ? { p_refund_method: ret.refund_method } : {}),
-      });
+      }));
       if (rpcErr) {
         console.error('[sales] process_sales_return failed:', rpcErr);
+        // Not sent, or refused for a bill not on the server yet: nothing was
+        // written. Checked before isOfflineError, which reads ANY error as
+        // "may have gone through" while the browser is offline.
+        if (isBillWaitingError(rpcErr)) return { error: rpcErr };
         // No answer: it may have committed. Read the return back (the id is
         // the form's own, so a resend cannot make a second one).
         if (isOfflineError(rpcErr)) {
