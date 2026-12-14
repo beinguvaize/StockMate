@@ -25,6 +25,7 @@ import { reorderLevel } from '../../../lib/stockLevels';
 import { markUnsaved } from '../../../lib/unsavedWork';
 import { useFillHeight } from '../../../hooks/useFillHeight';
 import { computePosTotals, totalsRows, totalsNote } from '../lib/posTotals';
+import { shadowBillTotals } from '../../../lib/rustcore/shadow';
 import { resolvePaid, owedAfterBill, toAccount, amountChips } from '../lib/posPayment';
 import { posKeyAction, isPrintableKey } from '../lib/posKeys';
 import { posSaveFailure } from '../lib/posSaveFailure';
@@ -641,6 +642,19 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
   // (lib/gstEngine isInterstateSupply, the rule the GST invoice already uses).
   const interstate = !noGst && isInterstateSupply(businessProfile?.state, selectedClient?.state);
   const rows = totalsRows(totals, { taxMode, interstate });
+  // Rust core second opinion (lib/rustcore/shadow): after the figures above are
+  // worked out, fire and forget. Off unless the demo shop AND the browser flag;
+  // reads a copy of the figures, never changes them, shows nothing.
+  useEffect(() => {
+    try {
+      shadowBillTotals(currentTenantId, cart, {
+        taxMode,
+        deliveryFee: fulfillmentType === 'DELIVERY' ? deliveryDetails.fee : 0,
+        serviceChargePct: isRestoPOS ? serviceChargePct : 0,
+        discount,
+      }, totals);
+    } catch { /* the shadow must never reach the till */ }
+  });
 
   // The one figure the cashier acts on, and what it is called right now.
   // Logic and its tests live in ../lib/checkoutMoney.

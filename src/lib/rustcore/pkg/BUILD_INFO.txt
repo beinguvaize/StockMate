@@ -1,0 +1,6 @@
+source_branch=feat/rust-core-split
+source_commit=7f85c5558c723a93e059d8230bf0ad058ecf2730
+workflow_run=https://github.com/beinguvaize/StockMate/actions/runs/49198174398
+build_command=cd desktop-rs && wasm-pack build core-wasm --target web --release
+wasm_pack=wasm-pack 0.15.1
+rustc=rustc 1.100.1 (20ddd0171 2026-11-25)
