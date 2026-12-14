@@ -4,7 +4,7 @@ name: rust-till-windows
 # Only runs for the till branch; nothing is released from here.
 on:
   push:
-    branches: ['feat/rust-till-ui']
+    branches: ['main', 'feat/rust-till-ui']
     paths:
       - 'desktop-rs/**'
       - '.github/workflows/rust-till-windows.yml'
