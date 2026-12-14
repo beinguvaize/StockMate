@@ -305,5 +305,7 @@ export function ledgerWindow(statementRows = [], rangeStart = null) {
     closing: statementRows.length ? statementRows[statementRows.length - 1].balance : 0,
     debit: inRange.reduce((s, r) => s + (r.debit || 0), 0),
     credit: inRange.reduce((s, r) => s + (r.credit || 0), 0),
+    // Money paid back to the client (refunds), its own column.
+    paidBack: inRange.reduce((s, r) => s + (r.paidBack || 0), 0),
   };
 }

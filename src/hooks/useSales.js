@@ -648,8 +648,25 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
         p_total_amount: ret.total_amount,
         p_reason:       ret.reason || null,
         p_date:         ret.date,
+        // Cash return and refund (20270189). Sent only when money goes back:
+        // a named client's return with neither stays all credit, as before;
+        // a walk-in's is refunded in full by the server (method as chosen).
+        ...(ret.refund_amount > 0 ? { p_refund_amount: ret.refund_amount } : {}),
+        ...(ret.refund_method ? { p_refund_method: ret.refund_method } : {}),
       });
-      if (rpcErr) return { error: rpcErr };
+      if (rpcErr) {
+        console.error('[sales] process_sales_return failed:', rpcErr);
+        // No answer: it may have committed. Read the return back (the id is
+        // the form's own, so a resend cannot make a second one).
+        if (isOfflineError(rpcErr)) {
+          refreshRecords({
+            returnIds: [ret.id], saleIds: [ret.sale_id], invoiceIds: [ret.invoice_id],
+            invoiceSaleIds: [ret.sale_id], clientIds: [ret.client_id, clientOfSale(ret.sale_id)],
+          });
+          return { error: rpcErr, unconfirmed: true };
+        }
+        return { error: rpcErr };
+      }
       await refreshRecords({
         returnIds: [ret.id], saleIds: [ret.sale_id], invoiceIds: [ret.invoice_id],
         invoiceSaleIds: [ret.sale_id], clientIds: [ret.client_id, clientOfSale(ret.sale_id)],

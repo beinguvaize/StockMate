@@ -530,6 +530,9 @@ table.report-table tbody td.numeric {
   --color-info: #2563EB;
   --color-info-text: #1D4ED8;
   --color-info-soft: #E8EFFD;
+  /* Money going out (refunds): slate, never green (cash-refund mockup). */
+  --color-out: #3B4552;
+  --color-out-soft: #EDEFF2;
 
   --radius-sm: 4px;
   --radius-md: 6px;
