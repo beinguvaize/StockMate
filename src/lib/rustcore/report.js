@@ -7,6 +7,7 @@
  * text adds none.
  */
 import { CLASSES, WHERE } from './shadow';
+import { FALLBACK_REASONS } from './drive';
 
 const sum = (o) => Object.values(o || {}).reduce((a, n) => a + (Number(n) || 0), 0);
 
@@ -37,10 +38,19 @@ export function summarise(stats, diffs = []) {
       e.where[r.where] = (e.where[r.where] || 0) + n;
     }
   }
+  // Stage 3a: the POS screen driven by the core (stats.drive).
+  const dv = stats?.drive || {};
+  const drive = {
+    driven: dv.driven || 0,
+    fellBack: dv.fellBack || 0,
+    reasons: Object.entries(dv.reasons || {}).sort((a, b) => b[1] - a[1])
+      .map(([k, n]) => ({ reason: k, n, label: FALLBACK_REASONS[k] || k })),
+  };
   const classes = Object.values(byClass).sort((a, b) => (a.known === b.known ? b.n - a.n : a.known ? -1 : 1));
   return {
     since: stats?.since || null,
     rows,
+    drive,
     classes,
     unknownDifferences: classes.filter((c) => !c.known).reduce((a, c) => a + c.n, 0),
     recent: (Array.isArray(diffs) ? diffs : []).slice().reverse(),
@@ -63,6 +73,9 @@ export function reportText(stats, diffs, { appVersion = 'dev', switchOn = false,
   for (const r of s.rows) {
     out.push(`${pad(r.where, 12)}${padL(r.compared, 9)}${padL(r.same, 7)}${padL(r.different, 10)}${padL(r.skipped, 9)}${padL(r.coreError, 9)}${padL(r.failed, 7)}`);
   }
+  out.push('');
+  out.push(`Drive (stage 3a, POS screen): driven by core ${s.drive.driven}, fell back to web ${s.drive.fellBack}.`);
+  for (const r of s.drive.reasons) out.push(`  fell back: ${r.reason} ${r.n}. ${r.label}`);
   out.push('');
   out.push('Differences by cause:');
   if (!s.classes.length) out.push('  none');
