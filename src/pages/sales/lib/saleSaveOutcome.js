@@ -51,6 +51,8 @@ export function editFailureMessage(result) {
   if (!result?.error) return null;
   const reason = String(result.error?.message || result.error || '').trim();
   if (result.unconfirmed) return reason ? `${EDIT_UNCONFIRMED} (${reason})` : EDIT_UNCONFIRMED;
+  // The bill is still being uploaded (lib/returnWaitsForBill): its words alone.
+  if (result.error?.code === 'BILL_NOT_UPLOADED') return reason;
   return 'Update failed: ' + reason;
 }
 
