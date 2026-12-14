@@ -29,12 +29,13 @@ const amt = (r) => Number(r.amount) || 0;
  *        + money taken at the counter on a CREDIT sale (no ledger row: the
  *          sale trigger posts nothing for CREDIT)
  *  · out = cash expenses + cash purchases + cash supplier payments
+ *        + cash paid back to customers (refunds: CLIENT_REFUND ledger rows)
  *
  * Bank/UPI and credit are reported beside it, never inside it. Pass rows
  * for one day; `storeFilter` narrows the rows that carry a store.
  */
 export function dayCashFlow({
-  sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts,
+  sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds = [],
   storeFilter = ALL_STORES,
 }) {
   const storeMatch = (s) => storeFilter === ALL_STORES || (s.location_id || ALL_STORES) === storeFilter;
@@ -70,8 +71,13 @@ export function dayCashFlow({
   const cashSupPay     = sum(daySupPays.filter(p => isCashM(p.payment_method)), amt);
   const bankSupPay     = sum(daySupPays.filter(p => !isCashM(p.payment_method)), amt);
   const totalPurchPaid = cashPurchPaid + bankPurchPaid + cashSupPay + bankSupPay;
-  const cashOut        = cashExpenses + cashPurchPaid + cashSupPay;
-  const bankOut        = bankPurchPaid + bankSupPay + bankExpenses;
+  // Money paid back (refunds), from the cash book: OUT rows, by mode.
+  const refundRows     = (clientRefunds || []).filter(r => r && String(r.direction || 'OUT').toUpperCase() === 'OUT');
+  const cashRefunds    = sum(refundRows.filter(r => isCashM(r.mode)), amt);
+  const bankRefunds    = sum(refundRows.filter(r => !isCashM(r.mode)), amt);
+  const totalRefunds   = cashRefunds + bankRefunds;
+  const cashOut        = cashExpenses + cashPurchPaid + cashSupPay + cashRefunds;
+  const bankOut        = bankPurchPaid + bankSupPay + bankExpenses + bankRefunds;
   const totalPayments  = cashOut + bankOut;
 
   return {
@@ -80,6 +86,7 @@ export function dayCashFlow({
     cashIn, bankIn, totalReceipts,
     totalExpenses, cashExpenses, bankExpenses,
     cashPurchPaid, bankPurchPaid, cashSupPay, bankSupPay, totalPurchPaid,
+    cashRefunds, bankRefunds, totalRefunds,
     cashOut, bankOut, totalPayments,
     net: cashIn - cashOut,
   };
@@ -94,7 +101,7 @@ export function dayCashFlow({
  */
 export function carriedOpeningFor({
   selectedDate, dayBook, storeFilter = ALL_STORES,
-  sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts,
+  sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds,
 }) {
   const drawer = (dayBook || []).filter(r => (r.location_id || ALL_STORES) === (storeFilter || ALL_STORES));
   const anchor = carryAnchor(selectedDate, drawer);
@@ -105,10 +112,11 @@ export function carriedOpeningFor({
   const groups = {};
   const put = (key, list) => (list || []).filter(inGap).forEach(r => {
     const d = dayOf(r.date);
-    (groups[d] ||= { sales: [], expenses: [], clientPayments: [], purchases: [], supplierPayments: [], saleReceipts: [] })[key].push(r);
+    (groups[d] ||= { sales: [], expenses: [], clientPayments: [], purchases: [], supplierPayments: [], saleReceipts: [], clientRefunds: [] })[key].push(r);
   });
   put('sales', sales); put('expenses', expenses); put('clientPayments', clientPayments);
   put('purchases', purchases); put('supplierPayments', supplierPayments); put('saleReceipts', saleReceipts);
+  put('clientRefunds', clientRefunds);
   const netByDay = {};
   for (const [d, g] of Object.entries(groups)) netByDay[d] = dayCashFlow({ ...g, storeFilter }).net;
   return carriedOpening(selectedDate, [anchor], netByDay);
@@ -121,7 +129,7 @@ export function carriedOpeningFor({
  * carried opening.
  */
 export function buildDayLedger({
-  sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, dayBook,
+  sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds = [], dayBook,
   selectedDate, storeFilter = ALL_STORES, record, prevRecord, gap = {},
 }) {
   const storeMatch = (s) => storeFilter === ALL_STORES || (s.location_id || ALL_STORES) === storeFilter;
@@ -131,17 +139,18 @@ export function buildDayLedger({
   const dayCollect    = (clientPayments || []).filter(onDay);
   const dayPurchases  = (purchases  || []).filter(onDay);
   const daySupPays    = (supplierPayments || []).filter(onDay);
+  const dayRefunds    = (clientRefunds || []).filter(onDay);
   const recv = receivedOnDay;
   const isCash = isCashM;
 
   const flow = dayCashFlow({
     sales: daySales, expenses: dayExpenses, clientPayments: dayCollect, purchases: dayPurchases,
-    supplierPayments: daySupPays, saleReceipts: (saleReceipts || []).filter(onDay), storeFilter,
+    supplierPayments: daySupPays, saleReceipts: (saleReceipts || []).filter(onDay), clientRefunds: dayRefunds, storeFilter,
   });
   const {
     cashSales, bankSales, creditSales, cashCollect, bankCollect, cashIn, bankIn, totalReceipts,
     totalExpenses, cashExpenses, bankExpenses, cashPurchPaid, bankPurchPaid, cashSupPay, bankSupPay,
-    totalPurchPaid, cashOut, bankOut, totalPayments,
+    totalPurchPaid, cashOut, bankOut, totalPayments, cashRefunds, bankRefunds, totalRefunds,
   } = flow;
 
   const carried     = record?.id ? null : carriedOpeningFor({
@@ -198,6 +207,12 @@ export function buildDayLedger({
       method: p.payment_method || 'CASH',
       amount: Number(p.amount) || 0, createdAt: p.created_at || selectedDate,
     })),
+    // Money paid back to a customer: money out, its own kind (slate).
+    ...dayRefunds.filter(r => String(r.direction || 'OUT').toUpperCase() === 'OUT').map(r => ({
+      id: r.id, type: 'REFUND', category: 'Refund', title: r.note || 'Refund',
+      note: 'Paid back', method: r.mode || 'CASH',
+      amount: Number(r.amount) || 0, createdAt: r.created_at || r.date || selectedDate,
+    })),
   ].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
 
   // Running balance: the physical drawer only. `movesCash` says whether this
@@ -206,7 +221,7 @@ export function buildDayLedger({
   const entriesWithBal = entries.map(e => {
     const movesCash = e.type !== 'CREDIT_SALE' && isCash(e.method);
     if (movesCash) {
-      running = e.type === 'INCOME' ? running + e.amount : running - e.amount;
+      running = e.type === 'INCOME' ? running + e.amount : running - e.amount; // REFUND is money out
     }
     return { ...e, runningBalance: running, movesCash };
   });
@@ -218,6 +233,7 @@ export function buildDayLedger({
     cashCollect, bankCollect,
     cashIn, bankIn, cashOut, bankOut, bankPurchPaid,
     cashExpenses, bankExpenses, cashSupPay, bankSupPay,
+    cashRefunds, bankRefunds, totalRefunds,
     totalReceipts, totalExpenses, cashPurchPaid, totalPurchPaid, totalPayments,
     entries: entriesWithBal,
     sales: daySales, expenses: dayExpenses, collect: dayCollect,
@@ -265,6 +281,8 @@ export function methodLabel(method = '') {
 export function entryPill(e) {
   if (e.type === 'CREDIT_SALE') return { tone: 'info', label: 'Credit' };
   if (e.type === 'INCOME') return { tone: 'good', label: e.category };
+  // Money paid back: slate, never green (cash-refund mockup colours).
+  if (e.type === 'REFUND') return { tone: 'out', label: 'Refund' };
   return { tone: 'bad', label: e.category };
 }
 

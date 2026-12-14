@@ -13,6 +13,7 @@ import { Button } from '../../components/ui/button';
 import { Tabs } from '../../components/ui/Tabs';
 import Dialog from '../../components/ui/Dialog';
 import TopBarSlot from '../../components/TopBarSlot';
+import TillRefusedBanner from '../../components/sales/TillRefusedBanner';
 import InvoiceBuilder from './components/InvoiceBuilder';
 import InvoiceList from './components/InvoiceList';
 import SalePrintDispatcher from './components/SalePrintDispatcher';
@@ -39,6 +40,7 @@ import { knownBalance } from '../../components/clients/paymentActions';
 import { isElectron } from '../../lib/offline/hookAdapter';
 import { NO_HOLD } from '../../lib/moneyGate';
 import { editFailureMessage } from './lib/saleSaveOutcome';
+import useReturnRefunds from './lib/useReturnRefunds';
 
 const SalesPage = () => {
   // Maximize window to full-screen in Electron (POS kiosk mode).
@@ -55,7 +57,7 @@ const SalesPage = () => {
   const [convertSale, setConvertSale] = useState(null);
   const [convertSubmitting, setConvertSubmitting] = useState(false);
   const { addNotification } = useNotifications();
-  const { hasPermission } = useAuth();
+  const { hasPermission, currentUser, isOwner } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
   const { currentTenantId, businessProfile, currentTenant, businessType, isModuleOn } = useTenant();
@@ -105,12 +107,6 @@ const SalesPage = () => {
     return true;
   };
   const { sales, clients, invoices, salesReturns, placeSale, editSale, dispatchSale, createInvoice, updateInvoiceDelivery, deleteSale: removeSale, settleSale, processSalesReturn, reverseSalesReturn, convertSaleToInvoice, loading: salesLoading, stale: salesStale, refetch: refetchSales, moneyHold: salesHold = NO_HOLD } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
-
-  const handleReverseReturn = async (returnId) => {
-    const { error } = await reverseSalesReturn(returnId);
-    if (error) { addNotification('Undo failed: ' + error.message, 'error'); return; }
-    addNotification('Return undone. Stock re-deducted, the sale can be edited again.', 'success');
-  };
 
   // Wrap placeSale: auto-create invoice for credit sales (settlement) and
   // delivery sales (van dispatch queue), or both when combined.
@@ -257,8 +253,6 @@ const SalesPage = () => {
   useEffect(() => { markUnsaved('pos-checkout', checkoutOpen); }, [checkoutOpen]);
   useEffect(() => () => markUnsaved('pos-checkout', false), []);
   const [printingSale, setPrintingSale] = useState(null);
-  const [returnSale, setReturnSale] = useState(null);
-  const [returnLoading, setReturnLoading] = useState(false);
 
   // Sale being edited → opens the POS builder prefilled. editCart maps the
   // stored sale.items shape onto InvoiceBuilder cart lines.
@@ -367,14 +361,15 @@ const SalesPage = () => {
     return result;
   };
 
-  const handleSalesReturn = async (payload) => {
-    setReturnLoading(true);
-    const { error } = await processSalesReturn({ ...payload, id: generateRef('CRN') });
-    setReturnLoading(false);
-    if (error) { addNotification('Return failed: ' + error.message, 'error'); return; }
-    setReturnSale(null);
-    addNotification('Return processed, stock restored.', 'success');
-  };
+  // Cash return and refund: the Return items form, Undo return's refusal,
+  // the refund slip (lib/useReturnRefunds). One return id per opened form.
+  const refundFlow = useReturnRefunds({
+    tenantId: currentTenantId, userId: currentUser?.id, isOwner: !!isOwner,
+    sales, clients, invoices, salesReturns, processSalesReturn, reverseSalesReturn,
+    refetchSales, addNotification, navigate, business: businessProfile || {},
+    cur: businessProfile?.currencySymbol || '₹',
+  });
+  const returnSale = refundFlow.returnSale;
 
   // Fast-moving products — rank by total quantity sold over the recent
   // sales window so the POS "Quick add" tiles surface what actually moves.
@@ -453,6 +448,9 @@ const SalesPage = () => {
         value={activeTab}
         onChange={(k) => { if (k === 'tables') setActiveTable(null); setActiveTab(k); }}
       />
+
+      {/* Desktop till bills refused by the server (owner only; none for a shop without a till). */}
+      <TillRefusedBanner />
 
       {/* The save went through; reading it back did not. Say so, and offer
           the full re-read, rather than leaving the list quietly behind. */}
@@ -555,13 +553,13 @@ const SalesPage = () => {
             initialDetailId={openSaleId}
             onSettle={settleSale}
             onPrint={printSale}
-            onReturn={setReturnSale}
+            onReturn={refundFlow.openReturn}
             onEdit={startEdit}
             onDispatch={dispatchSale}
             onConvertToInvoice={(sale) => setConvertSale(sale)}
           />
         ) : (
-          <SalesReturnsList returns={salesReturns} onReverse={handleReverseReturn} />
+          <SalesReturnsList returns={salesReturns} onReverse={refundFlow.undo} paidBack={refundFlow.paidBack} />
         )}
       </div>
 
@@ -649,7 +647,8 @@ const SalesPage = () => {
       {/* Sales Return Modal */}
       <Dialog
         open={!!returnSale}
-        onClose={() => setReturnSale(null)}
+        onClose={refundFlow.closeReturn}
+        width={600}
         title="Return items"
         subtitle="Credit note. Returned items go back into stock."
       >
@@ -658,13 +657,15 @@ const SalesPage = () => {
             sale={returnSale}
             clients={clients}
             products={products}
-            onSave={handleSalesReturn}
-            loading={returnLoading}
+            onSave={refundFlow.submit}
+            loading={refundFlow.loading}
             taxMode={businessProfile?.tax_mode || 'EXCLUSIVE'}
-            onCancel={() => setReturnSale(null)}
+            onCancel={refundFlow.closeReturn}
+            {...refundFlow.formProps}
           />
         )}
       </Dialog>
+      {refundFlow.overlays}
 
       <DeleteBillDialog sale={deletingSale}
         clientName={(clients || []).find(c => c.id === (deletingSale?.shopId ?? deletingSale?.clientId))?.name || ''}

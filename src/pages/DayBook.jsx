@@ -45,7 +45,7 @@ const DayBook = () => {
   const [selectedDate, setSelectedDate] = useState(todayISOInAppTZ());
   const [storeFilter,    setStoreFilter]   = useState(ALL_STORES);
   const {
-    sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, dayBook, gap,
+    sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook, gap,
     loading: dbLoading, updateDayBook, getDayBookForDate, getPrevDayBook, refetch,
   } = useDayBookData(currentTenantId, selectedDate, storeFilter);
   const { addNotification } = useNotifications();
@@ -69,9 +69,9 @@ const DayBook = () => {
   const record = getDayBookForDate(selectedDate, storeFilter);
   const prevRecord = getPrevDayBook(selectedDate, storeFilter);
   const ledger = useMemo(() => buildDayLedger({
-    sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, dayBook,
+    sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook,
     selectedDate, storeFilter, record, prevRecord, gap,
-  }), [sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, dayBook, selectedDate, storeFilter, record, prevRecord, gap]);
+  }), [sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook, selectedDate, storeFilter, record, prevRecord, gap]);
 
   const isDeficit  = ledger.closingBal < 0;
   const variance   = varianceOf(physicalCash, ledger.closingBal);
@@ -393,6 +393,7 @@ const DayBook = () => {
             <Eyebrow className="mt-3.5 mb-1.5 block">Payments</Eyebrow>
             <Line label="Expenses" tone={ledger.totalExpenses > 0 ? 'bad' : 'plain'} value={money(ledger.totalExpenses, cy)} />
             <Line label="Purchase Payments" tone={ledger.totalPurchPaid > 0 ? 'amber' : 'plain'} value={money(ledger.totalPurchPaid, cy)} />
+            {ledger.totalRefunds > 0 && <Line label="Refunds paid back" value={money(ledger.totalRefunds, cy)} />}
             <Line label="Total Cash Out" total tone="bad" value={money(ledger.cashOut, cy)} />
             <Line label="+ Bank / UPI Purchases" value={money(ledger.bankPurchPaid, cy)} />
           </Box>

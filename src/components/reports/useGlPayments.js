@@ -12,6 +12,7 @@ export const nextDay = (day) => {
 
 const SP_COLS = 'id, tenant_id, amount, date, created_at, deleted_at, payment_method, supplier_name, purchase_id';
 const CP_COLS = 'id, tenant_id, amount, date, created_at, deleted_at';
+const RF_COLS = 'id, tenant_id, client_id, amount, method, date, created_at, deleted_at';
 
 /**
  * Every live supplier payment and client payment the server's GL dates inside
@@ -25,7 +26,7 @@ const CP_COLS = 'id, tenant_id, amount, date, created_at, deleted_at';
  *
  * @param from     (table) => a fresh supabase query builder for that table
  * @param range    { start, end } YYYY-MM-DD (either may be missing = open)
- * @returns { supplierPayments, clientPayments }
+ * @returns { supplierPayments, clientPayments, clientRefunds }
  */
 export async function readGlPayments(from, tenantId, range = {}) {
   const { start, end } = range || {};
@@ -44,6 +45,8 @@ export async function readGlPayments(from, tenantId, range = {}) {
     // text dates: '2026-11-30T10:00' is after '2026-11-30', so the end is exclusive
     ['client payments', () => win(base('client_payments', CP_COLS).not('date', 'is', null).neq('date', ''), 'date', true)],
     ['client payments with no date', () => win(base('client_payments', CP_COLS).or('date.is.null,date.eq.'), 'created_at', true)],
+    // Refunds (20270186): a date column, always set by the server.
+    ['refunds', () => win(base('client_refunds', RF_COLS), 'date', false)],
   ];
   const results = [];
   for (const [label, q] of reads) {
@@ -61,13 +64,13 @@ export async function readGlPayments(from, tenantId, range = {}) {
     seen.add(k);
     return true;
   });
-  return { supplierPayments: results[0], clientPayments };
+  return { supplierPayments: results[0], clientPayments, clientRefunds: results[3] || [] };
 }
 
 /** React hook around readGlPayments for the report's date window. */
 export default function useGlPayments(range) {
   const { currentTenantId } = useTenant();
-  const [data, setData] = useState({ supplierPayments: [], clientPayments: [] });
+  const [data, setData] = useState({ supplierPayments: [], clientPayments: [], clientRefunds: [] });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const mounted = useRef(true);
@@ -84,7 +87,7 @@ export default function useGlPayments(range) {
     } catch (err) {
       console.error('[useGlPayments] payments for the general ledger failed to load:', err);
       if (mounted.current) {
-        setData({ supplierPayments: [], clientPayments: [] });
+        setData({ supplierPayments: [], clientPayments: [], clientRefunds: [] });
         setError(err);
       }
     } finally {

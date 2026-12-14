@@ -1,11 +1,12 @@
 -- ============================================================================
--- UNDO of 20270186-20270189 (cash return and refund, server part)
+-- UNDO of 20270186-20270190 (cash return and refund, server part)
 -- ============================================================================
 -- Run as ONE transaction (BEGIN ... COMMIT) only if the refund feature must be
--- taken out. Puts back, byte for byte (md5-checked), the bodies the four
--- migrations changed: process_sales_return (10 parameters again, same grants),
+-- taken out. Puts back, byte for byte (md5-checked), the bodies that 20270186-89
+-- changed: process_sales_return (10 parameters again, same grants),
 -- reverse_sales_return, void_sale, _client_balance, _restore_from,
--- backup_status; drops everything the four added.
+-- backup_status; drops everything the five added (20270190 added only the
+-- trigger trg_sales_refund_guard on sales and its function).
 --
 -- REFUSES if any refund row exists, deleted or not: those rows are money
 -- records (cash book OUT rows and journals hang off them). Export them first
@@ -247,6 +248,9 @@ BEGIN
   END IF;
 END $undo$;
 
+-- 20270190 (IF EXISTS: the undo also works where 190 was never applied)
+DROP TRIGGER IF EXISTS trg_sales_refund_guard ON public.sales;
+DROP FUNCTION IF EXISTS public._trg_sales_refund_guard();
 DROP FUNCTION public.refund_client_credit(text, uuid, text, numeric, text, date, text, text);
 DROP FUNCTION public.delete_client_refund(uuid, text);
 DROP FUNCTION public.client_refund_limit(uuid, text, numeric);
