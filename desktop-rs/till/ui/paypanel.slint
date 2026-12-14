@@ -1,0 +1,409 @@
+// Payment as a side panel (F10): the bill rail's place on the billing screen becomes the
+// tender, the item table stays as it is (locked) and nothing is dimmed. Approved mockup:
+// rust-desktop-plan/payment-rework/payment-with-products.html, option E. Behaviour is the
+// old Payment dialog's (src/app.rs, payment); this file only draws it.
+import { Tok, Motion, Ease } from "tokens.slint";
+import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Avatar, UiText, TightText, NumText } from "components.slint";
+import { S, Words } from "state.slint";
+
+// The words the panel and the screen around it share (also read by the self-test).
+export global PayWords {
+    // Save sits where Take payment was; during a part payment Enter keeps that part.
+    public pure function save-label() -> string {
+        if (S.p-state == 2) { return @tr("Keep {}, take the rest", S.p-take); }
+        return S.printer-set ? @tr("Save and print") : @tr("Save bill");
+    }
+    public pure function lock-line() -> string {
+        return @tr("Bill locked while taking payment. Esc goes back to edit it.");
+    }
+    public pure function method-icon(i: int) -> string {
+        return i == 0 ? Icons.cash : i == 1 ? Icons.phone : i == 2 ? Icons.card : Icons.doc;
+    }
+}
+
+// "Received" tag on a part already kept: white, hairline ring.
+component Tag inherits Rectangle {
+    in property <string> text;
+    height: 18px;
+    border-radius: Tok.r-pill;
+    background: Tok.surface;
+    border-width: 1px;
+    border-color: Tok.line;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        TightText { text: root.text; font-weight: 600; font-size: 11px; color: Tok.body; vertical-alignment: center; }
+    }
+}
+
+// One of the four method tabs, narrow: name on top, key (or the part / customer) under.
+component MethodTab inherits Rectangle {
+    in property <int> method;
+    in property <string> sub;
+    in property <bool> on;
+    height: 54px;
+    border-radius: 9px;
+    background: on ? Tok.surface : ta.has-hover ? Tok.well-hover : transparent;
+    border-width: on ? 1.5px : 0;
+    border-color: Tok.amber;
+    drop-shadow-offset-y: on ? 1px : 0;
+    drop-shadow-blur: on ? 3px : 0;
+    drop-shadow-color: on ? #11141814 : transparent;
+    ta := TouchArea { clicked => { S.pick("method", root.method); } mouse-cursor: pointer; }
+    VerticalLayout {
+        alignment: center;
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 3px;
+        HorizontalLayout {
+            alignment: center;
+            spacing: 6px;
+            VerticalLayout { alignment: center; Icon { commands: PayWords.method-icon(root.method); size: 15px; stroke: root.on ? Tok.amber-deep : Tok.ink2; } }
+            TightText { text: Words.method(root.method); font-weight: 600; font-size: 13px; color: root.on ? Tok.ink : Tok.ink2; vertical-alignment: center; }
+        }
+        if root.sub != "": NumText {
+            text: root.sub;
+            font-weight: 500;
+            font-size: 11px;
+            color: root.on ? Tok.amber-deep : Tok.mute;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        if root.sub == "": HorizontalLayout { alignment: center; Kbd { text: @tr("Alt {}", root.method + 1); font-size: 10px; } }
+    }
+}
+
+component Chip inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    height: 30px;
+    horizontal-stretch: 0;
+    border-radius: Tok.r-pill;
+    background: ta.has-hover ? Tok.well-hover : Tok.well;
+    ta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        NumText { text: root.text; font-weight: 600; font-size: 12.5px; color: Tok.ink2; vertical-alignment: center; }
+    }
+}
+
+// "+ Split  [+]": white with a hairline ring, at the end of the chip row.
+component SplitChip inherits Rectangle {
+    height: 30px;
+    horizontal-stretch: 0;
+    border-radius: Tok.r-pill;
+    background: ta.has-hover ? Tok.tile : Tok.surface;
+    border-width: 1px;
+    border-color: Tok.line;
+    ta := TouchArea { clicked => { S.press("Plus"); } mouse-cursor: pointer; }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 6px;
+        VerticalLayout { alignment: center; Icon { commands: Icons.plus; size: 13px; stroke: Tok.ink2; } }
+        TightText { text: @tr("Split"); font-weight: 600; font-size: 12.5px; color: Tok.ink2; vertical-alignment: center; }
+        VerticalLayout { alignment: center; Kbd { text: "+"; font-size: 10px; } }
+    }
+}
+
+// The amount box: one rupee sign, the typed figure (or a caret and the hint), the old
+// figure selected after a chip or a new method (the next key replaces it).
+component AmountBox inherits Rectangle {
+    height: 50px;
+    border-radius: Tok.r-big;
+    background: Tok.surface;
+    border-width: 2px;
+    border-color: Tok.ink;
+    accessible-role: text-input;
+    accessible-label: S.p-method == 0 ? @tr("Cash received") : @tr("Amount");
+    accessible-value: S.p-input;
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 8px;
+        Text { text: S.currency-symbol; font-size: 20px; font-weight: 500; color: Tok.mute; vertical-alignment: center; }
+        if S.p-input != "": VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 28px;
+                background: S.p-fresh ? Tok.amber-soft : transparent;
+                border-radius: 4px;
+                HorizontalLayout {
+                    NumText { text: S.p-input; font-weight: 600; font-size: 22px; color: Tok.ink; vertical-alignment: center; }
+                }
+            }
+        }
+        if S.p-input == "" || !S.p-fresh: VerticalLayout { alignment: center; Rectangle { width: 2px; height: 24px; border-radius: 1px; background: Tok.ink; } }
+        Rectangle { horizontal-stretch: 1; }
+        if S.p-input == "": UiText { text: @tr("Leave empty for exact"); font-size: 12px; color: Tok.mute; vertical-alignment: center; }
+    }
+}
+
+export component PayPanel inherits Rectangle {
+    // 0.5 .. 1: the panel's contents on their first frame and after (app.slint)
+    in property <float> level: 1;
+    background: Tok.surface;
+    border-radius: Tok.r-card;
+    border-width: 1px;
+    border-color: Tok.line;
+    clip: true;
+    // clicks on the panel's empty parts do nothing
+    TouchArea { }
+    VerticalLayout {
+        opacity: root.level;
+        padding-top: 14px;
+        padding-bottom: 16px;
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 12px;
+        // header
+        HorizontalLayout {
+            vertical-stretch: 0;
+            spacing: 8px;
+            TightText { text: @tr("Payment"); font-weight: 600; font-size: Tok.fs-h3; color: Tok.ink; vertical-alignment: center; }
+            VerticalLayout { alignment: center; Pill { kind: 4; text: S.bill-no; } }
+            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 28px;
+                    border-radius: Tok.r-pill;
+                    background: back.has-hover ? Tok.well-hover : Tok.well;
+                    width: back-row.preferred-width;
+                    back := TouchArea { clicked => { S.press("Esc"); } mouse-cursor: pointer; }
+                    back-row := HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 8px;
+                        spacing: 6px;
+                        VerticalLayout { alignment: center; Icon { commands: "M15 18l-6-6 6-6"; size: 13px; stroke: Tok.ink2; } }
+                        TightText { text: @tr("Back to bill"); font-weight: 600; font-size: 12.5px; color: Tok.ink2; vertical-alignment: center; }
+                        VerticalLayout { alignment: center; Kbd { text: @tr("Esc"); } }
+                    }
+                }
+            }
+        }
+        // customer (not changed here: Esc, then F3)
+        Rectangle {
+            vertical-stretch: 0;
+            background: Tok.tile;
+            border-radius: Tok.r-input;
+            HorizontalLayout {
+                padding-top: 9px;
+                padding-bottom: 9px;
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    if S.has-customer: Avatar { text: S.cust-initials; size: 30px; }
+                    if !S.has-customer: Rectangle {
+                        width: 30px;
+                        height: 30px;
+                        border-radius: 15px;
+                        background: Tok.well;
+                        Icon { commands: Icons.user; size: 14px; stroke: Tok.body; }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    TightText { text: S.has-customer ? S.cust-name : @tr("Walk-in customer"); font-weight: 600; font-size: 13.5px; color: Tok.ink; overflow: elide; }
+                    if !S.has-customer: UiText { text: @tr("No customer on this bill"); font-size: 12px; color: Tok.body; overflow: elide; }
+                    if S.has-customer: UiText {
+                        text: (S.cust-owes-any ? @tr("Owes {}", S.cust-owes) + " · " : "") + "•••• " + S.cust-phone;
+                        font-size: 12px;
+                        color: Tok.body;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+        // the total, once; tax as one quiet line
+        VerticalLayout {
+            vertical-stretch: 0;
+            spacing: 10px;
+            HorizontalLayout {
+                padding-top: 4px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: end;
+                    UiText { text: @tr("{} items · {} units", S.items, S.units); font-size: 12.5px; color: Tok.body; }
+                    UiText { text: @tr("Includes {} {}", S.tax-label, S.tax-total); font-size: 12.5px; color: Tok.mute; }
+                }
+                VerticalLayout {
+                    alignment: end;
+                    NumText { text: S.total; font-weight: 700; font-size: 30px; color: Tok.ink; }
+                }
+            }
+            Rectangle { height: 1px; background: Tok.sep; }
+        }
+        // a split: what is already kept, the bar, what is left to take
+        if S.p-split-count > 0: Rectangle {
+            vertical-stretch: 0;
+            background: Tok.tile;
+            border-radius: 12px;
+            VerticalLayout {
+                padding-top: 8px;
+                padding-bottom: 8px;
+                padding-left: 14px;
+                padding-right: 14px;
+                // the parts already kept (the row being typed is the amber in the bar)
+                for r[i] in S.p-splits: Rectangle {
+                    height: r.taking ? 0 : 24px;
+                    visible: !r.taking;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        VerticalLayout { alignment: center; Icon { commands: PayWords.method-icon(r.method); size: 15px; stroke: Tok.ink2; } }
+                        UiText { text: Words.method(r.method); font-size: 13px; color: Tok.ink2; vertical-alignment: center; }
+                        VerticalLayout { alignment: center; Tag { text: @tr("Received"); } }
+                        Rectangle { horizontal-stretch: 1; }
+                        NumText { text: r.amount; font-weight: 600; font-size: 13px; color: Tok.ink2; vertical-alignment: center; }
+                    }
+                }
+                VerticalLayout {
+                    padding-top: 5px;
+                    padding-bottom: 3px;
+                    Rectangle {
+                        height: 6px;
+                        border-radius: 3px;
+                        background: Tok.well;
+                        clip: true;
+                        Rectangle { x: 0; width: parent.width * S.p-got; background: Tok.ink2; }
+                        Rectangle { x: parent.width * S.p-got; width: parent.width * min(S.p-now, 1 - S.p-got); background: Tok.amber; }
+                    }
+                }
+                HorizontalLayout {
+                    height: 24px;
+                    TightText { text: @tr("Left to take"); font-weight: 600; font-size: 13px; color: Tok.ink; vertical-alignment: center; horizontal-stretch: 1; }
+                    NumText { text: S.p-left-before; font-weight: 600; font-size: 15px; color: Tok.ink; vertical-alignment: center; }
+                }
+            }
+        }
+        // method tabs (Alt 1..4)
+        Rectangle {
+            vertical-stretch: 0;
+            background: Tok.well;
+            border-radius: 12px;
+            HorizontalLayout {
+                padding: 4px;
+                spacing: 4px;
+                MethodTab { method: 0; on: S.p-method == 0; sub: S.p-split-count > 0 ? S.p-tile-sub[0] : ""; }
+                MethodTab { method: 1; on: S.p-method == 1; sub: S.p-split-count > 0 ? S.p-tile-sub[1] : ""; }
+                MethodTab { method: 2; on: S.p-method == 2; sub: S.p-split-count > 0 ? S.p-tile-sub[2] : ""; }
+                // Credit names the customer it goes on (Alt 4 if none); its amount only in a split
+                MethodTab { method: 3; on: S.p-method == 3; sub: S.p-split-count > 0 ? S.p-tile-sub[3] : S.has-customer ? S.cust-name : ""; }
+            }
+        }
+        // amount
+        VerticalLayout {
+            vertical-stretch: 0;
+            spacing: 6px;
+            HorizontalLayout {
+                Eyebrow { text: (S.p-method == 0 ? @tr("Cash received") : @tr("Amount")).to-uppercase(); horizontal-stretch: 1; vertical-alignment: bottom; }
+                if S.p-split-count > 0: UiText { text: @tr("for {} left", S.p-left-before); font-size: 12.5px; color: Tok.body; vertical-alignment: bottom; }
+            }
+            AmountBox { }
+        }
+        HorizontalLayout {
+            vertical-stretch: 0;
+            spacing: 8px;
+            Chip { text: @tr("Exact"); clicked => { S.pick("chip", 0); } }
+            if S.p-chips[1] != "": Chip { text: S.p-chips[1]; clicked => { S.pick("chip", 1); } }
+            if S.p-chips[2] != "": Chip { text: S.p-chips[2]; clicked => { S.pick("chip", 2); } }
+            Rectangle { horizontal-stretch: 1; }
+            SplitChip { }
+        }
+        // why Enter did not save (the real reason when a save failed)
+        UiText {
+            text: Words.msg(S.msg, S.msg-arg);
+            vertical-stretch: 0;
+            visible: S.msg != 0;
+            property <float> a: S.msg != 0 ? 1 : 0;
+            animate a { duration: S.msg != 0 ? Motion.text : 0ms; easing: Ease.out; enabled: Motion.on; }
+            opacity: self.a;
+            height: S.msg != 0 ? self.preferred-height : 0;
+            color: Tok.red-text;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+        Rectangle { vertical-stretch: 1; }
+        // result: change to give / left after this / no change due
+        if S.p-state == 1: Rectangle {
+            vertical-stretch: 0;
+            height: 72px;
+            border-radius: 12px;
+            background: Tok.green;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-blur: 18px;
+            drop-shadow-spread: -8px;
+            drop-shadow-color: Tok.green.with-alpha(0.55);
+            // change to give just became known: a soft green glow that fades away (spec
+            // 5.5, as on the old dialog); the figure is final on frame one
+            Rectangle {
+                border-radius: 12px;
+                background: Tok.green;
+                property <float> glow: S.change-glow ? 1 : 0;
+                animate glow { duration: S.change-glow ? 0ms : Motion.fade; easing: Ease.out; enabled: Motion.on; }
+                drop-shadow-blur: 16px;
+                drop-shadow-color: Tok.green.with-alpha(0.33 * self.glow);
+            }
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    TightText { text: @tr("Change to give"); font-weight: 600; font-size: 14px; color: #fff; }
+                    UiText { text: @tr("Customer gave {}", S.p-gave); font-size: 12px; color: #FFFFFFD9; }
+                }
+                NumText { text: S.p-change; font-weight: 700; font-size: 38px; color: #fff; vertical-alignment: center; }
+            }
+        }
+        if S.p-state == 2: Rectangle {
+            vertical-stretch: 0;
+            height: 56px;
+            border-radius: 12px;
+            background: Tok.amber-tint;
+            border-width: 1px;
+            border-color: Tok.amber-soft;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    TightText { text: @tr("Left after this"); font-weight: 600; font-size: 13px; color: Tok.amber-deep; }
+                    UiText {
+                        text: S.p-method == 0 ? @tr("Enter keeps the cash, asks for the rest") : @tr("Enter keeps this part, asks for the rest");
+                        font-size: 12px;
+                        color: Tok.body;
+                        overflow: elide;
+                    }
+                }
+                NumText { text: S.p-after; font-weight: 700; font-size: 24px; color: Tok.amber-deep; vertical-alignment: center; }
+            }
+        }
+        if S.p-state == 0: Rectangle {
+            vertical-stretch: 0;
+            height: 38px;
+            border-radius: 12px;
+            background: Tok.tile;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                TightText { text: @tr("No change due"); font-weight: 600; font-size: 13px; color: Tok.mute; vertical-alignment: center; horizontal-stretch: 1; }
+                NumText { text: S.p-change; font-weight: 600; font-size: 15px; color: Tok.mute; vertical-alignment: center; }
+            }
+        }
+        Btn {
+            text: PayWords.save-label();
+            key: @tr("Enter");
+            spread: true;
+            size: 3;
+            height: Tok.btn-big-h;
+            radius: Tok.r-big;
+            clicked => { S.press("Enter"); }
+        }
+    }
+}

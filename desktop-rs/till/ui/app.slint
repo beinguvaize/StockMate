@@ -4,8 +4,9 @@ import { Toast } from "components.slint";
 import { S, Words } from "state.slint";
 import { TopBar } from "topbar.slint";
 import { SignInScreen, OpenShiftScreen, BillingScreen, CloseShiftScreen, BlockedScreen, ShopSignInScreen } from "screens.slint";
-import { QtyDialog, PayDialog, HeldDialog, CustomerDialog, DiscountDialog, AboutDialog, BillsDialog, VoidDialog, ReturnDialog, PrinterDialog, NoSaleDialog } from "dialogs.slint";
+import { QtyDialog, HeldDialog, CustomerDialog, DiscountDialog, AboutDialog, BillsDialog, VoidDialog, ReturnDialog, PrinterDialog, NoSaleDialog } from "dialogs.slint";
 import { RcptWords } from "receipt.slint";
+import { PayWords } from "paypanel.slint";
 
 export { S, Words, RcptWords, Motion }
 
@@ -24,8 +25,9 @@ export component TillWindow inherits Window {
 
     // ---- motion (rust-desktop-plan/till-motion-spec.md 5.3, 5.4, 5.8)
     // A dialog is up. Qty (F4) is the cashier's hot path: it and its dim appear and go
-    // with no motion. Pay (F10) is per bill: readable on frame one (half opacity), full
-    // in 120 ms, no movement. Every other dialog rises 8 px and fades in over 220 ms on a
+    // with no motion. Pay (F10) is not a dialog: the payment panel takes the bill rail's
+    // place with nothing dimmed; its contents are readable on frame one (half opacity),
+    // full in 120 ms, no movement. Every other dialog rises 8 px and fades in over 220 ms on a
     // dim that fades in over 180 ms. Cards leave on the frame they close; the dim fades
     // out over 120 ms. The dim and the layers live all the time, so Esc mid-enter simply
     // reverses. S.snap (set by Rust on any key that does not itself open or close a
@@ -33,13 +35,13 @@ export component TillWindow inherits Window {
     // half-faded card. (Each layer always reads its animated value, even while S.snap
     // holds it at the end: bindings are lazy, and one not read during a snap would wake
     // from a stale value. Hence max(anim * 0, final) rather than snap ? final : anim.)
-    property <bool> dlg: S.dialog == 6 || (S.screen == 2 && S.dialog != 0);
+    property <bool> dlg: S.dialog == 6 || (S.screen == 2 && S.dialog != 0 && S.dialog != 2);
     property <bool> qty-up: S.screen == 2 && S.dialog == 1;
     property <bool> pay-up: S.screen == 2 && S.dialog == 2;
-    property <bool> occ-up: root.dlg && !root.qty-up && !root.pay-up;
+    property <bool> occ-up: root.dlg && !root.qty-up;
     property <float> dim-a: root.dlg ? 1 : 0;
     animate dim-a {
-        duration: !root.dlg ? Motion.quick : root.qty-up ? 0ms : root.pay-up ? Motion.quick : Motion.dim-in;
+        duration: !root.dlg ? Motion.quick : root.qty-up ? 0ms : Motion.dim-in;
         easing: Ease.out;
         enabled: Motion.on;
     }
@@ -54,7 +56,12 @@ export component TillWindow inherits Window {
     // values as drawn, for the self-test
     out property <float> dim-opacity: scrim.opacity;
     out property <float> occ-opacity: occ-layer.opacity;
+    property <float> pay-level: max(root.pay-a * (S.snap ? 0 : 1), S.snap ? 1 : 0);
     out property <float> pay-opacity: pay-layer.opacity;
+    // the payment panel, for the self-test: Save's words and whether the bill is locked
+    out property <string> pay-save-label: PayWords.save-label();
+    out property <bool> bill-locked: billing.locked;
+    out property <int> lines-above: billing.lines-above;
     out property <float> stage-opacity: stage.opacity;
     out property <float> toast-opacity: toast.level;
     out property <float> banner-opacity: billing.banner-opacity;
@@ -79,6 +86,11 @@ export component TillWindow inherits Window {
         // Runs BEFORE the focused child (the search box). The till decides; a key it does
         // not use goes on to the search box to be typed.
         capture-key-pressed(e) => {
+            // paying: PgUp / PgDn scroll the locked bill (the view only)
+            if (S.screen == 2 && S.dialog == 2 && !e.modifiers.alt && !e.modifiers.control) {
+                if (e.text == Key.PageUp) { billing.page(-1); return accept; }
+                if (e.text == Key.PageDown) { billing.page(1); return accept; }
+            }
             if (S.key(e.text, e.modifiers.alt, e.modifiers.control, e.modifiers.shift)) {
                 return accept;
             }
@@ -103,7 +115,7 @@ export component TillWindow inherits Window {
                     y: (1 - self.a) * 8px;
                     if S.screen == 0: SignInScreen { }
                     if S.screen == 1: OpenShiftScreen { }
-                    billing := BillingScreen { visible: S.screen == 2; }
+                    billing := BillingScreen { visible: S.screen == 2; pay-level: root.pay-level; }
                     if S.screen == 3: CloseShiftScreen { }
                     if S.screen == 4: BlockedScreen { }
                     if S.screen == 5: ShopSignInScreen { }
@@ -119,10 +131,10 @@ export component TillWindow inherits Window {
             TouchArea { enabled: root.dlg; }
         }
         if S.screen == 2 && S.dialog == 1: QtyDialog { }
-        pay-layer := Rectangle {
-            opacity: max(root.pay-a * (S.snap ? 0 : 1), S.snap ? 1 : 0);
-            if S.screen == 2 && S.dialog == 2: PayDialog { }
-        }
+        // Empty, always drawn: keeps the payment panel's fade-in value read every frame
+        // (bindings are lazy; one nobody reads would wake from a stale value). The panel
+        // itself is in the billing screen.
+        pay-layer := Rectangle { opacity: root.pay-level; }
         occ-layer := Rectangle {
             property <float> a: max(root.occ-a * (S.snap ? 0 : 1), S.snap && root.occ-up ? 1 : 0);
             opacity: self.a;

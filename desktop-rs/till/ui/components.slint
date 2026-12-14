@@ -250,13 +250,15 @@ export component RowBg inherits Rectangle {
     in property <bool> flash;
     in property <bool> last-sep: true;
     in property <length> row-height: Tok.row-h;
+    // locked (the bill while paying): no hover, clicks do nothing
+    in property <bool> locked;
     callback clicked();
     height: row-height;
-    background: cur ? Tok.amber-soft : ta.has-hover ? Tok.tile : transparent;
+    background: cur ? Tok.amber-soft : ta.has-hover && !locked ? Tok.tile : transparent;
     property <float> wash: root.flash ? 1 : 0;
     animate wash { duration: root.flash ? 0ms : Motion.fade; easing: Ease.out; enabled: Motion.on; }
     if root.wash > 0: Rectangle { background: #E8890C24; opacity: root.wash; }
-    ta := TouchArea { clicked => { root.clicked(); } }
+    ta := TouchArea { enabled: !root.locked; clicked => { root.clicked(); } }
     if root.cur: HorizontalLayout {
         Rectangle { width: 3px; background: Tok.amber; }
         Rectangle { }

@@ -76,10 +76,23 @@ pub struct QtyEdit {
     pub msg: QtyEditMsg,
 }
 
+/// The payment panel's result block (see [`Till::p_result`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayResult {
+    /// Nothing to hand back: exact, or not cash.
+    NoChange,
+    /// Cash above what is left: `change` to give back, the customer gave `gave`.
+    Change { change: i64, gave: i64 },
+    /// Less than what is left: Enter keeps `take` as a split, `after` is still to take.
+    Part { take: i64, after: i64 },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialog {
     None = 0,
     Qty = 1,
+    /// Not a dialog on screen: the payment panel takes the bill rail's place and the bill
+    /// is locked (no key or click edits it) until Esc goes back.
     Pay = 2,
     Held = 3,
     Customer = 4,
@@ -1640,6 +1653,20 @@ impl Till {
         }
     }
 
+    /// What the payment panel's result block shows, read from [`Self::p_current`] (no
+    /// figures of its own): change to give (cash handed over above what is left), a part
+    /// payment (Enter keeps it as a split and asks for the rest), or nothing due.
+    pub fn p_result(&self) -> PayResult {
+        let (take, change, after) = self.p_current();
+        if self.p_method == Method::Cash && change > 0 {
+            PayResult::Change { change, gave: take + change }
+        } else if take > 0 && after > 0 {
+            PayResult::Part { take, after }
+        } else {
+            PayResult::NoChange
+        }
+    }
+
     /// Round amounts a customer is likely to hand over: next ₹100, ₹500 and ₹2,000
     /// (scaled to the currency's minor unit). Distinct and above `left`.
     pub fn p_chips(&self) -> Vec<i64> {
@@ -1763,7 +1790,7 @@ impl Till {
                 self.clear_msg();
             }
             Err(e) => {
-                // The bill stays on screen and in the payment dialog, with the real reason.
+                // The bill stays on screen and in the payment panel, with the real reason.
                 let (m, a) = err_msg(&e);
                 self.set_msg(m, a);
             }
@@ -2053,9 +2080,11 @@ impl Till {
                     self.count_fresh = true;
                 }
             }
-            "drop" => self.pick_drop(i),
+            // only while the list is on screen (never while paying: the bill is locked)
+            "drop" if self.drop_open() => self.pick_drop(i),
+            // (not while paying: the bill is locked, a click on a row does nothing)
             "line" => {
-                if i < self.bill.lines.len() {
+                if i < self.bill.lines.len() && self.dialog == Dialog::None {
                     if self.qty_edit.is_some() && !self.commit_qty_edit() {
                         return;
                     }
@@ -2848,6 +2877,108 @@ mod tests {
         }
         assert_eq!(t.shift_figures(), (28_500, 1));
         assert_eq!(t.by_method(), [18_500, 10_000, 0, 0]);
+    }
+
+    /// The payment panel (F10) locks the bill: no key or click changes a line, the
+    /// cursor, the held list or the search; Esc gives the bill back exactly as it was.
+    #[test]
+    fn paying_locks_the_bill_against_keys_and_clicks() {
+        let mut t = signed_in();
+        for q in ["sugar 1", "Tea powder 250", "Toor dal 1"] {
+            typ(&mut t, q);
+            press(&mut t, Key::Enter);
+        }
+        press(&mut t, Key::Up);
+        typ(&mut t, "sun");
+        let (bill, cur, search) = (t.bill.clone(), t.cart_cur, t.search.clone());
+        assert_eq!(cur, 1);
+        press(&mut t, Key::F(10));
+        assert_eq!(t.dialog, Dialog::Pay);
+        assert!(!t.drop_open(), "no result list while paying");
+        for k in [Key::Delete, Key::Up, Key::Down, Key::Tab, Key::F(4), Key::F(6), Key::F(8), Key::F(3), Key::F(7), ch("-"), ch("x")] {
+            assert!(press(&mut t, k.clone()), "{k:?} is the panel's, never the search box's");
+            assert_eq!(t.dialog, Dialog::Pay, "{k:?} leaves the panel open");
+        }
+        t.key(ch("d"), Mods { ctrl: true, ..Default::default() });
+        // clicks on a row, on a quantity, on the customer and hold buttons
+        t.pick("line", 0);
+        t.pick("line-qty", 2);
+        t.pick("drop", 0);
+        assert_eq!((t.dialog, t.qty_edit.is_none()), (Dialog::Pay, true));
+        assert_eq!(t.bill, bill, "no line changed");
+        assert_eq!(t.cart_cur, cur, "the cursor did not move");
+        assert!(t.store.held().is_empty(), "nothing was held");
+        assert_eq!(t.search, search);
+        // Esc: back to the bill, everything as it was
+        press(&mut t, Key::Esc);
+        assert_eq!(t.dialog, Dialog::None);
+        assert_eq!((t.bill.clone(), t.cart_cur, t.search.clone()), (bill.clone(), cur, search));
+        assert!(t.search_focused() && t.drop_open(), "the search box and its list are back");
+        // and the bill is editable again: a click on a row moves the cursor
+        t.pick("line", 0);
+        assert_eq!(t.cart_cur, 0);
+    }
+
+    /// Esc after a part payment: the bill is unchanged and nothing was saved; F10 starts
+    /// the payment afresh.
+    #[test]
+    fn esc_from_payment_restores_the_bill_unchanged() {
+        let mut t = signed_in();
+        typ(&mut t, "Wheat atta 5");
+        press(&mut t, Key::Enter);
+        let bill = t.bill.clone();
+        press(&mut t, Key::F(10));
+        t.key(ch("2"), Mods { alt: true, ..Default::default() });
+        typ(&mut t, "100");
+        press(&mut t, Key::Enter); // part payment: kept as a split, asks for the rest
+        assert_eq!(t.p_splits, vec![(Method::Upi, 10_000)]);
+        assert_eq!(t.p_method, Method::Cash);
+        press(&mut t, Key::Esc);
+        assert_eq!(t.dialog, Dialog::None);
+        assert_eq!(t.bill, bill);
+        assert!(t.store.shift_bills().is_empty(), "nothing saved");
+        press(&mut t, Key::F(10));
+        assert!(t.p_splits.is_empty() && t.p_input.is_empty() && t.p_method == Method::Cash);
+    }
+
+    /// The result block: no change due, change to give, a part payment (and the split
+    /// that follows), from the same figures as before.
+    #[test]
+    fn pay_result_no_change_change_due_and_part() {
+        let mut t = signed_in();
+        typ(&mut t, "Wheat atta 5");
+        press(&mut t, Key::Enter); // ₹285
+        press(&mut t, Key::F(10));
+        assert_eq!(t.p_result(), PayResult::NoChange, "empty box: exact");
+        typ(&mut t, "285");
+        assert_eq!(t.p_result(), PayResult::NoChange);
+        for _ in 0..3 {
+            press(&mut t, Key::Backspace);
+        }
+        typ(&mut t, "500");
+        assert_eq!(t.p_result(), PayResult::Change { change: 21_500, gave: 50_000 });
+        for _ in 0..3 {
+            press(&mut t, Key::Backspace);
+        }
+        typ(&mut t, "100");
+        assert_eq!(t.p_result(), PayResult::Part { take: 10_000, after: 18_500 });
+        // UPI below what is left is a part too; above it is refused, nothing due shown
+        t.key(ch("2"), Mods { alt: true, ..Default::default() });
+        typ(&mut t, "100");
+        assert_eq!(t.p_result(), PayResult::Part { take: 10_000, after: 18_500 });
+        press(&mut t, ch("+"));
+        assert_eq!(t.p_left_before(), 18_500);
+        assert_eq!(t.p_result(), PayResult::NoChange);
+        t.key(ch("3"), Mods { alt: true, ..Default::default() });
+        typ(&mut t, "200");
+        assert_eq!(t.p_result(), PayResult::NoChange);
+        press(&mut t, Key::Enter);
+        assert_eq!(t.msg.0, Msg::MoreThanLeft);
+        assert_eq!(t.dialog, Dialog::Pay);
+        // cash after the split: change against what is left
+        t.key(ch("1"), Mods { alt: true, ..Default::default() });
+        typ(&mut t, "200");
+        assert_eq!(t.p_result(), PayResult::Change { change: 1_500, gave: 20_000 });
     }
 
     #[test]

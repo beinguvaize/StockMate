@@ -2,6 +2,7 @@ import { Tok, Motion, Ease } from "tokens.slint";
 import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, ValueBox, Avatar, Hint, SumRow, UiText, TightText, NumText, UiNumText } from "components.slint";
 import { S, Words } from "state.slint";
 import { Wordmark } from "topbar.slint";
+import { PayPanel, PayWords } from "paypanel.slint";
 
 // White card used by the sign-in and open-shift screens (card.jsx: 14px corners,
 // 1px hairline, no shadow).
@@ -440,6 +441,23 @@ export component BillingScreen inherits Rectangle {
     animate banner-a { duration: S.banner-in ? Motion.banner : 0ms; easing: Ease.out; enabled: Motion.on; }
     out property <float> banner-opacity: root.banner-a;
     public function focus-search() { search.focus(); }
+    // paying (F10): the rail is the payment panel and the bill is locked (no key or click
+    // edits it; Rust refuses them too). The table keeps its place: Esc puts the view back
+    // where it was, even after PgUp / PgDn.
+    in property <float> pay-level: 1;
+    out property <bool> locked: S.screen == 2 && S.dialog == 2;
+    property <length> saved-y;
+    changed locked => {
+        if (root.locked) {
+            root.saved-y = flick.content-y;
+        } else {
+            flick.content-y = root.saved-y;
+        }
+    }
+    out property <int> lines-above: S.lines.length == 0 ? 0 : max(0, round(-flick.content-y / Tok.row-h));
+    public function page(dir: int) {
+        flick.content-y = max(min(0px, flick.height - flick.content-height), min(0px, flick.content-y - dir * max(1, floor(flick.height / Tok.row-h)) * Tok.row-h));
+    }
 
     HorizontalLayout {
         padding-left: Tok.gap;
@@ -460,10 +478,21 @@ export component BillingScreen inherits Rectangle {
                 Rectangle {
                     height: Tok.search-h;
                     border-radius: Tok.r-big;
-                    background: search.has-focus ? Tok.surface : Tok.well;
-                    border-width: search.has-focus ? 2px : 0;
+                    background: root.locked ? Tok.tile : search.has-focus ? Tok.surface : Tok.well;
+                    border-width: search.has-focus && !root.locked ? 2px : 0;
                     border-color: Tok.ink;
-                    TouchArea { clicked => { search.focus(); } mouse-cursor: MouseCursor.text; }
+                    TouchArea { enabled: !root.locked; clicked => { search.focus(); } mouse-cursor: root.locked ? MouseCursor.default : MouseCursor.text; }
+                    // paying: the lock line in the box's place (what was typed stays, hidden)
+                    if root.locked: HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 10px;
+                        spacing: 10px;
+                        VerticalLayout { alignment: center; Icon { commands: Icons.lock; size: 16px; stroke: Tok.body; } }
+                        UiText { text: PayWords.lock-line(); font-size: 14px; color: Tok.body; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                        VerticalLayout { alignment: center; Kbd { text: @tr("Esc"); } }
+                    }
+                    Rectangle {
+                    visible: !root.locked;
                     HorizontalLayout {
                         padding-left: 16px;
                         padding-right: 10px;
@@ -472,6 +501,7 @@ export component BillingScreen inherits Rectangle {
                         Rectangle {
                             horizontal-stretch: 1;
                             search := TextInput {
+                                enabled: !root.locked;
                                 y: (parent.height - self.height) / 2;
                                 height: self.preferred-height;
                                 text <=> S.search-text;
@@ -509,6 +539,7 @@ export component BillingScreen inherits Rectangle {
                                 Icon { commands: Icons.scan; size: 16px; stroke: Tok.mute; }
                             }
                         }
+                    }
                     }
                 }
                 if S.banner != 0: Banner { kind: S.banner; reveal: root.banner-a; }
@@ -552,7 +583,8 @@ export component BillingScreen inherits Rectangle {
                         VerticalLayout {
                             alignment: start;
                             for l[i] in S.lines: RowBg {
-                                cur: i == S.cart-cur;
+                                cur: i == S.cart-cur && !root.locked;
+                                locked: root.locked;
                                 flash: S.flash-on && i == S.flash-line;
                                 clicked => { S.pick("line", i); }
                                 HorizontalLayout {
@@ -579,7 +611,7 @@ export component BillingScreen inherits Rectangle {
                                         width: Col.qty;
                                         property <bool> editing: S.qe-active && S.qe-line == i;
                                         if !editing: NumText { x: 0; width: parent.width; height: parent.height; text: l.qty; font-weight: 600; font-size: 13.5px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
-                                        if !editing: TouchArea { clicked => { S.pick("line-qty", i); } mouse-cursor: text; }
+                                        if !editing: TouchArea { enabled: !root.locked; clicked => { S.pick("line-qty", i); } mouse-cursor: root.locked ? default : text; }
                                         if editing: Rectangle {
                                             x: 8px;
                                             y: (parent.height - 30px) / 2;
@@ -624,7 +656,22 @@ export component BillingScreen inherits Rectangle {
                     vertical-stretch: 0;
                     spacing: 10px;
                     Rectangle { height: 1px; background: Tok.sep; }
-                    HorizontalLayout {
+                    // paying: the payment keys
+                    if root.locked: HorizontalLayout {
+                        spacing: 16px;
+                        HorizontalLayout {
+                            spacing: 4px;
+                            VerticalLayout { alignment: center; Kbd { text: @tr("Alt 1"); } }
+                            UiText { text: @tr("to"); font-size: Tok.fs-xs; color: Tok.body; vertical-alignment: center; }
+                            Hint { key: @tr("Alt 4"); label: @tr("method"); }
+                        }
+                        Hint { key: "+"; label: @tr("split"); }
+                        Hint { key: @tr("Enter"); label: @tr("save"); }
+                        Hint { key: @tr("Esc"); label: @tr("back to bill"); }
+                        Rectangle { horizontal-stretch: 1; }
+                        if root.lines-above > 0: Hint { key: "PgUp"; label: @tr("{} lines above", root.lines-above); }
+                    }
+                    if !root.locked: HorizontalLayout {
                         spacing: 16px;
                         Hint { key: "↑ ↓"; label: @tr("line"); }
                         Hint { key: @tr("Enter"); label: @tr("add"); }
@@ -732,8 +779,11 @@ export component BillingScreen inherits Rectangle {
             }
         }
 
+        // ---------------- paying: the payment panel in the rail's place
+        if root.locked: PayPanel { width: Tok.rail-w; level: root.pay-level; }
+
         // ---------------- right rail: the bill
-        Pane {
+        if !root.locked: Pane {
             width: Tok.rail-w;
             VerticalLayout {
                 // header
