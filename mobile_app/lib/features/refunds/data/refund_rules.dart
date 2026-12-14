@@ -12,8 +12,10 @@
 //
 // Approved boards: mockups/cash-refund/cash-refund.html, Phone 1 to 10.
 
+import 'package:mobile_app/core/database/sync_errors.dart'
+    show isReturnBillMissing, kBillStillSavingText;
 import 'package:mobile_app/core/sync/money_actions.dart'
-    show isMissingFunction, isUnclearFailure, refusalCode, writeFailureText;
+    show isMissingFunction, isUnclearFailure, refusalCode, serverReason, writeFailureText;
 import 'package:mobile_app/core/utils/money.dart';
 
 /// How money is paid back. Cash, UPI and Bank only (no cheque, no card).
@@ -304,4 +306,21 @@ String refundFailureText(Object e, {required String where}) {
     return kRefundNotOnServer;
   }
   return writeFailureText(e, where: where);
+}
+
+/// process_sales_return refused a line returned more than it was sold
+/// (20270191). The server's sentence names the item and what is left.
+const kReturnQtyHint = 'RETURN_QTY_EXCEEDS_SOLD';
+
+/// What the return screen says when process_sales_return fails. Two
+/// refusals get their own words; everything else is [refundFailureText]
+/// (a transport failure stays "May have gone through", never "Not saved").
+String returnFailureText(Object e, {String where = 'Returns'}) {
+  // The bill is not on the server yet (a sale queued on this phone).
+  if (isReturnBillMissing(e)) return kBillStillSavingText;
+  // A definite refusal: the server wrote nothing.
+  if (refusalCode(e) == kReturnQtyHint) {
+    return '${serverReason(e)} Nothing was saved.';
+  }
+  return refundFailureText(e, where: where);
 }

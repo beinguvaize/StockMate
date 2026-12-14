@@ -16,6 +16,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/database/sync_errors.dart' show kBillStillSavingText;
 import 'package:mobile_app/core/database/sync_service.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart' show BlSlide;
 import 'package:mobile_app/features/clients_suppliers/data/models/client.dart';
@@ -44,8 +45,19 @@ import 'package:mobile_app/main.dart' show syncServiceProvider;
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 class _FakeSync extends Fake implements SyncService {
+  _FakeSync([this.saleNotSaved]);
+
+  /// When set, the bill is not on the server yet: the return guard says so.
+  final String? saleNotSaved;
+
   @override
   Future<void> ensureBillSent(String saleId) async {}
+
+  @override
+  Future<void> ensureSaleOnServer(String saleId,
+      {Duration wait = SyncService.kBillSendWait}) async {
+    if (saleNotSaved != null) throw BillNotSentException(saleNotSaved!);
+  }
 }
 
 class _Api implements RefundsApi {
@@ -320,6 +332,32 @@ void main() {
       expect(refundFailureKind('offline'), RefundFailure.notSent);
     });
 
+    test('return failures: bill missing, over-return, transport', () {
+      const fk = PostgrestException(
+          message: 'insert or update on table "sales_returns" violates foreign '
+              'key constraint "sales_returns_sale_id_fkey"',
+          code: '23503');
+      expect(returnFailureText(fk),
+          'This bill is still being saved. Try again in a moment.');
+      // Another foreign key is not the bill: the server's words, as before.
+      const other = PostgrestException(
+          message: 'violates foreign key constraint "sales_returns_client_id_fkey"',
+          code: '23503');
+      expect(returnFailureText(other), contains('client_id_fkey'));
+      const over = PostgrestException(
+          message: 'Only 0 of Britannia Bread left to return on this bill.',
+          code: '23514',
+          details: 'Sold 1, already returned 1, this return asks for 1.',
+          hint: 'RETURN_QTY_EXCEEDS_SOLD');
+      expect(refundFailureKind(over), RefundFailure.refused);
+      expect(returnFailureText(over),
+          'Only 0 of Britannia Bread left to return on this bill. Nothing was saved.');
+      final t = TimeoutException('slow');
+      expect(returnFailureText(t),
+          'May have gone through. Check Returns before trying again.');
+      expect(returnFailureText(t).toLowerCase(), isNot(contains('nothing was saved')));
+    });
+
     test('statement window: returns and refunds have their own totals', () {
       final w = statementWindow(
         const [
@@ -361,14 +399,14 @@ void main() {
     setUp(() => api = _Api());
 
     Future<void> pump(WidgetTester t,
-        {Invoice? invoice, List<Sale> sales = const []}) async {
+        {Invoice? invoice, List<Sale> sales = const [], _FakeSync? sync}) async {
       t.view.physicalSize = const Size(400, 2400);
       t.view.devicePixelRatio = 1.0;
       addTearDown(t.view.reset);
       await t.pumpWidget(ProviderScope(
         overrides: [
           refundsApiProvider.overrideWithValue(api),
-          syncServiceProvider.overrideWithValue(_FakeSync()),
+          syncServiceProvider.overrideWithValue(sync ?? _FakeSync()),
           tenantContextProvider.overrideWith((ref) async => _ctx(['OWNER'])),
           tenantProfileProvider.overrideWith((ref) async => null),
           recentSalesProvider.overrideWith((ref) async => sales),
@@ -558,6 +596,56 @@ void main() {
       await _slide(t, slide);
       expect(find.byKey(const ValueKey('refund-error')), findsOneWidget);
       expect(find.text('This login cannot pay money back.'), findsOneWidget);
+    });
+
+    testWidgets('bill still being saved: nothing is sent, says so', (t) async {
+      api.limit = (v) => v ?? 0;
+      await pump(t, sync: _FakeSync(kBillStillSavingText));
+      await pickTwo(t);
+      await t.tap(find.byKey(const ValueKey('settle-back')));
+      await t.pumpAndSettle();
+      await _slide(t, slide);
+      expect(api.returns, isEmpty, reason: 'the return waits for its bill');
+      expect(find.text(kBillStillSavingText), findsOneWidget);
+      expect(find.byType(SalesReturnFormScreen), findsOneWidget);
+    });
+
+    testWidgets('the bill missing on the server (FK): the same plain sentence',
+        (t) async {
+      api.limit = (v) => v ?? 0;
+      api.returnOutcomes.add(const PostgrestException(
+          message: 'insert or update on table "sales_returns" violates foreign '
+              'key constraint "sales_returns_sale_id_fkey"',
+          code: '23503',
+          details: 'Key (sale_id)=(SAL-S1) is not present in table "sales".'));
+      await pump(t);
+      await pickTwo(t);
+      await _slide(t, slide);
+      expect(find.text(kBillStillSavingText), findsOneWidget);
+      expect(find.textContaining('foreign key'), findsNothing);
+      expect(find.byKey(const ValueKey('refund-check-again')), findsNothing);
+    });
+
+    testWidgets('returned more than sold: the server sentence, nothing saved',
+        (t) async {
+      api.limit = (v) => v ?? 0;
+      api.returnOutcomes.add(const PostgrestException(
+          message: 'Only 0 of Rice 5kg left to return on this bill.',
+          code: '23514',
+          details: 'Sold 2, already returned 2, this return asks for 1.',
+          hint: 'RETURN_QTY_EXCEEDS_SOLD'));
+      await pump(t);
+      await pickTwo(t);
+      await t.tap(find.byKey(const ValueKey('settle-back')));
+      await t.pumpAndSettle();
+      await _slide(t, slide);
+      expect(
+          find.text('Only 0 of Rice 5kg left to return on this bill. '
+              'Nothing was saved.'),
+          findsOneWidget);
+      expect(find.textContaining('May have gone through'), findsNothing);
+      expect(find.byKey(const ValueKey('refund-check-again')), findsNothing);
+      expect(find.byType(SalesReturnFormScreen), findsOneWidget);
     });
 
     testWidgets('unclear: "may have gone through", re-read finds it, done',

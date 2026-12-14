@@ -411,8 +411,9 @@ class _SalesReturnFormScreenState
   Future<void> _submit() async {
     final ctx = ref.read(tenantContextProvider).valueOrNull;
     if (ctx == null) return;
-    // A return of a bill still waiting on this phone: send the bill first.
-    if (!await ensureBillOnServer(
+    // A return of a bill still on this phone (waiting, or queued because it
+    // could not be sent): send the bill first, or say it is still saving.
+    if (!await ensureSaleSavedForReturn(
         context, widget.invoice.saleId ?? widget.invoice.id)) {
       return;
     }
@@ -491,7 +492,7 @@ class _SalesReturnFormScreenState
             ? null
             : e is String
                 ? e
-                : refundFailureText(e, where: 'Returns');
+                : returnFailureText(e, where: 'Returns');
       });
       // Refused over the amount: the balance moved since it was read.
       if (kRefundAmountHints.contains(refusalCode(e))) _scheduleLimit(now: true);

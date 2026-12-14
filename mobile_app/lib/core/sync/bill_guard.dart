@@ -41,6 +41,14 @@ Future<bool> ensureBillOnServer(BuildContext context, String? saleId) =>
         ? Future.value(true)
         : _run(context, (s) => s.ensureBillSent(saleId));
 
+/// Before a return: sale [saleId] on the server first, whether it is a
+/// waiting bill or a sale queued at once because it could not be sent
+/// ([SyncService.ensureSaleOnServer]). False (and the reason shown) if not.
+Future<bool> ensureSaleSavedForReturn(BuildContext context, String? saleId) =>
+    saleId == null || saleId.isEmpty
+        ? Future.value(true)
+        : _run(context, (s) => s.ensureSaleOnServer(saleId));
+
 /// Every waiting bill of client [clientId] on the server first.
 Future<bool> ensureClientBillsOnServer(BuildContext context, String? clientId) =>
     _run(context, (s) => s.ensureClientBillsSent(clientId));
