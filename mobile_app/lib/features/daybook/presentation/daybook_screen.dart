@@ -9,6 +9,7 @@ import 'package:mobile_app/features/daybook/data/daybook_models.dart';
 import 'package:mobile_app/features/daybook/presentation/daybook_history_screen.dart';
 import 'package:mobile_app/features/daybook/providers/daybook_providers.dart';
 
+const _slate = Color(0xFF3B4552);
 const _greenDeep = Color(0xFF17663A);
 const _amberText = Color(0xFFB86A0A);
 const _grey = Color(0xFF7A8088);
@@ -529,6 +530,10 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
             _kv('Bank purchases · not from the drawer',
                 Money.inr(ledger.bankPurchPaid),
                 muted: true),
+            _kv('Refunds paid in cash', Money.inr(ledger.cashRefunds)),
+            _kv('UPI / bank refunds · not from the drawer',
+                Money.inr(ledger.bankRefunds),
+                muted: true),
           ],
         ),
       ),
@@ -701,11 +706,15 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
   Widget _entryRow(DayBookEntry e) {
     final credit = e.type == EntryType.creditSale;
     final income = e.type == EntryType.income;
+    // Money paid back to a client: out, in slate, not red.
+    final refund = e.type == EntryType.refund;
     final color = credit
         ? Bl.body
         : income
             ? _greenDeep
-            : Bl.redDeep;
+            : refund
+                ? _slate
+                : Bl.redDeep;
     final method = switch (e.method) {
       MethodKind.cash => 'Cash',
       MethodKind.bank => 'Bank',
@@ -729,7 +738,9 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                     ? Bl.well
                     : income
                         ? const Color(0xFFE3F5EA)
-                        : const Color(0xFFFDE2E2),
+                        : refund
+                            ? const Color(0xFFEDEFF2)
+                            : const Color(0xFFFDE2E2),
                 shape: BoxShape.circle),
             child: BlIcon(
                 credit
@@ -899,6 +910,9 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                     // as a legitimate day of zero trade, and a cashier reading
                     // a blank ledger as a closed till would reconcile against
                     // nothing.
+                    if (!ledger.refundsRead)
+                      _notice('Refunds could not be read',
+                          'Money paid back to clients today is not in these totals. Check your internet and open the day again before counting the till.'),
                     if (ledger.fromCache)
                       _notice('Showing the last synced data',
                           "Anything recorded since the last sync is missing, so these totals may be short. Don't reconcile the till against this."),

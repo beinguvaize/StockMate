@@ -13,6 +13,8 @@
 //   * a bill with a return: delete_sale does not undo the return, so the
 //     stock would come back twice (server work, listed in the report)
 //   * a bill still waiting on this phone: it is not on the server yet
+//   * a bill queued at once (made offline): sent first; offline or not sent
+//     yet, "This bill is still being saved. Try again in a moment."
 //   * offline: "Deleting a bill needs the internet."
 
 import 'dart:async';
@@ -20,6 +22,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/database/sync_service.dart' show BillNotSentException;
 import 'package:mobile_app/core/design/bl_refused.dart';
 import 'package:mobile_app/core/design/bl_row_menu.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
@@ -27,6 +30,7 @@ import 'package:mobile_app/core/sync/money_actions.dart';
 import 'package:mobile_app/core/sync/money_refresh.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/returns/presentation/sales_returns_tab.dart';
+import 'package:mobile_app/main.dart' show syncServiceProvider;
 
 const _mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -81,6 +85,9 @@ bool irnBlocks(String? irn, String? irnStatus) =>
 /// The heading over the reason in the refused sheet (board 13).
 String? billRefusalHeading(String? code) => switch (code) {
       'BILL_HAS_RETURN' => 'It has a return',
+      // Phone 10: a return with money paid back. The phone has no undo of a
+      // return; this is the safety net for void_sale refusing it.
+      'RETURN_HAS_REFUND' => 'It has a refund',
       'BILL_IS_GST_INVOICE' => 'It is a GST invoice',
       'BILL_HAS_IRN' => 'It has an e-invoice number',
       'BILL_WAITING' => 'It is still on this phone',
@@ -90,6 +97,7 @@ String? billRefusalHeading(String? code) => switch (code) {
 /// Refusals the server gives for a bill that cannot be deleted at all.
 const billHeldCodes = {
   'BILL_HAS_RETURN',
+  'RETURN_HAS_REFUND',
   'BILL_IS_GST_INVOICE',
   'BILL_HAS_IRN',
   'BILL_DELETE_NOT_ALLOWED',
@@ -372,6 +380,15 @@ class _DeleteBillSheetState extends ConsumerState<DeleteBillSheet> {
     if (b.waiting) {
       setState(() => _p = const BillDeletePreview(
           total: 0, method: '', held: kWaitingHeld, heldCode: 'BILL_WAITING'));
+      return;
+    }
+    // A bill made offline in the default at-once mode is queued, not on the
+    // server: send it first, or say it is still being saved. Without this the
+    // server finds no row and the sheet said "already deleted".
+    try {
+      await ref.read(syncServiceProvider).ensureSaleOnServer(b.saleId);
+    } on BillNotSentException catch (e) {
+      if (mounted) setState(() => _loadError = e.reason);
       return;
     }
     final api = ref.read(moneyActionsProvider);

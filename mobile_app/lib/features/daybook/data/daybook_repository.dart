@@ -52,6 +52,10 @@ class DaybookRepository {
     // The day's sale money from the cash book (day_book_rules.dart). Null
     // when it could not be read: the bills alone decide, as before.
     List<Map<String, dynamic>>? saleLedger;
+    // Money paid back that day (client_refunds). Read from the server only:
+    // never synced to the phone. Null when it could not be read, and the
+    // screen then says the day's cash out may be missing refunds.
+    List<Map<String, dynamic>>? refunds;
     var servedFromCache = false;
     try {
       final results = await Future.wait([
@@ -78,6 +82,21 @@ class DaybookRepository {
             .cast<Map<String, dynamic>>();
       } catch (e) {
         debugPrint('[daybook] cash book unreadable, using the bills: $e');
+      }
+      try {
+        refunds = ((await _client
+                .from('client_refunds')
+                .select('id, client_id, return_id, amount, method, notes, created_at')
+                .eq('tenant_id', tenantId)
+                .eq('date', date)
+                .isFilter('deleted_at', null)) as List)
+            .cast<Map<String, dynamic>>();
+      } catch (e) {
+        // An older server has no client_refunds table: no refunds exist.
+        final missing = e is PostgrestException &&
+            (e.code == '42P01' || e.code == 'PGRST205');
+        if (missing) refunds = const [];
+        debugPrint('[daybook] refunds unreadable: $e');
       }
     } catch (e) {
       if (_db == null) rethrow;
@@ -191,9 +210,20 @@ class DaybookRepository {
       else { cashPurchPaid += amt; }
     }
 
+    // Refunds: cash ones leave the drawer; UPI and bank ones do not.
+    double cashRefunds = 0, bankRefunds = 0;
+    for (final r in refunds ?? const <Map<String, dynamic>>[]) {
+      final amt = (r['amount'] as num?)?.toDouble() ?? 0;
+      if (((r['method'] as String?) ?? 'CASH').toUpperCase() == 'CASH') {
+        cashRefunds += amt;
+      } else {
+        bankRefunds += amt;
+      }
+    }
+
     final cashIn = cashSales + cashCollect;
     final bankIn = bankSales + bankCollect;
-    final cashOut = totalExpenses + cashPurchPaid;
+    final cashOut = totalExpenses + cashPurchPaid + cashRefunds;
     final totalPurchPaid = cashPurchPaid + bankPurchPaid;
     final closingBal = openingBal + cashIn - cashOut;
 
@@ -305,12 +335,32 @@ class DaybookRepository {
       ));
     }
 
+    for (final r in refunds ?? const <Map<String, dynamic>>[]) {
+      final method = ((r['method'] as String?) ?? 'CASH').toUpperCase();
+      entries.add(DayBookEntry(
+        id: r['id'] as String? ?? '',
+        type: EntryType.refund,
+        category: 'Refund',
+        title: 'Refund paid',
+        note: r['client_id'] == null ? 'Walk-in' : (r['notes'] as String?),
+        method: method == 'CASH' ? MethodKind.cash : MethodKind.bank,
+        methodLabel: method,
+        amount: (r['amount'] as num?)?.toDouble() ?? 0,
+        createdAt: DateTime.tryParse(r['created_at'] as String? ?? '') ?? DateTime.now(),
+      ));
+    }
+
     entries.sort((a, b) => a.createdAt.compareTo(b.createdAt));
 
     // Compute running balance (skip credit sales)
     double running = openingBal;
     for (final e in entries) {
       if (e.type == EntryType.creditSale) { e.runningBalance = running; continue; }
+      // A UPI or bank refund does not leave the cash drawer.
+      if (e.type == EntryType.refund && e.method != MethodKind.cash) {
+        e.runningBalance = running;
+        continue;
+      }
       if (e.type == EntryType.income) { running += e.amount; }
       else { running -= e.amount; }
       e.runningBalance = running;
@@ -327,6 +377,8 @@ class DaybookRepository {
       totalExpenses: totalExpenses,
       cashPurchPaid: cashPurchPaid, bankPurchPaid: bankPurchPaid,
       totalPurchPaid: totalPurchPaid, cashOut: cashOut,
+      cashRefunds: cashRefunds, bankRefunds: bankRefunds,
+      refundsRead: refunds != null,
       closingBal: closingBal,
       isLocked: isLocked, closedAt: rec?.closedAt,
       hasOpening: hasOpening,

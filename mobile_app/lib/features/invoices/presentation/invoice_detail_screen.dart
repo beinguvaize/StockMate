@@ -654,14 +654,17 @@ class InvoiceDetailScreen extends ConsumerWidget {
   }
 
   Future<void> _share(BuildContext context, BusinessProfile? profile) async {
-    // A bill still waiting on this phone (send_bills_mode) is sent first.
-    if (!await ensureBillOnServer(context, invoice.saleId ?? invoice.id)) return;
+    // The bill on the server first (a waiting bill, or a sale queued at
+    // once). Still on this phone: print from this phone, not the web layout.
+    final onServer = await ensureBillForPrint(context, invoice.saleId ?? invoice.id);
+    if (onServer == false) return;
     try {
       // Prefer web-rendered template for pixel parity. Fall back to local
       // pw builder if offscreen WebView fails (no session, dev env, etc.).
       Uint8List? bytes;
       try {
-        bytes = await WebPrintService.renderInvoicePdf(invoice.id);
+        // Still on this phone: the local layout below, no web wait.
+        bytes = onServer == true ? await WebPrintService.renderInvoicePdf(invoice.id) : null;
       } catch (e) {
         debugPrint('[print] web render failed, fallback to local: $e');
         // Surface the reason so silent layout mismatches between web
@@ -689,12 +692,15 @@ class InvoiceDetailScreen extends ConsumerWidget {
   }
 
   Future<void> _print(BuildContext context, BusinessProfile? profile) async {
-    // A bill still waiting on this phone (send_bills_mode) is sent first.
-    if (!await ensureBillOnServer(context, invoice.saleId ?? invoice.id)) return;
+    // The bill on the server first (a waiting bill, or a sale queued at
+    // once). Still on this phone: print from this phone, not the web layout.
+    final onServer = await ensureBillForPrint(context, invoice.saleId ?? invoice.id);
+    if (onServer == false) return;
     try {
       Uint8List? bytes;
       try {
-        bytes = await WebPrintService.renderInvoicePdf(invoice.id);
+        // Still on this phone: the local layout below, no web wait.
+        bytes = onServer == true ? await WebPrintService.renderInvoicePdf(invoice.id) : null;
       } catch (e) {
         debugPrint('[print] web render failed, fallback to local: $e');
         // Surface the reason so silent layout mismatches between web
@@ -725,14 +731,19 @@ class InvoiceDetailScreen extends ConsumerWidget {
   }
 
   Future<void> _sharePosReceipt(BuildContext context, BusinessProfile? profile) async {
-    // A bill still waiting on this phone (send_bills_mode) is sent first.
-    if (!await ensureBillOnServer(context, invoice.saleId ?? invoice.id)) return;
+    // The bill on the server first (a waiting bill, or a sale queued at
+    // once). Still on this phone: print from this phone, not the web layout.
+    final onServer = await ensureBillForPrint(context, invoice.saleId ?? invoice.id);
+    if (onServer == false) return;
     try {
       Uint8List? bytes;
       try {
         // POS receipt embed expects sale id. Use back-link saleId when
         // present (GST-invoice rows), else fall back to id (raw sale).
-        bytes = await WebPrintService.renderReceiptPdf(invoice.saleId ?? invoice.id);
+        // Still on this phone: the local layout below, no web wait.
+        bytes = onServer == true
+            ? await WebPrintService.renderReceiptPdf(invoice.saleId ?? invoice.id)
+            : null;
       } catch (e) {
         debugPrint('[print] web render failed, fallback to local: $e');
         // Surface the reason so silent layout mismatches between web
@@ -760,7 +771,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
   }
 
   Future<void> _enqueueIrn(BuildContext context, WidgetRef ref) async {
-    // A bill still waiting on this phone (send_bills_mode) is sent first.
+    // The bill on the server first (a waiting bill, or a sale queued at once).
     if (!await ensureBillOnServer(context, invoice.saleId ?? invoice.id)) return;
     try {
       final supabase = Supabase.instance.client;
@@ -795,7 +806,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
   }
 
   Future<void> _convertToInvoice(BuildContext context, WidgetRef ref) async {
-    // A bill still waiting on this phone (send_bills_mode) is sent first.
+    // The bill on the server first (a waiting bill, or a sale queued at once).
     if (!await ensureBillOnServer(context, invoice.saleId ?? invoice.id)) return;
     if (!context.mounted) return;
     // Open form sheet to collect client info + GSTIN.
@@ -900,14 +911,19 @@ class InvoiceDetailScreen extends ConsumerWidget {
   }
 
   Future<void> _printPosReceipt(BuildContext context, BusinessProfile? profile) async {
-    // A bill still waiting on this phone (send_bills_mode) is sent first.
-    if (!await ensureBillOnServer(context, invoice.saleId ?? invoice.id)) return;
+    // The bill on the server first (a waiting bill, or a sale queued at
+    // once). Still on this phone: print from this phone, not the web layout.
+    final onServer = await ensureBillForPrint(context, invoice.saleId ?? invoice.id);
+    if (onServer == false) return;
     try {
       Uint8List? bytes;
       try {
         // POS receipt embed expects sale id. Use back-link saleId when
         // present (GST-invoice rows), else fall back to id (raw sale).
-        bytes = await WebPrintService.renderReceiptPdf(invoice.saleId ?? invoice.id);
+        // Still on this phone: the local layout below, no web wait.
+        bytes = onServer == true
+            ? await WebPrintService.renderReceiptPdf(invoice.saleId ?? invoice.id)
+            : null;
       } catch (e) {
         debugPrint('[print] web render failed, fallback to local: $e');
         // Surface the reason so silent layout mismatches between web
@@ -940,7 +956,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
   /// retry. On confirmed receipt we call unvoid_sale which re-decrements
   /// stock and marks the row PAID. Cashier doesn't need to re-enter items.
   Future<void> _retryUpiPayment(BuildContext context, WidgetRef ref, Invoice inv) async {
-    // A bill still waiting on this phone (send_bills_mode) is sent first.
+    // The bill on the server first (a waiting bill, or a sale queued at once).
     if (!await ensureBillOnServer(context, invoice.saleId ?? invoice.id)) return;
     final supabase = sb.supabase;
     try {

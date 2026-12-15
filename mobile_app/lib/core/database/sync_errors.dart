@@ -28,6 +28,18 @@ import 'package:supabase_flutter/supabase_flutter.dart'
 
 enum FailureKind { transport, auth, refused }
 
+/// Said when a bill made on this phone is not on the server yet and an action
+/// that needs it there (a return) has to wait for it.
+const kBillStillSavingText =
+    'This bill is still being saved. Try again in a moment.';
+
+/// process_sales_return refused because its bill is not on the server
+/// (sales_returns_sale_id_fkey, 23503): the bill is still on its way.
+bool isReturnBillMissing(Object e) =>
+    e is PostgrestException &&
+    e.code == '23503' &&
+    '${e.message} ${e.details} ${e.hint}'.contains('sales_returns_sale_id_fkey');
+
 /// Postgres / PostgREST codes that describe the server's state at that moment,
 /// not the request. A replay later can succeed.
 const _transientCodes = <String>{
