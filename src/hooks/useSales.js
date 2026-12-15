@@ -19,6 +19,7 @@ import { createResendKeys, sendSalePayment } from '../lib/resendKeys';
 import { sendInvoicePayment, optimisticAfterPayment } from '../lib/invoicePayment';
 import { withTimeLimit } from '../lib/writeOutcome';
 import { waitingInvoiceRow, saleItemsForInvoice } from '../lib/waitingInvoice';
+import { writeDeliveryDetails } from '../lib/deliveryDetails';
 
 // The reads, the merge rules and the column lists live in lib/salesStore.js.
 //
@@ -504,16 +505,26 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
     // Delivery details for an invoice process_sale already wrote. Updating that
     // row is what keeps a credit delivery to ONE invoice -- writing a second
     // document just to carry the address is how the duplicates started.
-    updateInvoiceDelivery: async (invoiceId, fields) => {
+    //
+    // The bill may still be in this device's outbox: the write waits for it
+    // (the existing sync sends it), and a PATCH that matched no invoice is a
+    // failure, not a quiet success (lib/deliveryDetails).
+    updateInvoiceDelivery: async (invoiceId, fields, { saleId = null } = {}) => {
       if (!tenantId) return { error: new Error('updateInvoiceDelivery: no tenant') };
-      const { error } = await restUpdate('invoices', fields, { id: invoiceId, tenant_id: tenantId });
-      if (error) {
-        console.error('updateInvoiceDelivery error:', error);
-        return { error };
-      }
-      // Delivery fields only, no money: shown from what was sent.
+      const billId = saleId || (String(invoiceId || '').startsWith('INV-') ? String(invoiceId).slice(4) : null);
+      const { error } = await writeDeliveryDetails({
+        billDeps: billDeps(),
+        patch: (id, f) => restUpdate('invoices', f, { id, tenant_id: tenantId }, { expectRow: true }),
+      }, { invoiceId, saleId: billId, fields });
+      if (error) return { error };
+      // Delivery fields only, no money: shown from what was sent. An invoice
+      // not on screen yet (its bill was just uploaded) is read back.
       const cur = invoices.find((i) => i.id === invoiceId);
       if (cur) store.patchLocal('invoices', [{ ...cur, ...fields }]);
+      else if (billId) {
+        Promise.resolve(refreshRecords({ invoiceSaleIds: [billId] }))
+          .catch((err) => console.warn('[delivery] reading the invoice back failed:', err));
+      }
       return { success: true };
     },
 

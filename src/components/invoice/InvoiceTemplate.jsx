@@ -135,7 +135,7 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
 
   // Map items to a consistent structure first (needed for fallback tax calc).
   // For INCLUSIVE mode the rate already contains tax; back it out.
-  const items = (invoice.items || []).map(item => {
+  const listItems = (invoice.items || []).map(item => {
     const qty  = parseFloat(item.qty || item.quantity || 0);
     const rate = parseFloat(item.rate || item.price || item.sellingPrice || 0);
     const taxRate = parseFloat(item.taxRate ?? 0);
@@ -155,6 +155,26 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
       total: (isInclusive || noGst) ? lineTotal : lineTotal + taxAmount,
     };
   });
+
+  // An invoice raised from a bill with a bill discount (the invoice row keeps
+  // none; lib/invoiceBillDiscount copies it from the bill): the totals print
+  // Subtotal, Discount and the GST by the bill's own rule, adding up to the
+  // stored total, as the bill's receipt does. Otherwise null: as before.
+  const billTotals = invoiceDiscountTotals(invoice, {
+    items: listItems, taxMode, interstate: !!(invoice.is_interstate || invoice.isInterstate),
+  });
+  // GST after the discount: each line prints its taxable value, GST and
+  // amount after its share of the bill discount, so the line columns and the
+  // HSN summary add up to the totals to the paisa. The rate stays the list
+  // price. The old rule (GST before the discount): the lines as before.
+  const billLines = billTotals?.lines || null;
+  const items = billLines
+    ? listItems.map((it, i) => ({
+      ...it,
+      taxable: billLines[i].taxable, taxAmount: billLines[i].gst, total: billLines[i].amount,
+      cgst: billLines[i].cgst, sgst: billLines[i].sgst, igst: billLines[i].igst,
+    }))
+    : listItems;
 
   // Robust data mapping — fall back to recalculating from items when
   // stored tax fields are 0 (e.g. auto-created invoices from POS credit sales)
@@ -184,11 +204,6 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
   const sgstAmount     = storedSgst    > 0 ? storedSgst    : (isInterstate ? 0 : derivedHalves.sgst);
   const igstAmount     = storedIgst    > 0 ? storedIgst    : (isInterstate ? derivedTax : 0);
 
-  // An invoice raised from a bill with a bill discount (the invoice row keeps
-  // none; lib/invoiceBillDiscount copies it from the bill): the totals print
-  // Subtotal, Discount and the GST by the bill's own rule, adding up to the
-  // stored total, as the bill's receipt does. Otherwise null: as before.
-  const billTotals = invoiceDiscountTotals(invoice, { items, taxMode, interstate: !!isInterstate });
 
   // The classic totals' GST label: the rate when every line has the same one;
   // with mixed rates a plain "CGST" (as the other layouts print), since the
@@ -428,9 +443,11 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
                   const taxable = parseFloat(item.taxable ?? qty * rate);
                   const totalTaxItem = parseFloat(item.taxAmount || 0);
                   const halvesI = splitGst(totalTaxItem);
-                  const cgstI = (invoice.is_interstate || invoice.isInterstate) ? 0 : halvesI.cgst;
-                  const sgstI = (invoice.is_interstate || invoice.isInterstate) ? 0 : halvesI.sgst;
-                  const igstI = (invoice.is_interstate || invoice.isInterstate) ? totalTaxItem : 0;
+                  // A discounted bill's line (billLines) carries its own halves,
+                  // apportioned so the columns add up to the totals.
+                  const cgstI = (invoice.is_interstate || invoice.isInterstate) ? 0 : (billLines ? item.cgst : halvesI.cgst);
+                  const sgstI = (invoice.is_interstate || invoice.isInterstate) ? 0 : (billLines ? item.sgst : halvesI.sgst);
+                  const igstI = (invoice.is_interstate || invoice.isInterstate) ? (billLines ? item.igst : totalTaxItem) : 0;
                   return (
                     <tr key={idx} className="border-b border-slate-200">
                       <td className="py-1 px-1 border-r border-slate-200 text-center">{idx + 1}</td>
@@ -465,14 +482,14 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
                 {/* Totals row */}
                 <tr className="bg-slate-50 border-t-2 border-slate-900 font-bold">
                   <td className="py-1.5 px-1 border-r border-slate-900 text-right" colSpan={spanOf(GST_INVOICE_COLUMNS, colCtx, 'taxable')}>TOTAL</td>
-                  <td className="py-1.5 px-1 border-r border-slate-900 text-right">{parseFloat(taxableAmount).toFixed(2)}</td>
+                  <td className="py-1.5 px-1 border-r border-slate-900 text-right">{parseFloat(billLines ? billTotals.taxable : taxableAmount).toFixed(2)}</td>
                   <td className="py-1.5 px-1 border-r border-slate-900"></td>
                   {(invoice.is_interstate || invoice.isInterstate) ? (
-                    <td className="py-1.5 px-1 border-r border-slate-900 text-right">{parseFloat(igstAmount).toFixed(2)}</td>
+                    <td className="py-1.5 px-1 border-r border-slate-900 text-right">{parseFloat(billLines ? billTotals.igst : igstAmount).toFixed(2)}</td>
                   ) : (
                     <>
-                      <td className="py-1.5 px-1 border-r border-slate-900 text-right">{parseFloat(cgstAmount).toFixed(2)}</td>
-                      <td className="py-1.5 px-1 border-r border-slate-900 text-right">{parseFloat(sgstAmount).toFixed(2)}</td>
+                      <td className="py-1.5 px-1 border-r border-slate-900 text-right">{parseFloat(billLines ? billTotals.cgst : cgstAmount).toFixed(2)}</td>
+                      <td className="py-1.5 px-1 border-r border-slate-900 text-right">{parseFloat(billLines ? billTotals.sgst : sgstAmount).toFixed(2)}</td>
                     </>
                   )}
                   <td className="py-1.5 px-1 text-right">{parseFloat(grandTotal).toFixed(2)}</td>
@@ -522,7 +539,13 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
                             const tr = Number(it.taxRate) || 0;
                             if (!groups[k]) groups[k] = { hsn: k, taxable: 0, rate: tr, cgst: 0, sgst: 0, igst: 0 };
                             groups[k].taxable += tx;
-                            if (invoice.is_interstate || invoice.isInterstate) {
+                            if (billLines) {
+                              // A discounted bill: the line's own figures after
+                              // its share of the discount, which add up to the totals.
+                              groups[k].cgst += it.cgst;
+                              groups[k].sgst += it.sgst;
+                              groups[k].igst += it.igst;
+                            } else if (invoice.is_interstate || invoice.isInterstate) {
                               groups[k].igst += tx * tr / 100;
                             } else {
                               groups[k].cgst += tx * tr / 200;
