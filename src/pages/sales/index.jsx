@@ -41,6 +41,7 @@ import { isElectron } from '../../lib/offline/hookAdapter';
 import { NO_HOLD } from '../../lib/moneyGate';
 import { editFailureMessage } from './lib/saleSaveOutcome';
 import useReturnRefunds from './lib/useReturnRefunds';
+import { runDispatch } from './lib/billDispatch';
 
 const SalesPage = () => {
   // Maximize window to full-screen in Electron (POS kiosk mode).
@@ -555,7 +556,7 @@ const SalesPage = () => {
             onPrint={printSale}
             onReturn={refundFlow.openReturn}
             onEdit={startEdit}
-            onDispatch={dispatchSale}
+            onDispatch={(saleId) => runDispatch(saleId, { dispatchSale, notify: addNotification, reread: refetchSales })}
             onConvertToInvoice={(sale) => setConvertSale(sale)}
           />
         ) : (

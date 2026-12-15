@@ -17,6 +17,7 @@ import SidePanel from '../../../components/ui/SidePanel';
 import { supabase } from '../../../lib/supabase';
 import { formatCurrency, formatShortDateTime, formatTime as timeOf, todayISOInAppTZ, getAppTimezone, getAppLocale } from '../../../lib/utils';
 import { surplusLabel } from '../lib/checkoutMoney';
+import { canDispatch, isPendingDispatch, returnHeldReason } from '../lib/billDispatch';
 import { Card } from '../../../components/ui/card';
 import { rankTopSelling } from '../../../lib/topSelling';
 import { minutesOfDay, revenueComparison, inComparison, revenueChange } from '../../../lib/salesComparison';
@@ -361,9 +362,12 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
       del:      !!onDelete,
       delWhy:   blocks.del,
       settle:   !paid && !voided && !!onSettle,
-      dispatch: !!onDispatch && sale.fulfillment_status === 'PENDING_DISPATCH',
+      // Not on a voided bill: dispatch_sale refuses it (BILL_IS_VOIDED).
+      dispatch: !!onDispatch && canDispatch(sale),
       edit:     canEdit,
-      ret:      !!onReturn && Array.isArray(sale.items) && sale.items.length > 0 && !isReturned,
+      // Not before dispatch: process_sales_return refuses it (RETURN_BEFORE_DISPATCH).
+      ret:      !!onReturn && Array.isArray(sale.items) && sale.items.length > 0 && !isReturned && !isPendingDispatch(sale),
+      retWhy:   onReturn ? returnHeldReason(sale) : '',
       convert:  !!onConvertToInvoice,
       converted: !!sale.invoice_id,
     };
@@ -686,6 +690,7 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
               )}
             </div>
             {can.del && can.delWhy && <p className="mt-2 text-[12.5px] leading-snug text-body" data-testid="delete-held-reason">{can.delWhy}</p>}
+            {can.retWhy && <p className="mt-2 text-[12.5px] leading-snug text-body" data-testid="return-held-reason">{can.retWhy}</p>}
           </SidePanel>
         );
       })()}
