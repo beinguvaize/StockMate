@@ -75,3 +75,12 @@ trg:sales.trg_sales_refund_guard            PR-353  20270190_sales_refund_guard.
 
 # PR 360 -- a bill line can be returned only as many times as it was sold (20270191); on dev, not yet on prod
 fn:process_sales_return(*                   PR-360  20270191_return_qty_limit.sql
+
+# PR 369 -- returns restock the bill's warehouse, dispatch blocks negative stock, undo retires minted batch (20270194-96); on dev, not yet on prod
+col:sales_returns.restock_location_id       PR-369  20270194_return_restocks_bill_location.sql
+fn:process_sales_return(*                   PR-369  20270194_return_restocks_bill_location.sql
+fn:reverse_sales_return(*                   PR-369  20270194_return_restocks_bill_location.sql
+fn:dispatch_sale(*                          PR-369  20270195_dispatch_blocks_negative_stock.sql
+col:sales_returns.added_batches             PR-369  20270196_return_undo_retires_batch.sql
+fn:process_sales_return(*                   PR-369  20270196_return_undo_retires_batch.sql
+fn:reverse_sales_return(*                   PR-369  20270196_return_undo_retires_batch.sql
