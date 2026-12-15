@@ -234,8 +234,10 @@ BEGIN
   PERFORM public.void_sale(k || 'F', 'dd', u);
   PERFORM public.void_sale(k || 'D', 'dd', u);
   PERFORM pg_temp.eqt('5 D equals F', pg_temp.billfp(k || 'D', '2'), pg_temp.billfp(k || 'F', '1'));
-  PERFORM pg_temp.eq('5 W2 A2 back', (SELECT quantity FROM public.inventory_balances WHERE product_id = k || 'A2' AND location_id = w2), 8);
-  ok := ok || '5: void after dispatch: batches and stock back like the twin (W2 A 3->8: the 5 not returned; the 2 returned went to W1, the oldest warehouse, as for any return)'::text;
+  -- 20270194: the 2 returned in step 4 went back to W2, the bill's own
+  -- warehouse (before 20270194 they went to W1, the oldest, and this read 8).
+  PERFORM pg_temp.eq('5 W2 A2 back', (SELECT quantity FROM public.inventory_balances WHERE product_id = k || 'A2' AND location_id = w2), 10);
+  ok := ok || '5: void after dispatch: batches and stock back like the twin (W2 A 3->10: the 2 returned to W2, the bill''s warehouse (20270194), then the 5 not returned)'::text;
 
   -- ── 6. unvoid both ───────────────────────────────────────────────────────
   PERFORM public.unvoid_sale(k || 'F', 0, u);

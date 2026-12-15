@@ -15,6 +15,12 @@
 -- so the text is the same on every run on the same day.
 --
 -- Run it before the migrations and after: the fingerprints must be equal.
+--
+-- 20270194 (a return restocks the bill's warehouse) changes ONE line on
+-- purpose: R1 returns 3 x P1 of S1, a bill at W2. Before, they went to W1
+-- (the oldest warehouse); now to W2. So BAL reads W1|P1|9 ... W2|P1|6 instead
+-- of W1|P1|12 ... W2|P1|3; every other line (sales, cost, batches, movement
+-- log, products, the return, GL) is equal. 20270195/96/97 change nothing here.
 -- Ends in RAISE EXCEPTION 'FINGERPRINT <md5> ...' either way, so nothing
 -- persists. Builds its own throwaway shop. Run on DEV.
 
