@@ -14,6 +14,7 @@ import { Tabs } from '../../components/ui/Tabs';
 import Dialog from '../../components/ui/Dialog';
 import TopBarSlot from '../../components/TopBarSlot';
 import TillRefusedBanner from '../../components/sales/TillRefusedBanner';
+import HeldDeliveryBanner from '../../components/sales/HeldDeliveryBanner';
 import InvoiceBuilder from './components/InvoiceBuilder';
 import InvoiceList from './components/InvoiceList';
 import SalePrintDispatcher from './components/SalePrintDispatcher';
@@ -27,6 +28,7 @@ import { printKOT, kotNotice } from '../../lib/kotPrint';
 import { deductRecipeIngredients } from '../../lib/recipeDeduct';
 import { counterInvoiceGst } from '../../lib/counterInvoice';
 import { serverWroteInvoice } from '../../lib/serverInvoice';
+import { deliveryFieldsOf, heldDeliveryStore, sendDeliveryDetails } from '../../lib/deliveryDetails';
 import { editMetaOf } from './lib/editMeta';
 import { supabase } from '../../lib/supabase';
 import { readHandoff, saleIsConversion, markFailedWords } from '../../lib/convertHandoff';
@@ -109,6 +111,30 @@ const SalesPage = () => {
   };
   const { sales, clients, invoices, salesReturns, placeSale, editSale, dispatchSale, createInvoice, updateInvoiceDelivery, deleteSale: removeSale, settleSale, processSalesReturn, reverseSalesReturn, convertSaleToInvoice, loading: salesLoading, stale: salesStale, refetch: refetchSales, moneyHold: salesHold = NO_HOLD } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
 
+  // Delivery details that could not reach their bill's invoice yet (the bill
+  // still uploading, offline, no invoice row): kept on this device, shown
+  // with Try again (lib/deliveryDetails). Never dropped on their own.
+  const heldStore = React.useMemo(
+    () => heldDeliveryStore(typeof localStorage !== 'undefined' ? localStorage : null, currentTenantId),
+    [currentTenantId],
+  );
+  const [heldDelivery, setHeldDelivery] = useState(() => heldStore.list());
+  const [heldBusy, setHeldBusy] = useState(null);
+  useEffect(() => { setHeldDelivery(heldStore.list()); }, [heldStore]);
+  const sendDelivery = async (entry) => {
+    setHeldBusy(entry.invoiceId);
+    try {
+      return await sendDeliveryDetails({
+        update: updateInvoiceDelivery,
+        held: heldStore,
+        notify: (words) => addNotification(words, 'error', 12000),
+      }, entry);
+    } finally {
+      setHeldBusy(null);
+      setHeldDelivery(heldStore.list());
+    }
+  };
+
   // Wrap placeSale: auto-create invoice for credit sales (settlement) and
   // delivery sales (van dispatch queue), or both when combined.
   const addSale = async (saleData) => {
@@ -158,15 +184,11 @@ const SalesPage = () => {
     const needsInvoice = mayCreate && !serverInvoiced;
 
     if (serverInvoiced && isDelivery) {
-      await updateInvoiceDelivery(`INV-${result.id}`, {
-        delivery_required: true,
-        delivery_status:   'PENDING',
-        delivery_address:  saleData.deliveryAddress || null,
-        delivery_zone:     saleData.deliveryZone    || null,
-        delivery_date:     saleData.deliveryDate    || null,
-        delivery_notes:    saleData.deliveryNotes   || null,
-        delivery_fee:      saleData.deliveryFee     || 0,
-      });
+      // Not awaited: a bill still uploading makes this wait (bounded) for the
+      // sync, and the sale itself is already saved. A failure is said and the
+      // details are kept with Try again (HeldDeliveryBanner).
+      sendDelivery({ invoiceId: `INV-${result.id}`, saleId: result.id, fields: deliveryFieldsOf(saleData) })
+        .catch((err) => console.error('[delivery] sending delivery details failed:', err));
     }
 
     if (needsInvoice) {
@@ -452,6 +474,11 @@ const SalesPage = () => {
 
       {/* Desktop till bills refused by the server (owner only; none for a shop without a till). */}
       <TillRefusedBanner />
+
+      {/* Delivery details not on their invoice yet: kept here, Try again. */}
+      <HeldDeliveryBanner held={heldDelivery} busy={heldBusy}
+        onRetry={(h) => { sendDelivery(h).catch((err) => console.error('[delivery] retry failed:', err)); }}
+        onDiscard={(h) => setHeldDelivery(heldStore.release(h.invoiceId))} />
 
       {/* The save went through; reading it back did not. Say so, and offer
           the full re-read, rather than leaving the list quietly behind. */}

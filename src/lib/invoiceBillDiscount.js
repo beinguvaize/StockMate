@@ -29,6 +29,33 @@ import { roundPaisa } from './orderDiscount';
 import { splitGst } from '../pages/sales/lib/posTotals';
 
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+const paise = (n) => Math.round(roundPaisa(n) * 100);
+
+/**
+ * Whole paise for each raw figure (given in paise, unrounded) that add up to
+ * `target` exactly: each figure is rounded down, then the paise still owed go
+ * one each to the figures with the largest remainders (the first one on a
+ * tie). When plain rounding already adds up to the target this IS plain
+ * rounding; otherwise no figure moves by more than a paisa from its own.
+ */
+export function apportion(raw, target) {
+  const vals = (Array.isArray(raw) ? raw : []).map((v) => num(v));
+  if (!vals.length) return [];
+  // The nudge keeps 12.5 paise stored as 12.4999... on the right side.
+  const floors = vals.map((v) => Math.floor(v + 1e-6));
+  let owed = Math.round(num(target)) - floors.reduce((a, b) => a + b, 0);
+  const order = vals.map((v, i) => [v - floors[i], i]).sort((a, b) => (b[0] - a[0]) || (a[1] - b[1]));
+  const out = floors.slice();
+  const step = owed >= 0 ? 1 : -1;
+  // From the largest remainder when paise are owed, from the smallest when
+  // there are too many (never expected: the targets are the rounded sums).
+  const seq = owed >= 0 ? order : order.slice().reverse();
+  for (let k = 0; owed !== 0 && seq.length; k = (k + 1) % seq.length) {
+    out[seq[k][1]] += step;
+    owed -= step;
+  }
+  return out;
+}
 const storedLine = (i) => ['taxable', 'cgst', 'sgst', 'igst'].some((k) => i?.[k] !== undefined && i?.[k] !== null && i?.[k] !== '');
 
 /** The invoice with its bill's discount facts on it (unchanged when the bill gave no discount). */
@@ -67,11 +94,16 @@ export function invoiceBillDiscount(invoice) {
  * @param o.taxMode     'EXCLUSIVE' | 'INCLUSIVE' | 'NONE'
  * @param o.interstate  an other-state bill (IGST)
  * @param o.showTax     the document prints GST rows (false: a bill of supply)
- * @returns {{rows, discount, taxable, gst, cgst, sgst, igst, rateSummary}|null}
+ * @returns {{rows, discount, taxable, gst, cgst, sgst, igst, rateSummary, lines}|null}
  *   rows: as receiptDiscountRows (Subtotal first, sign '+', '-' or 'info'),
  *   adding up to the stored total. taxable / gst and rateSummary are the
  *   values after the discount under the bill's rule, for the totals and the
  *   tax-by-rate table.
+ *   lines: GST after the discount only (else null: the lines print as
+ *   before), one per item in order: { discount (the line's share), taxable,
+ *   gst, cgst, sgst, igst, amount }, to the paisa. Each column adds up to the
+ *   totals exactly (taxable, gst, cgst, sgst, igst), and so does the tax by
+ *   rate. The unit rate is not here: it stays the list price.
  */
 export function invoiceDiscountTotals(invoice, { items, taxMode = 'EXCLUSIVE', interstate = false, showTax = true } = {}) {
   const bd = invoiceBillDiscount(invoice);
@@ -86,21 +118,66 @@ export function invoiceDiscountTotals(invoice, { items, taxMode = 'EXCLUSIVE', i
   const net = roundPaisa(t.nets.reduce((a, b) => a + b, 0));
   const taxable = mode === 'INCLUSIVE' ? roundPaisa(net - t.gst) : net;
 
+  const gstP = paise(t.gst);
+  const cgstP = interstate ? 0 : paise(t.cgst);
+  const rateOf = (l) => (mode === 'NONE' ? 0 : num(l.taxRate));
+
+  // Tax by rate: each rate's taxable value and GST, rounded once (as the core
+  // does), then trued up so the table adds up to the totals to the paisa.
   const byRate = new Map();
   lines.forEach((l, i) => {
-    const rate = mode === 'NONE' ? 0 : num(l.taxRate);
+    const rate = rateOf(l);
     if (!byRate.has(rate)) byRate.set(rate, { rate, taxable: 0, gst: 0 });
     const g = byRate.get(rate);
     g.taxable += mode === 'INCLUSIVE' ? t.nets[i] - t.lineGst[i] : t.nets[i];
     g.gst += t.lineGst[i];
   });
-  const rateSummary = [...byRate.values()].sort((a, b) => a.rate - b.rate).map((g) => {
-    const gst = roundPaisa(g.gst);
-    const halves = splitGst(gst);
-    return {
-      rate: g.rate, taxable: roundPaisa(g.taxable),
-      cgst: interstate ? 0 : halves.cgst, sgst: interstate ? 0 : halves.sgst, igst: interstate ? gst : 0,
-    };
-  });
-  return { rows: t.rows, discount: t.discount, taxable, gst: t.gst, cgst: t.cgst, sgst: t.sgst, igst: t.igst, rateSummary };
+  const groups = [...byRate.values()].sort((a, b) => a.rate - b.rate);
+  let rateSummary;
+  if (t.after) {
+    const gTaxable = apportion(groups.map((g) => g.taxable * 100), paise(taxable));
+    const gGst = apportion(groups.map((g) => g.gst * 100), gstP);
+    const gCgst = interstate ? gGst.map(() => 0) : apportion(gGst.map((p) => p / 2), cgstP);
+    rateSummary = groups.map((g, k) => ({
+      rate: g.rate, taxable: gTaxable[k] / 100,
+      cgst: gCgst[k] / 100, sgst: interstate ? 0 : (gGst[k] - gCgst[k]) / 100, igst: interstate ? gGst[k] / 100 : 0,
+    }));
+  } else {
+    // The old rule: as printed since PR 364, unchanged.
+    rateSummary = groups.map((g) => {
+      const gst = roundPaisa(g.gst);
+      const halves = splitGst(gst);
+      return {
+        rate: g.rate, taxable: roundPaisa(g.taxable),
+        cgst: interstate ? 0 : halves.cgst, sgst: interstate ? 0 : halves.sgst, igst: interstate ? gst : 0,
+      };
+    });
+  }
+
+  // Per line, GST after the discount only: each line's taxable value and GST
+  // on what is left after its share of the discount (the same figures the
+  // totals are built from), rounded so every column adds up to the totals.
+  // Under the old rule (GST before the discount) the lines print as before:
+  // their GST is the GST the totals print.
+  let perLine = null;
+  if (t.after) {
+    const netP = apportion(t.nets.map((v) => v * 100), paise(net));
+    const lgP = apportion(t.lineGst.map((v) => v * 100), gstP);
+    const lcP = interstate ? lgP.map(() => 0) : apportion(lgP.map((p) => p / 2), cgstP);
+    const values = lines.map((l) => num(l.qty) * num(l.rate));
+    const shareP = lines.map((_, i) => paise(values[i] - t.nets[i]));
+    perLine = lines.map((_, i) => {
+      const taxableP = mode === 'INCLUSIVE' ? netP[i] - lgP[i] : netP[i];
+      return {
+        discount: shareP[i] / 100,
+        taxable: taxableP / 100,
+        gst: lgP[i] / 100,
+        cgst: lcP[i] / 100,
+        sgst: interstate ? 0 : (lgP[i] - lcP[i]) / 100,
+        igst: interstate ? lgP[i] / 100 : 0,
+        amount: (mode === 'INCLUSIVE' ? netP[i] : netP[i] + lgP[i]) / 100,
+      };
+    });
+  }
+  return { rows: t.rows, discount: t.discount, taxable, gst: t.gst, cgst: t.cgst, sgst: t.sgst, igst: t.igst, rateSummary, lines: perLine };
 }

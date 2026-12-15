@@ -62,6 +62,7 @@ export const CLASSES = {
   'none-subpaisa-discount': { known: true, label: 'No-GST shop: a discount typed with 3 decimals comes off unrounded' },
   'whole-bill-discount-half-paisa': { known: true, label: 'A discount of the whole bill on goods ending in half a paisa (core: -0.01)' },
   'print-gst-halves': { known: false, label: 'The print halves the GST into CGST and SGST and rounds each half on its own' },
+  'print-rate-table-adds-up': { known: true, label: 'The invoice\'s tax-by-rate table is trued up to add up to the GST total; the core rounds each rate on its own' },
   'slip-per-line-rounding': { known: false, label: 'The slip adds up line amounts each rounded to the paisa' },
   'print-ignores-bill-discount': { known: false, label: 'The print works taxable value and GST out before the bill discount, and does not show the discount' },
   'total-not-from-lines': { known: false, label: 'The printed total is the stored bill total; it holds a discount or a charge (delivery fee, service charge) the printed lines do not carry' },
@@ -244,6 +245,16 @@ export function classify(core, where, bill, typedDiscount, res) {
   if (halves.length) {
     const rest = res.fields.filter((f) => !halves.includes(f));
     return classify(core, where, bill, typedDiscount, { ...res, fields: rest });
+  }
+  // An invoice of a discounted bill trues its tax-by-rate table up so the
+  // rates add up to the taxable value and the GST it prints
+  // (lib/invoiceBillDiscount); the core rounds each rate on its own, which can
+  // be a paisa over or under. Only rate rows a paisa off, on a table whose GST
+  // adds up to the GST printed.
+  if (small && where !== 'pos-screen' && res.fields.every((f) => f.startsWith('rate:'))) {
+    const rateGst = (src) => Object.keys(src).filter((k) => /^rate:\d+:gst$/.test(k)).reduce((a, k) => a + (src[k] ?? 0), 0);
+    const printedGst = ['cgst', 'sgst', 'igst'].reduce((a, k) => a + (res.web[k] ?? 0), 0);
+    if (rateGst(res.web) === printedGst) return 'print-rate-table-adds-up';
   }
   if (small) {
     if (where === 'pos' && res.fields.every((f) => f === 'subtotal')) return 'slip-per-line-rounding';

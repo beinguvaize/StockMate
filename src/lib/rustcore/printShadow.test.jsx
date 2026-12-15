@@ -247,6 +247,52 @@ describe('invoice (InvoiceTemplate on an invoice that follows a sale)', () => {
     expect(res).toEqual({ status: 'skipped', reason: 'gst-before-discount-rule' });
   });
 
+  it('an invoice of a discounted bill, every model and INCLUSIVE too: the same as the core, lines after the discount', () => {
+    for (const m of ['EXCLUSIVE', 'INCLUSIVE']) {
+      for (const theme of [null, 'model-classic', 'model-modern', 'model-bold', 'model-compact']) {
+        probes.length = 0;
+        const { built, res } = probeOf(inv(discountedInvoice(m), { ...LEGACY_SHOPS.registered, tax_mode: m }, theme));
+        expect(res.status, `${m} ${theme}`).toBe('same');
+        if (theme) {
+          // the tax by rate it prints adds up to the GST it prints
+          const rates = Object.entries(built.printed).filter(([k]) => /^rate:\d+:gst$/.test(k)).reduce((a, [, v]) => a + v, 0);
+          expect(rates).toBe(built.printed.cgst + built.printed.sgst);
+        }
+      }
+    }
+  });
+
+  it('many discounted bills through a model: the same as the core, or a tax-by-rate table trued up to add up (a known print choice)', () => {
+    let seed = 11;
+    const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+    const rates = [0, 5, 12, 18, 28];
+    const seen = {};
+    for (let n = 0; n < 600; n += 1) {
+      const items = Array.from({ length: 1 + Math.floor(rnd() * 6) }, (_, i) => ({
+        name: `L${i}`, quantity: 1 + Math.floor(rnd() * 4), price: Math.round(rnd() * 99999) / 100 + 0.01, taxRate: rates[Math.floor(rnd() * 5)],
+      }));
+      const m = rnd() < 0.5 ? 'EXCLUSIVE' : 'INCLUSIVE';
+      const disc = Math.round(rnd() * items.reduce((a, l) => a + l.quantity * l.price, 0) * 0.6 * 100) / 100;
+      const t = computePosTotals(items, { taxMode: m, discount: String(disc) });
+      const invoice = withSaleDiscount(fromSale({ items, grand_total: Math.round(t.total * 100) / 100 }),
+        { id: 's2', discount: disc, gst_after_discount: true, delivery_method: 'PICKUP' });
+      probes.length = 0;
+      const { built, res } = probeOf(inv(invoice, { ...LEGACY_SHOPS.registered, tax_mode: m }, 'model-modern'));
+      const k = res.status === 'same' ? 'same' : res.cls;
+      seen[k] = (seen[k] || 0) + 1;
+      // (a float-half-paisa total is the stage 1 class: the stored total, not this fix)
+      if (res.cls === 'print-rate-table-adds-up') {
+        expect(res.fields.every((f) => f.startsWith('rate:')), JSON.stringify(res)).toBe(true);
+        const rateGst = Object.entries(built.printed).filter(([f]) => /^rate:\d+:gst$/.test(f)).reduce((a, [, v]) => a + v, 0);
+        expect(rateGst).toBe(built.printed.cgst + built.printed.sgst);
+      }
+    }
+    // a float-half-paisa total (stage 1 class) can come with the rest; nothing unexplained
+    expect(Object.keys(seen).filter((c) => !['same', 'print-rate-table-adds-up', 'float-half-paisa'].includes(c))).toEqual([]);
+    expect(CLASSES['print-rate-table-adds-up'].known).toBe(true);
+    expect(seen.same).toBeGreaterThan(300);
+  }, 120000);
+
   it('the legacy fixture invoice: its stored taxable (11,035) is not its lines (12,035): unexplained', () => {
     const { res } = probeOf(inv({ ...LEGACY_INVOICE, tenant_id: DEMO_TENANT_ID }, LEGACY_SHOPS.registered));
     expect(res.status).toBe('different');

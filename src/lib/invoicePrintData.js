@@ -23,6 +23,7 @@ import { formatDate, noNegZero } from './utils';
 import { lockedOptsFor, DOC_TYPE_KEYS } from './printSettings';
 import { invoiceDiscountTotals } from './invoiceBillDiscount';
 import { splitGst } from '../pages/sales/lib/posTotals';
+import { roundPaisa } from './orderDiscount';
 
 const num = (v) => {
   const n = parseFloat(v);
@@ -101,6 +102,20 @@ export function buildInvoicePrintData({ invoice = {}, business = {}, client = nu
     items: lines.map((l) => ({ qty: l.qty, rate: l.rate, taxRate: l.taxRate })),
     taxMode, interstate: isInterstate, showTax,
   });
+  // GST after the discount: each line prints its taxable value and GST after
+  // its share of the bill discount (and the share in the Discount column,
+  // where the model has one), so the line columns and the tax by rate add up
+  // to the totals to the paisa. The rate stays the list price. The old rule:
+  // the lines as before.
+  if (billTotals?.lines) {
+    billTotals.lines.forEach((b, i) => {
+      const l = lines[i];
+      Object.assign(l, {
+        taxable: b.taxable, cgst: b.cgst, sgst: b.sgst, igst: b.igst, tax: b.gst, total: b.amount,
+        discount: b.discount > 0 ? roundPaisa((l.discount ?? 0) + b.discount) : l.discount,
+      });
+    });
+  }
   let taxable = storedTaxable > 0 ? storedTaxable : derivedTaxable;
   let totalTax = storedTax > 0 ? storedTax : derivedTax;
   // A derived GST is rounded once and split with the odd paisa on CGST
