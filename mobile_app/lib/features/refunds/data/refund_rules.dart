@@ -312,14 +312,38 @@ String refundFailureText(Object e, {required String where}) {
 /// (20270191). The server's sentence names the item and what is left.
 const kReturnQtyHint = 'RETURN_QTY_EXCEEDS_SOLD';
 
-/// What the return screen says when process_sales_return fails. Two
-/// refusals get their own words; everything else is [refundFailureText]
-/// (a transport failure stays "May have gone through", never "Not saved").
+/// process_sales_return refused a Delivery bill that has not been dispatched
+/// (20270193: sales.fulfillment_status 'PENDING_DISPATCH', ERRCODE 23514).
+/// Checked before anything is written.
+const kReturnBeforeDispatchHint = 'RETURN_BEFORE_DISPATCH';
+
+/// The bill's sales.fulfillment_status that the server refuses a return on.
+const kPendingDispatch = 'PENDING_DISPATCH';
+
+/// True for a Delivery bill (made on the web) not dispatched yet: no return
+/// can be made on it. Null / any other status: a return is offered as before
+/// (the server's refusal is the backstop when the phone could not tell).
+bool isPendingDispatch(String? fulfillmentStatus) =>
+    (fulfillmentStatus ?? '').trim().toUpperCase() == kPendingDispatch;
+
+/// Why the bill screen does not offer "Process return" on such a bill. The
+/// phone has no dispatch action, so it points at the computer.
+const kReturnBeforeDispatchText =
+    'Not dispatched yet. Dispatch it on the computer first, then a return can be made.';
+
+/// Definite refusals of a return: the server wrote nothing, so the screen
+/// says so and stays open (no "Check again").
+const kReturnRefusedHints = {kReturnQtyHint, kReturnBeforeDispatchHint};
+
+/// What the return screen says when process_sales_return fails. The bill
+/// still being saved and the definite refusals in [kReturnRefusedHints] get
+/// their own words; everything else is [refundFailureText] (a transport
+/// failure stays "May have gone through", never "Not saved").
 String returnFailureText(Object e, {String where = 'Returns'}) {
   // The bill is not on the server yet (a sale queued on this phone).
   if (isReturnBillMissing(e)) return kBillStillSavingText;
   // A definite refusal: the server wrote nothing.
-  if (refusalCode(e) == kReturnQtyHint) {
+  if (kReturnRefusedHints.contains(refusalCode(e))) {
     return '${serverReason(e)} Nothing was saved.';
   }
   return refundFailureText(e, where: where);

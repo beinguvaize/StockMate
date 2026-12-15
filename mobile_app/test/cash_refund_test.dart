@@ -358,6 +358,40 @@ void main() {
       expect(returnFailureText(t).toLowerCase(), isNot(contains('nothing was saved')));
     });
 
+    test('return before dispatch: a definite refusal, nothing saved', () {
+      const e = PostgrestException(
+          message: 'This bill has not been dispatched yet. Dispatch it or edit '
+              'the bill instead.',
+          code: '23514',
+          hint: 'RETURN_BEFORE_DISPATCH');
+      expect(refundFailureKind(e), RefundFailure.refused);
+      expect(returnFailureText(e),
+          'This bill has not been dispatched yet. Dispatch it or edit the '
+          'bill instead. Nothing was saved.');
+      expect(returnFailureText(e).toLowerCase(), isNot(contains('check')));
+      // A voided bill (20270161) stays the server's own sentence.
+      const v = PostgrestException(
+          message: 'This bill is voided. Unvoid it first, then record or undo '
+              'its return.',
+          code: 'P0001',
+          hint: 'BILL_IS_VOIDED');
+      expect(refundFailureKind(v), RefundFailure.refused);
+      expect(returnFailureText(v), startsWith('This bill is voided.'));
+    });
+
+    test('fulfillment status: read from the sale row, carried to the bill', () {
+      expect(isPendingDispatch('PENDING_DISPATCH'), isTrue);
+      expect(isPendingDispatch('pending_dispatch'), isTrue);
+      expect(isPendingDispatch('DISPATCHED'), isFalse);
+      expect(isPendingDispatch('FULFILLED'), isFalse);
+      expect(isPendingDispatch(null), isFalse);
+      final s = Sale.fromJson(
+          {'id': 'SAL-D1', 'fulfillment_status': 'PENDING_DISPATCH'});
+      expect(s.fulfillmentStatus, 'PENDING_DISPATCH');
+      expect(Invoice.fromSale(s).fulfillmentStatus, 'PENDING_DISPATCH');
+      expect(Sale.fromJson({'id': 'SAL-D2'}).fulfillmentStatus, isNull);
+    });
+
     test('statement window: returns and refunds have their own totals', () {
       final w = statementWindow(
         const [
@@ -642,6 +676,28 @@ void main() {
       expect(
           find.text('Only 0 of Rice 5kg left to return on this bill. '
               'Nothing was saved.'),
+          findsOneWidget);
+      expect(find.textContaining('May have gone through'), findsNothing);
+      expect(find.byKey(const ValueKey('refund-check-again')), findsNothing);
+      expect(find.byType(SalesReturnFormScreen), findsOneWidget);
+    });
+
+    testWidgets('not dispatched yet: the server sentence, nothing saved',
+        (t) async {
+      api.limit = (v) => v ?? 0;
+      api.returnOutcomes.add(const PostgrestException(
+          message: 'This bill has not been dispatched yet. Dispatch it or edit '
+              'the bill instead.',
+          code: '23514',
+          hint: 'RETURN_BEFORE_DISPATCH'));
+      await pump(t);
+      await pickTwo(t);
+      await t.tap(find.byKey(const ValueKey('settle-back')));
+      await t.pumpAndSettle();
+      await _slide(t, slide);
+      expect(
+          find.text('This bill has not been dispatched yet. Dispatch it or '
+              'edit the bill instead. Nothing was saved.'),
           findsOneWidget);
       expect(find.textContaining('May have gone through'), findsNothing);
       expect(find.byKey(const ValueKey('refund-check-again')), findsNothing);
