@@ -2,7 +2,7 @@ import React, { useEffect } from 'react';
 import { useDialogClose } from '../../../hooks/useDialogClose';
 import { createPortal } from 'react-dom';
 import { Printer, X } from 'lucide-react';
-import { formatDate, refTail } from '../../../lib/utils';
+import { formatDate, refTail, noNegZero } from '../../../lib/utils';
 import { Editable, DEFAULT_DOC_TEXTS } from '../../../components/invoice/invoiceLayouts';
 import { useTenant } from '../../../context/TenantContext';
 import { slipRows, slipLine, slipWords } from '../lib/slipSnapshot';
@@ -12,7 +12,7 @@ import ShadowProbe from '../../../lib/rustcore/ShadowProbe';
 // saved bill's (see ../lib/slipSnapshot): GST, discount, paid and balance
 // rows come from the snapshot, never worked out here. Not a tax invoice.
 // Portal'd to document.body so print CSS can isolate it from app chrome.
-const money = (n, sym = '₹') => `${sym}${Number(n || 0).toFixed(2)}`;
+const money = (n, sym = '₹') => `${sym}${noNegZero(Number(n || 0)).toFixed(2)}`;
 
 const CashBillPrint = ({ sale, business = {}, onClose, currencySymbol = '₹', previewMode = false, paperOverride = null, receiptOverride = null, editable = false, onEditText = null, textsOverride = null, autoPrint = false }) => {
   useDialogClose(onClose, { enabled: !previewMode }); // previewMode renders inline

@@ -23,6 +23,7 @@
  *   charge (the slip keeps only the rounded amount, not the rate).
  */
 import { shadowEnabled, shadowPrintedBill } from './shadow';
+import { splitGst } from '../../pages/sales/lib/posTotals';
 
 /** What toFixed(2) prints, in paise. */
 export const printedPaise = (n) => Math.round(Number((Number(n) || 0).toFixed(2)) * 100) || 0;
@@ -65,7 +66,9 @@ export function slipShadow(sale, rows) {
 /**
  * @param sale  the saved sales row (discount, delivery_method, items)
  * @param r     what POSReceipt worked out: { taxMode, items: [{qty, rate, taxRate}],
- *              taxable, totalTax, grandTotal, discount, rows? } where rows (a
+ *              taxable (as printed), totalTax, cgst?, sgst? (as printed: the
+ *              rounded GST split with the odd paisa on CGST), grandTotal,
+ *              discount, rows? } where rows (a
  *              sale with a bill discount only) are the rows it printed
  *              between Subtotal and TOTAL (components/invoice/receiptTotals.js)
  */
@@ -75,10 +78,10 @@ export function receiptShadow(sale, r) {
   if (hasCess(sale.items)) return { bill: { skip: 'cess' }, printed: {} };
   const m = mode(r.taxMode);
   if (Array.isArray(r.rows)) return discountedReceipt(sale, r, m);
-  const half = printedPaise(r.totalTax / 2);
+  const halves = r.cgst != null && r.sgst != null ? { cgst: r.cgst, sgst: r.sgst } : splitGst(r.totalTax);
   const printed = m === 'NONE'
     ? { subtotal: printedPaise(r.taxable), discount: printedPaise(r.discount), total: printedPaise(r.grandTotal) }
-    : { taxable: printedPaise(r.taxable), cgst: half, sgst: half, discount: printedPaise(r.discount), total: printedPaise(r.grandTotal) };
+    : { taxable: printedPaise(r.taxable), cgst: printedPaise(halves.cgst), sgst: printedPaise(halves.sgst), discount: printedPaise(r.discount), total: printedPaise(r.grandTotal) };
   return {
     bill: {
       taxMode: m,
@@ -125,7 +128,9 @@ const storedLine = (i) => ['taxable', 'cgst', 'sgst', 'igst'].some((k) => i?.[k]
  * @param invoice the invoices row (sale_id, items)
  * @param t       what the page prints: { taxMode, items: [{qty, rate, taxRate}],
  *                taxable, totalTax, cgst, sgst, igst, grand, interstate,
- *                rateSummary? ([{rate, taxable, cgst, sgst, igst}], invoice models only) }
+ *                rateSummary? ([{rate, taxable, cgst, sgst, igst}], invoice models only),
+ *                rows? (an invoice of a discounted bill: the rows its totals
+ *                print, lib/invoiceBillDiscount) }
  */
 export function invoiceShadow(invoice, t) {
   if (!invoice?.sale_id) return { bill: { skip: 'invoice-not-from-a-bill' }, printed: {} };
@@ -133,6 +138,7 @@ export function invoiceShadow(invoice, t) {
   if (raw.some(storedLine)) return { bill: { skip: 'stored-line-figures' }, printed: {} };
   if (hasCess(raw)) return { bill: { skip: 'cess' }, printed: {} };
   const m = mode(t.taxMode);
+  if (Array.isArray(t.rows)) return discountedInvoice(invoice, t, m);
   let printed;
   if (m === 'NONE') {
     printed = { subtotal: printedPaise(t.taxable), total: printedPaise(t.grand) };
@@ -150,9 +156,38 @@ export function invoiceShadow(invoice, t) {
     bill: {
       taxMode: m,
       lines: (t.items || []).map((i) => ({ quantity: i.qty, price: i.rate, taxRate: i.taxRate })),
-      // The invoice row keeps no bill discount: the lines are compared as printed,
-      // and a stored total that holds a discount shows as total-not-from-lines.
+      // The invoice row keeps no bill discount. When the screen knew the bill's
+      // discount it printed the rows above (discountedInvoice); here it did not,
+      // so a stored total that holds a discount shows as total-not-from-lines.
       discount: 0,
+    },
+    printed,
+  };
+}
+
+/**
+ * An invoice of a bill with a bill discount: its totals print the rows of
+ * lib/invoiceBillDiscount (the bill's discount, copied from the bill). As for
+ * the receipt, only what is printed is compared, and a bill made under the
+ * old GST-before-discount rule is skipped (the core has no answer for it).
+ */
+function discountedInvoice(invoice, t, m) {
+  if (m !== 'NONE' && invoice.sale_gst_after_discount !== true) return { bill: { skip: 'gst-before-discount-rule' }, printed: {} };
+  const row = (k) => t.rows.find((x) => x.key === k);
+  const printed = {};
+  if (row('subtotal')?.means === 'items') printed.subtotal = printedPaise(row('subtotal').amount);
+  for (const k of ['discount', 'cgst', 'sgst', 'igst']) if (row(k)) printed[k] = printedPaise(row(k).amount);
+  printed.total = printedPaise(t.grand);
+  for (const r of t.rateSummary || []) {
+    const bp = Math.round((Number(r.rate) || 0) * 100);
+    printed[`rate:${bp}:taxable`] = printedPaise(r.taxable);
+    printed[`rate:${bp}:gst`] = printedPaise(r.cgst) + printedPaise(r.sgst) + printedPaise(r.igst);
+  }
+  return {
+    bill: {
+      taxMode: m,
+      lines: (t.items || []).map((i) => ({ quantity: i.qty, price: i.rate, taxRate: i.taxRate })),
+      discount: invoice.sale_discount ?? 0,
     },
     printed,
   };

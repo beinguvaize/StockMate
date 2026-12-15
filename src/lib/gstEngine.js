@@ -5,6 +5,7 @@
  * and Number-to-Words conversion for GST Compliance.
  */
 import { computeLineTax } from './taxLine';
+import { noNegZero } from './utils';
 
 /**
  * Formats a number as Indian Rupee (INR)
@@ -16,7 +17,7 @@ export const formatINR = (amount) => {
     currency: 'INR',
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
-  }).format(amount);
+  }).format(noNegZero(Number(amount)));
 };
 
 /**

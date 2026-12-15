@@ -75,8 +75,17 @@ export const generateUUID = () => {
   });
 };
 
+/**
+ * A money figure that prints as 0.00 is zero: never "-0.00". Float maths
+ * leaves -0 or a tiny negative (e.g. -0.0000001) on a fully discounted bill,
+ * and toLocaleString / toFixed print those with a minus sign. Anything that
+ * rounds to 0.00 at two decimals becomes a plain 0; every other value is
+ * returned untouched. Text only: never use the result as a saved figure.
+ */
+export const noNegZero = (n) => (Math.abs(n) < 0.005 ? 0 : n);
+
 export const formatCurrency = (amount, currencySymbol = '₹') => {
-  return `${currencySymbol}${parseFloat(amount || 0).toLocaleString(undefined, {
+  return `${currencySymbol}${noNegZero(parseFloat(amount || 0)).toLocaleString(undefined, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2
   })}`;

@@ -26,6 +26,7 @@ const { default: CashBillPrint } = await import('../../pages/sales/components/Ca
 const { slipSnapshot } = await import('../../pages/sales/lib/slipSnapshot');
 const { computePosTotals } = await import('../../pages/sales/lib/posTotals');
 const { saleToInvoice } = await import('../saleToInvoice');
+const { withSaleDiscount } = await import('../invoiceBillDiscount');
 const { LEGACY_INVOICE, LEGACY_CLIENT, LEGACY_SHOPS, LEGACY_SALE } = await import('../../components/invoice/legacyPrint.cases');
 const {
   DEMO_TENANT_ID, FLAG_KEY, RING_KEY, comparePrinted, shadowPrintedBill, shadowStats, CLASSES, __resetShadowForTests,
@@ -92,7 +93,8 @@ describe('receipt (POSReceipt on a saved sale)', () => {
       registered: 'same',
       noGstin: 'same',
       taxModeNone: 'total-not-from-lines: total',
-      inclusiveSavedOther: 'total-not-from-lines: sgst,total', // and the GST halves
+      // The GST halves now add up (odd paisa on CGST, splitGst): only the total.
+      inclusiveSavedOther: 'total-not-from-lines: total',
     });
   });
 
@@ -148,12 +150,14 @@ describe('receipt (POSReceipt on a saved sale)', () => {
     expect(res).toEqual({ status: 'skipped', reason: 'gst-before-discount-rule' });
   });
 
-  it('a GST of half a paisa: the two halves are each rounded on their own', () => {
-    // 1 x 100.10 at 5%: GST 5.005, the server's 5.01 = 2.51 + 2.50; the receipt prints 2.50 + 2.50.
+  it('a GST of half a paisa: the receipt splits the rounded GST, odd paisa on CGST (as the server)', () => {
+    // 1 x 100.10 at 5%: GST 5.005, the server's 5.01 = 2.51 + 2.50. The receipt
+    // used to print 2.50 + 2.50 (each half rounded on its own); now 2.51 + 2.50.
     const sale = saleRow({ items: [{ quantity: 1, price: 100.1, taxRate: 5 }] });
     const inv = { ...LEGACY_SALE, grand_total: 105.11, items: [{ name: 'x', quantity: 1, rate: 100.1, taxRate: 5 }] };
-    const { res } = probeOf(receipt(inv, LEGACY_SHOPS.registered, sale));
-    expect(res).toMatchObject({ status: 'different', fields: ['cgst'], cls: 'print-gst-halves' });
+    const { built, res } = probeOf(receipt(inv, LEGACY_SHOPS.registered, sale));
+    expect(built.printed).toMatchObject({ cgst: 251, sgst: 250, total: 10511 });
+    expect(res.status).toBe('same');
   });
 
   it('skips what the saved row cannot tell: a delivery fee, cess', () => {
@@ -195,19 +199,52 @@ describe('invoice (InvoiceTemplate on an invoice that follows a sale)', () => {
     expect(res.status).toBe('same');
   });
 
-  it('an odd paisa of GST: the invoice prints each half rounded up (8.68 + 8.68 for 17.35)', () => {
+  it('an odd paisa of GST: the invoice prints 8.68 + 8.67 for 17.35 (it used to print 8.68 + 8.68)', () => {
     // 1.5 x 45.75 = 68.625 at 18% = 12.3525: GST 17.3525 -> 17.35; total 185.9775 -> 185.98
-    const { res } = probeOf(inv(fromSale({ grand_total: 185.98 }), LEGACY_SHOPS.registered));
-    expect(res).toMatchObject({ status: 'different', fields: ['sgst'], cls: 'print-gst-halves', web: { sgst: 868 }, core: { sgst: 867 } });
+    const { built, res } = probeOf(inv(fromSale({ grand_total: 185.98 }), LEGACY_SHOPS.registered));
+    expect(built.printed).toMatchObject({ cgst: 868, sgst: 867 });
+    expect(res.status).toBe('same');
   });
 
-  it('the invoice row keeps no discount: a discounted bill shows as total-not-from-lines', () => {
+  it('an invoice whose bill discount the screen was not given: shows as total-not-from-lines', () => {
     const { res } = probeOf(inv(even({ grand_total: 176.42 }), LEGACY_SHOPS.registered));
     expect(res).toMatchObject({ status: 'different', fields: ['total'], cls: 'total-not-from-lines' });
-    // with the halves too, the bill is still named by its bigger cause
+    // the GST halves add up now, so only the total differs
     probes.length = 0;
     const r2 = probeOf(inv(fromSale({ grand_total: 175.98 }), LEGACY_SHOPS.registered)).res;
-    expect([r2.fields.sort(), r2.cls]).toEqual([['sgst', 'total'], 'total-not-from-lines']);
+    expect([r2.fields.sort(), r2.cls]).toEqual([['total'], 'total-not-from-lines']);
+  });
+
+  // The bill's discount copied on to its invoice (lib/invoiceBillDiscount), as
+  // the Invoices page, the invoice screen and /embed/invoice now do.
+  const discountedInvoice = (taxMode, flagged = true) => {
+    const items = [
+      { name: 'Item one', quantity: 1, price: 1320, taxRate: 5 },
+      { name: 'Item two', quantity: 1, price: 35, taxRate: 5 },
+      { name: 'Item three', quantity: 1, price: 85, taxRate: 18 },
+    ];
+    const t = computePosTotals(items, { taxMode, discount: '550' });
+    const total = Math.round(t.total * 100) / 100;
+    return withSaleDiscount(
+      fromSale({ items, grand_total: total }),
+      { id: 's2', discount: 550, gst_after_discount: flagged && taxMode !== 'NONE', delivery_method: 'PICKUP' },
+    );
+  };
+
+  it('an invoice of a discounted bill (GST after the discount): prints the discount and is the same as the core', () => {
+    for (const theme of [null, 'model-modern']) {
+      probes.length = 0;
+      const { built, res } = probeOf(inv(discountedInvoice('EXCLUSIVE'), LEGACY_SHOPS.registered, theme));
+      // Subtotal 1440.00, Discount 550.00, CGST 25.67, SGST 25.66, TOTAL 941.33
+      expect(built.printed, String(theme)).toMatchObject({ subtotal: 144000, discount: 55000, cgst: 2567, sgst: 2566, total: 94133 });
+      expect(built.bill).toMatchObject({ taxMode: 'EXCLUSIVE', discount: 550 });
+      expect(res.status, String(theme)).toBe('same');
+    }
+  });
+
+  it('an invoice of a discounted bill made before GST-after-discount is skipped with its reason', () => {
+    const { res } = probeOf(inv(discountedInvoice('EXCLUSIVE', false), LEGACY_SHOPS.registered));
+    expect(res).toEqual({ status: 'skipped', reason: 'gst-before-discount-rule' });
   });
 
   it('the legacy fixture invoice: its stored taxable (11,035) is not its lines (12,035): unexplained', () => {
