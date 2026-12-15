@@ -41,6 +41,9 @@ pub enum OpenFail {
     KeyStore(String),
     /// The folder or the file could not be used (reason from the OS / SQLite).
     Io(String),
+    /// Another till on this computer has this data folder open (see `instance.rs`).
+    /// The database was not opened.
+    AlreadyOpen(PathBuf),
 }
 
 /// The per-user app data folder for the till.

@@ -843,6 +843,15 @@ pub fn shots(dir: PathBuf) -> i32 {
     d.h.after();
     d.shot(&dir, "24-blocked-key-missing");
 
+    // a second till started on a data folder that is already open
+    {
+        let mut t = d.h.till.borrow_mut();
+        let clock = d.clock.clone();
+        *t = Till::blocked(OpenFail::AlreadyOpen(PathBuf::from("%LOCALAPPDATA%\\bookledger\\till")), Box::new(MemoryStore::sample()), clock, INR, GST);
+    }
+    d.h.after();
+    d.shot(&dir, "24b-blocked-already-open");
+
     pay_shots(&dir);
 
     println!("shots: done ({})", headless::mem_line());

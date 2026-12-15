@@ -22,7 +22,8 @@ export global S {
     // ---- shell
     in property <int> screen;              // 0 sign in, 1 open shift, 2 billing, 3 close shift, 4 blocked, 5 shop sign-in
     in property <int> dialog;              // 0 none, 1 qty, 2 pay (the panel in the rail, not a dialog), 3 held, 4 customer, 5 discount, 6 about, 7 bills, 8 void, 9 return
-    // blocked: 1 key missing, 2 key does not open the file, 3 safe store unusable, 4 file unusable
+    // blocked: 1 key missing, 2 key does not open the file, 3 safe store unusable, 4 file unusable,
+    // 5 another till on this computer has the data folder open
     in property <int> block-kind;
     in property <string> block-detail;
     in property <string> shop-name;
