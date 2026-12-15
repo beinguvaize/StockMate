@@ -22,6 +22,10 @@
 //! works on its own with the sample shop. There is no built-in server address, and the
 //! production project is refused by this build.
 //!
+//! One till per data folder: a second copy started on a folder that is already open
+//! shows "The till is already open on this computer" and exits with code 2 when its
+//! window is closed, without opening the database (see `instance.rs`).
+//!
 //! The database is `till.db` in the per-user app data folder (see `secure.rs`), encrypted;
 //! its key is in the OS credential store.
 //!
@@ -34,7 +38,7 @@ use std::rc::Rc;
 use till::app::{Key, Mods, Till};
 use till::clock::{Clock, SystemClock};
 use till::money::{GST, INR};
-use till::secure::{default_dir, open_till_store, KeySource};
+use till::secure::{default_dir, open_till_store, KeySource, OpenFail};
 use till::store::MemoryStore;
 use till::TillWindow;
 
@@ -153,7 +157,18 @@ fn main() {
     // India: UTC+05:30. (A GCC build would set its own offset and Currency.)
     let clock = Rc::new(SystemClock { offset_minutes: 330 });
     let dir = data_dir;
-    let opened = open_till_store(&dir, &KeySource::OsStore, clock.now().unix);
+    // One till per data folder: take the folder's lock BEFORE the database is touched.
+    // Held until this process ends (the OS lets go of it on a crash too). Another till
+    // already on this folder: say so on the blocking screen, never open the file.
+    let instance = till::instance::acquire(&dir);
+    let already_open = matches!(instance, Err(OpenFail::AlreadyOpen(_)));
+    if already_open {
+        eprintln!("The till is already open on this computer ({}). Close the other window first.", dir.display());
+    }
+    let opened = match &instance {
+        Ok(_) => open_till_store(&dir, &KeySource::OsStore, clock.now().unix),
+        Err(fail) => Err(fail.clone()),
+    };
     let ok = opened.is_ok();
     let mut till = match opened {
         Ok(store) => Till::new(Box::new(store), clock, INR, GST),
@@ -199,6 +214,11 @@ fn main() {
     // UI may hold its handle in a cycle and never drop it); see SyncHandle::shutdown.
     if let Some(h) = ui.sync.as_ref() {
         h.shutdown(till::sync::SHUTDOWN_WAIT);
+    }
+    drop(instance);
+    if already_open {
+        // the other till keeps running; this copy did nothing
+        std::process::exit(2);
     }
 }
 

@@ -10,6 +10,7 @@ pub mod clock;
 pub mod money;
 pub mod sample;
 pub mod secure;
+pub mod instance;
 pub mod store;
 pub mod fonts;
 pub mod headless;

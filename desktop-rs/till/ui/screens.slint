@@ -1214,7 +1214,7 @@ export component BlockedScreen inherits Rectangle {
                         alignment: start;
                         VerticalLayout { alignment: center; Icon { commands: Icons.lock; size: 20px; stroke: Tok.red-text; } }
                         TightText {
-                            text: S.block-kind == 1 || S.block-kind == 2 ? @tr("The till's data is locked") : @tr("The till cannot open its data");
+                            text: S.block-kind == 5 ? @tr("The till is already open") : S.block-kind == 1 || S.block-kind == 2 ? @tr("The till's data is locked") : @tr("The till cannot open its data");
                             font-weight: 600;
                             font-size: 22px;
                             color: Tok.ink;
@@ -1226,10 +1226,12 @@ export component BlockedScreen inherits Rectangle {
                         color: Tok.ink2;
                         text: S.block-kind == 1 ? @tr("This till's data file is encrypted, and its key is missing from this PC's safe store (Windows Credential Manager). The till will not start a new, empty file over it, so no saved or waiting bill is lost.")
                             : S.block-kind == 2 ? @tr("The key in this PC's safe store does not open this till's data file. Nothing was changed, and the till will not start a new, empty file over it.")
+                            : S.block-kind == 5 ? @tr("The till is already open on this computer. Close the other window first, then start the till again. Nothing was changed.")
                             : S.block-kind == 3 ? @tr("This PC's safe store (Windows Credential Manager) could not be used, so the till cannot unlock its data. Nothing was changed.")
                             : @tr("The till's data file could not be opened. Nothing was changed.");
                     }
-                    Rectangle {
+                    // not for "already open": nothing is wrong with the data
+                    if S.block-kind != 5: Rectangle {
                         background: Tok.red-soft;
                         border-radius: Tok.r-card;
                         VerticalLayout {
@@ -1238,7 +1240,7 @@ export component BlockedScreen inherits Rectangle {
                         }
                     }
                     UiText {
-                        text: S.block-kind <= 2 ? @tr("File: {}", S.block-detail) : @tr("Reason: {}", S.block-detail);
+                        text: S.block-kind <= 2 ? @tr("File: {}", S.block-detail) : S.block-kind == 5 ? @tr("Data folder: {}", S.block-detail) : @tr("Reason: {}", S.block-detail);
                         wrap: word-wrap;
                         font-size: 12.5px;
                         color: Tok.mute;

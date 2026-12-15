@@ -119,6 +119,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             OpenFail::KeyWrong(p) => (2, p.display().to_string()),
             OpenFail::KeyStore(why) => (3, why.clone()),
             OpenFail::Io(why) => (4, why.clone()),
+            OpenFail::AlreadyOpen(dir) => (5, dir.display().to_string()),
         };
         s.set_block_kind(kind);
         s.set_block_detail(detail.into());
