@@ -24,6 +24,11 @@ import 'package:mobile_app/core/sync/sync_ui.dart';
 import 'package:mobile_app/features/dashboard/presentation/widgets/dash_canvas.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/invoices/presentation/invoice_detail_screen.dart';
+import 'package:mobile_app/features/refunds/data/refund_rules.dart'
+    show kReturnBeforeDispatchText;
+import 'package:mobile_app/features/returns/presentation/sales_return_form_screen.dart';
+import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart'
+    show billFulfillmentProvider;
 import 'package:mobile_app/features/settings/presentation/providers/settings_provider.dart';
 import 'package:mobile_app/features/settings/presentation/settings_screen.dart';
 import 'package:mobile_app/features/settings/presentation/sync_settings_sheets.dart';
@@ -357,6 +362,80 @@ void main() {
       await pump(tester, InvoiceDetailScreen(invoice: bill()), base(owner));
       expect(find.text(SyncStrings.notSentYet), findsNothing);
       expect(find.text('Issue a tax invoice for this sale'), findsOneWidget);
+    });
+  });
+
+  group('Return on a Delivery bill not dispatched yet (20270193)', () {
+    Invoice bill({String? status, String id = 'SAL-D1', String? saleId}) =>
+        Invoice(
+          id: id,
+          saleId: saleId,
+          grandTotal: 920,
+          paymentStatus: 'UNPAID',
+          paymentMethod: 'CREDIT',
+          clientName: 'Ravi Kumar',
+          fulfillmentStatus: status,
+          items: const [
+            {'name': 'Sugar 1 kg', 'quantity': 20, 'rate': 46},
+          ],
+        );
+
+    testUi('pending dispatch: Process return closed, the reason shown',
+        (tester) async {
+      await pump(tester,
+          InvoiceDetailScreen(invoice: bill(status: 'PENDING_DISPATCH')),
+          base(owner));
+      expect(find.byKey(const Key('bill-return-held')), findsOneWidget);
+      expect(find.text(kReturnBeforeDispatchText), findsOneWidget);
+      // Tapping the closed button opens nothing.
+      await tester.tap(find.text('Process return'), warnIfMissed: false);
+      await tester.pump();
+      expect(find.byType(SalesReturnFormScreen), findsNothing);
+      // Payment is unaffected.
+      expect(find.text('Record payment'), findsOneWidget);
+    });
+
+    testUi('a normal bill: Process return offered, no reason', (tester) async {
+      for (final status in ['FULFILLED', 'DISPATCHED']) {
+        await pump(tester, InvoiceDetailScreen(invoice: bill(status: status)),
+            base(owner));
+        expect(find.text('Process return'), findsOneWidget);
+        expect(find.byKey(const Key('bill-return-held')), findsNothing);
+        expect(find.text(kReturnBeforeDispatchText), findsNothing);
+      }
+    });
+
+    testUi('an invoices row: the status is read from its bill', (tester) async {
+      final asked = <String>[];
+      await pump(
+          tester,
+          InvoiceDetailScreen(
+              invoice: bill(id: 'INV-D1', saleId: 'SAL-D9')),
+          [
+            ...base(owner),
+            billFulfillmentProvider.overrideWith((ref, id) async {
+              asked.add(id);
+              return 'PENDING_DISPATCH';
+            }),
+          ]);
+      expect(asked, ['SAL-D9']);
+      expect(find.byKey(const Key('bill-return-held')), findsOneWidget);
+      expect(find.text(kReturnBeforeDispatchText), findsOneWidget);
+    });
+
+    testUi('status unknown (cannot be read): offered as before',
+        (tester) async {
+      await pump(
+          tester,
+          InvoiceDetailScreen(
+              invoice: bill(id: 'INV-D2', saleId: 'SAL-D8')),
+          [
+            ...base(owner),
+            billFulfillmentProvider.overrideWith((ref, id) async => null),
+          ]);
+      expect(find.text('Process return'), findsOneWidget);
+      expect(find.byKey(const Key('bill-return-held')), findsNothing);
+      expect(find.text(kReturnBeforeDispatchText), findsNothing);
     });
   });
 

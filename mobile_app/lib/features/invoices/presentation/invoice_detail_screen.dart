@@ -18,6 +18,8 @@ import 'package:mobile_app/core/theme/colors.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
 import 'package:mobile_app/features/returns/presentation/sales_return_form_screen.dart';
+import 'package:mobile_app/features/refunds/data/refund_rules.dart'
+    show isPendingDispatch, kReturnBeforeDispatchText;
 import 'package:mobile_app/features/settings/data/models/business_profile.dart';
 import 'package:mobile_app/features/settings/presentation/providers/settings_provider.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
@@ -267,6 +269,20 @@ class InvoiceDetailScreen extends ConsumerWidget {
     final waiting =
         (ref.watch(waitingBillIdsProvider).valueOrNull ?? const <String>{})
             .contains(saleKey);
+
+    // A Delivery bill made on the web and not dispatched yet: the server
+    // refuses a return on it (RETURN_BEFORE_DISPATCH, 20270193), so the
+    // button is not offered and the reason is shown. A sale row carries the
+    // status; an invoices-table row is looked up by its bill. Unknown = as
+    // before (the server's refusal is the backstop).
+    final lookupId = invoice.fulfillmentStatus == null && !waiting && canReturn
+        ? (isSale ? invoice.id : invoice.saleId)
+        : null;
+    final fulfillment = invoice.fulfillmentStatus ??
+        (lookupId == null
+            ? null
+            : ref.watch(billFulfillmentProvider(lookupId)).valueOrNull);
+    final returnHeld = canReturn && isPendingDispatch(fulfillment);
     final sendAt = waiting ? ref.watch(billSenderProvider).nextSendAt : null;
     final now = waiting
         ? (ref.watch(minuteTickProvider).valueOrNull ?? DateTime.now())
@@ -624,26 +640,48 @@ class InvoiceDetailScreen extends ConsumerWidget {
             else if (canReturn || !isPaid)
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
-                child: Row(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (canReturn)
-                      Expanded(
-                        child: BlButton('Process return',
-                            kind: BlButtonKind.soft,
-                            onTap: () => Navigator.push(
-                                  context,
-                                  MaterialPageRoute(
-                                    builder: (_) => SalesReturnFormScreen(
-                                        invoice: invoice),
-                                  ),
-                                )),
-                      ),
-                    if (canReturn && !isPaid) const SizedBox(width: 8),
-                    if (!isPaid)
-                      Expanded(
-                        child: BlButton('Record payment',
-                            onTap: () => _onRecordPayment(context, ref)),
-                      ),
+                    Row(
+                      children: [
+                        // Not dispatched yet: closed, like Print and Share on
+                        // a bill still waiting on this phone (no tap).
+                        if (returnHeld)
+                          Expanded(
+                            child: Opacity(
+                              key: const Key('bill-return-held'),
+                              opacity: 0.45,
+                              child: BlButton('Process return',
+                                  kind: BlButtonKind.soft),
+                            ),
+                          )
+                        else if (canReturn)
+                          Expanded(
+                            child: BlButton('Process return',
+                                kind: BlButtonKind.soft,
+                                onTap: () => Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (_) => SalesReturnFormScreen(
+                                            invoice: invoice),
+                                      ),
+                                    )),
+                          ),
+                        if (canReturn && !isPaid) const SizedBox(width: 8),
+                        if (!isPaid)
+                          Expanded(
+                            child: BlButton('Record payment',
+                                onTap: () => _onRecordPayment(context, ref)),
+                          ),
+                      ],
+                    ),
+                    if (returnHeld) ...[
+                      const SizedBox(height: 8),
+                      Text(kReturnBeforeDispatchText,
+                          textAlign: TextAlign.center,
+                          style: Bl.inter(12, c: const Color(0xFF7A8088))),
+                    ],
                   ],
                 ),
               ),

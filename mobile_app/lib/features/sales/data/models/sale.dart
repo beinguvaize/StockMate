@@ -26,6 +26,12 @@ class Sale {
   final String? status;
   final DateTime? createdAt;
   final String? invoiceId; // back-link if this sale has been converted to a GST invoice
+  /// sales.fulfillment_status: 'FULFILLED' (a counter bill), or for a
+  /// Delivery bill made on the web 'PENDING_DISPATCH' until it is dispatched,
+  /// then 'DISPATCHED'. Read from the server row (every sales read is
+  /// `select *`); null when the row does not carry it (the phone's old offline
+  /// table, a sale still queued on this phone).
+  final String? fulfillmentStatus;
   /// Null for a sale the server has. 'pending' = rung on this phone and still
   /// queued; 'refused' = the server said no on replay (NOT in the books).
   final String? syncState;
@@ -51,6 +57,7 @@ class Sale {
     this.status,
     this.createdAt,
     this.invoiceId,
+    this.fulfillmentStatus,
     this.syncState,
   });
 
@@ -90,6 +97,7 @@ class Sale {
       createdAt: DateTime.tryParse(
           '${json['sold_at'] ?? json['created_at'] ?? ''}'),
       invoiceId: json['invoice_id'] as String?,
+      fulfillmentStatus: json['fulfillment_status'] as String?,
       syncState: json['_sync'] == 'synced' ? null : json['_sync'] as String?,
     );
   }

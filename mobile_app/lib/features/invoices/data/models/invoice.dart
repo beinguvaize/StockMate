@@ -46,6 +46,9 @@ class Invoice {
   // already been converted to a real invoice, this carries the linked
   // invoice id so the UI can flip the action button to 'View GST Invoice'.
   final String? linkedInvoiceIdFromSale;
+  /// The bill's sales.fulfillment_status, when known (see Sale). Null on a
+  /// row from the invoices table: the screen then reads it from the bill.
+  final String? fulfillmentStatus;
 
   Invoice({
     required this.id,
@@ -80,6 +83,7 @@ class Invoice {
     this.placeOfSupply,
     this.saleId,
     this.linkedInvoiceIdFromSale,
+    this.fulfillmentStatus,
   });
 
   /// Amount still owed — matches web's outstandingOf(inv)
@@ -139,6 +143,7 @@ class Invoice {
       // Carry the back-link so the UI can flip the Convert button to
       // 'View GST Invoice' when the sale has already been promoted.
       linkedInvoiceIdFromSale: s.invoiceId,
+      fulfillmentStatus: s.fulfillmentStatus,
     );
   }
 
@@ -178,6 +183,7 @@ class Invoice {
       clientPhone:   j['client_phone']    as String?,
       placeOfSupply: j['place_of_supply'] as String?,
       saleId:        j['sale_id']         as String?,
+      fulfillmentStatus: j['fulfillment_status'] as String?,
     );
   }
 }

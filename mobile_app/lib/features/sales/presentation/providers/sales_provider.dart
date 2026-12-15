@@ -237,6 +237,27 @@ final salesHistoryProvider =
   return sales;
 });
 
+/// The bill's sales.fulfillment_status, read from the server when the screen
+/// was handed a row without it (an invoices-table row carries only sale_id).
+/// One column of one row, read-only. Null when it cannot be read (offline, no
+/// such bill): the bill screen then offers a return as before and the server's
+/// RETURN_BEFORE_DISPATCH refusal is the backstop. The reason is logged.
+final billFulfillmentProvider =
+    FutureProvider.autoDispose.family<String?, String>((ref, saleId) async {
+  try {
+    final row = await supabase
+        .from('sales')
+        .select('fulfillment_status')
+        .eq('id', saleId)
+        .maybeSingle();
+    return row?['fulfillment_status'] as String?;
+  } catch (e) {
+    debugPrint('[billFulfillmentProvider] $saleId: could not read '
+        'fulfillment_status: $e');
+    return null;
+  }
+});
+
 /// Server totals for a period: {total, bills, due, credit_bills}. Null when the
 /// server cannot be reached (the screen then sums what it has loaded).
 final salesPeriodSummaryProvider =
