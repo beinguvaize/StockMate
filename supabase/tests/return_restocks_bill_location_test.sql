@@ -15,7 +15,8 @@
 --   3  undo of both: taken from W2 again, W1 untouched, stock as before
 --   4  bill whose location is NULL (old bills): the oldest warehouse, W1
 --   5  return with no bill: W1
---   6  van bill: W1 as before (van stock is not touched)
+--   6  van bill whose van location is deleted since: W1 (a live van's return
+--      goes back on the van from 20270198: return_goes_back_on_the_van_test.sql)
 --   7  bill at a warehouse deleted since: W1
 --   8  a return recorded before 20270194 (restock_location_id NULL, stock
 --      put in W1 as the old code did): undo takes it from W1, as before
@@ -140,15 +141,16 @@ BEGIN
   PERFORM pg_temp.eq('5 undo W1', pg_temp.bal(pb, w1), 50);
   ok := ok || '5: return with no bill -> W1, undo from W1'::text;
 
-  -- ── 6. van bill: oldest warehouse, as before ─────────────────────────────
+  -- ── 6. van bill, van location deleted since: oldest warehouse ────────────
   PERFORM pg_temp.sell(k || 'S6', jsonb_build_array(pg_temp.ln(pb, 4)), 40, van);
   PERFORM pg_temp.eq('6 sold from VAN', pg_temp.bal(pb, van), 46);
+  UPDATE public.inventory_locations SET deleted_at = now() WHERE id = van;
   PERFORM pg_temp.ret(k || 'R6', k || 'S6', jsonb_build_array(pg_temp.ln(pb, 1)), 10);
   PERFORM pg_temp.eq('6 PB W1 +1', pg_temp.bal(pb, w1), 51);
   PERFORM pg_temp.eq('6 VAN untouched', pg_temp.bal(pb, van), 46);
   PERFORM public.reverse_sales_return(k || 'R6', t);
   PERFORM pg_temp.eq('6 undo W1', pg_temp.bal(pb, w1), 50);
-  ok := ok || '6: van bill -> W1 as before (van untouched), undo from W1'::text;
+  ok := ok || '6: van bill, van location deleted -> W1 (van untouched), undo from W1'::text;
 
   -- ── 7. bill at a warehouse deleted since: oldest warehouse ───────────────
   PERFORM pg_temp.sell(k || 'S7', jsonb_build_array(pg_temp.ln(pb, 3)), 30, w3);
