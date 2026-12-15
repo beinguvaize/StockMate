@@ -1,0 +1,103 @@
+-- ==============================================================
+-- SECURITY DEFINER functions have a fixed search_path (20270205)
+-- ==============================================================
+-- One DO block ending in RAISE EXCEPTION ('ALL OK ...' or 'FAIL ...'), so
+-- nothing persists (the staff account made in d2 is rolled back too).
+-- Run on DEV:  supabase db query --linked -f supabase/tests/definer_functions_fixed_search_path_test.sql
+-- With 20270205 undone, d1 fails (no search_path) and d2 fails (with the
+-- caller's search_path set to pg_catalog, crypt() is not found).
+--
+--   d1  each of the 30: search_path as set, body md5 as production's,
+--       SECURITY DEFINER, VOLATILE
+--   d2  create_staff_account works whatever the caller's search_path is:
+--       called with search_path = pg_catalog it makes the auth user with a
+--       bcrypt password and the public.users row in the given shop
+--   d3  no SECURITY DEFINER function in public is left without a
+--       search_path, apart from DEV-only functions production does not have
+
+DO $t$
+DECLARE
+  r  record;
+  k  text := substr(md5(random()::text), 1, 8);
+  t  uuid := gen_random_uuid();
+  u  uuid;
+  ok text[] := '{}';
+  left_over text;
+BEGIN
+  -- d1
+  FOR r IN SELECT * FROM (VALUES
+    ('public._fifo_replay_client_payments(uuid,text)', 'e5691161f3280abd21b93e717da95030', 'public'),
+    ('public._recalc_outstanding_for_client(uuid,text)', '1bc22ac417ff0bdff6192051dc442c14', 'public'),
+    ('public._trg_payments_recalc_outstanding()', '3985fab518841e824fcf2df00b56d4d2', 'public'),
+    ('public.adjust_inventory_atomic(text,uuid,numeric,text,text,uuid,text,text,text,boolean,numeric,text)', '603a93e007941efeb32a435981d6771d', 'public'),
+    ('public.apply_client_balance_delta(text,numeric,uuid)', 'ff1845d97863da1ddfc69024af762dfe', 'public'),
+    ('public.apply_product_stock_delta(text,numeric,uuid)', '3dc03274555b9f73e77ed85c4859d330', 'public'),
+    ('public.audit_outstanding_drift(numeric)', '4b3a8c2b61b1abd9763973020585f59e', 'public'),
+    ('public.auto_create_vehicle_inventory_location()', '0e4d912e7a0644d6980b602fd18b70ff', 'public'),
+    ('public.complete_production_order(uuid,uuid)', '6f57bd910b4cdae15e6869403aaddf43', 'public'),
+    ('public.create_staff_account(text,text,text[],text,uuid)', '4549b3c50d605f9104fd668b4cca422e', 'public, extensions'),
+    ('public.dispatch_sale(text,uuid)', 'dee204add80d7c86af068d26b76ba627', 'public'),
+    ('public.dispatch_vehicle_route(text,text,text,numeric,jsonb,jsonb,uuid,text,numeric,text)', '2b1c781b7bad67627a08bb5187774a92', 'public'),
+    ('public.edit_sale(text,jsonb,numeric,text,text,numeric,text,text,uuid,uuid,boolean,numeric)', 'b771b462de04c1cc5a77836f500799f8', 'public'),
+    ('public.generate_due_recurring_invoices()', 'f1f2e0b049484d7ba9a6582bfe9e4924', 'public'),
+    ('public.get_dashboard_kpis(uuid,text)', '721ae9269d07563e56e76064f66ff6b4', 'public'),
+    ('public.get_gl_balances(uuid)', '6da2e17942e9b4dbe7eb896d849eed11', 'public'),
+    ('public.get_pl_ranged(uuid,date,date)', '26524b8fd84f2de501e2a0e2f6dbfb28', 'public'),
+    ('public.lock_van_opening_stock(text,text,uuid)', '31541b89cf46bfb6c0eed0f384c2db60', 'public'),
+    ('public.process_sales_return(text,uuid,text,text,text,text,jsonb,numeric,text,date,numeric,text)', '1857d19624c1cc7603fac873f79918d7', 'public'),
+    ('public.recompute_client_outstanding(uuid,text)', 'c39d55a1fc2333e93cebe77c8648348a', 'public'),
+    ('public.reconcile_vehicle_route(text,numeric,jsonb,numeric,uuid)', '59ce165812a220502a47d3bb1e5b2600', 'public'),
+    ('public.record_platform_error(uuid,uuid,text,text,text,text,text,text,text,text)', '808170fb97101d96121ba43f89a8b079', 'public'),
+    ('public.record_van_damage(text,text,numeric,text,text,text,uuid,text)', 'a005be41024a12ee058057084605738a', 'public'),
+    ('public.reverse_sales_return(text,uuid)', 'f810baeac8c50f1b6851215492699b53', 'public'),
+    ('public.seed_tenant_chart_of_accounts()', 'e17dcad3660f978dbfdfc5ff7b53e22c', 'public'),
+    ('public.set_invoice_delivery(text,boolean,uuid)', '56512e74371f9d7d283b180b8d416b5e', 'public'),
+    ('public.soft_delete_row()', '7c79b90833e84ad81ee87a88ebdc184e', 'public'),
+    ('public.submit_van_eod(text,text,uuid,jsonb)', 'c75cdff0f420f5b024ee90bb7241a6ec', 'public'),
+    ('public.sync_product_stock_sum()', '1a73bf03177fb50a1bce4f0ba2320716', 'public'),
+    ('public.unvoid_sale(text,numeric,uuid)', 'bc595af2d54eba0b6845591b598b6389', 'public')) AS x(sig, md5, target) LOOP
+    IF to_regprocedure(r.sig) IS NULL THEN RAISE EXCEPTION 'FAIL d1: % missing', r.sig; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_proc p, unnest(p.proconfig) c
+                    WHERE p.oid = to_regprocedure(r.sig) AND c = 'search_path=' || r.target) THEN
+      RAISE EXCEPTION 'FAIL d1: % has settings %, want search_path=%',
+        r.sig, (SELECT proconfig::text FROM pg_proc WHERE oid = to_regprocedure(r.sig)), r.target;
+    END IF;
+    IF (SELECT md5(prosrc) || '|' || prosecdef::text || '|' || provolatile::text FROM pg_proc WHERE oid = to_regprocedure(r.sig))
+       <> r.md5 || '|true|v' THEN
+      RAISE EXCEPTION 'FAIL d1: % body, SECURITY DEFINER or volatility changed', r.sig;
+    END IF;
+  END LOOP;
+  ok := ok || 'd1 30 functions: fixed search_path, bodies unchanged'::text;
+
+  -- d2
+  INSERT INTO public.tenants (id, name, slug) VALUES (t, 'staff acct test ' || k, 'staff-acct-test-' || k);
+  PERFORM set_config('search_path', 'pg_catalog', true);
+  u := public.create_staff_account('staff-' || k || '@example.test', 'pw-' || k, ARRAY['STAFF'], 'staff ' || k, t);
+  PERFORM set_config('search_path', '"$user", public, extensions', true);
+  IF NOT EXISTS (SELECT 1 FROM auth.users WHERE id = u AND encrypted_password LIKE '$2%'
+                   AND encrypted_password = extensions.crypt('pw-' || k, encrypted_password)) THEN
+    RAISE EXCEPTION 'FAIL d2: auth user missing or password not bcrypt';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.users WHERE id = u::text AND tenant_id = t AND roles = ARRAY['STAFF']) THEN
+    RAISE EXCEPTION 'FAIL d2: public.users row missing';
+  END IF;
+  ok := ok || 'd2 create_staff_account works under a hostile search_path'::text;
+
+  -- d3
+  SELECT string_agg(p.oid::regprocedure::text, ', ') INTO left_over
+    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+   WHERE n.nspname = 'public' AND p.prosecdef
+     AND NOT EXISTS (SELECT 1 FROM unnest(coalesce(p.proconfig, '{}')) c WHERE c LIKE 'search_path=%')
+     -- DEV-only (production does not have these; not part of 20270205):
+     AND p.oid NOT IN (
+       coalesce(to_regprocedure('public.sync_client_outstanding_balance(uuid)')::oid, 0),
+       coalesce(to_regprocedure('public.create_order(uuid,text,text,text,text,jsonb,numeric,numeric,numeric,text,date,text)')::oid, 0),
+       coalesce(to_regprocedure('public.resolve_price(text,text,integer,uuid)')::oid, 0));
+  IF left_over IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL d3: SECURITY DEFINER without search_path: %', left_over;
+  END IF;
+  ok := ok || 'd3 no other DEFINER function without search_path'::text;
+
+  RAISE EXCEPTION 'ALL OK (rolled back, % checks): %', cardinality(ok), array_to_string(ok, ' || ');
+END
+$t$;
