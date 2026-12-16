@@ -1,0 +1,562 @@
+// Return mode (approved mockup mockups/till-return-refund.html, option 2B): Enter on a
+// bill in F9 turns the till into return mode. The bill's lines with Sold / Returned /
+// Left take the item table's place; the rail becomes "Money back", where the payment
+// panel sits (option E). Then one confirm (dialog 12) and the done screen (13) with the
+// slip. Behaviour is in src/app.rs (return mode); this file only draws it.
+import { Tok, Motion, Ease } from "tokens.slint";
+import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, Avatar, Hint, SumRow, UiText, TightText, NumText, UiNumText, DialogShell, DialogFooter } from "components.slint";
+import { S, Words, RetRow } from "state.slint";
+import { Pane } from "screens.slint";
+
+global RetWords {
+    // the bill under the title: "15 Dec, 10:42 · Walk-in · paid ₹594.20 · returned before ₹53.00"
+    public pure function meta() -> string {
+        return Words.day-time(S.r-bill-day, S.r-bill-mon, S.r-bill-at) + " · " + (S.r-cust == "" ? @tr("Walk-in") : S.r-cust)
+            + " · " + @tr("paid {}", S.r-bill-total) + (S.r-before-any ? " · " + @tr("returned before {}", S.r-before-amount) : "");
+    }
+    public pure function pay-label(m: int) -> string {
+        if (m == 1) { return @tr("Refund by UPI"); }
+        if (m == 2) { return @tr("Refund to card"); }
+        if (m == 3) { return @tr("Keep as credit"); }
+        return @tr("Pay out cash");
+    }
+    public pure function units(n: int) -> string {
+        return n == 1 ? @tr("1 unit") : @tr("{} units", n);
+    }
+    public pure function items(n: int) -> string {
+        return n == 1 ? @tr("1 item") : @tr("{} items", n);
+    }
+}
+
+// Column widths of the return table.
+global RCol {
+    out property <length> n: 28px;
+    out property <length> rate: 84px;
+    out property <length> sold: 52px;
+    out property <length> before: 76px;
+    out property <length> left: 72px;
+    out property <length> now: 96px;
+    out property <length> refund: 100px;
+}
+
+// "Give back as" tile: name and key; off (Keep as credit without a customer) says why.
+component MoneyTile inherits Rectangle {
+    in property <int> method;
+    in property <bool> on;
+    in property <bool> off;
+    height: 44px;
+    border-radius: Tok.r-input;
+    border-width: on ? 2px : 1px;
+    border-color: on ? Tok.amber : Tok.line;
+    background: on ? Tok.amber-tint : off ? Tok.tile : ta.has-hover ? Tok.tile : Tok.surface;
+    ta := TouchArea { clicked => { S.pick("ret-method", root.method); } mouse-cursor: pointer; }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            TightText { text: root.method == 3 ? @tr("Keep as credit") : Words.method(root.method); font-weight: 600; font-size: 13.5px; color: root.off ? Tok.mute : Tok.ink; overflow: elide; }
+            if root.off: UiText { text: @tr("needs a customer"); font-size: 11px; color: Tok.mute; }
+        }
+        VerticalLayout { alignment: center; Kbd { text: @tr("Alt {}", root.method + 1); font-size: 10px; } }
+    }
+}
+
+// The quantity box on a line: typed figure, a lock when all has come back, red when over.
+component QtyBox inherits Rectangle {
+    in property <RetRow> r;
+    in property <bool> cur;
+    width: 72px;
+    height: 30px;
+    border-radius: Tok.r-input;
+    background: r.done ? Tok.tile : r.bad ? Tok.red-soft : Tok.surface;
+    border-width: r.done ? 0 : cur || r.bad ? 2px : 1px;
+    border-color: r.bad ? Tok.red : cur ? Tok.ink : Tok.line;
+    if r.done: Icon { commands: Icons.lock; size: 13px; stroke: Tok.mute; }
+    if !r.done: HorizontalLayout {
+        padding-right: 8px;
+        alignment: end;
+        spacing: 1px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 20px;
+                background: root.cur && S.r-fresh && r.qty != "" ? Tok.amber-select : transparent;
+                border-radius: 3px;
+                HorizontalLayout {
+                    NumText { text: r.qty == "" ? "0" : r.qty; font-weight: 600; font-size: 14px; color: r.bad ? Tok.red-text : r.qty == "" ? Tok.mute : Tok.ink; vertical-alignment: center; }
+                }
+            }
+        }
+        if root.cur && !S.r-fresh: VerticalLayout { alignment: center; Rectangle { width: 2px; height: 18px; background: Tok.ink; } }
+    }
+}
+
+// Left pane in return mode: the bill's lines.
+component ReturnLines inherits Pane {
+    VerticalLayout {
+        padding-top: 16px;
+        padding-bottom: 16px;
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 12px;
+        // head: Return from <bill> · meta · Bills (Esc)
+        HorizontalLayout {
+            spacing: 10px;
+            TightText { text: @tr("Return from"); font-weight: 600; font-size: Tok.fs-h3; color: Tok.ink; vertical-alignment: center; }
+            VerticalLayout { alignment: center; Pill { kind: 4; text: S.r-number; } }
+            UiText { text: RetWords.meta(); font-size: 12.5px; color: Tok.body; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+            VerticalLayout { alignment: center; Btn { text: @tr("Bills"); key: @tr("Esc"); kind: 1; size: 2; clicked => { S.press("Esc"); } } }
+        }
+        VerticalLayout {
+            spacing: 0;
+            vertical-stretch: 1;
+            HorizontalLayout {
+                height: 31px;
+                padding-left: 10px;
+                padding-right: 10px;
+                Th { text: "#"; width: RCol.n; }
+                Th { text: @tr("Item"); horizontal-stretch: 1; }
+                Th { text: @tr("Rate"); width: RCol.rate; horizontal-alignment: right; }
+                Th { text: @tr("Sold"); width: RCol.sold; horizontal-alignment: right; }
+                Th { text: @tr("Returned"); width: RCol.before; horizontal-alignment: right; }
+                Th { text: @tr("Left"); width: RCol.left; horizontal-alignment: right; }
+                Th { text: @tr("Return now"); width: RCol.now; horizontal-alignment: right; }
+                Th { text: @tr("Refund"); width: RCol.refund; horizontal-alignment: right; }
+            }
+            Rectangle { height: 1px; background: Tok.line; }
+            flick := Flickable {
+                vertical-stretch: 1;
+                content-height: S.r-rows.length * Tok.row-h;
+                property <int> cc: S.r-cur;
+                changed cc => {
+                    // keep the cursor line in view (no animation)
+                    if (-self.content-y > cc * Tok.row-h) {
+                        self.content-y = -cc * Tok.row-h;
+                    } else if (-self.content-y + self.height < (cc + 1) * Tok.row-h) {
+                        self.content-y = self.height - (cc + 1) * Tok.row-h;
+                    }
+                }
+                VerticalLayout {
+                    alignment: start;
+                    for r[i] in S.r-rows: Rectangle {
+                        height: Tok.row-h;
+                        RowBg {
+                            cur: i == S.r-cur && !r.bad && !r.done;
+                            locked: r.done;
+                            clicked => { S.pick("ret-line", i); }
+                        }
+                        if r.bad: Rectangle {
+                            background: Tok.red-soft;
+                            HorizontalLayout { Rectangle { width: 3px; background: Tok.red; } Rectangle { } }
+                        }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            UiNumText { text: r.n; width: RCol.n; font-size: 12.5px; color: Tok.mute; vertical-alignment: center; }
+                            HorizontalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 8px;
+                                TightText { text: r.name; font-weight: 600; font-size: 13.5px; color: r.done ? Tok.mute : Tok.ink; vertical-alignment: center; overflow: elide; }
+                                UiText { text: r.code + " · " + r.tax; font-size: 12px; color: Tok.mute; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                            }
+                            NumText { text: r.rate; width: RCol.rate; font-weight: 500; font-size: 13.5px; color: r.done ? Tok.mute : Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                            UiNumText { text: r.sold; width: RCol.sold; font-size: 13.5px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                            UiNumText { text: r.before; width: RCol.before; font-size: 13.5px; color: Tok.mute; horizontal-alignment: right; vertical-alignment: center; }
+                            HorizontalLayout {
+                                width: RCol.left;
+                                alignment: end;
+                                if r.done: VerticalLayout { alignment: center; Pill { kind: 4; text: @tr("all back"); } }
+                                if !r.done: NumText { text: r.left; font-weight: 600; font-size: 13.5px; color: r.bad ? Tok.red-text : Tok.ink; vertical-alignment: center; }
+                            }
+                            HorizontalLayout {
+                                width: RCol.now;
+                                alignment: end;
+                                VerticalLayout { alignment: center; QtyBox { r: r; cur: i == S.r-cur; } }
+                            }
+                            NumText { text: r.bad ? "—" : r.refund; width: RCol.refund; font-weight: 600; font-size: 13.5px; color: r.bad ? Tok.red-text : Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                        }
+                    }
+                }
+            }
+        }
+        // the limit, said on the line's own figures; else why Enter did nothing; else the note
+        if S.r-bad >= 0: Rectangle {
+            background: Tok.red-soft;
+            border-radius: Tok.r-card;
+            HorizontalLayout {
+                padding: 10px;
+                padding-left: 12px;
+                spacing: 8px;
+                VerticalLayout { alignment: start; padding-top: 1px; Icon { commands: Icons.alert-circle; size: 15px; stroke: Tok.red-text; } }
+                UiText {
+                    text: @tr("Only {} of {} left to return on this bill.", S.r-rows[S.r-bad].left, S.r-rows[S.r-bad].name) + " "
+                        + @tr("Sold {}, already returned {}. Type {} or less.", S.r-rows[S.r-bad].sold, S.r-rows[S.r-bad].before == "" ? "0" : S.r-rows[S.r-bad].before, S.r-rows[S.r-bad].left);
+                    font-size: 13px;
+                    color: Tok.red-text;
+                    horizontal-stretch: 1;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        if S.r-bad < 0 && S.msg != 0 && S.dialog == 9: Rectangle {
+            background: Tok.red-soft;
+            border-radius: Tok.r-card;
+            HorizontalLayout {
+                padding: 10px;
+                padding-left: 12px;
+                spacing: 8px;
+                VerticalLayout { alignment: start; padding-top: 1px; Icon { commands: Icons.alert-circle; size: 15px; stroke: Tok.red-text; } }
+                UiText { text: Words.msg(S.msg, S.msg-arg); font-size: 13px; color: Tok.red-text; horizontal-stretch: 1; wrap: word-wrap; }
+            }
+        }
+        if S.r-bad < 0 && (S.msg == 0 || S.dialog != 9): HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout { alignment: center; Icon { commands: Icons.box; size: 14px; stroke: Tok.green-text; } }
+            UiText { text: @tr("Items come back into stock as soon as the return is saved. Lines with a lock have all come back already."); font-size: 12.5px; color: Tok.body; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        }
+        // key hints
+        VerticalLayout {
+            spacing: 10px;
+            Rectangle { height: 1px; background: Tok.sep; }
+            HorizontalLayout {
+                spacing: 16px;
+                Hint { key: "↑ ↓"; label: @tr("line"); }
+                Hint { key: "0–9"; label: @tr("quantity"); }
+                HorizontalLayout {
+                    spacing: 4px;
+                    VerticalLayout { alignment: center; Kbd { text: "+"; } }
+                    Hint { key: "−"; label: @tr("one more / less"); }
+                }
+                Hint { key: @tr("Ctrl A"); label: @tr("everything left"); }
+                Hint { key: @tr("Alt 1–4"); label: @tr("money back"); }
+                Hint { key: @tr("Enter"); label: @tr("pay out"); }
+                Rectangle { horizontal-stretch: 1; }
+                Hint { key: @tr("Esc"); label: @tr("back to bills"); }
+            }
+        }
+    }
+}
+
+// Right rail in return mode: Money back (where the payment panel sits).
+component MoneyRail inherits Pane {
+    property <bool> cash: S.r-method == 0;
+    VerticalLayout {
+        padding-top: 14px;
+        padding-bottom: 16px;
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 8px;
+            TightText { text: @tr("Money back"); font-weight: 600; font-size: Tok.fs-h3; color: Tok.ink; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout { alignment: center; Pill { kind: 4; text: RetWords.items(S.r-items) + " · " + RetWords.units(S.r-units); } }
+        }
+        // the bill's customer (a return goes back to whoever is on the bill)
+        Rectangle {
+            background: Tok.tile;
+            border-radius: Tok.r-input;
+            HorizontalLayout {
+                padding-top: 9px;
+                padding-bottom: 9px;
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    if S.r-has-customer: Avatar { text: S.r-cust-initials; size: 30px; }
+                    if !S.r-has-customer: Rectangle {
+                        width: 30px;
+                        height: 30px;
+                        border-radius: 15px;
+                        background: Tok.well;
+                        Icon { commands: Icons.user; size: 14px; stroke: Tok.body; }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    TightText { text: S.r-has-customer ? S.r-cust : @tr("Walk-in customer"); font-weight: 600; font-size: 13.5px; color: Tok.ink; overflow: elide; }
+                    if !S.r-has-customer: UiText { text: @tr("No customer on this bill"); font-size: 12px; color: Tok.body; }
+                }
+            }
+        }
+        UiText { text: @tr("The refund is what the bill charged for these items, discount included."); font-size: 12px; color: Tok.mute; wrap: word-wrap; }
+        VerticalLayout {
+            spacing: 6px;
+            Eyebrow { text: @tr("Give back as").to-uppercase(); }
+            HorizontalLayout {
+                spacing: 8px;
+                MoneyTile { method: 0; on: S.r-method == 0; }
+                MoneyTile { method: 1; on: S.r-method == 1; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                MoneyTile { method: 2; on: S.r-method == 2; }
+                MoneyTile { method: 3; on: S.r-method == 3; off: !S.r-has-customer; }
+            }
+        }
+        // the cash drawer: expected now -> after this pay-out
+        Rectangle {
+            background: Tok.tile;
+            border-radius: Tok.r-input;
+            VerticalLayout {
+                padding: 10px;
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 3px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    VerticalLayout { alignment: center; Icon { commands: Icons.drawer; size: 15px; stroke: Tok.ink2; } }
+                    UiText { text: @tr("Cash drawer"); font-size: 13px; color: Tok.ink2; vertical-alignment: center; horizontal-stretch: 1; }
+                    NumText { text: root.cash && S.r-bad < 0 ? S.r-drawer-now + " → " + S.r-drawer-after : S.r-drawer-now; font-weight: 600; font-size: 13px; color: Tok.ink; vertical-alignment: center; }
+                }
+                UiText {
+                    text: !root.cash ? @tr("No cash leaves the drawer.")
+                        : S.r-bad >= 0 ? @tr("Nothing is paid out until the red line is fixed.")
+                        : S.r-kick ? @tr("Opens when you press Enter. Take {} out.", S.r-total)
+                        : @tr("Take {} out of the drawer.", S.r-total);
+                    font-size: 12px;
+                    color: S.r-bad >= 0 && root.cash ? Tok.red-text : Tok.mute;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        Rectangle { vertical-stretch: 1; }
+        Rectangle { height: 1px; background: Tok.line; }
+        HorizontalLayout {
+            TightText { text: @tr("Refund"); font-weight: 600; font-size: 15px; color: Tok.ink; vertical-alignment: bottom; horizontal-stretch: 1; }
+            NumText { text: S.r-total; font-weight: 600; font-size: Tok.fs-total; color: Tok.ink; }
+        }
+        Btn {
+            text: RetWords.pay-label(S.r-method);
+            value: S.r-total;
+            key: @tr("Enter");
+            spread: true;
+            disabled: !S.r-can-pay;
+            size: 3;
+            height: Tok.btn-big-h;
+            radius: Tok.r-big;
+            clicked => { S.press("Enter"); }
+        }
+    }
+}
+
+// Left pane once saved: the slip as it prints.
+component SlipPane inherits Pane {
+    VerticalLayout {
+        padding-top: 16px;
+        padding-bottom: 16px;
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 10px;
+            TightText { text: @tr("Return slip"); font-weight: 600; font-size: Tok.fs-h3; color: Tok.ink; vertical-alignment: center; }
+            VerticalLayout { alignment: center; Pill { kind: 4; text: S.rd-number; } }
+            UiText { text: @tr("prints only when you press Ctrl P"); font-size: 12.5px; color: Tok.body; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            background: Tok.tile;
+            border-radius: Tok.r-card;
+            clip: true;
+            // the paper, 320 px wide; a long slip scrolls (mouse wheel)
+            if S.rd-has-slip: slipf := Flickable {
+                property <length> paper-w: 320px;
+                property <length> paper-h: self.paper-w * S.rd-slip.height / max(1, S.rd-slip.width);
+                content-height: self.paper-h + 48px;
+                Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: 12px;
+                    width: parent.paper-w + 24px;
+                    height: parent.paper-h + 24px;
+                    background: Tok.surface;
+                    drop-shadow-offset-y: 2px;
+                    drop-shadow-blur: 8px;
+                    drop-shadow-color: #1114181A;
+                    Image {
+                        x: 12px;
+                        y: 12px;
+                        source: S.rd-slip;
+                        width: slipf.paper-w;
+                        height: slipf.paper-h;
+                        image-fit: fill;
+                    }
+                }
+            }
+            if !S.rd-has-slip: UiText { text: @tr("The slip could not be read back. The return is saved."); font-size: 13px; color: Tok.mute; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        VerticalLayout {
+            vertical-stretch: 0;
+            spacing: 10px;
+            Rectangle { height: 1px; background: Tok.sep; }
+            HorizontalLayout {
+                spacing: 16px;
+                Hint { key: @tr("Ctrl P"); label: @tr("print slip"); }
+                Hint { key: @tr("Enter"); label: @tr("done, back to billing"); }
+                Hint { key: "F9"; label: @tr("another return"); }
+                Rectangle { horizontal-stretch: 1; }
+            }
+        }
+    }
+}
+
+// Right rail once saved: the one thing to do now.
+component DoneRail inherits Pane {
+    property <bool> credit: S.rd-method == 3;
+    VerticalLayout {
+        padding-top: 14px;
+        padding-bottom: 16px;
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 8px;
+            TightText { text: @tr("Return saved"); font-weight: 600; font-size: Tok.fs-h3; color: Tok.ink; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout { alignment: center; Pill { kind: 0; text: S.rd-number; } }
+        }
+        Rectangle {
+            height: 104px;
+            border-radius: 12px;
+            background: root.credit ? Tok.tile : Tok.green;
+            VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                alignment: center;
+                spacing: 2px;
+                TightText { text: root.credit ? @tr("Kept as credit") : @tr("Give the customer"); font-weight: 600; font-size: 14px; color: root.credit ? Tok.ink : #fff; }
+                NumText { text: S.rd-amount; font-weight: 700; font-size: 38px; color: root.credit ? Tok.ink : #fff; }
+                UiText {
+                    text: S.rd-method == 0 ? (S.rd-kicked ? @tr("Cash · drawer is open") : @tr("Cash · from the drawer"))
+                        : S.rd-method == 1 ? @tr("By UPI · no cash")
+                        : S.rd-method == 2 ? @tr("To the card · no cash")
+                        : @tr("For {}. No cash is paid out.", S.r-cust);
+                    font-size: 12.5px;
+                    color: root.credit ? Tok.body : #FFFFFFD9;
+                    overflow: elide;
+                }
+            }
+        }
+        VerticalLayout {
+            spacing: 0;
+            SumRow { label: @tr("Items back in stock"); value: S.r-units; }
+            if S.rd-method == 0: SumRow { label: @tr("Drawer now"); value: S.rd-drawer; }
+            SumRow { label: @tr("Against bill"); value: S.rd-bill; }
+        }
+        Rectangle {
+            background: S.rd-net == 1 ? Tok.amber-soft : Tok.tile;
+            border-radius: Tok.r-input;
+            HorizontalLayout {
+                padding: 10px;
+                padding-left: 12px;
+                spacing: 8px;
+                VerticalLayout { alignment: start; padding-top: 1px; Icon { commands: S.rd-net == 1 ? Icons.cloud-off : Icons.check; size: 14px; stroke: S.rd-net == 1 ? Tok.amber-deep : Tok.green-text; } }
+                UiText {
+                    text: S.rd-net == 0 ? @tr("Saved on this PC. Sending to the shop after its bill.")
+                        : S.rd-net == 1 ? @tr("Saved on this PC. No internet now: it is sent after bill {} when the internet is back. Stock and cash on this till are already right.", S.rd-bill)
+                        : @tr("Saved on this PC.");
+                    font-size: 12.5px;
+                    color: S.rd-net == 1 ? Tok.amber-deep : Tok.ink2;
+                    horizontal-stretch: 1;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        Rectangle { vertical-stretch: 1; }
+        Btn { text: @tr("Print return slip"); key: @tr("Ctrl P"); kind: 1; spread: true; size: 3; height: Tok.btn-big-h; radius: Tok.r-big; clicked => { S.press("Ctrl+P"); } }
+        Btn { text: @tr("Done · next bill"); key: @tr("Enter"); spread: true; size: 3; height: Tok.btn-big-h; radius: Tok.r-big; clicked => { S.press("Enter"); } }
+    }
+}
+
+export component ReturnScreen inherits Rectangle {
+    // clicks on empty parts do nothing (the billing screen is not behind it)
+    TouchArea { }
+    HorizontalLayout {
+        padding-left: Tok.gap;
+        padding-right: Tok.gap;
+        padding-bottom: Tok.gap;
+        spacing: Tok.gap;
+        if S.dialog != 13: ReturnLines { horizontal-stretch: 1; }
+        if S.dialog != 13: MoneyRail { width: Tok.rail-w; }
+        if S.dialog == 13: SlipPane { horizontal-stretch: 1; }
+        if S.dialog == 13: DoneRail { width: Tok.rail-w; }
+    }
+}
+
+// One question before the return is saved, in plain words (dialog 12).
+component Does inherits HorizontalLayout {
+    in property <string> icon;
+    in property <color> tint;
+    in property <color> ink;
+    in property <string> strong;
+    in property <string> rest;
+    spacing: 10px;
+    VerticalLayout {
+        alignment: start;
+        Rectangle {
+            width: 26px;
+            height: 26px;
+            border-radius: 13px;
+            background: root.tint;
+            Icon { commands: root.icon; size: 13px; stroke: root.ink; }
+        }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 1px;
+        if root.strong != "": TightText { text: root.strong; font-weight: 600; font-size: 13.5px; color: Tok.ink; wrap: word-wrap; }
+        if root.rest != "": UiText { text: root.rest; font-size: 13px; color: Tok.body; wrap: word-wrap; }
+    }
+}
+
+export component ReturnConfirmDialog inherits DialogShell {
+    title: S.r-method == 0 ? @tr("Pay out {} cash?", S.r-total)
+        : S.r-method == 1 ? @tr("Refund {} by UPI?", S.r-total)
+        : S.r-method == 2 ? @tr("Refund {} to the card?", S.r-total)
+        : @tr("Keep {} as credit?", S.r-total);
+    subtitle: @tr("Return from {}", S.r-number) + " · " + (S.r-cust == "" ? @tr("walk-in") : S.r-cust);
+    card-width: 540px;
+    close => { S.press("Esc"); }
+    Does {
+        icon: Icons.box;
+        tint: Tok.green-soft;
+        ink: Tok.green-text;
+        strong: S.r-units == 1 ? @tr("1 item goes back into stock.") : @tr("{} items go back into stock.", S.r-units);
+        rest: S.r-back-list;
+    }
+    Does {
+        icon: S.r-method == 0 ? Icons.cash : S.r-method == 3 ? Icons.user : Icons.check;
+        tint: S.r-method == 0 ? Tok.amber-soft : Tok.well;
+        ink: S.r-method == 0 ? Tok.amber-deep : Tok.body;
+        strong: S.r-method == 0 ? @tr("{} cash is paid out.", S.r-total)
+            : S.r-method == 1 ? @tr("{} is paid back by UPI.", S.r-total)
+            : S.r-method == 2 ? @tr("{} is paid back to the card.", S.r-total)
+            : @tr("{} is kept as credit for {}.", S.r-total, S.r-cust);
+        rest: S.r-method == 0 ? (S.r-kick ? @tr("The drawer opens: {} → {}.", S.r-drawer-now, S.r-drawer-after) : @tr("From the drawer: {} → {}.", S.r-drawer-now, S.r-drawer-after))
+            : S.r-method == 3 ? @tr("No cash is paid out.")
+            : @tr("The drawer stays shut.");
+    }
+    Does {
+        icon: Icons.check;
+        tint: Tok.well;
+        ink: Tok.body;
+        strong: "";
+        rest: @tr("Saved on this PC as its own return, sent after its bill.");
+    }
+    if S.msg != 0: UiText { text: Words.msg(S.msg, S.msg-arg); color: Tok.red-text; font-size: 13px; wrap: word-wrap; }
+    DialogFooter {
+        Btn { text: @tr("Back"); key: @tr("Esc"); kind: 1; width: (parent.width - 8px) / 2; clicked => { S.press("Esc"); } }
+        Btn {
+            text: S.r-method == 0 ? @tr("Pay out {}", S.r-total) : S.r-method == 3 ? @tr("Keep as credit") : @tr("Refund {}", S.r-total);
+            key: @tr("Enter");
+            width: (parent.width - 8px) / 2;
+            clicked => { S.press("Enter"); }
+        }
+    }
+}

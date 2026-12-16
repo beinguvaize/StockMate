@@ -468,15 +468,33 @@ pub fn selftest() -> i32 {
     c.check("supervisor voids a waiting bill", s.get_dialog() == 0 && s.get_toast_msg() == 32 && s.get_toast_arg() == "C1/26-27/4", format!("toast={} {}", s.get_toast_msg(), s.get_toast_arg()));
     c.check("the voided bill leaves the shift total", s.get_shift_bills() == 3, format!("bills={}", s.get_shift_bills()));
 
-    // ---- return 1 sugar from bill 3
+    // ---- return 1 sugar from bill 3: F9 shows the voided bill refused at once, the
+    // bill number typed finds bill 3, return mode, the limit, the confirm, done
     d.key(SK::F9);
-    d.key(SK::DownArrow);
+    c.check("F9 on a voided bill says it at once", s.get_dialog() == 7 && s.get_msg() == 36, format!("dialog={} msg={}", s.get_dialog(), s.get_msg()));
+    d.typ("3");
+    c.check("a typed bill number finds the bill", s.get_b_rows().row_count() == 1 && s.get_b_rows().row_data(0).map(|b| b.number == "C1/26-27/3").unwrap_or(false), format!("rows={}", s.get_b_rows().row_count()));
     d.key(SK::Return);
-    c.check("Enter opens the return for bill 3", s.get_dialog() == 9 && s.get_r_number() == "C1/26-27/3", format!("dialog={} {}", s.get_dialog(), s.get_r_number()));
+    c.check("Enter opens return mode for bill 3", s.get_dialog() == 9 && s.get_r_number() == "C1/26-27/3", format!("dialog={} {}", s.get_dialog(), s.get_r_number()));
+    d.typ("9");
+    c.check("more than is left: the line is red, pay out is off", s.get_r_bad() == 0 && !s.get_r_can_pay(), format!("bad={} can={}", s.get_r_bad(), s.get_r_can_pay()));
+    d.key(SK::Return);
+    c.check("Enter over the limit pays nothing out", s.get_dialog() == 9, format!("dialog={}", s.get_dialog()));
+    d.key(SK::Backspace);
     d.typ("1");
-    c.check("refund shown as typed", s.get_r_total() == "₹46.00", s.get_r_total());
+    c.check("refund shown as typed", s.get_r_total() == "₹46.00" && s.get_r_bad() == -1 && s.get_r_can_pay(), s.get_r_total());
     d.key(SK::Return);
-    c.check("return saved with its own number", s.get_toast_kind() == 2 && s.get_toast_bill() == "C1/26-27/R1", format!("kind={} {}", s.get_toast_kind(), s.get_toast_bill()));
+    c.check("Enter asks once: pay out cash?", s.get_dialog() == 12, format!("dialog={}", s.get_dialog()));
+    d.key(SK::Return);
+    c.check("return saved with its own number, done screen", s.get_dialog() == 13 && s.get_rd_number() == "C1/26-27/R1" && s.get_rd_amount() == "₹46.00" && s.get_rd_has_slip(), format!("dialog={} {} {}", s.get_dialog(), s.get_rd_number(), s.get_rd_amount()));
+    d.key(SK::Return);
+    c.check("Enter on done: back to billing", s.get_dialog() == 0, format!("dialog={}", s.get_dialog()));
+    d.key(SK::F9);
+    d.typ("3");
+    let mark = s.get_b_rows().row_data(0).map(|b| (b.ret, b.ret_amount.to_string()));
+    c.check("the bill list marks the bill returned", mark == Some((2, "₹46.00".to_string())), format!("{mark:?}"));
+    d.key(SK::Escape);
+    d.key(SK::Escape);
     d.key(SK::F12);
     c.check("close shift: expected cash = opening + cash - refund", s.get_cs_expected() == "₹4,719.63" && s.get_cs_refunds() == "\u{2212}₹46.00", format!("{} {}", s.get_cs_expected(), s.get_cs_refunds()));
     d.typ("4719.63");
@@ -786,14 +804,8 @@ pub fn shots(dir: PathBuf) -> i32 {
     d.typ("Customer changed mind");
     d.shot(&dir, "18-void");
     d.key(SK::Escape);
-    d.key(SK::Return);
-    d.typ("1");
-    d.key(SK::DownArrow);
-    d.key(SK::DownArrow);
-    d.typ("2");
-    d.shot(&dir, "19-return");
     d.key(SK::Escape);
-    d.key(SK::Escape);
+    return_shots(&d, &dir);
 
     // loose item by weight + a line that takes stock below zero
     d.key(SK::F8);
@@ -853,9 +865,91 @@ pub fn shots(dir: PathBuf) -> i32 {
     d.shot(&dir, "24b-blocked-already-open");
 
     pay_shots(&dir);
+    return_refused_shots(&dir);
 
     println!("shots: done ({})", headless::mem_line());
     0
+}
+
+/// Return mode (mockups/till-return-refund.html, option 2B) on the 9-line bill saved
+/// above: the bill list, return mode, the limit, the confirm, done, the second return
+/// and the marks, a voided bill refused.
+fn return_shots(d: &Driver, dir: &std::path::Path) {
+    d.key(SK::F9);
+    // the 9-line bill is the oldest: type its number
+    d.typ("1");
+    d.shot(dir, "19-return-find-bill");
+    d.key(SK::Return);
+    d.typ("1");
+    d.shot(dir, "19b-return-mode");
+    // the 4 glucose biscuits line: 5 is more than sold
+    for _ in 0..7 {
+        d.key(SK::DownArrow);
+    }
+    d.typ("5");
+    d.shot(dir, "19c-return-over-the-limit");
+    d.key(SK::Backspace);
+    d.typ("2");
+    d.key(SK::Return);
+    d.shot(dir, "19d-return-confirm");
+    d.key(SK::Return);
+    d.shot(dir, "19e-return-done");
+    d.key(SK::Return);
+    // the same bill again: earlier returns counted, a line locked after all of it is back
+    d.key(SK::F9);
+    d.typ("1");
+    d.key(SK::Return);
+    d.text("+");
+    d.text("+");
+    d.shot(dir, "19f-return-second");
+    d.alt("2");
+    d.key(SK::Return);
+    d.key(SK::Return);
+    d.key(SK::Return);
+    d.key(SK::F9);
+    d.shot(dir, "19g-bill-list-marks");
+    d.key(SK::Escape);
+}
+
+/// On a fresh till: a return with no internet (the done screen says so), then a fully
+/// returned bill and a voided one side by side in the list, the voided one refused.
+fn return_refused_shots(dir: &std::path::Path) {
+    let d = start(Box::new(MemoryStore::sample()), sample_clock());
+    d.text("1");
+    d.typ("1111");
+    d.key(SK::Return);
+    d.key(SK::Escape); // skip the count: billing
+    // linked to a shop, no internet now (no sender runs here: nothing is sent)
+    d.h.till.borrow_mut().set_net(crate::app::NetView { phase: crate::sync::Phase::Linked, online: false, ready: true, linked: true, ..Default::default() });
+    d.add("3*sugar 1");
+    d.add("tea powder 250");
+    d.key(SK::F10);
+    d.key(SK::Return);
+    d.key(SK::F9);
+    d.key(SK::Return);
+    d.ctrl("a");
+    d.key(SK::Return);
+    d.key(SK::Return);
+    d.shot(dir, "19i-return-done-offline");
+    d.key(SK::Return);
+    d.add("2*sugar 1");
+    d.key(SK::F10);
+    d.key(SK::Return);
+    d.key(SK::F9);
+    d.key(SK::Delete);
+    d.typ("9999");
+    d.typ("Rang up twice");
+    d.key(SK::Return);
+    d.add("sugar 1");
+    d.key(SK::F10);
+    d.key(SK::Return);
+    d.key(SK::F9);
+    d.key(SK::DownArrow);
+    d.shot(dir, "19h-voided-bill-refused");
+    d.key(SK::DownArrow);
+    d.key(SK::Return);
+    d.shot(dir, "19j-fully-returned-refused");
+    d.key(SK::Escape);
 }
 
 /// The payment panel (F10) in the approved mockup's states (payment-rework option E):

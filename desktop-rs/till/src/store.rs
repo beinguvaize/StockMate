@@ -205,6 +205,19 @@ impl std::fmt::Display for StoreError {
     }
 }
 
+/// What can still come back on each line of a bill: sold less already returned (never
+/// below zero). `before` may be shorter than `sold` (missing = nothing returned).
+pub fn left_to_return(sold: &[i64], before: &[i64]) -> Vec<i64> {
+    sold.iter().enumerate().map(|(i, s)| (s - before.get(i).copied().unwrap_or(0)).max(0)).collect()
+}
+
+/// The return limit, one rule for the screen and for the save: the first line asking for
+/// more than is left on it, with what is left. Lines asking for 0 or less are not returns.
+pub fn over_limit(sold: &[i64], before: &[i64], want: &[i64]) -> Option<(usize, i64)> {
+    let left = left_to_return(sold, before);
+    left.iter().enumerate().find(|(i, l)| want.get(*i).copied().unwrap_or(0) > **l).map(|(i, l)| (i, *l))
+}
+
 fn db_err(e: rusqlite::Error) -> StoreError {
     match e.sqlite_error_code() {
         Some(ErrorCode::DiskFull) => StoreError::DiskFull,
@@ -271,8 +284,13 @@ pub trait TillStore {
 
     /// This PC's bills, newest first.
     fn recent_bills(&self, limit: usize) -> Vec<SavedBill>;
+    /// This PC's bills whose number is `q` (any case), or ends in "/`q`" ("14" finds
+    /// C1/26-27/14), newest first.
+    fn find_bills(&self, q: &str, limit: usize) -> Vec<SavedBill>;
     /// Quantity already returned per line of a bill (thousandths, line order).
     fn returned_qty(&self, bill_id: &str) -> Vec<i64>;
+    /// Refunded on this bill so far, all its returns on this PC (minor units).
+    fn returned_amount(&self, bill_id: &str) -> i64;
     fn void_bill(&mut self, bill_id: &str, by: &Cashier, reason: &str, at: Stamp) -> Result<(), StoreError>;
     /// `qty` per bill line (thousandths, 0 = not returned).
     fn save_return(&mut self, at: Stamp, bill_id: &str, qty: &[i64], method: Method) -> Result<SavedReturn, StoreError>;
@@ -1315,6 +1333,21 @@ impl TillStore for SqlStore {
     fn recent_bills(&self, limit: usize) -> Vec<SavedBill> {
         self.bills_where("ORDER BY b.at_unix DESC, b.rowid DESC LIMIT ?1", &[&(limit as i64)])
     }
+    fn find_bills(&self, q: &str, limit: usize) -> Vec<SavedBill> {
+        let q = q.trim();
+        if q.is_empty() {
+            return self.recent_bills(limit);
+        }
+        // compared as text, no pattern characters: what is typed is a number, not a pattern
+        self.bills_where(
+            "WHERE upper(b.number) = upper(?1) OR substr(b.number, length(b.number) - length(?1)) = '/' || ?1
+             ORDER BY b.at_unix DESC, b.rowid DESC LIMIT ?2",
+            &[&q, &(limit as i64)],
+        )
+    }
+    fn returned_amount(&self, bill_id: &str) -> i64 {
+        self.conn.query_row("SELECT COALESCE(SUM(amount), 0) FROM returns WHERE bill_id = ?1", [bill_id], |r| r.get(0)).unwrap_or(0)
+    }
     fn returned_qty(&self, bill_id: &str) -> Vec<i64> {
         let lines: i64 = self.conn.query_row("SELECT line_count FROM bills WHERE id = ?1", [bill_id], |r| r.get(0)).unwrap_or(0);
         let mut v = vec![0i64; lines.max(0) as usize];
@@ -1362,6 +1395,10 @@ impl TillStore for SqlStore {
             return Err(StoreError::AlreadyVoided);
         }
         let before = self.returned_qty(bill_id);
+        let sold: Vec<i64> = bill.bill.lines.iter().map(|l| l.qty).collect();
+        if let Some((i, left)) = over_limit(&sold, &before, qty) {
+            return Err(StoreError::TooMuch(i, left));
+        }
         let nets = bill.bill.line_nets();
         let mut lines = Vec::new();
         for (i, l) in bill.bill.lines.iter().enumerate() {
@@ -1370,9 +1407,6 @@ impl TillStore for SqlStore {
                 continue;
             }
             let done = before.get(i).copied().unwrap_or(0);
-            if want > l.qty - done {
-                return Err(StoreError::TooMuch(i, l.qty - done));
-            }
             lines.push((i, l.product_id, want, refund_share(nets[i], l.qty, done, want)));
         }
         if lines.is_empty() {
@@ -1841,6 +1875,40 @@ mod tests {
         let owner = s.supervisor_for_pin("9999").unwrap();
         assert_eq!(s.void_bill(&saved.id, &owner, "x", at()), Err(StoreError::HasReturns));
         assert!(integrity_problems(&s.conn).is_empty(), "{:?}", integrity_problems(&s.conn));
+        // the F9 list's figures: refunded so far, found by its typed number
+        assert_eq!(s.returned_amount(&saved.id), t);
+        assert_eq!(s.find_bills("1", 50).iter().map(|b| b.id.clone()).collect::<Vec<_>>(), vec![saved.id.clone()]);
+        assert!(s.find_bills("11", 50).is_empty(), "the last part must match whole");
+    }
+
+    /// One limit rule for the screen and the save: sold less returned before, per line.
+    #[test]
+    fn return_limit_rule() {
+        let sold = [4 * MILLI, MILLI, 750];
+        // nothing back yet: anything up to what was sold
+        assert_eq!(left_to_return(&sold, &[]), vec![4 * MILLI, MILLI, 750]);
+        assert_eq!(over_limit(&sold, &[], &[4 * MILLI, MILLI, 750]), None);
+        // a second return on the same bill: 1 of 4 came back before, so 4 is over (3 left)
+        let before = [MILLI, 0, 250];
+        assert_eq!(over_limit(&sold, &before, &[4 * MILLI, 0, 0]), Some((0, 3 * MILLI)));
+        assert_eq!(over_limit(&sold, &before, &[3 * MILLI, MILLI, 500]), None);
+        // a loose line: 0.5 left of 0.75, 0.501 is over
+        assert_eq!(over_limit(&sold, &before, &[0, 0, 501]), Some((2, 500)));
+        // fully returned: nothing left on any line, even one unit is over
+        assert_eq!(left_to_return(&sold, &sold), vec![0, 0, 0]);
+        assert_eq!(over_limit(&sold, &sold, &[0, MILLI, 0]), Some((1, 0)));
+        // blank lines are not returns
+        assert_eq!(over_limit(&sold, &sold, &[0, 0, -5]), None);
+        // the store refuses by the same rule (second return over the limit)
+        let mut s = MemoryStore::sample();
+        open(&mut s);
+        let b = Bill { lines: vec![line(&s, "sugar 1", 4 * MILLI)], discount: 0, customer_id: None, mode: TaxMode::Inclusive };
+        let total = b.totals().total;
+        let saved = s.save_bill(at(), b, vec![(Method::Cash, total)], 0).unwrap();
+        s.save_return(at(), &saved.id, &[MILLI], Method::Cash).unwrap();
+        assert_eq!(s.save_return(at(), &saved.id, &[4 * MILLI], Method::Cash), Err(StoreError::TooMuch(0, 3 * MILLI)));
+        s.save_return(at(), &saved.id, &[3 * MILLI], Method::Cash).unwrap();
+        assert_eq!(s.save_return(at(), &saved.id, &[MILLI], Method::Cash), Err(StoreError::TooMuch(0, 0)));
     }
 
     #[test]
