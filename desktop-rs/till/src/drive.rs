@@ -639,6 +639,31 @@ fn print_flow(d: &Driver, c: &mut Checks) {
     settle_print(d);
     d.key(SK::Escape);
     c.check("print: F9 + Ctrl+P reprints the chosen bill", fake.wait_jobs(4).len() == 4 && s.get_toast_msg() == 48, format!("jobs={} toast={}", fake.jobs().len(), s.get_toast_msg()));
+
+    // close shift, Ctrl+P: the shift summary with the screen's own figures; nothing closes
+    d.key(SK::F12);
+    let expected = s.get_cs_expected().to_string();
+    d.typ("1");
+    d.key(SK::Tab);
+    d.typ("drawer check");
+    let net = s.get_cs_net().to_string();
+    d.ctrl("p");
+    settle_print(d);
+    let jobs = fake.wait_jobs(5);
+    // the printer is in picture mode: the job is a picture; its rows are checked as text
+    let rows = {
+        let t = d.h.till.borrow();
+        t.shift_summary().map(|sum| crate::receipt::shift_rows(&sum, &t.spool.words(), &t.cur)).unwrap_or_default()
+    };
+    let has = |label: &str, value: &str| rows.iter().any(|r| matches!(r, crate::receipt::Row::Pair { left, right, .. } if left == label && right == value));
+    let note = rows.iter().any(|r| matches!(r, crate::receipt::Row::Center { text, .. } if text == "Note: drawer check"));
+    c.check(
+        "print: close shift Ctrl+P prints the summary with the screen's own figures",
+        s.get_toast_msg() == 50 && jobs.len() == 5 && jobs[4].starts_with(&[0x1B, 0x40, 0x1D, 0x76, 0x30]) && has("Expected in drawer", &expected) && has("NET", &net) && has("Counted", "₹1.00") && note,
+        format!("toast={} jobs={} expected={expected} net={net} rows={}", s.get_toast_msg(), jobs.len(), rows.len()),
+    );
+    c.check("print: printing the summary leaves the shift open", s.get_screen() == 3 && d.h.till.borrow().store.shift().is_some(), format!("screen={}", s.get_screen()));
+    d.key(SK::Escape);
 }
 
 // ---------------------------------------------------------------------------- shots

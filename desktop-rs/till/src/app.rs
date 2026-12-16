@@ -173,7 +173,7 @@ pub enum Msg {
     /// arg: bill number
     Reprinting = 48,
     NoSaleDone = 49,
-    ShiftPrintNotBuilt = 50,
+    ShiftPrinting = 50,
     PickPrinter = 51,
     NeedAddress = 52,
     NeedFolder = 53,
@@ -2059,6 +2059,47 @@ impl Till {
         self.store.expected_cash()
     }
 
+    /// The open shift's figures for the close shift screen AND its printed summary (one
+    /// place, so the slip always says what the screen says). None with no open shift.
+    pub fn shift_summary(&self) -> Option<crate::receipt::ShiftSummary> {
+        let shift = self.store.shift()?;
+        let by = self.by_method();
+        let refunds = self.refunds_by_method();
+        let bills: Vec<_> = self.store.shift_bills().into_iter().filter(|b| !b.voided).collect();
+        Some(crate::receipt::ShiftSummary {
+            shop: self.store.shop(),
+            counter: self.store.till_name(),
+            cashier: self.cashier.as_ref().map(|c| c.name.clone()).unwrap_or_default(),
+            opened_at: shift.opened_at,
+            printed_at: self.clock.now(),
+            bills: bills.len(),
+            returns: self.store.shift_returns().len(),
+            expected: [self.expected_cash(), by[1] - refunds[1], by[2] - refunds[2], by[3] - refunds[3]],
+            opening_cash: shift.opening_cash,
+            cash_sales: by[0],
+            cash_refunds: refunds[0],
+            counted: self.cur.parse(&self.cs_counted),
+            note: self.cs_note.clone(),
+            sales: bills.iter().map(|b| b.totals.total).sum(),
+            refunds: refunds.iter().sum(),
+            discounts: bills.iter().map(|b| b.totals.discount).sum(),
+            waiting: self.store.waiting().bills,
+            held: self.store.held().len(),
+        })
+    }
+
+    /// Ctrl+P on close shift: the summary slip, with what is on screen now.
+    fn print_shift_summary(&mut self) {
+        if !self.printer_set() {
+            self.show_toast(Toast::Msg(Msg::NoPrinter, String::new()));
+            return;
+        }
+        let Some(sum) = self.shift_summary() else { return };
+        let rows = crate::receipt::shift_rows(&sum, &self.spool.words(), &self.cur);
+        self.spool.slip("shift-summary", rows);
+        self.show_toast(Toast::Msg(Msg::ShiftPrinting, String::new()));
+    }
+
     fn key_close_shift(&mut self, k: Key, m: Mods) {
         match k {
             Key::Esc => self.go_billing(),
@@ -2079,9 +2120,7 @@ impl Till {
                 self.show_toast(Toast::Msg(Msg::ShiftClosed, String::new()));
             }
             Key::F(1) => self.go_billing(),
-            Key::Char(ref c) if m.ctrl && c.eq_ignore_ascii_case("p") => {
-                self.show_toast(Toast::Msg(Msg::ShiftPrintNotBuilt, String::new()));
-            }
+            Key::Char(ref c) if m.ctrl && c.eq_ignore_ascii_case("p") => self.print_shift_summary(),
             Key::Backspace => {
                 if self.cs_field == 0 {
                     self.cs_counted.pop();
@@ -3761,6 +3800,49 @@ mod tests {
         let text = String::from_utf8_lossy(slip);
         assert!(text.contains("Bill #C1/26-27/1"), "{text}");
         assert_eq!(text.matches("TOTAL").count(), 1);
+    }
+
+    #[test]
+    fn close_shift_ctrl_p_prints_the_summary_the_screen_shows_and_closes_nothing() {
+        let mut t = signed_in();
+        // no printer: says so, prints nothing
+        typ(&mut t, "sugar 1");
+        press(&mut t, Key::Enter);
+        pay_cash_exact(&mut t);
+        press(&mut t, Key::F(12));
+        assert_eq!(t.screen, Screen::CloseShift);
+        ctrl(&mut t, "p");
+        assert!(matches!(t.toast, Some(Toast::Msg(Msg::NoPrinter, _))));
+        // a printer: the slip carries the screen's figures and the typed count and note
+        let fake = crate::fakeprinter::FakePrinter::start(crate::fakeprinter::Behaviour::Normal);
+        set_tcp(&mut t, fake.port(), crate::printer::Mode::Text);
+        press(&mut t, Key::F(12));
+        let sum = t.shift_summary().expect("open shift");
+        let short = sum.expected[0] - 1_000;
+        let typed = t.cur.format_number(short).replace(',', "");
+        typ(&mut t, &typed);
+        press(&mut t, Key::Tab);
+        typ(&mut t, "counted twice");
+        let mark = t.store.outbox_mark();
+        ctrl(&mut t, "p");
+        assert!(matches!(t.toast, Some(Toast::Msg(Msg::ShiftPrinting, _))));
+        settle(&mut t);
+        let jobs = fake.wait_jobs(1);
+        let text = String::from_utf8_lossy(jobs.last().unwrap()).to_string();
+        let sum = t.shift_summary().unwrap();
+        assert_eq!(sum.counted, Some(short));
+        assert_eq!(sum.difference(), Some(-1_000));
+        assert!(text.contains("SHIFT SUMMARY"), "{text}");
+        assert!(text.contains("Short by Rs.10.00"), "{text}");
+        assert!(text.contains("Note: counted twice"), "{text}");
+        let ascii = crate::receipt::ascii(&t.cur.format(sum.expected[0]));
+        assert!(text.contains(&ascii), "expected cash {ascii} in {text}");
+        assert!(text.contains(&crate::receipt::ascii(&t.cur.format(sum.net()))), "{text}");
+        // printing changes nothing: still on close shift, shift open, nothing queued
+        assert_eq!(t.screen, Screen::CloseShift);
+        assert!(t.store.shift().is_some());
+        assert_eq!(t.store.outbox_mark(), mark);
+        assert_eq!(t.cs_note, "counted twice");
     }
 
     #[test]
