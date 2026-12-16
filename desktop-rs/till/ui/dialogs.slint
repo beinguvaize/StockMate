@@ -281,41 +281,81 @@ export component AboutDialog inherits DialogShell {
 
 export component BillsDialog inherits DialogShell {
     title: @tr("Bills on this PC");
-    subtitle: @tr("newest first · returns and voids work only on these");
-    card-width: 760px;
+    subtitle: @tr("newest first · type or scan the bill number from the receipt");
+    card-width: 820px;
     close => { S.press("Esc"); }
+    // the bill number box (typed through the till's key handler)
+    Rectangle {
+        height: Tok.search-h - 6px;
+        border-radius: Tok.r-big;
+        background: Tok.surface;
+        border-width: 2px;
+        border-color: Tok.ink;
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 12px;
+            spacing: 10px;
+            VerticalLayout { alignment: center; Icon { commands: Icons.search; size: 17px; stroke: Tok.mute; } }
+            if S.b-query != "": NumText { text: S.b-query; font-weight: 600; font-size: 14.5px; color: Tok.ink; vertical-alignment: center; }
+            VerticalLayout { alignment: center; Rectangle { width: 1.5px; height: 18px; background: Tok.ink; } }
+            if S.b-query == "": UiText { text: @tr("Bill number, e.g. 14 or C1/26-27/14"); font-size: 14px; color: Tok.mute; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
     VerticalLayout {
         HorizontalLayout {
             height: 31px;
             padding-left: 10px;
             padding-right: 10px;
-            Th { text: @tr("Bill"); width: 160px; }
-            Th { text: @tr("Time"); width: 120px; }
-            Th { text: @tr("Items"); width: 60px; horizontal-alignment: right; }
-            Th { text: @tr("Total"); width: 130px; horizontal-alignment: right; }
+            Th { text: @tr("Bill"); width: 150px; }
+            Th { text: @tr("Time"); width: 110px; }
+            Th { text: @tr("Items"); width: 50px; horizontal-alignment: right; }
+            Th { text: @tr("Total"); width: 110px; horizontal-alignment: right; }
             Rectangle { width: 24px; }
-            Th { text: @tr("Sending"); horizontal-stretch: 1; }
+            Th { text: @tr("Returns"); horizontal-stretch: 1; }
+            Th { text: @tr("Sending"); width: 150px; }
         }
         Rectangle { height: 1px; background: Tok.line; }
+        if S.b-rows.length == 0: UiText { height: 44px; text: @tr("No bill on this PC has the number “{}”.", S.b-query); font-size: 13px; color: Tok.mute; vertical-alignment: center; horizontal-alignment: center; }
         Flickable {
-            height: min(S.b-rows.length, 9) * Tok.row-h;
+            height: min(S.b-rows.length, 8) * Tok.row-h;
             content-height: S.b-rows.length * Tok.row-h;
-            content-y: S.b-cur >= 9 ? -(S.b-cur - 8) * Tok.row-h : 0;
+            content-y: S.b-cur >= 8 ? -(S.b-cur - 7) * Tok.row-h : 0;
             VerticalLayout {
                 alignment: start;
-                for b[i] in S.b-rows: RowBg {
-                    cur: i == S.b-cur;
-                    clicked => { S.pick("bill", i); }
+                for b[i] in S.b-rows: brow := Rectangle {
+                    height: Tok.row-h;
+                    property <bool> bad: i == S.b-cur && b.state == 4;
+                    RowBg {
+                        cur: i == S.b-cur && !brow.bad;
+                        clicked => { S.pick("bill", i); }
+                    }
+                    // a voided bill at the cursor: red, the refusal is said below
+                    if brow.bad: Rectangle {
+                        background: Tok.red-soft;
+                        HorizontalLayout { Rectangle { width: 3px; background: Tok.red; } Rectangle { } }
+                    }
                     HorizontalLayout {
                         padding-left: 10px;
                         padding-right: 10px;
-                        NumText { text: b.number; width: 160px; font-weight: 600; font-size: 14px; color: b.state == 4 ? Tok.mute : Tok.ink; vertical-alignment: center; }
-                        UiNumText { text: Words.day-time(b.day, b.mon, b.at); width: 120px; font-size: 13.5px; color: Tok.body; vertical-alignment: center; }
-                        UiNumText { text: b.items; width: 60px; font-size: 14px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
-                        NumText { text: b.total; width: 130px; font-weight: 600; font-size: 14px; color: b.state == 4 ? Tok.mute : Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                        NumText { text: b.number; width: 150px; font-weight: 600; font-size: 14px; color: b.state == 4 ? Tok.mute : Tok.ink; vertical-alignment: center; }
+                        UiNumText { text: Words.day-time(b.day, b.mon, b.at); width: 110px; font-size: 13.5px; color: Tok.body; vertical-alignment: center; }
+                        UiNumText { text: b.items; width: 50px; font-size: 14px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                        // a voided bill's total is struck through
+                        Rectangle {
+                            width: 110px;
+                            total := NumText { x: parent.width - self.preferred-width; width: self.preferred-width; height: parent.height; text: b.total; font-weight: 600; font-size: 14px; color: b.state == 4 ? Tok.mute : Tok.ink; vertical-alignment: center; }
+                            if b.state == 4: Rectangle { x: total.x - 1px; y: parent.height / 2; width: total.width + 2px; height: 1.5px; background: Tok.mute; }
+                        }
                         Rectangle { width: 24px; }
                         HorizontalLayout {
                             horizontal-stretch: 1;
+                            alignment: start;
+                            if b.ret == 1: VerticalLayout { alignment: center; Pill { kind: 1; text: @tr("Part returned · {}", b.ret-amount); } }
+                            if b.ret == 2: VerticalLayout { alignment: center; Pill { kind: 4; text: @tr("Returned · {}", b.ret-amount); } }
+                        }
+                        HorizontalLayout {
+                            width: 150px;
                             alignment: start;
                             VerticalLayout { alignment: center; Pill { kind: b.state == 0 ? 1 : b.state == 1 ? 3 : b.state == 2 ? 0 : b.state == 3 ? 2 : 4; text: Words.send-state(b.state); } }
                         }
@@ -324,12 +364,28 @@ export component BillsDialog inherits DialogShell {
             }
         }
     }
-    ErrorText { }
-    UiText { text: @tr("Void works only while a bill is still waiting on this PC, with a supervisor's PIN. Its number stays used and is sent as voided."); font-size: 12px; color: Tok.mute; wrap: word-wrap; }
+    if S.msg != 0: Rectangle {
+        background: Tok.red-soft;
+        border-radius: Tok.r-card;
+        HorizontalLayout {
+            padding: 9px;
+            padding-left: 12px;
+            spacing: 8px;
+            VerticalLayout { alignment: start; padding-top: 1px; Icon { commands: Icons.alert-circle; size: 15px; stroke: Tok.red-text; } }
+            UiText { text: Words.msg(S.msg, S.msg-arg); font-size: 13px; color: Tok.red-text; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+        }
+    }
+    UiText { text: @tr("A returned bill keeps its number and total; the mark shows how much has come back. Void works only while a bill is still waiting on this PC, with a supervisor's PIN."); font-size: 12px; color: Tok.mute; wrap: word-wrap; }
     DialogFooter {
         Btn { text: @tr("Reprint"); key: @tr("Ctrl P"); kind: 1; width: (parent.width - 16px) / 3; clicked => { S.press("Ctrl+P"); } }
         Btn { text: @tr("Void bill"); key: @tr("Del"); kind: 1; width: (parent.width - 16px) / 3; clicked => { S.press("Del"); } }
-        Btn { text: @tr("Return items"); key: @tr("Enter"); width: (parent.width - 16px) / 3; clicked => { S.press("Enter"); } }
+        Btn {
+            text: @tr("Return items");
+            key: @tr("Enter");
+            disabled: S.b-rows.length == 0 || S.b-rows[S.b-cur].state == 4 || S.b-rows[S.b-cur].ret == 2;
+            width: (parent.width - 16px) / 3;
+            clicked => { S.press("Enter"); }
+        }
     }
 }
 
@@ -380,105 +436,7 @@ export component VoidDialog inherits DialogShell {
     }
 }
 
-// ------------------------------------------------------------------ return (from F9, Enter)
-
-component RefundTile inherits Rectangle {
-    in property <int> method;
-    in property <bool> on;
-    in property <bool> disabled;
-    height: 40px;
-    border-radius: Tok.r-input;
-    border-width: on ? 2px : 1px;
-    border-color: on ? Tok.amber : Tok.line;
-    background: on ? Tok.amber-tint : disabled ? Tok.tile : ta.has-hover ? Tok.tile : Tok.surface;
-    ta := TouchArea { clicked => { S.pick("ret-method", root.method); } mouse-cursor: pointer; }
-    HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 8px;
-        spacing: 6px;
-        TightText { text: Words.method(root.method); font-weight: 600; font-size: 13.5px; color: disabled ? Tok.mute : Tok.ink; vertical-alignment: center; horizontal-stretch: 1; }
-        VerticalLayout { alignment: center; Kbd { text: @tr("Alt {}", root.method + 1); font-size: 10px; } }
-    }
-}
-
-export component ReturnDialog inherits DialogShell {
-    title: @tr("Return from {}", S.r-number);
-    subtitle: @tr("type the quantity coming back on each line");
-    card-width: 820px;
-    close => { S.press("Esc"); }
-    VerticalLayout {
-        HorizontalLayout {
-            height: 31px;
-            padding-left: 10px;
-            padding-right: 10px;
-            spacing: 8px;
-            Th { text: @tr("Item"); horizontal-stretch: 1; }
-            Th { text: @tr("Sold"); width: 70px; horizontal-alignment: right; }
-            Th { text: @tr("Returned"); width: 80px; horizontal-alignment: right; }
-            Th { text: @tr("Return now"); width: 110px; horizontal-alignment: right; }
-            Th { text: @tr("Refund"); width: 120px; horizontal-alignment: right; }
-        }
-        Rectangle { height: 1px; background: Tok.line; }
-        for r[i] in S.r-rows: RowBg {
-            cur: i == S.r-cur;
-            clicked => { S.pick("ret-line", i); }
-            HorizontalLayout {
-                padding-left: 10px;
-                padding-right: 10px;
-                spacing: 8px;
-                TightText { text: r.name; font-weight: 600; font-size: 14px; color: r.done ? Tok.mute : Tok.ink; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                UiNumText { text: r.sold; width: 70px; font-size: 14px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
-                UiNumText { text: r.done ? @tr("all") : r.before; width: 80px; font-size: 14px; color: Tok.mute; horizontal-alignment: right; vertical-alignment: center; }
-                HorizontalLayout {
-                    width: 110px;
-                    alignment: end;
-                    VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: 80px;
-                            height: 30px;
-                            border-radius: Tok.r-input;
-                            background: i == S.r-cur && S.r-fresh && r.qty != "" ? Tok.amber-soft : Tok.surface;
-                            border-width: i == S.r-cur ? 2px : 1px;
-                            border-color: i == S.r-cur ? Tok.ink : Tok.line;
-                            HorizontalLayout {
-                                padding-right: 8px;
-                                alignment: end;
-                                NumText { text: r.qty == "" ? "0" : r.qty; font-weight: 600; font-size: 14px; color: r.qty == "" ? Tok.mute : Tok.ink; vertical-alignment: center; }
-                            }
-                        }
-                    }
-                }
-                NumText { text: r.refund; width: 120px; font-weight: 600; font-size: 14px; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
-            }
-        }
-    }
-    HorizontalLayout {
-        spacing: 8px;
-        Eyebrow { text: @tr("Refund by").to-uppercase(); vertical-alignment: center; width: 80px; }
-        RefundTile { method: 0; on: S.r-method == 0; }
-        RefundTile { method: 1; on: S.r-method == 1; }
-        RefundTile { method: 2; on: S.r-method == 2; }
-        RefundTile { method: 3; on: S.r-method == 3; disabled: !S.r-has-customer; }
-    }
-    Rectangle {
-        height: 56px;
-        border-radius: Tok.r-card;
-        background: Tok.ink;
-        HorizontalLayout {
-            padding-left: 20px;
-            padding-right: 20px;
-            TightText { text: @tr("Refund").to-uppercase(); font-weight: 600; font-size: 11px; color: Tok.on-dark-mute; vertical-alignment: center; horizontal-stretch: 1; }
-            NumText { text: S.r-total; font-weight: 600; font-size: 26px; color: #fff; vertical-alignment: center; }
-        }
-    }
-    ErrorText { }
-    UiText { text: @tr("Only bills stored on this PC can be returned here. The return is saved as its own document and sent after its bill."); font-size: 12px; color: Tok.mute; wrap: word-wrap; }
-    DialogFooter {
-        Btn { text: @tr("Everything left"); key: @tr("Ctrl A"); kind: 1; width: (parent.width - 8px) / 2; clicked => { S.press("Ctrl+A"); } }
-        Btn { text: @tr("Save return"); key: @tr("Enter"); width: (parent.width - 8px) / 2; clicked => { S.press("Enter"); } }
-    }
-}
+// return mode (from F9, Enter): returnmode.slint
 
 // ------------------------------------------------------------------ 10 printer settings
 

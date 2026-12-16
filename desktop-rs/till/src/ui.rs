@@ -540,26 +540,33 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
 
     // bills on this PC (F9)
     if matches!(t.dialog, Dialog::Bills | Dialog::Void) {
+        s.set_b_query(t.b_query.clone().into());
         s.set_b_rows(model(
             t.b_rows
                 .iter()
-                .map(|b| BillRow {
-                    number: b.number.clone().into(),
-                    at: b.at.hhmm().into(),
-                    day: b.at.day as i32,
-                    mon: b.at.month as i32,
-                    items: b.bill.lines.len() as i32,
-                    total: f(b.totals.total),
-                    state: if b.voided {
-                        4
-                    } else {
-                        match b.send {
-                            SendState::Waiting | SendState::Cancelled => 0,
-                            SendState::Unconfirmed => 1,
-                            SendState::Sent => 2,
-                            SendState::Refused => 3,
-                        }
-                    },
+                .enumerate()
+                .map(|(i, b)| {
+                    let mark = t.b_marks.get(i).copied().unwrap_or_default();
+                    BillRow {
+                        number: b.number.clone().into(),
+                        at: b.at.hhmm().into(),
+                        day: b.at.day as i32,
+                        mon: b.at.month as i32,
+                        items: b.bill.lines.len() as i32,
+                        total: f(b.totals.total),
+                        state: if b.voided {
+                            4
+                        } else {
+                            match b.send {
+                                SendState::Waiting | SendState::Cancelled => 0,
+                                SendState::Unconfirmed => 1,
+                                SendState::Sent => 2,
+                                SendState::Refused => 3,
+                            }
+                        },
+                        ret: mark.kind as i32,
+                        ret_amount: f(mark.amount),
+                    }
                 })
                 .collect(),
         ));
@@ -574,30 +581,86 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
         s.set_v_reason(t.v_reason.clone().into());
         s.set_v_field(t.v_field as i32);
     }
-    if t.dialog == Dialog::Return {
+    // return mode, its confirm and its done screen
+    if matches!(t.dialog, Dialog::Return | Dialog::ReturnConfirm | Dialog::ReturnDone) {
         if let Some(b) = &t.r_bill {
             let refunds = t.r_refunds();
+            let left = t.r_left();
+            let want = t.r_values();
+            let over = t.r_over().map(|(i, _)| i);
+            let cust = b.bill.customer_id.and_then(|id| t.store.customer(id));
             s.set_r_number(b.number.clone().into());
+            s.set_r_bill_day(b.at.day as i32);
+            s.set_r_bill_mon(b.at.month as i32);
+            s.set_r_bill_at(b.at.hhmm().into());
+            s.set_r_bill_total(f(b.totals.total));
+            s.set_r_cust(cust.as_ref().map(|c| c.name.clone()).unwrap_or_default().into());
+            s.set_r_cust_initials(cust.as_ref().map(|c| initials(&c.name)).unwrap_or_default().into());
+            s.set_r_has_customer(cust.is_some());
             s.set_r_rows(model(
                 b.bill
                     .lines
                     .iter()
                     .enumerate()
                     .map(|(i, l)| RetRow {
+                        n: i as i32 + 1,
                         name: l.name.clone().into(),
+                        code: l.code.clone().into(),
+                        tax: pct(l.tax_bp).into(),
+                        rate: f(l.rate),
                         sold: format_qty(l.qty).into(),
                         before: if t.r_before[i] > 0 { format_qty(t.r_before[i]) } else { String::new() }.into(),
+                        left: format_qty(left[i]).into(),
                         qty: t.r_qty[i].clone().into(),
                         refund: if refunds[i] > 0 { f(refunds[i]) } else { SharedString::new() },
-                        done: t.r_before[i] >= l.qty,
+                        done: left[i] <= 0,
+                        bad: over == Some(i),
                     })
                     .collect(),
             ));
+            s.set_r_bad(over.map(|i| i as i32).unwrap_or(-1));
             s.set_r_cur(t.r_cur as i32);
             s.set_r_fresh(t.r_fresh);
             s.set_r_method(t.r_method as i32);
-            s.set_r_total(f(refunds.iter().sum()));
-            s.set_r_has_customer(b.bill.customer_id.is_some());
+            let total = t.r_total();
+            s.set_r_total(f(total));
+            s.set_r_can_pay(t.r_can_pay());
+            // what comes back: lines, and units (a weighed line counts as 1)
+            let back: Vec<(&crate::bill::Line, i64)> = b.bill.lines.iter().zip(&want).filter(|(_, q)| **q > 0).map(|(l, q)| (l, *q)).collect();
+            s.set_r_items(back.len() as i32);
+            s.set_r_units(back.iter().map(|(l, q)| if l.loose { 1 } else { q / MILLI }).sum::<i64>() as i32);
+            s.set_r_back_list(back.iter().map(|(l, q)| format!("{} × {}", l.name, format_qty(*q))).collect::<Vec<_>>().join(", ").into());
+            // the drawer: expected now, and after a cash pay-out (the shift's own rule:
+            // cash refunds come out of the expected cash)
+            let now_cash = t.expected_cash();
+            s.set_r_drawer_now(f(now_cash));
+            s.set_r_drawer_after(f(if t.r_method == Method::Cash { now_cash - total } else { now_cash }));
+            s.set_r_kick(t.r_will_kick());
+            let earlier = t.store.returned_amount(&b.id);
+            let earlier_n = t.r_before.iter().any(|q| *q > 0);
+            s.set_r_before_any(earlier_n);
+            s.set_r_before_amount(f(earlier));
+        }
+        if t.dialog == Dialog::ReturnDone {
+            if let Some(r) = &t.last_return {
+                s.set_rd_number(r.number.clone().into());
+                s.set_rd_amount(f(r.amount));
+                s.set_rd_method(r.method as i32);
+                s.set_rd_kicked(t.r_kicked);
+                s.set_rd_drawer(f(t.expected_cash()));
+                s.set_rd_bill(r.bill_number.clone().into());
+            }
+            // 0 online (sent after its bill), 1 no internet now, 2 not linked to a shop
+            s.set_rd_net(match &t.net {
+                None => 2,
+                Some(n) if !n.linked => 2,
+                Some(n) if n.online => 0,
+                Some(_) => 1,
+            });
+            s.set_rd_has_slip(t.r_slip.is_some());
+            if let Some(bm) = &t.r_slip {
+                s.set_rd_slip(slip_image(t.r_slip_seq, bm));
+            }
         }
     }
 
@@ -635,13 +698,6 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             s.set_toast_change(f(*change));
             s.set_toast_has_change(*change > 0);
         }
-        Some(Toast::Returned { number, amount, method }) => {
-            s.set_toast(true);
-            s.set_toast_kind(2);
-            s.set_toast_bill(number.clone().into());
-            s.set_toast_total(f(*amount));
-            s.set_toast_method(*method as i32);
-        }
         Some(Toast::Msg(m, arg)) => {
             s.set_toast(true);
             s.set_toast_kind(1);
@@ -650,6 +706,29 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
         }
     }
     ui.invoke_refocus();
+}
+
+thread_local! {
+    /// The slip preview as a picture, made once per saved return.
+    static SLIP: RefCell<Option<(u64, slint::Image)>> = const { RefCell::new(None) };
+}
+
+/// A printed slip's dots as a picture for the screen (black on white, 1 px per dot).
+fn slip_image(seq: u64, bm: &crate::raster::Bitmap) -> slint::Image {
+    SLIP.with(|c| {
+        if let Some((s, img)) = c.borrow().as_ref() {
+            if *s == seq {
+                return img.clone();
+            }
+        }
+        let mut buf = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(bm.w as u32, bm.h as u32);
+        for (px, on) in buf.make_mut_slice().iter_mut().zip(&bm.px) {
+            *px = if *on { slint::Rgb8Pixel { r: 0x11, g: 0x14, b: 0x18 } } else { slint::Rgb8Pixel { r: 0xff, g: 0xff, b: 0xff } };
+        }
+        let img = slint::Image::from_rgb8(buf);
+        *c.borrow_mut() = Some((seq, img.clone()));
+        img
+    })
 }
 
 /// The name a key's cap goes by (`Words.cap` in state.slint), for the key-cap echo.
