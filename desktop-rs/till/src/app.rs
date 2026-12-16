@@ -125,7 +125,6 @@ pub enum Msg {
     BelowCost = 5,
     CreditNeedsCustomer = 6,
     MoreThanLeft = 7,
-    NotBuilt = 8,
     QtyMin = 9,
     DiscountTooBig = 10,
     NothingToHold = 11,

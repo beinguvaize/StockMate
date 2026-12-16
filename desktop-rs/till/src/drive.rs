@@ -539,6 +539,7 @@ fn print_flow(d: &Driver, c: &mut Checks) {
     use crate::fakeprinter::{Behaviour, FakePrinter};
     let s = d.s();
     c.check("receipt words from the screens' translations match the English source", ui::receipt_words(&d.ui) == crate::receipt::Words::english(), "");
+    c.check("About: a till with no shop link says its products are sample data", !s.get_shop_linked(), "");
     // a new shift (the last one was closed above)
     d.text("1");
     d.typ("1111");
