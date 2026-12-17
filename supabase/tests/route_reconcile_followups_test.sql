@@ -3,6 +3,7 @@
 -- ==============================================================
 --   c5  a CANCELLED route cannot be ended; nothing moves
 --   c6  a returned line with no productId is refused with a plain message
+--   c8  an unknown route is refused without the tenant id
 --   c7  20270218 still holds: a fair return ends the trip once
 -- One DO block ending in RAISE EXCEPTION: always rolls back. DEV only.
 
@@ -66,6 +67,12 @@ BEGIN
   PERFORM pg_temp.eqt('c6 blank item refused', r, 'A returned line has no item. Pick the item for every line before ending the trip.');
   PERFORM pg_temp.eqt('c6 route still open', (SELECT status FROM public.routes WHERE id = rt), 'IN_TRANSIT');
   ok := ok || 'c6: a line with no item is refused'::text;
+
+  -- c8
+  r := pg_temp.try_sql(format('SELECT public.reconcile_vehicle_route(%L, 100, %L::jsonb, 500, %L)', 'NOPE' || tag, '[]', tA));
+  PERFORM pg_temp.eqt('c8 message', r, 'Route NOPE' || tag || ' not found.');
+  PERFORM pg_temp.eqt('c8 no tenant id', (position(tA::text in r) = 0)::text, 'true');
+  ok := ok || 'c8: unknown route, no tenant id in the message'::text;
 
   -- c7
   r := pg_temp.try_sql(format('SELECT public.reconcile_vehicle_route(%L, 100, %L::jsonb, 500, %L)', rt, json_build_array(json_build_object('productId', pr, 'quantity', 4)), tA));

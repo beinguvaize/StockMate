@@ -24,6 +24,9 @@ DECLARE
     RAISE EXCEPTION 'This trip was cancelled (route %). A cancelled trip cannot be ended.', p_route_id
       USING ERRCODE = 'P0001';
   END IF;$a$;
+  a_nf constant text := $a$    RAISE EXCEPTION 'Route % not found for tenant %', p_route_id, v_tenant_id;$a$;
+  n_nf constant text := $a$    RAISE EXCEPTION 'Route % not found.', p_route_id   -- 20270221: no tenant id in the message
+      USING ERRCODE = 'P0001';$a$;
   a_cap constant text := $a$  -- 20270218: a return cannot be more than the van holds for that item.
 $a$;
   n_cap constant text := $a$  -- 20270221: every returned line names its item.
@@ -42,10 +45,11 @@ BEGIN
   IF position('-- 20270221' in r.prosrc) = 0 THEN RETURN; END IF;  -- not applied
   v_src := r.prosrc;
   IF (length(v_src) - length(replace(v_src, n_done, ''))) / length(n_done) <> 1
-     OR (length(v_src) - length(replace(v_src, n_cap, ''))) / length(n_cap) <> 1 THEN
+     OR (length(v_src) - length(replace(v_src, n_cap, ''))) / length(n_cap) <> 1
+     OR (length(v_src) - length(replace(v_src, n_nf, ''))) / length(n_nf) <> 1 THEN
     RAISE EXCEPTION 'undo 20270221: reconcile_vehicle_route is not the 20270221 body; not changed';
   END IF;
-  v_src := replace(replace(v_src, n_done, a_done), n_cap, a_cap);
+  v_src := replace(replace(replace(v_src, n_done, a_done), n_cap, a_cap), n_nf, a_nf);
   v_def := pg_get_functiondef(r.oid);
   EXECUTE replace(v_def, r.prosrc, v_src);
 END
