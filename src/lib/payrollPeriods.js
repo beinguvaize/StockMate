@@ -523,22 +523,35 @@ function shareOfDays(item, pFrom, pTo, lo, hi, dayCount) {
   return shared >= runDays ? 1 : shared / runDays;
 }
 
-export function paidForWindow({ from, to, employeeId, records = [] } = {}) {
-  if (!from || !to || !employeeId) return 0;
+/**
+ * What earlier runs already covered for the days in [from, to]: the base pay
+ * (see baseSettledOf) and, per statutory line, what was already deducted.
+ *
+ * Statutory deductions (EPF, ESI, professional tax, TDS) are worked out on a
+ * month's wage with monthly ceilings and slabs. A later run over days an
+ * earlier run paid works them out again on the whole wage and charges only
+ * what the earlier run did not, so neither the employee nor the statutory
+ * register is charged twice. `statutory` maps a line's label to the amount
+ * already deducted; a line saved with only a total (no statutoryLines) is
+ * kept under '*'. Each earlier run counts by the same share as its base pay.
+ */
+export function coveredForWindow({ from, to, employeeId, records = [] } = {}) {
+  const out = { base: 0, statutory: {} };
+  if (!from || !to || !employeeId) return out;
   const wFrom = parseISO(from), wTo = parseISO(to);
-  if (Number.isNaN(wFrom.getTime()) || Number.isNaN(wTo.getTime())) return 0;
+  if (Number.isNaN(wFrom.getTime()) || Number.isNaN(wTo.getTime())) return out;
 
   const dayCount = (a, b) => Math.round((parseISO(b) - parseISO(a)) / 86400000) + 1;
 
-  let total = 0;
+  let base = 0;
   for (const r of records || []) {
     if (!r || r.deleted_at) continue;
     const p = parsePeriod(r.period);
     if (!p) continue;
 
     const item = (r.items || []).find(i => i.employeeId === employeeId);
+    if (!item) continue;
     const net = baseSettledOf(item);
-    if (!(net > 0)) continue;
 
     // Day-rate pay covers nothing after the day the run was made. Only ever
     // shortens the period, and never to before it starts, so a run dated ahead
@@ -554,7 +567,25 @@ export function paidForWindow({ from, to, employeeId, records = [] } = {}) {
     const hi = pTo    < to   ? pTo    : to;
     if (lo > hi) continue;
 
-    total += net * shareOfDays(item, p.from, pTo, lo, hi, dayCount);
+    const share = shareOfDays(item, p.from, pTo, lo, hi, dayCount);
+    if (!(share > 0)) continue;
+    if (net > 0) base += net * share;
+
+    const lines = Array.isArray(item.statutoryLines) ? item.statutoryLines : null;
+    if (lines && lines.length) {
+      for (const l of lines) {
+        const amt = Number(l?.amount) || 0;
+        if (amt > 0) out.statutory[l.label] = (out.statutory[l.label] || 0) + amt * share;
+      }
+    } else if (Number(item.statutoryTotal) > 0) {
+      out.statutory['*'] = (out.statutory['*'] || 0) + Number(item.statutoryTotal) * share;
+    }
   }
-  return Math.round(total);
+  out.base = Math.round(base);
+  for (const k of Object.keys(out.statutory)) out.statutory[k] = Math.round(out.statutory[k]);
+  return out;
+}
+
+export function paidForWindow(args = {}) {
+  return coveredForWindow(args).base;
 }

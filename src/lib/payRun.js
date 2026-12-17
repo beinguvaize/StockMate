@@ -32,7 +32,7 @@
  */
 
 import { salariedBasePay } from './monthlyPay.js';
-import { paidForWindow } from './payrollPeriods.js';
+import { coveredForWindow } from './payrollPeriods.js';
 import { statutoryDeductions } from './statutory.js';
 
 const up = (v) => String(v || '').toUpperCase();
@@ -131,6 +131,28 @@ export function leaveUse({ days = {}, to, allowed } = {}) {
   return { used, allowed: limit, exceeded: over > 0, over };
 }
 
+/**
+ * Statutory lines less what earlier runs already deducted for the same days:
+ * by label first, then any earlier total saved without lines ('*') from what
+ * is left, in line order. A line brought to 0 is left out.
+ */
+export function netStatutory(lines = [], already = {}) {
+  const left = { ...(already || {}) };
+  const out = lines.map((l) => {
+    const take = Math.min(l.amount, Math.max(0, num(left[l.label])));
+    left[l.label] = num(left[l.label]) - take;
+    return { ...l, amount: l.amount - take };
+  });
+  let rest = Math.max(0, num(left['*']));
+  for (const l of out) {
+    if (rest <= 0) break;
+    const take = Math.min(l.amount, rest);
+    l.amount -= take;
+    rest -= take;
+  }
+  return out.filter((l) => l.amount > 0);
+}
+
 /** Net pay from a line's parts. One formula for every pay type. */
 export function netOf(item) {
   // statutoryTotal must stay in this sum: leaving it out once meant editing a
@@ -162,11 +184,12 @@ export function payRunItem({ employee, days = {}, from, to, records = [], adjust
     ? Math.round(dayRateWage(days, emp.daily_rate ?? emp.dailyRate, from, to))
     : salaried.basePay;
 
-  const alreadyPaid = paidForWindow({ from, to, employeeId: emp.id, records });
+  const covered = coveredForWindow({ from, to, employeeId: emp.id, records });
+  const alreadyPaid = covered.base;
 
   // Worked out in the run, not when a slip is printed: the run writes a salary
   // expense of exactly netPay and that expense posts to the ledger.
-  const statutoryLines = statutoryDeductions({
+  const statutoryFull = statutoryDeductions({
     gross: basePay,
     basic: basePay,
     config: {
@@ -177,6 +200,9 @@ export function payRunItem({ employee, days = {}, from, to, records = [], adjust
       tdsMonthly: num(emp.tds_monthly),
     },
   });
+  // Worked out on the whole wage (monthly ceilings and slabs apply to the
+  // month), then less what earlier runs already deducted for these days.
+  const statutoryLines = netStatutory(statutoryFull, covered.statutory);
   const statutoryTotal = Math.round(statutoryLines.reduce((t, l) => t + l.amount, 0));
 
   // Leave allowance applies to salaried staff: day-rate staff are simply not
