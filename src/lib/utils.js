@@ -84,8 +84,14 @@ export const generateUUID = () => {
  */
 export const noNegZero = (n) => (Math.abs(n) < 0.005 ? 0 : n);
 
+/**
+ * A money figure for the screen. Digit grouping follows the SHOP's locale
+ * (setAppTZ, from its country; en-IN by default), not the browser's: an Indian
+ * shop on an en-US browser showed ₹1,234,567.00 at the till while its client
+ * pages showed ₹12,34,567.00. A UAE shop gets en-AE (1,234,567.00).
+ */
 export const formatCurrency = (amount, currencySymbol = '₹') => {
-  return `${currencySymbol}${noNegZero(parseFloat(amount || 0)).toLocaleString(undefined, {
+  return `${currencySymbol}${noNegZero(parseFloat(amount || 0)).toLocaleString(_appLocale, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2
   })}`;
