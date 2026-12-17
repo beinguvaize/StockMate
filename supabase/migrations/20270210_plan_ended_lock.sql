@@ -27,22 +27,28 @@
 --
 -- WHO IS NEVER LOCKED: the service role (edge functions: billing, payment,
 -- login creation, which checks plan_seat_status itself), anything not sent
--- through the Data API (cron, SQL, internal jobs), a shop restore
--- (app.restoring = on), a platform admin, an exempt shop.
+-- through the Data API (SQL, internal jobs; the recurring-invoice cron skips
+-- locked shops itself), a shop restore (app.restoring = on), a platform admin,
+-- an exempt shop. Never-paid FREE shops are not locked unless the second
+-- switch plan_ended_lock_includes_free is on (owner decision still open).
 --
--- HOW A WRITE IS DECIDED. A BEFORE trigger on every entry table reads the
--- request PostgREST is serving (request.path):
---   * an RPC on the open list (collections, supplier payments, balance
---     upkeep, e-invoice of an existing invoice): allowed;
---   * a direct write to an entry table, or any other RPC that writes one:
---     locked.
+-- HOW A WRITE IS DECIDED: by the row being written and the session, not by
+-- the URL (see _plan_lock_guard below). A BEFORE trigger sits on every shop
+-- table through which business enters (ENTRY) and every table normally
+-- written only as a consequence (DERIVED: stock, ledger, lines). A row
+-- written by another row's trigger follows that row's decision. Open RPCs
+-- (collections, supplier payments, balance upkeep, the IRN of an existing
+-- invoice) are recognised by a marker the function itself sets.
+--
 -- A locked write is REFUSED only when it is proven to be made live, while the
--- user waits: the request carries x-bill-online: 1 or x-live-write: 1, or it is
--- a till bill sent online, an appointment completion, "Invoice only", or a
--- signed-in invoice insert. OFFLINE WORK IS NEVER REFUSED: everything else
--- (queued replays, till offline bills and batches, and calls the server cannot
--- tell apart from a replay) is accepted and written to plan_limit_overages
--- with reason PLAN_ENDED, so the owner sees it.
+-- user waits: the request carries x-bill-online or x-live-write = 1 (or true),
+-- or it is a till bill sent online, an appointment completion, "Invoice
+-- only", or a signed-in invoice POST. OFFLINE AND UNMARKED WORK IS NEVER
+-- REFUSED: everything else is accepted and written to plan_limit_overages
+-- (ENTRY / PLAN_ENDED, at most once per entry per day) so the owner sees it.
+-- THIS IS NOT A HARD BLOCK FOR EVERY CLIENT: the shipped web POS sends no live
+-- header, so its bills are accepted and flagged; the web stops a locked
+-- action at the button instead.
 -- Adding or re-activating a login in a locked shop is always refused (logins
 -- are never made offline).
 --
@@ -54,6 +60,7 @@
 
 -- Adding triggers takes a short lock on each entry table. Fail fast (and
 -- retry) rather than queue every sale behind a waiting lock.
+BEGIN;
 SET LOCAL lock_timeout = '10s';
 
 -- ── the switch and the exemptions ──────────────────────────────────────────
@@ -67,7 +74,9 @@ CREATE TABLE IF NOT EXISTS public._platform_switches (
 ALTER TABLE public._platform_switches ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public._platform_switches FROM PUBLIC, anon, authenticated;
 INSERT INTO public._platform_switches (key, enabled, note)
-VALUES ('plan_ended_lock', false, 'Lock new entries in shops whose plan has ended (20270210)')
+VALUES ('plan_ended_lock', false, 'Lock new entries in shops whose plan has ended (20270210)'),
+       ('plan_ended_lock_includes_free', false,
+        'Also lock never-paid FREE shops (status not TRIAL, no paid period). Owner decision still open (20270210)')
 ON CONFLICT (key) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS public._plan_lock_exempt (
@@ -89,8 +98,27 @@ $function$;
 REVOKE ALL ON FUNCTION public.plan_lock_switch_on() FROM PUBLIC, anon, authenticated;
 
 -- ── the state ──────────────────────────────────────────────────────────────
--- { state: ACTIVE | GRACE | ENDED, kind: TRIAL | PAID | OTHER, ends_at, ended_on,
---   last_plan (what to offer on renew), view_plan (what the shop was using) }
+-- { state: ACTIVE | GRACE | ENDED, kind: TRIAL | PAID | FREE | OTHER, ends_at,
+--   ended_on, last_plan (what to offer on renew), view_plan (what the shop was
+--   using) }
+--
+-- Every tenant row resolves deliberately (status and plan compared trimmed and
+-- upper-cased):
+--   status TRIAL, trial_end_date set ...... trial rule (ENDED 7 days after
+--                                            greatest(trial_end, 2026-08-20))
+--   status TRIAL, trial_end_date NULL ..... ACTIVE, kind TRIAL   (fail open)
+--   any other status, plan_paid_until set . paid rule (ENDED at paid_until +
+--                                            billing_grace_days())
+--   any other status (ACTIVE, SUSPENDED, unknown strings), no paid period:
+--     plan FREE (or unknown) ................ ACTIVE, kind FREE, unless the
+--                                            second switch
+--                                            plan_ended_lock_includes_free is
+--                                            on: then ENDED, kind FREE
+--     plan GROWTH / PRO / ENTERPRISE ........ ACTIVE, kind OTHER (fail open:
+--                                            a granted plan with no paid
+--                                            period, as get_my_effective_plan
+--                                            treats it)
+--   no tenant row ......................... ACTIVE, kind OTHER (fail open)
 CREATE OR REPLACE FUNCTION public.plan_state_of(p_tenant uuid)
 RETURNS jsonb
 LANGUAGE sql
@@ -98,18 +126,19 @@ STABLE SECURITY DEFINER
 SET search_path TO 'public'
 AS $function$
   WITH t AS (
-    SELECT plan, status, trial_end_date, plan_paid_until, plan_after_period
+    SELECT plan, upper(btrim(coalesce(status, ''))) AS st, trial_end_date, plan_paid_until, plan_after_period
       FROM public.tenants WHERE id = p_tenant LIMIT 1
   ), k AS (
     SELECT t.*,
            CASE WHEN upper(btrim(coalesce(t.plan, ''))) = 'STARTER' THEN 'GROWTH'
                 WHEN upper(btrim(coalesce(t.plan, ''))) IN ('FREE','GROWTH','PRO','ENTERPRISE')
                   THEN upper(btrim(t.plan)) ELSE 'FREE' END AS known,
-           (t.status IS DISTINCT FROM 'TRIAL' AND t.plan_paid_until IS NOT NULL) AS paid,
-           (t.status = 'TRIAL' AND t.trial_end_date IS NOT NULL) AS trial
+           (t.st <> 'TRIAL' AND t.plan_paid_until IS NOT NULL) AS paid,
+           (t.st = 'TRIAL' AND t.trial_end_date IS NOT NULL) AS trial
       FROM t
   ), e AS (
     SELECT k.*,
+           (NOT k.paid AND k.st <> 'TRIAL' AND k.known = 'FREE') AS free,
            CASE WHEN k.paid THEN k.plan_paid_until + make_interval(days => public.billing_grace_days())
                 WHEN k.trial THEN greatest(k.trial_end_date, timestamptz '2026-08-20T00:00:00Z') + interval '7 days'
            END AS ends_at
@@ -123,8 +152,10 @@ AS $function$
         WHEN e.paid THEN 'ACTIVE'
         WHEN e.trial AND now() > e.ends_at THEN 'ENDED'
         WHEN e.trial AND now() > e.trial_end_date THEN 'GRACE'
+        WHEN e.free AND COALESCE((SELECT s.enabled FROM public._platform_switches s
+                                   WHERE s.key = 'plan_ended_lock_includes_free'), false) THEN 'ENDED'
         ELSE 'ACTIVE' END,
-      'kind', CASE WHEN e.paid THEN 'PAID' WHEN e.trial THEN 'TRIAL' ELSE 'OTHER' END,
+      'kind', CASE WHEN e.paid THEN 'PAID' WHEN e.st = 'TRIAL' THEN 'TRIAL' WHEN e.free THEN 'FREE' ELSE 'OTHER' END,
       'ends_at', e.ends_at,
       -- the day the plan itself ended (before the grace), for "Your plan
       -- ended on 14 Dec": apps show it, they do not work it out
@@ -170,13 +201,21 @@ REVOKE ALL ON FUNCTION public.effective_plan_of(uuid) FROM PUBLIC, anon, authent
 -- ── flags: entries accepted after the end ──────────────────────────────────
 ALTER TABLE public.plan_limit_overages DROP CONSTRAINT IF EXISTS plan_limit_overages_doc_kind_check;
 ALTER TABLE public.plan_limit_overages ADD CONSTRAINT plan_limit_overages_doc_kind_check
-  CHECK (doc_kind IN ('SALE', 'INVOICE', 'INVOICE_ONLY', 'ENTRY'));
+  CHECK (doc_kind IN ('SALE', 'INVOICE', 'INVOICE_ONLY', 'ENTRY', 'SKIPPED'));
 
--- ── which request is open ──────────────────────────────────────────────────
--- request.path is 'rpc/<name>' or '<table>' (with or without a leading '/').
+-- ── which RPC is open ──────────────────────────────────────────────────────
 -- Collections and supplier payments stay open: a shop must be able to collect
 -- what it is owed. Balance upkeep and the e-invoice of an EXISTING invoice
--- make no new entry.
+-- make no new entry. resync_purchase_batch is NOT open: it writes stock, so
+-- after a (flagged) purchase edit its stock rows are flagged too.
+--
+-- An RPC is open only when BOTH hold:
+--   * the function itself has run and said so: its first statement sets the
+--     transaction-local marker app.plan_lock_open to its own name (added
+--     below, into the live body, the way 20270208 adds its caller check);
+--   * PostgREST is serving exactly that RPC (request.path = rpc/<name>).
+-- So an open function called from inside a locked one (process_sale calling
+-- a balance helper) opens nothing, and no client can set the marker.
 CREATE OR REPLACE FUNCTION public.plan_lock_open_rpc(p_name text)
 RETURNS boolean
 LANGUAGE sql
@@ -186,14 +225,131 @@ AS $function$
   SELECT p_name = ANY (ARRAY[
     'settle_client_payment', 'settle_sale_payment', 'edit_client_payment', 'delete_client_payment',
     'settle_supplier_payment', 'settle_purchase_payment', 'edit_supplier_payment', 'delete_supplier_payment',
-    'offset_supplier_credit_note', 'reconcile_purchase_money', 'resync_purchase_batch',
+    'offset_supplier_credit_note', 'reconcile_purchase_money',
     'sync_client_outstanding_balance', 'recompute_client_outstanding',
     'enqueue_irn_request', 'claim_payment_reminder', 'settle_payment_reminder'
   ]::text[]);
 $function$;
 REVOKE ALL ON FUNCTION public.plan_lock_open_rpc(text) FROM PUBLIC, anon, authenticated;
 
+-- The marker, inserted as the first statement of each open RPC's live body.
+-- Only this one line is added; the rest of every body is kept exactly (they
+-- may carry the 20270208/09 caller checks). A function that is missing is
+-- skipped and named; one whose body does not start the expected way stops
+-- the migration.
+DO $mk$
+DECLARE
+  r      record;
+  v_def  text;
+  v_src  text;
+  v_new  text;
+  v_pos  int;
+  v_line text;
+  v_skip text[] := ARRAY[]::text[];
+BEGIN
+  FOR r IN
+    SELECT p.oid, p.proname, p.prosrc
+      FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
+     WHERE p.pronamespace = 'public'::regnamespace AND l.lanname = 'plpgsql'
+       AND public.plan_lock_open_rpc(p.proname)
+  LOOP
+    v_line := format(E'\n  PERFORM set_config(''app.plan_lock_open'', %L, true);  -- plan lock: open RPC (20270210)', r.proname);
+    IF position('app.plan_lock_open' in r.prosrc) > 0 THEN
+      CONTINUE;  -- already marked
+    END IF;
+    -- the first BEGIN keyword of the body (after an optional DECLARE section)
+    v_pos := (SELECT m.pos FROM (
+                SELECT (regexp_instr(r.prosrc, '\mbegin\M', 1, 1, 1, 'i')) AS pos) m);
+    IF v_pos IS NULL OR v_pos = 0
+       OR regexp_replace(left(r.prosrc, v_pos - 1), '\s', '', 'g') !~* '^(--[^\n]*)*(declare.*)?begin$' THEN
+      RAISE EXCEPTION 'plan lock: cannot place the open marker in %.%', 'public', r.proname;
+    END IF;
+    v_src := r.prosrc;
+    v_new := left(v_src, v_pos - 1) || v_line || substr(v_src, v_pos);
+    v_def := pg_get_functiondef(r.oid);
+    IF (length(v_def) - length(replace(v_def, v_src, ''))) / length(v_src) <> 1 THEN
+      RAISE EXCEPTION 'plan lock: body of % not found exactly once in its definition', r.proname;
+    END IF;
+    EXECUTE replace(v_def, v_src, v_new);
+  END LOOP;
+  SELECT array_agg(n) INTO v_skip FROM unnest(ARRAY[
+    'settle_client_payment', 'settle_sale_payment', 'edit_client_payment', 'delete_client_payment',
+    'settle_supplier_payment', 'settle_purchase_payment', 'edit_supplier_payment', 'delete_supplier_payment',
+    'offset_supplier_credit_note', 'reconcile_purchase_money',
+    'sync_client_outstanding_balance', 'recompute_client_outstanding',
+    'enqueue_irn_request', 'claim_payment_reminder', 'settle_payment_reminder']) n
+   WHERE NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = n
+                       AND position('app.plan_lock_open' in p.prosrc) > 0);
+  IF v_skip IS NOT NULL THEN
+    RAISE NOTICE 'plan lock: open RPCs not found (nothing to mark): %', v_skip;
+  END IF;
+END
+$mk$;
+
+-- Invoices: e-way bill, transport, IRN and delivery progress of an EXISTING
+-- invoice, and collecting on it (paid amount / payment status, any status
+-- but a cancel). Estimates: Mark sent / accepted / rejected. Nothing else
+-- changes in such an update, so it is paperwork, not a new entry.
+CREATE OR REPLACE FUNCTION public._plan_lock_paperwork_only(p_table text, p_old jsonb, p_new jsonb)
+RETURNS boolean
+LANGUAGE sql
+IMMUTABLE
+SET search_path TO 'public'
+AS $function$
+  SELECT CASE p_table
+    WHEN 'invoices' THEN
+      NOT EXISTS (SELECT 1 FROM jsonb_each(p_new) n
+                   WHERE n.value IS DISTINCT FROM p_old->n.key
+                     AND n.key <> ALL (ARRAY['vehicle_no','transport','eway_no','irn','signed_qr','ack_no','ack_date',
+                                             'irn_status','delivery_required','delivery_status','delivery_address',
+                                             'delivery_date','delivery_notes','delivery_proof','failed_delivery_reason',
+                                             'delivery_zone','vehicle_route_id','paid_amount','payment_status','status',
+                                             'updated_at']))
+      AND upper(coalesce(p_new->>'status', '')) NOT IN ('CANCELLED', 'CANCELED', 'VOID', 'VOIDED')
+    WHEN 'estimates' THEN
+      NOT EXISTS (SELECT 1 FROM jsonb_each(p_new) n
+                   WHERE n.value IS DISTINCT FROM p_old->n.key
+                     AND n.key <> ALL (ARRAY['status','updated_at']))
+      AND upper(coalesce(p_new->>'status', '')) IN ('DRAFT', 'SENT', 'ACCEPTED', 'REJECTED')
+    ELSE false END;
+$function$;
+REVOKE ALL ON FUNCTION public._plan_lock_paperwork_only(text, jsonb, jsonb) FROM PUBLIC, anon, authenticated;
+
+-- Tests change the switch and shop states inside one transaction: this makes
+-- the guard read them again. Not callable by apps.
+CREATE OR REPLACE FUNCTION public.plan_lock_cache_clear()
+RETURNS void
+LANGUAGE sql
+VOLATILE
+SET search_path TO 'public'
+AS $function$
+  SELECT set_config('plan_lock.sw', '', true),
+         set_config('plan_lock.gen', (COALESCE(NULLIF(current_setting('plan_lock.gen', true), ''), '0')::int + 1)::text, true),
+         set_config('plan_lock.flagged', '', true);
+$function$;
+REVOKE ALL ON FUNCTION public.plan_lock_cache_clear() FROM PUBLIC, anon, authenticated;
+
 -- ── the guard ──────────────────────────────────────────────────────────────
+-- Decided by the ROW being written and the SESSION, not by the URL:
+--   1. switch off, a restore, or a row written by another row's trigger
+--      (pg_trigger_depth() > 1: the stock, ledger and line rows of a write
+--      that was itself already decided) -> allowed
+--   2. not a Data API request (cron, SQL, jobs) -> allowed; the one cron that
+--      makes entries (recurring invoices) skips locked shops itself
+--   3. the shop is not locked -> allowed. The switch and each shop's answer
+--      are read ONCE per transaction and kept in transaction-local settings,
+--      so an unlocked shop pays a few setting reads per row, no query and no
+--      to_jsonb.
+--   4. service role, platform admin, an open RPC proven by its marker,
+--      paperwork on an existing invoice / estimate -> allowed
+--   5. a login that takes a seat -> refused
+--   6. proven live (header x-bill-online or x-live-write = 1 / true, till
+--      online, appointment completion, Invoice only, a signed-in invoice POST)
+--      -> refused PLAN_ENDED / PLAN-03
+--   7. otherwise accepted and flagged in plan_limit_overages (ENTRY /
+--      PLAN_ENDED), at most once per entry per day: every row of a direct
+--      table request is an entry of its own; inside an RPC the first row it
+--      writes stands for the whole call.
 CREATE OR REPLACE FUNCTION public._plan_lock_guard()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -201,60 +357,88 @@ SECURITY DEFINER
 SET search_path TO 'public'
 AS $function$
 DECLARE
-  v_row     jsonb;
-  v_tenant  uuid;
+  v_sw      text;
   v_path    text;
+  v_tenant  text;
+  v_key     text;
+  v_gen     text;
+  v_c       text;
+  v_locked  boolean;
   v_rpc     text;
   v_headers json;
   v_offline boolean;
   v_live    boolean;
-  v_flag    boolean;
   v_state   jsonb;
+  v_row     jsonb;
 BEGIN
-  -- Fast path first: the switch is off on every shop until the owner says go.
-  IF NOT public.plan_lock_switch_on() THEN
-    RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+  -- 1. the switch (once per transaction), restore, derived rows
+  v_sw := current_setting('plan_lock.sw', true);
+  IF v_sw IS NULL OR v_sw = '' THEN
+    v_sw := CASE WHEN public.plan_lock_switch_on() THEN 'on' ELSE 'off' END;
+    PERFORM set_config('plan_lock.sw', v_sw, true);
   END IF;
-  IF current_setting('app.restoring', true) = 'on' THEN
-    RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
-  END IF;
-  -- Not a Data API request (cron, SQL, internal jobs), or the service role.
-  v_path := ltrim(COALESCE(current_setting('request.path', true), ''), '/');
-  IF v_path = '' OR COALESCE(auth.role(), '') = 'service_role' THEN
-    RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+  IF v_sw = 'off' OR pg_trigger_depth() > 1 OR current_setting('app.restoring', true) = 'on' THEN
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
   END IF;
 
-  v_row := CASE WHEN TG_OP = 'DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END;
-  v_tenant := NULLIF(v_row->>'tenant_id', '')::uuid;
-  IF NOT public.shop_plan_locked(v_tenant) OR public.is_global_admin() THEN
-    RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+  -- 2. not a Data API request
+  v_path := current_setting('request.path', true);
+  IF v_path IS NULL OR v_path = '' THEN
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
   END IF;
 
-  v_rpc := CASE WHEN v_path LIKE 'rpc/%' THEN substr(v_path, 5) END;
-  IF v_rpc IS NOT NULL AND public.plan_lock_open_rpc(v_rpc) THEN
-    RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+  -- 3. is this shop locked? (once per transaction per shop)
+  IF TG_OP = 'DELETE' THEN v_tenant := OLD.tenant_id::text; ELSE v_tenant := NEW.tenant_id::text; END IF;
+  IF v_tenant IS NULL OR v_tenant = '' THEN
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
   END IF;
-  -- A direct write to a table that is not an entry table (client_payments,
-  -- settings, ...) reaches an entry table only through its own triggers.
-  IF v_rpc IS NULL AND v_path IS DISTINCT FROM TG_TABLE_NAME
-     AND v_path NOT IN ('sales','sales_returns','invoices','estimates','purchases','purchase_returns',
-                        'purchase_orders','expenses','products','clients','suppliers','stock_transfers',
-                        'movement_log','payroll','orders','sale_orders','routes','route_stops',
-                        'staff_advances','production_orders','delivery_challans','van_trip_stock_log','users') THEN
-    RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+  v_gen := COALESCE(current_setting('plan_lock.gen', true), '');
+  v_key := 'plan_lock.t' || translate(v_tenant, '-', '');
+  v_c := current_setting(v_key, true);
+  IF v_c IS NOT NULL AND v_c <> '' AND split_part(v_c, ':', 1) = v_gen THEN
+    v_locked := split_part(v_c, ':', 2) = '1';
+  ELSE
+    v_locked := public.shop_plan_locked(v_tenant::uuid);
+    PERFORM set_config(v_key, v_gen || ':' || CASE WHEN v_locked THEN '1' ELSE '0' END, true);
+  END IF;
+  IF NOT v_locked THEN
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
   END IF;
 
-  v_state := public.plan_state_of(v_tenant);
+  -- locked shop from here on (rare): cost no longer matters much
+  -- 4. who and what is open
+  IF COALESCE(auth.role(), '') = 'service_role' OR public.is_global_admin() THEN
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+  END IF;
+  v_path := ltrim(v_path, '/');
+  v_rpc  := CASE WHEN v_path LIKE 'rpc/%' THEN substr(v_path, 5) END;
+  IF v_rpc IS NOT NULL AND current_setting('app.plan_lock_open', true) = v_rpc
+     AND public.plan_lock_open_rpc(v_rpc) THEN
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+  END IF;
+  IF TG_OP = 'UPDATE' AND TG_TABLE_NAME IN ('invoices', 'estimates')
+     AND public._plan_lock_paperwork_only(TG_TABLE_NAME, to_jsonb(OLD), to_jsonb(NEW)) THEN
+    RETURN NEW;
+  END IF;
 
-  -- Logins: refuse only a change that takes a seat (new, re-activated,
-  -- un-deleted, moved in, or no longer a platform admin). Never offline.
+  v_state := public.plan_state_of(v_tenant::uuid);
+
+  -- 5. logins: refuse only a change that takes a seat (new, re-activated,
+  --    un-deleted, moved in, or no longer a platform admin). Never offline.
   IF TG_TABLE_NAME = 'users' THEN
     IF TG_OP = 'DELETE'
        OR NOT public.user_takes_seat(NEW.tenant_id, NEW.status, NEW.deleted_at, NEW.roles)
        OR (TG_OP = 'UPDATE' AND OLD.tenant_id IS NOT DISTINCT FROM NEW.tenant_id
            AND public.user_takes_seat(OLD.tenant_id, OLD.status, OLD.deleted_at, OLD.roles))
        OR (TG_OP = 'INSERT' AND EXISTS (SELECT 1 FROM public.users u WHERE u.id = NEW.id)) THEN
-      RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+      IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+      RETURN NEW;
     END IF;
     RAISE EXCEPTION 'PLAN_ENDED: This shop''s plan has ended, so no login can be added. Renew the plan to add logins.'
       USING ERRCODE = 'check_violation',
@@ -262,7 +446,7 @@ BEGIN
             HINT    = 'PLAN-03';
   END IF;
 
-  -- Proven live, or not?
+  -- 6. proven live, or not?
   v_offline := COALESCE(current_setting('app.till_receive', true) = 'on', false)
             OR COALESCE(NULLIF(current_setting('app.till_offline_accept', true), '') IS NOT NULL, false);
   BEGIN
@@ -271,11 +455,10 @@ BEGIN
     v_headers := NULL;
   END;
   v_live := NOT v_offline AND COALESCE(
-       v_headers->>'x-bill-online' = '1'
-    OR v_headers->>'x-live-write' = '1'
+       lower(btrim(v_headers->>'x-bill-online')) IN ('1', 'true')
+    OR lower(btrim(v_headers->>'x-live-write')) IN ('1', 'true')
     OR v_rpc IN ('till_process_sale', 'complete_appointment', 'create_invoice_only')
     OR (v_rpc IS NULL AND v_path = 'invoices' AND TG_TABLE_NAME = 'invoices' AND TG_OP = 'INSERT'), false);
-
   IF v_live THEN
     RAISE EXCEPTION 'PLAN_ENDED: This shop''s plan has ended. Renew the plan to make new entries; everything already saved can still be viewed, printed and shared.'
       USING ERRCODE = 'check_violation',
@@ -283,52 +466,124 @@ BEGIN
             HINT    = 'PLAN-03';
   END IF;
 
-  -- Accepted: flag the entry itself (not the ledger, stock and item rows a
-  -- bill writes along the way).
-  v_flag := pg_trigger_depth() = 1 AND (
-       TG_TABLE_NAME IN ('sales','sales_returns','estimates','purchases','purchase_returns','purchase_orders',
-                         'expenses','stock_transfers','payroll','orders','sale_orders','routes',
-                         'staff_advances','production_orders','delivery_challans')
-    OR (TG_TABLE_NAME = 'invoices' AND (v_row->>'sale_id') IS NULL)
-    OR (TG_TABLE_NAME IN ('products','clients','suppliers') AND (TG_OP = 'INSERT' OR v_path = TG_TABLE_NAME))
-    OR (TG_TABLE_NAME = 'movement_log' AND v_rpc IN ('adjust_inventory_atomic','transfer_inventory_atomic','write_off_batch')));
-  IF v_flag THEN
+  -- 7. accepted: flag it, at most once per entry per day
+  IF v_rpc IS NULL OR COALESCE(current_setting('plan_lock.flagged', true), '') <> '1' THEN
+    v_row := CASE WHEN TG_OP = 'DELETE' THEN to_jsonb(OLD) ELSE to_jsonb(NEW) END;
     INSERT INTO public.plan_limit_overages
       (tenant_id, doc_kind, doc_id, bill_month, used_before, bill_limit, plan, source_app, reason)
-    -- One flag per entry per transaction: a bill's own follow-up UPDATE in
-    -- the same RPC is the same action. source_app = first operation + request.
-    VALUES (v_tenant, 'ENTRY', TG_TABLE_NAME || ':' || COALESCE(v_row->>'id', '?') || ':' || txid_current(),
+    VALUES (v_tenant::uuid, 'ENTRY',
+            TG_TABLE_NAME || ':' || COALESCE(v_row->>'id', '?') || ':' || to_char(now() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD'),
             to_char(now() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM'), 0, 0,
             COALESCE(v_state->>'last_plan', 'FREE'), left(TG_OP || ' ' || v_path, 120), 'PLAN_ENDED')
     ON CONFLICT (doc_kind, doc_id) DO NOTHING;
+    IF v_rpc IS NOT NULL THEN
+      PERFORM set_config('plan_lock.flagged', '1', true);
+    END IF;
   END IF;
 
-  RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
 END
 $function$;
 REVOKE ALL ON FUNCTION public._plan_lock_guard() FROM PUBLIC, anon, authenticated;
 
+-- ── which tables carry the guard ───────────────────────────────────────────
+-- Every shop table (has tenant_id) is in exactly one class; the full table is
+-- in the PR. ENTRY and DERIVED carry the guard; the others never do.
+--   ENTRY    a person makes or changes business here
+--   DERIVED  normally written by another write's triggers or RPC (stock,
+--            ledger, lines); a write that arrives here DIRECTLY from a client
+--            is decided like an entry
+--   OPEN     collecting and paying what is owed, reminders, the IRN of an
+--            existing invoice, notes and attachments: open by design
+--   SETUP    shop settings and masters (accounts, tax rates, locations,
+--            categories, price lists, tills, vehicles): open
+--   PLATFORM ours, not the shop's (billing, logs, sharing, restore, till
+--            intake records): never guarded
 -- "zy": runs before the bill cap guard (trg_zz_plan_bill_cap) and the login
 -- cap guard, so a locked shop gets the "plan ended" answer, not a limit.
 DO $do$
 DECLARE
-  v_tbl text;
+  v_tbl     text;
+  v_missing text[] := ARRAY[]::text[];
 BEGIN
   FOREACH v_tbl IN ARRAY ARRAY[
-    'sales','sales_returns','invoices','estimates','purchases','purchase_returns','purchase_orders',
-    'expenses','products','clients','suppliers','stock_transfers','movement_log','payroll','orders',
-    'sale_orders','routes','route_stops','staff_advances','production_orders','delivery_challans',
-    'van_trip_stock_log','users']
+    -- ENTRY
+    'sales','sale_items','sales_returns','sales_return_items','invoices','estimates','estimate_items',
+    'purchases','purchase_returns','purchase_orders','purchase_order_items','expenses',
+    'recurring_expense_templates','recurring_invoice_templates','products','product_aliases','serial_numbers',
+    'bom','bom_components','clients','suppliers','stock_transfers','stock_transfer_items','payroll','employees',
+    'attendance','staff_advances','staff_advance_entries','mechanic_payments','orders','sale_orders',
+    'sale_order_items','routes','route_stops','production_orders','production_order_materials','production_costs',
+    'delivery_challans','delivery_challan_items','appointments','kot_tickets','table_orders','van_damage_records',
+    'bank_transactions','loan_accounts','loan_transactions','users',
+    -- DERIVED
+    'account_transactions','day_book','gl_journals','gl_lines','inventory_balances','movement_log',
+    'product_batches','sale_batch_consumption','sale_item_serials','warehouse_stock','vehicle_stock_movements',
+    'loyalty_transactions','van_trip_stock_log']
   LOOP
-    IF to_regclass('public.' || v_tbl) IS NULL THEN
-      RAISE EXCEPTION 'plan lock: table public.% is missing', v_tbl;
+    IF to_regclass('public.' || v_tbl) IS NULL
+       OR NOT EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = ('public.' || v_tbl)::regclass
+                        AND a.attname = 'tenant_id' AND NOT a.attisdropped) THEN
+      v_missing := v_missing || v_tbl;
+      CONTINUE;
     END IF;
     EXECUTE format('DROP TRIGGER IF EXISTS trg_zy_plan_lock ON public.%I', v_tbl);
     EXECUTE format('CREATE TRIGGER trg_zy_plan_lock BEFORE INSERT OR UPDATE OR DELETE ON public.%I
                     FOR EACH ROW EXECUTE FUNCTION public._plan_lock_guard()', v_tbl);
   END LOOP;
+  IF cardinality(v_missing) > 0 THEN
+    -- Named, not silent: check this list after applying (see the PR).
+    RAISE NOTICE 'plan lock: tables not present here, no guard placed: %', v_missing;
+  END IF;
 END
 $do$;
+
+-- ── cron: recurring invoices ───────────────────────────────────────────────
+-- generate_due_recurring_invoices (cron, no request) makes invoices from the
+-- shop's templates. For a locked shop it now skips the template (next_run is
+-- not moved, so after renewing the due invoice is made once) and records ONE
+-- row per template per day: doc_kind SKIPPED, reason PLAN_ENDED. Inserted into
+-- the live body after its loop header; the rest of the body is unchanged.
+DO $cr$
+DECLARE
+  v_oid  oid;
+  v_src  text;
+  v_def  text;
+  v_old  text := E'\n  loop\n';
+  v_new  text := E'\n  loop\n'
+    '    -- plan lock (20270210): no new invoices for a shop whose plan has ended\n'
+    '    if public.shop_plan_locked(t.tenant_id::uuid) then\n'
+    '      insert into public.plan_limit_overages\n'
+    '        (tenant_id, doc_kind, doc_id, bill_month, used_before, bill_limit, plan, source_app, reason)\n'
+    '      values (t.tenant_id::uuid, ''SKIPPED'',\n'
+    '              ''recurring_invoice_templates:'' || t.id || '':'' || to_char(now() at time zone ''Asia/Kolkata'', ''YYYY-MM-DD''),\n'
+    '              to_char(now() at time zone ''Asia/Kolkata'', ''YYYY-MM''), 0, 0,\n'
+    '              coalesce(public.plan_state_of(t.tenant_id::uuid)->>''last_plan'', ''FREE''),\n'
+    '              ''cron generate_due_recurring_invoices: not made, plan ended'', ''PLAN_ENDED'')\n'
+    '      on conflict (doc_kind, doc_id) do nothing;\n'
+    '      continue;\n'
+    '    end if;\n';
+BEGIN
+  SELECT p.oid, p.prosrc INTO v_oid, v_src FROM pg_proc p
+   WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'generate_due_recurring_invoices';
+  IF v_oid IS NULL THEN
+    RAISE NOTICE 'plan lock: generate_due_recurring_invoices not found, nothing to change';
+    RETURN;
+  END IF;
+  IF position('plan lock (20270210)' in v_src) > 0 THEN
+    RETURN;  -- already there
+  END IF;
+  IF (length(v_src) - length(replace(v_src, v_old, ''))) / length(v_old) <> 1 THEN
+    RAISE EXCEPTION 'plan lock: loop anchor not found exactly once in generate_due_recurring_invoices';
+  END IF;
+  v_def := pg_get_functiondef(v_oid);
+  IF (length(v_def) - length(replace(v_def, v_src, ''))) / length(v_src) <> 1 THEN
+    RAISE EXCEPTION 'plan lock: body of generate_due_recurring_invoices not found exactly once';
+  END IF;
+  EXECUTE replace(v_def, v_src, replace(v_src, v_old, v_new));
+END
+$cr$;
 
 -- ── what the apps read ─────────────────────────────────────────────────────
 -- Same signature and fields as 20270207 (with its fixes A-E); adds the lock
@@ -362,8 +617,11 @@ BEGIN
   -- No bill limit: the count is not shown anywhere, so it is not made.
   v_used   := CASE WHEN v_bills_max IS NULL THEN NULL ELSE public.shop_bill_usage(v_tenant, v_month) END;
   v_active := public.shop_active_users(v_tenant, NULL);
+  -- entries_after_end: distinct entries a person would recognise (table + id),
+  -- however many days they were touched; not the cron skip records.
   SELECT count(*) FILTER (WHERE o.reason <> 'PLAN_ENDED' AND o.bill_month = v_month)::int,
-         count(*) FILTER (WHERE o.reason = 'PLAN_ENDED')::int
+         count(DISTINCT split_part(o.doc_id, ':', 1) || ':' || split_part(o.doc_id, ':', 2))
+           FILTER (WHERE o.reason = 'PLAN_ENDED' AND o.doc_kind = 'ENTRY')::int
     INTO v_over, v_after
     FROM public.plan_limit_overages o
    WHERE o.tenant_id = v_tenant;
@@ -421,3 +679,5 @@ END
 $function$;
 REVOKE ALL ON FUNCTION public.plan_seat_status(uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.plan_seat_status(uuid) TO service_role;
+
+COMMIT;
