@@ -93,7 +93,9 @@ export function ProtectedRoute({ children, requireGlobalAdmin = false, requireOw
  'inventory': 'inventory',
  'sales': 'sales',
  'purchases': 'purchases',
- 'orders': 'sales', // Pipeline is part of sales
+ // Orders is its own Pro module in PLANS (and in the server's plan_modules);
+ // mapping it to 'sales' let a Free or Growth shop open /orders by URL.
+ 'orders': 'orders',
  'expenses': 'expenses',
  'clients': 'clients',
   'suppliers': 'suppliers',

@@ -190,6 +190,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
                       final roles = ctx?.roles ?? ['STAFF'];
                       final plan = ctx?.plan ?? 'FREE';
                       final permissions = ctx?.permissions;
+                      final kept = payrollKeptFor(ctx, ref.watch(payrollKeptProvider).valueOrNull);
                       return ListView(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 12,
@@ -199,7 +200,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
                           final i = entry.key;
                           final item = entry.value;
                           final accessible = canAccess(item.feature,
-                              roles: roles, plan: plan, permissions: permissions);
+                              roles: roles, plan: plan, permissions: permissions, payrollKept: kept);
                           final isSelected = _selectedIndex == i && accessible;
 
                           return Tooltip(
@@ -479,8 +480,9 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
                       final plan = ctx?.plan ?? 'FREE';
                       final permissions = ctx?.permissions;
                       final item = _navItems[_selectedIndex];
+                      final kept = payrollKeptFor(ctx, ref.watch(payrollKeptProvider).valueOrNull);
                       if (!canAccess(item.feature,
-                          roles: roles, plan: plan, permissions: permissions)) {
+                          roles: roles, plan: plan, permissions: permissions, payrollKept: kept)) {
                         return _LockedScreen(feature: item.feature);
                       }
                       return item.screen;

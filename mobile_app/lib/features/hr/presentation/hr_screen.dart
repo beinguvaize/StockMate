@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_app/core/auth/feature_gate.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/supabase/client.dart';
@@ -29,6 +30,33 @@ class _HRScreenState extends ConsumerState<HRScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // Payroll is a Pro module (tenancy.js PLANS); a Growth shop keeps it only
+    // under the grandfather rule. Checked here too, not only on the menu
+    // tile, so no other way in opens it.
+    final ctx = ref.watch(tenantContextProvider).valueOrNull;
+    final kept = payrollKeptFor(ctx, ref.watch(payrollKeptProvider).valueOrNull);
+    if (ctx != null && !planMeetsRequirement('payroll', ctx.plan, payrollKept: kept)) {
+      return Scaffold(
+        key: const Key('payroll-plan-locked'),
+        backgroundColor: Bl.white,
+        body: SafeArea(
+          child: Column(
+            children: [
+              const BlBackHeader(title: 'Payroll'),
+              Expanded(
+                child: Center(
+                  child: BlEmpty(
+                    icon: BlIcons.lock,
+                    title: 'Payroll is on the Pro plan',
+                    message: 'Upgrade to ${requiredPlanFor('payroll')[0]}${requiredPlanFor('payroll').substring(1).toLowerCase()} to pay staff and keep attendance.',
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     final tabs = Padding(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
       child: BlSegmented(

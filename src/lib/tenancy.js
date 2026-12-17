@@ -56,7 +56,9 @@ export const PLANS = {
       // services tenant locked out of the thing they signed up for.
       'appointments',
     ],
-    features: ['price_lists', 'wac_costing', 'gstr_export', 'multi_location_inventory', 'offline_30_days'],
+    // reports_detailed: the PRO half of the reports split (lib/reportsView
+    // REPORT_CATALOGUE `plan`); Growth has the basic reports.
+    features: ['price_lists', 'wac_costing', 'gstr_export', 'multi_location_inventory', 'offline_30_days', 'reports_detailed'],
     maxUsers: 3,
     maxInvoices: -1,
     color: 'bg-blue-50 text-blue-600',
@@ -74,7 +76,7 @@ export const PLANS = {
       'appointments', 'kds', 'labels',
       'users', 'settings', 'audit-log',
     ],
-    features: ['price_lists', 'wac_costing', 'gstr_export', 'multi_location_inventory', 'api_access', 'white_label', 'priority_support', 'offline_30_days'],
+    features: ['price_lists', 'wac_costing', 'gstr_export', 'multi_location_inventory', 'api_access', 'white_label', 'priority_support', 'offline_30_days', 'reports_detailed'],
     maxUsers: -1,
     maxInvoices: -1,
     color: 'bg-purple-50 text-purple-600',
