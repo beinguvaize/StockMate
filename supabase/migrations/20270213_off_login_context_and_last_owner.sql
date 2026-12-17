@@ -14,7 +14,8 @@
 --    NOTICE.
 --
 -- 2. trg_users_last_owner_guard: refuses switching off (status to INACTIVE),
---    soft-deleting or deleting the last active OWNER login of a shop
+--    soft-deleting, deleting, taking OWNER out of the roles of, or moving to
+--    another shop (tenant_id) the last active OWNER login of a shop
 --    (USERS_LAST_OWNER, SQLSTATE 23514). "Owner" is roles containing OWNER
 --    (tenants.owner_id is not reliable). Stands aside for: restore
 --    (app.restoring = on), no signed-in user (service role, cron, SQL,
@@ -22,6 +23,9 @@
 --    is going away (tenant row missing or tenants.deleted_at set). The
 --    tenant row is locked for the check so two owners cannot switch each
 --    other off at the same moment.
+--    Status is compared after removing whitespace (\s); zero-width
+--    characters are not stripped. Left as is: the apps only ever write
+--    'ACTIVE' or 'INACTIVE'.
 --    Sorts before trg_users_platform_admin_guard, trg_zy_plan_lock and
 --    trg_zz_plan_user_cap (BEFORE triggers fire by name).
 --
@@ -82,13 +86,18 @@ BEGIN
      OR upper(regexp_replace(coalesce(OLD.status, ''), '\s', '', 'g')) = v_off_rule THEN
     RETURN COALESCE(NEW, OLD);
   END IF;
+  -- still an active OWNER of the same shop: nothing is lost
   IF TG_OP = 'UPDATE' AND NEW.deleted_at IS NULL
-     AND upper(regexp_replace(coalesce(NEW.status, ''), '\s', '', 'g')) <> v_off_rule THEN
-    RETURN NEW;  -- still on
+     AND upper(regexp_replace(coalesce(NEW.status, ''), '\s', '', 'g')) <> v_off_rule
+     AND COALESCE(NEW.roles @> ARRAY['OWNER']::text[], false)
+     AND NEW.tenant_id IS NOT DISTINCT FROM OLD.tenant_id THEN
+    RETURN NEW;
   END IF;
 
-  -- the shop itself is going away
-  PERFORM 1 FROM public.tenants t WHERE t.id = OLD.tenant_id AND t.deleted_at IS NULL FOR UPDATE;
+  -- the shop itself is going away. FOR NO KEY UPDATE, not FOR UPDATE: it
+  -- still serialises two owners switching each other off, but does not block
+  -- the FOR KEY SHARE every insert into a table referencing tenants takes.
+  PERFORM 1 FROM public.tenants t WHERE t.id = OLD.tenant_id AND t.deleted_at IS NULL FOR NO KEY UPDATE;
   IF NOT FOUND THEN RETURN COALESCE(NEW, OLD); END IF;
 
   IF NOT EXISTS (
@@ -106,5 +115,5 @@ REVOKE ALL ON FUNCTION public._users_last_owner_guard() FROM PUBLIC, anon, authe
 
 DROP TRIGGER IF EXISTS trg_users_last_owner_guard ON public.users;
 CREATE TRIGGER trg_users_last_owner_guard
-  BEFORE UPDATE OF status, deleted_at OR DELETE ON public.users
+  BEFORE UPDATE OF status, deleted_at, roles, tenant_id OR DELETE ON public.users
   FOR EACH ROW EXECUTE FUNCTION public._users_last_owner_guard();

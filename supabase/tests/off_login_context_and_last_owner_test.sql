@@ -18,6 +18,9 @@
 --   l4  stands aside: no signed-in user (service role, cron, SQL), restore,
 --       a platform admin, a shop being deleted
 --   l5  the trigger fires before the platform-admin guard and plan triggers
+--   l6  taking OWNER out of the roles: refused for the last owner, allowed
+--       for one of two; moving the last owner to another shop: refused
+--       (signed in, RLS bypassed, so the trigger itself is what refuses)
 
 CREATE OR REPLACE FUNCTION pg_temp.as_user(p_u text) RETURNS void LANGUAGE plpgsql AS $$
 BEGIN
@@ -37,6 +40,15 @@ BEGIN
   EXECUTE 'SET LOCAL ROLE authenticated';
   BEGIN EXECUTE p_sql; EXCEPTION WHEN OTHERS THEN err := SQLERRM; END;
   EXECUTE 'RESET ROLE';
+  RETURN err;
+END $$;
+-- Run one statement signed in as p_u but WITHOUT RLS (table owner), so only
+-- the trigger can refuse it; returns the error text or NULL.
+CREATE OR REPLACE FUNCTION pg_temp.try_signed(p_u text, p_sql text) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE err text;
+BEGIN
+  PERFORM pg_temp.as_user(p_u);
+  BEGIN EXECUTE p_sql; EXCEPTION WHEN OTHERS THEN err := SQLERRM; END;
   RETURN err;
 END $$;
 CREATE OR REPLACE FUNCTION pg_temp.ctx(p_u text) RETURNS jsonb LANGUAGE plpgsql AS $$
@@ -61,7 +73,7 @@ END $$;
 DO $t$
 DECLARE
   tag text := substr(md5(gen_random_uuid()::text), 1, 6);
-  a jsonb; b jsonb; c jsonb; d jsonb; e jsonb;
+  a jsonb; b jsonb; c jsonb; d jsonb; e jsonb; f jsonb; g jsonb;
   ga text := gen_random_uuid()::text;
   j jsonb; err text; n int; r record;
   ok text[] := '{}';
@@ -71,6 +83,8 @@ BEGIN
   c := pg_temp.mkshop('C' || tag, 1);
   d := pg_temp.mkshop('D' || tag, 1);
   e := pg_temp.mkshop('E' || tag, 1);
+  f := pg_temp.mkshop('F' || tag, 1);
+  g := pg_temp.mkshop('G' || tag, 2);
   INSERT INTO public.users (id, name, tenant_id, roles, status) VALUES (ga, 'admin', (a->>'t')::uuid, ARRAY['GLOBAL_ADMIN'], 'ACTIVE');
 
   -- g1
@@ -124,6 +138,24 @@ BEGIN
     RAISE EXCEPTION 'FAIL l3: re-activating an owner: %', err;
   END IF;
   ok := ok || 'l3 staff go off freely; an off owner can be re-activated'::text;
+
+  -- l6
+  err := pg_temp.try_as(f->>'o1', format('UPDATE public.users SET roles = ARRAY[%L] WHERE id = %L', 'STAFF', f->>'o1'));
+  IF err IS NULL OR err NOT LIKE 'USERS_LAST_OWNER:%' THEN RAISE EXCEPTION 'FAIL l6: OWNER taken from last owner: %', err; END IF;
+  err := pg_temp.try_signed(f->>'o1', format('UPDATE public.users SET roles = ARRAY[%L] WHERE id = %L', 'STAFF', f->>'o1'));
+  IF err IS NULL OR err NOT LIKE 'USERS_LAST_OWNER:%' THEN RAISE EXCEPTION 'FAIL l6: OWNER taken from last owner (no RLS): %', err; END IF;
+  err := pg_temp.try_signed(f->>'o1', format('UPDATE public.users SET tenant_id = %L WHERE id = %L', a->>'t', f->>'o1'));
+  IF err IS NULL OR err NOT LIKE 'USERS_LAST_OWNER:%' THEN RAISE EXCEPTION 'FAIL l6: last owner moved shop: %', err; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.users WHERE id = f->>'o1' AND roles = ARRAY['OWNER'] AND tenant_id = (f->>'t')::uuid) THEN
+    RAISE EXCEPTION 'FAIL l6: last owner row changed';
+  END IF;
+  err := pg_temp.try_as(g->>'o2', format('UPDATE public.users SET roles = ARRAY[%L] WHERE id = %L', 'STAFF', g->>'o1'));
+  IF err IS NOT NULL OR NOT EXISTS (SELECT 1 FROM public.users WHERE id = g->>'o1' AND roles = ARRAY['STAFF']) THEN
+    RAISE EXCEPTION 'FAIL l6: OWNER taken from one of two owners: %', err;
+  END IF;
+  err := pg_temp.try_as(g->>'o2', format('UPDATE public.users SET roles = ARRAY[%L, %L] WHERE id = %L', 'OWNER', 'ADMIN', g->>'o2'));
+  IF err IS NOT NULL THEN RAISE EXCEPTION 'FAIL l6: last owner keeping OWNER refused: %', err; END IF;
+  ok := ok || 'l6 OWNER removed / shop moved: refused for the last owner, allowed for one of two'::text;
 
   -- l4: no signed-in user
   PERFORM pg_temp.no_user();
