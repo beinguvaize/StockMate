@@ -217,6 +217,8 @@ DayBookLedger computeDayBookLedger({
   // Sale money per bill on this day, from the cash book.
   final ledgerBySale = <String, double>{};
   final ledgerModeBySale = <String, String>{};
+  // The cash part of it (mode CASH, as the totals read it).
+  final ledgerCashBySale = <String, double>{};
   for (final r in saleLedger ?? const <Map<String, dynamic>>[]) {
     // A reversed collection is its own money-out line (below), never
     // netted into what a bill took; a later collection is its own line too
@@ -225,6 +227,9 @@ DayBookLedger computeDayBookLedger({
     final id = (r['ref_id'] ?? '').toString();
     ledgerBySale[id] = (ledgerBySale[id] ?? 0) + signedLedgerAmount(r);
     ledgerModeBySale[id] = (r['mode'] ?? 'CASH').toString().toUpperCase();
+    if (ledgerModeBySale[id] == 'CASH') {
+      ledgerCashBySale[id] = (ledgerCashBySale[id] ?? 0) + signedLedgerAmount(r);
+    }
   }
   bool pendingSale(Map<String, dynamic> s) => s['_sync'] == 'pending';
   // What a bill put in the drawer today: its cash-book rows when they were
@@ -295,8 +300,12 @@ DayBookLedger computeDayBookLedger({
   final totalPurchPaid = cashPurchPaid + bankPurchPaid;
   final closingBal = openingBal + cashIn - cashOut;
 
-  // Build entries list sorted by createdAt
+  // Build entries list sorted by createdAt. Each line's drawer effect (cash
+  // in +, cash out −) is kept beside it by the same rule as the totals, so
+  // the running balance ends at the closing on every day.
   final entries = <DayBookEntry>[];
+  final effect = Map<DayBookEntry, double>.identity();
+  void add(DayBookEntry e, double cash) { entries.add(e); effect[e] = cash; }
 
   for (final s in sales) {
     final method = ((s['paymentMethod'] as String?) ?? 'CASH').toUpperCase();
@@ -309,7 +318,13 @@ DayBookLedger computeDayBookLedger({
         ? (items.take(2).map((i) => (i as Map?)?['name'] ?? '').where((n) => n.isNotEmpty).join(', '))
         : null;
     final at = DateTime.tryParse(s['created_at'] as String? ?? '') ?? DateTime.now();
-    entries.add(DayBookEntry(
+    final inBook = saleLedger != null && !pendingSale(s);
+    final saleCash = isCredit
+        ? 0.0
+        : inBook
+            ? (ledgerCashBySale[s['id']] ?? 0)
+            : (bankMethods.contains(method) ? 0.0 : takings(s));
+    add(DayBookEntry(
       id: s['id'] as String? ?? '',
       type: isCredit ? EntryType.creditSale : EntryType.income,
       category: 'Sale',
@@ -321,13 +336,13 @@ DayBookLedger computeDayBookLedger({
       methodLabel: method,
       amount: isCredit ? amt : takings(s),
       createdAt: at,
-    ));
+    ), saleCash);
     // Money paid at the counter on a credit bill is in the cash book too.
     final paidOnCredit = isCredit && saleLedger != null && !pendingSale(s)
         ? (ledgerBySale[s['id']] ?? 0)
         : 0.0;
     if (paidOnCredit.abs() > 0.004) {
-      entries.add(DayBookEntry(
+      add(DayBookEntry(
         id: '${s['id']}-paid',
         type: EntryType.income,
         category: 'Sale',
@@ -337,7 +352,7 @@ DayBookLedger computeDayBookLedger({
         methodLabel: ledgerModeBySale[s['id']] ?? 'CASH',
         amount: paidOnCredit,
         createdAt: at,
-      ));
+      ), ledgerCashBySale[s['id']] ?? 0);
     }
   }
 
@@ -351,7 +366,7 @@ DayBookLedger computeDayBookLedger({
     // bill is from: money out, its own line, slate like a refund (a UPI or
     // bank one does not leave the drawer).
     if (isCollectionReversal(r)) {
-      entries.add(DayBookEntry(
+      add(DayBookEntry(
         id: (r['id'] ?? id).toString(),
         type: EntryType.refund,
         category: 'Collection reversed',
@@ -361,13 +376,13 @@ DayBookLedger computeDayBookLedger({
         methodLabel: mode,
         amount: _amount(r['amount']),
         createdAt: DateTime.tryParse('${r['created_at'] ?? ''}') ?? DateTime.now(),
-      ));
+      ), mode == 'CASH' ? -_amount(r['amount']) : 0);
       continue;
     }
     // A bill of today: its till money is on the bill's line; a later
     // collection on it gets its own line below.
     if (todaysSaleIds.contains(id) && !isLaterCollection(r)) continue;
-    entries.add(DayBookEntry(
+    add(DayBookEntry(
       id: (r['id'] ?? id).toString(),
       type: EntryType.income,
       category: 'Collection',
@@ -377,11 +392,11 @@ DayBookLedger computeDayBookLedger({
       methodLabel: mode,
       amount: signedLedgerAmount(r),
       createdAt: DateTime.tryParse('${r['created_at'] ?? ''}') ?? DateTime.now(),
-    ));
+    ), mode == 'CASH' ? signedLedgerAmount(r) : 0);
   }
 
   for (final e in expenses) {
-    entries.add(DayBookEntry(
+    add(DayBookEntry(
       id: e['id'] as String? ?? '',
       type: EntryType.expense,
       category: (e['category'] as String?) ?? 'Expense',
@@ -391,11 +406,12 @@ DayBookLedger computeDayBookLedger({
       methodLabel: 'CASH',
       amount: (e['amount'] as num?)?.toDouble() ?? 0,
       createdAt: DateTime.tryParse(e['created_at'] as String? ?? '') ?? DateTime.now(),
-    ));
+    ), -((e['amount'] as num?)?.toDouble() ?? 0));
   }
 
   for (final p in collections) {
-    entries.add(DayBookEntry(
+    final pm = ((p['payment_method'] as String?) ?? '').toUpperCase();
+    add(DayBookEntry(
       id: p['id'] as String? ?? '',
       type: EntryType.income,
       category: 'Collection',
@@ -405,11 +421,12 @@ DayBookLedger computeDayBookLedger({
       methodLabel: ((p['payment_method'] as String?) ?? 'CASH').toUpperCase(),
       amount: (p['amount'] as num?)?.toDouble() ?? 0,
       createdAt: DateTime.tryParse(p['created_at'] as String? ?? '') ?? DateTime.now(),
-    ));
+    ), bankMethods.contains(pm) ? 0 : ((p['amount'] as num?)?.toDouble() ?? 0));
   }
 
   for (final p in purchases) {
-    entries.add(DayBookEntry(
+    final pt = ((p['payment_type'] as String?) ?? '').toUpperCase();
+    add(DayBookEntry(
       id: p['id'] as String? ?? '',
       type: EntryType.expense,
       category: 'Purchase',
@@ -419,12 +436,12 @@ DayBookLedger computeDayBookLedger({
       methodLabel: ((p['payment_type'] as String?) ?? 'CASH').toUpperCase(),
       amount: (p['total_amount'] as num?)?.toDouble() ?? 0,
       createdAt: DateTime.tryParse(p['created_at'] as String? ?? '') ?? DateTime.now(),
-    ));
+    ), bankMethods.contains(pt) ? 0 : -((p['total_amount'] as num?)?.toDouble() ?? 0));
   }
 
   for (final r in refunds ?? const <Map<String, dynamic>>[]) {
     final method = ((r['method'] as String?) ?? 'CASH').toUpperCase();
-    entries.add(DayBookEntry(
+    add(DayBookEntry(
       id: r['id'] as String? ?? '',
       type: EntryType.refund,
       category: 'Refund',
@@ -434,25 +451,17 @@ DayBookLedger computeDayBookLedger({
       methodLabel: method,
       amount: (r['amount'] as num?)?.toDouble() ?? 0,
       createdAt: DateTime.tryParse(r['created_at'] as String? ?? '') ?? DateTime.now(),
-    ));
+    ), method == 'CASH' ? -((r['amount'] as num?)?.toDouble() ?? 0) : 0);
   }
 
   entries.sort((a, b) => a.createdAt.compareTo(b.createdAt));
 
-  // Compute running balance (skip credit sales)
+  // Running balance: each line's drawer effect, the same figures the totals
+  // add up, so the last balance is the closing on every day.
   double running = openingBal;
   for (final e in entries) {
-    if (e.type == EntryType.creditSale) { e.runningBalance = running; continue; }
-    // The running balance is the drawer: only cash lines move it, as only
-    // cash is in the closing (a UPI sale, a bank purchase or a bank refund
-    // does not touch the drawer).
-    if (e.method != MethodKind.cash) {
-      e.runningBalance = running;
-      continue;
-    }
-    if (e.type == EntryType.income) { running += e.amount; }
-    else { running -= e.amount; }
-    e.runningBalance = running;
+    running += effect[e] ?? 0;
+    e.runningBalance = (running * 100).roundToDouble() / 100;
   }
 
   return DayBookLedger(

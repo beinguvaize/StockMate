@@ -9,6 +9,8 @@ DayBookLedger day({
   List<Map<String, dynamic>> ledger = const [],
   List<Map<String, dynamic>> expenses = const [],
   List<Map<String, dynamic>> purchases = const [],
+  List<Map<String, dynamic>> collections = const [],
+  List<Map<String, dynamic>> refunds = const [],
 }) =>
     computeDayBookLedger(
       date: '2026-12-17',
@@ -19,10 +21,10 @@ DayBookLedger day({
       prevClosing: null,
       sales: sales,
       expenses: expenses,
-      collections: const [],
+      collections: collections,
       purchases: purchases,
       saleLedger: ledger,
-      refunds: const [],
+      refunds: refunds,
     );
 
 Map<String, dynamic> row(String id, String bill, double amt, String note,
@@ -62,5 +64,49 @@ void main() {
     expect([l.cashOut, l.closingBal], [250, 250]);
     expect(l.entries.last.runningBalance, l.closingBal);
     expect(l.entries.where((e) => e.title == 'Collection reversed').length, 2);
+  });
+
+  test('ordinary day (Tester run 3): every rupee once, last running balance = closing', () {
+    const d = '2026-12-16';
+    String at(String hm) => '${d}T$hm:00Z';
+    final sales = [
+      {'id': 'SAL-1', 'totalAmount': 500, 'paymentMethod': 'CASH', 'created_at': at('09:00')},
+      {'id': 'SAL-2', 'totalAmount': 300, 'paymentMethod': 'UPI', 'created_at': at('09:30')},
+      {'id': 'SAL-3', 'totalAmount': 1000, 'paidAmount': 200, 'paymentMethod': 'CREDIT', 'created_at': at('10:00')},
+      {'id': 'SAL-4', 'totalAmount': 800, 'paidAmount': 300, 'paymentMethod': 'CASH', 'created_at': at('10:30')},
+      // old-style bill, no cash-book row
+      {'id': 'SAL-5', 'totalAmount': 150, 'paymentMethod': 'CASH', 'created_at': at('11:00')},
+    ];
+    final ledger = [
+      row('T1', 'SAL-1', 500, 'POS sale', at: at('09:00')),
+      row('T2', 'SAL-2', 300, 'POS sale', mode: 'UPI', at: at('09:30')),
+      row('T4', 'SAL-4', 300, 'POS sale', at: at('10:30')),
+      row('T6', 'SAL-OLD1', 250, 'Collection on sale', at: at('12:00')),
+      row('T7', 'SAL-OLD2', 150, 'Collection on sale', mode: 'UPI', at: at('12:10')),
+    ];
+    final collections = [
+      {'id': 'CP-SAL-3', 'amount': 200, 'payment_method': 'CASH', 'notes': 'Paid on bill SAL-3', 'created_at': at('10:00')},
+      {'id': 'P1', 'amount': 400, 'payment_method': 'CASH', 'created_at': at('13:00')},
+    ];
+    final refunds = [
+      {'id': 'RF1', 'amount': 150, 'method': 'CASH', 'created_at': at('16:00')},
+      {'id': 'RF2', 'amount': 90, 'method': 'UPI', 'created_at': at('16:10')},
+    ];
+    final l = day(opening: 1000, sales: sales, ledger: ledger, collections: collections, refunds: refunds,
+        purchases: [{'id': 'PU1', 'total_amount': 600, 'payment_type': 'CASH', 'created_at': at('14:00')}],
+        expenses: [{'id': 'E1', 'amount': 100, 'category': 'Tea', 'created_at': at('15:00')}]);
+    expect([l.cashSales, l.cashCollect, l.cashIn, l.cashOut, l.closingBal], [1050, 600, 1650, 850, 1800]);
+    // the credit bill's counter money is one line: the client payment
+    expect(l.entries.where((e) => e.id == 'SAL-3-paid'), isEmpty);
+    expect(l.entries.last.runningBalance, l.closingBal);
+    // and on the day with any one kind of row missing
+    for (final drop in ['sales', 'ledger', 'collections', 'refunds']) {
+      final one = day(opening: 1000,
+          sales: drop == 'sales' ? const [] : sales,
+          ledger: drop == 'ledger' ? const [] : ledger,
+          collections: drop == 'collections' ? const [] : collections,
+          refunds: drop == 'refunds' ? const [] : refunds);
+      expect([drop, one.entries.isEmpty ? one.openingBal : one.entries.last.runningBalance], [drop, one.closingBal]);
+    }
   });
 }
