@@ -20,8 +20,9 @@
 --   1. Account 2300 "Loans Payable" (LIABILITY, Non-Current Liabilities,
 --      CREDIT) for every shop; new shops from seed_tenant_chart_of_accounts;
 --      gl_loans_account() creates it on first use for any shop still without.
---   2. can_edit_accounts(): an active login that is OWNER, platform admin, or
---      a Custom login with permissions.accounts.edit (as can_edit_payroll).
+--   2. is_owner_or_daybook_editor(): an active login that is OWNER, platform
+--      admin, or holds permissions.daybook.edit. Cash & Bank is gated on the
+--      web's 'daybook' module (there is no 'accounts' module to grant).
 --   3. pay_loan_emi(p_key, p_loan_id, p_from_account_id, p_amount, p_date,
 --      p_mode): the server works out interest and principal (the web's
 --      loanStats replay), writes the EMI row (id ATX-EMI-<key>) and the
@@ -36,8 +37,10 @@
 --      (no client access).
 --   5. The two rows are read-only for clients (trigger trg_loan_emi_guard on
 --      account_transactions and on expenses): no insert, update, delete or
---      soft delete of an EMI row (ATX-EMI-*, or an old one the repair posted)
---      or of a LOAN_EMI interest expense, except inside the two functions.
+--      soft delete of ANY loan payment row (ATX-EMI-*, and old-style LOAN_EMI
+--      rows too: a date edit there could block the loan) or of a LOAN_EMI
+--      interest expense, except inside the two functions, the repair script
+--      (same marker) and a shop restore.
 --      Only the canonical spelling LOAN_EMI is accepted (no 'loan_emi').
 --      A shop restore is let through (tenants cannot be deleted while they
 --      have rows: no cascade from tenants to these tables).
@@ -46,6 +49,17 @@
 --   7. trg_gl_loan_payments on account_transactions: an EMI row written by
 --      pay_loan_emi (ATX-EMI-*) posts Dr 2300 / Cr 1000. Old-style rows are
 --      NOT posted here; only the separate repair script handles them.
+--   8. trg_loan_delete_guard on accounts: a LOAN account that has payment
+--      rows cannot be hard-deleted ("This loan has payments. Undo them first,
+--      or keep the loan."). Soft delete (deleted_at, what the web and the
+--      desktop queue do) is unchanged.
+--   9. loan_emi_reversals is a shop table (tenant_id), so backups carry it.
+--      It joins _restore_optional_tables(): a backup taken before this
+--      migration restores as long as the shop has no reversal rows.
+--
+-- Checklist for any migration that adds a shop table (tenant_id):
+--   [x] new columns nullable          [x] triggers stand aside on is_restoring()
+--   [x] the table is in _restore_optional_tables(), or older backups are refused
 --
 -- What it does not touch
 --   * Profit / COGS. Sales, purchases, returns, payroll journals.
@@ -72,7 +86,8 @@ BEGIN
   IF to_regprocedure('public.pay_loan_emi(text,text,text,numeric,date,text)') IS NOT NULL
      OR to_regprocedure('public.reverse_loan_emi(text,text)') IS NOT NULL
      OR to_regprocedure('public.gl_loans_account(uuid)') IS NOT NULL
-     OR to_regprocedure('public.can_edit_accounts()') IS NOT NULL
+     OR to_regprocedure('public.is_owner_or_daybook_editor()') IS NOT NULL
+     OR to_regprocedure('public._loan_delete_guard()') IS NOT NULL
      OR to_regprocedure('public.gl_post_loan_payments()') IS NOT NULL
      OR to_regprocedure('public._loan_emi_guard()') IS NOT NULL
      OR to_regclass('public.loan_emi_reversals') IS NOT NULL THEN
@@ -96,6 +111,9 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'trg_expenses_post_ledger' AND tgrelid = 'public.expenses'::regclass)
      OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'trg_gl_expenses' AND tgrelid = 'public.expenses'::regclass) THEN
     RAISE EXCEPTION '20270220: the expense triggers are not where expected';
+  END IF;
+  IF to_regprocedure('public._restore_optional_tables()') IS NULL THEN
+    RAISE EXCEPTION '20270220: _restore_optional_tables() (20270186) is missing';
   END IF;
 
   EXECUTE $ddl$
@@ -150,30 +168,30 @@ BEGIN
 
   -- ── 2. Who may pay or undo an EMI ─────────────────────────────────────────
   EXECUTE $ddl$
-    CREATE FUNCTION public.can_edit_accounts()
+    CREATE FUNCTION public.is_owner_or_daybook_editor()
     RETURNS boolean
     LANGUAGE sql
     STABLE
     SECURITY DEFINER
     SET search_path TO 'public'
     AS $function$
-      -- may edit Accounts (20270220): the same rule as can_edit_payroll, for
-      -- the web's 'accounts' module. Active login; OWNER or platform admin; or
-      -- a Custom login (no template role) with permissions.accounts.edit.
+      -- owner or daybook editor (20270220): who may pay or undo a loan EMI.
+      -- Active login; OWNER or platform admin; or a login whose stored
+      -- permissions say daybook.edit (Cash & Bank is the web's daybook module).
+      -- The web shows Pay EMI / Undo by the same rule (lib/loanEmiAccess.js).
       SELECT EXISTS (
         SELECT 1 FROM public.users u
          WHERE u.id = (auth.uid())::text AND u.deleted_at IS NULL
            AND upper(regexp_replace(coalesce(u.status, ''), '\s', '', 'g')) <> 'INACTIVE'
            AND (
              u.roles && ARRAY['OWNER', 'GLOBAL_ADMIN']::text[]
-             OR (NOT (coalesce(u.roles, '{}') && ARRAY['STAFF', 'SALES', 'INVENTORY', 'DRIVER']::text[])
-                 AND coalesce(u.permissions -> 'accounts' ->> 'edit', '') = 'true')
+             OR coalesce(u.permissions -> 'daybook' ->> 'edit', '') = 'true'
            )
       );
     $function$
   $ddl$;
-  REVOKE ALL ON FUNCTION public.can_edit_accounts() FROM PUBLIC, anon;
-  GRANT EXECUTE ON FUNCTION public.can_edit_accounts() TO authenticated, service_role;
+  REVOKE ALL ON FUNCTION public.is_owner_or_daybook_editor() FROM PUBLIC, anon;
+  GRANT EXECUTE ON FUNCTION public.is_owner_or_daybook_editor() TO authenticated, service_role;
 
   -- ── 3. Undo log ───────────────────────────────────────────────────────────
   CREATE TABLE public.loan_emi_reversals (
@@ -191,6 +209,17 @@ BEGIN
   );
   ALTER TABLE public.loan_emi_reversals ENABLE ROW LEVEL SECURITY;
   REVOKE ALL ON public.loan_emi_reversals FROM PUBLIC, anon, authenticated;
+
+  -- A shop table: backups carry it. Backups taken before today lack it, so
+  -- it is optional on restore (exactly as 20270186 did for client_refunds).
+  v_def := pg_get_functiondef('public._restore_optional_tables()'::regprocedure);
+  v_def := pg_temp.emi_swap(v_def,
+    E'  -- client_refunds: 20270186.\n  SELECT ARRAY[''client_refunds'']::text[]\n',
+    E'  -- client_refunds: 20270186.\n'
+    '  -- loan_emi_reversals: 20270220.\n'
+    '  SELECT ARRAY[''client_refunds'', ''loan_emi_reversals'']::text[]\n',
+    '_restore_optional_tables list');
+  EXECUTE v_def;
 
   -- ── 4. Expenses: a LOAN_EMI interest moves no cash and credits 2300 ───────
   v_def := pg_get_functiondef('public.post_expense_to_ledger()'::regprocedure);
@@ -238,19 +267,16 @@ BEGIN
           v_spelling := NEW.ref_type;
           v_kind := upper(btrim(COALESCE(NEW.ref_type, ''))) = 'LOAN_EMI';
           -- new: an insert, a row turned into a loan payment, or an id moved
-          -- into ATX-EMI-*. An old-style (unposted) payment edited in place is
-          -- not new: it posts nothing until the repair.
+          -- into ATX-EMI-*.
           v_new_emi := (TG_OP = 'INSERT' AND (v_kind OR NEW.id LIKE 'ATX-EMI-%'))
                     OR (TG_OP = 'UPDATE' AND (
                           (v_kind AND (OLD.ref_type IS DISTINCT FROM 'LOAN_EMI' OR NEW.ref_type <> 'LOAN_EMI'))
                        OR (NEW.id LIKE 'ATX-EMI-%' AND OLD.id IS DISTINCT FROM NEW.id)));
         END IF;
         IF TG_OP <> 'INSERT' THEN
-          v_old_locked := OLD.ref_type = 'LOAN_EMI' AND (
-                OLD.id LIKE 'ATX-EMI-%'
-             OR EXISTS (SELECT 1 FROM public.gl_journals j
-                         WHERE j.tenant_id = OLD.tenant_id AND j.reference_type = 'LOAN_EMI'
-                           AND j.reference_id = OLD.id));
+          -- Every loan payment, old-style ones too: moving one's date or amount
+          -- changes the loan's replay and can block its next EMI.
+          v_old_locked := upper(btrim(COALESCE(OLD.ref_type, ''))) = 'LOAN_EMI';
         END IF;
       ELSE  -- expenses
         IF TG_OP <> 'DELETE' THEN
@@ -335,6 +361,33 @@ BEGIN
     AFTER INSERT OR UPDATE OR DELETE ON public.account_transactions
     FOR EACH ROW EXECUTE FUNCTION public.gl_post_loan_payments();
 
+  -- ── 6b. A loan with payments is not hard-deleted ─────────────────────────
+  EXECUTE $ddl$
+    CREATE FUNCTION public._loan_delete_guard()
+    RETURNS trigger
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $function$
+    -- loan_delete_guard (20270220): the payments would point at nothing.
+    BEGIN
+      IF public.is_restoring() THEN RETURN OLD; END IF;
+      IF OLD.type = 'LOAN' AND EXISTS (
+           SELECT 1 FROM public.account_transactions t
+            WHERE t.tenant_id = OLD.tenant_id AND t.ref_id = OLD.id
+              AND upper(btrim(COALESCE(t.ref_type, ''))) = 'LOAN_EMI') THEN
+        RAISE EXCEPTION USING MESSAGE = 'This loan has payments. Undo them first, or keep the loan.',
+          HINT = 'LOAN_HAS_PAYMENTS', ERRCODE = '42501';
+      END IF;
+      RETURN OLD;
+    END
+    $function$
+  $ddl$;
+  REVOKE ALL ON FUNCTION public._loan_delete_guard() FROM PUBLIC, anon, authenticated;
+  CREATE TRIGGER trg_loan_delete_guard
+    BEFORE DELETE ON public.accounts
+    FOR EACH ROW EXECUTE FUNCTION public._loan_delete_guard();
+
   -- ── 7. pay_loan_emi ───────────────────────────────────────────────────────
   EXECUTE $ddl$
     CREATE FUNCTION public.pay_loan_emi(
@@ -366,8 +419,8 @@ BEGIN
       v_today date := (now() AT TIME ZONE 'Asia/Kolkata')::date;
       v_mode text := upper(btrim(COALESCE(NULLIF(btrim(p_mode), ''), 'BANK')));
     BEGIN
-      IF v_tenant IS NULL OR NOT public.can_edit_accounts() THEN
-        RAISE EXCEPTION USING MESSAGE = 'Only the owner, or a login allowed to edit Accounts, can pay a loan EMI.',
+      IF v_tenant IS NULL OR NOT public.is_owner_or_daybook_editor() THEN
+        RAISE EXCEPTION USING MESSAGE = 'Only the owner, or a login allowed to edit the Day Book, can pay a loan EMI.',
           HINT = 'EMI_NOT_ALLOWED', ERRCODE = '42501';
       END IF;
       IF public.is_restoring() THEN
@@ -498,8 +551,8 @@ BEGIN
       v_int    numeric;
       v_exp_id text;
     BEGIN
-      IF v_tenant IS NULL OR NOT public.can_edit_accounts() THEN
-        RAISE EXCEPTION USING MESSAGE = 'Only the owner, or a login allowed to edit Accounts, can undo a loan EMI.',
+      IF v_tenant IS NULL OR NOT public.is_owner_or_daybook_editor() THEN
+        RAISE EXCEPTION USING MESSAGE = 'Only the owner, or a login allowed to edit the Day Book, can undo a loan EMI.',
           HINT = 'EMI_NOT_ALLOWED', ERRCODE = '42501';
       END IF;
       IF public.is_restoring() THEN
@@ -576,13 +629,24 @@ BEGIN
     RAISE EXCEPTION '20270220 self-check: a shop has no 2300 account';
   END IF;
   IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
-       AND proname IN ('pay_loan_emi', 'reverse_loan_emi', 'can_edit_accounts', 'gl_loans_account', 'gl_post_loan_payments',
-                       '_loan_emi_guard', 'post_expense_to_ledger', 'gl_post_expenses', 'seed_tenant_chart_of_accounts')) <> 9 THEN
+       AND proname IN ('pay_loan_emi', 'reverse_loan_emi', 'is_owner_or_daybook_editor', 'gl_loans_account', 'gl_post_loan_payments',
+                       '_loan_emi_guard', '_loan_delete_guard', 'post_expense_to_ledger', 'gl_post_expenses',
+                       'seed_tenant_chart_of_accounts', '_restore_optional_tables')) <> 11 THEN
     RAISE EXCEPTION '20270220 self-check: an overload appeared';
   END IF;
   IF (SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_loan_emi_guard'
        AND tgrelid IN ('public.account_transactions'::regclass, 'public.expenses'::regclass)) <> 2 THEN
     RAISE EXCEPTION '20270220 self-check: the guard is not on both tables';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'trg_loan_delete_guard' AND tgrelid = 'public.accounts'::regclass) THEN
+    RAISE EXCEPTION '20270220 self-check: the loan delete guard is missing';
+  END IF;
+  IF NOT ('loan_emi_reversals' = ANY (public._restore_optional_tables()))
+     OR NOT ('client_refunds' = ANY (public._restore_optional_tables())) THEN
+    RAISE EXCEPTION '20270220 self-check: _restore_optional_tables() is not the new list';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.shop_backup_tables() b WHERE b.table_name = 'loan_emi_reversals') THEN
+    RAISE EXCEPTION '20270220 self-check: backups would not carry loan_emi_reversals';
   END IF;
   IF has_function_privilege('anon', 'public.pay_loan_emi(text,text,text,numeric,date,text)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.reverse_loan_emi(text,text)', 'EXECUTE')
@@ -590,5 +654,8 @@ BEGIN
      OR has_table_privilege('authenticated', 'public.loan_emi_reversals', 'SELECT') THEN
     RAISE EXCEPTION '20270220 self-check: grants are wrong';
   END IF;
+
+  -- The helper lives in this session only; drop it so the session stays clean.
+  DROP FUNCTION pg_temp.emi_swap(text, text, text, text);
 END
 $mig$;

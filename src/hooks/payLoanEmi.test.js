@@ -9,7 +9,7 @@ import { byEmiOrder, undoableEmi, loanStats } from './useAccounts';
  * browser writes. Before, payEMI inserted the LOAN_EMI row and an Interest
  * expense whose own trigger paid the interest from cash/bank a second time.
  * Read from the source (useAccounts needs the app shell); the money is proven
- * on DEV by supabase/tests/pay_loan_emi_test.sql (c1-c10).
+ * on DEV by supabase/tests/pay_loan_emi_test.sql (c1-c12).
  */
 const read = (...p) => readFileSync(join(process.cwd(), ...p), 'utf8');
 const SRC = read('src', 'hooks', 'useAccounts.js');
@@ -122,6 +122,26 @@ describe('Undo this payment goes through reverse_loan_emi', () => {
     expect(page).toMatch(/lastEmi && p\.id === lastEmi\.id/);
     expect(page).toMatch(/setUndoing\(\{ emi: p, key: generateUUID\(\), busy: false \}\)/);
     expect(page).toMatch(/reverseEMI\(\{ emiId: undoing\.emi\.id, key: undoing\.key \}\)/);
-    expect(page).toMatch(/setFailure\(res\.error\)/);
+    // A refused undo is said in the undo bar, with the server's sentence.
+    expect(page).toMatch(/setUndoing\(\(u\) => \(u \? \{ \.\.\.u, busy: false, error: res\.error \} : u\)\)/);
+    expect(page).toMatch(/<WriteFailure error=\{undoing\.error\} noun="undo"/);
+  });
+  it('opening another loan drops an undo asked for on the last one', () => {
+    const page = read('src', 'pages', 'Accounts.jsx');
+    expect(page).toMatch(/const setActive = \(id\) => \{ setActiveRaw\(id\); setUndoing\(null\); \};/);
+    // every way of changing the open ledger goes through it
+    expect(page).not.toMatch(/setActiveRaw\((?!id\))/);
+  });
+  it('Pay EMI and Undo show only to logins the server accepts', () => {
+    const page = read('src', 'pages', 'Accounts.jsx');
+    expect(page).toMatch(/const canEmi = canPayLoanEmi\(currentUser\);/);
+    expect(page).toMatch(/ls\.outstanding > 0 && canEmi && <Button/);
+    expect(page).toMatch(/activeLoan\.outstanding > 0 && canEmi && <Button/);
+    expect(page).toMatch(/canEmi && lastEmi && p\.id === lastEmi\.id/);
+  });
+  it('pay and undo re-check the shared Expenses list', () => {
+    expect(SRC).toMatch(/readStore\.refresh\(tenantId, \['expenses'\]\)/);
+    expect(payEMI).toMatch(/fetchAll\(\);\n\s+refreshExpenses\(\);/);
+    expect(rev).toMatch(/fetchAll\(\);\n\s+refreshExpenses\(\);/);
   });
 });

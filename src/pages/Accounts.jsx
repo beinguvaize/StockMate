@@ -1,8 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { Plus, ArrowRightLeft, ArrowUpRight, ArrowDownLeft, Pencil, Wallet, AlertTriangle, X } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { useTenant } from '../context/TenantContext';
 import { useNotifications } from '../context/NotificationContext';
 import { useAccounts, loanStats, undoableEmi } from '../hooks/useAccounts';
+import { canPayLoanEmi } from '../lib/loanEmiAccess';
 import { cn, formatDate, generateUUID } from '../lib/utils';
 import {
   inr, visibleAccounts, upiHandlesFor, mergedBalance, totalBalance, linkedUpiIds, ledgerRows,
@@ -38,7 +40,10 @@ import {
  */
 const Accounts = () => {
   const { currentTenantId } = useTenant();
+  const { currentUser } = useAuth() || {};
   const { addNotification } = useNotifications();
+  // Pay EMI / Undo only for logins the server accepts (is_owner_or_daybook_editor).
+  const canEmi = canPayLoanEmi(currentUser);
   const {
     accounts, txns, balances, loading, error, ledgerError, ledgerLoading, refetch,
     createAccount, updateAccount, removeAccount, setDefaultAccount, addTxn, transfer, loanPayments, payEMI, reverseEMI,
@@ -49,10 +54,13 @@ const Accounts = () => {
   const [emiFor, setEmiFor] = useState(null);
   // "Undo this payment": the EMI being undone, and one key for this undo
   // (a retry after a lost answer is the same undo, not a second one).
-  const [undoing, setUndoing] = useState(null);   // { emi, key, busy }
-  const [active, setActive] = useState(null);     // account id whose ledger is open
+  // A refused undo keeps its reason here, shown in the undo bar.
+  const [undoing, setUndoing] = useState(null);   // { emi, key, busy, error }
+  const [active, setActiveRaw] = useState(null);  // account id whose ledger is open
   const [ledgerFilter, setLedgerFilter] = useState('ALL');
   const [failure, setFailure] = useState(null);   // a failed Set as default
+  // Another loan (or none) opened: an undo asked for on the last one is dropped.
+  const setActive = (id) => { setActiveRaw(id); setUndoing(null); };
 
   const cards = useMemo(() => visibleAccounts(accounts), [accounts]);
   const handles = useMemo(() => upiHandlesFor(accounts), [accounts]);
@@ -65,14 +73,13 @@ const Accounts = () => {
   const lastEmi = activeLoan ? undoableEmi(loanPayments?.[activeAcc.id] || []) : null;
   const runUndo = async () => {
     if (!undoing || undoing.busy) return;
-    setUndoing((u) => ({ ...u, busy: true }));
-    setFailure(null);
+    setUndoing((u) => ({ ...u, busy: true, error: null }));
     let res;
     try { res = await reverseEMI({ emiId: undoing.emi.id, key: undoing.key }); } catch (err) { res = { error: err }; }
     if (res?.error) {
       console.error('[accounts] undo EMI failed', res.error);
-      setFailure(res.error);
-      setUndoing((u) => (u ? { ...u, busy: false } : u));
+      // Next to the undo bar, with the server's own sentence.
+      setUndoing((u) => (u ? { ...u, busy: false, error: res.error } : u));
       return;
     }
     addNotification('Payment undone', 'success');
@@ -173,7 +180,7 @@ const Accounts = () => {
               </button>
               <div className="mt-auto flex gap-2 pt-3.5">
                 {isLoan ? (
-                  ls.outstanding > 0 && <Button variant="dark" size="xs" className="flex-1" onClick={() => setEmiFor(a)}>Pay EMI {inr(ls.emi)}</Button>
+                  ls.outstanding > 0 && canEmi && <Button variant="dark" size="xs" className="flex-1" onClick={() => setEmiFor(a)}>Pay EMI {inr(ls.emi)}</Button>
                 ) : (
                   <>
                     {!a.is_default && <Button variant="outline" size="xs" className="flex-1" onClick={() => makeDefault(a)}>Set as default</Button>}
@@ -232,7 +239,7 @@ const Accounts = () => {
               {activeLoan ? inr(activeLoan.outstanding) : inr(bal(active))}
             </b>
             {!activeLoan && <Button variant="outline" size="xs" className="ml-1.5 [&_svg]:size-[13px]" onClick={() => setModal('txn')}><Plus /> Entry</Button>}
-            {activeLoan && activeLoan.outstanding > 0 && <Button variant="dark" size="xs" className="ml-1.5" onClick={() => setEmiFor(activeAcc)}>Pay</Button>}
+            {activeLoan && activeLoan.outstanding > 0 && canEmi && <Button variant="dark" size="xs" className="ml-1.5" onClick={() => setEmiFor(activeAcc)}>Pay</Button>}
             <CloseButton onClick={() => setActive(null)} />
           </div>
 
@@ -267,7 +274,7 @@ const Accounts = () => {
                         <td className="px-4 py-2.5 text-right text-good-text">{inr(p.principal)}</td>
                         <td className="px-4 py-2.5 text-right text-ink-2">
                           {inr(p.balanceAfter)}
-                          {lastEmi && p.id === lastEmi.id && (
+                          {canEmi && lastEmi && p.id === lastEmi.id && (
                             <Button variant="outline" size="xs" className="ml-2" disabled={!!undoing}
                               onClick={() => setUndoing({ emi: p, key: generateUUID(), busy: false })}>Undo this payment</Button>
                           )}
@@ -284,6 +291,9 @@ const Accounts = () => {
                   </span>
                   <Button variant="secondary" size="xs" disabled={undoing.busy} onClick={() => setUndoing(null)}>Keep it</Button>
                   <Button variant="dark" size="xs" disabled={undoing.busy} onClick={runUndo}>{undoing.busy ? 'Undoing…' : 'Undo payment'}</Button>
+                  {undoing.error && (
+                    <WriteFailure error={undoing.error} noun="undo" onReread={() => { setUndoing(null); reread(); }} className="basis-full" />
+                  )}
                 </div>
               )}
             </>

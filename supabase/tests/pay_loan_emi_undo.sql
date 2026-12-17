@@ -5,9 +5,10 @@
 -- EMI rows ATX-EMI-*, LOAN_EMI journals, lines on 2300, undo-log rows): the
 -- old bodies would read them differently (a LOAN_EMI expense would be paid
 -- from BANK again). Decide those rows first; this file does not guess.
--- Then: the three changed bodies go back by reverse anchor swaps, the
--- triggers, functions and undo log are dropped, and unused 2300 accounts
--- are removed. One DO block: all or nothing.
+-- Then: the four changed bodies go back by reverse anchor swaps
+-- (_restore_optional_tables loses loan_emi_reversals), the triggers,
+-- functions and undo log are dropped, and unused 2300 accounts are removed.
+-- One DO block: all or nothing.
 
 DO $undo$
 DECLARE
@@ -40,12 +41,22 @@ BEGIN
   DROP TRIGGER trg_gl_loan_payments ON public.account_transactions;
   DROP TRIGGER trg_loan_emi_guard ON public.account_transactions;
   DROP TRIGGER trg_loan_emi_guard ON public.expenses;
+  DROP TRIGGER trg_loan_delete_guard ON public.accounts;
+  DROP FUNCTION public._loan_delete_guard();
   DROP FUNCTION public.gl_post_loan_payments();
   DROP FUNCTION public._loan_emi_guard();
   DROP FUNCTION public.pay_loan_emi(text, text, text, numeric, date, text);
   DROP FUNCTION public.reverse_loan_emi(text, text);
-  DROP FUNCTION public.can_edit_accounts();
+  DROP FUNCTION public.is_owner_or_daybook_editor();
   DROP TABLE public.loan_emi_reversals;
+
+  v_def := pg_get_functiondef('public._restore_optional_tables()'::regprocedure);
+  v_def := pg_temp.emi_unswap(v_def,
+    E'  -- loan_emi_reversals: 20270220.\n'
+    '  SELECT ARRAY[''client_refunds'', ''loan_emi_reversals'']::text[]\n',
+    E'  SELECT ARRAY[''client_refunds'']::text[]\n',
+    '_restore_optional_tables list');
+  EXECUTE v_def;
 
   v_def := pg_get_functiondef('public.post_expense_to_ledger()'::regprocedure);
   v_def := pg_temp.emi_unswap(v_def,
@@ -72,11 +83,18 @@ BEGIN
   DROP FUNCTION public.gl_loans_account(uuid);
 
   IF EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace
-              AND prosrc LIKE '%20270220%' AND proname IN ('post_expense_to_ledger', 'gl_post_expenses', 'seed_tenant_chart_of_accounts')) THEN
+              AND prosrc LIKE '%20270220%' AND proname IN ('post_expense_to_ledger', 'gl_post_expenses', 'seed_tenant_chart_of_accounts',
+                                                           '_restore_optional_tables')) THEN
     RAISE EXCEPTION 'undo 20270220: a body still carries 20270220';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_proc WHERE prosrc LIKE '%''2300'', ''Loans Payable''%' AND proname = 'seed_tenant_chart_of_accounts') THEN
     RAISE EXCEPTION 'undo 20270220: seed still adds 2300';
   END IF;
+  IF 'loan_emi_reversals' = ANY (public._restore_optional_tables()) THEN
+    RAISE EXCEPTION 'undo 20270220: _restore_optional_tables() still lists loan_emi_reversals';
+  END IF;
+
+  -- The helper lives in this session only; drop it so a second run works.
+  DROP FUNCTION pg_temp.emi_unswap(text, text, text, text);
 END
 $undo$;

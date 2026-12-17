@@ -17,9 +17,9 @@
 --   c5  refusals: paying from the loan itself, from another shop's account,
 --       another shop's loan, a bad key, no date, another shop's key
 --   c6  a shop restore stands aside; an old-style (unposted) row is not
---       posted and stays editable
---   c7  who may pay: STAFF with no permissions, an off login refused; a
---       Custom login with accounts.edit allowed
+--       posted, and is read-only too (edit, date move, delete refused)
+--   c7  who may pay: STAFF with no stored permission, an off login, a
+--       Custom login with only accounts.edit refused; daybook.edit allowed
 --   c8  dates and modes: before the last EMI, two days ahead, an unknown
 --       mode refused; lowercase 'upi' is UPI
 --   c9  reverse_loan_emi: not the latest refused; the latest undone with
@@ -27,6 +27,12 @@
 --       key replays; the undone key cannot pay again; STAFF refused;
 --       an old-style row cannot be undone here
 --   c10 a shop restore can wipe and put back EMI rows
+--   c11 a loan with payments cannot be hard-deleted; soft delete unchanged;
+--       a loan with no payments can still be deleted
+--   c12 real restore (restore_begin / restore_stage / restore_apply):
+--       a new-format file puts loan_emi_reversals back exactly; a file from
+--       before 20270220 (no loan_emi_reversals) is refused for a shop that
+--       has reversals and restores a shop that has none; backup_status agrees
 
 CREATE OR REPLACE FUNCTION pg_temp.eqt(p_label text, p_got text, p_want text) RETURNS void
 LANGUAGE plpgsql AS $$
@@ -69,6 +75,11 @@ DECLARE
   tP uuid := gen_random_uuid(); uP uuid := gen_random_uuid();
   tQ uuid := gen_random_uuid(); uQ uuid := gen_random_uuid();
   uS uuid := gen_random_uuid(); uC uuid := gen_random_uuid(); uX uuid := gen_random_uuid();
+  uA uuid := gen_random_uuid();
+  job uuid;
+  rr record;
+  n int;
+  rj jsonb;
   d  date := DATE '2026-12-10';
   k1 text := 'k1' || tag || 'aaaa';
   k2 text := 'k2' || tag || 'bbbb';
@@ -87,13 +98,15 @@ BEGIN
     (uP::text, 'owner', tP, ARRAY['OWNER'], 'ACTIVE', '{}'),
     (uQ::text, 'other', tQ, ARRAY['OWNER'], 'ACTIVE', '{}'),
     (uS::text, 'staff', tP, ARRAY['STAFF'], 'ACTIVE', '{}'),
-    (uC::text, 'custom', tP, ARRAY['CUSTOM'], 'ACTIVE', '{"accounts": {"view": true, "edit": true}}'),
+    (uC::text, 'custom', tP, ARRAY['CUSTOM'], 'ACTIVE', '{"daybook": {"view": true, "edit": true}}'),
+    (uA::text, 'custom accounts', tP, ARRAY['CUSTOM'], 'ACTIVE', '{"accounts": {"view": true, "edit": true}}'),
     (uX::text, 'off owner', tP, ARRAY['OWNER'], 'INACTIVE', '{}');
   INSERT INTO public.accounts (id, tenant_id, name, type, opening_balance) VALUES
     ('BK' || tag, tP, 'Bank', 'BANK', 10000), ('CS' || tag, tP, 'Cash', 'CASH', 0),
     ('BQ' || tag, tQ, 'Other bank', 'BANK', 0);
   INSERT INTO public.accounts (id, tenant_id, name, type, loan_principal, loan_rate, loan_tenure_months, loan_emi, loan_start) VALUES
     ('LN' || tag, tP, 'Van loan', 'LOAN', 10000, 2.4, 10, 1000, d - 30),
+    ('LM' || tag, tP, 'Unused loan', 'LOAN', 2000, 12, 2, 1000, d - 30),
     ('LQ' || tag, tQ, 'Other loan', 'LOAN', 5000, 12, 5, 1030, d - 30);
   PERFORM set_config('app.restoring', '', true);
   PERFORM pg_temp.as_user(uP);
@@ -185,10 +198,17 @@ BEGIN
   VALUES ('R1' || tag, tP, 'BK' || tag, d - 40, 'OUT', 700, 'LOAN_EMI', 'LQ' || tag);
   PERFORM set_config('app.restoring', '', true);
   PERFORM pg_temp.eqt('c6 restore: no journal', (SELECT count(*)::text FROM public.gl_journals WHERE tenant_id = tP AND reference_id = 'R1' || tag), '0');
-  UPDATE public.account_transactions SET note = 'old payment' WHERE id = 'R1' || tag;
-  PERFORM pg_temp.eqt('c6 old row edit posts nothing', (SELECT count(*)::text FROM public.gl_journals WHERE tenant_id = tP AND reference_id = 'R1' || tag), '0');
+  r := pg_temp.try_sql(format($$UPDATE public.account_transactions SET note = 'old payment' WHERE id = %L$$, 'R1' || tag));
+  PERFORM pg_temp.eqt('c6 old row note edit', r, 'LOAN_EMI_READ_ONLY');
+  r := pg_temp.try_sql(format($$UPDATE public.account_transactions SET date = date + 90 WHERE id = %L$$, 'R1' || tag));
+  PERFORM pg_temp.eqt('c6 old row date move', r, 'LOAN_EMI_READ_ONLY');
+  r := pg_temp.try_sql(format($$DELETE FROM public.account_transactions WHERE id = %L$$, 'R1' || tag));
+  PERFORM pg_temp.eqt('c6 old row delete', r, 'LOAN_EMI_READ_ONLY');
+  PERFORM pg_temp.eqt('c6 old row still posts nothing', (SELECT count(*)::text FROM public.gl_journals WHERE tenant_id = tP AND reference_id = 'R1' || tag), '0');
+  PERFORM set_config('app.restoring', 'on', true);
   DELETE FROM public.account_transactions WHERE id = 'R1' || tag;
-  ok := ok || 'c6: restore stands aside; an old-style row is not posted and stays editable'::text;
+  PERFORM set_config('app.restoring', '', true);
+  ok := ok || 'c6: restore stands aside; an old-style row is not posted and is read-only (edit, date, delete)'::text;
 
   -- c7
   PERFORM pg_temp.as_user(uS);
@@ -197,12 +217,15 @@ BEGIN
   PERFORM pg_temp.as_user(uX);
   r := pg_temp.try_sql(format($$SELECT public.pay_loan_emi('k7b%saaaa', %L, %L, 100, %L)$$, tag, 'LN' || tag, 'BK' || tag, d + 5));
   PERFORM pg_temp.eqt('c7 off login refused', r, 'EMI_NOT_ALLOWED');
+  PERFORM pg_temp.as_user(uA);
+  r := pg_temp.try_sql(format($$SELECT public.pay_loan_emi('k7c%saaaa', %L, %L, 100, %L)$$, tag, 'LN' || tag, 'BK' || tag, d + 5));
+  PERFORM pg_temp.eqt('c7 custom with only accounts.edit refused', r, 'EMI_NOT_ALLOWED');
   PERFORM pg_temp.as_user(uC);
   res := public.pay_loan_emi(k3, 'LN' || tag, 'BK' || tag, 500, d + 6, 'upi');
-  PERFORM pg_temp.eqt('c7 custom with accounts.edit pays', format('%s/%s', res->>'amount', res->>'replay'), '500/false');
+  PERFORM pg_temp.eqt('c7 custom with daybook.edit pays', format('%s/%s', res->>'amount', res->>'replay'), '500/false');
   PERFORM pg_temp.eqt('c8 lowercase upi is UPI', (SELECT mode FROM public.account_transactions WHERE id = 'ATX-EMI-' || k3), 'UPI');
   PERFORM pg_temp.as_user(uP);
-  ok := ok || 'c7: STAFF and off logins refused; Custom with accounts.edit allowed'::text;
+  ok := ok || 'c7: STAFF, off login, Custom with only accounts.edit refused; Custom with daybook.edit allowed'::text;
 
   -- c8
   r := pg_temp.try_sql(format($$SELECT public.pay_loan_emi('k8a%saaaa', %L, %L, 100, %L)$$, tag, 'LN' || tag, 'BK' || tag, d + 5));
@@ -245,12 +268,83 @@ BEGIN
   PERFORM set_config('app.restoring', '', true);
   r := pg_temp.try_sql(format($$SELECT public.reverse_loan_emi('u5%saaaa', %L)$$, tag, 'R2' || tag));
   PERFORM pg_temp.eqt('c9 old-style row', r, 'EMI_NOT_FOUND');
+  PERFORM set_config('app.restoring', 'on', true);
   DELETE FROM public.account_transactions WHERE id = 'R2' || tag;
+  PERFORM set_config('app.restoring', '', true);
   res := public.reverse_loan_emi('u6' || tag || 'aaaa', 'ATX-EMI-' || k2);
   res := public.pay_loan_emi('k9' || tag || 'dddd', 'LN' || tag, 'CS' || tag, NULL, d + 5, 'CASH');
   PERFORM pg_temp.eqt('c9 replay true after undo: same split as before', format('%s/%s', res->>'interest', res->>'principal'), '18/982');
   PERFORM pg_temp.eqt('c9 balanced', (SELECT count(*)::text FROM (SELECT journal_id FROM public.gl_lines WHERE tenant_id = tP GROUP BY 1 HAVING sum(debit) <> sum(credit)) x), '0');
   ok := ok || 'c9: undo latest only, both rows and journals, exact; replay; undone key dead; old rows not here'::text;
+
+  -- c11
+  r := pg_temp.try_sql(format($$DELETE FROM public.accounts WHERE id = %L$$, 'LN' || tag));
+  PERFORM pg_temp.eqt('c11 loan with payments: hard delete', r, 'LOAN_HAS_PAYMENTS');
+  BEGIN
+    DELETE FROM public.accounts WHERE id = 'LN' || tag;
+    r := NULL;
+  EXCEPTION WHEN others THEN
+    GET STACKED DIAGNOSTICS r = MESSAGE_TEXT;
+  END;
+  PERFORM pg_temp.eqt('c11 the sentence', r, 'This loan has payments. Undo them first, or keep the loan.');
+  PERFORM pg_temp.eqt('c11 loan still there', (SELECT count(*)::text FROM public.accounts WHERE id = 'LN' || tag), '1');
+  UPDATE public.accounts SET deleted_at = now() WHERE id = 'LN' || tag;
+  PERFORM pg_temp.eqt('c11 soft delete as today', (SELECT (deleted_at IS NOT NULL)::text FROM public.accounts WHERE id = 'LN' || tag), 'true');
+  UPDATE public.accounts SET deleted_at = NULL WHERE id = 'LN' || tag;
+  DELETE FROM public.accounts WHERE id = 'LM' || tag;
+  PERFORM pg_temp.eqt('c11 loan without payments deleted', (SELECT count(*)::text FROM public.accounts WHERE id = 'LM' || tag), '0');
+  ok := ok || 'c11: a loan with payments is not hard-deleted; soft delete unchanged; an unused loan deletes'::text;
+
+  -- c12: real restore. Restore leaves app.restoring on for the transaction,
+  -- so this is the last case that writes through the functions.
+  PERFORM pg_temp.eqt('c12 a shop table', (SELECT count(*)::text FROM public.shop_backup_tables() WHERE table_name = 'loan_emi_reversals'), '1');
+  PERFORM pg_temp.eqt('c12 optional', ('loan_emi_reversals' = ANY (public._restore_optional_tables()))::text, 'true');
+  SELECT count(*) INTO n FROM public.loan_emi_reversals WHERE tenant_id = tP;
+  PERFORM pg_temp.eqt('c12 shop P has reversals', (n > 0)::text, 'true');
+  snap := (SELECT md5(string_agg(to_jsonb(x)::text, '|' ORDER BY x.key)) FROM public.loan_emi_reversals x WHERE x.tenant_id = tP);
+  -- new-format file of shop P
+  job := public.restore_begin(tP, '{"source":"pay_loan_emi_test"}');
+  FOR rr IN SELECT * FROM public.shop_backup_tables() LOOP
+    PERFORM public.restore_stage(job, rr.table_name, 0, public.export_shop_table(tP, rr.table_name, 0, 5000));
+  END LOOP;
+  -- after the backup: one more undo (its log row is not in the file)
+  res := public.reverse_loan_emi('u7' || tag || 'aaaa', 'ATX-EMI-k9' || tag || 'dddd');
+  PERFORM pg_temp.eqt('c12 changed', (SELECT count(*)::text FROM public.loan_emi_reversals WHERE tenant_id = tP), (n + 1)::text);
+  rj := public.restore_apply(job);
+  PERFORM pg_temp.eqt('c12 new file: reversals back exactly',
+    (SELECT md5(string_agg(to_jsonb(x)::text, '|' ORDER BY x.key)) FROM public.loan_emi_reversals x WHERE x.tenant_id = tP), snap);
+  PERFORM pg_temp.eqt('c12 new file: restored count', rj->'restored'->>'loan_emi_reversals', n::text);
+  PERFORM pg_temp.eqt('c12 new file: EMI row back', (SELECT count(*)::text FROM public.account_transactions WHERE id = 'ATX-EMI-k9' || tag || 'dddd'), '1');
+  -- a file from before 20270220 (no loan_emi_reversals), shop P has reversals: refused
+  PERFORM pg_temp.eqt('c12 status, shop with reversals',
+    (public.backup_status(tP, ARRAY(SELECT table_name FROM public.shop_backup_tables() WHERE table_name <> 'loan_emi_reversals'), 2) -> 'file')::text,
+    '{"missing": ["loan_emi_reversals"], "restorable": false}');
+  job := public.restore_begin(tP, '{"source":"pay_loan_emi_test:old"}');
+  FOR rr IN SELECT * FROM public.shop_backup_tables() WHERE table_name <> 'loan_emi_reversals' LOOP
+    PERFORM public.restore_stage(job, rr.table_name, 0, public.export_shop_table(tP, rr.table_name, 0, 5000));
+  END LOOP;
+  r := pg_temp.try_sql(format('SELECT public.restore_apply(%L::uuid)', job));
+  PERFORM pg_temp.eqt('c12 old file, shop with reversals', (position('does not contain loan_emi_reversals' IN r) > 0)::text, 'true');
+  -- the same old file shape for shop Q (no reversals): restores
+  PERFORM pg_temp.as_user(uQ);
+  PERFORM pg_temp.eqt('c12 status, shop without reversals',
+    (public.backup_status(tQ, ARRAY(SELECT table_name FROM public.shop_backup_tables() WHERE table_name <> 'loan_emi_reversals'), 2) -> 'file')::text,
+    '{"missing": [], "restorable": true}');
+  job := public.restore_begin(tQ, '{"source":"pay_loan_emi_test:old-q"}');
+  FOR rr IN SELECT * FROM public.shop_backup_tables() WHERE table_name <> 'loan_emi_reversals' LOOP
+    PERFORM public.restore_stage(job, rr.table_name, 0, public.export_shop_table(tQ, rr.table_name, 0, 5000));
+  END LOOP;
+  UPDATE public.accounts SET name = 'changed' WHERE id = 'BQ' || tag;
+  r := pg_temp.try_sql(format('SELECT public.restore_apply(%L::uuid)', job));
+  PERFORM pg_temp.eqt('c12 old file, shop without reversals', r, NULL);
+  PERFORM pg_temp.eqt('c12 old file restored', (SELECT name FROM public.accounts WHERE id = 'BQ' || tag), 'Other bank');
+  -- every trigger this migration added stands aside on a restore
+  SELECT string_agg(p.proname, ',') INTO r FROM pg_proc p
+   WHERE p.proname IN ('_loan_emi_guard', 'gl_post_loan_payments', '_loan_delete_guard')
+     AND position('is_restoring()' IN p.prosrc) = 0;
+  PERFORM pg_temp.eqt('c12 triggers guarded', r, NULL);
+  ok := ok || format('c12: real restore: new file puts %s reversal rows back exactly; old file refused for a shop with reversals, restores one without; backup_status agrees', n);
+  PERFORM pg_temp.as_user(uP);
 
   -- c10
   PERFORM pg_temp.as_user(NULL);

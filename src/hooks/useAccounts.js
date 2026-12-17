@@ -6,6 +6,7 @@ import { generateRef, todayISOInAppTZ } from '../lib/utils';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 import { usePageRead } from './usePageRead';
+import { readStore } from '../lib/readStore';
 
 // Resolve which account a payment lands in.
 // Pass an account ID directly (from dynamic POS buttons) → returns it as-is
@@ -303,6 +304,11 @@ export function useAccounts(tenantId) {
   // after a lost answer returns the first payment instead of paying twice.
   // Needs the internet: offline it fails with the real reason, as before
   // (payEMI never queued).
+  // Pay EMI and its undo write (or remove) an interest expense: the shared
+  // Expenses list (lib/readStore, key 'expenses' as in useFinance) re-checks
+  // now, so Expenses and the Dashboard do not show the old list.
+  const refreshExpenses = () => { readStore.refresh(tenantId, ['expenses']).catch(() => {}); };
+
   const payEMI = async ({ loan, fromAccountId, date, amount, key }) => {
     if (!key) return { error: new Error('The payment has no id. Close the screen and try again.') };
     const from = accounts.find((a) => a.id === fromAccountId);
@@ -314,6 +320,7 @@ export function useAccounts(tenantId) {
     });
     if (error) return { error };
     fetchAll();
+    refreshExpenses();
     // A retry of a payment the server already has: nothing new was paid.
     if (data?.replay && asked > 0 && Number(data.amount) !== asked) {
       return { error: null, warning: `This payment was already recorded as ₹${data.amount}. Nothing new was paid.` };
@@ -329,6 +336,7 @@ export function useAccounts(tenantId) {
     const { data, error } = await supabase.rpc('reverse_loan_emi', { p_key: key, p_emi_id: emiId });
     if (error) return { error };
     fetchAll();
+    refreshExpenses();
     return { error: null, result: data };
   };
 
