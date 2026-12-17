@@ -4,7 +4,7 @@ import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import {
   needsSeatCheck, profileErrorKind, afterProfileError,
-  finishUnfinishedLogin, isAlreadyRegistered,
+  unfinishedLoginAction, isAlreadyRegistered, ALREADY_REGISTERED_TEXT,
 } from '../../supabase/functions/_shared/loginCreate.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -54,47 +54,61 @@ describe('dynamic-service: after the profile write failed', () => {
     expect(await afterProfileError({ code: '' }, async () => { throw new Error('down'); })).toBe('keep');
   });
 
-  it('index.ts never calls deleteUser outside the delete_auth branch', () => {
+  it('index.ts deletes an auth user only in the delete_auth branch or the proven-unfinished recovery', () => {
     const src = readFileSync(join(here, '../../supabase/functions/dynamic-service/index.ts'), 'utf8');
-    const calls = src.split('auth.admin.deleteUser').length - 1;
-    expect(calls).toBe(1);
-    const before = src.slice(0, src.indexOf('auth.admin.deleteUser'));
+    const parts = src.split('auth.admin.deleteUser');
+    expect(parts.length - 1).toBe(2);
+    // 1st: the recovery, after unfinishedLoginAction said "recreate"
+    expect(parts[0].slice(parts[0].lastIndexOf('unfinishedLoginAction('))).toMatch(/!== "recreate"/);
+    // 2nd: after a proven profile refusal
+    const before = parts.slice(0, 2).join('auth.admin.deleteUser');
     expect(before.slice(before.lastIndexOf('if ('))).toMatch(/next === "delete_auth"/);
   });
 });
 
 describe('dynamic-service: retry after a login left unfinished', () => {
   const T = 'tenant-a';
+  const ours = { id: 'u1', pending_login_tenant: T, last_sign_in_at: null, has_profile: false };
   it('knows the auth API "already registered" answers', () => {
     expect(isAlreadyRegistered('A user with this email address has already been registered')).toBe(true);
     expect(isAlreadyRegistered('User already registered')).toBe(true);
     expect(isAlreadyRegistered('Password should be at least 6 characters')).toBe(false);
     expect(isAlreadyRegistered(undefined)).toBe(false);
   });
-  it('finishes only an auth user with no profile, made for the same shop', () => {
-    expect(finishUnfinishedLogin({ id: 'u1', tenant_id: T }, false, T)).toBe('finish');
+  it('genuine unfinished login (our APP marker, no profile, never signed in): made again', () => {
+    expect(unfinishedLoginAction(ours, T)).toBe('recreate');
   });
-  it('refuses when a profile exists (a real login: email taken)', () => {
-    expect(finishUnfinishedLogin({ id: 'u1', tenant_id: T }, true, T)).toBe('refuse');
+  it('ATTACK: a self-signed-up account that put the shop id in its own user metadata is refused', () => {
+    // auth_login_by_email never returns user metadata; the stranger has no APP marker.
+    expect(unfinishedLoginAction({ id: 'evil', pending_login_tenant: null, last_sign_in_at: null, has_profile: false }, T)).toBe('refuse');
+    // even if user metadata were passed along, it is not looked at
+    expect(unfinishedLoginAction({ id: 'evil', tenant_id: T, user_metadata: { tenant_id: T }, has_profile: false }, T)).toBe('refuse');
   });
-  it('refuses when the auth user belongs to another shop, or names none', () => {
-    expect(finishUnfinishedLogin({ id: 'u1', tenant_id: 'tenant-b' }, false, T)).toBe('refuse');
-    expect(finishUnfinishedLogin({ id: 'u1', tenant_id: null }, false, T)).toBe('refuse');
-    expect(finishUnfinishedLogin({ id: 'u1', tenant_id: T }, false, null)).toBe('refuse');
+  it('an account that has signed in once is refused (a live session may exist)', () => {
+    expect(unfinishedLoginAction({ ...ours, last_sign_in_at: '2026-12-17T03:00:00Z' }, T)).toBe('refuse');
   });
-  it('refuses when no auth user was found', () => {
-    expect(finishUnfinishedLogin(null, false, T)).toBe('refuse');
-    expect(finishUnfinishedLogin({ id: null, tenant_id: T }, false, T)).toBe('refuse');
+  it('refused when a profile exists (any shop), the marker names another shop, or the answer is unsure', () => {
+    expect(unfinishedLoginAction({ ...ours, has_profile: true }, T)).toBe('refuse');
+    expect(unfinishedLoginAction({ ...ours, has_profile: undefined }, T)).toBe('refuse');
+    expect(unfinishedLoginAction({ ...ours, pending_login_tenant: 'tenant-b' }, T)).toBe('refuse');
+    expect(unfinishedLoginAction(ours, null)).toBe('refuse');
+    expect(unfinishedLoginAction(null, T)).toBe('refuse');
+    expect(unfinishedLoginAction({ ...ours, id: null }, T)).toBe('refuse');
   });
-  it('the function wires it: lookup, profile re-read, then the same profile write', () => {
+  it('the function: APP marker on create, delete-and-make-again (no password update), clear sentence otherwise, marker cleared', () => {
     const src = readFileSync(join(here, '../../supabase/functions/dynamic-service/index.ts'), 'utf8');
+    expect(src).toMatch(/app_metadata: \{ pending_login_tenant: targetTenantId \}/);
     const i = src.indexOf('isAlreadyRegistered(authError.message)');
     expect(i).toBeGreaterThan(0);
-    const branch = src.slice(i, src.indexOf('userId = authData.user.id'));
+    const branch = src.slice(i, src.indexOf('const userId: string = authData.user.id'));
     expect(branch).toContain('auth_login_by_email');
-    expect(branch).toContain('finishUnfinishedLogin(found, profileExists, targetTenantId)');
-    expect(branch).toContain('updateUserById(found.id');
-    // read failures are said, not swallowed
-    expect(branch).toContain('could not check');
+    expect(branch).toContain('unfinishedLoginAction(found, targetTenantId)');
+    expect(branch).toContain('deleteUser(found.id)');
+    expect(branch).toContain('createLogin()');
+    expect(branch).not.toContain('updateUserById');
+    expect(branch).not.toMatch(/user_metadata|raw_user_meta_data/);
+    expect(branch).toContain('ALREADY_REGISTERED_TEXT');
+    expect(src).toMatch(/app_metadata: \{ pending_login_tenant: null \}/);
+    expect(ALREADY_REGISTERED_TEXT).toMatch(/already exists/);
   });
 });

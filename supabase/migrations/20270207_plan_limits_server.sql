@@ -48,8 +48,10 @@
 --     reason CHANNEL_NOT_TOLD_APART
 --   * recurring invoices made by the nightly job (reason AUTOMATIC).
 --
--- USERS. A row becomes a counted login when it is in a shop, not deleted,
--- status ACTIVE (any case, trimmed) and not a global admin. Any change that
+-- USERS. A row is a counted login when it is in a shop, not deleted, not a
+-- platform admin (roles contain exactly 'GLOBAL_ADMIN'), and its status is
+-- anything but INACTIVE (whitespace removed, any case). NULL, empty, PENDING
+-- and look-alike spellings all count: only a deliberate INACTIVE frees a seat. Any change that
 -- turns a row that was NOT counted in this shop into one that is (new login,
 -- status back to active, un-delete, moved from another shop, a role change
 -- away from GLOBAL_ADMIN) is checked as a new seat. A shop already above the
@@ -70,7 +72,9 @@
 --
 -- Every trigger here stands aside during a shop restore (app.restoring = on).
 
--- Shared DEV/prod etiquette: give up rather than queue behind a long lock.
+-- One transaction, so SET LOCAL holds when the file is run with
+-- `supabase db query -f` too. Give up rather than queue behind a long lock.
+BEGIN;
 SET LOCAL lock_timeout = '10s';
 
 -- ── the plan in effect ─────────────────────────────────────────────────────
@@ -186,10 +190,19 @@ SET search_path TO 'public'
 AS $function$
 DECLARE
   v text := btrim(p_date);
+  r text;
 BEGIN
-  IF v ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?\s*(Z|z|[+-][0-9]{2}(:?[0-9]{2})?)$' THEN
+  -- A year outside 1900-2999 is not a real bill date: placed by created_at,
+  -- never an exception (a refused queued bill would jam its queue forever).
+  IF v !~ '^(19|2[0-9])[0-9]{2}-' THEN
+    NULL;
+  ELSIF v ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?\s*(Z|z|[+-][0-9]{2}(:?[0-9]{2})?)$' THEN
     BEGIN
-      RETURN to_char(v::timestamptz AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM');
+      r := to_char(v::timestamptz AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM');
+      -- converting can cross a year edge (2999-12-31T23:00-12:00 -> 3000-01)
+      IF r ~ '^(19|2[0-9])[0-9]{2}-' THEN
+        RETURN r;
+      END IF;
     EXCEPTION WHEN others THEN
       NULL;
     END;
@@ -204,7 +217,10 @@ REVOKE ALL ON FUNCTION public.bill_month(text, timestamptz) FROM PUBLIC, anon, a
 -- ── bills used in a month ──────────────────────────────────────────────────
 -- Is this date one that bill_month() places by created_at, or might place
 -- outside the text range below? NULL, empty, not starting with YYYY-MM-DD
--- (month 01-12), or a zoned value that does not parse. Every other value's
+-- (year 1900-2999, month 01-12), or a zoned value that does not parse.
+-- CHANGING THIS FUNCTION invalidates the three odd-date partial indexes in
+-- supabase/manual/20270207_plan_limits_indexes.concurrently.sql: drop and
+-- rebuild them (CONCURRENTLY) after any change. Every other value's
 -- month is read from the text itself (as written, or converted to India
 -- time, which moves it by less than a day), so a one-day-wide text range
 -- around the month finds all of them through the (tenant_id, date) index.
@@ -212,7 +228,8 @@ REVOKE ALL ON FUNCTION public.bill_month(text, timestamptz) FROM PUBLIC, anon, a
 -- moves the date by under 24 hours, so a parsed zoned value's India date is
 -- always within one day of its text date, inside the range.
 -- IMMUTABLE is true here: the only cast is of a value that carries its own
--- zone, in ISO order, so neither TimeZone nor DateStyle changes it. The
+-- zone, in ISO order, converted to the fixed Asia/Kolkata zone, so neither
+-- TimeZone nor DateStyle changes the answer. The
 -- partial "odd date" indexes in the manual file depend on it.
 CREATE OR REPLACE FUNCTION public._bill_date_odd(p_date text)
 RETURNS boolean
@@ -223,12 +240,14 @@ AS $function$
 DECLARE
   v text := btrim(p_date);
 BEGIN
-  IF p_date IS NULL OR p_date !~ '^[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{2}' THEN
-    RETURN true;
+  IF p_date IS NULL OR p_date !~ '^(19|2[0-9])[0-9]{2}-(0[1-9]|1[0-2])-[0-9]{2}' THEN
+    RETURN true;   -- also any year outside 1900-2999 (bill_month places it by created_at)
   END IF;
   IF v ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?\s*(Z|z|[+-][0-9]{2}(:?[0-9]{2})?)$' THEN
     BEGIN
-      PERFORM v::timestamptz;
+      IF to_char(v::timestamptz AT TIME ZONE 'Asia/Kolkata', 'YYYY') !~ '^(19|2[0-9])[0-9]{2}$' THEN
+        RETURN true;   -- converts across the 1900 / 3000 edge: placed by created_at
+      END IF;
     EXCEPTION WHEN others THEN
       RETURN true;
     END;
@@ -257,7 +276,7 @@ DECLARE
   v_hi    text;
   v_n     integer;
 BEGIN
-  IF v_month !~ '^[0-9]{4}-(0[1-9]|1[0-2])$' THEN
+  IF v_month !~ '^(19|2[0-9])[0-9]{2}-(0[1-9]|1[0-2])$' THEN
     RAISE EXCEPTION 'shop_bill_usage: month must be YYYY-MM, got %', v_month USING ERRCODE = 'invalid_parameter_value';
   END IF;
   v_lo := to_char((v_month || '-01')::date - 1, 'YYYY-MM-DD');
@@ -305,11 +324,12 @@ SET search_path TO 'public'
 AS $function$
   -- Platform admin: the EXACT test is_global_admin() and the platform-admin
   -- guard use. 'global_admin' or ' GLOBAL_ADMIN' is not a platform admin
-  -- anywhere, so it takes a seat. Status: every whitespace character
-  -- (space, tab, newline) is removed before comparing, any case.
+  -- anywhere, so it takes a seat. Status: only INACTIVE (whitespace removed,
+  -- any case) frees a seat; nothing on the server stops any other status
+  -- from working, so NULL, '', PENDING, look-alikes all count.
   SELECT p_tenant IS NOT NULL
      AND p_deleted IS NULL
-     AND upper(regexp_replace(COALESCE(p_status, 'ACTIVE'), '\s', '', 'g')) = 'ACTIVE'
+     AND upper(regexp_replace(COALESCE(p_status, ''), '\s', '', 'g')) <> 'INACTIVE'
      AND NOT (COALESCE(p_roles, '{}'::text[]) @> ARRAY['GLOBAL_ADMIN']::text[]);
 $function$;
 REVOKE ALL ON FUNCTION public.user_takes_seat(uuid, text, timestamptz, text[]) FROM PUBLIC, anon, authenticated;
@@ -571,15 +591,23 @@ REVOKE ALL ON FUNCTION public.get_plan_usage() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.get_plan_usage() TO authenticated;
 
 -- ── an unfinished login, by email (dynamic-service retry) ──────────────────
--- The auth user with this email (case-insensitive) and the shop its metadata
--- names, or NULL. Service role only: it reads auth.users.
+-- The auth user with this email (case-insensitive), or NULL. Only facts a
+-- person cannot set on their own account: APP metadata (written by the
+-- service role when dynamic-service made the login), whether it ever signed
+-- in, and whether a profile row exists for it in ANY shop (soft-deleted
+-- included). User metadata is never read: anyone can set it at sign-up.
+-- Service role only: it reads auth.users.
 CREATE OR REPLACE FUNCTION public.auth_login_by_email(p_email text)
 RETURNS jsonb
 LANGUAGE sql
 STABLE SECURITY DEFINER
 SET search_path TO 'public'
 AS $function$
-  SELECT jsonb_build_object('id', u.id, 'tenant_id', u.raw_user_meta_data->>'tenant_id')
+  SELECT jsonb_build_object(
+           'id', u.id,
+           'pending_login_tenant', u.raw_app_meta_data->>'pending_login_tenant',
+           'last_sign_in_at', u.last_sign_in_at,
+           'has_profile', EXISTS (SELECT 1 FROM public.users p WHERE p.id = u.id::text))
     FROM auth.users u
    WHERE lower(u.email) = lower(btrim(p_email))
    ORDER BY u.created_at DESC
@@ -612,3 +640,5 @@ END
 $function$;
 REVOKE ALL ON FUNCTION public.plan_seat_status(uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.plan_seat_status(uuid) TO service_role;
+
+COMMIT;

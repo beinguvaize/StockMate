@@ -64,17 +64,30 @@ export function isAlreadyRegistered(message: unknown): boolean {
   return /already (been )?registered|already exists/i.test(String(message ?? ""));
 }
 
+/** Said for every "already registered" that is not our own unfinished login. */
+export const ALREADY_REGISTERED_TEXT =
+  "A login with this email already exists. Use a different email, or ask that person to sign in with it.";
+
 /**
- * A retry hit "already registered". Finish that login (write its profile)
- * only when it is provably the unfinished one: an auth user with NO profile
- * row whose metadata names the SAME shop. Anything else is a real clash.
+ * A retry hit "already registered". Make it again ONLY when it is provably
+ * the login this function left unfinished (auth_login_by_email answers):
+ *   - no profile row for that auth id, in any shop (soft-deleted included)
+ *   - its APP metadata (service-role only) names this same shop
+ *   - it has never signed in
+ * User metadata is never read: anyone can set it on their own sign-up.
  */
-export function finishUnfinishedLogin(
-  found: { id?: string | null; tenant_id?: string | null } | null | undefined,
-  profileExists: boolean,
+export function unfinishedLoginAction(
+  found: {
+    id?: string | null;
+    pending_login_tenant?: string | null;
+    last_sign_in_at?: string | null;
+    has_profile?: boolean | null;
+  } | null | undefined,
   targetTenantId: string | null | undefined,
-): "finish" | "refuse" {
-  if (!found?.id || profileExists) return "refuse";
-  if (!targetTenantId || String(found.tenant_id ?? "") !== String(targetTenantId)) return "refuse";
-  return "finish";
+): "recreate" | "refuse" {
+  if (!found?.id || !targetTenantId) return "refuse";
+  if (found.has_profile !== false) return "refuse";
+  if (found.last_sign_in_at) return "refuse";
+  if (String(found.pending_login_tenant ?? "") !== String(targetTenantId)) return "refuse";
+  return "recreate";
 }

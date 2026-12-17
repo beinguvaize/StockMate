@@ -1,6 +1,6 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { afterProfileError, finishUnfinishedLogin, isAlreadyRegistered, needsSeatCheck } from "../_shared/loginCreate.ts";
+import { afterProfileError, ALREADY_REGISTERED_TEXT, isAlreadyRegistered, needsSeatCheck, unfinishedLoginAction } from "../_shared/loginCreate.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -133,20 +133,25 @@ serve(async (req) => {
       }
     }
 
-    // Step 1: Create auth user with admin API
-    const { data: authData, error: authError } = await supabaseAdmin.auth.admin.createUser({
+    // Step 1: Create auth user with admin API. APP metadata (only the service
+    // role can write it) marks the login as made by us for this shop until
+    // its profile is written; user metadata is never trusted for a decision.
+    const createLogin = () => supabaseAdmin.auth.admin.createUser({
       email,
       password,
       email_confirm: true,
       user_metadata: { name, roles, permissions, tenant_id: targetTenantId },
+      app_metadata: { pending_login_tenant: targetTenantId },
     });
+    let { data: authData, error: authError } = await createLogin();
 
-    let userId: string;
     if (authError) {
-      // A retry after a login that was left half-made (auth user kept, no
-      // profile, see below) lands here as "already registered". Finish that
-      // login instead of leaving the shop stuck, but only when it is provably
-      // the same unfinished login: no profile row, and made for this shop.
+      // A retry after a login this function left half-made (auth user kept,
+      // no profile, see below) lands here as "already registered". Recover
+      // ONLY that case, proven from facts a person cannot set themselves:
+      // no profile row in any shop, our APP-metadata marker naming this same
+      // shop, and never signed in. Recovery DELETES the old auth user and
+      // makes it again, so no earlier session can survive.
       if (!isAlreadyRegistered(authError.message)) {
         return new Response(
           JSON.stringify({ error: authError.message }),
@@ -161,42 +166,30 @@ serve(async (req) => {
           { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       }
-      let profileExists = true;
-      if (found?.id) {
-        const { data: prof, error: profReadError } = await supabaseAdmin
-          .from("users").select("id").eq("id", found.id).maybeSingle();
-        if (profReadError) {
-          console.error("Profile re-read failed:", profReadError);
-          return new Response(
-            JSON.stringify({ error: `${authError.message} (could not check its profile: ${profReadError.message})` }),
-            { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-          );
-        }
-        profileExists = !!prof;
+      if (unfinishedLoginAction(found, targetTenantId) !== "recreate") {
+        return new Response(
+          JSON.stringify({ error: ALREADY_REGISTERED_TEXT }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
       }
-      if (finishUnfinishedLogin(found, profileExists, targetTenantId) !== "finish") {
+      const { error: delError } = await supabaseAdmin.auth.admin.deleteUser(found.id);
+      if (delError) {
+        console.error("Could not remove the unfinished login:", delError);
+        return new Response(
+          JSON.stringify({ error: `A login for this email was left unfinished earlier and could not be removed: ${delError.message}`, orphan_auth_user: found.id }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+      console.log("Removed a login left without a profile; making it again:", found.id);
+      ({ data: authData, error: authError } = await createLogin());
+      if (authError) {
         return new Response(
           JSON.stringify({ error: authError.message }),
           { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       }
-      // The admin typed a password now; the old one was never handed out.
-      const { error: pwError } = await supabaseAdmin.auth.admin.updateUserById(found.id, {
-        password,
-        user_metadata: { name, roles, permissions, tenant_id: targetTenantId },
-      });
-      if (pwError) {
-        console.error("Could not update the unfinished login:", pwError);
-        return new Response(
-          JSON.stringify({ error: `The login was left unfinished earlier and could not be updated: ${pwError.message}`, orphan_auth_user: found.id }),
-          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-      console.log("Finishing a login left without a profile:", found.id);
-      userId = found.id;
-    } else {
-      userId = authData.user.id;
     }
+    const userId: string = authData.user.id;
 
     // Step 2: Upsert into public.users. (Production v14 writes only this
     // table; the old public.profiles write is not part of the live function.)
@@ -248,6 +241,14 @@ serve(async (req) => {
         { status: isLimit ? 409 : 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
+
+    // The login is finished: drop the "made by us, unfinished" marker.
+    // Failing to clear it is harmless (recovery also needs NO profile row),
+    // so it is logged, not reported as a failure.
+    const { error: markError } = await supabaseAdmin.auth.admin.updateUserById(userId, {
+      app_metadata: { pending_login_tenant: null },
+    });
+    if (markError) console.error("Could not clear the pending-login marker:", userId, markError);
 
     return new Response(
       JSON.stringify({ id: userId, email, name, roles, permissions, tenant_id: targetTenantId }),

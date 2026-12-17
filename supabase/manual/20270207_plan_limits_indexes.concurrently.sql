@@ -5,14 +5,21 @@
 -- does not block sales while it builds; a plain CREATE INDEX on sales would
 -- (SHARE lock) on prod's small instance.
 --
--- The first three are safe before or after the migration; the last three need
--- the migration first. All are safe to run again (IF NOT EXISTS).
+-- ORDER ON PROD: build the first three (range) BEFORE applying the migration,
+-- so the guards are fast from the first bill; build the last three (odd
+-- dates) AFTER it, since they are built on public._bill_date_odd(). All are
+-- safe to run again (IF NOT EXISTS).
+--
+-- REBUILD: the last three store _bill_date_odd()'s answers. Whenever that
+-- function changes (as it did on 17 Dec 2026 for absurd years), drop them
+-- (DROP INDEX CONCURRENTLY) and build them again, or they answer the old rule.
 -- The migration works without them; each bill's count is just slower.
 --
 -- If a build is interrupted it can leave an INVALID index behind. Check:
 --   SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;
--- and if one of these is listed: DROP INDEX CONCURRENTLY <name>; then
--- run its CREATE again.
+-- An index left INVALID is never used, but IF NOT EXISTS skips it, so a plain
+-- re-run does NOT fix it: DROP INDEX CONCURRENTLY <name>; then run its
+-- CREATE again.
 
 CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_sales_tenant_bill_date
   ON public.sales (tenant_id, date) WHERE deleted_at IS NULL;
