@@ -6,7 +6,7 @@
  */
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.99.1";
-import { handleLoginAccess } from "../_shared/loginAccessHandler.ts";
+import { handleLoginAccess, isNoLoginError } from "../_shared/loginAccessHandler.ts";
 
 const url = Deno.env.get("SUPABASE_URL") ?? "";
 const anon = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
@@ -33,12 +33,11 @@ Deno.serve((req) => handleLoginAccess(req, {
   },
   readAuth: async (userId) => {
     const { data, error } = await admin.auth.admin.getUserById(userId);
-    // No such login (404 / "User not found"): a users row with no sign-in.
-    if (error && ((error as { status?: number }).status === 404 || /not found/i.test(error.message ?? ""))) {
-      return { data: null, error: null };
-    }
+    // Only GoTrue's own "user_not_found" (code, with status 404) means this
+    // users row has no sign-in. Any other error, or no user, stays an error.
+    if (isNoLoginError(error)) return { data: null, error: null };
     if (error) return { data: null, error: { message: error.message } };
-    if (!data?.user) return { data: null, error: null };
+    if (!data?.user) return { data: null, error: { message: "no user in the answer" } };
     const until = (data.user as { banned_until?: string | null }).banned_until;
     const banned = !!until && new Date(until).getTime() > Date.now();
     const by = (data.user.app_metadata as Record<string, unknown> | undefined)?.banned_by;

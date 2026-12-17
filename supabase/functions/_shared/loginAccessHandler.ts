@@ -49,6 +49,15 @@ export type LoginAccessDeps = {
 
 export const BANNED_BY_SHOP = "shop";
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** GoTrue's answer for a login that does not exist: code user_not_found
+ *  AND status 404. A bare 404 or "not found" text is NOT enough. */
+export function isNoLoginError(err: unknown): boolean {
+  const e = err as { code?: unknown; status?: unknown } | null | undefined;
+  return !!e && e.code === "user_not_found" && e.status === 404;
+}
+
 /**
  * Make one login's sign-in side follow its users row. Never lifts a ban the
  * shop did not set; never marks someone else's ban as the shop's.
@@ -56,6 +65,9 @@ export const BANNED_BY_SHOP = "shop";
 export async function applyLoginState(
   deps: Pick<LoginAccessDeps, "readAuth" | "setBan">, userId: string, state: "on" | "off",
 ): Promise<{ error: string | null; changed: boolean; noLogin?: boolean }> {
+  // A users.id that is not a uuid cannot be a sign-in login: skip it,
+  // without asking the admin API.
+  if (!UUID_RE.test(userId)) return { error: null, changed: false, noLogin: true };
   let cur;
   try { cur = await deps.readAuth(userId); } catch (e) { return { error: String(e), changed: false }; }
   if (cur.error) return { error: cur.error.message, changed: false };
