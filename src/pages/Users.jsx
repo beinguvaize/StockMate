@@ -20,6 +20,7 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import WriteFailure from '../components/invoices/WriteFailure';
 import { Toggle, Pill, Label, Hint } from '../components/expenses/parts';
+import { syncLoginAccess } from '../lib/loginAccess';
 
 /**
  * Users & roles (web redesign, approved mockups users-01 to 08).
@@ -142,22 +143,32 @@ const Users = () => {
     if (!canChange) return;
     if (full) { setSeatBlock(seatsFullMessage()); return; }
     const err = await setStatus(user, 'ACTIVE');
-    if (err) setRowFailure(err);
+    if (err) { setRowFailure(err); return; }
+    // Allow signing in again (login-access). The switch-on already stands.
+    const later = await syncLoginAccess(user.id, true);
+    if (later) addNotification(later, 'warning', 9000);
   };
 
   const runConfirm = async () => {
     if (!confirm || busy || !canChange) return;
     setBusy(true); setConfirmError(null);
     let err = null;
+    let queued = false;
     try {
       if (confirm.kind === 'deactivate') err = await setStatus(confirm.user, 'INACTIVE');
       else {
         const res = await deleteUser(confirm.user.id);
         if (!res?.success) err = res?.error || new Error('The server refused the removal.');
+        // Desktop offline: the removal is queued, not on the server yet, so
+        // there is no session to end now (see login-access for replays).
+        else if (res.queued) queued = true;
       }
     } catch (ex) { err = ex; }
+    if (err) { setBusy(false); setConfirmError(err); return; }
+    // The switch-off stands. End its sessions too; if that fails, say so.
+    const later = queued ? null : await syncLoginAccess(confirm.user.id, false);
     setBusy(false);
-    if (err) { setConfirmError(err); return; }
+    if (later) addNotification(later, 'warning', 9000);
     setConfirm(null);
   };
   const closeConfirm = () => { if (!busy) { setConfirm(null); setConfirmError(null); } };

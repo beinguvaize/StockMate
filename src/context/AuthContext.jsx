@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import { clearReadStore } from '../lib/readStore';
 import { dropShell } from '../lib/shellCache';
 import { supabase } from '../lib/supabase';
+import { readLoginState, missingRowUser, signInErrorWords } from '../lib/loginState';
 import { realtimeEnabled } from '../lib/realtime';
 import { BLOCKED_STATUSES, blockedStatus, blockedMessage, actOnBlockedStatus, leaveSignOutReason } from '../lib/offline/statusBlock.js';
 
@@ -274,16 +275,12 @@ export const AuthProvider = ({ children }) => {
           // A signed-in account the database does not know about is not a
           // working account, and pretending otherwise is what made this take a
           // customer report and three fixes to find.
-          console.error('[auth] signed in as %s but no users row exists — account not provisioned',
-            session.user.email);
-          setCurrentUser({
-            id: session.user.id,
-            email: session.user.email,
-            name: session.user.email.split('@')[0],
-            roles: [],
-            status: 'NO_PROFILE',
-            profileMissing: true,
-          });
+          // Since 20270212 a switched-off or removed login cannot read its own
+          // row either; the server says which (my_login_state, caller only).
+          const state = await readLoginState((fn) => supabase.rpc(fn));
+          console.error('[auth] signed in as %s but no readable users row (state %s)',
+            session.user.email, state);
+          setCurrentUser(missingRowUser(session.user, state));
         }
       }
       } catch (err) {
@@ -358,6 +355,13 @@ export const AuthProvider = ({ children }) => {
               refreshOfflineBootstrap(session.user, enrichedProfile.tenant_id);
             }
           } else {
+            // A switched-off or removed login reads no row (20270212): show
+            // that, never a working-looking app.
+            const state = isSuperUser ? 'NONE' : await readLoginState((fn) => supabase.rpc(fn));
+            if (state === 'OFF' || state === 'REMOVED') {
+              setCurrentUser(missingRowUser(session.user, state));
+              return;
+            }
             setCurrentUser({
               id: session.user.id,
               email: session.user.email,
@@ -434,7 +438,8 @@ export const AuthProvider = ({ children }) => {
     } catch (_) {/* storage unavailable — ignore */}
 
     const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) return { success: false, error: error.message };
+    // A switched-off login is banned by login-access: say so in plain words.
+    if (error) return { success: false, error: signInErrorWords(error) };
 
     // Subscription gate: any sign-in (web, desktop, mobile) must hit the
     // server. If the tenant is SUSPENDED / CANCELLED / EXPIRED, sign the

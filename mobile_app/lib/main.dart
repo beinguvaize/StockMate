@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:mobile_app/core/design/launch_logo.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:mobile_app/core/auth/login_off_screen.dart';
+import 'package:mobile_app/core/auth/login_state.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/database.dart';
 import 'package:mobile_app/core/database/realtime_sync.dart';
@@ -439,6 +441,10 @@ class _ContactAdminScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // No shop came back. Since 20270212 a switched-off login reads nothing,
+    // so ask the server which it is (my_login_state, caller only).
+    final state = ref.watch(loginStateProvider).value;
+    if (state == LoginState.off) return const LoginOffScreen();
     return Scaffold(
       backgroundColor: AppColors.canvas,
       body: Center(
@@ -469,7 +475,10 @@ class _ContactAdminScreen extends ConsumerWidget {
               const SizedBox(height: 32),
               ElevatedButton.icon(
                 icon: const Icon(LucideIcons.refreshCw, size: 16),
-                onPressed: () => ref.invalidate(tenantContextProvider),
+                onPressed: () {
+                  ref.invalidate(loginStateProvider);
+                  ref.invalidate(tenantContextProvider);
+                },
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppColors.brandFill,
                   foregroundColor: AppColors.onBrandFill,

@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { isBannedError, OFF_WORDS } from './loginState';
 
 /**
  * Phone (WhatsApp OTP) sign-in.
@@ -178,6 +179,9 @@ export const confirmPhoneLink = async (phone, token) => {
 export const describeOtpError = (error) => {
   const msg = (error?.message || '').toLowerCase();
   const status = error?.status;
+
+  // A login the shop switched off (login-access bans it): plain words.
+  if (isBannedError(error)) return { code: 'LOGIN_OFF', message: OFF_WORDS, cause: error };
 
   if (msg.includes('signups not allowed') || msg.includes('user not found') || status === 422) {
     return {
