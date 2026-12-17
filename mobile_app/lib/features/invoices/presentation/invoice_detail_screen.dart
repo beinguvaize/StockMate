@@ -33,7 +33,7 @@ import 'package:printing/printing.dart';
 import 'package:mobile_app/core/print/web_print_service.dart';
 import 'package:mobile_app/core/print/pos_receipt_pdf.dart' as pos_pdf;
 import 'package:supabase_flutter/supabase_flutter.dart';
-import 'package:mobile_app/core/plan/renew_poster.dart' show isPlanLockedOrPoster;
+import 'package:mobile_app/core/plan/renew_poster.dart' show isPlanLockedOrPoster, planEndedSaveFailure;
 
 // ─── Line item ────────────────────────────────────────────────────────────────
 // Shared with add_sale_screen.dart's checkout fallback — see core/print/pos_receipt_pdf.dart.
@@ -941,6 +941,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
         Navigator.of(context).pop(); // close detail; user can re-open via Invoices tab
       }
     } catch (e) {
+      if (planEndedSaveFailure(context, e)) return;
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text('Convert failed: $e'),

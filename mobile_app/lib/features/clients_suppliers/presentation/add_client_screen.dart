@@ -10,7 +10,7 @@ import 'package:mobile_app/core/utils/shop_text_style.dart';
 import 'package:mobile_app/features/clients_suppliers/data/duplicate_clients.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/duplicate_client_sheet.dart';
 import 'package:mobile_app/core/plan/plan_lock.dart' show currentPlanLock;
-import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen;
+import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen, planEndedSaveFailure;
 
 // Mirrors web Clients.jsx form schema exactly.
 // DB columns written: id, tenant_id, name, contact, phone, email, address,
@@ -214,6 +214,7 @@ class _AddClientScreenState extends ConsumerState<AddClientScreen> {
         );
       }
     } catch (e) {
+      if (planEndedSaveFailure(context, e)) return;
       if (mounted) setState(() => _formError =
           'May not have saved. Check the client list before trying again. ($e)');
     } finally {

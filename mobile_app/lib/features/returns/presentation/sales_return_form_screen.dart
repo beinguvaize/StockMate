@@ -26,7 +26,7 @@ import 'package:mobile_app/features/refunds/presentation/refund_widgets.dart';
 import 'package:mobile_app/features/returns/presentation/providers/returns_provider.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
 import 'package:mobile_app/core/plan/plan_lock.dart' show currentPlanLock;
-import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen;
+import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen, planEndedSaveFailure;
 
 // ─── Item parse helper (mirrors _parseItems in invoice_detail_screen.dart) ────
 
@@ -485,6 +485,10 @@ class _SalesReturnFormScreenState
       }
       await _landed(ctx.tenantId, items);
     } catch (e) {
+      if (mounted && planEndedSaveFailure(context, e)) {
+        if (mounted) setState(() => _isLoading = false);
+        return;
+      }
       debugPrint('[return] $_returnId failed: $e');
       if (!mounted) return;
       final kind = refundFailureKind(e);

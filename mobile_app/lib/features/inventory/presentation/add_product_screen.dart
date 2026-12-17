@@ -15,7 +15,7 @@ import 'package:mobile_app/features/inventory/presentation/providers/inventory_p
 import 'package:mobile_app/features/inventory/presentation/widgets/product_photo.dart';
 import 'package:mobile_app/core/utils/shop_text_style.dart';
 import 'package:mobile_app/core/plan/plan_lock.dart' show currentPlanLock;
-import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen;
+import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen, planEndedSaveFailure;
 
 class AddProductScreen extends ConsumerStatefulWidget {
   final Product? product; // non-null = edit mode
@@ -362,6 +362,7 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
         );
       }
     } catch (e) {
+      if (planEndedSaveFailure(context, e)) return;
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(

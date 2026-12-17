@@ -17,7 +17,7 @@ import 'package:mobile_app/main.dart' show syncServiceProvider;
 import 'package:mobile_app/features/dashboard/presentation/providers/telemetry_provider.dart';
 import 'package:mobile_app/core/utils/shop_text_style.dart';
 import 'package:mobile_app/core/plan/plan_lock.dart' show currentPlanLock;
-import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen;
+import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen, planEndedSaveFailure;
 
 /// The GST rate chip an expense opens on: its saved rate, else 0. No rate is
 /// assumed (owner, Dec 2026; it started at 18%). Same as the web form.
@@ -519,6 +519,7 @@ class _AddExpenseScreenState extends ConsumerState<AddExpenseScreen> {
         }
       }
     } catch (e) {
+      if (planEndedSaveFailure(context, e)) return;
       if (mounted) {
         debugPrint('[expenses] save failed: $e');
         setState(() => _formError =

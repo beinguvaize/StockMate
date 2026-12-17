@@ -9,6 +9,7 @@ import 'package:mobile_app/features/logistics/presentation/logistics_screen.dart
 import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart'
     show driverEmployeeIdProvider;
 import 'package:mobile_app/features/logistics/presentation/providers/logistics_provider.dart';
+import 'package:mobile_app/core/plan/renew_poster.dart';
 
 /// "Route Management" (canvas): each route with where it is in its life
 /// (planned, in transit, reconciled) and the one thing to do next.
@@ -87,6 +88,7 @@ class _DeliveryScreenState extends ConsumerState<DeliveryScreen> {
   }
 
   Future<void> _updateStatus(String id, String status) async {
+    if (isPlanLockedOrPoster(context, ref)) return;
     if (_busyId != null) return;
     setState(() => _busyId = id);
     try {
@@ -94,6 +96,7 @@ class _DeliveryScreenState extends ConsumerState<DeliveryScreen> {
       ref.invalidate(routesProvider);
       await _loadRoutes();
     } catch (e) {
+      if (planEndedSaveFailure(context, e)) return;
       debugPrint('[fleet] route status update failed: $e');
       _say('May not have started. Check the route before trying again. ($e)',
           long: true);
@@ -103,6 +106,7 @@ class _DeliveryScreenState extends ConsumerState<DeliveryScreen> {
   }
 
   Future<void> _completeRoute(String id) async {
+    if (isPlanLockedOrPoster(context, ref)) return;
     if (_busyId != null) return;
     if (_odo(id).text.isEmpty) {
       _say('Enter the final odometer reading first.');
@@ -135,6 +139,7 @@ class _DeliveryScreenState extends ConsumerState<DeliveryScreen> {
       ref.invalidate(routesProvider);
       await _loadRoutes();
     } catch (e) {
+      if (planEndedSaveFailure(context, e)) return;
       debugPrint('[fleet] route reconcile failed: $e');
       _say(
           'May not have closed. Check the route before trying again. ($e)',

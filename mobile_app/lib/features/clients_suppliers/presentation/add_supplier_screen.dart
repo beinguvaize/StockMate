@@ -10,7 +10,7 @@ import 'package:mobile_app/core/utils/shop_text_style.dart';
 import 'package:mobile_app/core/utils/gst_states.dart';
 import 'package:mobile_app/features/purchases/data/purchase_gst.dart';
 import 'package:mobile_app/core/plan/plan_lock.dart' show currentPlanLock;
-import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen;
+import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen, planEndedSaveFailure;
 
 class AddSupplierScreen extends ConsumerStatefulWidget {
   final Supplier? supplier; // null = create, non-null = edit
@@ -132,6 +132,7 @@ class _AddSupplierScreenState extends ConsumerState<AddSupplierScreen> {
         );
       }
     } catch (e) {
+      if (planEndedSaveFailure(context, e)) return;
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(

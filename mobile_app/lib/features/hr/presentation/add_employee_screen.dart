@@ -11,7 +11,7 @@ import 'package:mobile_app/features/hr/presentation/widgets/hr_widgets.dart';
 import 'package:uuid/uuid.dart';
 import 'package:mobile_app/core/utils/shop_text_style.dart';
 import 'package:mobile_app/core/plan/plan_lock.dart' show currentPlanLock;
-import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen;
+import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen, planEndedSaveFailure;
 
 /// "Add Employee" (canvas hr-07, hr-10). The same screen edits one.
 class AddEmployeeScreen extends ConsumerStatefulWidget {
@@ -127,6 +127,10 @@ class _AddEmployeeScreenState extends ConsumerState<AddEmployeeScreen> {
           behavior: SnackBarBehavior.floating,
           content: Text(_isEditing ? 'Employee updated' : 'Employee added')));
     } catch (e) {
+      if (planEndedSaveFailure(context, e)) {
+        if (mounted) setState(() => _saving = false);
+        return;
+      }
       debugPrint('[payroll] employee save failed: $e');
       if (!mounted) return;
       setState(() {

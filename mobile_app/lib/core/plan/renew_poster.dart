@@ -5,8 +5,11 @@
 // Words are the web's (src/components/planlock/RenewPoster.jsx); plan name,
 // price and limits come from plans.dart (checked against tenancy.js).
 //
-// Owner: Renew now and Compare all plans open the web app's settings in the
-// browser, where the plan picker and payment are (the phone has no checkout).
+// Owner: Renew now and Compare all plans open the web app's plan page
+// (/settings?tab=pricing) in the browser, where the plan picker and payment
+// are (the phone has no checkout). With online payment off (the create-order
+// function says no, same answer as the web) the button reads "Contact us to
+// renew" and there is no payment line.
 // Staff: who can renew, no price, no pay button; OK closes.
 
 import 'dart:async';
@@ -20,10 +23,31 @@ import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/plan/plan_lock.dart';
 import 'package:mobile_app/core/print/web_print_service.dart' show appNavigatorKey;
+import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/widgets/logo_mark.dart';
 
 /// The web app, where renewing and paying happen (same switch as printing).
 const String kWebAppUrl = String.fromEnvironment('WEB_BASE_URL', defaultValue: 'https://app.bookledger.in');
+
+/// The web app's plan page (the sign-in page brings the owner back here).
+const String kRenewUrl = '$kWebAppUrl/settings?tab=pricing';
+
+/// May this signed-in owner pay online right now? Asked of create-order
+/// ({action: 'availability'}), the same answer the web uses. Any failure
+/// (offline, function missing, not configured) is no. Tests override it.
+final onlinePaymentAvailableProvider = FutureProvider<bool>((ref) async {
+  try {
+    final res = await supabase.functions
+        .invoke('create-order', body: {'action': 'availability'})
+        .timeout(const Duration(seconds: 6));
+    final data = res.data;
+    return data is Map && data['online_payment_available'] == true;
+  } catch (e) {
+    // ignore: avoid_print
+    print('[planLock] payment availability not read, treating as off: $e');
+    return false;
+  }
+});
 
 const _benefitIcons = <String, IconData>{
   'bills': LucideIcons.receipt,
@@ -38,7 +62,7 @@ const _paper = Color(0xFFF7F5F1);
 const _tileLine = Color(0xFFEBE7E0);
 
 Future<void> _openRenew(BuildContext context) async {
-  final ok = await launchUrl(Uri.parse('$kWebAppUrl/settings'), mode: LaunchMode.externalApplication).catchError((
+  final ok = await launchUrl(Uri.parse(kRenewUrl), mode: LaunchMode.externalApplication).catchError((
     Object e,
   ) {
     // ignore: avoid_print
@@ -64,6 +88,7 @@ class RenewPosterBody extends StatelessWidget {
     this.onRenew,
     this.onCompare,
     this.showArt = true,
+    this.payOn = false,
   });
 
   final bool owner;
@@ -76,6 +101,10 @@ class RenewPosterBody extends StatelessWidget {
 
   /// Off in tests (no image decoding there).
   final bool showArt;
+
+  /// Online payment open for this owner (create-order availability). Off:
+  /// "Contact us to renew", no payment promise. Same rule as the web.
+  final bool payOn;
 
   @override
   Widget build(BuildContext context) {
@@ -256,7 +285,7 @@ class RenewPosterBody extends StatelessWidget {
               ),
               const SizedBox(height: 10),
               if (owner) ...[
-                BlButton('Renew now', key: const Key('poster-renew'), height: 52, onTap: onRenew),
+                BlButton(payOn ? 'Renew now' : 'Contact us to renew', key: const Key('poster-renew'), height: 52, onTap: onRenew),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
@@ -280,7 +309,9 @@ class RenewPosterBody extends StatelessWidget {
                   ],
                 ),
                 const _Trust(LucideIcons.check, 'Your bills, stock and customers are all still here', Bl.green),
-                const _Trust(LucideIcons.shieldCheck, 'Secure payment by Razorpay', Bl.green),
+                payOn
+                    ? const _Trust(LucideIcons.shieldCheck, 'Secure payment by Razorpay', Bl.green)
+                    : const _Trust(LucideIcons.shieldCheck, 'Contact us · We set up your renewal', Bl.green),
               ] else ...[
                 Padding(
                   padding: const EdgeInsets.only(bottom: 10),
@@ -408,10 +439,21 @@ class _Trust extends StatelessWidget {
 }
 
 /// Opens the poster as a tall sheet. Owner or staff is read from the shop.
-Future<void> showRenewPoster(BuildContext context, WidgetRef ref) {
+Future<void> showRenewPoster(BuildContext context, WidgetRef ref) async {
   final ctx = ref.read(tenantContextProvider).valueOrNull;
   final lock = currentPlanLock(ref);
   final owner = ctx?.isOwner ?? false;
+  // Owners only: may they pay online? Asked before the sheet opens so the
+  // button never changes under a finger; no answer in time is "off".
+  var payOn = false;
+  if (owner) {
+    try {
+      payOn = await ref.read(onlinePaymentAvailableProvider.future).timeout(const Duration(seconds: 6));
+    } catch (_) {
+      payOn = false;
+    }
+    if (!context.mounted) return;
+  }
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
@@ -424,6 +466,7 @@ Future<void> showRenewPoster(BuildContext context, WidgetRef ref) {
         owner: owner,
         shopName: ctx?.tenant.name,
         lock: lock,
+        payOn: payOn,
         onClose: () => Navigator.of(sheet).pop(),
         onRenew: () {
           Navigator.of(sheet).pop();
@@ -453,6 +496,27 @@ void guardPlanLock(BuildContext context, WidgetRef ref, VoidCallback action) {
 bool isPlanLockedOrPoster(BuildContext context, WidgetRef ref) {
   if (!currentPlanLock(ref).locked) return false;
   unawaited(showRenewPoster(context, ref));
+  return true;
+}
+
+/// What a refused Save says when the plan has ended.
+const String kPlanEndedNotSaved = 'Not saved: the plan has ended';
+
+/// The ONE place an entry screen's failed Save goes first. A plan-ended
+/// refusal (PLAN_ENDED / PLAN-03): the poster opens (through the listener,
+/// once), a plain "Not saved: the plan has ended" shows, and this returns
+/// true so the caller stops with the form exactly as typed. Anything else
+/// returns false and the caller keeps its own wording (a transport failure
+/// still says it may have saved).
+bool planEndedSaveFailure(BuildContext context, Object? error) {
+  final raw = error?.toString();
+  if (!isPlanEndedText(raw)) return false;
+  announcePlanEnded('PLAN-03', raw);
+  if (context.mounted) {
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      const SnackBar(content: Text(kPlanEndedNotSaved), behavior: SnackBarBehavior.floating),
+    );
+  }
   return true;
 }
 
@@ -573,17 +637,24 @@ class _PlanLockListenerState extends ConsumerState<PlanLockListener> with Widget
   }
 
   Future<void> _onEnded() async {
-    ref.invalidate(planLockProvider);
+    // Taken BEFORE the first await: two refusals arriving together (a save
+    // and its follow-up) open one poster, not two. The second one must not
+    // re-read either: invalidating a read in flight leaves its future waiting
+    // for ever, and the flag with it.
     if (_showing) return;
-    try {
-      await ref.read(planLockProvider.future);
-    } catch (_) {
-      /* open: the poster still explains the refusal */
-    }
-    final nav = appNavigatorKey.currentState?.overlay?.context;
-    if (nav == null || !nav.mounted) return;
     _showing = true;
+    ref.invalidate(planLockProvider);
     try {
+      try {
+        // Bounded: a read that never answers (offline, or invalidated by a
+        // resume meanwhile) must not keep the poster from ever opening.
+        await ref.read(planLockProvider.future).timeout(const Duration(seconds: 12));
+      } catch (_) {
+        /* open: the poster still explains the refusal */
+      }
+      if (!mounted) return;
+      final nav = appNavigatorKey.currentState?.overlay?.context;
+      if (nav == null || !nav.mounted) return;
       await showRenewPoster(nav, ref);
     } finally {
       _showing = false;

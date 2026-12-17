@@ -4,7 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/plan/plan_lock.dart' show currentPlanLock;
-import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen;
+import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen, planEndedSaveFailure;
 import 'package:mobile_app/features/inventory/data/repositories/product_repository.dart'
     show newAdjustOpId;
 
@@ -222,6 +222,7 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
       }
       Navigator.pop(context, errors.isEmpty);
     } catch (e) {
+      if (planEndedSaveFailure(context, e)) return;
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(

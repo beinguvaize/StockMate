@@ -28,7 +28,7 @@ import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm
 import 'package:mobile_app/features/purchases/presentation/purchases_screen.dart'
     show Purchase;
 import 'package:mobile_app/features/returns/presentation/purchase_return_form_screen.dart';
-import 'package:mobile_app/core/plan/renew_poster.dart' show isPlanLockedOrPoster;
+import 'package:mobile_app/core/plan/renew_poster.dart' show isPlanLockedOrPoster, planEndedSaveFailure;
 
 const _mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -496,6 +496,10 @@ class _DeletePurchaseSheetState extends ConsumerState<DeletePurchaseSheet> {
               ? 'The line was deleted from ${t.name}.$stock'
               : 'Purchase ${t.name} deleted.$stock');
     } catch (e) {
+      if (planEndedSaveFailure(context, e)) {
+        if (mounted) setState(() => _busy = false);
+        return;
+      }
       debugPrint('[purchase-delete] ${lineId ?? t.id} failed: $e');
       if (!mounted) return;
       if (isMissingFunction(e)) {

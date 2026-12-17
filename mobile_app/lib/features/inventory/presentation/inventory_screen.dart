@@ -17,7 +17,7 @@ import 'package:mobile_app/features/inventory/presentation/providers/inventory_p
 import 'package:mobile_app/core/utils/stock_levels.dart';
 import 'package:mobile_app/features/inventory/presentation/widgets/product_photo.dart';
 import 'package:mobile_app/widgets/motion/motion_refresh.dart';
-import 'package:mobile_app/core/plan/renew_poster.dart' show LockBadge, isPlanLockedOrPoster;
+import 'package:mobile_app/core/plan/renew_poster.dart' show LockBadge, isPlanLockedOrPoster, planEndedSaveFailure;
 
 class InventoryScreen extends ConsumerStatefulWidget {
   /// Whether this screen supplies its own Add button.
@@ -708,6 +708,10 @@ class _ProductDetailSheetState extends ConsumerState<_ProductDetailSheet> {
         ));
       }
     } catch (e) {
+      if (planEndedSaveFailure(context, e)) {
+        if (mounted) setState(() => _isDeleting = false);
+        return;
+      }
       debugPrint('[inventory] delete failed: $e');
       if (mounted) {
         setState(() => _isDeleting = false);
@@ -798,6 +802,7 @@ class _ProductDetailSheetState extends ConsumerState<_ProductDetailSheet> {
         ));
       }
     } catch (e) {
+      if (planEndedSaveFailure(context, e)) return;
       debugPrint('[inventory] stock adjust failed: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(

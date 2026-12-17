@@ -10,7 +10,7 @@ import 'package:mobile_app/core/theme/colors.dart';
 import 'package:mobile_app/features/purchases/presentation/purchases_screen.dart';
 import 'package:mobile_app/features/returns/presentation/providers/returns_provider.dart';
 import 'package:mobile_app/core/plan/plan_lock.dart' show currentPlanLock;
-import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen;
+import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen, planEndedSaveFailure;
 
 class PurchaseReturnFormScreen extends ConsumerStatefulWidget {
   final Purchase purchase;
@@ -169,6 +169,7 @@ class _PurchaseReturnFormScreenState
         Navigator.pop(context);
       }
     } catch (e) {
+      if (mounted && planEndedSaveFailure(context, e)) return;
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(

@@ -15,6 +15,7 @@ import 'package:mobile_app/features/logistics/presentation/providers/logistics_p
 import 'package:mobile_app/features/logistics/presentation/van_stock_screen.dart';
 import 'package:mobile_app/features/logistics/presentation/widgets/vehicle_picture.dart';
 import 'package:mobile_app/features/sales/presentation/add_sale_screen.dart';
+import 'package:mobile_app/core/plan/renew_poster.dart';
 
 const _grey = Color(0xFF7A8088);
 const _green = Color(0xFF1E9E5A);
@@ -451,6 +452,7 @@ class _StopCardState extends ConsumerState<_StopCard> {
   void _unsure(Object e) {
     debugPrint('[my route] stop update failed: $e');
     if (!mounted) return;
+    if (planEndedSaveFailure(context, e)) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text(
           'May not have saved. Check this stop before trying again. ($e)'),
@@ -460,6 +462,7 @@ class _StopCardState extends ConsumerState<_StopCard> {
   }
 
   Future<void> _markStatus(String status) async {
+    if (isPlanLockedOrPoster(context, ref)) return;
     setState(() => _loading = true);
     try {
       await updateStopStatus(
@@ -477,6 +480,7 @@ class _StopCardState extends ConsumerState<_StopCard> {
   // Failed delivery — re-queue the invoice for a future dispatch and
   // record the reason (mirrors the web markFailedDelivery flow).
   Future<void> _markFailed() async {
+    if (isPlanLockedOrPoster(context, ref)) return;
     final reason = await _askFailReason();
     if (reason == null) return; // cancelled
     setState(() => _loading = true);
@@ -633,6 +637,7 @@ class _StopCardState extends ConsumerState<_StopCard> {
 
   // Mark a stop delivered, capturing optional proof of delivery on the invoice.
   Future<void> _markDelivered() async {
+    if (isPlanLockedOrPoster(context, ref)) return;
     final ctrl = TextEditingController();
     final cash = _cash;
     final proof = await showBlCustomDialog<String>(

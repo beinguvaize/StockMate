@@ -53,7 +53,7 @@ import 'package:mobile_app/widgets/motion/motion_toast.dart';
 import 'package:mobile_app/widgets/motion/rolling_number.dart';
 import 'package:mobile_app/widgets/motion/save_button.dart';
 import 'package:mobile_app/core/plan/plan_lock.dart' show currentPlanLock;
-import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen;
+import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen, planEndedSaveFailure;
 
 // POS stores (non-vehicle inventory locations) for the multi-store
 // store picker. Cached per session.
@@ -766,6 +766,8 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       if (!mounted) return;
       _lastOk = true;
     } catch (e, stack) {
+      // Refused before anything landed: plainly not saved, the bill stays.
+      if (!saleWritten && mounted && planEndedSaveFailure(context, e)) return;
       debugPrint('[SALE] FAILED: $e\n$stack');
       // Mostly a server refusal (transport failures are queued), but not only:
       // a step after the sale landed can throw too, and that is "May have

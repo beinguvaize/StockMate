@@ -1,3 +1,4 @@
+import 'dart:async';
 // Plan-ended lock on the phone (server: migration 20270210): the plan texts
 // match the web's plan source, the poster says only true things, owner and
 // staff see their own poster, a locked entry screen shows the poster instead
@@ -14,6 +15,7 @@ import 'package:mobile_app/core/errors/error_reporter.dart';
 import 'package:mobile_app/core/plan/plan_lock.dart';
 import 'package:mobile_app/core/plan/plans.dart';
 import 'package:mobile_app/core/plan/renew_poster.dart';
+import 'package:mobile_app/core/print/web_print_service.dart' show appNavigatorKey;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 TenantContext ctx({bool owner = true, String plan = 'GROWTH'}) => TenantContext(
@@ -131,7 +133,7 @@ void main() {
   });
 
   group('poster', () {
-    Future<void> pumpPoster(WidgetTester t, {required bool owner, String lastPlan = 'GROWTH'}) async {
+    Future<void> pumpPoster(WidgetTester t, {required bool owner, String lastPlan = 'GROWTH', bool payOn = true}) async {
       t.view.physicalSize = const Size(390, 1400);
       t.view.devicePixelRatio = 1.0;
       addTearDown(t.view.reset);
@@ -148,6 +150,7 @@ void main() {
                 onRenew: () {},
                 onCompare: () {},
                 showArt: false,
+                payOn: payOn,
               ),
             ),
           ),
@@ -170,6 +173,20 @@ void main() {
       expect(find.byKey(const Key('poster-renew')), findsOneWidget);
       expect(find.byKey(const Key('poster-compare')), findsOneWidget);
       expect(s, isNot(matches(RegExp(r'daily|\bAPI\b|white label|GST @|\+ GST', caseSensitive: false))));
+    });
+
+    testWidgets('owner, online payment off: Contact us to renew, no payment line', (t) async {
+      await pumpPoster(t, owner: true, payOn: false);
+      final s = screenText(t);
+      expect(s, contains('Contact us to renew'));
+      expect(s, contains('Contact us · We set up your renewal'));
+      expect(s, isNot(contains('Razorpay')));
+      expect(s, isNot(contains('Renew now')));
+      expect(s, contains('₹1,999'));
+    });
+
+    test('Renew opens the web plan page', () {
+      expect(kRenewUrl, endsWith('/settings?tab=pricing'));
     });
 
     testWidgets('owner on Pro: unlimited bills tile', (t) async {
@@ -274,6 +291,92 @@ void main() {
       expect(announcePlanEnded('NET-01', 'SocketException'), isFalse);
       await Future<void>.delayed(Duration.zero);
       expect(n, 2);
+    });
+
+    testWidgets('two refusals together open ONE poster (busy flag set before the await)', (t) async {
+      t.view.physicalSize = const Size(390, 1400);
+      t.view.devicePixelRatio = 1.0;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(
+        ProviderScope(
+          overrides: [
+            ...overrides(answer: usage()),
+            onlinePaymentAvailableProvider.overrideWith((ref) async => false),
+          ],
+          child: MaterialApp(
+            navigatorKey: appNavigatorKey,
+            home: const PlanLockListener(child: Scaffold(body: Text('HOME'))),
+          ),
+        ),
+      );
+      await t.pump();
+      announcePlanEnded('PLAN-03');
+      announcePlanEnded('PLAN-03');
+      await t.pumpAndSettle();
+      expect(find.byType(RenewPosterBody), findsOneWidget);
+    });
+
+    testWidgets('a lock read that never answers still lets the poster open', (t) async {
+      t.view.physicalSize = const Size(390, 1400);
+      t.view.devicePixelRatio = 1.0;
+      addTearDown(t.view.reset);
+      final never = Completer<Object?>();
+      await t.pumpWidget(
+        ProviderScope(
+          overrides: [
+            tenantContextProvider.overrideWith((ref) async => ctx(owner: false)),
+            planUsageReaderProvider.overrideWithValue(() => never.future),
+          ],
+          child: MaterialApp(
+            navigatorKey: appNavigatorKey,
+            home: const PlanLockListener(child: Scaffold(body: Text('HOME'))),
+          ),
+        ),
+      );
+      announcePlanEnded('PLAN-03');
+      await t.pump(const Duration(seconds: 5));
+      expect(find.byType(RenewPosterBody), findsNothing);
+      await t.pump(const Duration(seconds: 8));
+      await t.pumpAndSettle();
+      expect(find.byType(RenewPosterBody), findsOneWidget);
+    });
+
+    testWidgets('a refused Save: poster + "Not saved: the plan has ended"; other failures untouched', (t) async {
+      final results = <bool>[];
+      var n = 0;
+      final sub = planEndedEvents.listen((_) => n++);
+      addTearDown(sub.cancel);
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => Column(
+                children: [
+                  TextButton(
+                    onPressed: () => results.add(planEndedSaveFailure(
+                      context,
+                      const PostgrestException(message: 'PLAN_ENDED: this shop\'s plan has ended', code: '23514'),
+                    )),
+                    child: const Text('ended'),
+                  ),
+                  TextButton(
+                    onPressed: () => results.add(planEndedSaveFailure(context, const SocketException('no route'))),
+                    child: const Text('net'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.tap(find.text('net'));
+      await t.pump();
+      expect(find.text(kPlanEndedNotSaved), findsNothing);
+      await t.tap(find.text('ended'));
+      await t.pump();
+      expect(results, [false, true]);
+      expect(find.text(kPlanEndedNotSaved), findsOneWidget);
+      expect(n, 1);
     });
 
     test('captureError on a PLAN_ENDED refusal announces plan ended', () async {

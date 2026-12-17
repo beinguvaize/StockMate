@@ -2,7 +2,7 @@
 //
 // The ONE source on the web is src/lib/tenancy.js (PLANS); the server's
 // limits are plan_limits() (migration 20270207). This file copies only what
-// the phone shows, and test/plans_parity_test.dart reads tenancy.js and fails
+// the phone shows, and test/plan_lock_test.dart reads tenancy.js and fails
 // if a label, price or limit here differs from it. Change tenancy.js first.
 
 class PlanInfo {

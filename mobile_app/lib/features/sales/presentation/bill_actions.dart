@@ -31,7 +31,7 @@ import 'package:mobile_app/core/sync/money_refresh.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/returns/presentation/sales_returns_tab.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider;
-import 'package:mobile_app/core/plan/renew_poster.dart' show isPlanLockedOrPoster;
+import 'package:mobile_app/core/plan/renew_poster.dart' show isPlanLockedOrPoster, planEndedSaveFailure;
 
 const _mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -442,6 +442,10 @@ class _DeleteBillSheetState extends ConsumerState<DeleteBillSheet> {
               '${b.clientId == null ? '.' : ' and the balance was worked out again.'}';
       Navigator.of(context).pop('Bill ${b.name} deleted.$stock');
     } catch (e) {
+      if (planEndedSaveFailure(context, e)) {
+        if (mounted) setState(() => _busy = false);
+        return;
+      }
       debugPrint('[bill-delete] ${b.saleId} failed: $e');
       if (!mounted) return;
       final unclear = isUnclearFailure(e);

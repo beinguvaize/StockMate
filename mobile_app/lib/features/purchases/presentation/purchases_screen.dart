@@ -31,7 +31,7 @@ import 'package:mobile_app/features/purchases/data/purchase_bill.dart';
 import 'package:mobile_app/features/purchases/data/purchase_gst_server.dart';
 import 'package:mobile_app/features/purchases/presentation/bill_read_check_screen.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_gst_widgets.dart';
-import 'package:mobile_app/core/plan/renew_poster.dart' show LockBadge, isPlanLockedOrPoster;
+import 'package:mobile_app/core/plan/renew_poster.dart' show LockBadge, isPlanLockedOrPoster, planEndedSaveFailure;
 
 // ─── Model ────────────────────────────────────────────────────────────────────
 
@@ -1417,6 +1417,7 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
         );
       }
     } catch (e) {
+      if (mounted && planEndedSaveFailure(context, e)) return;
       if (mounted) {
         // Show the real reason — a server rejection is not an internet problem,
         // and blaming the connection hides genuine DB errors.

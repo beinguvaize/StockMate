@@ -15,7 +15,7 @@ import 'package:mobile_app/features/purchases/data/purchase_gst_server.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_gst_widgets.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 import 'package:mobile_app/core/plan/plan_lock.dart' show currentPlanLock;
-import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen;
+import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen, planEndedSaveFailure;
 
 class EditBillGstScreen extends ConsumerStatefulWidget {
   final String billId;
@@ -101,6 +101,7 @@ class _EditBillGstScreenState extends ConsumerState<EditBillGstScreen> {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('GST added to the bill'), behavior: SnackBarBehavior.floating));
     } catch (e) {
+      if (planEndedSaveFailure(context, e)) return;
       debugPrint('[editBillGst] edit_purchase_bill failed: $e');
       if (!mounted) return;
       // A refusal says why; anything else may have landed.
