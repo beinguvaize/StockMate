@@ -6,6 +6,7 @@ import { Input } from '../ui/input';
 import { Seg } from '../documents/DocParts';
 import WriteFailure from '../invoices/WriteFailure';
 import { formatDate } from '../../lib/utils';
+import { dateBounds, dateProblem } from '../../lib/billDate';
 import { money } from '../../lib/clientView';
 import { EDIT_METHODS, editPatch, editProblem, mayHaveSaved, owesAfter, runPaymentWrite } from './paymentActions';
 
@@ -32,7 +33,7 @@ export default function EditPaymentDialog({ target, clientName, cur = '₹', bal
   if (!open) return null;
 
   const save = () => {
-    const p = editProblem(form);
+    const p = editProblem(form) || (form.date ? dateProblem(form.date, { what: 'payment' }) : '');
     setProblem(p);
     if (p) return;
     runPaymentWrite(() => editClientPayment(target.id, editPatch(target, form)), {
@@ -75,7 +76,7 @@ export function EditPaymentView({ target, clientName, cur, balance, canDelete, f
         </div>
         <label className="block">
           <span className={lbl}>Date</span>
-          <Input id="edit-pay-date" type="date" value={form.date} disabled={busy} onChange={(e) => setField('date', e.target.value)} />
+          <Input id="edit-pay-date" type="date" value={form.date} {...dateBounds()} disabled={busy} onChange={(e) => setField('date', e.target.value)} />
         </label>
         <div>
           <span className={lbl}>Method</span>

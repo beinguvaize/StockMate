@@ -14,6 +14,7 @@ import DeleteBillDialog from '../components/sales/DeleteBillDialog';
 import DeleteClientDialog from '../components/clients/DeleteClientDialog';
 import { billTargetFor, billBlocks, billRef } from '../lib/billDelete';
 import { todayISOInAppTZ, formatDate, cn } from '../lib/utils';
+import { dateBounds, dateProblem } from '../lib/billDate';
 import { classifyWriteFailure } from '../lib/writeOutcome';
 import {
   money, clientFacts, clientSummary, daysSince, ageWords, creditWords, rangeStartFor, ledgerWindow,
@@ -339,6 +340,8 @@ const ClientSettlement = () => {
     setPaymentFailure(null);
     const amt = parseFloat(paymentData.amount);
     if (isNaN(amt) || amt <= 0) { setPaymentError('Enter a valid payment amount.'); return; }
+    const badDate = dateProblem(paymentData.date, { what: 'payment' });
+    if (badDate) { setPaymentError(badDate); return; }
     // Explicit confirmation before money is recorded (was window.confirm).
     setConfirming(true);
   };
@@ -347,6 +350,8 @@ const ClientSettlement = () => {
     if (!client || inFlight.current) return;
     const amt = parseFloat(paymentData.amount);
     if (isNaN(amt) || amt <= 0) { setPaymentError('Enter a valid payment amount.'); setConfirming(false); return; }
+    const badDate = dateProblem(paymentData.date, { what: 'payment' });
+    if (badDate) { setPaymentError(badDate); setConfirming(false); return; }
     inFlight.current = true;
     setIsSubmitting(true);
     try {
@@ -715,7 +720,7 @@ const ClientSettlement = () => {
             <div className="mt-3 grid gap-3">
               <label className="block">
                 <span className="mb-[5px] block text-[12px] font-medium text-ink-2">Date</span>
-                <Input required type="date" value={paymentData.date} disabled={confirming}
+                <Input required type="date" value={paymentData.date} {...dateBounds()} disabled={confirming}
                   onChange={e => setPaymentData({ ...paymentData, date: e.target.value })} />
               </label>
               <div>

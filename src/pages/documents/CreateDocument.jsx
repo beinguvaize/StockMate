@@ -13,6 +13,7 @@ import { Seg, Switch } from '../../components/documents/DocParts';
 import { classifyWriteFailure } from '../../lib/writeOutcome';
 import { duplicateInvoiceDraft } from '../../lib/duplicateInvoice';
 import { formatShortDateTime, todayISOInAppTZ, generateRef } from '../../lib/utils';
+import { dateBounds, dateProblem } from '../../lib/billDate';
 import { saleFailureMessage } from '../sales/lib/saleSaveOutcome';
 import InvoiceTemplate from '../../components/invoice/InvoiceTemplate';
 import { useTenant } from '../../context/TenantContext';
@@ -204,6 +205,10 @@ const CreateDocument = () => {
       });
       setSaving(false);
     };
+    // The server refuses a date that is not real (20270223): say so here,
+    // before anything is saved or queued.
+    const badDate = dateProblem(date);
+    if (badDate) return fail(badDate);
     try {
       let res;
       if (cfg.save === 'invoice') {
@@ -469,7 +474,7 @@ const CreateDocument = () => {
               value={cfg.save === 'invoice' && (isElectron() || localFirstEnabled()) ? 'Given when it syncs' : 'Given on save'} />
             <label className="block">
               <span className="block font-tight text-[11px] font-semibold uppercase tracking-[0.07em] text-mute">Date</span>
-              <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="mt-[3px] h-8" aria-label="Date" />
+              <Input type="date" value={date} {...dateBounds()} onChange={(e) => setDate(e.target.value)} className="mt-[3px] h-8" aria-label="Date" />
             </label>
             <Field label="Place of supply" value={party?.state || businessState || '—'} />
             <Field label="Type" value={cfg.gst ? 'GST document' : 'Non-GST'} />
