@@ -15,6 +15,7 @@ import SupplierPanel from '../components/suppliers/SupplierPanel';
 import SupplierForm from '../components/suppliers/SupplierForm';
 import PaySupplierDialog from '../components/suppliers/PaySupplierDialog';
 import { HoldConfirmDialog, WarnBox, money, rupees } from '../components/suppliers/parts';
+import { usePlanLock } from '../context/planLockState';
 
 /**
  * Suppliers (web redesign, approved mockups suppliers-01 … 04, 06, 11 … 13).
@@ -49,6 +50,8 @@ export default function Suppliers() {
   const [panelId, setPanelId] = useState(null);
   const [form, setForm] = useState(null);          // { supplier|null }
   const [deleting, setDeleting] = useState(null);  // row
+  // Plan ended (20270210): deleting a supplier changes an entry; paying one stays open.
+  const { guard: guardPlan } = usePlanLock();
   const [paying, setPaying] = useState(null);      // row
   const panelRow = rows.find((r) => r.id === panelId) || null;
 
@@ -67,7 +70,7 @@ export default function Suppliers() {
         onLedger={ledger}
         onNewBill={newBill}
         onEdit={(r) => setForm({ supplier: r })}
-        onDelete={(r) => setDeleting(r)}
+        onDelete={guardPlan((r) => setDeleting(r))}
         onAdd={() => setForm({ supplier: null })}
         onBulkImport={() => navigate('/bulk-add?type=suppliers')} />
 
@@ -77,7 +80,7 @@ export default function Suppliers() {
         onLedger={() => ledger(panelRow)}
         onNewBill={newBill}
         onEdit={() => { setPanelId(null); setForm({ supplier: panelRow }); }}
-        onDelete={() => { setPanelId(null); setDeleting(panelRow); }} />
+        onDelete={guardPlan(() => { setPanelId(null); setDeleting(panelRow); })} />
 
       <SupplierForm open={!!form} supplier={form?.supplier || null} billCount={form?.supplier?._f?.billCount}
         onClose={() => setForm(null)} addSupplier={addSupplier} updateSupplier={updateSupplier}

@@ -13,6 +13,7 @@ import RefundRefusalDialog from '../../../components/refunds/RefundRefusalDialog
 import DeleteRefundDialog from '../../../components/refunds/DeleteRefundDialog';
 import RefundSlip from '../../../components/refunds/RefundSlip';
 import { RefundDoneToast } from '../../../components/refunds/RefundParts';
+import { usePlanLock } from '../../../context/planLockState';
 
 /**
  * The Sales page's part of cash return and refund (mockup Web 1, 5, 6):
@@ -101,8 +102,11 @@ export default function useReturnRefunds({
     loadRefunds();
   }, [returnSale, tenantId, addNotification, cur, loadRefunds]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Plan ended (20270210): a return is an entry; checked at Save, the form stays.
+  const { blocked: planBlocked } = usePlanLock();
   const submit = useCallback(async (payload) => {
     if (session.busy) return;
+    if (planBlocked()) return;
     setLoading(true); setFailure(null);
     const out = await session.submit((id) => processSalesReturn({ ...payload, id }), refundFailure);
     setLoading(false);
@@ -111,7 +115,7 @@ export default function useReturnRefunds({
       console.error('[returns] process return failed:', out.error);
       setFailure(out.error); // the form stays open with the same id
     }
-  }, [session, processSalesReturn, finished]);
+  }, [session, processSalesReturn, finished, planBlocked]);
 
   // After an unconfirmed save: is the return there?
   const reread = useCallback(async () => {

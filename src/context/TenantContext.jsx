@@ -30,7 +30,8 @@ const applyTZFromProfile = (profile) => {
   });
 };
 
-const TenantContext = createContext();
+// Exported for the dev preview and tests only; screens use useTenant().
+export const TenantContext = createContext();
 
 export const useTenant = () => useContext(TenantContext);
 

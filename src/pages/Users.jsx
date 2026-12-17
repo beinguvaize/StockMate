@@ -20,6 +20,7 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import WriteFailure from '../components/invoices/WriteFailure';
 import { Toggle, Pill, Label, Hint } from '../components/expenses/parts';
+import { Lockable } from '../components/planlock/LockBadge';
 
 /**
  * Users & roles (web redesign, approved mockups users-01 to 08).
@@ -47,7 +48,7 @@ const Header = ({ onAdd, seatsNote }) => (
       <h3 className="font-tight text-[20px] font-semibold tracking-[-0.01em] text-ink">Users &amp; roles</h3>
       <p className="mt-0.5 text-[13.5px] text-body">Who can sign in to this shop, and what each login can open and change.</p>
     </div>
-    {onAdd && <Button onClick={onAdd}><Plus /> Add login</Button>}
+    {onAdd && <Lockable><Button onClick={onAdd}><Plus /> Add login</Button></Lockable>}
     {!onAdd && seatsNote && <span className="self-center text-[12.5px] font-semibold text-mute">{seatsNote}</span>}
   </div>
 );

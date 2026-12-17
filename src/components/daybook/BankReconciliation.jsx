@@ -19,6 +19,7 @@ import { Badge } from '../ui/badge';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '../ui/table';
 import { supabase } from '../../lib/supabase';
 import { formatCurrency } from '../../lib/utils';
+import { usePlanLock } from '../../context/planLockState';
 
 // CSV parser — handles quoted commas and trims fields.
 const parseCSV = (text) => {
@@ -132,7 +133,10 @@ const BankReconciliation = ({ tenantId, currentUserId, selectedDate, daySales = 
 
   useEffect(() => { fetchBankTx(); }, [tenantId, selectedDate]);
 
+  // Plan ended (20270210): checked again at Save; the form is kept as typed.
+  const { blocked: planBlocked } = usePlanLock();
   const autoMatch = async () => {
+    if (planBlocked()) return;
     if (!canEdit || !bankTx.length) return;
     let matched = 0;
     for (const tx of bankTx) {
@@ -164,6 +168,7 @@ const BankReconciliation = ({ tenantId, currentUserId, selectedDate, daySales = 
   };
 
   const handleImport = async (file) => {
+    if (planBlocked()) return;
     if (!canEdit || !file) return;
     setLoading(true); setMsg(null);
     try {
@@ -213,6 +218,7 @@ const BankReconciliation = ({ tenantId, currentUserId, selectedDate, daySales = 
   };
 
   const setMatch = async (txId, candidate) => {
+    if (planBlocked()) return;
     if (!canEdit) return;
     const patch = {
       matched_sale_id: null,
@@ -231,6 +237,7 @@ const BankReconciliation = ({ tenantId, currentUserId, selectedDate, daySales = 
   };
 
   const deleteTx = async (txId) => {
+    if (planBlocked()) return;
     if (!canEdit) return;
     if (!confirm('Delete this statement line?')) return;
     const { error } = await supabase.from('bank_transactions').delete().eq('id', txId);

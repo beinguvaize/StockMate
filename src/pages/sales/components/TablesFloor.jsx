@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useDialogClose } from '../../../hooks/useDialogClose';
 import { Plus, Trash2, Users, Receipt, X, ArrowLeftRight, LayoutGrid, Map } from 'lucide-react';
 import FloorPlan from './FloorPlan';
+import { usePlanLock } from '../../../context/planLockState';
 
 // R2 Table POS — restaurant floor. Shows every table with live status
 // (free / occupied + running tab total). Tap a table to open or resume its
@@ -17,7 +18,10 @@ const TablesFloor = ({ tables, openTabs, tabTotal, onOpenTable, addTable, delete
   const freeTables = tables.filter(t => !openTabs[t.id]);
   // Targets to move/merge into = every other table.
   const moveTargets = transferFrom ? tables.filter(t => t.id !== transferFrom.table.id) : [];
+  // Plan ended (20270210): checked again at Save; the form is kept as typed.
+  const { blocked: planBlocked } = usePlanLock();
   const doMove = async (toTable) => {
+    if (planBlocked()) return;
     const targetTab = openTabs[toTable.id];
     if (transferFrom?.tab?.id) {
       if (targetTab) await mergeTabs(transferFrom.tab, targetTab);   // occupied → merge

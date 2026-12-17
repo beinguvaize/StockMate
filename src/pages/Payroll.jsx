@@ -33,6 +33,7 @@ import { MonthStep, ErrorBar, EmptyState, inr } from '../components/payroll/part
 import { NeedsInternetChip, NeedsInternetPage } from '../components/ui/NeedsInternet';
 import { useOnline } from '../hooks/useNeedsInternet';
 import { WORDS, readState, unavailable } from '../lib/needsInternet';
+import { Lockable } from '../components/planlock/LockBadge';
 
 /**
  * Payroll (web redesign, approved mockups payroll-01 … 20).
@@ -209,8 +210,8 @@ export default function Payroll() {
               </select>
             </label>
             <div className="flex-1" />
-            <Button variant="secondary" onClick={() => openRun()} disabled={noStaff}><ReceiptText /> Run payroll</Button>
-            <Button onClick={() => setForm({ employee: null })}><Plus /> Add employee</Button>
+            <Lockable><Button variant="secondary" onClick={() => openRun()} disabled={noStaff}><ReceiptText /> Run payroll</Button></Lockable>
+            <Lockable><Button onClick={() => setForm({ employee: null })}><Plus /> Add employee</Button></Lockable>
           </div>
 
           {figuresFailed && !noStaff && (
@@ -226,7 +227,7 @@ export default function Payroll() {
                 ['2 · Mark attendance', 'Day-rate staff are paid for the days marked.'],
                 ['3 · Run payroll', 'Each payout becomes a salary expense.'],
               ]}>
-              <Button onClick={() => setForm({ employee: null })}><Plus /> Add employee</Button>
+              <Lockable><Button onClick={() => setForm({ employee: null })}><Plus /> Add employee</Button></Lockable>
             </EmptyState>
           ) : (
             <StaffTable rows={shown} totals={totals} loading={loading || monthRun.loading} figuresFailed={figuresFailed}

@@ -9,6 +9,7 @@ import { cn } from '../../lib/utils';
 import { FILTERS, filterCounts, visibleRows, dueBands, shortDay, billPill } from '../../lib/supplierView';
 import { Avatar, BillPill, EmptyCard, money, rupees, num2 } from './parts';
 import './suppliers.css';
+import { Lockable } from '../planlock/LockBadge';
 
 /**
  * The Suppliers list (approved mockups suppliers-01 and 02).
@@ -151,7 +152,7 @@ export default function SupplierWorkspace({
         <span className="whitespace-nowrap rounded-pill bg-tile px-3 py-[7px] font-tight text-[13px] font-semibold text-ink-2" title="The list's fixed order">Most owed first</span>
         <div className="ml-auto flex items-center gap-2">
           <Button variant="secondary" onClick={onBulkImport}><Upload /> Bulk import</Button>
-          <Button onClick={onAdd}><Plus /> Add supplier</Button>
+          <Lockable><Button onClick={onAdd}><Plus /> Add supplier</Button></Lockable>
         </div>
       </div>
 
@@ -218,7 +219,7 @@ export default function SupplierWorkspace({
                             <>
                               {payable && <MenuItem icon={Wallet} hint="P" onClick={() => { close(); onPay?.(r); }}>Record payment</MenuItem>}
                               <MenuItem icon={BookOpen} hint="L" onClick={() => { close(); onLedger?.(r); }}>Open ledger</MenuItem>
-                              <MenuItem icon={FilePlus2} onClick={() => { close(); onNewBill?.(r); }}>New bill</MenuItem>
+                              <Lockable inline><MenuItem icon={FilePlus2} onClick={() => { close(); onNewBill?.(r); }}>New bill</MenuItem></Lockable>
                               {canEdit && <MenuItem icon={Pencil} onClick={() => { close(); onEdit?.(r); }}>Edit details</MenuItem>}
                               {canDelete && (
                                 <>

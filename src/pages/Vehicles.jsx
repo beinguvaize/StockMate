@@ -26,6 +26,7 @@ import StockTab from '../components/vehicles/StockTab';
 import VehiclePanel from '../components/vehicles/VehiclePanel';
 import DispatchScreen from '../components/vehicles/DispatchScreen';
 import { VehicleFormDialog, DeleteVehicleDialog, FailedDeliveryDialog, EndTripDialog } from '../components/vehicles/VehicleDialogs';
+import { usePlanLock } from '../context/planLockState';
 
 const VehicleLiveMap = lazy(() => import('../components/VehicleLiveMap'));
 
@@ -67,6 +68,9 @@ const Vehicles = () => {
   const [failedInv, setFailedInv] = useState(null);
   const [endRoute, setEndRoute] = useState(null);
   const [busyStop, setBusyStop] = useState(null);
+  // Plan ended (20270210): van load/unload, dispatch, a stop's outcome, a
+  // failed delivery and End trip open the poster (vehicles themselves stay open).
+  const { guard: guardPlan, blocked: planBlocked } = usePlanLock();
 
   // ── Derived ────────────────────────────────────────────────────────────────
   const activeRoutes = useMemo(() => activeRoutesOf(routes), [routes]);
@@ -86,6 +90,7 @@ const Vehicles = () => {
   const saveVehicle = (payload, editing) => (editing ? updateVehicle(payload) : addVehicle(payload));
 
   const markStop = async (stop, status) => {
+    if (planBlocked()) return;
     setBusyStop(stop.id);
     let res;
     try { res = await updateStopStatus(stop.id, status); } catch (e) { res = { error: e }; }
@@ -97,6 +102,7 @@ const Vehicles = () => {
 
   // Van sale: same lookup and hand-off as before (VanSalePage records it).
   const openVanSale = async (route) => {
+    if (planBlocked()) return;
     const vehicleId = vehicleIdOf(route);
     let vehicleLoc = inventoryLocations.find((l) => l.reference_id === vehicleId && l.type === 'VEHICLE');
     let balances = vehicleLoc ? inventoryBalances.filter((b) => b.location_id === vehicleLoc.id && b.quantity > 0) : [];
@@ -172,8 +178,8 @@ const Vehicles = () => {
     );
   }
 
-  const openLoad = (v) => { setPanelId(null); setScreen({ kind: 'load', vehicle: v }); };
-  const openUnload = (v) => { setPanelId(null); setScreen({ kind: 'unload', vehicle: v }); };
+  const openLoad = guardPlan((v) => { setPanelId(null); setScreen({ kind: 'load', vehicle: v }); });
+  const openUnload = guardPlan((v) => { setPanelId(null); setScreen({ kind: 'unload', vehicle: v }); });
   const canManageFleet = hasPermission('MANAGE_FLEET');
 
   const svcBanner = banner && (
@@ -213,8 +219,8 @@ const Vehicles = () => {
             locations={inventoryLocations} balances={inventoryBalances} sym={sym}
             canFail={hasPermission('OWNER')} canManageFleet={canManageFleet}
             canVanSale={hasRole('DRIVER') || hasRole('OWNER') || hasRole('GLOBAL_ADMIN')} busyStop={busyStop}
-            onFail={setFailedInv} onDispatch={() => setScreen({ kind: 'dispatch' })} onAddVehicle={() => setForm({ vehicle: null })}
-            onVanSale={openVanSale} onEndTrip={setEndRoute} onMarkStop={markStop} />
+            onFail={guardPlan(setFailedInv)} onDispatch={guardPlan(() => setScreen({ kind: 'dispatch' }))} onAddVehicle={() => setForm({ vehicle: null })}
+            onVanSale={openVanSale} onEndTrip={guardPlan(setEndRoute)} onMarkStop={markStop} />
         </>
       )}
 

@@ -13,6 +13,7 @@ import {
 import { Field, inputCls, Note, Sec } from './parts';
 import { cn } from '../../lib/utils';
 import { nameBlur } from '../../lib/shopTextStyle';
+import { usePlanLock } from '../../context/planLockState';
 
 const Head = ({ tone, icon, title, sub }) => (
   <div className="flex items-center gap-3">
@@ -25,10 +26,15 @@ const Head = ({ tone, icon, title, sub }) => (
 );
 
 /** Run a write; keep the dialog open with the real reason when it fails. */
-const useWrite = (noun) => {
+const useWrite = (noun, { plan = false } = {}) => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  // Plan ended (20270210): a route write (end trip, a stop's outcome) is
+  // checked again at Save; the dialog is kept as it is. Vehicles themselves
+  // are not plan-locked on the server, so their dialogs pass plan: false.
+  const { blocked: planBlocked } = usePlanLock();
   const run = async (fn, onDone) => {
+    if (plan && planBlocked()) return;
     setBusy(true); setError(null);
     let res;
     try { res = await fn(); } catch (e) { res = { success: false, error: e }; }
@@ -116,7 +122,7 @@ export function DeleteVehicleDialog({ vehicle, units, blocked, onDelete, onClose
 export function FailedDeliveryDialog({ invoice, sym, onConfirm, onClose, onReread }) {
   const [choice, setChoice] = useState('');
   const [other, setOther] = useState('');
-  const { busy, error, run } = useWrite('re-queue');
+  const { busy, error, run } = useWrite('re-queue', { plan: true });
   if (!invoice) return null;
   const reason = choice === 'Other' ? other.trim() : choice;
   return (
@@ -155,7 +161,7 @@ export function EndTripDialog({ route, vehicle, driver, stops, products, vanNow,
   const loaded = loadedOf(route);
   const [returned, setReturned] = useState(() => Object.fromEntries(loaded.map((i) => [i.productId, 0])));
   const [cash, setCash] = useState('');
-  const { busy, error, run } = useWrite('end trip');
+  const { busy, error, run } = useWrite('end trip', { plan: true });
   const c = tripCounts(stops);
   const submit = (e) => {
     e.preventDefault();

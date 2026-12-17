@@ -7,6 +7,7 @@ import WriteFailure from '../invoices/WriteFailure';
 import { describeRecurring, paymentLabel } from '../../lib/recurring';
 import { cn, getAppTimezone } from '../../lib/utils';
 import { Pill, rupees } from './parts';
+import { usePlanLock } from '../../context/planLockState';
 
 /**
  * Repeating expenses (expenses-06, 07): the templates the nightly job logs
@@ -108,7 +109,10 @@ function RemoveDialog({ template, sym, onClose, onRemove, onReread }) {
   const [error, setError] = useState(null);
   const t = template;
   const close = () => { if (!busy) { setError(null); onClose(); } };
+  // Plan ended (20270210): checked again at Save; the form is kept as typed.
+  const { blocked: planBlocked } = usePlanLock();
   const go = async () => {
+    if (planBlocked()) return;
     setBusy(true); setError(null);
     let res;
     try { res = await onRemove(t); } catch (e) { res = { error: e }; }

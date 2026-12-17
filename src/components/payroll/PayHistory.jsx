@@ -10,6 +10,7 @@ import {
 } from '../../lib/payrollView';
 import { parsePeriod } from '../../lib/payrollPeriods';
 import { inr, Pill, Eyebrow, EmptyState } from './parts';
+import { Lockable } from '../planlock/LockBadge';
 
 /**
  * Pay history (approved mockups 13, 14, 15, 18). Every run, newest first. A
@@ -39,7 +40,7 @@ export default function PayHistory({ records = [], methods = {}, accountFor, acc
       <>
         <Tools onAddEmployee={onAddEmployee} onRunPayroll={onRunPayroll} />
         <EmptyState icon={Receipt} title="No pay history" text="Process a payroll run to see records here.">
-          <Button onClick={onRunPayroll}><Plus /> Run payroll</Button>
+          <Lockable><Button onClick={onRunPayroll}><Plus /> Run payroll</Button></Lockable>
         </EmptyState>
       </>
     );
@@ -193,7 +194,7 @@ const Tools = ({ onAddEmployee, onRunPayroll, hint }) => (
   <div className="mb-3 flex flex-wrap items-center gap-2.5">
     {hint && <span className="text-[13px] text-mute">Every pay run, newest first. A run is never edited: Re-run reverses it and enters it again.</span>}
     <div className="flex-1" />
-    <Button variant="secondary" onClick={onAddEmployee}><UserPlus /> Add employee</Button>
-    {hint && <Button onClick={onRunPayroll}><Plus /> Run payroll</Button>}
+    <Lockable><Button variant="secondary" onClick={onAddEmployee}><UserPlus /> Add employee</Button></Lockable>
+    {hint && <Lockable><Button onClick={onRunPayroll}><Plus /> Run payroll</Button></Lockable>}
   </div>
 );

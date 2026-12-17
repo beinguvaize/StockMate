@@ -7,6 +7,7 @@ import { Seg } from '../documents/DocParts';
 import WriteFailure from '../invoices/WriteFailure';
 import { PT_STATES } from '../../lib/statutory';
 import { cn } from '../../lib/utils';
+import { usePlanLock } from '../../context/planLockState';
 
 /**
  * Add / edit employee (approved mockups 04, 05).
@@ -85,7 +86,10 @@ export default function EmployeeForm({ open, employee, users = [], onClose, addE
   const set = (k) => (e) => setF((p) => ({ ...p, [k]: e?.target ? e.target.value : e }));
   const salaried = f.payType === 'MONTHLY' || f.payType === 'WEEKLY';
 
+  // Plan ended (20270210): checked again at Save; the form is kept as typed.
+  const { blocked: planBlocked } = usePlanLock();
   const submit = async (e) => {
+    if (planBlocked()) { e?.preventDefault?.(); return; }
     e?.preventDefault();
     if (saving) return;
     if (!String(f.name).trim()) { setProblem('Enter the employee’s full name.'); return; }

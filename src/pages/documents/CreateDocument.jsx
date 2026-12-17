@@ -28,6 +28,7 @@ import { documentGst, documentFinalTotal, documentPaidNow, estimateGrandTotal, b
 import { tierPrice } from '../../lib/priceResolver';
 import { collectionGoesToClientSettlement, clientSettlementBlocker, creditInvoiceTakesMoney, CREDIT_INVOICE_PAID_MSG } from '../../lib/documentLedger';
 import { PartyPicker, DocItemGrid, TotalsPanel, Field, SaveToast, inr } from '../../components/documents/DocParts';
+import { usePlanLock } from '../../context/planLockState';
 
 // Was `${p}-${time}` with no random part: two documents in one millisecond
 // shared an id. generateRef keeps the prefix and is collision-proof.
@@ -75,6 +76,8 @@ const totalsNote = (docType, party) => {
 const todayISO = () => todayISOInAppTZ();
 
 const CreateDocument = () => {
+  // Plan ended: Save opens the renew poster; nothing is written.
+  const { locked: planLocked, openPoster: openPlanPoster } = usePlanLock();
   const navigate = useNavigate();
   const location = useLocation();
   const [params] = useSearchParams();
@@ -183,6 +186,7 @@ const CreateDocument = () => {
   );
 
   const handleSave = async () => {
+    if (planLocked) { openPlanPoster(); return; }
     if (!canSave) { setTried(true); return; }
     if (inFlight.current) return;
     inFlight.current = true;

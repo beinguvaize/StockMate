@@ -9,6 +9,7 @@ import { money, ageWords, daysSince, isOverdue, limitUse, creditWords, accountWo
 import { METHOD_LABEL } from '../../lib/clientStatement';
 import { Pill, Eyebrow } from '../payroll/parts';
 import { SummaryStrip } from './parts';
+import { Lockable } from '../planlock/LockBadge';
 
 /**
  * The client panel (approved mockups clients-05, 06, 07, 17): who they are,
@@ -140,7 +141,7 @@ export default function ClientPanel({
             ]} />
             {(can.edit || can.delete) && (
               <div className="mt-4 flex gap-2">
-                {can.edit && <Button variant="secondary" size="sm" onClick={() => onEdit(c)}><Pencil /> Edit</Button>}
+                {can.edit && <Lockable><Button variant="secondary" size="sm" onClick={() => onEdit(c)}><Pencil /> Edit</Button></Lockable>}
                 {can.delete && Math.abs(Number(c._out) || 0) >= 0.01 && (
                   <Button variant="secondary" size="sm" disabled data-testid="delete-client-held"
                     title="A client with money owed either way stays on your list so the amount is not lost.">

@@ -25,6 +25,7 @@ import WriteFailure from './invoices/WriteFailure';
 import { Button } from './ui/button';
 import { PAY_LABEL, plural } from '../lib/vehiclesView';
 import { BackLink, VehicleIcon, Initials, Stepper, IconBtn, Eyebrow } from './vehicles/parts';
+import { Lockable } from './planlock/LockBadge';
 
 const VanSaleBuilder = ({
   vanItems = [],
@@ -226,7 +227,7 @@ const VanSaleBuilder = ({
           </div>
           <div className="flex gap-2 px-5 pb-5 [&>*]:flex-1">
             <Button variant="secondary" onClick={onClose}>Done</Button>
-            <Button onClick={() => { setReceipt(null); }}>New sale</Button>
+            <Lockable><Button onClick={() => { setReceipt(null); }}>New sale</Button></Lockable>
           </div>
         </div>
       </div>

@@ -10,6 +10,7 @@ import { useNotifications } from '../../../../context/NotificationContext';
 import Kbd from './Kbd';
 import DuplicateClientDialog from '../../../../components/clients/DuplicateClientDialog';
 import { safeFindDuplicateClients } from '../../../../lib/duplicateClient';
+import { usePlanLock } from '../../../../context/planLockState';
 
 const initialsOf = (name) => String(name || '?').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase() || '?';
 
@@ -88,7 +89,10 @@ export default function ClientPicker({
     pick(c.id);
   };
 
+  // Plan ended (20270210): checked again at Save; the form is kept as typed.
+  const { blocked: planBlocked } = usePlanLock();
   const insert = async (name, phone) => {
+    if (planBlocked()) return;
     setSaving(true);
     const id = generateRef('CLI');
     const row = {

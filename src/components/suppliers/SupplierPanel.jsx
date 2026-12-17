@@ -6,6 +6,7 @@ import { Tabs } from '../ui/Tabs';
 import { fmtDate } from '../../pages/purchases/lib/register';
 import { billPill } from '../../lib/supplierView';
 import { BillPill, Pill, Eyebrow, money, rupees } from './parts';
+import { Lockable } from '../planlock/LockBadge';
 
 /**
  * The supplier panel (mockups 03 and 04): slides in from the right when a row
@@ -53,7 +54,7 @@ export default function SupplierPanel({
           ) : (
             <Button className="flex-1" onClick={onLedger}>Open ledger</Button>
           )}
-          <Button variant="secondary" className="shrink-0 px-[18px]" onClick={onNewBill}>New bill</Button>
+          <Lockable><Button variant="secondary" className="shrink-0 px-[18px]" onClick={onNewBill}>New bill</Button></Lockable>
         </div>
       )}>
       <div className="mb-3.5 rounded-[14px] bg-tile px-4 py-3.5">

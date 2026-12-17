@@ -7,6 +7,7 @@ import { Button } from '../components/ui/button';
 import { Badge } from '../components/ui/badge';
 import { failWords } from '../components/estimates/parts';
 import { getAppTimezone } from '../lib/utils';
+import { usePlanLock } from '../context/planLockState';
 import {
   COLUMNS, LATE_MIN, POLL_SECONDS, ticketStatus, ageMinutes, isLate, ticketNo, tableLine, stationGroups,
   foodMark, statusCounts, byColumn, liveLine, activeLine, servedTitle, wallClock,
@@ -105,7 +106,10 @@ const KDS = () => {
   const failing = !!error;
   const counts = statusCounts(tickets);
 
+  // Plan ended (20270210): checked again at Save; the form is kept as typed.
+  const { blocked: planBlocked } = usePlanLock();
   const bump = async (tk) => {
+    if (planBlocked()) return;
     const s = ticketStatus(tk);
     const res = await updateStatus(tk.id, s.next);
     if (res?.error) { addNotification(failWords(res.error, 'ticket change'), 'error', 9000); return; }
@@ -120,6 +124,7 @@ const KDS = () => {
   const undo = async () => {
     const u = served;
     if (!u) return;
+    if (planBlocked()) return;
     clearTimeout(servedTimer.current);
     setServed(null);
     const res = await updateStatus(u.tk.id, u.prev);
