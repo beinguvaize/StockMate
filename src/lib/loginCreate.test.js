@@ -4,7 +4,7 @@ import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import {
   needsSeatCheck, profileErrorKind, afterProfileError,
-  unfinishedLoginAction, isAlreadyRegistered, ALREADY_REGISTERED_TEXT,
+  unfinishedLoginAction, isAlreadyRegistered, ALREADY_REGISTERED_TEXT, LOGIN_IN_PROGRESS_TEXT, UNFINISHED_MIN_AGE_SECONDS,
 } from '../../supabase/functions/_shared/loginCreate.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -59,7 +59,9 @@ describe('dynamic-service: after the profile write failed', () => {
     const parts = src.split('auth.admin.deleteUser');
     expect(parts.length - 1).toBe(2);
     // 1st: the recovery, after unfinishedLoginAction said "recreate"
-    expect(parts[0].slice(parts[0].lastIndexOf('unfinishedLoginAction('))).toMatch(/!== "recreate"/);
+    const rec = parts[0].slice(parts[0].lastIndexOf('unfinishedLoginAction('));
+    expect(rec).toMatch(/action === "wait"/);
+    expect(rec).toMatch(/action !== "recreate"/);
     // 2nd: after a proven profile refusal
     const before = parts.slice(0, 2).join('auth.admin.deleteUser');
     expect(before.slice(before.lastIndexOf('if ('))).toMatch(/next === "delete_auth"/);
@@ -68,7 +70,7 @@ describe('dynamic-service: after the profile write failed', () => {
 
 describe('dynamic-service: retry after a login left unfinished', () => {
   const T = 'tenant-a';
-  const ours = { id: 'u1', pending_login_tenant: T, last_sign_in_at: null, has_profile: false };
+  const ours = { id: 'u1', pending_login_tenant: T, last_sign_in_at: null, has_profile: false, age_seconds: 600 };
   it('knows the auth API "already registered" answers', () => {
     expect(isAlreadyRegistered('A user with this email address has already been registered')).toBe(true);
     expect(isAlreadyRegistered('User already registered')).toBe(true);
@@ -94,6 +96,25 @@ describe('dynamic-service: retry after a login left unfinished', () => {
     expect(unfinishedLoginAction(ours, null)).toBe('refuse');
     expect(unfinishedLoginAction(null, T)).toBe('refuse');
     expect(unfinishedLoginAction({ ...ours, id: null }, T)).toBe('refuse');
+  });
+  it('N1: a login younger than 2 minutes may be another call in flight: wait, never delete', () => {
+    expect(UNFINISHED_MIN_AGE_SECONDS).toBe(120);
+    expect(unfinishedLoginAction({ ...ours, age_seconds: 0 }, T)).toBe('wait');
+    expect(unfinishedLoginAction({ ...ours, age_seconds: 119 }, T)).toBe('wait');
+    expect(unfinishedLoginAction({ ...ours, age_seconds: 120 }, T)).toBe('recreate');
+    // Unknown age (older server function, bad value) is never a reason to delete.
+    expect(unfinishedLoginAction({ ...ours, age_seconds: undefined }, T)).toBe('wait');
+    expect(unfinishedLoginAction({ ...ours, age_seconds: 'x' }, T)).toBe('wait');
+    // A stranger's young account is still refused outright (not "wait").
+    expect(unfinishedLoginAction({ ...ours, pending_login_tenant: null, age_seconds: 1 }, T)).toBe('refuse');
+    expect(LOGIN_IN_PROGRESS_TEXT).toMatch(/try again in a moment/);
+  });
+  it('N1: the function answers 409 with the try-again sentence on "wait", before any delete', () => {
+    const src = readFileSync(join(here, '../../supabase/functions/dynamic-service/index.ts'), 'utf8');
+    const i = src.indexOf('action === "wait"');
+    expect(i).toBeGreaterThan(0);
+    expect(i).toBeLessThan(src.indexOf('deleteUser(found.id)'));
+    expect(src.slice(i, i + 250)).toMatch(/LOGIN_IN_PROGRESS_TEXT[\s\S]*status: 409/);
   });
   it('the function: APP marker on create, delete-and-make-again (no password update), clear sentence otherwise, marker cleared', () => {
     const src = readFileSync(join(here, '../../supabase/functions/dynamic-service/index.ts'), 'utf8');
