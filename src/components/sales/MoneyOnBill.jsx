@@ -3,7 +3,7 @@ import { ArrowDown, Undo2 } from 'lucide-react';
 import { RowMenu, MenuItem } from '../ui/RowMenu';
 import { supabase } from '../../lib/supabase';
 import { dayMonth } from '../../lib/clientView';
-import { billMoney, rupees, methodWords } from '../../lib/reverseCollection';
+import { billMoney, rupees, methodWords, readBillReceipts } from '../../lib/reverseCollection';
 import { useReverseCollection } from './reverseCollectionContext';
 
 /**
@@ -110,8 +110,7 @@ export default function MoneyOnBill({ sale, tenantId, live = true }) {
         setRows(data || []);
       });
     // Client receipts that put money on this bill. A failed read only drops those lines (logged).
-    supabase.from('client_payments').select('id, date, amount, payment_method, allocated_to')
-      .eq('tenant_id', tenantId).is('deleted_at', null).contains('allocated_to', [{ sale_id: saleId }])
+    readBillReceipts(supabase, tenantId, saleId)
       .then(({ data, error }) => {
         if (!alive) return;
         if (error) { console.error('[bill money] receipts read failed:', error); setReceipts([]); return; }

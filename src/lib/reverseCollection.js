@@ -130,6 +130,22 @@ export async function reverseSaleCollection({ saleId, collectionId, amount, reas
 /** The missing-function probe runs only for a login that may reverse (a cashier makes no call). */
 export const shouldProbe = (canRefund) => canRefund === true;
 
+/**
+ * Client receipts that put money on a bill, read from client_payments. The
+ * jsonb "contains" test is sent as an explicit `cs` filter with a JSON
+ * literal; supabase-js's .contains() would send a Postgres array literal,
+ * which a jsonb column refuses (22P02).
+ */
+export const receiptContainsFilter = (saleId) => ['allocated_to', 'cs', JSON.stringify([{ sale_id: saleId }])];
+export function readBillReceipts(client, tenantId, saleId) {
+  return client.from('client_payments').select('id, date, amount, payment_method, allocated_to')
+    .eq('tenant_id', tenantId).is('deleted_at', null)
+    .filter(...receiptContainsFilter(saleId));
+}
+
+/** Sending the same reversal again is offered only after a dropped connection, never after the server's own answer. */
+export const canSendAgain = (kind) => kind === 'unconfirmed';
+
 let probed = null;
 /**
  * Is the server function there? One call, once, with no sale id: the function

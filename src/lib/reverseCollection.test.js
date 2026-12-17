@@ -145,3 +145,23 @@ describe('round 2 fixes', () => {
     expect(shouldProbe(null)).toBe(false);
   });
 });
+
+describe('receipt read: the request actually sent', () => {
+  it('uses an explicit cs filter with a valid JSON literal, never .contains()', async () => {
+    const { readBillReceipts, receiptContainsFilter, canSendAgain } = await import('./reverseCollection');
+    const calls = [];
+    const builder = new Proxy({}, { get: (_, name) => (...args) => { calls.push([name, ...args]); return builder; } });
+    const client = { from: (t) => { calls.push(['from', t]); return builder; } };
+    readBillReceipts(client, 'T1', 'S1');
+    expect(calls.map((c) => c[0])).not.toContain('contains');
+    const f = calls.find((c) => c[0] === 'filter');
+    expect(f.slice(1, 3)).toEqual(['allocated_to', 'cs']);
+    expect(JSON.parse(f[3])).toEqual([{ sale_id: 'S1' }]);       // valid json, not {"..."} array-literal syntax
+    expect(f[3]).toBe('[{"sale_id":"S1"}]');
+    expect(calls).toContainEqual(['eq', 'tenant_id', 'T1']);
+    expect(receiptContainsFilter('a"b')[2]).toBe('[{"sale_id":"a\\"b"}]');   // quoting is escaped
+    expect(canSendAgain('unconfirmed')).toBe(true);
+    expect(canSendAgain('refused')).toBe(false);
+    expect(canSendAgain('missing')).toBe(false);
+  });
+});

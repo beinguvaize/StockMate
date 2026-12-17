@@ -7,7 +7,7 @@ import { supabase } from '../../lib/supabase';
 import { dayMonth } from '../../lib/clientView';
 import { useAccounts } from '../../hooks/useAccounts';
 import { mergedBalance } from '../../lib/accountsView';
-import { billMoney, afterReversal, rupees, methodWords, collectionWhen } from '../../lib/reverseCollection';
+import { billMoney, afterReversal, rupees, methodWords, collectionWhen, canSendAgain } from '../../lib/reverseCollection';
 import { newReverseSession, amountProblem, canReview, sendReversal, defaultReverseAmount, confirmWords } from '../../lib/reverseFlow';
 
 /**
@@ -172,7 +172,7 @@ export function ReverseCollectionView({
   } else if (step === 'confirm') {
     footer = (
       <div className="!flex-none flex w-full items-center gap-2">
-        <button type="button" onClick={onBack} disabled={sending || backDisabled} className="mr-auto text-[12.5px] text-body hover:text-ink">← Back to edit</button>
+        <button type="button" onClick={onBack} disabled={sending || backDisabled} className="mr-auto text-[12.5px] text-body hover:text-ink disabled:cursor-default disabled:opacity-40 disabled:hover:text-body">← Back to edit</button>
         <Button variant="secondary" onClick={onCancel} data-autofocus>Cancel</Button>
         {/* Enter never fires this: it takes a click (or Space). Hidden while the last send is unconfirmed, until Re-read is pressed. */}
         {!confirmHidden && (
@@ -236,6 +236,7 @@ export default function ReverseCollectionDialog({
   const [sending, setSending] = useState(false);
   const [frozen, setFrozen] = useState(null);         // what was sent, while the answer is unconfirmed
   const [rereadPressed, setRereadPressed] = useState(false);
+  const [resendDead, setResendDead] = useState(false);   // the server answered no: nothing left to send again
   const inFlight = useRef(false);
 
   const load = useCallback(async () => {
@@ -305,6 +306,7 @@ export default function ReverseCollectionDialog({
     if (out.kind === 'unconfirmed') { setFrozen(sent); setRereadPressed(false); setFailure({ kind: 'unconfirmed', error: out.error }); return; }
     // A refusal is the server's answer: what is on screen may be stale, so re-read it too.
     setFailure({ kind: 'refused', text: out.text });
+    if (frozen && !canSendAgain(out.kind)) setResendDead(true);
     // After an unconfirmed send this opening stays locked on that amount: no way back to the form.
     if (!frozen && ['REVERSE_MORE_THAN_LEFT', 'NOTHING_TO_REVERSE', 'NOT_A_COLLECTION', 'BILL_NOT_LIVE'].includes(out.hint)) { setStepSel('form'); load(); reread?.(); }
   };
@@ -328,7 +330,7 @@ export default function ReverseCollectionDialog({
       after={after} confirmSentence={shown.confirmSentence} clientLine={shown.clientLine}
       warning={step === 'confirm' && chosen ? <LowBalanceWarning tenantId={tenantId} row={chosen.row} amount={amt} cur={cur} /> : null}
       failure={failure} rereadNote={rereadNote} sending={sending}
-      confirmHidden={pending} backDisabled={!!frozen} resend={!!frozen}
+      confirmHidden={pending || resendDead} backDisabled={!!frozen} resend={!!frozen}
       onReview={() => { setFailure(null); setRereadNote(''); setFrozen(null); setStepSel('confirm'); }}
       onBack={() => { setFailure(null); setFrozen(null); setStepSel('form'); }}
       onCancel={onClose} onConfirm={confirm} onReread={reRead} />
