@@ -1,0 +1,76 @@
+<!-- download: buttons are resolved from GitHub releases by the script at the end -->
+<header class="dl-hero"><div class="wrap">
+  <p class="sub">Download</p>
+  <h1>Put bookledger on every counter.</h1>
+  <p class="lede">The phone and desktop apps keep selling with no internet and catch up when the line is back. The Android app is free on every plan. One account works on all of them.</p>
+</div></header>
+
+<section style="padding:0 0 40px"><div class="wrap">
+  <div class="dl-grid">
+    <div class="dl-card main">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="6" y="2.5" width="12" height="19" rx="2.5"></rect><path d="M10.5 18.5h3"></path></svg>
+      <h2>Android</h2>
+      <p class="what">Billing, the counter, van sales and stock on your phone. Free on every plan.</p>
+      <dl><dt>Latest</dt><dd id="ver-android">see releases</dd><dt>File</dt><dd>APK</dd><dt>Updates</dt><dd>Inside the app</dd></dl>
+      <a class="btn btn-amber" id="dl-android" href="https://github.com/beinguvaize/StockMate/releases">Download APK</a>
+      <p class="note"><b>Installing:</b> when Android asks, allow “Install unknown apps” for your browser.</p>
+    </div>
+    <div class="dl-card">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="2.5" y="4" width="19" height="13" rx="2"></rect><path d="M8 21h8M12 17v4"></path></svg>
+      <h2>Windows</h2>
+      <p class="what">The desktop app for the shop counter. Keeps billing when the internet drops.</p>
+      <dl><dt>Latest</dt><dd id="ver-win">see releases</dd><dt>Needs</dt><dd>Windows 10 or 11, 64-bit</dd><dt>Updates</dt><dd>Automatic after install</dd></dl>
+      <a class="btn btn-ghost" id="dl-win" href="https://github.com/beinguvaize/StockMate/releases/latest">Download for Windows</a>
+      <p class="note"><b>If SmartScreen appears:</b> click More info, then Run anyway.</p>
+    </div>
+    <div class="dl-card">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="4" y="5" width="16" height="11" rx="1.5"></rect><path d="M2 19h20"></path></svg>
+      <h2>macOS</h2>
+      <p class="what">The same desktop app for a Mac. Keeps billing when the internet drops.</p>
+      <dl><dt>Latest</dt><dd id="ver-mac">see releases</dd><dt>File</dt><dd>DMG</dd><dt>Updates</dt><dd>Automatic after install</dd></dl>
+      <a class="btn btn-ghost" id="dl-mac" href="https://github.com/beinguvaize/StockMate/releases/latest">Download for Mac</a>
+      <p class="note"><b>First time you open it:</b> right-click the app and choose Open (the build is not signed by Apple).</p>
+    </div>
+  </div>
+
+  <div class="dl-web">
+    <div><h3>Rather not install anything?</h3><p>The web app runs in any browser and uses the same account, so a bill made on the phone shows up there too.</p></div>
+    <a class="btn btn-ghost" href="https://app.bookledger.in">Open the web app</a>
+  </div>
+
+  <div class="dl-sync">
+    <div><b>One account everywhere</b><p>Sign in with the same email on the phone, the counter PC and the browser.</p></div>
+    <div><b>Offline on phone and desktop</b><p>Bills wait on the device and send themselves when you reconnect. The web app needs a connection.</p></div>
+    <div><b>Need help installing?</b><p><a href="https://wa.me/919495770736">WhatsApp +91 94957 70736</a>, Mon–Sat, 9am–7pm IST.</p></div>
+  </div>
+</div></section>
+<!-- page-script -->
+<script>
+/* Point each button at the newest file on GitHub Releases. Phone builds are
+   tagged mobile-vX.Y.Z; desktop builds are tagged vX.Y.Z (the old page looked
+   for desktop-v* and so never found them). Drafts are not returned to
+   visitors. If GitHub cannot be reached the buttons keep their releases links. */
+(function () {
+  var mb = function (n) { return Math.round(n / 1048576) + ' MB'; };
+  fetch('https://api.github.com/repos/beinguvaize/StockMate/releases?per_page=30')
+    .then(function (r) { return r.ok ? r.json() : []; })
+    .then(function (list) {
+      if (!Array.isArray(list)) return;
+      var live = list.filter(function (r) { return !r.draft; });
+      var asset = function (rel, test) { return (rel.assets || []).filter(function (a) { return test(a.name); })[0]; };
+      var set = function (id, a, v) {
+        if (!a) return;
+        document.getElementById('dl-' + id).href = a.browser_download_url;
+        document.getElementById('ver-' + id).textContent = v + ' · ' + mb(a.size);
+      };
+      var phone = live.filter(function (r) { return /^mobile-v\d/.test(r.tag_name); })[0];
+      if (phone) set('android', asset(phone, function (n) { return /\.apk$/i.test(n); }), phone.tag_name.replace('mobile-', ''));
+      var desk = live.filter(function (r) { return /^v\d/.test(r.tag_name) && !r.prerelease; })[0];
+      if (desk) {
+        set('win', asset(desk, function (n) { return /\.exe$/i.test(n); }), desk.tag_name);
+        set('mac', asset(desk, function (n) { return /arm64\.dmg$/i.test(n); }) || asset(desk, function (n) { return /\.dmg$/i.test(n); }), desk.tag_name);
+      }
+    })
+    .catch(function () {});
+})();
+</script>

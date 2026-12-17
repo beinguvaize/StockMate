@@ -1,0 +1,113 @@
+<!-- article (wording as on the live site) -->
+<article class="art-wrap"><div class="art"><a href="/blog" class="cat">← All guides</a>
+
+    <span class="kicker">Compliance</span>
+    <h1>Why your input tax credit was rejected, and what actually fixes it</h1>
+
+    <p class="meta">
+      By the bookledger team<span>·</span>
+      <time datetime="2026-09-27">27 September 2026</time><span>·</span>6 min read
+    </p>
+
+    <p class="intro">You paid the supplier. You have
+    the tax invoice. The credit was still disallowed. That is not a mistake — it is how the rule
+    works now, and the invoice in your drawer stopped being the thing that decides.</p>
+
+    <h2>What changed: the invoice is no longer enough</h2>
+    <p>Section 16(2) has always listed conditions for claiming input tax credit — a valid
+    invoice, receipt of the goods or services, tax actually paid to the government, and your own
+    return filed. Clause <strong>(aa)</strong> added the one that
+    catches people: the credit must also <em>appear in your GSTR-2B</em>.</p>
+    <p>GSTR-2B is built from what your <strong>suppliers</strong>
+    filed. So a condition for your credit is now someone else's compliance. If they have not reported
+    the invoice, the credit is not yours to take yet — however complete your own paperwork is.</p>
+
+    <h2>2A and 2B are not the same statement</h2>
+    <div class="tbl">
+      <table>
+        <thead><tr><th></th><th>GSTR-2A</th><th>GSTR-2B</th></tr></thead>
+        <tbody>
+          <tr><td>Changes over time</td><td>Yes — updates whenever a supplier files</td><td>No — static once generated</td></tr>
+          <tr><td>Decides your eligible credit</td><td>No</td><td><strong>Yes</strong></td></tr>
+          <tr><td>Use it for</td><td>Watching a supplier catch up</td><td>The figure you actually claim</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Reconciling against 2A feels productive and proves nothing. The number that has to match
+    your GSTR-3B is the one in 2B.</p>
+
+    <h2>The deadline most people get wrong</h2>
+    <p>Under Section 16(4), credit for an invoice must be claimed by the <strong>earlier</strong> of:</p>
+    <ul>
+      <li><span>—</span><span><strong>30 November</strong> of the year following the invoice's financial year, or</span></li>
+      <li><span>—</span><span>the date you file the annual return for that year.</span></li>
+    </ul>
+    <p>Whichever comes first. File your annual return in September and the November date is gone —
+    it was never a second chance, and a supplier who files late in December has cost you the credit
+    permanently.</p>
+
+    <h2>Where mismatches actually come from</h2>
+    <p>Almost all of them are one of five things, and only the first is your fault:</p>
+    <ol class="steps">
+      <li><span><strong>Wrong GSTIN on your side.</strong> Your supplier filed it against a different number, so it lands in nobody's 2B.</span></li>
+      <li><span><strong>Supplier filed late.</strong> The credit shows up in a later month's 2B than your books expect.</span></li>
+      <li><span><strong>Supplier did not file at all.</strong> Nothing arrives, and no amount of reconciliation on your side creates it.</span></li>
+      <li><span><strong>Credit notes.</strong> They reduce your credit and are easy to book as a discount instead, which leaves your figure higher than 2B's.</span></li>
+      <li><span><strong>Reverse charge and imports.</strong> These follow their own path and are frequently double-counted.</span></li>
+    </ol>
+
+    <h2>A routine that keeps you out of it</h2>
+    <p>Monthly, before you file GSTR-3B:</p>
+    <ol class="steps">
+      <li><span>Download GSTR-2B for the period. Not 2A.</span></li>
+      <li><span>Match it against your purchase register, invoice by invoice, on GSTIN and invoice number.</span></li>
+      <li><span>Claim only what appears in 2B. Park the rest — do not claim and hope.</span></li>
+      <li><span>Chase the parked ones now, while the supplier still remembers the sale.</span></li>
+      <li><span>Before 30 November each year, clear anything still parked from the previous financial year. After that date it is gone.</span></li>
+    </ol>
+    <p>Claiming credit that is not in 2B and arguing later is the expensive path. Departments have
+    been issuing notices on exactly this mismatch, and the interest runs from the original period, not
+    from the notice.</p>
+
+    <h2>Where the software helps</h2>
+    <p>The work is matching two lists and chasing the difference. What makes it painful is a
+    purchase register that cannot be matched: a supplier recorded without a GSTIN, an invoice number
+    typed differently from how the supplier typed it, a credit note booked as a discount.</p>
+    <p><a href="/features">bookledger</a>
+    holds the GSTIN on the supplier record rather than on each bill, keeps credit notes as credit notes,
+    and produces a GSTR-2B reconciliation that shows what is in 2B, what is in your books, and which
+    invoices are only in one of them — which is the list you actually have to act on.</p>
+
+    <div class="art-cta">
+      <a class="btn btn-amber" href="https://app.bookledger.in/register">Try free for 60 days</a>
+      <span>No credit card required.</span>
+    </div>
+
+    <h2>Common questions</h2>
+    <h3>Why was my ITC rejected when I have the invoice?</h3>
+    <p>Because since Section 16(2)(aa) the invoice is not sufficient. The credit also has to appear
+    in your GSTR-2B, which only happens once the supplier reports it.</p>
+    <h3>What is the last date to claim ITC?</h3>
+    <p>The earlier of 30 November of the following financial year, or the date you file that year's
+    annual return.</p>
+    <h3>Should I reconcile against 2A or 2B?</h3>
+    <p>2B. 2A keeps moving; 2B is the statement your eligibility is measured against.</p>
+    <h3>My supplier has not filed. What now?</h3>
+    <p>Do not claim it yet. Chase them, and claim it in the period it appears — provided you are
+    still inside the Section 16(4) deadline.</p>
+
+    <p>
+      Last reviewed 27 September 2026. GST provisions and deadlines change by notification. Check the
+      current position on the GST portal, or with your accountant, before relying on a figure here.
+    </p></div></article>
+<!-- page-script -->
+<script type="application/ld+json">
+{"@context":"https://schema.org","@graph":[
+{"@type":"BlogPosting","@id":"https://bookledger.in/blog/why-your-itc-was-rejected#post","headline":"Why your input tax credit was rejected, and what actually fixes it","description":"GSTR-2B now decides your ITC, not your invoice. What Section 16(2)(aa) changed, the 30 November deadline, and how to reconcile before a notice arrives.","datePublished":"2026-09-27","dateModified":"2026-09-27","inLanguage":"en-IN","mainEntityOfPage":{"@type":"WebPage","@id":"https://bookledger.in/blog/why-your-itc-was-rejected"},"author":{"@type":"Organization","name":"bookledger","url":"https://bookledger.in/"},"publisher":{"@type":"Organization","name":"bookledger","url":"https://bookledger.in/","logo":{"@type":"ImageObject","url":"https://bookledger.in/bookledger-logo.png"}},"image":"https://bookledger.in/og.webp"},
+{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://bookledger.in/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://bookledger.in/blog"},{"@type":"ListItem","position":3,"name":"Why your ITC was rejected","item":"https://bookledger.in/blog/why-your-itc-was-rejected"}]},
+{"@type":"FAQPage","mainEntity":[
+{"@type":"Question","name":"Why was my input tax credit rejected when I have the invoice?","acceptedAnswer":{"@type":"Answer","text":"Since Section 16(2)(aa), an invoice alone is not enough. The credit must also appear in your GSTR-2B, which only happens once your supplier has reported that invoice. If they have not filed, the credit is not available to you yet."}},
+{"@type":"Question","name":"What is the last date to claim ITC for an invoice?","acceptedAnswer":{"@type":"Answer","text":"The earlier of 30 November of the year following the invoice's financial year, or the date you file the annual return for that year."}},
+{"@type":"Question","name":"What is the difference between GSTR-2A and GSTR-2B?","acceptedAnswer":{"@type":"Answer","text":"GSTR-2A keeps changing as suppliers file. GSTR-2B is a static statement generated once for a period, and it is the one that decides your eligible credit."}},
+{"@type":"Question","name":"What should I do when a supplier has not filed?","acceptedAnswer":{"@type":"Answer","text":"Do not claim the credit in that period. Chase the supplier, and claim it in the period where it appears in GSTR-2B, as long as you are still inside the Section 16(4) deadline."}}]}]}
+</script>
