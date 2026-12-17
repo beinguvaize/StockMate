@@ -178,6 +178,46 @@ function coveredForWindow({ from, to, employeeId, records = [] } = {}) {
   for (const k of Object.keys(out.statutory)) out.statutory[k] = Math.round(out.statutory[k]);
   return out;
 }
+function statutoryMonths({ from, to, employeeId, records = [], run = {} } = {}) {
+  if (!from || !to || !employeeId) return [];
+  const f = parseISO(from), t = parseISO(to);
+  if (Number.isNaN(f.getTime()) || Number.isNaN(t.getTime()) || from > to) return [];
+  const dayCount = (a, b) => Math.round((parseISO(b) - parseISO(a)) / 864e5) + 1;
+  const iso2 = (d) => d.toISOString().slice(0, 10);
+  const out = [];
+  let y = Number(from.slice(0, 4)), m = Number(from.slice(5, 7)) - 1;
+  for (; ; ) {
+    const mStart = iso2(new Date(Date.UTC(y, m, 1)));
+    if (mStart > to) break;
+    const mEnd = iso2(new Date(Date.UTC(y, m + 1, 0)));
+    const lo = from > mStart ? from : mStart;
+    const hi = to < mEnd ? to : mEnd;
+    if (lo > hi) {
+      m += 1;
+      if (m > 11) {
+        m = 0;
+        y += 1;
+      }
+      continue;
+    }
+    const thisBase = (Number(run.basePay) || 0) * shareOfDays(run, from, to, lo, hi, dayCount);
+    const inMonth = coveredForWindow({ from: mStart, to: mEnd, employeeId, records });
+    const overlap = coveredForWindow({ from: lo, to: hi, employeeId, records }).base;
+    out.push({
+      month: mStart.slice(0, 7),
+      from: lo,
+      to: hi,
+      wage: Math.max(0, Math.round(inMonth.base + thisBase - overlap)),
+      already: inMonth.statutory
+    });
+    m += 1;
+    if (m > 11) {
+      m = 0;
+      y += 1;
+    }
+  }
+  return out;
+}
 
 // src/lib/statutory.js
 var num2 = (v) => {
@@ -420,6 +460,16 @@ function netStatutory(lines = [], already = {}) {
   }
   return out.filter((l) => l.amount > 0);
 }
+function mergeLines(perMonth = []) {
+  const byLabel = /* @__PURE__ */ new Map();
+  for (const lines of perMonth) {
+    for (const l of lines || []) {
+      const had = byLabel.get(l.label);
+      byLabel.set(l.label, had ? { ...had, amount: had.amount + l.amount } : { ...l });
+    }
+  }
+  return [...byLabel.values()].filter((l) => l.amount > 0);
+}
 function netOf(item) {
   const net = num3(item.basePay) + num3(item.overtime) + num3(item.commission) + num3(item.bonus) - num3(item.deductions) - num3(item.alreadyPaid) - num3(item.statutoryTotal);
   return Math.max(0, Math.round(net));
@@ -439,18 +489,16 @@ function payRunItem({ employee, days = {}, from, to, records = [], adjust = {} }
   const basePay = dayRate ? Math.round(dayRateWage(days, emp.daily_rate ?? emp.dailyRate, from, to)) : salaried.basePay;
   const covered = coveredForWindow({ from, to, employeeId: emp.id, records });
   const alreadyPaid = covered.base;
-  const statutoryFull = statutoryDeductions({
-    gross: basePay,
-    basic: basePay,
-    config: {
-      epf: !!emp.epf_enabled,
-      epfOnFullWage: !!emp.epf_on_full_wage,
-      esi: !!emp.esi_enabled,
-      professionalTaxState: emp.professional_tax_state || null,
-      tdsMonthly: num3(emp.tds_monthly)
-    }
-  });
-  const statutoryLines = netStatutory(statutoryFull, covered.statutory);
+  const statutoryConfig = {
+    epf: !!emp.epf_enabled,
+    epfOnFullWage: !!emp.epf_on_full_wage,
+    esi: !!emp.esi_enabled,
+    professionalTaxState: emp.professional_tax_state || null,
+    tdsMonthly: num3(emp.tds_monthly)
+  };
+  const dayPay = dayRate ? dayPayOf(days, emp.daily_rate ?? emp.dailyRate, from, to) : null;
+  const months = statutoryMonths({ from, to, employeeId: emp.id, records, run: { basePay, ...dayPay ? { dayPay } : {} } });
+  const statutoryLines = mergeLines(months.map((mo) => netStatutory(statutoryDeductions({ gross: mo.wage, basic: mo.wage, config: statutoryConfig }), mo.already)));
   const statutoryTotal = Math.round(statutoryLines.reduce((t, l) => t + l.amount, 0));
   const leave = dayRate ? { used: counts.leave, allowed: 0, exceeded: false, over: 0 } : leaveUse({ days, to, allowed: emp.paid_leave_per_month ?? emp.paidLeavePerMonth });
   const item = {

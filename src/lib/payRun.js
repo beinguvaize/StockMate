@@ -32,7 +32,7 @@
  */
 
 import { salariedBasePay } from './monthlyPay.js';
-import { coveredForWindow } from './payrollPeriods.js';
+import { coveredForWindow, statutoryMonths } from './payrollPeriods.js';
 import { statutoryDeductions } from './statutory.js';
 
 const up = (v) => String(v || '').toUpperCase();
@@ -159,6 +159,18 @@ export function netStatutory(lines = [], already = {}) {
   return out.filter((l) => l.amount > 0);
 }
 
+/** Statutory lines of several months as one list: amounts summed by label. */
+export function mergeLines(perMonth = []) {
+  const byLabel = new Map();
+  for (const lines of perMonth) {
+    for (const l of lines || []) {
+      const had = byLabel.get(l.label);
+      byLabel.set(l.label, had ? { ...had, amount: had.amount + l.amount } : { ...l });
+    }
+  }
+  return [...byLabel.values()].filter((l) => l.amount > 0);
+}
+
 /** Net pay from a line's parts. One formula for every pay type. */
 export function netOf(item) {
   // statutoryTotal must stay in this sum: leaving it out once meant editing a
@@ -195,20 +207,22 @@ export function payRunItem({ employee, days = {}, from, to, records = [], adjust
 
   // Worked out in the run, not when a slip is printed: the run writes a salary
   // expense of exactly netPay and that expense posts to the ledger.
-  const statutoryFull = statutoryDeductions({
-    gross: basePay,
-    basic: basePay,
-    config: {
-      epf: !!emp.epf_enabled,
-      epfOnFullWage: !!emp.epf_on_full_wage,
-      esi: !!emp.esi_enabled,
-      professionalTaxState: emp.professional_tax_state || null,
-      tdsMonthly: num(emp.tds_monthly),
-    },
-  });
-  // Worked out on the whole wage (monthly ceilings and slabs apply to the
-  // month), then less what earlier runs already deducted for these days.
-  const statutoryLines = netStatutory(statutoryFull, covered.statutory);
+  //
+  // PROPOSAL (statutory per calendar month): for each calendar month the run
+  // touches, statutory due on the month-to-date wage less what earlier live
+  // runs already deducted in that month (never below 0). A whole-month run
+  // with no earlier run is exactly the month's figure, as before.
+  const statutoryConfig = {
+    epf: !!emp.epf_enabled,
+    epfOnFullWage: !!emp.epf_on_full_wage,
+    esi: !!emp.esi_enabled,
+    professionalTaxState: emp.professional_tax_state || null,
+    tdsMonthly: num(emp.tds_monthly),
+  };
+  const dayPay = dayRate ? dayPayOf(days, emp.daily_rate ?? emp.dailyRate, from, to) : null;
+  const months = statutoryMonths({ from, to, employeeId: emp.id, records, run: { basePay, ...(dayPay ? { dayPay } : {}) } });
+  const statutoryLines = mergeLines(months.map((mo) =>
+    netStatutory(statutoryDeductions({ gross: mo.wage, basic: mo.wage, config: statutoryConfig }), mo.already)));
   const statutoryTotal = Math.round(statutoryLines.reduce((t, l) => t + l.amount, 0));
 
   // Leave allowance applies to salaried staff: day-rate staff are simply not
