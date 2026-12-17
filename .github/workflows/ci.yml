@@ -102,7 +102,9 @@ jobs:
           status=0
           for f in supabase/functions/*/index.ts; do
             echo "::group::$f"
-            deno check "$f" || { echo "::error file=$f::deno check failed"; status=1; }
+            # node_modules mode on the command only (no deno.json, which the
+            # deploy bundler could pick up): fetch npm packages as needed.
+            deno check --node-modules-dir=auto "$f" || { echo "::error file=$f::deno check failed"; status=1; }
             echo "::endgroup::"
           done
           exit $status
