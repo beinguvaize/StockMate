@@ -15,7 +15,7 @@ const { PlanLockContext, OPEN } = await import('../../context/planLockState.js')
 
 const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/&#x27;/g, "'").replace(/\s+/g, ' ').trim();
 const base = { shopName: 'Test Shop', endedOn: '2026-12-14', lastPlan: 'PRO', titleId: 't1', onClose() {}, onRenew() {}, onCompare() {} };
-const owner = (p = {}) => renderToStaticMarkup(<RenewPosterBody owner {...base} {...p} />);
+const owner = (p = {}) => renderToStaticMarkup(<RenewPosterBody owner payOn {...base} {...p} />);
 const staff = (p = {}) => renderToStaticMarkup(<RenewPosterBody owner={false} ownerName="Ravi Kumar" {...base} {...p} />);
 
 describe('RenewPoster: owner copy, exactly as the mockup', () => {
@@ -54,6 +54,14 @@ describe('RenewPoster: owner copy, exactly as the mockup', () => {
     expect(t).toContain('Not now');
     expect(t).toContain('Your bills, stock and customers are all still here');
     expect(t).toContain('Secure payment by Razorpay');
+  });
+  it('payment off (or not answered yet): nothing promises payment', () => {
+    for (const t of [text(owner({ payOn: false })), text(renderToStaticMarkup(<RenewPosterBody owner {...base} />))]) {
+      expect(t).toContain('2 Contact us We set up your renewal');
+      expect(t).toContain('Contact us to renew');
+      expect(t).toContain('Contact us · We set up your renewal');
+      expect(t).not.toMatch(/Razorpay|UPI, card|Renew now|\bPay\b/);
+    }
   });
   it('a Growth shop is offered Growth', () => {
     expect(text(owner({ lastPlan: 'GROWTH' }))).toContain('YOUR LAST PLAN Growth 1 user · 300 bills a month ₹1,999 / year');
@@ -99,14 +107,16 @@ describe('LockBadge / Lockable', () => {
       <PlanLockContext.Provider value={locked(() => {})}><Lockable><button type="button">Add product</button></Lockable></PlanLockContext.Provider>,
     );
     expect(html).toContain('class="lkb ');
-    expect(html).toContain('<span class="sr-only">, locked: plan ended</span>');
+    // The lock is the button's own description (aria-describedby -> the badge text).
+    const id = html.match(/<button type="button" aria-describedby="([^"]+)">/)[1];
+    expect(html).toContain(`<span class="sr-only" id="${id}">, locked: plan ended</span>`);
     expect(html).toContain('relative inline-flex');
   });
   it('locked, inline (menu rows): the badge sits inside the row, no wrapper', () => {
     const html = renderToStaticMarkup(
       <PlanLockContext.Provider value={locked(() => {})}><Lockable inline><div role="menuitem">Edit</div></Lockable></PlanLockContext.Provider>,
     );
-    expect(html).toMatch(/^<div role="menuitem">Edit<span class="lkb inline/);
+    expect(html).toMatch(/^<div role="menuitem" aria-describedby="([^"]+)">Edit<span class="lkb inline/);
   });
   it('OPEN is what screens get outside the provider', () => {
     const fn = () => 1;

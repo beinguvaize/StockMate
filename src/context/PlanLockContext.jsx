@@ -4,6 +4,7 @@ import { usePlanLimits } from '../hooks/usePlanLimits';
 import { useTenant } from './TenantContext';
 import { useAuth } from './AuthContext';
 import { canBuyPlan } from '../lib/billing';
+import { onlinePaymentAvailable } from '../lib/razorpayCheckout';
 import { PLAN_ENDED_EVENT, PLAN_PAID_EVENT, gateAction, renewedText } from '../lib/planLock';
 import * as store from '../lib/planUsageStore';
 import { supabase } from '../lib/supabase';
@@ -87,6 +88,18 @@ export function PlanLockProvider({ children }) {
     return () => { live = false; };
   }, [posterOpen, owner, currentTenantId, ownerName]);
 
+  // Owner poster: may we promise payment? Asked once per open; until it
+  // answers (and on any failure) the poster says "Contact us".
+  const [payOn, setPayOn] = useState(false);
+  useEffect(() => {
+    if (!posterOpen || !owner) return undefined;
+    let live = true;
+    onlinePaymentAvailable()
+      .then((ok) => { if (live) setPayOn(!!ok); })
+      .catch((e) => { console.warn('[planLock] payment availability failed:', e?.message || e); if (live) setPayOn(false); });
+    return () => { live = false; };
+  }, [posterOpen, owner]);
+
   // Renewed: the locks drop on the next read (after the payment, or when the
   // shop row's plan fields change). Say so once, briefly (frame 05).
   const wasLocked = useRef(false);
@@ -124,6 +137,7 @@ export function PlanLockProvider({ children }) {
           endedOn={lock.endedOn}
           lastPlan={lock.lastPlan}
           ownerName={ownerName}
+          payOn={payOn}
           onRenew={() => { setPosterOpen(false); setRenew({ preselect: lock.lastPlan }); }}
           onCompare={() => { setPosterOpen(false); setRenew({ preselect: null }); }}
         />

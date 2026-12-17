@@ -243,7 +243,7 @@ const Navbar = () => {
   const { currentTenant, currentTenantId } = useTenant();
  const navigate = useNavigate();
  const { navGroups, allNavItems, basePath, isOwner, roles, gates, tillBadge } = useNavModel();
- const { guard: guardPlan } = usePlanLock();
+ const { guard: guardPlan, locked: railLocked } = usePlanLock();
  const [isUserMenuOpen, setIsUserMenuOpen] = React.useState(false);
  const [isMoreMenuOpen, setIsMoreMenuOpen] = React.useState(false);
  // Remembered per browser: a shop on a small laptop collapses once, not
@@ -437,7 +437,7 @@ const Navbar = () => {
    <div className={`shrink-0 pt-2.5 pb-3.5 ${narrow ? 'px-3 flex flex-col items-center gap-2' : 'px-3'}`} ref={railUserRef}>
      {canSell && (narrow
        ? (
-         <button type="button" onClick={guardPlan(() => navigate(`${basePath}/sales`))} title="New sale" aria-label="New sale"
+         <button type="button" onClick={guardPlan(() => navigate(`${basePath}/sales`))} title="New sale" aria-label={railLocked ? 'New sale, locked: plan ended' : 'New sale'}
            className="relative m-press grid place-items-center w-10 h-10 rounded-xl bg-amber text-white hover:bg-amber-hover">
            <Plus size={18} />
            <LockBadge />

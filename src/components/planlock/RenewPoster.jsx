@@ -14,7 +14,10 @@ import { endedLine, planOffer, posterBenefits } from '../../lib/planLock';
  * two-column advert.
  *
  * Owner: last plan with its yearly price (the price paid, no GST line),
- * Renew now, Compare all plans, Not now.
+ * Renew now, Compare all plans, Not now. While online payment is off
+ * (payOn false, also before the answer arrives) nothing promises payment:
+ * step 2 and the trust line say "Contact us · We set up your renewal" and
+ * the button reads "Contact us to renew".
  * Staff: who can renew, no price, no pay button; OK closes.
  *
  * A real dialog: labelled by its headline, focus kept inside, Esc / X /
@@ -25,7 +28,7 @@ const ICONS = { bills: Receipt, stock: Package, dues: Wallet, gst: BarChart3, de
 const ART = `${import.meta.env?.BASE_URL || '/'}images/renew-art.webp`;
 const LOGO = `${import.meta.env?.BASE_URL || '/'}logo-clear.png`;
 
-export function RenewPosterBody({ owner, shopName, endedOn, lastPlan, ownerName, onRenew, onCompare, onClose, titleId, ctaRef }) {
+export function RenewPosterBody({ owner, shopName, endedOn, lastPlan, ownerName, payOn = false, onRenew, onCompare, onClose, titleId, ctaRef }) {
   const offer = planOffer(lastPlan);
   const shop = shopName || 'your shop';
   return (
@@ -50,7 +53,9 @@ export function RenewPosterBody({ owner, shopName, endedOn, lastPlan, ownerName,
         {owner && (
           <ol className="rp-steps">
             <li><i>1</i>Pick a plan<small>{offer.label} is ready</small></li>
-            <li><i>2</i>Pay<small>UPI, card or net banking</small></li>
+            {payOn
+              ? <li><i>2</i>Pay<small>UPI, card or net banking</small></li>
+              : <li><i>2</i>Contact us<small>We set up your renewal</small></li>}
             <li><i>3</i>Billing opens<small>On every device</small></li>
           </ol>
         )}
@@ -78,14 +83,16 @@ export function RenewPosterBody({ owner, shopName, endedOn, lastPlan, ownerName,
                 {offer.perDay && <span className="rp-day">{offer.perDay}</span>}
               </div>
             </div>
-            <button type="button" ref={ctaRef} className="rp-cta" onClick={onRenew}>Renew now</button>
+            <button type="button" ref={ctaRef} className="rp-cta" onClick={onRenew}>{payOn ? 'Renew now' : 'Contact us to renew'}</button>
             <div className="rp-links">
               <button type="button" className="rp-cmp" onClick={onCompare}>Compare all plans</button>
               <button type="button" className="rp-nn" onClick={onClose}>Not now</button>
             </div>
             <div className="rp-trust">
               <div><Check aria-hidden="true" />Your bills, stock and customers are all still here</div>
-              <div><ShieldCheck aria-hidden="true" />Secure payment by Razorpay</div>
+              {payOn
+                ? <div><ShieldCheck aria-hidden="true" />Secure payment by Razorpay</div>
+                : <div><ShieldCheck aria-hidden="true" />Contact us · We set up your renewal</div>}
             </div>
           </>
         ) : (

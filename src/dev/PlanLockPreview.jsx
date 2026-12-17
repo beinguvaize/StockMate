@@ -178,7 +178,7 @@ function Preview() {
           </div>
           {locked && (
             <RenewPoster open={open} onClose={() => setOpen(false)} owner={role === 'owner'}
-              shopName={SHOP} endedOn="2026-12-14" lastPlan={plan} ownerName={role === 'staff' ? 'Shop Owner' : null}
+              shopName={SHOP} endedOn="2026-12-14" lastPlan={plan} ownerName={role === 'staff' ? 'Shop Owner' : null} payOn={q.get('pay') !== 'off'}
               onRenew={() => { setOpen(false); setRenew({ preselect: plan }); }}
               onCompare={() => { setOpen(false); setRenew({ preselect: null }); }} />
           )}
