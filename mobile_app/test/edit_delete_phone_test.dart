@@ -272,6 +272,17 @@ void main() {
       expect(r.bank, 100);
     });
 
+    test('a reversed collection (20270230) is money out, not netted into sales', () {
+      final r = saleReceiptsByMode([
+        {'amount': 200, 'mode': 'CASH', 'direction': 'IN', 'note': 'POS sale'},
+        {'amount': 600, 'mode': 'CASH', 'direction': 'OUT', 'note': 'Collection reversed'},
+        {'amount': 50, 'mode': 'UPI', 'direction': 'OUT', 'note': 'Collection reversed'},
+      ]);
+      expect([r.cash, r.bank, r.cashReversed, r.bankReversed], [200, 0, 600, 50]);
+      expect(isCollectionReversal({'direction': 'IN', 'note': 'Collection reversed'}), isFalse);
+      expect(isCollectionReversal({'direction': 'OUT', 'note': 'Sale edit'}), isFalse);
+    });
+
     test('a later receipt is counted on its own day only', () {
       // 1 Dec: a 1,000 cash bill, 400 paid at the counter. 2 Dec: the client
       // pays 600; the server spreads the receipt onto the bill.

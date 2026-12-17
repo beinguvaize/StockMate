@@ -53,17 +53,20 @@ void main() {
     expect(inStatementRange('2026-11-15', '2026-11-01', '2026-11-14'), isFalse);
   });
 
-  test('a reversed collection (debit on a payment row) is billed but not a bill', () {
+  test('a reversed collection is a negative received amount, never billed', () {
+    // Bill 1,000; 400 at the till; 600 collected later; 540 of it reversed.
     const e = <LedgerEntry>[
       (date: '2026-12-10', debit: 1000, credit: 0),
       (date: '2026-12-10', debit: 0, credit: 400),
       (date: '2026-12-12', debit: 0, credit: 600),
-      (date: '2026-12-17', debit: 540, credit: 0),
+      (date: '2026-12-17', debit: 0, credit: -540),
     ];
     final w = statementWindow(e, 540, '2026-12-01', '2026-12-31', kinds: const [
       LedgerKind.bill, LedgerKind.payment, LedgerKind.payment, LedgerKind.payment,
     ]);
-    expect([w.opening, w.billed, w.received, w.closing], [0, 1540, 1000, 540]);
+    // Billed is what was bought; Received what was kept; they tie.
+    expect([w.opening, w.billed, w.received, w.closing], [0, 1000, 460, 540]);
+    expect(w.opening + w.billed - w.received, w.closing);
     expect([w.bills, w.payments], [1, 2]);
   });
 }

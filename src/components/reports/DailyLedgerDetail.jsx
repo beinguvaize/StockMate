@@ -96,6 +96,7 @@ const DailyLedgerDetail = ({
               ['Credit given (not received)', creditSales],
               ['Expenses (all methods)', L.totalExpenses],
               ['Purchase & supplier payments', L.totalPurchPaid],
+              ...(Number(L.totalReversed) > 0 ? [['Collections reversed', L.totalReversed]] : []),
             ].map(([label, v]) => (
               <div key={label} className="flex justify-between border-b border-sep py-1">
                 <span className="text-body">{label}</span>

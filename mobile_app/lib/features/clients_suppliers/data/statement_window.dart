@@ -93,13 +93,15 @@ StatementWindow statementWindow(
       }
       if (e.debit > 0) {
         billed += e.debit;
-        // A reversed later collection (20270230) is a debit on a payment
-        // row: money owed again, but not a bill.
         if (kind != LedgerKind.payment) bills++;
       }
       if (e.credit > 0) {
         received += e.credit;
         payments++;
+      } else if (e.credit < 0) {
+        // A reversed later collection (20270230): a negative received
+        // amount. It takes its money back off Received, never adds to Billed.
+        received += e.credit;
       }
     }
   }

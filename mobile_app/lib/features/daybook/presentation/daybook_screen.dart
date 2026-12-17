@@ -534,6 +534,12 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
             _kv('UPI / bank refunds · not from the drawer',
                 Money.inr(ledger.bankRefunds),
                 muted: true),
+            if (ledger.cashReversed > 0)
+              _kv('Collections taken back', Money.inr(ledger.cashReversed)),
+            if (ledger.bankReversed > 0)
+              _kv('UPI / bank collections taken back · not from the drawer',
+                  Money.inr(ledger.bankReversed),
+                  muted: true),
           ],
         ),
       ),

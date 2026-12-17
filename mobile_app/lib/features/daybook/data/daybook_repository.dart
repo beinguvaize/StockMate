@@ -157,6 +157,9 @@ class DaybookRepository {
     final ledgerBySale = <String, double>{};
     final ledgerModeBySale = <String, String>{};
     for (final r in saleLedger ?? const <Map<String, dynamic>>[]) {
+      // A reversed collection is its own money-out line (below), never
+      // netted into what a bill took.
+      if (isCollectionReversal(r)) continue;
       final id = (r['ref_id'] ?? '').toString();
       ledgerBySale[id] = (ledgerBySale[id] ?? 0) + signedLedgerAmount(r);
       ledgerModeBySale[id] = (r['mode'] ?? 'CASH').toString().toUpperCase();
@@ -172,10 +175,13 @@ class DaybookRepository {
 
     // Compute aggregates
     double cashSales = 0, bankSales = 0, creditSales = 0;
+    double cashReversed = 0, bankReversed = 0;
     if (saleLedger != null) {
       final byMode = saleReceiptsByMode(saleLedger);
       cashSales = byMode.cash;
       bankSales = byMode.bank;
+      cashReversed = byMode.cashReversed;
+      bankReversed = byMode.bankReversed;
     }
     for (final s in sales) {
       final method = ((s['paymentMethod'] as String?) ?? '').toUpperCase();
@@ -223,7 +229,7 @@ class DaybookRepository {
 
     final cashIn = cashSales + cashCollect;
     final bankIn = bankSales + bankCollect;
-    final cashOut = totalExpenses + cashPurchPaid + cashRefunds;
+    final cashOut = totalExpenses + cashPurchPaid + cashRefunds + cashReversed;
     final totalPurchPaid = cashPurchPaid + bankPurchPaid;
     final closingBal = openingBal + cashIn - cashOut;
 
@@ -278,19 +284,31 @@ class DaybookRepository {
     final todaysSaleIds = {for (final s in sales) s['id']};
     for (final r in saleLedger ?? const <Map<String, dynamic>>[]) {
       final id = (r['ref_id'] ?? '').toString();
-      if (todaysSaleIds.contains(id)) continue;
       final mode = (r['mode'] ?? 'CASH').toString().toUpperCase();
-      // OUT: a later collection reversed (20270230); signed below, so it
-      // takes the money back off today's totals. Say what it is.
-      final back = (r['direction'] ?? 'IN').toString().toUpperCase() == 'OUT';
+      // A later collection taken back off a bill (20270230), whatever day the
+      // bill is from: money out, its own line, slate like a refund (a UPI or
+      // bank one does not leave the drawer).
+      if (isCollectionReversal(r)) {
+        entries.add(DayBookEntry(
+          id: (r['id'] ?? id).toString(),
+          type: EntryType.refund,
+          category: 'Collection reversed',
+          title: 'Collection reversed',
+          note: 'Bill #${id.split('-').last} · taken back off the bill',
+          method: mode == 'CASH' ? MethodKind.cash : MethodKind.bank,
+          methodLabel: mode,
+          amount: _amount(r['amount']),
+          createdAt: DateTime.tryParse('${r['created_at'] ?? ''}') ?? DateTime.now(),
+        ));
+        continue;
+      }
+      if (todaysSaleIds.contains(id)) continue;
       entries.add(DayBookEntry(
         id: (r['id'] ?? id).toString(),
         type: EntryType.income,
         category: 'Collection',
-        title: back ? 'Collection reversed' : 'Payment Received',
-        note: back
-            ? 'Bill #${id.split('-').last} · taken back off the bill'
-            : 'Bill #${id.split('-').last} · collected later',
+        title: 'Payment Received',
+        note: 'Bill #${id.split('-').last} · collected later',
         method: methodKindFromString(mode),
         methodLabel: mode,
         amount: signedLedgerAmount(r),
@@ -383,6 +401,7 @@ class DaybookRepository {
       cashPurchPaid: cashPurchPaid, bankPurchPaid: bankPurchPaid,
       totalPurchPaid: totalPurchPaid, cashOut: cashOut,
       cashRefunds: cashRefunds, bankRefunds: bankRefunds,
+      cashReversed: cashReversed, bankReversed: bankReversed,
       refundsRead: refunds != null,
       closingBal: closingBal,
       isLocked: isLocked, closedAt: rec?.closedAt,
@@ -417,3 +436,6 @@ class DaybookRepository {
     }, onConflict: 'tenant_id,date,location_id');
   }
 }
+
+double _amount(dynamic v) =>
+    v is num ? v.toDouble() : double.tryParse('${v ?? ''}') ?? 0;
