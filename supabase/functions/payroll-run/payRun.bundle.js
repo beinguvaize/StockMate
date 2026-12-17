@@ -115,6 +115,29 @@ function settledOf(item) {
   if (Number.isFinite(earned)) return earned;
   return Number(item.netPay || 0) + Number(item.advanceRecovered || 0);
 }
+function baseSettledOf(item) {
+  if (!item) return 0;
+  const base = item.basePay == null ? NaN : Number(item.basePay);
+  if (!Number.isFinite(base)) return settledOf(item);
+  return Math.max(0, base - (Number(item.alreadyPaid) || 0));
+}
+function shareOfDays(item, pFrom, pTo, lo, hi, dayCount) {
+  const dp = item?.dayPay;
+  if (dp && typeof dp === "object" && !Array.isArray(dp)) {
+    let all = 0, inside = 0;
+    for (const [day, v] of Object.entries(dp)) {
+      const w = Number(v) || 0;
+      if (w <= 0) continue;
+      all += w;
+      if (day >= lo && day <= hi) inside += w;
+    }
+    if (all > 0) return inside / all;
+  }
+  const runDays = dayCount(pFrom, pTo);
+  const shared = dayCount(lo, hi);
+  if (runDays <= 0 || shared <= 0) return 0;
+  return shared >= runDays ? 1 : shared / runDays;
+}
 function paidForWindow({ from, to, employeeId, records = [] } = {}) {
   if (!from || !to || !employeeId) return 0;
   const wFrom = parseISO(from), wTo = parseISO(to);
@@ -126,7 +149,7 @@ function paidForWindow({ from, to, employeeId, records = [] } = {}) {
     const p = parsePeriod(r.period);
     if (!p) continue;
     const item = (r.items || []).find((i) => i.employeeId === employeeId);
-    const net = settledOf(item);
+    const net = baseSettledOf(item);
     if (!(net > 0)) continue;
     let pTo = p.to;
     if (["DAILY", "HOURLY"].includes(String(item.payType || "").toUpperCase())) {
@@ -136,10 +159,7 @@ function paidForWindow({ from, to, employeeId, records = [] } = {}) {
     const lo = p.from > from ? p.from : from;
     const hi = pTo < to ? pTo : to;
     if (lo > hi) continue;
-    const runDays = dayCount(p.from, pTo);
-    const shared = dayCount(lo, hi);
-    if (runDays <= 0 || shared <= 0) continue;
-    total += shared >= runDays ? net : net * (shared / runDays);
+    total += net * shareOfDays(item, p.from, pTo, lo, hi, dayCount);
   }
   return Math.round(total);
 }
@@ -331,6 +351,18 @@ function dayRateWage(days = {}, defaultRate, from, to) {
   }
   return total;
 }
+function dayPayOf(days = {}, defaultRate, from, to) {
+  const out = {};
+  for (const day of Object.keys(days || {}).sort()) {
+    if (!inWindow(day, from, to)) continue;
+    const a = days[day];
+    const weight = WORKED_WEIGHT[up(a?.status)] || 0;
+    const rate = a?.custom_rate != null ? num3(a.custom_rate) : num3(defaultRate);
+    const wage = weight * rate;
+    if (wage > 0) out[day] = wage;
+  }
+  return out;
+}
 function monthOf(dateISO) {
   const [y, m] = String(dateISO).split("-").map(Number);
   const last = new Date(y, m, 0).getDate();
@@ -382,6 +414,8 @@ function payRunItem({ employee, days = {}, from, to, records = [], adjust = {} }
     department: emp.department,
     payType,
     daysWorked: dayRate ? counts.worked : null,
+    // Day-rate only: which days the base pay was for (see dayPayOf).
+    ...dayRate ? { dayPay: dayPayOf(days, emp.daily_rate ?? emp.dailyRate, from, to) } : {},
     dailyRate: num3(emp.daily_rate ?? emp.dailyRate),
     basePay,
     salary: salaried ? salaried.salary : null,

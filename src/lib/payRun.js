@@ -88,6 +88,24 @@ export function dayRateWage(days = {}, defaultRate, from, to) {
   return total;
 }
 
+/**
+ * The wage of each worked day in [from, to], for a day-rate line to record as
+ * `dayPay`. A later run over some of the same days nets exactly the wage of
+ * those days (payrollPeriods.paidForWindow) instead of an even share.
+ */
+export function dayPayOf(days = {}, defaultRate, from, to) {
+  const out = {};
+  for (const day of Object.keys(days || {}).sort()) {
+    if (!inWindow(day, from, to)) continue;
+    const a = days[day];
+    const weight = WORKED_WEIGHT[up(a?.status)] || 0;
+    const rate = a?.custom_rate != null ? num(a.custom_rate) : num(defaultRate);
+    const wage = weight * rate;
+    if (wage > 0) out[day] = wage;
+  }
+  return out;
+}
+
 /** First and last day of the calendar month a date falls in. */
 function monthOf(dateISO) {
   const [y, m] = String(dateISO).split('-').map(Number);
@@ -173,6 +191,8 @@ export function payRunItem({ employee, days = {}, from, to, records = [], adjust
     department:   emp.department,
     payType,
     daysWorked:   dayRate ? counts.worked : null,
+    // Day-rate only: which days the base pay was for (see dayPayOf).
+    ...(dayRate ? { dayPay: dayPayOf(days, emp.daily_rate ?? emp.dailyRate, from, to) } : {}),
     dailyRate:    num(emp.daily_rate ?? emp.dailyRate),
     basePay,
     salary:       salaried ? salaried.salary : null,

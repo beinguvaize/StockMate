@@ -477,6 +477,52 @@ export function settledOf(item) {
   return Number(item.netPay || 0) + Number(item.advanceRecovered || 0);
 }
 
+/**
+ * The BASE pay an earlier run's line settled for its days.
+ *
+ * Bonus, overtime and commission are paid once, for the run they were added
+ * to: they are not pay for days, so a later run over the same days must not
+ * set them against its base pay. Deductions and statutory deductions were
+ * charges taken from that pay, not pay left owing, so they do not make the
+ * days "unpaid" either. What the line settled for its days is therefore its
+ * base pay less the part an even earlier run had already covered.
+ *
+ * A line saved without basePay (very old) falls back to what it settled.
+ */
+export function baseSettledOf(item) {
+  if (!item) return 0;
+  const base = item.basePay == null ? NaN : Number(item.basePay);
+  if (!Number.isFinite(base)) return settledOf(item);
+  return Math.max(0, base - (Number(item.alreadyPaid) || 0));
+}
+
+/**
+ * The part of a line's base pay that fell on the days lo..hi.
+ *
+ * A day-rate line made since this change records `dayPay`, its wage per worked
+ * day; its share is exactly the wage of the overlapping days. Every other line
+ * (salaried, or a day-rate line saved before `dayPay`) is spread evenly over
+ * the calendar days it covered: right for salaries, which accrue by the day,
+ * and the old rule for day-rate lines, which recorded only a count.
+ */
+function shareOfDays(item, pFrom, pTo, lo, hi, dayCount) {
+  const dp = item?.dayPay;
+  if (dp && typeof dp === 'object' && !Array.isArray(dp)) {
+    let all = 0, inside = 0;
+    for (const [day, v] of Object.entries(dp)) {
+      const w = Number(v) || 0;
+      if (w <= 0) continue;
+      all += w;
+      if (day >= lo && day <= hi) inside += w;
+    }
+    if (all > 0) return inside / all;
+  }
+  const runDays = dayCount(pFrom, pTo);
+  const shared = dayCount(lo, hi);
+  if (runDays <= 0 || shared <= 0) return 0;
+  return shared >= runDays ? 1 : shared / runDays;
+}
+
 export function paidForWindow({ from, to, employeeId, records = [] } = {}) {
   if (!from || !to || !employeeId) return 0;
   const wFrom = parseISO(from), wTo = parseISO(to);
@@ -491,7 +537,7 @@ export function paidForWindow({ from, to, employeeId, records = [] } = {}) {
     if (!p) continue;
 
     const item = (r.items || []).find(i => i.employeeId === employeeId);
-    const net = settledOf(item);
+    const net = baseSettledOf(item);
     if (!(net > 0)) continue;
 
     // Day-rate pay covers nothing after the day the run was made. Only ever
@@ -508,12 +554,7 @@ export function paidForWindow({ from, to, employeeId, records = [] } = {}) {
     const hi = pTo    < to   ? pTo    : to;
     if (lo > hi) continue;
 
-    const runDays = dayCount(p.from, pTo);
-    const shared  = dayCount(lo, hi);
-    if (runDays <= 0 || shared <= 0) continue;
-
-    // Fully inside the window: the whole payment was for these days.
-    total += shared >= runDays ? net : net * (shared / runDays);
+    total += net * shareOfDays(item, p.from, pTo, lo, hi, dayCount);
   }
   return Math.round(total);
 }
