@@ -108,3 +108,41 @@ describe('Reports split: Growth sees basic reports, Pro reports are locked', () 
     expect(out).not.toContain('report-locked');
   });
 });
+
+describe('Reports split: plan not known yet, and the hub order (17 Dec)', () => {
+  beforeEach(() => { state.perms = null; state.plan = null; state.roles = null; state.mods = null; });
+
+  it('a hard load of a Pro report while the shop is loading waits: no report, no lock screen', () => {
+    state.plan = null;
+    const out = html('/reports?tab=GENERAL_LEDGER');
+    expect(out).toContain('data-testid="report-plan-pending"');
+    expect(out).not.toContain('report-locked');
+  });
+  it('a basic report opens while the plan is loading', () => {
+    state.plan = null;
+    const out = html('/reports?tab=BUSINESS');
+    expect(out).not.toContain('report-plan-pending');
+  });
+  it('once the plan is Growth the same link shows the lock screen', () => {
+    state.plan = 'GROWTH';
+    const out = html('/reports?tab=GENERAL_LEDGER');
+    expect(out).toContain('report-locked');
+    expect(out).not.toContain('report-plan-pending');
+  });
+  it('Growth hub: in each section the open reports come first, then the locked ones', () => {
+    state.plan = 'GROWTH';
+    const out = html();
+    for (const sec of out.split('<section').slice(1)) {
+      const flags = [...sec.matchAll(/<button data-card[^>]*?(data-locked="true")?[^>]*>/g)].map((m) => !!m[1]);
+      const firstLocked = flags.indexOf(true);
+      if (firstLocked >= 0) expect(flags.slice(firstLocked).every(Boolean)).toBe(true);
+    }
+    expect(out).toContain('22 reports · 11 on Pro');
+    expect(out).toContain('9 reports · 6 on Pro');
+    expect(out).toMatch(/GST<\/h3><small[^>]*>4 reports<\/small>/);
+  });
+  it('Pro hub: no "on Pro" note', () => {
+    state.plan = 'PRO';
+    expect(html()).not.toContain('on Pro<');
+  });
+});

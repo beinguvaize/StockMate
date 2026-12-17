@@ -5,6 +5,7 @@ import { useTenant } from '../context/TenantContext';
 import { hasFeature, PLANS } from '../lib/tenancy';
 import { canBuyPlan } from '../lib/billing';
 import { LockPill } from './settings/parts';
+import { PageSkeleton } from '../components/ui/States';
 import UpgradeDialog from './settings/UpgradeDialog';
 import BusinessReport from '../components/reports/BusinessReport';
 import InventoryReport from '../components/reports/InventoryReport';
@@ -144,13 +145,17 @@ function ReportsHome({ grouped, total, onPick, lockOf }) {
         </label>
       </div>
       {groupChips(grouped).map((g) => {
-        const list = searchCatalogue(grouped[g.key], q);
-        if (list.length === 0) return null;
+        // Open reports first, then the locked ones, each in catalogue order,
+        // so a shop sees what it has before what it does not.
+        const found = searchCatalogue(grouped[g.key], q);
+        if (found.length === 0) return null;
+        const list = [...found.filter((r) => !lockOf?.(r)), ...found.filter((r) => lockOf?.(r))];
+        const lockedCount = list.length - found.filter((r) => !lockOf?.(r)).length;
         return (
           <section key={g.key} className="mb-[22px]">
             <div className="mb-2.5 flex items-baseline gap-2.5">
               <h3 className="font-tight text-[15px] font-semibold text-ink">{g.label}</h3>
-              <small className="text-[12.5px] text-mute">{list.length} report{list.length === 1 ? '' : 's'}</small>
+              <small className="text-[12.5px] text-mute">{list.length} report{list.length === 1 ? '' : 's'}{lockedCount > 0 ? ` · ${lockedCount} on Pro` : ''}</small>
             </div>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
               {list.map((r) => {
@@ -220,8 +225,12 @@ const Reports = () => {
   // plan in effect (a trial is PRO, so it sees everything). A platform admin
   // or a page with no shop loaded is not locked, as isModuleAllowed does.
   const admin = currentUser?.roles?.includes('GLOBAL_ADMIN');
-  const detailed = admin || !planInEffect || hasFeature(planInEffect, DETAILED_FEATURE);
-  const lockOf = (r) => (admin ? null : reportLock(r, { detailed, module: isModuleAllowed }));
+  // Plan not known yet (the shop is still loading): never open a report
+  // that needs a plan, never show it locked either; it waits (loading).
+  const planKnown = admin || !!planInEffect;
+  const detailed = admin || (planKnown && hasFeature(planInEffect, DETAILED_FEATURE));
+  const lockOf = (r) => (admin || !planKnown ? null : reportLock(r, { detailed, module: isModuleAllowed }));
+  const waitsForPlan = (r) => !planKnown && !!r && (r.plan === 'PRO' || !!r.module);
   const owner = canBuyPlan(currentUser?.roles);
   const upgradeDialog = (
     <UpgradeDialog open={upgradeOpen} onClose={() => setUpgradeOpen(false)} highlight="PRO"
@@ -291,7 +300,9 @@ const Reports = () => {
         <ReportPicker reports={visibleTabs} current={current} onPick={setActiveTab} lockOf={lockOf} />
       </div>
 
-      {Page && (lockOf(current) ? (
+      {Page && (waitsForPlan(current) ? (
+        <div data-testid="report-plan-pending" aria-busy="true"><PageSkeleton /></div>
+      ) : lockOf(current) ? (
         <LockedReport report={current} plan={lockOf(current).plan} owner={owner} onUpgrade={() => setUpgradeOpen(true)} />
       ) : (
         <div key={current.id} className="m-rise">
