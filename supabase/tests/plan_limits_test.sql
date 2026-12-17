@@ -649,9 +649,11 @@ BEGIN
   PERFORM set_config('request.headers', '{"x-bill-online":"1"}', true);
   PERFORM set_config('request.jwt.claims', json_build_object('sub', u9, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', u9::text, true);
+  -- (a SALE dated year 0000 is still refused by the existing ledger trigger
+  -- post_sale_to_ledger, which casts date::date; that is outside this guard)
+  INSERT INTO public.invoices (id, tenant_id, invoice_number, invoice_date) VALUES (k || 'W1', t9, 'PLW-' || tag, '0000-12-05');
   INSERT INTO public.sales (id, tenant_id, date, "totalAmount", "paidAmount", "paymentMethod", "paymentStatus", items)
-  VALUES (k || 'W1', t9, '0000-12-05', 10, 10, 'CASH', 'PAID', '[]'::jsonb),
-         (k || 'W2', t9, '9999-12-31T23:00:00-12:00', 10, 10, 'CASH', 'PAID', '[]'::jsonb);
+  VALUES (k || 'W2', t9, '9999-12-31T23:00:00-12:00', 10, 10, 'CASH', 'PAID', '[]'::jsonb);
   PERFORM set_config('request.headers', '{}', true);
   PERFORM pg_temp.eq('w counted this month', public.shop_bill_usage(t9, m), 2);
   ok := ok || 'w: years 0000 / 9999 / edge-crossing zones placed by created_at, no exception, guarded insert OK'::text;
