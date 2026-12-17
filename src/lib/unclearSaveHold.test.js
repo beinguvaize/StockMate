@@ -16,7 +16,8 @@ describe('a save that may have gone through holds Save', () => {
     // The toast's close clears only the toast.
     expect(s).toMatch(/onClose=\{\(\) => setFailure\(null\)\}/);
     // Save comes back only once "Check if it saved" found nothing.
-    expect(s.match(/setUnsure\(false\)/g)).toHaveLength(1);
+    // once after "Check if it saved" found nothing, once when the type is switched.
+    expect(s.match(/setUnsure\(false\)/g)).toHaveLength(2);
     expect(s).toMatch(/setUnsure\(false\);\n      setCheckNote\('It did not save/);
   });
 
@@ -36,6 +37,9 @@ describe('a save that may have gone through holds Save', () => {
     expect(s).toMatch(/It did not save\. Your entry is still here/);
     expect(s).toMatch(/addExpense\(newId\.current \? \{ \.\.\.expenseData, id: newId\.current \}/);
     expect(src('hooks/useFinance.js')).toMatch(/const id = expense\.id \|\| crypto\.randomUUID\(\)/);
+    // A same-id resend refused as a duplicate is read back; found = saved.
+    expect(s).toMatch(/sameIdOutcome\(error, \{ table: 'expenses', id: newId\.current \}\)/);
+    expect(s).toMatch(/if \(again === 'saved'\) error = null;/);
   });
 
   it('the shared client is untouched; write call sites carry the status instead', () => {
