@@ -38,6 +38,16 @@
 --   q  L6: one flag per entry per day; get_plan_usage counts entries
 --   r  the open marker: honoured only for the RPC PostgREST is serving (the
 --      same open function called under another RPC is refused when live)
+--   s  N1 deletes: soft delete no longer skips the lock (refused live,
+--      flagged otherwise); no early BEFORE trigger may rewrite a write ahead
+--      of the guard (query)
+--   t  N2 recurring after renewal: one invoice, next_run past today; a
+--      never-locked template keeps its catch-up
+--   u  N3 an open RPC calling another open RPC stays open (outermost wins)
+--   v  N4 ids holding ':' counted right; a restore note is not an entry
+--   w  N5a a DRAFT invoice issued while locked is an entry
+--   x  N5b restore allowed and noted (see e); N5c TRIAL with a future paid
+--      period is paid-active
 
 CREATE OR REPLACE FUNCTION pg_temp.eqt(p_label text, p_got text, p_want text) RETURNS void
 LANGUAGE plpgsql AS $$
@@ -257,7 +267,11 @@ BEGIN
                               k || 'E4', tE, to_char(now(), 'YYYY-MM-DD'), 'CASH', 'PAID', '[]'));
   PERFORM pg_temp.eqt('e platform admin', r, NULL);
   PERFORM pg_temp.eqt('e no flags from open paths',
-    (SELECT count(*)::text FROM public.plan_limit_overages WHERE tenant_id = tE AND doc_id NOT LIKE '%-D_:%'), '0');
+    (SELECT count(*)::text FROM public.plan_limit_overages WHERE tenant_id = tE AND doc_id NOT LIKE '%-D_:%'
+        AND doc_id NOT LIKE 'restore:%'), '0');
+  -- N5b: the restore was allowed and noted ONCE for the locked shop
+  PERFORM pg_temp.eqt('e restore noted once',
+    (SELECT count(*)::text || '/' || min(reason) FROM public.plan_limit_overages WHERE tenant_id = tE AND doc_id LIKE 'restore:%'), '1/PLAN_ENDED');
   ok := ok || 'e: open and unflagged: collection RPC, write via client_payments, cron, service role, restore, platform admin; customer edit refused'::text;
 
   -- f. exempt and grace shops bill live
@@ -356,7 +370,7 @@ BEGIN
   PERFORM pg_temp.eqt('k POST sale_items replay', r, NULL);
   PERFORM pg_temp.eqt('k flagged',
     (SELECT string_agg(split_part(doc_id, ':', 1) || '/' || reason, ',' ORDER BY doc_id) FROM public.plan_limit_overages
-      WHERE tenant_id = tP AND doc_kind = 'ENTRY'), 'inventory_balances/PLAN_ENDED,sale_items/PLAN_ENDED');
+      WHERE tenant_id = tP AND doc_kind = 'ENTRY' AND doc_id NOT LIKE 'restore:%'), 'inventory_balances/PLAN_ENDED,sale_items/PLAN_ENDED');
   ok := ok || 'k: inventory_balances, product_batches, sale_items, appointments refused live; replays flagged'::text;
 
   -- l. resync_purchase_batch is no longer open: no marker, and its writes are flagged
@@ -463,8 +477,9 @@ BEGIN
   PERFORM pg_temp.req('rpc/get_plan_usage', '{}');
   j := public.get_plan_usage();
   PERFORM pg_temp.eqt('q entries after end = distinct entries, not cron skips',
-    j->>'entries_after_end', (SELECT count(DISTINCT split_part(doc_id, ':', 1) || ':' || split_part(doc_id, ':', 2))::text
-                                FROM public.plan_limit_overages WHERE tenant_id = tP AND doc_kind = 'ENTRY' AND reason = 'PLAN_ENDED'));
+    j->>'entries_after_end', (SELECT count(DISTINCT regexp_replace(doc_id, ':[^:]*$', ''))::text
+                                FROM public.plan_limit_overages WHERE tenant_id = tP AND doc_kind = 'ENTRY' AND reason = 'PLAN_ENDED'
+                                 AND doc_id NOT LIKE 'restore:%'));
   ok := ok || ('q: one flag per entry per day; entries_after_end ' || (j->>'entries_after_end'))::text;
 
   -- r. the open marker: every open RPC carries it; honoured only for the RPC being served
@@ -492,6 +507,150 @@ BEGIN
   r := pg_temp.try_sql(format('UPDATE public.clients SET name = %L WHERE id = %L', 'pk r2', k || 'RC'));
   PERFORM pg_temp.refused('r a marker naming a locked RPC opens nothing', r);
   ok := ok || 'r: all open RPCs carry the marker; the real one runs live; a marker only opens the RPC being served'::text;
+
+  -- s. N1: deletes go through the lock even where trg_soft_delete runs first
+  PERFORM pg_temp.as_user(uP);
+  PERFORM set_config('app.restoring', 'on', true);
+  INSERT INTO public.products (id, tenant_id, name) VALUES (k || 'SP1', tP, 'pk s1'), (k || 'SP2', tP, 'pk s2');
+  INSERT INTO public.clients (id, tenant_id, name) VALUES (k || 'SC1', tP, 'pk s c1');
+  INSERT INTO public.invoices (id, tenant_id, invoice_number, invoice_date, amount, grand_total, status)
+    VALUES (k || 'SI1', tP, 'PKS-' || tag, to_char(now(), 'YYYY-MM-DD'), 50, 50, 'PENDING');
+  INSERT INTO public.sales (id, tenant_id, date, "totalAmount", "paidAmount", "paymentMethod", "paymentStatus", items)
+    VALUES (k || 'SS1', tP, to_char(now(), 'YYYY-MM-DD'), 10, 10, 'CASH', 'PAID', '[]');
+  PERFORM set_config('app.restoring', '', true);
+  PERFORM pg_temp.req('products', '{"x-live-write":"1"}');
+  PERFORM pg_temp.refused('s product delete live', pg_temp.try_sql(format('DELETE FROM public.products WHERE id = %L', k || 'SP1')));
+  PERFORM pg_temp.req('clients', '{"x-live-write":"1"}');
+  PERFORM pg_temp.refused('s client delete live', pg_temp.try_sql(format('DELETE FROM public.clients WHERE id = %L', k || 'SC1')));
+  PERFORM pg_temp.req('invoices', '{"x-live-write":"1"}');
+  PERFORM pg_temp.refused('s invoice delete live', pg_temp.try_sql(format('DELETE FROM public.invoices WHERE id = %L', k || 'SI1')));
+  PERFORM pg_temp.req('sales', '{"x-bill-online":"1"}');
+  PERFORM pg_temp.refused('s sale delete live', pg_temp.try_sql(format('DELETE FROM public.sales WHERE id = %L', k || 'SS1')));
+  PERFORM pg_temp.eqt('s nothing soft-deleted',
+    (SELECT count(*)::text FROM (
+       SELECT deleted_at FROM public.products WHERE id = k || 'SP1' UNION ALL
+       SELECT deleted_at FROM public.clients WHERE id = k || 'SC1' UNION ALL
+       SELECT deleted_at FROM public.invoices WHERE id = k || 'SI1' UNION ALL
+       SELECT deleted_at FROM public.sales WHERE id = k || 'SS1') d WHERE deleted_at IS NOT NULL), '0');
+  PERFORM pg_temp.req('products', '{}');
+  r := pg_temp.try_sql(format('DELETE FROM public.products WHERE id = %L', k || 'SP2'));
+  PERFORM pg_temp.eqt('s queued delete accepted', r, NULL);
+  PERFORM pg_temp.eqt('s queued delete soft-deleted and flagged',
+    (SELECT (deleted_at IS NOT NULL)::text FROM public.products WHERE id = k || 'SP2') || '/' ||
+    (SELECT count(*)::text || ':' || min(source_app) FROM public.plan_limit_overages WHERE tenant_id = tP AND doc_id LIKE 'products:' || k || 'SP2:%'),
+    'true/1:DELETE products');
+  -- the general rule: no BEFORE row trigger that sorts ahead of the guard on a
+  -- guarded table may cancel a write and write something else instead, unless
+  -- an earlier lock guard covers that event ("0_plan_lock_delete" for DELETE).
+  -- A new trigger with an early name that breaks this fails here.
+  PERFORM pg_temp.eqt('s no early rewriting trigger ahead of the guard',
+    (SELECT COALESCE(string_agg(c.relname || '.' || t.tgname, ','), '')
+       FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_proc f ON f.oid = t.tgfoid
+      WHERE NOT t.tgisinternal AND c.relnamespace = 'public'::regnamespace
+        AND (t.tgtype & 1) = 1 AND (t.tgtype & 2) <> 0
+        AND EXISTS (SELECT 1 FROM pg_trigger g WHERE g.tgrelid = t.tgrelid AND g.tgname = 'trg_zy_plan_lock')
+        AND t.tgname NOT IN ('trg_zy_plan_lock', '0_plan_lock_delete')
+        AND t.tgname COLLATE "C" < 'trg_zy_plan_lock'
+        AND f.prosrc ~* 'return\s+null'
+        AND f.prosrc ~* '(\minsert\s+into\M|\mupdate\M\s|\mdelete\s+from\M|\mexecute\M)'
+        AND NOT ((t.tgtype & 28) = 8   -- DELETE only, and the delete guard runs first
+                 AND EXISTS (SELECT 1 FROM pg_trigger d WHERE d.tgrelid = t.tgrelid AND d.tgname = '0_plan_lock_delete'
+                               AND d.tgname COLLATE "C" < t.tgname COLLATE "C"))), '');
+  PERFORM pg_temp.eqt('s every soft-delete table carries the delete guard',
+    (SELECT count(*)::text FROM pg_trigger t
+      WHERE t.tgname = 'trg_soft_delete'
+        AND EXISTS (SELECT 1 FROM pg_trigger g WHERE g.tgrelid = t.tgrelid AND g.tgname = 'trg_zy_plan_lock')
+        AND NOT EXISTS (SELECT 1 FROM pg_trigger d WHERE d.tgrelid = t.tgrelid AND d.tgname = '0_plan_lock_delete')), '0');
+  ok := ok || 'n1/s: deletes of sale, product, client, invoice refused live (nothing soft-deleted); queued delete flagged; no early rewriting trigger'::text;
+
+  -- w. N5a: a DRAFT invoice issued while locked is new business
+  PERFORM set_config('app.restoring', 'on', true);
+  INSERT INTO public.invoices (id, tenant_id, invoice_number, invoice_date, amount, grand_total, status)
+    VALUES (k || 'WD', tP, 'PKW-' || tag, to_char(now(), 'YYYY-MM-DD'), 70, 70, 'DRAFT');
+  PERFORM set_config('app.restoring', '', true);
+  PERFORM pg_temp.req('invoices', '{"x-live-write":"1"}');
+  PERFORM pg_temp.refused('w draft issued live', pg_temp.try_sql(format('UPDATE public.invoices SET status = %L WHERE id = %L', 'PENDING', k || 'WD')));
+  PERFORM pg_temp.req('invoices', '{}');
+  r := pg_temp.try_sql(format('UPDATE public.invoices SET status = %L WHERE id = %L', 'PENDING', k || 'WD'));
+  PERFORM pg_temp.eqt('w draft issued queued: accepted', r, NULL);
+  PERFORM pg_temp.eqt('w and flagged', (SELECT count(*)::text FROM public.plan_limit_overages WHERE tenant_id = tP AND doc_id LIKE 'invoices:' || k || 'WD:%'), '1');
+  ok := ok || 'w: DRAFT -> PENDING refused live, flagged queued'::text;
+
+  -- u. N3: edit_supplier_payment (open) calls other open RPCs; stays open
+  PERFORM pg_temp.eqt('u edit_supplier_payment calls another open RPC',
+    (SELECT (prosrc ~ 'settle_supplier_payment|delete_supplier_payment')::text FROM pg_proc WHERE proname = 'edit_supplier_payment'), 'true');
+  PERFORM pg_temp.eqt('u every marker is the set-when-empty form',
+    (SELECT count(*)::text FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND public.plan_lock_open_rpc(p.proname)
+        AND position(format('IF COALESCE(current_setting(''app.plan_lock_open'', true), '''') = '''' THEN PERFORM set_config(''app.plan_lock_open'', %L, true); END IF;', p.proname) in p.prosrc) = 0), '0');
+  PERFORM set_config('app.restoring', 'on', true);
+  INSERT INTO public.suppliers (id, tenant_id, name) VALUES (k || 'US', tP, 'pk u supplier');
+  INSERT INTO public.accounts (id, tenant_id, name, type, opening_balance, is_default) VALUES (k || 'UA', tP, 'Cash', 'CASH', 0, true);
+  INSERT INTO public.supplier_payments (id, tenant_id, supplier_id, supplier_name, amount, payment_method, date, account_id)
+    VALUES (k || 'UPAY', tP, k || 'US', 'pk u supplier', 40, 'CASH', current_date, k || 'UA');
+  PERFORM set_config('app.restoring', '', true);
+  PERFORM pg_temp.req('rpc/edit_supplier_payment', '{"x-live-write":"1"}');
+  r := pg_temp.try_sql(format('SELECT public.edit_supplier_payment(%L::uuid, %L, 55, %L, current_date, NULL, NULL, %L)', tP, k || 'UPAY', 'CASH', k || 'UA'));
+  PERFORM pg_temp.eqt('u edit_supplier_payment live: accepted', r, NULL);
+  PERFORM pg_temp.eqt('u and nothing flagged',
+    (SELECT count(*)::text FROM public.plan_limit_overages WHERE tenant_id = tP AND source_app LIKE '%rpc/edit_supplier_payment'), '0');
+  ok := ok || 'u: edit_supplier_payment (calls delete/settle) live: accepted, 0 flags'::text;
+
+  -- v. N4: an id holding ':' counts as one entry per product
+  PERFORM pg_temp.req('products', '{}');
+  FOR n IN 1..5 LOOP
+    r := pg_temp.try_sql(format('INSERT INTO public.products (id, tenant_id, name) VALUES (%L, %L, %L)', 'pkv:' || tag || ':' || n, tP, 'pk v'));
+    PERFORM pg_temp.eqt('v colon product taken', r, NULL);
+  END LOOP;
+  PERFORM pg_temp.req('rpc/get_plan_usage', '{}');
+  j := public.get_plan_usage();
+  PERFORM pg_temp.eqt('v five colon ids = five entries',
+    (SELECT count(DISTINCT regexp_replace(doc_id, ':[^:]*$', ''))::text FROM public.plan_limit_overages
+      WHERE tenant_id = tP AND doc_id LIKE 'products:pkv:' || tag || ':%'), '5');
+  PERFORM pg_temp.eqt('v usage counts them',
+    j->>'entries_after_end', (SELECT count(DISTINCT regexp_replace(doc_id, ':[^:]*$', ''))::text
+      FROM public.plan_limit_overages WHERE tenant_id = tP AND doc_kind = 'ENTRY' AND reason = 'PLAN_ENDED' AND doc_id NOT LIKE 'restore:%'));
+  ok := ok || ('v: 5 colon ids -> 5 entries; entries_after_end ' || (j->>'entries_after_end'))::text;
+
+  -- x. N5c: TRIAL with a paid period still running is paid-active
+  INSERT INTO public.tenants (id, name, slug, plan, status, trial_end_date, plan_paid_until) VALUES
+    (gen_random_uuid(), 'pk x1 ' || tag, 'pk-x1-' || tag, 'PRO', 'TRIAL', now() - interval '60 days', now() + interval '200 days'),
+    (gen_random_uuid(), 'pk x2 ' || tag, 'pk-x2-' || tag, 'PRO', 'TRIAL', now() - interval '60 days', now() - interval '60 days');
+  PERFORM pg_temp.eqt('x TRIAL + future paid = ACTIVE/PAID, not locked; TRIAL + past paid = trial rule',
+    (SELECT string_agg(public.plan_state_of(id)->>'state' || '/' || (public.plan_state_of(id)->>'kind') || '/' || public.shop_plan_locked(id)::text, ',' ORDER BY name)
+       FROM public.tenants WHERE name LIKE 'pk x_ ' || tag),
+    'ACTIVE/PAID/false,ENDED/TRIAL/true');
+  ok := ok || 'x: TRIAL with a future paid period is ACTIVE/PAID (never locked); restore noted once (e)'::text;
+
+  -- t. N2: recurring after a lock: one invoice, then the next boundary
+  DECLARE
+    tR uuid := gen_random_uuid();
+  BEGIN
+    INSERT INTO public.tenants (id, name, slug, plan, status, plan_paid_until)
+      VALUES (tR, 'pk renew ' || tag, 'pk-t-' || tag, 'PRO', 'ACTIVE', now() - interval '60 days');
+    PERFORM set_config('app.restoring', 'on', true);
+    INSERT INTO public.recurring_invoice_templates (id, tenant_id, client_name, items, is_interstate, frequency, next_run, active)
+    VALUES (gen_random_uuid(), tR, 'pk t locked', '[{"qty":1,"rate":100,"taxRate":0}]', false, 'MONTHLY', current_date - 70, true),
+           (gen_random_uuid(), tA, 'pk t never', '[{"qty":1,"rate":100,"taxRate":0}]', false, 'MONTHLY', current_date - 70, true);
+    PERFORM set_config('app.restoring', '', true);
+    PERFORM pg_temp.req('', '{}');
+    PERFORM set_config('request.jwt.claims', '', true);
+    PERFORM set_config('request.jwt.claim.sub', '', true);
+    PERFORM set_config('request.jwt.claim.role', '', true);
+    PERFORM count(*) FROM public.generate_due_recurring_invoices() g WHERE g.tenant_id = tR;   -- locked: skipped
+    PERFORM pg_temp.eqt('t skipped while locked',
+      (SELECT count(*)::text FROM public.invoices WHERE tenant_id = tR AND client_name = 'pk t locked'), '0');
+    UPDATE public.tenants SET plan_paid_until = now() + interval '1 year' WHERE id = tR;   -- renewed
+    PERFORM public.plan_lock_cache_clear();
+    FOR n IN 1..3 LOOP   -- three daily runs (same day here: next_run decides)
+      PERFORM count(*) FROM public.generate_due_recurring_invoices() g WHERE g.tenant_id IN (tR, tA);
+    END LOOP;
+    PERFORM pg_temp.eqt('t renewed: exactly one invoice, next_run after today',
+      (SELECT count(*)::text FROM public.invoices WHERE tenant_id = tR AND client_name = 'pk t locked') || '/' ||
+      (SELECT (next_run > current_date)::text FROM public.recurring_invoice_templates WHERE tenant_id = tR), '1/true');
+    PERFORM pg_temp.eqt('t never locked: catch-up as before (one per missed month)',
+      (SELECT count(*)::text FROM public.invoices WHERE tenant_id = tA AND client_name = 'pk t never'), '3');
+  END;
+  ok := ok || 't: 70 days overdue, renewed, 3 runs -> 1 invoice, next_run past today; never-locked template catches up as before'::text;
 
   RAISE EXCEPTION 'ALL OK (rolled back): %', array_to_string(ok, ' | ');
 END
