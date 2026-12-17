@@ -2,19 +2,20 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { paymentLabel } from '../lib/recurring';
+import { byEmiOrder, undoableEmi, loanStats } from './useAccounts';
 
 /**
  * A loan EMI is paid by the server (pay_loan_emi, 20270220), not by two
  * browser writes. Before, payEMI inserted the LOAN_EMI row and an Interest
  * expense whose own trigger paid the interest from cash/bank a second time.
  * Read from the source (useAccounts needs the app shell); the money is proven
- * on DEV by supabase/tests/pay_loan_emi_test.sql (c1-c7).
+ * on DEV by supabase/tests/pay_loan_emi_test.sql (c1-c10).
  */
 const read = (...p) => readFileSync(join(process.cwd(), ...p), 'utf8');
 const SRC = read('src', 'hooks', 'useAccounts.js');
 const payEMI = (() => {
   const a = SRC.indexOf('const payEMI = async');
-  const b = SRC.indexOf('// Refresh now in the web top bar', a);
+  const b = SRC.indexOf('// Undo the loan', a);
   expect(a).toBeGreaterThan(-1);
   expect(b).toBeGreaterThan(a);
   return SRC.slice(a, b);
@@ -77,5 +78,50 @@ describe('the books around it', () => {
     expect(sql).toMatch(/WHEN ''LOAN_EMI'' THEN ''2300''/);
     expect(sql).toMatch(/IF public\.is_restoring\(\) THEN/);
     expect(sql).toMatch(/pg_advisory_xact_lock/);
+  });
+});
+
+describe('the replay order and the undoable EMI match the server', () => {
+  it('date, then created_at, then id (pay_loan_emi ORDER BY t.date, t.created_at, t.id)', () => {
+    const rows = [
+      { id: 'b', date: '2026-12-05', created_at: '2026-12-05T10:00:00Z' },
+      { id: 'a', date: '2026-12-05', created_at: '2026-12-05T11:00:00Z' },
+      { id: 'c', date: '2026-12-01', created_at: '2026-12-09T00:00:00Z' },
+    ];
+    expect([...rows].sort(byEmiOrder).map((r) => r.id)).toEqual(['c', 'b', 'a']);
+    const sql = read('supabase', 'migrations', '20270220_pay_loan_emi.sql');
+    expect(sql).toContain('ORDER BY t.date, t.created_at, t.id');
+    expect(sql).toContain('ORDER BY t.date DESC, t.created_at DESC, t.id DESC LIMIT 1');
+  });
+  it('only the latest, and only one the server wrote, can be undone', () => {
+    const newer = { id: 'ATX-EMI-k2', date: '2026-12-15', created_at: '2026-12-15T10:00:00Z' };
+    const older = { id: 'ATX-EMI-k1', date: '2026-12-10', created_at: '2026-12-10T10:00:00Z' };
+    expect(undoableEmi([older, newer])).toBe(newer);
+    expect(undoableEmi([newer, older])).toBe(newer);
+    expect(undoableEmi([older, { id: 'ATX-old1', date: '2026-12-20' }])).toBe(null);
+    expect(undoableEmi([])).toBe(null);
+  });
+  it('loanStats replays in that order', () => {
+    const loan = { loan_principal: 10000, loan_rate: 2.4, loan_tenure_months: 10, loan_emi: 1000 };
+    const st = loanStats(loan, [{ id: 'ATX-EMI-a', amount: 1000, date: '2026-12-10' }, { id: 'ATX-EMI-b', amount: 1000, date: '2026-12-15' }]);
+    expect(st.rows.map((r) => [r.interest, r.principal])).toEqual([[20, 980], [18, 982]]);
+    expect(st.outstanding).toBe(8038);
+  });
+});
+
+describe('Undo this payment goes through reverse_loan_emi', () => {
+  const rev = SRC.slice(SRC.indexOf('const reverseEMI = async'), SRC.indexOf('// Refresh now in the web top bar'));
+  it('one server call with an undo key and the EMI id; the error as it came', () => {
+    expect(rev).toMatch(/supabase\.rpc\('reverse_loan_emi', \{ p_key: key, p_emi_id: emiId \}\)/);
+    expect(rev).toMatch(/if \(error\) return \{ error \};/);
+    expect(rev).not.toMatch(/\.delete\(|restDelete|'expenses'/);
+  });
+  it('the Accounts page offers it on the latest server-written EMI only, with one key per undo', () => {
+    const page = read('src', 'pages', 'Accounts.jsx');
+    expect(page).toMatch(/undoableEmi\(loanPayments\?\.\[activeAcc\.id\] \|\| \[\]\)/);
+    expect(page).toMatch(/lastEmi && p\.id === lastEmi\.id/);
+    expect(page).toMatch(/setUndoing\(\{ emi: p, key: generateUUID\(\), busy: false \}\)/);
+    expect(page).toMatch(/reverseEMI\(\{ emiId: undoing\.emi\.id, key: undoing\.key \}\)/);
+    expect(page).toMatch(/setFailure\(res\.error\)/);
   });
 });

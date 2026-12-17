@@ -51,6 +51,19 @@ export const emiOf = (principal, annualRatePct, months) => {
 // Replay actual repayments (each with its own amount, supports custom/prepay)
 // to get outstanding + interest/principal split. `payments` = [{amount,...}]
 // oldest-first. Returns per-payment interest/principal too (for history).
+/** pay_loan_emi's replay order: date, then created_at, then id. */
+export const byEmiOrder = (a, b) =>
+  String(a.date).localeCompare(String(b.date))
+  || String(a.created_at || '').localeCompare(String(b.created_at || ''))
+  || String(a.id).localeCompare(String(b.id));
+
+/** The loan payment "Undo this payment" may undo: the latest one, if the
+ *  server wrote it (ATX-EMI-*). Older-style rows cannot be undone here. */
+export const undoableEmi = (payments = []) => {
+  const last = payments.length ? [...payments].sort(byEmiOrder)[payments.length - 1] : null;
+  return last && String(last.id).startsWith('ATX-EMI-') ? last : null;
+};
+
 export const loanStats = (acc, payments = []) => {
   const P = Number(acc.loan_principal) || 0;
   const r = (Number(acc.loan_rate) || 0) / 12 / 100;
@@ -276,7 +289,8 @@ export function useAccounts(tenantId) {
     const m = {};
     txns.filter((x) => x.ref_type === 'LOAN_EMI' && x.ref_id)
       .forEach((x) => { (m[x.ref_id] = m[x.ref_id] || []).push(x); });
-    Object.values(m).forEach((arr) => arr.sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.id).localeCompare(String(b.id))));
+    // The server's replay order (pay_loan_emi): date, then when written, then id.
+    Object.values(m).forEach((arr) => arr.sort(byEmiOrder));
     return m;
   }, [txns]);
 
@@ -292,7 +306,7 @@ export function useAccounts(tenantId) {
   const payEMI = async ({ loan, fromAccountId, date, amount, key }) => {
     if (!key) return { error: new Error('The payment has no id. Close the screen and try again.') };
     const from = accounts.find((a) => a.id === fromAccountId);
-    const mode = ['CASH', 'UPI', 'BANK'].includes(from?.type) ? from.type : 'BANK';
+    const mode = ['CASH', 'UPI', 'BANK', 'CARD'].includes(from?.type) ? from.type : 'BANK';
     const asked = Math.round(Number(amount) || 0);
     const { data, error } = await supabase.rpc('pay_loan_emi', {
       p_key: key, p_loan_id: loan.id, p_from_account_id: fromAccountId,
@@ -307,7 +321,18 @@ export function useAccounts(tenantId) {
     return { error: null, result: data };
   };
 
+  // Undo the loan's latest EMI (reverse_loan_emi, 20270220): both rows and
+  // their journals go in one transaction. `key` is one per undo (the button
+  // keeps it), so a retry after a lost answer is the same undo.
+  const reverseEMI = async ({ emiId, key }) => {
+    if (!key || !emiId) return { error: new Error('The undo has no id. Close the screen and try again.') };
+    const { data, error } = await supabase.rpc('reverse_loan_emi', { p_key: key, p_emi_id: emiId });
+    if (error) return { error };
+    fetchAll();
+    return { error: null, result: data };
+  };
+
   // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).
   usePageRead(fetchAll, { loading: loading || ledgerLoading, error: error || ledgerError, enabled: !!tenantId });
-  return { accounts, txns, balances, loading, error, ledgerError, ledgerLoading, refetch: fetchAll, createAccount, updateAccount, removeAccount, setDefaultAccount, addTxn, transfer, loanPayments, payEMI };
+  return { accounts, txns, balances, loading, error, ledgerError, ledgerLoading, refetch: fetchAll, createAccount, updateAccount, removeAccount, setDefaultAccount, addTxn, transfer, loanPayments, payEMI, reverseEMI };
 }

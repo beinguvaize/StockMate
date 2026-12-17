@@ -2,8 +2,8 @@ import React, { useMemo, useState } from 'react';
 import { Plus, ArrowRightLeft, ArrowUpRight, ArrowDownLeft, Pencil, Wallet, AlertTriangle, X } from 'lucide-react';
 import { useTenant } from '../context/TenantContext';
 import { useNotifications } from '../context/NotificationContext';
-import { useAccounts, loanStats } from '../hooks/useAccounts';
-import { cn, formatDate } from '../lib/utils';
+import { useAccounts, loanStats, undoableEmi } from '../hooks/useAccounts';
+import { cn, formatDate, generateUUID } from '../lib/utils';
 import {
   inr, visibleAccounts, upiHandlesFor, mergedBalance, totalBalance, linkedUpiIds, ledgerRows,
   accountSubline, LEDGER_FILTERS,
@@ -41,12 +41,15 @@ const Accounts = () => {
   const { addNotification } = useNotifications();
   const {
     accounts, txns, balances, loading, error, ledgerError, ledgerLoading, refetch,
-    createAccount, updateAccount, removeAccount, setDefaultAccount, addTxn, transfer, loanPayments, payEMI,
+    createAccount, updateAccount, removeAccount, setDefaultAccount, addTxn, transfer, loanPayments, payEMI, reverseEMI,
   } = useAccounts(currentTenantId);
 
   const [modal, setModal] = useState(null);       // 'add' | 'txn' | 'transfer' | null
   const [editAcc, setEditAcc] = useState(null);
   const [emiFor, setEmiFor] = useState(null);
+  // "Undo this payment": the EMI being undone, and one key for this undo
+  // (a retry after a lost answer is the same undo, not a second one).
+  const [undoing, setUndoing] = useState(null);   // { emi, key, busy }
   const [active, setActive] = useState(null);     // account id whose ledger is open
   const [ledgerFilter, setLedgerFilter] = useState('ALL');
   const [failure, setFailure] = useState(null);   // a failed Set as default
@@ -59,6 +62,22 @@ const Accounts = () => {
   const activeAcc = accounts.find((a) => a.id === active);
   const statsOf = (a) => loanStats(a, loanPayments?.[a.id] || []);
   const activeLoan = activeAcc?.type === 'LOAN' ? statsOf(activeAcc) : null;
+  const lastEmi = activeLoan ? undoableEmi(loanPayments?.[activeAcc.id] || []) : null;
+  const runUndo = async () => {
+    if (!undoing || undoing.busy) return;
+    setUndoing((u) => ({ ...u, busy: true }));
+    setFailure(null);
+    let res;
+    try { res = await reverseEMI({ emiId: undoing.emi.id, key: undoing.key }); } catch (err) { res = { error: err }; }
+    if (res?.error) {
+      console.error('[accounts] undo EMI failed', res.error);
+      setFailure(res.error);
+      setUndoing((u) => (u ? { ...u, busy: false } : u));
+      return;
+    }
+    addNotification('Payment undone', 'success');
+    setUndoing(null);
+  };
   const bal = (id) => mergedBalance(id, accounts, balances);
 
   const online = useOnline();
@@ -246,12 +265,27 @@ const Accounts = () => {
                         <td className="px-4 py-2.5"><b className="font-tight font-semibold">{inr(p.amount)}</b> <small className="text-[12px] text-mute">#{i + 1}</small></td>
                         <td className="px-4 py-2.5 text-right text-amber-text">{inr(p.interest)}</td>
                         <td className="px-4 py-2.5 text-right text-good-text">{inr(p.principal)}</td>
-                        <td className="px-4 py-2.5 text-right text-ink-2">{inr(p.balanceAfter)}</td>
+                        <td className="px-4 py-2.5 text-right text-ink-2">
+                          {inr(p.balanceAfter)}
+                          {lastEmi && p.id === lastEmi.id && (
+                            <Button variant="outline" size="xs" className="ml-2" disabled={!!undoing}
+                              onClick={() => setUndoing({ emi: p, key: generateUUID(), busy: false })}>Undo this payment</Button>
+                          )}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
+              {undoing && (
+                <div role="alertdialog" aria-label="Undo this payment" className="flex flex-wrap items-center gap-2.5 border-t border-line bg-tile px-4 py-3 text-[13px]">
+                  <span className="min-w-0 flex-1 text-ink-2">
+                    Undo the {inr(undoing.emi.amount)} payment of {formatDate(undoing.emi.date)}? The payment and its interest expense are both removed, and the loan balance goes back.
+                  </span>
+                  <Button variant="secondary" size="xs" disabled={undoing.busy} onClick={() => setUndoing(null)}>Keep it</Button>
+                  <Button variant="dark" size="xs" disabled={undoing.busy} onClick={runUndo}>{undoing.busy ? 'Undoing…' : 'Undo payment'}</Button>
+                </div>
+              )}
             </>
           ) : (
             <>

@@ -11,13 +11,22 @@
 --       every journal balances
 --   c2  same key again: replay, nothing new written
 --   c3  second EMI: interest on what is still owed (9,020 -> 18)
---   c4  only the server writes these: a direct LOAN_EMI row, a direct
---       LOAN_EMI expense, and switching the interest to BANK are refused;
---       changing the interest amount re-posts only its own journal
+--   c4  the rows are read-only: a direct EMI row, a direct LOAN_EMI
+--       expense, a lowercase 'loan_emi', an ATX-EMI-* id, editing or
+--       deleting (or soft deleting) the EMI row or its interest: all refused
 --   c5  refusals: paying from the loan itself, from another shop's account,
---       another shop's loan, a bad key, no date
---   c6  a shop restore stands aside (direct rows go in, no journal)
---   c7  deleting the interest drops its journal and pays nothing
+--       another shop's loan, a bad key, no date, another shop's key
+--   c6  a shop restore stands aside; an old-style (unposted) row is not
+--       posted and stays editable
+--   c7  who may pay: STAFF with no permissions, an off login refused; a
+--       Custom login with accounts.edit allowed
+--   c8  dates and modes: before the last EMI, two days ahead, an unknown
+--       mode refused; lowercase 'upi' is UPI
+--   c9  reverse_loan_emi: not the latest refused; the latest undone with
+--       both rows and journals; GL, cash book and P&L back exactly; same
+--       key replays; the undone key cannot pay again; STAFF refused;
+--       an old-style row cannot be undone here
+--   c10 a shop restore can wipe and put back EMI rows
 
 CREATE OR REPLACE FUNCTION pg_temp.eqt(p_label text, p_got text, p_want text) RETURNS void
 LANGUAGE plpgsql AS $$
@@ -59,20 +68,27 @@ DECLARE
   tag text := substr(md5(gen_random_uuid()::text), 1, 8);
   tP uuid := gen_random_uuid(); uP uuid := gen_random_uuid();
   tQ uuid := gen_random_uuid(); uQ uuid := gen_random_uuid();
+  uS uuid := gen_random_uuid(); uC uuid := gen_random_uuid(); uX uuid := gen_random_uuid();
   d  date := DATE '2026-12-10';
   k1 text := 'k1' || tag || 'aaaa';
   k2 text := 'k2' || tag || 'bbbb';
+  k3 text := 'k3' || tag || 'cccc';
   res jsonb;
   r text;
   ok text[] := '{}';
+  snap text;
 BEGIN
   INSERT INTO public.tenants (id, name, slug, plan, status, plan_paid_until) VALUES
     (tP, 'emi test ' || tag, 'emi-p-' || tag, 'PRO', 'ACTIVE', now() + interval '60 days'),
     (tQ, 'emi other ' || tag, 'emi-q-' || tag, 'PRO', 'ACTIVE', now() + interval '60 days');
   PERFORM pg_temp.eqt('new shop gets 2300', (public.gl_account_id(tP, '2300') IS NOT NULL)::text, 'true');
   PERFORM set_config('app.restoring', 'on', true);
-  INSERT INTO public.users (id, name, tenant_id, roles, status) VALUES
-    (uP::text, 'owner', tP, ARRAY['OWNER'], 'ACTIVE'), (uQ::text, 'other', tQ, ARRAY['OWNER'], 'ACTIVE');
+  INSERT INTO public.users (id, name, tenant_id, roles, status, permissions) VALUES
+    (uP::text, 'owner', tP, ARRAY['OWNER'], 'ACTIVE', '{}'),
+    (uQ::text, 'other', tQ, ARRAY['OWNER'], 'ACTIVE', '{}'),
+    (uS::text, 'staff', tP, ARRAY['STAFF'], 'ACTIVE', '{}'),
+    (uC::text, 'custom', tP, ARRAY['CUSTOM'], 'ACTIVE', '{"accounts": {"view": true, "edit": true}}'),
+    (uX::text, 'off owner', tP, ARRAY['OWNER'], 'INACTIVE', '{}');
   INSERT INTO public.accounts (id, tenant_id, name, type, opening_balance) VALUES
     ('BK' || tag, tP, 'Bank', 'BANK', 10000), ('CS' || tag, tP, 'Cash', 'CASH', 0),
     ('BQ' || tag, tQ, 'Other bank', 'BANK', 0);
@@ -90,7 +106,6 @@ BEGIN
     (SELECT sum(amount)::text FROM public.account_transactions WHERE tenant_id = tP AND account_id = 'BK' || tag AND direction = 'OUT'), '1000');
   PERFORM pg_temp.eqt('c1 no cash row for the interest',
     (SELECT count(*)::text FROM public.account_transactions WHERE tenant_id = tP AND ref_type = 'EXPENSE'), '0');
-  PERFORM pg_temp.eqt('c1 bank balance', (10000 - (SELECT sum(amount) FROM public.account_transactions WHERE tenant_id = tP AND account_id = 'BK' || tag AND direction = 'OUT'))::text, '9000');
   PERFORM pg_temp.eqt('c1 interest expense',
     (SELECT format('%s/%s/%s/%s', amount, category, payment_method, note) FROM public.expenses WHERE tenant_id = tP),
     '20/Interest/LOAN_EMI/Loan interest · Van loan');
@@ -113,7 +128,7 @@ BEGIN
   ok := ok || 'c2: retry with the same key pays nothing twice'::text;
 
   -- c3
-  res := public.pay_loan_emi(k2, 'LN' || tag, 'CS' || tag, NULL, d + 30, 'CASH');
+  res := public.pay_loan_emi(k2, 'LN' || tag, 'CS' || tag, NULL, d + 5, 'CASH');
   PERFORM pg_temp.eqt('c3 figures', format('%s/%s/%s', res->>'amount', res->>'interest', res->>'principal'), '1000/18/982');
   PERFORM pg_temp.eqt('c3 GL cash', pg_temp.gl(tP, '1000', 'C')::text, '2000');
   PERFORM pg_temp.eqt('c3 GL loan', pg_temp.gl(tP, '2300', 'N')::text, '1962');
@@ -122,26 +137,39 @@ BEGIN
   -- c4
   r := pg_temp.try_sql(format($$INSERT INTO public.account_transactions (id, tenant_id, account_id, date, direction, amount, ref_type, ref_id) VALUES ('X1%s', %L, %L, %L, 'OUT', 500, 'LOAN_EMI', %L)$$, tag, tP, 'BK' || tag, d, 'LN' || tag));
   PERFORM pg_temp.eqt('c4 direct EMI row', r, 'LOAN_EMI_ONLY_BY_PAYMENT');
+  r := pg_temp.try_sql(format($$INSERT INTO public.account_transactions (id, tenant_id, account_id, date, direction, amount, ref_type, ref_id) VALUES ('X3%s', %L, %L, %L, 'OUT', 500, 'loan_emi', %L)$$, tag, tP, 'BK' || tag, d, 'LN' || tag));
+  PERFORM pg_temp.eqt('c4 lowercase loan_emi', r, 'LOAN_EMI_SPELLING');
+  r := pg_temp.try_sql(format($$INSERT INTO public.account_transactions (id, tenant_id, account_id, date, direction, amount, ref_type, ref_id) VALUES ('ATX-EMI-x%s', %L, %L, %L, 'OUT', 5, 'MANUAL', NULL)$$, tag, tP, 'BK' || tag, d));
+  PERFORM pg_temp.eqt('c4 ATX-EMI id reserved', r, 'LOAN_EMI_ONLY_BY_PAYMENT');
   r := pg_temp.try_sql(format($$INSERT INTO public.expenses (id, tenant_id, amount, category, date, payment_method) VALUES ('X2%s', %L, 5, 'Interest', %L, 'LOAN_EMI')$$, tag, tP, d));
   PERFORM pg_temp.eqt('c4 direct LOAN_EMI expense', r, 'LOAN_EMI_ONLY_BY_PAYMENT');
+  r := pg_temp.try_sql(format($$INSERT INTO public.expenses (id, tenant_id, amount, category, date, payment_method) VALUES ('X4%s', %L, 5, 'Interest', %L, 'Loan_Emi')$$, tag, tP, d));
+  PERFORM pg_temp.eqt('c4 mixed-case expense method', r, 'LOAN_EMI_SPELLING');
   r := pg_temp.try_sql(format($$UPDATE public.expenses SET payment_method = 'BANK' WHERE id = %L$$, 'EXP-EMI-' || k1));
-  PERFORM pg_temp.eqt('c4 interest switched to bank', r, 'LOAN_EMI_METHOD_FIXED');
-  r := pg_temp.try_sql(format($$UPDATE public.expenses SET payment_method = 'LOAN_EMI' WHERE id IN (SELECT id FROM public.expenses WHERE tenant_id = %L LIMIT 0)$$, tP));
-  PERFORM pg_temp.eqt('c4 noop', r, NULL);
-  UPDATE public.expenses SET amount = 25 WHERE id = 'EXP-EMI-' || k1;
-  PERFORM pg_temp.eqt('c4 interest edit re-posts', pg_temp.gl(tP, '5200', 'N')::text, '43');
-  PERFORM pg_temp.eqt('c4 interest edit pays nothing', (SELECT count(*)::text FROM public.account_transactions WHERE tenant_id = tP AND ref_type = 'EXPENSE'), '0');
-  PERFORM pg_temp.eqt('c4 cash unchanged', pg_temp.gl(tP, '1000', 'C')::text, '2000');
-  ok := ok || 'c4: only the server writes loan payments; interest stays off cash'::text;
+  PERFORM pg_temp.eqt('c4 interest switched to bank', r, 'LOAN_EMI_READ_ONLY');
+  r := pg_temp.try_sql(format($$UPDATE public.expenses SET amount = 25 WHERE id = %L$$, 'EXP-EMI-' || k1));
+  PERFORM pg_temp.eqt('c4 interest amount edit', r, 'LOAN_EMI_READ_ONLY');
+  r := pg_temp.try_sql(format($$DELETE FROM public.expenses WHERE id = %L$$, 'EXP-EMI-' || k1));
+  PERFORM pg_temp.eqt('c4 interest delete (soft)', r, 'LOAN_EMI_READ_ONLY');
+  r := pg_temp.try_sql(format($$UPDATE public.expenses SET deleted_at = now() WHERE id = %L$$, 'EXP-EMI-' || k1));
+  PERFORM pg_temp.eqt('c4 interest soft delete by hand', r, 'LOAN_EMI_READ_ONLY');
+  r := pg_temp.try_sql(format($$UPDATE public.account_transactions SET amount = 1 WHERE id = %L$$, 'ATX-EMI-' || k1));
+  PERFORM pg_temp.eqt('c4 EMI row edit', r, 'LOAN_EMI_READ_ONLY');
+  r := pg_temp.try_sql(format($$UPDATE public.account_transactions SET ref_type = 'MANUAL' WHERE id = %L$$, 'ATX-EMI-' || k1));
+  PERFORM pg_temp.eqt('c4 EMI row re-typed', r, 'LOAN_EMI_READ_ONLY');
+  r := pg_temp.try_sql(format($$DELETE FROM public.account_transactions WHERE id = %L$$, 'ATX-EMI-' || k1));
+  PERFORM pg_temp.eqt('c4 EMI row delete', r, 'LOAN_EMI_READ_ONLY');
+  PERFORM pg_temp.eqt('c4 GL untouched', format('%s/%s/%s', pg_temp.gl(tP, '1000', 'C'), pg_temp.gl(tP, '2300', 'N'), pg_temp.gl(tP, '5200', 'N')), '2000/1962/38');
+  ok := ok || 'c4: EMI rows and interest are read-only; LOAN_EMI only by the server, exact spelling'::text;
 
   -- c5
-  r := pg_temp.try_sql(format($$SELECT public.pay_loan_emi('k5a%saaaa', %L, %L, 100, %L)$$, tag, 'LN' || tag, 'LN' || tag, d));
+  r := pg_temp.try_sql(format($$SELECT public.pay_loan_emi('k5a%saaaa', %L, %L, 100, %L)$$, tag, 'LN' || tag, 'LN' || tag, d + 5));
   PERFORM pg_temp.eqt('c5 from the loan itself', r, 'EMI_FROM_ACCOUNT');
-  r := pg_temp.try_sql(format($$SELECT public.pay_loan_emi('k5b%saaaa', %L, %L, 100, %L)$$, tag, 'LN' || tag, 'BQ' || tag, d));
+  r := pg_temp.try_sql(format($$SELECT public.pay_loan_emi('k5b%saaaa', %L, %L, 100, %L)$$, tag, 'LN' || tag, 'BQ' || tag, d + 5));
   PERFORM pg_temp.eqt('c5 from another shop', r, 'EMI_FROM_ACCOUNT');
-  r := pg_temp.try_sql(format($$SELECT public.pay_loan_emi('k5c%saaaa', %L, %L, 100, %L)$$, tag, 'LQ' || tag, 'BK' || tag, d));
+  r := pg_temp.try_sql(format($$SELECT public.pay_loan_emi('k5c%saaaa', %L, %L, 100, %L)$$, tag, 'LQ' || tag, 'BK' || tag, d + 5));
   PERFORM pg_temp.eqt('c5 another shop loan', r, 'EMI_LOAN_NOT_FOUND');
-  r := pg_temp.try_sql(format($$SELECT public.pay_loan_emi('bad key!', %L, %L, 100, %L)$$, 'LN' || tag, 'BK' || tag, d));
+  r := pg_temp.try_sql(format($$SELECT public.pay_loan_emi('bad key!', %L, %L, 100, %L)$$, 'LN' || tag, 'BK' || tag, d + 5));
   PERFORM pg_temp.eqt('c5 bad key', r, 'EMI_NO_KEY');
   r := pg_temp.try_sql(format($$SELECT public.pay_loan_emi('k5d%saaaa', %L, %L, 100, NULL)$$, tag, 'LN' || tag, 'BK' || tag));
   PERFORM pg_temp.eqt('c5 no date', r, 'EMI_DATE');
@@ -154,20 +182,89 @@ BEGIN
   -- c6
   PERFORM set_config('app.restoring', 'on', true);
   INSERT INTO public.account_transactions (id, tenant_id, account_id, date, direction, amount, ref_type, ref_id)
-  VALUES ('R1' || tag, tP, 'BK' || tag, d, 'OUT', 700, 'LOAN_EMI', 'LN' || tag);
+  VALUES ('R1' || tag, tP, 'BK' || tag, d - 40, 'OUT', 700, 'LOAN_EMI', 'LQ' || tag);
   PERFORM set_config('app.restoring', '', true);
   PERFORM pg_temp.eqt('c6 restore: no journal', (SELECT count(*)::text FROM public.gl_journals WHERE tenant_id = tP AND reference_id = 'R1' || tag), '0');
+  UPDATE public.account_transactions SET note = 'old payment' WHERE id = 'R1' || tag;
+  PERFORM pg_temp.eqt('c6 old row edit posts nothing', (SELECT count(*)::text FROM public.gl_journals WHERE tenant_id = tP AND reference_id = 'R1' || tag), '0');
   DELETE FROM public.account_transactions WHERE id = 'R1' || tag;
-  ok := ok || 'c6: restore stands aside'::text;
+  ok := ok || 'c6: restore stands aside; an old-style row is not posted and stays editable'::text;
 
   -- c7
-  DELETE FROM public.expenses WHERE id = 'EXP-EMI-' || k1;
-  PERFORM pg_temp.eqt('c7 soft deleted', (SELECT (deleted_at IS NOT NULL)::text FROM public.expenses WHERE id = 'EXP-EMI-' || k1), 'true');
-  PERFORM pg_temp.eqt('c7 its journal gone', pg_temp.gl(tP, '5200', 'N')::text, '18');
-  PERFORM pg_temp.eqt('c7 nothing paid', (SELECT count(*)::text FROM public.account_transactions WHERE tenant_id = tP AND ref_type = 'EXPENSE'), '0');
-  ok := ok || 'c7: deleting the interest drops only its journal'::text;
+  PERFORM pg_temp.as_user(uS);
+  r := pg_temp.try_sql(format($$SELECT public.pay_loan_emi('k7a%saaaa', %L, %L, 100, %L)$$, tag, 'LN' || tag, 'BK' || tag, d + 5));
+  PERFORM pg_temp.eqt('c7 STAFF refused', r, 'EMI_NOT_ALLOWED');
+  PERFORM pg_temp.as_user(uX);
+  r := pg_temp.try_sql(format($$SELECT public.pay_loan_emi('k7b%saaaa', %L, %L, 100, %L)$$, tag, 'LN' || tag, 'BK' || tag, d + 5));
+  PERFORM pg_temp.eqt('c7 off login refused', r, 'EMI_NOT_ALLOWED');
+  PERFORM pg_temp.as_user(uC);
+  res := public.pay_loan_emi(k3, 'LN' || tag, 'BK' || tag, 500, d + 6, 'upi');
+  PERFORM pg_temp.eqt('c7 custom with accounts.edit pays', format('%s/%s', res->>'amount', res->>'replay'), '500/false');
+  PERFORM pg_temp.eqt('c8 lowercase upi is UPI', (SELECT mode FROM public.account_transactions WHERE id = 'ATX-EMI-' || k3), 'UPI');
+  PERFORM pg_temp.as_user(uP);
+  ok := ok || 'c7: STAFF and off logins refused; Custom with accounts.edit allowed'::text;
 
+  -- c8
+  r := pg_temp.try_sql(format($$SELECT public.pay_loan_emi('k8a%saaaa', %L, %L, 100, %L)$$, tag, 'LN' || tag, 'BK' || tag, d + 5));
+  PERFORM pg_temp.eqt('c8 before the last EMI', r, 'EMI_DATE_BEFORE_LAST');
+  r := pg_temp.try_sql(format($$SELECT public.pay_loan_emi('k8b%saaaa', %L, %L, 100, %L)$$, tag, 'LN' || tag, 'BK' || tag, (now() AT TIME ZONE 'Asia/Kolkata')::date + 2));
+  PERFORM pg_temp.eqt('c8 two days ahead', r, 'EMI_DATE_FUTURE');
+  r := pg_temp.try_sql(format($$SELECT public.pay_loan_emi('k8c%saaaa', %L, %L, 100, %L, 'CHEQUE')$$, tag, 'LN' || tag, 'BK' || tag, d + 6));
+  PERFORM pg_temp.eqt('c8 unknown mode', r, 'EMI_MODE');
+  ok := ok || 'c8: date before last EMI, two days ahead, unknown mode refused; upi -> UPI'::text;
+
+  -- c9: k3 (500, interest on 8038 = 16) is the latest
+  snap := format('%s/%s/%s/%s/%s', pg_temp.gl(tP, '1000', 'C'), pg_temp.gl(tP, '2300', 'N'), pg_temp.gl(tP, '5200', 'N'),
+                 (SELECT sum(amount) FROM public.account_transactions WHERE tenant_id = tP),
+                 (SELECT trim_scale(expenses) FROM public.get_pl_ranged(tP, d, d + 6)));
+  PERFORM pg_temp.eqt('c9 before', snap, '2500/2446/54/2500/54');
+  r := pg_temp.try_sql(format($$SELECT public.reverse_loan_emi('u1%saaaa', %L)$$, tag, 'ATX-EMI-' || k2));
+  PERFORM pg_temp.eqt('c9 not the latest', r, 'EMI_NOT_LATEST');
+  PERFORM pg_temp.as_user(uS);
+  r := pg_temp.try_sql(format($$SELECT public.reverse_loan_emi('u2%saaaa', %L)$$, tag, 'ATX-EMI-' || k3));
+  PERFORM pg_temp.eqt('c9 STAFF refused', r, 'EMI_NOT_ALLOWED');
+  PERFORM pg_temp.as_user(uP);
+  res := public.reverse_loan_emi('u3' || tag || 'aaaa', 'ATX-EMI-' || k3);
+  PERFORM pg_temp.eqt('c9 undone', format('%s/%s/%s', res->>'replay', res->>'amount', res->>'interest'), 'false/500/16');
+  PERFORM pg_temp.eqt('c9 EMI row gone', (SELECT count(*)::text FROM public.account_transactions WHERE id = 'ATX-EMI-' || k3), '0');
+  PERFORM pg_temp.eqt('c9 interest gone', (SELECT count(*)::text FROM public.expenses WHERE id = 'EXP-EMI-' || k3 AND deleted_at IS NULL), '0');
+  PERFORM pg_temp.eqt('c9 journals gone', (SELECT count(*)::text FROM public.gl_journals WHERE tenant_id = tP AND reference_id IN ('ATX-EMI-' || k3, 'EXP-EMI-' || k3)), '0');
+  snap := format('%s/%s/%s/%s/%s', pg_temp.gl(tP, '1000', 'C'), pg_temp.gl(tP, '2300', 'N'), pg_temp.gl(tP, '5200', 'N'),
+                 (SELECT sum(amount) FROM public.account_transactions WHERE tenant_id = tP),
+                 (SELECT trim_scale(expenses) FROM public.get_pl_ranged(tP, d, d + 6)));
+  PERFORM pg_temp.eqt('c9 back exactly to after c3', snap, '2000/1962/38/2000/38');
+  res := public.reverse_loan_emi('u3' || tag || 'aaaa', 'ATX-EMI-' || k3);
+  PERFORM pg_temp.eqt('c9 same key replays', format('%s/%s', res->>'replay', res->>'amount'), 'true/500');
+  r := pg_temp.try_sql(format($$SELECT public.pay_loan_emi(%L, %L, %L, 500, %L)$$, k3, 'LN' || tag, 'BK' || tag, d + 6));
+  PERFORM pg_temp.eqt('c9 undone key cannot pay again', r, 'EMI_UNDONE');
+  r := pg_temp.try_sql(format($$SELECT public.reverse_loan_emi('u4%saaaa', %L)$$, tag, 'ATX-EMI-' || k3));
+  PERFORM pg_temp.eqt('c9 undone again with a new key', r, NULL);
+  PERFORM set_config('app.restoring', 'on', true);
+  INSERT INTO public.account_transactions (id, tenant_id, account_id, date, direction, amount, ref_type, ref_id, created_at)
+  VALUES ('R2' || tag, tP, 'BK' || tag, d + 7, 'OUT', 300, 'LOAN_EMI', 'LN' || tag, now());
+  PERFORM set_config('app.restoring', '', true);
+  r := pg_temp.try_sql(format($$SELECT public.reverse_loan_emi('u5%saaaa', %L)$$, tag, 'R2' || tag));
+  PERFORM pg_temp.eqt('c9 old-style row', r, 'EMI_NOT_FOUND');
+  DELETE FROM public.account_transactions WHERE id = 'R2' || tag;
+  res := public.reverse_loan_emi('u6' || tag || 'aaaa', 'ATX-EMI-' || k2);
+  res := public.pay_loan_emi('k9' || tag || 'dddd', 'LN' || tag, 'CS' || tag, NULL, d + 5, 'CASH');
+  PERFORM pg_temp.eqt('c9 replay true after undo: same split as before', format('%s/%s', res->>'interest', res->>'principal'), '18/982');
+  PERFORM pg_temp.eqt('c9 balanced', (SELECT count(*)::text FROM (SELECT journal_id FROM public.gl_lines WHERE tenant_id = tP GROUP BY 1 HAVING sum(debit) <> sum(credit)) x), '0');
+  ok := ok || 'c9: undo latest only, both rows and journals, exact; replay; undone key dead; old rows not here'::text;
+
+  -- c10
   PERFORM pg_temp.as_user(NULL);
+  PERFORM set_config('app.restoring', 'on', true);
+  CREATE TEMP TABLE c10_txn ON COMMIT DROP AS SELECT * FROM public.account_transactions WHERE tenant_id = tP;
+  CREATE TEMP TABLE c10_exp ON COMMIT DROP AS SELECT * FROM public.expenses WHERE tenant_id = tP;
+  DELETE FROM public.account_transactions WHERE tenant_id = tP;
+  DELETE FROM public.expenses WHERE tenant_id = tP;
+  INSERT INTO public.account_transactions SELECT * FROM c10_txn;
+  INSERT INTO public.expenses SELECT * FROM c10_exp;
+  PERFORM set_config('app.restoring', '', true);
+  PERFORM pg_temp.eqt('c10 restore wiped and put back the EMI rows', (SELECT count(*)::text FROM public.account_transactions WHERE tenant_id = tP AND id LIKE 'ATX-EMI-%'), '2');
+  ok := ok || 'c10: a shop restore can wipe and put back EMI rows'::text;
+
   RAISE EXCEPTION 'ALL OK (rolled back): %', array_to_string(ok, ' | ');
 END
 $t$;
