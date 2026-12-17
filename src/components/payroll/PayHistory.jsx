@@ -23,7 +23,12 @@ import { Lockable } from '../planlock/LockBadge';
  * Delete and Re-run keep today's write path (usePayroll.deletePayrollRecord:
  * two separate writes from the browser, expenses first).
  */
-export default function PayHistory({ records = [], methods = {}, accountFor, accounts = [], employees = [], business, onRunPayroll, onAddEmployee, onDelete, onRerun }) {
+/**
+ * readOnly: past pay runs and payslips to read and print, nothing else (a
+ * shop whose plan no longer includes Payroll: Director, 17 Dec). No Run
+ * payroll, Add employee, Re-run or Delete.
+ */
+export default function PayHistory({ records = [], methods = {}, accountFor, accounts = [], employees = [], business, onRunPayroll, onAddEmployee, onDelete, onRerun, readOnly = false }) {
   const [openId, setOpenId] = useState(null);
   const [slip, setSlip] = useState(null);
   const [del, setDel] = useState(null);
@@ -38,9 +43,9 @@ export default function PayHistory({ records = [], methods = {}, accountFor, acc
   if (records.length === 0) {
     return (
       <>
-        <Tools onAddEmployee={onAddEmployee} onRunPayroll={onRunPayroll} />
-        <EmptyState icon={Receipt} title="No pay history" text="Process a payroll run to see records here.">
-          <Lockable><Button onClick={onRunPayroll}><Plus /> Run payroll</Button></Lockable>
+        {!readOnly && <Tools onAddEmployee={onAddEmployee} onRunPayroll={onRunPayroll} />}
+        <EmptyState icon={Receipt} title="No pay history" text={readOnly ? 'This shop has no past pay runs.' : 'Process a payroll run to see records here.'}>
+          {!readOnly && <Lockable><Button onClick={onRunPayroll}><Plus /> Run payroll</Button></Lockable>}
         </EmptyState>
       </>
     );
@@ -48,7 +53,7 @@ export default function PayHistory({ records = [], methods = {}, accountFor, acc
 
   return (
     <div className="m-rise" style={{ '--i': 2 }}>
-      <Tools onAddEmployee={onAddEmployee} onRunPayroll={onRunPayroll} hint />
+      {!readOnly && <Tools onAddEmployee={onAddEmployee} onRunPayroll={onRunPayroll} hint />}
       <div className="overflow-hidden rounded-[14px] border border-line bg-surface">
         <div className="flex justify-between border-b border-sep px-[18px] py-[11px] font-tight text-[11px] font-semibold uppercase tracking-[0.06em] text-mute">
           <span>Pay runs</span><span>{records.length} record{records.length === 1 ? '' : 's'}</span>
@@ -93,9 +98,9 @@ export default function PayHistory({ records = [], methods = {}, accountFor, acc
                   <div className="overflow-hidden rounded-xl border border-line bg-surface">
                     <div className="flex flex-wrap items-center gap-1.5 border-b border-sep px-3.5 py-[9px]">
                       <Eyebrow className="mr-auto">Staff breakdown</Eyebrow>
-                      <Button variant="secondary" size="xs" onClick={() => setRerun(r)}><RotateCcw /> Re-run</Button>
+                      {!readOnly && <Button variant="secondary" size="xs" onClick={() => setRerun(r)}><RotateCcw /> Re-run</Button>}
                       <Button variant="secondary" size="xs" onClick={() => setSlip({ run: r, items })} disabled={!items.length}><Printer /> Print all {items.length} slip{items.length === 1 ? '' : 's'}</Button>
-                      <Button variant="secondary" size="xs" className="text-bad-text" onClick={() => setDel(r)}><Trash2 /> Delete run</Button>
+                      {!readOnly && <Button variant="secondary" size="xs" className="text-bad-text" onClick={() => setDel(r)}><Trash2 /> Delete run</Button>}
                     </div>
                     <div className="overflow-x-auto">
                       <table className="w-full border-collapse text-[13px]">
