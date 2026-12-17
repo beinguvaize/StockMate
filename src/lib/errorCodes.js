@@ -2,7 +2,7 @@
  * Error codes with support codes (web). No UI yet: this is the parity seed.
  * ==========================================================================
  *
- * The same 25 codes, titles and outcomes as the phone
+ * The same 27 codes, titles and outcomes as the phone
  * (mobile_app/lib/core/errors/error_codes.dart). errorCodes.test.js reads the
  * Dart file and fails if the two lists drift.
  *
@@ -53,6 +53,8 @@ export const ERROR_CATALOGUE = Object.freeze([
   ['DB-04', 'Credit limit reached', N, "Collect a payment or raise the client's credit limit."],
   ['DB-05', 'Record was removed', N, 'It was deleted on another device. Go back and refresh.'],
   ['DB-06', 'Shop rule stopped it', N, 'Read the reason shown. Fix it and try again.'],
+  ['PLAN-01', 'Monthly bill limit reached', N, 'Upgrade the plan to keep billing this month. Bills already made are kept.'],
+  ['PLAN-02', 'Login limit reached', N, 'Upgrade the plan, or switch off a login first.'],
   ['VAL-01', 'Check what you typed', S, 'Fix the highlighted field.'],
   ['VAL-02', 'Server could not read a value', N, 'Re-enter the value (date, amount) and try again.'],
   ['SYNC-01', 'Saved on this phone', S, 'Nothing to do. It will send when the phone is online.'],
@@ -96,6 +98,9 @@ export function codeFromPostgrest(code, text) {
   if (c.startsWith('08')) return 'SRV-01';
   if (BUSY.has(c)) return 'SRV-02';
   if (OUT_OF_STEP.has(c)) return 'SRV-03';
+  // Plan limits (20270207): checked before the stock rule, which also keys on 23514.
+  if (t.includes('PLAN_BILL_LIMIT')) return 'PLAN-01';
+  if (t.includes('PLAN_USER_LIMIT')) return 'PLAN-02';
   if (t.includes('NEGATIVE_STOCK_BLOCKED') || (c === '23514' && lower.includes('stock'))) return 'DB-03';
   if (t.includes('CREDIT_LIMIT_EXCEEDED')) return 'DB-04';
   if (c === '23505' || lower.includes('already processed')) return 'DB-01';

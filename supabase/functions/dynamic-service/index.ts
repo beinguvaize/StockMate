@@ -107,6 +107,28 @@ serve(async (req) => {
       );
     }
 
+    // Step 0: the plan's login cap (20270207). Asked BEFORE the auth user is
+    // made, so a refused login leaves no orphan account. The users trigger
+    // checks again (the real guard); this only avoids the orphan.
+    const { data: seat, error: seatError } = await supabaseAdmin.rpc("plan_seat_status", { p_tenant: targetTenantId });
+    if (seatError) {
+      console.error("plan_seat_status failed:", seatError);
+      return new Response(
+        JSON.stringify({ error: `Could not check the plan's login limit: ${seatError.message}` }),
+        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+    if (seat?.full) {
+      const plan = String(seat.plan || "").toLowerCase().replace(/^./, (c: string) => c.toUpperCase());
+      return new Response(
+        JSON.stringify({
+          error: `PLAN_USER_LIMIT: the ${plan} plan allows ${seat.users_limit} login${seat.users_limit === 1 ? "" : "s"}, and this shop has ${seat.users_active}. Upgrade the plan, or switch off a login first.`,
+          code: "PLAN-02",
+        }),
+        { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
     // Step 1: Create auth user with admin API
     const { data: authData, error: authError } = await supabaseAdmin.auth.admin.createUser({
       email,
@@ -137,7 +159,21 @@ serve(async (req) => {
     }, { onConflict: "id" });
 
     if (profileError) {
+      // Never report success for a login with no profile: it cannot sign in
+      // to the shop. Remove the auth user just made and say why (this is also
+      // where the users trigger's PLAN_USER_LIMIT arrives, on a race).
       console.error("Profile save error:", profileError);
+      const { error: undoError } = await supabaseAdmin.auth.admin.deleteUser(userId);
+      if (undoError) console.error("Could not remove the auth user after the profile failed:", undoError);
+      const isLimit = String(profileError.message || "").includes("PLAN_USER_LIMIT");
+      return new Response(
+        JSON.stringify({
+          error: profileError.message,
+          ...(isLimit ? { code: "PLAN-02" } : {}),
+          ...(undoError ? { orphan_auth_user: userId } : {}),
+        }),
+        { status: isLimit ? 409 : 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
     }
 
     return new Response(

@@ -1,0 +1,320 @@
+-- ==============================================================
+-- Plan limits on the server (20270207)
+-- ==============================================================
+-- Exercises 20270207_plan_limits_server.sql through the real functions and
+-- triggers. Side-effect-free: one DO block that ends in RAISE EXCEPTION, so it
+-- always rolls back. A pass ends with 'ALL OK' and the list of checks; a
+-- failed check raises 'FAIL ...' instead.
+--
+-- Builds its own throwaway shop with FRESH ids each run (DEV soft-deletes, so
+-- a reused id would silently no-op). Run on DEV only.
+--
+-- Filler bills are written with app.restoring = on, which makes every guarded
+-- trigger (this one included) stand aside: they only fill the month.
+--
+--   a  Growth, under the limit: an online bill is taken
+--   b  exactly at the limit: the 300th bill is taken, the 301st online is refused
+--   c  over the limit, offline: web/phone call (no online proof), till offline,
+--      till batch: all accepted and written to plan_limit_overages
+--   d  documents without a sale: Invoice only refused online; the invoice of a
+--      sale is not a second bill; a nightly (no sign-in) invoice is accepted
+--   e  month rollover: next month starts at 0
+--   f  get_plan_usage: used / limit / warning
+--   g  Pro: no bill limit;  h  trial on Growth resolves to Pro: no bill limit
+--   i  user cap on Growth (1): a second login refused, inactive allowed,
+--      re-activation refused
+--   j  shop already above the cap keeps its users and can edit them
+--   k  Pro user cap (3)
+--   l  restore stands aside
+
+CREATE OR REPLACE FUNCTION pg_temp.eq(p_label text, p_got numeric, p_want numeric) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF p_got IS DISTINCT FROM p_want THEN
+    RAISE EXCEPTION 'FAIL %: got % want %', p_label, p_got, p_want;
+  END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION pg_temp.eqt(p_label text, p_got text, p_want text) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF p_got IS DISTINCT FROM p_want THEN
+    RAISE EXCEPTION 'FAIL %: got % want %', p_label, p_got, p_want;
+  END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION pg_temp.sell(p_id text, p_source text, p_date text) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM public.process_sale(
+    p_id             => p_id,
+    p_shop_id        => NULL,
+    p_items          => '[]'::jsonb,
+    p_total_amount   => 10,
+    p_payment_method => 'CASH',
+    p_payment_status => 'PAID',
+    p_date           => p_date,
+    p_user_id        => current_setting('pl_test.user')::uuid,
+    p_tenant_id      => current_setting('pl_test.tenant')::uuid,
+    p_source_app     => p_source,
+    p_paid_amount    => 10);
+END $$;
+
+-- The refusal's message, or NULL when the sale was taken.
+CREATE OR REPLACE FUNCTION pg_temp.try_sell(p_id text, p_source text, p_date text) RETURNS text
+LANGUAGE plpgsql AS $$
+DECLARE v_msg text; v_state text;
+BEGIN
+  PERFORM pg_temp.sell(p_id, p_source, p_date);
+  RETURN NULL;
+EXCEPTION WHEN others THEN
+  GET STACKED DIAGNOSTICS v_msg = MESSAGE_TEXT, v_state = RETURNED_SQLSTATE;
+  RETURN v_state || ' ' || v_msg;
+END $$;
+
+CREATE OR REPLACE FUNCTION pg_temp.fill(p_prefix text, p_n int, p_date text) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM set_config('app.restoring', 'on', true);
+  INSERT INTO public.sales (id, tenant_id, date, "totalAmount", "paidAmount", "paymentMethod", "paymentStatus", items)
+  SELECT p_prefix || g, current_setting('pl_test.tenant')::uuid, p_date, 10, 10, 'CASH', 'PAID', '[]'::jsonb
+    FROM generate_series(1, p_n) g;
+  PERFORM set_config('app.restoring', '', true);
+END $$;
+
+CREATE OR REPLACE FUNCTION pg_temp.add_user(p_id text, p_tenant uuid, p_status text) RETURNS text
+LANGUAGE plpgsql AS $$
+DECLARE v_msg text; v_state text;
+BEGIN
+  INSERT INTO public.users (id, name, tenant_id, roles, status)
+  VALUES (p_id, 'pl test staff', p_tenant, ARRAY['STAFF'], p_status);
+  RETURN NULL;
+EXCEPTION WHEN others THEN
+  GET STACKED DIAGNOSTICS v_msg = MESSAGE_TEXT, v_state = RETURNED_SQLSTATE;
+  RETURN v_state || ' ' || v_msg;
+END $$;
+
+CREATE OR REPLACE FUNCTION pg_temp.set_status(p_id text, p_status text) RETURNS text
+LANGUAGE plpgsql AS $$
+DECLARE v_msg text; v_state text;
+BEGIN
+  UPDATE public.users SET status = p_status WHERE id = p_id;
+  RETURN NULL;
+EXCEPTION WHEN others THEN
+  GET STACKED DIAGNOSTICS v_msg = MESSAGE_TEXT, v_state = RETURNED_SQLSTATE;
+  RETURN v_state || ' ' || v_msg;
+END $$;
+
+DO $t$
+DECLARE
+  tag  text := substr(md5(gen_random_uuid()::text), 1, 8);
+  t    uuid := gen_random_uuid();
+  u    uuid := gen_random_uuid();
+  k    text;
+  m    text := to_char(now() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM');
+  d    text;
+  dn   text;
+  mn   text;
+  r    text;
+  j    jsonb;
+  ok   text[] := ARRAY[]::text[];
+BEGIN
+  k  := 'PLT' || tag || '-';
+  d  := m || '-01';
+  mn := to_char((d::date + interval '1 month'), 'YYYY-MM');
+  dn := mn || '-01';
+  PERFORM set_config('pl_test.tenant', t::text, true);
+  PERFORM set_config('pl_test.user', u::text, true);
+  INSERT INTO public.tenants (id, name, slug, plan, status)
+  VALUES (t, 'Plan limit test ' || tag, 'pl-test-' || tag, 'GROWTH', 'ACTIVE');
+  INSERT INTO public.users (id, name, tenant_id, roles) VALUES (u::text, 'pl test owner', t, ARRAY['OWNER']);
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', u, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', u::text, true);
+  PERFORM set_config('request.headers', '{}', true);
+  INSERT INTO public.accounts (id, tenant_id, name, type, opening_balance, is_default)
+  VALUES (k || 'CASH', t, 'Cash', 'CASH', 0, true);
+
+  PERFORM pg_temp.eqt('plan in effect', public.effective_plan_of(t), 'GROWTH');
+
+  -- a. under the limit: 298 filled, an online bill (x-bill-online) is taken
+  PERFORM pg_temp.fill(k || 'F', 298, d);
+  PERFORM pg_temp.eq('a filled', public.shop_bill_usage(t, m), 298);
+  PERFORM set_config('request.headers', '{"x-bill-online":"1"}', true);
+  r := pg_temp.try_sell(k || 'A1', 'WEB', d);
+  PERFORM pg_temp.eqt('a online 299th taken', r, NULL);
+  ok := ok || 'a: 299th bill online taken'::text;
+
+  -- b. exactly at the limit: the 300th is taken, the 301st online refused
+  r := pg_temp.try_sell(k || 'B1', 'WEB', d);
+  PERFORM pg_temp.eqt('b 300th taken', r, NULL);
+  PERFORM pg_temp.eq('b used', public.shop_bill_usage(t, m), 300);
+  r := pg_temp.try_sell(k || 'B2', 'WEB', d);
+  IF r IS NULL OR r NOT LIKE '23514 PLAN_BILL_LIMIT:%' THEN
+    RAISE EXCEPTION 'FAIL b 301st online should be refused, got %', r;
+  END IF;
+  PERFORM pg_temp.eq('b refused bill not saved', (SELECT count(*) FROM public.sales WHERE id = k || 'B2'), 0);
+  -- a till bill sent online, and an appointment, are refused the same way
+  PERFORM set_config('request.headers', '{}', true);
+  r := pg_temp.try_sell(k || 'B3', 'TILL', d);
+  IF r IS NULL OR r NOT LIKE '23514 PLAN_BILL_LIMIT:%' THEN RAISE EXCEPTION 'FAIL b till online should be refused, got %', r; END IF;
+  r := pg_temp.try_sell(k || 'B4', 'APPOINTMENT', d);
+  IF r IS NULL OR r NOT LIKE '23514 PLAN_BILL_LIMIT:%' THEN RAISE EXCEPTION 'FAIL b appointment should be refused, got %', r; END IF;
+  ok := ok || ('b: 300th taken; 301st refused online (web header, till online, appointment): ' || left(r, 60))::text;
+
+  -- c. over the limit, offline-capable channels: accepted + flagged
+  r := pg_temp.try_sell(k || 'C1', 'WEB', d);       -- no header: queued or not, cannot tell
+  PERFORM pg_temp.eqt('c web taken', r, NULL);
+  r := pg_temp.try_sell(k || 'C2', 'MOBILE', d);
+  PERFORM pg_temp.eqt('c phone taken', r, NULL);
+  PERFORM set_config('app.till_offline_accept', k || 'C3', true);
+  r := pg_temp.try_sell(k || 'C3', 'TILL', d);
+  PERFORM set_config('app.till_offline_accept', '', true);
+  PERFORM pg_temp.eqt('c till offline taken', r, NULL);
+  PERFORM set_config('app.till_receive', 'on', true);
+  r := pg_temp.try_sell(k || 'C4', 'DESKTOP', d);
+  PERFORM set_config('app.till_receive', '', true);
+  PERFORM pg_temp.eqt('c till batch taken', r, NULL);
+  -- an offline marker wins over the online header
+  PERFORM set_config('request.headers', '{"x-bill-online":"1"}', true);
+  PERFORM set_config('app.till_offline_accept', k || 'C5', true);
+  r := pg_temp.try_sell(k || 'C5', 'TILL', d);
+  PERFORM set_config('app.till_offline_accept', '', true);
+  PERFORM set_config('request.headers', '{}', true);
+  PERFORM pg_temp.eqt('c offline marker beats header', r, NULL);
+  PERFORM pg_temp.eqt('c flags',
+    (SELECT string_agg(doc_id || ':' || reason || ':' || used_before || '/' || bill_limit, ',' ORDER BY doc_id)
+       FROM public.plan_limit_overages WHERE tenant_id = t),
+    k || 'C1:CHANNEL_NOT_TOLD_APART:300/300,' || k || 'C2:CHANNEL_NOT_TOLD_APART:301/300,'
+      || k || 'C3:TILL_OFFLINE:302/300,' || k || 'C4:TILL_BATCH_OFFLINE:303/300,'
+      || k || 'C5:TILL_OFFLINE:304/300');
+  PERFORM pg_temp.eq('c used', public.shop_bill_usage(t, m), 305);
+  ok := ok || 'c: 5 bills over the limit accepted and flagged (web, phone, till offline, till batch, marker beats header)'::text;
+
+  -- d. documents without a sale
+  BEGIN
+    PERFORM public.create_invoice_only(k || 'D1', jsonb_build_object('client_name', 'pl test customer', 'estimate_date', d));
+    RAISE EXCEPTION 'FAIL d invoice only should be refused';
+  EXCEPTION WHEN check_violation THEN
+    GET STACKED DIAGNOSTICS r = MESSAGE_TEXT;
+    IF r NOT LIKE 'PLAN_BILL_LIMIT:%' THEN RAISE EXCEPTION 'FAIL d invoice only: %', r; END IF;
+  END;
+  PERFORM pg_temp.eq('d invoice only not saved', (SELECT count(*) FROM public.estimates WHERE id = k || 'D1'), 0);
+  -- a quotation is not a bill
+  INSERT INTO public.estimates (id, tenant_id, estimate_number, doc_type, status, estimate_date)
+  VALUES (k || 'D2', t, 'Q-' || tag, 'QUOTATION', 'DRAFT', d);
+  -- the invoice of a sale is the same bill: taken, not counted
+  INSERT INTO public.invoices (id, tenant_id, invoice_number, sale_id, invoice_date)
+  VALUES (k || 'D3', t, 'PLT-' || tag || '-1', k || 'A1', d);
+  -- a signed-in invoice with no sale is a new bill: refused
+  BEGIN
+    INSERT INTO public.invoices (id, tenant_id, invoice_number, invoice_date)
+    VALUES (k || 'D4', t, 'PLT-' || tag || '-2', d);
+    RAISE EXCEPTION 'FAIL d signed-in invoice without a sale should be refused';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  -- the nightly job (no sign-in): accepted, flagged AUTOMATIC
+  PERFORM set_config('request.jwt.claims', '', true);
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  INSERT INTO public.invoices (id, tenant_id, invoice_number, invoice_date)
+  VALUES (k || 'D5', t, 'PLT-' || tag || '-3', d);
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', u, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', u::text, true);
+  PERFORM pg_temp.eqt('d nightly flag', (SELECT reason FROM public.plan_limit_overages WHERE doc_id = k || 'D5'), 'AUTOMATIC');
+  PERFORM pg_temp.eq('d used (sale invoice + quotation not counted, nightly counted)', public.shop_bill_usage(t, m), 306);
+  ok := ok || 'd: invoice-only refused, quotation and sale invoice not counted, nightly invoice accepted + flagged'::text;
+
+  -- e. month rollover: next month starts again
+  PERFORM pg_temp.eq('e next month empty', public.shop_bill_usage(t, mn), 0);
+  PERFORM set_config('request.headers', '{"x-bill-online":"1"}', true);
+  r := pg_temp.try_sell(k || 'E1', 'WEB', dn);
+  PERFORM set_config('request.headers', '{}', true);
+  PERFORM pg_temp.eqt('e next month online taken', r, NULL);
+  PERFORM pg_temp.eq('e next month used', public.shop_bill_usage(t, mn), 1);
+  PERFORM pg_temp.eq('e this month unchanged', public.shop_bill_usage(t, m), 306);
+  ok := ok || 'e: a bill dated next month counts in next month (1), this month stays 306'::text;
+
+  -- f. what the apps read
+  j := public.get_plan_usage();
+  PERFORM pg_temp.eqt('f plan', j->>'plan', 'GROWTH');
+  PERFORM pg_temp.eq('f used', (j->>'bills_used')::int, 306);
+  PERFORM pg_temp.eq('f limit', (j->>'bills_limit')::int, 300);
+  PERFORM pg_temp.eq('f left', (j->>'bills_left')::int, 0);
+  PERFORM pg_temp.eq('f pct', (j->>'bills_pct')::int, 100);
+  PERFORM pg_temp.eqt('f warning', j->>'bills_warning', 'true');
+  PERFORM pg_temp.eqt('f reached', j->>'bills_reached', 'true');
+  PERFORM pg_temp.eq('f over accepted', (j->>'bills_over_limit_accepted')::int, 6);
+  PERFORM pg_temp.eq('f users', (j->>'users_active')::int, 1);
+  PERFORM pg_temp.eq('f users limit', (j->>'users_limit')::int, 1);
+  ok := ok || ('f: get_plan_usage ' || j::text)::text;
+
+  -- g. Pro: no bill limit
+  UPDATE public.tenants SET plan = 'PRO' WHERE id = t;
+  PERFORM set_config('request.headers', '{"x-bill-online":"1"}', true);
+  r := pg_temp.try_sell(k || 'G1', 'WEB', d);
+  PERFORM pg_temp.eqt('g pro online taken', r, NULL);
+  PERFORM pg_temp.eq('g not flagged', (SELECT count(*) FROM public.plan_limit_overages WHERE doc_id = k || 'G1'), 0);
+  j := public.get_plan_usage();
+  PERFORM pg_temp.eqt('g limit null', j->>'bills_limit', NULL);
+  PERFORM pg_temp.eqt('g warning false', j->>'bills_warning', 'false');
+  ok := ok || 'g: Pro at 307 bills, online bill taken, no flag, limit null'::text;
+
+  -- h. a trial on Growth resolves to Pro: no bill limit
+  UPDATE public.tenants SET plan = 'GROWTH', status = 'TRIAL', trial_end_date = now() + interval '30 days' WHERE id = t;
+  PERFORM pg_temp.eqt('h trial resolves to pro', public.effective_plan_of(t), 'PRO');
+  r := pg_temp.try_sell(k || 'H1', 'WEB', d);
+  PERFORM pg_temp.eqt('h trial online taken', r, NULL);
+  PERFORM set_config('request.headers', '{}', true);
+  ok := ok || 'h: trial shop (Growth -> Pro) takes an online bill at 308'::text;
+
+  -- i. user cap on Growth: 1 login
+  UPDATE public.tenants SET plan = 'GROWTH', status = 'ACTIVE', trial_end_date = NULL WHERE id = t;
+  r := pg_temp.add_user(k || 'U2', t, 'ACTIVE');
+  IF r IS NULL OR r NOT LIKE '23514 PLAN_USER_LIMIT:%' THEN RAISE EXCEPTION 'FAIL i second login should be refused, got %', r; END IF;
+  r := pg_temp.add_user(k || 'U3', t, 'INACTIVE');
+  PERFORM pg_temp.eqt('i inactive login allowed', r, NULL);
+  r := pg_temp.set_status(k || 'U3', 'ACTIVE');
+  IF r IS NULL OR r NOT LIKE '23514 PLAN_USER_LIMIT:%' THEN RAISE EXCEPTION 'FAIL i re-activation should be refused, got %', r; END IF;
+  PERFORM pg_temp.eqt('i still inactive', (SELECT status FROM public.users WHERE id = k || 'U3'), 'INACTIVE');
+  ok := ok || ('i: Growth 2nd login refused, inactive kept, re-activation refused: ' || left(r, 70))::text;
+
+  -- j. a shop already above the cap (3 active on Growth) keeps them
+  PERFORM set_config('app.restoring', 'on', true);
+  INSERT INTO public.users (id, name, tenant_id, roles, status)
+  VALUES (k || 'U4', 'pl old staff', t, ARRAY['STAFF'], 'ACTIVE'), (k || 'U5', 'pl old staff', t, ARRAY['STAFF'], 'ACTIVE');
+  PERFORM set_config('app.restoring', '', true);
+  PERFORM pg_temp.eq('j three active', public.shop_active_users(t), 3);
+  UPDATE public.users SET roles = ARRAY['SALES'] WHERE id = k || 'U4';                 -- edit: allowed
+  INSERT INTO public.users (id, name, tenant_id, roles, status)                          -- upsert of an existing user
+  VALUES (k || 'U5', 'pl renamed', t, ARRAY['STAFF'], 'ACTIVE')
+  ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, status = EXCLUDED.status;
+  PERFORM pg_temp.eqt('j upsert kept', (SELECT name FROM public.users WHERE id = k || 'U5'), 'pl renamed');
+  r := pg_temp.set_status(k || 'U5', 'INACTIVE');
+  PERFORM pg_temp.eqt('j switch off allowed', r, NULL);
+  r := pg_temp.set_status(k || 'U5', 'ACTIVE');
+  IF r IS NULL OR r NOT LIKE '23514 PLAN_USER_LIMIT:%' THEN RAISE EXCEPTION 'FAIL j switching back on above the cap should be refused, got %', r; END IF;
+  ok := ok || 'j: shop above cap keeps 3 logins, edits + upsert work, switch-off works, switch-back-on refused'::text;
+
+  -- k. Pro: 3 logins
+  UPDATE public.tenants SET plan = 'PRO' WHERE id = t;
+  UPDATE public.users SET status = 'INACTIVE' WHERE id IN (k || 'U4');
+  PERFORM pg_temp.eq('k one active... owner + U4 off + U5 off', public.shop_active_users(t), 1);
+  r := pg_temp.set_status(k || 'U4', 'ACTIVE');  PERFORM pg_temp.eqt('k 2nd', r, NULL);
+  r := pg_temp.set_status(k || 'U5', 'ACTIVE');  PERFORM pg_temp.eqt('k 3rd', r, NULL);
+  r := pg_temp.set_status(k || 'U3', 'ACTIVE');
+  IF r IS NULL OR r NOT LIKE '23514 PLAN_USER_LIMIT:%' THEN RAISE EXCEPTION 'FAIL k 4th on Pro should be refused, got %', r; END IF;
+  ok := ok || 'k: Pro takes 3 logins, refuses the 4th'::text;
+
+  -- l. restore stands aside (Growth, far over the limit, online header)
+  UPDATE public.tenants SET plan = 'GROWTH' WHERE id = t;
+  PERFORM set_config('request.headers', '{"x-bill-online":"1"}', true);
+  PERFORM set_config('app.restoring', 'on', true);
+  INSERT INTO public.sales (id, tenant_id, date, "totalAmount", items) VALUES (k || 'L1', t, d, 1, '[]'::jsonb);
+  INSERT INTO public.users (id, name, tenant_id, roles, status) VALUES (k || 'U6', 'pl restored', t, ARRAY['STAFF'], 'ACTIVE');
+  PERFORM set_config('app.restoring', '', true);
+  PERFORM set_config('request.headers', '{}', true);
+  PERFORM pg_temp.eq('l not flagged', (SELECT count(*) FROM public.plan_limit_overages WHERE doc_id = k || 'L1'), 0);
+  ok := ok || 'l: with app.restoring on, bill + login over the caps are written, nothing flagged'::text;
+
+  RAISE EXCEPTION 'ALL OK (rolled back): %', array_to_string(ok, ' | ');
+END
+$t$;

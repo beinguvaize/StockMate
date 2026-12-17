@@ -70,7 +70,7 @@ describe('plan cards', () => {
 
 describe('welcome card', () => {
   it('lists the plan the shop is on, STARTER read as Growth', () => {
-    expect(welcomeIncludes('GROWTH').items).toContain('1,000 invoices a month');
+    expect(welcomeIncludes('GROWTH').items).toContain('300 bills a month');
     expect(welcomeIncludes('STARTER')).toBe(welcomeIncludes('GROWTH'));
     expect(welcomeIncludes('ENTERPRISE').more).toBeNull();
     expect(welcomeIncludes(undefined)).toBe(welcomeIncludes('FREE'));

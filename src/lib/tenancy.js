@@ -7,8 +7,12 @@
 // Single source of truth, aligned 1:1 with the public pricing page at
 // bookledger.in/pricing (website pricing wins — decided Jul 2026).
 // Ladder: FREE < GROWTH < PRO < ENTERPRISE.
-// maxInvoices: monthly invoice cap (-1 = unlimited)
+// maxInvoices: monthly BILL cap (-1 = unlimited). Counter/POS bills and
+//              invoices count together.
 // maxUsers:    seat cap (-1 = unlimited)
+// The SERVER enforces both (plan_limits() in migration 20270207); these
+// numbers are for display and must match it (tenancy.limits.test.js checks).
+// Growth 1 user / 300 bills and Pro 3 users: owner's decision, 16 Dec 2026.
 export const PLANS = {
   FREE: {
     label: 'Free',
@@ -35,8 +39,8 @@ export const PLANS = {
       'appointments',
     ],
     features: ['gstr_export', 'offline_30_days'],
-    maxUsers: 3,
-    maxInvoices: 1000,
+    maxUsers: 1,
+    maxInvoices: 300,
     color: 'bg-emerald-50 text-emerald-600',
   },
   PRO: {
@@ -53,7 +57,7 @@ export const PLANS = {
       'appointments',
     ],
     features: ['price_lists', 'wac_costing', 'gstr_export', 'multi_location_inventory', 'offline_30_days'],
-    maxUsers: 5,
+    maxUsers: 3,
     maxInvoices: -1,
     color: 'bg-blue-50 text-blue-600',
   },

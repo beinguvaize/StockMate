@@ -167,12 +167,12 @@ export const SETUP_PLANS = [
   },
   {
     id: 'GROWTH', label: 'Growth', price: '₹1,999', per: '/ year', tagline: 'For a shop finding its feet.', badge: 'Most popular',
-    features: ['All Free features', 'Purchases and suppliers', 'Reports', 'GSTR export', '1,000 invoices a month', '3 users'],
+    features: ['All Free features', 'Purchases and suppliers', 'Reports', 'GSTR export', '300 bills a month', '1 user'],
     locked: ['Payroll', 'Vehicles, manufacturing', 'Multi-location stock'],
   },
   {
     id: 'PRO', label: 'Pro', price: '₹2,999', per: '/ year', tagline: 'For growing teams.',
-    features: ['All Growth features', 'Payroll and attendance', 'Vehicles and routes', 'Estimates, manufacturing', 'Multi-location stock', 'Price lists, WAC costing', 'Unlimited invoices, 5 users'],
+    features: ['All Growth features', 'Payroll and attendance', 'Vehicles and routes', 'Estimates, manufacturing', 'Multi-location stock', 'Price lists, WAC costing', 'Unlimited bills, 3 users'],
     locked: ['White label, API'],
   },
   {
@@ -195,7 +195,7 @@ const INCLUDES = {
     more: 'Purchases, suppliers and reports come with Growth; payroll with Pro.',
   },
   GROWTH: {
-    items: ['Dashboard and reports', 'Inventory and purchases', 'Sales, counter and GST invoices', 'Clients and suppliers', 'Expenses and Day Book', 'GSTR export', '1,000 invoices a month'],
+    items: ['Dashboard and reports', 'Inventory and purchases', 'Sales, counter and GST invoices', 'Clients and suppliers', 'Expenses and Day Book', 'GSTR export', '300 bills a month'],
     more: 'Payroll, vehicles, manufacturing and multi-location stock come with Pro.',
   },
   PRO: {

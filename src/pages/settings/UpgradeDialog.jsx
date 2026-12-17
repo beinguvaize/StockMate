@@ -31,8 +31,8 @@ const priceText = (p = '') => String(p).replace('/yr', ' a year');
 const labelOf = (p) => PLANS[p]?.label || p;
 
 const OFFERS = [
-  ['GROWTH', 'Purchases, suppliers and reports, up to 3 users'],
-  ['PRO', 'Payroll, multi-location stock, price lists, up to 5 users'],
+  ['GROWTH', 'Purchases, suppliers and reports, 1 user, 300 bills a month'],
+  ['PRO', 'Payroll, multi-location stock, price lists, up to 3 users'],
   ['ENTERPRISE', 'Everything in Pro, API access, unlimited users'],
 ];
 
