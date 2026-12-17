@@ -272,6 +272,8 @@ BEGIN
   PERFORM pg_temp.eqt('h state', j->>'plan_state', 'ENDED');
   PERFORM pg_temp.eqt('h last plan', j->>'last_plan', 'GROWTH');
   PERFORM pg_temp.eqt('h entries after end', j->>'entries_after_end', '2');
+  PERFORM pg_temp.eqt('h ended on = trial end',
+    ((j->>'plan_ended_on')::timestamptz = (SELECT trial_end_date FROM public.tenants WHERE id = tE))::text, 'true');
   PERFORM pg_temp.eqt('h bill-limit flags unaffected', j->>'bills_over_limit_accepted', '0');
   PERFORM pg_temp.eqt('h effective plan = plan in use (screens stay visible)', public.get_my_effective_plan(), 'PRO');
   PERFORM pg_temp.eqt('h seat status locked', public.plan_seat_status(tE)->>'locked', 'true');

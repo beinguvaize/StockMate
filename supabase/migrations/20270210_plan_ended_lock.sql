@@ -89,7 +89,7 @@ $function$;
 REVOKE ALL ON FUNCTION public.plan_lock_switch_on() FROM PUBLIC, anon, authenticated;
 
 -- ── the state ──────────────────────────────────────────────────────────────
--- { state: ACTIVE | GRACE | ENDED, kind: TRIAL | PAID | OTHER, ends_at,
+-- { state: ACTIVE | GRACE | ENDED, kind: TRIAL | PAID | OTHER, ends_at, ended_on,
 --   last_plan (what to offer on renew), view_plan (what the shop was using) }
 CREATE OR REPLACE FUNCTION public.plan_state_of(p_tenant uuid)
 RETURNS jsonb
@@ -126,6 +126,10 @@ AS $function$
         ELSE 'ACTIVE' END,
       'kind', CASE WHEN e.paid THEN 'PAID' WHEN e.trial THEN 'TRIAL' ELSE 'OTHER' END,
       'ends_at', e.ends_at,
+      -- the day the plan itself ended (before the grace), for "Your plan
+      -- ended on 14 Dec": apps show it, they do not work it out
+      'ended_on', CASE WHEN e.paid THEN e.plan_paid_until
+                       WHEN e.trial THEN greatest(e.trial_end_date, timestamptz '2026-08-20T00:00:00Z') END,
       'last_plan', CASE WHEN e.known = 'FREE' THEN 'GROWTH' ELSE e.known END,
       'view_plan', CASE
         WHEN e.trial AND public.plan_rank('PRO') > public.plan_rank(e.known) THEN 'PRO'
@@ -384,6 +388,7 @@ BEGIN
     'plan_state',    v_state->>'state',
     'plan_kind',     v_state->>'kind',
     'plan_ends_at',  v_state->'ends_at',
+    'plan_ended_on', v_state->'ended_on',
     'last_plan',     v_state->>'last_plan',
     'locked',        v_locked,
     'entries_after_end', v_after);
