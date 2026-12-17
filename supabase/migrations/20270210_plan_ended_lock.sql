@@ -104,6 +104,8 @@ REVOKE ALL ON FUNCTION public.plan_lock_switch_on() FROM PUBLIC, anon, authentic
 --
 -- Every tenant row resolves deliberately (status and plan compared trimmed and
 -- upper-cased):
+--   status TRIAL, plan_paid_until in the future: paid rule (ACTIVE, kind
+--                                            PAID: never lock a paying shop)
 --   status TRIAL, trial_end_date set ...... trial rule (ENDED 7 days after
 --                                            greatest(trial_end, 2026-08-20))
 --   status TRIAL, trial_end_date NULL ..... ACTIVE, kind TRIAL   (fail open)
@@ -133,8 +135,11 @@ AS $function$
            CASE WHEN upper(btrim(coalesce(t.plan, ''))) = 'STARTER' THEN 'GROWTH'
                 WHEN upper(btrim(coalesce(t.plan, ''))) IN ('FREE','GROWTH','PRO','ENTERPRISE')
                   THEN upper(btrim(t.plan)) ELSE 'FREE' END AS known,
-           (t.st <> 'TRIAL' AND t.plan_paid_until IS NOT NULL) AS paid,
-           (t.st = 'TRIAL' AND t.trial_end_date IS NOT NULL) AS trial
+           -- TRIAL with a paid period still running is a paying customer:
+           -- the paid rule, never the trial rule (Tester N5c)
+           (t.plan_paid_until IS NOT NULL AND (t.st <> 'TRIAL' OR t.plan_paid_until > now())) AS paid,
+           (t.st = 'TRIAL' AND t.trial_end_date IS NOT NULL
+            AND NOT (t.plan_paid_until IS NOT NULL AND t.plan_paid_until > now())) AS trial
       FROM t
   ), e AS (
     SELECT k.*,
@@ -253,7 +258,10 @@ BEGIN
      WHERE p.pronamespace = 'public'::regnamespace AND l.lanname = 'plpgsql'
        AND public.plan_lock_open_rpc(p.proname)
   LOOP
-    v_line := format(E'\n  PERFORM set_config(''app.plan_lock_open'', %L, true);  -- plan lock: open RPC (20270210)', r.proname);
+    -- Set only when empty: the OUTERMOST open RPC names the request, so an
+    -- open RPC calling another (edit_supplier_payment -> settle_supplier_
+    -- payment) stays open (Tester N3).
+    v_line := format(E'\n  IF COALESCE(current_setting(''app.plan_lock_open'', true), '''') = '''' THEN PERFORM set_config(''app.plan_lock_open'', %L, true); END IF;  -- plan lock: open RPC (20270210)', r.proname);
     IF position('app.plan_lock_open' in r.prosrc) > 0 THEN
       CONTINUE;  -- already marked
     END IF;
@@ -306,6 +314,9 @@ AS $function$
                                              'delivery_zone','vehicle_route_id','paid_amount','payment_status','status',
                                              'updated_at']))
       AND upper(coalesce(p_new->>'status', '')) NOT IN ('CANCELLED', 'CANCELED', 'VOID', 'VOIDED')
+      -- a DRAFT issued now is a new invoice, not paperwork (Tester N5a)
+      AND NOT (upper(btrim(coalesce(p_old->>'status', ''))) = 'DRAFT'
+               AND upper(btrim(coalesce(p_new->>'status', ''))) <> 'DRAFT')
     WHEN 'estimates' THEN
       NOT EXISTS (SELECT 1 FROM jsonb_each(p_new) n
                    WHERE n.value IS DISTINCT FROM p_old->n.key
@@ -325,13 +336,15 @@ SET search_path TO 'public'
 AS $function$
   SELECT set_config('plan_lock.sw', '', true),
          set_config('plan_lock.gen', (COALESCE(NULLIF(current_setting('plan_lock.gen', true), ''), '0')::int + 1)::text, true),
-         set_config('plan_lock.flagged', '', true);
+         set_config('plan_lock.flagged', '', true),
+         set_config('plan_lock.restore_noted', '', true);
 $function$;
 REVOKE ALL ON FUNCTION public.plan_lock_cache_clear() FROM PUBLIC, anon, authenticated;
 
 -- ── the guard ──────────────────────────────────────────────────────────────
 -- Decided by the ROW being written and the SESSION, not by the URL:
---   1. switch off, a restore, or a row written by another row's trigger
+--   1. switch off, a restore (allowed; a locked shop gets one RESTORE flag),
+--      or a row written by another row's trigger
 --      (pg_trigger_depth() > 1: the stock, ledger and line rows of a write
 --      that was itself already decided) -> allowed
 --   2. not a Data API request (cron, SQL, jobs) -> allowed; the one cron that
@@ -377,7 +390,32 @@ BEGIN
     v_sw := CASE WHEN public.plan_lock_switch_on() THEN 'on' ELSE 'off' END;
     PERFORM set_config('plan_lock.sw', v_sw, true);
   END IF;
-  IF v_sw = 'off' OR pg_trigger_depth() > 1 OR current_setting('app.restoring', true) = 'on' THEN
+  IF v_sw = 'off' THEN
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+  END IF;
+  -- A restore is always allowed (an owner must always get the data back). For
+  -- a locked shop ONE flag row says a restore ran (Tester N5b); checked on the
+  -- first guarded row of the restore only.
+  IF current_setting('app.restoring', true) = 'on' THEN
+    IF COALESCE(current_setting('plan_lock.restore_noted', true), '') = '' THEN
+      PERFORM set_config('plan_lock.restore_noted', '1', true);
+      IF TG_OP = 'DELETE' THEN v_tenant := OLD.tenant_id::text; ELSE v_tenant := NEW.tenant_id::text; END IF;
+      IF v_tenant IS NOT NULL AND v_tenant <> '' AND public.shop_plan_locked(v_tenant::uuid) THEN
+        INSERT INTO public.plan_limit_overages
+          (tenant_id, doc_kind, doc_id, bill_month, used_before, bill_limit, plan, source_app, reason)
+        VALUES (v_tenant::uuid, 'ENTRY',
+                'restore:' || v_tenant || ':' || to_char(now() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD'),
+                to_char(now() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM'), 0, 0,
+                COALESCE(public.plan_state_of(v_tenant::uuid)->>'last_plan', 'FREE'),
+                'RESTORE: shop restored from a backup while the plan had ended', 'PLAN_ENDED')
+        ON CONFLICT (doc_kind, doc_id) DO NOTHING;
+      END IF;
+    END IF;
+    IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+    RETURN NEW;
+  END IF;
+  IF pg_trigger_depth() > 1 THEN
     IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
     RETURN NEW;
   END IF;
@@ -539,6 +577,38 @@ BEGIN
 END
 $do$;
 
+-- Deletes (Tester N1). BEFORE row triggers fire in name order, and
+-- trg_soft_delete (soft_delete_row) sorts before trg_zy_plan_lock: it turns a
+-- DELETE into an UPDATE at trigger depth 2 and cancels the delete, so the main
+-- guard never saw it. Every guarded table with a BEFORE DELETE trigger that
+-- sorts ahead of trg_zy_plan_lock gets the same guard on DELETE under a name
+-- that sorts first ("0_..."). A delete is then decided like any entry:
+-- refused when live, flagged otherwise; restore, service role, cron and
+-- derived rows as before. (trg_zy_plan_lock keeps its name: it must stay
+-- before trg_zz_plan_bill_cap.) If the early trigger does not cancel, the
+-- main guard decides the same row again: same answer, same flag (doc_id is
+-- unique), so nothing doubles.
+DO $dl$
+DECLARE
+  r record;
+BEGIN
+  FOR r IN
+    SELECT DISTINCT c.relname
+      FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid
+     WHERE g.tgname = 'trg_zy_plan_lock' AND c.relnamespace = 'public'::regnamespace
+       AND EXISTS (SELECT 1 FROM pg_trigger t
+                    WHERE t.tgrelid = g.tgrelid AND NOT t.tgisinternal
+                      AND (t.tgtype & 1) = 1 AND (t.tgtype & 2) <> 0 AND (t.tgtype & 8) <> 0
+                      AND t.tgname NOT IN ('trg_zy_plan_lock', '0_plan_lock_delete')
+                      AND t.tgname COLLATE "C" < 'trg_zy_plan_lock')
+  LOOP
+    EXECUTE format('DROP TRIGGER IF EXISTS "0_plan_lock_delete" ON public.%I', r.relname);
+    EXECUTE format('CREATE TRIGGER "0_plan_lock_delete" BEFORE DELETE ON public.%I
+                    FOR EACH ROW EXECUTE FUNCTION public._plan_lock_guard()', r.relname);
+  END LOOP;
+END
+$dl$;
+
 -- ── cron: recurring invoices ───────────────────────────────────────────────
 -- generate_due_recurring_invoices (cron, no request) makes invoices from the
 -- shop's templates. For a locked shop it now skips the template (next_run is
@@ -585,6 +655,45 @@ BEGIN
 END
 $cr$;
 
+-- After renewing (Tester N2): a template that was skipped for a lock makes ONE
+-- invoice on its first run, and next_run moves to the first period boundary
+-- after today: the months the shop was locked are not billed afterwards. Only
+-- templates with a SKIPPED / PLAN_ENDED row dated on or after their next_run
+-- change; catch-up for shops that were never locked is as before.
+DO $cu$
+DECLARE
+  v_oid  oid;
+  v_src  text;
+  v_old  text := E'          next_run = case when frequency = ''WEEKLY''\n'
+                  '                          then next_run + interval ''7 days''\n'
+                  '                          else next_run + interval ''1 month'' end\n';
+  v_new  text := E'          next_run = case\n'
+                  '            -- plan lock catch-up (20270210): skipped while locked -> next boundary after today\n'
+                  '            when exists (select 1 from public.plan_limit_overages o\n'
+                  '                          where o.tenant_id = t.tenant_id::uuid and o.doc_kind = ''SKIPPED''\n'
+                  '                            and o.reason = ''PLAN_ENDED''\n'
+                  '                            and o.doc_id like ''recurring_invoice_templates:'' || t.id || '':%''\n'
+                  '                            and right(o.doc_id, 10) >= to_char(t.next_run, ''YYYY-MM-DD''))\n'
+                  '              then (select min(d)::date from generate_series(t.next_run::timestamp,\n'
+                  '                      current_date + interval ''2 months'',\n'
+                  '                      case when frequency = ''WEEKLY'' then interval ''7 days'' else interval ''1 month'' end) d\n'
+                  '                     where d::date > current_date)\n'
+                  '            when frequency = ''WEEKLY''\n'
+                  '                          then next_run + interval ''7 days''\n'
+                  '                          else next_run + interval ''1 month'' end\n';
+BEGIN
+  SELECT p.oid, p.prosrc INTO v_oid, v_src FROM pg_proc p
+   WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'generate_due_recurring_invoices';
+  IF v_oid IS NULL OR position('plan lock catch-up (20270210)' in v_src) > 0 THEN
+    RETURN;
+  END IF;
+  IF (length(v_src) - length(replace(v_src, v_old, ''))) / length(v_old) <> 1 THEN
+    RAISE EXCEPTION 'plan lock: next_run anchor not found exactly once in generate_due_recurring_invoices';
+  END IF;
+  EXECUTE replace(pg_get_functiondef(v_oid), v_src, replace(v_src, v_old, v_new));
+END
+$cu$;
+
 -- ── what the apps read ─────────────────────────────────────────────────────
 -- Same signature and fields as 20270207 (with its fixes A-E); adds the lock
 -- fields. bills_over_limit_accepted counts only the bill limit's own flags
@@ -618,10 +727,14 @@ BEGIN
   v_used   := CASE WHEN v_bills_max IS NULL THEN NULL ELSE public.shop_bill_usage(v_tenant, v_month) END;
   v_active := public.shop_active_users(v_tenant, NULL);
   -- entries_after_end: distinct entries a person would recognise (table + id),
-  -- however many days they were touched; not the cron skip records.
+  -- however many days they were touched; not the cron skip records, not a
+  -- restore note. A bulk call of a non-open RPC is flagged by its first row,
+  -- so it counts once.
   SELECT count(*) FILTER (WHERE o.reason <> 'PLAN_ENDED' AND o.bill_month = v_month)::int,
-         count(DISTINCT split_part(o.doc_id, ':', 1) || ':' || split_part(o.doc_id, ':', 2))
-           FILTER (WHERE o.reason = 'PLAN_ENDED' AND o.doc_kind = 'ENTRY')::int
+         -- doc_id is <table>:<id>:<day>; an id may itself hold ':' (Tester
+         -- N4), so only the last part (the day) is dropped
+         count(DISTINCT regexp_replace(o.doc_id, ':[^:]*$', ''))
+           FILTER (WHERE o.reason = 'PLAN_ENDED' AND o.doc_kind = 'ENTRY' AND o.doc_id NOT LIKE 'restore:%')::int
     INTO v_over, v_after
     FROM public.plan_limit_overages o
    WHERE o.tenant_id = v_tenant;
