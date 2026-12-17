@@ -24,15 +24,15 @@ BEGIN
 
   v_def := pg_get_functiondef('public.process_sale'::regproc);
   v_def := pg_temp.bd_unswap(v_def,
-    E'  -- bill_date_check (20270223): a real date, 2000-01-01 .. today + 1 year; NULL = today.\n'
-    '  PERFORM public._bill_date_checked(p_date, true);\n',
+    E'  -- bill_date_check (20270223): a real date (no range: a wrong till clock must not strand a paid bill); NULL = today.\n'
+    '  PERFORM public._bill_date_checked(p_date, false);\n',
     '', 'process_sale check');
   EXECUTE v_def;
 
   v_def := pg_get_functiondef('public.edit_sale'::regproc);
   v_def := pg_temp.bd_unswap(v_def,
-    E'  -- bill_date_check (20270223): a real date, 2000-01-01 .. today + 1 year; NULL = keep.\n'
-    '  PERFORM public._bill_date_checked(p_date, true);\n',
+    E'  -- bill_date_check (20270223): a real date; 2000-01-01 .. today + 1 year only when the date changes; NULL = keep.\n'
+    '  PERFORM public._bill_date_checked(p_date, left(p_date, 10) IS DISTINCT FROM left(v_sale.date, 10));\n',
     '', 'edit_sale check');
   EXECUTE v_def;
 

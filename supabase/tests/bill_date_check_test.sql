@@ -3,13 +3,19 @@
 -- ==============================================================
 -- One DO block ending in RAISE EXCEPTION: always rolls back. DEV only.
 --
---   a  process_sale refuses a date that is not real or out of range
---      (year 0000, '', 30 Feb, 17/12/2026, 1999-12-31, today + 1 year + 1 day,
---      text) with SALE_DATE_BAD and the sentence; nothing is written
+--   a  process_sale refuses a date that is not real (year 0000, '', 30 Feb,
+--      17/12/2026, text) with SALE_DATE_BAD and the sentence; nothing is
+--      written
 --   b  process_sale accepts YYYY-MM-DD, an ISO timestamp (older clients),
---      today + 1 year, 2000-01-01 and NULL (= today, as before)
+--      NULL (= today, as before) and, as before this migration, ANY real
+--      date: 1970-01-01 (a till with a reset clock), 1999-12-31 and a date
+--      far in the future save and post on their own day. No range here: a
+--      wrong clock must not turn a paid bill into "not sent".
 --   c  edit_sale refuses a bad date and leaves the bill exactly as it was;
---      NULL keeps the date; a good date is saved
+--      NULL keeps the date; a good date is saved; the range applies only
+--      when the date changes: moving a bill to 1999-12-31 or past today + 1
+--      year is refused, but the 1970 and far-future bills edit as before
+--      when their date is left alone (same day, or as an ISO timestamp)
 --   d  post_sale_to_ledger: a direct write of a bad date is refused with the
 --      sentence (never booked as today); an old but real date still posts
 --   e  restore: with app.restoring on, a bill dated 0000-01-01 is put back
@@ -70,8 +76,7 @@ BEGIN
   VALUES (k || 'CASH', t, 'Cash', 'CASH', 0, true);
 
   -- a
-  FOREACH bad IN ARRAY ARRAY['0000-06-15', '', '2026-02-30', '17/12/2026', '1999-12-31',
-                             to_char(today + interval '1 year' + interval '1 day', 'YYYY-MM-DD'), 'today', '2026-12-0']
+  FOREACH bad IN ARRAY ARRAY['0000-06-15', '', '2026-02-30', '17/12/2026', 'today', '2026-12-0']
   LOOP
     i := i + 1;
     r := pg_temp.try_sql(pg_temp.sell_sql(k || 'A' || i, bad, 'CASH'));
@@ -96,7 +101,17 @@ BEGIN
      JOIN public.account_transactions a ON a.ref_id = s.id AND a.tenant_id = t WHERE s.id IN (k || 'B1', k || 'B2', k || 'B4')),
      '2026-12-01,2026-05-05,2000-01-01');
   PERFORM pg_temp.eqt('b NULL books today', (SELECT a.date::text FROM public.account_transactions a WHERE a.ref_id = k || 'B5'), CURRENT_DATE::text);
-  ok := ok || 'b: YYYY-MM-DD, ISO timestamp, today + 1 year, 2000-01-01 accepted; NULL = today as before'::text;
+  -- a till with a wrong clock: saved and booked exactly as before 20270223
+  PERFORM pg_temp.eqt('b 1970', pg_temp.try_sql(pg_temp.sell_sql(k || 'B6', '1970-01-01', 'CASH')), NULL);
+  PERFORM pg_temp.eqt('b 1999-12-31', pg_temp.try_sql(pg_temp.sell_sql(k || 'B7', '1999-12-31', 'CASH')), NULL);
+  PERFORM pg_temp.eqt('b far future', pg_temp.try_sql(pg_temp.sell_sql(k || 'B8', '2099-06-15', 'CASH')), NULL);
+  PERFORM pg_temp.eqt('b today + 1 year + 1 day', pg_temp.try_sql(pg_temp.sell_sql(k || 'B9', to_char(today + interval '1 year' + interval '1 day', 'YYYY-MM-DD'), 'CREDIT')), NULL);
+  PERFORM pg_temp.eqt('b wrong-clock bills stored as sent', (SELECT string_agg(date, ',' ORDER BY id) FROM public.sales
+     WHERE id IN (k || 'B6', k || 'B7', k || 'B8')), '1970-01-01,1999-12-31,2099-06-15');
+  PERFORM pg_temp.eqt('b wrong-clock bills booked on their day', (SELECT string_agg(a.date::text, ',' ORDER BY s.id) FROM public.sales s
+     JOIN public.account_transactions a ON a.ref_id = s.id AND a.tenant_id = t WHERE s.id IN (k || 'B6', k || 'B7', k || 'B8')),
+     '1970-01-01,1999-12-31,2099-06-15');
+  ok := ok || 'b: YYYY-MM-DD, ISO timestamp, 2000-01-01, today + 1 year accepted; NULL = today; 1970-01-01, 1999-12-31, 2099-06-15, today + 1 year + 1 day save and book on their day as before'::text;
 
   -- c
   SELECT md5(to_jsonb(s)::text) INTO snap FROM public.sales s WHERE id = k || 'B1';
@@ -110,7 +125,28 @@ BEGIN
   PERFORM public.edit_sale(p_id => k || 'B1', p_items => '[]'::jsonb, p_total_amount => 90, p_payment_method => 'CASH',
     p_payment_status => 'PAID', p_paid_amount => 90, p_date => '2026-12-02', p_shop_id => NULL, p_user_id => u, p_tenant_id => t);
   PERFORM pg_temp.eqt('c good date saved', (SELECT date FROM public.sales WHERE id = k || 'B1'), '2026-12-02');
-  ok := ok || 'c: edit_sale refuses a bad date (bill byte-identical); NULL keeps; a good date saves'::text;
+  -- the range only when the date changes
+  SELECT md5(to_jsonb(s)::text) INTO snap FROM public.sales s WHERE id = k || 'B1';
+  r := pg_temp.try_sql(format($q$SELECT public.edit_sale(p_id => %L, p_items => '[]'::jsonb, p_total_amount => 90, p_payment_method => 'CASH',
+    p_payment_status => 'PAID', p_paid_amount => 90, p_date => '1999-12-31', p_shop_id => NULL, p_user_id => %L::uuid, p_tenant_id => %L::uuid)$q$, k || 'B1', u, t));
+  PERFORM pg_temp.eqt('c moved to 1999 refused', r, SENT);
+  r := pg_temp.try_sql(format($q$SELECT public.edit_sale(p_id => %L, p_items => '[]'::jsonb, p_total_amount => 90, p_payment_method => 'CASH',
+    p_payment_status => 'PAID', p_paid_amount => 90, p_date => %L, p_shop_id => NULL, p_user_id => %L::uuid, p_tenant_id => %L::uuid)$q$,
+    k || 'B1', to_char(today + interval '1 year' + interval '1 day', 'YYYY-MM-DD'), u, t));
+  PERFORM pg_temp.eqt('c moved past a year ahead refused', r, SENT);
+  PERFORM pg_temp.eqt('c bill untouched after range refusals', (SELECT md5(to_jsonb(s)::text) FROM public.sales s WHERE id = k || 'B1'), snap);
+  PERFORM pg_temp.eqt('c 1970 bill, date left alone', pg_temp.try_sql(format($q$SELECT public.edit_sale(p_id => %L, p_items => '[]'::jsonb, p_total_amount => 80, p_payment_method => 'CASH',
+    p_payment_status => 'PAID', p_paid_amount => 80, p_date => '1970-01-01', p_shop_id => NULL, p_user_id => %L::uuid, p_tenant_id => %L::uuid)$q$, k || 'B6', u, t)), NULL);
+  PERFORM pg_temp.eqt('c 2099 bill, same day as a timestamp', pg_temp.try_sql(format($q$SELECT public.edit_sale(p_id => %L, p_items => '[]'::jsonb, p_total_amount => 80, p_payment_method => 'CASH',
+    p_payment_status => 'PAID', p_paid_amount => 80, p_date => '2099-06-15T10:00:00.000Z', p_shop_id => NULL, p_user_id => %L::uuid, p_tenant_id => %L::uuid)$q$, k || 'B8', u, t)), NULL);
+  PERFORM pg_temp.eqt('c 1970 bill, date NULL', pg_temp.try_sql(format($q$SELECT public.edit_sale(p_id => %L, p_items => '[]'::jsonb, p_total_amount => 70, p_payment_method => 'CASH',
+    p_payment_status => 'PAID', p_paid_amount => 70, p_date => NULL, p_shop_id => NULL, p_user_id => %L::uuid, p_tenant_id => %L::uuid)$q$, k || 'B6', u, t)), NULL);
+  PERFORM pg_temp.eqt('c edited wrong-clock bills', (SELECT string_agg(date || '=' || "totalAmount"::text, ',' ORDER BY id) FROM public.sales
+     WHERE id IN (k || 'B6', k || 'B8')), '1970-01-01=70.00,2099-06-15T10:00:00.000Z=80.00');
+  r := pg_temp.try_sql(format($q$SELECT public.edit_sale(p_id => %L, p_items => '[]'::jsonb, p_total_amount => 70, p_payment_method => 'CASH',
+    p_payment_status => 'PAID', p_paid_amount => 70, p_date => '1970-01-02', p_shop_id => NULL, p_user_id => %L::uuid, p_tenant_id => %L::uuid)$q$, k || 'B6', u, t));
+  PERFORM pg_temp.eqt('c 1970 bill moved a day refused', r, SENT);
+  ok := ok || 'c: edit_sale refuses a bad date (bill byte-identical); NULL keeps; a good date saves; moving to 1999-12-31 or past a year ahead refused (byte-identical); the 1970 and 2099 bills edit as before with their date left alone'::text;
 
   -- d
   r := pg_temp.try_sql(format($q$UPDATE public.sales SET date = '0000-01-01' WHERE id = %L$q$, k || 'B2'));

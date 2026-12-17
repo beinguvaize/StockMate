@@ -16,10 +16,16 @@
 --     Accepted: YYYY-MM-DD, optionally followed by a time (older clients sent
 --     full ISO timestamps, e.g. 2026-05-05T01:41:45.850Z). With p_in_range,
 --     also between 2000-01-01 and today + 1 year (India time).
---   * process_sale: p_date checked (in range) after the replay guards, before
---     anything is written. NULL still means "today", as before.
---   * edit_sale: p_date checked (in range) when given, before anything is
---     written. NULL still keeps the bill's date, as before.
+--   * process_sale: p_date checked after the replay guards, before anything
+--     is written: a REAL date only, no range. A bill comes from a till whose
+--     clock may be wrong (1970, a year ahead); refusing it here would turn a
+--     paid bill queued offline into "not sent" for good. The forms keep their
+--     own bounds. NULL still means "today", as before.
+--   * edit_sale: p_date checked when given, before anything is written: a
+--     real date always; the range only when the date actually CHANGES (its
+--     first 10 characters differ from the stored date), so a bill already
+--     dated 1970 can still be edited as long as its date is left alone.
+--     NULL still keeps the bill's date, as before.
 --   * post_sale_to_ledger: its three casts go through the helper (no range,
 --     so an old bill is never refused for its age). A bad value is refused
 --     with the same sentence; it is never replaced with today. NULL keeps the
@@ -102,8 +108,8 @@ BEGIN
   v_def := pg_temp.bd_swap(v_def,
     E'  IF EXISTS (SELECT 1 FROM public.sales WHERE id = p_id AND tenant_id = v_tenant_id) THEN RETURN; END IF;\n',
     E'  IF EXISTS (SELECT 1 FROM public.sales WHERE id = p_id AND tenant_id = v_tenant_id) THEN RETURN; END IF;\n'
-    '  -- bill_date_check (20270223): a real date, 2000-01-01 .. today + 1 year; NULL = today.\n'
-    '  PERFORM public._bill_date_checked(p_date, true);\n',
+    '  -- bill_date_check (20270223): a real date (no range: a wrong till clock must not strand a paid bill); NULL = today.\n'
+    '  PERFORM public._bill_date_checked(p_date, false);\n',
     'process_sale second replay guard');
   EXECUTE v_def;
 
@@ -111,8 +117,8 @@ BEGIN
   v_def := pg_get_functiondef('public.edit_sale'::regproc);
   v_def := pg_temp.bd_swap(v_def,
     E'  v_eff_date := COALESCE(p_date, v_sale.date);\n',
-    E'  -- bill_date_check (20270223): a real date, 2000-01-01 .. today + 1 year; NULL = keep.\n'
-    '  PERFORM public._bill_date_checked(p_date, true);\n'
+    E'  -- bill_date_check (20270223): a real date; 2000-01-01 .. today + 1 year only when the date changes; NULL = keep.\n'
+    '  PERFORM public._bill_date_checked(p_date, left(p_date, 10) IS DISTINCT FROM left(v_sale.date, 10));\n'
     '  v_eff_date := COALESCE(p_date, v_sale.date);\n',
     'edit_sale v_eff_date');
   EXECUTE v_def;
@@ -133,11 +139,11 @@ BEGIN
 
   -- ── Self-check ────────────────────────────────────────────────────────────
   SELECT prosrc INTO v_src FROM pg_proc WHERE oid = 'public.process_sale'::regproc;
-  IF position('PERFORM public._bill_date_checked(p_date, true);' IN v_src) = 0 THEN
+  IF position('PERFORM public._bill_date_checked(p_date, false);' IN v_src) = 0 THEN
     RAISE EXCEPTION '20270223 self-check: process_sale has no date check';
   END IF;
   SELECT prosrc INTO v_src FROM pg_proc WHERE oid = 'public.edit_sale'::regproc;
-  IF position('PERFORM public._bill_date_checked(p_date, true);' IN v_src) = 0 THEN
+  IF position('PERFORM public._bill_date_checked(p_date, left(p_date, 10) IS DISTINCT FROM left(v_sale.date, 10));' IN v_src) = 0 THEN
     RAISE EXCEPTION '20270223 self-check: edit_sale has no date check';
   END IF;
   SELECT prosrc INTO v_src FROM pg_proc WHERE oid = 'public.post_sale_to_ledger()'::regprocedure;
