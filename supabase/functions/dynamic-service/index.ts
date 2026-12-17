@@ -121,6 +121,17 @@ serve(async (req) => {
           { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       }
+      // Plan ended (20270210, switch on, shop not exempt): no new logins.
+      // A platform admin is never locked out.
+      if (seat?.locked && !isGlobalAdmin) {
+        return new Response(
+          JSON.stringify({
+            error: "PLAN_ENDED: This shop's plan has ended, so no login can be added. Renew the plan to add logins.",
+            code: "PLAN-03",
+          }),
+          { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
       if (seat?.full) {
         const plan = String(seat.plan || "").toLowerCase().replace(/^./, (c: string) => c.toUpperCase());
         return new Response(

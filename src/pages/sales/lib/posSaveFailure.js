@@ -22,6 +22,7 @@ export const REFUSALS = [
   ['NEGATIVE_STOCK_BLOCKED', 'Not enough stock'],
   ['PLAN_BILL_LIMIT', 'Monthly bill limit reached'],
   ['PLAN_USER_LIMIT', 'Login limit reached'],
+  ['PLAN_ENDED', 'Plan ended'],
 ];
 
 /** The readable part of a server refusal: the sentence after its marker. */

@@ -101,6 +101,8 @@ const List<ErrorCodeInfo> kErrorCatalogue = [
       'Upgrade the plan to keep billing this month. Bills already made are kept.'),
   ErrorCodeInfo('PLAN-02', 'Login limit reached', _no,
       'Upgrade the plan, or switch off a login first.'),
+  ErrorCodeInfo('PLAN-03', 'Plan ended', _no,
+      'Renew the plan to make new entries. Everything saved can still be viewed, printed and shared.'),
   ErrorCodeInfo('VAL-01', 'Check what you typed', _sent,
       'Fix the highlighted field.'),
   ErrorCodeInfo('VAL-02', 'Server could not read a value', _no,
@@ -312,6 +314,7 @@ const _badValue = {'22P02', '22003', '22007', '22008', '22001'};
   // Plan limits (20270207): before the stock rule, which also keys on 23514.
   if (raw.contains('PLAN_BILL_LIMIT')) return ('PLAN-01', reason());
   if (raw.contains('PLAN_USER_LIMIT')) return ('PLAN-02', reason());
+  if (raw.contains('PLAN_ENDED')) return ('PLAN-03', reason());
   if (raw.contains('NEGATIVE_STOCK_BLOCKED') ||
       (code == '23514' && lower.contains('stock'))) {
     return ('DB-03', reason());

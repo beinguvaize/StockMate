@@ -73,11 +73,11 @@ export function isTransportFailure(err) {
  */
 /**
  * A plan-limit refusal on screen: the server's sentence without its
- * PLAN_BILL_LIMIT: / PLAN_USER_LIMIT: tag (the tag is for code, not people).
+ * PLAN_BILL_LIMIT: / PLAN_USER_LIMIT: / PLAN_ENDED: tag (the tag is for code, not people).
  * Any other text comes back unchanged. Re-exported by lib/errorCodes.
  */
 export function stripPlanTag(text) {
-  return String(text ?? '').replace(/^[\s\S]*?PLAN_(?:BILL|USER)_LIMIT:\s*/, '');
+  return String(text ?? '').replace(/^[\s\S]*?PLAN_(?:(?:BILL|USER)_LIMIT|ENDED):\s*/, '');
 }
 
 export function classifyWriteFailure(error, { noun = 'change' } = {}) {
