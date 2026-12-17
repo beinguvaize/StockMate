@@ -127,6 +127,8 @@ DECLARE
   t6   uuid := gen_random_uuid();  u6 uuid := gen_random_uuid();
   t7   uuid := gen_random_uuid();
   t8   uuid := gen_random_uuid();  u8 uuid := gen_random_uuid();
+  t9   uuid := gen_random_uuid();  u9 uuid := gen_random_uuid();
+  a1   uuid := gen_random_uuid();  a2 uuid := gen_random_uuid();  a3 uuid := gen_random_uuid();
   dates text[];
   ca    timestamptz;
   i     int;
@@ -563,7 +565,8 @@ BEGIN
     d || 'T00:30:00+14:00', to_char(dn::date - 1, 'YYYY-MM-DD') || 'T23:30:00-15:00', d || 'T03:00:00+0530',
     d, to_char(dn::date - 1, 'YYYY-MM-DD'), to_char(d::date - 1, 'YYYY-MM-DD'), dn, d || 'T10:00:00', d || ' 23:59:59',
     ' ' || d, d || ' ', ' ' || d || 'T20:00:00Z',
-    NULL, '', '   ', 'garbage', '31/12/2026', left(m, 4) || '-13-01', m || '-45T10:00:00Z', m || '-99', m || '-00'];
+    NULL, '', '   ', 'garbage', '31/12/2026', left(m, 4) || '-13-01', m || '-45T10:00:00Z', m || '-99', m || '-00',
+    '0000-12-05', '9999-12-31T23:00:00-12:00', '2999-12-31T23:00:00-12:00', '1900-01-01T00:00:00+14:00', '1899-12-31', '3000-01-01'];
   PERFORM set_config('app.restoring', 'on', true);
   FOR i IN 1 .. array_length(dates, 1) LOOP
     ca := CASE i % 3 WHEN 0 THEN (d::timestamp AT TIME ZONE 'Asia/Kolkata') + interval '1 hour'
@@ -606,6 +609,74 @@ BEGIN
   PERFORM pg_temp.eq('u growth bills_pct', (j->>'bills_pct')::int, 100);
   PERFORM pg_temp.eq('u growth users_left', (j->>'users_left')::int, 0);
   ok := ok || ('u: Pro answers without counting bills; Growth left/pct numbers; Free nulls (n): ' || j::text)::text;
+
+  -- v. S1: only a deliberate INACTIVE frees a seat (Growth shop t9, owner = full)
+  INSERT INTO public.tenants (id, name, slug, plan, status) VALUES (t9, 'pl s1 ' || tag, 'pl-s1-' || tag, 'GROWTH', 'ACTIVE');
+  INSERT INTO public.users (id, name, tenant_id, roles) VALUES (u9::text, 'pl s1 owner', t9, ARRAY['OWNER']);
+  PERFORM set_config('request.jwt.claims', '', true);
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  r := pg_temp.add_user(k || 'V1', t9, 'PENDING');
+  IF r IS NULL OR r NOT LIKE '23514 PLAN_USER_LIMIT:%' THEN RAISE EXCEPTION 'FAIL v PENDING should take a seat, got %', r; END IF;
+  r := pg_temp.add_user(k || 'V2', t9, '');
+  IF r IS NULL OR r NOT LIKE '23514 PLAN_USER_LIMIT:%' THEN RAISE EXCEPTION 'FAIL v empty status should take a seat, got %', r; END IF;
+  r := pg_temp.add_user(k || 'V3', t9, NULL);
+  IF r IS NULL OR r NOT LIKE '23514 PLAN_USER_LIMIT:%' THEN RAISE EXCEPTION 'FAIL v NULL status should take a seat, got %', r; END IF;
+  r := pg_temp.add_user(k || 'V4', t9, 'ACTIVE' || chr(8203));
+  IF r IS NULL OR r NOT LIKE '23514 PLAN_USER_LIMIT:%' THEN RAISE EXCEPTION 'FAIL v ACTIVE+zero-width should take a seat, got %', r; END IF;
+  r := pg_temp.add_user(k || 'V5', t9, chr(1040) || 'CTIVE');
+  IF r IS NULL OR r NOT LIKE '23514 PLAN_USER_LIMIT:%' THEN RAISE EXCEPTION 'FAIL v Cyrillic A should take a seat, got %', r; END IF;
+  r := pg_temp.add_user(k || 'V6', t9, E' inactive\t');
+  PERFORM pg_temp.eqt('v spaced lowercase inactive takes no seat', r, NULL);
+  r := pg_temp.set_status(k || 'V6', 'PENDING');
+  IF r IS NULL OR r NOT LIKE '23514 PLAN_USER_LIMIT:%' THEN RAISE EXCEPTION 'FAIL v INACTIVE -> PENDING should be refused, got %', r; END IF;
+  PERFORM pg_temp.eqt('v direct', public.user_takes_seat(t9, 'PENDING', NULL, NULL)::text || public.user_takes_seat(t9, '', NULL, NULL)::text
+    || public.user_takes_seat(t9, NULL, NULL, NULL)::text || public.user_takes_seat(t9, E'IN ACTIVE', NULL, NULL)::text
+    || public.user_takes_seat(t9, 'INACTIVE', now(), NULL)::text, 'truetruetruefalsefalse');
+  PERFORM pg_temp.eq('v counted', public.shop_active_users(t9), 1);
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', u5, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', u5::text, true);
+  ok := ok || 'v: PENDING, empty, NULL, ACTIVE+zero-width, Cyrillic look-alike all take a seat (refused at the cap); only INACTIVE (any spacing/case) or deleted frees one'::text;
+
+  -- w. C1: absurd years never raise; placed by created_at
+  PERFORM pg_temp.eqt('w year 0', public.bill_month('0000-12-05', timestamptz '2026-03-10 00:00Z'), '2026-03');
+  PERFORM pg_temp.eqt('w year 9999 zoned', public.bill_month('9999-12-31T23:00:00-12:00', timestamptz '2026-03-10 00:00Z'), '2026-03');
+  PERFORM pg_temp.eqt('w crosses to 3000', public.bill_month('2999-12-31T23:00:00-12:00', timestamptz '2026-03-10 00:00Z'), '2026-03');
+  PERFORM pg_temp.eqt('w crosses to 1899', public.bill_month('1900-01-01T00:00:00+14:00', timestamptz '2026-03-10 00:00Z'), '2026-03');
+  PERFORM pg_temp.eqt('w sane unchanged', public.bill_month('1900-01-01', NULL) || public.bill_month('2999-12-31', NULL), '1900-012999-12');
+  PERFORM pg_temp.eqt('w odd', public._bill_date_odd('0000-12-05')::text || public._bill_date_odd('9999-12-31T23:00:00-12:00')::text
+    || public._bill_date_odd('2999-12-31T23:00:00-12:00')::text || public._bill_date_odd('2999-12-31')::text, 'truetruetruefalse');
+  -- a guarded insert with such a date goes through (Growth shop t9 has room for bills)
+  PERFORM set_config('request.headers', '{"x-bill-online":"1"}', true);
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', u9, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', u9::text, true);
+  INSERT INTO public.sales (id, tenant_id, date, "totalAmount", "paidAmount", "paymentMethod", "paymentStatus", items)
+  VALUES (k || 'W1', t9, '0000-12-05', 10, 10, 'CASH', 'PAID', '[]'::jsonb),
+         (k || 'W2', t9, '9999-12-31T23:00:00-12:00', 10, 10, 'CASH', 'PAID', '[]'::jsonb);
+  PERFORM set_config('request.headers', '{}', true);
+  PERFORM pg_temp.eq('w counted this month', public.shop_bill_usage(t9, m), 2);
+  ok := ok || 'w: years 0000 / 9999 / edge-crossing zones placed by created_at, no exception, guarded insert OK'::text;
+
+  -- x. E1: auth_login_by_email returns only facts a person cannot set
+  INSERT INTO auth.users (id, instance_id, aud, role, email, raw_app_meta_data, raw_user_meta_data, last_sign_in_at, created_at, updated_at)
+  VALUES (a1, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'pl-ours-' || tag || '@example.test',
+          jsonb_build_object('pending_login_tenant', t9), '{}'::jsonb, NULL, now(), now()),
+         (a2, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'pl-evil-' || tag || '@example.test',
+          '{}'::jsonb, jsonb_build_object('tenant_id', t9, 'pending_login_tenant', t9), NULL, now(), now()),
+         (a3, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'pl-used-' || tag || '@example.test',
+          jsonb_build_object('pending_login_tenant', t9), '{}'::jsonb, now(), now(), now());
+  j := public.auth_login_by_email(upper('pl-ours-' || tag || '@example.test'));
+  PERFORM pg_temp.eqt('x ours', (j->>'pending_login_tenant') || '|' || (j->>'has_profile') || '|' || COALESCE(j->>'last_sign_in_at', 'never'), t9::text || '|false|never');
+  j := public.auth_login_by_email('pl-evil-' || tag || '@example.test');
+  PERFORM pg_temp.eqt('x attacker: user metadata ignored', COALESCE(j->>'pending_login_tenant', 'none'), 'none');
+  IF j ? 'tenant_id' OR j::text LIKE '%' || t9::text || '%' THEN RAISE EXCEPTION 'FAIL x user metadata leaked: %', j; END IF;
+  j := public.auth_login_by_email('pl-used-' || tag || '@example.test');
+  PERFORM pg_temp.eqt('x signed in once', (j->>'last_sign_in_at' IS NOT NULL)::text, 'true');
+  PERFORM set_config('app.restoring', 'on', true);
+  INSERT INTO public.users (id, name, tenant_id, roles, status, deleted_at) VALUES (a1::text, 'pl x', t5, ARRAY['STAFF'], 'INACTIVE', now());
+  PERFORM set_config('app.restoring', '', true);
+  PERFORM pg_temp.eqt('x soft-deleted profile in another shop counts as a profile',
+    public.auth_login_by_email('pl-ours-' || tag || '@example.test')->>'has_profile', 'true');
+  ok := ok || 'x: auth_login_by_email gives APP marker, sign-in, profile (any shop, soft-deleted too); never user metadata'::text;
 
   RAISE EXCEPTION 'ALL OK (rolled back): %', array_to_string(ok, ' | ');
 END
