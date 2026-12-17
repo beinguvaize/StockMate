@@ -19,8 +19,8 @@ const data = (over = {}) => ({
     { id: 's3', date: D, totalAmount: 1980, paidAmount: 1980, paymentStatus: 'PAID', paymentMethod: 'UPI', created_at: at('13:02'), updated_at: at('13:02'), location_id: 'L2' },
   ],
   saleReceipts: [
-    { id: 't1', date: D, direction: 'IN', amount: 1240, mode: 'CASH', ref_type: 'SALE' },
-    { id: 't3', date: D, direction: 'IN', amount: 1980, mode: 'UPI', ref_type: 'SALE', location_id: 'L2' },
+    { id: 't1', date: D, direction: 'IN', amount: 1240, mode: 'CASH', ref_type: 'SALE', ref_id: 's1' },
+    { id: 't3', date: D, direction: 'IN', amount: 1980, mode: 'UPI', ref_type: 'SALE', ref_id: 's3', location_id: 'L2' },
   ],
   clientPayments: [{ id: 'c1', date: D, amount: 3600, payment_method: 'CASH', notes: 'November dues', created_at: at('10:40') }],
   expenses: [
@@ -223,5 +223,70 @@ describe('day book log: a same-day bill with a later collection reversed adds ea
   it('the running balance ends at the closing', () => {
     expect([l.cashSales, l.cashOut, l.closingBal]).toEqual([600, 200, 400]);
     expect(l.entries[l.entries.length - 1].runningBalance).toBe(l.closingBal);
+  });
+});
+
+describe("day book log on an ordinary day (Tester run 3): every rupee once, last balance = closing", () => {
+  const D3 = '2026-12-16';
+  const ts = (hm) => `${D3}T${hm}:00+05:30`;
+  const row = (id, ref, amount, mode, note, hm, direction = 'IN') =>
+    ({ id, date: D3, direction, amount, mode, ref_type: 'SALE', ref_id: ref, note, created_at: ts(hm) });
+  const day = {
+    selectedDate: D3, dayBook: [], record: { id: 'DB-3', date: D3, opening_balance: 1000 },
+    sales: [
+      { id: 'SAL-1', date: D3, totalAmount: 500, paidAmount: 500, paymentStatus: 'PAID', paymentMethod: 'CASH', created_at: ts('09:00') },
+      { id: 'SAL-2', date: D3, totalAmount: 300, paidAmount: 300, paymentStatus: 'PAID', paymentMethod: 'UPI', created_at: ts('09:30') },
+      // credit bill of a client, 200 paid at the counter: booked as the client's payment CP-SAL-3
+      { id: 'SAL-3', date: D3, totalAmount: 1000, paidAmount: 200, paymentStatus: 'PARTIAL', paymentMethod: 'CREDIT', shopId: 'C1', created_at: ts('10:00') },
+      { id: 'SAL-4', date: D3, totalAmount: 800, paidAmount: 300, paymentStatus: 'PARTIAL', paymentMethod: 'CASH', shopId: 'C2', created_at: ts('10:30') },
+      // an old-style bill with no cash-book row
+      { id: 'SAL-5', date: D3, totalAmount: 150, paidAmount: 150, paymentStatus: 'PAID', paymentMethod: 'CASH', created_at: ts('11:00') },
+    ],
+    saleReceipts: [
+      row('T1', 'SAL-1', 500, 'CASH', 'POS sale', '09:00'),
+      row('T2', 'SAL-2', 300, 'UPI', 'POS sale', '09:30'),
+      row('T4', 'SAL-4', 300, 'CASH', 'POS sale', '10:30'),
+      row('T6', 'SAL-OLD1', 250, 'CASH', 'Collection on sale', '12:00'),
+      row('T7', 'SAL-OLD2', 150, 'UPI', 'Collection on sale', '12:10'),
+    ],
+    clientPayments: [
+      { id: 'CP-SAL-3', date: D3, amount: 200, payment_method: 'CASH', notes: 'Paid on bill SAL-3', created_at: ts('10:00') },
+      { id: 'P1', date: D3, amount: 400, payment_method: 'CASH', notes: 'Receipt', created_at: ts('13:00') },
+    ],
+    purchases: [{ id: 'PU1', date: D3, total_amount: 600, payment_type: 'CASH', created_at: ts('14:00') }],
+    expenses: [{ id: 'E1', date: D3, amount: 100, payment_method: 'CASH', category: 'Tea', created_at: ts('15:00') }],
+    supplierPayments: [],
+    clientRefunds: [
+      { id: 'RF1', date: D3, direction: 'OUT', amount: 150, mode: 'CASH', ref_type: 'CLIENT_REFUND', note: 'Refund', created_at: ts('16:00') },
+      { id: 'RF2', date: D3, direction: 'OUT', amount: 90, mode: 'CREDIT', ref_type: 'CLIENT_REFUND', note: 'Refund to account', created_at: ts('16:10') },
+    ],
+  };
+  const l = buildDayLedger(day);
+
+  it('the totals: credit-bill counter money counted once (as the client payment)', () => {
+    expect([l.cashSales, l.cashCollect, l.cashIn, l.cashOut, l.closingBal]).toEqual([1050, 600, 1650, 850, 1800]);
+  });
+  it('the counter money on the credit bill is one line, the client payment', () => {
+    expect(l.entries.filter(e => e.id === 'SAL-3-paid')).toHaveLength(0);
+    expect(l.entries.filter(e => e.id === 'CP-SAL-3')).toHaveLength(1);
+  });
+  it('the old bill with no cash-book row shows, moves nothing, says so', () => {
+    const e = l.entries.find(x => x.id === 'SAL-5');
+    expect([e.amount, e.movesCash, e.note]).toEqual([150, false, 'not in the cash book']);
+  });
+  it('the last running balance is the closing', () => {
+    expect(l.entries[l.entries.length - 1].runningBalance).toBe(l.closingBal);
+  });
+  it('on every subset of the day too (each line carries its own share)', () => {
+    for (const drop of ['sales', 'saleReceipts', 'clientPayments', 'purchases', 'expenses', 'clientRefunds']) {
+      const one = buildDayLedger({ ...day, [drop]: [] });
+      const last = one.entries.length ? one.entries[one.entries.length - 1].runningBalance : one.openingBal;
+      expect([drop, last]).toEqual([drop, one.closingBal]);
+    }
+  });
+  it('a credit bill of no client: counter money is its own cash line', () => {
+    const w = buildDayLedger({ ...day, sales: [{ id: 'SAL-9', date: D3, totalAmount: 400, paidAmount: 100, paymentStatus: 'PARTIAL', paymentMethod: 'CREDIT', created_at: ts('17:00') }],
+      saleReceipts: [], clientPayments: [], purchases: [], expenses: [], clientRefunds: [] });
+    expect([w.cashIn, w.closingBal, w.entries.find(e => e.id === 'SAL-9-paid').amount, w.entries[w.entries.length - 1].runningBalance]).toEqual([100, 1100, 100, 1100]);
   });
 });
