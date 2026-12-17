@@ -25,6 +25,18 @@
 --   i  renewing (what grant_paid_plan writes) unlocks at once; the lock has
 --      no trigger on tenants or billing tables, so paying cannot be blocked
 --   j  grants: nothing new is callable by anon / authenticated
+--   k  L1: entry and derived tables reached directly (inventory_balances,
+--      product_batches, sale_items, appointments): refused live, else flagged
+--   l  resync_purchase_batch is not open: its stock rows are flagged
+--   m  cron recurring invoices: none for a locked shop, one SKIPPED row per
+--      template per day; an active shop still gets its invoice
+--   n  L5 states: case/space, TRIAL with no end, unknown status, never-paid
+--      FREE and the plan_ended_lock_includes_free switch
+--   o  L6: e-way / delivery / collection on an existing invoice and estimate
+--      Mark sent are paperwork (allowed, not flagged); a real change is not
+--   p  L2: only "1" or "true" is live
+--   q  L6: one flag per entry per day; get_plan_usage counts entries
+--   r  the open marker: honoured only for the RPC PostgREST is serving
 
 CREATE OR REPLACE FUNCTION pg_temp.eqt(p_label text, p_got text, p_want text) RETURNS void
 LANGUAGE plpgsql AS $$
@@ -47,6 +59,9 @@ LANGUAGE plpgsql AS $$
 BEGIN
   PERFORM set_config('request.path', COALESCE(p_path, ''), true);
   PERFORM set_config('request.headers', COALESCE(p_headers, '{}'), true);
+  -- each simulated request is its own transaction for the guard's caches
+  PERFORM public.plan_lock_cache_clear();
+  PERFORM set_config('app.plan_lock_open', '', true);
 END $$;
 
 -- process_sale as the given owner; the refusal 'SQLSTATE message', or NULL.
@@ -192,15 +207,20 @@ BEGIN
   ok := ok || 'd: queued replay + till offline accepted, one ENTRY/PLAN_ENDED flag each, no flags for their side rows'::text;
 
   -- e. open paths
+  -- an open RPC, as its own body marks itself (see r for the real functions)
   PERFORM pg_temp.req('rpc/settle_client_payment', '{"x-bill-online":"1"}');
+  PERFORM set_config('app.plan_lock_open', 'settle_client_payment', true);
   r := pg_temp.try_sql(format('UPDATE public.sales SET "paidAmount" = 10 WHERE id = %L', k || 'D1'));
   PERFORM pg_temp.eqt('e collection RPC may touch the bill', r, NULL);
   PERFORM set_config('app.restoring', 'on', true);
   INSERT INTO public.clients (id, tenant_id, name) VALUES (k || 'CL', tE, 'pk client');
   PERFORM set_config('app.restoring', '', true);
+  -- a collection posted straight to client_payments (open table): the rows its
+  -- triggers write on entry tables follow it (pg_trigger_depth() > 1)
   PERFORM pg_temp.req('client_payments', '{"x-live-write":"1"}');
-  r := pg_temp.try_sql(format('UPDATE public.clients SET name = name WHERE id = %L', k || 'CL'));
-  PERFORM pg_temp.eqt('e write reached through a non-entry table', r, NULL);
+  r := pg_temp.try_sql(format('INSERT INTO public.client_payments (id, tenant_id, client_id, amount, date, payment_method) VALUES (%L, %L, %L, 5, %L, %L)',
+                              k || 'CP1', tE, k || 'CL', to_char(now(), 'YYYY-MM-DD'), 'CASH'));
+  PERFORM pg_temp.eqt('e collection via client_payments (its triggers write clients / ledger)', r, NULL);
   PERFORM pg_temp.req('clients', '{"x-live-write":"1"}');
   r := pg_temp.try_sql(format('UPDATE public.clients SET name = %L WHERE id = %L', 'pk renamed', k || 'CL'));
   PERFORM pg_temp.refused('e customer edit live', r);
@@ -304,6 +324,169 @@ BEGIN
     RAISE EXCEPTION 'FAIL j grants';
   END IF;
   ok := ok || 'j: lock helpers and switch tables closed to anon/authenticated'::text;
+
+  -- k. L1: tables the old guard waved through, written directly by a client
+  PERFORM pg_temp.as_user(uP);
+  PERFORM set_config('app.restoring', 'on', true);
+  INSERT INTO public.products (id, tenant_id, name) VALUES (k || 'KP', tP, 'pk k product');
+  INSERT INTO public.inventory_balances (tenant_id, product_id, quantity) VALUES (tP, k || 'KP', 5);
+  INSERT INTO public.sales (id, tenant_id, date, "totalAmount", "paidAmount", "paymentMethod", "paymentStatus", items)
+    VALUES (k || 'KS', tP, to_char(now(), 'YYYY-MM-DD'), 10, 10, 'CASH', 'PAID', '[]');
+  PERFORM set_config('app.restoring', '', true);
+  PERFORM pg_temp.req('inventory_balances', '{"x-live-write":"1"}');
+  r := pg_temp.try_sql(format('UPDATE public.inventory_balances SET quantity = 105 WHERE product_id = %L', k || 'KP'));
+  PERFORM pg_temp.refused('k PATCH inventory_balances live', r);
+  PERFORM pg_temp.req('product_batches', '{"x-live-write":"1"}');
+  r := pg_temp.try_sql(format('INSERT INTO public.product_batches (tenant_id, product_id, unit_cost, qty_received, qty_remaining) VALUES (%L, %L, 1, 100, 100)', tP, k || 'KP'));
+  PERFORM pg_temp.refused('k POST product_batches live', r);
+  PERFORM pg_temp.req('sale_items', '{"x-live-write":"1"}');
+  r := pg_temp.try_sql(format('INSERT INTO public.sale_items (tenant_id, sale_id, line_no, product_name, quantity, rate) VALUES (%L, %L, 1, %L, 1, 1)', tP, k || 'KS', 'pk extra'));
+  PERFORM pg_temp.refused('k POST sale_items onto an old bill live', r);
+  PERFORM pg_temp.req('appointments', '{"x-live-write":"1"}');
+  r := pg_temp.try_sql(format('INSERT INTO public.appointments (id, tenant_id, start_at) VALUES (gen_random_uuid(), %L, now())', tP));
+  PERFORM pg_temp.refused('k POST appointments live', r);
+  PERFORM pg_temp.eqt('k stock untouched', (SELECT quantity::text FROM public.inventory_balances WHERE product_id = k || 'KP'), '5');
+  -- the same writes without a live header: accepted, each flagged
+  PERFORM pg_temp.req('inventory_balances', '{}');
+  r := pg_temp.try_sql(format('UPDATE public.inventory_balances SET quantity = 6 WHERE product_id = %L', k || 'KP'));
+  PERFORM pg_temp.eqt('k PATCH inventory_balances replay', r, NULL);
+  PERFORM pg_temp.req('sale_items', '{}');
+  r := pg_temp.try_sql(format('INSERT INTO public.sale_items (tenant_id, sale_id, line_no, product_name, quantity, rate) VALUES (%L, %L, 1, %L, 1, 1)', tP, k || 'KS', 'pk extra'));
+  PERFORM pg_temp.eqt('k POST sale_items replay', r, NULL);
+  PERFORM pg_temp.eqt('k flagged',
+    (SELECT string_agg(split_part(doc_id, ':', 1) || '/' || reason, ',' ORDER BY doc_id) FROM public.plan_limit_overages
+      WHERE tenant_id = tP AND doc_kind = 'ENTRY'), 'inventory_balances/PLAN_ENDED,sale_items/PLAN_ENDED');
+  ok := ok || 'k: inventory_balances, product_batches, sale_items, appointments refused live; replays flagged'::text;
+
+  -- l. resync_purchase_batch is no longer open: no marker, and its writes are flagged
+  PERFORM pg_temp.eqt('l not on the open list', public.plan_lock_open_rpc('resync_purchase_batch')::text, 'false');
+  PERFORM pg_temp.eqt('l no marker in its body',
+    (SELECT (position('app.plan_lock_open' in prosrc) > 0)::text FROM pg_proc WHERE proname = 'resync_purchase_batch'), 'false');
+  PERFORM pg_temp.req('rpc/resync_purchase_batch', '{}');
+  r := pg_temp.try_sql(format('INSERT INTO public.product_batches (tenant_id, product_id, unit_cost, qty_received, qty_remaining) VALUES (%L, %L, 1, 3, 3)', tP, k || 'KP'));
+  PERFORM pg_temp.eqt('l stock written in a replay', r, NULL);
+  PERFORM pg_temp.eqt('l flagged', (SELECT count(*)::text FROM public.plan_limit_overages
+     WHERE tenant_id = tP AND doc_id LIKE 'product_batches:%' AND source_app = 'INSERT rpc/resync_purchase_batch'), '1');
+  ok := ok || 'l: resync_purchase_batch not open; its stock rows are flagged'::text;
+
+  -- m. cron recurring invoices
+  PERFORM set_config('app.restoring', 'on', true);
+  INSERT INTO public.recurring_invoice_templates (id, tenant_id, client_name, items, is_interstate, frequency, next_run, active)
+  VALUES (gen_random_uuid(), tP, 'pk locked', '[{"qty":1,"rate":100,"taxRate":0}]', false, 'MONTHLY', current_date, true),
+         (gen_random_uuid(), tA, 'pk active', '[{"qty":1,"rate":100,"taxRate":0}]', false, 'MONTHLY', current_date, true);
+  PERFORM set_config('app.restoring', '', true);
+  PERFORM pg_temp.req('', '{}');
+  PERFORM set_config('request.jwt.claims', '', true);
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  PERFORM set_config('request.jwt.claim.role', '', true);
+  PERFORM count(*) FROM public.generate_due_recurring_invoices() g WHERE g.tenant_id IN (tP, tA);
+  PERFORM pg_temp.eqt('m locked shop: no invoice',
+    (SELECT count(*)::text FROM public.invoices WHERE tenant_id = tP AND client_name = 'pk locked'), '0');
+  PERFORM pg_temp.eqt('m active shop: invoice made',
+    (SELECT count(*)::text FROM public.invoices WHERE tenant_id = tA AND client_name = 'pk active'), '1');
+  PERFORM pg_temp.eqt('m locked template not moved on',
+    (SELECT (next_run = current_date)::text FROM public.recurring_invoice_templates WHERE tenant_id = tP), 'true');
+  PERFORM count(*) FROM public.generate_due_recurring_invoices() g WHERE g.tenant_id IN (tP, tA);
+  PERFORM pg_temp.eqt('m one SKIPPED row per template per day',
+    (SELECT count(*)::text || '/' || min(reason) FROM public.plan_limit_overages WHERE tenant_id = tP AND doc_kind = 'SKIPPED'), '1/PLAN_ENDED');
+  ok := ok || 'm: cron makes no invoice for a locked shop (one SKIPPED row), still does for an active shop'::text;
+
+  -- n. L5 states
+  INSERT INTO public.tenants (id, name, slug, plan, status, trial_end_date, plan_paid_until) VALUES
+    (gen_random_uuid(), 'pk n1 ' || tag, 'pk-n1-' || tag, 'pro', ' trial ', now() - interval '60 days', NULL),
+    (gen_random_uuid(), 'pk n2 ' || tag, 'pk-n2-' || tag, 'PRO', 'TRIAL', NULL, NULL),
+    (gen_random_uuid(), 'pk n3 ' || tag, 'pk-n3-' || tag, 'PRO', 'SUSPENDED', NULL, NULL),
+    (gen_random_uuid(), 'pk n4 ' || tag, 'pk-n4-' || tag, 'FREE', 'ACTIVE', NULL, NULL),
+    (gen_random_uuid(), 'pk n5 ' || tag, 'pk-n5-' || tag, 'growth', 'suspended', NULL, now() - interval '60 days');
+  PERFORM pg_temp.eqt('n states',
+    (SELECT string_agg(public.plan_state_of(id)->>'state' || '/' || (public.plan_state_of(id)->>'kind'), ',' ORDER BY name)
+       FROM public.tenants WHERE name LIKE 'pk n_ ' || tag),
+    'ENDED/TRIAL,ACTIVE/TRIAL,ACTIVE/OTHER,ACTIVE/FREE,ENDED/PAID');
+  UPDATE public._platform_switches SET enabled = true WHERE key = 'plan_ended_lock_includes_free';
+  PERFORM pg_temp.eqt('n never-paid FREE locked only with the second switch',
+    (SELECT public.plan_state_of(id)->>'state' || '/' || public.shop_plan_locked(id)::text FROM public.tenants WHERE name = 'pk n4 ' || tag), 'ENDED/true');
+  PERFORM pg_temp.eqt('n the second switch does not touch a granted plan',
+    (SELECT public.plan_state_of(id)->>'state' FROM public.tenants WHERE name = 'pk n3 ' || tag), 'ACTIVE');
+  UPDATE public._platform_switches SET enabled = false WHERE key = 'plan_ended_lock_includes_free';
+  ok := ok || 'n: " trial "/pro ENDED, TRIAL without end ACTIVE, unknown status ACTIVE (fail open), FREE locked only by plan_ended_lock_includes_free'::text;
+
+  -- o. L6: paperwork on an existing invoice / estimate
+  PERFORM pg_temp.as_user(uP);
+  PERFORM set_config('app.restoring', 'on', true);
+  INSERT INTO public.invoices (id, tenant_id, invoice_number, invoice_date, amount, grand_total, status)
+    VALUES (k || 'OI', tP, 'PKO-' || tag, to_char(now(), 'YYYY-MM-DD'), 100, 100, 'PENDING');
+  INSERT INTO public.estimates (id, tenant_id, estimate_number, status) VALUES (k || 'OE', tP, 'PKE-' || tag, 'DRAFT');
+  PERFORM set_config('app.restoring', '', true);
+  PERFORM pg_temp.req('invoices', '{"x-live-write":"1"}');
+  r := pg_temp.try_sql(format('UPDATE public.invoices SET vehicle_no = %L, eway_no = %L, transport = %L::jsonb, delivery_status = %L WHERE id = %L',
+                              'KA01AB1234', '123456789012', '{"mode":"road"}', 'IN_TRANSIT', k || 'OI'));
+  PERFORM pg_temp.eqt('o e-way bill + delivery on an existing invoice', r, NULL);
+  r := pg_temp.try_sql(format('UPDATE public.invoices SET paid_amount = 100, payment_status = %L, status = %L WHERE id = %L', 'PAID', 'PAID', k || 'OI'));
+  PERFORM pg_temp.eqt('o collecting on it', r, NULL);
+  r := pg_temp.try_sql(format('UPDATE public.invoices SET status = %L WHERE id = %L', 'CANCELLED', k || 'OI'));
+  PERFORM pg_temp.refused('o cancelling it is a change', r);
+  r := pg_temp.try_sql(format('UPDATE public.invoices SET amount = 120 WHERE id = %L', k || 'OI'));
+  PERFORM pg_temp.refused('o changing its amount', r);
+  PERFORM pg_temp.req('estimates', '{"x-live-write":"1"}');
+  r := pg_temp.try_sql(format('UPDATE public.estimates SET status = %L WHERE id = %L', 'SENT', k || 'OE'));
+  PERFORM pg_temp.eqt('o estimate Mark sent', r, NULL);
+  PERFORM pg_temp.eqt('o paperwork not flagged', (SELECT count(*)::text FROM public.plan_limit_overages
+     WHERE tenant_id = tP AND (doc_id LIKE 'invoices:%' OR doc_id LIKE 'estimates:%')), '0');
+  ok := ok || 'o: e-way / delivery / collection on an invoice and estimate Mark sent allowed and unflagged; cancel and amount change refused'::text;
+
+  -- p. L2: only "1" or "true" is live
+  PERFORM pg_temp.req('products', '{"x-live-write":"yes"}');
+  r := pg_temp.try_sql(format('UPDATE public.products SET name = %L WHERE id = %L', 'pk p1', k || 'KP'));
+  PERFORM pg_temp.eqt('p "yes" is not live', r, NULL);
+  PERFORM pg_temp.req('products', '{"x-live-write":"2"}');
+  r := pg_temp.try_sql(format('UPDATE public.products SET name = %L WHERE id = %L', 'pk p2', k || 'KP'));
+  PERFORM pg_temp.eqt('p "2" is not live', r, NULL);
+  PERFORM pg_temp.req('products', '{"x-live-write":" TRUE "}');
+  r := pg_temp.try_sql(format('UPDATE public.products SET name = %L WHERE id = %L', 'pk p3', k || 'KP'));
+  PERFORM pg_temp.refused('p "true" is live', r);
+  PERFORM pg_temp.req('rpc/process_sale', '{"x-bill-online":"true"}');
+  r := pg_temp.try_sell(k || 'P4', tP, uP, 'MOBILE');
+  PERFORM pg_temp.refused('p x-bill-online true', r);
+  ok := ok || 'p: header "yes" / "2" not live (flagged), "1" / "true" live (refused)'::text;
+
+  -- q. one flag per entry per day; usage counts entries
+  PERFORM pg_temp.req('products', '{}');
+  r := pg_temp.try_sql(format('UPDATE public.products SET name = %L WHERE id = %L', 'pk q1', k || 'KP'));
+  PERFORM pg_temp.req('products', '{}');
+  r := pg_temp.try_sql(format('UPDATE public.products SET name = %L WHERE id = %L', 'pk q2', k || 'KP'));
+  PERFORM pg_temp.eqt('q product edited 4 times today: one flag',
+    (SELECT count(*)::text FROM public.plan_limit_overages WHERE tenant_id = tP AND doc_id LIKE 'products:' || k || 'KP:%'), '1');
+  PERFORM pg_temp.eqt('q flag key is entry + India day',
+    (SELECT split_part(doc_id, ':', 3) FROM public.plan_limit_overages WHERE tenant_id = tP AND doc_id LIKE 'products:' || k || 'KP:%'),
+    to_char(now() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD'));
+  PERFORM pg_temp.req('rpc/get_plan_usage', '{}');
+  j := public.get_plan_usage();
+  PERFORM pg_temp.eqt('q entries after end = distinct entries, not cron skips',
+    j->>'entries_after_end', (SELECT count(DISTINCT split_part(doc_id, ':', 1) || ':' || split_part(doc_id, ':', 2))::text
+                                FROM public.plan_limit_overages WHERE tenant_id = tP AND doc_kind = 'ENTRY' AND reason = 'PLAN_ENDED'));
+  ok := ok || ('q: one flag per entry per day; entries_after_end ' || (j->>'entries_after_end'))::text;
+
+  -- r. the open marker: every open RPC carries it; honoured only for the RPC being served
+  PERFORM pg_temp.eqt('r every open RPC on this database marks itself',
+    (SELECT count(*)::text FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND public.plan_lock_open_rpc(p.proname)
+        AND position(format('set_config(''app.plan_lock_open'', %L, true)', p.proname) in p.prosrc) = 0), '0');
+  PERFORM set_config('app.restoring', 'on', true);
+  INSERT INTO public.clients (id, tenant_id, name) VALUES (k || 'RC', tP, 'pk r client');
+  PERFORM set_config('app.restoring', '', true);
+  PERFORM pg_temp.req('rpc/recompute_client_outstanding', '{"x-live-write":"1"}');
+  r := pg_temp.try_sql(format('SELECT public.recompute_client_outstanding(%L::uuid, %L)', tP, k || 'RC'));
+  PERFORM pg_temp.eqt('r the real open RPC, served as itself', r, NULL);
+  -- the same function reached from inside another request (as a helper of a
+  -- locked RPC): its marker names it, the request does not -> not open
+  PERFORM pg_temp.req('rpc/process_sale', '{"x-live-write":"1"}');
+  r := pg_temp.try_sql(format('SELECT public.recompute_client_outstanding(%L::uuid, %L)', tP, k || 'RC'));
+  PERFORM pg_temp.eqt('r helper inside another RPC is not open',
+    (r IS NULL OR r LIKE '23514 PLAN_ENDED:%')::text, 'true');
+  PERFORM pg_temp.req('rpc/process_sale', '{"x-live-write":"1"}');
+  PERFORM set_config('app.plan_lock_open', 'process_sale', true);
+  r := pg_temp.try_sql(format('UPDATE public.clients SET name = %L WHERE id = %L', 'pk r2', k || 'RC'));
+  PERFORM pg_temp.refused('r a marker naming a locked RPC opens nothing', r);
+  ok := ok || 'r: all open RPCs carry the marker; the real one runs live; a marker only opens the RPC being served'::text;
 
   RAISE EXCEPTION 'ALL OK (rolled back): %', array_to_string(ok, ' | ');
 END
