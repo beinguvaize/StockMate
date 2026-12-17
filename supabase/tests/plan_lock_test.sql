@@ -1,0 +1,307 @@
+-- ==============================================================
+-- "Plan ended" lock (20270210)
+-- ==============================================================
+-- One DO block ending in RAISE EXCEPTION: always rolls back (the switch is
+-- turned on INSIDE this transaction only). A pass ends with 'ALL OK'.
+-- Fresh ids every run. DEV only.
+--
+-- PostgREST is simulated with the settings it sets per request:
+-- request.path ('rpc/<fn>' or '<table>'), request.headers, request.jwt.claims.
+-- Bills go through the real process_sale as the shop's own owner (the caller
+-- check of 20270209 allows that).
+--
+--   a  switch OFF: an ended shop behaves exactly as 20270207 (bill taken,
+--      nothing flagged, Free, not locked)
+--   b  state: ACTIVE / GRACE / ENDED for trial and paid shops
+--   c  ended + live (x-bill-online, till online, direct invoice POST,
+--      x-live-write): refused PLAN_ENDED / PLAN-03, nothing saved
+--   d  ended + not provably live (queued replay, till offline): accepted and
+--      flagged once (ENTRY, PLAN_ENDED), not its ledger/stock rows
+--   e  open: collections (settle_* RPCs), writes reached through a non-entry
+--      table, cron/SQL (no request), service role, restore, platform admin
+--   f  exempt shop and a shop in grace are not locked
+--   g  logins: a new active login refused, an inactive one allowed
+--   h  what the apps read: get_plan_usage, effective plan, plan_seat_status
+--   i  renewing (what grant_paid_plan writes) unlocks at once; the lock has
+--      no trigger on tenants or billing tables, so paying cannot be blocked
+--   j  grants: nothing new is callable by anon / authenticated
+
+CREATE OR REPLACE FUNCTION pg_temp.eqt(p_label text, p_got text, p_want text) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF p_got IS DISTINCT FROM p_want THEN
+    RAISE EXCEPTION 'FAIL %: got % want %', p_label, p_got, p_want;
+  END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION pg_temp.as_user(p_user uuid) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', p_user, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', p_user::text, true);
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+END $$;
+
+CREATE OR REPLACE FUNCTION pg_temp.req(p_path text, p_headers text) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM set_config('request.path', COALESCE(p_path, ''), true);
+  PERFORM set_config('request.headers', COALESCE(p_headers, '{}'), true);
+END $$;
+
+-- process_sale as the given owner; the refusal 'SQLSTATE message', or NULL.
+CREATE OR REPLACE FUNCTION pg_temp.try_sell(p_id text, p_tenant uuid, p_user uuid, p_source text) RETURNS text
+LANGUAGE plpgsql AS $$
+DECLARE v_msg text; v_state text;
+BEGIN
+  PERFORM public.process_sale(
+    p_id => p_id, p_shop_id => NULL, p_items => '[]'::jsonb, p_total_amount => 10,
+    p_payment_method => 'CASH', p_payment_status => 'PAID',
+    p_date => to_char(now() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD'),
+    p_user_id => p_user, p_tenant_id => p_tenant, p_source_app => p_source, p_paid_amount => 10);
+  RETURN NULL;
+EXCEPTION WHEN others THEN
+  GET STACKED DIAGNOSTICS v_msg = MESSAGE_TEXT, v_state = RETURNED_SQLSTATE;
+  RETURN v_state || ' ' || v_msg;
+END $$;
+
+-- A direct row write; the refusal or NULL.
+CREATE OR REPLACE FUNCTION pg_temp.try_sql(p_sql text) RETURNS text
+LANGUAGE plpgsql AS $$
+DECLARE v_msg text; v_state text;
+BEGIN
+  EXECUTE p_sql;
+  RETURN NULL;
+EXCEPTION WHEN others THEN
+  GET STACKED DIAGNOSTICS v_msg = MESSAGE_TEXT, v_state = RETURNED_SQLSTATE;
+  RETURN v_state || ' ' || v_msg;
+END $$;
+
+CREATE OR REPLACE FUNCTION pg_temp.refused(p_label text, p_r text) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF p_r IS NULL OR p_r NOT LIKE '23514 PLAN_ENDED:%' THEN
+    RAISE EXCEPTION 'FAIL % should be refused PLAN_ENDED, got %', p_label, p_r;
+  END IF;
+END $$;
+
+DO $t$
+DECLARE
+  tag text := substr(md5(gen_random_uuid()::text), 1, 8);
+  k   text;
+  tE  uuid := gen_random_uuid();  uE  uuid := gen_random_uuid();   -- trial ended
+  tG  uuid := gen_random_uuid();  uG  uuid := gen_random_uuid();   -- trial in grace
+  tP  uuid := gen_random_uuid();  uP  uuid := gen_random_uuid();   -- paid, ended
+  tQ  uuid := gen_random_uuid();                                  -- paid, in grace
+  tA  uuid := gen_random_uuid();                                  -- paid, active
+  tX  uuid := gen_random_uuid();  uX  uuid := gen_random_uuid();   -- trial ended, exempt
+  uGA uuid := gen_random_uuid();
+  r   text;
+  j   jsonb;
+  n   int;
+  ok  text[] := ARRAY[]::text[];
+  sale_cols text := '(id, tenant_id, date, "totalAmount", "paidAmount", "paymentMethod", "paymentStatus", items)';
+BEGIN
+  k := 'PLK' || tag || '-';
+  INSERT INTO public.tenants (id, name, slug, plan, status, trial_end_date) VALUES
+    (tE, 'pk ended trial ' || tag, 'pk-e-' || tag, 'GROWTH', 'TRIAL', now() - interval '60 days'),
+    (tG, 'pk grace trial ' || tag, 'pk-g-' || tag, 'GROWTH', 'TRIAL', now() - interval '2 days'),
+    (tX, 'pk exempt ' || tag, 'pk-x-' || tag, 'GROWTH', 'TRIAL', now() - interval '60 days');
+  INSERT INTO public.tenants (id, name, slug, plan, status, plan_paid_until) VALUES
+    (tP, 'pk ended paid ' || tag, 'pk-p-' || tag, 'PRO', 'ACTIVE', now() - interval '60 days'),
+    (tQ, 'pk grace paid ' || tag, 'pk-q-' || tag, 'GROWTH', 'ACTIVE', now() - interval '1 hour'),
+    (tA, 'pk active paid ' || tag, 'pk-a-' || tag, 'GROWTH', 'ACTIVE', now() + interval '20 days');
+  INSERT INTO public.users (id, name, tenant_id, roles) VALUES
+    (uE::text, 'pk e owner', tE, ARRAY['OWNER']), (uG::text, 'pk g owner', tG, ARRAY['OWNER']),
+    (uP::text, 'pk p owner', tP, ARRAY['OWNER']), (uX::text, 'pk x owner', tX, ARRAY['OWNER']);
+  INSERT INTO public.accounts (id, tenant_id, name, type, opening_balance, is_default) VALUES
+    (k || 'CE', tE, 'Cash', 'CASH', 0, true), (k || 'CG', tG, 'Cash', 'CASH', 0, true),
+    (k || 'CP', tP, 'Cash', 'CASH', 0, true), (k || 'CX', tX, 'Cash', 'CASH', 0, true);
+
+  -- a. switch OFF (as shipped): exactly 20270207
+  PERFORM pg_temp.eqt('a switch off by default',
+    (SELECT enabled::text FROM public._platform_switches WHERE key = 'plan_ended_lock'), 'false');
+  PERFORM pg_temp.as_user(uE);
+  PERFORM pg_temp.req('rpc/process_sale', '{"x-bill-online":"1"}');
+  r := pg_temp.try_sell(k || 'A1', tE, uE, 'MOBILE');
+  PERFORM pg_temp.eqt('a ended shop bill taken with switch off', r, NULL);
+  PERFORM pg_temp.eqt('a not locked', public.shop_plan_locked(tE)::text, 'false');
+  PERFORM pg_temp.eqt('a effective plan unchanged', public.effective_plan_of(tE), 'FREE');
+  PERFORM pg_temp.eqt('a seat status not locked', public.plan_seat_status(tE)->>'locked', 'false');
+  j := public.get_plan_usage();
+  PERFORM pg_temp.eqt('a usage not locked', j->>'locked', 'false');
+  PERFORM pg_temp.eqt('a usage Free not enforced, no left', j->>'bills_left', NULL);
+  PERFORM pg_temp.eqt('a nothing flagged',
+    (SELECT count(*)::text FROM public.plan_limit_overages WHERE tenant_id = tE), '0');
+  ok := ok || 'a: switch off: ended shop bills online, not locked, plan FREE, nothing flagged'::text;
+
+  -- switch ON, inside this transaction only
+  UPDATE public._platform_switches SET enabled = true WHERE key = 'plan_ended_lock';
+  INSERT INTO public._plan_lock_exempt (tenant_id, reason) VALUES (tX, 'plan lock test');
+
+  -- b. state
+  PERFORM pg_temp.eqt('b trial ended', public.plan_state_of(tE)->>'state', 'ENDED');
+  PERFORM pg_temp.eqt('b trial grace', public.plan_state_of(tG)->>'state', 'GRACE');
+  PERFORM pg_temp.eqt('b paid ended', public.plan_state_of(tP)->>'state', 'ENDED');
+  PERFORM pg_temp.eqt('b paid grace', public.plan_state_of(tQ)->>'state', 'GRACE');
+  PERFORM pg_temp.eqt('b paid active', public.plan_state_of(tA)->>'state', 'ACTIVE');
+  PERFORM pg_temp.eqt('b kinds', (public.plan_state_of(tE)->>'kind') || '/' || (public.plan_state_of(tP)->>'kind'), 'TRIAL/PAID');
+  PERFORM pg_temp.eqt('b last plan', (public.plan_state_of(tE)->>'last_plan') || '/' || (public.plan_state_of(tP)->>'last_plan'), 'GROWTH/PRO');
+  PERFORM pg_temp.eqt('b locked', public.shop_plan_locked(tE)::text || public.shop_plan_locked(tP)::text
+    || public.shop_plan_locked(tG)::text || public.shop_plan_locked(tQ)::text || public.shop_plan_locked(tA)::text
+    || public.shop_plan_locked(tX)::text, 'truetruefalsefalsefalsefalse');
+  ok := ok || 'b: trial/paid ENDED, GRACE, ACTIVE; exempt and grace not locked'::text;
+
+  -- c. live writes refused
+  PERFORM pg_temp.as_user(uE);
+  PERFORM pg_temp.req('rpc/process_sale', '{"x-bill-online":"1"}');
+  r := pg_temp.try_sell(k || 'C1', tE, uE, 'MOBILE');
+  PERFORM pg_temp.refused('c phone live bill', r);
+  PERFORM pg_temp.eqt('c not saved', (SELECT count(*)::text FROM public.sales WHERE id = k || 'C1'), '0');
+  PERFORM pg_temp.req('rpc/till_process_sale', '{}');
+  r := pg_temp.try_sell(k || 'C2', tE, uE, 'TILL');
+  PERFORM pg_temp.refused('c till online', r);
+  PERFORM pg_temp.req('invoices', '{}');
+  r := pg_temp.try_sql(format('INSERT INTO public.invoices (id, tenant_id, invoice_number, invoice_date) VALUES (%L, %L, %L, %L)',
+                              k || 'C3', tE, 'PK-' || tag, to_char(now(), 'YYYY-MM-DD')));
+  PERFORM pg_temp.refused('c direct invoice POST', r);
+  PERFORM pg_temp.req('products', '{"x-live-write":"1"}');
+  r := pg_temp.try_sql(format('INSERT INTO public.products (id, tenant_id, name) VALUES (%L, %L, %L)', k || 'C4', tE, 'pk product'));
+  PERFORM pg_temp.refused('c product add (x-live-write)', r);
+  PERFORM pg_temp.as_user(uP);
+  PERFORM pg_temp.req('rpc/process_sale', '{"x-bill-online":"1"}');
+  r := pg_temp.try_sell(k || 'C5', tP, uP, 'WEB');
+  PERFORM pg_temp.as_user(uE);
+  PERFORM pg_temp.refused('c lapsed paid shop live bill', r);
+  ok := ok || ('c: refused live: phone bill, till online, invoice POST, product add, lapsed paid shop: ' || left(r, 70))::text;
+
+  -- d. not provably live: accepted, flagged once
+  PERFORM pg_temp.req('rpc/process_sale', '{}');
+  r := pg_temp.try_sell(k || 'D1', tE, uE, 'MOBILE');
+  PERFORM pg_temp.eqt('d queued replay taken', r, NULL);
+  PERFORM pg_temp.req('rpc/till_process_sale', '{"x-bill-online":"1"}');
+  PERFORM set_config('app.till_offline_accept', k || 'D2', true);
+  r := pg_temp.try_sell(k || 'D2', tE, uE, 'TILL');
+  PERFORM set_config('app.till_offline_accept', '', true);
+  PERFORM pg_temp.eqt('d till offline taken (marker beats header)', r, NULL);
+  PERFORM pg_temp.eqt('d flags',
+    (SELECT string_agg(doc_kind || ':' || replace(doc_id, k, '') || ':' || reason, ',' ORDER BY doc_id)
+       FROM public.plan_limit_overages WHERE tenant_id = tE),
+    'ENTRY:sales:D1:INSERT:PLAN_ENDED,ENTRY:sales:D2:INSERT:PLAN_ENDED');
+  ok := ok || 'd: queued replay + till offline accepted, one ENTRY/PLAN_ENDED flag each, no flags for their side rows'::text;
+
+  -- e. open paths
+  PERFORM pg_temp.req('rpc/settle_client_payment', '{"x-bill-online":"1"}');
+  r := pg_temp.try_sql(format('UPDATE public.sales SET "paidAmount" = 10 WHERE id = %L', k || 'D1'));
+  PERFORM pg_temp.eqt('e collection RPC may touch the bill', r, NULL);
+  PERFORM set_config('app.restoring', 'on', true);
+  INSERT INTO public.clients (id, tenant_id, name) VALUES (k || 'CL', tE, 'pk client');
+  PERFORM set_config('app.restoring', '', true);
+  PERFORM pg_temp.req('client_payments', '{"x-live-write":"1"}');
+  r := pg_temp.try_sql(format('UPDATE public.clients SET name = name WHERE id = %L', k || 'CL'));
+  PERFORM pg_temp.eqt('e write reached through a non-entry table', r, NULL);
+  PERFORM pg_temp.req('clients', '{"x-live-write":"1"}');
+  r := pg_temp.try_sql(format('UPDATE public.clients SET name = %L WHERE id = %L', 'pk renamed', k || 'CL'));
+  PERFORM pg_temp.refused('e customer edit live', r);
+  -- cron / SQL: no request at all
+  PERFORM pg_temp.req('', '{"x-bill-online":"1"}');
+  r := pg_temp.try_sql(format('INSERT INTO public.sales ' || sale_cols || ' VALUES (%L, %L, %L, 10, 10, %L, %L, %L::jsonb)',
+                              k || 'E1', tE, to_char(now(), 'YYYY-MM-DD'), 'CASH', 'PAID', '[]'));
+  PERFORM pg_temp.eqt('e no request (cron)', r, NULL);
+  -- service role
+  PERFORM pg_temp.req('sales', '{"x-bill-online":"1"}');
+  PERFORM set_config('request.jwt.claims', '{"role":"service_role"}', true);
+  PERFORM set_config('request.jwt.claim.role', 'service_role', true);
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  r := pg_temp.try_sql(format('INSERT INTO public.sales ' || sale_cols || ' VALUES (%L, %L, %L, 10, 10, %L, %L, %L::jsonb)',
+                              k || 'E2', tE, to_char(now(), 'YYYY-MM-DD'), 'CASH', 'PAID', '[]'));
+  PERFORM pg_temp.eqt('e service role', r, NULL);
+  -- restore
+  PERFORM pg_temp.as_user(uE);
+  PERFORM set_config('app.restoring', 'on', true);
+  r := pg_temp.try_sql(format('INSERT INTO public.sales ' || sale_cols || ' VALUES (%L, %L, %L, 10, 10, %L, %L, %L::jsonb)',
+                              k || 'E3', tE, to_char(now(), 'YYYY-MM-DD'), 'CASH', 'PAID', '[]'));
+  PERFORM set_config('app.restoring', '', true);
+  PERFORM pg_temp.eqt('e restore', r, NULL);
+  -- platform admin (made in an operator session, as the 20270208 guard needs)
+  PERFORM pg_temp.req('', '{}');
+  PERFORM set_config('request.jwt.claims', '', true);
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  PERFORM set_config('request.jwt.claim.role', '', true);
+  INSERT INTO public.users (id, name, tenant_id, roles) VALUES (uGA::text, 'pk ga', tE, ARRAY['GLOBAL_ADMIN']);
+  PERFORM pg_temp.as_user(uGA);
+  PERFORM pg_temp.req('sales', '{"x-bill-online":"1"}');
+  r := pg_temp.try_sql(format('INSERT INTO public.sales ' || sale_cols || ' VALUES (%L, %L, %L, 10, 10, %L, %L, %L::jsonb)',
+                              k || 'E4', tE, to_char(now(), 'YYYY-MM-DD'), 'CASH', 'PAID', '[]'));
+  PERFORM pg_temp.eqt('e platform admin', r, NULL);
+  PERFORM pg_temp.eqt('e no flags from open paths',
+    (SELECT count(*)::text FROM public.plan_limit_overages WHERE tenant_id = tE AND doc_id NOT LIKE '%:D_:%'), '0');
+  ok := ok || 'e: open and unflagged: collection RPC, write via client_payments, cron, service role, restore, platform admin; customer edit refused'::text;
+
+  -- f. exempt and grace shops bill live
+  PERFORM pg_temp.as_user(uX);
+  PERFORM pg_temp.req('rpc/process_sale', '{"x-bill-online":"1"}');
+  r := pg_temp.try_sell(k || 'F1', tX, uX, 'MOBILE');
+  PERFORM pg_temp.eqt('f exempt', r, NULL);
+  PERFORM pg_temp.as_user(uG);
+  r := pg_temp.try_sell(k || 'F2', tG, uG, 'MOBILE');
+  PERFORM pg_temp.eqt('f grace', r, NULL);
+  PERFORM pg_temp.eqt('f no flags', (SELECT count(*)::text FROM public.plan_limit_overages WHERE tenant_id IN (tX, tG)), '0');
+  ok := ok || 'f: exempt shop and shop in grace bill online, nothing flagged'::text;
+
+  -- g. logins
+  PERFORM pg_temp.as_user(uE);
+  PERFORM pg_temp.req('users', '{}');
+  r := pg_temp.try_sql(format('INSERT INTO public.users (id, name, tenant_id, roles, status) VALUES (%L, %L, %L, ARRAY[''STAFF''], %L)',
+                              k || 'G1', 'pk g1', tE, 'ACTIVE'));
+  PERFORM pg_temp.refused('g new active login', r);
+  r := pg_temp.try_sql(format('INSERT INTO public.users (id, name, tenant_id, roles, status) VALUES (%L, %L, %L, ARRAY[''STAFF''], %L)',
+                              k || 'G2', 'pk g2', tE, 'INACTIVE'));
+  PERFORM pg_temp.eqt('g inactive login allowed', r, NULL);
+  r := pg_temp.try_sql(format('UPDATE public.users SET status = %L WHERE id = %L', 'ACTIVE', k || 'G2'));
+  PERFORM pg_temp.refused('g re-activation', r);
+  r := pg_temp.try_sql(format('UPDATE public.users SET name = %L WHERE id = %L', 'pk owner renamed', uE::text));
+  PERFORM pg_temp.eqt('g owner edits own login', r, NULL);
+  ok := ok || 'g: new / re-activated login refused, inactive login and edits allowed'::text;
+
+  -- h. what the apps read
+  PERFORM pg_temp.req('rpc/get_plan_usage', '{}');
+  j := public.get_plan_usage();
+  PERFORM pg_temp.eqt('h locked', j->>'locked', 'true');
+  PERFORM pg_temp.eqt('h state', j->>'plan_state', 'ENDED');
+  PERFORM pg_temp.eqt('h last plan', j->>'last_plan', 'GROWTH');
+  PERFORM pg_temp.eqt('h entries after end', j->>'entries_after_end', '2');
+  PERFORM pg_temp.eqt('h bill-limit flags unaffected', j->>'bills_over_limit_accepted', '0');
+  PERFORM pg_temp.eqt('h effective plan = plan in use (screens stay visible)', public.get_my_effective_plan(), 'PRO');
+  PERFORM pg_temp.eqt('h seat status locked', public.plan_seat_status(tE)->>'locked', 'true');
+  ok := ok || ('h: ' || j::text)::text;
+
+  -- i. renewing: what grant_paid_plan writes (plan, plan_paid_until, ACTIVE)
+  UPDATE public.tenants SET plan = 'GROWTH', status = 'ACTIVE', plan_paid_until = now() + interval '30 days',
+                            plan_after_period = NULL WHERE id = tE;
+  PERFORM pg_temp.eqt('i unlocked at once', public.shop_plan_locked(tE)::text, 'false');
+  PERFORM pg_temp.req('rpc/process_sale', '{"x-bill-online":"1"}');
+  r := pg_temp.try_sell(k || 'I1', tE, uE, 'MOBILE');
+  PERFORM pg_temp.eqt('i bill after renew', r, NULL);
+  SELECT count(*) INTO n FROM pg_trigger tg JOIN pg_class c ON c.oid = tg.tgrelid
+   WHERE tg.tgname = 'trg_zy_plan_lock'
+     AND (c.relname = 'tenants' OR c.relname LIKE 'billing%' OR c.relname LIKE 'razorpay%'
+          OR c.relname IN ('client_payments', 'supplier_payments', 'accounts', 'transactions'));
+  PERFORM pg_temp.eqt('i no lock trigger on tenants / billing / money tables', n::text, '0');
+  ok := ok || 'i: renew unlocks on the next read; no lock trigger on tenants, billing or payment tables'::text;
+
+  -- j. grants
+  IF has_function_privilege('authenticated', 'public.plan_state_of(uuid)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.shop_plan_locked(uuid)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.plan_lock_switch_on()', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.plan_state_of(uuid)', 'EXECUTE')
+     OR has_table_privilege('authenticated', 'public._platform_switches', 'SELECT')
+     OR has_table_privilege('authenticated', 'public._plan_lock_exempt', 'SELECT')
+     OR has_table_privilege('anon', 'public._platform_switches', 'SELECT') THEN
+    RAISE EXCEPTION 'FAIL j grants';
+  END IF;
+  ok := ok || 'j: lock helpers and switch tables closed to anon/authenticated'::text;
+
+  RAISE EXCEPTION 'ALL OK (rolled back): %', array_to_string(ok, ' | ');
+END
+$t$;
