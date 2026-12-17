@@ -173,11 +173,11 @@ export const SETUP_PLANS = [
   {
     id: 'PRO', label: 'Pro', price: '₹2,999', per: '/ year', tagline: 'For growing teams.',
     features: ['All Growth features', 'Payroll and attendance', 'Vehicles and routes', 'Estimates, manufacturing', 'Multi-location stock', 'Price lists, WAC costing', 'Unlimited invoices, 5 users'],
-    locked: ['White label, API'],
+    locked: ['User management, audit log', 'Barcode labels'],
   },
   {
     id: 'ENTERPRISE', label: 'Enterprise', price: '₹7,999', per: '/ year', tagline: 'For several locations.',
-    features: ['All Pro features', 'User management', 'Audit log', 'API access, white label', 'Priority support', 'Unlimited users'],
+    features: ['All Pro features', 'User management', 'Audit log', 'Barcode labels', 'Priority support', 'Unlimited users'],
     locked: [],
   },
 ];
@@ -200,10 +200,10 @@ const INCLUDES = {
   },
   PRO: {
     items: ['Everything in Growth', 'Payroll and attendance', 'Vehicles and routes', 'Estimates and manufacturing', 'Multi-location stock', 'Price lists and WAC costing', 'Unlimited invoices'],
-    more: 'API access, white label and audit log come with Enterprise.',
+    more: 'User management, audit log and barcode labels come with Enterprise.',
   },
   ENTERPRISE: {
-    items: ['Everything in Pro', 'User management', 'Audit log', 'API access and white label', 'Priority support', 'Unlimited users'],
+    items: ['Everything in Pro', 'User management', 'Audit log', 'Barcode labels', 'Priority support', 'Unlimited users'],
     more: null,
   },
 };
