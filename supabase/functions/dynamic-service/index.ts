@@ -1,6 +1,6 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { afterProfileError, needsSeatCheck } from "../_shared/loginCreate.ts";
+import { afterProfileError, finishUnfinishedLogin, isAlreadyRegistered, needsSeatCheck } from "../_shared/loginCreate.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -141,14 +141,62 @@ serve(async (req) => {
       user_metadata: { name, roles, permissions, tenant_id: targetTenantId },
     });
 
+    let userId: string;
     if (authError) {
-      return new Response(
-        JSON.stringify({ error: authError.message }),
-        { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+      // A retry after a login that was left half-made (auth user kept, no
+      // profile, see below) lands here as "already registered". Finish that
+      // login instead of leaving the shop stuck, but only when it is provably
+      // the same unfinished login: no profile row, and made for this shop.
+      if (!isAlreadyRegistered(authError.message)) {
+        return new Response(
+          JSON.stringify({ error: authError.message }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+      const { data: found, error: findError } = await supabaseAdmin.rpc("auth_login_by_email", { p_email: email });
+      if (findError) {
+        console.error("auth_login_by_email failed:", findError);
+        return new Response(
+          JSON.stringify({ error: `${authError.message} (could not check whether it was left unfinished: ${findError.message})` }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+      let profileExists = true;
+      if (found?.id) {
+        const { data: prof, error: profReadError } = await supabaseAdmin
+          .from("users").select("id").eq("id", found.id).maybeSingle();
+        if (profReadError) {
+          console.error("Profile re-read failed:", profReadError);
+          return new Response(
+            JSON.stringify({ error: `${authError.message} (could not check its profile: ${profReadError.message})` }),
+            { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+          );
+        }
+        profileExists = !!prof;
+      }
+      if (finishUnfinishedLogin(found, profileExists, targetTenantId) !== "finish") {
+        return new Response(
+          JSON.stringify({ error: authError.message }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+      // The admin typed a password now; the old one was never handed out.
+      const { error: pwError } = await supabaseAdmin.auth.admin.updateUserById(found.id, {
+        password,
+        user_metadata: { name, roles, permissions, tenant_id: targetTenantId },
+      });
+      if (pwError) {
+        console.error("Could not update the unfinished login:", pwError);
+        return new Response(
+          JSON.stringify({ error: `The login was left unfinished earlier and could not be updated: ${pwError.message}`, orphan_auth_user: found.id }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+      console.log("Finishing a login left without a profile:", found.id);
+      userId = found.id;
+    } else {
+      userId = authData.user.id;
     }
-
-    const userId = authData.user.id;
 
     // Step 2: Upsert into public.users. (Production v14 writes only this
     // table; the old public.profiles write is not part of the live function.)

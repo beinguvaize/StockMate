@@ -45,13 +45,13 @@ describe('PLANS mirror the server plan_limits()', () => {
 });
 
 describe('limitsFromUsage (get_plan_usage -> usePlanLimits)', () => {
-  it('takes the server figures; null limit means unlimited', () => {
+  it('takes the server figures; null limit means unlimited (count not made)', () => {
     expect(limitsFromUsage({
-      plan: 'PRO', bills_used: 412, bills_limit: null, users_active: 2, users_limit: 3,
-      bills_warning: false, bills_over_limit_accepted: 0,
+      plan: 'PRO', bills_used: null, bills_limit: null, bills_left: null, users_active: 2,
+      users_limit: 3, users_left: 1, bills_warning: false, bills_over_limit_accepted: 0,
     }, 'GROWTH')).toEqual({
-      plan: 'PRO', maxInvoices: -1, maxUsers: 3, invoiceCount: 412, userCount: 2,
-      billsWarning: false, overLimitAccepted: 0, enforced: true,
+      plan: 'PRO', maxInvoices: -1, maxUsers: 3, invoiceCount: 0, userCount: 2,
+      billsWarning: false, overLimitAccepted: 0, enforced: true, billsLeft: null, usersLeft: 1,
     });
   });
 
@@ -62,21 +62,24 @@ describe('limitsFromUsage (get_plan_usage -> usePlanLimits)', () => {
     }, 'GROWTH');
     expect(l.billsWarning).toBe(true);
     expect(l.overLimitAccepted).toBe(2);
+    expect(l.billsLeft).toBeNull(); // not in this answer -> null, never a made-up 0
     expect(l.maxInvoices).toBe(300);
   });
 
   it('before the answer: the plan in effect from PLANS, nothing used', () => {
     expect(limitsFromUsage(null, 'GROWTH')).toEqual({
       plan: 'GROWTH', maxInvoices: 300, maxUsers: 1, invoiceCount: 0, userCount: 0,
-      billsWarning: false, overLimitAccepted: 0, enforced: true,
+      billsWarning: false, overLimitAccepted: 0, enforced: true, billsLeft: null, usersLeft: null,
     });
   });
 
   it('Free: numbers shown, not enforced (server answer and fallback)', () => {
     const l = limitsFromUsage({
-      plan: 'FREE', bills_used: 151, bills_limit: 100, users_active: 2, users_limit: 1,
-      bills_warning: false, enforced: false,
+      plan: 'FREE', bills_used: 151, bills_limit: 100, bills_left: null, bills_pct: null,
+      users_active: 2, users_limit: 1, users_left: null, bills_warning: false, enforced: false,
     }, 'GROWTH');
+    expect(l.billsLeft).toBeNull();
+    expect(l.usersLeft).toBeNull();
     expect(l.maxInvoices).toBe(100);
     expect(l.maxUsers).toBe(1);
     expect(l.enforced).toBe(false);

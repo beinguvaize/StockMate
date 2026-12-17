@@ -9,9 +9,9 @@
  */
 export function needsSeatCheck(isGlobalAdmin: boolean, roles: unknown): boolean {
   const list = Array.isArray(roles) ? roles : [];
-  const wantsPlatformAdmin = list.some(
-    (r) => String(r ?? "").trim().toUpperCase() === "GLOBAL_ADMIN",
-  );
+  // Exact spelling, as the database's seat rule and is_global_admin() test it:
+  // 'global_admin' or ' GLOBAL_ADMIN' is not a platform admin, so it takes a seat.
+  const wantsPlatformAdmin = list.some((r) => r === "GLOBAL_ADMIN");
   return !(isGlobalAdmin && wantsPlatformAdmin);
 }
 
@@ -57,4 +57,24 @@ export async function afterProfileError(
   }
   if (r.error) return "keep";
   return r.found ? "success" : "delete_auth";
+}
+
+/** The auth API's answer for an email that already has a login. */
+export function isAlreadyRegistered(message: unknown): boolean {
+  return /already (been )?registered|already exists/i.test(String(message ?? ""));
+}
+
+/**
+ * A retry hit "already registered". Finish that login (write its profile)
+ * only when it is provably the unfinished one: an auth user with NO profile
+ * row whose metadata names the SAME shop. Anything else is a real clash.
+ */
+export function finishUnfinishedLogin(
+  found: { id?: string | null; tenant_id?: string | null } | null | undefined,
+  profileExists: boolean,
+  targetTenantId: string | null | undefined,
+): "finish" | "refuse" {
+  if (!found?.id || profileExists) return "refuse";
+  if (!targetTenantId || String(found.tenant_id ?? "") !== String(targetTenantId)) return "refuse";
+  return "finish";
 }
