@@ -1,5 +1,17 @@
 import { describe, it, expect } from 'vitest';
-import { canPayLoanEmi } from './loanEmiAccess';
+import { canPayLoanEmi, deleteBlockedReason, LOAN_HAS_PAYMENTS_TEXT } from './loanEmiAccess';
+
+describe('deleteBlockedReason (server: trg_loan_delete_guard)', () => {
+  it('a loan with payments: the server sentence', () => {
+    expect(deleteBlockedReason({ type: 'LOAN' }, [{ id: 'ATX-EMI-a' }])).toBe(LOAN_HAS_PAYMENTS_TEXT);
+    expect(LOAN_HAS_PAYMENTS_TEXT).toBe('This loan has payments. Undo them first, or keep the loan.');
+  });
+  it('a loan without payments, or any other account: deletable', () => {
+    expect(deleteBlockedReason({ type: 'LOAN' }, [])).toBe(null);
+    expect(deleteBlockedReason({ type: 'LOAN' }, undefined)).toBe(null);
+    expect(deleteBlockedReason({ type: 'BANK' }, [{ id: 'x' }])).toBe(null);
+  });
+});
 
 // Same cases as supabase/tests/pay_loan_emi_test.sql c7.
 describe('canPayLoanEmi (server: is_owner_or_daybook_editor)', () => {

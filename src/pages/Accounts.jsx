@@ -4,7 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { useTenant } from '../context/TenantContext';
 import { useNotifications } from '../context/NotificationContext';
 import { useAccounts, loanStats, undoableEmi } from '../hooks/useAccounts';
-import { canPayLoanEmi } from '../lib/loanEmiAccess';
+import { canPayLoanEmi, deleteBlockedReason } from '../lib/loanEmiAccess';
 import { cn, formatDate, generateUUID } from '../lib/utils';
 import {
   inr, visibleAccounts, upiHandlesFor, mergedBalance, totalBalance, linkedUpiIds, ledgerRows,
@@ -345,6 +345,7 @@ const Accounts = () => {
 
       {editAcc && (
         <EditAccountDialog key={editAcc.id} account={editAcc} accounts={accounts} onClose={() => setEditAcc(null)} onReread={reread}
+          deleteBlocked={deleteBlockedReason(editAcc, loanPayments?.[editAcc.id])}
           onSave={async (patch) => {
             const res = done(await updateAccount(editAcc.id, patch), 'Account updated');
             if (!res?.error) setEditAcc(null);

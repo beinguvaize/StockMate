@@ -305,9 +305,10 @@ export function useAccounts(tenantId) {
   // Needs the internet: offline it fails with the real reason, as before
   // (payEMI never queued).
   // Pay EMI and its undo write (or remove) an interest expense: the shared
-  // Expenses list (lib/readStore, key 'expenses' as in useFinance) re-checks
-  // now, so Expenses and the Dashboard do not show the old list.
-  const refreshExpenses = () => { readStore.refresh(tenantId, ['expenses']).catch(() => {}); };
+  // Expenses and Day Book lists (lib/readStore, keys 'expenses' and 'day_book'
+  // as in useFinance's FIN_KEYS) re-check now, so Expenses, the Day Book and
+  // the Dashboard do not show the old figures.
+  const refreshExpenses = () => { readStore.refresh(tenantId, ['expenses', 'day_book']).catch(() => {}); };
 
   const payEMI = async ({ loan, fromAccountId, date, amount, key }) => {
     if (!key) return { error: new Error('The payment has no id. Close the screen and try again.') };

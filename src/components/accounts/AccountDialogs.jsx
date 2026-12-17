@@ -105,7 +105,7 @@ export function AddAccountDialog({ open, accounts = [], onClose, onSave, onRerea
 }
 
 /* ── Edit account (06) and its delete confirm (07) ──────────────────────── */
-export function EditAccountDialog({ account, accounts = [], onClose, onSave, onDelete, onReread }) {
+export function EditAccountDialog({ account, accounts = [], onClose, onSave, onDelete, onReread, deleteBlocked = null }) {
   const [f, setF] = useState(() => ({
     name: account?.name || '', bank_name: account?.bank_name || '', account_no: account?.account_no || '',
     upi_id: account?.upi_id || '', linked_bank_account_id: account?.linked_bank_account_id || '',
@@ -152,7 +152,11 @@ export function EditAccountDialog({ account, accounts = [], onClose, onSave, onD
       <SubmitButton className="mt-4 h-11 w-full" disabled={busy || !f.name.trim()} onClick={() => save.run(f)}>
         {save.busy ? 'Saving…' : 'Save changes'}
       </SubmitButton>
-      {onDelete && (confirmDelete ? (
+      {onDelete && deleteBlocked && (
+        // The server refuses this delete (a loan with payments): say why, no button.
+        <p role="note" className="mt-3 rounded-[10px] bg-tile px-3 py-2.5 text-[12.5px] text-body">{deleteBlocked}</p>
+      )}
+      {onDelete && !deleteBlocked && (confirmDelete ? (
         <div className="mt-3 rounded-xl border border-[#F5C2C2] bg-bad-soft p-3">
           <p className="mb-2.5 text-[13px] text-bad-text">Delete "{account.name}"? Transaction history stays, but the account is removed from the list.</p>
           <Failure error={del.failure} noun="delete" onReread={onReread} />

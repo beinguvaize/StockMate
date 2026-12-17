@@ -8,6 +8,19 @@
  * role's built-in daybook access (STAFF, SALES) does not count: the server
  * reads the stored permissions only.
  */
+/** The server's sentence (trg_loan_delete_guard, 20270220), shown before asking. */
+export const LOAN_HAS_PAYMENTS_TEXT = 'This loan has payments. Undo them first, or keep the loan.';
+
+/**
+ * Why this account cannot be deleted, or null. A LOAN with payment rows is
+ * refused by the server (hard or soft delete): its card would vanish while
+ * its EMIs stay in the books, and Undo could no longer be reached.
+ */
+export function deleteBlockedReason(account, payments) {
+  if (account?.type === 'LOAN' && Array.isArray(payments) && payments.length > 0) return LOAN_HAS_PAYMENTS_TEXT;
+  return null;
+}
+
 export function canPayLoanEmi(user) {
   if (!user) return false;
   const status = String(user.status || '').replace(/\s/g, '').toUpperCase();

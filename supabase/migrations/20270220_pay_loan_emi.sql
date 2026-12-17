@@ -50,9 +50,10 @@
 --      pay_loan_emi (ATX-EMI-*) posts Dr 2300 / Cr 1000. Old-style rows are
 --      NOT posted here; only the separate repair script handles them.
 --   8. trg_loan_delete_guard on accounts: a LOAN account that has payment
---      rows cannot be hard-deleted ("This loan has payments. Undo them first,
---      or keep the loan."). Soft delete (deleted_at, what the web and the
---      desktop queue do) is unchanged.
+--      rows cannot be deleted, hard or soft (deleted_at set: what the web and
+--      the desktop queue do): "This loan has payments. Undo them first, or
+--      keep the loan." Otherwise the loan card vanishes while its EMIs stay in
+--      the books, and Undo can no longer be reached.
 --   9. loan_emi_reversals is a shop table (tenant_id), so backups carry it.
 --      It joins _restore_optional_tables(): a backup taken before this
 --      migration restores as long as the shop has no reversal rows.
@@ -361,7 +362,7 @@ BEGIN
     AFTER INSERT OR UPDATE OR DELETE ON public.account_transactions
     FOR EACH ROW EXECUTE FUNCTION public.gl_post_loan_payments();
 
-  -- ── 6b. A loan with payments is not hard-deleted ─────────────────────────
+  -- ── 6b. A loan with payments is not deleted (hard or soft) ───────────────
   EXECUTE $ddl$
     CREATE FUNCTION public._loan_delete_guard()
     RETURNS trigger
@@ -369,9 +370,17 @@ BEGIN
     SECURITY DEFINER
     SET search_path TO 'public'
     AS $function$
-    -- loan_delete_guard (20270220): the payments would point at nothing.
+    -- loan_delete_guard (20270220): the payments would point at nothing, and
+    -- a soft-deleted loan leaves the list, taking its Undo with it.
     BEGIN
-      IF public.is_restoring() THEN RETURN OLD; END IF;
+      IF public.is_restoring() THEN
+        IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+        RETURN NEW;
+      END IF;
+      -- UPDATE: only the moment it is soft-deleted (deleted_at NULL -> set).
+      IF TG_OP = 'UPDATE' AND NOT (OLD.deleted_at IS NULL AND NEW.deleted_at IS NOT NULL) THEN
+        RETURN NEW;
+      END IF;
       IF OLD.type = 'LOAN' AND EXISTS (
            SELECT 1 FROM public.account_transactions t
             WHERE t.tenant_id = OLD.tenant_id AND t.ref_id = OLD.id
@@ -379,13 +388,14 @@ BEGIN
         RAISE EXCEPTION USING MESSAGE = 'This loan has payments. Undo them first, or keep the loan.',
           HINT = 'LOAN_HAS_PAYMENTS', ERRCODE = '42501';
       END IF;
-      RETURN OLD;
+      IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+      RETURN NEW;
     END
     $function$
   $ddl$;
   REVOKE ALL ON FUNCTION public._loan_delete_guard() FROM PUBLIC, anon, authenticated;
   CREATE TRIGGER trg_loan_delete_guard
-    BEFORE DELETE ON public.accounts
+    BEFORE DELETE OR UPDATE OF deleted_at ON public.accounts
     FOR EACH ROW EXECUTE FUNCTION public._loan_delete_guard();
 
   -- ── 7. pay_loan_emi ───────────────────────────────────────────────────────

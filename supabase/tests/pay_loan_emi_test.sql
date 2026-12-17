@@ -27,8 +27,8 @@
 --       key replays; the undone key cannot pay again; STAFF refused;
 --       an old-style row cannot be undone here
 --   c10 a shop restore can wipe and put back EMI rows
---   c11 a loan with payments cannot be hard-deleted; soft delete unchanged;
---       a loan with no payments can still be deleted
+--   c11 a loan with payments cannot be deleted, hard or soft; its other
+--       columns still edit; a loan with no payments can still be deleted
 --   c12 real restore (restore_begin / restore_stage / restore_apply):
 --       a new-format file puts loan_emi_reversals back exactly; a file from
 --       before 20270220 (no loan_emi_reversals) is refused for a shop that
@@ -288,12 +288,22 @@ BEGIN
   END;
   PERFORM pg_temp.eqt('c11 the sentence', r, 'This loan has payments. Undo them first, or keep the loan.');
   PERFORM pg_temp.eqt('c11 loan still there', (SELECT count(*)::text FROM public.accounts WHERE id = 'LN' || tag), '1');
-  UPDATE public.accounts SET deleted_at = now() WHERE id = 'LN' || tag;
-  PERFORM pg_temp.eqt('c11 soft delete as today', (SELECT (deleted_at IS NOT NULL)::text FROM public.accounts WHERE id = 'LN' || tag), 'true');
+  BEGIN
+    UPDATE public.accounts SET deleted_at = now() WHERE id = 'LN' || tag;
+    r := NULL;
+  EXCEPTION WHEN others THEN
+    GET STACKED DIAGNOSTICS r = MESSAGE_TEXT;
+  END;
+  PERFORM pg_temp.eqt('c11 loan with payments: soft delete, the sentence', r, 'This loan has payments. Undo them first, or keep the loan.');
+  PERFORM pg_temp.eqt('c11 still live', (SELECT (deleted_at IS NULL)::text FROM public.accounts WHERE id = 'LN' || tag), 'true');
+  UPDATE public.accounts SET name = 'Van loan' WHERE id = 'LN' || tag;
   UPDATE public.accounts SET deleted_at = NULL WHERE id = 'LN' || tag;
+  ok := ok || 'c11: rename and a no-op deleted_at write still pass'::text;
+  UPDATE public.accounts SET deleted_at = now() WHERE id = 'LM' || tag;
+  PERFORM pg_temp.eqt('c11 unused loan soft-deletes', (SELECT (deleted_at IS NOT NULL)::text FROM public.accounts WHERE id = 'LM' || tag), 'true');
   DELETE FROM public.accounts WHERE id = 'LM' || tag;
   PERFORM pg_temp.eqt('c11 loan without payments deleted', (SELECT count(*)::text FROM public.accounts WHERE id = 'LM' || tag), '0');
-  ok := ok || 'c11: a loan with payments is not hard-deleted; soft delete unchanged; an unused loan deletes'::text;
+  ok := ok || 'c11: a loan with payments is not deleted, hard or soft (same sentence); an unused loan soft- and hard-deletes'::text;
 
   -- c12: real restore. Restore leaves app.restoring on for the transaction,
   -- so this is the last case that writes through the functions.

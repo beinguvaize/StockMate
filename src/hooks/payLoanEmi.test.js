@@ -139,8 +139,17 @@ describe('Undo this payment goes through reverse_loan_emi', () => {
     expect(page).toMatch(/activeLoan\.outstanding > 0 && canEmi && <Button/);
     expect(page).toMatch(/canEmi && lastEmi && p\.id === lastEmi\.id/);
   });
-  it('pay and undo re-check the shared Expenses list', () => {
-    expect(SRC).toMatch(/readStore\.refresh\(tenantId, \['expenses'\]\)/);
+  it('a loan with payments offers no Delete, and says why', () => {
+    const page = read('src', 'pages', 'Accounts.jsx');
+    expect(page).toMatch(/deleteBlocked=\{deleteBlockedReason\(editAcc, loanPayments\?\.\[editAcc\.id\]\)\}/);
+    const dlg = read('src', 'components', 'accounts', 'AccountDialogs.jsx');
+    expect(dlg).toMatch(/onDelete && !deleteBlocked && \(confirmDelete/);
+  });
+  it('pay and undo re-check the shared Expenses and Day Book lists', () => {
+    expect(SRC).toMatch(/readStore\.refresh\(tenantId, \['expenses', 'day_book'\]\)/);
+    // the same keys useFinance stores them under
+    const fin = read('src', 'hooks', 'useFinance.js');
+    expect(fin).toMatch(/expenses: 'expenses', dayBook: 'day_book'/);
     expect(payEMI).toMatch(/fetchAll\(\);\n\s+refreshExpenses\(\);/);
     expect(rev).toMatch(/fetchAll\(\);\n\s+refreshExpenses\(\);/);
   });
