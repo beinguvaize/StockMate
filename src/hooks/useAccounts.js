@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase, restInsert, restUpdate } from '../lib/supabase';
 import { isElectron, queueFirst, upsertCachedRow, fetchWithCache, readFromServer } from '../lib/offline/hookAdapter';
 import { useOnReconnect } from './useNeedsInternet';
-import { generateRef } from '../lib/utils';
+import { generateRef, todayISOInAppTZ } from '../lib/utils';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 import { usePageRead } from './usePageRead';
@@ -281,40 +281,30 @@ export function useAccounts(tenantId) {
   }, [txns]);
 
   // Record a loan repayment — fixed EMI or a custom amount (part/prepay).
-  const payEMI = async ({ loan, fromAccountId, date, amount, mode = 'BANK' }) => {
-    const st = loanStats(loan, loanPayments[loan.id] || []);
-    if (st.outstanding <= 0) return { error: new Error('Loan already cleared') };
-    const amt = Math.min(Math.round(Number(amount) || st.emi), st.outstanding + Math.round(st.outstanding * ((Number(loan.loan_rate) || 0) / 12 / 100)));
-    if (amt <= 0) return { error: new Error('Enter an amount') };
-    const interest = Math.round(st.outstanding * ((Number(loan.loan_rate) || 0) / 12 / 100));
-    const principal = Math.max(0, amt - interest);
-    const d = date || new Date().toISOString().slice(0, 10);
-    const row = {
-      id: genId('ATX'), tenant_id: tenantId, account_id: fromAccountId, date: d,
-      direction: 'OUT', amount: amt, mode, ref_type: 'LOAN_EMI', ref_id: loan.id,
-      note: `Loan payment · ${loan.name} (int ₹${interest} + prin ₹${principal})`,
-    };
-    const { error } = await restInsert('account_transactions', row);
+  // The server does it (pay_loan_emi, 20270220): it works out interest and
+  // principal with the same replay as loanStats, writes the cash/bank OUT and
+  // the interest expense in one transaction (the interest's cash leaves once,
+  // with the EMI), and the GL posts the principal against Loans Payable.
+  // `key` is one per payment (PayEmiDialog keeps it for its life): a retry
+  // after a lost answer returns the first payment instead of paying twice.
+  // Needs the internet: offline it fails with the real reason, as before
+  // (payEMI never queued).
+  const payEMI = async ({ loan, fromAccountId, date, amount, key }) => {
+    if (!key) return { error: new Error('The payment has no id. Close the screen and try again.') };
+    const from = accounts.find((a) => a.id === fromAccountId);
+    const mode = ['CASH', 'UPI', 'BANK'].includes(from?.type) ? from.type : 'BANK';
+    const asked = Math.round(Number(amount) || 0);
+    const { data, error } = await supabase.rpc('pay_loan_emi', {
+      p_key: key, p_loan_id: loan.id, p_from_account_id: fromAccountId,
+      p_amount: asked > 0 ? asked : null, p_date: date || todayISOInAppTZ(), p_mode: mode,
+    });
     if (error) return { error };
-    // Book the interest portion as a finance-cost expense so it shows in P&L.
-    // (Principal is a balance-sheet loan reduction, not an expense. The cash
-    // already left via the ledger entry above, so this expense is NOT routed
-    // to an account again.)
-    if (interest > 0) {
-      const { error: intErr } = await restInsert('expenses', {
-        id: genId('EXP'), tenant_id: tenantId, note: `Loan interest · ${loan.name}`,
-        amount: interest, category: 'Interest', date: d, payment_method: mode,
-        created_at: new Date().toISOString(),
-      });
-      // Never silent: the payment is recorded, but its interest expense is not.
-      if (intErr) {
-        console.error('[payEMI] interest expense not saved:', intErr);
-        fetchAll();
-        return { error: null, warning: `The loan payment is saved, but its interest expense did not save (${intErr.message || intErr}). Add it as an expense.` };
-      }
-    }
     fetchAll();
-    return { error: null };
+    // A retry of a payment the server already has: nothing new was paid.
+    if (data?.replay && asked > 0 && Number(data.amount) !== asked) {
+      return { error: null, warning: `This payment was already recorded as ₹${data.amount}. Nothing new was paid.` };
+    }
+    return { error: null, result: data };
   };
 
   // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).

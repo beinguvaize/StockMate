@@ -82,6 +82,6 @@ export function scheduleLine(t) {
   return `${describeRecurring(t)}${capped}${when ? ` · ${when}` : ''}`;
 }
 
-const PAY_LABEL = { CASH: 'Cash', BANK: 'Bank', UPI: 'UPI', CARD: 'Card', CHEQUE: 'Cheque' };
+const PAY_LABEL = { CASH: 'Cash', BANK: 'Bank', UPI: 'UPI', CARD: 'Card', CHEQUE: 'Cheque', LOAN_EMI: 'Loan EMI' };
 /** "Cash", "UPI" -- never a title-cased "Upi". */
 export const paymentLabel = (m) => PAY_LABEL[String(m || 'CASH').toUpperCase()] || String(m || 'Cash');

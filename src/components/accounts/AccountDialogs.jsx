@@ -4,7 +4,7 @@ import Dialog from '../ui/Dialog';
 import { Button } from '../ui/button';
 import WriteFailure from '../invoices/WriteFailure';
 import { emiOf } from '../../hooks/useAccounts';
-import { todayISOInAppTZ } from '../../lib/utils';
+import { todayISOInAppTZ, generateUUID } from '../../lib/utils';
 import {
   ACCOUNT_TYPES, inr, emiPreview, defaultPayFrom, settleBanks, canTransfer, canSaveEntry,
 } from '../../lib/accountsView';
@@ -223,6 +223,9 @@ export function EntryDialog({ open, accountName, onClose, onSave, onReread }) {
 export function PayEmiDialog({ loan, accounts = [], stats, onClose, onSave, onReread }) {
   const [from, setFrom] = useState(() => defaultPayFrom(accounts));
   const [amount, setAmount] = useState(() => String(stats?.emi ?? ''));
+  // One id for this payment, kept while the dialog is open: pressing Pay
+  // again after a lost answer cannot pay twice (pay_loan_emi).
+  const [payKey] = useState(() => generateUUID());
   const { busy, failure, run } = useSave(onSave);
   if (!loan || !stats) return null;
   const p = emiPreview(loan, stats, amount);
@@ -246,7 +249,7 @@ export function PayEmiDialog({ loan, accounts = [], stats, onClose, onSave, onRe
         </select>
       </Field>
       <Failure error={failure} noun="payment" onReread={onReread} />
-      <SubmitButton disabled={busy || !from || !(p.amount > 0)} onClick={() => run(from, p.amount)}>
+      <SubmitButton disabled={busy || !from || !(p.amount > 0)} onClick={() => run(from, p.amount, payKey)}>
         {busy ? 'Saving…' : `Pay ${inr(p.amount)}`}
       </SubmitButton>
     </Dialog>

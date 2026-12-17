@@ -32,7 +32,7 @@ const BalanceSheetReport = () => {
       setFailure(null);
       const { data, error } = await supabase.rpc('get_gl_balances', { p_tenant_id: currentTenantId });
       if (!error && data) {
-        const t = { cash: 0, accountsReceivable: 0, inventory: 0, inputGst: 0, fixedAssets: 0, accountsPayable: 0, accruedPayroll: 0, taxPayable: 0, ownerEquity: 0, retainedEarnings: 0, totalAssets: 0, totalLiabilities: 0, totalEquity: 0 };
+        const t = { cash: 0, accountsReceivable: 0, inventory: 0, inputGst: 0, fixedAssets: 0, accountsPayable: 0, accruedPayroll: 0, taxPayable: 0, loansPayable: 0, ownerEquity: 0, retainedEarnings: 0, totalAssets: 0, totalLiabilities: 0, totalEquity: 0 };
         let netIncome = 0;
         data.forEach(acc => {
           const code = acc.code; const bal = Number(acc.balance) || 0;
@@ -44,6 +44,7 @@ const BalanceSheetReport = () => {
           if (code === '2000') t.accountsPayable = bal;
           if (code === '2100') t.accruedPayroll = bal;
           if (code === '2200') t.taxPayable = bal;
+          if (code === '2300') t.loansPayable = bal;
           if (code === '3000') t.ownerEquity = bal;
           if (code === '3100') t.retainedEarnings = bal;
           if (acc.type === 'ASSET') t.totalAssets += bal;
@@ -92,6 +93,9 @@ const BalanceSheetReport = () => {
           { label: 'Accounts Payable', value: gl.accountsPayable },
           { label: 'Accrued Payroll', value: gl.accruedPayroll },
           { label: 'GST / Tax Payable', value: gl.taxPayable },
+        ]},
+        { title: 'Non-Current Liabilities', lines: [
+          { label: 'Loans Payable', value: gl.loansPayable },
         ]},
       ],
     },

@@ -73,7 +73,8 @@ const Accounts = () => {
   const done = (res, word) => {
     if (res?.error) return res;
     addNotification(word, 'success');
-    // Part of the write did not land (payEMI's interest expense): say so.
+    // Something to know about a write that did land (payEMI: an earlier try
+    // of this payment was already recorded): say so.
     if (res?.warning) addNotification(res.warning, 'warning', 15000);
     return res;
   };
@@ -333,8 +334,8 @@ const Accounts = () => {
       {emiFor && (
         <PayEmiDialog key={emiFor.id} loan={emiFor} accounts={accounts.filter((a) => a.type !== 'LOAN')} stats={statsOf(emiFor)}
           onClose={() => setEmiFor(null)} onReread={reread}
-          onSave={async (fromAccountId, amount) => {
-            const res = done(await payEMI({ loan: emiFor, fromAccountId, amount }), 'Payment recorded');
+          onSave={async (fromAccountId, amount, key) => {
+            const res = done(await payEMI({ loan: emiFor, fromAccountId, amount, key }), 'Payment recorded');
             if (!res?.error) setEmiFor(null);
             return res;
           }} />
