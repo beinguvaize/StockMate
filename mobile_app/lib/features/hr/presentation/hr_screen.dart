@@ -334,6 +334,7 @@ class _EmployeeSheetState extends ConsumerState<_EmployeeSheet> {
         period: run.period,
         paymentMethod: how.toUpperCase(),
         lines: [line],
+        seenRunIds: run.seenRunIds,
       );
       ref.invalidate(monthPayRunProvider);
       ref.invalidate(payrollRecordsProvider);
@@ -349,6 +350,10 @@ class _EmployeeSheetState extends ConsumerState<_EmployeeSheet> {
       if (!mounted) return;
       if (isRepeatRefused(e)) {
         // The server's answer: nothing was paid. Not "may not have saved".
+        // The month's figures are read again with that run counted; the next
+        // slide costs again too.
+        ref.invalidate(monthPayRunProvider);
+        ref.invalidate(payrollRecordsProvider);
         setState(() {
           _busy = false;
           _error = repeatRefusalText(e);

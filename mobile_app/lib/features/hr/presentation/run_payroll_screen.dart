@@ -175,8 +175,7 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
         period: run.period,
         paymentMethod: _method,
         lines: run.items,
-        // The person just confirmed the "already paid" warning.
-        acknowledgedRepeat: run.mustConfirm,
+        seenRunIds: run.seenRunIds,
       );
       ref.invalidate(payrollRecordsProvider);
       ref.invalidate(monthPayRunProvider);
@@ -194,10 +193,14 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
       if (!mounted) return;
       if (isRepeatRefused(e)) {
         // The server's answer: nothing was paid. Not "may not have saved".
+        // Cost it again so the screen shows what is still owed now.
+        ref.invalidate(payrollRecordsProvider);
+        ref.invalidate(monthPayRunProvider);
         setState(() {
           _saving = false;
           _saveError = repeatRefusalText(e);
         });
+        unawaited(_load());
         return;
       }
       setState(() {

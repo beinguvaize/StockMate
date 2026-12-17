@@ -11,32 +11,26 @@
 -- After, at the top of process_payroll_run (after the sign-in/plan guard):
 --   * pg_advisory_xact_lock per shop ('payroll_run:' || tenant): a second run
 --     of the same shop waits until the first commits or rolls back.
---   * after the replay check, before anything is written, the screens' rule
---     is checked again on the server, scoped to the same people:
---
---       refuse when p_options.acknowledged_repeat is not true AND some line L
---       of p_items has netPay > 0 and NOT alreadyPaid > 0, AND another saved
---       run r of this shop (not deleted, r.id <> p_run_id) paid the same
---       employee (an item of r with that employeeId and earnedNet, else
---       netPay, > 0) for a period that overlaps p_period (both ends
---       inclusive; a stored period that cannot be read counts as
---       overlapping).
---
---     That is src/lib/payrollPeriods.js needsOverlapConfirmation(items,
---     findOverlapping(period, runs)) -- "some line pays money for days already
---     paid without that payment netted off" -- with the overlapping runs
---     narrowed to those that paid that line's person. It can only refuse where
---     the screens would have asked, or where the data changed after the
---     screen costed the run (the race above): the line's alreadyPaid was
---     worked out before the other run existed.
+--   * after the replay check, before anything is written: refuse only what
+--     the screen did not see. The client sends p_options.seen_run_ids, the
+--     ids of every live run of this shop that its costing read (payroll-run
+--     returns them as seen_run_ids). Refused when some line L of p_items has
+--     netPay > 0 AND another live run r of this shop (r.id <> p_run_id) that
+--     is NOT in that list paid the same employee (an item of r with that
+--     employeeId and earnedNet, else netPay, > 0) for a period that overlaps
+--     p_period (both ends inclusive; a period that cannot be read, on either
+--     side, counts as overlapping). With or without alreadyPaid on the line:
+--     a run saved after the costing was not netted off by it.
+--     A run the screen did see is never refused here; its "already paid"
+--     warning stays a screen matter. No seen_run_ids (older phone builds, an
+--     old web tab): no repeat check at all, only the lock, as before.
 --
 --     Refused: "<names> already has/have pay saved for some of these dates,
 --     in a run saved after these figures were worked out. Nothing was paid."
---     HINT "Open the pay run again to see what is still owed. To pay these
---     dates again anyway, confirm the repeat and press again."
---     ERRCODE PT409 (PostgREST answers 409).
---   * Web and phone send p_options.acknowledged_repeat = true only after the
---     person confirmed the existing "already paid" warning.
+--     HINT "The figures have been worked out again with that run counted.
+--     Check them, then pay what is still owed."
+--     ERRCODE PT409 (PostgREST answers 409). The client costs again and shows
+--     the new figures.
 --
 -- Helpers (invoker, IMMUTABLE, no table access, not callable by clients):
 --   _payroll_period_window(text) daterange: 'YYYY-MM' -> the month,
@@ -140,29 +134,31 @@ BEGIN
     'run guard');
   v_def := pg_temp.pr_swap(v_def,
     E'  -- advance: work out each person''s recovery BEFORE anything is written. The\n',
-    E'  -- payroll_repeat_guard (20270224): the screens'' "already paid" rule again, under the lock, for the same\n'
-    '  -- people: a line paying money for days another saved run already paid them, not netted off.\n'
-    '  IF coalesce(v_opts ->> ''acknowledged_repeat'', '''') <> ''true'' THEN\n'
+    E'  -- payroll_repeat_guard (20270224): refuse only what the screen did not see. A client that sends\n'
+    '  -- p_options.seen_run_ids (every live run its costing read) is refused when another live run, not in\n'
+    '  -- that list, paid one of these people for overlapping dates. No list (an older app): no check.\n'
+    '  IF jsonb_typeof(v_opts -> ''seen_run_ids'') = ''array'' THEN\n'
     '    SELECT string_agg(DISTINCT coalesce(nullif(btrim(l ->> ''employeeName''), ''''), l ->> ''employeeId''), '', ''),\n'
     '           count(DISTINCT l ->> ''employeeId'')\n'
     '      INTO v_repeat, v_repeat_n\n'
     '      FROM jsonb_array_elements(p_items) AS l\n'
     '     WHERE public._payroll_num(l -> ''netPay'') > 0\n'
-    '       AND NOT public._payroll_num(l -> ''alreadyPaid'') > 0\n'
     '       AND EXISTS (\n'
     '         SELECT 1\n'
     '           FROM public.payroll r,\n'
     '                jsonb_array_elements(CASE WHEN jsonb_typeof(r.items) = ''array'' THEN r.items ELSE ''[]''::jsonb END) AS e\n'
     '          WHERE r.tenant_id = p_tenant_id AND r.deleted_at IS NULL AND r.id <> p_run_id\n'
+    '            AND NOT ((v_opts -> ''seen_run_ids'') ? r.id)\n'
     '            AND e ->> ''employeeId'' = l ->> ''employeeId''\n'
     '            AND public._payroll_num(coalesce(e -> ''earnedNet'', e -> ''netPay'')) > 0\n'
     '            AND (public._payroll_period_window(r.period) IS NULL\n'
+    '                 OR public._payroll_period_window(p_period) IS NULL\n'
     '                 OR public._payroll_period_window(r.period) && public._payroll_period_window(p_period)));\n'
     '    IF v_repeat_n > 0 THEN\n'
     '      RAISE EXCEPTION USING\n'
     '        MESSAGE = format(''%s already %s pay saved for some of these dates, in a run saved after these figures were worked out. Nothing was paid.'',\n'
     '                         v_repeat, CASE WHEN v_repeat_n > 1 THEN ''have'' ELSE ''has'' END),\n'
-    '        HINT = ''Open the pay run again to see what is still owed. To pay these dates again anyway, confirm the repeat and press again.'',\n'
+    '        HINT = ''The figures have been worked out again with that run counted. Check them, then pay what is still owed.'',\n'
     '        ERRCODE = ''PT409'';\n'
     '    END IF;\n'
     '  END IF;\n'
@@ -174,12 +170,12 @@ BEGIN
   -- ── Self-check ────────────────────────────────────────────────────────────
   SELECT prosrc INTO v_src FROM pg_proc WHERE oid = 'public.process_payroll_run'::regproc;
   IF position('pg_advisory_xact_lock(hashtextextended(''payroll_run:''' IN v_src) = 0
-     OR position('acknowledged_repeat' IN v_src) = 0 THEN
+     OR position('seen_run_ids' IN v_src) = 0 THEN
     RAISE EXCEPTION '20270224 self-check: process_payroll_run has no lock or no repeat check';
   END IF;
-  IF position('pg_advisory_xact_lock' IN v_src) > position('acknowledged_repeat' IN v_src)
-     OR position('SELECT * INTO v_existing FROM public.payroll WHERE id = p_run_id;' IN v_src) > position('acknowledged_repeat' IN v_src)
-     OR position('acknowledged_repeat' IN v_src) > position('INSERT INTO public.payroll (' IN v_src) THEN
+  IF position('pg_advisory_xact_lock' IN v_src) > position('seen_run_ids' IN v_src)
+     OR position('SELECT * INTO v_existing FROM public.payroll WHERE id = p_run_id;' IN v_src) > position('seen_run_ids' IN v_src)
+     OR position('seen_run_ids' IN v_src) > position('INSERT INTO public.payroll (' IN v_src) THEN
     RAISE EXCEPTION '20270224 self-check: lock, replay check and repeat check are out of order';
   END IF;
   IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'process_payroll_run') <> 1 THEN

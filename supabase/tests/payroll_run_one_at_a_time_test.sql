@@ -9,17 +9,24 @@
 --   1  the lock and the repeat check are in the body, in order; helpers
 --      are not callable by clients; signature, grants, definer kept
 --   2  helpers: month, range, reversed range, unreadable
---   3  a first run for A (November) saves
---   4  a second run (other id) paying A for 10-20 Nov, alreadyPaid 0:
+--   3  a first monthly run for A (Nov, net 9500) saves
+--   4  the proven case: a second monthly run, other id, net 8000 with
+--      alreadyPaid 1500, whose seen list does NOT hold the first run:
 --      refused PT409, exact words and hint, nothing written
---   5  the same with p_options.acknowledged_repeat = true: saves
---   6  a line netted off (alreadyPaid > 0): saves without the flag
---   7  another person (B) for the same dates: saves (not the same people)
---   8  A for December: saves (no overlap)
+--   5  the same run with the first run in its seen list: saves
+--   6  an old client (no seen_run_ids at all): never refused, even for an
+--      unseen overlapping repeat (lock only, as before 20270224)
+--   7  another person (B) for the same dates, unseen run: saves
+--   8  A for the next month: saves (no overlap)
 --   9  the first run's id sent again: replayed, not refused
---  10  a run that had A at 0 does not block A
+--  10  a run that had the person at 0 does not block
 --  11  a deleted run does not block
---  12  a stored period that cannot be read counts as overlapping
+--  12  a legacy row with an unreadable period: blocks while unseen, does
+--      not block once it is in the seen list (an unreadable p_period is
+--      refused by the function before the check, 22023)
+--  13  daily runs every 2-3 days, each seeing all earlier runs: all save
+--  14  pay-one (a run of one line) after a run it did not see: refused;
+--      after costing again (seen): saves
 
 CREATE OR REPLACE FUNCTION pg_temp.try(p_sql text) RETURNS text
 LANGUAGE plpgsql AS $$
@@ -62,6 +69,7 @@ DECLARE
   n   int;
   ok  text[] := '{}';
   refusal text;
+  i   int;
 BEGIN
   ea := 'emp-a-' || k; eb := 'emp-b-' || k; ec := 'emp-c-' || k;
 
@@ -70,8 +78,8 @@ BEGIN
   IF position('pg_advisory_xact_lock(hashtextextended(''payroll_run:''' IN src) = 0 THEN RAISE EXCEPTION 'FAIL 1: no lock'; END IF;
   IF NOT (position('_payroll_run_guard(p_tenant_id)' IN src) < position('pg_advisory_xact_lock' IN src)
           AND position('pg_advisory_xact_lock' IN src) < position('WHERE id = p_run_id' IN src)
-          AND position('WHERE id = p_run_id' IN src) < position('acknowledged_repeat' IN src)
-          AND position('acknowledged_repeat' IN src) < position('INSERT INTO public.payroll (' IN src)) THEN
+          AND position('WHERE id = p_run_id' IN src) < position('seen_run_ids' IN src)
+          AND position('seen_run_ids' IN src) < position('INSERT INTO public.payroll (' IN src)) THEN
     RAISE EXCEPTION 'FAIL 1: guard, lock, replay check, repeat check, insert out of order';
   END IF;
   PERFORM pg_temp.eqt('1 one process_payroll_run', (SELECT count(*)::text FROM pg_proc WHERE proname = 'process_payroll_run' AND pronamespace = 'public'::regnamespace), '1');
@@ -104,66 +112,98 @@ BEGIN
   PERFORM set_config('request.jwt.claim.sub', u::text, true);
 
   -- 3
-  s := pg_temp.pay(t, 'R1-' || k, '2026-11', jsonb_build_array(pg_temp.line(ea, 'Akbar', 9000)));
+  s := pg_temp.pay(t, 'R1-' || k, '2026-11', jsonb_build_array(pg_temp.line(ea, 'Akbar', 9500)), '{"seen_run_ids": []}');
   PERFORM pg_temp.eqt('3 first run', s, 'OK');
   ok := ok || '3: first run saves'::text;
 
-  -- 4
+  -- 4: the Tester's case: costed before R1 was saved, a line already netted off something else
   n := (SELECT count(*) FROM public.payroll WHERE tenant_id = t) + (SELECT count(*) FROM public.expenses WHERE tenant_id = t);
-  s := pg_temp.pay(t, 'R2-' || k, '2026-11-10/2026-11-20', jsonb_build_array(pg_temp.line(ea, 'Akbar', 3000), pg_temp.line(eb, 'Ravi', 0)));
-  refusal := 'PT409|Open the pay run again to see what is still owed. To pay these dates again anyway, confirm the repeat and press again.|'
+  s := pg_temp.pay(t, 'R2-' || k, '2026-11', jsonb_build_array(pg_temp.line(ea, 'Akbar', 8000, 1500), pg_temp.line(eb, 'Ravi', 0)),
+                   '{"seen_run_ids": ["some-other-run"]}');
+  refusal := 'PT409|The figures have been worked out again with that run counted. Check them, then pay what is still owed.|'
           || 'Akbar already has pay saved for some of these dates, in a run saved after these figures were worked out. Nothing was paid.';
   PERFORM pg_temp.eqt('4 refused', s, refusal);
   PERFORM pg_temp.eqt('4 nothing written', ((SELECT count(*) FROM public.payroll WHERE tenant_id = t) + (SELECT count(*) FROM public.expenses WHERE tenant_id = t))::text, n::text);
-  ok := ok || '4: a repeat for the same person and dates is refused (PT409), nothing written'::text;
+  ok := ok || '4: a run that did not see R1 is refused even with alreadyPaid > 0 (PT409), nothing written'::text;
 
   -- 5
-  s := pg_temp.pay(t, 'R2-' || k, '2026-11-10/2026-11-20', jsonb_build_array(pg_temp.line(ea, 'Akbar', 3000)), '{"acknowledged_repeat": true}');
-  PERFORM pg_temp.eqt('5 acknowledged', s, 'OK');
-  ok := ok || '5: acknowledged_repeat = true saves it'::text;
+  s := pg_temp.pay(t, 'R2-' || k, '2026-11', jsonb_build_array(pg_temp.line(ea, 'Akbar', 500, 9500)),
+                   jsonb_build_object('seen_run_ids', jsonb_build_array('R1-' || k)));
+  PERFORM pg_temp.eqt('5 seen', s, 'OK');
+  ok := ok || '5: the same dates with R1 in the seen list save'::text;
 
   -- 6
-  s := pg_temp.pay(t, 'R3-' || k, '2026-11', jsonb_build_array(pg_temp.line(ea, 'Akbar', 900, 12000)));
-  PERFORM pg_temp.eqt('6 netted', s, 'OK');
-  ok := ok || '6: a line with earlier pay netted off saves without the flag'::text;
+  s := pg_temp.pay(t, 'R3-' || k, '2026-11-10/2026-11-20', jsonb_build_array(pg_temp.line(ea, 'Akbar', 3000)));
+  PERFORM pg_temp.eqt('6 old client', s, 'OK');
+  ok := ok || '6: an old client without seen_run_ids is never refused'::text;
 
   -- 7
-  s := pg_temp.pay(t, 'R4-' || k, '2026-11-10/2026-11-20', jsonb_build_array(pg_temp.line(eb, 'Ravi', 2000)));
+  s := pg_temp.pay(t, 'R4-' || k, '2026-11-10/2026-11-20', jsonb_build_array(pg_temp.line(eb, 'Ravi', 2000)), '{"seen_run_ids": []}');
   PERFORM pg_temp.eqt('7 other person', s, 'OK');
   ok := ok || '7: another person for the same dates saves'::text;
 
   -- 8
-  s := pg_temp.pay(t, 'R5-' || k, '2026-12', jsonb_build_array(pg_temp.line(ea, 'Akbar', 9000)));
+  s := pg_temp.pay(t, 'R5-' || k, '2026-12', jsonb_build_array(pg_temp.line(ea, 'Akbar', 9000)), '{"seen_run_ids": []}');
   PERFORM pg_temp.eqt('8 no overlap', s, 'OK');
   ok := ok || '8: the next month saves'::text;
 
   -- 9
-  s := pg_temp.pay(t, 'R1-' || k, '2026-11', jsonb_build_array(pg_temp.line(ea, 'Akbar', 9000)));
+  s := pg_temp.pay(t, 'R1-' || k, '2026-11', jsonb_build_array(pg_temp.line(ea, 'Akbar', 9500)), '{"seen_run_ids": []}');
   PERFORM pg_temp.eqt('9 replay', s, 'OK');
   PERFORM pg_temp.eqt('9 replay wrote nothing', (SELECT count(*)::text FROM public.payroll WHERE tenant_id = t AND id = 'R1-' || k), '1');
   ok := ok || '9: the same run id again is replayed, not refused'::text;
 
   -- 10: C was in a run at 0, then is paid for those dates
-  s := pg_temp.pay(t, 'R6-' || k, '2027-01', jsonb_build_array(pg_temp.line(ec, 'Chandu', 0), pg_temp.line(eb, 'Ravi', 100)));
+  s := pg_temp.pay(t, 'R6-' || k, '2027-01', jsonb_build_array(pg_temp.line(ec, 'Chandu', 0), pg_temp.line(eb, 'Ravi', 100)), '{"seen_run_ids": []}');
   PERFORM pg_temp.eqt('10 setup', s, 'OK');
-  s := pg_temp.pay(t, 'R7-' || k, '2027-01-05/2027-01-10', jsonb_build_array(pg_temp.line(ec, 'Chandu', 1500)));
+  s := pg_temp.pay(t, 'R7-' || k, '2027-01-05/2027-01-10', jsonb_build_array(pg_temp.line(ec, 'Chandu', 1500)), '{"seen_run_ids": []}');
   PERFORM pg_temp.eqt('10 paid 0 before', s, 'OK');
   ok := ok || '10: a run that had the person at 0 does not block'::text;
 
   -- 11: a deleted run does not block
   UPDATE public.payroll SET deleted_at = now() WHERE id = 'R5-' || k;
-  s := pg_temp.pay(t, 'R8-' || k, '2026-12-01/2026-12-07', jsonb_build_array(pg_temp.line(ea, 'Akbar', 2100)));
+  s := pg_temp.pay(t, 'R8-' || k, '2026-12-01/2026-12-07', jsonb_build_array(pg_temp.line(ea, 'Akbar', 2100)), '{"seen_run_ids": []}');
   PERFORM pg_temp.eqt('11 deleted run', s, 'OK');
   ok := ok || '11: a deleted run does not block'::text;
 
-  -- 12: an unreadable stored period counts as overlapping
+  -- 12: legacy unreadable stored period
   INSERT INTO public.payroll (id, tenant_id, period, items, total_net)
-  VALUES ('R9-' || k, t, 'sometime', jsonb_build_array(pg_temp.line('emp-d-' || k, 'Dev', 500)), 500);
-  s := pg_temp.pay(t, 'R10-' || k, '2027-03', jsonb_build_array(pg_temp.line('emp-d-' || k, 'Dev', 400), pg_temp.line(ea, 'Akbar', 0)));
-  PERFORM pg_temp.eqt('12 unreadable period', split_part(s, '|', 1), 'PT409');
+  VALUES ('R9-' || k, t, NULL, jsonb_build_array(pg_temp.line('emp-d-' || k, 'Dev', 500)), 500);
+  s := pg_temp.pay(t, 'R10-' || k, '2027-03', jsonb_build_array(pg_temp.line('emp-d-' || k, 'Dev', 400), pg_temp.line(ea, 'Akbar', 0)), '{"seen_run_ids": []}');
+  PERFORM pg_temp.eqt('12 unseen legacy', split_part(s, '|', 1), 'PT409');
   PERFORM pg_temp.eqt('12 names only the repeat', split_part(s, '|', 3),
                       'Dev already has pay saved for some of these dates, in a run saved after these figures were worked out. Nothing was paid.');
-  ok := ok || '12: a stored period that cannot be read counts as overlapping'::text;
+  s := pg_temp.pay(t, 'R10-' || k, '2027-03', jsonb_build_array(pg_temp.line('emp-d-' || k, 'Dev', 400)),
+                   jsonb_build_object('seen_run_ids', jsonb_build_array('R9-' || k)));
+  PERFORM pg_temp.eqt('12 seen legacy', s, 'OK');
+  -- (an unreadable p_period never gets this far: the function refuses it first, 22023)
+  PERFORM pg_temp.eqt('12 unreadable p_period', split_part(pg_temp.pay(t, 'R11-' || k, 'whenever', jsonb_build_array(pg_temp.line('emp-d-' || k, 'Dev', 100)),
+                      jsonb_build_object('seen_run_ids', jsonb_build_array('R9-' || k))), '|', 1), '22023');
+  ok := ok || '12: a legacy null-period row blocks only while unseen; an unreadable p_period is refused before the check'::text;
+
+  -- 13: daily runs every 2-3 days for E, each seeing everything saved before
+  FOR i IN 0..9 LOOP
+    s := pg_temp.pay(t, format('D%s-%s', i, k),
+                     to_char(DATE '2027-05-01' + i * 3, 'YYYY-MM-DD') || '/' || to_char(DATE '2027-05-01' + i * 3 + 2, 'YYYY-MM-DD'),
+                     jsonb_build_array(pg_temp.line('emp-e-' || k, 'Esha', 600)),
+                     jsonb_build_object('seen_run_ids', (SELECT coalesce(jsonb_agg(id), '[]'::jsonb) FROM public.payroll WHERE tenant_id = t AND deleted_at IS NULL)));
+    PERFORM pg_temp.eqt('13 daily ' || i, s, 'OK');
+  END LOOP;
+  -- and the monthly run after them, having seen them all
+  s := pg_temp.pay(t, 'M5-' || k, '2027-05', jsonb_build_array(pg_temp.line('emp-e-' || k, 'Esha', 300, 6000)),
+                   jsonb_build_object('seen_run_ids', (SELECT jsonb_agg(id) FROM public.payroll WHERE tenant_id = t AND deleted_at IS NULL)));
+  PERFORM pg_temp.eqt('13 monthly after dailies', s, 'OK');
+  ok := ok || '13: ten daily runs and the monthly run after them, each seeing the earlier ones, all save'::text;
+
+  -- 14: pay-one after a run it did not see
+  s := pg_temp.pay(t, 'P1-' || k, '2027-06', jsonb_build_array(pg_temp.line('emp-f-' || k, 'Farid', 7000)), '{"seen_run_ids": []}');
+  PERFORM pg_temp.eqt('14 run', s, 'OK');
+  s := pg_temp.pay(t, 'P2-' || k, '2027-06-01/2027-06-15', jsonb_build_array(pg_temp.line('emp-f-' || k, 'Farid', 3500)), '{"seen_run_ids": []}');
+  PERFORM pg_temp.eqt('14 pay-one unseen', split_part(s, '|', 1), 'PT409');
+  s := pg_temp.pay(t, 'P2-' || k, '2027-06-01/2027-06-15', jsonb_build_array(pg_temp.line('emp-f-' || k, 'Farid', 100, 7000)),
+                   jsonb_build_object('seen_run_ids', jsonb_build_array('P1-' || k)));
+  PERFORM pg_temp.eqt('14 pay-one seen', s, 'OK');
+  ok := ok || '14: pay-one after an unseen run is refused; costed again, it saves'::text;
 
   RAISE EXCEPTION 'ALL OK: %', array_to_string(ok, ' || ');
 END $t$;

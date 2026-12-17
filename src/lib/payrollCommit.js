@@ -117,9 +117,9 @@ export async function payRun({ cost, save, runId, method, shownTotal, acknowledg
     paymentMethod: method,
     items: data.run.items,
     processedAt: new Date().toISOString(),
-    // Only when the person ticked "pay these dates again anyway" for a run
-    // that asked (20270224 checks the same rule on the server).
-    acknowledgedRepeat: !!(acknowledged && data.mustConfirm),
+    // The runs this costing saw (20270224): the server refuses only a run
+    // saved since, which these figures did not net off.
+    seenRunIds: data.seenRunIds,
   }, runId);
   if (result?.success) return { status: 'saved', result, data };
   return { status: 'failed', data, failure: classifyPayFailure(result?.error, { noun: 'pay run' }) };
@@ -148,9 +148,22 @@ export async function payOne({ cost, save, runId, method, employeeId, shownAmoun
     paymentMethod: method,
     items: [line],
     processedAt: new Date().toISOString(),
+    seenRunIds: data.seenRunIds,
   }, runId);
   if (result?.success) return { status: 'saved', result, data, line };
-  return { status: 'failed', data, line, failure: classifyPayFailure(result?.error, { noun: 'payment' }) };
+  const failure = classifyPayFailure(result?.error, { noun: 'payment' });
+  if (failure.repeat) {
+    // A run saved since this was costed: work the amount out again with it
+    // counted, so the screen shows what is still owed now.
+    try {
+      const again = await cost([employeeId]);
+      const now = (again?.run?.items || []).find((i) => String(i.employeeId) === String(employeeId)) || null;
+      return { status: 'failed', data: again, line: now, recosted: true, failure };
+    } catch {
+      return { status: 'failed', data, line, failure };
+    }
+  }
+  return { status: 'failed', data, line, failure };
 }
 
 /** The sentence under a failed pay. Never "Not saved" when it may have saved. */

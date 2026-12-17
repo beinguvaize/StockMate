@@ -67,6 +67,12 @@ class PayRun {
   /// True when saving would pay somebody twice for days already paid.
   final bool mustConfirm;
 
+  /// Every live run these figures took into account (20270224). Sent back
+  /// with the save, so the server refuses only a run saved since. Null when
+  /// the server's payroll-run is older and gives no list: nothing is sent and
+  /// the server does not check.
+  final List<String>? seenRunIds;
+
   const PayRun({
     required this.period,
     required this.from,
@@ -77,6 +83,7 @@ class PayRun {
     required this.totalNet,
     required this.earlierRuns,
     required this.mustConfirm,
+    this.seenRunIds,
   });
 
   double get alreadyPaid => items.fold(0, (t, i) => t + i.alreadyPaid);
@@ -105,6 +112,9 @@ class PayRun {
           .map((e) => EarlierRun('${(e as Map)['period']}', _n(e['total_net'])))
           .toList(),
       mustConfirm: j['must_confirm_already_paid'] == true,
+      seenRunIds: j['seen_run_ids'] is List
+          ? (j['seen_run_ids'] as List).map((e) => '$e').toList()
+          : null,
     );
   }
 }
@@ -204,8 +214,8 @@ Future<({int expenses, bool replayed})> savePayRun({
   required String period,
   required String paymentMethod,
   required List<PayLine> lines,
-  // Only after the person confirmed the "already paid" warning (20270224).
-  bool acknowledgedRepeat = false,
+  // The runs the costing saw (PayRun.seenRunIds, 20270224). Null: not sent.
+  List<String>? seenRunIds,
 }) async {
   final Object? data;
   try {
@@ -216,8 +226,8 @@ Future<({int expenses, bool replayed})> savePayRun({
       'p_payment_method': paymentMethod,
       'p_items': lines.map((l) => l.raw).toList(),
       'p_processed_at': DateTime.now().toUtc().toIso8601String(),
-      // Sent only when confirmed, so a normal run calls exactly as before.
-      if (acknowledgedRepeat) 'p_options': {'acknowledged_repeat': true},
+      // The server refuses a run saved since these figures were worked out.
+      if (seenRunIds != null) 'p_options': {'seen_run_ids': seenRunIds},
     });
   } on PostgrestException catch (e) {
     // The run id is already taken: an earlier slide of this same run
@@ -233,9 +243,9 @@ Future<({int expenses, bool replayed})> savePayRun({
   );
 }
 
-/// process_payroll_run refused a repeat (20270224): another saved run already
-/// paid these people for some of these dates, and this run did not net it
-/// off (it was costed before that run was saved). Nothing was paid.
+/// process_payroll_run refused a repeat (20270224): a run saved after these
+/// figures were worked out already paid these people for some of these
+/// dates. Nothing was paid; the screen costs again and shows the new figures.
 bool isRepeatRefused(Object e) => e is PostgrestException && e.code == 'PT409';
 
 /// The server's own sentence and its hint, for a refused repeat.
