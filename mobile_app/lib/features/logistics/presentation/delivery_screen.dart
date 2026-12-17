@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/utils/money.dart';
@@ -136,9 +137,7 @@ class _DeliveryScreenState extends ConsumerState<DeliveryScreen> {
       await _loadRoutes();
     } catch (e) {
       debugPrint('[fleet] route reconcile failed: $e');
-      _say(
-          'May not have closed. Check the route before trying again. ($e)',
-          long: true);
+      _say(completeRouteFailureText(e), long: true);
     } finally {
       if (mounted) setState(() => _busyId = null);
     }
@@ -398,4 +397,17 @@ class _DeliveryScreenState extends ConsumerState<DeliveryScreen> {
       ),
     );
   }
+}
+
+/// What the driver reads when ending a trip fails. A definite refusal from
+/// the server (reconcile_vehicle_route raised it, SQLSTATE P0001: "This trip
+/// is already ended", "More is being returned than the van holds: …") is
+/// shown as the server's own sentence: nothing was saved, and saying "may
+/// not have closed" would be wrong. Anything else (no signal, timeout) may
+/// have reached the server, so the driver is told to check first.
+String completeRouteFailureText(Object e) {
+  if (e is PostgrestException && e.code == 'P0001' && e.message.trim().isNotEmpty) {
+    return e.message.trim();
+  }
+  return 'May not have closed. Check the route before trying again. ($e)';
 }
