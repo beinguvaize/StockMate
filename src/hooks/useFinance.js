@@ -239,7 +239,8 @@ export const useFinance = (tenantId, { only = null } = {}) => {
   // ── Recurring expense templates ────────────────────────────────────
   const addRecurringTemplate = async (tpl) => {
     const row = {
-      id: 'RET-' + (crypto.randomUUID?.() || Date.now().toString(36)),
+      // A caller-made id (RET-<expense id>) keeps one template per expense.
+      id: tpl.id || 'RET-' + (crypto.randomUUID?.() || Date.now().toString(36)),
       tenant_id:      tenantId,
       note:           tpl.note ?? null,
       amount:         tpl.amount,

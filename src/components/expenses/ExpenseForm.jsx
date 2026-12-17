@@ -92,25 +92,55 @@ export default function ExpenseForm({
 
   const close = () => { if (!saving) onClose?.(); };
 
+  // The row as it is saved, from the form on screen. Check again uses the
+  // same form (it is kept on screen), so the repeat it sets up matches.
+  const expenseFrom = (f) => {
+    const amount = parseFloat(f.amount);
+    // Description is optional: fall back to the category so a row is never noteless.
+    const note = (f.note || '').trim() || f.category;
+    // GST/ITC: when claimable, back the tax out of the (inclusive) amount:
+    // gst = amount − amount/(1 + rate/100). Stored as the ITC value.
+    let gst_rate = null, gst_amount = 0, vendor_gstin = null;
+    if (f.gst_claimable) {
+      const r = parseFloat(f.gst_rate) || 0;
+      gst_rate = r;
+      gst_amount = r > 0 ? +(amount - amount / (1 + r / 100)).toFixed(2) : 0;
+      vendor_gstin = (f.vendor_gstin || '').trim().toUpperCase() || null;
+    }
+    return { ...f, note, amount, gst_rate, gst_amount, vendor_gstin, location_id: f.location_id || null };
+  };
+
+  // Repeat on a NEW expense: one template per expense. Its id comes from the
+  // expense id, so Save and Check again can both run this and only one
+  // template ever exists; a duplicate of that id read back is "set up".
+  // Returns the error, or null when the repeat is in place (or not asked).
+  const setUpRepeat = async (expenseData) => {
+    if (editing || form.repeat === 'NONE') return null;
+    const id = newId.current ? `RET-${newId.current}` : undefined;
+    let tplErr;
+    try {
+      ({ error: tplErr } = await addRecurringTemplate({
+        id,
+        note: expenseData.note, amount: expenseData.amount, category: form.category, payment_method: form.payment_method,
+        location_id: expenseData.location_id, exclude_from_pl: !!form.exclude_from_pl,
+        gst_rate: expenseData.gst_rate, gst_amount: expenseData.gst_amount, vendor_gstin: expenseData.vendor_gstin,
+        ...recurringTemplateFor({ frequency: form.repeat, weekdays: form.weekdays, date: form.date, today: todayISOInAppTZ() }),
+      }));
+    } catch (err) { tplErr = err; }
+    if (tplErr && id) {
+      const again = await sameIdOutcome(tplErr, { table: 'recurring_expense_templates', id });
+      if (again === 'saved') return null;
+    }
+    return tplErr || null;
+  };
+
   const handleSubmit = async (e) => {
     e?.preventDefault?.();
     setFailure(null); setPlainError(''); setNotSaved('');
 
     const amount = parseFloat(form.amount);
     if (!amount || amount <= 0) { setPlainError('Amount must be greater than 0.'); return; }
-    // Description is optional: fall back to the category so a row is never noteless.
-    const note = (form.note || '').trim() || form.category;
-
-    // GST/ITC: when claimable, back the tax out of the (inclusive) amount:
-    // gst = amount − amount/(1 + rate/100). Stored as the ITC value.
-    let gst_rate = null, gst_amount = 0, vendor_gstin = null;
-    if (form.gst_claimable) {
-      const r = parseFloat(form.gst_rate) || 0;
-      gst_rate = r;
-      gst_amount = r > 0 ? +(amount - amount / (1 + r / 100)).toFixed(2) : 0;
-      vendor_gstin = (form.vendor_gstin || '').trim().toUpperCase() || null;
-    }
-    const expenseData = { ...form, note, amount, gst_rate, gst_amount, vendor_gstin, location_id: form.location_id || null };
+    const expenseData = expenseFrom(form);
 
     setSaving(true);
     let error;
@@ -132,16 +162,8 @@ export default function ExpenseForm({
 
     // Repeat on a NEW expense also creates a recurring template. The expense
     // just logged covers its own date; the nightly job carries on after it.
-    if (!error && !editing && form.repeat !== 'NONE') {
-      let tplErr;
-      try {
-        ({ error: tplErr } = await addRecurringTemplate({
-          note, amount, category: form.category, payment_method: form.payment_method,
-          location_id: expenseData.location_id, exclude_from_pl: !!form.exclude_from_pl,
-          gst_rate, gst_amount, vendor_gstin,
-          ...recurringTemplateFor({ frequency: form.repeat, weekdays: form.weekdays, date: form.date, today: todayISOInAppTZ() }),
-        }));
-      } catch (err) { tplErr = err; }
+    if (!error) {
+      const tplErr = await setUpRepeat(expenseData);
       if (tplErr) {
         setSaving(false);
         console.error('[expenses] recurring setup failed', tplErr);
@@ -171,7 +193,19 @@ export default function ExpenseForm({
     try {
       const { data, error } = await supabase.from('expenses').select('id').eq('id', newId.current).maybeSingle();
       if (error) throw error;
-      if (data) { try { await refetch?.(); } finally { onClose?.(); } return; }
+      if (data) {
+        // It saved, but that try never reached the repeat: set it up now
+        // (once: the template id is the expense's). If that fails the form
+        // stays open saying the expense is saved and the repeat is not.
+        const tplErr = await setUpRepeat(expenseFrom(form));
+        if (tplErr) {
+          console.error('[expenses] recurring setup after Check again failed', tplErr);
+          setFailure({ partial: true, error: tplErr });
+          return;
+        }
+        try { await refetch?.(); } finally { onClose?.(); }
+        return;
+      }
       setFailure(null);
       setNotSaved('It did not save. Your entry is still here: press Save to log it.');
     } catch (err) {
