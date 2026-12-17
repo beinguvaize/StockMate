@@ -459,6 +459,24 @@ function processedDay(stamp) {
   return Number.isNaN(d.getTime()) ? null : SHOP_DAY.format(d);
 }
 
+/**
+ * What an earlier run's line SETTLED for its days: the pay that left in cash
+ * plus the pay set against a staff advance.
+ *
+ * Since staff advances (20270199) the server stores `netPay` as the cash only
+ * and keeps the whole figure as `earnedNet` (netPay + advanceRecovered). Netting
+ * on cash alone meant a day whose pay all went to an advance (netPay 0) looked
+ * unpaid and could be paid again, and a part-recovered day was netted short by
+ * the recovered part. A line saved before advances has neither field and its
+ * netPay is the whole figure.
+ */
+export function settledOf(item) {
+  if (!item) return 0;
+  const earned = item.earnedNet == null ? NaN : Number(item.earnedNet);
+  if (Number.isFinite(earned)) return earned;
+  return Number(item.netPay || 0) + Number(item.advanceRecovered || 0);
+}
+
 export function paidForWindow({ from, to, employeeId, records = [] } = {}) {
   if (!from || !to || !employeeId) return 0;
   const wFrom = parseISO(from), wTo = parseISO(to);
@@ -473,8 +491,8 @@ export function paidForWindow({ from, to, employeeId, records = [] } = {}) {
     if (!p) continue;
 
     const item = (r.items || []).find(i => i.employeeId === employeeId);
-    const net = Number(item?.netPay || 0);
-    if (net <= 0) continue;
+    const net = settledOf(item);
+    if (!(net > 0)) continue;
 
     // Day-rate pay covers nothing after the day the run was made. Only ever
     // shortens the period, and never to before it starts, so a run dated ahead

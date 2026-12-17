@@ -109,6 +109,12 @@ function processedDay(stamp) {
   const d = new Date(stamp);
   return Number.isNaN(d.getTime()) ? null : SHOP_DAY.format(d);
 }
+function settledOf(item) {
+  if (!item) return 0;
+  const earned = item.earnedNet == null ? NaN : Number(item.earnedNet);
+  if (Number.isFinite(earned)) return earned;
+  return Number(item.netPay || 0) + Number(item.advanceRecovered || 0);
+}
 function paidForWindow({ from, to, employeeId, records = [] } = {}) {
   if (!from || !to || !employeeId) return 0;
   const wFrom = parseISO(from), wTo = parseISO(to);
@@ -120,8 +126,8 @@ function paidForWindow({ from, to, employeeId, records = [] } = {}) {
     const p = parsePeriod(r.period);
     if (!p) continue;
     const item = (r.items || []).find((i) => i.employeeId === employeeId);
-    const net = Number(item?.netPay || 0);
-    if (net <= 0) continue;
+    const net = settledOf(item);
+    if (!(net > 0)) continue;
     let pTo = p.to;
     if (["DAILY", "HOURLY"].includes(String(item.payType || "").toUpperCase())) {
       const done = processedDay(r.processed_at);
