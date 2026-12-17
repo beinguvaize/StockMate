@@ -27,7 +27,9 @@ const amt = (r) => Number(r.amount) || 0;
  *  · in  = sale receipts taken in CASH (ledger rows, by the day received)
  *        + cash client collections
  *        + money taken at the counter on a CREDIT sale (no ledger row: the
- *          sale trigger posts nothing for CREDIT)
+ *          sale trigger posts nothing for CREDIT), unless it was booked as
+ *          the client's payment ('CP-' + bill id): then it is in the
+ *          collections already
  *  · out = cash expenses + cash purchases + cash supplier payments
  *        + cash paid back to customers (refunds: CLIENT_REFUND ledger rows)
  *        + cash collections taken back off a bill (20270230 reversals; kept
@@ -56,7 +58,12 @@ export function dayCashFlow({
   const cashSales   = receipts.cash;
   const bankSales   = receipts.bank;
   const creditSales = sum(daySales, s => Math.max(0, (Number(s.totalAmount) || 0) - recv(s)));
-  const creditPaid  = sum(daySales.filter(s => (s.paymentMethod || '').toUpperCase() === 'CREDIT'), recv);
+  // Money taken at the counter on a CREDIT bill. A bill of a client books it
+  // as a client payment ('CP-' + bill id, process_sale 20270101), already in
+  // the collections: counted there only, never twice.
+  const counterPaidIds = new Set(dayCollect.map(p => String(p.id || '')).filter(id => id.startsWith('CP-')).map(id => id.slice(3)));
+  const creditPaid  = sum(daySales.filter(s => (s.paymentMethod || '').toUpperCase() === 'CREDIT'
+    && !counterPaidIds.has(String(s.id))), recv);
   const cashCollect = sum(dayCollect.filter(p => (p.payment_method || '').toUpperCase() === 'CASH'), amt);
   const bankCollect = sum(dayCollect.filter(p => isBankMethod(p.payment_method)), amt);
   const cashIn        = cashSales + cashCollect + creditPaid;
@@ -160,24 +167,29 @@ export function buildDayLedger({
     totalPurchPaid, cashOut, bankOut, totalPayments, cashRefunds, bankRefunds, totalRefunds,
     cashReversed, bankReversed, totalReversed,
   } = flow;
-  // Rows name their bill (ref_id); one that does not cannot be placed on a line.
-  const dayLedger = (saleReceipts || []).filter(r => onDay(r) && storeMatch(r) && r.ref_id != null && r.ref_id !== '');
-  const dayReversals = (saleReceipts || []).filter(r => onDay(r) && storeMatch(r) && isCollectionReversal(r));
+  // The day's cash-book sale rows (store filter as the totals). Every one of
+  // them is on exactly one log line, with the same sign and mode the totals
+  // read, so the running balance ends at the closing on every day.
+  const dayLedger = (saleReceipts || []).filter(r => onDay(r) && storeMatch(r));
+  const dayReversals = dayLedger.filter(isCollectionReversal);
   // A later collection (settle_sale_payment): its own line, its own mode.
   const isLater = (r) => String(r.direction || 'IN').toUpperCase() !== 'OUT'
     && String(r.note || '').startsWith('Collection');
-  // What each of today's bills took at the till today, from the cash book
-  // (later collections and reversals are their own lines). A bill with no
-  // cash-book row today (not uploaded yet, or the read failed) falls back to
-  // its own figure, as before.
-  const tillBySale = new Map();
-  for (const r of dayLedger) {
-    if (isCollectionReversal(r) || isLater(r)) { if (!tillBySale.has(String(r.ref_id))) tillBySale.set(String(r.ref_id), 0); continue; }
-    const v = String(r.direction || 'IN').toUpperCase() === 'OUT' ? -amt(r) : amt(r);
-    tillBySale.set(String(r.ref_id), (tillBySale.get(String(r.ref_id)) || 0) + v);
-  }
+  const signed = (r) => (String(r.direction || 'IN').toUpperCase() === 'OUT' ? -amt(r) : amt(r));
+  const isCashRow = (r) => String(r.mode || 'CASH').toUpperCase() === 'CASH';
   const todaysSaleIds = new Set(daySales.map(s => String(s.id)));
-
+  // What each of today's bills took at the till today (all modes, and cash
+  // only), from the cash book.
+  const tillBySale = new Map();
+  const tillCashBySale = new Map();
+  const isTill = (r) => !isCollectionReversal(r) && !isLater(r) && todaysSaleIds.has(String(r.ref_id ?? ''));
+  for (const r of dayLedger) {
+    if (!isTill(r)) continue;
+    const id = String(r.ref_id);
+    tillBySale.set(id, (tillBySale.get(id) || 0) + signed(r));
+    tillCashBySale.set(id, (tillCashBySale.get(id) || 0) + (isCashRow(r) ? signed(r) : 0));
+  }
+  const counterPaidIds = new Set(dayCollect.map(p => String(p.id || '')).filter(id => id.startsWith('CP-')).map(id => id.slice(3)));
   const carried     = record?.id ? null : carriedOpeningFor({
     selectedDate, dayBook, storeFilter, ...gap,
   });
@@ -192,89 +204,109 @@ export function buildDayLedger({
   const savedVariance     = record?.variance      != null ? Number(record.variance)      : null;
 
   // ── Transaction log ───────────────────────────────────────────────────────
+  // Each line carries `cash`: what it put into (+) or took out of (−) the
+  // drawer, by the same rule as dayCashFlow. The running balance adds these.
+  const cashIfM = (m, v) => (isCash(m) ? v : 0);
   const entries = [
     ...daySales.map(s => {
       const tot = Number(s.totalAmount) || 0;
       const isCredit = (s.paymentMethod || '').toUpperCase() === 'CREDIT';
+      const inBook = tillBySale.has(String(s.id));
       // Takings at the till today (cash book), so the log adds each rupee
-      // once next to its collection and reversal lines.
-      const got = !isCredit && tillBySale.has(String(s.id)) ? tillBySale.get(String(s.id)) : recv(s);
+      // once next to its collection and reversal lines. A bill with no
+      // cash-book row (an old bill, or not uploaded yet) shows its own figure
+      // but moves nothing: the totals read the cash book.
+      const got = !isCredit && inBook ? tillBySale.get(String(s.id)) : recv(s);
       const due = Math.max(0, tot - got);
       const items = s.items?.map(i => i.name || i.productName).filter(Boolean).slice(0, 3).join(', ') || '';
+      const noBook = !isCredit && !inBook && got > 0;
       return {
         id:        s.id,
-        type:      (s.paymentMethod || '').toUpperCase() === 'CREDIT' ? 'CREDIT_SALE' : 'INCOME',
+        type:      isCredit ? 'CREDIT_SALE' : 'INCOME',
         category:  'Sale',
         title:     s.customerInfo?.name ? `Sale — ${s.customerInfo.name}` : 'Sale (Walk-in)',
-        note:      due > 0 ? `${items}${items ? ' · ' : ''}Paid ${got} of ${tot} · due ${due}` : items,
+        note:      [due > 0 ? `${items}${items ? ' · ' : ''}Paid ${got} of ${tot} · due ${due}` : items,
+                    noBook ? 'not in the cash book' : ''].filter(Boolean).join(' · '),
         method:    s.paymentMethod || 'CASH',
         amount:    got,
         invoiceAmount: tot,
+        cash:      isCredit ? 0 : (tillCashBySale.get(String(s.id)) || 0),
         createdAt: s.created_at || selectedDate,
       };
     }),
-    // Money taken at the counter on a credit bill: in cash in (creditPaid),
-    // so in the drawer's running balance too.
-    ...daySales.filter(s => (s.paymentMethod || '').toUpperCase() === 'CREDIT' && recv(s) > 0).map(s => ({
+    // Money taken at the counter on a credit bill of no client (a client's is
+    // its payment, the Client Collection line below).
+    ...daySales.filter(s => (s.paymentMethod || '').toUpperCase() === 'CREDIT' && recv(s) > 0
+        && !counterPaidIds.has(String(s.id))).map(s => ({
       id: `${s.id}-paid`, type: 'INCOME', category: 'Sale', title: 'Paid on credit bill',
       note: `Bill #${String(s.id).split('-').pop()}`, method: 'CASH',
-      amount: recv(s), createdAt: s.created_at || selectedDate,
+      amount: recv(s), cash: recv(s), createdAt: s.created_at || selectedDate,
     })),
     // Cash-book money today that is not a today's bill's till money: a later
-    // collection (any bill), or money on a bill raised another day.
-    ...dayLedger.filter(r => !isCollectionReversal(r) && (isLater(r) || !todaysSaleIds.has(String(r.ref_id)))).map(r => ({
+    // collection (any bill), money on a bill raised another day, a row with
+    // no bill.
+    ...dayLedger.filter(r => !isCollectionReversal(r) && !isTill(r)).map(r => ({
       id: r.id, type: 'INCOME', category: 'Collection', title: 'Payment received',
-      note: `Bill #${String(r.ref_id || '').split('-').pop()} · collected later`,
+      note: r.ref_id ? `Bill #${String(r.ref_id).split('-').pop()} · collected later` : 'Sale money',
       method: r.mode || 'CASH',
-      amount: String(r.direction || 'IN').toUpperCase() === 'OUT' ? -amt(r) : amt(r),
+      amount: signed(r),
+      cash: isCashRow(r) ? signed(r) : 0,
       createdAt: r.created_at || r.date || selectedDate,
     })),
     ...dayCollect.map(p => ({
       id: p.id, type: 'INCOME', category: 'Collection', title: 'Client Collection',
       note: p.notes || '', method: p.payment_method || 'CASH',
-      amount: Number(p.amount) || 0, createdAt: p.created_at || selectedDate,
+      amount: Number(p.amount) || 0,
+      cash: (p.payment_method || '').toUpperCase() === 'CASH' ? amt(p) : 0,
+      createdAt: p.created_at || selectedDate,
     })),
     ...dayExpenses.map(e => ({
       id: e.id, type: 'EXPENSE', category: e.category || 'Expense', title: e.category || 'Expense',
       note: e.note || '', method: e.payment_method || 'CASH',
-      amount: Number(e.amount) || 0, createdAt: e.created_at || selectedDate,
+      amount: Number(e.amount) || 0, cash: -cashIfM(e.payment_method, amt(e)),
+      createdAt: e.created_at || selectedDate,
     })),
     ...dayPurchases.map(p => ({
       id: p.id, type: 'EXPENSE', category: 'Purchase', title: 'Purchase Payment',
       note: 'Supplier payment', method: p.payment_type || 'CASH',
-      amount: Number(p.total_amount) || 0, createdAt: p.created_at || selectedDate,
+      amount: Number(p.total_amount) || 0,
+      cash: (p.payment_type || 'CASH').toUpperCase() === 'CASH' ? -(Number(p.total_amount) || 0) : 0,
+      createdAt: p.created_at || selectedDate,
     })),
     ...daySupPays.map(p => ({
       id: p.id, type: 'EXPENSE', category: 'Supplier Payment',
       title: p.supplier_name ? `Supplier — ${p.supplier_name}` : 'Supplier Payment',
       note: p.purchase_id ? 'Order settlement' : 'On-account',
       method: p.payment_method || 'CASH',
-      amount: Number(p.amount) || 0, createdAt: p.created_at || selectedDate,
+      amount: Number(p.amount) || 0, cash: -cashIfM(p.payment_method, amt(p)),
+      createdAt: p.created_at || selectedDate,
     })),
     // Money paid back to a customer: money out, its own kind (slate).
     ...dayRefunds.filter(r => String(r.direction || 'OUT').toUpperCase() === 'OUT').map(r => ({
       id: r.id, type: 'REFUND', category: 'Refund', title: r.note || 'Refund',
       note: 'Paid back', method: r.mode || 'CASH',
-      amount: Number(r.amount) || 0, createdAt: r.created_at || r.date || selectedDate,
+      amount: Number(r.amount) || 0, cash: -cashIfM(r.mode, amt(r)),
+      createdAt: r.created_at || r.date || selectedDate,
     })),
     // A later collection taken back off a bill (20270230): money out.
     ...dayReversals.map(r => ({
       id: r.id, type: 'REVERSAL', category: 'Collection reversed', title: 'Collection reversed',
       note: r.ref_id ? `Bill #${String(r.ref_id).split('-').pop()} · taken back off the bill` : 'Taken back off the bill',
       method: r.mode || 'CASH',
-      amount: Number(r.amount) || 0, createdAt: r.created_at || r.date || selectedDate,
+      amount: Number(r.amount) || 0, cash: isCashRow(r) ? -amt(r) : 0,
+      createdAt: r.created_at || r.date || selectedDate,
     })),
   ].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
 
   // Running balance: the physical drawer only. `movesCash` says whether this
   // line changed it, so the table can draw the unchanged ones quietly.
+  // Each line's `cash` is its share of cash in − cash out, so the last
+  // running balance is the closing on every day.
   let running = openingBal;
   const entriesWithBal = entries.map(e => {
-    const movesCash = e.type !== 'CREDIT_SALE' && isCash(e.method);
-    if (movesCash) {
-      running = e.type === 'INCOME' ? running + e.amount : running - e.amount; // REFUND is money out
-    }
-    return { ...e, runningBalance: running, movesCash };
+    const movesCash = Math.abs(e.cash) >= 0.005;
+    running += e.cash;
+    return { ...e, runningBalance: Math.round(running * 100) / 100, movesCash };
   });
 
   return {
