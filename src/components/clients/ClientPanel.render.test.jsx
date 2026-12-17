@@ -45,4 +45,19 @@ describe('ClientPanel reminder card', () => {
     expect(adv).not.toContain('−₹2,000');
     expect(adv).not.toContain('Collect payment');
   });
+
+  it('sub-line agrees with the state when there are no unpaid bills', () => {
+    const owes = html({ id: 'c1', name: 'Ravi', _out: 900, _age: null, _facts: { unpaid: [], payments: [] } });
+    expect(owes).toContain('No unpaid bills on record');
+    expect(owes).not.toContain('Nothing outstanding');
+    const adv = html({ id: 'c2', name: 'Ravi', _out: -900, _age: null, _facts: { unpaid: [], payments: [] } });
+    expect(adv).toContain('Advance held');
+  });
+
+  it('a balance within 0.50 reads Settled, with no Collect or reminder', () => {
+    const h = html({ id: 'c3', name: 'Ravi', _out: 0.3, _facts: { unpaid: [], payments: [] } });
+    expect(h).toContain('Settled');
+    expect(h).not.toContain('Collect payment');
+    expect(h).not.toContain('Send a payment reminder');
+  });
 });

@@ -124,18 +124,22 @@ export function clientRows(clients = [], facts = {}, now = Date.now()) {
 /** The list's filter chips and search, as today: Owing · Overdue · All. */
 export function filterClientRows(rows = [], { filter = 'OWING', query = '' } = {}) {
   const term = String(query || '').trim().toLowerCase();
-  return rows.filter((c) => {
-    if (filter === 'OWING' && c._out <= 0) return false;
+  const kept = rows.filter((c) => {
+    if (filter === 'OWING' && balanceState(c._out).state !== 'owes') return false;
     if (filter === 'OVERDUE' && !isOverdue(c)) return false;
     if (filter === 'ADVANCE' && balanceState(c._out).state !== 'advance') return false;
+    if (filter === 'SETTLED' && balanceState(c._out).state !== 'settled') return false;
     if (!term) return true;
     return [c.name, c.contact, c.phone, c.gstin].some((v) => String(v || '').toLowerCase().includes(term));
   });
+  // Advances: the biggest advance first (rows arrive biggest debt first).
+  return filter === 'ADVANCE' ? kept.sort((a, b) => a._out - b._out) : kept;
 }
 
 export function chipCounts(rows = []) {
   return {
-    OWING: rows.filter((r) => r._out > 0).length,
+    OWING: rows.filter((r) => balanceState(r._out).state === 'owes').length,
+    SETTLED: rows.filter((r) => balanceState(r._out).state === 'settled').length,
     OVERDUE: rows.filter(isOverdue).length,
     ADVANCE: rows.filter((r) => balanceState(r._out).state === 'advance').length,
     ALL: rows.length,
@@ -152,7 +156,7 @@ export function clientKpis(clients = [], facts = {}, clientPayments = [], { now 
   let receivable = 0, overdue = 0, owingCount = 0, overdueCount = 0, oldest = null, oldestName = '';
   (clients || []).forEach((c) => {
     const out = num(c.outstanding_balance);
-    if (out <= 0) return;
+    if (balanceState(out).state !== 'owes') return;
     receivable += out; owingCount += 1;
     const age = daysSince(facts[c.id]?.oldestUnpaid, now);
     const late = overdueAmount(facts[c.id]?.aging, out);

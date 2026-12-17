@@ -52,7 +52,8 @@ export default function ClientPanel({
   const bills = c._facts?.unpaid || [];
   const pays = (c._facts?.payments || []).slice(0, 25);
   const lim = limitUse(c._out, c.credit_limit);
-  const owes = c._out > 0;
+  const owes = balanceState(c._out).state === 'owes';
+  const bState = balanceState(c._out).state;
 
   const hold = async () => {
     setDeleting(true); setDeleteError('');
@@ -68,12 +69,13 @@ export default function ClientPanel({
       subtitle={[c.contact, c.phone].filter(Boolean).join(' · ') || 'No contact on file'}
       footer={summary?.bills ? <span className="text-[12.5px] text-body">{summary.bills} order{summary.bills === 1 ? '' : 's'} · {money(summary.total, cur)} bought in all</span> : null}>
       <div className={cn('rounded-[14px] px-4 py-3.5', balanceState(c._out).state === 'owes' ? 'bg-bad-soft' : balanceState(c._out).state === 'advance' ? 'bg-good-soft' : 'bg-tile')} data-testid="client-balance-card">
-        <div className="flex items-start justify-between gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2.5">
           <BalanceFigure amount={c._out} cur={cur} size="header" align="left" />
           {owes && can.collect && <Button onClick={() => onCollect(c)}>Collect payment</Button>}
         </div>
         <small className="mt-1.5 block text-[12.5px] text-body">
-          {[c._age != null ? `Oldest bill ${ageWords(c._age)}` : 'Nothing outstanding',
+          {[c._age != null ? `Oldest bill ${ageWords(c._age)}`
+            : bState === 'owes' ? 'No unpaid bills on record' : bState === 'advance' ? 'Advance held' : 'Nothing outstanding',
             Number(c.credit_limit) > 0 ? `limit ${money(c.credit_limit, cur)}` : null,
             Number(c.credit_days) > 0 ? `${c.credit_days} day terms` : null].filter(Boolean).join(' · ')}
         </small>

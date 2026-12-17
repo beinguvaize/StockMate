@@ -1,6 +1,7 @@
 import React from 'react';
 import { cn } from '../../lib/utils';
 import { money } from '../../lib/clientView';
+import { formatCurrency } from '../../lib/utils';
 import { balanceState } from '../../lib/balanceState';
 
 /**
@@ -26,7 +27,7 @@ export const balanceLabel = (amount, cur = '₹') => {
   return `${word} ${abs.toLocaleString('en-IN', { maximumFractionDigits: 2 })} ${unit}`;
 };
 
-export default function BalanceFigure({ amount, cur = '₹', size = 'row', align = 'right', settledAs = 'figure', className }) {
+export default function BalanceFigure({ amount, cur = '₹', size = 'row', align = 'right', settledAs = 'figure', fmt, className }) {
   const { state, abs, word } = balanceState(amount);
   const t = TONE[state];
   if (state === 'settled' && settledAs === 'pill') {
@@ -35,7 +36,7 @@ export default function BalanceFigure({ amount, cur = '₹', size = 'row', align
   return (
     <span role="group" aria-label={balanceLabel(amount, cur)} data-balance={state}
       className={cn('inline-flex flex-col', align === 'right' ? 'items-end text-right' : 'items-start text-left', t.fig, className)}>
-      <b aria-hidden="true" className={cn('font-tight font-semibold leading-[1.1] tabular-nums whitespace-nowrap', SIZE[size] || SIZE.row)}>{money(abs, cur)}</b>
+      <b aria-hidden="true" className={cn('font-tight font-semibold leading-[1.1] tabular-nums whitespace-nowrap', SIZE[size] || SIZE.row)}>{fmt ? fmt(abs) : money(abs, cur)}</b>
       <span aria-hidden="true" className="mt-0.5 text-[11.5px] leading-tight">{word}</span>
     </span>
   );
@@ -46,19 +47,21 @@ export default function BalanceFigure({ amount, cur = '₹', size = 'row', align
  * bill (balance + bill total, nothing paid: the worst case). Needs a client;
  * the caller shows nothing for a walk-in.
  */
-export function BalanceStrip({ balance, billTotal = 0, cur = '₹', className }) {
+export function BalanceStrip({ balance, billTotal = 0, cur = '₹', fmt, className }) {
+  // Same formatter as the cart total next to it (POS: formatCurrency; van sale passes its own).
+  const f = fmt || ((n) => formatCurrency(n, cur));
   const now = balanceState(balance);
   const after = balanceState((Number(balance) || 0) + (Number(billTotal) || 0));
   const AT = TONE[after.state];
   return (
     <div data-testid="balance-strip" className={cn('grid grid-cols-2 overflow-hidden rounded-xl', className)}>
       <div className={cn('px-3 py-2', TONE[now.state].box)}>
-        <BalanceFigure amount={balance} cur={cur} size="strip" align="left" />
+        <BalanceFigure amount={balance} cur={cur} size="strip" align="left" fmt={f} />
       </div>
       <div className="px-3 py-2 bg-tile" role="group" aria-label={`After this bill ${balanceLabel((Number(balance) || 0) + (Number(billTotal) || 0), cur)}`}>
         <span aria-hidden="true" className="block text-[11.5px] leading-tight text-body">After this bill</span>
         <b aria-hidden="true" className="mt-0.5 block font-tight text-[19px] font-semibold leading-[1.1] tabular-nums text-ink">
-          {after.state === 'settled' ? 'Settled' : money(after.abs, cur)}
+          {after.state === 'settled' ? 'Settled' : f(after.abs)}
         </b>
         {after.state !== 'owes' && after.state !== 'settled' && (
           <span aria-hidden="true" className={cn('block text-[11.5px] leading-tight', AT.fig)}>still {after.word.toLowerCase()}</span>

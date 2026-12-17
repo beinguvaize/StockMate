@@ -179,7 +179,7 @@ export default function CashCollection() {
   const dueClients = useMemo(() => (clients || [])
     .filter(c =>
       c.status !== 'INACTIVE' &&
-      Number(c.outstanding_balance) > 0 &&
+      balanceState(c.outstanding_balance).state === 'owes' &&
       !collected[c.id]
     )
     .filter(c => normalizedSearch ? (c.name || '').toLowerCase().includes(normalizedSearch) : true)
@@ -188,7 +188,7 @@ export default function CashCollection() {
 
   // Owed to you, from the balances already loaded (not yet collected this visit).
   const owedTotal = useMemo(() => (clients || [])
-    .filter(c => c.status !== 'INACTIVE' && Number(c.outstanding_balance) > 0 && !collected[c.id])
+    .filter(c => c.status !== 'INACTIVE' && balanceState(c.outstanding_balance).state === 'owes' && !collected[c.id])
     .reduce((s, c) => s + Number(c.outstanding_balance), 0), [clients, collected]);
 
   const collectedEntries = useMemo(() => Object.values(collected), [collected]);

@@ -178,3 +178,24 @@ describe('ledgerWindow (moved from the account page)', () => {
     expect([w.opening, w.hiddenBefore, w.debit]).toEqual([0, 0, 1500]);
   });
 });
+
+describe('one ±0.50 rule for the filters and counts', () => {
+  const row = (id, out) => ({ id, name: id, _out: out });
+  const rows = [row('a', 300), row('b', 0.3), row('c', -100), row('d', -2500), row('e', -0.4), row('f', 0.51)];
+  it('Owing keeps only rows that read "Owes you"', () => {
+    expect(filterClientRows(rows, { filter: 'OWING' }).map((r) => r.id)).toEqual(['a', 'f']);
+    expect(chipCounts(rows).OWING).toBe(2);
+  });
+  it('Advance is sorted biggest advance first', () => {
+    expect(filterClientRows(rows, { filter: 'ADVANCE' }).map((r) => r.id)).toEqual(['d', 'c']);
+  });
+  it('Settled holds everything within half a rupee', () => {
+    expect(filterClientRows(rows, { filter: 'SETTLED' }).map((r) => r.id)).toEqual(['b', 'e']);
+    expect(chipCounts(rows).SETTLED).toBe(2);
+  });
+  it('the owed total leaves out a settled-looking balance', () => {
+    const k = clientKpis([{ id: 'x', name: 'x', outstanding_balance: 0.3 }, { id: 'y', name: 'y', outstanding_balance: 200 }], {}, [], { monthStart: '2026-12-01' });
+    expect(k.receivable).toBe(200);
+    expect(k.owingCount).toBe(1);
+  });
+});

@@ -350,7 +350,7 @@ const VanSaleBuilder = ({
                 <div className="min-w-0 flex-1"><b className="block truncate font-tight text-[13.5px] font-semibold">{selClient.name}</b><small className="text-[12px] text-mute">Client · type a name to change, or Walk-in</small></div>
                 <button type="button" onClick={() => { setClientDropOpen(true); setClientSearch(''); }} className="font-tight text-[12.5px] font-semibold text-amber-text hover:underline underline-offset-4">Change</button>
               </div>
-              <BalanceStrip balance={selClient.outstanding_balance} billTotal={total} cur={sym} className="mt-1.5" />
+              <BalanceStrip balance={selClient.outstanding_balance} billTotal={total} cur={sym} fmt={money2} className="mt-1.5" />
               </>
             ) : (
               <div className="relative">

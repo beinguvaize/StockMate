@@ -7,6 +7,7 @@ import { cn } from '../../lib/utils';
 import { money } from '../../lib/clientView';
 import { LinkButton } from '../payroll/parts';
 import BalanceFigure from '../ui/BalanceFigure';
+import { balanceState } from '../../lib/balanceState';
 import { ClientAvatar, AgePill, lastActivityWords } from './parts';
 
 /**
@@ -48,7 +49,7 @@ export default function ClientList({
             )}
             {rows.map((c) => {
               const on = selectedId === c.id;
-              const owes = c._out > 0;
+              const owes = balanceState(c._out).state === 'owes';
               return (
                 <tr key={c.id} onClick={() => onOpen(c)} aria-selected={on}
                   className={cn('cursor-pointer [&>td]:transition-colors [&>td]:duration-(--dur-press) hover:[&>td]:bg-tile', on && '[&>td]:bg-amber-soft/40')}>
@@ -68,7 +69,7 @@ export default function ClientList({
                   </td>
                   <td className={cn(td, 'text-right')} onClick={(e) => e.stopPropagation()}>
                     {owes && can.collect
-                      ? <Button variant="secondary" size="xs" onClick={() => onCollect(c)}>Collect</Button>
+                      ? <Button size="xs" onClick={() => onCollect(c)}>Collect</Button>
                       : !owes ? <Button variant="secondary" size="xs" onClick={() => onNewSale(c)}>New sale</Button> : null}
                   </td>
                   <td className={cn(td, 'text-right')} onClick={(e) => e.stopPropagation()}>
