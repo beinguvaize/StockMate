@@ -156,4 +156,10 @@ describe('plan cards name only shipped features', () => {
     const all = JSON.stringify([m.SETUP_PLANS, ['FREE', 'GROWTH', 'PRO', 'ENTERPRISE'].map((p) => m.welcomeIncludes(p))]);
     expect(all).not.toMatch(/\bAPI\b|white label/i);
   });
+  it('no plan card or welcome list sells "User management" (Users is on every plan; seats follow maxUsers)', async () => {
+    const m = await import('./setupFlow.js');
+    const all = JSON.stringify([m.SETUP_PLANS, ['FREE', 'GROWTH', 'PRO', 'ENTERPRISE'].map((p) => m.welcomeIncludes(p))]);
+    expect(all).not.toMatch(/user management/i);
+    expect(all).toContain('Unlimited users');
+  });
 });
