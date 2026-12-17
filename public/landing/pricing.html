@@ -23,16 +23,15 @@
 <link rel="icon" href="/favicon-32.png" sizes="32x32">
 <link rel="icon" href="/favicon-256.png" sizes="256x256">
 <link rel="apple-touch-icon" href="/favicon-256.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700;800&amp;family=Geist+Mono:wght@500;600&amp;family=Instrument+Serif:ital@1&amp;display=swap">
-<link rel="stylesheet" href="/site/base.css?v=0d46f031ff">
-<link rel="stylesheet" href="/site/light.css?v=0d46f031ff" id="theme-light">
-<link rel="stylesheet" href="/site/pages.css?v=0d46f031ff">
-<link rel="stylesheet" href="/site/light-sections.css?v=0d46f031ff" id="theme-light2">
-<link rel="stylesheet" href="/site/dark.css?v=0d46f031ff" id="theme-dark" media="not all">
-<link rel="stylesheet" href="/site/resp.css?v=0d46f031ff">
-<script>try{if(localStorage.getItem('bl-theme')==='dark'){document.getElementById('theme-light').media='not all';document.getElementById('theme-light2').media='not all';document.getElementById('theme-dark').media='all';document.documentElement.classList.add('dark')}}catch(e){}</script>
+<link rel="preload" href="/site/fonts/geist-latin-1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/site/fonts.css?v=d914522ccd">
+<link rel="stylesheet" href="/site/base.css?v=d914522ccd">
+<link rel="stylesheet" href="/site/light.css?v=d914522ccd" id="theme-light">
+<link rel="stylesheet" href="/site/pages.css?v=d914522ccd">
+<link rel="stylesheet" href="/site/light-sections.css?v=d914522ccd" id="theme-light2">
+<link rel="stylesheet" href="/site/dark.css?v=d914522ccd" id="theme-dark" media="not all">
+<link rel="stylesheet" href="/site/resp.css?v=d914522ccd">
+<script>document.documentElement.classList.add('js');try{if(localStorage.getItem('bl-theme')==='dark'){document.getElementById('theme-light').media='not all';document.getElementById('theme-light2').media='not all';document.getElementById('theme-dark').media='all';document.documentElement.classList.add('dark')}}catch(e){}</script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -74,6 +73,11 @@
   <div class="head">
     <div><span class="kick"><i></i>Compare</span><h2 class="h2">Every feature, <span class="dim">plan by plan.</span></h2></div>
   </div>
+  <input class="cp" type="radio" name="cmpplan" id="cp-free">
+  <input class="cp" type="radio" name="cmpplan" id="cp-growth">
+  <input class="cp" type="radio" name="cmpplan" id="cp-pro" checked>
+  <input class="cp" type="radio" name="cmpplan" id="cp-ent">
+  <div class="cmp-pick"><span>Show plan</span><label for="cp-free">Free</label><label for="cp-growth">Growth</label><label for="cp-pro">Pro</label><label for="cp-ent">Enterprise</label></div>
   <div class="cmp"><table>
     <colgroup><col class="f"><col><col><col><col></colgroup>
     <thead><tr><th scope="col">Feature</th><th scope="col">Free<span>₹0</span></th><th scope="col">Growth<span>₹1,999</span></th><th scope="col" class="pro">Pro<span>₹2,999</span></th><th scope="col">Enterprise<span>₹7,999</span></th></tr></thead>
@@ -148,7 +152,8 @@
   </div>
   <div class="fb"><span>© 2026 bookledger. Built for Indian business.</span><span><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/terms#refunds">Refunds</a></span></div>
 </div></footer>
-<script src="/site/site.js?v=0d46f031ff" defer></script>
+<script src="/site/site.js?v=d914522ccd" defer></script>
 
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Product", "name": "bookledger", "description": "GST billing, stock and accounts for Indian shops, priced per shop per year.", "brand": {"@type": "Brand", "name": "bookledger"}, "offers": [{"@type": "Offer", "name": "Free", "price": "0", "priceCurrency": "INR", "url": "https://bookledger.in/pricing"}, {"@type": "Offer", "name": "Growth", "price": "1999", "priceCurrency": "INR", "url": "https://bookledger.in/pricing"}, {"@type": "Offer", "name": "Pro", "price": "2999", "priceCurrency": "INR", "url": "https://bookledger.in/pricing"}, {"@type": "Offer", "name": "Enterprise", "price": "7999", "priceCurrency": "INR", "url": "https://bookledger.in/pricing"}]}, {"@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Do I need a card for the trial?", "acceptedAnswer": {"@type": "Answer", "text": "No. Sign up with your email and use everything in Pro for 60 days. After that, stay on Free or pick a plan."}}, {"@type": "Question", "name": "What happens when the trial ends?", "acceptedAnswer": {"@type": "Answer", "text": "Your shop moves to Free unless you choose a paid plan. Your bills, stock and customers stay where they are."}}, {"@type": "Question", "name": "How do I pay?", "acceptedAnswer": {"@type": "Answer", "text": "Start with the 60-day trial. Paid plans open soon; we will tell you inside the app."}}, {"@type": "Question", "name": "Is the price per user or per shop?", "acceptedAnswer": {"@type": "Answer", "text": "Per shop, per year. The plan sets how many people can sign in: 1 on Free, 1 on Growth, 3 on Pro, and as many as you need on Enterprise."}}]}]}</script>
 </body>
 </html>

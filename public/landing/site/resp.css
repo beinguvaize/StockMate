@@ -129,9 +129,6 @@ html.dark .panel-theme .i-moon{display:none}
 .art .tbl{overflow-x:auto}
 .dl-card,.sc-card,.gd-card{padding:24px}
 .dl-web{padding:24px}
-.cmp tbody th,.cmp thead th:first-child{position:sticky;left:0;z-index:1;background:var(--surf)}
-.cmp tr.g th{position:static}
-.cmp col.f{width:200px}
 }
 @media (max-width:560px){
 .ft-grid{grid-template-columns:minmax(0,1fr)}
@@ -152,4 +149,39 @@ html.dark .panel-theme .i-moon{display:none}
 }
 @media (max-width:760px){
 .c-gst,.c-stock,.c-print{grid-column:span 2}
+}
+/* ---- added: pricing compare plan switcher (pure CSS radios: works with keyboard and without JS) */
+.cp,.cmp-pick{display:none}
+@media (max-width:760px){
+.cp{display:block;position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}
+.cmp-pick{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:24px}
+.cmp-pick span{width:100%;font-size:13px;color:var(--mute)}
+.cmp-pick label{cursor:pointer;min-height:40px;display:inline-flex;align-items:center;padding:0 16px;border-radius:999px;border:1px solid var(--line2);font-size:14px;font-weight:600;color:var(--soft);background:var(--surf)}
+#cp-free:checked~.cmp-pick label[for=cp-free],#cp-growth:checked~.cmp-pick label[for=cp-growth],#cp-pro:checked~.cmp-pick label[for=cp-pro],#cp-ent:checked~.cmp-pick label[for=cp-ent]{background:var(--amber);border-color:var(--amber);color:#1A1205}
+#cp-free:focus-visible~.cmp-pick label[for=cp-free],#cp-growth:focus-visible~.cmp-pick label[for=cp-growth],#cp-pro:focus-visible~.cmp-pick label[for=cp-pro],#cp-ent:focus-visible~.cmp-pick label[for=cp-ent]{outline:2px solid var(--amber);outline-offset:3px}
+.cmp{margin-top:14px}
+.cmp table{table-layout:auto}
+.cmp colgroup{display:none}
+.cmp thead th:nth-child(n+2),.cmp tbody td{display:none}
+#cp-free:checked~.cmp thead th:nth-child(2),#cp-free:checked~.cmp tbody td:nth-child(2),
+#cp-growth:checked~.cmp thead th:nth-child(3),#cp-growth:checked~.cmp tbody td:nth-child(3),
+#cp-pro:checked~.cmp thead th:nth-child(4),#cp-pro:checked~.cmp tbody td:nth-child(4),
+#cp-ent:checked~.cmp thead th:nth-child(5),#cp-ent:checked~.cmp tbody td:nth-child(5){display:table-cell;width:34%}
+.cmp tbody th{padding-left:18px}
+.cmp tr.g th{padding:11px 18px}
+.cmp td:nth-child(4),.cmp thead th.pro{background:transparent}
+}
+/* ---- added: no-JavaScript fallbacks */
+html:not(.js) .burger,html:not(.js) [data-theme-toggle]{display:none!important}
+@media (max-width:1000px){html:not(.js) .nav-panel[hidden]{display:block}}
+/* ---- added: footer legal links tap height */
+.fb a{display:inline-flex;align-items:center;min-height:40px;padding:0 4px}
+/* ---- added: contact honeypot */
+.cf-form .hp{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
+.nf{padding:120px 0 100px;text-align:left}
+.nf .acts{display:flex;flex-wrap:wrap;gap:12px;margin-top:28px}
+.nav .nav-panel .wrap{height:auto;align-items:stretch}
+@media (max-width:1000px){
+html:not(.js) .nav .nav-panel .wrap{flex-direction:row;flex-wrap:wrap;align-items:center;gap:0 18px;padding-top:2px;padding-bottom:2px}
+html:not(.js) .nav-panel a{min-height:40px;border-bottom:0;font-size:15px}
 }

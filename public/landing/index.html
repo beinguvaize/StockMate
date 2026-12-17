@@ -23,16 +23,15 @@
 <link rel="icon" href="/favicon-32.png" sizes="32x32">
 <link rel="icon" href="/favicon-256.png" sizes="256x256">
 <link rel="apple-touch-icon" href="/favicon-256.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700;800&amp;family=Geist+Mono:wght@500;600&amp;family=Instrument+Serif:ital@1&amp;display=swap">
-<link rel="stylesheet" href="/site/base.css?v=0d46f031ff">
-<link rel="stylesheet" href="/site/light.css?v=0d46f031ff" id="theme-light">
-<link rel="stylesheet" href="/site/pages.css?v=0d46f031ff">
-<link rel="stylesheet" href="/site/light-sections.css?v=0d46f031ff" id="theme-light2">
-<link rel="stylesheet" href="/site/dark.css?v=0d46f031ff" id="theme-dark" media="not all">
-<link rel="stylesheet" href="/site/resp.css?v=0d46f031ff">
-<script>try{if(localStorage.getItem('bl-theme')==='dark'){document.getElementById('theme-light').media='not all';document.getElementById('theme-light2').media='not all';document.getElementById('theme-dark').media='all';document.documentElement.classList.add('dark')}}catch(e){}</script>
+<link rel="preload" href="/site/fonts/geist-latin-1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/site/fonts.css?v=d914522ccd">
+<link rel="stylesheet" href="/site/base.css?v=d914522ccd">
+<link rel="stylesheet" href="/site/light.css?v=d914522ccd" id="theme-light">
+<link rel="stylesheet" href="/site/pages.css?v=d914522ccd">
+<link rel="stylesheet" href="/site/light-sections.css?v=d914522ccd" id="theme-light2">
+<link rel="stylesheet" href="/site/dark.css?v=d914522ccd" id="theme-dark" media="not all">
+<link rel="stylesheet" href="/site/resp.css?v=d914522ccd">
+<script>document.documentElement.classList.add('js');try{if(localStorage.getItem('bl-theme')==='dark'){document.getElementById('theme-light').media='not all';document.getElementById('theme-light2').media='not all';document.getElementById('theme-dark').media='all';document.documentElement.classList.add('dark')}}catch(e){}</script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -103,7 +102,7 @@
 
 <section class="proof"><div class="wrap">
   <div class="p"><div class="big"><span data-count="60" data-in="count">60</span><small>days</small></div><p>Free trial with everything in Pro. No card.</p></div>
-  <div class="p"><div class="big"><span data-count="30" data-in="count">30</span><small>days</small></div><p>Billing without internet on paid plans, in the phone and desktop apps.</p></div>
+  <div class="p"><div class="big"><span data-count="30" data-in="count">30</span><small>days</small></div><p>Billing without internet on paid plans and the trial, in the phone and desktop apps.</p></div>
   <div class="p"><div class="big"><span data-count="3" data-in="count">3</span><small>apps</small></div><p>Android, desktop and web. One account.</p></div>
   <div class="p"><div class="big">₹0<small>for Android</small></div><p>The phone app is free on every plan.</p></div>
 </div></section>
@@ -399,7 +398,8 @@
   </div>
   <div class="fb"><span>© 2026 bookledger. Built for Indian business.</span><span><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/terms#refunds">Refunds</a></span></div>
 </div></footer>
-<script src="/site/site.js?v=0d46f031ff" defer></script>
+<script src="/site/site.js?v=d914522ccd" defer></script>
 
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "Organization", "@id": "https://bookledger.in/#org", "name": "bookledger", "url": "https://bookledger.in/", "logo": "https://bookledger.in/bookledger-logo.png", "email": "hello@bookledger.in", "description": "GST billing, stock and accounts for Indian shops.", "areaServed": {"@type": "Country", "name": "India"}}, {"@type": "WebSite", "@id": "https://bookledger.in/#site", "url": "https://bookledger.in/", "name": "bookledger", "publisher": {"@id": "https://bookledger.in/#org"}, "inLanguage": "en-IN"}, {"@type": "SoftwareApplication", "name": "bookledger", "url": "https://bookledger.in/", "operatingSystem": "Android, Windows, macOS, Web", "applicationCategory": "BusinessApplication", "description": "GST billing, stock, dues and accounts for kirana, wholesale and small retail shops. The Android app is free on every plan.", "publisher": {"@id": "https://bookledger.in/#org"}, "offers": {"@type": "Offer", "name": "Free", "price": "0", "priceCurrency": "INR"}, "featureList": ["GST bills with CGST, SGST or IGST and HSN codes", "Billing without internet in the phone and desktop apps", "Stock with batches and expiry dates", "Customer dues and payment reminders", "GSTR-1 file for your CA and GSTR-2B matching", "Van routes, payroll and manufacturing on Pro"]}, {"@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "Does it really work without internet?", "acceptedAnswer": {"@type": "Answer", "text": "Yes, in the Android app and the Windows and Mac apps. Billing and stock keep working offline, and bills wait on the device and send themselves when you reconnect: up to 30 days on paid plans and during the trial, 7 days on Free. The web app in a browser needs a connection."}}, {"@type": "Question", "name": "Will my CA be able to use it?", "acceptedAnswer": {"@type": "Answer", "text": "Your CA can take GSTR-1 as a JSON or Excel file, see the GSTR-3B figures and use the GSTR-2B match. On a plan with more than one user, your CA can have their own login."}}, {"@type": "Question", "name": "Do I need a card for the trial?", "acceptedAnswer": {"@type": "Answer", "text": "No. Sign up with your email and use everything in Pro for 60 days. After that, stay on Free or pick a plan."}}, {"@type": "Question", "name": "Can I move up or down later?", "acceptedAnswer": {"@type": "Answer", "text": "Yes. Start with the 60-day trial. Paid plans open soon; we will tell you inside the app."}}]}]}</script>
 </body>
 </html>

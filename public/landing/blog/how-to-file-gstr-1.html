@@ -23,16 +23,15 @@
 <link rel="icon" href="/favicon-32.png" sizes="32x32">
 <link rel="icon" href="/favicon-256.png" sizes="256x256">
 <link rel="apple-touch-icon" href="/favicon-256.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700;800&amp;family=Geist+Mono:wght@500;600&amp;family=Instrument+Serif:ital@1&amp;display=swap">
-<link rel="stylesheet" href="/site/base.css?v=0d46f031ff">
-<link rel="stylesheet" href="/site/light.css?v=0d46f031ff" id="theme-light">
-<link rel="stylesheet" href="/site/pages.css?v=0d46f031ff">
-<link rel="stylesheet" href="/site/light-sections.css?v=0d46f031ff" id="theme-light2">
-<link rel="stylesheet" href="/site/dark.css?v=0d46f031ff" id="theme-dark" media="not all">
-<link rel="stylesheet" href="/site/resp.css?v=0d46f031ff">
-<script>try{if(localStorage.getItem('bl-theme')==='dark'){document.getElementById('theme-light').media='not all';document.getElementById('theme-light2').media='not all';document.getElementById('theme-dark').media='all';document.documentElement.classList.add('dark')}}catch(e){}</script>
+<link rel="preload" href="/site/fonts/geist-latin-1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/site/fonts.css?v=d914522ccd">
+<link rel="stylesheet" href="/site/base.css?v=d914522ccd">
+<link rel="stylesheet" href="/site/light.css?v=d914522ccd" id="theme-light">
+<link rel="stylesheet" href="/site/pages.css?v=d914522ccd">
+<link rel="stylesheet" href="/site/light-sections.css?v=d914522ccd" id="theme-light2">
+<link rel="stylesheet" href="/site/dark.css?v=d914522ccd" id="theme-dark" media="not all">
+<link rel="stylesheet" href="/site/resp.css?v=d914522ccd">
+<script>document.documentElement.classList.add('js');try{if(localStorage.getItem('bl-theme')==='dark'){document.getElementById('theme-light').media='not all';document.getElementById('theme-light2').media='not all';document.getElementById('theme-dark').media='all';document.documentElement.classList.add('dark')}}catch(e){}</script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -118,8 +117,8 @@
     <h2>HSN in Table 12: check your digit count</h2>
     <p>HSN is no longer a free-text field, and how many digits you owe depends on turnover:</p>
     <ul>
-      <li><span>—</span><span><strong>Up to ₹5&nbsp;crore:</strong> 4 digits, mandatory since May 2025.</span></li>
-      <li><span>—</span><span><strong>Above ₹5&nbsp;crore:</strong> 6 digits minimum, mandatory since November 2022.</span></li>
+      <li><strong>Up to ₹5&nbsp;crore:</strong> 4 digits, mandatory since May 2025.</li>
+      <li><strong>Above ₹5&nbsp;crore:</strong> 6 digits minimum, mandatory since November 2022.</li>
     </ul>
     <p>The portal now supplies HSN from a dropdown and fills the description itself — you cannot
     type one in. That kills a whole category of typo, but it also means any product in your own
@@ -204,16 +203,7 @@
   </div>
   <div class="fb"><span>© 2026 bookledger. Built for Indian business.</span><span><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/terms#refunds">Refunds</a></span></div>
 </div></footer>
-<script src="/site/site.js?v=0d46f031ff" defer></script>
-<script type="application/ld+json">
-{"@context":"https://schema.org","@graph":[
-{"@type":"BlogPosting","@id":"https://bookledger.in/blog/how-to-file-gstr-1#post","headline":"How to file GSTR-1: due dates, tables and the mistakes that cost you","description":"A practical GSTR-1 guide for Indian businesses: monthly vs QRMP due dates, what goes in each table, HSN digits by turnover, and how to fix an error with GSTR-1A.","datePublished":"2026-09-27","dateModified":"2026-09-27","inLanguage":"en-IN","mainEntityOfPage":{"@type":"WebPage","@id":"https://bookledger.in/blog/how-to-file-gstr-1"},"author":{"@type":"Organization","name":"bookledger","url":"https://bookledger.in/"},"publisher":{"@type":"Organization","name":"bookledger","url":"https://bookledger.in/","logo":{"@type":"ImageObject","url":"https://bookledger.in/bookledger-logo.png"}},"image":"https://bookledger.in/og.webp"},
-{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://bookledger.in/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://bookledger.in/blog"},{"@type":"ListItem","position":3,"name":"How to file GSTR-1","item":"https://bookledger.in/blog/how-to-file-gstr-1"}]},
-{"@type":"FAQPage","mainEntity":[
-{"@type":"Question","name":"What is the due date for GSTR-1?","acceptedAnswer":{"@type":"Answer","text":"Monthly filers file by the 11th of the following month. Businesses on the QRMP scheme file quarterly, by the 13th of the month after the quarter ends."}},
-{"@type":"Question","name":"Can I file GSTR-3B before GSTR-1?","acceptedAnswer":{"@type":"Answer","text":"No. GSTR-1 for a period must be filed before GSTR-3B for the same period."}},
-{"@type":"Question","name":"How do I correct a mistake in a filed GSTR-1?","acceptedAnswer":{"@type":"Answer","text":"Use GSTR-1A, available from the moment GSTR-1 is filed until GSTR-3B for the same period is filed. After that the correction moves to the amendment tables of a later period."}},
-{"@type":"Question","name":"How many HSN digits does GSTR-1 require?","acceptedAnswer":{"@type":"Answer","text":"Four digits if aggregate turnover is up to Rs 5 crore, and at least six digits above that. HSN is chosen from a portal dropdown rather than typed."}}]}]}
-</script>
+<script src="/site/site.js?v=d914522ccd" defer></script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "BlogPosting", "@id": "https://bookledger.in/blog/how-to-file-gstr-1#post", "headline": "How to file GSTR-1: due dates, tables and the mistakes that cost you", "description": "A practical GSTR-1 guide for Indian businesses: monthly vs QRMP due dates, what goes in each table, HSN digits by turnover, and how to fix an error with GSTR-1A.", "datePublished": "2026-09-27", "dateModified": "2026-09-27", "inLanguage": "en-IN", "mainEntityOfPage": {"@type": "WebPage", "@id": "https://bookledger.in/blog/how-to-file-gstr-1"}, "author": {"@type": "Organization", "name": "bookledger", "url": "https://bookledger.in/"}, "publisher": {"@type": "Organization", "name": "bookledger", "url": "https://bookledger.in/", "logo": {"@type": "ImageObject", "url": "https://bookledger.in/bookledger-logo.png"}}, "image": "https://bookledger.in/og.webp"}, {"@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Home", "item": "https://bookledger.in/"}, {"@type": "ListItem", "position": 2, "name": "Blog", "item": "https://bookledger.in/blog"}, {"@type": "ListItem", "position": 3, "name": "How to file GSTR-1", "item": "https://bookledger.in/blog/how-to-file-gstr-1"}]}, {"@type": "FAQPage", "mainEntity": [{"@type": "Question", "name": "What is the due date for GSTR-1?", "acceptedAnswer": {"@type": "Answer", "text": "The 11th of the following month if you file monthly; the 13th of the month after the quarter if you are on QRMP."}}, {"@type": "Question", "name": "Can I file GSTR-3B before GSTR-1?", "acceptedAnswer": {"@type": "Answer", "text": "No. GSTR-1 for that period must be filed first."}}, {"@type": "Question", "name": "How do I correct a filed GSTR-1?", "acceptedAnswer": {"@type": "Answer", "text": "With GSTR-1A, any time between filing GSTR-1 and filing GSTR-3B for the same period."}}, {"@type": "Question", "name": "How many HSN digits do I need?", "acceptedAnswer": {"@type": "Answer", "text": "Four up to ₹5 crore of turnover, six or more above it — chosen from the portal's dropdown."}}]}]}</script>
 </body>
 </html>

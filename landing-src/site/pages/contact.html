@@ -17,20 +17,26 @@
     </div>
     <label>Email<input name="email" type="email" required autocomplete="email"></label>
     <label>How can we help?<textarea name="message" rows="5" required></textarea></label>
+    <div class="hp" aria-hidden="true"><label>Leave this empty<input name="website" tabindex="-1" autocomplete="off"></label></div>
     <button type="submit" class="btn btn-amber">Send message</button>
     <p id="cnote" class="cf-note" role="status" aria-live="polite"></p>
   </form>
 </div></section>
 <!-- page-script -->
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/dist/umd/supabase.js" integrity="sha384-FwcSWLQVADltHPNUvAcFYVAWQOxfo21+ooyn1d4/w2k41CctUzs4Fn9o3nO11RE7" crossorigin="anonymous"></script>
 <script>
   const SUPABASE_URL  = 'https://lmviftlynuhopzmvaxeu.supabase.co';
   const SUPABASE_ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImxtdmlmdGx5bnVob3B6bXZheGV1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzMzMDUxMzEsImV4cCI6MjA4ODg4MTEzMX0.DX0HpM6jEYZrRx8Nl8mZxvTjvvMIY2AneJgnkS-e1xA';
   const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON);
   const cf = document.getElementById('cf'); const note = document.getElementById('cnote');
+  const shownAt = Date.now();
   cf.addEventListener('submit', async function(e){
     e.preventDefault();
     const f = new FormData(cf);
+    // Drops only trivial bots (hidden field filled, or sent within 3 seconds). Real rate limiting belongs on the server.
+    if ((f.get('website') || '').trim() || Date.now() - shownAt < 3000) {
+      cf.reset(); note.className = 'cf-note ok'; note.textContent = 'Thanks. Your message has reached us.'; return;
+    }
     const btn = cf.querySelector('button[type=submit]');
     btn.disabled = true; const orig = btn.textContent; btn.textContent = 'Sending…';
     note.className = 'cf-note'; note.textContent = '';

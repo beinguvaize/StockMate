@@ -23,16 +23,15 @@
 <link rel="icon" href="/favicon-32.png" sizes="32x32">
 <link rel="icon" href="/favicon-256.png" sizes="256x256">
 <link rel="apple-touch-icon" href="/favicon-256.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700;800&amp;family=Geist+Mono:wght@500;600&amp;family=Instrument+Serif:ital@1&amp;display=swap">
-<link rel="stylesheet" href="/site/base.css?v=0d46f031ff">
-<link rel="stylesheet" href="/site/light.css?v=0d46f031ff" id="theme-light">
-<link rel="stylesheet" href="/site/pages.css?v=0d46f031ff">
-<link rel="stylesheet" href="/site/light-sections.css?v=0d46f031ff" id="theme-light2">
-<link rel="stylesheet" href="/site/dark.css?v=0d46f031ff" id="theme-dark" media="not all">
-<link rel="stylesheet" href="/site/resp.css?v=0d46f031ff">
-<script>try{if(localStorage.getItem('bl-theme')==='dark'){document.getElementById('theme-light').media='not all';document.getElementById('theme-light2').media='not all';document.getElementById('theme-dark').media='all';document.documentElement.classList.add('dark')}}catch(e){}</script>
+<link rel="preload" href="/site/fonts/geist-latin-1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/site/fonts.css?v=d914522ccd">
+<link rel="stylesheet" href="/site/base.css?v=d914522ccd">
+<link rel="stylesheet" href="/site/light.css?v=d914522ccd" id="theme-light">
+<link rel="stylesheet" href="/site/pages.css?v=d914522ccd">
+<link rel="stylesheet" href="/site/light-sections.css?v=d914522ccd" id="theme-light2">
+<link rel="stylesheet" href="/site/dark.css?v=d914522ccd" id="theme-dark" media="not all">
+<link rel="stylesheet" href="/site/resp.css?v=d914522ccd">
+<script>document.documentElement.classList.add('js');try{if(localStorage.getItem('bl-theme')==='dark'){document.getElementById('theme-light').media='not all';document.getElementById('theme-light2').media='not all';document.getElementById('theme-dark').media='all';document.documentElement.classList.add('dark')}}catch(e){}</script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -66,6 +65,7 @@
     </div>
     <label>Email<input name="email" type="email" required autocomplete="email"></label>
     <label>How can we help?<textarea name="message" rows="5" required></textarea></label>
+    <div class="hp" aria-hidden="true"><label>Leave this empty<input name="website" tabindex="-1" autocomplete="off"></label></div>
     <button type="submit" class="btn btn-amber">Send message</button>
     <p id="cnote" class="cf-note" role="status" aria-live="polite"></p>
   </form>
@@ -81,16 +81,21 @@
   </div>
   <div class="fb"><span>© 2026 bookledger. Built for Indian business.</span><span><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/terms#refunds">Refunds</a></span></div>
 </div></footer>
-<script src="/site/site.js?v=0d46f031ff" defer></script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="/site/site.js?v=d914522ccd" defer></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/dist/umd/supabase.js" integrity="sha384-FwcSWLQVADltHPNUvAcFYVAWQOxfo21+ooyn1d4/w2k41CctUzs4Fn9o3nO11RE7" crossorigin="anonymous"></script>
 <script>
   const SUPABASE_URL  = 'https://lmviftlynuhopzmvaxeu.supabase.co';
   const SUPABASE_ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImxtdmlmdGx5bnVob3B6bXZheGV1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzMzMDUxMzEsImV4cCI6MjA4ODg4MTEzMX0.DX0HpM6jEYZrRx8Nl8mZxvTjvvMIY2AneJgnkS-e1xA';
   const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON);
   const cf = document.getElementById('cf'); const note = document.getElementById('cnote');
+  const shownAt = Date.now();
   cf.addEventListener('submit', async function(e){
     e.preventDefault();
     const f = new FormData(cf);
+    // Drops only trivial bots (hidden field filled, or sent within 3 seconds). Real rate limiting belongs on the server.
+    if ((f.get('website') || '').trim() || Date.now() - shownAt < 3000) {
+      cf.reset(); note.className = 'cf-note ok'; note.textContent = 'Thanks. Your message has reached us.'; return;
+    }
     const btn = cf.querySelector('button[type=submit]');
     btn.disabled = true; const orig = btn.textContent; btn.textContent = 'Sending…';
     note.className = 'cf-note'; note.textContent = '';
