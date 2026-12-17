@@ -73,6 +73,17 @@ describe('edit refused: money already collected', () => {
     expect(refusalSentence(err.message)).toBe('This bill has \u20b9120.00 collected later; paid cannot go below that.');
   });
 
+  it('the total cut below the collections: refund-first sentence, same card title', () => {
+    const cut = {
+      code: 'P0001', hint: 'PAID_BELOW_COLLECTED',
+      message: 'PAID_BELOW_COLLECTED: \u20b9120.00 was collected on this bill later, more than the new total \u20b9100.00. Refund the extra \u20b920.00 first (cash refund), then edit.',
+    };
+    const c = posSaveFailure({ error: cut });
+    expect(c).toMatchObject({ code: 'DB-06', headline: 'Not saved · Money already collected', refusal: 'Money already collected' });
+    expect(c.sentence).toBe('\u20b9120.00 was collected on this bill later, more than the new total \u20b9100.00. Refund the extra \u20b920.00 first (cash refund), then edit.');
+    expect(editFailureMessage({ error: cut })).toBe('Update failed: ' + c.sentence);
+  });
+
   it('other edit failures keep their wording', () => {
     expect(editFailureMessage({ error: { message: 'Access denied' } })).toBe('Update failed: Access denied');
   });

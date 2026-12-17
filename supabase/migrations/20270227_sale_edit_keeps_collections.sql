@@ -18,7 +18,11 @@
 --     counted in the floor only, never deleted).
 -- The refusal: RAISE ... 'PAID_BELOW_COLLECTED: This bill has Rs X
 -- collected later; paid cannot go below that.' (HINT PAID_BELOW_COLLECTED,
--- SQLSTATE P0001 -> support code DB-06). The whole call rolls back: no row
+-- SQLSTATE P0001 -> support code DB-06). When the edited TOTAL itself is
+-- below that floor (paid is capped at the total, so no paid figure can meet
+-- it) the sentence says so instead: 'Rs X was collected on this bill later,
+-- more than the new total Rs Y. Refund the extra Rs Z first (cash refund),
+-- then edit.' (same hint). The whole call rolls back: no row
 -- of the bill, its lines, stock, batches, invoice or money is changed.
 --
 -- Unchanged: an edit that keeps paid at or above the collections (the
@@ -77,6 +81,18 @@ BEGIN
     '       AND note = ''Collection on sale'';\n'
     '    IF v_kc_coll > 0 THEN\n'
     '      v_kc_floor := v_kc_coll + COALESCE(v_sale.receipt_paid, 0);\n'
+    '      -- The edited total is below the money collected: paid is capped at\n'
+    '      -- the total, so no paid figure can meet it. Refund first.\n'
+    '      IF v_total_rounded < v_kc_floor THEN\n'
+    '        RAISE EXCEPTION USING\n'
+    '          MESSAGE = ''PAID_BELOW_COLLECTED: '' || chr(8377) || to_char(v_kc_floor, ''FM999999999990.00'')\n'
+    '                    || '' was collected on this bill later, more than the new total ''\n'
+    '                    || chr(8377) || to_char(v_total_rounded, ''FM999999999990.00'')\n'
+    '                    || ''. Refund the extra '' || chr(8377)\n'
+    '                    || to_char(v_kc_floor - v_total_rounded, ''FM999999999990.00'')\n'
+    '                    || '' first (cash refund), then edit.'',\n'
+    '          HINT = ''PAID_BELOW_COLLECTED'';\n'
+    '      END IF;\n'
     '      IF UPPER(COALESCE(p_payment_method, ''CASH'')) = ''CREDIT'' OR v_paid < v_kc_floor THEN\n'
     '        RAISE EXCEPTION USING\n'
     '          MESSAGE = ''PAID_BELOW_COLLECTED: This bill has '' || chr(8377)\n'

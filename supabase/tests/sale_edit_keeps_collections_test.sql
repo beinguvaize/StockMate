@@ -12,7 +12,8 @@
 --      money rows, its stock moves and its invoice are exactly as before
 --   b  switched to CREDIT: refused, same marker; nothing changed
 --   c  the total cut below the collections (100, paid capped at 100):
---      refused
+--      refused with the refund-first sentence (Rs 120 collected, total
+--      Rs 100, refund Rs 20); also when the cut comes with CREDIT
 --   d  paid 180 -> 150: allowed; collection stays, bill's own row 30
 --   e  paid -> 120 (the bill's own money to zero): allowed; only the
 --      collection is left
@@ -103,9 +104,14 @@ BEGIN
   ok := ok || 'b: switching to CREDIT is refused, even with paid kept; nothing changed'::text;
 
   -- c
-  PERFORM pg_temp.eqt('c1 total under collections refused', pg_temp.try_edit(k || 'A', 100, 'CASH', 100, '2026-12-10', u, t), v_refused);
+  PERFORM pg_temp.eqt('c1 total under collections refused', pg_temp.try_edit(k || 'A', 100, 'CASH', 100, '2026-12-10', u, t),
+    'P0001|PAID_BELOW_COLLECTED|PAID_BELOW_COLLECTED: ' || chr(8377) || '120.00 was collected on this bill later, more than the new total '
+    || chr(8377) || '100.00. Refund the extra ' || chr(8377) || '20.00 first (cash refund), then edit.');
+  PERFORM pg_temp.eqt('c1b total under collections, credit', split_part(pg_temp.try_edit(k || 'A', 100, 'CREDIT', 0, '2026-12-10', u, t), '|', 3),
+    'PAID_BELOW_COLLECTED: ' || chr(8377) || '120.00 was collected on this bill later, more than the new total '
+    || chr(8377) || '100.00. Refund the extra ' || chr(8377) || '20.00 first (cash refund), then edit.');
   PERFORM pg_temp.eqt('c2 nothing changed', pg_temp.state(k || 'A'), v_before);
-  ok := ok || 'c: cutting the total under the collections is refused'::text;
+  ok := ok || 'c: cutting the total under the collections is refused with the refund-first sentence'::text;
 
   -- d
   PERFORM pg_temp.eqt('d1 allowed', pg_temp.try_edit(k || 'A', 180, 'CASH', 150, '2026-12-10', u, t), 'ok');
