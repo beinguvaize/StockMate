@@ -33,9 +33,12 @@
   cf.addEventListener('submit', async function(e){
     e.preventDefault();
     const f = new FormData(cf);
-    // Drops only trivial bots (hidden field filled, or sent within 3 seconds). Real rate limiting belongs on the server.
-    if ((f.get('website') || '').trim() || Date.now() - shownAt < 3000) {
-      cf.reset(); note.className = 'cf-note ok'; note.textContent = 'Thanks. Your message has reached us.'; return;
+    // Drops only trivial bots. Real rate limiting belongs on the server.
+    // Hidden field filled: a bot, drop it silently.
+    if ((f.get('website') || '').trim()) { cf.reset(); return; }
+    // Sent within 3 seconds of the page opening: nothing is sent, keep what was typed and ask to retry.
+    if (Date.now() - shownAt < 3000) {
+      note.className = 'cf-note bad'; note.textContent = 'Please try again in a moment.'; return;
     }
     const btn = cf.querySelector('button[type=submit]');
     btn.disabled = true; const orig = btn.textContent; btn.textContent = 'Sending…';
