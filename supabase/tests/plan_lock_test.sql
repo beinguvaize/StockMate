@@ -36,7 +36,8 @@
 --      Mark sent are paperwork (allowed, not flagged); a real change is not
 --   p  L2: only "1" or "true" is live
 --   q  L6: one flag per entry per day; get_plan_usage counts entries
---   r  the open marker: honoured only for the RPC PostgREST is serving
+--   r  the open marker: honoured only for the RPC PostgREST is serving (the
+--      same open function called under another RPC is refused when live)
 
 CREATE OR REPLACE FUNCTION pg_temp.eqt(p_label text, p_got text, p_want text) RETURNS void
 LANGUAGE plpgsql AS $$
@@ -480,8 +481,12 @@ BEGIN
   -- locked RPC): its marker names it, the request does not -> not open
   PERFORM pg_temp.req('rpc/process_sale', '{"x-live-write":"1"}');
   r := pg_temp.try_sql(format('SELECT public.recompute_client_outstanding(%L::uuid, %L)', tP, k || 'RC'));
-  PERFORM pg_temp.eqt('r helper inside another RPC is not open',
-    (r IS NULL OR r LIKE '23514 PLAN_ENDED:%')::text, 'true');
+  -- recompute_client_outstanding always writes the client row (through
+  -- _recalc_outstanding_for_client: UPDATE public.clients ... WHERE id = ...),
+  -- so served under another RPC with a live header it can only be refused.
+  PERFORM pg_temp.eqt('r the helper writes a guarded row',
+    (SELECT (position('UPDATE public.clients' in prosrc) > 0)::text FROM pg_proc WHERE proname = '_recalc_outstanding_for_client'), 'true');
+  PERFORM pg_temp.refused('r helper inside another RPC is not open', r);
   PERFORM pg_temp.req('rpc/process_sale', '{"x-live-write":"1"}');
   PERFORM set_config('app.plan_lock_open', 'process_sale', true);
   r := pg_temp.try_sql(format('UPDATE public.clients SET name = %L WHERE id = %L', 'pk r2', k || 'RC'));
