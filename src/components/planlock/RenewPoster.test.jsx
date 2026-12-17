@@ -32,9 +32,15 @@ describe('RenewPoster: owner copy, exactly as the mockup', () => {
     const t = text(owner());
     expect(t).toContain('RENEWING GIVES YOU BACK');
     for (const s of ['Unlimited GST bills Sales and invoices', 'Stock & purchases Every item tracked', 'Customer dues Collect and remind',
-      'GST reports GSTR-1 and GSTR-3B', 'Phone, PC and till Till works offline', 'Daily backup Kept safe every day']) {
+      'GST reports GSTR-1 and GSTR-3B', 'Phone, PC and till Till works offline', 'Backed up for you Weekly, kept 90 days']) {
       expect(t).toContain(s);
     }
+    expect(t).not.toMatch(/daily backup|every day/i);
+  });
+  it('Growth on offer: its bill cap, not "unlimited"', () => {
+    const t = text(owner({ lastPlan: 'GROWTH' }));
+    expect(t).toContain('300 GST bills a month Sales and invoices');
+    expect(t).not.toContain('Unlimited GST bills');
   });
   it('last plan with the price paid, no GST line', () => {
     const t = text(owner());

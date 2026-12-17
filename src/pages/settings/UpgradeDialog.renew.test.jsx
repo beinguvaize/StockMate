@@ -67,4 +67,20 @@ describe('UpgradeDialog: renew with the last plan picked', () => {
     expect(api.getPlanQuote).not.toHaveBeenCalled();
     expect(text()).not.toContain('Pay ₹');
   });
+
+  it('renewing, payment not open for this shop: no Pay button, "Paid plans open soon"', async () => {
+    const api = { onlinePaymentAvailable: vi.fn(async () => false), getPlanQuote: vi.fn(async (p) => quote(p)), setPlanAfterPeriod: vi.fn(), startCheckout: vi.fn() };
+    await mount({ preselect: 'PRO', renewing: true, api });
+    expect(api.getPlanQuote).not.toHaveBeenCalled();
+    expect(text()).not.toContain('Pay ₹');
+    expect(text()).toContain('Paid plans open soon. Contact us to renew.');
+    expect(text()).toContain('Contact sales');
+  });
+
+  it('rows name no unshipped feature', async () => {
+    const api = { onlinePaymentAvailable: vi.fn(async () => true), getPlanQuote: vi.fn(async (p) => quote(p)), setPlanAfterPeriod: vi.fn(), startCheckout: vi.fn() };
+    await mount({ api });
+    expect(text()).not.toMatch(/API access/i);
+    expect(text()).toContain('audit log, barcode labels');
+  });
 });

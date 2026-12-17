@@ -124,7 +124,7 @@ export function PlanLockProvider({ children }) {
         />
       )}
       {renew && (
-        <UpgradeDialog open onClose={() => setRenew(null)} preselect={renew.preselect}
+        <UpgradeDialog open renewing onClose={() => setRenew(null)} preselect={renew.preselect}
           title="Renew plan" reason={`Choose a plan for ${currentTenant?.name || 'your shop'}. One payment a year. The price you see is the price you pay.`} />
       )}
       {renewedLine && <RenewedPill text={renewedLine} />}

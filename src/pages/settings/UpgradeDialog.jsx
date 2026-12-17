@@ -3,6 +3,7 @@ import { Sparkles, Mail } from 'lucide-react';
 import { useTenant } from '../../context/TenantContext';
 import { useAuth } from '../../context/AuthContext';
 import { PLANS } from '../../lib/tenancy';
+import { planRowText } from '../../lib/planLock';
 import {
   onlinePaymentSwitchedOff, canBuyPlan, changeAction, quoteLines, scheduledChangeText,
   paidPeriodRunning, REFUSED_TEXT, notAppliedText,
@@ -33,11 +34,8 @@ import { cn } from '../../lib/utils';
 const priceText = (p = '') => String(p).replace('/yr', ' a year');
 const labelOf = (p) => PLANS[p]?.label || p;
 
-const OFFERS = [
-  ['GROWTH', 'Purchases, suppliers and reports, 1 user, 300 bills a month'],
-  ['PRO', 'Payroll, multi-location stock, price lists, up to 3 users'],
-  ['ENTERPRISE', 'Everything in Pro, API access, unlimited users'],
-];
+// Row text from PLANS (lib/planLock planRowText): only what the plan has.
+const OFFERS = ['GROWTH', 'PRO', 'ENTERPRISE'].map((id) => [id, planRowText(id)]);
 
 const STAGE_TEXT = {
   starting: 'Opening Razorpay…',
@@ -87,7 +85,7 @@ export function QuoteBreakdown({ quote }) {
   );
 }
 
-export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan that fits', title = 'Upgrade your plan', preselect = null, api = LIVE_API }) {
+export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan that fits', title = 'Upgrade your plan', preselect = null, renewing = false, api = LIVE_API }) {
   const { currentTenant, reloadTenant } = useTenant();
   const { currentUser } = useAuth() || {};
   const mayAsk = !onlinePaymentSwitchedOff() && canBuyPlan(currentUser?.roles);
@@ -190,7 +188,7 @@ export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan t
         <a href={`mailto:pro@ledgr.pro?subject=Upgrade Request: ${currentTenant?.name || ''}`}
           className={cn(buttonVariants({ variant: payOn ? 'secondary' : 'default' }))}><Mail aria-hidden="true" />Contact sales</a>
       </>}>
-      {OFFERS.filter(([id]) => payOn || id !== 'GROWTH').map(([id, blurb]) => {
+      {OFFERS.filter(([id]) => payOn || renewing || id !== 'GROWTH').map(([id, blurb]) => {
         const action = payOn ? changeAction(id, currentTenant) : null;
         const picked = pick?.plan === id;
         return (
@@ -249,7 +247,10 @@ export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan t
           </div>
         </>
       ) : (
-        <p className="mt-1.5 text-[12.5px] text-mute">Upgrades are done with us for now; online payment is coming.</p>
+        // Online payment is off for this shop (onlinePaymentAvailable: test keys
+        // allow listed shops only, or VITE_ONLINE_PAYMENT=off): no Pay button is
+        // drawn, so nothing can fail; Contact sales is the way to renew.
+        <p className="mt-1.5 text-[12.5px] text-mute">{renewing ? 'Paid plans open soon. Contact us to renew.' : 'Upgrades are done with us for now; online payment is coming.'}</p>
       )}
     </Dialog>
   );

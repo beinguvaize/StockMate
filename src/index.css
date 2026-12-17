@@ -1724,6 +1724,8 @@ body {
 .rp-bi small { display: block; font-size: 11px; font-weight: 600; color: var(--color-mute); margin-top: 1px; }
 .rp-ic { width: 28px; height: 28px; border-radius: 9px; background: var(--color-amber-soft); color: var(--color-amber-text); display: grid; place-items: center; flex: none; }
 .rp-ic svg { width: 17px; height: 17px; }
+/* Narrow phones: tighter tiles so a sub line (GSTR-1 and GSTR-3B) stays on one line. */
+@media (max-width: 399px) { .rp-ben { padding-left: 12px; padding-right: 12px; } .rp-bi { gap: 7px; padding: 7px 7px; } .rp-ic { width: 24px; height: 24px; border-radius: 8px; } .rp-ic svg { width: 15px; height: 15px; } }
 .rp-buy { grid-area: buy; padding: 12px 14px 14px; display: flex; flex-direction: column; }
 .rp-plan { background: linear-gradient(135deg, #1D2129 0%, #121418 70%); color: #fff; border-radius: 16px; padding: 11px 14px; display: flex; align-items: center; gap: 12px; position: relative; overflow: hidden; }
 .rp-plan::before { content: ""; position: absolute; right: -40px; top: -60px; width: 180px; height: 180px; border-radius: 50%; background: radial-gradient(circle, rgba(245,158,11,.35), rgba(245,158,11,0) 70%); }
@@ -1760,7 +1762,7 @@ body {
   .rp-head { padding: 28px 30px 0; margin-top: 0; }
   .rp-logo2 { display: block; height: 24px; width: auto; margin-bottom: 22px; align-self: flex-start; }
   .rp-head h2 { font-size: 32px; margin-top: 14px; }
-  .rp-head p { font-size: 15px; margin-top: 8px; }
+  .rp-head p { font-size: 15px; margin-top: 8px; margin-bottom: 18px; }
   .rp-steps { display: flex; gap: 8px; margin-top: auto; margin-bottom: 16px; list-style: none; padding: 0; }
   .rp-steps li { flex: 1; background: #fff; border: 1px solid #EBE7E0; border-radius: 12px; padding: 9px 10px; font-size: 12px; font-weight: 700; color: var(--color-ink); line-height: 1.3; }
   .rp-steps i { font-style: normal; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--color-ink); color: #fff; font: 700 11px 'JetBrains Mono', monospace; margin-right: 6px; vertical-align: -4px; margin-bottom: 5px; }

@@ -127,3 +127,46 @@ export function renewedText(tenant) {
     : null;
   return plan && till ? `${plan} plan active till ${till}` : 'Your plan is active again';
 }
+
+/**
+ * "Renewing gives you back" tiles for the plan on offer. Every line must be
+ * true of that plan: the bill line comes from PLANS.maxInvoices (Growth has a
+ * monthly cap, Pro and Enterprise none); backups run weekly and are kept 90
+ * days (db-backup.yml), so no "daily" claim.
+ */
+export function posterBenefits(plan) {
+  const cap = PLANS[normalisePlan(plan)].maxInvoices;
+  return [
+    { key: 'bills', title: cap === -1 ? 'Unlimited GST bills' : `${cap.toLocaleString('en-IN')} GST bills a month`, sub: 'Sales and invoices' },
+    { key: 'stock', title: 'Stock & purchases', sub: 'Every item tracked' },
+    { key: 'dues', title: 'Customer dues', sub: 'Collect and remind' },
+    { key: 'gst', title: 'GST reports', sub: 'GSTR-1 and GSTR-3B' },
+    { key: 'devices', title: 'Phone, PC and till', sub: 'Till works offline' },
+    { key: 'backup', title: 'Backed up for you', sub: 'Weekly, kept 90 days' },
+  ];
+}
+
+const countText = (n, one, many) => (n === -1 ? `unlimited ${many}` : n === 1 ? `1 ${one}` : `up to ${n} ${many}`);
+
+/**
+ * The renew picker's row text per plan, built from PLANS (modules, features,
+ * limits) so it only names what the plan really has. Nothing unshipped (no
+ * API access, no white-label).
+ */
+export function planRowText(plan) {
+  const key = normalisePlan(plan);
+  const p = PLANS[key];
+  const users = countText(p.maxUsers, 'user', 'users');
+  const has = (m) => p.modules.includes(m);
+  const feat = (f) => p.features.includes(f);
+  if (key === 'GROWTH') {
+    const bills = p.maxInvoices === -1 ? 'unlimited bills' : `${p.maxInvoices.toLocaleString('en-IN')} bills a month`;
+    return ['Purchases, suppliers and reports', users, bills].join(', ');
+  }
+  if (key === 'PRO') {
+    const parts = [has('payroll') && 'Payroll', feat('multi_location_inventory') && 'multi-location stock', feat('price_lists') && 'price lists', users];
+    return parts.filter(Boolean).join(', ');
+  }
+  const parts = ['Everything in Pro', users, has('audit-log') && 'audit log', has('labels') && 'barcode labels'];
+  return parts.filter(Boolean).join(', ');
+}

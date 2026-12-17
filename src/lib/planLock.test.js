@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { PLANS } from './tenancy';
 import {
   lockFromUsage, normalisePlan, planOffer, endedOnText, endedLine,
-  isPlanEndedError, announcePlanEnded, gateAction, PLAN_ENDED_EVENT, renewedText,
+  isPlanEndedError, announcePlanEnded, gateAction, PLAN_ENDED_EVENT, renewedText, posterBenefits, planRowText,
 } from './planLock';
 
 /**
@@ -139,5 +140,37 @@ describe('renewedText (frame 05 line)', () => {
     expect(renewedText({ plan: null, plan_paid_until: '2027-12-17' })).toBe('Your plan is active again');
     expect(renewedText({ plan: 'PRO', plan_paid_until: 'not a date' })).toBe('Your plan is active again');
     expect(renewedText(null)).toBe('Your plan is active again');
+  });
+});
+
+describe('posterBenefits: every tile true of the plan on offer', () => {
+  const titles = (p) => posterBenefits(p).map((b) => `${b.title} ${b.sub}`).join(' | ');
+  it('Growth: the monthly bill cap from PLANS, not "unlimited"', () => {
+    const t = posterBenefits('GROWTH')[0].title;
+    expect(t).toBe(`${PLANS.GROWTH.maxInvoices} GST bills a month`);
+    expect(t).toBe('300 GST bills a month');
+    expect(titles('GROWTH')).not.toMatch(/unlimited/i);
+  });
+  it('Pro and Enterprise: unlimited bills (no cap in PLANS)', () => {
+    expect(posterBenefits('PRO')[0].title).toBe('Unlimited GST bills');
+    expect(posterBenefits('ENTERPRISE')[0].title).toBe('Unlimited GST bills');
+  });
+  it('backups are weekly, kept 90 days: never "daily"', () => {
+    for (const p of ['GROWTH', 'PRO', 'ENTERPRISE']) {
+      expect(titles(p)).toContain('Backed up for you Weekly, kept 90 days');
+      expect(titles(p)).not.toMatch(/daily|every day/i);
+    }
+  });
+});
+
+describe('planRowText: only what PLANS says the plan has', () => {
+  it('Growth', () => expect(planRowText('GROWTH')).toBe('Purchases, suppliers and reports, 1 user, 300 bills a month'));
+  it('Pro', () => expect(planRowText('PRO')).toBe('Payroll, multi-location stock, price lists, up to 3 users'));
+  it('Enterprise: no API access or white-label', () => {
+    expect(planRowText('ENTERPRISE')).toBe('Everything in Pro, unlimited users, audit log, barcode labels');
+    expect(planRowText('ENTERPRISE')).not.toMatch(/api|white/i);
+  });
+  it('Pro names price lists only while the feature flag is there', () => {
+    expect(PLANS.PRO.features).toContain('price_lists');
   });
 });

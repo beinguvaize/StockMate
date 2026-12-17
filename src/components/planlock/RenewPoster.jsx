@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import { useDialogClose } from '../../hooks/useDialogClose';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
-import { endedLine, planOffer } from '../../lib/planLock';
+import { endedLine, planOffer, posterBenefits } from '../../lib/planLock';
 
 /**
  * The ONE renew poster (approved mockup mockups/subscription-lock, frames 02,
@@ -20,14 +20,7 @@ import { endedLine, planOffer } from '../../lib/planLock';
  * A real dialog: labelled by its headline, focus kept inside, Esc / X /
  * Not now close it, focus goes back to whatever opened it.
  */
-const BENEFITS = [
-  [Receipt, 'Unlimited GST bills', 'Sales and invoices'],
-  [Package, 'Stock & purchases', 'Every item tracked'],
-  [Wallet, 'Customer dues', 'Collect and remind'],
-  [BarChart3, 'GST reports', 'GSTR-1 and GSTR-3B'],
-  [MonitorSmartphone, 'Phone, PC and till', 'Till works offline'],
-  [CloudUpload, 'Daily backup', 'Kept safe every day'],
-];
+const ICONS = { bills: Receipt, stock: Package, dues: Wallet, gst: BarChart3, devices: MonitorSmartphone, backup: CloudUpload };
 
 const ART = `${import.meta.env?.BASE_URL || '/'}images/renew-art.webp`;
 const LOGO = `${import.meta.env?.BASE_URL || '/'}logo-clear.png`;
@@ -64,12 +57,15 @@ export function RenewPosterBody({ owner, shopName, endedOn, lastPlan, ownerName,
       </div>
       <div className="rp-ben">
         <div className="rp-bt">RENEWING GIVES YOU BACK</div>
-        {BENEFITS.map(([Icon, title, sub]) => (
-          <div key={title} className="rp-bi">
-            <span className="rp-ic"><Icon aria-hidden="true" /></span>
-            <div>{title}<small>{sub}</small></div>
-          </div>
-        ))}
+        {posterBenefits(lastPlan).map(({ key, title, sub }) => {
+          const Icon = ICONS[key];
+          return (
+            <div key={key} className="rp-bi">
+              <span className="rp-ic"><Icon aria-hidden="true" /></span>
+              <div>{title}<small>{sub}</small></div>
+            </div>
+          );
+        })}
       </div>
       <div className="rp-buy">
         {owner ? (

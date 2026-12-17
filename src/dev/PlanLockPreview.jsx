@@ -13,6 +13,7 @@
  *                     "plan active" line shows
  *   ?role=owner|staff who is looking (default owner)
  *   ?plan=PRO|GROWTH  the last plan (default PRO)
+ *   ?pay=off          online payment not open for this shop
  */
 import React, { StrictMode, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -50,7 +51,7 @@ const ITEMS = ['Basmati rice 5 kg', 'Sunflower oil 1 L', 'Toor dal 1 kg', 'Sugar
 // Mock payment calls for the real UpgradeDialog (no network, no Razorpay).
 function mockApi(onPaid) {
   return {
-    onlinePaymentAvailable: async () => true,
+    onlinePaymentAvailable: async () => q.get('pay') !== 'off',
     getPlanQuote: async (key) => ({
       plan: key, kind: 'new',
       list_price_paise: key === 'GROWTH' ? 199900 : key === 'PRO' ? 299900 : 799900,
@@ -182,7 +183,7 @@ function Preview() {
               onCompare={() => { setOpen(false); setRenew({ preselect: null }); }} />
           )}
           {renew && (
-            <UpgradeDialog open onClose={() => setRenew(null)} preselect={renew.preselect} api={api}
+            <UpgradeDialog open renewing onClose={() => setRenew(null)} preselect={renew.preselect} api={api}
               title="Renew plan" reason={`Choose a plan for ${SHOP}. One payment a year. The price you see is the price you pay.`} />
           )}
           {pill && <RenewedPill text={pill} />}
