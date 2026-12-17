@@ -64,6 +64,12 @@ EXCEPTION WHEN OTHERS THEN
   RETURN format('%s|%s|%s', v_state, v_hint, v_msg);
 END $$;
 
+CREATE OR REPLACE FUNCTION pg_temp.own(p jsonb) RETURNS text
+LANGUAGE sql AS $f$
+  SELECT format('own %s>%s cut %s add %s', (p->>'own_before')::numeric(12,2), (p->>'own_after')::numeric(12,2),
+                (p->>'own_reduced')::numeric(12,2), (p->>'own_added')::numeric(12,2))
+$f$;
+
 CREATE OR REPLACE FUNCTION pg_temp.owed(p_client text) RETURNS text
 LANGUAGE sql AS $$ SELECT COALESCE(outstanding_balance, 0)::numeric(12,2)::text FROM public.clients WHERE id = p_client $$;
 
@@ -82,7 +88,9 @@ BEGIN
     (k || 'CASH', t, 'Cash', 'CASH', 0, true), (k || 'UPI', t, 'UPI', 'UPI', 0, true);
   INSERT INTO public.clients (id, tenant_id, name) VALUES
     (k || 'C1', t, 'client one'), (k || 'C2', t, 'client two'), (k || 'C3', t, 'client three'),
-    (k || 'C4', t, 'client four'), (k || 'C5', t, 'client five');
+    (k || 'C4', t, 'client four'), (k || 'C5', t, 'client five'),
+    (k || 'C6', t, 'client six'), (k || 'C7', t, 'client seven'), (k || 'C8', t, 'client eight'),
+    (k || 'C9', t, 'client nine');
 
   -- a: no receipts, no collections (walk-in, and a named client): as before
   PERFORM public.process_sale(p_id => k || 'A', p_shop_id => NULL, p_items => '[]'::jsonb, p_total_amount => 1000,
@@ -179,6 +187,66 @@ BEGIN
   PERFORM pg_temp.eqt('g1 credit', rup || ' => ' || pg_temp.ans(r, k) || ' | ' || pg_temp.st(k || 'G'),
     '1000.00 600.00 600.00 PARTIAL | - => 600.00>400.00 moved 200.00 to [{"amount": 200.00, "sale_id": "A2"}] adv 0.00 | 400.00 400.00 400.00 PAID | -');
   ok := ok || 'g: credit bill 1000 with 600 receipt -> 400: receipt 400 on it, the 200 pays the client''s older open bill A2'::text;
+
+
+  -- Typed paid on a bill holding receipt money (Director's rule). Each bill:
+  -- a named client of its own; 'mk' = sale + receipt (+ till at the sale).
+  -- h: Tester 1: 800 fully paid (300 till + 500 receipt), raised to 1000 with paid 1000 -> 200 new till money
+  PERFORM public.process_sale(p_id => k || 'H', p_shop_id => k || 'C6', p_items => '[]'::jsonb, p_total_amount => 800,
+    p_payment_method => 'CASH', p_payment_status => 'PARTIAL', p_date => '2026-12-10', p_user_id => u, p_tenant_id => t, p_paid_amount => 300);
+  PERFORM public.settle_client_payment(p_id => k || 'PH', p_tenant_id => t, p_client_id => k || 'C6', p_amount => 500,
+    p_date => '2026-12-11', p_method => 'CASH', p_notes => NULL, p_recorded_by => u::text, p_bills => ARRAY[k || 'H']);
+  r := pg_temp.ed(k || 'H', 1000, 1000, 'CASH', k || 'C6', u, t);
+  PERFORM pg_temp.eqt('h tester 1', pg_temp.own(r) || ' | ' || pg_temp.st(k || 'H') || ' | owed ' || pg_temp.owed(k || 'C6'),
+    'own 300.00>500.00 cut 0.00 add 200.00 | 1000.00 1000.00 500.00 PAID | IN 500.00 POS sale (edited) | owed 0.00');
+  ok := ok || 'h: 800 paid (300 till + 500 receipt) -> 1000 with paid 1000: 200 new till money, paid 1000, receipt stays 500'::text;
+
+  -- i: Tester 2: part paid 1000 (300 till + 500 receipt = 800), paid typed lower to 600 -> till 100
+  PERFORM public.process_sale(p_id => k || 'I', p_shop_id => k || 'C7', p_items => '[]'::jsonb, p_total_amount => 1000,
+    p_payment_method => 'CASH', p_payment_status => 'PARTIAL', p_date => '2026-12-10', p_user_id => u, p_tenant_id => t, p_paid_amount => 300);
+  PERFORM public.settle_client_payment(p_id => k || 'PI', p_tenant_id => t, p_client_id => k || 'C7', p_amount => 500,
+    p_date => '2026-12-11', p_method => 'CASH', p_notes => NULL, p_recorded_by => u::text, p_bills => ARRAY[k || 'I']);
+  r := pg_temp.ed(k || 'I', 1000, 600, 'CASH', k || 'C7', u, t);
+  PERFORM pg_temp.eqt('i tester 2', pg_temp.own(r) || ' | ' || pg_temp.st(k || 'I') || ' | owed ' || pg_temp.owed(k || 'C7'),
+    'own 300.00>100.00 cut 200.00 add 0.00 | 1000.00 600.00 500.00 PARTIAL | IN 100.00 POS sale (edited) | owed 400.00');
+  -- i2: typed higher on the same part-paid bill: 900 -> till 400
+  r := pg_temp.ed(k || 'I', 1000, 900, 'CASH', k || 'C7', u, t);
+  PERFORM pg_temp.eqt('i2 higher', pg_temp.own(r) || ' | ' || pg_temp.st(k || 'I'),
+    'own 100.00>400.00 cut 0.00 add 300.00 | 1000.00 900.00 500.00 PARTIAL | IN 400.00 POS sale (edited)');
+  -- i3: no paid sent (blank): own money stays
+  r := pg_temp.ed(k || 'I', 1000, NULL, 'CASH', k || 'C7', u, t);
+  PERFORM pg_temp.eqt('i3 blank', pg_temp.own(r) || ' | ' || pg_temp.st(k || 'I'),
+    'own 400.00>400.00 cut 0.00 add 0.00 | 1000.00 900.00 500.00 PARTIAL | IN 400.00 POS sale (edited)');
+  -- i4: typed below the receipt money: refused (typing cannot take receipt money off; the
+  -- receipt is changed on its own screen), the bill as it was
+  PERFORM pg_temp.eqt('i4 below receipt', pg_temp.try_ed(k || 'I', 1000, 200, 'CASH', k || 'C7', u, t) || ' | ' || pg_temp.st(k || 'I'),
+    'P0001|PAID_BELOW_COLLECTED|PAID_BELOW_COLLECTED: This bill holds ' || chr(8377) || '500.00 collected later or paid by the client''s receipts; paid cannot go below that.'
+    || ' | 1000.00 900.00 500.00 PARTIAL | IN 400.00 POS sale (edited)');
+  ok := ok || 'i: part paid 800 (300 till + 500 receipt): typed 600 -> till 100; typed 900 -> till 400; blank keeps; typed 200 (below the 500 receipt) refused'::text;
+
+  -- j: typed lower than the later collection: refused
+  PERFORM public.process_sale(p_id => k || 'J', p_shop_id => k || 'C8', p_items => '[]'::jsonb, p_total_amount => 1000,
+    p_payment_method => 'CASH', p_payment_status => 'PARTIAL', p_date => '2026-12-10', p_user_id => u, p_tenant_id => t, p_paid_amount => 200);
+  PERFORM public.settle_client_payment(p_id => k || 'PJ', p_tenant_id => t, p_client_id => k || 'C8', p_amount => 500,
+    p_date => '2026-12-11', p_method => 'CASH', p_notes => NULL, p_recorded_by => u::text, p_bills => ARRAY[k || 'J']);
+  UPDATE public.sales SET "paidAmount" = "paidAmount" + 100 WHERE id = k || 'J';
+  r := pg_temp.ed(k || 'J', 1000, 650, 'CASH', k || 'C8', u, t);
+  PERFORM pg_temp.eqt('j1 till gives way first', pg_temp.own(r) || ' | ' || pg_temp.st(k || 'J'),
+    'own 300.00>150.00 cut 150.00 add 0.00 | 1000.00 650.00 500.00 PARTIAL | IN 100.00 Collection on sale ; IN 50.00 POS sale (edited)');
+  PERFORM pg_temp.eqt('j2 below collection', pg_temp.try_ed(k || 'J', 1000, 550, 'CASH', k || 'C8', u, t),
+    'P0001|PAID_BELOW_COLLECTED|PAID_BELOW_COLLECTED: This bill holds ' || chr(8377) || '600.00 collected later or paid by the client''s receipts; paid cannot go below that.');
+  ok := ok || 'j: 200 till + 100 later + 500 receipt: typed 650 -> till 50, collection stays; typed 550 refused (floor 600)'::text;
+
+  -- k: own money above the new total (own 300, total 250): till cut to 250, 50 back, all receipt money moves off
+  PERFORM public.process_sale(p_id => k || 'K', p_shop_id => k || 'C9', p_items => '[]'::jsonb, p_total_amount => 800,
+    p_payment_method => 'CASH', p_payment_status => 'PARTIAL', p_date => '2026-12-10', p_user_id => u, p_tenant_id => t, p_paid_amount => 300);
+  PERFORM public.settle_client_payment(p_id => k || 'PK', p_tenant_id => t, p_client_id => k || 'C9', p_amount => 500,
+    p_date => '2026-12-11', p_method => 'CASH', p_notes => NULL, p_recorded_by => u::text, p_bills => ARRAY[k || 'K']);
+  r := pg_temp.ed(k || 'K', 250, 250, 'CASH', k || 'C9', u, t);
+  PERFORM pg_temp.eqt('k own above total', pg_temp.own(r) || ' | ' || pg_temp.ans(r, k) || ' | ' || pg_temp.st(k || 'K') || ' | owed ' || pg_temp.owed(k || 'C9'),
+    'own 300.00>250.00 cut 50.00 add 0.00 | 500.00>0.00 moved 500.00 to [] adv 500.00 | 250.00 250.00 0.00 PAID | IN 250.00 POS sale (edited) | owed -500.00');
+  PERFORM pg_temp.eqt('k audit clean', (SELECT count(*)::text FROM public.audit_sale_ledger(t)), '0');
+  ok := ok || 'k: own 300 > total 250: till row 300 -> 250 (50 back, own_reduced 50, as a bill without receipts), receipt 500 all to advance'::text;
 
   RAISE EXCEPTION 'ALL OK (rolled back): %', array_to_string(ok, E'\n  ');
 END

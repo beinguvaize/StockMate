@@ -44,3 +44,12 @@ String? receiptMoveLine(Map<String, dynamic>? answer, {String? clientName}) {
   final last = parts.removeLast();
   return '$head: ${parts.join(', ')} and $last.';
 }
+
+/// The cashier's line when the edit cut the bill's own (till) money:
+/// "₹50 goes back to the customer." From edit_sale's own_reduced; null when
+/// nothing was cut or the server did not say. Port of ownReducedLine (web).
+String? ownReducedLine(Map<String, dynamic>? answer) {
+  if (answer == null) return null;
+  final cut = _num(answer['own_reduced']);
+  return cut > 0 ? '${Money.inr(cut)} goes back to the customer.' : null;
+}

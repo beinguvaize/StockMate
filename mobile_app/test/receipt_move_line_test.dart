@@ -35,4 +35,11 @@ void main() {
     expect(receiptMoveLine({'receipt_moved': '0.00', 'moved_to': [], 'advance_change': '0.00'}), isNull);
     expect(receiptMoveLine(null), isNull);
   });
+
+  test('till money cut: the line says how much goes back', () {
+    expect(ownReducedLine({'own_reduced': '50.00'}), contains('goes back to the customer.'));
+    expect(ownReducedLine({'own_reduced': '0.00'}), isNull);
+    expect(ownReducedLine({'own_reduced': null}), isNull);
+    expect(ownReducedLine(null), isNull);
+  });
 }

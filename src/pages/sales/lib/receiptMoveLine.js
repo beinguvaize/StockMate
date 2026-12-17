@@ -52,3 +52,14 @@ export function receiptMoveLine(answer, { clientName, cur = '₹', billName = bi
   const last = parts.pop();
   return `${head}: ${parts.join(', ')} and ${last}.`;
 }
+
+/**
+ * The cashier's line when the edit cut the bill's own money (till money):
+ * "₹50 goes back to the customer." From edit_sale's own_reduced (20270233);
+ * null when nothing was cut or the server did not say.
+ */
+export function ownReducedLine(answer, { cur = '₹' } = {}) {
+  if (!answer || typeof answer !== 'object') return null;
+  const cut = num(answer.own_reduced);
+  return cut > 0 ? `${money(cut, cur)} goes back to the customer.` : null;
+}

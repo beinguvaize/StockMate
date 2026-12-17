@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { receiptMoveLine } from './receiptMoveLine';
+import { receiptMoveLine, ownReducedLine } from './receiptMoveLine';
 
 // edit_sale's answers from supabase/tests/receipt_money_respreads_test.sql (made-up figures).
 describe('receipt money moved by an edit (20270233)', () => {
@@ -25,5 +25,16 @@ describe('receipt money moved by an edit (20270233)', () => {
   it('no client name: says "the client"', () => {
     expect(receiptMoveLine({ receipt_moved: 20, moved_to: [], advance_change: 20 }))
       .toBe("₹20 of client receipt money no longer fits this bill: it is now the client's advance.");
+  });
+});
+
+describe('till money cut by an edit (own_reduced, 20270233)', () => {
+  it('own 300 on a bill cut to 250: 50 back', () => {
+    expect(ownReducedLine({ own_reduced: '50.00' })).toBe('₹50 goes back to the customer.');
+  });
+  it('nothing cut, no figure, no answer: no line', () => {
+    expect(ownReducedLine({ own_reduced: '0.00' })).toBeNull();
+    expect(ownReducedLine({ own_reduced: null })).toBeNull();
+    expect(ownReducedLine(null)).toBeNull();
   });
 });
