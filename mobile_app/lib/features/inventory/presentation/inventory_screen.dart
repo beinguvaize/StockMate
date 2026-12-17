@@ -655,6 +655,17 @@ class _ProductRow extends StatelessWidget {
 
 // ── Product detail bottom sheet ──────────────────────────────────────────────
 
+/// One product's sheet (stock, Adjust stock, Edit), opened from another
+/// screen (Till bills: Add stock / Correct stock). The product list is read
+/// again when it closes, as on Inventory.
+Future<void> showProductDetailSheet(BuildContext context, Product product) {
+  final container = ProviderScope.containerOf(context, listen: false);
+  return showBlSheet(
+    context: context,
+    builder: (_) => _ProductDetailSheet(product: product),
+  ).then((_) => container.invalidate(productsProvider));
+}
+
 class _ProductDetailSheet extends ConsumerStatefulWidget {
   final Product product;
   const _ProductDetailSheet({required this.product});
