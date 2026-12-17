@@ -23,8 +23,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.normpath(os.path.join(HERE, '..', '..', 'public', 'landing'))
 SITE = 'https://bookledger.in'
 APP = 'https://app.bookledger.in'
-WA = 'https://wa.me/919495770736'
-WA_TEXT = '+91 94957 70736'
+WA = 'https://wa.me/919778707474'
+WA_TEXT = '+91 97787 07474'
 MAIL = 'hello@bookledger.in'
 
 # out file, partial, canonical path, nav key, title, description
