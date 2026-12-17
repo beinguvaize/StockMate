@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { mayHaveCommitted, classifyWrite, NOT_RUN_TEXT } from './serverReach';
+import { mayHaveCommitted, classifyWrite, NOT_RUN_TEXT, withStatus } from './serverReach';
 import { classifyWriteFailure } from './writeOutcome';
 
 // A write that failed: did it maybe commit? A bare gateway answer used to
@@ -100,5 +100,32 @@ describe('a failed write that may have committed', () => {
   it('string reasons (vehicle stock moves) are read the same way', () => {
     expect(mayHaveCommitted('upstream request timeout')).toBe(true);
     expect(mayHaveCommitted('Not enough stock in the van')).toBe(false);
+  });
+});
+
+describe('withStatus: the status supabase-js keeps on the result', () => {
+  it('adds a missing status to the error and returns the same result', () => {
+    const res = { data: null, error: { message: '' }, status: 502 };
+    expect(withStatus(res)).toBe(res);
+    expect(res.error.status).toBe(502);
+    expect(classifyWrite(res.error).kind).toBe('UNCONFIRMED');
+    const own = { error: { code: '23505', message: 'dup', status: 409 }, status: 409 };
+    expect(withStatus(own).error.status).toBe(409);
+    expect(withStatus({ data: [], error: null, status: 201 }).error).toBeNull();
+    expect(withStatus({ error: { message: 'x' }, status: 0 }).error.status).toBeUndefined();
+  });
+
+  it('through postgrest-js itself: an empty-body or HTML 502/520/408 on .rpc / .from is UNCONFIRMED', async () => {
+    const { PostgrestClient } = await import('@supabase/postgrest-js');
+    for (const [status, body] of [[502, ''], [520, '<html>520</html>'], [408, ''], [503, '']]) {
+      const db = new PostgrestClient('https://x.supabase.co/rest/v1', { fetch: async () => new Response(body, { status }) });
+      const bare = await db.rpc('process_payroll_run', {});
+      expect(bare.error.status).toBeUndefined();       // supabase-js alone: no status on the error
+      for (const call of [db.rpc('process_payroll_run', {}), db.from('expenses').insert({ id: 'x' })]) {
+        const { error } = withStatus(await call);
+        expect(error.status).toBe(status);
+        expect(classifyWrite(error).kind).toBe('UNCONFIRMED');
+      }
+    }
   });
 });

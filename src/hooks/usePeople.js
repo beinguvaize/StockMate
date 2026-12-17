@@ -3,7 +3,7 @@ import { supabase, restInsert, restUpdate, restRpc } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { normalizeNumericRows } from '../lib/numeric';
 import { fetchWithCache, queueFirst, queueAfterTransportFailure, upsertCachedRow, upsertCachedRows, removeCachedRows, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
-import { mayHaveCommitted } from '../lib/serverReach';
+import { mayHaveCommitted, withStatus } from '../lib/serverReach';
 import { readBackInto, byName } from '../lib/recordMerge';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { generateUUID } from '../lib/utils';
@@ -339,7 +339,7 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
     }
 
     // No password — insert profile only
-    const { error } = await supabase.from('users').upsert(newUser);
+    const { error } = withStatus(await supabase.from('users').upsert(newUser));
     if (error) {
       console.error('addUser insert error:', error);
       if (onError) onError(error);
@@ -359,9 +359,9 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
     if (updatedUser.roles?.includes('GLOBAL_ADMIN')) {
       return { success: false, error: new Error('A global admin is not changed from here.') };
     }
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('users')
-      .upsert(caseRow(updatedUser, NAME_FIELDS.users));
+      .upsert(caseRow(updatedUser, NAME_FIELDS.users)));
     if (error) console.error('updateUser error:', error);
     else await fetchPeopleData();
     return { success: !error, error: error || null };

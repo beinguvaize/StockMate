@@ -11,6 +11,7 @@ import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
 import { Seg, Switch } from '../../components/documents/DocParts';
 import { classifyWrite } from '../../lib/serverReach';
+import { supabase } from '../../lib/supabase';
 import { duplicateInvoiceDraft } from '../../lib/duplicateInvoice';
 import { formatShortDateTime, todayISOInAppTZ, generateRef } from '../../lib/utils';
 import { saleFailureMessage } from '../sales/lib/saleSaveOutcome';
@@ -56,6 +57,9 @@ const INVOICE_ONLY = { label: 'Invoice', prefix: 'MB', icon: FilePen, gst: true,
 // Where each save path's documents are listed: the page a successful save
 // already goes to, offered when a save could not be confirmed so the user can
 // look before saving again.
+// Where "Check if it saved" looks for the id a save tried (payments have none).
+const TABLE_FOR_SAVE = { invoice: 'sales', estimate: 'estimates', return: 'sales_returns' };
+
 const LIST_FOR_SAVE = {
   invoice: ['/invoices', 'Invoices'], estimate: ['/estimates', 'Estimates'], manual: ['/invoices', 'Invoices'],
   return: ['/sales', 'Sales'], payment: ['/clients', 'Clients'],
@@ -122,6 +126,11 @@ const CreateDocument = () => {
   // A save that may have gone through: Save stays held for this form even
   // after the toast is closed (a second press could make a second document).
   const [unsure, setUnsure] = useState(false);
+  // The id the last save tried, kept until it is known to be saved, so a
+  // second press sends the SAME id and "Check if it saved" can look for it.
+  const triedId = useRef(null);
+  const [checking, setChecking] = useState(false);
+  const [checkNote, setCheckNote] = useState('');
   // Save pressed before the document is complete (approved newdoc-08).
   const [tried, setTried] = useState(false);
 
@@ -194,6 +203,7 @@ const CreateDocument = () => {
 
   const saveDocument = async () => {
     setFailure(null);
+    setCheckNote('');
     setSaving(true);
     // A refusal says "Not saved" and the server's reason. A dropped connection
     // may still have committed, so it says it could not confirm instead.
@@ -223,7 +233,9 @@ const CreateDocument = () => {
         // A Credit invoice with money received: the ledger trigger posts
         // nothing for CREDIT, so the money would land nowhere. Refuse it.
         if (creditInvoiceTakesMoney({ payMethod, paidNow })) return fail(CREDIT_INVOICE_PAID_MSG);
+        if (!triedId.current) triedId.current = genId('SAL');
         res = await placeSale({
+          id: triedId.current,
           clientId: party.id, items: lineItems(), totalAmount: finalTotal,
           paymentMethod: payMethod,
           status: markPaid ? 'COMPLETED' : (paidNow > 0 ? 'PARTIAL' : 'PENDING'),
@@ -258,7 +270,9 @@ const CreateDocument = () => {
       if (cfg.save === 'estimate') {
         // Quotation / Proforma / Delivery Challan — non-posting documents
         // stored in the estimates table, tagged by doc_type.
+        if (!triedId.current) triedId.current = genId('EST');
         res = await createEstimate({
+          id: triedId.current,
           doc_type: docType,
           client_id: party.id, client_name: party.name, client_gstin: party.gstin || null,
           client_address: party.address || null, place_of_supply: party.state || businessState || null,
@@ -311,8 +325,9 @@ const CreateDocument = () => {
       if (cfg.save === 'return') {
         // Sales Return + Credit Note both go through process_sales_return,
         // which restocks goods and credits the client (mints a credit note).
+        if (!triedId.current) triedId.current = genId(cfg.prefix);
         res = await processSalesReturn({
-          id: genId(cfg.prefix), sale_id: null, invoice_id: null,
+          id: triedId.current, sale_id: null, invoice_id: null,
           client_id: party.id, client_name: party.name,
           items: lineItems(), total_amount: gst.grandTotal,
           reason: cfg.label, date,
@@ -352,6 +367,35 @@ const CreateDocument = () => {
       }
     } catch (e) {
       return fail(e.message);
+    }
+  };
+
+  // "Check if it saved": look for the id the save tried. Found: it saved,
+  // so say so and open the list. Not there: it did not, so the typed
+  // document stays and Save is offered again (same id: never a second one).
+  // Could not look: nothing changes.
+  const canCheck = !!(triedId.current && TABLE_FOR_SAVE[cfg.save]);
+  const checkSaved = async () => {
+    if (!canCheck || checking) return;
+    setChecking(true);
+    try {
+      const { data, error } = await supabase.from(TABLE_FOR_SAVE[cfg.save]).select('id')
+        .eq('id', triedId.current).maybeSingle();
+      if (error) throw error;
+      if (data) {
+        triedId.current = null;
+        addNotification(`It was saved. ${cfg.label} is in the list.`, 'success');
+        return navigate(LIST_FOR_SAVE[cfg.save][0]);
+      }
+      setFailure(null);
+      setUnsure(false);
+      setCheckNote('It did not save. Your document is still here: press Save.');
+    } catch (err) {
+      console.error('[documents] check after an unclear save failed', err);
+      setCheckNote('');
+      setFailure((f) => f || { title: "Couldn't check yet", detail: 'Your document is still here. Try Check if it saved in a moment.', maySaved: true });
+    } finally {
+      setChecking(false);
     }
   };
 
@@ -412,12 +456,21 @@ const CreateDocument = () => {
           <span className="rounded-pill bg-ink px-2.5 py-[3px] font-tight text-[11.5px] font-semibold text-white">Invoice only</span>
         )}
         <span className="flex-1" />
-        {unsure && !failure && (
+        {unsure && (
           <span role="status" className="inline-flex items-center gap-2 text-[12.5px] text-amber-text">
-            <AlertCircle size={15} /> It may already be saved. {LIST_FOR_SAVE[cfg.save] ? (
+            <AlertCircle size={15} /> It may already be saved. Your document is kept here.
+            {canCheck && (
+              <button type="button" disabled={checking} onClick={checkSaved} className="font-semibold underline underline-offset-2">
+                {checking ? 'Checking…' : 'Check if it saved'}
+              </button>
+            )}
+            {LIST_FOR_SAVE[cfg.save] ? (
               <button type="button" onClick={() => navigate(LIST_FOR_SAVE[cfg.save][0])} className="font-semibold underline underline-offset-2">Open {LIST_FOR_SAVE[cfg.save][1]}</button>
             ) : 'Check the list.'}
           </span>
+        )}
+        {checkNote && !unsure && (
+          <span role="status" className="text-[12.5px] text-amber-text">{checkNote}</span>
         )}
         {showMissing && (
           <span role="status" className="inline-flex items-center gap-2 text-[12.5px] text-bad-text">

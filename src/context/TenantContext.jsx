@@ -10,6 +10,7 @@ import { ensureLocalFirstFor } from '../lib/offline/mode';
 import { loadShopTextStyle, caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 import { syncReadScope } from '../lib/readStore';
 import { readShell, saveShell, dropShell } from '../lib/shellCache';
+import { withStatus } from '../lib/serverReach';
 
 // Reject a pending request after `ms` so a hung network call can never
 // freeze the app on the loading screen.
@@ -325,10 +326,10 @@ const isModuleAllowed = (moduleKey) => {
       // Reuse existing row id if known, otherwise generate a stable UUID.
       const id = businessProfile?.id || crypto.randomUUID();
       // Use upsert so it works even if no row exists yet (e.g. fresh tenant setup)
-      const { data: rows, error } = await supabase
+      const { data: rows, error } = withStatus(await supabase
         .from('business_profile')
         .upsert({ ...data, id, tenant_id: currentTenantId }, { onConflict: 'tenant_id' })
-        .select();
+        .select());
       if (error) return { success: false, error };
       const saved = rows?.[0] || data;
       setBusinessProfile(prev => {
@@ -355,10 +356,10 @@ const isModuleAllowed = (moduleKey) => {
       return { success: false, error: new Error('The address cannot be changed while viewing another shop. Sign in as its owner.') };
     }
     try {
-      const { data, error } = await supabase.rpc('set_shop_address', {
+      const { data, error } = withStatus(await supabase.rpc('set_shop_address', {
         p_line1: parts.line1, p_area: parts.area, p_landmark: parts.landmark,
         p_city: parts.city, p_pin: parts.pin, p_state: state || '', p_state_code: stateCode || null,
-      });
+      }));
       if (error) return { success: false, error };
       if (data) setBusinessProfile((prev) => ({ ...prev, ...data }));
       return { success: true, data };
@@ -379,7 +380,7 @@ const isModuleAllowed = (moduleKey) => {
 
   const updateTenant = async (data) => {
     if (!currentTenantId) return { success: false };
-    const { error } = await supabase.from('tenants').update(data).eq('id', currentTenantId);
+    const { error } = withStatus(await supabase.from('tenants').update(data).eq('id', currentTenantId));
     if (!error) setCurrentTenant(prev => ({ ...prev, ...data }));
     return { success: !error, error };
   };

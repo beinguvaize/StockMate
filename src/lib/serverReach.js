@@ -138,6 +138,24 @@ export function mayHaveCommitted(err) {
   return false;
 }
 
+/**
+ * supabase-js (postgrest-js 2.99) puts the HTTP status on the call's result,
+ * not on its error: a gateway's empty or HTML body arrives as
+ * { message: body } with no status and no code. Wrap the awaited result at
+ * the call site so the error carries the status too:
+ *   const { error } = withStatus(await supabase.from('x').insert(row));
+ * The result is returned as it was (same object); only a status the error
+ * lacks is added. The shared client (lib/supabase) is not touched.
+ */
+export function withStatus(res) {
+  const e = res?.error;
+  const status = Number(res?.status);
+  if (e && typeof e === 'object' && e.status == null && status > 0) {
+    try { e.status = status; } catch { /* a frozen error keeps its shape */ }
+  }
+  return res;
+}
+
 /** Said when the server was too busy to run the write: it saved nothing. */
 export const NOT_RUN_TEXT = 'The server was too busy to save it. Nothing was changed. Try again.';
 

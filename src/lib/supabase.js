@@ -1,7 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { createRequestShare } from './requestShare';
 import { bumpWriteEpoch } from './writeEpoch';
-import { gatewayBody } from './gatewayBody';
 
 // --- Environment-driven configuration ---
 // Secrets live in Vercel/CI env vars or a local .env (gitignored) — never in source.
@@ -90,9 +89,6 @@ const rawTimedFetch = (input, init = {}) => {
 // supabase-js make goes through here, so a save always invalidates.
 const requestShare = createRequestShare({ fetchImpl: rawTimedFetch, onWrite: bumpWriteEpoch });
 const timedFetch = (input, init = {}) => requestShare.fetch(input, init);
-// supabase-js only: a gateway 5xx/408 body carries its status into the error
-// (lib/gatewayBody). The rest* helpers below read res.status themselves.
-const clientFetch = (input, init = {}) => timedFetch(input, init).then((res) => gatewayBody(res, input));
 
 /** An explicit Refresh: the next reads go to the server, never join one in flight. */
 export const invalidateRequestShare = () => requestShare.invalidate();
@@ -110,7 +106,7 @@ export const supabase = isSupabaseConfigured
         // Bypass browser-tabs-lock to prevent AbortError: Lock broken
         lock: async (_name, _acquireTimeout, fn) => fn(),
       },
-      global: { fetch: clientFetch },
+      global: { fetch: timedFetch },
     })
   : null;
 

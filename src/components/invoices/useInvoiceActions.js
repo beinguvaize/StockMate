@@ -2,7 +2,7 @@ import { useCallback } from 'react';
 import { supabase } from '../../lib/supabase';
 import { sendPaymentReminder } from '../../lib/reminders';
 import { formatCurrency } from '../../lib/utils';
-import { classifyWrite } from '../../lib/serverReach';
+import { classifyWrite, withStatus } from '../../lib/serverReach';
 
 /**
  * The Invoices page's own actions, shared by the list and the detail page so
@@ -31,9 +31,9 @@ export function useInvoiceActions({ recordInvoicePayment, enqueueIrn, refetch, b
   // Delivery flag on or off: the same update as before; a refusal is shown.
   const toggleDelivery = useCallback(async (inv) => {
     const newRequired = !inv.delivery_required;
-    const { error } = await supabase.from('invoices')
+    const { error } = withStatus(await supabase.from('invoices')
       .update({ delivery_required: newRequired, delivery_status: newRequired ? 'PENDING' : null })
-      .eq('id', inv.id);
+      .eq('id', inv.id));
     if (error) {
       const f = classifyWrite(error, { noun: 'delivery change' });
       say(f.maySaved

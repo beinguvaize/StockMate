@@ -13,7 +13,10 @@ import { installMiniDom } from '../../test/miniDom.js';
  */
 
 const state = {};
-vi.mock('../../lib/supabase', () => ({ supabase: { from: () => ({}), rpc: async () => ({}) } }));
+vi.mock('../../lib/supabase', () => ({ supabase: {
+  from: (t) => ({ select: () => ({ eq: (_c, v) => ({ maybeSingle: async () => state.lookup(t, v) }) }) }),
+  rpc: async () => ({}),
+} }));
 vi.mock('../../context/TenantContext', () => ({
   useTenant: () => ({ currentTenantId: 't1', currentTenant: { plan: 'PRO' }, businessProfile: { state: 'Kerala', tax_mode: 'EXCLUSIVE', name: 'Test Shop' } }),
 }));
@@ -69,6 +72,7 @@ beforeEach(async () => {
   state.notify = vi.fn();
   state.share = vi.fn();
   state.placeSale = vi.fn(async () => ({ id: 'S1' }));
+  state.lookup = vi.fn(async () => ({ data: null, error: null }));
   state.createEstimate = vi.fn(async () => ({ error: null, id: 'EST-1' }));
   state.createInvoiceOnly = vi.fn(async (id) => ({ error: null, id, number: 'MB-0042', created: true }));
 });
@@ -149,6 +153,38 @@ describe('Invoice only switch', () => {
     expect(text()).toContain('It may already be saved');
     expect(props(saveButton()).disabled).toBe(true);
     await click(saveButton());
+    expect(state.placeSale).toHaveBeenCalledTimes(1);
+    err.mockRestore();
+  });
+
+  it('"Check if it saved": not there keeps the document and Save resends the SAME id', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    state.placeSale = vi.fn()
+      .mockResolvedValueOnce({ error: { message: '', status: 502 } })
+      .mockResolvedValueOnce({ id: 'S1' });
+    await mount('/documents/new?type=SALES_INVOICE&duplicate=inv1');
+    await click(saveButton());
+    expect(text()).toContain('Your document is kept here');
+    await click(buttonByText('Check if it saved'));
+    const [table, id] = state.lookup.mock.calls[0];
+    expect(table).toBe('sales');
+    expect(id).toBe(state.placeSale.mock.calls[0][0].id);
+    expect(text()).toContain('It did not save. Your document is still here');
+    expect(props(saveButton()).disabled).toBe(false);
+    expect(text()).toContain('Rice');
+    await click(saveButton());
+    expect(state.placeSale.mock.calls[1][0].id).toBe(id);
+    err.mockRestore();
+  });
+
+  it('"Check if it saved": found says so and opens the list', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    state.placeSale = vi.fn(async () => ({ error: { message: '', status: 504 } }));
+    state.lookup = vi.fn(async (_t, v) => ({ data: { id: v }, error: null }));
+    await mount('/documents/new?type=SALES_INVOICE&duplicate=inv1');
+    await click(saveButton());
+    await click(buttonByText('Check if it saved'));
+    expect(state.notify).toHaveBeenCalledWith(expect.stringMatching(/^It was saved\./), 'success');
     expect(state.placeSale).toHaveBeenCalledTimes(1);
     err.mockRestore();
   });

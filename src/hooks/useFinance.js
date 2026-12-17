@@ -7,6 +7,7 @@ import { queueFirst, queueAfterTransportFailure, upsertCachedRow, upsertCachedRo
 import { readBackInto, byDateDesc } from '../lib/recordMerge';
 import { caseName } from '../lib/shopTextStyle';
 import { useFreshness, useReadOwner, focusRefresh } from './useFreshness';
+import { withStatus } from '../lib/serverReach';
 
 const EMPTY = Object.freeze([]);
 // Shared-store keys (lib/tableStore.js). A narrower select is its own list.
@@ -224,9 +225,9 @@ export const useFinance = (tenantId, { only = null } = {}) => {
 
   const saveCategories = async (list) => {
     const clean = Array.from(new Set(list.map(s => (s || '').trim()).filter(Boolean)));
-    const { error } = await supabase.from('settings')
+    const { error } = withStatus(await supabase.from('settings')
       .upsert({ key: 'expense_categories', value: clean, tenant_id: tenantId },
-              { onConflict: 'key,tenant_id' });
+              { onConflict: 'key,tenant_id' }));
     if (!error) setCustomCategories(clean);
     return { error };
   };
@@ -256,25 +257,25 @@ export const useFinance = (tenantId, { only = null } = {}) => {
       vendor_gstin:   tpl.vendor_gstin ?? null,
       active:         true,
     };
-    const { error } = await supabase.from('recurring_expense_templates').insert(row);
+    const { error } = withStatus(await supabase.from('recurring_expense_templates').insert(row));
     if (!error) await fetchFinanceData();
     return { error };
   };
 
   const setRecurringActive = async (id, active) => {
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('recurring_expense_templates').update({ active })
-      .eq('id', id).eq('tenant_id', tenantId);
+      .eq('id', id).eq('tenant_id', tenantId));
     if (!error) await fetchFinanceData();
     return { error };
   };
 
   const deleteRecurringTemplate = async (id) => {
     // Soft delete so historical generated rows keep their back-link.
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('recurring_expense_templates')
       .update({ deleted_at: new Date().toISOString(), active: false })
-      .eq('id', id).eq('tenant_id', tenantId);
+      .eq('id', id).eq('tenant_id', tenantId));
     if (!error) await fetchFinanceData();
     return { error };
   };
@@ -291,8 +292,8 @@ export const useFinance = (tenantId, { only = null } = {}) => {
       location_id: loc,
       tenant_id: tenantId,
     };
-    const { error } = await supabase
-      .from('day_book').upsert(payload, { onConflict: 'tenant_id,date,location_id' });
+    const { error } = withStatus(await supabase
+      .from('day_book').upsert(payload, { onConflict: 'tenant_id,date,location_id' }));
     if (!error) await fetchFinanceData();
     return { error };
   };

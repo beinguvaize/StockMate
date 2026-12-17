@@ -15,7 +15,9 @@ describe('a save that may have gone through holds Save', () => {
     expect(s).toMatch(/return fail\(res\.error, \{ sameId: true \}\)/);
     // The toast's close clears only the toast.
     expect(s).toMatch(/onClose=\{\(\) => setFailure\(null\)\}/);
-    expect(s).not.toMatch(/setUnsure\(false\)/);
+    // Save comes back only once "Check if it saved" found nothing.
+    expect(s.match(/setUnsure\(false\)/g)).toHaveLength(1);
+    expect(s).toMatch(/setUnsure\(false\);\n      setCheckNote\('It did not save/);
   });
 
   it('Users: Create login held on an unclear answer; one id per opened form', () => {
@@ -36,9 +38,12 @@ describe('a save that may have gone through holds Save', () => {
     expect(src('hooks/useFinance.js')).toMatch(/const id = expense\.id \|\| crypto\.randomUUID\(\)/);
   });
 
-  it('supabase-js goes through gatewayBody; the rest* helpers do not need it', () => {
+  it('the shared client is untouched; write call sites carry the status instead', () => {
     const s = src('lib/supabase.js');
-    expect(s).toMatch(/global: \{ fetch: clientFetch \}/);
-    expect(s).toMatch(/gatewayBody\(res, input\)/);
+    expect(s).toMatch(/global: \{ fetch: timedFetch \}/);
+    expect(s).not.toMatch(/gatewayBody/);
+    expect(src('hooks/usePeople.js')).toMatch(/withStatus\(await supabase\.from\('users'\)\.upsert\(newUser\)\)/);
+    // The frozen offline-sales code is not wrapped.
+    expect(src('hooks/useSales.js')).not.toMatch(/withStatus/);
   });
 });
