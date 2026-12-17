@@ -76,11 +76,34 @@ describe('statutory deductions are charged once across overlapping runs', () => 
     expect(line.statutoryLines.map(l => [l.label, l.amount])).toEqual([['Provident fund', 720]]);
   });
 
-  it('an earlier line saved with only a total is netted from the lines in order', () => {
+  it('an earlier total saved without lines is spread over the lines in proportion, total exact', () => {
     expect(netStatutory(
       [{ label: 'Provident fund', amount: 1800 }, { label: 'TDS', amount: 1000 }],
-      { '*': 2000 },
-    )).toEqual([{ label: 'TDS', amount: 800 }]);
+      { '*': 2080 },
+    )).toEqual([{ label: 'Provident fund', amount: 463 }, { label: 'TDS', amount: 257 }]);
+    expect(netStatutory([{ label: 'TDS', amount: 1000 }], { '*': 5000 })).toEqual([]);
+  });
+
+  it('earlier line with basePay and only a statutory total: month nets to 8,280, split by label', () => {
+    const emp = salaried({ epf_enabled: true, tds_monthly: 1000 });
+    const saved = savedRun('p', emp, {}, '2026-11-01', '2026-11-15', '2026-11-15');
+    const { statutoryLines: _l, ...rest } = saved.items[0];
+    const prior = { ...saved, items: [rest] };
+    expect(rest.statutoryTotal).toBe(2080);
+    const line = payRunItem({ employee: emp, days: {}, from: '2026-11-01', to: '2026-11-30', records: [prior] });
+    expect(line.netPay).toBe(8280);
+    expect(line.statutoryLines.map(l => [l.label, l.amount])).toEqual([['Provident fund', 463], ['TDS', 257]]);
+    expect(rest.statutoryTotal + line.statutoryTotal).toBe(2800);
+  });
+
+  it('earlier line with NO basePay is not netted twice (Tester: 10,360 in v3, 8,280 on main)', () => {
+    const emp = salaried({ epf_enabled: true, tds_monthly: 1000 });
+    const prior = { id: 'old', period: '2026-11-01/2026-11-15', processed_at: '2026-11-15T18:00:00Z',
+      items: [{ employeeId: 'm1', payType: 'MONTHLY', netPay: 6920, statutoryTotal: 2080 }] };
+    const line = payRunItem({ employee: emp, days: {}, from: '2026-11-01', to: '2026-11-30', records: [prior] });
+    expect(coveredForWindow({ from: '2026-11-01', to: '2026-11-30', employeeId: 'm1', records: [prior] }))
+      .toEqual({ base: 6920, statutory: {} });
+    expect([line.netPay, line.statutoryTotal]).toEqual([8280, 2800]);
   });
 
   it('a partly overlapping earlier run counts by its share of the days', () => {

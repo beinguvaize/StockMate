@@ -133,8 +133,9 @@ export function leaveUse({ days = {}, to, allowed } = {}) {
 
 /**
  * Statutory lines less what earlier runs already deducted for the same days:
- * by label first, then any earlier total saved without lines ('*') from what
- * is left, in line order. A line brought to 0 is left out.
+ * by label first, then any earlier total saved without lines ('*') spread
+ * over what is left in proportion. A line brought to 0 is left out. Never
+ * below 0: more already deducted than due is not refunded here.
  */
 export function netStatutory(lines = [], already = {}) {
   const left = { ...(already || {}) };
@@ -143,12 +144,17 @@ export function netStatutory(lines = [], already = {}) {
     left[l.label] = num(left[l.label]) - take;
     return { ...l, amount: l.amount - take };
   });
-  let rest = Math.max(0, num(left['*']));
-  for (const l of out) {
-    if (rest <= 0) break;
-    const take = Math.min(l.amount, rest);
-    l.amount -= take;
-    rest -= take;
+  // A total saved without lines: spread over the lines in proportion to
+  // what is left on each (whole rupees, largest remainder; exact total).
+  const pool = out.reduce((t, l) => t + l.amount, 0);
+  const rest = Math.min(pool, Math.max(0, Math.round(num(left['*']))));
+  if (rest > 0) {
+    const shares = out.map((l, i) => ({ i, raw: (rest * l.amount) / pool }));
+    let given = 0;
+    for (const s of shares) { s.take = Math.floor(s.raw); given += s.take; }
+    shares.sort((a, b) => (b.raw - b.take) - (a.raw - a.take) || a.i - b.i);
+    for (const s of shares) { if (given >= rest) break; if (s.take < out[s.i].amount) { s.take += 1; given += 1; } }
+    for (const s of shares) out[s.i].amount -= s.take;
   }
   return out.filter((l) => l.amount > 0);
 }

@@ -571,6 +571,10 @@ export function coveredForWindow({ from, to, employeeId, records = [] } = {}) {
     if (!(share > 0)) continue;
     if (net > 0) base += net * share;
 
+    // A line saved without basePay is counted above by what it settled, which
+    // is already after its statutory: netting that statutory again would
+    // count it twice.
+    if (!(Number(item.basePay) > 0)) continue;
     const lines = Array.isArray(item.statutoryLines) ? item.statutoryLines : null;
     if (lines && lines.length) {
       for (const l of lines) {

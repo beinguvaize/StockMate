@@ -163,6 +163,7 @@ function coveredForWindow({ from, to, employeeId, records = [] } = {}) {
     const share = shareOfDays(item, p.from, pTo, lo, hi, dayCount);
     if (!(share > 0)) continue;
     if (net > 0) base += net * share;
+    if (!(Number(item.basePay) > 0)) continue;
     const lines = Array.isArray(item.statutoryLines) ? item.statutoryLines : null;
     if (lines && lines.length) {
       for (const l of lines) {
@@ -398,12 +399,24 @@ function netStatutory(lines = [], already = {}) {
     left[l.label] = num3(left[l.label]) - take;
     return { ...l, amount: l.amount - take };
   });
-  let rest = Math.max(0, num3(left["*"]));
-  for (const l of out) {
-    if (rest <= 0) break;
-    const take = Math.min(l.amount, rest);
-    l.amount -= take;
-    rest -= take;
+  const pool = out.reduce((t, l) => t + l.amount, 0);
+  const rest = Math.min(pool, Math.max(0, Math.round(num3(left["*"]))));
+  if (rest > 0) {
+    const shares = out.map((l, i) => ({ i, raw: rest * l.amount / pool }));
+    let given = 0;
+    for (const s of shares) {
+      s.take = Math.floor(s.raw);
+      given += s.take;
+    }
+    shares.sort((a, b) => b.raw - b.take - (a.raw - a.take) || a.i - b.i);
+    for (const s of shares) {
+      if (given >= rest) break;
+      if (s.take < out[s.i].amount) {
+        s.take += 1;
+        given += 1;
+      }
+    }
+    for (const s of shares) out[s.i].amount -= s.take;
   }
   return out.filter((l) => l.amount > 0);
 }
