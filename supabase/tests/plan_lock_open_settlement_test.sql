@@ -15,6 +15,10 @@
 --   e1  loan EMI: the LOAN_EMI row to a LOAN account and its interest line
 --       are open; a LOAN_EMI to a bank account, an Interest expense with no
 --       EMI behind it, and a transfer stay locked
+--   e2  the EMI door is narrow (Tester 17 Dec): amount 0, paying from the
+--       loan itself, paying from another shop's account, a LIKE wildcard in
+--       the interest note, a second interest line for one EMI, interest above
+--       the EMI or not the EMI's own interest figure: all stay locked
 --   t1  nothing above was flagged
 
 CREATE OR REPLACE FUNCTION pg_temp.eqt(p_label text, p_got text, p_want text) RETURNS void
@@ -67,6 +71,7 @@ DO $t$
 DECLARE
   tag text := substr(md5(gen_random_uuid()::text), 1, 8);
   tP  uuid := gen_random_uuid();  uP uuid := gen_random_uuid();
+  tQ  uuid := gen_random_uuid();
   kt  uuid := gen_random_uuid();
   r   text;
   ok  text[] := '{}';
@@ -79,7 +84,9 @@ BEGIN
   INSERT INTO public.routes (id, tenant_id, status, date) VALUES ('RT' || tag, tP, 'IN_TRANSIT', to_char(now(), 'YYYY-MM-DD'));
   INSERT INTO public.routes (id, tenant_id, status, date) VALUES ('RU' || tag, tP, 'IN_TRANSIT', to_char(now(), 'YYYY-MM-DD'));
   INSERT INTO public.route_stops (id, tenant_id, route_id, status) VALUES ('ST' || tag, tP, 'RT' || tag, 'PENDING');
-  INSERT INTO public.accounts (id, tenant_id, name, type) VALUES ('LN' || tag, tP, 'Van loan', 'LOAN'), ('BK' || tag, tP, 'Bank', 'BANK');
+  INSERT INTO public.tenants (id, name, slug, plan, status) VALUES (tQ, 'po other ' || tag, 'po-q-' || tag, 'PRO', 'ACTIVE');
+  INSERT INTO public.accounts (id, tenant_id, name, type) VALUES ('LN' || tag, tP, 'Van loan', 'LOAN'), ('BK' || tag, tP, 'Bank', 'BANK'),
+    ('LP' || tag, tP, 'Shop_loan', 'LOAN'), ('BQ' || tag, tQ, 'Other bank', 'BANK');
   PERFORM set_config('app.restoring', '', true);
   UPDATE public._platform_switches SET enabled = true WHERE key = 'plan_ended_lock';
   PERFORM pg_temp.as_user(uP);
@@ -143,6 +150,44 @@ BEGIN
                               'AG' || tag, tP, 'BK' || tag, 'OUT', 'TRANSFER'));
   PERFORM pg_temp.refused('e1 a transfer', r);
   ok := ok || 'e1: loan EMI and its interest open; look-alikes and a transfer locked'::text;
+
+  -- e2
+  PERFORM pg_temp.req('account_transactions', '{"x-live-write":"1"}');
+  r := pg_temp.try_sql(format('INSERT INTO public.account_transactions (id, tenant_id, account_id, date, direction, amount, ref_type, ref_id, note) VALUES (%L, %L, %L, current_date, %L, 0, %L, %L, %L)',
+                              'B0' || tag, tP, 'BK' || tag, 'OUT', 'LOAN_EMI', 'LN' || tag, 'Loan payment · Van loan (int ₹0 + prin ₹0)'));
+  PERFORM pg_temp.refused('e2 amount 0', r);
+  r := pg_temp.try_sql(format('INSERT INTO public.account_transactions (id, tenant_id, account_id, date, direction, amount, ref_type, ref_id, note) VALUES (%L, %L, %L, current_date, %L, 100, %L, %L, %L)',
+                              'B1' || tag, tP, 'LN' || tag, 'OUT', 'LOAN_EMI', 'LN' || tag, 'Loan payment · Van loan (int ₹5 + prin ₹95)'));
+  PERFORM pg_temp.refused('e2 paid from the loan itself', r);
+  r := pg_temp.try_sql(format('INSERT INTO public.account_transactions (id, tenant_id, account_id, date, direction, amount, ref_type, ref_id, note) VALUES (%L, %L, %L, current_date, %L, 100, %L, %L, %L)',
+                              'B2' || tag, tP, 'BQ' || tag, 'OUT', 'LOAN_EMI', 'LN' || tag, 'Loan payment · Van loan (int ₹5 + prin ₹95)'));
+  PERFORM pg_temp.refused('e2 paid from another shop''s account', r);
+  PERFORM pg_temp.req('expenses', '{"x-live-write":"1"}');
+  r := pg_temp.try_sql(format('INSERT INTO public.expenses (id, tenant_id, note, amount, category, date) VALUES (%L, %L, %L, 20, %L, current_date)',
+                              'EZ' || tag, tP, 'Loan interest · Van loan', 'Interest'));
+  PERFORM pg_temp.refused('e2 a second interest line for one EMI', r);
+  r := pg_temp.try_sql(format('INSERT INTO public.expenses (id, tenant_id, note, amount, category, date) VALUES (%L, %L, %L, 20, %L, current_date)',
+                              'EW' || tag, tP, 'Loan interest · %', 'Interest'));
+  PERFORM pg_temp.refused('e2 a wildcard name', r);
+  -- a loan whose name has _ in it: its own interest is open, a look-alike name is not
+  PERFORM pg_temp.req('account_transactions', '{"x-live-write":"1"}');
+  r := pg_temp.try_sql(format('INSERT INTO public.account_transactions (id, tenant_id, account_id, date, direction, amount, ref_type, ref_id, note) VALUES (%L, %L, %L, current_date, %L, 500, %L, %L, %L)',
+                              'B3' || tag, tP, 'BK' || tag, 'OUT', 'LOAN_EMI', 'LP' || tag, 'Loan payment · Shop_loan (int ₹40 + prin ₹460)'));
+  PERFORM pg_temp.eqt('e2 EMI on Shop_loan', r, NULL);
+  PERFORM pg_temp.req('expenses', '{"x-live-write":"1"}');
+  r := pg_temp.try_sql(format('INSERT INTO public.expenses (id, tenant_id, note, amount, category, date) VALUES (%L, %L, %L, 40, %L, current_date)',
+                              'EV' || tag, tP, 'Loan interest · ShopXloan', 'Interest'));
+  PERFORM pg_temp.refused('e2 _ does not match any letter', r);
+  r := pg_temp.try_sql(format('INSERT INTO public.expenses (id, tenant_id, note, amount, category, date) VALUES (%L, %L, %L, 600, %L, current_date)',
+                              'EU' || tag, tP, 'Loan interest · Shop_loan', 'Interest'));
+  PERFORM pg_temp.refused('e2 interest above the EMI', r);
+  r := pg_temp.try_sql(format('INSERT INTO public.expenses (id, tenant_id, note, amount, category, date) VALUES (%L, %L, %L, 41, %L, current_date)',
+                              'ET' || tag, tP, 'Loan interest · Shop_loan', 'Interest'));
+  PERFORM pg_temp.refused('e2 interest not the EMI''s figure', r);
+  r := pg_temp.try_sql(format('INSERT INTO public.expenses (id, tenant_id, note, amount, category, date) VALUES (%L, %L, %L, 40, %L, current_date)',
+                              'ES' || tag, tP, 'Loan interest · Shop_loan', 'Interest'));
+  PERFORM pg_temp.eqt('e2 the right interest line', r, NULL);
+  ok := ok || 'e2: amount 0, paying from the loan or another shop, wildcards, a 2nd interest line, wrong or too-big interest all locked'::text;
 
   -- t1
   PERFORM pg_temp.eqt('t1 nothing flagged', (SELECT count(*)::text FROM public.plan_limit_overages WHERE tenant_id = tP), '0');

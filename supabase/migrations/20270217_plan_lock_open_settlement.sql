@@ -166,6 +166,17 @@ $function$;
 REVOKE ALL ON FUNCTION public._plan_lock_paperwork_only(text, jsonb, jsonb) FROM PUBLIC, anon, authenticated;
 
 -- A loan EMI row, and its interest expense line. Only ever used for INSERT.
+-- Kept narrow (Tester, 17 Dec): anything that does not match exactly falls
+-- back to the normal rule (refused live / flagged).
+--  EMI: amount > 0; ref_id is a live LOAN account of this shop; the money
+--       leaves a live account of the SAME shop (RLS already pins tenant_id to
+--       the caller's shop) that is not the loan itself.
+--  Interest: the loan name is compared exactly (no LIKE, so % and _ in a
+--       name cannot widen it); the amount must equal the "int Rs X" the EMI
+--       row carries and be <= the EMI amount; at most one interest row per
+--       EMI (rows already there for that shop, date and exact note must be
+--       fewer than the matching EMI rows). The expense has no column that
+--       carries the EMI id, so date + loan + exact note is the link.
 CREATE OR REPLACE FUNCTION public._plan_lock_open_insert(p_table text, p_new jsonb)
 RETURNS boolean
 LANGUAGE sql
@@ -176,17 +187,45 @@ AS $function$
     WHEN 'account_transactions' THEN
       upper(coalesce(p_new->>'ref_type', '')) = 'LOAN_EMI'
       AND upper(coalesce(p_new->>'direction', '')) = 'OUT'
+      AND coalesce(p_new->>'amount', '') ~ '^[0-9]+(\.[0-9]+)?$'
+      AND (p_new->>'amount')::numeric > 0
+      AND coalesce(p_new->>'account_id', '') <> coalesce(p_new->>'ref_id', '')
       AND EXISTS (SELECT 1 FROM public.accounts a
                    WHERE a.id::text = p_new->>'ref_id' AND a.tenant_id::text = p_new->>'tenant_id'
                      AND upper(coalesce(a.type, '')) = 'LOAN' AND a.deleted_at IS NULL)
+      AND EXISTS (SELECT 1 FROM public.accounts s
+                   WHERE s.id::text = p_new->>'account_id' AND s.tenant_id::text = p_new->>'tenant_id'
+                     AND upper(coalesce(s.type, '')) <> 'LOAN' AND s.deleted_at IS NULL)
     WHEN 'expenses' THEN
       coalesce(p_new->>'category', '') = 'Interest'
-      AND coalesce(p_new->>'note', '') LIKE 'Loan interest · %'
-      AND EXISTS (SELECT 1 FROM public.account_transactions t
-                   WHERE t.tenant_id::text = p_new->>'tenant_id'
-                     AND upper(coalesce(t.ref_type, '')) = 'LOAN_EMI'
-                     AND t.date::text = p_new->>'date'
-                     AND t.note LIKE 'Loan payment · ' || substr(p_new->>'note', length('Loan interest · ') + 1) || ' (int %')
+      AND left(coalesce(p_new->>'note', ''), length('Loan interest · ')) = 'Loan interest · '
+      AND coalesce(p_new->>'amount', '') ~ '^[0-9]+(\.[0-9]+)?$'
+      AND (p_new->>'amount')::numeric > 0
+      AND (
+        -- EMI rows this interest line may belong to: same shop, same day,
+        -- the loan named exactly, the interest in its note equal to this amount
+        SELECT count(*) FROM public.account_transactions t
+          JOIN public.accounts l ON l.id = t.ref_id AND l.tenant_id = t.tenant_id
+                                AND upper(coalesce(l.type, '')) = 'LOAN'
+         WHERE t.tenant_id::text = p_new->>'tenant_id'
+           AND upper(coalesce(t.ref_type, '')) = 'LOAN_EMI'
+           AND upper(coalesce(t.direction, '')) = 'OUT'
+           AND t.date::text = p_new->>'date'
+           AND 'Loan interest · ' || l.name = p_new->>'note'
+           AND left(t.note, length('Loan payment · ' || l.name || ' (int ₹'))
+                 = 'Loan payment · ' || l.name || ' (int ₹'
+           AND substring(t.note from length('Loan payment · ' || l.name || ' (int ₹') + 1)
+                 ~ ('^' || replace((p_new->>'amount')::numeric::text, '.', '\.') || '(\.0+)? \+ prin ')
+           AND (p_new->>'amount')::numeric <= t.amount
+      ) > (
+        -- interest lines already booked for those EMIs
+        SELECT count(*) FROM public.expenses e
+         WHERE e.tenant_id::text = p_new->>'tenant_id'
+           AND e.category = 'Interest'
+           AND e.date::text = p_new->>'date'
+           AND e.note = p_new->>'note'
+           AND e.deleted_at IS NULL
+      )
     ELSE false END;
 $function$;
 REVOKE ALL ON FUNCTION public._plan_lock_open_insert(text, jsonb) FROM PUBLIC, anon, authenticated;
