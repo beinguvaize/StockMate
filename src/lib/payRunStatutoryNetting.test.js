@@ -21,7 +21,7 @@ function savedRun(id, employee, days, from, to, processed) {
   return { id, period: `${from}/${to}`, processed_at: `${processed}T18:00:00Z`,
     items: [{ ...line, earnedNet: line.netPay, advanceRecovered: 0 }] };
 }
-const hideStatutory = (r) => ({ ...r, items: r.items.map(({ statutoryLines, statutoryTotal, ...rest }) => rest) });
+const hideStatutory = (r) => ({ ...r, items: r.items.map(({ statutoryLines: _l, statutoryTotal: _t, ...rest }) => rest) });
 
 const salaried = (extra) => ({ id: 'm1', name: 'Salaried', status: 'ACTIVE', pay_type: 'MONTHLY', salary: 18000, ...extra });
 const daily = (extra) => ({ id: 'd1', name: 'Day Worker', status: 'ACTIVE', pay_type: 'DAILY', daily_rate: 600, ...extra });
