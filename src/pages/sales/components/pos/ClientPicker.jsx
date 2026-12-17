@@ -10,6 +10,7 @@ import { nameBlur } from '../../../../lib/shopTextStyle';
 import { useNotifications } from '../../../../context/NotificationContext';
 import Kbd from './Kbd';
 import BalanceFigure, { BalanceStrip } from '../../../../components/ui/BalanceFigure';
+import { editBillAccount } from '../../lib/editBillAccount';
 import DuplicateClientDialog from '../../../../components/clients/DuplicateClientDialog';
 import { safeFindDuplicateClients } from '../../../../lib/duplicateClient';
 
@@ -33,8 +34,24 @@ const matches = (c, q) => {
  *
  * `locked`: the payment step shows the client but does not change it.
  */
+/**
+ * The strip's figures. A new bill: the balance and balance + bill (nothing
+ * paid). Editing a saved bill of this client: the balance WITHOUT this bill
+ * and, after, that plus what this bill leaves unpaid if its saved payment
+ * stays (lib/editBillAccount, the payment step's own rule).
+ */
+function stripFigures(client, billTotal, editBill) {
+  const balance = Number(client?.outstanding_balance || 0);
+  if (!editBill) return { balance, billTotal };
+  const paid = Math.min(Math.max(0, Number(editBill.paid) || 0), Number(billTotal) || 0);
+  const a = editBillAccount({ balance, clientId: client?.id, edit: editBill, total: billTotal, paidNow: paid });
+  return a.withoutThisBill
+    ? { balance: a.owes, billTotal, after: a.after, nowNote: 'without this bill' }
+    : { balance, billTotal: Math.max(0, (Number(billTotal) || 0) - paid) };
+}
+
 export default function ClientPicker({
-  clients, selectedId, onSelect, open, onOpenChange, inputRef, currentTenantId, onAdded, onClosed, locked = false, billTotal = 0, cur = '₹',
+  clients, selectedId, onSelect, open, onOpenChange, inputRef, currentTenantId, onAdded, onClosed, locked = false, billTotal = 0, editBill = null, cur = '₹',
 }) {
   const { addNotification } = useNotifications();
   const wrapRef = useRef(null);
@@ -180,7 +197,7 @@ export default function ClientPicker({
       )}
 
       {selected && !open && !locked && (
-        <BalanceStrip balance={selected.outstanding_balance} billTotal={billTotal} cur={cur} className="mt-1.5" />
+        <BalanceStrip {...stripFigures(selected, billTotal, editBill)} cur={cur} className="mt-1.5" />
       )}
 
       {open && (
