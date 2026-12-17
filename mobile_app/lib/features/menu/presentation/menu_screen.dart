@@ -159,6 +159,7 @@ class MenuScreen extends ConsumerWidget {
             final roles = ctx?.userRoles ?? [];
             final plan = ctx?.plan ?? 'FREE';
             final permissions = ctx?.permissions;
+            final kept = payrollKeptFor(ctx, ref.watch(payrollKeptProvider).valueOrNull);
             final name =
                 ctx?.userProfile.name ?? ctx?.userProfile.email ?? 'User';
 
@@ -170,6 +171,7 @@ class MenuScreen extends ConsumerWidget {
                   roles: roles,
                   plan: plan,
                   permissions: permissions,
+                  payrollKept: kept,
                 );
               }
               if (m.alwaysShow) return true;
@@ -311,6 +313,7 @@ class MenuScreen extends ConsumerWidget {
                                         ? _ModuleTile(
                                             visible[r + c],
                                             plan: plan,
+                                            payrollKept: kept,
                                           )
                                         : const SizedBox.shrink(),
                                   ),
@@ -376,11 +379,12 @@ class _Action extends StatelessWidget {
 class _ModuleTile extends StatelessWidget {
   final _Module m;
   final String plan;
-  const _ModuleTile(this.m, {required this.plan});
+  final bool payrollKept;
+  const _ModuleTile(this.m, {required this.plan, this.payrollKept = false});
 
   @override
   Widget build(BuildContext context) {
-    final locked = !planMeetsRequirement(m.feature, plan);
+    final locked = !planMeetsRequirement(m.feature, plan, payrollKept: payrollKept);
     final needs = requiredPlanFor(m.feature);
     const dim = Color(0xFFA8ADB4);
     return BlTap(
