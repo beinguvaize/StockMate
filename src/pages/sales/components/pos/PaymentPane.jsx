@@ -8,6 +8,7 @@ import DeliveryFields from './DeliveryFields';
 import SerialFields from './SerialFields';
 import UpiQr from './UpiQr';
 import ClientAccount from './ClientAccount';
+import { editBillAccount } from '../../lib/editBillAccount';
 
 const secHead = 'font-tight text-[11px] font-semibold uppercase tracking-[0.07em] text-mute';
 const ICON = { CASH: Banknote, UPI: Smartphone, BANK: Landmark, CARD: CreditCard, CREDIT: FileText };
@@ -28,8 +29,18 @@ const TONE = {
  * tiles with Alt+1..4, amounts are chips, delivery is the same fields as
  * before. A failed save shows the error card in place of the money panel.
  */
+/**
+ * New bill: the till's own figures. Editing a saved bill: the balance without
+ * this bill, so the bill is not counted twice (lib/editBillAccount).
+ */
+function accountFigures({ owes, owedAfter, editBill, client, total, paidNow }) {
+  if (!editBill) return { owes, after: owedAfter };
+  const a = editBillAccount({ balance: owes, clientId: client?.id, edit: editBill, total, paidNow });
+  return { owes: a.owes, after: a.after, noteBase: a.noteBase, withoutThisBill: a.withoutThisBill };
+}
+
 export default function PaymentPane({
-  clientName, itemCount, money, owes, owedAfter, showOwes, paidNow = 0,
+  clientName, itemCount, money, owes, owedAfter, showOwes, paidNow = 0, editBill = null,
   tiles, method, onMethod, subAccounts, paymentAccountId, onSubAccount,
   amount, onAmount, amountRef, chips, onBack,
   fulfillmentType, onFulfillment, deliveryDetails, setDeliveryDetails, client,
@@ -62,7 +73,8 @@ export default function PaymentPane({
             </div>
           )}
           {showOwes && (
-            <ClientAccount name={clientName} owes={owes} bill={total} paying={paidNow} after={owedAfter} />
+            <ClientAccount name={clientName} {...accountFigures({ owes, owedAfter, editBill, client, total, paidNow })}
+              bill={total} paying={paidNow} />
           )}
         </div>
 

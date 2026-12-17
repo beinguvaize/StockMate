@@ -1222,6 +1222,7 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
             owedAfter={owedAfter}
             showOwes={!!selectedClient}
             paidNow={paidNow}
+            editBill={editId && editMeta ? { clientId: editMeta.clientId ?? null, total: editMeta.totalAmount, paid: editMeta.paidAmount } : null}
             tiles={tiles}
             method={paymentMethod}
             onMethod={chooseTile}

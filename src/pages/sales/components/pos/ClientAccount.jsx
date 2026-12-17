@@ -16,8 +16,8 @@ const FOOT = {
   owes: 'bg-bad-soft text-bad-text', advance: 'bg-good-soft text-good-text', settled: 'bg-tile text-body',
 };
 
-export default function ClientAccount({ name, owes, bill, paying, after, fmt = formatCurrency, className }) {
-  const v = clientAccountView({ owes, bill, paying, after });
+export default function ClientAccount({ name, owes, bill, paying, after, noteBase, withoutThisBill = false, fmt = formatCurrency, className }) {
+  const v = clientAccountView({ owes, bill, paying, after, noteBase: noteBase ?? owes, withoutThisBill });
   const note = accountNoteText(v.after.note, fmt);
   return (
     <div data-testid="pos-client-account" data-after={v.after.state} aria-live="polite"
