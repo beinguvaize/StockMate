@@ -374,6 +374,40 @@ CREATE POLICY plan_limit_overages_read ON public.plan_limit_overages
 REVOKE ALL ON public.plan_limit_overages FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON public.plan_limit_overages TO authenticated;
 
+-- Not shop data: the platform's record of what was accepted over a limit
+-- (and, with 20270210, after a plan ended). Kept out of shop backups the way
+-- shop_backup_records is (20261203): a backup never carries the flags, and a
+-- restore -- which deletes and re-inserts only shop_backup_tables() -- can
+-- never wipe them. A backup file made while it was still listed (DEV only,
+-- between 20270207 and this change) restores fine: restore_stage returns 0
+-- for a table it does not restore, and _backup_missing_tables only asks for
+-- tables the database needs, so an extra one in the file is ignored.
+-- Anchored on the live body, so whatever the list holds today is kept.
+DO $p$
+DECLARE
+  v_src text;
+  v_old text := E'\n  ]::text[]';
+  v_new text := E', ''plan_limit_overages''\n  ]::text[]';
+BEGIN
+  SELECT prosrc INTO v_src FROM pg_proc
+   WHERE proname = 'shop_backup_excluded' AND pronamespace = 'public'::regnamespace;
+  IF position('''plan_limit_overages''' in v_src) > 0 THEN
+    RETURN;  -- already excluded
+  END IF;
+  IF v_src IS NULL OR (length(v_src) - length(replace(v_src, v_old, ''))) / length(v_old) <> 1 THEN
+    RAISE EXCEPTION 'anchor not found exactly once in shop_backup_excluded';
+  END IF;
+  EXECUTE format($f$CREATE OR REPLACE FUNCTION public.shop_backup_excluded()
+RETURNS text[] LANGUAGE sql IMMUTABLE AS %L$f$, replace(v_src, v_old, v_new));
+END $p$;
+
+DO $chk$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.shop_backup_tables() WHERE table_name = 'plan_limit_overages') THEN
+    RAISE EXCEPTION 'plan_limit_overages must not be part of a shop backup';
+  END IF;
+END $chk$;
+
 -- ── the bill guard ─────────────────────────────────────────────────────────
 CREATE OR REPLACE FUNCTION public._plan_bill_cap_guard()
 RETURNS trigger
@@ -596,6 +630,9 @@ GRANT EXECUTE ON FUNCTION public.get_plan_usage() TO authenticated;
 -- service role when dynamic-service made the login), whether it ever signed
 -- in, and whether a profile row exists for it in ANY shop (soft-deleted
 -- included). User metadata is never read: anyone can set it at sign-up.
+-- age_seconds is the database's own clock (no edge/DB clock skew): a login
+-- younger than 2 minutes may belong to a call still in flight (two "add
+-- login" calls for the same email), so the retry must not touch it.
 -- Service role only: it reads auth.users.
 CREATE OR REPLACE FUNCTION public.auth_login_by_email(p_email text)
 RETURNS jsonb
@@ -607,7 +644,8 @@ AS $function$
            'id', u.id,
            'pending_login_tenant', u.raw_app_meta_data->>'pending_login_tenant',
            'last_sign_in_at', u.last_sign_in_at,
-           'has_profile', EXISTS (SELECT 1 FROM public.users p WHERE p.id = u.id::text))
+           'has_profile', EXISTS (SELECT 1 FROM public.users p WHERE p.id = u.id::text),
+           'age_seconds', floor(extract(epoch FROM (now() - u.created_at)))::bigint)
     FROM auth.users u
    WHERE lower(u.email) = lower(btrim(p_email))
    ORDER BY u.created_at DESC

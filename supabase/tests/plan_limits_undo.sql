@@ -88,6 +88,17 @@ DROP FUNCTION IF EXISTS public.limits_plan_of(uuid);
 DROP FUNCTION IF EXISTS public.effective_plan_of(uuid);
 DROP FUNCTION IF EXISTS public._effective_plan_core(uuid, boolean);
 
+-- Take it back out of shop_backup_excluded() (added by 20270207), keeping the rest.
+DO $p$
+DECLARE v_src text;
+BEGIN
+  SELECT prosrc INTO v_src FROM pg_proc
+   WHERE proname = 'shop_backup_excluded' AND pronamespace = 'public'::regnamespace;
+  IF position(', ''plan_limit_overages''' in v_src) > 0 THEN
+    EXECUTE format($f$CREATE OR REPLACE FUNCTION public.shop_backup_excluded()
+RETURNS text[] LANGUAGE sql IMMUTABLE AS %L$f$, replace(v_src, ', ''plan_limit_overages''', ''));
+  END IF;
+END $p$;
 DROP TABLE IF EXISTS public.plan_limit_overages;
 
 DELETE FROM supabase_migrations.schema_migrations WHERE name = '20270207_plan_limits_server';
