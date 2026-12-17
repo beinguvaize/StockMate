@@ -14,10 +14,11 @@ const html = (row, can = { collect: true }) => renderToStaticMarkup(
 );
 
 describe('ClientPanel reminder card', () => {
-  it('sits above Collect payment and Statement, with the amount and bill count', () => {
+  it('sits inside the balance card, above Statement, with the amount and bill count', () => {
     const h = html({ id: 'c1', name: 'Ravi', _out: 1500, _facts: { unpaid: [bill('a'), bill('b'), bill('c')], payments: [] } });
     expect(h.indexOf('Send a payment reminder')).toBeGreaterThan(-1);
-    expect(h.indexOf('Send a payment reminder')).toBeLessThan(h.indexOf('Collect payment'));
+    expect(h.indexOf('Collect payment')).toBeGreaterThan(-1);
+    expect(h.indexOf('Collect payment')).toBeLessThan(h.indexOf('>Statement<'));
     expect(h.indexOf('Send a payment reminder')).toBeLessThan(h.indexOf('>Statement<'));
     expect(h).toContain('WhatsApp or SMS · ₹1,500 due on 3 bills');
   });
@@ -31,5 +32,17 @@ describe('ClientPanel reminder card', () => {
     const h = html({ id: 'c1', name: 'Ravi', _out: 0, _facts: { unpaid: [], payments: [] } });
     expect(h).not.toContain('Send a payment reminder');
     expect(h).not.toContain('Collect payment');
+  });
+
+  it('shows the balance as the first card, red for owes and green for an advance, never a minus', () => {
+    const owes = html({ id: 'c1', name: 'Ravi', _out: 18450, _facts: { unpaid: [], payments: [] } });
+    expect(owes).toContain('aria-label="Owes you 18,450 rupees"');
+    expect(owes).toContain('bg-bad-soft');
+    expect(owes.indexOf('client-balance-card')).toBeLessThan(owes.indexOf('Send a payment reminder'));
+    const adv = html({ id: 'c2', name: 'Ravi', _out: -2000, _facts: { unpaid: [], payments: [] } });
+    expect(adv).toContain('aria-label="Advance 2,000 rupees"');
+    expect(adv).toContain('bg-good-soft');
+    expect(adv).not.toContain('−₹2,000');
+    expect(adv).not.toContain('Collect payment');
   });
 });

@@ -5,14 +5,15 @@ import { Button } from '../ui/button';
 import { Skeleton } from '../ui/States';
 import { cn } from '../../lib/utils';
 import { money } from '../../lib/clientView';
-import { Pill, LinkButton } from '../payroll/parts';
+import { LinkButton } from '../payroll/parts';
+import BalanceFigure from '../ui/BalanceFigure';
 import { ClientAvatar, AgePill, lastActivityWords } from './parts';
 
 /**
  * The client list (approved mockups clients-01 … 04, 16).
  *
- * "Owes you" is the database's outstanding balance. A balance of 0 or less
- * reads "Settled", an advance included: that is today's rule, kept.
+ * The Balance column is the database's outstanding balance, shown by
+ * BalanceFigure: red "Owes you", green "Advance", grey "Settled".
  */
 export default function ClientList({
   rows = [], loading = false, query = '', filter, selectedId, cur = '₹',
@@ -28,8 +29,8 @@ export default function ClientList({
             <tr>
               <th className={th}>Client</th>
               <th className={cn(th, 'hidden md:table-cell')}>Last activity</th>
-              <th className={cn(th, 'text-right')}>Owes you <span aria-hidden="true">↓</span></th>
               <th className={cn(th, 'text-right')}>Oldest bill</th>
+              <th className={cn(th, 'text-right')}>Balance <span aria-hidden="true">↓</span></th>
               <th className={cn(th, 'w-[1%]')}><span className="sr-only">Action</span></th>
               <th className={cn(th, 'w-11')}><span className="sr-only">More</span></th>
             </tr>
@@ -61,12 +62,10 @@ export default function ClientList({
                     </div>
                   </td>
                   <td className={cn(td, 'hidden md:table-cell whitespace-nowrap text-[12.5px] text-body')}>{lastActivityWords(c) || <span className="text-faint">—</span>}</td>
-                  <td className={cn(td, 'text-right whitespace-nowrap')}>
-                    {owes
-                      ? <span className="font-tight font-semibold tabular-nums">{money(c._out, cur)}</span>
-                      : <Pill tone="good">Settled</Pill>}
-                  </td>
                   <td className={cn(td, 'text-right whitespace-nowrap')}><AgePill days={c._age} /></td>
+                  <td className={cn(td, 'text-right whitespace-nowrap')}>
+                    <BalanceFigure amount={c._out} cur={cur} size="row" settledAs="pill" />
+                  </td>
                   <td className={cn(td, 'text-right')} onClick={(e) => e.stopPropagation()}>
                     {owes && can.collect
                       ? <Button variant="secondary" size="xs" onClick={() => onCollect(c)}>Collect</Button>

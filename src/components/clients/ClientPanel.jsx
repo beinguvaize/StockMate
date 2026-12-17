@@ -7,7 +7,9 @@ import HoldButton from '../motion/HoldButton';
 import { cn, formatShortDateTime } from '../../lib/utils';
 import { money, ageWords, daysSince, isOverdue, limitUse, creditWords, accountWords, dayMonth } from '../../lib/clientView';
 import { METHOD_LABEL } from '../../lib/clientStatement';
-import { Pill, Eyebrow } from '../payroll/parts';
+import { Pill } from '../payroll/parts';
+import BalanceFigure from '../ui/BalanceFigure';
+import { balanceState } from '../../lib/balanceState';
 import { SummaryStrip } from './parts';
 
 /**
@@ -65,12 +67,12 @@ export default function ClientPanel({
       eyebrow={isOverdue(c) ? <Pill tone="bad">Overdue</Pill> : null}
       subtitle={[c.contact, c.phone].filter(Boolean).join(' · ') || 'No contact on file'}
       footer={summary?.bills ? <span className="text-[12.5px] text-body">{summary.bills} order{summary.bills === 1 ? '' : 's'} · {money(summary.total, cur)} bought in all</span> : null}>
-      <SummaryStrip summary={summary} cur={cur} className="mb-3" />
-
-      <div className="rounded-[14px] bg-tile px-4 py-3.5">
-        <Eyebrow>Owes you</Eyebrow>
-        <b className="mt-1 block font-tight text-[26px] font-semibold leading-[1.1] tracking-[-0.02em] tabular-nums">{money(c._out, cur)}</b>
-        <small className="mt-1 block text-[12.5px] text-body">
+      <div className={cn('rounded-[14px] px-4 py-3.5', balanceState(c._out).state === 'owes' ? 'bg-bad-soft' : balanceState(c._out).state === 'advance' ? 'bg-good-soft' : 'bg-tile')} data-testid="client-balance-card">
+        <div className="flex items-start justify-between gap-3">
+          <BalanceFigure amount={c._out} cur={cur} size="header" align="left" />
+          {owes && can.collect && <Button onClick={() => onCollect(c)}>Collect payment</Button>}
+        </div>
+        <small className="mt-1.5 block text-[12.5px] text-body">
           {[c._age != null ? `Oldest bill ${ageWords(c._age)}` : 'Nothing outstanding',
             Number(c.credit_limit) > 0 ? `limit ${money(c.credit_limit, cur)}` : null,
             Number(c.credit_days) > 0 ? `${c.credit_days} day terms` : null].filter(Boolean).join(' · ')}
@@ -86,22 +88,22 @@ export default function ClientPanel({
             </div>
           </>
         )}
+        {owes && (
+          <button type="button" data-card onClick={() => onRemind(c)}
+            className="m-press mt-3 flex w-full items-center gap-3 rounded-[10px] bg-surface/70 px-3 py-2.5 text-left hover:bg-surface">
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-good-soft text-good-text"><MessageCircle size={16} /></span>
+            <span className="min-w-0 flex-1">
+              <b className="block font-tight text-[14px] font-semibold">Send a payment reminder</b>
+              <small className="block text-[12.5px] text-body">{`WhatsApp or SMS · ${money(c._out, cur)} due${bills.length ? ` on ${bills.length} bill${bills.length === 1 ? '' : 's'}` : ''}`}</small>
+            </span>
+            <ChevronRight size={16} className="shrink-0 text-mute" />
+          </button>
+        )}
       </div>
 
-      {owes && (
-        <button type="button" data-card onClick={() => onRemind(c)}
-          className="m-press mt-3 flex w-full items-center gap-3 rounded-[14px] px-4 py-3 text-left shadow-[inset_0_0_0_1px_var(--color-line)] hover:bg-tile">
-          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-good-soft text-good-text"><MessageCircle size={16} /></span>
-          <span className="min-w-0 flex-1">
-            <b className="block font-tight text-[14px] font-semibold">Send a payment reminder</b>
-            <small className="block text-[12.5px] text-body">{`WhatsApp or SMS · ${money(c._out, cur)} due${bills.length ? ` on ${bills.length} bill${bills.length === 1 ? '' : 's'}` : ''}`}</small>
-          </span>
-          <ChevronRight size={16} className="shrink-0 text-mute" />
-        </button>
-      )}
+      <SummaryStrip summary={summary} cur={cur} className="mt-3" />
 
       <div className="mt-2 flex gap-2 [&>*]:flex-1">
-        {owes && can.collect && <Button onClick={() => onCollect(c)}>Collect payment</Button>}
         <Button variant="secondary" onClick={() => onStatement(c)}>Statement</Button>
       </div>
 

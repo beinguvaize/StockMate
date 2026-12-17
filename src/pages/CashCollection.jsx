@@ -17,6 +17,8 @@ import { Seg } from '../components/documents/DocParts';
 import WriteFailure from '../components/invoices/WriteFailure';
 import { Eyebrow } from '../components/payroll/parts';
 import { ClientAvatar } from '../components/clients/parts';
+import BalanceFigure from '../components/ui/BalanceFigure';
+import { balanceState } from '../lib/balanceState';
 
 /**
  * Collect Payments (web redesign, approved mockup clients-13), the page the
@@ -69,15 +71,14 @@ function CollectForm({ client, currencySymbol, onCancel, onSubmit, onReread, hol
   const owes = Number(client.outstanding_balance) || 0;
   return (
     <div className="rounded-[14px] bg-surface shadow-[inset_0_0_0_2px_var(--color-ink)]">
-      <div className="flex items-center gap-3 px-4 py-3">
+      <div className="flex items-center gap-3 rounded-t-[12px] bg-bad-soft px-4 py-3">
         <ClientAvatar name={client.name} />
         <div className="min-w-0 flex-1">
           <b className="block truncate font-tight text-[14px] font-semibold">{client.name}</b>
           {client.phone && <small className="block truncate text-[12px] text-mute tabular-nums">{client.phone}</small>}
         </div>
         <div className="text-right">
-          <Eyebrow>Owes you</Eyebrow>
-          <b className={cn('font-tight text-[15px] font-semibold tabular-nums', hold?.held && '!text-body')}>{money(owes, currencySymbol)}</b>
+          <BalanceFigure amount={owes} cur={currencySymbol} size="header" className={cn(hold?.held && '!text-body')} />
           {hold?.held && <span className="mt-1 block"><SavedTag f={fresh} /></span>}
         </div>
       </div>
@@ -96,6 +97,13 @@ function CollectForm({ client, currencySymbol, onCancel, onSubmit, onReread, hol
             {amount !== '' && !validAmount && <AlertCircle size={13} />}
             Between {currencySymbol}1 and {money(owes, currencySymbol)}
           </span>
+          {validAmount && (
+            <span data-testid="still-owes" className={cn('mt-1 block text-[12.5px] font-medium tabular-nums', balanceState(owes - parsedAmount).state === 'owes' ? 'text-bad-text' : 'text-good-text')}>
+              {balanceState(owes - parsedAmount).state === 'owes'
+                ? `Still owes you after this ${money(owes - parsedAmount, currencySymbol)}`
+                : 'Settled after this'}
+            </span>
+          )}
         </div>
         <div>
           <span className="mb-[5px] block text-[12px] font-medium text-ink-2">Paid by</span>
@@ -146,7 +154,7 @@ function DueRow({ client, currencySymbol, onExpand }) {
         <b className="block truncate font-tight text-[14px] font-semibold">{client.name}</b>
         {client.phone && <small className="block truncate text-[12px] text-mute tabular-nums">{client.phone}</small>}
       </div>
-      <span className="font-tight text-[14px] font-semibold tabular-nums">{money(client.outstanding_balance, currencySymbol)}</span>
+      <BalanceFigure amount={client.outstanding_balance} cur={currencySymbol} size="row" />
       <Button variant="secondary" size="xs" onClick={() => onExpand(client.id)}>Collect</Button>
     </div>
   );
@@ -177,6 +185,11 @@ export default function CashCollection() {
     .filter(c => normalizedSearch ? (c.name || '').toLowerCase().includes(normalizedSearch) : true)
     .sort((a, b) => Number(b.outstanding_balance) - Number(a.outstanding_balance)),
   [clients, collected, normalizedSearch]);
+
+  // Owed to you, from the balances already loaded (not yet collected this visit).
+  const owedTotal = useMemo(() => (clients || [])
+    .filter(c => c.status !== 'INACTIVE' && Number(c.outstanding_balance) > 0 && !collected[c.id])
+    .reduce((s, c) => s + Number(c.outstanding_balance), 0), [clients, collected]);
 
   const collectedEntries = useMemo(() => Object.values(collected), [collected]);
   const sessionTotal     = useMemo(() => collectedEntries.reduce((s, e) => s + e.amount, 0), [collectedEntries]);
@@ -220,6 +233,7 @@ export default function CashCollection() {
         </button>
         <span className="text-[13px] text-mute">{dayWords}</span>
         <div className="flex-1" />
+        <BalanceFigure amount={owedTotal} cur={currencySymbol} size="strip" className="mr-2" />
         <span className={cn('rounded-pill px-3 py-1.5 text-[12.5px]', sessionCount > 0 ? 'bg-good-soft text-good-text' : 'bg-well text-body')}>
           <b className="font-tight font-semibold tabular-nums">{money(sessionTotal, currencySymbol)}</b> from {sessionCount} {sessionCount === 1 ? 'client' : 'clients'} on this visit
         </span>

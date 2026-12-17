@@ -35,7 +35,7 @@ import DeleteClientDialog from '../components/clients/DeleteClientDialog';
  * (lib/overdue), and a balance of 0 or less reads Settled. Collecting a payment is
  * today's settle_client_payment call, unchanged.
  */
-const FILTERS = [['OWING', 'Owing'], ['OVERDUE', 'Overdue'], ['ALL', 'All']];
+const FILTERS = [['OWING', 'Owing'], ['OVERDUE', 'Overdue'], ['ADVANCE', 'Advance'], ['ALL', 'All']];
 
 export default function Clients() {
   const navigate = useNavigate();
@@ -128,8 +128,10 @@ export default function Clients() {
 
   return (
     <div className="flex flex-col pb-16">
-      <FigureStrip cols={4} className="m-rise mb-5" style={{ '--i': 0 }}>
-        <Figure label="Owed to you" value={money(kpis.receivable, cur)} sub={`${kpis.owingCount} of ${(clients || []).length} clients`} />
+      <FigureStrip cols={5} className="m-rise mb-5" style={{ '--i': 0 }}>
+        <Figure label="Owed to you" value={<span className={kpis.receivable > 0 ? 'text-bad-text' : ''}>{money(kpis.receivable, cur)}</span>} sub={`${kpis.owingCount} of ${(clients || []).length} clients`} />
+        <Figure label="Advances held" value={<span className={kpis.advances > 0 ? 'text-good-text' : ''}>{money(kpis.advances, cur)}</span>}
+          sub={`${kpis.advanceCount} client${kpis.advanceCount === 1 ? '' : 's'}`} />
         <Figure label="Overdue 30+ days" value={<span className={kpis.overdue > 0 ? 'text-bad-text' : ''}>{money(kpis.overdue, cur)}</span>}
           sub={kpis.overdue > 0 ? `on bills over 30 days · ${kpis.overdueCount} client${kpis.overdueCount === 1 ? '' : 's'}` : 'nothing overdue'} />
         <Figure label="Collected this month" value={<span className={kpis.collected > 0 ? 'text-good-text' : ''}>{money(kpis.collected, cur)}</span>}
@@ -179,6 +181,7 @@ export default function Clients() {
           <div className="m-rise mt-2.5 flex flex-wrap justify-between gap-2 px-1 text-[12.5px] text-mute" style={{ '--i': 4 }}>
             {filter === 'OWING' && <><span>{counts.OWING} client{counts.OWING === 1 ? '' : 's'} owe you · biggest first, then oldest</span>{settledCount > 0 && <span>{settledCount} settled client{settledCount === 1 ? '' : 's'} under All</span>}</>}
             {filter === 'OVERDUE' && <><span>{counts.OVERDUE} client{counts.OVERDUE === 1 ? '' : 's'} with bills over 30 days old · {money(kpis.overdue, cur)}</span><span>Only what is on those bills counts</span></>}
+            {filter === 'ADVANCE' && <span>{counts.ADVANCE} client{counts.ADVANCE === 1 ? '' : 's'} paid ahead · {money(kpis.advances, cur)} held</span>}
             {filter === 'ALL' && <span>{counts.ALL} clients · settled clients show New sale instead of Collect</span>}
           </div>
         </>

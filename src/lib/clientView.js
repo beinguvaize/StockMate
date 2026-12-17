@@ -15,6 +15,7 @@
  */
 import { isCountableSale } from '../components/reports/reportUtils';
 import { clientAgingByBill, overdueAmount } from './overdue';
+import { balanceState } from './balanceState';
 
 const DAY = 86400000;
 const num = (v) => Number(v) || 0;
@@ -126,6 +127,7 @@ export function filterClientRows(rows = [], { filter = 'OWING', query = '' } = {
   return rows.filter((c) => {
     if (filter === 'OWING' && c._out <= 0) return false;
     if (filter === 'OVERDUE' && !isOverdue(c)) return false;
+    if (filter === 'ADVANCE' && balanceState(c._out).state !== 'advance') return false;
     if (!term) return true;
     return [c.name, c.contact, c.phone, c.gstin].some((v) => String(v || '').toLowerCase().includes(term));
   });
@@ -135,6 +137,7 @@ export function chipCounts(rows = []) {
   return {
     OWING: rows.filter((r) => r._out > 0).length,
     OVERDUE: rows.filter(isOverdue).length,
+    ADVANCE: rows.filter((r) => balanceState(r._out).state === 'advance').length,
     ALL: rows.length,
   };
 }
@@ -158,7 +161,13 @@ export function clientKpis(clients = [], facts = {}, clientPayments = [], { now 
   });
   const inMonth = (clientPayments || []).filter((p) => String(p.date || '').slice(0, 10) >= monthStart);
   const collected = inMonth.reduce((s, p) => s + num(p.amount), 0);
-  return { receivable, overdue, overdueCount, owingCount, oldest, oldestName, collected, receipts: inMonth.length };
+  // Advances held: what clients have paid ahead, from the rows already loaded.
+  let advances = 0, advanceCount = 0;
+  (clients || []).forEach((c) => {
+    const a = balanceState(c.outstanding_balance);
+    if (a.state === 'advance') { advances += a.abs; advanceCount += 1; }
+  });
+  return { advances, advanceCount, receivable, overdue, overdueCount, owingCount, oldest, oldestName, collected, receipts: inMonth.length };
 }
 
 /** "B2B · Wholesale price". */
