@@ -54,7 +54,7 @@
 
 -- Adding triggers takes a short lock on each entry table. Fail fast (and
 -- retry) rather than queue every sale behind a waiting lock.
-SET LOCAL lock_timeout = '5s';
+SET LOCAL lock_timeout = '10s';
 
 -- ── the switch and the exemptions ──────────────────────────────────────────
 -- Leading "_": not a shop table, so shop backup and restore leave them alone.
@@ -325,8 +325,9 @@ END
 $do$;
 
 -- ── what the apps read ─────────────────────────────────────────────────────
--- Same signature as 20270207; adds the lock fields. bills_over_limit_accepted
--- now counts only the bill limit's own flags.
+-- Same signature and fields as 20270207 (with its fixes A-E); adds the lock
+-- fields. bills_over_limit_accepted counts only the bill limit's own flags
+-- (no PLAN_ENDED flag exists while the switch is off, so the same number).
 CREATE OR REPLACE FUNCTION public.get_plan_usage()
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -352,7 +353,8 @@ BEGIN
   END IF;
   SELECT l.plan, l.max_users, l.max_bills_month, l.enforced INTO v_plan, v_users_max, v_bills_max, v_enforced
     FROM public.plan_limits(public.limits_plan_of(v_tenant)) l;
-  v_used   := public.shop_bill_usage(v_tenant, v_month);
+  -- No bill limit: the count is not shown anywhere, so it is not made.
+  v_used   := CASE WHEN v_bills_max IS NULL THEN NULL ELSE public.shop_bill_usage(v_tenant, v_month) END;
   v_active := public.shop_active_users(v_tenant, NULL);
   SELECT count(*) FILTER (WHERE o.reason <> 'PLAN_ENDED' AND o.bill_month = v_month)::int,
          count(*) FILTER (WHERE o.reason = 'PLAN_ENDED')::int
@@ -367,13 +369,15 @@ BEGIN
     'enforced',      v_enforced,
     'bills_used',    v_used,
     'bills_limit',   v_bills_max,
-    'bills_left',    CASE WHEN v_bills_max IS NULL THEN NULL ELSE GREATEST(0, v_bills_max - v_used) END,
-    'bills_pct',     CASE WHEN v_bills_max IS NULL THEN NULL ELSE LEAST(100, round(v_used * 100.0 / v_bills_max))::int END,
+    -- Not enforced (Free): the limits are shown, but nothing is "left".
+    'bills_left',    CASE WHEN v_bills_max IS NULL OR NOT v_enforced THEN NULL ELSE GREATEST(0, v_bills_max - v_used) END,
+    'bills_pct',     CASE WHEN v_bills_max IS NULL OR NOT v_enforced THEN NULL ELSE LEAST(100, round(v_used * 100.0 / v_bills_max))::int END,
     'bills_warning', v_enforced AND v_bills_max IS NOT NULL AND v_used * 100 >= v_bills_max * 80,
     'bills_reached', v_enforced AND v_bills_max IS NOT NULL AND v_used >= v_bills_max,
     'bills_over_limit_accepted', v_over,
     'users_active',  v_active,
     'users_limit',   v_users_max,
+    'users_left',    CASE WHEN v_users_max IS NULL OR NOT v_enforced THEN NULL ELSE GREATEST(0, v_users_max - v_active) END,
     'users_full',    v_enforced AND v_users_max IS NOT NULL AND v_active >= v_users_max,
     'plan_state',    v_state->>'state',
     'plan_kind',     v_state->>'kind',
