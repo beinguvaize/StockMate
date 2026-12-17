@@ -2,7 +2,7 @@
 -- The cash book never drops money collected later (20270229)
 -- ==============================================================
 -- One DO block ending in RAISE EXCEPTION: always rolls back. DEV only.
--- Needs 20270225, 20270227, 20270228 applied (case h checks their sentences
+-- Needs 20270225, 20270227, 20270228, 20270230 applied (case h checks their sentences
 -- still come first). Before 20270229 it fails at a1 (the plain UPDATE goes
 -- through and deletes the collection).
 --
@@ -139,7 +139,7 @@ BEGIN
     'SELECT public.edit_sale(p_id => %L, p_items => %L::jsonb, p_total_amount => 100, p_payment_method => %L, p_payment_status => %L, p_paid_amount => 100, p_date => %L, p_user_id => %L::uuid, p_tenant_id => %L::uuid)',
     k || 'H', '[]', 'CASH', 'PARTIAL', '2026-12-10', u, t)),
     'P0001|PAID_BELOW_COLLECTED|PAID_BELOW_COLLECTED: ' || chr(8377) || '120.00 was collected on this bill later, more than the new total '
-    || chr(8377) || '100.00. Refund the extra ' || chr(8377) || '20.00 first (cash refund), then edit.');
+    || chr(8377) || '100.00. Reverse ' || chr(8377) || '20.00 of that collection first (Reverse collection on this bill), then edit.');
   PERFORM public.void_sale(p_id => k || 'H', p_reason => 'test', p_user_id => u);
   PERFORM pg_temp.eqt('h2 void keeps rows', pg_temp.rows(k || 'H'),
     '2026-12-12 BANK 120.00 Collection on sale ; 2026-12-10 CASH 60.00 POS sale');
