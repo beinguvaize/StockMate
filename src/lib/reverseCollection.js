@@ -24,7 +24,7 @@ export const rupees = (n, cur = '₹') => formatCurrency(r2(n), cur).replace(/\.
  * (with what was reversed and what is left), and the reversal rows.
  * `rows` are account_transactions for ref_type SALE and this bill.
  */
-export function billMoney(rows = [], saleId) {
+export function billMoney(rows = [], saleId, receipts = []) {
   const mine = (rows || []).filter((t) => String(t.ref_id) === String(saleId) && up(t.ref_type || 'SALE') === 'SALE');
   const when = (t) => String(t.created_at || t.date || '');
   const byTime = (a, b) => when(a).localeCompare(when(b));
@@ -41,7 +41,24 @@ export function billMoney(rows = [], saleId) {
   const tillTotal = r2(till.reduce((s, t) => s + (up(t.direction) === 'OUT' ? -num(t.amount) : num(t.amount)), 0));
   const open = collections.filter((c) => c.left > 0);
   const netLater = r2(collections.reduce((s, c) => s + c.amount - c.reversed, 0));
-  return { till, tillTotal, collections, open, netLater, anyReversal: collections.some((c) => c.reversals.length > 0) };
+  return {
+    till, tillTotal, collections, open, netLater, anyReversal: collections.some((c) => c.reversals.length > 0),
+    receipts: receiptLines(receipts, saleId),
+  };
+}
+
+/**
+ * Client receipts that put money on this bill: client_payments rows whose
+ * allocated_to names the bill. Shown as lines that cannot be reversed here.
+ * -> [{ id, date, method, amount }] (amount = the part on THIS bill)
+ */
+export function receiptLines(receipts = [], saleId) {
+  return (receipts || []).map((p) => {
+    const alloc = (Array.isArray(p.allocated_to) ? p.allocated_to : [])
+      .filter((a) => String(a?.sale_id) === String(saleId))
+      .reduce((s, a) => s + num(a.amount), 0);
+    return { id: p.id, date: p.date, method: p.payment_method || p.mode, amount: r2(alloc) };
+  }).filter((r) => r.amount > 0);
 }
 
 /** What the bill will read after reversing `amount`: paid, due (both display only). */
@@ -76,7 +93,8 @@ export function reverseRefusal(err, { cur = '₹', left = null } = {}) {
         : 'Only part of this collection is left to reverse.';
     }
     case 'OP_ID_REUSED': return 'This reversal could not be matched to the one already sent. Close this window and start it again.';
-    default: return text || 'The server refused it and gave no reason.';
+    // An unknown code keeps the server's words, minus a leading "CODE: " tag.
+    default: return text.replace(/^[A-Z][A-Z0-9_]{2,}:\s*/, '') || 'The server refused it and gave no reason.';
   }
 }
 
@@ -108,6 +126,9 @@ export async function reverseSaleCollection({ saleId, collectionId, amount, reas
     return { error: err };
   }
 }
+
+/** The missing-function probe runs only for a login that may reverse (a cashier makes no call). */
+export const shouldProbe = (canRefund) => canRefund === true;
 
 let probed = null;
 /**

@@ -47,6 +47,20 @@ export async function sendReversal(session, { saleId, collectionId, amount, reas
   return { kind: 'refused', hint, text: reverseRefusal(err, { cur, left }), error: err };
 }
 
+/** The amount the form starts with: all that is left, or the edit card's amount (never above what is left). */
+export const defaultReverseAmount = (preset, left) => String(preset != null && Number.isFinite(Number(preset)) ? Math.min(Number(preset), left) : left);
+
+/** The confirm step's words, from numbers (so they can be frozen at send time). */
+export function confirmWords({ amount, total, paid, account = 'Cash', clientName = '', cur = '₹' }) {
+  const n = Number(amount) || 0;
+  const newPaid = Math.max(0, r2((Number(paid) || 0) - n));
+  const due = Math.max(0, r2((Number(total) || 0) - newPaid));
+  return {
+    sentence: `${rupees(n, cur)} goes back out of ${account} today. Bill will show ${rupees(newPaid, cur)} paid, ${rupees(due, cur)} due.`,
+    clientLine: clientName && clientName !== 'Walk-in' ? `${clientName} will owe ${rupees(n, cur)} more.` : null,
+  };
+}
+
 /** After "could not confirm", did a re-read show the reversal landed? */
 export function landedAfterReread(before, after) {
   // before / after: the chosen collection's `reversed` figure.

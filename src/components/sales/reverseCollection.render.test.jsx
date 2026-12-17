@@ -12,6 +12,7 @@ import { MoneyOnBillView } from './MoneyOnBill';
 import SaveFailedCard from '../../pages/sales/components/pos/SaveFailedCard';
 import { ReverseCollectionContext, NO_REVERSE } from './reverseCollectionContext';
 import { billMoney } from '../../lib/reverseCollection';
+import { MenuItem } from '../ui/RowMenu';
 
 globalThis.React = React;
 
@@ -221,5 +222,44 @@ describe('edit refusal card: Money already collected', () => {
     const h = card({ canReverse: true, lastReversed: { saleId: 'S1', amount: 100 } });
     expect(h).toContain('₹100 was reversed. Press Try again to save your edit.');
     expect(h).not.toContain('pos-reverse-now');
+  });
+});
+
+describe('round 2 fixes (view)', () => {
+  it('the menu sub-line sits under the label, not in the right-hand hint', () => {
+    const h = renderToStaticMarkup(<MenuItem sub="Money goes back out of Cash">Reverse collection</MenuItem>);
+    expect(h.indexOf('Reverse collection')).toBeLessThan(h.indexOf('Money goes back out of Cash'));
+    expect(h).not.toContain('ml-auto');
+  });
+  it('after an unconfirmed send the red button is hidden and Back is off until Re-read', () => {
+    const props = { ...base, step: 'confirm', amountText: '540', reason: 'x', confirmSentence: 's', failure: { kind: 'unconfirmed' }, confirmHidden: true, backDisabled: true };
+    const t = ReverseCollectionView(props);
+    expect(walk(t).find((e) => e.props['data-testid'] === 'reverse-confirm')).toBeUndefined();
+    expect(walk(t).find((e) => textOf(e).trim() === '← Back to edit').props.disabled).toBe(true);
+    const shown = walk(ReverseCollectionView({ ...props, confirmHidden: false, backDisabled: false })).find((e) => e.props['data-testid'] === 'reverse-confirm');
+    expect(textOf(shown)).toBe('Reverse ₹540');
+  });
+  const base2 = [
+    { id: 'c1', ref_id: 'S1', ref_type: 'SALE', note: 'Collection on sale', direction: 'IN', amount: 98000000.25, mode: 'CASH', date: '2026-12-18', created_at: '2026-12-17T22:13:00Z' },
+  ];
+  it('collection rows show the cash-book date, not the stamp time', () => {
+    const h = renderToStaticMarkup(<MoneyOnBillView money={billMoney(base2, 'S1')} canReverse onReverse={() => {}} />);
+    expect(h).toContain('18 Dec · Cash');
+    expect(h).not.toMatch(/\d:\d\d/);
+  });
+  it('"left to reverse" is its own full-width line under the amount, so a long figure cannot squeeze the label', () => {
+    const h = renderToStaticMarkup(<MoneyOnBillView money={billMoney(base2, 'S1')} canReverse onReverse={() => {}} />);
+    const i = h.indexOf('left-to-reverse');
+    expect(h.slice(i - 140, i)).toContain('basis-full');
+    expect(h.indexOf('₹9,80,00,000.25')).toBeLessThan(i);
+    expect(h).toContain('flex-wrap');
+  });
+  it('client receipt money is a non-reversible line, so the lines add up to Paid', () => {
+    const money = billMoney(base2, 'S1', [{ id: 'RC-7', date: '2026-12-11', payment_method: 'UPI', allocated_to: [{ sale_id: 'S1', amount: 300 }] }]);
+    const h = renderToStaticMarkup(<MoneyOnBillView money={money} canReverse onReverse={() => {}} />);
+    expect(h).toContain('From client receipt RC-7');
+    expect(h).toContain('₹300');
+    expect(h).toContain('changed on the receipt, not here');
+    expect(h.match(/aria-haspopup/g)).toHaveLength(1);   // only the collection has a menu
   });
 });

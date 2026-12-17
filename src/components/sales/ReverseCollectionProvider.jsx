@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { readCanRefund } from '../../lib/clientRefundApi';
-import { probeReverseAvailable, rupees } from '../../lib/reverseCollection';
+import { probeReverseAvailable, shouldProbe, rupees } from '../../lib/reverseCollection';
 import { ReverseCollectionContext } from './reverseCollectionContext';
 import ReverseCollectionDialog from './ReverseCollectionDialog';
 
@@ -26,11 +26,13 @@ export default function ReverseCollectionProvider({
     readCanRefund(userId).then((v) => { if (alive) setCanRefund(v); });
     return () => { alive = false; };
   }, [userId]);
+  // Asked only once the login is known to be allowed: a cashier or driver makes no call at all.
   useEffect(() => {
     let alive = true;
+    if (!shouldProbe(canRefund)) return undefined;
     probeReverseAvailable().then((v) => { if (alive) setAvailable(v); });
     return () => { alive = false; };
-  }, []);
+  }, [canRefund]);
 
   const open = useCallback((o) => setDialog({ ...o, n: Date.now() }), []);
   const reread = useCallback(async () => {

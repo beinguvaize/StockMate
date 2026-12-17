@@ -73,3 +73,27 @@ describe('what an answer means', () => {
     expect(out.kind).toBe('missing');
   });
 });
+
+import { defaultReverseAmount, confirmWords } from './reverseFlow';
+import { liveDetail } from '../pages/sales/lib/liveDetail';
+
+describe('round 2 fixes', () => {
+  it('the edit card\'s amount applies on the pick step too, capped at what is left', () => {
+    expect(defaultReverseAmount(800, 1300)).toBe('800');
+    expect(defaultReverseAmount(800, 300)).toBe('300');
+    expect(defaultReverseAmount(null, 1300)).toBe('1300');
+    expect(defaultReverseAmount(undefined, 600)).toBe('600');
+  });
+  it('the confirm words are built from the numbers, so they can be frozen at send time', () => {
+    const w = confirmWords({ amount: 540, total: 1000, paid: 600, account: 'Cash', clientName: 'Suresh' });
+    expect(w.sentence).toBe('₹540 goes back out of Cash today. Bill will show ₹60 paid, ₹940 due.');
+    expect(w.clientLine).toBe('Suresh will owe ₹540 more.');
+    expect(confirmWords({ amount: 1, total: 1, paid: 1, clientName: 'Walk-in' }).clientLine).toBeNull();
+  });
+  it('the bill panel follows the refreshed list', () => {
+    const held = { id: 'S1', paidAmount: 600 };
+    expect(liveDetail(held, [{ id: 'S1', paidAmount: 60 }])).toEqual({ id: 'S1', paidAmount: 60 });
+    expect(liveDetail(held, [])).toBe(held);
+    expect(liveDetail(null, [held])).toBeNull();
+  });
+});

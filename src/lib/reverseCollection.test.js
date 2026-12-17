@@ -123,3 +123,25 @@ describe('reverseSaleCollection', () => {
     expect(rpc).not.toHaveBeenCalled();
   });
 });
+
+describe('round 2 fixes', () => {
+  it('an unknown code loses its CODE: tag but keeps the words', () => {
+    const e = Object.assign(new Error('PERIOD_CLOSED: The books are closed for this date'), { hint: 'NEW_ONE' });
+    expect(reverseRefusal(e)).toBe('The books are closed for this date');
+    expect(reverseRefusal(Object.assign(new Error('Plain words. Keep: this colon'), { hint: 'X' }))).toBe('Plain words. Keep: this colon');
+  });
+  it('client receipts on the bill are lines of their own, with only this bill\'s part', async () => {
+    const { billMoney: bm } = await import('./reverseCollection');
+    const m = bm([], 'S1', [
+      { id: 'RC-1', date: '2026-12-11', payment_method: 'UPI', allocated_to: [{ sale_id: 'S1', amount: 300 }, { sale_id: 'S9', amount: 50 }] },
+      { id: 'RC-2', allocated_to: [{ sale_id: 'S9', amount: 50 }] },
+    ]);
+    expect(m.receipts).toEqual([{ id: 'RC-1', date: '2026-12-11', method: 'UPI', amount: 300 }]);
+  });
+  it('only a login that may reverse makes the probe call', async () => {
+    const { shouldProbe } = await import('./reverseCollection');
+    expect(shouldProbe(true)).toBe(true);
+    expect(shouldProbe(false)).toBe(false);
+    expect(shouldProbe(null)).toBe(false);
+  });
+});

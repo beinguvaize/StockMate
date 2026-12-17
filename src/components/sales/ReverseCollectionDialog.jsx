@@ -2,20 +2,20 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, AlertTriangle, Circle, CircleDot } from 'lucide-react';
 import Dialog from '../ui/Dialog';
 import { Button } from '../ui/button';
-import { cn, formatShortDateTime } from '../../lib/utils';
+import { cn } from '../../lib/utils';
 import { supabase } from '../../lib/supabase';
 import { dayMonth } from '../../lib/clientView';
 import { useAccounts } from '../../hooks/useAccounts';
 import { mergedBalance } from '../../lib/accountsView';
 import { billMoney, afterReversal, rupees, methodWords, collectionWhen } from '../../lib/reverseCollection';
-import { newReverseSession, amountProblem, canReview, sendReversal } from '../../lib/reverseFlow';
+import { newReverseSession, amountProblem, canReview, sendReversal, defaultReverseAmount, confirmWords } from '../../lib/reverseFlow';
 
 /**
  * Reverse a later collection (mockup reverse-collection, s2 + s5).
  * Pick one (if several) -> amount + reason -> Review -> a red confirm.
  * ReverseCollectionView draws; ReverseCollectionDialog holds the state.
  */
-const stamp = (row) => (row.created_at ? formatShortDateTime(row.created_at) : dayMonth(String(row.date || '').slice(0, 10)) || '');
+const stamp = (row) => dayMonth(String(row.date || '').slice(0, 10)) || '';
 
 const Eyebrow = ({ children }) => <span className="font-tight text-[11px] font-semibold uppercase tracking-[0.07em] text-mute">{children}</span>;
 
@@ -56,7 +56,7 @@ export function ReverseCollectionView({
   after, confirmSentence, clientLine, warning = null,
   failure = null, rereadNote = '', sending = false,
   onReview, onBack, onCancel, onConfirm, onReread,
-  till = null,
+  till = null, confirmHidden = false, backDisabled = false,
 }) {
   const left = collection?.left ?? 0;
   const problem = collection && amountText !== '' ? amountProblem(amountText, left, cur) : '';
@@ -172,12 +172,14 @@ export function ReverseCollectionView({
   } else if (step === 'confirm') {
     footer = (
       <div className="!flex-none flex w-full items-center gap-2">
-        <button type="button" onClick={onBack} disabled={sending} className="mr-auto text-[12.5px] text-body hover:text-ink">← Back to edit</button>
+        <button type="button" onClick={onBack} disabled={sending || backDisabled} className="mr-auto text-[12.5px] text-body hover:text-ink">← Back to edit</button>
         <Button variant="secondary" onClick={onCancel} data-autofocus>Cancel</Button>
-        {/* Enter never fires this: it takes a click (or Space). */}
-        <Button variant="destructive" disabled={sending} data-testid="reverse-confirm"
-          onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
-          onClick={onConfirm}>{sending ? 'Reversing…' : `Reverse ${rupees(amt, cur)}`}</Button>
+        {/* Enter never fires this: it takes a click (or Space). Hidden while the last send is unconfirmed, until Re-read is pressed. */}
+        {!confirmHidden && (
+          <Button variant="destructive" disabled={sending} data-testid="reverse-confirm"
+            onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
+            onClick={onConfirm}>{sending ? 'Reversing…' : `Reverse ${rupees(amt, cur)}`}</Button>
+        )}
       </div>
     );
   } else {
@@ -215,7 +217,8 @@ function Failure({ failure, onReread }) {
 /**
  * The stateful dialog. Mounted once per opening (the provider keys it), so the
  * operation id made here is the dialog's own: kept across a resend, new for a
- * new opening.
+ * new opening. Step, chosen collection and amount are derived from the rows
+ * unless the person has chosen otherwise (no effects setting state).
  */
 export default function ReverseCollectionDialog({
   tenantId, saleId, sale, clientName, cur = '₹', collectionId = null, amount = null, why = null,
@@ -224,15 +227,16 @@ export default function ReverseCollectionDialog({
   const [session] = useState(() => newReverseSession());
   const [rows, setRows] = useState(null);
   const [loadError, setLoadError] = useState(null);
-  const [chosenId, setChosenId] = useState(collectionId);
-  const [step, setStep] = useState('loading');
-  const [amountText, setAmountText] = useState(amount != null ? String(amount) : '');
+  const [chosenSel, setChosenSel] = useState(null);   // null = automatic
+  const [stepSel, setStepSel] = useState(null);       // null = automatic
+  const [amountSel, setAmountSel] = useState(null);   // null = the default
   const [reason, setReason] = useState('');
   const [failure, setFailure] = useState(null);
   const [rereadNote, setRereadNote] = useState('');
   const [sending, setSending] = useState(false);
+  const [frozen, setFrozen] = useState(null);         // what was sent, while the answer is unconfirmed
+  const [rereadPressed, setRereadPressed] = useState(false);
   const inFlight = useRef(false);
-  const beforeReversed = useRef(0);
 
   const load = useCallback(async () => {
     const { data, error } = await supabase.from('account_transactions').select('*')
@@ -241,47 +245,48 @@ export default function ReverseCollectionDialog({
     setLoadError(null); setRows(data || []);
     return data || [];
   }, [tenantId, saleId]);
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    let alive = true;
+    supabase.from('account_transactions').select('*')
+      .eq('tenant_id', tenantId).eq('ref_type', 'SALE').eq('ref_id', saleId)
+      .then(({ data, error }) => {
+        if (!alive) return;
+        if (error) { console.error('[reverse] cash rows read failed:', error); setLoadError(error); return; }
+        setLoadError(null); setRows(data || []);
+      });
+    return () => { alive = false; };
+  }, [tenantId, saleId]);
 
   const money = useMemo(() => (rows ? billMoney(rows, saleId) : null), [rows, saleId]);
-  const chosen = money?.open.find((c) => c.row.id === chosenId) || null;
-
-  // Land on the right step once the rows are in.
-  useEffect(() => {
-    if (!money || step !== 'loading') return;
-    if (money.open.length === 0) { setStep('empty'); return; }
-    const preset = collectionId && money.open.find((c) => c.row.id === collectionId);
-    const only = money.open.length === 1 ? money.open[0] : null;
-    const pick = preset || only;
-    if (pick) {
-      setChosenId(pick.row.id);
-      setAmountText((prev) => (prev !== '' ? String(Math.min(Number(prev), pick.left)) : String(pick.left)));
-      setStep('form');
-    } else setStep('pick');
-  }, [money, step, collectionId]);
-
-  const proceed = () => {
-    if (!chosen) return;
-    setAmountText(amount != null && chosen.row.id === collectionId ? String(Math.min(amount, chosen.left)) : String(chosen.left));
-    setStep('form');
-  };
+  const open = money?.open || [];
+  const preset = collectionId ? open.find((c) => c.row.id === collectionId) : null;
+  const autoPick = preset || (open.length === 1 ? open[0] : null);
+  const chosen = (chosenSel && open.find((c) => c.row.id === chosenSel)) || autoPick || null;
+  const autoStep = !money ? 'loading' : open.length === 0 ? 'empty' : autoPick ? 'form' : 'pick';
+  const step = stepSel && (stepSel === 'pick' || stepSel === 'error' || chosen) ? stepSel : autoStep;
+  // An amount from the edit card applies to whichever collection is chosen (never above what is left).
+  const defaultAmount = chosen ? defaultReverseAmount(amount, chosen.left) : '';
+  const amountText = amountSel ?? defaultAmount;
 
   const total = Number(sale?.totalAmount) || 0;
   const paid = Number(sale?.paidAmount) || 0;
-  const amt = Number(amountText) || 0;
-  const aft = afterReversal({ total, paid, amount: amt });
+  const sentenceFor = (text) => {
+    const w = confirmWords({ amount: text, total, paid, account: chosen ? methodWords(chosen.row.mode) : 'Cash', clientName, cur });
+    return { amountText: text, reason, confirmSentence: w.sentence, clientLine: w.clientLine };
+  };
+  const live = sentenceFor(amountText);
+  const shown = frozen || live;          // after an unconfirmed send the preview does not move
+  const amt = Number(shown.amountText) || 0;
+  const aft = afterReversal({ total, paid, amount: Number(amountText) || 0 });
   const after = { ...aft, paidBefore: paid, dueBefore: Math.max(0, Math.round((total - paid) * 100) / 100) };
-  const account = chosen ? methodWords(chosen.row.mode) : 'Cash';
-  const confirmSentence = `${rupees(amt, cur)} goes back out of ${account} today. Bill will show ${rupees(aft.paid, cur)} paid, ${rupees(aft.due, cur)} due.`;
-  const clientLine = clientName && clientName !== 'Walk-in' ? `${clientName} will owe ${rupees(amt, cur)} more.` : null;
 
   const reRead = async () => {
-    setRereadNote('');
-    const before = beforeReversed.current;
+    setRereadNote(''); setRereadPressed(true);
+    const before = chosen ? chosen.reversed : 0;
     const data = await load();
     await reread?.();
     if (!data) { setRereadNote('Could not read the bill again. Check your connection, then re-read.'); return; }
-    const now = billMoney(data, saleId).collections.find((c) => c.row.id === chosenId);
+    const now = billMoney(data, saleId).collections.find((c) => c.row.id === chosen?.row.id);
     if (now && now.reversed > before) {
       onDone({ reversed: now.reversed - before, collection: now.row, fromReread: true });
     } else {
@@ -292,35 +297,39 @@ export default function ReverseCollectionDialog({
   const confirm = async () => {
     if (inFlight.current || !chosen) return;
     inFlight.current = true; setSending(true); setFailure(null); setRereadNote('');
-    beforeReversed.current = chosen.reversed;
-    const out = await sendReversal(session, { saleId, collectionId: chosen.row.id, amount: amt, reason }, { cur, left: chosen.left });
+    const sent = sentenceFor(amountText);
+    const out = await sendReversal(session, { saleId, collectionId: chosen.row.id, amount: Number(amountText), reason }, { cur, left: chosen.left });
     inFlight.current = false; setSending(false);
-    if (out.kind === 'done') { onDone({ ...out.data, collection: chosen.row, reversed: out.data.reversed ?? amt }); return; }
-    if (out.kind === 'missing') { onMissing?.(); setStep('error'); setFailure({ kind: 'refused', text: 'Reversing a collection is not switched on for your books yet.' }); return; }
-    if (out.kind === 'unconfirmed') { setFailure({ kind: 'unconfirmed', error: out.error }); return; }
+    if (out.kind === 'done') { onDone({ ...out.data, collection: chosen.row, reversed: out.data.reversed ?? Number(amountText) }); return; }
+    if (out.kind === 'missing') { onMissing?.(); setStepSel('error'); setFailure({ kind: 'refused', text: 'Reversing a collection is not switched on for your books yet.' }); return; }
+    if (out.kind === 'unconfirmed') { setFrozen(sent); setRereadPressed(false); setFailure({ kind: 'unconfirmed', error: out.error }); return; }
     // A refusal is the server's answer: what is on screen may be stale, so re-read it too.
     setFailure({ kind: 'refused', text: out.text });
-    if (['REVERSE_MORE_THAN_LEFT', 'NOTHING_TO_REVERSE', 'NOT_A_COLLECTION', 'BILL_NOT_LIVE'].includes(out.hint)) { setStep('form'); load(); reread?.(); }
+    if (['REVERSE_MORE_THAN_LEFT', 'NOTHING_TO_REVERSE', 'NOT_A_COLLECTION', 'BILL_NOT_LIVE'].includes(out.hint)) { setStepSel('form'); load(); reread?.(); }
   };
 
   if (loadError && !rows) {
     return <ReverseCollectionView sale={{ ref: sale?.ref || saleId, clientName }} cur={cur} step="error" onCancel={onClose}
       failure={{ kind: 'refused', text: `The bill's cash rows could not be read: ${loadError.message || loadError}` }} />;
   }
-  const shownStep = step;
   const tillRow = money?.till?.[0] || null;
+  const pending = !!frozen && !rereadPressed;   // sent, no answer, not yet re-read
   return (
     <ReverseCollectionView
       sale={{ ref: sale?.ref || saleId, clientName: clientName || 'Walk-in' }} cur={cur} why={why}
-      step={shownStep} choices={money?.open || []} chosenId={chosenId} onChoose={setChosenId} onContinue={proceed}
-      till={money && money.open.length > 1 ? { amount: money.tillTotal, when: tillRow ? collectionWhen(tillRow) : 'At the till' } : null}
-      collection={chosen} amountText={amountText} onAmount={(v) => { setAmountText(v); setFailure(null); }}
-      reason={reason} onReason={(v) => { setReason(v); setFailure(null); }}
-      after={after} confirmSentence={confirmSentence} clientLine={clientLine}
+      step={step} choices={open} chosenId={chosen?.row.id || null}
+      onChoose={(id) => { setChosenSel(id); setAmountSel(null); }}
+      onContinue={() => setStepSel('form')}
+      till={money && open.length > 1 ? { amount: money.tillTotal, when: tillRow ? collectionWhen(tillRow) : 'At the till' } : null}
+      collection={chosen} amountText={step === 'confirm' ? shown.amountText : amountText}
+      onAmount={(v) => { setAmountSel(v); setFailure(null); }}
+      reason={step === 'confirm' && frozen ? frozen.reason : reason} onReason={(v) => { setReason(v); setFailure(null); }}
+      after={after} confirmSentence={shown.confirmSentence} clientLine={shown.clientLine}
       warning={step === 'confirm' && chosen ? <LowBalanceWarning tenantId={tenantId} row={chosen.row} amount={amt} cur={cur} /> : null}
       failure={failure} rereadNote={rereadNote} sending={sending}
-      onReview={() => { setFailure(null); setRereadNote(''); setStep('confirm'); }}
-      onBack={() => { setFailure(null); setStep('form'); }}
+      confirmHidden={pending} backDisabled={pending}
+      onReview={() => { setFailure(null); setRereadNote(''); setFrozen(null); setStepSel('confirm'); }}
+      onBack={() => { setFailure(null); setFrozen(null); setStepSel('form'); }}
       onCancel={onClose} onConfirm={confirm} onReread={reRead} />
   );
 }

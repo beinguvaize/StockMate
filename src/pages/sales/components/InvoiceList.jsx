@@ -15,6 +15,7 @@ import { FilterPills } from '../../../components/ui/Tabs';
 import { FigureStrip, Figure } from '../../../components/ui/FigureStrip';
 import SidePanel from '../../../components/ui/SidePanel';
 import MoneyOnBill from '../../../components/sales/MoneyOnBill';
+import { liveDetail } from '../lib/liveDetail';
 import { useCashierNames } from '../lib/cashierNames';
 import { formatCurrency, formatShortDateTime, formatTime as timeOf, todayISOInAppTZ, getAppTimezone, getAppLocale } from '../../../lib/utils';
 import { surplusLabel } from '../lib/checkoutMoney';
@@ -113,7 +114,10 @@ const InvoiceList = ({ tenantId = null, sales, clients, staff = [], products = [
   const [payFilter, setPayFilter] = useState('ALL');        // ALL | CASH | UPI | CARD | BANK | CREDIT
   const [cashierFilter, setCashierFilter] = useState('ALL');
   const [sort, setSort] = useState({ key: 'date', dir: 'desc' });
-  const [detailSale, setDetailSale] = useState(null);
+  // The panel holds the bill the person clicked; what it shows is that bill as the
+  // list has it NOW, so a re-read (a reversal, a payment) moves its totals too.
+  const [heldDetail, setDetailSale] = useState(null);
+  const detailSale = useMemo(() => liveDetail(heldDetail, sales), [heldDetail, sales]);
   const [settleInput, setSettleInput] = useState('');
   const openedInitial = useRef(false);
   useEffect(() => {
