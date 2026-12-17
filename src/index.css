@@ -1785,3 +1785,5 @@ body {
 .plan-sel .bg-tile { background: rgba(255,255,255,.08) !important; color: #FBBF24 !important; }
 .plan-sel dt, .plan-sel dd { color: #E5E7EB !important; }
 .plan-last { margin-left: 8px; display: inline-block; font-size: 10.5px; font-weight: 800; letter-spacing: .04em; color: #2A1503; background: linear-gradient(135deg,#FBBF24,#D97706); border-radius: 9999px; padding: 2px 8px; vertical-align: 1px; }
+.lkb.inline { position: static; display: inline-grid; margin-left: auto; width: 18px; height: 18px; flex: none; box-shadow: none; }
+.lkb.inline svg { width: 10px; height: 10px; }

@@ -33,6 +33,7 @@ import PayBillsDialog from './components/PayBillsDialog';
 import DeletePurchaseDialog from '../../components/suppliers/DeletePurchaseDialog';
 import { isElectron } from '../../lib/offline/hookAdapter';
 import { NO_HOLD } from '../../lib/moneyGate';
+import { usePlanLock } from '../../context/planLockState';
 
 const PurchasesPage = () => {
   const { currentTenantId, businessProfile } = useTenant();
@@ -48,6 +49,9 @@ const PurchasesPage = () => {
 
   const [activeTab, setActiveTab] = useState('purchases'); // 'purchases' | 'returns'
   const [showAddModal, setShowAddModal] = useState(false);
+  // Plan ended: a new bill, an edit, a return or a delete opens the renew poster instead.
+  const { locked: planLocked, openPoster: openPlanPoster, guard: guardPlan } = usePlanLock();
+  const openNewPurchase = () => (planLocked ? openPlanPoster() : setShowAddModal(true));
   // Inventory side panel "Reorder" lands here as ?reorder=<productId>: open the
   // new-purchase form with that product on its first line, then drop the param.
   const [searchParams, setSearchParams] = useSearchParams();
@@ -55,7 +59,7 @@ const PurchasesPage = () => {
   // The Dashboard's "Add purchase" lands here as ?new=1: open the form empty.
   useEffect(() => {
     if (searchParams.get('new') !== '1') return;
-    setShowAddModal(true);
+    openNewPurchase();
     const next = new URLSearchParams(searchParams);
     next.delete('new');
     setSearchParams(next, { replace: true });
@@ -64,7 +68,7 @@ const PurchasesPage = () => {
     const id = searchParams.get('reorder');
     if (!id) return;
     setReorderId(id);
-    setShowAddModal(true);
+    openNewPurchase();
     const next = new URLSearchParams(searchParams);
     next.delete('reorder');
     setSearchParams(next, { replace: true });
@@ -475,7 +479,7 @@ const PurchasesPage = () => {
     const k = (e) => {
       if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable || e.metaKey || e.ctrlKey || e.altKey) return;
       if (document.querySelector('[role="dialog"]')) return;
-      if (e.key === 'n' || e.key === 'N') { e.preventDefault(); setShowAddModal(true); }
+      if (e.key === 'n' || e.key === 'N') { e.preventDefault(); openNewPurchase(); }
     };
     document.addEventListener('keydown', k);
     return () => document.removeEventListener('keydown', k);
@@ -501,9 +505,9 @@ const PurchasesPage = () => {
 
   const lineHandlers = {
     onHistory: (l) => setHistoryProduct(products.find(x => x.id === l.linked_product_id) || { id: l.linked_product_id, name: productNameById[l.linked_product_id] }),
-    onDuplicate: (l) => setDupTarget(l),
-    onReturn: (l) => setReturnTarget({ purchase: l, product: products.find(x => x.id === l.linked_product_id), supplier: suppliers.find(s => s.id === l.supplier_id) }),
-    onDelete: (l) => handleDeletePurchase(l),
+    onDuplicate: guardPlan((l) => setDupTarget(l)),
+    onReturn: guardPlan((l) => setReturnTarget({ purchase: l, product: products.find(x => x.id === l.linked_product_id), supplier: suppliers.find(s => s.id === l.supplier_id) })),
+    onDelete: guardPlan((l) => handleDeletePurchase(l)),
   };
 
   // ── GSTR-3B reminder lists (board wpgst-06) ───────────────────────────────────
@@ -717,7 +721,7 @@ const PurchasesPage = () => {
             { key: 'purchases', label: 'Bills', count: allBills.length },
             { key: 'returns', label: 'Returns', count: purchaseReturns.length },
           ]} />
-        <Button className="mb-1.5" onClick={() => setShowAddModal(true)} aria-label="New purchase">
+        <Button className="mb-1.5" onClick={() => openNewPurchase()} aria-label="New purchase">
           New purchase
           <kbd className="hidden rounded-[5px] bg-white/20 px-1.5 py-px font-tight text-[11px] font-semibold text-white sm:inline">N</kbd>
         </Button>
@@ -732,7 +736,7 @@ const PurchasesPage = () => {
           billKeys={reminder.billKeys}
           productById={productById}
           onClose={closeReminder}
-          onEdit={(b) => setEditBillTarget(b)}
+          onEdit={guardPlan((b) => setEditBillTarget(b))}
           onOpenBill={(b) => setDetailId(b.id)}
         />
       )}
@@ -745,17 +749,17 @@ const PurchasesPage = () => {
           suppliers={suppliers}
           productById={productById}
           voucherNoOf={voucherNo}
-          onNew={() => setShowAddModal(true)}
+          onNew={() => openNewPurchase()}
           onPay={(b) => openPay([b])}
           onBulkPay={(bs) => openPay(bs)}
           onOpenBill={(b) => setDetailId(b.id)}
           onPayments={(b) => setPaymentsTarget(b)}
-          onEdit={(b) => setEditBillTarget(b)}
+          onEdit={guardPlan((b) => setEditBillTarget(b))}
           onHistory={lineHandlers.onHistory}
           onDuplicate={lineHandlers.onDuplicate}
           onReturn={lineHandlers.onReturn}
           onDelete={lineHandlers.onDelete}
-          onDeleteBill={(b) => setDeletePurchaseTarget({ bill: b, line: null })}
+          onDeleteBill={guardPlan((b) => setDeletePurchaseTarget({ bill: b, line: null }))}
           onNoGst={taxColumns === true && gstFieldsShown(businessProfile) ? openNoGst : null}
           onSetStatus={async (b, st) => {
             const err = await setBillStatus(b, st, updatePurchaseStatus);
@@ -818,7 +822,7 @@ const PurchasesPage = () => {
         onPay={(b) => openPay([b])}
         onPrint={(b) => printVoucher(b)}
         onPayments={(b) => setPaymentsTarget(b)}
-        onEdit={(b) => setEditBillTarget(b)}
+        onEdit={guardPlan((b) => setEditBillTarget(b))}
         {...lineHandlers}
       />
 

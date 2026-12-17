@@ -13,6 +13,7 @@ import { supabase } from '../../../lib/supabase';
 import { formatCurrency, cn } from '../../../lib/utils';
 import { productPill, dayMonth } from '../../../lib/inventoryView';
 import { ProductAvatar } from './parts';
+import { Lockable } from '../../../components/planlock/LockBadge';
 
 /**
  * The product panel (approved inventory-07, -08): figures, stock by
@@ -352,10 +353,10 @@ const ItemDetailView = ({
               {deleting ? 'Deleting…' : 'Hold to delete'}
             </HoldButton>
             <Button variant="secondary" size="xs" className="h-8 px-[11px]" onClick={() => onPrintBarcode?.(product)}>Print barcode</Button>
-            <Button variant="secondary" size="xs" className="h-8 px-[11px]" onClick={() => onEdit?.(product)}>Edit</Button>
+            <Lockable><Button variant="secondary" size="xs" className="h-8 px-[11px]" onClick={() => onEdit?.(product)}>Edit</Button></Lockable>
             {onAdjust && !svc && (
               <HeldButton held={!!adjustHold?.held} reason={adjustHold?.reason}>
-                <Button variant="secondary" size="xs" className="h-8 px-[11px]" onClick={() => onAdjust(product)}>Adjust stock</Button>
+                <Lockable><Button variant="secondary" size="xs" className="h-8 px-[11px]" onClick={() => onAdjust(product)}>Adjust stock</Button></Lockable>
               </HeldButton>
             )}
             <span className="flex-1" />

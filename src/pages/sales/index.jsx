@@ -44,6 +44,7 @@ import { NO_HOLD } from '../../lib/moneyGate';
 import { editFailureMessage } from './lib/saleSaveOutcome';
 import useReturnRefunds from './lib/useReturnRefunds';
 import { runDispatch } from './lib/billDispatch';
+import { usePlanLock } from '../../context/planLockState';
 
 const SalesPage = () => {
   // Maximize window to full-screen in Electron (POS kiosk mode).
@@ -137,6 +138,8 @@ const SalesPage = () => {
 
   // Wrap placeSale: auto-create invoice for credit sales (settlement) and
   // delivery sales (van dispatch queue), or both when combined.
+  // Plan ended: edit, void, return, convert and dispatch open the renew poster.
+  const { guard: guardPlan } = usePlanLock();
   const addSale = async (saleData) => {
     const result = await placeSale(saleData);
     if (result?.error) return result;
@@ -576,15 +579,15 @@ const SalesPage = () => {
             products={products}
             invoices={invoices}
             returnedSaleIds={returnedSaleIds}
-            onDelete={canEditSales ? setDeletingSale : null}
+            onDelete={canEditSales ? guardPlan(setDeletingSale) : null}
             blocksFor={blocksFor}
             initialDetailId={openSaleId}
             onSettle={settleSale}
             onPrint={printSale}
-            onReturn={refundFlow.openReturn}
-            onEdit={startEdit}
-            onDispatch={(saleId) => runDispatch(saleId, { dispatchSale, notify: addNotification, reread: refetchSales })}
-            onConvertToInvoice={(sale) => setConvertSale(sale)}
+            onReturn={guardPlan(refundFlow.openReturn)}
+            onEdit={guardPlan(startEdit)}
+            onDispatch={guardPlan((saleId) => runDispatch(saleId, { dispatchSale, notify: addNotification, reread: refetchSales }))}
+            onConvertToInvoice={guardPlan((sale) => setConvertSale(sale))}
           />
         ) : (
           <SalesReturnsList returns={salesReturns} onReverse={refundFlow.undo} paidBack={refundFlow.paidBack} />

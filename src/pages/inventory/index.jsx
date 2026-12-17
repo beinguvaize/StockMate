@@ -30,6 +30,7 @@ import { BulkEditDialog, DeleteProductsDialog } from './components/BulkDialogs';
 import { PillSelect } from './components/parts';
 import { isElectron } from '../../lib/offline/hookAdapter';
 import { readLastBuyRates } from '../../lib/lastBuyRates';
+import { Lockable } from '../../components/planlock/LockBadge';
 
 /**
  * Inventory (web redesign, approved inventory-01…16).
@@ -240,11 +241,11 @@ const Inventory = () => {
           <div className="ml-auto flex flex-wrap items-center gap-2 pb-1.5">
             {inventoryLocations.length > 1 && (
               <HeldButton held={stockHold.held} reason={stockHold.reason}>
-                <Button variant="secondary" size="xs" className="h-8 px-3.5" onClick={() => setShowTransfer(true)}><ArrowLeftRight /> Transfer stock</Button>
+                <Lockable><Button variant="secondary" size="xs" className="h-8 px-3.5" onClick={() => setShowTransfer(true)}><ArrowLeftRight /> Transfer stock</Button></Lockable>
               </HeldButton>
             )}
             <Button variant="secondary" size="xs" className="h-8 px-3.5" onClick={() => navigate('/bulk-add?type=products')}><Upload /> Bulk import</Button>
-            <Button size="xs" className="h-8 px-3.5" onClick={openAdd}><Plus /> Add product</Button>
+            <Lockable><Button size="xs" className="h-8 px-3.5" onClick={openAdd}><Plus /> Add product</Button></Lockable>
           </div>
         )}
       </div>

@@ -1,4 +1,5 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { OPEN, PlanLockContext } from './planLockState';
 import { usePlanLimits } from '../hooks/usePlanLimits';
 import { useTenant } from './TenantContext';
 import { useAuth } from './AuthContext';
@@ -6,6 +7,7 @@ import { canBuyPlan } from '../lib/billing';
 import { PLANS } from '../lib/tenancy';
 import { PLAN_ENDED_EVENT, gateAction } from '../lib/planLock';
 import { supabase } from '../lib/supabase';
+import { useLocation, useNavigate } from 'react-router-dom';
 import RenewPoster from '../components/planlock/RenewPoster';
 import UpgradeDialog from '../pages/settings/UpgradeDialog';
 
@@ -23,18 +25,10 @@ import UpgradeDialog from '../pages/settings/UpgradeDialog';
  * guard(fn) opens the renew poster INSTEAD of calling fn while locked: the
  * action is never started, so nothing is built or queued.
  */
-const OPEN = Object.freeze({
-  locked: false,
-  guard: (fn) => fn,
-  openPoster: () => {},
-  lock: null,
-});
 
-const PlanLockContext = createContext(OPEN);
+// Routes whose only job is a new entry (App.jsx).
+const CREATE_ONLY = /\/(bulk-add|vehicles\/van-sale)\/?$/;
 
-export function usePlanLock() {
-  return useContext(PlanLockContext);
-}
 
 export function PlanLockProvider({ children }) {
   const { currentTenant, currentTenantId } = useTenant();
@@ -57,6 +51,16 @@ export function PlanLockProvider({ children }) {
     window.addEventListener(PLAN_ENDED_EVENT, onEnded);
     return () => window.removeEventListener(PLAN_ENDED_EVENT, onEnded);
   }, [refetch]);
+
+  // Pages that only make new entries (deep links, bookmarks, the back button):
+  // while locked they open the poster and go back to the shop's home page.
+  const location = useLocation();
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (!locked || !CREATE_ONLY.test(location.pathname)) return;
+    navigate(location.pathname.replace(CREATE_ONLY, '/dashboard'), { replace: true });
+    setPosterOpen(true);
+  }, [locked, location.pathname, navigate]);
 
   // Staff see who can renew. Read only when a staff poster opens.
   const [ownerName, setOwnerName] = useState(null);

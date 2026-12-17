@@ -110,8 +110,7 @@ export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan t
     if (!preselect || !payOn || preselected.current) return;
     preselected.current = true;
     showQuote(preselect);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, payOn, preselect]);
+  }, [open, payOn, preselect]); // showQuote is stable enough: one call per open
 
   const showQuote = async (planKey) => {
     setNote(null);

@@ -25,6 +25,7 @@ import OrderPanel from '../components/orders/OrderPanel';
 import { ConvertOrderDialog, CancelOrderDialog, DeleteOrderDialog } from '../components/orders/OrderDialogs';
 import { StagePill, Tag, SquareBtn, STAGE_DOT } from '../components/orders/parts';
 import { rupees, failWords } from '../components/estimates/parts';
+import { Lockable } from '../components/planlock/LockBadge';
 
 const ROW_GRID = 'md:grid md:grid-cols-[200px_minmax(0,1fr)_120px_128px_116px_minmax(200px,auto)] md:gap-3 md:items-center';
 
@@ -260,7 +261,7 @@ const Orders = () => {
                 className="h-9 w-full rounded-pill bg-well pl-10 pr-4 text-[13px] text-ink outline-none placeholder:text-mute transition-shadow duration-(--dur-press) focus:shadow-[inset_0_0_0_2px_var(--color-ink)]" />
             </div>
             <div className="flex-1" />
-            <Button size="sm" onClick={() => setForm({ order: null })}><Plus /> New order</Button>
+            <Lockable><Button size="sm" onClick={() => setForm({ order: null })}><Plus /> New order</Button></Lockable>
           </div>
 
           <div className="m-rise overflow-hidden rounded-2xl shadow-[inset_0_0_0_1px_var(--color-line)]" style={{ '--i': 4 }}>

@@ -28,6 +28,7 @@ import DeletePurchaseDialog from '../components/suppliers/DeletePurchaseDialog';
 import PaymentRowMenu from '../components/clients/PaymentRowMenu';
 import { RowMenu, MenuItem } from '../components/ui/RowMenu';
 import { isElectron } from '../lib/offline/hookAdapter';
+import { Lockable } from '../components/planlock/LockBadge';
 
 /**
  * A supplier's ledger (web redesign, approved mockups suppliers-05 … 10).
@@ -448,7 +449,7 @@ const SupplierLedger = () => {
                               <RowMenu label={`Actions for bill ${billRef(b)}`} width={220}>
                                 {(close) => (
                                   <>
-                                    <MenuItem icon={Pencil} hint="on Purchases" onClick={() => { close(); navigate('/purchases', { state: { editBillId: b.id, back: { to: `/suppliers/ledger/${supplier.id}` } } }); }}>Edit bill</MenuItem>
+                                    <Lockable inline><MenuItem icon={Pencil} hint="on Purchases" onClick={() => { close(); navigate('/purchases', { state: { editBillId: b.id, back: { to: `/suppliers/ledger/${supplier.id}` } } }); }}>Edit bill</MenuItem></Lockable>
                                     <MenuItem icon={Trash2} danger onClick={() => { close(); setDeleteBill({ bill: { ...b, supplier_name: supplier.name }, line: null }); }}>Delete bill</MenuItem>
                                   </>
                                 )}

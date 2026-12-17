@@ -7,6 +7,7 @@ import { stageOf, orderActions, trackSteps, lineFigures, TIER_LABELS } from '../
 import { longDay, shortDay, shopDay } from '../../lib/estimateView';
 import { amt2, rupees2, Tile, Tots, TotRow, SectionHead } from '../estimates/parts';
 import { StagePill } from './parts';
+import { Lockable } from '../planlock/LockBadge';
 
 /** The five-step track (orders-03). Only the day it was made is stored. */
 function Track({ order }) {
@@ -49,7 +50,7 @@ export default function OrderPanel({ order, busy, onClose, onAdvance, onConvert,
       footer={(
         <div className="flex flex-wrap items-center gap-2">
           {a.cancel && <Button variant="secondary" size="sm" onClick={() => onCancel(o)} disabled={busy}>Cancel order</Button>}
-          {a.edit && <Button variant="secondary" size="sm" onClick={() => onEdit(o)} disabled={busy}>Edit</Button>}
+          {a.edit && <Lockable><Button variant="secondary" size="sm" onClick={() => onEdit(o)} disabled={busy}>Edit</Button></Lockable>}
           {a.remove && <Button variant="secondary" size="sm" className="text-bad-text" onClick={() => onDelete(o)} disabled={busy}>Delete</Button>}
           {a.delivery && (
             <Button variant="secondary" size="sm" onClick={() => onToggleDelivery(o)} disabled={busy}>
