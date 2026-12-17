@@ -189,6 +189,48 @@ describe('Invoice only switch', () => {
     err.mockRestore();
   });
 
+  it('switching the document type drops the last type\'s try: new id, no hold', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    state.placeSale = vi.fn(async () => ({ error: { message: '', status: 504 } }));
+    await mount('/documents/new?type=SALES_INVOICE&duplicate=inv1');
+    await click(saveButton());
+    expect(text()).toContain('It may already be saved');
+    const saleId = state.placeSale.mock.calls[0][0].id;
+    await click(buttonByText('Quotation'));
+    expect(text()).not.toContain('It may already be saved');
+    expect(props(saveButton()).disabled).toBe(false);
+    await click(saveButton());
+    expect(state.createEstimate).toHaveBeenCalledTimes(1);
+    const estId = state.createEstimate.mock.calls[0][0].id;
+    expect(estId).toMatch(/^EST/);
+    expect(estId).not.toBe(saleId);
+    err.mockRestore();
+  });
+
+  it('a same-id resend refused as a duplicate, found on read-back, is "already saved"', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    state.createEstimate = vi.fn()
+      .mockResolvedValueOnce({ error: { message: '', status: 502 } })
+      .mockResolvedValueOnce({ error: { code: '23505', message: 'duplicate key value violates unique constraint "estimates_pkey"' } });
+    let found = false;
+    state.lookup = vi.fn(async (_t, v) => ({ data: found ? { id: v } : null, error: null }));
+    // a quotation needs a party and a line: start from the duplicate source's
+    await mount('/documents/new?type=SALES_INVOICE&duplicate=inv1');
+    await click(buttonByText('Quotation'));
+    await click(saveButton());
+    expect(text()).toContain('It may already be saved');
+    await click(buttonByText('Check if it saved'));
+    expect(text()).toContain('It did not save');
+    found = true;    // the first try lands late
+    await click(saveButton());
+    const [first, second] = state.createEstimate.mock.calls.map((c) => c[0].id);
+    expect(second).toBe(first);
+    expect(state.lookup).toHaveBeenLastCalledWith('estimates', first);
+    expect(state.notify).toHaveBeenCalledWith(expect.stringMatching(/already saved by the earlier try/), 'success');
+    expect(text()).not.toMatch(/duplicate key/i);
+    err.mockRestore();
+  });
+
   it('customer is required: no party, nothing is saved and it says so', async () => {
     state.invoices = [];
     await mount('/documents/new?type=SALES_INVOICE');

@@ -12,6 +12,7 @@ import { dayMonth } from '../../lib/expenseList';
 import { Dot, Toggle, Seg, Label, Hint, rupees, rupeesPaise } from './parts';
 import { caseName } from '../../lib/shopTextStyle';
 import { supabase } from '../../lib/supabase';
+import { sameIdOutcome } from '../../lib/sameIdResend';
 
 /**
  * New / edit expense (expenses-03, 04, 05). A wide dialog in two columns:
@@ -119,6 +120,14 @@ export default function ExpenseForm({
         : await addExpense(newId.current ? { ...expenseData, id: newId.current } : expenseData));
     } catch (err) {
       error = err;
+    }
+    // Save again after "Check again" found nothing resends the same id. A
+    // 23505 on that id means the first try did commit after all: read it
+    // back, and if it is there this expense IS saved.
+    if (error && !editing && newId.current) {
+      const again = await sameIdOutcome(error, { table: 'expenses', id: newId.current });
+      if (again === 'saved') error = null;
+      else if (again === 'unknown') error = { message: 'It may already be saved: the expense id is taken but could not be read back.', status: 503 };
     }
 
     // Repeat on a NEW expense also creates a recurring template. The expense

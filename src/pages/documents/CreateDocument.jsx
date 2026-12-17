@@ -13,6 +13,7 @@ import { Seg, Switch } from '../../components/documents/DocParts';
 import { classifyWrite } from '../../lib/serverReach';
 import { supabase } from '../../lib/supabase';
 import { duplicateInvoiceDraft } from '../../lib/duplicateInvoice';
+import { sameIdOutcome } from '../../lib/sameIdResend';
 import { formatShortDateTime, todayISOInAppTZ, generateRef } from '../../lib/utils';
 import { saleFailureMessage } from '../sales/lib/saleSaveOutcome';
 import InvoiceTemplate from '../../components/invoice/InvoiceTemplate';
@@ -129,6 +130,14 @@ const CreateDocument = () => {
   // The id the last save tried, kept until it is known to be saved, so a
   // second press sends the SAME id and "Check if it saved" can look for it.
   const triedId = useRef(null);
+  // Another document type is another document: its own id, and no hold or
+  // note left over from the last type's unclear save.
+  const forgetTry = () => {
+    triedId.current = null;
+    setUnsure(false);
+    setFailure(null);
+    setCheckNote('');
+  };
   const [checking, setChecking] = useState(false);
   const [checkNote, setCheckNote] = useState('');
   // Save pressed before the document is complete (approved newdoc-08).
@@ -227,6 +236,14 @@ const CreateDocument = () => {
       if (f.maySaved && !sameId) setUnsure(true);
       setSaving(false);
     };
+    // The same id came back as a duplicate and reading it back found it: the
+    // earlier, unclear try saved it. Say so; never "Not saved: duplicate key".
+    const savedEarlier = () => {
+      triedId.current = null;
+      setSaving(false);
+      addNotification(`This ${cfg.label.toLowerCase()} was already saved by the earlier try. Nothing was saved twice.`, 'success');
+      return navigate(LIST_FOR_SAVE[cfg.save][0]);
+    };
     try {
       let res;
       if (cfg.save === 'invoice') {
@@ -283,7 +300,11 @@ const CreateDocument = () => {
           round_off: gst.roundOff, grand_total: estimateGrandTotal(cfg.gst, gst, finalTotal, charges, billDiscount),
           notes: notes || null, status: 'DRAFT',
         });
-        if (res?.error) return fail(res.error);
+        if (res?.error) {
+          const again = await sameIdOutcome(res.error, { table: 'estimates', id: triedId.current });
+          if (again === 'saved') return savedEarlier();
+          return fail(res.error, { maySaved: again === 'unknown' });
+        }
         addNotification(`${cfg.label} saved`, 'success');
         return navigate('/estimates');
       }
@@ -332,7 +353,11 @@ const CreateDocument = () => {
           items: lineItems(), total_amount: gst.grandTotal,
           reason: cfg.label, date,
         });
-        if (res?.error) return fail(res.error);
+        if (res?.error) {
+          const again = await sameIdOutcome(res.error, { table: 'sales_returns', id: triedId.current });
+          if (again === 'saved') return savedEarlier();
+          return fail(res.error, { maySaved: again === 'unknown' });
+        }
         addNotification(`${cfg.label} saved`, 'success');
         return navigate('/sales');
       }
@@ -509,6 +534,7 @@ const CreateDocument = () => {
       <div role="group" aria-label="Document type" className={`m-rise ${docType === 'SALES_INVOICE' ? 'mb-3' : 'mb-4'} flex flex-wrap gap-1.5`} style={{ '--i': 1 }}>
         {Object.entries(DOC_TYPES).map(([k, d]) => (
           <button key={k} type="button" aria-pressed={docType === k} onClick={() => {
+              if (k !== docType) forgetTry();
               setDocType(k); setTried(false);
               // A party typed for an invoice only is not one of the shop's
               // clients: on any other document it would save as walk-in (a
@@ -526,6 +552,7 @@ const CreateDocument = () => {
         <div className={`m-rise mb-4 flex max-w-[760px] items-center gap-3.5 rounded-[14px] px-4 py-3 ${
           onlyOn ? 'border-[1.5px] border-ink bg-surface' : 'border border-line bg-tile'}`} style={{ '--i': 1 }}>
           <Switch id="invoice-only" checked={onlyOn} label="Invoice only" onChange={(v) => {
+            if (v !== invoiceOnly) forgetTry();
             setInvoiceOnly(v); setTried(false);
             // Back to a real sale: a typed customer is not a client. Items stay.
             if (!v && party?.manual) setParty(null);
