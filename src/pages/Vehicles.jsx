@@ -27,6 +27,7 @@ import VehiclePanel from '../components/vehicles/VehiclePanel';
 import DispatchScreen from '../components/vehicles/DispatchScreen';
 import { VehicleFormDialog, DeleteVehicleDialog, FailedDeliveryDialog, EndTripDialog } from '../components/vehicles/VehicleDialogs';
 import { usePlanLock } from '../context/planLockState';
+import { planEndedError } from '../lib/planLock';
 
 const VehicleLiveMap = lazy(() => import('../components/VehicleLiveMap'));
 
@@ -89,8 +90,9 @@ const Vehicles = () => {
   // ── Writes (same calls as before) ──────────────────────────────────────────
   const saveVehicle = (payload, editing) => (editing ? updateVehicle(payload) : addVehicle(payload));
 
+  // A stop's outcome on an existing route: open while the plan has ended
+  // (settlement of something already taken stays open while the plan has ended (Director, 17 Dec 2026)).
   const markStop = async (stop, status) => {
-    if (planBlocked()) return;
     setBusyStop(stop.id);
     let res;
     try { res = await updateStopStatus(stop.id, status); } catch (e) { res = { error: e }; }
@@ -166,6 +168,7 @@ const Vehicles = () => {
     const wh = warehouseQtyMap(inventoryLocations, inventoryBalances);
     const van = vanQtyMap(v.id, inventoryLocations, inventoryBalances);
     const submit = async ({ items }) => {
+      if (planBlocked()) return { success: false, error: planEndedError() };
       const res = await (unload ? unloadVan(v.id, items) : loadVan(v.id, items));
       refetchInventory?.();
       return res;
@@ -219,8 +222,8 @@ const Vehicles = () => {
             locations={inventoryLocations} balances={inventoryBalances} sym={sym}
             canFail={hasPermission('OWNER')} canManageFleet={canManageFleet}
             canVanSale={hasRole('DRIVER') || hasRole('OWNER') || hasRole('GLOBAL_ADMIN')} busyStop={busyStop}
-            onFail={guardPlan(setFailedInv)} onDispatch={guardPlan(() => setScreen({ kind: 'dispatch' }))} onAddVehicle={() => setForm({ vehicle: null })}
-            onVanSale={openVanSale} onEndTrip={guardPlan(setEndRoute)} onMarkStop={markStop} />
+            onFail={setFailedInv} onDispatch={guardPlan(() => setScreen({ kind: 'dispatch' }))} onAddVehicle={() => setForm({ vehicle: null })}
+            onVanSale={openVanSale} onEndTrip={setEndRoute} onMarkStop={markStop} />
         </>
       )}
 

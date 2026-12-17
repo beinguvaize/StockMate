@@ -15,6 +15,8 @@ describe('safeFromPath: back to the page asked for, never off-site', () => {
   });
   it('never loops back to the sign-in pages', () => {
     expect(safeFromPath('/login')).toBeNull();
+    expect(safeFromPath('/LOGIN')).toBeNull();
+    expect(safeFromPath('/Reset-Password?x')).toBeNull();
     expect(safeFromPath('/login?x=1')).toBeNull();
     expect(safeFromPath('/register')).toBeNull();
     expect(safeFromPath('/reset-password')).toBeNull();

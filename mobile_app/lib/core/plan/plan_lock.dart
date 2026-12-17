@@ -132,8 +132,11 @@ final planUsageReaderProvider = Provider<PlanUsageReader>(
 );
 
 /// The shop's lock: read once per signed-in shop, again on resume and after
-/// a PLAN-03 refusal (ref.invalidate). A failed read (offline) is "open":
-/// the server still refuses a live write, and the refusal opens the poster.
+/// a PLAN-03 refusal (ref.invalidate). A failed read (offline) is "open".
+/// The server refuses only a live bill sent while the cashier waits
+/// (x-bill-online) and adding a login; every other write is accepted and
+/// flagged for the owner. So the gate on the screen is what stops an entry;
+/// a refusal, when one arrives, opens the poster.
 final planLockProvider = FutureProvider<PlanLock>((ref) async {
   final ctx = await ref.watch(tenantContextProvider.future);
   if (ctx == null) return PlanLock.open;

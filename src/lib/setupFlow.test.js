@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   SETUP_STEPS, SETUP_PLANS, canContinue, canCreate, filterStates, planLabel, welcomeIncludes,
-  ONBOARD_STEPS, rowState, EMPTY_ADDRESS, ADDRESS_MAX, joinAddress, addressErrors, addressOk,
+  ONBOARD_STEPS, rowState, EMPTY_ADDRESS, ADDRESS_MAX, joinAddress, addressErrors, addressOk, billsLine,
 } from './setupFlow';
 import { PLANS as TENANCY_PLANS } from './tenancy';
 
@@ -70,7 +70,7 @@ describe('plan cards', () => {
     expect(all('ENTERPRISE')).toContain('Unlimited users');
     for (const p of SETUP_PLANS.filter((x) => x.id !== 'ENTERPRISE')) { // Enterprise says "All Pro features"
       const t = TENANCY_PLANS[p.id];
-      expect(JSON.stringify(p)).toContain(t.maxInvoices < 0 ? 'Unlimited bills' : `${t.maxInvoices} bills a month`);
+      expect(JSON.stringify(p)).toContain(t.maxInvoices < 0 ? 'Unlimited bills' : `${t.maxInvoices.toLocaleString('en-IN')} bills a month`);
     }
     expect(welcomeIncludes('PRO').items).toContain('Unlimited bills');
   });
@@ -174,4 +174,14 @@ describe('plan cards name only shipped features', () => {
     expect(all).not.toMatch(/user management/i);
     expect(all).toContain('Unlimited users');
   });
+
+describe('billsLine formats the number', () => {
+  it('1000 reads 1,000 (en-IN)', () => {
+    const saved = TENANCY_PLANS.GROWTH.maxInvoices;
+    TENANCY_PLANS.GROWTH.maxInvoices = 100000;
+    try { expect(billsLine('GROWTH')).toBe('1,00,000 bills a month'); } finally { TENANCY_PLANS.GROWTH.maxInvoices = saved; }
+    TENANCY_PLANS.GROWTH.maxInvoices = 1000;
+    try { expect(billsLine('GROWTH')).toBe('1,000 bills a month'); } finally { TENANCY_PLANS.GROWTH.maxInvoices = saved; }
+  });
+});
 });

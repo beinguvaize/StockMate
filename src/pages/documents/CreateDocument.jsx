@@ -194,6 +194,7 @@ const CreateDocument = () => {
   };
 
   const saveDocument = async () => {
+    if (planLocked) { openPlanPoster(); return; }
     setFailure(null);
     setSaving(true);
     // A refusal says "Not saved" and the server's reason. A dropped connection

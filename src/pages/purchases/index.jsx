@@ -51,7 +51,7 @@ const PurchasesPage = () => {
   const [activeTab, setActiveTab] = useState('purchases'); // 'purchases' | 'returns'
   const [showAddModal, setShowAddModal] = useState(false);
   // Plan ended: a new bill, an edit, a return or a delete opens the renew poster instead.
-  const { locked: planLocked, openPoster: openPlanPoster, guard: guardPlan } = usePlanLock();
+  const { locked: planLocked, openPoster: openPlanPoster, guard: guardPlan, blocked: planBlocked } = usePlanLock();
   const openNewPurchase = () => (planLocked ? openPlanPoster() : setShowAddModal(true));
   // Inventory side panel "Reorder" lands here as ?reorder=<productId>: open the
   // new-purchase form with that product on its first line, then drop the param.
@@ -271,6 +271,7 @@ const PurchasesPage = () => {
 
   // ── Quick-create product from barcode ──────────────────────────────────────
   const handleCreateProduct = async (productData) => {
+    if (planBlocked()) return null;
     const { data, error } = await addProduct(productData);
     if (error) { alert('Failed to create product: ' + error.message); return null; }
     return data;
@@ -278,6 +279,7 @@ const PurchasesPage = () => {
 
   // ── Multi-item purchase save ─────────────────────────────────────────────────
   const handleSaveMultiPurchase = async ({ header, items, priceUpdates = [] }) => {
+    if (planBlocked()) return;
     setAddLoading(true);
     const supplierName = suppliers.find(s => s.id === header.supplier_id)?.name || '';
     let failed = 0;
@@ -398,6 +400,7 @@ const PurchasesPage = () => {
 
   // Duplicate → create a brand-new purchase from a prefilled single form.
   const handleDuplicateSave = async (data) => {
+    if (planBlocked()) return;
     setAddLoading(true);
     const qty = Number(data.quantity);
     const total = Number(data.total_amount);
@@ -561,6 +564,7 @@ const PurchasesPage = () => {
         title="Edit bill"
         subtitle={`${editBillTarget.bill_no || voucherNo(editBillTarget)}${editBillTarget.date ? ` · saved ${fmtDate(editBillTarget.date)}` : ''}`}
         onSave={async (payload) => {
+          if (planBlocked()) return;
           setBillSaving(true);
           // How far the save got, so a failure says what is already in
           // the books instead of claiming nothing changed.

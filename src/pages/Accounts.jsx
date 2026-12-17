@@ -53,7 +53,9 @@ const Accounts = () => {
   // ledger rows and open the poster instead; accounts themselves stay open.
   const { locked: planLocked, openPoster, blocked: planBlocked } = usePlanLock();
   const setModal = (m) => ((m === 'txn' || m === 'transfer') && planLocked ? openPoster() : setModalRaw(m));
-  const setEmiFor = (a) => (a && planLocked ? openPoster() : setEmiForRaw(a));
+  // EMI stays open while the plan has ended: paying what is owed, like a
+  // supplier payment (Director, 17 Dec 2026).
+  const setEmiFor = setEmiForRaw;
   const [active, setActive] = useState(null);     // account id whose ledger is open
   const [ledgerFilter, setLedgerFilter] = useState('ALL');
   const [failure, setFailure] = useState(null);   // a failed Set as default
@@ -343,7 +345,6 @@ const Accounts = () => {
         <PayEmiDialog key={emiFor.id} loan={emiFor} accounts={accounts.filter((a) => a.type !== 'LOAN')} stats={statsOf(emiFor)}
           onClose={() => setEmiFor(null)} onReread={reread}
           onSave={async (fromAccountId, amount) => {
-            if (planBlocked()) return { error: planEndedError() };
             const res = done(await payEMI({ loan: emiFor, fromAccountId, amount }), 'Payment recorded');
             if (!res?.error) setEmiFor(null);
             return res;

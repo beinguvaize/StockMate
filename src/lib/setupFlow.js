@@ -163,7 +163,7 @@ export const filterStates = (query, list = INDIAN_STATES) => {
 // changed there shows here without a second edit.
 const priceOf = (id) => PLANS[id].price.replace('/yr', '');
 /** "300 bills a month" / "Unlimited bills". */
-export const billsLine = (id) => (PLANS[id].maxInvoices < 0 ? 'Unlimited bills' : `${PLANS[id].maxInvoices} bills a month`);
+export const billsLine = (id) => (PLANS[id].maxInvoices < 0 ? 'Unlimited bills' : `${PLANS[id].maxInvoices.toLocaleString('en-IN')} bills a month`);
 /** "1 user" / "3 users" / "Unlimited users". */
 export const usersLine = (id) => {
   const n = PLANS[id].maxUsers;

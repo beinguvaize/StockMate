@@ -167,7 +167,7 @@ export default function EmployeeProfile() {
   const [pay, setPay] = useState(false);
   // Plan ended (20270210): Pay now, Edit, Mark active/inactive and Delete
   // open the poster; the statement, payslips and attendance views stay open.
-  const { guard: guardPlan } = usePlanLock();
+  const { guard: guardPlan, blocked: planBlocked } = usePlanLock();
   const [del, setDel] = useState(false);
   const [slip, setSlip] = useState(null);
   const [printStmt, setPrintStmt] = useState(false);
@@ -347,6 +347,7 @@ export default function EmployeeProfile() {
           'Their attendance stays on the days already marked', 'The record is kept, marked deleted, so past pay runs still name them']}
         confirmLabel="Delete employee"
         onConfirm={async () => {
+          if (planBlocked()) return null;
           const res = await deleteEmployee(emp.id);
           if (res?.success) { addNotification(`${emp.name} was removed from the staff list.`, 'success'); navigate('/payroll'); return null; }
           const f = classifyWriteFailure(res?.error, { noun: 'delete' });

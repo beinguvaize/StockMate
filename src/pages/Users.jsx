@@ -21,6 +21,7 @@ import { Input } from '../components/ui/input';
 import WriteFailure from '../components/invoices/WriteFailure';
 import { Toggle, Pill, Label, Hint } from '../components/expenses/parts';
 import { Lockable } from '../components/planlock/LockBadge';
+import { usePlanLock } from '../context/planLockState';
 
 /**
  * Users & roles (web redesign, approved mockups users-01 to 08).
@@ -58,6 +59,8 @@ const Users = () => {
   const { currentTenantId, currentTenant, businessProfile } = useTenant();
   const { users: allUsers, addUser, updateUser, deleteUser, loading, refetch } = usePeople(currentTenantId);
   const { addNotification } = useNotifications();
+  // Plan ended (20270210): every write below is checked again where it is made.
+  const { blocked: planBlocked } = usePlanLock();
 
   const users = visibleUsers(allUsers, currentUser);
   const shopName = businessProfile?.name || currentTenant?.name || 'this shop';
@@ -117,6 +120,7 @@ const Users = () => {
           setFormError({ validation: validation.error.issues?.[0]?.message || 'Validation failed' });
           return;
         }
+        if (planBlocked()) return;
         let failure = null;
         const success = await addUser(formData, { onError: (err) => { failure = err; } });
         if (!success) { setFormError(failure || new Error('The login was not created.')); return; }
@@ -142,6 +146,9 @@ const Users = () => {
     setRowFailure(null);
     if (!canChange) return;
     if (full) { setSeatBlock(seatsFullMessage()); return; }
+    // Switching a login back on takes a seat: the server refuses it while
+    // the plan has ended, so the screen does not start it.
+    if (planBlocked()) return;
     const err = await setStatus(user, 'ACTIVE');
     if (err) setRowFailure(err);
   };

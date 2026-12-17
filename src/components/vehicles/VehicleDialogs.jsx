@@ -122,7 +122,8 @@ export function DeleteVehicleDialog({ vehicle, units, blocked, onDelete, onClose
 export function FailedDeliveryDialog({ invoice, sym, onConfirm, onClose, onReread }) {
   const [choice, setChoice] = useState('');
   const [other, setOther] = useState('');
-  const { busy, error, run } = useWrite('re-queue', { plan: true });
+  // Open while the plan has ended: settlement of something already taken stays open while the plan has ended (Director, 17 Dec 2026).
+  const { busy, error, run } = useWrite('re-queue');
   if (!invoice) return null;
   const reason = choice === 'Other' ? other.trim() : choice;
   return (
@@ -161,7 +162,8 @@ export function EndTripDialog({ route, vehicle, driver, stops, products, vanNow,
   const loaded = loadedOf(route);
   const [returned, setReturned] = useState(() => Object.fromEntries(loaded.map((i) => [i.productId, 0])));
   const [cash, setCash] = useState('');
-  const { busy, error, run } = useWrite('end trip', { plan: true });
+  // Open while the plan has ended: end trip returns unsold stock; settlement of something already taken stays open while the plan has ended (Director, 17 Dec 2026).
+  const { busy, error, run } = useWrite('end trip');
   const c = tripCounts(stops);
   const submit = (e) => {
     e.preventDefault();
