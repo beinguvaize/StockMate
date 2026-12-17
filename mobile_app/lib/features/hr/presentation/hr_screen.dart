@@ -347,6 +347,14 @@ class _EmployeeSheetState extends ConsumerState<_EmployeeSheet> {
     } catch (e) {
       debugPrint('[payroll] single payment failed: $e');
       if (!mounted) return;
+      if (isRepeatRefused(e)) {
+        // The server's answer: nothing was paid. Not "may not have saved".
+        setState(() {
+          _busy = false;
+          _error = repeatRefusalText(e);
+        });
+        return;
+      }
       setState(() {
         _busy = false;
         _maySavedBefore = true;

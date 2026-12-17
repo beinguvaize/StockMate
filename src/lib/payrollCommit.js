@@ -24,6 +24,14 @@ export function classifyPayFailure(error, { noun = 'pay run' } = {}) {
   // The run id is already taken (23505): an earlier press of this same run
   // committed, and reading it back did not work. It IS saved; "Not saved.
   // duplicate key" read as the opposite.
+  // 20270224: another saved run already paid these people for some of these
+  // dates and this run did not net it off. The server refused: nothing paid.
+  if (String(error?.code || '') === 'PT409') {
+    return {
+      kind: 'REPEAT', maySaved: false, repeat: true, title: 'Already paid',
+      detail: String(error?.message || '').trim(), hint: String(error?.hint || '').trim(),
+    };
+  }
   if (error?.alreadySaved) {
     return {
       kind: 'ALREADY_SAVED', maySaved: false, alreadySaved: true, title: `This ${noun} is already saved`,
@@ -109,6 +117,9 @@ export async function payRun({ cost, save, runId, method, shownTotal, acknowledg
     paymentMethod: method,
     items: data.run.items,
     processedAt: new Date().toISOString(),
+    // Only when the person ticked "pay these dates again anyway" for a run
+    // that asked (20270224 checks the same rule on the server).
+    acknowledgedRepeat: !!(acknowledged && data.mustConfirm),
   }, runId);
   if (result?.success) return { status: 'saved', result, data };
   return { status: 'failed', data, failure: classifyPayFailure(result?.error, { noun: 'pay run' }) };
@@ -145,6 +156,7 @@ export async function payOne({ cost, save, runId, method, employeeId, shownAmoun
 /** The sentence under a failed pay. Never "Not saved" when it may have saved. */
 export function payFailureText(failure, { again = 'Press Confirm again' } = {}) {
   if (!failure) return '';
+  if (failure.repeat) return [failure.detail, failure.hint].filter(Boolean).join(' ');
   if (failure.alreadySaved) {
     return `${failure.title}: an earlier press went through, so nothing was paid twice. Close this and check the payroll history.`;
   }

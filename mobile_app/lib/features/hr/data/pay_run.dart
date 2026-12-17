@@ -204,6 +204,8 @@ Future<({int expenses, bool replayed})> savePayRun({
   required String period,
   required String paymentMethod,
   required List<PayLine> lines,
+  // Only after the person confirmed the "already paid" warning (20270224).
+  bool acknowledgedRepeat = false,
 }) async {
   final Object? data;
   try {
@@ -214,6 +216,8 @@ Future<({int expenses, bool replayed})> savePayRun({
       'p_payment_method': paymentMethod,
       'p_items': lines.map((l) => l.raw).toList(),
       'p_processed_at': DateTime.now().toUtc().toIso8601String(),
+      // Sent only when confirmed, so a normal run calls exactly as before.
+      if (acknowledgedRepeat) 'p_options': {'acknowledged_repeat': true},
     });
   } on PostgrestException catch (e) {
     // The run id is already taken: an earlier slide of this same run
@@ -228,6 +232,16 @@ Future<({int expenses, bool replayed})> savePayRun({
     replayed: m['replayed'] == true
   );
 }
+
+/// process_payroll_run refused a repeat (20270224): another saved run already
+/// paid these people for some of these dates, and this run did not net it
+/// off (it was costed before that run was saved). Nothing was paid.
+bool isRepeatRefused(Object e) => e is PostgrestException && e.code == 'PT409';
+
+/// The server's own sentence and its hint, for a refused repeat.
+String repeatRefusalText(Object e) => e is PostgrestException
+    ? [e.message, if ((e.hint ?? '').isNotEmpty) e.hint].join(' ')
+    : payrollError(e);
 
 // ── Wording ────────────────────────────────────────────────────────────────
 

@@ -234,6 +234,9 @@ export const usePayroll = (tenantId) => {
       p_payment_method: record.paymentMethod || 'CASH',
       p_items:          record.items || [],
       p_processed_at:   record.processedAt || null,
+      // Sent only after the person confirmed the repeat (20270224), so a
+      // normal run calls exactly as before.
+      ...(record.acknowledgedRepeat ? { p_options: { acknowledged_repeat: true } } : {}),
     }));
     if (error) {
       console.error('process_payroll_run error:', error);

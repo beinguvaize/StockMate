@@ -63,7 +63,7 @@ export default function PayOneDialog({ open, onClose, tenantId, employee, month,
       return;
     }
     if (out.failure.maySaved) maySavedBefore.current = true;
-    setMsg({ tone: out.failure.alreadySaved ? 'info' : out.failure.maySaved ? 'warn' : 'bad', text: payFailureText(out.failure, { again: 'Press Pay again' }) });
+    setMsg({ tone: out.failure.alreadySaved ? 'info' : (out.failure.maySaved || out.failure.repeat) ? 'warn' : 'bad', text: payFailureText(out.failure, { again: 'Press Pay again' }) });
   };
 
   const acc = (m) => accountFor?.(m);

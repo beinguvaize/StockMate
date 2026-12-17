@@ -175,6 +175,8 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
         period: run.period,
         paymentMethod: _method,
         lines: run.items,
+        // The person just confirmed the "already paid" warning.
+        acknowledgedRepeat: run.mustConfirm,
       );
       ref.invalidate(payrollRecordsProvider);
       ref.invalidate(monthPayRunProvider);
@@ -190,6 +192,14 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
     } catch (e) {
       debugPrint('[payroll] run save failed: $e');
       if (!mounted) return;
+      if (isRepeatRefused(e)) {
+        // The server's answer: nothing was paid. Not "may not have saved".
+        setState(() {
+          _saving = false;
+          _saveError = repeatRefusalText(e);
+        });
+        return;
+      }
       setState(() {
         _saving = false;
         // A lost connection can fail AFTER the database saved. Never claim it

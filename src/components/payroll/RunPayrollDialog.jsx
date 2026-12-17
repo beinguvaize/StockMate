@@ -125,7 +125,9 @@ export default function RunPayrollDialog({ open, onClose, tenantId, initial, tod
       return;
     }
     if (out.failure.maySaved) maySavedBefore.current = true;
-    setMsg({ tone: out.failure.alreadySaved ? 'info' : out.failure.maySaved ? 'warn' : 'bad', text: payFailureText(out.failure, { again: 'Press Confirm again' }) });
+    // Refused as a repeat: show the figures as they are now.
+    if (out.failure.repeat) preview.reload();
+    setMsg({ tone: out.failure.alreadySaved ? 'info' : (out.failure.maySaved || out.failure.repeat) ? 'warn' : 'bad', text: payFailureText(out.failure, { again: 'Press Confirm again' }) });
   };
 
   const th = 'bg-tile px-2.5 py-[9px] font-tight text-[11.5px] font-semibold text-mute whitespace-nowrap';
