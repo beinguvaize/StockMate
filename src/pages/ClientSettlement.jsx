@@ -47,6 +47,7 @@ import {
 } from '../lib/clientRefundApi';
 import { refundToastText } from '../lib/clientRefund';
 import useOnline from '../hooks/useOnline';
+import { usePlanLock } from '../context/planLockState';
 
 /**
  * Client Account (web redesign, approved mockups clients-10, 11, 12, 18):
@@ -60,6 +61,8 @@ import useOnline from '../hooks/useOnline';
  * amount above zero, Cash · Bank · UPI · Cheque, the date as chosen.
  */
 const ClientSettlement = () => {
+  // Plan ended (20270210): checked again at Save; the form is kept as typed.
+  const { blocked: planBlocked } = usePlanLock();
   const { id } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
@@ -451,6 +454,7 @@ const ClientSettlement = () => {
   // Delete client (W6): blocked while money is owed either way. The server
   // refuses it too (20270135), so an old screen or another device cannot.
   const clientDeleted = async (c) => {
+    if (planBlocked()) return;
     const res = await deleteClient(c.id);
     if (res && res.success === false) {
       const f = classifyWriteFailure(res.error, { noun: 'delete' });

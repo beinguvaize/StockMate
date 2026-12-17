@@ -193,6 +193,7 @@ export default function TillBills() {
     );
   }
 
+  // Open while the plan has ended: reviewing a bill already taken.
   const onResolve = async (note) => {
     const r = await resolveTillBill(openItem.id, note);
     if (r.ok) {

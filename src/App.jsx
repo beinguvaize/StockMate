@@ -23,6 +23,7 @@ import ResetPassword from './pages/ResetPassword';
 import NoAccess from './pages/NoAccess';
 import { swUpdater } from './lib/swUpdateInstance';
 import { whenIdle } from './lib/idle';
+import { safeFromPath } from './lib/safeRedirect';
 
 // ── Lazy (loaded only when route is visited) ─────────────────────────────────
 const Dashboard        = lazy(() => import('./pages/Dashboard'));
@@ -81,11 +82,13 @@ const Onboarding       = lazy(() => import('./pages/Onboarding'));
 const GuestRoute = ({ children }) => {
   const { currentUser } = useAuth();
   const { currentTenant, isSyncComplete } = useTenant();
+  const location = useLocation();
 
   if (!isSyncComplete) return <GlobalLoading />;
 
   if (currentUser) {
-    if (currentTenant) return <Navigate to="/dashboard" replace />;
+    // Back to the page the sign-in was asked from (same-app paths only).
+    if (currentTenant) return <Navigate to={safeFromPath(location.state?.from) || '/dashboard'} replace />;
     // Authenticated but no workspace yet → send to setup
     return <Navigate to="/welcome" replace />;
   }

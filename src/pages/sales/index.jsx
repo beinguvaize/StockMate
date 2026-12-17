@@ -44,6 +44,8 @@ import { NO_HOLD } from '../../lib/moneyGate';
 import { editFailureMessage } from './lib/saleSaveOutcome';
 import useReturnRefunds from './lib/useReturnRefunds';
 import { runDispatch } from './lib/billDispatch';
+import { usePlanLock } from '../../context/planLockState';
+import { planEndedError } from '../../lib/planLock';
 
 const SalesPage = () => {
   // Maximize window to full-screen in Electron (POS kiosk mode).
@@ -89,8 +91,12 @@ const SalesPage = () => {
   // The table whose tab is currently open in the builder (restaurant only).
   const [activeTable, setActiveTable] = useState(null); // { table, tab }
 
+  // Plan ended (20270210): a kitchen ticket is an entry; the poster opens
+  // and the items stay unsent in the cart.
+  const { blocked: planBlockedKot } = usePlanLock();
   // Fire a kitchen order ticket for the active table, then print it.
   const sendTableKOT = async (items) => {
+    if (planBlockedKot()) return false;
     const { data, error } = await createTicket({
       tableId: activeTable?.table?.id || null,
       tableLabel: activeTable?.table?.label || null,
@@ -137,6 +143,8 @@ const SalesPage = () => {
 
   // Wrap placeSale: auto-create invoice for credit sales (settlement) and
   // delivery sales (van dispatch queue), or both when combined.
+  // Plan ended: edit, void, return, convert and dispatch open the renew poster.
+  const { guard: guardPlan, blocked: planBlocked } = usePlanLock();
   const addSale = async (saleData) => {
     const result = await placeSale(saleData);
     if (result?.error) return result;
@@ -243,6 +251,7 @@ const SalesPage = () => {
   // saved, mark the estimate Billed / move the order to Invoiced. A failed
   // mark never fails the sale: it is said plainly, with the server's reason.
   const convertAddSale = async (saleData) => {
+    if (planBlocked()) return { error: planEndedError() };
     const result = await addSale(saleData);
     if (result?.error || !saleIsConversion(convertSource, saleData)) return result;
     const src = convertSource;
@@ -341,6 +350,7 @@ const SalesPage = () => {
     return [...ws].sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')))[0]?.name || '';
   }, [inventoryLocations]);
   const handleEditSale = async (saleData) => {
+    if (planBlocked()) return { error: planEndedError() };
     const result = await editSale(editingSale.id, saleData);
     if (result?.error) { addNotification(editFailureMessage(result), 'error'); return result; }
     return result;
@@ -576,15 +586,15 @@ const SalesPage = () => {
             products={products}
             invoices={invoices}
             returnedSaleIds={returnedSaleIds}
-            onDelete={canEditSales ? setDeletingSale : null}
+            onDelete={canEditSales ? guardPlan(setDeletingSale) : null}
             blocksFor={blocksFor}
             initialDetailId={openSaleId}
             onSettle={settleSale}
             onPrint={printSale}
-            onReturn={refundFlow.openReturn}
-            onEdit={startEdit}
-            onDispatch={(saleId) => runDispatch(saleId, { dispatchSale, notify: addNotification, reread: refetchSales })}
-            onConvertToInvoice={(sale) => setConvertSale(sale)}
+            onReturn={guardPlan(refundFlow.openReturn)}
+            onEdit={guardPlan(startEdit)}
+            onDispatch={guardPlan((saleId) => runDispatch(saleId, { dispatchSale, notify: addNotification, reread: refetchSales }))}
+            onConvertToInvoice={guardPlan((sale) => setConvertSale(sale))}
           />
         ) : (
           <SalesReturnsList returns={salesReturns} onReverse={refundFlow.undo} paidBack={refundFlow.paidBack} />
@@ -608,6 +618,7 @@ const SalesPage = () => {
             submitting={convertSubmitting}
             onCancel={() => setConvertSale(null)}
             onSubmit={async (form) => {
+              if (planBlocked()) return;
               setConvertSubmitting(true);
               try {
                 // Brand-new customer → create the clients row first so the

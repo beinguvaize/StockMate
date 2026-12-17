@@ -9,6 +9,8 @@ import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm
 import 'package:mobile_app/core/utils/shop_text_style.dart';
 import 'package:mobile_app/features/clients_suppliers/data/duplicate_clients.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/duplicate_client_sheet.dart';
+import 'package:mobile_app/core/plan/plan_lock.dart' show currentPlanLock;
+import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen, planEndedSaveFailure;
 
 // Mirrors web Clients.jsx form schema exactly.
 // DB columns written: id, tenant_id, name, contact, phone, email, address,
@@ -58,6 +60,9 @@ class AddClientScreen extends ConsumerStatefulWidget {
 }
 
 class _AddClientScreenState extends ConsumerState<AddClientScreen> {
+  // Plan-ended lock (20270210): decided once, when the screen opens.
+  late final bool _planLocked = currentPlanLock(ref).locked;
+
   final _nameController    = TextEditingController();
   final _contactController = TextEditingController();
   final _phoneController   = TextEditingController();
@@ -209,6 +214,7 @@ class _AddClientScreenState extends ConsumerState<AddClientScreen> {
         );
       }
     } catch (e) {
+      if (planEndedSaveFailure(context, e)) return;
       if (mounted) setState(() => _formError =
           'May not have saved. Check the client list before trying again. ($e)');
     } finally {
@@ -453,6 +459,7 @@ class _AddClientScreenState extends ConsumerState<AddClientScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_planLocked) return const PlanLockedScreen();
     return PopScope(
       canPop: _step == 0,
       onPopInvokedWithResult: (didPop, _) {

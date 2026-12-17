@@ -18,6 +18,8 @@ import { NeedsInternetPage } from '../components/ui/NeedsInternet';
 import { HeldButton } from '../components/UpdatingState';
 import { useOnline, useRefill } from '../hooks/useNeedsInternet';
 import { WORDS, readState, unavailable, accountsFailedText } from '../lib/needsInternet';
+import { usePlanLock } from '../context/planLockState';
+import { planEndedError } from '../lib/planLock';
 import {
   AddAccountDialog, EditAccountDialog, TransferDialog, EntryDialog, PayEmiDialog,
 } from '../components/accounts/AccountDialogs';
@@ -44,9 +46,16 @@ const Accounts = () => {
     createAccount, updateAccount, removeAccount, setDefaultAccount, addTxn, transfer, loanPayments, payEMI,
   } = useAccounts(currentTenantId);
 
-  const [modal, setModal] = useState(null);       // 'add' | 'txn' | 'transfer' | null
+  const [modal, setModalRaw] = useState(null);    // 'add' | 'txn' | 'transfer' | null
   const [editAcc, setEditAcc] = useState(null);
-  const [emiFor, setEmiFor] = useState(null);
+  const [emiFor, setEmiForRaw] = useState(null);
+  // Plan ended (20270210): an entry, a transfer and an EMI payment write
+  // ledger rows and open the poster instead; accounts themselves stay open.
+  const { locked: planLocked, openPoster, blocked: planBlocked } = usePlanLock();
+  const setModal = (m) => ((m === 'txn' || m === 'transfer') && planLocked ? openPoster() : setModalRaw(m));
+  // EMI stays open while the plan has ended: paying what is owed, like a
+  // supplier payment (Director, 17 Dec 2026).
+  const setEmiFor = setEmiForRaw;
   const [active, setActive] = useState(null);     // account id whose ledger is open
   const [ledgerFilter, setLedgerFilter] = useState('ALL');
   const [failure, setFailure] = useState(null);   // a failed Set as default
@@ -315,6 +324,7 @@ const Accounts = () => {
       {modal === 'txn' && activeAcc && (
         <EntryDialog open accountName={activeAcc.name} onClose={() => setModal(null)} onReread={reread}
           onSave={async (t) => {
+            if (planBlocked()) return { error: planEndedError() };
             const res = done(await addTxn({ ...t, account_id: active }), 'Entry added');
             if (!res?.error) setModal(null);
             return res;
@@ -324,6 +334,7 @@ const Accounts = () => {
       {modal === 'transfer' && !transferHeld && (
         <TransferDialog open accounts={accounts} onClose={() => setModal(null)} onReread={reread}
           onSave={async (t) => {
+            if (planBlocked()) return { error: planEndedError() };
             const res = done(await transfer(t), 'Transfer done');
             if (!res?.error) setModal(null);
             return res;

@@ -27,6 +27,9 @@ import EstimateEditor from '../components/estimates/EstimateEditor';
 import QuotationSheet from '../components/estimates/QuotationSheet';
 import { ShareDialog, ConvertDialog, DeleteEstimateDialog } from '../components/estimates/EstimateDialogs';
 import { rupees, EstimateStatusPill, failWords } from '../components/estimates/parts';
+import { Lockable } from '../components/planlock/LockBadge';
+import { usePlanLock } from '../context/planLockState';
+import { planEndedError } from '../lib/planLock';
 
 /**
  * Estimates (approved mockups estimates-01 to 11): quotations, proformas,
@@ -43,6 +46,8 @@ const Estimates = () => {
   const navigate = useNavigate();
   const { tenantSlug } = useParams();
   const { addNotification } = useNotifications();
+  // Plan ended (20270210): every write below is checked again where it is made.
+  const { blocked: planBlocked } = usePlanLock();
   const { estimates, loading, refetch, create, update, setStatus, remove } = useEstimates(currentTenantId);
   const { clients } = usePeople(currentTenantId);
   const { products } = useInventory(currentTenantId);
@@ -88,7 +93,7 @@ const Estimates = () => {
     navigate(`/${tenantSlug}/sales`);
   };
 
-  const saveEdit = async (id, payload) => (id ? update(id, payload) : create(payload));
+  const saveEdit = async (id, payload) => (planBlocked() ? { error: planEndedError() } : id ? update(id, payload) : create(payload));
 
   if (loading && !estimates.length) return <PageSkeleton cards={4} rows={8} />;
 
@@ -111,7 +116,7 @@ const Estimates = () => {
             <MenuItem icon={Share2} onClick={() => { close(); setShareEst(e); }}>Share on WhatsApp</MenuItem>
             {a.markSent && <MenuItem icon={Send} onClick={() => { close(); changeStatus(e, 'SENT'); }}>Mark sent</MenuItem>}
             {a.markAccepted && <MenuItem icon={CheckCircle2} onClick={() => { close(); changeStatus(e, 'ACCEPTED'); }}>Mark accepted</MenuItem>}
-            {a.edit && <MenuItem icon={Pencil} onClick={() => { close(); setEditing(e); }}>Edit</MenuItem>}
+            {a.edit && <Lockable inline><MenuItem icon={Pencil} onClick={() => { close(); setEditing(e); }}>Edit</MenuItem></Lockable>}
             <MenuRule />
             <MenuItem icon={Eye} onClick={() => { close(); setOpenId(e.id); }}>Open</MenuItem>
             <MenuItem icon={Printer} onClick={() => { close(); setPrintEst(e); }}>Print</MenuItem>
@@ -131,7 +136,7 @@ const Estimates = () => {
           <span className="mx-auto mb-3.5 grid h-[52px] w-[52px] place-items-center rounded-2xl bg-tile text-ink-2"><FilePen size={24} strokeWidth={1.7} /></span>
           <h3 className="font-tight text-[17px] font-semibold">No estimates yet</h3>
           <p className="mx-auto mt-1.5 max-w-[52ch] text-[13.5px] text-body">Quotations, proformas, delivery challans and manual bills you make show here. Send one, then turn it into a sale when the client says yes.</p>
-          <Button className="mt-4" onClick={newEstimate}><Plus /> New estimate</Button>
+          <Lockable><Button className="mt-4" onClick={newEstimate}><Plus /> New estimate</Button></Lockable>
         </div>
       ) : (
         <>
@@ -152,7 +157,7 @@ const Estimates = () => {
             <FilterPills ariaLabel="Document type" value={type} onChange={setType}
               items={[{ key: 'ALL', label: 'All', count: tCounts.ALL }, ...DOC_TYPES.map((t) => ({ key: t.key, label: t.label, count: tCounts[t.key] }))]} />
             <div className="flex-1" />
-            <Button size="sm" onClick={newEstimate}><Plus /> New estimate</Button>
+            <Lockable><Button size="sm" onClick={newEstimate}><Plus /> New estimate</Button></Lockable>
           </div>
 
           <div className="m-rise mb-3 flex flex-wrap items-center gap-2.5" style={{ '--i': 3 }}>
@@ -252,7 +257,7 @@ const Estimates = () => {
       {convertEst && <ConvertDialog estimate={convertEst} onNewSale={toNewSale} onClose={() => setConvertEst(null)} />}
       {deleteEst && (
         <DeleteEstimateDialog key={deleteEst.id} estimate={deleteEst} onReread={refetch}
-          onDelete={async (e) => { const res = await remove(e.id); if (!res?.error) { if (openId === e.id) setOpenId(null); addNotification(`${e.estimate_number} deleted`, 'success'); } return res; }}
+          onDelete={async (e) => { if (planBlocked()) return { error: planEndedError() }; const res = await remove(e.id); if (!res?.error) { if (openId === e.id) setOpenId(null); addNotification(`${e.estimate_number} deleted`, 'success'); } return res; }}
           onClose={() => setDeleteEst(null)} />
       )}
 

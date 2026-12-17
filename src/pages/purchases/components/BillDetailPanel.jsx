@@ -9,6 +9,7 @@ import { Eyebrow } from '../../../components/ui/FigureStrip';
 import CopyButton from '../../../components/motion/CopyButton';
 import { formatCurrency } from '../../../lib/utils';
 import { fmtDate, termOf, TERMS } from '../lib/register';
+import { Lockable } from '../../../components/planlock/LockBadge';
 
 const money = (n) => (Math.round((Number(n) || 0) * 100) / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const whole = (n) => `₹${Math.round(Number(n) || 0).toLocaleString('en-IN')}`;
@@ -169,7 +170,7 @@ export default function BillDetailPanel({
 
         <div className="mt-3 flex flex-wrap gap-1.5">
           {b.paid > 0.005 && <Button variant="secondary" size="sm" onClick={() => onPayments(b)}>Payments{paymentsCount > 0 ? ` · ${paymentsCount}` : ''}</Button>}
-          <Button variant="secondary" size="sm" onClick={() => onEdit(b)}>Edit bill</Button>
+          <Lockable><Button variant="secondary" size="sm" onClick={() => onEdit(b)}>Edit bill</Button></Lockable>
         </div>
       </div>
     </SidePanel>

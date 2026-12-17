@@ -52,6 +52,8 @@ import 'package:mobile_app/widgets/motion/motion_sheet.dart';
 import 'package:mobile_app/widgets/motion/motion_toast.dart';
 import 'package:mobile_app/widgets/motion/rolling_number.dart';
 import 'package:mobile_app/widgets/motion/save_button.dart';
+import 'package:mobile_app/core/plan/plan_lock.dart' show currentPlanLock;
+import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen, planEndedSaveFailure;
 
 // POS stores (non-vehicle inventory locations) for the multi-store
 // store picker. Cached per session.
@@ -197,6 +199,9 @@ class AddSaleScreen extends ConsumerStatefulWidget {
 }
 
 class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
+  // Plan-ended lock (20270210): decided once, when the screen opens.
+  late final bool _planLocked = currentPlanLock(ref).locked;
+
   final _searchController = TextEditingController();
   Client? _selectedClient;
   String _searchQuery = '';
@@ -761,6 +766,8 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       if (!mounted) return;
       _lastOk = true;
     } catch (e, stack) {
+      // Refused before anything landed: plainly not saved, the bill stays.
+      if (!saleWritten && mounted && planEndedSaveFailure(context, e)) return;
       debugPrint('[SALE] FAILED: $e\n$stack');
       // Mostly a server refusal (transport failures are queued), but not only:
       // a step after the sale landed can throw too, and that is "May have
@@ -783,6 +790,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_planLocked) return const PlanLockedScreen();
     final productsAsync = ref.watch(productsProvider);
     // Van sale: also watch live van stock for quantity limits
     final vanStockAsync = widget.isVanSale

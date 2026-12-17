@@ -25,6 +25,8 @@ import 'package:mobile_app/features/refunds/data/refunds_api.dart';
 import 'package:mobile_app/features/refunds/presentation/refund_widgets.dart';
 import 'package:mobile_app/features/returns/presentation/providers/returns_provider.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
+import 'package:mobile_app/core/plan/plan_lock.dart' show currentPlanLock;
+import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen, planEndedSaveFailure;
 
 // ─── Item parse helper (mirrors _parseItems in invoice_detail_screen.dart) ────
 
@@ -112,6 +114,9 @@ class SalesReturnFormScreen extends ConsumerStatefulWidget {
 
 class _SalesReturnFormScreenState
     extends ConsumerState<SalesReturnFormScreen> {
+  // Plan-ended lock (20270210): decided once, when the screen opens.
+  late final bool _planLocked = currentPlanLock(ref).locked;
+
   // index → return quantity chosen by user
   final Map<int, double> _returnQtys = {};
 
@@ -480,6 +485,10 @@ class _SalesReturnFormScreenState
       }
       await _landed(ctx.tenantId, items);
     } catch (e) {
+      if (mounted && planEndedSaveFailure(context, e)) {
+        if (mounted) setState(() => _isLoading = false);
+        return;
+      }
       debugPrint('[return] $_returnId failed: $e');
       if (!mounted) return;
       final kind = refundFailureKind(e);
@@ -1164,6 +1173,7 @@ class _SalesReturnFormScreenState
 
   @override
   Widget build(BuildContext context) {
+    if (_planLocked) return const PlanLockedScreen();
     // Kept loaded: the slide and the limit read it without waiting.
     ref.watch(tenantContextProvider);
     final inv = widget.invoice;

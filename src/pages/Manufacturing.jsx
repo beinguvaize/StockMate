@@ -16,6 +16,8 @@ import {
 } from '../lib/manufacturingView';
 import { formatDate } from '../lib/utils';
 import { classifyWriteFailure } from '../lib/writeOutcome';
+import { usePlanLock } from '../context/planLockState';
+import { Lockable } from '../components/planlock/LockBadge';
 
 /**
  * Manufacturing (web redesign, approved mockups manufacturing-01 … 10).
@@ -39,7 +41,12 @@ export default function Manufacturing() {
   } = mfg;
 
   const [tab, setTab] = useState('PRODUCTION');
-  const [dlg, setDlg] = useState(null); // { kind, id }
+  const [dlg, setDlgRaw] = useState(null); // { kind, id }
+  // Plan ended (20270210): every dialog here makes or changes an entry (new
+  // recipe, new build, complete, quantity, delete); while locked the poster
+  // opens instead. Closing (null) always works.
+  const { locked: planLocked, openPoster } = usePlanLock();
+  const setDlg = (d) => (d && planLocked ? openPoster() : setDlgRaw(d));
   const close = () => setDlg(null);
 
   const oCards = useMemo(() => orderCards({ orders, orderMaterials, orderCosts, products, money }),
@@ -70,7 +77,7 @@ export default function Manufacturing() {
           <div className="mt-0.5 text-[13px] text-body">Make a product from your own stock and get its real unit cost</div>
         </div>
         <div className="flex-1" />
-        <Button onClick={newOne}><Plus /> {newLabel}</Button>
+        <Lockable><Button onClick={newOne}><Plus /> {newLabel}</Button></Lockable>
       </div>
 
       <Tabs className="m-rise mb-[18px]" ariaLabel="Manufacturing" value={tab} onChange={setTab}
@@ -91,7 +98,7 @@ export default function Manufacturing() {
         <div className="m-rise" style={{ '--i': 2 }}>
           {oCards.length === 0 && !error && (
             <EmptyCard icon={ClipboardList} title="No production orders yet" text="Create a build to make a product from your materials.">
-              <Button onClick={() => setDlg({ kind: 'build' })}>New build</Button>
+              <Lockable><Button onClick={() => setDlg({ kind: 'build' })}>New build</Button></Lockable>
             </EmptyCard>
           )}
           {oCards.map((c) => (
@@ -108,7 +115,7 @@ export default function Manufacturing() {
         <div className="m-rise" style={{ '--i': 2 }}>
           {bCards.length === 0 && !error && (
             <EmptyCard icon={Layers} title={`No ${words.lowerMany} yet`} text={`A ${words.lower} lists the raw materials for one product.`}>
-              <Button onClick={() => setDlg({ kind: 'bom' })}>New {words.lower}</Button>
+              <Lockable><Button onClick={() => setDlg({ kind: 'bom' })}>New {words.lower}</Button></Lockable>
             </EmptyCard>
           )}
           {bCards.map((c) => (

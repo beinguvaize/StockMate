@@ -11,6 +11,7 @@ import { isTransportFailure } from '../lib/writeOutcome';
 import { maskGstin, plainLabel, rowErrors, rowOutcome, summarize, needsLook, isLocked, isMissingRpc, rpcRowStatuses, recheckStatuses } from '../lib/bulkRows';
 import { cn, randomChars } from '../lib/utils';
 import { caseName } from '../lib/shopTextStyle';
+import { usePlanLock } from '../context/planLockState';
 
 // Bulk Add — in-app spreadsheet (myBillBook-style). Type directly or paste
 // straight from Excel / Google Sheets (TSV clipboard): no file needed.
@@ -159,7 +160,10 @@ const BulkAdd = () => {
   const invalidRows = filled.filter(({ row, i }) => Object.keys(errorsFor(row)).length > 0 && rowStatus[i]?.state !== 'saved');
   const invalidCount = invalidRows.length;
 
+  // Plan ended (20270210): checked again at Save; the form is kept as typed.
+  const { blocked: planBlocked } = usePlanLock();
   const save = async () => {
+    if (planBlocked()) return;
     if (!validRows.length || !currentTenantId || savingRef.current) return;
     savingRef.current = true;
     setStatus('saving');

@@ -7,6 +7,7 @@ import { cn } from '../../lib/utils';
 import { money } from '../../lib/clientView';
 import { Pill, LinkButton } from '../payroll/parts';
 import { ClientAvatar, AgePill, lastActivityWords } from './parts';
+import { Lockable } from '../planlock/LockBadge';
 
 /**
  * The client list (approved mockups clients-01 … 04, 16).
@@ -70,7 +71,7 @@ export default function ClientList({
                   <td className={cn(td, 'text-right')} onClick={(e) => e.stopPropagation()}>
                     {owes && can.collect
                       ? <Button variant="secondary" size="xs" onClick={() => onCollect(c)}>Collect</Button>
-                      : !owes ? <Button variant="secondary" size="xs" onClick={() => onNewSale(c)}>New sale</Button> : null}
+                      : !owes ? <Lockable><Button variant="secondary" size="xs" onClick={() => onNewSale(c)}>New sale</Button></Lockable> : null}
                   </td>
                   <td className={cn(td, 'text-right')} onClick={(e) => e.stopPropagation()}>
                     <RowMenu label={`Actions for ${c.name}`}>
@@ -81,7 +82,7 @@ export default function ClientList({
                           )}
                           <MenuItem icon={BookOpen} onClick={() => { close(); onAccount(c); }}>Account and statement</MenuItem>
                           {owes && <MenuItem icon={MessageCircle} onClick={() => { close(); onRemind(c); }}>Send a payment reminder</MenuItem>}
-                          <MenuItem icon={ShoppingCart} onClick={() => { close(); onNewSale(c); }}>New sale</MenuItem>
+                          <Lockable inline><MenuItem icon={ShoppingCart} onClick={() => { close(); onNewSale(c); }}>New sale</MenuItem></Lockable>
                           {(can.edit || can.delete) && <MenuRule />}
                           {can.edit && <MenuItem icon={Pencil} onClick={() => { close(); onEdit(c); }}>Edit client</MenuItem>}
                           {can.delete && <MenuItem icon={Trash2} danger hint="hold" onClick={() => { close(); onDelete(c); }}>Delete client</MenuItem>}

@@ -11,6 +11,8 @@ import VanSaleBuilder from '../components/VanSaleBuilder';
 import { Truck } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Empty } from '../components/vehicles/parts';
+import { usePlanLock } from '../context/planLockState';
+import { planEndedError } from '../lib/planLock';
 
 const VanSalePage = () => {
   const location  = useLocation();
@@ -18,6 +20,8 @@ const VanSalePage = () => {
   const { currentTenantId } = useTenant();
 
   const { recordVanSale } = useOperations(currentTenantId);
+  // Plan ended (20270210): checked again at Save; the form is kept as typed.
+  const { blocked: planBlocked } = usePlanLock();
 
   const state = location.state;
 
@@ -36,6 +40,8 @@ const VanSalePage = () => {
   const { route, vehicle, vanItems = [], clients = [], vehicleLocId, driverName } = state;
 
   const handleSubmit = async ({ cart, clientId, clientName, paymentMethod, total }) => {
+    // Refused here: a definite "not saved", so the cart stays and no receipt shows.
+    if (planBlocked()) return { success: false, error: planEndedError() };
     const locId = vehicleLocId;
     // The client's id, not only its name: process_sale books a credit sale
     // against p_shop_id, and the web used to send null here.

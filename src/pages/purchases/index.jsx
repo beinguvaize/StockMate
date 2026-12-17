@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { useSearchParams, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useTenant } from '../../context/TenantContext';
@@ -33,6 +33,8 @@ import PayBillsDialog from './components/PayBillsDialog';
 import DeletePurchaseDialog from '../../components/suppliers/DeletePurchaseDialog';
 import { isElectron } from '../../lib/offline/hookAdapter';
 import { NO_HOLD } from '../../lib/moneyGate';
+import { usePlanLock } from '../../context/planLockState';
+import { useDeepLinkLock } from '../../components/planlock/useDeepLinkLock';
 
 const PurchasesPage = () => {
   const { currentTenantId, businessProfile } = useTenant();
@@ -48,14 +50,21 @@ const PurchasesPage = () => {
 
   const [activeTab, setActiveTab] = useState('purchases'); // 'purchases' | 'returns'
   const [showAddModal, setShowAddModal] = useState(false);
+  // Plan ended: a new bill, an edit, a return or a delete opens the renew poster instead.
+  const { locked: planLocked, openPoster: openPlanPoster, guard: guardPlan, blocked: planBlocked } = usePlanLock();
+  const openNewPurchase = () => (planLocked ? openPlanPoster() : setShowAddModal(true));
   // Inventory side panel "Reorder" lands here as ?reorder=<productId>: open the
   // new-purchase form with that product on its first line, then drop the param.
   const [searchParams, setSearchParams] = useSearchParams();
   const [reorderId, setReorderId] = useState(null);
+  // Opened from a link before the plan answer: closes into the poster if the
+  // answer says locked and nothing was typed (useDeepLinkLock).
+  const [fromLink, setFromLink] = useState(false);
   // The Dashboard's "Add purchase" lands here as ?new=1: open the form empty.
   useEffect(() => {
     if (searchParams.get('new') !== '1') return;
-    setShowAddModal(true);
+    openNewPurchase();
+    setFromLink(true);
     const next = new URLSearchParams(searchParams);
     next.delete('new');
     setSearchParams(next, { replace: true });
@@ -64,14 +73,17 @@ const PurchasesPage = () => {
     const id = searchParams.get('reorder');
     if (!id) return;
     setReorderId(id);
-    setShowAddModal(true);
+    openNewPurchase();
+    setFromLink(true);
     const next = new URLSearchParams(searchParams);
     next.delete('reorder');
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams]);
+  const closeAdd = useCallback(() => { setShowAddModal(false); setReorderId(null); }, []);
+  const deepLink = useDeepLinkLock({ open: showAddModal, fromLink, onClose: closeAdd });
   const wasOpen = React.useRef(false);
   useEffect(() => {
-    if (wasOpen.current && !showAddModal) setReorderId(null);
+    if (wasOpen.current && !showAddModal) { setReorderId(null); setFromLink(false); }
     wasOpen.current = showAddModal;
   }, [showAddModal]);
   const [editBillTarget, setEditBillTarget] = useState(null); // whole bill being edited
@@ -259,6 +271,7 @@ const PurchasesPage = () => {
 
   // ── Quick-create product from barcode ──────────────────────────────────────
   const handleCreateProduct = async (productData) => {
+    if (planBlocked()) return null;
     const { data, error } = await addProduct(productData);
     if (error) { alert('Failed to create product: ' + error.message); return null; }
     return data;
@@ -266,6 +279,7 @@ const PurchasesPage = () => {
 
   // ── Multi-item purchase save ─────────────────────────────────────────────────
   const handleSaveMultiPurchase = async ({ header, items, priceUpdates = [] }) => {
+    if (planBlocked()) return;
     setAddLoading(true);
     const supplierName = suppliers.find(s => s.id === header.supplier_id)?.name || '';
     let failed = 0;
@@ -386,6 +400,7 @@ const PurchasesPage = () => {
 
   // Duplicate → create a brand-new purchase from a prefilled single form.
   const handleDuplicateSave = async (data) => {
+    if (planBlocked()) return;
     setAddLoading(true);
     const qty = Number(data.quantity);
     const total = Number(data.total_amount);
@@ -475,7 +490,7 @@ const PurchasesPage = () => {
     const k = (e) => {
       if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable || e.metaKey || e.ctrlKey || e.altKey) return;
       if (document.querySelector('[role="dialog"]')) return;
-      if (e.key === 'n' || e.key === 'N') { e.preventDefault(); setShowAddModal(true); }
+      if (e.key === 'n' || e.key === 'N') { e.preventDefault(); openNewPurchase(); }
     };
     document.addEventListener('keydown', k);
     return () => document.removeEventListener('keydown', k);
@@ -501,9 +516,9 @@ const PurchasesPage = () => {
 
   const lineHandlers = {
     onHistory: (l) => setHistoryProduct(products.find(x => x.id === l.linked_product_id) || { id: l.linked_product_id, name: productNameById[l.linked_product_id] }),
-    onDuplicate: (l) => setDupTarget(l),
-    onReturn: (l) => setReturnTarget({ purchase: l, product: products.find(x => x.id === l.linked_product_id), supplier: suppliers.find(s => s.id === l.supplier_id) }),
-    onDelete: (l) => handleDeletePurchase(l),
+    onDuplicate: guardPlan((l) => setDupTarget(l)),
+    onReturn: guardPlan((l) => setReturnTarget({ purchase: l, product: products.find(x => x.id === l.linked_product_id), supplier: suppliers.find(s => s.id === l.supplier_id) })),
+    onDelete: guardPlan((l) => handleDeletePurchase(l)),
   };
 
   // ── GSTR-3B reminder lists (board wpgst-06) ───────────────────────────────────
@@ -549,6 +564,7 @@ const PurchasesPage = () => {
         title="Edit bill"
         subtitle={`${editBillTarget.bill_no || voucherNo(editBillTarget)}${editBillTarget.date ? ` · saved ${fmtDate(editBillTarget.date)}` : ''}`}
         onSave={async (payload) => {
+          if (planBlocked()) return;
           setBillSaving(true);
           // How far the save got, so a failure says what is already in
           // the books instead of claiming nothing changed.
@@ -683,7 +699,7 @@ const PurchasesPage = () => {
   // ── New purchase: a page of its own (mockup purchases-12) ────────────────────
   if (showAddModal) {
     return (
-      <div className="mx-auto flex w-full max-w-[1180px] flex-col pb-16">
+      <div className="mx-auto flex w-full max-w-[1180px] flex-col pb-16" {...deepLink.touchProps}>
         <MultiPurchaseForm
           products={products}
           suppliers={suppliers}
@@ -717,7 +733,7 @@ const PurchasesPage = () => {
             { key: 'purchases', label: 'Bills', count: allBills.length },
             { key: 'returns', label: 'Returns', count: purchaseReturns.length },
           ]} />
-        <Button className="mb-1.5" onClick={() => setShowAddModal(true)} aria-label="New purchase">
+        <Button className="mb-1.5" onClick={() => openNewPurchase()} aria-label="New purchase">
           New purchase
           <kbd className="hidden rounded-[5px] bg-white/20 px-1.5 py-px font-tight text-[11px] font-semibold text-white sm:inline">N</kbd>
         </Button>
@@ -732,7 +748,7 @@ const PurchasesPage = () => {
           billKeys={reminder.billKeys}
           productById={productById}
           onClose={closeReminder}
-          onEdit={(b) => setEditBillTarget(b)}
+          onEdit={guardPlan((b) => setEditBillTarget(b))}
           onOpenBill={(b) => setDetailId(b.id)}
         />
       )}
@@ -745,17 +761,17 @@ const PurchasesPage = () => {
           suppliers={suppliers}
           productById={productById}
           voucherNoOf={voucherNo}
-          onNew={() => setShowAddModal(true)}
+          onNew={() => openNewPurchase()}
           onPay={(b) => openPay([b])}
           onBulkPay={(bs) => openPay(bs)}
           onOpenBill={(b) => setDetailId(b.id)}
           onPayments={(b) => setPaymentsTarget(b)}
-          onEdit={(b) => setEditBillTarget(b)}
+          onEdit={guardPlan((b) => setEditBillTarget(b))}
           onHistory={lineHandlers.onHistory}
           onDuplicate={lineHandlers.onDuplicate}
           onReturn={lineHandlers.onReturn}
           onDelete={lineHandlers.onDelete}
-          onDeleteBill={(b) => setDeletePurchaseTarget({ bill: b, line: null })}
+          onDeleteBill={guardPlan((b) => setDeletePurchaseTarget({ bill: b, line: null }))}
           onNoGst={taxColumns === true && gstFieldsShown(businessProfile) ? openNoGst : null}
           onSetStatus={async (b, st) => {
             const err = await setBillStatus(b, st, updatePurchaseStatus);
@@ -818,7 +834,7 @@ const PurchasesPage = () => {
         onPay={(b) => openPay([b])}
         onPrint={(b) => printVoucher(b)}
         onPayments={(b) => setPaymentsTarget(b)}
-        onEdit={(b) => setEditBillTarget(b)}
+        onEdit={guardPlan((b) => setEditBillTarget(b))}
         {...lineHandlers}
       />
 

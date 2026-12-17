@@ -25,6 +25,9 @@ import CollectPaymentDialog from '../components/clients/CollectPaymentDialog';
 import { RefreshBar, RefreshFailedStrip } from '../components/UpdatingState';
 import ReminderDialog from '../components/clients/ReminderDialog';
 import DeleteClientDialog from '../components/clients/DeleteClientDialog';
+import { Lockable } from '../components/planlock/LockBadge';
+import { usePlanLock } from '../context/planLockState';
+import { planEndedError } from '../lib/planLock';
 
 /**
  * Clients (web redesign, approved mockups clients-01 … 09, 14, 16, 17).
@@ -42,6 +45,8 @@ export default function Clients() {
   const { hasPermission } = useAuth();
   const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
+  // Plan ended (20270210): every write below is checked again where it is made.
+  const { blocked: planBlocked } = usePlanLock();
   const { clients, loading, error: peopleError, refetch, addClient, updateClient, deleteClient, recordClientPayment, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = usePeople(currentTenantId);
   const { sales } = useSales(currentTenantId, { lean: true });
   const cur = businessProfile?.currencySymbol || '₹';
@@ -97,6 +102,7 @@ export default function Clients() {
   const closeForm = () => setForm(null);
 
   const doDelete = async (c) => {
+    if (planBlocked()) return { success: false, error: planEndedError() };
     const res = await deleteClient(c.id);
     if (res && res.success === false) {
       const f = classifyWriteFailure(res.error, { noun: 'delete' });
@@ -146,7 +152,7 @@ export default function Clients() {
         <EmptyState icon={Users} title="No clients yet" text="Add the people and shops you sell to on credit, or bring them in from a spreadsheet.">
           <div className="flex justify-center gap-2">
             <Button variant="secondary" onClick={() => navigate('/bulk-add?type=clients')}><Upload /> Import</Button>
-            {can.create && <Button onClick={() => setForm({ client: null })}><Plus /> Add client</Button>}
+            {can.create && <Lockable><Button onClick={() => setForm({ client: null })}><Plus /> Add client</Button></Lockable>}
           </div>
         </EmptyState>
       ) : (
@@ -160,7 +166,7 @@ export default function Clients() {
             </label>
             <div className="flex-1" />
             <Button variant="secondary" size="sm" onClick={() => navigate('/bulk-add?type=clients')}><Upload /> Import</Button>
-            {can.create && <Button size="sm" onClick={() => setForm({ client: null })}><Plus /> Add client</Button>}
+            {can.create && <Lockable><Button size="sm" onClick={() => setForm({ client: null })}><Plus /> Add client</Button></Lockable>}
           </div>
 
           <div className="relative">

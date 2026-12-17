@@ -57,6 +57,7 @@ export const ERROR_CATALOGUE = Object.freeze([
   ['DB-06', 'Shop rule stopped it', N, 'Read the reason shown. Fix it and try again.'],
   ['PLAN-01', 'Monthly bill limit reached', N, 'Upgrade the plan to keep billing this month. Bills already made are kept.'],
   ['PLAN-02', 'Login limit reached', N, 'Upgrade the plan, or switch off a login first.'],
+  ['PLAN-03', 'Plan ended', N, 'Renew the plan to make new entries. Everything saved can still be viewed, printed and shared.'],
   ['VAL-01', 'Check what you typed', S, 'Fix the highlighted field.'],
   ['VAL-02', 'Server could not read a value', N, 'Re-enter the value (date, amount) and try again.'],
   ['SYNC-01', 'Saved on this phone', S, 'Nothing to do. It will send when the phone is online.'],
@@ -103,6 +104,7 @@ export function codeFromPostgrest(code, text) {
   // Plan limits (20270207): checked before the stock rule, which also keys on 23514.
   if (t.includes('PLAN_BILL_LIMIT')) return 'PLAN-01';
   if (t.includes('PLAN_USER_LIMIT')) return 'PLAN-02';
+  if (t.includes('PLAN_ENDED')) return 'PLAN-03';
   if (t.includes('NEGATIVE_STOCK_BLOCKED') || (c === '23514' && lower.includes('stock'))) return 'DB-03';
   if (t.includes('CREDIT_LIMIT_EXCEEDED')) return 'DB-04';
   if (c === '23505' || lower.includes('already processed')) return 'DB-01';

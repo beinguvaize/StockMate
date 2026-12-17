@@ -32,6 +32,7 @@ import { Badge } from '../components/ui/badge';
 import { isWaitingInvoice, WAITING_NUMBER, WAITING_REASON } from '../lib/waitingInvoice';
 import { useEstimates } from '../hooks/useEstimates';
 import { isInvoiceOnlyEstimate, invoiceOnlyRow, invoiceOnlyPrintBill, invoiceOnlyClient } from '../lib/invoiceOnly';
+import { Lockable } from '../components/planlock/LockBadge';
 
 const PAGE_SIZE = 50;
 
@@ -258,7 +259,7 @@ const Invoices = () => {
         <div className="flex-1" />
         <Button variant="secondary" size="sm" onClick={() => setShowRecurring(true)}><Repeat /> Recurring</Button>
         <Button variant="secondary" size="sm" onClick={handleExport} disabled={!filtered.length} title="Export CSV"><Download /> Export</Button>
-        <Button size="sm" onClick={() => navigate('/documents/new?type=SALES_INVOICE', { state: { from: 'Invoices' } })}><Plus /> New invoice</Button>
+        <Lockable><Button size="sm" onClick={() => navigate('/documents/new?type=SALES_INVOICE', { state: { from: 'Invoices' } })}><Plus /> New invoice</Button></Lockable>
       </div>
 
       {/* Status + search */}

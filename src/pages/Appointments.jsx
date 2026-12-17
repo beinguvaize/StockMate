@@ -13,6 +13,9 @@ import { rupees, failWords } from '../components/estimates/parts';
 import { BookDialog, AppointmentConfirm } from '../components/appointments/AppointmentDialogs';
 import { isService } from '../lib/productTypes';
 import { monthMatrix, inMonth } from '../lib/appointmentCalendar';
+import { usePlanLock } from '../context/planLockState';
+import { planEndedError } from '../lib/planLock';
+import { Lockable } from '../components/planlock/LockBadge';
 import {
   LEGEND, statusOf, appointmentActions, isDim, shopToday, shopTime, groupByShopDay, sortedDays,
   longDay, monthLabel, cursorOf, shiftCursor, countLine, dayCountLine, dayDots, whoLine,
@@ -46,6 +49,8 @@ const Appointments = () => {
   const [selectedDay, setSelectedDay] = useState(today);
   const [editing, setEditing] = useState(null);   // appointment | 'new' | null
   const [confirm, setConfirm] = useState(null);   // { kind, appointment }
+  // Plan ended (20270210): booking, editing and status changes open the poster.
+  const { guard, blocked } = usePlanLock();
 
   // The catalogue lists everything; only services can be booked.
   const services = useMemo(() => products.filter(isService), [products]);
@@ -58,6 +63,7 @@ const Appointments = () => {
   const goToday = () => { setCursor(cursorOf(today)); setSelectedDay(today); };
 
   const save = async (payload) => {
+    if (blocked()) return { error: planEndedError() };
     const isNew = editing === 'new';
     const res = isNew ? await book(payload) : await update(editing.id, payload.patch);
     if (res?.error) return res;
@@ -93,11 +99,11 @@ const Appointments = () => {
 
   const rowFor = (a) => (
     <AppointmentRow key={a.id} a={a} staffName={staffName}
-      onEdit={() => setEditing(a)}
-      onComplete={() => setConfirm({ kind: 'complete', appointment: a })}
-      onNoShow={() => markNoShow(a)}
-      onCancel={() => setConfirm({ kind: 'cancel', appointment: a })}
-      onDelete={() => setConfirm({ kind: 'remove', appointment: a })}
+      onEdit={guard(() => setEditing(a))}
+      onComplete={guard(() => setConfirm({ kind: 'complete', appointment: a }))}
+      onNoShow={guard(() => markNoShow(a))}
+      onCancel={guard(() => setConfirm({ kind: 'cancel', appointment: a }))}
+      onDelete={guard(() => setConfirm({ kind: 'remove', appointment: a }))}
       onOpenSales={() => navigate(`${base}/sales`)} />
   );
 
@@ -114,7 +120,7 @@ const Appointments = () => {
             </button>
           ))}
         </div>
-        <Button onClick={() => setEditing('new')}>Book appointment</Button>
+        <Lockable><Button onClick={() => setEditing('new')}>Book appointment</Button></Lockable>
       </div>
 
       {loadError && (
@@ -178,7 +184,7 @@ const Appointments = () => {
               <small className="text-[12.5px] text-mute">{dayCountLine(dayList.length)}</small>
             </div>
             {dayList.length === 0 ? (
-              <button type="button" data-card onClick={() => setEditing('new')}
+              <button type="button" data-card onClick={guard(() => setEditing('new'))}
                 className="mt-2 w-full rounded-[14px] border-[1.5px] border-dashed border-line px-5 py-11 text-center text-[13px] text-body transition-colors duration-(--dur-press) hover:bg-tile">
                 <Clock size={24} strokeWidth={1.8} className="mx-auto mb-2 text-mute" />
                 <b className="mb-0.5 block font-tight text-[14px] font-semibold text-ink">Nothing booked</b>

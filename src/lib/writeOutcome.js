@@ -73,14 +73,18 @@ export function isTransportFailure(err) {
  */
 /**
  * A plan-limit refusal on screen: the server's sentence without its
- * PLAN_BILL_LIMIT: / PLAN_USER_LIMIT: tag (the tag is for code, not people).
+ * PLAN_BILL_LIMIT: / PLAN_USER_LIMIT: / PLAN_ENDED: tag (the tag is for code, not people).
  * Any other text comes back unchanged. Re-exported by lib/errorCodes.
  */
 export function stripPlanTag(text) {
-  return String(text ?? '').replace(/^[\s\S]*?PLAN_(?:BILL|USER)_LIMIT:\s*/, '');
+  return String(text ?? '').replace(/^[\s\S]*?PLAN_(?:(?:BILL|USER)_LIMIT|ENDED):\s*/, '');
 }
 
+import { announcePlanEnded } from './planLock';
+
 export function classifyWriteFailure(error, { noun = 'change' } = {}) {
+  // Plan ended (PLAN-03): the renew poster opens; the card still says why.
+  announcePlanEnded(error);
   const detail = stripPlanTag(String(error?.message || error || '').trim());
 
   if (isTransportFailure(error)) {

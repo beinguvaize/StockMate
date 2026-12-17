@@ -40,7 +40,7 @@ const splitPrice = (price = '') => {
 
 export default function PlanPanel() {
   const { currentTenant, reloadTenant } = useTenant();
-  const { userCount, maxUsers, loading } = usePlanLimits();
+  const { userCount, maxUsers, loading } = usePlanLimits({ fresh: true });
   const [upgrade, setUpgrade] = useState(false);
   // Online payment shows only when the server says this shop's owner may pay
   // (the same question UpgradeDialog asks); any failure means no.

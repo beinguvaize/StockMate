@@ -135,6 +135,7 @@ describe('plan-limit refusals on screen', () => {
   it('leaves other text alone; errorCodes re-exports the same helper', () => {
     expect(stripPlanTag('Bill date is in a closed period')).toBe('Bill date is in a closed period');
     expect(stripPlanTag('PLAN_BILL_LIMIT: This shop has made 300 of its 300 bills')).toBe('This shop has made 300 of its 300 bills');
+    expect(stripPlanTag("PLAN_ENDED: This shop's plan has ended.")).toBe("This shop's plan has ended.");
     expect(fromErrorCodes).toBe(stripPlanTag);
   });
 });

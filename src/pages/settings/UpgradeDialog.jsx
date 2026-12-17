@@ -3,14 +3,19 @@ import { Sparkles, Mail } from 'lucide-react';
 import { useTenant } from '../../context/TenantContext';
 import { useAuth } from '../../context/AuthContext';
 import { PLANS } from '../../lib/tenancy';
+import { planRowText } from '../../lib/planLock';
 import {
   onlinePaymentSwitchedOff, canBuyPlan, changeAction, quoteLines, scheduledChangeText,
   paidPeriodRunning, REFUSED_TEXT, notAppliedText,
 } from '../../lib/billing';
 import { startCheckout, onlinePaymentAvailable, getPlanQuote, setPlanAfterPeriod } from '../../lib/razorpayCheckout';
+
+// The calls this dialog makes. Tests and the dev preview pass their own.
+const LIVE_API = { startCheckout, onlinePaymentAvailable, getPlanQuote, setPlanAfterPeriod };
 import Dialog from '../../components/ui/Dialog';
 import { buttonVariants, Button } from '../../components/ui/button';
 import { cn } from '../../lib/utils';
+import { announcePlanPaid } from '../../lib/planLock';
 
 /**
  * Upgrade your plan (approved settings-17). Upgrades are arranged with us;
@@ -30,11 +35,8 @@ import { cn } from '../../lib/utils';
 const priceText = (p = '') => String(p).replace('/yr', ' a year');
 const labelOf = (p) => PLANS[p]?.label || p;
 
-const OFFERS = [
-  ['GROWTH', 'Purchases, suppliers and basic reports, 1 user, 300 bills a month'],
-  ['PRO', 'Detailed reports, payroll, multi-location stock, up to 3 users'],
-  ['ENTERPRISE', 'Everything in Pro, API access, unlimited users'],
-];
+// Row text from PLANS (lib/planLock planRowText): only what the plan has.
+const OFFERS = ['GROWTH', 'PRO', 'ENTERPRISE'].map((id) => [id, planRowText(id)]);
 
 const STAGE_TEXT = {
   starting: 'Opening Razorpay…',
@@ -89,7 +91,7 @@ export function QuoteBreakdown({ quote }) {
  * when this owner can pay online and it is an upgrade or a first purchase,
  * opens its price breakdown straight away. Nothing is paid until Pay.
  */
-export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan that fits', highlight = null }) {
+export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan that fits', title = 'Upgrade your plan', preselect = null, renewing = false, api = LIVE_API, highlight = null }) {
   const { currentTenant, reloadTenant } = useTenant();
   const { currentUser } = useAuth() || {};
   const mayAsk = !onlinePaymentSwitchedOff() && canBuyPlan(currentUser?.roles);
@@ -97,9 +99,9 @@ export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan t
   useEffect(() => {
     if (!open || !mayAsk) { setPayOn(false); return undefined; }
     let live = true;
-    onlinePaymentAvailable().then((ok) => { if (live) setPayOn(ok); }).catch(() => { if (live) setPayOn(false); });
+    api.onlinePaymentAvailable().then((ok) => { if (live) setPayOn(ok); }).catch(() => { if (live) setPayOn(false); });
     return () => { live = false; };
-  }, [open, mayAsk, currentTenant?.id]);
+  }, [open, mayAsk, currentTenant?.id, api]);
   const [busy, setBusy] = useState(null);
   const [stage, setStage] = useState(null);
   const [note, setNote] = useState(null); // { tone, text }
@@ -113,11 +115,21 @@ export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan t
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, payOn, highlight]);
 
+  // Renew from the plan-ended poster: the last plan is picked already, so
+  // its price shows at once (frame 04). Only when online payment is on.
+  const preselected = React.useRef(false);
+  useEffect(() => {
+    if (!open) { preselected.current = false; return; }
+    if (!preselect || !payOn || preselected.current) return;
+    preselected.current = true;
+    showQuote(preselect);
+  }, [open, payOn, preselect]); // showQuote is stable enough: one call per open
+
   const showQuote = async (planKey) => {
     setNote(null);
     setPick({ plan: planKey, loading: true });
     try {
-      const quote = await getPlanQuote(planKey);
+      const quote = await api.getPlanQuote(planKey);
       if (quote?.refused) setPick({ plan: planKey, error: REFUSED_TEXT[quote.refused] || 'This plan cannot be bought online right now.' });
       else setPick({ plan: planKey, quote });
     } catch (e) {
@@ -129,7 +141,7 @@ export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan t
   const changeAtEnd = async (planKey) => {
     setBusy(planKey || 'undo'); setNote(null); setPick(null);
     try {
-      await setPlanAfterPeriod(planKey);
+      await api.setPlanAfterPeriod(planKey);
       await reloadTenant();
     } catch (e) {
       console.warn('[plan] set_plan_after_period failed:', e?.message || e);
@@ -142,7 +154,7 @@ export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan t
   const pay = async (planKey) => {
     setBusy(planKey); setNote(null);
     try {
-      const r = await startCheckout(planKey, {
+      const r = await api.startCheckout(planKey, {
         onStage: setStage,
         refreshPlan: reloadTenant,
         shopName: currentTenant?.name,
@@ -150,6 +162,8 @@ export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan t
         expectedQuote: pick?.plan === planKey ? pick.quote : undefined,
       });
       if (r.status === 'paid') {
+        // The plan-ended lock is read again at once (it drops without a reload).
+        announcePlanPaid();
         setPick(null);
         setNote({ tone: 'ok', text: `You are on ${labelOf(r.plan)}. Paid until ${r.periodEnd ? new Date(r.periodEnd).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' }) : 'one year from today'}.` });
       } else if (r.status === 'changed') {
@@ -182,22 +196,23 @@ export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan t
   };
 
   return (
-    <Dialog open={open} onClose={busy ? () => {} : onClose} width={480} title="Upgrade your plan" subtitle={reason}
+    <Dialog open={open} onClose={busy ? () => {} : onClose} width={480} title={title} subtitle={reason}
       footer={<>
         <Button variant="secondary" onClick={onClose} disabled={!!busy}>Close</Button>
         <a href={`mailto:pro@ledgr.pro?subject=Upgrade Request: ${currentTenant?.name || ''}`}
           className={cn(buttonVariants({ variant: payOn ? 'secondary' : 'default' }))}><Mail aria-hidden="true" />Contact sales</a>
       </>}>
-      {OFFERS.filter(([id]) => payOn || id !== 'GROWTH').map(([id, blurb]) => {
+      {OFFERS.filter(([id]) => payOn || renewing || id !== 'GROWTH').map(([id, blurb]) => {
         const action = payOn ? changeAction(id, currentTenant) : null;
         const picked = pick?.plan === id;
         return (
           <div key={id} data-highlight={id === highlight ? 'true' : undefined}
-            className={cn('border-t border-sep py-3 first:border-t-0', id === highlight && '-mx-2 rounded-[12px] bg-amber-soft/40 px-2')}>
+            className={cn('border-t border-sep py-3 first:border-t-0', preselect && picked && 'plan-sel', id === highlight && '-mx-2 rounded-[12px] bg-amber-soft/40 px-2')}>
             <div className="flex items-center gap-3">
               <span className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[10px] bg-tile text-ink-2"><Sparkles size={16} aria-hidden="true" /></span>
               <div className="min-w-0 flex-1">
-                <b className="block font-tight text-[13.5px] font-semibold text-ink">{PLANS[id]?.label} · {priceText(PLANS[id]?.price)}</b>
+                <b className="block font-tight text-[13.5px] font-semibold text-ink">{PLANS[id]?.label} · {priceText(PLANS[id]?.price)}
+                  {preselect === id && <span className="plan-last">Your last plan</span>}</b>
                 <small className="block text-[12px] text-mute">{blurb}</small>
               </div>
               {payOn && !picked && action !== 'contact' && (
@@ -247,7 +262,10 @@ export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan t
           </div>
         </>
       ) : (
-        <p className="mt-1.5 text-[12.5px] text-mute">Upgrades are done with us for now; online payment is coming.</p>
+        // Online payment is off for this shop (onlinePaymentAvailable: test keys
+        // allow listed shops only, or VITE_ONLINE_PAYMENT=off): no Pay button is
+        // drawn, so nothing can fail; Contact sales is the way to renew.
+        <p className="mt-1.5 text-[12.5px] text-mute">{renewing ? 'Paid plans open soon. Contact us to renew.' : 'Upgrades are done with us for now; online payment is coming.'}</p>
       )}
     </Dialog>
   );

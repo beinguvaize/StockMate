@@ -11,6 +11,7 @@
  *   anything thrown while saving     May have saved
  */
 import { classifyError, OUTCOME, OUTCOME_LABEL, errorCodeInfo } from '../../../lib/errorCodes';
+import { announcePlanEnded } from '../../../lib/planLock';
 
 /**
  * process_sale raises `MARKER: a readable sentence` when the shop's own rule
@@ -22,6 +23,7 @@ export const REFUSALS = [
   ['NEGATIVE_STOCK_BLOCKED', 'Not enough stock'],
   ['PLAN_BILL_LIMIT', 'Monthly bill limit reached'],
   ['PLAN_USER_LIMIT', 'Login limit reached'],
+  ['PLAN_ENDED', 'Plan ended'],
 ];
 
 /** The readable part of a server refusal: the sentence after its marker. */
@@ -60,6 +62,8 @@ export function posSaveFailure(result, { thrown } = {}) {
   }
   const err = result?.error;
   if (!err) return null;
+  // Plan ended (PLAN-03, state read before it ended): the renew poster opens.
+  announcePlanEnded(err);
 
   if (result.notSaved || err.code === 'LOCAL_WRITE_FAILED') {
     const why = String(err.message || 'This computer could not store it.').trim();

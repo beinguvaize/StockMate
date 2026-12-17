@@ -19,6 +19,7 @@ import {
   previewStockLine, billTotalLabel,
 } from '../../../lib/purchaseGstBill';
 import { SupplierGstinLine, PricesBasisToggle, GstRateSelect, GstCheckBlock, NoGstShopBanner, NewBadge } from './PurchaseGstParts';
+import { usePlanLock } from '../../../context/planLockState';
 
 const inr = (n) => `₹${Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 // A product's GST rate as the text the rate field holds; blank when it has none.
@@ -427,7 +428,10 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
   };
 
   const saveState = useSaveStatus();
+  // Plan ended (20270210): checked again at Save, the form is kept as typed.
+  const { blocked: planBlocked } = usePlanLock();
   const save = async (valid, priceUpdates) => {
+    if (planBlocked()) return;
     saveState.start();
     let res;
     const built = billFor(valid);
