@@ -14,6 +14,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:mobile_app/core/errors/error_codes.dart';
 import 'package:mobile_app/core/errors/error_report.dart';
 import 'package:mobile_app/core/errors/error_reporter.dart';
+import 'package:mobile_app/core/plan/plan_lock.dart' show announcePlanEnded;
 
 Future<String>? _version;
 
@@ -70,5 +71,8 @@ Future<ErrorReport> captureError(
   debugPrint('[error ${r.chip} ${report.reference}] $screen / $action: '
       '$error${stack == null ? '' : '\n$stack'}');
   (reporter ?? ErrorReporter.instance).report(report);
+  // Plan ended (PLAN-03, state read before it ended): the renew poster opens
+  // over the card, and the lock is read again (lib/core/plan).
+  announcePlanEnded(r.info.code, error.toString());
   return report;
 }

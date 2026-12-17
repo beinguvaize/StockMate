@@ -17,6 +17,7 @@ import 'package:mobile_app/features/inventory/presentation/providers/inventory_p
 import 'package:mobile_app/core/utils/stock_levels.dart';
 import 'package:mobile_app/features/inventory/presentation/widgets/product_photo.dart';
 import 'package:mobile_app/widgets/motion/motion_refresh.dart';
+import 'package:mobile_app/core/plan/renew_poster.dart' show LockBadge, isPlanLockedOrPoster;
 
 class InventoryScreen extends ConsumerStatefulWidget {
   /// Whether this screen supplies its own Add button.
@@ -720,6 +721,8 @@ class _ProductDetailSheetState extends ConsumerState<_ProductDetailSheet> {
   }
 
   Future<void> _showAdjustStock() async {
+    // Plan ended: a stock adjustment is an entry; the poster opens instead.
+    if (isPlanLockedOrPoster(context, ref)) return;
     final currentStock = widget.product.stock.toInt();
 
     double? lastCost;
@@ -1033,7 +1036,8 @@ class _ProductDetailSheetState extends ConsumerState<_ProductDetailSheet> {
             const SizedBox(width: 8),
             Expanded(
                 flex: 14,
-                child: BlButton('Adjust stock', onTap: _showAdjustStock)),
+                child: LockBadge(
+                    child: BlButton('Adjust stock', onTap: _showAdjustStock))),
             const SizedBox(width: 8),
             BlTap(
               label: 'Delete product',

@@ -5,6 +5,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/location/location_service.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/core/plan/plan_lock.dart' show currentPlanLock;
+import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen;
 
 /// DispatchRouteScreen — start a delivery route for a vehicle.
 /// Mirrors the web dispatchRoute flow: picks a driver + pending delivery
@@ -23,6 +25,9 @@ class DispatchRouteScreen extends ConsumerStatefulWidget {
 }
 
 class _DispatchRouteScreenState extends ConsumerState<DispatchRouteScreen> {
+  // Plan-ended lock (20270210): decided once, when the screen opens.
+  late final bool _planLocked = currentPlanLock(ref).locked;
+
   bool _loading = true;
   bool _submitting = false;
   String? _error;
@@ -199,6 +204,7 @@ class _DispatchRouteScreenState extends ConsumerState<DispatchRouteScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_planLocked) return const PlanLockedScreen();
     final driver =
         _drivers.where((d) => d['id'].toString() == _driverId).firstOrNull;
     final driverName = driver?['name']?.toString();

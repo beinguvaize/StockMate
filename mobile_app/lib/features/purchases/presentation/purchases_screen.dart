@@ -31,6 +31,7 @@ import 'package:mobile_app/features/purchases/data/purchase_bill.dart';
 import 'package:mobile_app/features/purchases/data/purchase_gst_server.dart';
 import 'package:mobile_app/features/purchases/presentation/bill_read_check_screen.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_gst_widgets.dart';
+import 'package:mobile_app/core/plan/renew_poster.dart' show LockBadge, isPlanLockedOrPoster;
 
 // ─── Model ────────────────────────────────────────────────────────────────────
 
@@ -158,6 +159,8 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
   }
 
   void _showAddSheet(String tenantId) {
+    // Plan ended: a new purchase is an entry; the poster opens instead.
+    if (isPlanLockedOrPoster(context, ref)) return;
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -220,9 +223,10 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
             BlBackHeader(
               title: 'Purchases',
               trailing: allowed
-                  ? BlRoundButton(BlIcons.plus,
-                      label: 'Add purchase',
-                      onTap: () => _showAddSheet(ctx.tenantId))
+                  ? LockBadge(
+                      child: BlRoundButton(BlIcons.plus,
+                          label: 'Add purchase',
+                          onTap: () => _showAddSheet(ctx.tenantId)))
                   : null,
             ),
             Expanded(
@@ -256,11 +260,13 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
             if (allowed && _noGstMonth == null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
-                child: BlButton(
-                  'Add purchase',
-                  leading:
-                      const BlIcon(BlIcons.plus, size: 16, color: Bl.white),
-                  onTap: () => _showAddSheet(ctx.tenantId),
+                child: LockBadge(
+                  child: BlButton(
+                    'Add purchase',
+                    leading:
+                        const BlIcon(BlIcons.plus, size: 16, color: Bl.white),
+                    onTap: () => _showAddSheet(ctx.tenantId),
+                  ),
                 ),
               ),
           ],

@@ -31,6 +31,7 @@ import 'package:mobile_app/core/sync/money_refresh.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/returns/presentation/sales_returns_tab.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider;
+import 'package:mobile_app/core/plan/renew_poster.dart' show isPlanLockedOrPoster;
 
 const _mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -188,6 +189,8 @@ Future<bool> openBillMenu(
 /// The delete confirmation. True once deleted.
 Future<bool> confirmDeleteBill(
     BuildContext context, WidgetRef ref, BillTarget bill) async {
+  // Plan ended: deleting a bill changes an entry; the poster opens instead.
+  if (isPlanLockedOrPoster(context, ref)) return false;
   final messenger = ScaffoldMessenger.maybeOf(context);
   final done = await showBlSheet<String>(
     context: context,
