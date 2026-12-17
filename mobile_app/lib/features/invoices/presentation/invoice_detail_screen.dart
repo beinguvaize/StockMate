@@ -835,7 +835,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
     } catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('IRN enqueue failed: $e'),
+          content: Text((isUnclearFailure(e) ? writeFailureText(e, where: 'the IRN status') : 'IRN request failed: ${writeFailureText(e)}')),
           backgroundColor: AppColors.danger,
           duration: const Duration(seconds: 6),
         ));
@@ -940,7 +940,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
     } catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Convert failed: $e'),
+          content: Text((isUnclearFailure(e) ? writeFailureText(e, where: 'the invoice list') : 'Convert failed: ${writeFailureText(e)}')),
           backgroundColor: AppColors.danger,
           duration: const Duration(seconds: 6),
         ));
@@ -1043,7 +1043,9 @@ class InvoiceDetailScreen extends ConsumerWidget {
     } catch (e) {
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to record payment: $e'), backgroundColor: AppColors.danger),
+        SnackBar(
+            content: Text((isUnclearFailure(e) ? writeFailureText(e, where: 'the bill') : 'Could not record the payment: ${writeFailureText(e)}')),
+            backgroundColor: AppColors.danger),
       );
     }
   }

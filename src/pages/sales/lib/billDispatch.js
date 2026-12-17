@@ -13,7 +13,7 @@
  * server sets fulfillment_status, the local copy never has it, so Dispatch
  * cannot be pressed for it and needs no waiting (lib/returnWaitsForBill).
  */
-import { classifyWriteFailure } from '../../../lib/writeOutcome';
+import { classifyWrite } from '../../../lib/serverReach';
 
 const VOID_STATUSES = new Set(['VOIDED', 'FAILED', 'CANCELLED']);
 
@@ -48,7 +48,7 @@ export const DISPATCH_UNCONFIRMED =
  * dropped connection never says "Not dispatched" (it may have committed).
  */
 export function dispatchFailureMessage(error) {
-  const f = classifyWriteFailure(error, { noun: 'dispatch' });
+  const f = classifyWrite(error, { noun: 'dispatch' });
   if (f.maySaved) return `${DISPATCH_UNCONFIRMED} (${f.detail})`;
   return `Not dispatched. ${f.detail}`;
 }
@@ -66,7 +66,7 @@ export async function runDispatch(saleId, { dispatchSale, notify, reread }) {
   if (!res?.error) return res;
   console.error('[sales] dispatch_sale failed', res.error);
   notify(dispatchFailureMessage(res.error), 'error', 10000);
-  if (classifyWriteFailure(res.error).maySaved && reread) {
+  if (classifyWrite(res.error).maySaved && reread) {
     try { await reread(); } catch (e) { console.error('[sales] re-read after dispatch failed', e); }
   }
   return res;

@@ -13,7 +13,7 @@ import { hasAddressParts } from '../../lib/setupFlow';
 import { cn } from '../../lib/utils';
 import { TEXT_STYLES } from '../../lib/textCase';
 import { nameBlur, saveShopTextStyle, shopTextStyleSaved, useShopTextStyle } from '../../lib/shopTextStyle';
-import { isTransportFailure } from '../../lib/writeOutcome';
+import { mayHaveCommitted } from '../../lib/serverReach';
 
 /**
  * Business (approved settings-03): details, tax and compliance, banking and
@@ -108,7 +108,7 @@ export default function BusinessPanel() {
         if (error) {
           const why = error.message || String(error);
           // A dropped connection may have saved it: never say it did not.
-          const e = isTransportFailure(error)
+          const e = mayHaveCommitted(error)
             ? Object.assign(new Error(`Business details saved. The text style could not be confirmed: ${why}`), { cause: error })
             : Object.assign(new Error(`Business details saved, but the text style was not: ${why}`), { cause: error, reason: error.reason });
           return { success: false, error: e };

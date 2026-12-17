@@ -2,7 +2,7 @@ import { useCallback } from 'react';
 import { supabase } from '../../lib/supabase';
 import { sendPaymentReminder } from '../../lib/reminders';
 import { formatCurrency } from '../../lib/utils';
-import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { classifyWrite } from '../../lib/serverReach';
 
 /**
  * The Invoices page's own actions, shared by the list and the detail page so
@@ -35,8 +35,10 @@ export function useInvoiceActions({ recordInvoicePayment, enqueueIrn, refetch, b
       .update({ delivery_required: newRequired, delivery_status: newRequired ? 'PENDING' : null })
       .eq('id', inv.id);
     if (error) {
-      const f = classifyWriteFailure(error, { noun: 'delivery change' });
-      say(`${f.title}: ${f.detail}`, 'error');
+      const f = classifyWrite(error, { noun: 'delivery change' });
+      say(f.maySaved
+        ? `${f.title}. It may have been saved; the list is read again, check it before changing it again. (${f.detail})`
+        : `${f.title}: ${f.detail}`, 'error');
     }
     refetch?.();
     return error ? { error } : { ok: true };

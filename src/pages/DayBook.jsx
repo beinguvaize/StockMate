@@ -16,6 +16,7 @@ import { Eyebrow } from '../components/ui/FigureStrip';
 import { RowMenu, MenuItem } from '../components/ui/RowMenu';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '../components/ui/table';
 import WriteFailure from '../components/invoices/WriteFailure';
+import { mayHaveCommitted } from '../lib/serverReach';
 import DailyLedgerDetail from '../components/reports/DailyLedgerDetail';
 import BankReconciliation from '../components/daybook/BankReconciliation';
 import CloseDayDialog from '../components/daybook/CloseDayDialog';
@@ -101,7 +102,9 @@ const DayBook = () => {
     setIsSaving(false);
     if (error) {
       fail('opening balance', error);
-      addNotification?.(`Could not save opening balance: ${error.message || 'error'}`, 'error');
+      addNotification?.(mayHaveCommitted(error)
+        ? `Couldn't confirm the opening balance: ${error.message || 'no answer'}. It may have been saved; check again before changing it.`
+        : `Could not save opening balance: ${error.message || 'error'}`, 'error');
       return; // keep the input so the user can retry
     }
     addNotification?.('Opening balance saved', 'success');

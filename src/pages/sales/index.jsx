@@ -32,7 +32,7 @@ import { deliveryFieldsOf, heldDeliveryStore, sendDeliveryDetails } from '../../
 import { editMetaOf } from './lib/editMeta';
 import { supabase } from '../../lib/supabase';
 import { readHandoff, saleIsConversion, markFailedWords } from '../../lib/convertHandoff';
-import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { classifyWrite } from '../../lib/serverReach';
 import { useEstimates } from '../../hooks/useEstimates';
 import { useOrders } from '../../hooks/useOrders';
 import { markUnsaved } from '../../lib/unsavedWork';
@@ -255,7 +255,7 @@ const SalesPage = () => {
         : await advanceOrderStatus(src.id, 'INVOICED', { saleId });
     } catch (e) { res = { error: e }; }
     if (res?.error) {
-      const f = classifyWriteFailure(res.error, { noun: 'status' });
+      const f = classifyWrite(res.error, { noun: 'status' });
       const why = f.maySaved ? `${f.title}. It may have been saved; check before trying again. ${f.detail}` : f.detail;
       console.error('[convert] marking billed failed', res.error);
       addNotification(markFailedWords(src, why), 'error', 10000);

@@ -15,7 +15,7 @@
  * offline sale queue does (frozen): it is used only to choose the words a
  * screen shows and whether a write may have gone through.
  */
-import { isTransportFailure } from './writeOutcome.js';
+import { isTransportFailure, classifyWriteFailure } from './writeOutcome.js';
 
 /** The sentence for a read, or a write that was never sent, the server did not answer. */
 export const UNREACHABLE_TEXT = "Couldn't reach the server. Nothing was changed. Try again.";
@@ -83,4 +83,61 @@ export function accessFailure({ session, sessionStalled, currentUser, profileRea
   if (currentUser.roles?.includes?.('GLOBAL_ADMIN')) return null;
   if (tenantReadFailure && !currentTenant) return { kind: kindOf(tenantReadFailure), part: 'tenant', error: tenantReadFailure };
   return null;
+}
+
+// ── Writes ──────────────────────────────────────────────────────────────────
+//
+// lib/writeOutcome's classifyWriteFailure reads a bare gateway answer (504
+// "upstream request timeout", 502, 503) as the server refusing: "Not saved".
+// The write may have committed behind the gateway (a pay run did, on a stall
+// day). It is not changed (it also steers the frozen offline sale queue);
+// screens outside that queue use classifyWrite below instead.
+
+const MAY_HAVE_COMMITTED_STATUS = new Set([502, 503, 504]);
+// The server answered "I never ran it": the pool or the database could not
+// be reached (PostgREST PGRST000-003), the statement was cancelled by its time
+// limit (57014, rolled back), or too many requests (429). Nothing was saved.
+const NOT_RUN_CODES = new Set(['PGRST000', 'PGRST001', 'PGRST002', 'PGRST003', '57014']);
+
+/**
+ * Might a write that failed with this error have committed? True for no
+ * answer at all (lib/writeOutcome isTransportFailure) and for a gateway
+ * answer in front of the server (502/503/504, or its bare body with no
+ * code). False for anything the server itself answered, including "too busy,
+ * not run" (PGRST000-003, 57014, 429), which provably saved nothing.
+ */
+export function mayHaveCommitted(err) {
+  if (!err) return false;
+  const code = String(err.code || '').toUpperCase();
+  if (NOT_RUN_CODES.has(code)) return false;
+  if (Number(err.status) === 429) return false;
+  if (isTransportFailure(err)) return true;
+  if (MAY_HAVE_COMMITTED_STATUS.has(Number(err.status))) return true;
+  if (!code && GATEWAY_WORDS.test(String(err.message || err))) return true;
+  return false;
+}
+
+/** Said when the server was too busy to run the write: it saved nothing. */
+export const NOT_RUN_TEXT = 'The server was too busy to save it. Nothing was changed. Try again.';
+
+/**
+ * classifyWriteFailure with the gateway taken into account. Same shape:
+ * { kind, title, detail, maySaved }. A write that may have committed is
+ * UNCONFIRMED (never "Not saved"; keep what was typed, offer a re-read); one
+ * the server did not run says so; anything else is the server's refusal in
+ * its own words.
+ */
+export function classifyWrite(error, { noun = 'change' } = {}) {
+  const detail = String(error?.message || error || '').trim();
+  if (mayHaveCommitted(error)) {
+    return {
+      kind: 'UNCONFIRMED', maySaved: true, title: `Couldn't confirm this ${noun}`,
+      detail: detail || 'The server did not answer.',
+    };
+  }
+  const code = String(error?.code || '').toUpperCase();
+  if (NOT_RUN_CODES.has(code) || Number(error?.status) === 429) {
+    return { kind: 'REJECTED', maySaved: false, title: 'Not saved', detail: NOT_RUN_TEXT };
+  }
+  return classifyWriteFailure(error, { noun });
 }

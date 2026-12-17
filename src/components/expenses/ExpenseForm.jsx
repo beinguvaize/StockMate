@@ -5,7 +5,7 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import OptionCard, { OptionGroup } from '../ui/OptionCard';
 import WriteFailure from '../invoices/WriteFailure';
-import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { classifyWrite, mayHaveCommitted } from '../../lib/serverReach';
 import { todayISOInAppTZ, cn } from '../../lib/utils';
 import { recurringTemplateFor, scheduleLine, nextRun, WEEKDAYS } from '../../lib/recurring';
 import { dayMonth } from '../../lib/expenseList';
@@ -160,7 +160,10 @@ export default function ExpenseForm({
         : `${amountNum > 0 ? shown : 'This expense'} is logged for ${dayMonth(form.date)} now; the repeat ${from}.`;
     })();
 
-  const partial = failure?.partial ? classifyWriteFailure(failure.error, { noun: 'repeat' }) : null;
+  const partial = failure?.partial ? classifyWrite(failure.error, { noun: 'repeat' }) : null;
+  // A new expense gets a new id on every Save: after one that may have gone
+  // through, Save again could log it twice. Only "Check again" is offered.
+  const unsure = !!failure && !failure.partial && !editing && mayHaveCommitted(failure.error);
 
   return (
     <Dialog open={open} onClose={close} width={800} label={editing ? 'Edit expense' : 'New expense'}
@@ -282,7 +285,7 @@ export default function ExpenseForm({
           {footHint && <Hint className="mr-auto">{footHint}</Hint>}
           {!footHint && <span className="mr-auto" />}
           <Button variant="secondary" onClick={close} disabled={saving} className="h-11 px-5">Cancel</Button>
-          <Button type="submit" disabled={saving} className="h-11 min-w-[220px] px-5">
+          <Button type="submit" disabled={saving || unsure} className="h-11 min-w-[220px] px-5">
             {saving ? 'Saving…' : editing ? 'Save changes' : `Log expense${amountNum > 0 ? ` · ${rupees(amountNum, sym)}` : ''}`}
           </Button>
         </div>
@@ -385,7 +388,10 @@ function CategoryMenu({ value, categories, onPick, onClose, addExpenseCategory }
     if (error) {
       // The expense can still use the name; only the saved list missed it.
       console.error('[expenses] category save failed', error);
-      setErr(`${classifyWriteFailure(error, { noun: 'category' }).title}: ${error.message || error}. It is picked for this expense only.`);
+      const f = classifyWrite(error, { noun: 'category' });
+      setErr(f.maySaved
+        ? `${f.title}: ${f.detail}. It may have been saved; it is picked for this expense either way.`
+        : `${f.title}: ${f.detail}. It is picked for this expense only.`);
       onPick(n, true);
       return;
     }

@@ -14,7 +14,7 @@ import DeleteBillDialog from '../components/sales/DeleteBillDialog';
 import DeleteClientDialog from '../components/clients/DeleteClientDialog';
 import { billTargetFor, billBlocks, billRef } from '../lib/billDelete';
 import { todayISOInAppTZ, formatDate, cn } from '../lib/utils';
-import { classifyWriteFailure } from '../lib/writeOutcome';
+import { classifyWrite } from '../lib/serverReach';
 import {
   money, clientFacts, clientSummary, daysSince, ageWords, creditWords, rangeStartFor, ledgerWindow,
 } from '../lib/clientView';
@@ -397,7 +397,7 @@ const ClientSettlement = () => {
   const oldestAge = outstanding > 0 ? daysSince(facts?.oldestUnpaid) : null;
   const reminderRow = { ...client, _out: outstanding, _facts: facts };
   const amt = parseFloat(paymentData.amount);
-  const unconfirmed = paymentFailure && classifyWriteFailure(paymentFailure).maySaved;
+  const unconfirmed = paymentFailure && classifyWrite(paymentFailure).maySaved;
   const th = 'px-3 py-2.5 text-left font-tight text-[12px] font-semibold text-mute border-b border-line whitespace-nowrap';
   const td = 'px-3 py-2.5 border-b border-sep align-middle';
   const balance = knownBalance(client);
@@ -453,7 +453,7 @@ const ClientSettlement = () => {
   const clientDeleted = async (c) => {
     const res = await deleteClient(c.id);
     if (res && res.success === false) {
-      const f = classifyWriteFailure(res.error, { noun: 'delete' });
+      const f = classifyWrite(res.error, { noun: 'delete' });
       return f.maySaved ? `Couldn't confirm the delete. It may have gone through; open Clients to check. (${f.detail})` : f.detail;
     }
     addNotification(res?.queued

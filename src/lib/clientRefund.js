@@ -12,7 +12,7 @@
  * Pure: no React, no network. The phone mirrors these rules (see the PR).
  */
 import { money } from './clientView';
-import { isTransportFailure } from './writeOutcome';
+import { mayHaveCommitted } from './serverReach';
 import { isBillWaitingError } from './returnWaitsForBill';
 
 /** Cash, UPI or Bank only (no cheque, no card), in the boards' order. */
@@ -221,7 +221,7 @@ export function refundFailure(err) {
   // Before the transport check: offline, every error reads as "may have gone
   // through", and this one provably did not.
   if (isBillWaitingError(err)) return { kind: 'billWaiting', hint: null, message };
-  if (isTransportFailure(err)) return { kind: 'unconfirmed', hint: null, message };
+  if (mayHaveCommitted(err)) return { kind: 'unconfirmed', hint: null, message };
   const hint = hintOf(err);
   if (hint === 'RETURN_HAS_REFUND') return { kind: 'hasRefund', hint, message };
   if (hint === 'REFUND_OVER_CREDIT' || hint === 'REFUND_OVER_RETURN') return { kind: 'overLimit', hint, message };

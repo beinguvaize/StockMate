@@ -5,6 +5,7 @@ import { formatCurrency, formatDate, cn } from '../../../lib/utils';
 import Dialog from '../../../components/ui/Dialog';
 import { Button } from '../../../components/ui/button';
 import WriteFailure from '../../../components/invoices/WriteFailure';
+import { mayHaveCommitted } from '../../../lib/serverReach';
 import { Label, Hint, Select, Notice, BigQty, BeforeAfter, BASide } from './parts';
 
 /**
@@ -92,7 +93,7 @@ export default function StockAdjustModal({ product, currentStock, onConfirm, onC
   const isAddition = (type === 'add') || (type === 'set' && qtyNum > currentStock);
 
   const handleSubmit = async () => {
-    if (!canSubmit || saving) return;
+    if (!canSubmit || saving || mayHaveCommitted(failure)) return;
     setFailure(null);
     const delta = type === 'set' ? qtyNum - currentStock : type === 'add' ? qtyNum : -qtyNum;
     const cost = parseFloat(unitCost);
@@ -132,7 +133,9 @@ export default function StockAdjustModal({ product, currentStock, onConfirm, onC
       footer={(
         <>
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button onClick={handleSubmit} disabled={!canSubmit || saving}>{saving ? 'Saving…' : 'Save adjustment'}</Button>
+          {/* An adjustment is a change by a quantity, not to one: after one that
+              may have gone through, saving again could apply it twice. */}
+          <Button onClick={handleSubmit} disabled={!canSubmit || saving || mayHaveCommitted(failure)}>{saving ? 'Saving…' : 'Save adjustment'}</Button>
         </>
       )}>
       <div role="radiogroup" aria-label="Kind of adjustment" className="grid grid-cols-3 gap-2">
