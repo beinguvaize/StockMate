@@ -16,6 +16,8 @@ import 'package:mobile_app/features/finance/presentation/providers/finance_provi
 import 'package:mobile_app/main.dart' show syncServiceProvider;
 import 'package:mobile_app/features/dashboard/presentation/providers/telemetry_provider.dart';
 import 'package:mobile_app/core/utils/shop_text_style.dart';
+import 'package:mobile_app/core/plan/plan_lock.dart' show currentPlanLock;
+import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen, planEndedSaveFailure;
 
 /// The GST rate chip an expense opens on: its saved rate, else 0. No rate is
 /// assumed (owner, Dec 2026; it started at 18%). Same as the web form.
@@ -36,6 +38,9 @@ class AddExpenseScreen extends ConsumerStatefulWidget {
 }
 
 class _AddExpenseScreenState extends ConsumerState<AddExpenseScreen> {
+  // Plan-ended lock (20270210): decided once, when the screen opens.
+  late final bool _planLocked = currentPlanLock(ref).locked;
+
   late final TextEditingController _noteController;
   late final TextEditingController _amountController;
   late DateTime _selectedDate;
@@ -514,6 +519,7 @@ class _AddExpenseScreenState extends ConsumerState<AddExpenseScreen> {
         }
       }
     } catch (e) {
+      if (planEndedSaveFailure(context, e)) return;
       if (mounted) {
         debugPrint('[expenses] save failed: $e');
         setState(() => _formError =
@@ -694,6 +700,7 @@ class _AddExpenseScreenState extends ConsumerState<AddExpenseScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_planLocked) return const PlanLockedScreen();
     final stores = ref.watch(posStoresProvider).valueOrNull ?? const [];
     final custom = ref.watch(customExpenseCategoriesProvider).maybeWhen(
         data: (c) => c, orElse: () => const <String>[]);

@@ -11,6 +11,8 @@ import 'package:mobile_app/features/logistics/data/models/van_stock.dart';
 import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart';
 import 'package:mobile_app/core/widgets/app_button.dart';
 import 'package:mobile_app/core/theme/typography.dart';
+import 'package:mobile_app/core/plan/plan_lock.dart' show currentPlanLock;
+import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen;
 
 class VanSaleScreen extends ConsumerStatefulWidget {
   final String? vehicleId;
@@ -22,6 +24,9 @@ class VanSaleScreen extends ConsumerStatefulWidget {
 }
 
 class _VanSaleScreenState extends ConsumerState<VanSaleScreen> {
+  // Plan-ended lock (20270210): decided once, when the screen opens.
+  late final bool _planLocked = currentPlanLock(ref).locked;
+
   // Cart: productId → {item, qty}
   final Map<String, _CartEntry> _cart = {};
   String _paymentMethod = 'CASH';
@@ -114,6 +119,7 @@ class _VanSaleScreenState extends ConsumerState<VanSaleScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_planLocked) return const PlanLockedScreen();
     final vehicleId = widget.vehicleId;
     if (vehicleId == null) {
       return Scaffold(

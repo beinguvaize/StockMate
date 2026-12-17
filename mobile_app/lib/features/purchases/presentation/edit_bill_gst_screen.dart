@@ -14,6 +14,8 @@ import 'package:mobile_app/features/purchases/data/purchase_gst.dart';
 import 'package:mobile_app/features/purchases/data/purchase_gst_server.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_gst_widgets.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
+import 'package:mobile_app/core/plan/plan_lock.dart' show currentPlanLock;
+import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen, planEndedSaveFailure;
 
 class EditBillGstScreen extends ConsumerStatefulWidget {
   final String billId;
@@ -24,6 +26,9 @@ class EditBillGstScreen extends ConsumerStatefulWidget {
 }
 
 class _EditBillGstScreenState extends ConsumerState<EditBillGstScreen> {
+  // Plan-ended lock (20270210): decided once, when the screen opens.
+  late final bool _planLocked = currentPlanLock(ref).locked;
+
   List<double?>? _rates;
   List<bool> _fromProduct = const [];
   bool _inclusive = true; // saved amounts are the bill total
@@ -96,6 +101,7 @@ class _EditBillGstScreenState extends ConsumerState<EditBillGstScreen> {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('GST added to the bill'), behavior: SnackBarBehavior.floating));
     } catch (e) {
+      if (planEndedSaveFailure(context, e)) return;
       debugPrint('[editBillGst] edit_purchase_bill failed: $e');
       if (!mounted) return;
       // A refusal says why; anything else may have landed.
@@ -112,6 +118,7 @@ class _EditBillGstScreenState extends ConsumerState<EditBillGstScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_planLocked) return const PlanLockedScreen();
     ref.watch(purchaseGstServerProvider); // rebuild once the server is known
     final billAsync = ref.watch(purchaseBillProvider(widget.billId));
     final shop = PurchaseGstShop.fromProfile(ref.watch(tenantProfileProvider).valueOrNull);

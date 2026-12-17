@@ -8,6 +8,7 @@ import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/daybook/data/daybook_models.dart';
 import 'package:mobile_app/features/daybook/presentation/daybook_history_screen.dart';
 import 'package:mobile_app/features/daybook/providers/daybook_providers.dart';
+import 'package:mobile_app/core/plan/renew_poster.dart';
 
 const _slate = Color(0xFF3B4552);
 const _greenDeep = Color(0xFF17663A);
@@ -117,6 +118,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
       await action();
       return true;
     } catch (e) {
+      if (planEndedSaveFailure(context, e)) return false;
       debugPrint('[daybook] write failed: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -133,6 +135,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
   }
 
   Future<void> _saveOpening(String date, double amount) async {
+    if (isPlanLockedOrPoster(context, ref)) return;
     final ok = await _write(() => ref
         .read(daybookMutationsProvider.notifier)
         .saveOpening(date: date, amount: amount));
@@ -146,6 +149,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
       double.tryParse(_physicalCashController.text.trim());
 
   Future<void> _closeDay(DayBookLedger ledger, String date) async {
+    if (isPlanLockedOrPoster(context, ref)) return;
     // The day's totals are the server's: with bills still waiting on this
     // phone (send_bills_mode) the owner is asked (sync-12). Not now keeps the
     // day open; Send now closes only once every bill is confirmed sent.

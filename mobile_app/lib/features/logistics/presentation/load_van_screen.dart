@@ -3,6 +3,8 @@ import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/core/plan/plan_lock.dart' show currentPlanLock;
+import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen, planEndedSaveFailure;
 import 'package:mobile_app/features/inventory/data/repositories/product_repository.dart'
     show newAdjustOpId;
 
@@ -30,6 +32,9 @@ class _WarehouseItem {
 }
 
 class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
+  // Plan-ended lock (20270210): decided once, when the screen opens.
+  late final bool _planLocked = currentPlanLock(ref).locked;
+
   bool _loading = true;
   bool _submitting = false;
   String? _error;
@@ -217,6 +222,7 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
       }
       Navigator.pop(context, errors.isEmpty);
     } catch (e) {
+      if (planEndedSaveFailure(context, e)) return;
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -234,6 +240,7 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_planLocked) return const PlanLockedScreen();
     final q = _search.trim().toLowerCase();
     final shown = q.isEmpty
         ? _items

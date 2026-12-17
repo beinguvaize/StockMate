@@ -26,6 +26,7 @@ import 'package:mobile_app/core/print/web_print_service.dart' show appNavigatorK
 import 'package:mobile_app/core/utils/shop_text_style.dart';
 import 'package:mobile_app/core/auth/offline_guard.dart';
 import 'package:mobile_app/core/auth/shop_gate_screens.dart';
+import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockListener;
 
 // Providers
 final databaseProvider = Provider<AppDatabase>((ref) {
@@ -124,7 +125,8 @@ class _LedgrAppState extends ConsumerState<LedgrApp> with WidgetsBindingObserver
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
+    // Plan-ended lock: re-read on resume; a PLAN-03 refusal opens the poster.
+    return PlanLockListener(child: MaterialApp(
       title: 'Ledgr ERP',
       debugShowCheckedModeBanner: false,
       // WebPrintService mounts offscreen WebView via this navigator's overlay.
@@ -272,7 +274,7 @@ class _LedgrAppState extends ConsumerState<LedgrApp> with WidgetsBindingObserver
         ),
       ),
       home: const AuthGateScreen(),
-    );
+    ));
   }
 }
 
