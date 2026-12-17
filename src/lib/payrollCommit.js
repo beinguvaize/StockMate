@@ -11,6 +11,31 @@
  * `cost` and `save` are passed in so this can be tested without a network.
  */
 import { classifyWriteFailure } from './writeOutcome.js';
+import { isServerUnreachable, UNREACHABLE_TEXT } from './serverReach.js';
+
+/**
+ * How a failed pay-run save is read. A gateway 504 "upstream request timeout"
+ * is the server NOT answering: process_payroll_run may have committed behind
+ * it (a real run did, at 13:32 on a stall day), so it is "may already be
+ * saved", never "Not saved". lib/writeOutcome alone reads that bare gateway
+ * body as a refusal.
+ */
+export function classifyPayFailure(error, { noun = 'pay run' } = {}) {
+  if (isServerUnreachable(error)) {
+    const detail = String(error?.message || error || '').trim();
+    return {
+      kind: 'UNCONFIRMED', maySaved: true, title: `Couldn't confirm this ${noun}`,
+      detail: detail || 'The server did not answer.',
+    };
+  }
+  return classifyWriteFailure(error, { noun });
+}
+
+/** The sentence when the run could not be costed: nothing was sent to be saved. */
+export function costFailureText(error) {
+  if (isServerUnreachable(error)) return UNREACHABLE_TEXT;
+  return `Nothing was paid: the pay figures could not be worked out. ${error?.message || ''}`.trim();
+}
 
 const num = (v) => {
   const n = Number(v);
@@ -53,7 +78,7 @@ export async function payRun({ cost, save, runId, method, shownTotal, acknowledg
     processedAt: new Date().toISOString(),
   }, runId);
   if (result?.success) return { status: 'saved', result, data };
-  return { status: 'failed', data, failure: classifyWriteFailure(result?.error, { noun: 'pay run' }) };
+  return { status: 'failed', data, failure: classifyPayFailure(result?.error, { noun: 'pay run' }) };
 }
 
 /**
@@ -81,14 +106,14 @@ export async function payOne({ cost, save, runId, method, employeeId, shownAmoun
     processedAt: new Date().toISOString(),
   }, runId);
   if (result?.success) return { status: 'saved', result, data, line };
-  return { status: 'failed', data, line, failure: classifyWriteFailure(result?.error, { noun: 'payment' }) };
+  return { status: 'failed', data, line, failure: classifyPayFailure(result?.error, { noun: 'payment' }) };
 }
 
 /** The sentence under a failed pay. Never "Not saved" when it may have saved. */
 export function payFailureText(failure, { again = 'Press Confirm again' } = {}) {
   if (!failure) return '';
   if (failure.maySaved) {
-    return `This may already be saved: the connection dropped before the server answered. ${again}: if it did go through, nobody is paid twice. (${failure.detail})`;
+    return `This may already be saved: the server did not confirm it. ${again}: if it did go through, nobody is paid twice. (${failure.detail})`;
   }
   return `Not saved. ${failure.detail}`;
 }

@@ -11,6 +11,8 @@ import { useTenant } from './context/TenantContext';
 import { useNotifications } from './context/NotificationContext';
 import AppLayout from './components/AppLayout';
 import AccountNotProvisioned from './components/AccountNotProvisioned';
+import ServerUnreachable from './components/ServerUnreachable';
+import { showServerUnreachable } from './lib/serverReach';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import ErrorBoundary from './components/ErrorBoundary';
 import GlobalLoading from './components/GlobalLoading';
@@ -199,8 +201,8 @@ function ShopSwitchNotice() {
 }
 
 function AppRoutes() {
-  const { isOwner, hasRole, currentUser, logout, loading: authLoading } = useAuth();
-  const { loading: tenantLoading } = useTenant();
+  const { isOwner, hasRole, currentUser, logout, loading: authLoading, profileUnreachable, session } = useAuth();
+  const { loading: tenantLoading, tenantUnreachable, currentTenant } = useTenant();
   const location = useLocation();
   const isWorkspaceSetup = location.pathname === '/welcome';
 
@@ -221,6 +223,14 @@ function AppRoutes() {
   }, [!!currentUser]);
 
   if (authLoading || tenantLoading) return <GlobalLoading />;
+
+  // Signed in, but who you are, or your shop, could not be READ: the server
+  // did not answer (a gateway 504 while the database stalled). That is not
+  // "not set up", not the setup page and not an empty shop; it says so and
+  // offers Try again. Checked before the profileMissing guard below.
+  if (showServerUnreachable({ session, currentUser, profileUnreachable, tenantUnreachable, currentTenant })) {
+    return <ServerUnreachable onRetry={() => window.location.reload()} onSignOut={logout} />;
+  }
 
   // Signed in, but the database has no profile for this account, so RLS denies
   // every write while cached reads still look normal. Caught at the top of the

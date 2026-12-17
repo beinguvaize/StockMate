@@ -110,7 +110,7 @@ class _EmployeesTab extends ConsumerWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
               child: Text(
-                  'Pay figures need a connection. (${payrollError(month.error!)})',
+                  payrollProblem(month.error!, 'Pay figures could not be loaded.'),
                   style: Bl.inter(12, c: Bl.amberDeep)),
             ),
           tabs,
@@ -178,7 +178,7 @@ class _EmployeesTab extends ConsumerWidget {
           else if (employees.hasError && list.isEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-              child: PayError('Could not load employees. (${employees.error})'),
+              child: PayError(payrollProblem(employees.error!, 'Could not load employees.')),
             )
           else if (list.isEmpty)
             const BlEmpty(
@@ -293,12 +293,24 @@ class _EmployeeSheetState extends ConsumerState<_EmployeeSheet> {
       final now = DateTime.now();
       // Costed again at the moment of paying, with this person switched in
       // even when on leave: sliding here is the decision to pay them.
-      final run = await fetchPayRun(
-        tenantId: ctx.tenantId,
-        from: isoDay(DateTime(now.year, now.month, 1)),
-        to: isoDay(DateTime(now.year, now.month + 1, 0)),
-        includeOnLeave: [emp.id],
-      );
+      final PayRun run;
+      try {
+        run = await fetchPayRun(
+          tenantId: ctx.tenantId,
+          from: isoDay(DateTime(now.year, now.month, 1)),
+          to: isoDay(DateTime(now.year, now.month + 1, 0)),
+          includeOnLeave: [emp.id],
+        );
+      } catch (e) {
+        // Nothing was sent to be saved: never "may not have saved".
+        debugPrint('[payroll] costing a single payment failed: $e');
+        if (!mounted) return;
+        setState(() {
+          _busy = false;
+          _error = payrollProblem(e, 'Nothing was paid: the pay could not be worked out.');
+        });
+        return;
+      }
       PayLine? line;
       for (final l in run.items) {
         if (l.employeeId == emp.id) line = l;
@@ -480,7 +492,7 @@ class _EmployeeSheetState extends ConsumerState<_EmployeeSheet> {
             strong: true, last: true),
         if (month.hasError && !month.isLoading) ...[
           const SizedBox(height: 4),
-          Text('Pay figures need a connection.',
+          Text(payrollProblem(month.error!, 'Pay figures could not be loaded.'),
               style: Bl.inter(12, c: Bl.amberDeep)),
         ],
         if (_error != null) ...[
@@ -960,7 +972,7 @@ class _HistoryTab extends ConsumerWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
               child: PayError(
-                  'Could not load pay history. (${payrollError(async.error!)})'),
+                  payrollProblem(async.error!, 'Could not load pay history.')),
             )
           else if (!async.isLoading && rows.isEmpty)
             const BlEmpty(

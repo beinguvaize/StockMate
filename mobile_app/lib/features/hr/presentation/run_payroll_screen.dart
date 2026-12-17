@@ -111,7 +111,7 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
       if (!mounted || seq != _seq) return null;
       setState(() {
         _loading = false;
-        _loadError = payrollError(e);
+        _loadError = payrollProblem(e, 'Could not work out the pay for these days.');
       });
       return null;
     }
@@ -130,14 +130,27 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
       if (ctx == null) throw Exception('Could not tell which shop this is. Sign in again.');
 
       // Cost it again at the moment of paying: another device may have run
-      // payroll, or marked attendance, since this screen was opened.
-      final run = await fetchPayRun(
-        tenantId: ctx.tenantId,
-        from: isoDay(_start),
-        to: isoDay(_end),
-        includeOnLeave: _include,
-        adjustments: _adjust,
-      );
+      // payroll, or marked attendance, since this screen was opened. If this
+      // fails nothing was sent to be saved, so it must not read as "may have
+      // saved" (a stall showed exactly that).
+      final PayRun run;
+      try {
+        run = await fetchPayRun(
+          tenantId: ctx.tenantId,
+          from: isoDay(_start),
+          to: isoDay(_end),
+          includeOnLeave: _include,
+          adjustments: _adjust,
+        );
+      } catch (e) {
+        debugPrint('[payroll] costing the run before saving failed: $e');
+        if (!mounted) return;
+        setState(() {
+          _saving = false;
+          _saveError = payrollProblem(e, 'Nothing was paid: the pay could not be worked out.');
+        });
+        return;
+      }
       if (!mounted) return;
       setState(() => _run = run);
       if (run.totalNet <= 0) {
@@ -604,8 +617,7 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          PayError(
-                              'Could not work out the pay for these days. Payroll needs a connection. ($_loadError)'),
+                          PayError(_loadError!),
                           const SizedBox(height: 10),
                           BlButton('Try again',
                               kind: BlButtonKind.soft, onTap: _load),

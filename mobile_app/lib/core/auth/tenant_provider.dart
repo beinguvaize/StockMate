@@ -174,6 +174,12 @@ class TenantContext {
 typedef TenantModel = Tenant;
 
 // Provider
+/// Why the last tenant-context load came back empty, when it was a failure
+/// (the server did not answer) and not the server saying "no shop". Read by
+/// the "No Business Account" screen so a stall says "Couldn't reach the
+/// server" instead of reading like lost access. Null after an answer.
+Object? lastTenantContextFailure;
+
 final tenantContextProvider = FutureProvider<TenantContext?>((ref) async {
   // Watch only the user ID (stable string) — not the full User object.
   // This prevents re-running the Supabase fetch on every token-refresh
@@ -247,6 +253,7 @@ final tenantContextProvider = FutureProvider<TenantContext?>((ref) async {
     }
   }
 
+  lastTenantContextFailure = null;
   try {
     for (var i = 0; i < 3; i++) {
       try {
@@ -274,6 +281,7 @@ final tenantContextProvider = FutureProvider<TenantContext?>((ref) async {
     // Log so the cause is visible in the device's debug console / Crashlytics.
     // ignore: avoid_print
     print('[tenantContextProvider] failed: $e\n$st');
+    lastTenantContextFailure = e;
     return null;
   }
 });
