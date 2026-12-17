@@ -124,8 +124,34 @@ final List<_Module> _modules = [
 ];
 
 /// Features that are hidden outright (not shown locked) without access, as
-/// the list this grid replaces did.
-const _hideWithoutAccess = {'reports', 'payroll'};
+/// the list this grid replaces did. Payroll is not here: without it on the
+/// plan the tile still opens the read-only pay history (HRScreen), so only
+/// the login's own payroll permission hides it.
+const _hideWithoutAccess = {'reports'};
+
+/// Is a More-menu tile shown? Plan first for the plan-gated tiles.
+/// "My Route" (alwaysShow) skips the role check so a DRIVER login, which has
+/// no Vehicles view, still finds its route, but it is still a logistics
+/// (Pro) tile: on a plan without logistics it is hidden like Vehicles.
+bool menuTileVisible({
+  required String feature,
+  required bool alwaysShow,
+  required List<String> roles,
+  required String plan,
+  Map<dynamic, dynamic>? permissions,
+  bool payrollKept = false,
+}) {
+  if (alwaysShow) return planAllows(feature, plan, payrollKept: payrollKept);
+  if (feature == 'logistics' || _hideWithoutAccess.contains(feature)) {
+    return canAccess(feature, roles: roles, plan: plan, permissions: permissions, payrollKept: payrollKept);
+  }
+  return hasModulePermission(
+    feature == 'logistics' ? 'vehicles' : feature,
+    'view',
+    roles: roles,
+    permissions: permissions,
+  );
+}
 
 String _planName(String plan) => plan.isEmpty
     ? plan
@@ -163,25 +189,16 @@ class MenuScreen extends ConsumerWidget {
             final name =
                 ctx?.userProfile.name ?? ctx?.userProfile.email ?? 'User';
 
-            final visible = _modules.where((m) {
-              if (m.feature == 'logistics' && !m.alwaysShow ||
-                  _hideWithoutAccess.contains(m.feature)) {
-                return canAccess(
-                  m.feature,
-                  roles: roles,
-                  plan: plan,
-                  permissions: permissions,
-                  payrollKept: kept,
-                );
-              }
-              if (m.alwaysShow) return true;
-              return hasModulePermission(
-                m.feature == 'logistics' ? 'vehicles' : m.feature,
-                'view',
-                roles: roles,
-                permissions: permissions,
-              );
-            }).toList();
+            final visible = _modules
+                .where((m) => menuTileVisible(
+                      feature: m.feature,
+                      alwaysShow: m.alwaysShow,
+                      roles: roles,
+                      plan: plan,
+                      permissions: permissions,
+                      payrollKept: kept,
+                    ))
+                .toList();
 
             return SingleChildScrollView(
               padding: EdgeInsets.only(bottom: bottom),

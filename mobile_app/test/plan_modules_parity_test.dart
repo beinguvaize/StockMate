@@ -12,6 +12,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/core/auth/feature_gate.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/features/hr/presentation/hr_screen.dart';
+import 'package:mobile_app/features/hr/presentation/providers/hr_provider.dart';
+import 'package:mobile_app/features/menu/presentation/menu_screen.dart' show menuTileVisible;
 
 String? web(String path) {
   final f = File('../$path');
@@ -124,7 +126,7 @@ void main() {
     });
   });
 
-  testWidgets('the Payroll screen itself shows the plan lock on Growth', (t) async {
+  testWidgets('Growth, not kept: the Payroll screen is past pay only, read-only', (t) async {
     await t.pumpWidget(ProviderScope(
       overrides: [
         tenantContextProvider.overrideWith((ref) async => TenantContext(
@@ -132,11 +134,42 @@ void main() {
               tenant: const Tenant(id: 'T', name: 'S', slug: 's', plan: 'GROWTH', status: 'ACTIVE'),
             )),
         payrollKeptProvider.overrideWith((ref) async => false),
+        payrollRecordsProvider.overrideWith((ref) async => [
+              {'employee_name': 'Asha', 'net_pay': 1000, 'pay_period_start': '2026-11-01', 'pay_period_end': '2026-11-30', 'paid_at': '2026-12-01T10:00:00Z'},
+            ]),
       ],
       child: const MaterialApp(home: HRScreen()),
     ));
     await t.pumpAndSettle();
     expect(find.byKey(const Key('payroll-plan-locked')), findsOneWidget);
+    expect(find.byKey(const Key('payroll-history-only')), findsOneWidget);
     expect(find.text('Payroll is on the Pro plan'), findsOneWidget);
+    expect(find.text('Asha'), findsOneWidget);
+    // no way to change anything: no tabs to Employees or Attendance
+    expect(find.text('Employees'), findsNothing);
+    expect(find.text('Attendance'), findsNothing);
+  });
+
+  group('More menu tiles (17 Dec)', () {
+    bool tile(String f, String plan, List<String> roles, {bool always = false, bool kept = false}) =>
+        menuTileVisible(feature: f, alwaysShow: always, roles: roles, plan: plan, payrollKept: kept);
+    test('My Route follows the plan: hidden on Free and Growth, shown on Pro', () {
+      expect(tile('logistics', 'FREE', ['OWNER'], always: true), isFalse);
+      expect(tile('logistics', 'GROWTH', ['DRIVER'], always: true), isFalse);
+      expect(tile('logistics', 'PRO', ['OWNER'], always: true), isTrue);
+    });
+    test('a DRIVER on a Pro shop still sees My Route', () {
+      expect(tile('logistics', 'PRO', ['DRIVER'], always: true), isTrue);
+      expect(tile('logistics', 'ENTERPRISE', ['DRIVER'], always: true), isTrue);
+    });
+    test('Payroll tile: shown to who may view payroll on any plan (history-only off Pro)', () {
+      expect(tile('payroll', 'GROWTH', ['OWNER']), isTrue);
+      expect(tile('payroll', 'PRO', ['OWNER']), isTrue);
+      expect(tile('payroll', 'GROWTH', ['SALES']), isFalse);
+    });
+    test('Vehicles stays plan + role gated', () {
+      expect(tile('logistics', 'GROWTH', ['OWNER']), isFalse);
+      expect(tile('logistics', 'PRO', ['OWNER']), isTrue);
+    });
   });
 }

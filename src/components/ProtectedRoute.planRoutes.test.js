@@ -16,8 +16,19 @@ const moduleMap = Object.fromEntries(
   [...moduleMapSrc.matchAll(/^\s*'([\w-]+)':\s*'([\w-]+)'/gm)].map((m) => [m[1], m[2]]),
 );
 
+// The shop layout block: from the AppLayout route to its closing </Route>.
+const layoutStart = app.search(/<Route\s+element\s*=\s*\{\s*<TenantGate>\s*<AppLayout\s*\/>/);
+const layoutEnd = app.indexOf('</Route>', layoutStart);
+const shopBlock = app.slice(layoutStart, layoutEnd).replace(/\{\/\*[\s\S]*?\*\/\}/g, '');
+// Every <Route> inside it (whitespace and attribute spacing tolerated).
+const ROUTE_RE = /<Route\s+path\s*=\s*"([^"]+)"\s+element\s*=\s*\{\s*<(\w+)/g;
+const shopRouteTags = [...shopBlock.matchAll(ROUTE_RE)].map((m) => ({ path: m[1], wrapper: m[2] }));
 // First path segment of every route inside the shop layout.
-const shopRoutes = [...app.matchAll(/<Route path="([\w-]+)(?:\/[^"]*)?" element=\{<ProtectedRoute>/g)].map((m) => m[1]);
+const shopRoutes = shopRouteTags.map((r) => r.path.split('/')[0]);
+
+// Shop routes deliberately NOT behind ProtectedRoute, each with its reason.
+// Empty today: every shop page goes through the plan and permission gate.
+const OPEN_SHOP_ROUTES = {};
 
 const planModules = new Set(Object.values(PLANS).filter(Boolean).flatMap((p) => p.modules));
 
@@ -33,6 +44,22 @@ describe('plan gate on every shop route', () => {
   it('finds the routes and the map', () => {
     expect(shopRoutes.length).toBeGreaterThan(20);
     expect(Object.keys(moduleMap).length).toBeGreaterThan(15);
+  });
+
+  it('parses every <Route> in the shop layout (nothing skipped by spacing)', () => {
+    const all = (shopBlock.match(/<Route\b/g) || []).length - 1; // minus the layout route itself
+    expect(shopRouteTags.length).toBe(all);
+  });
+
+  it('every shop route goes through ProtectedRoute, unless listed open with a reason', () => {
+    const bare = shopRouteTags.filter((r) => r.wrapper !== 'ProtectedRoute' && !OPEN_SHOP_ROUTES[r.path]).map((r) => r.path);
+    expect(bare).toEqual([]);
+  });
+
+  it('the parser tolerates spacing and catches an unguarded route', () => {
+    const sample = '<Route  path = "x/y"\n   element={ <ProtectedRoute ><X /></ProtectedRoute>} />\n<Route path="z" element={<Z />} />';
+    const got = [...sample.matchAll(ROUTE_RE)].map((m) => [m[1], m[2]]);
+    expect(got).toEqual([['x/y', 'ProtectedRoute'], ['z', 'Z']]);
   });
 
   it('a route named after a PLANS module is gated by that same module', () => {

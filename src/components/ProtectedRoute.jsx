@@ -6,6 +6,8 @@ import { ShieldAlert, Lock, Sparkles, Blocks } from 'lucide-react';
 import { getRequiredPlan, PLANS } from '../lib/tenancy';
 import { MODULE_META, VERTICAL_META } from '../lib/verticals';
 import { canManageUsers } from '../lib/userPermissions';
+import PayHistoryOnly from '../pages/payroll/PayHistoryOnly';
+import { payrollHistoryPath } from '../lib/payrollHistory';
 
 export function ProtectedRoute({ children, requireGlobalAdmin = false, requireOwner = false }) {
   const { session, currentUser, hasPermission, isOwner, loading: authLoading } = useAuth();
@@ -171,6 +173,14 @@ export function ProtectedRoute({ children, requireGlobalAdmin = false, requireOw
        </div>
      </div>
    );
+ }
+
+ // Payroll left the shop's plan: past pay runs and payslips stay readable
+ // (Director, 17 Dec). /payroll alone, for a login that may view payroll;
+ // the history-only page writes nothing. Sub-pages keep the upgrade screen.
+ if (moduleKey === 'payroll' && !isModuleAllowed('payroll') && payrollHistoryPath(location.pathname, tenantSlug)
+     && hasPermission('payroll', 'view')) {
+   return <PayHistoryOnly />;
  }
 
  // Plan-based module gating
