@@ -33,6 +33,12 @@ bool isCollectionReversal(Map<String, dynamic> r) =>
     (r['direction'] ?? '').toString().toUpperCase() == 'OUT' &&
     (r['note'] ?? '').toString().trim() == 'Collection reversed';
 
+/// Money collected later on a bill (settle_sale_payment): an IN sale row
+/// with a note starting 'Collection' (not the reversal).
+bool isLaterCollection(Map<String, dynamic> r) =>
+    (r['direction'] ?? 'IN').toString().toUpperCase() != 'OUT' &&
+    (r['note'] ?? '').toString().startsWith('Collection');
+
 /// Sale money that reached the drawer on the day, by where it landed. Pass
 /// only ref_type SALE rows. An unknown mode is left out of both.
 ///
