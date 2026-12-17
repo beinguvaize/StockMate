@@ -26,6 +26,16 @@
 --   j  shop already above the cap keeps its users and can edit them
 --   k  Pro user cap (3)
 --   l  restore stands aside
+--   m  legacy STARTER (any case): Growth for limits; get_my_effective_plan unchanged
+--   n  Free is not enforced: a lapsed trial and a lapsed paid shop are neither
+--      refused nor flagged, and may add logins
+--   o  login cap cannot be bypassed: GLOBAL_ADMIN -> STAFF, lowercase/spaced
+--      'active', un-delete, move from another shop, upsert that activates
+--   p  an upsert that activates nobody (inactive / deleted login, no status
+--      field) is never refused
+--   q  month bucketing: a zoned time is read in India; NULL / unreadable
+--      dates fall to created_at (counted, and refused at the limit)
+--   r  internal helpers are not executable by anon / authenticated
 
 CREATE OR REPLACE FUNCTION pg_temp.eq(p_label text, p_got numeric, p_want numeric) RETURNS void
 LANGUAGE plpgsql AS $$
@@ -110,6 +120,13 @@ DECLARE
   tag  text := substr(md5(gen_random_uuid()::text), 1, 8);
   t    uuid := gen_random_uuid();
   u    uuid := gen_random_uuid();
+  t2   uuid := gen_random_uuid();  u2 uuid := gen_random_uuid();
+  t3   uuid := gen_random_uuid();  u3 uuid := gen_random_uuid();
+  t4   uuid := gen_random_uuid();  u4 uuid := gen_random_uuid();
+  t5   uuid := gen_random_uuid();  u5 uuid := gen_random_uuid();
+  mp   text;
+  pd   text;
+  f    text;
   k    text;
   m    text := to_char(now() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM');
   d    text;
@@ -314,6 +331,170 @@ BEGIN
   PERFORM set_config('request.headers', '{}', true);
   PERFORM pg_temp.eq('l not flagged', (SELECT count(*) FROM public.plan_limit_overages WHERE doc_id = k || 'L1'), 0);
   ok := ok || 'l: with app.restoring on, bill + login over the caps are written, nothing flagged'::text;
+
+  -- m. legacy STARTER, lowercase: Growth for LIMITS. get_my_effective_plan
+  --    (feature gates) answered FREE for STARTER before this migration and
+  --    still does.
+  INSERT INTO public.tenants (id, name, slug, plan, status) VALUES (t2, 'pl starter ' || tag, 'pl-st-' || tag, 'starter', 'ACTIVE');
+  INSERT INTO public.users (id, name, tenant_id, roles) VALUES (u2::text, 'pl st owner', t2, ARRAY['OWNER']);
+  PERFORM pg_temp.eqt('m feature plan unchanged', public.effective_plan_of(t2), 'FREE');
+  PERFORM pg_temp.eqt('m limits plan', public.limits_plan_of(t2), 'GROWTH');
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', u2, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', u2::text, true);
+  PERFORM pg_temp.eqt('m get_my_effective_plan unchanged', public.get_my_effective_plan(), 'FREE');
+  PERFORM pg_temp.eqt('m get_plan_usage plan', public.get_plan_usage()->>'plan', 'GROWTH');
+  PERFORM set_config('pl_test.tenant', t2::text, true);
+  PERFORM set_config('pl_test.user', u2::text, true);
+  PERFORM pg_temp.fill(k || 'SF', 300, d);
+  PERFORM set_config('request.headers', '{"x-bill-online":"1"}', true);
+  r := pg_temp.try_sell(k || 'S1', 'WEB', d);
+  PERFORM set_config('request.headers', '{}', true);
+  IF r IS NULL OR r NOT LIKE '23514 PLAN_BILL_LIMIT:%' THEN RAISE EXCEPTION 'FAIL m starter 301st should be refused, got %', r; END IF;
+  r := pg_temp.add_user(k || 'SU2', t2, 'ACTIVE');
+  IF r IS NULL OR r NOT LIKE '23514 PLAN_USER_LIMIT:%' THEN RAISE EXCEPTION 'FAIL m starter 2nd login should be refused, got %', r; END IF;
+  ok := ok || 'm: starter shop limited as Growth (301st refused, 2nd login refused); get_my_effective_plan still FREE'::text;
+
+  -- n. Free is not enforced: lapsed trial, lapsed paid
+  INSERT INTO public.tenants (id, name, slug, plan, status, trial_end_date)
+  VALUES (t3, 'pl lapsed trial ' || tag, 'pl-lt-' || tag, 'GROWTH', 'TRIAL', now() - interval '60 days');
+  INSERT INTO public.users (id, name, tenant_id, roles) VALUES (u3::text, 'pl lt owner', t3, ARRAY['OWNER']);
+  INSERT INTO public.tenants (id, name, slug, plan, status, plan_paid_until)
+  VALUES (t4, 'pl lapsed paid ' || tag, 'pl-lp-' || tag, 'GROWTH', 'ACTIVE', now() - interval '60 days');
+  INSERT INTO public.users (id, name, tenant_id, roles) VALUES (u4::text, 'pl lp owner', t4, ARRAY['OWNER']);
+  PERFORM pg_temp.eqt('n lapsed trial is free', public.limits_plan_of(t3), 'FREE');
+  PERFORM pg_temp.eqt('n lapsed paid is free', public.limits_plan_of(t4), 'FREE');
+  PERFORM set_config('request.headers', '{"x-bill-online":"1"}', true);
+  INSERT INTO public.accounts (id, tenant_id, name, type, opening_balance, is_default)
+  VALUES (k || 'CASH3', t3, 'Cash', 'CASH', 0, true), (k || 'CASH4', t4, 'Cash', 'CASH', 0, true);
+  PERFORM set_config('pl_test.tenant', t3::text, true);
+  PERFORM set_config('pl_test.user', u3::text, true);
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', u3, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', u3::text, true);
+  PERFORM pg_temp.fill(k || 'NF', 150, d);
+  r := pg_temp.try_sell(k || 'N1', 'WEB', d);
+  PERFORM pg_temp.eqt('n lapsed trial online bill taken', r, NULL);
+  PERFORM set_config('pl_test.tenant', t4::text, true);
+  PERFORM set_config('pl_test.user', u4::text, true);
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', u4, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', u4::text, true);
+  PERFORM pg_temp.fill(k || 'NG', 150, d);
+  r := pg_temp.try_sell(k || 'N2', 'MOBILE', d);
+  PERFORM pg_temp.eqt('n lapsed paid online bill taken', r, NULL);
+  PERFORM set_config('request.headers', '{}', true);
+  PERFORM pg_temp.eq('n nothing flagged', (SELECT count(*) FROM public.plan_limit_overages WHERE tenant_id IN (t3, t4)), 0);
+  r := pg_temp.add_user(k || 'NU2', t3, 'ACTIVE');
+  PERFORM pg_temp.eqt('n lapsed trial 2nd login allowed', r, NULL);
+  r := pg_temp.add_user(k || 'NU3', t4, 'ACTIVE');
+  PERFORM pg_temp.eqt('n lapsed paid 2nd login allowed', r, NULL);
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', u3, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', u3::text, true);
+  j := public.get_plan_usage();
+  PERFORM pg_temp.eqt('n enforced false', j->>'enforced', 'false');
+  PERFORM pg_temp.eqt('n no warning', j->>'bills_warning', 'false');
+  PERFORM pg_temp.eqt('n not reached', j->>'bills_reached', 'false');
+  PERFORM pg_temp.eq('n shown limit', (j->>'bills_limit')::int, 100);
+  ok := ok || ('n: lapsed trial + lapsed paid (Free) at 151 bills: online bills taken, nothing flagged, 2nd login allowed; ' || j::text)::text;
+
+  -- o. login cap bypasses closed (Growth shop t5, owner only = full)
+  INSERT INTO public.tenants (id, name, slug, plan, status) VALUES (t5, 'pl seats ' || tag, 'pl-se-' || tag, 'GROWTH', 'ACTIVE');
+  INSERT INTO public.users (id, name, tenant_id, roles) VALUES (u5::text, 'pl se owner', t5, ARRAY['OWNER']);
+  -- Run as an operator session (no JWT) so the separate platform-admin guard
+  -- (fix/sale-caller-check, 20270208-09) stands aside: this case proves the
+  -- SEAT guard alone refuses the GLOBAL_ADMIN -> STAFF switch.
+  PERFORM set_config('request.jwt.claims', '', true);
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  INSERT INTO public.users (id, name, tenant_id, roles, status) VALUES (k || 'OGA', 'pl ga', t5, ARRAY['GLOBAL_ADMIN'], 'ACTIVE');
+  BEGIN
+    UPDATE public.users SET roles = ARRAY['STAFF'] WHERE id = k || 'OGA';
+    RAISE EXCEPTION 'FAIL o GLOBAL_ADMIN -> STAFF should be refused';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  r := pg_temp.add_user(k || 'OLC', t5, 'active ');
+  IF r IS NULL OR r NOT LIKE '23514 PLAN_USER_LIMIT:%' THEN RAISE EXCEPTION 'FAIL o lowercase active should be refused, got %', r; END IF;
+  r := pg_temp.set_status(k || 'OGA', 'INACTIVE');
+  PERFORM pg_temp.eqt('o ga switched off', r, NULL);
+  -- moved in from another shop
+  BEGIN
+    UPDATE public.users SET tenant_id = t5 WHERE id = k || 'NU2';
+    RAISE EXCEPTION 'FAIL o move into a full shop should be refused';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', u5, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', u5::text, true);
+
+  -- p. upserts that activate nobody are never refused; one that does is
+  PERFORM set_config('app.restoring', 'on', true);
+  INSERT INTO public.users (id, name, tenant_id, roles, status, deleted_at)
+  VALUES (k || 'P1', 'pl p1', t5, ARRAY['STAFF'], 'INACTIVE', NULL),
+         (k || 'P2', 'pl p2', t5, ARRAY['STAFF'], 'ACTIVE', now());
+  PERFORM set_config('app.restoring', '', true);
+  INSERT INTO public.users (id, name, tenant_id, roles) VALUES (k || 'P1', 'pl p1 renamed', t5, ARRAY['STAFF'])
+    ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, roles = EXCLUDED.roles;
+  INSERT INTO public.users (id, name, tenant_id, roles) VALUES (k || 'P2', 'pl p2 renamed', t5, ARRAY['STAFF'])
+    ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, roles = EXCLUDED.roles;
+  PERFORM pg_temp.eqt('p p1 kept inactive', (SELECT name || ':' || status FROM public.users WHERE id = k || 'P1'), 'pl p1 renamed:INACTIVE');
+  PERFORM pg_temp.eqt('p p2 kept deleted', (SELECT name || ':' || (deleted_at IS NOT NULL)::text FROM public.users WHERE id = k || 'P2'), 'pl p2 renamed:true');
+  BEGIN
+    INSERT INTO public.users (id, name, tenant_id, roles, status) VALUES (k || 'P1', 'pl p1', t5, ARRAY['STAFF'], 'ACTIVE')
+      ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status;
+    RAISE EXCEPTION 'FAIL p upsert that activates should be refused';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    UPDATE public.users SET deleted_at = NULL WHERE id = k || 'P2';
+    RAISE EXCEPTION 'FAIL o un-delete into a full shop should be refused';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  -- a lowercase 'active' row already there takes a seat in the count
+  PERFORM set_config('app.restoring', 'on', true);
+  INSERT INTO public.users (id, name, tenant_id, roles, status) VALUES (k || 'P3', 'pl p3', t5, ARRAY['STAFF'], ' active');
+  PERFORM set_config('app.restoring', '', true);
+  PERFORM pg_temp.eq('o lowercase active counted', public.shop_active_users(t5), 2);
+  ok := ok || 'o: GLOBAL_ADMIN->STAFF, lowercase active, move-in, un-delete, activating upsert all refused | p: non-activating upserts of inactive and deleted logins pass'::text;
+
+  -- q. month bucketing (shop t5: nothing billed yet)
+  mp := to_char(d::date - 1, 'YYYY-MM');
+  pd := to_char(d::date - 1, 'YYYY-MM-DD') || 'T20:00:00.000Z';   -- 01:30 on the 1st, India
+  PERFORM pg_temp.eqt('q zoned -> India', public.bill_month(pd, NULL), m);
+  PERFORM pg_temp.eqt('q no zone as written', public.bill_month(to_char(d::date - 1, 'YYYY-MM-DD') || 'T20:00:00', NULL), mp);
+  PERFORM pg_temp.eqt('q plain date', public.bill_month(to_char(d::date - 1, 'YYYY-MM-DD'), now()), mp);
+  PERFORM pg_temp.eqt('q null -> created_at', public.bill_month(NULL, timestamptz '2026-03-31 20:00:00Z'), '2026-04');
+  PERFORM pg_temp.eqt('q garbage -> created_at', public.bill_month('31/12/2026', timestamptz '2026-03-01 00:00:00Z'), '2026-03');
+  PERFORM set_config('app.restoring', 'on', true);
+  INSERT INTO public.sales (id, tenant_id, date, "totalAmount", "paidAmount", "paymentMethod", "paymentStatus", items) VALUES
+    (k || 'Q1', t5, pd, 10, 10, 'CASH', 'PAID', '[]'::jsonb),
+    (k || 'Q2', t5, NULL, 10, 10, 'CASH', 'PAID', '[]'::jsonb),
+    (k || 'Q3', t5, 'yesterday', 10, 10, 'CASH', 'PAID', '[]'::jsonb);
+  PERFORM set_config('app.restoring', '', true);
+  PERFORM pg_temp.eq('q counted this month', public.shop_bill_usage(t5, m), 3);
+  PERFORM pg_temp.eq('q not last month', public.shop_bill_usage(t5, mp), 0);
+  -- at the limit, a signed-in invoice with NO date is checked in this month and refused
+  PERFORM set_config('pl_test.tenant', t5::text, true);
+  PERFORM set_config('pl_test.user', u5::text, true);
+  PERFORM pg_temp.fill(k || 'QF', 297, d);
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', u5, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', u5::text, true);
+  BEGIN
+    INSERT INTO public.invoices (id, tenant_id, invoice_number, invoice_date) VALUES (k || 'Q4', t5, 'PLQ-' || tag, NULL);
+    RAISE EXCEPTION 'FAIL q undated invoice at the limit should be refused';
+  EXCEPTION WHEN check_violation THEN
+    GET STACKED DIAGNOSTICS f = MESSAGE_TEXT;
+  END;
+  ok := ok || ('q: zoned time read in India, NULL/unreadable by created_at and counted (3); undated bill at 300 refused: ' || left(f, 90))::text;
+
+  -- r. grants
+  IF has_function_privilege('anon', 'public.plan_limits(text)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.plan_limits(text)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.shop_bill_usage(uuid,text)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.limits_plan_of(uuid)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.bill_month(text,timestamptz)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.plan_seat_status(uuid)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.get_plan_usage()', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public.get_plan_usage()', 'EXECUTE') THEN
+    RAISE EXCEPTION 'FAIL r grants';
+  END IF;
+  ok := ok || 'r: helpers closed to anon/authenticated; get_plan_usage signed-in only'::text;
 
   RAISE EXCEPTION 'ALL OK (rolled back): %', array_to_string(ok, ' | ');
 END

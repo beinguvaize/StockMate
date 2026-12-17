@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { afterProfileError, needsSeatCheck } from "../_shared/loginCreate.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -109,24 +110,27 @@ serve(async (req) => {
 
     // Step 0: the plan's login cap (20270207). Asked BEFORE the auth user is
     // made, so a refused login leaves no orphan account. The users trigger
-    // checks again (the real guard); this only avoids the orphan.
-    const { data: seat, error: seatError } = await supabaseAdmin.rpc("plan_seat_status", { p_tenant: targetTenantId });
-    if (seatError) {
-      console.error("plan_seat_status failed:", seatError);
-      return new Response(
-        JSON.stringify({ error: `Could not check the plan's login limit: ${seatError.message}` }),
-        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
-    }
-    if (seat?.full) {
-      const plan = String(seat.plan || "").toLowerCase().replace(/^./, (c: string) => c.toUpperCase());
-      return new Response(
-        JSON.stringify({
-          error: `PLAN_USER_LIMIT: the ${plan} plan allows ${seat.users_limit} login${seat.users_limit === 1 ? "" : "s"}, and this shop has ${seat.users_active}. Upgrade the plan, or switch off a login first.`,
-          code: "PLAN-02",
-        }),
-        { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-      );
+    // checks again (the real guard); this only avoids the orphan. A platform
+    // admin making a GLOBAL_ADMIN login takes no seat, so is not asked.
+    if (needsSeatCheck(isGlobalAdmin, requestedRoles)) {
+      const { data: seat, error: seatError } = await supabaseAdmin.rpc("plan_seat_status", { p_tenant: targetTenantId });
+      if (seatError) {
+        console.error("plan_seat_status failed:", seatError);
+        return new Response(
+          JSON.stringify({ error: `Could not check the plan's login limit: ${seatError.message}` }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+      if (seat?.full) {
+        const plan = String(seat.plan || "").toLowerCase().replace(/^./, (c: string) => c.toUpperCase());
+        return new Response(
+          JSON.stringify({
+            error: `PLAN_USER_LIMIT: the ${plan} plan allows ${seat.users_limit} login${seat.users_limit === 1 ? "" : "s"}, and this shop has ${seat.users_active}. Upgrade the plan, or switch off a login first.`,
+            code: "PLAN-02",
+          }),
+          { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
     }
 
     // Step 1: Create auth user with admin API
@@ -160,17 +164,38 @@ serve(async (req) => {
 
     if (profileError) {
       // Never report success for a login with no profile: it cannot sign in
-      // to the shop. Remove the auth user just made and say why (this is also
-      // where the users trigger's PLAN_USER_LIMIT arrives, on a race).
+      // to the shop. But never delete the auth user unless the profile is
+      // PROVEN absent: a dropped connection may hide a write that landed
+      // (this is also where the users trigger's PLAN_USER_LIMIT arrives, on a
+      // race; that is a proven refusal).
       console.error("Profile save error:", profileError);
-      const { error: undoError } = await supabaseAdmin.auth.admin.deleteUser(userId);
-      if (undoError) console.error("Could not remove the auth user after the profile failed:", undoError);
+      const next = await afterProfileError(profileError, async () => {
+        const { data, error } = await supabaseAdmin.from("users").select("id").eq("id", userId).maybeSingle();
+        return { found: !!data, error };
+      });
+      if (next === "success") {
+        console.error("Profile write reported an error but the row is there; treating the login as created:", userId);
+        return new Response(
+          JSON.stringify({ id: userId, email, name, roles, permissions, tenant_id: targetTenantId }),
+          { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+      let undoError: unknown = null;
+      if (next === "delete_auth") {
+        const { error } = await supabaseAdmin.auth.admin.deleteUser(userId);
+        undoError = error;
+        if (undoError) console.error("Could not remove the auth user after the profile failed:", undoError);
+      } else {
+        console.error("Could not tell whether the profile was saved; the auth user is kept:", userId);
+      }
       const isLimit = String(profileError.message || "").includes("PLAN_USER_LIMIT");
       return new Response(
         JSON.stringify({
-          error: profileError.message,
+          error: next === "keep"
+            ? `The login may not have been finished: ${profileError.message || "the connection dropped"}. Check the users list before trying again.`
+            : profileError.message,
           ...(isLimit ? { code: "PLAN-02" } : {}),
-          ...(undoError ? { orphan_auth_user: userId } : {}),
+          ...(next === "keep" || undoError ? { orphan_auth_user: userId } : {}),
         }),
         { status: isLimit ? 409 : 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );

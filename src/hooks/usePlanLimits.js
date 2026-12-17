@@ -16,6 +16,8 @@
  *   maxInvoices     number   monthly bill cap (-1 = unlimited)
  *   maxUsers        number   login cap (-1 = unlimited)
  *   billsWarning    bool     80% or more of the month's bills used
+ *   enforced        bool     false on Free: its 1 login / 100 bills are shown
+ *                            but the server does not refuse or flag (17 Dec)
  *   canCreateInvoice()  bool
  *   canAddUser()        bool
  *   invoiceUsagePct     0–100 (null if unlimited)
@@ -40,6 +42,10 @@ export function limitsFromUsage(usage, fallbackPlan) {
     userCount: Number(usage?.users_active) || 0,
     billsWarning: usage?.bills_warning === true,
     overLimitAccepted: Number(usage?.bills_over_limit_accepted) || 0,
+    // Free's numbers are for display only; the server says so with enforced.
+    enforced: usage && typeof usage.enforced === 'boolean'
+      ? usage.enforced
+      : String(plan).toUpperCase() !== 'FREE',
   };
 }
 
@@ -72,8 +78,8 @@ export const usePlanLimits = () => {
   const l = limitsFromUsage(usage, fallbackPlan);
   const planMeta = PLANS[l.plan] || PLANS.STARTER;
 
-  const canCreateInvoice = () => l.maxInvoices === -1 || l.invoiceCount < l.maxInvoices;
-  const canAddUser = () => l.maxUsers === -1 || l.userCount < l.maxUsers;
+  const canCreateInvoice = () => !l.enforced || l.maxInvoices === -1 || l.invoiceCount < l.maxInvoices;
+  const canAddUser = () => !l.enforced || l.maxUsers === -1 || l.userCount < l.maxUsers;
   const pct = (used, max) => (max === -1 ? null : Math.min(100, Math.round((used / max) * 100)));
 
   return {
@@ -87,6 +93,7 @@ export const usePlanLimits = () => {
     invoiceCount:    l.invoiceCount,
     userCount:       l.userCount,
     billsWarning:    l.billsWarning,
+    enforced:        l.enforced,
     overLimitAccepted: l.overLimitAccepted,
     canCreateInvoice,
     canAddUser,

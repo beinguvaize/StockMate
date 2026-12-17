@@ -15,13 +15,20 @@ const here = dirname(fileURLToPath(import.meta.url));
 // display only; this reads the migration so the two cannot drift.
 describe('PLANS mirror the server plan_limits()', () => {
   const sql = readFileSync(join(here, '../../supabase/migrations/20270207_plan_limits_server.sql'), 'utf8');
-  const fn = sql.slice(sql.indexOf('CREATE OR REPLACE FUNCTION public.plan_limits'));
+  const start = sql.indexOf('CREATE FUNCTION public.plan_limits');
+  const fn = sql.slice(start);
   const casesOf = (line) => Object.fromEntries(
     [...line.matchAll(/WHEN '([A-Z]+)' THEN (\d+)/g)].map((m) => [m[1], Number(m[2])]));
   const [usersLine, billsLine] = fn.split('\n').filter((l) => /^\s+CASE k WHEN/.test(l));
   const serverUsers = casesOf(usersLine);
   const serverBills = casesOf(billsLine);
   const want = (map, plan) => (plan in map ? map[plan] : -1); // ELSE NULL = no limit
+
+  it('found the function', () => { expect(start).toBeGreaterThan(-1); });
+
+  it('Free is shown but not enforced on the server', () => {
+    expect(fn.slice(0, fn.indexOf('$function$;'))).toMatch(/k <> 'FREE'/);
+  });
 
   it.each(['FREE', 'GROWTH', 'PRO', 'ENTERPRISE'])('%s', (plan) => {
     expect(PLANS[plan].maxUsers).toBe(want(serverUsers, plan));
@@ -44,7 +51,7 @@ describe('limitsFromUsage (get_plan_usage -> usePlanLimits)', () => {
       bills_warning: false, bills_over_limit_accepted: 0,
     }, 'GROWTH')).toEqual({
       plan: 'PRO', maxInvoices: -1, maxUsers: 3, invoiceCount: 412, userCount: 2,
-      billsWarning: false, overLimitAccepted: 0,
+      billsWarning: false, overLimitAccepted: 0, enforced: true,
     });
   });
 
@@ -61,7 +68,18 @@ describe('limitsFromUsage (get_plan_usage -> usePlanLimits)', () => {
   it('before the answer: the plan in effect from PLANS, nothing used', () => {
     expect(limitsFromUsage(null, 'GROWTH')).toEqual({
       plan: 'GROWTH', maxInvoices: 300, maxUsers: 1, invoiceCount: 0, userCount: 0,
-      billsWarning: false, overLimitAccepted: 0,
+      billsWarning: false, overLimitAccepted: 0, enforced: true,
     });
+  });
+
+  it('Free: numbers shown, not enforced (server answer and fallback)', () => {
+    const l = limitsFromUsage({
+      plan: 'FREE', bills_used: 151, bills_limit: 100, users_active: 2, users_limit: 1,
+      bills_warning: false, enforced: false,
+    }, 'GROWTH');
+    expect(l.maxInvoices).toBe(100);
+    expect(l.maxUsers).toBe(1);
+    expect(l.enforced).toBe(false);
+    expect(limitsFromUsage(null, 'FREE').enforced).toBe(false);
   });
 });

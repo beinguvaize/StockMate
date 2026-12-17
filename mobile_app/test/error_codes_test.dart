@@ -254,5 +254,21 @@ void main() {
       expect(m, contains('Bill date is in a closed period.'));
       expect(m, isNot(contains('PostgrestException')));
     });
+
+    test('a plan limit shows the sentence, never the PLAN_..._LIMIT tag', () {
+      final bill = classifyError(pg('23514',
+          'PLAN_BILL_LIMIT: This shop has made 300 of its 300 bills for December 2026 on the Growth plan.'));
+      expect(bill.code, 'PLAN-01');
+      final m = plainMessage(bill, noun: 'sale');
+      expect(m, contains('This shop has made 300 of its 300 bills'));
+      expect(m, isNot(contains('PLAN_BILL_LIMIT')));
+      final user = classifyError(pg('23514',
+          'PLAN_USER_LIMIT: The Growth plan allows 1 login, and this shop has 1.'));
+      expect(plainMessage(user, noun: 'login'), isNot(contains('PLAN_USER_LIMIT')));
+      final refusal = describeRefusal(
+          'PostgrestException(message: PLAN_BILL_LIMIT: This shop has made 300 of its 300 bills, code: 23514, details: x)');
+      expect(refusal.title, 'Monthly bill limit reached');
+      expect(refusal.reason, startsWith('This shop has made 300'));
+    });
   });
 }

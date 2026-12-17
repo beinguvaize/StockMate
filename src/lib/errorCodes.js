@@ -15,7 +15,9 @@
  * When unsure: MAY_HAVE_SAVED.
  */
 
-import { isTransportFailure } from './writeOutcome';
+import { isTransportFailure, stripPlanTag } from './writeOutcome';
+
+export { stripPlanTag };
 
 export const OUTCOME = Object.freeze({
   NOT_SENT: 'NOT_SENT',
