@@ -21,8 +21,25 @@
 --   * old phone builds keep their direct UPDATE: nothing here changes the
 --     table, its triggers or its policies, so they work as before.
 --
+-- Refuses to apply without 20270225 (see the guard below).
 -- New function only. Undo: supabase/tests/confirm_upi_sale_undo.sql (DROP).
 -- ==============================================================
+
+-- guard:begin
+-- Needs 20270225 (sale_edit_is_not_a_collection): without the app.sale_edit
+-- mark in post_sale_to_ledger this function would apply cleanly and every
+-- confirm would book 'Collection on sale' again. Refuse instead.
+DO $guard$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_proc
+                  WHERE oid = 'public.post_sale_to_ledger()'::regprocedure
+                    AND prosrc LIKE '%app.sale_edit%') THEN
+    RAISE EXCEPTION 'confirm_upi_sale needs 20270225 (sale_edit_is_not_a_collection) first: post_sale_to_ledger has no app.sale_edit mark. Nothing was applied.'
+      USING ERRCODE = 'P0001';
+  END IF;
+END
+$guard$;
+-- guard:end
 
 CREATE FUNCTION public.confirm_upi_sale(p_id text)
 RETURNS jsonb
