@@ -10,6 +10,10 @@ DECLARE
   v_def text;
 BEGIN
   PERFORM set_config('lock_timeout', '10s', true);
+  -- 20270231 edits the repeat check this undo removes: undo it first.
+  IF EXISTS (SELECT 1 FROM pg_proc WHERE oid = 'public.process_payroll_run'::regproc AND prosrc LIKE '%20270231%') THEN
+    RAISE EXCEPTION 'undo 20270224: 20270231 is applied; undo it first (payroll_guard_base_pay_undo.sql)';
+  END IF;
 
   EXECUTE $ddl$
     CREATE FUNCTION pg_temp.pr_unswap(p_src text, p_from text, p_to text, p_what text)
