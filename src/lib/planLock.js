@@ -113,3 +113,17 @@ export function gateAction(locked, openPoster, fn) {
     return fn?.(...args);
   };
 }
+
+/**
+ * The line shown for a few seconds once the lock drops after paying (frame 05):
+ * "Pro plan active till 17 Dec 2027", or a plain line when the plan or the
+ * paid-until date is not known yet.
+ */
+export function renewedText(tenant) {
+  const plan = PLANS[String(tenant?.plan || '').toUpperCase()]?.label;
+  const t = tenant?.plan_paid_until ? new Date(tenant.plan_paid_until) : null;
+  const till = t && !Number.isNaN(t.getTime())
+    ? t.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })
+    : null;
+  return plan && till ? `${plan} plan active till ${till}` : 'Your plan is active again';
+}

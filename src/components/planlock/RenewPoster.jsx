@@ -131,3 +131,12 @@ export default function RenewPoster({ open, onClose, ...props }) {
     document.body,
   );
 }
+
+/** "Pro plan active till ...": shown briefly once the lock drops (frame 05). */
+export function RenewedPill({ text }) {
+  return (
+    <div role="status" className="fixed left-1/2 top-4 z-[220] -translate-x-1/2 whitespace-nowrap rounded-full bg-good-soft px-4 py-2 text-[13px] font-semibold text-good shadow-[0_8px_24px_-12px_rgba(17,20,24,0.4)]">
+      {text}
+    </div>
+  );
+}

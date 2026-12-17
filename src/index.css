@@ -1784,6 +1784,9 @@ body {
 .plan-sel small, .plan-sel .text-mute, .plan-sel .text-ink-2 { color: #B8BDC6 !important; }
 .plan-sel .bg-tile { background: rgba(255,255,255,.08) !important; color: #FBBF24 !important; }
 .plan-sel dt, .plan-sel dd { color: #E5E7EB !important; }
+/* Back (secondary button) on the dark row: light text on a see-through pill. */
+.plan-sel .bg-well { background: rgba(255,255,255,.12) !important; color: #fff !important; }
+.plan-sel .bg-well:hover { background: rgba(255,255,255,.2) !important; }
 .plan-last { margin-left: 8px; display: inline-block; font-size: 10.5px; font-weight: 800; letter-spacing: .04em; color: #2A1503; background: linear-gradient(135deg,#FBBF24,#D97706); border-radius: 9999px; padding: 2px 8px; vertical-align: 1px; }
 .lkb.inline { position: static; display: inline-grid; margin-left: auto; width: 18px; height: 18px; flex: none; box-shadow: none; }
 .lkb.inline svg { width: 10px; height: 10px; }

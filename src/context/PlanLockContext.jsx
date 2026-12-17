@@ -4,11 +4,10 @@ import { usePlanLimits } from '../hooks/usePlanLimits';
 import { useTenant } from './TenantContext';
 import { useAuth } from './AuthContext';
 import { canBuyPlan } from '../lib/billing';
-import { PLANS } from '../lib/tenancy';
-import { PLAN_ENDED_EVENT, gateAction } from '../lib/planLock';
+import { PLAN_ENDED_EVENT, gateAction, renewedText } from '../lib/planLock';
 import { supabase } from '../lib/supabase';
 import { useLocation, useNavigate } from 'react-router-dom';
-import RenewPoster from '../components/planlock/RenewPoster';
+import RenewPoster, { RenewedPill } from '../components/planlock/RenewPoster';
 import UpgradeDialog from '../pages/settings/UpgradeDialog';
 
 /**
@@ -89,19 +88,20 @@ export function PlanLockProvider({ children }) {
   const [renewedLine, setRenewedLine] = useState(null);
   useEffect(() => {
     if (wasLocked.current && !locked) {
-      const plan = PLANS[String(currentTenant?.plan || '').toUpperCase()]?.label;
-      const till = currentTenant?.plan_paid_until
-        ? new Date(currentTenant.plan_paid_until).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })
-        : null;
-      setRenewedLine(plan && till ? `${plan} plan active till ${till}` : 'Your plan is active again');
+      setRenewedLine(renewedText(currentTenant));
+      // Back on the screen they were on, locks gone (frame 05): the renew
+      // picker closes itself once the lock drops.
       setPosterOpen(false);
-      const t = setTimeout(() => setRenewedLine(null), 5000);
-      wasLocked.current = locked;
-      return () => clearTimeout(t);
+      setRenew(null);
     }
     wasLocked.current = locked;
-    return undefined;
-  }, [locked, currentTenant?.plan, currentTenant?.plan_paid_until]);
+  }, [locked, currentTenant]);
+  // Its own timer, so a later shop-row change cannot cancel it.
+  useEffect(() => {
+    if (!renewedLine) return undefined;
+    const t = setTimeout(() => setRenewedLine(null), 5000);
+    return () => clearTimeout(t);
+  }, [renewedLine]);
 
   const guard = useCallback((fn) => gateAction(locked, openPoster, fn), [locked, openPoster]);
 
@@ -127,11 +127,7 @@ export function PlanLockProvider({ children }) {
         <UpgradeDialog open onClose={() => setRenew(null)} preselect={renew.preselect}
           title="Renew plan" reason={`Choose a plan for ${currentTenant?.name || 'your shop'}. One payment a year. The price you see is the price you pay.`} />
       )}
-      {renewedLine && (
-        <div role="status" className="fixed left-1/2 top-4 z-[220] -translate-x-1/2 rounded-full bg-good-soft px-4 py-2 text-[13px] font-semibold text-good shadow-[0_8px_24px_-12px_rgba(17,20,24,0.4)]">
-          {renewedLine}
-        </div>
-      )}
+      {renewedLine && <RenewedPill text={renewedLine} />}
     </PlanLockContext.Provider>
   );
 }

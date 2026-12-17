@@ -8,6 +8,9 @@ import {
   paidPeriodRunning, REFUSED_TEXT, notAppliedText,
 } from '../../lib/billing';
 import { startCheckout, onlinePaymentAvailable, getPlanQuote, setPlanAfterPeriod } from '../../lib/razorpayCheckout';
+
+// The calls this dialog makes. Tests and the dev preview pass their own.
+const LIVE_API = { startCheckout, onlinePaymentAvailable, getPlanQuote, setPlanAfterPeriod };
 import Dialog from '../../components/ui/Dialog';
 import { buttonVariants, Button } from '../../components/ui/button';
 import { cn } from '../../lib/utils';
@@ -84,7 +87,7 @@ export function QuoteBreakdown({ quote }) {
   );
 }
 
-export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan that fits', title = 'Upgrade your plan', preselect = null }) {
+export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan that fits', title = 'Upgrade your plan', preselect = null, api = LIVE_API }) {
   const { currentTenant, reloadTenant } = useTenant();
   const { currentUser } = useAuth() || {};
   const mayAsk = !onlinePaymentSwitchedOff() && canBuyPlan(currentUser?.roles);
@@ -92,9 +95,9 @@ export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan t
   useEffect(() => {
     if (!open || !mayAsk) { setPayOn(false); return undefined; }
     let live = true;
-    onlinePaymentAvailable().then((ok) => { if (live) setPayOn(ok); }).catch(() => { if (live) setPayOn(false); });
+    api.onlinePaymentAvailable().then((ok) => { if (live) setPayOn(ok); }).catch(() => { if (live) setPayOn(false); });
     return () => { live = false; };
-  }, [open, mayAsk, currentTenant?.id]);
+  }, [open, mayAsk, currentTenant?.id, api]);
   const [busy, setBusy] = useState(null);
   const [stage, setStage] = useState(null);
   const [note, setNote] = useState(null); // { tone, text }
@@ -116,7 +119,7 @@ export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan t
     setNote(null);
     setPick({ plan: planKey, loading: true });
     try {
-      const quote = await getPlanQuote(planKey);
+      const quote = await api.getPlanQuote(planKey);
       if (quote?.refused) setPick({ plan: planKey, error: REFUSED_TEXT[quote.refused] || 'This plan cannot be bought online right now.' });
       else setPick({ plan: planKey, quote });
     } catch (e) {
@@ -128,7 +131,7 @@ export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan t
   const changeAtEnd = async (planKey) => {
     setBusy(planKey || 'undo'); setNote(null); setPick(null);
     try {
-      await setPlanAfterPeriod(planKey);
+      await api.setPlanAfterPeriod(planKey);
       await reloadTenant();
     } catch (e) {
       console.warn('[plan] set_plan_after_period failed:', e?.message || e);
@@ -141,7 +144,7 @@ export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan t
   const pay = async (planKey) => {
     setBusy(planKey); setNote(null);
     try {
-      const r = await startCheckout(planKey, {
+      const r = await api.startCheckout(planKey, {
         onStage: setStage,
         refreshPlan: reloadTenant,
         shopName: currentTenant?.name,

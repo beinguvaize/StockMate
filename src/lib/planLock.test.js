@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   lockFromUsage, normalisePlan, planOffer, endedOnText, endedLine,
-  isPlanEndedError, announcePlanEnded, gateAction, PLAN_ENDED_EVENT,
+  isPlanEndedError, announcePlanEnded, gateAction, PLAN_ENDED_EVENT, renewedText,
 } from './planLock';
 
 /**
@@ -127,5 +127,17 @@ describe('gateAction: a locked action opens the poster and does nothing else', (
     const fn = vi.fn((a, b) => a + b); const poster = vi.fn();
     expect(gateAction(false, poster, fn)(2, 3)).toBe(5);
     expect(poster).not.toHaveBeenCalled();
+  });
+});
+
+describe('renewedText (frame 05 line)', () => {
+  it('names the plan and the paid-until date in India time', () => {
+    expect(renewedText({ plan: 'pro', plan_paid_until: '2027-12-16T20:00:00Z' })).toBe('Pro plan active till 17 Dec 2027');
+  });
+  it('falls back to a plain line when the plan or the date is unknown', () => {
+    expect(renewedText({ plan: 'PRO' })).toBe('Your plan is active again');
+    expect(renewedText({ plan: null, plan_paid_until: '2027-12-17' })).toBe('Your plan is active again');
+    expect(renewedText({ plan: 'PRO', plan_paid_until: 'not a date' })).toBe('Your plan is active again');
+    expect(renewedText(null)).toBe('Your plan is active again');
   });
 });
