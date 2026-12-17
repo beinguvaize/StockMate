@@ -11,6 +11,7 @@ import { realtimeEnabled } from '../lib/realtime';
 import useRefetchOnFocus from './useRefetchOnFocus';
 import { usePageRead } from './usePageRead';
 import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
+import { withStatus } from '../lib/serverReach';
 
 const MOVEMENT_NUMERIC = ['quantity'];
 
@@ -162,20 +163,20 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
   const addVehicle = async (rawVehicle) => {
     const vehicle = caseRow(rawVehicle, NAME_FIELDS.vehicles);
     const id = crypto.randomUUID();
-    const { error } = await supabase.from('vehicles').insert({ id, ...vehicle, tenant_id: tenantId });
+    const { error } = withStatus(await supabase.from('vehicles').insert({ id, ...vehicle, tenant_id: tenantId }));
     if (!error) await fetchOperationsData();
     return { success: !error, error };
   };
 
   const updateVehicle = async (vehicle) => {
     const { id, ...data } = caseRow(vehicle, NAME_FIELDS.vehicles);
-    const { error } = await supabase.from('vehicles').update(data).eq('id', id).eq('tenant_id', tenantId);
+    const { error } = withStatus(await supabase.from('vehicles').update(data).eq('id', id).eq('tenant_id', tenantId));
     if (!error) await fetchOperationsData();
     return { success: !error, error };
   };
 
   const deleteVehicle = async (id) => {
-    const { error } = await supabase.from('vehicles').update({ deleted_at: new Date().toISOString() }).eq('id', id).eq('tenant_id', tenantId);
+    const { error } = withStatus(await supabase.from('vehicles').update({ deleted_at: new Date().toISOString() }).eq('id', id).eq('tenant_id', tenantId));
     if (!error) await fetchOperationsData();
     return { success: !error, error };
   };
@@ -184,7 +185,7 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
   const dispatchRoute = async (routeData) => {
     try {
     // 1. Create route via RPC
-    const { data: rpcData, error: rpcErr } = await supabase.rpc('dispatch_vehicle_route', {
+    const { data: rpcData, error: rpcErr } = withStatus(await supabase.rpc('dispatch_vehicle_route', {
       p_vehicle_id:      routeData.vehicleId,
       p_driver_id:       routeData.driverId,
       p_location:        routeData.location,
@@ -193,7 +194,7 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
       p_loaded_stock:    routeData.loadedStock,
       p_tenant_id:       tenantId,
       p_target_amount:   routeData.targetAmount || 0,
-    });
+    }));
     if (rpcErr) return { success: false, error: rpcErr };
 
     const routeId = rpcData;
@@ -229,11 +230,11 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
     // Remove undefined keys
     Object.keys(updates).forEach(k => updates[k] === undefined && delete updates[k]);
 
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('route_stops')
       .update(updates)
       .eq('id', stopId)
-      .eq('tenant_id', tenantId);
+      .eq('tenant_id', tenantId));
 
     // If delivered/no-sale, also update invoice delivery_status
     if (!error) {
@@ -254,13 +255,13 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
 
   // ── Reconcile ────────────────────────────────────────────────────────
   const reconcileRoute = async (routeId, finalOdometer, returnedStock, actualCash) => {
-    const { error: rpcErr } = await supabase.rpc('reconcile_vehicle_route', {
+    const { error: rpcErr } = withStatus(await supabase.rpc('reconcile_vehicle_route', {
       p_route_id:       routeId,
       p_final_odometer: finalOdometer,
       p_returned_stock: returnedStock,
       p_actual_cash:    actualCash,
       p_tenant_id:      tenantId,
-    });
+    }));
     if (rpcErr) return { success: false, error: rpcErr };
 
     // Mark any remaining PENDING/IN_TRANSIT stops as CLOSED
@@ -359,11 +360,11 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
     let vehicleLocId = locRows?.[0]?.id;
 
     if (!vehicleLocId) {
-      const { data: newLoc, error: locErr } = await supabase
+      const { data: newLoc, error: locErr } = withStatus(await supabase
         .from('inventory_locations')
         .insert({ type: 'VEHICLE', reference_id: vehicleId, name: `Van – ${vehicleId}`, tenant_id: tenantId })
         .select('id')
-        .single();
+        .single());
       if (locErr) return { success: false, transferred: 0, errors: [locErr.message] };
       vehicleLocId = newLoc.id;
     }
@@ -429,7 +430,7 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
   // ── Failed Delivery ────────────────────────────────────────────────────
   // Marks an invoice as FAILED, stores reason, resets to PENDING for re-queue.
   const markFailedDelivery = async (invoiceId, reason) => {
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('invoices')
       .update({
         delivery_status:          'PENDING',          // re-queue for next dispatch
@@ -437,21 +438,21 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
         vehicle_route_id:         null,               // detach from current route
       })
       .eq('id', invoiceId)
-      .eq('tenant_id', tenantId);
+      .eq('tenant_id', tenantId));
     if (!error) await fetchOperationsData();
     return { success: !error, error };
   };
 
   // ── Proof of Delivery ──────────────────────────────────────────────────
   const markDeliveredWithProof = async (invoiceId, proof) => {
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('invoices')
       .update({
         delivery_status:  'DELIVERED',
         delivery_proof:   proof || 'Confirmed by driver',
       })
       .eq('id', invoiceId)
-      .eq('tenant_id', tenantId);
+      .eq('tenant_id', tenantId));
     if (!error) await fetchOperationsData();
     return { success: !error, error };
   };

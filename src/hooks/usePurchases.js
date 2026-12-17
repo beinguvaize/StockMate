@@ -16,6 +16,7 @@ const EMPTY = Object.freeze([]);
 const alive = (r) => !r.deleted_at;
 import { taxColumnsFromProbe, purchaseTaxColumns, gatedPurchaseTaxParams, gatedLineTaxKeys } from '../lib/purchaseLineTax';
 import { serverHasBillGst } from '../lib/purchaseGstBill';
+import { withStatus } from '../lib/serverReach';
 
 const PURCHASE_NUMERIC = ['quantity', 'total_amount', 'paid_amount', 'unit_price', 'tax'];
 const RETURN_NUMERIC   = ['quantity', 'total_amount', 'unit_price'];
@@ -532,10 +533,10 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   const deleteSupplierPayment = async (paymentId) => {
     if (moneyGate.held) return heldResult(moneyGate);
     if (!paymentId) return { success: false, error: new Error('No payment id to delete') };
-    const { data, error } = await supabase.rpc('delete_supplier_payment', {
+    const { data, error } = withStatus(await supabase.rpc('delete_supplier_payment', {
       p_tenant_id: tenantId,
       p_payment_id: paymentId,
-    });
+    }));
     if (error) {
       console.error('deleteSupplierPayment error:', error);
       return { success: false, error };
