@@ -8,6 +8,7 @@ import { Button } from '../../../components/ui/button';
 import { Eyebrow } from '../../../components/ui/FigureStrip';
 import { lbl, hint, field, fieldSm } from '../lib/ui';
 import { todayISOInAppTZ } from '../../../lib/utils';
+import { dateBounds, dateProblem } from '../../../lib/billDate';
 import QuickCreateProductModal from './QuickCreateProductModal';
 import { lineUnitCost, priceChanges, priceKeepingMargin } from '../lib/priceChange';
 import { priceCheck } from '../lib/priceCheck';
@@ -394,6 +395,8 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
 
   const handleSubmit = (e) => {
     e.preventDefault();
+    const badDate = dateProblem(header.date);
+    if (badDate) { alert(badDate); return; }
     const valid = validLines();
     if (!valid.length) return;
     if (roundOffMsg) return;
@@ -538,7 +541,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
               </div>
               <div>
                 <label htmlFor="pf-date" className={lbl}>Bill date <span aria-hidden="true">*</span></label>
-                <input id="pf-date" required type="date" className={field}
+                <input id="pf-date" required type="date" className={field} {...dateBounds()}
                   value={header.date} onChange={e => setHeader(h => ({ ...h, date: e.target.value }))} />
               </div>
               <div>

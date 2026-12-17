@@ -7,6 +7,7 @@ import OptionCard, { OptionGroup } from '../ui/OptionCard';
 import WriteFailure from '../invoices/WriteFailure';
 import { classifyWriteFailure } from '../../lib/writeOutcome';
 import { todayISOInAppTZ, cn } from '../../lib/utils';
+import { dateBounds, dateProblem } from '../../lib/billDate';
 import { recurringTemplateFor, scheduleLine, nextRun, WEEKDAYS } from '../../lib/recurring';
 import { dayMonth } from '../../lib/expenseList';
 import { Dot, Toggle, Seg, Label, Hint, rupees, rupeesPaise } from './parts';
@@ -90,6 +91,8 @@ export default function ExpenseForm({
 
     const amount = parseFloat(form.amount);
     if (!amount || amount <= 0) { setPlainError('Amount must be greater than 0.'); return; }
+    const badDate = dateProblem(form.date, { what: 'expense' });
+    if (badDate) { setPlainError(badDate); return; }
     // Description is optional: fall back to the category so a row is never noteless.
     const note = (form.note || '').trim() || form.category;
 
@@ -211,7 +214,7 @@ export default function ExpenseForm({
             <div className={cn('mt-3.5 grid gap-3', posStores.length > 1 && 'grid-cols-2')}>
               <div>
                 <Label htmlFor="exp-date">Date</Label>
-                <Input id="exp-date" type="date" value={form.date} onChange={(e) => set({ date: e.target.value })} className="h-[38px]" />
+                <Input id="exp-date" type="date" value={form.date} {...dateBounds()} onChange={(e) => set({ date: e.target.value })} className="h-[38px]" />
               </div>
               {posStores.length > 1 && (
                 <div>

@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { formatCurrency } from '../../../lib/utils';
+import { dateBounds, dateProblem } from '../../../lib/billDate';
 import { priceCheck } from '../lib/priceCheck';
 import PriceCheckDialog from './PriceCheckDialog';
 import { useFocusAfterDialog } from '../lib/useFocusAfterDialog';
@@ -178,6 +179,8 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
   const submit = (e) => {
     e.preventDefault();
     if (invalid || saving) return;
+    const badDate = dateProblem(date);
+    if (badDate) { alert(badDate); return; }
     const flagged = priceCheck(touchedLines(), purchases, products);
     if (flagged.length) { setPriceFlags(flagged); return; }
     save();
@@ -276,7 +279,7 @@ const BillEditForm = ({ bill, suppliers = [], products = [], productNameById = {
               </div>
               <div>
                 <label htmlFor="be-date" className={lbl}>Bill date <span aria-hidden="true">*</span></label>
-                <input id="be-date" type="date" className={field} value={date} onChange={e => setDate(e.target.value)} />
+                <input id="be-date" type="date" className={field} value={date} {...dateBounds()} onChange={e => setDate(e.target.value)} />
               </div>
               <div>
                 <label htmlFor="be-paytype" className={lbl}>Payment type</label>
