@@ -250,6 +250,7 @@ DECLARE
   v_new  text;
   v_pos  int;
   v_line text;
+  v_old  text;
   v_skip text[] := ARRAY[]::text[];
 BEGIN
   FOR r IN
@@ -262,8 +263,28 @@ BEGIN
     -- open RPC calling another (edit_supplier_payment -> settle_supplier_
     -- payment) stays open (Tester N3).
     v_line := format(E'\n  IF COALESCE(current_setting(''app.plan_lock_open'', true), '''') = '''' THEN PERFORM set_config(''app.plan_lock_open'', %L, true); END IF;  -- plan lock: open RPC (20270210)', r.proname);
+    -- The earlier, always-set form of the marker (an older run of this file):
+    -- upgraded in place to the set-only-when-empty form above, nothing else
+    -- in the body changes. The undo removes either form exactly.
+    v_old  := format(E'\n  PERFORM set_config(''app.plan_lock_open'', %L, true);  -- plan lock: open RPC (20270210)', r.proname);
+    IF position(v_line in r.prosrc) > 0 THEN
+      CONTINUE;  -- already marked, current form
+    END IF;
+    IF position(v_old in r.prosrc) > 0 THEN
+      IF (length(r.prosrc) - length(replace(r.prosrc, v_old, ''))) / length(v_old) <> 1 THEN
+        RAISE EXCEPTION 'plan lock: old marker of % found more than once', r.proname;
+      END IF;
+      v_src := r.prosrc;
+      v_new := replace(v_src, v_old, v_line);
+      v_def := pg_get_functiondef(r.oid);
+      IF (length(v_def) - length(replace(v_def, v_src, ''))) / length(v_src) <> 1 THEN
+        RAISE EXCEPTION 'plan lock: body of % not found exactly once in its definition', r.proname;
+      END IF;
+      EXECUTE replace(v_def, v_src, v_new);
+      CONTINUE;
+    END IF;
     IF position('app.plan_lock_open' in r.prosrc) > 0 THEN
-      CONTINUE;  -- already marked
+      RAISE EXCEPTION 'plan lock: % mentions app.plan_lock_open in an unknown form; not changed', r.proname;
     END IF;
     -- the first BEGIN keyword of the body (after an optional DECLARE section)
     v_pos := (SELECT m.pos FROM (
