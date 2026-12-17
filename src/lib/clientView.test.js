@@ -51,7 +51,7 @@ describe('clientFacts / clientRows (today\'s rules, moved)', () => {
     expect(filterClientRows(rows, { filter: 'OVERDUE' }).map((r) => r.id)).toEqual(['c1']);
     expect(filterClientRows(rows, { filter: 'ALL' })).toHaveLength(4);
     expect(filterClientRows(rows, { filter: 'ALL', query: 'person a' }).map((r) => r.id)).toEqual(['c1']);
-    expect(chipCounts(rows)).toEqual({ OWING: 2, OVERDUE: 1, ADVANCE: 1, ALL: 4 });
+    expect(chipCounts(rows)).toEqual({ OWING: 2, OVERDUE: 1, ADVANCE: 1, SETTLED: 1, ALL: 4 });
     expect(filterClientRows(rows, { filter: 'ADVANCE' })).toHaveLength(1);
   });
 
