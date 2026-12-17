@@ -1,6 +1,6 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { afterProfileError, ALREADY_REGISTERED_TEXT, isAlreadyRegistered, needsSeatCheck, unfinishedLoginAction } from "../_shared/loginCreate.ts";
+import { afterProfileError, ALREADY_REGISTERED_TEXT, isAlreadyRegistered, LOGIN_IN_PROGRESS_TEXT, needsSeatCheck, unfinishedLoginAction } from "../_shared/loginCreate.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -166,7 +166,14 @@ serve(async (req) => {
           { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
         );
       }
-      if (unfinishedLoginAction(found, targetTenantId) !== "recreate") {
+      const action = unfinishedLoginAction(found, targetTenantId);
+      if (action === "wait") {
+        return new Response(
+          JSON.stringify({ error: LOGIN_IN_PROGRESS_TEXT }),
+          { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+      if (action !== "recreate") {
         return new Response(
           JSON.stringify({ error: ALREADY_REGISTERED_TEXT }),
           { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }

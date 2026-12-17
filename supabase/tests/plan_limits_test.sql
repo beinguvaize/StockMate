@@ -665,7 +665,7 @@ BEGIN
          (a2, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'pl-evil-' || tag || '@example.test',
           '{}'::jsonb, jsonb_build_object('tenant_id', t9, 'pending_login_tenant', t9), NULL, now(), now()),
          (a3, '00000000-0000-0000-0000-000000000000', 'authenticated', 'authenticated', 'pl-used-' || tag || '@example.test',
-          jsonb_build_object('pending_login_tenant', t9), '{}'::jsonb, now(), now(), now());
+          jsonb_build_object('pending_login_tenant', t9), '{}'::jsonb, now(), now() - interval '10 minutes', now());
   j := public.auth_login_by_email(upper('pl-ours-' || tag || '@example.test'));
   PERFORM pg_temp.eqt('x ours', (j->>'pending_login_tenant') || '|' || (j->>'has_profile') || '|' || COALESCE(j->>'last_sign_in_at', 'never'), t9::text || '|false|never');
   j := public.auth_login_by_email('pl-evil-' || tag || '@example.test');
@@ -673,12 +673,29 @@ BEGIN
   IF j ? 'tenant_id' OR j::text LIKE '%' || t9::text || '%' THEN RAISE EXCEPTION 'FAIL x user metadata leaked: %', j; END IF;
   j := public.auth_login_by_email('pl-used-' || tag || '@example.test');
   PERFORM pg_temp.eqt('x signed in once', (j->>'last_sign_in_at' IS NOT NULL)::text, 'true');
+  -- N1: the age comes from the database clock; a fresh login reads < 120 s.
+  PERFORM pg_temp.eqt('x old login age', ((j->>'age_seconds')::bigint BETWEEN 599 AND 660)::text, 'true');
+  PERFORM pg_temp.eqt('x fresh login age', ((public.auth_login_by_email('pl-ours-' || tag || '@example.test')->>'age_seconds')::bigint < 120)::text, 'true');
   PERFORM set_config('app.restoring', 'on', true);
   INSERT INTO public.users (id, name, tenant_id, roles, status, deleted_at) VALUES (a1::text, 'pl x', t5, ARRAY['STAFF'], 'INACTIVE', now());
   PERFORM set_config('app.restoring', '', true);
   PERFORM pg_temp.eqt('x soft-deleted profile in another shop counts as a profile',
     public.auth_login_by_email('pl-ours-' || tag || '@example.test')->>'has_profile', 'true');
-  ok := ok || 'x: auth_login_by_email gives APP marker, sign-in, profile (any shop, soft-deleted too); never user metadata'::text;
+  ok := ok || 'x: auth_login_by_email gives APP marker, sign-in, profile (any shop, soft-deleted too), DB-clock age; never user metadata'::text;
+
+  -- y. L3: the flags are not shop data: never in a backup, never touched by a restore
+  PERFORM pg_temp.eqt('y excluded', ('plan_limit_overages' = ANY (public.shop_backup_excluded()))::text, 'true');
+  PERFORM pg_temp.eqt('y not a backup table', EXISTS (SELECT 1 FROM public.shop_backup_tables() WHERE table_name = 'plan_limit_overages')::text, 'false');
+  PERFORM pg_temp.eqt('y the rest of the list kept', (SELECT bool_and(x = ANY (public.shop_backup_excluded()))
+      FROM unnest(ARRAY['users', 'processed_ops', 'restore_jobs', 'shop_backup_records', 'billing_refunds']) x)::text, 'true');
+  -- An older file that still carries the table: restore_stage skips a table
+  -- it does not restore (returns 0) instead of refusing the file.
+  PERFORM pg_temp.eqt('y restore_stage skips unknown tables',
+    (SELECT position('RETURN 0' in prosrc) > 0 AND position('t.mode = ''RESTORE''' in prosrc) > 0
+       FROM pg_proc WHERE proname = 'restore_stage' AND pronamespace = 'public'::regnamespace)::text, 'true');
+  PERFORM pg_temp.eqt('y missing-tables check ignores extras',
+    cardinality(public._backup_missing_tables(2, ARRAY['sales', 'plan_limit_overages'], ARRAY['sales']))::text, '0');
+  ok := ok || 'y: plan_limit_overages kept out of shop backups; an older file carrying it still restores'::text;
 
   RAISE EXCEPTION 'ALL OK (rolled back): %', array_to_string(ok, ' | ');
 END
