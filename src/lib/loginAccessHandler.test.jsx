@@ -3,11 +3,11 @@
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { handleLoginAccess, BAN_OFF, BAN_ON, OFF_LATER } from '../../supabase/functions/_shared/loginAccessHandler.ts';
+import { handleLoginAccess, applyLoginState, BAN_OFF, BAN_ON, OFF_LATER, BANNED_BY_SHOP } from '../../supabase/functions/_shared/loginAccessHandler.ts';
 import {
   OFF_WORDS, SESSION_LATER_WORDS, readLoginState, missingRowUser, isBannedError, signInErrorWords,
 } from './loginState';
-import { syncLoginAccess, SIGN_IN_LATER_WORDS } from './loginAccess';
+import { syncLoginAccess, SIGN_IN_LATER_WORDS, pendingUnbans, markUnban, allowSignIn, syncAllLogins } from './loginAccess';
 import { describeOtpError } from './phoneAuth';
 import AccountNotProvisioned from '../components/AccountNotProvisioned';
 
@@ -19,12 +19,15 @@ const post = (body, token = 'jwt-of-owner') => new Request('https://x/login-acce
   headers: { 'content-type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
   body: JSON.stringify(body),
 });
-const deps = (over = {}) => {
-  const calls = { check: [], ban: [], log: [] };
+// auth: user id -> { banned, bannedBy } as the admin API would answer
+const deps = (over = {}, auth = {}) => {
+  const calls = { check: [], ban: [], log: [], list: [] };
   return {
     calls,
     checkAsCaller: async (jwt, id, state) => { calls.check.push([jwt, id, state]); return { data: { ok: true }, error: null }; },
-    setBan: async (id, d) => { calls.ban.push([id, d]); return { error: null }; },
+    listAsCaller: async (jwt) => { calls.list.push(jwt); return { data: [], error: null }; },
+    readAuth: async (id) => ({ data: auth[id] ?? { banned: false, bannedBy: null }, error: null }),
+    setBan: async (id, d, by) => { calls.ban.push([id, d, by]); return { error: null }; },
     log: (...a) => calls.log.push(a),
     ...over,
   };
@@ -37,14 +40,51 @@ describe('login-access handler', () => {
     expect(r.status).toBe(200);
     expect(await r.json()).toEqual({ ok: true, state: 'off' });
     expect(d.calls.check).toEqual([['jwt-of-owner', 'U2', 'off']]);
-    expect(d.calls.ban).toEqual([['U2', BAN_OFF]]);
+    expect(d.calls.ban).toEqual([['U2', BAN_OFF, BANNED_BY_SHOP]]);
     expect(BAN_OFF).toBe('876000h');
   });
-  it('on: lifts the ban', async () => {
-    const d = deps();
+  it('on: lifts the ban the shop set, and clears the marker', async () => {
+    const d = deps({}, { U2: { banned: true, bannedBy: 'shop' } });
     await handleLoginAccess(post({ user_id: 'U2', state: 'on' }), d);
-    expect(d.calls.ban).toEqual([['U2', BAN_ON]]);
+    expect(d.calls.ban).toEqual([['U2', BAN_ON, null]]);
     expect(BAN_ON).toBe('none');
+  });
+  it('on never lifts a ban the shop did not set (platform ban stands)', async () => {
+    const d = deps({}, { U2: { banned: true, bannedBy: null } });
+    const r = await handleLoginAccess(post({ user_id: 'U2', state: 'on' }), d);
+    expect(r.status).toBe(200);
+    expect(d.calls.ban).toEqual([]);
+  });
+  it("off on a login someone else banned leaves it, and does not mark it as the shop's", async () => {
+    const d = deps({}, { U2: { banned: true, bannedBy: 'platform' } });
+    await handleLoginAccess(post({ user_id: 'U2', state: 'off' }), d);
+    expect(d.calls.ban).toEqual([]);
+  });
+  it('applyLoginState is idempotent', async () => {
+    const d = deps({}, { A: { banned: true, bannedBy: 'shop' }, B: { banned: false, bannedBy: null } });
+    expect(await applyLoginState(d, 'A', 'off')).toEqual({ error: null, changed: false });
+    expect(await applyLoginState(d, 'B', 'on')).toEqual({ error: null, changed: false });
+    expect(d.calls.ban).toEqual([]);
+  });
+  it('sync: every login the caller may change follows its users row', async () => {
+    const d = deps({
+      listAsCaller: async () => ({ data: [{ user_id: 'ON1', state: 'on' }, { user_id: 'OFF1', state: 'off' }, { user_id: 'P', state: 'on' }, { bad: 1 }], error: null }),
+    }, { ON1: { banned: true, bannedBy: 'shop' }, OFF1: { banned: false, bannedBy: null }, P: { banned: true, bannedBy: null } });
+    const r = await handleLoginAccess(post({ action: 'sync' }), d);
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ ok: true, synced: 3, changed: 2, failed: [] });
+    expect(d.calls.ban).toEqual([['ON1', BAN_ON, null], ['OFF1', BAN_OFF, BANNED_BY_SHOP]]);
+  });
+  it('sync: a refused list keeps its words; a failed login is named and logged', async () => {
+    const no = deps({ listAsCaller: async () => ({ data: null, error: { message: 'LOGIN_ACCESS: Your login cannot manage logins in this shop.', hint: 'forbidden' } }) });
+    const r1 = await handleLoginAccess(post({ action: 'sync' }), no);
+    expect(r1.status).toBe(403);
+    const d = deps({ listAsCaller: async () => ({ data: [{ user_id: 'X', state: 'on' }], error: null }), setBan: async () => ({ error: { message: 'down' } }) },
+      { X: { banned: true, bannedBy: 'shop' } });
+    const r2 = await handleLoginAccess(post({ action: 'sync' }), d);
+    expect(r2.status).toBe(502);
+    expect((await r2.json()).failed).toEqual(['X']);
+    expect(d.calls.log.length).toBe(1);
   });
   it('no token, bad body: refused before any check or ban', async () => {
     const d = deps();
@@ -117,6 +157,36 @@ describe('switched-off login on the web', () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
     expect(await syncLoginAccess('U2', false, async () => ({ data: null, error: { message: 'x', context: { json: async () => ({ message: 'm' }) } } }))).toBe(SESSION_LATER_WORDS);
     expect(await syncLoginAccess('U2', true, async () => { throw new Error('offline'); })).toBe(SIGN_IN_LATER_WORDS);
+    expect(err).toHaveBeenCalledTimes(2);
+    err.mockRestore();
+  });
+});
+
+describe('a switch-on that did not reach sign-in: retry marker and sync', () => {
+  const mem = () => { const m = new Map(); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), removeItem: (k) => m.delete(k) }; };
+  it('a failed allow is remembered per shop; a good one clears it', async () => {
+    const store = mem();
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(await allowSignIn('T1', 'U2', async () => ({ data: null, error: { message: 'down' } }), store)).toBe(SIGN_IN_LATER_WORDS);
+    expect(pendingUnbans('T1', store)).toEqual(['U2']);
+    expect(pendingUnbans('T2', store)).toEqual([]);
+    expect(await allowSignIn('T1', 'U2', async () => ({ data: { ok: true }, error: null }), store)).toBeNull();
+    expect(pendingUnbans('T1', store)).toEqual([]);
+    err.mockRestore();
+  });
+  it('markUnban ignores empty ids; a broken store reads as empty', () => {
+    const store = mem();
+    markUnban('T1', '', true, store);
+    expect(pendingUnbans('T1', store)).toEqual([]);
+    expect(pendingUnbans('T1', { getItem: () => '{bad' })).toEqual([]);
+  });
+  it('syncAllLogins asks for the sync action; false on any failure, logged', async () => {
+    const seen = [];
+    expect(await syncAllLogins(async (fn, o) => { seen.push([fn, o.body]); return { data: { ok: true }, error: null }; })).toBe(true);
+    expect(seen).toEqual([['login-access', { action: 'sync' }]]);
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(await syncAllLogins(async () => ({ data: { ok: false, failed: ['X'] }, error: null }))).toBe(false);
+    expect(await syncAllLogins(async () => { throw new Error('offline'); })).toBe(false);
     expect(err).toHaveBeenCalledTimes(2);
     err.mockRestore();
   });

@@ -52,6 +52,7 @@ DECLARE
   ta uuid := gen_random_uuid(); tb uuid := gen_random_uuid();
   oa text := gen_random_uuid()::text; oa2 text := gen_random_uuid()::text; sa text := gen_random_uuid()::text;
   sv text := gen_random_uuid()::text; sp text := gen_random_uuid()::text; ga text := gen_random_uuid()::text;
+  gb text := gen_random_uuid()::text; lst jsonb;
   ob text := gen_random_uuid()::text; spb text := gen_random_uuid()::text; sb text := gen_random_uuid()::text; nobody text := gen_random_uuid()::text;
   err text; ok text[] := '{}';
 BEGIN
@@ -112,9 +113,39 @@ BEGIN
   INSERT INTO public.users (id, name, tenant_id, roles, status, permissions) VALUES
     (spb, 'manager b', tb, NULL, 'ACTIVE', '{"users": {"edit": true}}'::jsonb);
   PERFORM pg_temp.as_user(NULL);
+  INSERT INTO public.users (id, name, tenant_id, roles, status) VALUES (gb, 'admin b', tb, ARRAY['GLOBAL_ADMIN'], 'ACTIVE');
   UPDATE public.users SET status = 'INACTIVE' WHERE id = ob;
-  IF pg_temp.chk(spb, ob, 'off') <> 'conflict' THEN RAISE EXCEPTION 'FAIL a3: last owner: %', pg_temp.chk(spb, ob, 'off'); END IF;
+  IF pg_temp.chk(gb, ob, 'off') <> 'conflict' THEN RAISE EXCEPTION 'FAIL a3: last owner: %', pg_temp.chk(gb, ob, 'off'); END IF;
   ok := ok || 'a3 off owner: allowed with another active owner, refused when none is left'::text;
+
+  -- a4: a manager (Users edit, not an owner) may not touch an OWNER's login (17 Dec)
+  IF pg_temp.chk(spb, ob, 'off') <> 'forbidden' THEN RAISE EXCEPTION 'FAIL a4: manager -> owner: %', pg_temp.chk(spb, ob, 'off'); END IF;
+  PERFORM pg_temp.as_user(NULL);
+  UPDATE public.users SET status = 'ACTIVE' WHERE id = sp;
+  IF pg_temp.chk(sp, oa2, 'off') <> 'forbidden' THEN RAISE EXCEPTION 'FAIL a4: manager -> off owner: %', pg_temp.chk(sp, oa2, 'off'); END IF;
+  IF pg_temp.chk(sp, sv, 'off') <> 'ok' THEN RAISE EXCEPTION 'FAIL a4: manager -> staff: %', pg_temp.chk(sp, sv, 'off'); END IF;
+  ok := ok || 'a4 a manager cannot end or allow an owner''s login; staff still fine'::text;
+
+  -- l1: login_access_list follows the same rules
+  PERFORM pg_temp.as_user(oa);
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  lst := public.login_access_list();
+  EXECUTE 'RESET ROLE';
+  IF (SELECT count(*) FROM jsonb_array_elements(lst) e WHERE e->>'user_id' IN (oa, ga, ob, sb)) <> 0
+     OR (SELECT e->>'state' FROM jsonb_array_elements(lst) e WHERE e->>'user_id' = sv) <> 'off'
+     OR (SELECT e->>'state' FROM jsonb_array_elements(lst) e WHERE e->>'user_id' = sa) <> 'on'
+     OR NOT EXISTS (SELECT 1 FROM jsonb_array_elements(lst) e WHERE e->>'user_id' = oa2) THEN
+    RAISE EXCEPTION 'FAIL l1: owner list %', lst;
+  END IF;
+  PERFORM pg_temp.as_user(sp);
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  lst := public.login_access_list();
+  EXECUTE 'RESET ROLE';
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(lst) e WHERE e->>'user_id' IN (oa, oa2, sp)) THEN
+    RAISE EXCEPTION 'FAIL l1: manager list shows owners or self %', lst;
+  END IF;
+  IF has_function_privilege('anon', 'public.login_access_list()', 'EXECUTE') THEN RAISE EXCEPTION 'FAIL l1: anon may call'; END IF;
+  ok := ok || 'l1 login_access_list: own shop only, not self / admins, owners only for an owner, states right'::text;
 
   RAISE EXCEPTION 'ALL OK (rolled back): %', array_to_string(ok, ' | ');
 END $t$;

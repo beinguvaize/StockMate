@@ -445,6 +445,7 @@ class _ContactAdminScreen extends ConsumerWidget {
     // so ask the server which it is (my_login_state, caller only).
     final state = ref.watch(loginStateProvider).value;
     if (state == LoginState.off) return const LoginOffScreen();
+    if (state == LoginState.removed) return const LoginOffScreen(removed: true);
     return Scaffold(
       backgroundColor: AppColors.canvas,
       body: Center(

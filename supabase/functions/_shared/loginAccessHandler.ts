@@ -12,6 +12,16 @@
  *     { ban_duration }): "876000h" for off, "none" for on. A ban stops the
  *     refresh token, so other devices are signed out when their access token
  *     next refreshes (within the hour); 20270212 already cut data access.
+ * Whose ban is it (17 Dec): an "off" ban writes app_metadata.banned_by =
+ * "shop"; "on" lifts only a ban the shop set. A login banned some other way
+ * (platform) is left as it is, both ways.
+ *
+ * Body { action: "sync" } (no user_id): makes every login the caller may
+ * change match its users row (public.login_access_list(), as the caller):
+ * active ones are allowed (shop bans lifted), off or removed ones banned.
+ * Idempotent; the Users page calls it when a switch-on did not reach the
+ * sign-in side. Answer: { ok, synced, failed: [user ids] }.
+ *
  * Every failure is logged and answered with a plain message the screen shows.
  * Tested under vitest with fakes (src/lib/loginAccessHandler.test.jsx).
  */
@@ -19,15 +29,51 @@
 export const BAN_OFF = "876000h";
 export const BAN_ON = "none";
 
+export type AuthState = { banned: boolean; bannedBy: string | null };
+
 export type LoginAccessDeps = {
   /** login_access_check called with the caller's JWT (RLS and auth.uid() as the caller). */
   checkAsCaller: (jwt: string, userId: string, state: "on" | "off") =>
-    Promise<{ data: unknown; error: { message: string; hint?: string | null } | null }>;
-  /** auth.admin.updateUserById(userId, { ban_duration }) with the service key. */
-  setBan: (userId: string, banDuration: string) => Promise<{ error: { message: string } | null }>;
+    PromiseLike<{ data: unknown; error: { message: string; hint?: string | null } | null }>;
+  /** login_access_list() with the caller's JWT. */
+  listAsCaller: (jwt: string) =>
+    PromiseLike<{ data: unknown; error: { message: string; hint?: string | null } | null }>;
+  /** auth.admin.getUserById with the service key: is it banned now, and by whom. */
+  readAuth: (userId: string) => PromiseLike<{ data: AuthState | null; error: { message: string } | null }>;
+  /** auth.admin.updateUserById(userId, { ban_duration, app_metadata: { banned_by } }) with the service key. */
+  setBan: (userId: string, banDuration: string, bannedBy: string | null) => PromiseLike<{ error: { message: string } | null }>;
   log?: (...a: unknown[]) => void;
   cors?: Record<string, string>;
 };
+
+export const BANNED_BY_SHOP = "shop";
+
+/**
+ * Make one login's sign-in side follow its users row. Never lifts a ban the
+ * shop did not set; never marks someone else's ban as the shop's.
+ */
+export async function applyLoginState(
+  deps: Pick<LoginAccessDeps, "readAuth" | "setBan">, userId: string, state: "on" | "off",
+): Promise<{ error: string | null; changed: boolean }> {
+  let cur;
+  try { cur = await deps.readAuth(userId); } catch (e) { return { error: String(e), changed: false }; }
+  if (cur.error || !cur.data) return { error: cur.error?.message ?? "login not found", changed: false };
+  const { banned, bannedBy } = cur.data;
+  const ours = bannedBy === BANNED_BY_SHOP;
+  if (state === "off") {
+    if (banned && !ours) return { error: null, changed: false };   // someone else's ban stands
+    if (banned && ours) return { error: null, changed: false };    // already done
+  } else {
+    if (!ours) return { error: null, changed: false };             // not banned, or not ours to lift
+  }
+  let r;
+  try {
+    r = state === "off"
+      ? await deps.setBan(userId, BAN_OFF, BANNED_BY_SHOP)
+      : await deps.setBan(userId, BAN_ON, null);
+  } catch (e) { r = { error: { message: String(e) } }; }
+  return r.error ? { error: r.error.message, changed: false } : { error: null, changed: true };
+}
 
 const DEFAULT_CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -60,6 +106,8 @@ export async function handleLoginAccess(req: Request, deps: LoginAccessDeps): Pr
     const b = await req.json();
     body = b && typeof b === "object" ? b as Record<string, unknown> : null;
   } catch { body = null; }
+  if (body?.action === "sync") return await sync(jwt, deps, reply, log);
+
   const userId = typeof body?.user_id === "string" ? body.user_id.trim() : "";
   const state = body?.state === "on" || body?.state === "off" ? body.state : null;
   if (!userId || !state) {
@@ -81,15 +129,46 @@ export async function handleLoginAccess(req: Request, deps: LoginAccessDeps): Pr
     return reply({ error: "server_error", message: state === "off" ? OFF_LATER : ON_LATER }, 500);
   }
 
-  let ban;
-  try {
-    ban = await deps.setBan(userId, state === "off" ? BAN_OFF : BAN_ON);
-  } catch (e) {
-    ban = { error: { message: String(e) } };
-  }
+  const ban = await applyLoginState(deps, userId, state);
   if (ban.error) {
-    log("login-access: ban update failed", userId, state, ban.error.message);
+    log("login-access: ban update failed", userId, state, ban.error);
     return reply({ error: "ban_failed", message: state === "off" ? OFF_LATER : ON_LATER }, 502);
   }
   return reply({ ok: true, state });
+}
+
+/** The most logins one sync call touches (a shop has a handful). */
+export const SYNC_MAX = 100;
+
+async function sync(
+  jwt: string, deps: LoginAccessDeps,
+  reply: (body: unknown, status?: number) => Response, log: (...a: unknown[]) => void,
+): Promise<Response> {
+  let list;
+  try {
+    list = await deps.listAsCaller(jwt);
+  } catch (e) {
+    log("login-access: sync list failed", e);
+    return reply({ error: "server_error", message: "Could not check the logins now. Try again in a minute." }, 500);
+  }
+  if (list.error) {
+    const status = HINT_STATUS[String(list.error.hint ?? "")];
+    const message = String(list.error.message ?? "").replace(/^LOGIN_ACCESS:\s*/, "");
+    if (status) return reply({ error: list.error.hint, message }, status);
+    log("login-access: sync list failed", list.error.message);
+    return reply({ error: "server_error", message: "Could not check the logins now. Try again in a minute." }, 500);
+  }
+  const rows = (Array.isArray(list.data) ? list.data : [])
+    .filter((r): r is { user_id: string; state: "on" | "off" } =>
+      !!r && typeof (r as { user_id?: unknown }).user_id === "string"
+      && ((r as { state?: unknown }).state === "on" || (r as { state?: unknown }).state === "off"))
+    .slice(0, SYNC_MAX);
+  const failed: string[] = [];
+  let changed = 0;
+  for (const r of rows) {
+    const res = await applyLoginState(deps, r.user_id, r.state);
+    if (res.error) { failed.push(r.user_id); log("login-access: sync failed for", r.user_id, r.state, res.error); }
+    else if (res.changed) changed++;
+  }
+  return reply({ ok: failed.length === 0, synced: rows.length, changed, failed }, failed.length ? 502 : 200);
 }

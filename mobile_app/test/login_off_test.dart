@@ -43,4 +43,24 @@ void main() {
     await tester.pump();
     expect(signedOut, isTrue);
   });
+
+  testWidgets('a removed login gets the removed words, same way out', (tester) async {
+    var signedOut = false;
+    await tester.pumpWidget(MaterialApp(home: LoginOffScreen(removed: true, onSignOut: () async => signedOut = true)));
+    expect(find.text('This account no longer has access'), findsOneWidget);
+    expect(find.text(loginRemovedWords), findsOneWidget);
+    expect(find.text(loginOffWords), findsNothing);
+    await tester.tap(find.text('Sign out'));
+    await tester.pump();
+    expect(signedOut, isTrue);
+  });
+
+  test('sign out offline still clears this device; nothing is thrown', () async {
+    var local = 0;
+    await signOutEvenOffline(() async => throw Exception('offline'), () async => local++);
+    expect(local, 1);
+    await signOutEvenOffline(() async {}, () async => local++);
+    expect(local, 1);
+    await signOutEvenOffline(() async => throw Exception('offline'), () async => throw Exception('disk'));
+  });
 }
