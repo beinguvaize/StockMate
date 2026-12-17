@@ -168,5 +168,8 @@ void main() {
     final sale = File('lib/features/sales/presentation/add_sale_screen.dart').readAsStringSync();
     expect(sale, contains('billTotal: _billTotal,'));
     expect(sale, contains('double get _billTotal => saleTotals('));
+    // Watched (rebuilds when the profile loads), and only ever read in build.
+    expect(sale, contains("_cart, ref.watch(tenantProfileProvider).valueOrNull?['tax_mode'] as String?, 0)"));
+    expect('_billTotal'.allMatches(sale).length, 2);
   });
 }

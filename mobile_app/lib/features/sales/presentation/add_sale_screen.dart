@@ -294,8 +294,10 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
   /// The bill as checkout charges it (saleTotals: GST on top for an EXCLUSIVE
   /// shop), before any discount: the discount is only typed at checkout. The
   /// New-sale strip uses this so it agrees with checkout's "after" figure.
+  /// Read only from build: watched, so the strip follows the shop's tax mode
+  /// once the profile loads.
   double get _billTotal => saleTotals(
-          _cart, ref.read(tenantProfileProvider).valueOrNull?['tax_mode'] as String?, 0)
+          _cart, ref.watch(tenantProfileProvider).valueOrNull?['tax_mode'] as String?, 0)
       .net;
 
   // ── Product detail sheet ──────────────────────────────────────────────────

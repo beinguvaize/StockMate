@@ -378,7 +378,7 @@ class _CRMScreenState extends ConsumerState<CRMScreen> {
                   ).then((_) => _refreshAll()),
                 ),
               ],
-              child: _PartyRow(
+              child: CrmPartyRow(
                 name: c.name ?? 'Unnamed',
                 owed: cOwed(c),
                 aging: cAging[c.id],
@@ -407,7 +407,7 @@ class _CRMScreenState extends ConsumerState<CRMScreen> {
         });
       rows = [
         for (final s in list)
-          _PartyRow(
+          CrmPartyRow(
             key: ValueKey('supplier-${s.id}'),
             name: s.name ?? 'Unnamed',
             owed: sOwed(s),
@@ -634,7 +634,7 @@ class _SwipeAction extends StatelessWidget {
 }
 
 /// A client or supplier row: avatar, name, how old the debt is, how much.
-class _PartyRow extends StatelessWidget {
+class CrmPartyRow extends StatelessWidget {
   final String name;
   final double owed;
   final PartyAging? aging;
@@ -643,7 +643,7 @@ class _PartyRow extends StatelessWidget {
   /// A client row: the balance shows as figure + word (Owes you / Advance /
   /// Settled). A supplier row keeps its own words.
   final bool client;
-  const _PartyRow({
+  const CrmPartyRow({
     this.client = false,
     super.key,
     required this.name,
@@ -687,11 +687,18 @@ class _PartyRow extends StatelessWidget {
                   Row(
                     children: [
                       if (owes && days != null) ...[
-                        days > 60
-                            ? BlStatusPill.red('$days days')
-                            : days > 30
-                                ? BlStatusPill.yellow('$days days')
-                                : BlStatusPill.green('$days days'),
+                        // Shrinks rather than overflows at large text sizes.
+                        Flexible(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: days > 60
+                                ? BlStatusPill.red('$days days')
+                                : days > 30
+                                    ? BlStatusPill.yellow('$days days')
+                                    : BlStatusPill.green('$days days'),
+                          ),
+                        ),
                         const SizedBox(width: 6),
                       ],
                       Flexible(
@@ -707,13 +714,23 @@ class _PartyRow extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 10),
-            if (client)
-              BlBalance(owed, figure: 15)
-            else
-              Text(owes ? Money.inr(owed) : (owed < -0.5 ? Money.inr(-owed) : ''),
-                  style: Bl.tight(14.5,
-                      w: FontWeight.w600,
-                      c: owes ? Bl.redDeep : const Color(0xFF17663A))),
+            // The balance takes what it needs, at most ~40% of the row; a big
+            // balance at a large text size shrinks instead of overflowing,
+            // and the name (Expanded) keeps all the rest.
+            ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.4),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerRight,
+                child: client
+                    ? BlBalance(owed, figure: 15)
+                    : Text(owes ? Money.inr(owed) : (owed < -0.5 ? Money.inr(-owed) : ''),
+                        maxLines: 1,
+                        style: Bl.tight(14.5,
+                            w: FontWeight.w600,
+                            c: owes ? Bl.redDeep : const Color(0xFF17663A))),
+              ),
+            ),
             const SizedBox(width: 6),
             const BlIcon(BlIcons.chevronRight,
                 size: 16, color: Color(0xFFB8BCC2)),
