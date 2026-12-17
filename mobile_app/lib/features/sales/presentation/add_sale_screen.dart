@@ -935,6 +935,16 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
                     ],
                   ),
                 ),
+                // What the client owes now and with this bill (approved
+                // mockup client-balance 3). Walk-in: no strip.
+                if (_selectedClient != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 6, 14, 0),
+                    child: BlBalanceStrip(
+                      balance: _selectedClient!.outstandingBalance ?? 0,
+                      billTotal: _subtotal,
+                    ),
+                  ),
                 const OfflineSalesBanner(
                   padding: EdgeInsets.fromLTRB(14, 8, 14, 0),
                 ),
@@ -2080,18 +2090,6 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
             ],
           ),
         ),
-        if (client != null && owes > 0.01)
-          Container(
-            margin: const EdgeInsets.only(top: 10),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            decoration: BoxDecoration(
-                color: const Color(0xFFFFF8E1),
-                borderRadius: BorderRadius.circular(12)),
-            child: Text(
-                '${client.name ?? 'Customer'} already owes ${Money.inr(owes)} · With this bill ${Money.inr(owedWithThisBill(owes, _netTotal, _effectivePaid, credit: credit))}',
-                style: Bl.inter(11.5,
-                    w: FontWeight.w500, c: const Color(0xFF6B4E00))),
-          ),
         _label('Basket summary'),
         for (final item in _localCart) _basketRow(item),
         _label('Payment method'),
@@ -2204,7 +2202,9 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
             ),
           ],
         ),
-        if (_effectivePaid != null && diff != 0)
+        // For a named client the Client account block below says where the
+        // rest goes; "Balance to credit" stays only for a walk-in.
+        if (_effectivePaid != null && diff != 0 && !(client != null && diff < 0))
           Container(
             margin: const EdgeInsets.only(top: 8),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -2267,6 +2267,23 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
             ],
           ),
         ),
+        // Client account (approved mockup client-balance 5): owes now,
+        // + this bill, - paying now, = after. "After" is owedWithThisBill,
+        // the figure this sheet already showed; paying now is what it
+        // counts as paid, at most the bill. Any named client; none for walk-in.
+        if (client != null) ...[
+          const SizedBox(height: 10),
+          BlClientAccount(
+            owes: owes,
+            bill: _netTotal,
+            paying: (_effectivePaid == null
+                    ? (credit ? 0.0 : _netTotal)
+                    : _effectivePaid!.clamp(0.0, double.infinity))
+                .clamp(0.0, _netTotal < 0 ? 0.0 : _netTotal)
+                .toDouble(),
+            after: owedWithThisBill(owes, _netTotal, _effectivePaid, credit: credit),
+          ),
+        ],
         const SizedBox(height: 12),
         ValueListenableBuilder<(SaveStatus, String?)>(
           valueListenable: widget.saveState,
