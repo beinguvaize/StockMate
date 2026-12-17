@@ -56,7 +56,7 @@ export function ReverseCollectionView({
   after, confirmSentence, clientLine, warning = null,
   failure = null, rereadNote = '', sending = false,
   onReview, onBack, onCancel, onConfirm, onReread,
-  till = null, confirmHidden = false, backDisabled = false,
+  till = null, confirmHidden = false, backDisabled = false, resend = false,
 }) {
   const left = collection?.left ?? 0;
   const problem = collection && amountText !== '' ? amountProblem(amountText, left, cur) : '';
@@ -178,7 +178,7 @@ export function ReverseCollectionView({
         {!confirmHidden && (
           <Button variant="destructive" disabled={sending} data-testid="reverse-confirm"
             onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }}
-            onClick={onConfirm}>{sending ? 'Reversing…' : `Reverse ${rupees(amt, cur)}`}</Button>
+            onClick={onConfirm}>{sending ? 'Reversing…' : `${resend ? 'Send again' : 'Reverse'} ${rupees(amt, cur)}`}</Button>
         )}
       </div>
     );
@@ -305,7 +305,8 @@ export default function ReverseCollectionDialog({
     if (out.kind === 'unconfirmed') { setFrozen(sent); setRereadPressed(false); setFailure({ kind: 'unconfirmed', error: out.error }); return; }
     // A refusal is the server's answer: what is on screen may be stale, so re-read it too.
     setFailure({ kind: 'refused', text: out.text });
-    if (['REVERSE_MORE_THAN_LEFT', 'NOTHING_TO_REVERSE', 'NOT_A_COLLECTION', 'BILL_NOT_LIVE'].includes(out.hint)) { setStepSel('form'); load(); reread?.(); }
+    // After an unconfirmed send this opening stays locked on that amount: no way back to the form.
+    if (!frozen && ['REVERSE_MORE_THAN_LEFT', 'NOTHING_TO_REVERSE', 'NOT_A_COLLECTION', 'BILL_NOT_LIVE'].includes(out.hint)) { setStepSel('form'); load(); reread?.(); }
   };
 
   if (loadError && !rows) {
@@ -327,7 +328,7 @@ export default function ReverseCollectionDialog({
       after={after} confirmSentence={shown.confirmSentence} clientLine={shown.clientLine}
       warning={step === 'confirm' && chosen ? <LowBalanceWarning tenantId={tenantId} row={chosen.row} amount={amt} cur={cur} /> : null}
       failure={failure} rereadNote={rereadNote} sending={sending}
-      confirmHidden={pending} backDisabled={pending}
+      confirmHidden={pending} backDisabled={!!frozen} resend={!!frozen}
       onReview={() => { setFailure(null); setRereadNote(''); setFrozen(null); setStepSel('confirm'); }}
       onBack={() => { setFailure(null); setFrozen(null); setStepSel('form'); }}
       onCancel={onClose} onConfirm={confirm} onReread={reRead} />

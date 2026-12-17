@@ -263,3 +263,20 @@ describe('round 2 fixes (view)', () => {
     expect(h.match(/aria-haspopup/g)).toHaveLength(1);   // only the collection has a menu
   });
 });
+
+describe('locked after an unconfirmed send', () => {
+  const locked = { ...base, step: 'confirm', amountText: '540', reason: 'x', confirmSentence: 's', failure: { kind: 'unconfirmed' }, backDisabled: true, resend: true };
+  it('after Re-read says it has not landed: only "Send again" (same amount) or Close; Back stays off', () => {
+    const t = ReverseCollectionView({ ...locked, confirmHidden: false, rereadNote: 'The reversal does not show on the bill yet.' });
+    const btns = walk(t).filter((e) => e.props.onClick).map((e) => textOf(e).trim());
+    expect(btns).toContain('Send again ₹540');
+    expect(btns).toContain('Cancel');
+    expect(walk(t).find((e) => textOf(e).trim() === '← Back to edit').props.disabled).toBe(true);
+    expect(walk(t).find((e) => e.type === 'input')).toBeUndefined();   // no amount field on this step
+  });
+  it('a normal first confirm still says Reverse and allows Back', () => {
+    const t = ReverseCollectionView({ ...locked, failure: null, backDisabled: false, resend: false });
+    expect(textOf(walk(t).find((e) => e.props['data-testid'] === 'reverse-confirm'))).toBe('Reverse ₹540');
+    expect(walk(t).find((e) => textOf(e).trim() === '← Back to edit').props.disabled).toBe(false);
+  });
+});
