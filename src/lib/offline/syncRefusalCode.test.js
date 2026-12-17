@@ -48,6 +48,24 @@ describe('pushOutbox: a refused delete is kept with its reason and support code'
     }));
   });
 
+  it('a queued soft delete of a loan with payments: the server sentence is kept, word for word', async () => {
+    // Desktop offline: removeAccount queues { type: 'delete', table: 'accounts' }
+    // (sent as UPDATE deleted_at). trg_loan_delete_guard (20270220) refuses it.
+    // Sync Diagnostics shows "SYNC-03 · DB-02 · " + this sentence.
+    outbox.ops = [{ opId: 'op3', type: 'delete', table: 'accounts', payload: { id: 'LN1' }, attempts: 0 }];
+    restUpdate.mockResolvedValue({ error: { code: '42501', message: 'This loan has payments. Undo them first, or keep the loan.', hint: 'LOAN_HAS_PAYMENTS' } });
+    const { pushOutbox } = await import('./syncEngine.js');
+    const res = await pushOutbox();
+    expect(res.sent).toBe(0);
+    expect(outbox.removeOp).not.toHaveBeenCalled();
+    expect(restUpdate).toHaveBeenCalledWith('accounts', expect.objectContaining({ deleted_at: expect.any(String) }), { id: 'LN1' });
+    expect(outbox.bumpAttempts).toHaveBeenCalledWith('op3', expect.objectContaining({
+      lastError: 'This loan has payments. Undo them first, or keep the loan.',
+      lastCode: 'DB-02',
+      status: 'PENDING',
+    }));
+  });
+
   it('after the attempt ceiling it is FAILED (the red "not sent" count), code kept', async () => {
     outbox.ops = [{ opId: 'op2', type: 'delete', table: 'price_lists', payload: { id: 'P1' }, attempts: 5 }];
     restUpdate.mockResolvedValue({ error: { code: '42501', message: 'Only the shop owner can delete a price from a price list. You can still edit it.' } });
