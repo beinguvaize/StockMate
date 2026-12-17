@@ -275,6 +275,8 @@ class _EmployeeSheetState extends ConsumerState<_EmployeeSheet> {
   /// Kept for the life of the sheet, so a second slide after a lost reply
   /// returns the payment already saved instead of making another.
   final String _runId = const Uuid().v4();
+  // The last slide of THIS run id may have saved (its reply was lost).
+  bool _maySavedBefore = false;
 
   Employee get emp => widget.employee;
 
@@ -307,7 +309,8 @@ class _EmployeeSheetState extends ConsumerState<_EmployeeSheet> {
         if (!mounted) return;
         setState(() {
           _busy = false;
-          _error = payrollProblem(e, 'Nothing was paid: the pay could not be worked out.');
+          // Keep "may already be saved" from the slide before: this one sent nothing.
+          _error = payCostFailureText(e, maySavedBefore: _maySavedBefore);
         });
         return;
       }
@@ -346,6 +349,7 @@ class _EmployeeSheetState extends ConsumerState<_EmployeeSheet> {
       if (!mounted) return;
       setState(() {
         _busy = false;
+        _maySavedBefore = true;
         _error = 'May not have saved. Slide again: if it did go through, '
             'they are not paid twice. (${payrollError(e)})';
       });

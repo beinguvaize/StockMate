@@ -136,4 +136,23 @@ describe('a server stall (gateway 504 / 502)', () => {
     expect(costFailureText(out.error)).toBe("Couldn't reach the server. Nothing was changed. Try again.");
     expect(costFailureText(new Error('Choose a start and an end date.'))).toBe('Nothing was paid: the pay figures could not be worked out. Choose a start and an end date.');
   });
+
+  it('a press after a may-saved one that fails at costing keeps "may already be saved"', async () => {
+    const err = Object.assign(new Error("Couldn't reach the server. Nothing was changed. Try again."), { kind: 'connection' });
+    expect(costFailureText(err, { maySavedBefore: true, again: 'Press Confirm again' })).toBe(
+      'The last press may already be saved: the server did not confirm it. This press could not reach the server, so it sent nothing. Press Confirm again: if it did go through, nobody is paid twice.');
+    expect(costFailureText(new Error('Choose a start and an end date.'), { maySavedBefore: true, again: 'Press Pay again' })).toBe(
+      'The last press may already be saved: the server did not confirm it. This press sent nothing: the pay figures could not be worked out (Choose a start and an end date.). Press Pay again: if it did go through, nobody is paid twice.');
+  });
+
+  it('the run id already taken (23505) and not read back says it is saved, never "Not saved. duplicate key"', async () => {
+    const dup = { code: '23505', alreadySaved: true, message: 'duplicate key value violates unique constraint "payroll_pkey"' };
+    const run = await payRun({ cost: async () => answer(lines), save: async () => ({ success: false, error: dup }), runId: 'r', method: 'CASH', shownTotal: 7000 });
+    expect(run.failure.alreadySaved).toBe(true);
+    expect(run.failure.maySaved).toBe(false);
+    expect(payFailureText(run.failure)).toBe('This pay run is already saved: an earlier press went through, so nothing was paid twice. Close this and check the payroll history.');
+    const one = await payOne({ cost: async () => answer(lines), save: async () => ({ success: false, error: { code: '23505', message: 'duplicate key' } }), runId: 'r', method: 'CASH', employeeId: lines[0].employeeId });
+    expect(payFailureText(one.failure)).toMatch(/^This payment is already saved: /);
+    expect(payFailureText(one.failure)).not.toMatch(/Not saved/);
+  });
 });

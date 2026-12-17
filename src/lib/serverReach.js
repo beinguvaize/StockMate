@@ -53,12 +53,34 @@ export function readFailureText(err, { what = 'This' } = {}) {
 }
 
 /**
- * App.jsx: show "Couldn't reach the server" instead of the routes? Signed in,
- * and either who you are could not be read, or your shop could not be read
- * with no saved copy. Platform admins have no shop of their own.
+ * auth-js gives up a token refresh it may retry (no answer, a gateway 5xx) as
+ * AuthRetryableFetchError and keeps the stored session.
  */
-export function showServerUnreachable({ session, currentUser, profileUnreachable, tenantUnreachable, currentTenant }) {
-  if (session && profileUnreachable && !currentUser) return true;
-  const admin = currentUser?.roles?.includes?.('GLOBAL_ADMIN');
-  return !!(currentUser && !admin && tenantUnreachable && !currentTenant);
+export function isRetryableAuthFailure(err) {
+  return !!err && (err.name === 'AuthRetryableFetchError' || isServerUnreachable(err));
+}
+
+/**
+ * App.jsx: instead of the routes, which screen says why the app cannot go on?
+ *
+ *   { kind: 'unreachable' }  the server did not answer ("Couldn't reach the server")
+ *   { kind: 'unchecked' }    the server answered with a refusal (401, 403,
+ *                            42501, ...): the sign-in or the shop could not be
+ *                            checked. Not "couldn't reach", not "not set up".
+ *   null                     nothing failed, or a saved shop is showing
+ *
+ * `part` says what failed: 'session' (the stored sign-in could not be
+ * confirmed while the server stalled), 'profile' (the users row) or 'tenant'.
+ * Platform admins have no shop of their own, so a shop read never stops them.
+ */
+export function accessFailure({ session, sessionStalled, currentUser, profileReadFailure, tenantReadFailure, currentTenant }) {
+  const kindOf = (err) => (isServerUnreachable(err) ? 'unreachable' : 'unchecked');
+  if (!currentUser) {
+    if (sessionStalled) return { kind: 'unreachable', part: 'session', error: sessionStalled };
+    if (session && profileReadFailure) return { kind: kindOf(profileReadFailure), part: 'profile', error: profileReadFailure };
+    return null;
+  }
+  if (currentUser.roles?.includes?.('GLOBAL_ADMIN')) return null;
+  if (tenantReadFailure && !currentTenant) return { kind: kindOf(tenantReadFailure), part: 'tenant', error: tenantReadFailure };
+  return null;
 }

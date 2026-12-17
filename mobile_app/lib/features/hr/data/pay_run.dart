@@ -129,6 +129,25 @@ bool payrollUnreachable(Object e) {
   return classifyFailure(e) == FailureKind.transport;
 }
 
+/// process_payroll_run refused with 23505: this run id's rows (payroll id,
+/// PAY-/PAYADV- expense ids, all primary keys) already exist, so it is saved.
+bool isRunAlreadySaved(Object e) => e is PostgrestException && e.code == '23505';
+
+/// The words when the slide could not be costed: this slide sent nothing.
+/// When the slide before it may have saved (its reply was lost), that is still
+/// said: costing failing now does not make the earlier slide "not saved".
+/// Same rule as the web (src/lib/payrollCommit.js costFailureText).
+String payCostFailureText(Object e, {bool maySavedBefore = false}) {
+  if (!maySavedBefore) {
+    return payrollProblem(e, 'Nothing was paid: the pay could not be worked out.');
+  }
+  final thisSlide = payrollUnreachable(e)
+      ? 'This slide could not reach the server, so it sent nothing.'
+      : 'This slide sent nothing: the pay could not be worked out (${payrollError(e)}).';
+  return 'The last slide may already be saved: the server did not confirm it. '
+      '$thisSlide Slide again: if it did go through, nobody is paid twice.';
+}
+
 /// What a failed read says: the plain sentence when the server did not
 /// answer, the server's own reason otherwise.
 String payrollProblem(Object e, String what) =>
@@ -179,14 +198,23 @@ Future<({int expenses, bool replayed})> savePayRun({
   required String paymentMethod,
   required List<PayLine> lines,
 }) async {
-  final data = await supabase.rpc('process_payroll_run', params: {
-    'p_tenant_id': tenantId,
-    'p_run_id': runId,
-    'p_period': period,
-    'p_payment_method': paymentMethod,
-    'p_items': lines.map((l) => l.raw).toList(),
-    'p_processed_at': DateTime.now().toUtc().toIso8601String(),
-  });
+  final Object? data;
+  try {
+    data = await supabase.rpc('process_payroll_run', params: {
+      'p_tenant_id': tenantId,
+      'p_run_id': runId,
+      'p_period': period,
+      'p_payment_method': paymentMethod,
+      'p_items': lines.map((l) => l.raw).toList(),
+      'p_processed_at': DateTime.now().toUtc().toIso8601String(),
+    });
+  } on PostgrestException catch (e) {
+    // The run id is already taken: an earlier slide of this same run
+    // committed (its reply was lost, or it was still saving when this one
+    // arrived). The run IS saved; never "may not have saved. duplicate key".
+    if (isRunAlreadySaved(e)) return (expenses: 0, replayed: true);
+    rethrow;
+  }
   final m = data is Map ? data : const {};
   return (
     expenses: _n(m['expenses']).round(),

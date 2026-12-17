@@ -240,12 +240,19 @@ export const usePayroll = (tenantId) => {
       // still saving when this one arrived (a stall), or that committed
       // behind a lost reply. The run is there; read it back and say so.
       if (error.code === '23505') {
-        const { data: there } = await supabase.from('payroll').select('*')
+        const { data: there, error: readErr } = await supabase.from('payroll').select('*')
           .eq('id', runId).eq('tenant_id', tenantId).maybeSingle();
         if (there) {
           setPayrollRecords(prev => [toPayrollRecord(there), ...prev.filter(r => r.id !== there.id)]);
           return { success: true, expensesPosted: 0, replayed: true, runId };
         }
+        // Could not read it back (another stall, or not visible yet): the id
+        // being taken still means this run was saved. Never "Not saved".
+        if (readErr) console.error('pay run read-back after 23505 failed:', readErr);
+        return {
+          success: false, runId,
+          error: { code: '23505', alreadySaved: true, message: String(error.message || ''), details: error.details ?? null },
+        };
       }
       return { success: false, error: status ? Object.assign({ status }, error) : error, runId };
     }

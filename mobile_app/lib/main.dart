@@ -6,7 +6,7 @@ import 'package:mobile_app/core/design/launch_logo.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
-import 'package:mobile_app/core/database/sync_errors.dart' show classifyFailure, FailureKind;
+import 'package:mobile_app/core/auth/shop_load_failure.dart';
 import 'package:mobile_app/core/database/database.dart';
 import 'package:mobile_app/core/database/realtime_sync.dart';
 import 'package:mobile_app/core/update/auto_updater.dart';
@@ -368,6 +368,20 @@ class _TenantGateState extends ConsumerState<_TenantGate> {
     // Only treat null ctx as "no business" when we KNOW userId is confirmed.
     final userId = ref.watch(userIdProvider);
 
+    // A stall left the shop unread (a stored sign-in whose token could not
+    // refresh, or a gateway 504): when auth refreshes the token later, read
+    // the shop again by itself. Auth's storage, lock and refresh untouched.
+    ref.listen(sessionProvider, (prev, next) {
+      if (reloadShopAfterRefresh(
+        failure: lastTenantContextFailure,
+        shopLoaded: ref.read(tenantContextProvider).value != null,
+        session: next.value,
+        before: prev?.value,
+      )) {
+        ref.invalidate(tenantContextProvider);
+      }
+    });
+
     // Resolved — cancel timer, show appropriate screen
     if (tenantAsync.hasValue) {
       final ctx = tenantAsync.value;
@@ -443,7 +457,7 @@ class _ContactAdminScreen extends ConsumerWidget {
     // The load failed because the server did not answer (a stall), not
     // because the server said there is no shop: say that, not "No account".
     final failure = lastTenantContextFailure ?? ref.read(tenantContextProvider).error;
-    final unreachable = failure != null && classifyFailure(failure) == FailureKind.transport;
+    final look = contactAdminWording(failure);
     return Scaffold(
       backgroundColor: AppColors.canvas,
       body: Center(
@@ -462,14 +476,12 @@ class _ContactAdminScreen extends ConsumerWidget {
               ),
               const SizedBox(height: 20),
               Text(
-                unreachable ? "Couldn't reach the server" : 'No Business Account',
+                look.title,
                 style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900, letterSpacing: -0.5),
               ),
               const SizedBox(height: 8),
               Text(
-                unreachable
-                    ? 'Nothing was changed. This is not about your account or your plan: the server did not answer in time. Try again in a moment.'
-                    : "We couldn't load your workspace. This usually clears up with a retry — sometimes the session needs a moment to settle.",
+                look.body,
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: AppColors.inkSecondary, fontSize: 14),
               ),
@@ -496,4 +508,3 @@ class _ContactAdminScreen extends ConsumerWidget {
     );
   }
 }
-

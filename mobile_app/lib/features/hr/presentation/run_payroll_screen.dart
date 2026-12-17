@@ -50,6 +50,8 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
   /// One id per set of days on screen. Sent with the save, so sliding again
   /// after a lost reply returns the run already saved instead of paying twice.
   String _runId = const Uuid().v4();
+  // The last slide of THIS run id may have saved (its reply was lost).
+  bool _maySavedBefore = false;
 
   @override
   void initState() {
@@ -80,6 +82,7 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
   void _periodChanged() {
     _adjust.clear();
     _runId = const Uuid().v4();
+    _maySavedBefore = false;
     _saveError = null;
     _load();
   }
@@ -147,7 +150,8 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
         if (!mounted) return;
         setState(() {
           _saving = false;
-          _saveError = payrollProblem(e, 'Nothing was paid: the pay could not be worked out.');
+          // Keep "may already be saved" from the slide before: this one sent nothing.
+          _saveError = payCostFailureText(e, maySavedBefore: _maySavedBefore);
         });
         return;
       }
@@ -191,6 +195,7 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
         // A lost connection can fail AFTER the database saved. Never claim it
         // was not saved. The same run id goes with the next try, so sliding
         // again cannot pay twice.
+        _maySavedBefore = true;
         _saveError = 'May not have saved. Slide again: if it did go through, '
             'nobody is paid twice. (${payrollError(e)})';
       });

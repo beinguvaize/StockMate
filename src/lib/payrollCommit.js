@@ -21,6 +21,15 @@ import { isServerUnreachable, UNREACHABLE_TEXT } from './serverReach.js';
  * body as a refusal.
  */
 export function classifyPayFailure(error, { noun = 'pay run' } = {}) {
+  // The run id is already taken (23505): an earlier press of this same run
+  // committed, and reading it back did not work. It IS saved; "Not saved.
+  // duplicate key" read as the opposite.
+  if (error?.alreadySaved || String(error?.code || '') === '23505') {
+    return {
+      kind: 'ALREADY_SAVED', maySaved: false, alreadySaved: true, title: `This ${noun} is already saved`,
+      detail: String(error?.message || '').trim(),
+    };
+  }
   if (isServerUnreachable(error)) {
     const detail = String(error?.message || error || '').trim();
     return {
@@ -31,10 +40,22 @@ export function classifyPayFailure(error, { noun = 'pay run' } = {}) {
   return classifyWriteFailure(error, { noun });
 }
 
-/** The sentence when the run could not be costed: nothing was sent to be saved. */
-export function costFailureText(error) {
-  if (isServerUnreachable(error)) return UNREACHABLE_TEXT;
-  return `Nothing was paid: the pay figures could not be worked out. ${error?.message || ''}`.trim();
+/**
+ * The sentence when the run could not be costed: nothing was sent to be saved
+ * by THIS press. When the press before it may already have saved (its reply
+ * was lost), that is still true and still said: costing failing now does not
+ * make the earlier press "not saved".
+ */
+export function costFailureText(error, { maySavedBefore = false, again = 'Press again' } = {}) {
+  const unreachable = isServerUnreachable(error);
+  const reason = String(error?.message || '').trim();
+  if (!maySavedBefore) {
+    return unreachable ? UNREACHABLE_TEXT : `Nothing was paid: the pay figures could not be worked out. ${reason}`.trim();
+  }
+  const thisPress = unreachable
+    ? 'This press could not reach the server, so it sent nothing.'
+    : `This press sent nothing: the pay figures could not be worked out${reason ? ` (${reason})` : ''}.`;
+  return `The last press may already be saved: the server did not confirm it. ${thisPress} ${again}: if it did go through, nobody is paid twice.`;
 }
 
 const num = (v) => {
@@ -112,6 +133,9 @@ export async function payOne({ cost, save, runId, method, employeeId, shownAmoun
 /** The sentence under a failed pay. Never "Not saved" when it may have saved. */
 export function payFailureText(failure, { again = 'Press Confirm again' } = {}) {
   if (!failure) return '';
+  if (failure.alreadySaved) {
+    return `${failure.title}: an earlier press went through, so nothing was paid twice. Close this and check the payroll history.`;
+  }
   if (failure.maySaved) {
     return `This may already be saved: the server did not confirm it. ${again}: if it did go through, nobody is paid twice. (${failure.detail})`;
   }

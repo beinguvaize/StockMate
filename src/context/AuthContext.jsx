@@ -3,6 +3,8 @@ import { clearReadStore } from '../lib/readStore';
 import { dropShell } from '../lib/shellCache';
 import { supabase } from '../lib/supabase';
 import { realtimeEnabled } from '../lib/realtime';
+import { isRetryableAuthFailure } from '../lib/serverReach';
+import { storedSignInUserId } from '../lib/storedSignIn';
 import { BLOCKED_STATUSES, blockedStatus, blockedMessage, actOnBlockedStatus, leaveSignOutReason } from '../lib/offline/statusBlock.js';
 
 // Reject a pending request after `ms` so a hung network call can never
@@ -98,10 +100,23 @@ export const AuthProvider = ({ children }) => {
   const [statusBlock, setStatusBlock] = useState(null);
   // Shown once by ShopSwitchNotice (App.jsx) through the notification stack.
   const [shopNotice, setShopNotice] = useState(null);
-  // The profile could not be READ (the server did not answer: a gateway 504
-  // while the database stalls, a time limit). Not the same as "no profile":
-  // App.jsx shows "Couldn't reach the server" instead of "not set up yet".
-  const [profileUnreachable, setProfileUnreachable] = useState(null);
+  // The profile could not be READ. Not the same as "no profile": App.jsx
+  // (lib/serverReach accessFailure) shows "Couldn't reach the server" when the
+  // server did not answer (a gateway 504 while the database stalls, a time
+  // limit) and "Couldn't check your sign-in" when it refused (401/403/42501),
+  // never "not set up yet".
+  const [profileReadFailure, setProfileReadFailure] = useState(null);
+  // A sign-in is stored on this device, but auth could not confirm it because
+  // the server did not answer (the token needed a refresh during a stall).
+  // That is not "signed out": App.jsx shows "Couldn't reach the server", and
+  // the profile loads when the token refreshes later (TOKEN_REFRESHED).
+  const [sessionStalled, setSessionStalled] = useState(null);
+  // True while the app holds a session (or a stored one) whose profile it
+  // could not read; the next token refresh then reads it.
+  const needsProfileRef = React.useRef(false);
+  const profileLoadingRef = React.useRef(false);
+  // In-place "Try again": the same steps as opening the app (set in the effect).
+  const initSessionRef = React.useRef(null);
   const applyShopSignIn = async (profile) => {
     const notice = await prepareShopForSignIn(profile);
     if (notice) setShopNotice(notice);
@@ -140,13 +155,9 @@ export const AuthProvider = ({ children }) => {
 
   useEffect(() => {
     // 1. Initial Session check
-    const initSession = async () => {
-      try {
-      const { data: { session } } = await withTimeout(
-        supabase.auth.getSession(), 15000, 'getSession'
-      );
-      setSession(session);
-
+    // Who is signed in: the users row for this session. Used on opening the
+    // app, by Try again, and when a token refresh follows a stall.
+    const loadProfile = async (session) => {
       if (session?.user) {
         const userEmail = session.user.email?.toLowerCase();
         const isSuperUser = userEmail === 'uvaize@hotmail.com' || userEmail === 'gladmin@ledgrpro.ca';
@@ -234,7 +245,8 @@ export const AuthProvider = ({ children }) => {
         }
 
         if (profile) {
-          setProfileUnreachable(null);
+          setProfileReadFailure(null);
+          needsProfileRef.current = false;
           // Merge session email into profile to ensure bypass logic always has the data
           const enrichedProfile = { ...profile, email: session.user.email };
 
@@ -259,7 +271,8 @@ export const AuthProvider = ({ children }) => {
           // The server did not answer, so nothing is known about this account.
           // Say that, and do not invent "not set up" or a STAFF role from it.
           console.error('[auth] profile could not be read:', profileReadError);
-          setProfileUnreachable(profileReadError);
+          needsProfileRef.current = true;
+          setProfileReadFailure(profileReadError);
         } else if (isSuperUser) {
           // A bootstrap admin is provisioned for real -- the row is written, so
           // the database agrees with what is in state.
@@ -302,6 +315,35 @@ export const AuthProvider = ({ children }) => {
           });
         }
       }
+    };
+
+    const initSession = async () => {
+      try {
+      let session = null;
+      let sessionErr = null;
+      try {
+        const res = await withTimeout(supabase.auth.getSession(), 15000, 'getSession');
+        session = res?.data?.session ?? null;
+        sessionErr = res?.error ?? null;
+      } catch (err) {
+        sessionErr = err;
+      }
+      // A stored sign-in whose token needed a refresh while the server was not
+      // answering: getSession timed out, or auth gave up the refresh as
+      // retryable and KEPT the stored session. That used to land on Login.
+      // Read-only look at storage; auth's own storage, lock and refresh are
+      // untouched, and a refused refresh (auth removes the session) still
+      // leads to Login.
+      if (!session && isRetryableAuthFailure(sessionErr) && storedSignInUserId()) {
+        console.error('[auth] stored sign-in could not be confirmed, the server did not answer:', sessionErr);
+        needsProfileRef.current = true;
+        setSessionStalled(sessionErr);
+        return;
+      }
+      if (sessionErr) console.error('[auth] getSession failed:', sessionErr);
+      setSessionStalled(null);
+      setSession(session);
+      await loadProfile(session);
       } catch (err) {
         // Network/transient failure on first load — log and proceed so the
         // app never hangs on the loading screen. User lands on login if no
@@ -311,12 +353,111 @@ export const AuthProvider = ({ children }) => {
         setLoading(false);
       }
     };
+    initSessionRef.current = initSession;
+
+    // After a stall: the token refreshed (or auth finished starting up), so
+    // read the profile that could not be read before. Deferred out of the
+    // auth callback, which must not wait on a request of its own.
+    const loadProfileAfterStall = (session) => {
+      if (!session?.user || !needsProfileRef.current || profileLoadingRef.current) return;
+      profileLoadingRef.current = true;
+      setTimeout(async () => {
+        try {
+          setSessionStalled(null);
+          await loadProfile(session);
+        } catch (err) {
+          console.error('[auth] profile load after the stall failed:', err);
+          setProfileReadFailure(err);
+        } finally {
+          profileLoadingRef.current = false;
+        }
+      }, 0);
+    };
+
+    // A sign-in, read from the users row. Runs OUTSIDE the auth callback
+    // (see the listener): auth-js holds its lock while it awaits callbacks,
+    // and it emits SIGNED_IN from inside that lock (session recovery on
+    // start-up and whenever the tab becomes visible again). A request awaited
+    // in the callback asks auth for the token, waits on the same lock, and
+    // every later request then hangs: getSession never answered again.
+    const onSignedIn = async (session) => {
+      if (session?.user) {
+        const userEmail = session.user.email?.toLowerCase();
+        const isSuperUser = userEmail === 'uvaize@hotmail.com' || userEmail === 'gladmin@ledgrpro.ca';
+        const { data: profile, error: profileErr } = await supabase
+          .from('users')
+          .select('*')
+          .eq('id', session.user.id)
+          .maybeSingle();
+
+        // Could not read it: not "no profile". Inventing a STAFF profile
+        // here took away payroll edit from an owner during a stall.
+        if (profileErr && !profile) {
+          console.error('[auth] profile could not be read after sign-in:', profileErr);
+          needsProfileRef.current = true;
+          setProfileReadFailure(profileErr);
+          return;
+        }
+
+        // A removed staff member must not get back in. The initial getSession
+        // path checks this, but a fresh credential login arrives here instead
+        // — so without this check, soft-deleting someone hid them from the
+        // user list while they kept their tenant, their roles and full access
+        // the moment they signed in again.
+        if (profile?.deleted_at) {
+          console.warn('[auth] %s was removed from this workspace', session.user.email);
+          setCurrentUser({
+            id: session.user.id,
+            email: session.user.email,
+            name: session.user.email.split('@')[0],
+            roles: [],
+            status: 'REMOVED',
+            profileMissing: true,
+            accountRemoved: true,
+          });
+          return;
+        }
+
+        if (profile) {
+          setProfileReadFailure(null);
+          setSessionStalled(null);
+          needsProfileRef.current = false;
+          const enrichedProfile = { ...profile, email: session.user.email };
+          if (isSuperUser && !enrichedProfile.roles?.includes('GLOBAL_ADMIN')) {
+            enrichedProfile.roles = [...(enrichedProfile.roles || []), 'GLOBAL_ADMIN', 'OWNER'];
+          }
+          // A fresh login without a reload (sign out, other shop signs in)
+          // arrives here, not in initSession: same shop-switch handling.
+          await applyShopSignIn(enrichedProfile);
+          setCurrentUser(enrichedProfile);
+
+          // Desktop: write bootstrap snapshot on every fresh SIGNED_IN so
+          // grace timer resets and subscription status is current.
+          const isDesktopEvt = typeof navigator !== 'undefined' && /Electron/i.test(navigator.userAgent);
+          if (isDesktopEvt && enrichedProfile.tenant_id) {
+            refreshOfflineBootstrap(session.user, enrichedProfile.tenant_id);
+          }
+        } else {
+          setCurrentUser({
+            id: session.user.id,
+            email: session.user.email,
+            name: session.user.email.split('@')[0],
+            roles: isSuperUser ? ['GLOBAL_ADMIN', 'OWNER'] : ['STAFF'],
+            status: 'ACTIVE'
+          });
+        }
+      }
+    };
 
     initSession();
 
     // 2. Auth state listener
     const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
       setSession(session);
+
+      if ((event === 'TOKEN_REFRESHED' || event === 'INITIAL_SESSION') && needsProfileRef.current) {
+        loadProfileAfterStall(session);
+      }
 
       if (event === 'TOKEN_REFRESHED') {
         // A token refresh is an online round-trip (about hourly), so a desktop
@@ -329,72 +470,18 @@ export const AuthProvider = ({ children }) => {
       }
 
       if (event === 'SIGNED_IN') {
-        if (session?.user) {
-          const userEmail = session.user.email?.toLowerCase();
-          const isSuperUser = userEmail === 'uvaize@hotmail.com' || userEmail === 'gladmin@ledgrpro.ca';
-          const { data: profile, error: profileErr } = await supabase
-            .from('users')
-            .select('*')
-            .eq('id', session.user.id)
-            .maybeSingle();
-
-          // Could not read it: not "no profile". Inventing a STAFF profile
-          // here took away payroll edit from an owner during a stall.
-          if (profileErr && !profile) {
-            console.error('[auth] profile could not be read after sign-in:', profileErr);
-            setProfileUnreachable(profileErr);
-            return;
-          }
-
-          // A removed staff member must not get back in. The initial getSession
-          // path checks this, but a fresh credential login arrives here instead
-          // — so without this check, soft-deleting someone hid them from the
-          // user list while they kept their tenant, their roles and full access
-          // the moment they signed in again.
-          if (profile?.deleted_at) {
-            console.warn('[auth] %s was removed from this workspace', session.user.email);
-            setCurrentUser({
-              id: session.user.id,
-              email: session.user.email,
-              name: session.user.email.split('@')[0],
-              roles: [],
-              status: 'REMOVED',
-              profileMissing: true,
-              accountRemoved: true,
-            });
-            return;
-          }
-
-          if (profile) {
-            setProfileUnreachable(null);
-            const enrichedProfile = { ...profile, email: session.user.email };
-            if (isSuperUser && !enrichedProfile.roles?.includes('GLOBAL_ADMIN')) {
-              enrichedProfile.roles = [...(enrichedProfile.roles || []), 'GLOBAL_ADMIN', 'OWNER'];
-            }
-            // A fresh login without a reload (sign out, other shop signs in)
-            // arrives here, not in initSession: same shop-switch handling.
-            await applyShopSignIn(enrichedProfile);
-            setCurrentUser(enrichedProfile);
-
-            // Desktop: write bootstrap snapshot on every fresh SIGNED_IN so
-            // grace timer resets and subscription status is current.
-            const isDesktopEvt = typeof navigator !== 'undefined' && /Electron/i.test(navigator.userAgent);
-            if (isDesktopEvt && enrichedProfile.tenant_id) {
-              refreshOfflineBootstrap(session.user, enrichedProfile.tenant_id);
-            }
-          } else {
-            setCurrentUser({
-              id: session.user.id,
-              email: session.user.email,
-              name: session.user.email.split('@')[0],
-              roles: isSuperUser ? ['GLOBAL_ADMIN', 'OWNER'] : ['STAFF'],
-              status: 'ACTIVE'
-            });
-          }
-        }
+        setTimeout(() => {
+          onSignedIn(session).catch((err) => {
+            console.error('[auth] reading the profile after sign-in failed:', err);
+            needsProfileRef.current = true;
+            setProfileReadFailure(err);
+          });
+        }, 0);
       } else if (event === 'SIGNED_OUT') {
         setCurrentUser(null);
-        setProfileUnreachable(null);
+        setProfileReadFailure(null);
+        setSessionStalled(null);
+        needsProfileRef.current = false;
         clearActiveOwner();
         // The web's saved copies and shop shell belong to the user who left.
         clearReadStore().catch((err) => console.error('[auth] clearing saved copies failed:', err));
@@ -533,6 +620,9 @@ export const AuthProvider = ({ children }) => {
     try { await clearReadStore(); } catch (err) { console.error('[auth] clearing saved copies failed:', err); }
     dropShell();
     setCurrentUser(null);
+    setProfileReadFailure(null);
+    setSessionStalled(null);
+    needsProfileRef.current = false;
     // Impersonation must not outlive the session that started it.
     try {
       sessionStorage.removeItem('nexus_impersonating');
@@ -626,7 +716,11 @@ export const AuthProvider = ({ children }) => {
     session,
     loading,
     offlineLock,
-    profileUnreachable,
+    profileReadFailure,
+    sessionStalled,
+    // Try again on the "couldn't reach / couldn't check" screen: the same
+    // steps as opening the app, in place (no page reload).
+    retrySignInCheck: async () => { await initSessionRef.current?.(); },
     shopNotice,
     clearShopNotice: () => setShopNotice(null),
     login,
