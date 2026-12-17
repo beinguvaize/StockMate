@@ -4,6 +4,7 @@ import { formatINR, round2 } from '../../utils/financialCalculations';
 import { supabase } from '../../lib/supabase';
 import { useTenant } from '../../context/TenantContext';
 import { todayISOInAppTZ } from '../../lib/utils';
+import { presentLoans, LOAN_REPAYMENTS_LABEL, LOAN_REPAYMENTS_NOTE } from '../../lib/balanceSheetLoans';
 import ReportFrame from './ReportFrame';
 import { ReportTitle, ErrorBlock, Banner, Figures, FigureTile, ReportBox, LoadingRows } from './frame';
 
@@ -55,7 +56,9 @@ const BalanceSheetReport = () => {
         });
         t.retainedEarnings += netIncome;
         t.totalEquity += netIncome;
-        setGl(t);
+        // A 2300 debit (repayments with no loan amount posted) is shown on the
+        // assets side, never as a negative liability (lib/balanceSheetLoans).
+        setGl(presentLoans(t));
       } else if (error) {
         console.error('[balance-sheet] get_gl_balances failed', error);
         setFailure(error.message || 'Could not load the ledger balances');
@@ -84,6 +87,9 @@ const BalanceSheetReport = () => {
         { title: 'Non-Current Assets', lines: [
           { label: 'Fixed Assets (Vehicles & Equipment)', value: gl.fixedAssets },
         ]},
+        ...(gl.loanRepaymentsAhead > 0 ? [{ title: 'Loan repayments', note: LOAN_REPAYMENTS_NOTE, lines: [
+          { label: LOAN_REPAYMENTS_LABEL, value: gl.loanRepaymentsAhead },
+        ]}] : []),
       ],
     },
     {
@@ -117,6 +123,7 @@ const BalanceSheetReport = () => {
       rows.push({ particulars: sec.title.toUpperCase(), amount: '' });
       sec.groups.forEach(g => {
         if (g.title) rows.push({ particulars: '  ' + g.title, amount: '' });
+        if (g.note) rows.push({ particulars: '    Note: ' + g.note, amount: '' });
         g.lines.forEach(l => rows.push({ particulars: '    ' + l.label, amount: round2(l.value) }));
         rows.push({ particulars: '  Total ' + (g.title || sec.title), amount: round2(g.lines.reduce((a, l) => a + (Number(l.value) || 0), 0)) });
       });
@@ -196,6 +203,7 @@ const BalanceSheetReport = () => {
                       return (
                         <React.Fragment key={gi}>
                           {g.title && <tr><td colSpan={2} className={sub}>{g.title}</td></tr>}
+                          {g.note && <tr><td colSpan={2} className={`${td} pl-9 text-[12.5px] text-body`}>{g.note}</td></tr>}
                           {g.lines.map((l) => (
                             <tr key={l.label}>
                               <td className={`${td} pl-9 text-ink-2`}>{l.label}</td>
