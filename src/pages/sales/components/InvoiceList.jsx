@@ -14,6 +14,7 @@ import { Input } from '../../../components/ui/input';
 import { FilterPills } from '../../../components/ui/Tabs';
 import { FigureStrip, Figure } from '../../../components/ui/FigureStrip';
 import SidePanel from '../../../components/ui/SidePanel';
+import MoneyOnBill from '../../../components/sales/MoneyOnBill';
 import { useCashierNames } from '../lib/cashierNames';
 import { formatCurrency, formatShortDateTime, formatTime as timeOf, todayISOInAppTZ, getAppTimezone, getAppLocale } from '../../../lib/utils';
 import { surplusLabel } from '../lib/checkoutMoney';
@@ -102,7 +103,7 @@ const NO_BLOCKS = { edit: '', del: '' };
  * greyed with a clock, and the reason is said under it.
  * `initialDetailId` opens that bill's panel once (Open bill from the Client Account).
  */
-const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [], returnedSaleIds = null, onDelete, onPrint, onSettle, onReturn, onEdit, onDispatch, onConvertToInvoice, blocksFor = null, initialDetailId = null }) => {
+const InvoiceList = ({ tenantId = null, sales, clients, staff = [], products = [], invoices = [], returnedSaleIds = null, onDelete, onPrint, onSettle, onReturn, onEdit, onDispatch, onConvertToInvoice, blocksFor = null, initialDetailId = null }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL'); // ALL | PAID | PENDING
   // Cashier names, including accounts from another shop (lib/cashierNames).
@@ -626,6 +627,7 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
               clientOutstanding={clientOutstanding}
               clientBills={clientBills}
             />
+            {tenantId && <MoneyOnBill sale={detailSale} tenantId={tenantId} live={!voided} />}
             <div className="flex flex-wrap gap-1.5 mt-3">
               {can.dispatch && (
                 <Button variant="secondary" size="sm" title="Mark as dispatched, deducts stock"
