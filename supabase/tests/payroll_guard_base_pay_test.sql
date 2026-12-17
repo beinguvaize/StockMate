@@ -11,6 +11,8 @@
 --   4  an older client (no seen_run_ids): never refused
 --   5  a line at 0 throughout (basePay 0) still does not block
 --   6  earnedNet 0 but netPay > 0 in a hand-made legacy line: blocks
+--   7  the NEW line all deducted (basePay > 0, netPay 0) overlapping an
+--      unseen run: refused PT409; seen: saves; basePay 0 new line: saves
 CREATE OR REPLACE FUNCTION pg_temp.try(p_sql text) RETURNS text
 LANGUAGE plpgsql AS $$
 DECLARE m text; h text; c text;
@@ -106,6 +108,24 @@ BEGIN
   s := pg_temp.pay(t, 'G7-' || k, '2027-03-01/2027-03-05', jsonb_build_array(pg_temp.line(eb, 'Ravi', 100)), '{"seen_run_ids": []}');
   PERFORM pg_temp.eqt('6 legacy netPay>0', split_part(s, '|', 1), 'PT409');
   ok := ok || '6: a legacy line with earnedNet 0 but netPay 50 blocks (was skipped by coalesce)'::text;
+
+  -- 7
+  s := pg_temp.pay(t, 'G8-' || k, '2027-04', jsonb_build_array(pg_temp.line(ec, 'Chandu', 5000)), '{"seen_run_ids": []}');
+  PERFORM pg_temp.eqt('7 setup', s, 'OK');
+  n := (SELECT count(*) FROM public.payroll WHERE tenant_id = t) + (SELECT count(*) FROM public.expenses WHERE tenant_id = t);
+  s := pg_temp.pay(t, 'G9-' || k, '2027-04-01/2027-04-10',
+                   jsonb_build_array(jsonb_build_object('employeeId', ec, 'employeeName', 'Chandu', 'basePay', 3000, 'netPay', 0,
+                                                        'alreadyPaid', 0, 'deductions', 3000)), '{"seen_run_ids": []}');
+  PERFORM pg_temp.eqt('7 new line all deducted, unseen', s, 'PT409|The figures have been worked out again with that run counted. Check them, then pay what is still owed.|'
+          || 'Chandu already has pay saved for some of these dates, in a run saved after these figures were worked out. Nothing was paid.');
+  PERFORM pg_temp.eqt('7 nothing written', ((SELECT count(*) FROM public.payroll WHERE tenant_id = t) + (SELECT count(*) FROM public.expenses WHERE tenant_id = t))::text, n::text);
+  s := pg_temp.pay(t, 'G9-' || k, '2027-04-01/2027-04-10',
+                   jsonb_build_array(jsonb_build_object('employeeId', ec, 'employeeName', 'Chandu', 'basePay', 3000, 'netPay', 0,
+                                                        'alreadyPaid', 0, 'deductions', 3000)), jsonb_build_object('seen_run_ids', jsonb_build_array('G8-' || k)));
+  PERFORM pg_temp.eqt('7 seen', s, 'OK');
+  s := pg_temp.pay(t, 'G10-' || k, '2027-04-01/2027-04-10', jsonb_build_array(pg_temp.line(ec, 'Chandu', 0)), '{"seen_run_ids": []}');
+  PERFORM pg_temp.eqt('7 basePay 0 new line', s, 'OK');
+  ok := ok || '7: new line all deducted (basePay 3000, netPay 0) over an unseen run: PT409, nothing written; seen: saves; basePay 0: saves'::text;
 
   RAISE EXCEPTION 'ALL OK (rolled back): %', array_to_string(ok, ' | ');
 END

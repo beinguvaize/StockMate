@@ -26,6 +26,13 @@ BEGIN
     'guard line');
   EXECUTE v_def;
 
+  v_def := pg_get_functiondef('public.process_payroll_run'::regproc);
+  v_def := pg_temp.sw_20270231(v_def,
+    E'     -- payroll_guard_base_pay (20270231): the new line too, by the same rule.\n     WHERE (public._payroll_num(l -> ''basePay'') > 0\n            OR public._payroll_num(l -> ''earnedNet'') > 0\n            OR public._payroll_num(l -> ''netPay'') > 0)\n       AND EXISTS (\n',
+    E'     WHERE public._payroll_num(l -> ''netPay'') > 0\n       AND EXISTS (\n',
+    'new line');
+  EXECUTE v_def;
+
   DROP FUNCTION pg_temp.sw_20270231(text, text, text, text);
 
   IF EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace

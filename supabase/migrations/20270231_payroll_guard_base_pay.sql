@@ -7,8 +7,10 @@
 -- recovery (earnedNet 0, basePay > 0) still settled those days, yet an
 -- unseen run could pay them again without PT409.
 --
--- Now an earlier line counts when basePay > 0 OR earnedNet > 0 OR
--- netPay > 0. Only the refusal changes: no amount, no stored field, no
+-- Now a line counts when basePay > 0 OR earnedNet > 0 OR netPay > 0:
+-- an earlier live run's line, and the new run's own line (a new line whose
+-- pay is all deducted still records those days, so an unseen overlapping
+-- run refuses it too). Only the refusal changes: no amount, no stored field, no
 -- fingerprint; seen_run_ids works as before (a seen run never blocks; no
 -- list = an older client, no check). A line at 0 throughout (basePay 0)
 -- still does not block (20270224 check 10).
@@ -38,6 +40,13 @@ BEGIN
       RETURN replace(p_src, p_from, p_to);
     END $f$
   $ddl$;
+
+  v_def := pg_get_functiondef('public.process_payroll_run'::regproc);
+  v_def := pg_temp.sw_20270231(v_def,
+    E'     WHERE public._payroll_num(l -> ''netPay'') > 0\n       AND EXISTS (\n',
+    E'     -- payroll_guard_base_pay (20270231): the new line too, by the same rule.\n     WHERE (public._payroll_num(l -> ''basePay'') > 0\n            OR public._payroll_num(l -> ''earnedNet'') > 0\n            OR public._payroll_num(l -> ''netPay'') > 0)\n       AND EXISTS (\n',
+    'new line');
+  EXECUTE v_def;
 
   v_def := pg_get_functiondef('public.process_payroll_run'::regproc);
   v_def := pg_temp.sw_20270231(v_def,
