@@ -506,7 +506,7 @@ class _AppDrawer extends ConsumerWidget {
         .map((s) => _DrawerSection(
               label: s.label,
               items: s.items
-                  .where((i) => canAccess(i.feature,
+                  .where((i) => canOpen(i.feature,
                       roles: roles, plan: plan, permissions: permissions, payrollKept: kept))
                   .toList(),
             ))
