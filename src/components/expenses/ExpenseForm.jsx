@@ -11,6 +11,8 @@ import { recurringTemplateFor, scheduleLine, nextRun, WEEKDAYS } from '../../lib
 import { dayMonth } from '../../lib/expenseList';
 import { Dot, Toggle, Seg, Label, Hint, rupees, rupeesPaise } from './parts';
 import { caseName } from '../../lib/shopTextStyle';
+import { supabase } from '../../lib/supabase';
+import { sameIdOutcome } from '../../lib/sameIdResend';
 
 /**
  * New / edit expense (expenses-03, 04, 05). A wide dialog in two columns:
@@ -66,11 +68,17 @@ export default function ExpenseForm({
   const [plainError, setPlainError] = useState('');
   const [repeatHint, setRepeatHint] = useState('');
   const [catOpen, setCatOpen] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [notSaved, setNotSaved] = useState('');   // "Check again" found nothing: the form is kept
+  // One id per opened form, so "Check again" can look for exactly this expense.
+  const newId = useRef(null);
 
   useEffect(() => {
     if (!open) return;
     setForm(initial || blankExpense());
+    newId.current = globalThis.crypto?.randomUUID?.() ?? null;
     setSaving(false); setFailure(null); setPlainError(''); setRepeatHint(''); setCatOpen(false);
+    setChecking(false); setNotSaved('');
   }, [open, initial]);
 
   const set = (patch) => setForm((f) => ({ ...f, ...patch }));
@@ -84,48 +92,78 @@ export default function ExpenseForm({
 
   const close = () => { if (!saving) onClose?.(); };
 
-  const handleSubmit = async (e) => {
-    e?.preventDefault?.();
-    setFailure(null); setPlainError('');
-
-    const amount = parseFloat(form.amount);
-    if (!amount || amount <= 0) { setPlainError('Amount must be greater than 0.'); return; }
+  // The row as it is saved, from the form on screen. Check again uses the
+  // same form (it is kept on screen), so the repeat it sets up matches.
+  const expenseFrom = (f) => {
+    const amount = parseFloat(f.amount);
     // Description is optional: fall back to the category so a row is never noteless.
-    const note = (form.note || '').trim() || form.category;
-
+    const note = (f.note || '').trim() || f.category;
     // GST/ITC: when claimable, back the tax out of the (inclusive) amount:
     // gst = amount − amount/(1 + rate/100). Stored as the ITC value.
     let gst_rate = null, gst_amount = 0, vendor_gstin = null;
-    if (form.gst_claimable) {
-      const r = parseFloat(form.gst_rate) || 0;
+    if (f.gst_claimable) {
+      const r = parseFloat(f.gst_rate) || 0;
       gst_rate = r;
       gst_amount = r > 0 ? +(amount - amount / (1 + r / 100)).toFixed(2) : 0;
-      vendor_gstin = (form.vendor_gstin || '').trim().toUpperCase() || null;
+      vendor_gstin = (f.vendor_gstin || '').trim().toUpperCase() || null;
     }
-    const expenseData = { ...form, note, amount, gst_rate, gst_amount, vendor_gstin, location_id: form.location_id || null };
+    return { ...f, note, amount, gst_rate, gst_amount, vendor_gstin, location_id: f.location_id || null };
+  };
+
+  // Repeat on a NEW expense: one template per expense. Its id comes from the
+  // expense id, so Save and Check again can both run this and only one
+  // template ever exists; a duplicate of that id read back is "set up".
+  // Returns the error, or null when the repeat is in place (or not asked).
+  const setUpRepeat = async (expenseData) => {
+    if (editing || form.repeat === 'NONE') return null;
+    const id = newId.current ? `RET-${newId.current}` : undefined;
+    let tplErr;
+    try {
+      ({ error: tplErr } = await addRecurringTemplate({
+        id,
+        note: expenseData.note, amount: expenseData.amount, category: form.category, payment_method: form.payment_method,
+        location_id: expenseData.location_id, exclude_from_pl: !!form.exclude_from_pl,
+        gst_rate: expenseData.gst_rate, gst_amount: expenseData.gst_amount, vendor_gstin: expenseData.vendor_gstin,
+        ...recurringTemplateFor({ frequency: form.repeat, weekdays: form.weekdays, date: form.date, today: todayISOInAppTZ() }),
+      }));
+    } catch (err) { tplErr = err; }
+    if (tplErr && id) {
+      const again = await sameIdOutcome(tplErr, { table: 'recurring_expense_templates', id });
+      if (again === 'saved') return null;
+    }
+    return tplErr || null;
+  };
+
+  const handleSubmit = async (e) => {
+    e?.preventDefault?.();
+    setFailure(null); setPlainError(''); setNotSaved('');
+
+    const amount = parseFloat(form.amount);
+    if (!amount || amount <= 0) { setPlainError('Amount must be greater than 0.'); return; }
+    const expenseData = expenseFrom(form);
 
     setSaving(true);
     let error;
     try {
       ({ error } = editing
         ? await updateExpense({ ...expenseData, id: editing.id })
-        : await addExpense(expenseData));
+        : await addExpense(newId.current ? { ...expenseData, id: newId.current } : expenseData));
     } catch (err) {
       error = err;
+    }
+    // Save again after "Check again" found nothing resends the same id. A
+    // 23505 on that id means the first try did commit after all: read it
+    // back, and if it is there this expense IS saved.
+    if (error && !editing && newId.current) {
+      const again = await sameIdOutcome(error, { table: 'expenses', id: newId.current });
+      if (again === 'saved') error = null;
+      else if (again === 'unknown') error = { message: 'It may already be saved: the expense id is taken but could not be read back.', status: 503 };
     }
 
     // Repeat on a NEW expense also creates a recurring template. The expense
     // just logged covers its own date; the nightly job carries on after it.
-    if (!error && !editing && form.repeat !== 'NONE') {
-      let tplErr;
-      try {
-        ({ error: tplErr } = await addRecurringTemplate({
-          note, amount, category: form.category, payment_method: form.payment_method,
-          location_id: expenseData.location_id, exclude_from_pl: !!form.exclude_from_pl,
-          gst_rate, gst_amount, vendor_gstin,
-          ...recurringTemplateFor({ frequency: form.repeat, weekdays: form.weekdays, date: form.date, today: todayISOInAppTZ() }),
-        }));
-      } catch (err) { tplErr = err; }
+    if (!error) {
+      const tplErr = await setUpRepeat(expenseData);
       if (tplErr) {
         setSaving(false);
         console.error('[expenses] recurring setup failed', tplErr);
@@ -145,7 +183,38 @@ export default function ExpenseForm({
     onSaved?.();
   };
 
-  const reread = async () => { try { await refetch?.(); } finally { onClose?.(); } };
+  // "Check again": look for this expense by its id. Found: it did save, so
+  // refresh and close. Not found: it did not, so the typed form stays and
+  // Save is offered again (same id, so it still cannot log twice). Could not
+  // look: say so and keep everything as it is.
+  const reread = async () => {
+    if (editing || !newId.current) { try { await refetch?.(); } finally { onClose?.(); } return; }
+    setChecking(true);
+    try {
+      const { data, error } = await supabase.from('expenses').select('id').eq('id', newId.current).maybeSingle();
+      if (error) throw error;
+      if (data) {
+        // It saved, but that try never reached the repeat: set it up now
+        // (once: the template id is the expense's). If that fails the form
+        // stays open saying the expense is saved and the repeat is not.
+        const tplErr = await setUpRepeat(expenseFrom(form));
+        if (tplErr) {
+          console.error('[expenses] recurring setup after Check again failed', tplErr);
+          setFailure({ partial: true, error: tplErr });
+          return;
+        }
+        try { await refetch?.(); } finally { onClose?.(); }
+        return;
+      }
+      setFailure(null);
+      setNotSaved('It did not save. Your entry is still here: press Save to log it.');
+    } catch (err) {
+      console.error('[expenses] check after an unclear save failed', err);
+      setNotSaved('Could not check yet. Your entry is still here; try Check again in a moment.');
+    } finally {
+      setChecking(false);
+    }
+  };
 
   // Footer hint (03: "Today's ₹340 is logged now; the repeat carries on from tomorrow.")
   const footHint = editing ? 'Repeat is set only when an expense is first logged.'
@@ -268,10 +337,11 @@ export default function ExpenseForm({
           </div>
         </div>
 
-        {(plainError || failure) && (
+        {(plainError || failure || notSaved) && (
           <div className="px-[22px] pb-1">
             {plainError && <p role="alert" className="rounded-[10px] bg-bad-soft px-3 py-2.5 text-[12.5px] text-bad-text">{plainError}</p>}
-            {failure && !failure.partial && <WriteFailure error={failure.error} noun="expense" onReread={reread} />}
+            {failure && !failure.partial && <WriteFailure error={failure.error} noun="expense" onReread={checking ? undefined : reread} />}
+            {notSaved && <p role="status" className="mt-2 rounded-[10px] bg-amber-soft px-3 py-2.5 text-[12.5px] text-amber-text">{notSaved}</p>}
             {partial && (
               <div role="alert" className="rounded-[10px] bg-amber-soft px-3 py-2.5 text-[12.5px] text-amber-text">
                 <b className="block font-tight font-semibold">Expense saved, but the repeat could not be {partial.maySaved ? 'confirmed' : 'set up'}</b>

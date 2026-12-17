@@ -9,6 +9,7 @@ import {
   Zap, Crown, ArrowLeft
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { withStatus } from '../lib/serverReach';
 
 const AdminPanel = () => {
   const { addNotification } = useNotifications();
@@ -56,10 +57,10 @@ const AdminPanel = () => {
 
   const toggleTenantStatus = async (tenant) => {
     const newStatus = tenant.status === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE';
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('tenants')
       .update({ status: newStatus })
-      .eq('id', tenant.id);
+      .eq('id', tenant.id));
 
     if (error) {
       addNotification('Failed to update tenant status', 'error');
@@ -71,10 +72,10 @@ const AdminPanel = () => {
   };
 
   const updatePlan = async (tenant, newPlan) => {
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('tenants')
       .update({ plan: newPlan })
-      .eq('id', tenant.id);
+      .eq('id', tenant.id));
 
     if (error) {
       addNotification('Failed to update plan', 'error');

@@ -3,7 +3,7 @@ import { supabase, restInsert, restUpdate, restRpc } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { normalizeNumericRows } from '../lib/numeric';
 import { fetchWithCache, queueFirst, queueAfterTransportFailure, upsertCachedRow, upsertCachedRows, removeCachedRows, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
-import { mayHaveCommitted } from '../lib/serverReach';
+import { mayHaveCommitted, withStatus } from '../lib/serverReach';
 import { readBackInto, byName } from '../lib/recordMerge';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { generateUUID } from '../lib/utils';
@@ -290,7 +290,9 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
   const addUser = async (rawUserData, { onError } = {}) => {
     const userData = caseRow(rawUserData, NAME_FIELDS.users);
     const newUser = {
-      id: generateUUID(),
+      // The form's own id when it gives one (one per opened form), so an
+      // upsert sent again after an unclear answer rewrites the same row.
+      id: userData.id || generateUUID(),
       name: userData.name,
       email: userData.email,
       roles: userData.roles || ['STAFF'],
@@ -337,12 +339,12 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
     }
 
     // No password — insert profile only
-    const { error } = await supabase.from('users').upsert(newUser);
+    const { error } = withStatus(await supabase.from('users').upsert(newUser));
     if (error) {
       console.error('addUser insert error:', error);
       if (onError) onError(error);
       else alert(mayHaveCommitted(error)
-        ? `Couldn't confirm the staff profile was saved (${error.message || 'no answer'}). It may have been; saving again is safe.`
+        ? `Couldn't confirm the staff profile was saved (${error.message || 'no answer'}). It may have been: check the staff list before adding again.`
         : 'Failed to save staff profile: ' + error.message);
       return false;
     }
@@ -357,9 +359,9 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
     if (updatedUser.roles?.includes('GLOBAL_ADMIN')) {
       return { success: false, error: new Error('A global admin is not changed from here.') };
     }
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('users')
-      .upsert(caseRow(updatedUser, NAME_FIELDS.users));
+      .upsert(caseRow(updatedUser, NAME_FIELDS.users)));
     if (error) console.error('updateUser error:', error);
     else await fetchPeopleData();
     return { success: !error, error: error || null };

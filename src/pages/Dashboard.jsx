@@ -51,7 +51,7 @@ import {
   minutesOfDay, periodComparison, sumInPeriodComparison, periodComparisonWords,
 } from '../lib/salesComparison';
 import { DashboardQuickActions } from '../components/AppLayout';
-import { todayISOInAppTZ, formatShortDateTime, getAppTimezone } from '../lib/utils';
+import { todayISOInAppTZ, formatShortDateTime, getAppTimezone, getAppLocale } from '../lib/utils';
 import { realtimeEnabled } from '../lib/realtime';
 import {
  ResponsiveContainer,
@@ -820,7 +820,7 @@ const Dashboard = () => {
          </>
        ) : (
          <>
-           <div className="mt-2.5 font-tight text-[28px] font-semibold leading-tight tracking-[-0.02em] tabular-nums">{sym}{chart3Total.toLocaleString()}</div>
+           <div className="mt-2.5 font-tight text-[28px] font-semibold leading-tight tracking-[-0.02em] tabular-nums">{sym}{chart3Total.toLocaleString(getAppLocale())}</div>
            <div className="flex h-2.5 gap-[3px] overflow-hidden rounded-pill mt-4 mb-2" aria-hidden="true">
              <i className="block h-full rounded-pill bg-ink-2" style={{ width: `${(chart3Data[0].value / chart3Total) * 100}%` }} />
              <i className="block h-full rounded-pill bg-amber" style={{ width: `${(chart3Data[1].value / chart3Total) * 100}%` }} />
@@ -828,7 +828,7 @@ const Dashboard = () => {
            {chart3Data.map((d, i) => (
              <div key={d.name} className={`flex items-center justify-between gap-3 py-2.5 ${i ? 'border-t border-sep' : ''}`}>
                <span className="flex items-center gap-2 text-ink-2"><i className={`size-2 rounded-[2px] ${i ? 'bg-amber' : 'bg-ink-2'}`} />{i ? 'Credit sales' : 'Cash sales'}</span>
-               <span className="font-tight tabular-nums">{sym}{d.value.toLocaleString()} <span className="text-[12.5px] text-mute">{Math.round((d.value / chart3Total) * 100)}%</span></span>
+               <span className="font-tight tabular-nums">{sym}{d.value.toLocaleString(getAppLocale())} <span className="text-[12.5px] text-mute">{Math.round((d.value / chart3Total) * 100)}%</span></span>
              </div>
            ))}
            <p className="mt-2 text-[12.5px] text-mute">UPI, card and bank count with credit here, as they do today.</p>
@@ -870,13 +870,13 @@ const Dashboard = () => {
                  <span className="h-2 overflow-hidden rounded-pill bg-well">
                    <i className="block h-full rounded-pill bg-bad/80" style={{ width: `${(c.value / chart4Data[0].value) * 100}%` }} />
                  </span>
-                 <span className="text-right font-tight text-[13px] font-medium tabular-nums">{sym}{c.value.toLocaleString()}</span>
+                 <span className="text-right font-tight text-[13px] font-medium tabular-nums">{sym}{c.value.toLocaleString(getAppLocale())}</span>
                </div>
              ))}
            </div>
            <div className="flex justify-between pt-3 mt-1 border-t border-line font-tight text-[14px] font-semibold">
              <span>Total</span>
-             <span className="tabular-nums">{sym}{chart4Data.reduce((t, c) => t + c.value, 0).toLocaleString()}</span>
+             <span className="tabular-nums">{sym}{chart4Data.reduce((t, c) => t + c.value, 0).toLocaleString(getAppLocale())}</span>
            </div>
          </>
        )}

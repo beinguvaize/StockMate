@@ -9,7 +9,7 @@ import {
  ResponsiveContainer 
 } from 'recharts';
 import { useTenant } from '../context/TenantContext';
-import { todayISOInAppTZ } from '../lib/utils';
+import { todayISOInAppTZ, getAppLocale } from '../lib/utils';
 import { last14Days } from '../lib/dashboardCharts';
 import { Card, CardHeader } from './ui/card';
 
@@ -45,9 +45,9 @@ const DailyRevenueTrendChart = ({ sales = [], today = null, playing = false, cla
  return (
  <div className="rounded-[10px] bg-ink px-3 py-2 text-[12px] leading-snug text-white shadow-lg">
  <p className="text-white/70 mb-1">{label}</p>
- <p className="flex justify-between gap-5"><span className="flex items-center gap-1.5"><i className="size-2 rounded-[2px] bg-[#9AA0A8]" />Cash</span><span className="font-tight font-semibold tabular-nums">{currency}{cash.toLocaleString()}</span></p>
- <p className="flex justify-between gap-5"><span className="flex items-center gap-1.5"><i className="size-2 rounded-[2px] bg-amber" />Credit</span><span className="font-tight font-semibold tabular-nums">{currency}{credit.toLocaleString()}</span></p>
- <p className="flex justify-between gap-5 mt-1 pt-1 border-t border-white/15"><span>Total</span><span className="font-tight font-semibold tabular-nums">{currency}{(cash + credit).toLocaleString()}</span></p>
+ <p className="flex justify-between gap-5"><span className="flex items-center gap-1.5"><i className="size-2 rounded-[2px] bg-[#9AA0A8]" />Cash</span><span className="font-tight font-semibold tabular-nums">{currency}{cash.toLocaleString(getAppLocale())}</span></p>
+ <p className="flex justify-between gap-5"><span className="flex items-center gap-1.5"><i className="size-2 rounded-[2px] bg-amber" />Credit</span><span className="font-tight font-semibold tabular-nums">{currency}{credit.toLocaleString(getAppLocale())}</span></p>
+ <p className="flex justify-between gap-5 mt-1 pt-1 border-t border-white/15"><span>Total</span><span className="font-tight font-semibold tabular-nums">{currency}{(cash + credit).toLocaleString(getAppLocale())}</span></p>
  </div>
  );
 }

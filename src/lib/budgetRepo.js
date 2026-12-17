@@ -25,6 +25,7 @@
  */
 
 import { supabase } from './supabase';
+import { withStatus } from './serverReach';
 
 /**
  * Fetch the full budget for a period.
@@ -62,24 +63,24 @@ export const upsertBudgetLine = async (tenantId, period, category, amount, type 
   const num = Number(amount);
 
   if (!Number.isFinite(num) || num <= 0) {
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('budgets')
       .delete()
       .eq('tenant_id', tenantId)
       .eq('period', period)
-      .eq('category', category);
+      .eq('category', category));
     if (error) console.warn('[budgetRepo] delete failed', error);
     return !error;
   }
 
   // tenant_id is written explicitly. The column default is a placeholder uuid
   // belonging to no tenant, so omitting it silently orphaned the row.
-  const { error } = await supabase
+  const { error } = withStatus(await supabase
     .from('budgets')
     .upsert(
       { tenant_id: tenantId, period, category, amount: num, type, updated_at: new Date().toISOString() },
       { onConflict: 'tenant_id,period,category' }
-    );
+    ));
 
   if (error) {
     console.warn('[budgetRepo] upsert failed', error);
@@ -105,9 +106,9 @@ export const copyBudget = async (tenantId, fromPeriod, toPeriod) => {
   }));
   if (rows.length === 0) return true;
 
-  const { error } = await supabase
+  const { error } = withStatus(await supabase
     .from('budgets')
-    .upsert(rows, { onConflict: 'tenant_id,period,category' });
+    .upsert(rows, { onConflict: 'tenant_id,period,category' }));
 
   if (error) {
     console.warn('[budgetRepo] copy failed', error);
@@ -136,9 +137,9 @@ export const bulkUpsertBudget = async (tenantId, period, entries) => {
 
   if (rows.length === 0) return true;
 
-  const { error } = await supabase
+  const { error } = withStatus(await supabase
     .from('budgets')
-    .upsert(rows, { onConflict: 'tenant_id,period,category' });
+    .upsert(rows, { onConflict: 'tenant_id,period,category' }));
 
   if (error) {
     console.warn('[budgetRepo] bulk upsert failed', error);

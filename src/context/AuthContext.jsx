@@ -3,7 +3,7 @@ import { clearReadStore } from '../lib/readStore';
 import { dropShell } from '../lib/shellCache';
 import { supabase } from '../lib/supabase';
 import { realtimeEnabled } from '../lib/realtime';
-import { isRetryableAuthFailure } from '../lib/serverReach';
+import { isRetryableAuthFailure, withStatus } from '../lib/serverReach';
 import { storedSignInUserId } from '../lib/storedSignIn';
 import { BLOCKED_STATUSES, blockedStatus, blockedMessage, actOnBlockedStatus, leaveSignOutReason } from '../lib/offline/statusBlock.js';
 
@@ -307,7 +307,7 @@ export const AuthProvider = ({ children }) => {
             roles: ['GLOBAL_ADMIN', 'OWNER'],
             status: 'ACTIVE',
           };
-          const { error: provErr } = await supabase.from('users').upsert(newUserProfile);
+          const { error: provErr } = withStatus(await supabase.from('users').upsert(newUserProfile));
           markProfile(session.user.id, 'loaded');
           if (provErr) {
             console.error('[auth] superuser provisioning failed:', provErr);
@@ -571,10 +571,10 @@ export const AuthProvider = ({ children }) => {
 
   const updateAvatar = async (avatarUrl) => {
     if (!currentUser?.id) return { error: 'Not logged in' };
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('users')
       .update({ avatar_url: avatarUrl })
-      .eq('id', currentUser.id);
+      .eq('id', currentUser.id));
     if (!error) setCurrentUser(prev => ({ ...prev, avatar_url: avatarUrl }));
     return { error: error?.message || null };
   };

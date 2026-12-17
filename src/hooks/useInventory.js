@@ -13,6 +13,7 @@ import { caseName, caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 import { useFreshness, useReadOwner, focusRefresh } from './useFreshness';
 import { holdGate } from '../lib/moneyGate';
 import { byName } from '../lib/recordMerge';
+import { withStatus } from '../lib/serverReach';
 
 // The lists this hook reads through the shared store (lib/tableStore.js).
 // Keys equal the table names: every screen reads them with the same query.
@@ -364,7 +365,7 @@ export const useInventory = (tenantId) => {
   // rows, which is the only record of WHY stock moved; `userId` is who did it.
   const transferStock = async (productId, fromLocId, toLocId, quantity, { note, userId } = {}) => {
     if (stockGate.held) return { error: stockGate.error, held: true };
-    const { error } = await supabase.rpc('transfer_inventory_atomic', {
+    const { error } = withStatus(await supabase.rpc('transfer_inventory_atomic', {
       p_product_id: productId,
       p_from_location_id: fromLocId,
       p_to_location_id: toLocId,
@@ -372,7 +373,7 @@ export const useInventory = (tenantId) => {
       p_tenant_id: tenantId,
       p_user_id: userId ?? null,
       p_note: note?.trim() ? note.trim() : null,
-    });
+    }));
     if (error) {
       // Surfaced AND logged. A transfer that failed silently leaves the shop
       // believing stock is in a place it never reached.
@@ -391,21 +392,21 @@ export const useInventory = (tenantId) => {
   const addLocation = async ({ name, type = 'WAREHOUSE', address = '' }) => {
     const id = crypto.randomUUID();
     // Name and address in the shop's Text style (lib/shopTextStyle).
-    const { data, error } = await supabase
+    const { data, error } = withStatus(await supabase
       .from('inventory_locations')
       .insert([{ id, name: caseName(name), type, address: caseName(address), tenant_id: tenantId }])
       .select()
-      .single();
+      .single());
     if (!error) await fetchInventory();
     return { data, error };
   };
 
   const updateLocation = async ({ id, name, type, address }) => {
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('inventory_locations')
       .update({ name: caseName(name), type, address: caseName(address) })
       .eq('id', id)
-      .eq('tenant_id', tenantId);
+      .eq('tenant_id', tenantId));
     if (!error) await fetchInventory();
     return { error };
   };
@@ -413,11 +414,11 @@ export const useInventory = (tenantId) => {
   const deleteLocation = async (id) => {
     const MAIN = '00000000-0000-0000-0000-000000000001';
     if (id === MAIN) return { error: new Error('Cannot delete main warehouse.') };
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('inventory_locations')
       .update({ deleted_at: new Date().toISOString() })
       .eq('id', id)
-      .eq('tenant_id', tenantId);
+      .eq('tenant_id', tenantId));
     if (!error) await fetchInventory();
     return { error };
   };
@@ -426,19 +427,19 @@ export const useInventory = (tenantId) => {
   // exactly as it is; a newly typed one takes the shop's Text style.
   const addProductCategory = async (rawName, { asIs = false } = {}) => {
     const name = asIs ? rawName : caseName(rawName);
-    const { data: newCat, error } = await supabase.from('product_categories').insert([{ name, tenant_id: tenantId }]).select().single();
+    const { data: newCat, error } = withStatus(await supabase.from('product_categories').insert([{ name, tenant_id: tenantId }]).select().single());
     if (!error) await fetchInventory();
     return { data: newCat, error };
   };
 
   const updateProductCategory = async (cat) => {
-    const { error } = await supabase.from('product_categories').update({ name: caseName(cat.name) }).eq('id', cat.id).eq('tenant_id', tenantId);
+    const { error } = withStatus(await supabase.from('product_categories').update({ name: caseName(cat.name) }).eq('id', cat.id).eq('tenant_id', tenantId));
     if (!error) await fetchInventory();
     return { error };
   };
 
   const deleteProductCategory = async (id) => {
-    const { error } = await supabase.from('product_categories').update({ deleted_at: new Date().toISOString() }).eq('id', id).eq('tenant_id', tenantId);
+    const { error } = withStatus(await supabase.from('product_categories').update({ deleted_at: new Date().toISOString() }).eq('id', id).eq('tenant_id', tenantId));
     if (!error) await fetchInventory();
     return { error };
   };
