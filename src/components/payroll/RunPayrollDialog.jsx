@@ -13,6 +13,7 @@ import {
   runLineNote, isDayRateType, PAY_METHODS, methodLabel, daysText, shopDay, dayWords,
 } from '../../lib/payrollView';
 import { inr } from './parts';
+import { usePlanLock } from '../../context/planLockState';
 
 /**
  * Run payroll (approved mockups 10, 11, 12): monthly, weekly or any custom
@@ -97,7 +98,10 @@ export default function RunPayrollDialog({ open, onClose, tenantId, initial, tod
 
   const setAdj = (id, k, v) => setAdjust((p) => ({ ...p, [id]: { ...(p[id] || {}), [k]: v } }));
 
+  // Plan ended (20270210): checked again at Save; the form is kept as typed.
+  const { blocked: planBlocked } = usePlanLock();
   const confirm = async () => {
+    if (planBlocked()) return;
     if (saving || !data || problem || pendingAttendance > 0) return;
     setSaving(true);
     setMsg(null);

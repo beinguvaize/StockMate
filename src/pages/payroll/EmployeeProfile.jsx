@@ -34,6 +34,8 @@ import { WORDS, readState, unavailable } from '../../lib/needsInternet';
 import StatementPrint from '../../components/payroll/StatementPrint';
 import StatementTable, { YtdBlock } from '../../components/payroll/StatementTable';
 import { yearToDateLines, buildPayslip } from '../../lib/payslip';
+import { usePlanLock } from '../../context/planLockState';
+import { Lockable } from '../../components/planlock/LockBadge';
 import {
   inr, Avatar, statusPill, Pill, payTypeWords, rateWords, Eyebrow, MonthStep, ErrorBar, EmptyState,
   Card, LinkButton, MARK, markOf,
@@ -163,6 +165,9 @@ export default function EmployeeProfile() {
 
   const [form, setForm] = useState(false);
   const [pay, setPay] = useState(false);
+  // Plan ended (20270210): Pay now, Edit, Mark active/inactive and Delete
+  // open the poster; the statement, payslips and attendance views stay open.
+  const { guard: guardPlan } = usePlanLock();
   const [del, setDel] = useState(false);
   const [slip, setSlip] = useState(null);
   const [printStmt, setPrintStmt] = useState(false);
@@ -252,23 +257,23 @@ export default function EmployeeProfile() {
           {/* Tasks (34): the same row on every page. */}
           <div className="mb-[22px] flex flex-wrap items-center gap-2" role="toolbar" aria-label="Tasks">
             <span className="mr-1 font-tight text-[13px] font-semibold text-mute">Tasks</span>
-            {inactive ? <Button size="sm" onClick={toggleActive}><UserCheck /> Mark active</Button>
+            {inactive ? <Lockable><Button size="sm" onClick={toggleActive}><UserCheck /> Mark active</Button></Lockable>
               : offline ? <HeldButton held reason={WORDS.pay.held}><Button size="sm">Pay now</Button></HeldButton>
               : failed ? <Button size="sm" onClick={monthRun.reload}>Try again</Button>
-              : <Button size="sm" onClick={() => setPay(true)} disabled={!canPay}>{pending > 0 && !hidden ? `Pay now · ${inr(pending)}` : 'Pay now'}</Button>}
+              : <Lockable><Button size="sm" onClick={() => setPay(true)} disabled={!canPay}>{pending > 0 && !hidden ? `Pay now · ${inr(pending)}` : 'Pay now'}</Button></Lockable>}
             {!inactive && <Button size="sm" variant="outline" onClick={() => navigate(attendanceLink)}><CalendarCheck /> Mark attendance</Button>}
             {offline
               ? <HeldButton held reason={WORDS.pay.held}><Button size="sm" variant="outline">Print statement</Button></HeldButton>
               : <Button size="sm" variant="outline" onClick={() => setPrintStmt(true)} disabled={!statement}><Printer /> Print statement</Button>}
-            <Button size="sm" variant="outline" onClick={() => setForm(true)}><Pencil /> Edit details</Button>
+            <Lockable><Button size="sm" variant="outline" onClick={() => setForm(true)}><Pencil /> Edit details</Button></Lockable>
             <RowMenu label="More actions" trigger={({ ref, onClick, open }) => (
               <Button ref={ref} size="sm" variant="outline" aria-label="More actions" aria-haspopup="menu" aria-expanded={open} onClick={onClick}>···</Button>
             )}>
               {(close) => (
                 <>
-                  <MenuItem icon={inactive ? UserCheck : UserX} onClick={() => { close(); toggleActive(); }}>{inactive ? 'Mark active' : 'Mark inactive'}</MenuItem>
+                  <MenuItem icon={inactive ? UserCheck : UserX} onClick={() => { close(); guardPlan(toggleActive)(); }}>{inactive ? 'Mark active' : 'Mark inactive'}</MenuItem>
                   <MenuRule />
-                  <MenuItem icon={Trash2} danger onClick={() => { close(); setDel(true); }}>Delete employee</MenuItem>
+                  <MenuItem icon={Trash2} danger onClick={() => { close(); guardPlan(() => setDel(true))(); }}>Delete employee</MenuItem>
                 </>
               )}
             </RowMenu>
@@ -306,7 +311,7 @@ export default function EmployeeProfile() {
                 payError={monthRun.error} onRetryPay={monthRun.reload} online={online}
                 onRetryAtt={() => setVersion((v) => v + 1)}
                 monthName={mName} month={month} today={today} slips={slips} methods={payrollPaymentMethods} ytd={stmtYtd} att={att}
-                canPay={canPay} onPay={() => setPay(true)} onGo={go} onSlip={(r, item) => setSlip({ run: r, items: [item] })} />
+                canPay={canPay} onPay={guardPlan(() => setPay(true))} onGo={go} onSlip={(r, item) => setSlip({ run: r, items: [item] })} />
             ) : page === 'pay' ? (
               <Card title={`${monthWords(month)}`} aside={<span className="text-[12px] text-mute">Same calculation as Run payroll and the phone</span>}>
                 {inactive ? <p className="py-6 text-center text-[13.5px] text-body">Inactive staff are left out of pay runs and the staff totals. Mark active brings {first} back into the next run.</p>
@@ -325,7 +330,7 @@ export default function EmployeeProfile() {
             ) : page === 'payslips' ? (
               <PayslipsTab slips={slips} methods={payrollPaymentMethods} emp={emp} onOpen={(r, items) => setSlip({ run: r, items })} today={today} m={m} />
             ) : (
-              <DetailsTab emp={emp} users={users} onEdit={() => setForm(true)} m={m} hidden={hidden} />
+              <DetailsTab emp={emp} users={users} onEdit={guardPlan(() => setForm(true))} m={m} hidden={hidden} />
             )}
           </div>
         </div>

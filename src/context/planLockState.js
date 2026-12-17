@@ -13,6 +13,9 @@ export const OPEN = Object.freeze({
   locked: false,
   guard: (fn) => fn,
   openPoster: () => {},
+  // At the moment of Save: true (and the poster opens) if the shop is locked
+  // NOW, even when the form was opened before the answer arrived.
+  blocked: () => false,
   lock: null,
 });
 

@@ -23,6 +23,7 @@ import { cn } from '../lib/utils';
 import { transferOutcome, retryItems, plural } from '../lib/vehiclesView';
 import { BackLink, VehicleIcon, Initials, Stepper, IconBtn, Empty, Pill } from './vehicles/parts';
 import WriteFailure from './invoices/WriteFailure';
+import { usePlanLock } from '../context/planLockState';
 
 const VanLoadBuilder = ({ vehicle, warehouseItems = [], onSubmit, onClose, mode = 'load', fromNow = {}, toNow = {}, onRecheck }) => {
   const unload = mode === 'unload';
@@ -106,7 +107,10 @@ const VanLoadBuilder = ({ vehicle, warehouseItems = [], onSubmit, onClose, mode 
   const totalUnits = loadList.reduce((s, c) => s + c.quantity, 0);
 
   /** Send lines through onSubmit and show the per-line results. */
+  // Plan ended (20270210): checked again at Save; the form is kept as typed.
+  const { blocked: planBlocked } = usePlanLock();
   const send = async (lines) => {
+    if (planBlocked()) return;
     if (submitting || !lines.length) return;
     setSubmitError(null);
     setSubmitting(true);

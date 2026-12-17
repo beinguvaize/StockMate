@@ -123,7 +123,18 @@ export function PlanLockProvider({ children }) {
 
   const guard = useCallback((fn) => gateAction(locked, openPoster, fn), [locked, openPoster]);
 
-  const value = useMemo(() => (locked ? { locked, guard, openPoster, lock } : { ...OPEN, lock }), [locked, guard, openPoster, lock]);
+  // Save-time check (W2): read the shared answer itself, not this render's
+  // copy, so a form opened before the answer arrived is still caught. The
+  // form is left exactly as it is; only the poster opens.
+  const blocked = useCallback(() => {
+    const st = store.getState();
+    if (st.tenantId !== currentTenantId || st.usage?.locked !== true) return false;
+    setPosterOpen(true);
+    return true;
+  }, [currentTenantId]);
+
+  const value = useMemo(() => (locked ? { locked, guard, openPoster, blocked, lock } : { ...OPEN, blocked, lock }),
+    [locked, guard, openPoster, blocked, lock]);
 
   return (
     <PlanLockContext.Provider value={value}>

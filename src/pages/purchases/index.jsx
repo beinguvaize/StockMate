@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { useSearchParams, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useTenant } from '../../context/TenantContext';
@@ -34,6 +34,7 @@ import DeletePurchaseDialog from '../../components/suppliers/DeletePurchaseDialo
 import { isElectron } from '../../lib/offline/hookAdapter';
 import { NO_HOLD } from '../../lib/moneyGate';
 import { usePlanLock } from '../../context/planLockState';
+import { useDeepLinkLock } from '../../components/planlock/useDeepLinkLock';
 
 const PurchasesPage = () => {
   const { currentTenantId, businessProfile } = useTenant();
@@ -56,10 +57,14 @@ const PurchasesPage = () => {
   // new-purchase form with that product on its first line, then drop the param.
   const [searchParams, setSearchParams] = useSearchParams();
   const [reorderId, setReorderId] = useState(null);
+  // Opened from a link before the plan answer: closes into the poster if the
+  // answer says locked and nothing was typed (useDeepLinkLock).
+  const [fromLink, setFromLink] = useState(false);
   // The Dashboard's "Add purchase" lands here as ?new=1: open the form empty.
   useEffect(() => {
     if (searchParams.get('new') !== '1') return;
     openNewPurchase();
+    setFromLink(true);
     const next = new URLSearchParams(searchParams);
     next.delete('new');
     setSearchParams(next, { replace: true });
@@ -69,13 +74,16 @@ const PurchasesPage = () => {
     if (!id) return;
     setReorderId(id);
     openNewPurchase();
+    setFromLink(true);
     const next = new URLSearchParams(searchParams);
     next.delete('reorder');
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams]);
+  const closeAdd = useCallback(() => { setShowAddModal(false); setReorderId(null); }, []);
+  const deepLink = useDeepLinkLock({ open: showAddModal, fromLink, onClose: closeAdd });
   const wasOpen = React.useRef(false);
   useEffect(() => {
-    if (wasOpen.current && !showAddModal) setReorderId(null);
+    if (wasOpen.current && !showAddModal) { setReorderId(null); setFromLink(false); }
     wasOpen.current = showAddModal;
   }, [showAddModal]);
   const [editBillTarget, setEditBillTarget] = useState(null); // whole bill being edited
@@ -687,7 +695,7 @@ const PurchasesPage = () => {
   // ── New purchase: a page of its own (mockup purchases-12) ────────────────────
   if (showAddModal) {
     return (
-      <div className="mx-auto flex w-full max-w-[1180px] flex-col pb-16">
+      <div className="mx-auto flex w-full max-w-[1180px] flex-col pb-16" {...deepLink.touchProps}>
         <MultiPurchaseForm
           products={products}
           suppliers={suppliers}

@@ -6,6 +6,7 @@ import { cn, generateUUID } from '../../lib/utils';
 import { classifyWriteFailure } from '../../lib/writeOutcome';
 import { gstinError } from '../../lib/supplierView';
 import { Label, Msg, Hint } from './parts';
+import { usePlanLock } from '../../context/planLockState';
 
 /**
  * Add Supplier / Edit Supplier (mockups 11 and 12), one dialog.
@@ -51,7 +52,10 @@ export default function SupplierForm({ open, supplier = null, billCount, onClose
   const gErr = gstinError(f.gstin);
   const canSave = f.name.trim() && !gErr && !busy;
 
+  // Plan ended (20270210): checked again at Save; the form is kept as typed.
+  const { blocked: planBlocked } = usePlanLock();
   const save = async (e) => {
+    if (planBlocked()) { e?.preventDefault?.(); return; }
     e?.preventDefault();
     if (!canSave) return;
     setBusy(true); setMsg(null);

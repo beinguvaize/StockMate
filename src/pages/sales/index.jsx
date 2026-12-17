@@ -90,8 +90,12 @@ const SalesPage = () => {
   // The table whose tab is currently open in the builder (restaurant only).
   const [activeTable, setActiveTable] = useState(null); // { table, tab }
 
+  // Plan ended (20270210): a kitchen ticket is an entry; the poster opens
+  // and the items stay unsent in the cart.
+  const { blocked: planBlockedKot } = usePlanLock();
   // Fire a kitchen order ticket for the active table, then print it.
   const sendTableKOT = async (items) => {
+    if (planBlockedKot()) return false;
     const { data, error } = await createTicket({
       tableId: activeTable?.table?.id || null,
       tableLabel: activeTable?.table?.label || null,
