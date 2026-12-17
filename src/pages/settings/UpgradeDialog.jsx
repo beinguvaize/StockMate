@@ -84,7 +84,7 @@ export function QuoteBreakdown({ quote }) {
   );
 }
 
-export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan that fits' }) {
+export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan that fits', title = 'Upgrade your plan', preselect = null }) {
   const { currentTenant, reloadTenant } = useTenant();
   const { currentUser } = useAuth() || {};
   const mayAsk = !onlinePaymentSwitchedOff() && canBuyPlan(currentUser?.roles);
@@ -101,6 +101,17 @@ export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan t
   const [pick, setPick] = useState(null); // { plan, quote, loading, error }
 
   useEffect(() => { if (!open) { setPick(null); setNote(null); } }, [open]);
+
+  // Renew from the plan-ended poster: the last plan is picked already, so
+  // its price shows at once (frame 04). Only when online payment is on.
+  const preselected = React.useRef(false);
+  useEffect(() => {
+    if (!open) { preselected.current = false; return; }
+    if (!preselect || !payOn || preselected.current) return;
+    preselected.current = true;
+    showQuote(preselect);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, payOn, preselect]);
 
   const showQuote = async (planKey) => {
     setNote(null);
@@ -171,7 +182,7 @@ export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan t
   };
 
   return (
-    <Dialog open={open} onClose={busy ? () => {} : onClose} width={480} title="Upgrade your plan" subtitle={reason}
+    <Dialog open={open} onClose={busy ? () => {} : onClose} width={480} title={title} subtitle={reason}
       footer={<>
         <Button variant="secondary" onClick={onClose} disabled={!!busy}>Close</Button>
         <a href={`mailto:pro@ledgr.pro?subject=Upgrade Request: ${currentTenant?.name || ''}`}
@@ -181,11 +192,12 @@ export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan t
         const action = payOn ? changeAction(id, currentTenant) : null;
         const picked = pick?.plan === id;
         return (
-          <div key={id} className="border-t border-sep py-3 first:border-t-0">
+          <div key={id} className={cn('border-t border-sep py-3 first:border-t-0', preselect && picked && 'plan-sel')}>
             <div className="flex items-center gap-3">
               <span className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[10px] bg-tile text-ink-2"><Sparkles size={16} aria-hidden="true" /></span>
               <div className="min-w-0 flex-1">
-                <b className="block font-tight text-[13.5px] font-semibold text-ink">{PLANS[id]?.label} · {priceText(PLANS[id]?.price)}</b>
+                <b className="block font-tight text-[13.5px] font-semibold text-ink">{PLANS[id]?.label} · {priceText(PLANS[id]?.price)}
+                  {preselect === id && <span className="plan-last">Your last plan</span>}</b>
                 <small className="block text-[12px] text-mute">{blurb}</small>
               </div>
               {payOn && !picked && action !== 'contact' && (

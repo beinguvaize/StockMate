@@ -80,7 +80,11 @@ export function stripPlanTag(text) {
   return String(text ?? '').replace(/^[\s\S]*?PLAN_(?:(?:BILL|USER)_LIMIT|ENDED):\s*/, '');
 }
 
+import { announcePlanEnded } from './planLock';
+
 export function classifyWriteFailure(error, { noun = 'change' } = {}) {
+  // Plan ended (PLAN-03): the renew poster opens; the card still says why.
+  announcePlanEnded(error);
   const detail = stripPlanTag(String(error?.message || error || '').trim());
 
   if (isTransportFailure(error)) {

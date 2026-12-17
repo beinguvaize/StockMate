@@ -22,6 +22,7 @@ import OfflineGraceBanner from './OfflineGraceBanner';
 import UpdateNotice from './UpdateNotice';
 import OfflineLockScreen from './OfflineLockScreen';
 import { TopBarSlotProvider, TopBarSlotTarget } from './TopBarSlot';
+import { PlanLockProvider } from '../context/PlanLockContext';
 import { useOfflineGrace } from '../lib/offline/useOfflineGrace';
 import { Button } from './ui/button';
 import SearchPalette from './shell/SearchPalette';
@@ -968,6 +969,7 @@ const AppLayout = () => {
 
   return (
     <TopBarSlotProvider>
+    <PlanLockProvider>
     <div className="min-h-screen bg-canvas font-inter selection:bg-accent-signature/30 flex flex-col relative">
       {isImpersonating && (
         <div className="group fixed top-0 left-0 right-0 z-[200] h-2.5 print:hidden">
@@ -1026,6 +1028,7 @@ const AppLayout = () => {
         <Splash tenantId={currentTenant.id} onDone={() => setBulkSyncDismissed(true)} />
       )}
     </div>
+    </PlanLockProvider>
     </TopBarSlotProvider>
   );
 };
