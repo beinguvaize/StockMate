@@ -150,6 +150,27 @@ void main() {
     expect(find.text('Attendance'), findsNothing);
   });
 
+  group('canOpen: drawer and desktop shell (17 Dec)', () {
+    test('Payroll opens on Growth for who may view payroll (history only there)', () {
+      expect(canOpen('payroll', roles: ['OWNER'], plan: 'GROWTH'), isTrue);
+      expect(canOpen('payroll', roles: ['OWNER'], plan: 'FREE'), isTrue);
+      expect(canOpen('payroll', roles: ['SALES'], plan: 'PRO'), isFalse);
+      expect(canAccess('payroll', roles: ['OWNER'], plan: 'GROWTH'), isFalse,
+          reason: 'the full payroll stays Pro; canOpen only lets the screen open');
+    });
+    test('everything else is canAccess', () {
+      expect(canOpen('logistics', roles: ['OWNER'], plan: 'GROWTH'), isFalse);
+      expect(canOpen('logistics', roles: ['OWNER'], plan: 'PRO'), isTrue);
+      expect(canOpen('purchases', roles: ['OWNER'], plan: 'FREE'), isFalse);
+    });
+    test('the drawer and the desktop shell use canOpen', () {
+      final drawer = File('lib/features/dashboard/presentation/dashboard_screen.dart').readAsStringSync();
+      final shell = File('lib/features/shell/desktop_shell.dart').readAsStringSync();
+      expect(drawer, contains('.where((i) => canOpen(i.feature,'));
+      expect(RegExp(r'canOpen\(item\.feature').allMatches(shell).length, 2);
+    });
+  });
+
   group('More menu tiles (17 Dec)', () {
     bool tile(String f, String plan, List<String> roles, {bool always = false, bool kept = false}) =>
         menuTileVisible(feature: f, alwaysShow: always, roles: roles, plan: plan, payrollKept: kept);
