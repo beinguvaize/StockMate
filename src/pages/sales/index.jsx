@@ -32,7 +32,7 @@ import { deliveryFieldsOf, heldDeliveryStore, sendDeliveryDetails } from '../../
 import { editMetaOf } from './lib/editMeta';
 import { supabase } from '../../lib/supabase';
 import { readHandoff, saleIsConversion, markFailedWords } from '../../lib/convertHandoff';
-import { classifyWrite } from '../../lib/serverReach';
+import { classifyWrite, withStatus } from '../../lib/serverReach';
 import { useEstimates } from '../../hooks/useEstimates';
 import { useOrders } from '../../hooks/useOrders';
 import { markUnsaved } from '../../lib/unsavedWork';
@@ -617,7 +617,7 @@ const SalesPage = () => {
                 if (!clientId && form.name && form.gstin) {
                   try {
                     const newId = generateRef('CLI');
-                    const { data: ins, error: insErr } = await supabase
+                    const { data: ins, error: insErr } = withStatus(await supabase
                       .from('clients')
                       .insert({
                         id:                  newId,
@@ -631,7 +631,7 @@ const SalesPage = () => {
                         outstanding_balance: 0,
                       })
                       .select('id')
-                      .maybeSingle();
+                      .maybeSingle());
                     if (insErr) {
                       // eslint-disable-next-line no-console
                       console.warn('[convert] client auto-create failed (non-fatal)', insErr);

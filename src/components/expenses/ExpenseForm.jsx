@@ -11,6 +11,7 @@ import { recurringTemplateFor, scheduleLine, nextRun, WEEKDAYS } from '../../lib
 import { dayMonth } from '../../lib/expenseList';
 import { Dot, Toggle, Seg, Label, Hint, rupees, rupeesPaise } from './parts';
 import { caseName } from '../../lib/shopTextStyle';
+import { supabase } from '../../lib/supabase';
 
 /**
  * New / edit expense (expenses-03, 04, 05). A wide dialog in two columns:
@@ -66,11 +67,17 @@ export default function ExpenseForm({
   const [plainError, setPlainError] = useState('');
   const [repeatHint, setRepeatHint] = useState('');
   const [catOpen, setCatOpen] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [notSaved, setNotSaved] = useState('');   // "Check again" found nothing: the form is kept
+  // One id per opened form, so "Check again" can look for exactly this expense.
+  const newId = useRef(null);
 
   useEffect(() => {
     if (!open) return;
     setForm(initial || blankExpense());
+    newId.current = globalThis.crypto?.randomUUID?.() ?? null;
     setSaving(false); setFailure(null); setPlainError(''); setRepeatHint(''); setCatOpen(false);
+    setChecking(false); setNotSaved('');
   }, [open, initial]);
 
   const set = (patch) => setForm((f) => ({ ...f, ...patch }));
@@ -86,7 +93,7 @@ export default function ExpenseForm({
 
   const handleSubmit = async (e) => {
     e?.preventDefault?.();
-    setFailure(null); setPlainError('');
+    setFailure(null); setPlainError(''); setNotSaved('');
 
     const amount = parseFloat(form.amount);
     if (!amount || amount <= 0) { setPlainError('Amount must be greater than 0.'); return; }
@@ -109,7 +116,7 @@ export default function ExpenseForm({
     try {
       ({ error } = editing
         ? await updateExpense({ ...expenseData, id: editing.id })
-        : await addExpense(expenseData));
+        : await addExpense(newId.current ? { ...expenseData, id: newId.current } : expenseData));
     } catch (err) {
       error = err;
     }
@@ -145,7 +152,26 @@ export default function ExpenseForm({
     onSaved?.();
   };
 
-  const reread = async () => { try { await refetch?.(); } finally { onClose?.(); } };
+  // "Check again": look for this expense by its id. Found: it did save, so
+  // refresh and close. Not found: it did not, so the typed form stays and
+  // Save is offered again (same id, so it still cannot log twice). Could not
+  // look: say so and keep everything as it is.
+  const reread = async () => {
+    if (editing || !newId.current) { try { await refetch?.(); } finally { onClose?.(); } return; }
+    setChecking(true);
+    try {
+      const { data, error } = await supabase.from('expenses').select('id').eq('id', newId.current).maybeSingle();
+      if (error) throw error;
+      if (data) { try { await refetch?.(); } finally { onClose?.(); } return; }
+      setFailure(null);
+      setNotSaved('It did not save. Your entry is still here: press Save to log it.');
+    } catch (err) {
+      console.error('[expenses] check after an unclear save failed', err);
+      setNotSaved('Could not check yet. Your entry is still here; try Check again in a moment.');
+    } finally {
+      setChecking(false);
+    }
+  };
 
   // Footer hint (03: "Today's ₹340 is logged now; the repeat carries on from tomorrow.")
   const footHint = editing ? 'Repeat is set only when an expense is first logged.'
@@ -268,10 +294,11 @@ export default function ExpenseForm({
           </div>
         </div>
 
-        {(plainError || failure) && (
+        {(plainError || failure || notSaved) && (
           <div className="px-[22px] pb-1">
             {plainError && <p role="alert" className="rounded-[10px] bg-bad-soft px-3 py-2.5 text-[12.5px] text-bad-text">{plainError}</p>}
-            {failure && !failure.partial && <WriteFailure error={failure.error} noun="expense" onReread={reread} />}
+            {failure && !failure.partial && <WriteFailure error={failure.error} noun="expense" onReread={checking ? undefined : reread} />}
+            {notSaved && <p role="status" className="mt-2 rounded-[10px] bg-amber-soft px-3 py-2.5 text-[12.5px] text-amber-text">{notSaved}</p>}
             {partial && (
               <div role="alert" className="rounded-[10px] bg-amber-soft px-3 py-2.5 text-[12.5px] text-amber-text">
                 <b className="block font-tight font-semibold">Expense saved, but the repeat could not be {partial.maySaved ? 'confirmed' : 'set up'}</b>
