@@ -7,7 +7,7 @@ import { Button } from '../components/ui/button';
 import Dialog from '../components/ui/Dialog';
 import { Note, Eyebrow, EmptyCard } from '../components/tools/parts';
 import LabelSheet from '../components/labels/LabelSheet';
-import { isTransportFailure } from '../lib/writeOutcome';
+import { mayHaveCommitted } from '../lib/serverReach';
 import { cn } from '../lib/utils';
 import {
   LABEL_TEMPLATES, barcodeFormat, genInternalBarcode, printLabels, paginate,
@@ -172,7 +172,7 @@ const LabelPrinting = () => {
       setGenResult({
         total: plan.length,
         saved,
-        failed: { name: failed.p?.name || 'A product', reason: String(failed.error?.message || failed.error || ''), unsure: isTransportFailure(failed.error) },
+        failed: { name: failed.p?.name || 'A product', reason: String(failed.error?.message || failed.error || ''), unsure: mayHaveCommitted(failed.error) },
         notTried: plan.length - saved.length - 1,
       });
     }

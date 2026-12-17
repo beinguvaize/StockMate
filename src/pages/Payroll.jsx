@@ -10,7 +10,7 @@ import { usePayRunPreview } from '../hooks/usePayRunPreview';
 import { usePayrollAttendance } from '../hooks/usePayrollAttendance';
 import { useLinkedRange } from '../lib/linkedRange';
 import { todayISOInAppTZ } from '../lib/utils';
-import { classifyWriteFailure } from '../lib/writeOutcome';
+import { classifyWrite } from '../lib/serverReach';
 import { findOverlapping, parsePeriod } from '../lib/payrollPeriods';
 import {
   monthBounds, monthWords, staffRows, listTotals, filterStaff, periodWords, shopDay, dayWords,
@@ -138,7 +138,7 @@ export default function Payroll() {
       addNotification(`${emp.name} is now ${next === 'ACTIVE' ? 'active' : 'inactive'}.`, 'success');
       return;
     }
-    const f = classifyWriteFailure(res?.error, { noun: 'change' });
+    const f = classifyWrite(res?.error, { noun: 'change' });
     addNotification(f.maySaved
       ? `Couldn't confirm ${emp.name}'s status change — it may have saved. Reload to check. (${f.detail})`
       : `${emp.name}'s status was not changed: ${f.detail}`, 'error', 9000);
@@ -293,7 +293,7 @@ export default function Payroll() {
         onConfirm={async () => {
           const res = await deleteEmployee(deleting.id);
           if (res?.success) { addNotification(`${deleting.name} was removed from the staff list.`, 'success'); return null; }
-          const f = classifyWriteFailure(res?.error, { noun: 'delete' });
+          const f = classifyWrite(res?.error, { noun: 'delete' });
           return f.maySaved ? `Couldn't confirm the delete — it may have gone through. Reload to check. (${f.detail})` : `Not deleted: ${f.detail}`;
         }} />
 

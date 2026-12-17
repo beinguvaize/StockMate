@@ -9,7 +9,7 @@ import { usePeople } from '../hooks/usePeople';
 import { useSales } from '../hooks/useSales';
 import { supabase } from '../lib/supabase';
 import { todayISOInAppTZ } from '../lib/utils';
-import { classifyWriteFailure } from '../lib/writeOutcome';
+import { classifyWrite } from '../lib/serverReach';
 import {
   clientFacts, clientRows, filterClientRows, chipCounts, clientKpis, clientSummary, money,
 } from '../lib/clientView';
@@ -99,7 +99,7 @@ export default function Clients() {
   const doDelete = async (c) => {
     const res = await deleteClient(c.id);
     if (res && res.success === false) {
-      const f = classifyWriteFailure(res.error, { noun: 'delete' });
+      const f = classifyWrite(res.error, { noun: 'delete' });
       return f.maySaved ? `Couldn't confirm the delete — it may have gone through. Reload to check. (${f.detail})` : f.detail;
     }
     if (panelId === c.id) setPanelId(null);

@@ -7,7 +7,7 @@ import { Note, ProgressBar, downloadCsv } from '../components/tools/parts';
 import { supabase } from '../lib/supabase';
 import { useTenant } from '../context/TenantContext';
 import { normalizeHsn } from '../lib/hsn';
-import { isTransportFailure } from '../lib/writeOutcome';
+import { mayHaveCommitted } from '../lib/serverReach';
 import { maskGstin, plainLabel, rowErrors, rowOutcome, summarize, needsLook, isLocked, isMissingRpc, rpcRowStatuses, recheckStatuses } from '../lib/bulkRows';
 import { cn, randomChars } from '../lib/utils';
 import { caseName } from '../lib/shopTextStyle';
@@ -246,7 +246,7 @@ const BulkAdd = () => {
           viaRpc = true;
           rpcRef.current = true;
           if (error) {
-            const lost = isTransportFailure(error);
+            const lost = mayHaveCommitted(error);
             console.error('[BulkAdd] bulk_add_products failed:', error);
             if (!lost) requestIdRef.current = null;   // answered: next send is a new request
             sent.forEach(({ r }) => {
@@ -299,7 +299,7 @@ const BulkAdd = () => {
             push();
             continue;
           }
-          const firstTryDropped = isTransportFailure(error);
+          const firstTryDropped = mayHaveCommitted(error);
           // Fall back row-by-row so one bad row doesn't sink the chunk.
           for (let j = 0; j < chunk.length; j++) {
             const p = chunk[j];
@@ -310,7 +310,7 @@ const BulkAdd = () => {
               problems++;
               console.error(`[BulkAdd] ${type} row failed:`, p.name, e2);
               if (reasons.length < 5) reasons.push(`${p.name}: ${e2.message || String(e2)}`);
-              statusOf[r] = rowOutcome(e2, { firstTryDropped, isTransport: isTransportFailure });
+              statusOf[r] = rowOutcome(e2, { firstTryDropped, isTransport: mayHaveCommitted });
             } else {
               inserted++;
               statusOf[r] = { state: 'saved', note: hsnNote[r] };

@@ -8,7 +8,7 @@ import { HeldButton, RefreshFailedStrip, SavedTag } from '../components/Updating
 import { useTenant } from '../context/TenantContext';
 import { useAuth } from '../context/AuthContext';
 import { todayISOInAppTZ, cn } from '../lib/utils';
-import { classifyWriteFailure } from '../lib/writeOutcome';
+import { classifyWrite } from '../lib/serverReach';
 import { money } from '../lib/clientView';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -44,7 +44,7 @@ function CollectForm({ client, currencySymbol, onCancel, onSubmit, onReread, hol
     Number.isFinite(parsedAmount) &&
     parsedAmount > 0 &&
     parsedAmount <= Number(client.outstanding_balance) + 0.001;
-  const unconfirmed = failure && classifyWriteFailure(failure).maySaved;
+  const unconfirmed = failure && classifyWrite(failure).maySaved;
 
   const handleReview = useCallback(() => {
     if (!validAmount || unconfirmed) return;

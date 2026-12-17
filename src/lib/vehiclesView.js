@@ -8,7 +8,7 @@
  * dispatchRoute and reconcileRoute are built exactly as the old page built
  * them (moved here so they can be tested, not changed).
  */
-import { isTransportFailure } from './writeOutcome';
+import { mayHaveCommitted } from './serverReach';
 
 // ── Labels ───────────────────────────────────────────────────────────────────
 export const VEHICLE_TYPES = ['VAN', 'TRUCK', 'BIKE', 'CAR', 'OTHER'];
@@ -358,7 +358,7 @@ export const transferOutcome = (items, result) => {
     const reasons = byProduct[it.productId] || (stopped ? general : null);
     if (!reasons) return { ...it, status: 'moved', reason: '' };
     const reason = reasons.join(' · ');
-    return { ...it, status: reasons.some((r) => isTransportFailure(r)) ? 'unconfirmed' : 'failed', reason };
+    return { ...it, status: reasons.some((r) => mayHaveCommitted(r)) ? 'unconfirmed' : 'failed', reason };
   });
   const moved = lines.filter((l) => l.status === 'moved');
   return {

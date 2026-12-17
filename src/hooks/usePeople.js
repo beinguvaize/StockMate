@@ -3,6 +3,7 @@ import { supabase, restInsert, restUpdate, restRpc } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { normalizeNumericRows } from '../lib/numeric';
 import { fetchWithCache, queueFirst, queueAfterTransportFailure, upsertCachedRow, upsertCachedRows, removeCachedRows, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
+import { mayHaveCommitted } from '../lib/serverReach';
 import { readBackInto, byName } from '../lib/recordMerge';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { generateUUID } from '../lib/utils';
@@ -340,7 +341,9 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
     if (error) {
       console.error('addUser insert error:', error);
       if (onError) onError(error);
-      else alert('Failed to save staff profile: ' + error.message);
+      else alert(mayHaveCommitted(error)
+        ? `Couldn't confirm the staff profile was saved (${error.message || 'no answer'}). It may have been; saving again is safe.`
+        : 'Failed to save staff profile: ' + error.message);
       return false;
     }
     await fetchPeopleData();

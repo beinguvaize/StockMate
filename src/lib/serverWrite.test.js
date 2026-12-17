@@ -1,0 +1,71 @@
+import { describe, it, expect } from 'vitest';
+import { mayHaveCommitted, classifyWrite, NOT_RUN_TEXT } from './serverReach';
+import { classifyWriteFailure } from './writeOutcome';
+
+// A write that failed: did it maybe commit? A bare gateway answer used to
+// read "Not saved" (lib/writeOutcome alone, which is not changed).
+describe('a failed write that may have committed', () => {
+  const gateway504 = { message: 'upstream request timeout' };          // supabase-js, non-JSON body
+  const status504 = { message: 'Gateway Timeout', status: 504 };
+  const status502 = { message: '<html>502 Bad Gateway</html>', status: 502 };
+
+  it('the gateway answered for a stalled server: may have committed', () => {
+    for (const e of [gateway504, status504, status502, { message: 'no healthy upstream' }, { status: 503, message: '' }]) {
+      expect(mayHaveCommitted(e)).toBe(true);
+      const f = classifyWrite(e, { noun: 'expense' });
+      expect(f.kind).toBe('UNCONFIRMED');
+      expect(f.maySaved).toBe(true);
+      expect(f.title).toBe("Couldn't confirm this expense");
+      expect(f.title).not.toMatch(/not saved/i);
+    }
+    // The old rule said "Not saved" for the same error: the reason for this file.
+    expect(classifyWriteFailure(gateway504).title).toBe('Not saved');
+  });
+
+  it('no answer at all: may have committed (the old rule, unchanged)', () => {
+    for (const e of [new TypeError('Failed to fetch'), new Error('Request timed out. Check your connection.'), 'NetworkError when attempting to fetch resource']) {
+      expect(mayHaveCommitted(e)).toBe(true);
+      expect(classifyWrite(e).maySaved).toBe(true);
+    }
+  });
+
+  it('the server said it did not run it: nothing saved, say so plainly', () => {
+    for (const e of [
+      { code: 'PGRST003', message: 'Timed out acquiring connection from connection pool.' },
+      { code: 'PGRST001', message: 'Database client error' },
+      { code: '57014', message: 'canceling statement due to statement timeout' },
+      { status: 429, message: 'Too many requests' },
+    ]) {
+      expect(mayHaveCommitted(e)).toBe(false);
+      const f = classifyWrite(e);
+      expect(f.maySaved).toBe(false);
+      expect(f.title).toBe('Not saved');
+      expect(f.detail).toBe(NOT_RUN_TEXT);
+    }
+  });
+
+  it('a refusal by the database keeps its own words', () => {
+    const rls = { code: '42501', message: 'new row violates row-level security policy for table "expenses"' };
+    const raised = { code: 'P0001', message: 'Amount must be more than 0' };
+    const dup = { code: '23505', message: 'duplicate key value violates unique constraint "expenses_pkey"' };
+    for (const e of [rls, raised, dup]) {
+      expect(mayHaveCommitted(e)).toBe(false);
+      expect(classifyWrite(e)).toEqual(classifyWriteFailure(e));
+    }
+    // A database message that happens to contain "timeout" but has a code is
+    // the server's own answer, not the gateway's.
+    expect(mayHaveCommitted({ code: 'P0001', message: 'Pay run timeout window closed' })).toBe(false);
+  });
+
+  it('nothing failed, or a write held back on this device: not "may have committed"', () => {
+    expect(mayHaveCommitted(null)).toBe(false);
+    expect(mayHaveCommitted(undefined)).toBe(false);
+    expect(mayHaveCommitted({ code: 'LOCAL_WRITE_FAILED', message: 'IndexedDB quota' })).toBe(false);
+    expect(mayHaveCommitted({ code: 'BILL_NOT_UPLOADED', message: 'The bill is still waiting to upload' })).toBe(false);
+  });
+
+  it('string reasons (vehicle stock moves) are read the same way', () => {
+    expect(mayHaveCommitted('upstream request timeout')).toBe(true);
+    expect(mayHaveCommitted('Not enough stock in the van')).toBe(false);
+  });
+});

@@ -16,7 +16,7 @@ import { FreshBackupNote } from '../components/backup/FreshBackupNotice';
 import {
   replacedGroups, restoreSteps, fmtSize, fmtWhen, pickedLine,
 } from '../lib/backupView';
-import { isTransportFailure } from '../lib/writeOutcome';
+import { mayHaveCommitted } from '../lib/serverReach';
 import { Button } from '../components/ui/button';
 import Dialog from '../components/ui/Dialog';
 import {
@@ -320,7 +320,7 @@ const BackupRestore = ({ inRail = false } = {}) => {
       if (fileRef.current) fileRef.current.value = '';
     } catch (err) {
       console.error('[restore] failed:', err);
-      if (isTransportFailure(err) && jobId) {
+      if (mayHaveCommitted(err) && jobId) {
         // The connection dropped. The restore may have committed or not;
         // the server knows, so ask it instead of guessing either way.
         const { data } = await supabase.rpc('restore_last', { p_tenant_id: currentTenantId });

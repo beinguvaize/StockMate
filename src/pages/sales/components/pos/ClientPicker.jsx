@@ -4,6 +4,7 @@ import { Button } from '../../../../components/ui/button';
 import { Badge } from '../../../../components/ui/badge';
 import FieldError, { useShake } from '../../../../components/motion/FieldError';
 import { restInsert } from '../../../../lib/supabase';
+import { mayHaveCommitted } from '../../../../lib/serverReach';
 import { formatCurrency, generateRef, cn } from '../../../../lib/utils';
 import { nameBlur } from '../../../../lib/shopTextStyle';
 import { useNotifications } from '../../../../context/NotificationContext';
@@ -101,7 +102,14 @@ export default function ClientPicker({
     };
     const { error } = await restInsert('clients', row);
     setSaving(false);
-    if (error) { setErr(`Could not add customer: ${error.message}`); return; }
+    if (error) {
+      // A new id is made on every Add, so adding again after one that may
+      // have gone through could make the customer twice: say to look first.
+      setErr(mayHaveCommitted(error)
+        ? `Couldn't confirm the customer was added (${error.message || 'no answer'}). They may have been saved: search for them before adding again.`
+        : `Could not add customer: ${error.message}`);
+      return;
+    }
     onAdded(row);
     setNewCust({ type: 'B2C', name: '', phone: '', aadhaar: '', gstin: '' });
     pick(id);

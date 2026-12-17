@@ -10,7 +10,7 @@ import {
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
 import { Seg, Switch } from '../../components/documents/DocParts';
-import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { classifyWrite } from '../../lib/serverReach';
 import { duplicateInvoiceDraft } from '../../lib/duplicateInvoice';
 import { formatShortDateTime, todayISOInAppTZ, generateRef } from '../../lib/utils';
 import { saleFailureMessage } from '../sales/lib/saleSaveOutcome';
@@ -195,7 +195,7 @@ const CreateDocument = () => {
     // A refusal says "Not saved" and the server's reason. A dropped connection
     // may still have committed, so it says it could not confirm instead.
     const fail = (m) => {
-      const f = classifyWriteFailure(typeof m === 'string' ? new Error(m) : m, { noun: cfg.label.toLowerCase() });
+      const f = classifyWrite(typeof m === 'string' ? new Error(m) : m, { noun: cfg.label.toLowerCase() });
       setFailure({
         title: f.title,
         detail: f.maySaved ? `It may have been saved: check the list before saving again. ${f.detail}` : f.detail,
@@ -401,7 +401,9 @@ const CreateDocument = () => {
         <Button variant="secondary" onClick={goBack}>Cancel</Button>
         {/* Looks disabled until the document is complete, but still answers a
             press: it then says what is missing instead of doing nothing. */}
-        <Button aria-disabled={!canSave} disabled={saving} onClick={handleSave}
+        {/* After a save that may have gone through, Save again could make a
+            second document: the failure offers the list to check instead. */}
+        <Button aria-disabled={!canSave} disabled={saving || !!failure?.maySaved} onClick={handleSave}
           className={!canSave && !saving ? 'opacity-40' : undefined}>
           {saving ? 'Saving…' : onlyOn ? 'Create invoice' : `Save ${cfg.label.toLowerCase()}`}
         </Button>
