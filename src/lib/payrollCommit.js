@@ -59,16 +59,15 @@ export function costFailureText(error, { maySavedBefore = false, again = 'Press 
 }
 
 /**
- * A 23505 from process_payroll_run on THIS run's own key: the payroll row
- * (payroll_pkey, id = the run id) or one of its expense / advance-entry rows
- * (PAY-<run>-…, PAYADV-<run>-…, ADVREC-<run>-…). Only that means "saved".
+ * A 23505 from process_payroll_run on THIS run's payroll row: constraint
+ * payroll_pkey with the key exactly the run id. Only that means "saved" (by
+ * an earlier press). A collision on an expense or advance-entry key means
+ * this call's own insert rolled back: nothing was saved.
  */
 export function isRunOwnKeyCollision(error, runId) {
   if (!error || String(error.code || '') !== '23505' || !runId) return false;
   const text = `${error.message || ''} ${error.details || ''}`;
-  if (!/"(payroll_pkey|expenses_pkey|staff_advance_entries_pkey)"/.test(text)) return false;
-  const esc = String(runId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`Key \\(id\\)=\\((PAY-|PAYADV-|ADVREC-)?${esc}(-[^)]*)?\\)`).test(text);
+  return text.includes('"payroll_pkey"') && text.includes(`Key (id)=(${runId})`);
 }
 
 const num = (v) => {
