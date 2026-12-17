@@ -180,10 +180,10 @@ export function planRowText(plan) {
   const feat = (f) => p.features.includes(f);
   if (key === 'GROWTH') {
     const bills = p.maxInvoices === -1 ? 'unlimited bills' : `${p.maxInvoices.toLocaleString('en-IN')} bills a month`;
-    return ['Purchases, suppliers and reports', users, bills].join(', ');
+    return ['Purchases, suppliers and basic reports', users, bills].join(', ');
   }
   if (key === 'PRO') {
-    const parts = [has('payroll') && 'Payroll', feat('multi_location_inventory') && 'multi-location stock', feat('price_lists') && 'price lists', users];
+    const parts = [feat('reports_detailed') && 'Detailed reports', has('payroll') && (feat('reports_detailed') ? 'payroll' : 'Payroll'), feat('multi_location_inventory') && 'multi-location stock', feat('price_lists') && 'price lists', users];
     return parts.filter(Boolean).join(', ');
   }
   const parts = ['Everything in Pro', users, has('audit-log') && 'audit log', has('labels') && 'barcode labels'];

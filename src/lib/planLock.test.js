@@ -164,8 +164,8 @@ describe('posterBenefits: every tile true of the plan on offer', () => {
 });
 
 describe('planRowText: only what PLANS says the plan has', () => {
-  it('Growth', () => expect(planRowText('GROWTH')).toBe('Purchases, suppliers and reports, 1 user, 300 bills a month'));
-  it('Pro', () => expect(planRowText('PRO')).toBe('Payroll, multi-location stock, price lists, up to 3 users'));
+  it('Growth', () => expect(planRowText('GROWTH')).toBe('Purchases, suppliers and basic reports, 1 user, 300 bills a month'));
+  it('Pro', () => expect(planRowText('PRO')).toBe('Detailed reports, payroll, multi-location stock, price lists, up to 3 users'));
   it('Enterprise: no API access or white-label', () => {
     expect(planRowText('ENTERPRISE')).toBe('Everything in Pro, unlimited users, audit log, barcode labels');
     expect(planRowText('ENTERPRISE')).not.toMatch(/api|white/i);

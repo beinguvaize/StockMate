@@ -72,7 +72,8 @@ class _DashboardHomeState extends ConsumerState<DashboardHome> {
   bool _can(TenantContext? ctx, String feature) =>
       ctx != null &&
       canAccess(feature,
-          roles: ctx.roles, plan: ctx.plan, permissions: ctx.permissions);
+          roles: ctx.roles, plan: ctx.plan, permissions: ctx.permissions,
+          payrollKept: payrollKeptFor(ctx, ref.read(payrollKeptProvider).valueOrNull));
 
   Widget _in(int index, Widget child) => BlEntrance(index: index, child: child);
 
