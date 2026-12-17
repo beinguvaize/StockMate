@@ -38,7 +38,8 @@ export type LoginAccessDeps = {
   /** login_access_list() with the caller's JWT. */
   listAsCaller: (jwt: string) =>
     PromiseLike<{ data: unknown; error: { message: string; hint?: string | null } | null }>;
-  /** auth.admin.getUserById with the service key: is it banned now, and by whom. */
+  /** auth.admin.getUserById with the service key: is it banned now, and by whom.
+   *  { data: null, error: null } = this users row has no sign-in login at all. */
   readAuth: (userId: string) => PromiseLike<{ data: AuthState | null; error: { message: string } | null }>;
   /** auth.admin.updateUserById(userId, { ban_duration, app_metadata: { banned_by } }) with the service key. */
   setBan: (userId: string, banDuration: string, bannedBy: string | null) => PromiseLike<{ error: { message: string } | null }>;
@@ -54,10 +55,13 @@ export const BANNED_BY_SHOP = "shop";
  */
 export async function applyLoginState(
   deps: Pick<LoginAccessDeps, "readAuth" | "setBan">, userId: string, state: "on" | "off",
-): Promise<{ error: string | null; changed: boolean }> {
+): Promise<{ error: string | null; changed: boolean; noLogin?: boolean }> {
   let cur;
   try { cur = await deps.readAuth(userId); } catch (e) { return { error: String(e), changed: false }; }
-  if (cur.error || !cur.data) return { error: cur.error?.message ?? "login not found", changed: false };
+  if (cur.error) return { error: cur.error.message, changed: false };
+  // No sign-in login behind this users row: nothing to ban or lift. Not a
+  // failure, so it neither fails a sync nor keeps a retry marker alive.
+  if (!cur.data) return { error: null, changed: false, noLogin: true };
   const { banned, bannedBy } = cur.data;
   const ours = bannedBy === BANNED_BY_SHOP;
   if (state === "off") {
@@ -164,11 +168,13 @@ async function sync(
       && ((r as { state?: unknown }).state === "on" || (r as { state?: unknown }).state === "off"))
     .slice(0, SYNC_MAX);
   const failed: string[] = [];
+  const noLogin: string[] = [];
   let changed = 0;
   for (const r of rows) {
     const res = await applyLoginState(deps, r.user_id, r.state);
     if (res.error) { failed.push(r.user_id); log("login-access: sync failed for", r.user_id, r.state, res.error); }
+    else if (res.noLogin) noLogin.push(r.user_id);
     else if (res.changed) changed++;
   }
-  return reply({ ok: failed.length === 0, synced: rows.length, changed, failed }, failed.length ? 502 : 200);
+  return reply({ ok: failed.length === 0, synced: rows.length, changed, failed, no_login: noLogin }, failed.length ? 502 : 200);
 }

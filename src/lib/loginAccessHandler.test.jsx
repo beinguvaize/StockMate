@@ -1,3 +1,5 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
 // login-access (edge function) handler and the web pieces around a switched-off
 // login, with fakes. No network.
 import React from 'react';
@@ -26,7 +28,7 @@ const deps = (over = {}, auth = {}) => {
     calls,
     checkAsCaller: async (jwt, id, state) => { calls.check.push([jwt, id, state]); return { data: { ok: true }, error: null }; },
     listAsCaller: async (jwt) => { calls.list.push(jwt); return { data: [], error: null }; },
-    readAuth: async (id) => ({ data: auth[id] ?? { banned: false, bannedBy: null }, error: null }),
+    readAuth: async (id) => ({ data: id in auth ? auth[id] : { banned: false, bannedBy: null }, error: null }),
     setBan: async (id, d, by) => { calls.ban.push([id, d, by]); return { error: null }; },
     log: (...a) => calls.log.push(a),
     ...over,
@@ -72,7 +74,7 @@ describe('login-access handler', () => {
     }, { ON1: { banned: true, bannedBy: 'shop' }, OFF1: { banned: false, bannedBy: null }, P: { banned: true, bannedBy: null } });
     const r = await handleLoginAccess(post({ action: 'sync' }), d);
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ ok: true, synced: 3, changed: 2, failed: [] });
+    expect(await r.json()).toEqual({ ok: true, synced: 3, changed: 2, failed: [], no_login: [] });
     expect(d.calls.ban).toEqual([['ON1', BAN_ON, null], ['OFF1', BAN_OFF, BANNED_BY_SHOP]]);
   });
   it('sync: a refused list keeps its words; a failed login is named and logged', async () => {
@@ -85,6 +87,26 @@ describe('login-access handler', () => {
     expect(r2.status).toBe(502);
     expect((await r2.json()).failed).toEqual(['X']);
     expect(d.calls.log.length).toBe(1);
+  });
+  it('sync: a users row with no sign-in login is skipped, not a failure (200, no ban)', async () => {
+    const d = deps({ listAsCaller: async () => ({ data: [{ user_id: 'NOAUTH', state: 'on' }, { user_id: 'U2', state: 'off' }], error: null }) },
+      { NOAUTH: null });
+    const r = await handleLoginAccess(post({ action: 'sync' }), d);
+    expect(r.status).toBe(200);
+    const b = await r.json();
+    expect(b).toMatchObject({ ok: true, synced: 2, failed: [], no_login: ['NOAUTH'] });
+    expect(d.calls.ban).toEqual([['U2', BAN_OFF, BANNED_BY_SHOP]]);
+  });
+  it('switching a login with no sign-in side answers ok, nothing to ban', async () => {
+    const d = deps({}, { NOAUTH: null });
+    const r = await handleLoginAccess(post({ user_id: 'NOAUTH', state: 'off' }), d);
+    expect(r.status).toBe(200);
+    expect(d.calls.ban).toEqual([]);
+  });
+  it('the edge function maps "User not found" to no login, other errors stay errors', () => {
+    const src = readFileSync(join(process.cwd(), 'supabase', 'functions', 'login-access', 'index.ts'), 'utf8');
+    expect(src).toMatch(/status === 404 \|\| \/not found\/i\.test/);
+    expect(src).toMatch(/if \(error\) return \{ data: null, error: \{ message: error\.message \} \};/);
   });
   it('no token, bad body: refused before any check or ban', async () => {
     const d = deps();

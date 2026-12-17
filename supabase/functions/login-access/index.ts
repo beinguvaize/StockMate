@@ -33,7 +33,12 @@ Deno.serve((req) => handleLoginAccess(req, {
   },
   readAuth: async (userId) => {
     const { data, error } = await admin.auth.admin.getUserById(userId);
-    if (error || !data?.user) return { data: null, error: { message: error?.message ?? "login not found" } };
+    // No such login (404 / "User not found"): a users row with no sign-in.
+    if (error && ((error as { status?: number }).status === 404 || /not found/i.test(error.message ?? ""))) {
+      return { data: null, error: null };
+    }
+    if (error) return { data: null, error: { message: error.message } };
+    if (!data?.user) return { data: null, error: null };
     const until = (data.user as { banned_until?: string | null }).banned_until;
     const banned = !!until && new Date(until).getTime() > Date.now();
     const by = (data.user.app_metadata as Record<string, unknown> | undefined)?.banned_by;
