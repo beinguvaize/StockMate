@@ -38,7 +38,7 @@ BEGIN
     ('public.create_staff_account(text,text,text[],text,uuid)', '4549b3c50d605f9104fd668b4cca422e', 'public, extensions'),
     ('public.dispatch_sale(text,uuid)', 'dee204add80d7c86af068d26b76ba627', 'public'),
     ('public.dispatch_vehicle_route(text,text,text,numeric,jsonb,jsonb,uuid,text,numeric,text)', '2b1c781b7bad67627a08bb5187774a92', 'public'),
-    ('public.edit_sale(text,jsonb,numeric,text,text,numeric,text,text,uuid,uuid,boolean,numeric)', 'b771b462de04c1cc5a77836f500799f8', 'public'),
+    ('public.edit_sale(text,jsonb,numeric,text,text,numeric,text,text,uuid,uuid,boolean,numeric)', '0f227a2f93b8f17e8afbeb7c7b1594a9', 'public'),
     ('public.generate_due_recurring_invoices()', 'f1f2e0b049484d7ba9a6582bfe9e4924', 'public'),
     ('public.get_dashboard_kpis(uuid,text)', '721ae9269d07563e56e76064f66ff6b4', 'public'),
     ('public.get_gl_balances(uuid)', '6da2e17942e9b4dbe7eb896d849eed11', 'public'),

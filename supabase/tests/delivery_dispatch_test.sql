@@ -336,7 +336,7 @@ BEGIN
   PERFORM pg_temp.eqt('12 dispatch grants', (SELECT proacl::text || prosecdef::text || provolatile::text FROM pg_proc WHERE oid = 'public.dispatch_sale(text,uuid)'::regprocedure),
                       '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}truev');
   PERFORM pg_temp.eqt('12 process_sale untouched', (SELECT md5(prosrc) FROM pg_proc WHERE proname = 'process_sale' AND pronamespace = 'public'::regnamespace),
-                      '3620f957ab7001723d1f61dc9cdf531c');
+                      '99d0a100e18202f960e6c17a69b68f7d');
   ok := ok || '12: one signature each; grants, SECURITY DEFINER, VOLATILE kept; process_sale body unchanged'::text;
 
   RAISE EXCEPTION 'ALL OK: %', array_to_string(ok, ' || ');

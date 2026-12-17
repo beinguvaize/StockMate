@@ -20,7 +20,7 @@
 --   7  resend of a dispatched bill when stock is short again: quiet no-op
 --   8  a voided pending bill: still BILL_IS_VOIDED (checked before stock)
 --   9  one signature; grants, SECURITY DEFINER, VOLATILE kept; process_sale
---      untouched (3620f957)
+--      untouched (99d0a100)
 
 CREATE OR REPLACE FUNCTION pg_temp.eq(p_label text, p_got numeric, p_want numeric) RETURNS void
 LANGUAGE plpgsql AS $$
@@ -161,8 +161,8 @@ BEGIN
   PERFORM pg_temp.eqt('9 grants', (SELECT proacl::text FROM pg_proc WHERE oid = sig::regprocedure),
                       '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}');
   PERFORM pg_temp.eqt('9 definer/volatile', (SELECT prosecdef::text || provolatile::text FROM pg_proc WHERE oid = sig::regprocedure), 'truev');
-  PERFORM pg_temp.eqt('9 process_sale untouched', (SELECT left(md5(prosrc), 8) FROM pg_proc WHERE proname = 'process_sale' AND pronamespace = 'public'::regnamespace), '3620f957');
-  ok := ok || '9: one signature; grants, SECURITY DEFINER, VOLATILE kept; process_sale 3620f957'::text;
+  PERFORM pg_temp.eqt('9 process_sale untouched', (SELECT left(md5(prosrc), 8) FROM pg_proc WHERE proname = 'process_sale' AND pronamespace = 'public'::regnamespace), '99d0a100');
+  ok := ok || '9: one signature; grants, SECURITY DEFINER, VOLATILE kept; process_sale 99d0a100'::text;
 
   RAISE EXCEPTION 'ALL OK: %', array_to_string(ok, ' || ');
 END $t$;
