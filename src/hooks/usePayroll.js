@@ -6,6 +6,7 @@ import { normalizeNumericRows } from '../lib/numeric';
 import useRefetchOnFocus from './useRefetchOnFocus';
 import { usePageRead } from './usePageRead';
 import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
+import { isRunOwnKeyCollision } from '../lib/payrollCommit';
 import { readFailureText } from '../lib/serverReach';
 
 const EMPLOYEE_NUMERIC = ['daily_rate', 'days_worked', 'amount_paid', 'salary'];
@@ -240,11 +241,21 @@ export const usePayroll = (tenantId) => {
       // still saving when this one arrived (a stall), or that committed
       // behind a lost reply. The run is there; read it back and say so.
       if (error.code === '23505') {
-        const { data: there } = await supabase.from('payroll').select('*')
+        const { data: there, error: readErr } = await supabase.from('payroll').select('*')
           .eq('id', runId).eq('tenant_id', tenantId).maybeSingle();
         if (there) {
           setPayrollRecords(prev => [toPayrollRecord(there), ...prev.filter(r => r.id !== there.id)]);
           return { success: true, expensesPosted: 0, replayed: true, runId };
+        }
+        // Could not read it back (another stall, or not visible yet). It is
+        // "already saved" only when the collision is this run's OWN key; any
+        // other 23505 stays the server's refusal.
+        if (readErr) console.error('pay run read-back after 23505 failed:', readErr);
+        if (isRunOwnKeyCollision(error, runId)) {
+          return {
+            success: false, runId,
+            error: { code: '23505', alreadySaved: true, message: String(error.message || ''), details: error.details ?? null },
+          };
         }
       }
       return { success: false, error: status ? Object.assign({ status }, error) : error, runId };

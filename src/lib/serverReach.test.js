@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { isServerUnreachable, readFailureText, showServerUnreachable, UNREACHABLE_TEXT } from './serverReach';
+import { isServerUnreachable, readFailureText, accessFailure, isRetryableAuthFailure, UNREACHABLE_TEXT } from './serverReach';
+import { storedSignInUserId } from './storedSignIn';
 
 describe('the server did not answer, or said no', () => {
   it('reads a bare gateway reply as unreachable (supabase-js turns a 504 body into { message })', () => {
@@ -29,16 +30,48 @@ describe('the server did not answer, or said no', () => {
   });
 });
 
-describe('the whole-app "could not reach the server" screen', () => {
+describe('the whole-app "could not reach / could not check" screen', () => {
   const owner = { id: 'u', roles: ['OWNER'] };
-  it('shows when the profile or the shop could not be read', () => {
-    expect(showServerUnreachable({ session: {}, currentUser: null, profileUnreachable: { status: 504 } })).toBe(true);
-    expect(showServerUnreachable({ session: {}, currentUser: owner, tenantUnreachable: { status: 504 }, currentTenant: null })).toBe(true);
+  const kindOf = (args) => { const f = accessFailure(args); return f && `${f.kind}/${f.part}`; };
+
+  it('a stall on the profile or the shop says the server did not answer', () => {
+    expect(kindOf({ session: {}, currentUser: null, profileReadFailure: { status: 504 } })).toBe('unreachable/profile');
+    expect(kindOf({ session: {}, currentUser: null, profileReadFailure: { message: 'upstream request timeout' } })).toBe('unreachable/profile');
+    expect(kindOf({ session: {}, currentUser: owner, tenantReadFailure: { status: 504 }, currentTenant: null })).toBe('unreachable/tenant');
   });
-  it('not when a saved shop is showing, for an admin, or when nothing failed', () => {
-    expect(showServerUnreachable({ session: {}, currentUser: owner, tenantUnreachable: { status: 504 }, currentTenant: { id: 't' } })).toBe(false);
-    expect(showServerUnreachable({ session: {}, currentUser: { roles: ['GLOBAL_ADMIN'] }, tenantUnreachable: {}, currentTenant: null })).toBe(false);
-    expect(showServerUnreachable({ session: {}, currentUser: null, profileUnreachable: null })).toBe(false);
-    expect(showServerUnreachable({ session: null, currentUser: null, profileUnreachable: { status: 504 } })).toBe(false);
+
+  it('a real refusal keeps its own words: the sign-in could not be checked', () => {
+    expect(kindOf({ session: {}, currentUser: null, profileReadFailure: { status: 401, message: 'JWT expired', code: 'PGRST301' } })).toBe('unchecked/profile');
+    expect(kindOf({ session: {}, currentUser: null, profileReadFailure: { status: 403, code: '42501', message: 'permission denied for table users' } })).toBe('unchecked/profile');
+    expect(kindOf({ session: {}, currentUser: owner, tenantReadFailure: { code: '42501', message: 'permission denied' }, currentTenant: null })).toBe('unchecked/tenant');
+  });
+
+  it('a stored sign-in auth could not confirm during a stall is "unreachable", not Login', () => {
+    expect(kindOf({ session: null, sessionStalled: new Error('getSession timed out'), currentUser: null })).toBe('unreachable/session');
+  });
+
+  it('nothing when a saved shop is showing, for an admin, or when nothing failed', () => {
+    expect(accessFailure({ session: {}, currentUser: owner, tenantReadFailure: { status: 504 }, currentTenant: { id: 't' } })).toBe(null);
+    expect(accessFailure({ session: {}, currentUser: { roles: ['GLOBAL_ADMIN'] }, tenantReadFailure: {}, currentTenant: null })).toBe(null);
+    expect(accessFailure({ session: {}, currentUser: null, profileReadFailure: null })).toBe(null);
+    expect(accessFailure({ session: null, currentUser: null, profileReadFailure: { status: 504 } })).toBe(null);
+    expect(accessFailure({ session: {}, currentUser: owner, sessionStalled: new Error('x'), currentTenant: { id: 't' } })).toBe(null);
+  });
+});
+
+describe('a stored sign-in the server could not confirm', () => {
+  const store = (v) => ({ getItem: (k) => (k === 'sm-auth-token' ? v : null) });
+  it('reads the stored user without touching auth', () => {
+    expect(storedSignInUserId(store(JSON.stringify({ access_token: 'a', refresh_token: 'r', user: { id: 'u1' } })))).toBe('u1');
+    expect(storedSignInUserId(store(JSON.stringify({ currentSession: { refresh_token: 'r', user: { id: 'u2' } } })))).toBe('u2');
+    expect(storedSignInUserId(store(null))).toBe(null);
+    expect(storedSignInUserId(store('not json'))).toBe(null);
+    expect(storedSignInUserId(store(JSON.stringify({ access_token: 'a', user: { id: 'u' } })))).toBe(null);
+  });
+  it('only a retryable auth failure counts; a refused refresh leads to Login', () => {
+    expect(isRetryableAuthFailure(Object.assign(new Error('x'), { name: 'AuthRetryableFetchError', status: 504 }))).toBe(true);
+    expect(isRetryableAuthFailure(new Error('getSession timed out'))).toBe(true);
+    expect(isRetryableAuthFailure(Object.assign(new Error('Invalid Refresh Token: Refresh Token Not Found'), { name: 'AuthApiError', status: 400, code: 'refresh_token_not_found' }))).toBe(false);
+    expect(isRetryableAuthFailure(null)).toBe(false);
   });
 });

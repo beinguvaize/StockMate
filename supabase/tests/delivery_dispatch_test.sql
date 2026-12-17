@@ -28,7 +28,56 @@
 --  10  pending bill voided: no stock back; dispatch refused (BILL_IS_VOIDED);
 --      unvoid takes no stock; then it dispatches normally
 --  11  pending bill edited: nothing moves; dispatch takes the edited lines
---  12  signatures, grants, SECURITY DEFINER
+--  12  signatures, grants, SECURITY DEFINER; process_sale's cost loop
+--      still the one dispatch copies (structural, no md5 pin)
+
+-- The cost loop of a function body: from 'v_remaining := item.quantity;'
+-- through the 'END IF;' that closes 'IF v_remaining > 0 THEN' (the costPrice
+-- fallback; nested IFs inside it are counted, so the whole block is taken).
+-- Each anchor must occur exactly once. Comments are dropped, whitespace
+-- collapsed. NULL when an anchor is missing or doubled, or the block is open.
+CREATE OR REPLACE FUNCTION pg_temp.cost_loop(p_src text) RETURNS text
+LANGUAGE plpgsql AS $$
+DECLARE
+  a1 text := 'v_remaining := item.quantity;';
+  a2 text := 'IF v_remaining > 0 THEN';
+  b text; w text; i int; j int; k int; p int; d int;
+BEGIN
+  IF p_src IS NULL
+     OR (length(p_src) - length(replace(p_src, a1, ''))) / length(a1) <> 1
+     OR (length(p_src) - length(replace(p_src, a2, ''))) / length(a2) <> 1 THEN
+    RETURN NULL;
+  END IF;
+  i := position(a1 IN p_src);
+  j := position(a2 IN p_src);
+  IF j < i THEN RETURN NULL; END IF;
+  -- Comments out first, so a word in a comment cannot count as an IF.
+  b := regexp_replace(substr(p_src, i), '--[^\n]*', '', 'g');
+  j := position(a2 IN b);
+  IF j = 0 THEN RETURN NULL; END IF;
+  -- The END IF that closes this IF: count nested IF / END IF (ELSIF is one
+  -- word and does not count), so an IF inside the fallback is taken whole.
+  d := 0; p := j;
+  LOOP
+    k := regexp_instr(b, '\mEND\s+IF\M|\mIF\M', p);
+    IF k = 0 THEN RETURN NULL; END IF;
+    w := regexp_substr(b, '\mEND\s+IF\M|\mIF\M', p);
+    p := k + length(w);
+    IF left(w, 3) = 'END' THEN d := d - 1; ELSE d := d + 1; END IF;
+    EXIT WHEN d = 0;
+  END LOOP;
+  IF substr(b, p, 1) = ';' THEN p := p + 1; END IF;
+  b := left(b, p - 1);
+  RETURN btrim(regexp_replace(b, '\s+', ' ', 'g'));
+END $$;
+
+-- dispatch_sale's loop with its known differences mapped to process_sale's
+-- names: the bill is v_sale (tenant v_sale.tenant_id, id p_sale_id) where
+-- process_sale has v_tenant_id and p_id. Nothing else may differ.
+CREATE OR REPLACE FUNCTION pg_temp.cost_loop_dispatch(p_src text) RETURNS text
+LANGUAGE sql AS $$
+  SELECT replace(replace(pg_temp.cost_loop(p_src), 'v_sale.tenant_id', 'v_tenant_id'), 'p_sale_id', 'p_id')
+$$;
 
 CREATE OR REPLACE FUNCTION pg_temp.eq(p_label text, p_got numeric, p_want numeric) RETURNS void
 LANGUAGE plpgsql AS $$
@@ -335,9 +384,17 @@ BEGIN
   PERFORM pg_temp.eq('12 one process_sales_return', (SELECT count(*) FROM pg_proc WHERE proname = 'process_sales_return' AND pronamespace = 'public'::regnamespace), 1);
   PERFORM pg_temp.eqt('12 dispatch grants', (SELECT proacl::text || prosecdef::text || provolatile::text FROM pg_proc WHERE oid = 'public.dispatch_sale(text,uuid)'::regprocedure),
                       '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}truev');
-  PERFORM pg_temp.eqt('12 process_sale untouched', (SELECT md5(prosrc) FROM pg_proc WHERE proname = 'process_sale' AND pronamespace = 'public'::regnamespace),
-                      '3620f957ab7001723d1f61dc9cdf531c');
-  ok := ok || '12: one signature each; grants, SECURITY DEFINER, VOLATILE kept; process_sale body unchanged'::text;
+  -- process_sale's body changes for its own reasons (bill-date check, ...);
+  -- what this test needs is that its cost loop is still the one dispatch
+  -- copies. Structural, not an md5 pin of one version.
+  PERFORM pg_temp.eq('12 one process_sale', (SELECT count(*) FROM pg_proc WHERE proname = 'process_sale' AND pronamespace = 'public'::regnamespace), 1);
+  IF (SELECT pg_temp.cost_loop(prosrc) FROM pg_proc WHERE proname = 'process_sale' AND pronamespace = 'public'::regnamespace) IS NULL THEN
+    RAISE EXCEPTION 'FAIL 12 cost loop: anchors not found once in process_sale';
+  END IF;
+  PERFORM pg_temp.eqt('12 process_sale cost loop = dispatch_sale cost loop',
+                      (SELECT pg_temp.cost_loop(prosrc) FROM pg_proc WHERE proname = 'process_sale' AND pronamespace = 'public'::regnamespace),
+                      (SELECT pg_temp.cost_loop_dispatch(prosrc) FROM pg_proc WHERE oid = 'public.dispatch_sale(text,uuid)'::regprocedure));
+  ok := ok || '12: one signature each; grants, SECURITY DEFINER, VOLATILE kept; process_sale cost loop in step with dispatch'::text;
 
   RAISE EXCEPTION 'ALL OK: %', array_to_string(ok, ' || ');
 END $t$;
