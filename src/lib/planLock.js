@@ -73,6 +73,16 @@ export function endedLine(iso) {
 
 // ── a refusal that still arrives (stale state) ─────────────────────────────
 export const PLAN_ENDED_EVENT = 'bookledger:plan-ended';
+/** A payment for this shop completed: the lock is read again at once. */
+export const PLAN_PAID_EVENT = 'bookledger:plan-paid';
+
+/** Tell the app a payment completed. Safe outside a browser. */
+export function announcePlanPaid() {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function'
+      && typeof CustomEvent === 'function') {
+    window.dispatchEvent(new CustomEvent(PLAN_PAID_EVENT));
+  }
+}
 
 /** Does this error (or text) carry the server's PLAN_ENDED refusal? */
 export function isPlanEndedError(err) {

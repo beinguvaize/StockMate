@@ -15,6 +15,7 @@ const LIVE_API = { startCheckout, onlinePaymentAvailable, getPlanQuote, setPlanA
 import Dialog from '../../components/ui/Dialog';
 import { buttonVariants, Button } from '../../components/ui/button';
 import { cn } from '../../lib/utils';
+import { announcePlanPaid } from '../../lib/planLock';
 
 /**
  * Upgrade your plan (approved settings-17). Upgrades are arranged with us;
@@ -150,6 +151,8 @@ export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan t
         expectedQuote: pick?.plan === planKey ? pick.quote : undefined,
       });
       if (r.status === 'paid') {
+        // The plan-ended lock is read again at once (it drops without a reload).
+        announcePlanPaid();
         setPick(null);
         setNote({ tone: 'ok', text: `You are on ${labelOf(r.plan)}. Paid until ${r.periodEnd ? new Date(r.periodEnd).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' }) : 'one year from today'}.` });
       } else if (r.status === 'changed') {

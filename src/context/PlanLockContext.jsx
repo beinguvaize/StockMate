@@ -4,7 +4,8 @@ import { usePlanLimits } from '../hooks/usePlanLimits';
 import { useTenant } from './TenantContext';
 import { useAuth } from './AuthContext';
 import { canBuyPlan } from '../lib/billing';
-import { PLAN_ENDED_EVENT, gateAction, renewedText } from '../lib/planLock';
+import { PLAN_ENDED_EVENT, PLAN_PAID_EVENT, gateAction, renewedText } from '../lib/planLock';
+import * as store from '../lib/planUsageStore';
 import { supabase } from '../lib/supabase';
 import { useLocation, useNavigate } from 'react-router-dom';
 import RenewPoster, { RenewedPill } from '../components/planlock/RenewPoster';
@@ -13,8 +14,8 @@ import UpgradeDialog from '../pages/settings/UpgradeDialog';
 /**
  * "Plan ended" lock on the web (server: 20270210).
  *
- * ONE read of get_plan_usage (through usePlanLimits) for the whole app; the
- * lock is the server's answer, never worked out here. While it is false
+ * ONE shared get_plan_usage answer (lib/planUsageStore.js, read through
+ * usePlanLimits) for the whole app; the lock is the server's answer, never worked out here. While it is false
  * (switch off, exempt, paid up) every hook below answers "open" and nothing
  * renders, so the screens are exactly as before.
  *
@@ -39,24 +40,29 @@ export function PlanLockProvider({ children }) {
 
   const [posterOpen, setPosterOpen] = useState(false);
   const [renew, setRenew] = useState(null); // null | { preselect }
+  const [ownerName, setOwnerName] = useState(null);
   const openPoster = useCallback(() => setPosterOpen(true), []);
   const closePoster = useCallback(() => setPosterOpen(false), []);
 
-  // A PLAN-03 refusal that still arrives (state read before the plan ended):
-  // re-read and show the poster, never a raw error.
-  const { refetch } = limits;
+  // When the lock is read again (lib/planUsageStore.js): after a PLAN-03
+  // refusal and after a payment completes, always; when the tab comes back
+  // to the front, at most once every 10 minutes. Nothing else.
   useEffect(() => {
-    const onEnded = () => { refetch?.(); setPosterOpen(true); };
-    // A plan can end while the app sits open all day: re-read when the tab
-    // comes back to the front (one small RPC, no polling).
-    const onVisible = () => { if (document.visibilityState === 'visible') refetch?.(); };
+    const onEnded = () => { store.refresh(currentTenantId); setPosterOpen(true); };
+    const onPaid = () => { store.refresh(currentTenantId); };
+    const onVisible = () => { if (document.visibilityState === 'visible') store.onFocus(currentTenantId); };
     window.addEventListener(PLAN_ENDED_EVENT, onEnded);
+    window.addEventListener(PLAN_PAID_EVENT, onPaid);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       window.removeEventListener(PLAN_ENDED_EVENT, onEnded);
+      window.removeEventListener(PLAN_PAID_EVENT, onPaid);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [refetch]);
+  }, [currentTenantId]);
+
+  // Another shop: its poster, picker and owner name go with it.
+  useEffect(() => { setPosterOpen(false); setRenew(null); setOwnerName(null); }, [currentTenantId]);
 
   // Pages that only make new entries (deep links, bookmarks, the back button):
   // while locked they open the poster and go back to the shop's home page.
@@ -69,7 +75,6 @@ export function PlanLockProvider({ children }) {
   }, [locked, location.pathname, navigate]);
 
   // Staff see who can renew. Read only when a staff poster opens.
-  const [ownerName, setOwnerName] = useState(null);
   useEffect(() => {
     if (!posterOpen || owner || !currentTenantId || ownerName) return undefined;
     let live = true;
@@ -82,8 +87,8 @@ export function PlanLockProvider({ children }) {
     return () => { live = false; };
   }, [posterOpen, owner, currentTenantId, ownerName]);
 
-  // Renewed: the locks drop on the next read (usePlanLimits re-reads when the
-  // shop row changes after payment). Say so once, briefly (frame 05).
+  // Renewed: the locks drop on the next read (after the payment, or when the
+  // shop row's plan fields change). Say so once, briefly (frame 05).
   const wasLocked = useRef(false);
   const [renewedLine, setRenewedLine] = useState(null);
   useEffect(() => {

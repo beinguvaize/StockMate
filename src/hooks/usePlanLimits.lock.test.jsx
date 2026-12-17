@@ -15,6 +15,7 @@ vi.mock('../context/TenantContext', () => ({ useTenant: () => ({ currentTenant: 
 
 globalThis.React = React;
 const { usePlanLimits } = await import('./usePlanLimits.js');
+const store = await import('../lib/planUsageStore.js');
 
 describe('usePlanLimits: lock', () => {
   let dom; let root; let act; let seen;
@@ -27,6 +28,7 @@ describe('usePlanLimits: lock', () => {
     const { createRoot } = await import('react-dom/client');
     root = createRoot(dom.container);
     rpc.mockClear();
+    store.__reset({ rpcFn: () => rpc('get_plan_usage') });
     state.tenant = { id: 't1', plan: 'PRO', status: 'ACTIVE', plan_paid_until: '2026-12-10' };
     state.answers = [];
   });
@@ -47,6 +49,7 @@ describe('usePlanLimits: lock', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     state.answers.push({ data: null, error: { message: 'boom' } });
     await act(async () => { await seen.refetch(); });
+    await act(async () => {});
     expect(seen.lock.locked).toBe(false);
     expect(seen.error).toEqual({ message: 'boom' });
   });
@@ -67,6 +70,20 @@ describe('usePlanLimits: lock', () => {
     await render();
     expect(rpc).toHaveBeenCalledTimes(2);
     expect(seen.lock.locked).toBe(false);
+  });
+
+  it('another shop: the old answer is gone at once, open until the new one lands', async () => {
+    state.answers.push({ data: { locked: true }, error: null });
+    await render();
+    expect(seen.lock.locked).toBe(true);
+    let release;
+    rpc.mockImplementationOnce(() => new Promise((r) => { release = r; }));
+    state.tenant = { id: 't2', plan: 'PRO', status: 'ACTIVE' };
+    await render();
+    expect(seen.lock.locked).toBe(false);
+    expect(seen.loading).toBe(true);
+    await act(async () => { release({ data: { locked: true }, error: null }); });
+    expect(seen.lock.locked).toBe(true);
   });
 
   it('the lock object is stable between renders with the same answer', async () => {

@@ -27,8 +27,8 @@
  *                   from the same answer (plan-ended lock, 20270210)
  *   planLabel       string
  */
-import { useState, useEffect, useCallback, useMemo } from 'react';
-import { supabase } from '../lib/supabase';
+import { useEffect, useCallback, useMemo, useSyncExternalStore } from 'react';
+import * as store from '../lib/planUsageStore';
 import { getPlanLimits, PLANS, effectivePlan } from '../lib/tenancy';
 import { lockFromUsage } from '../lib/planLock';
 import { useTenant } from '../context/TenantContext';
@@ -56,35 +56,30 @@ export function limitsFromUsage(usage, fallbackPlan) {
   };
 }
 
-export const usePlanLimits = () => {
+/**
+ * fresh: true (the Plan page) reads a fresh count when the page opens, as
+ * before the lock. The app-wide lock reader passes nothing: it takes the
+ * shared answer and the read rules in lib/planUsageStore.js.
+ */
+export const usePlanLimits = ({ fresh = false } = {}) => {
   const { currentTenant, currentTenantId } = useTenant();
   // Caps follow the effective plan too, or a trial would be handed PRO's
   // modules while capped at a lower tier.
   const fallbackPlan = currentTenant ? effectivePlan(currentTenant) : 'FREE';
 
-  const [usage,   setUsage]   = useState(null);
-  const [error,   setError]   = useState(null);
-  const [loading, setLoading] = useState(true);
+  const snap = useSyncExternalStore(store.subscribe, store.getState, store.getState);
+  // Another shop's answer never shows: open until this shop's answer lands.
+  const mine = snap.tenantId === currentTenantId ? snap : null;
+  const usage = mine?.usage ?? null;
+  const error = mine?.error ?? null;
+  const loading = currentTenantId ? (mine ? mine.loading : true) : false;
 
-  const fetchCounts = useCallback(async () => {
-    if (!currentTenantId) { setLoading(false); return; }
-    const { data, error: err } = await supabase.rpc('get_plan_usage');
-    if (err) {
-      // Say so: a failed read is not "0 used".
-      console.error('[usePlanLimits] get_plan_usage failed:', err);
-      setError(err);
-    } else {
-      setUsage(data || null);
-      setError(null);
-    }
-    setLoading(false);
-  }, [currentTenantId]);
+  // Read once per shop, and again only when the shop row's plan fields change.
+  const stamp = store.planStamp(currentTenant);
+  useEffect(() => { store.ensure(currentTenantId, stamp); }, [currentTenantId, stamp]);
+  useEffect(() => { if (fresh && currentTenantId) store.refresh(currentTenantId); }, [fresh, currentTenantId]);
 
-  // Re-read when the shop row changes (a confirmed payment reloads it), so a
-  // lock drops without a page reload.
-  const tenantStamp = [currentTenant?.plan, currentTenant?.status, currentTenant?.plan_paid_until,
-    currentTenant?.trial_end_date, currentTenant?.plan_after_period].join('|');
-  useEffect(() => { fetchCounts(); }, [fetchCounts, tenantStamp]);
+  const fetchCounts = useCallback(() => store.refresh(currentTenantId), [currentTenantId]);
 
   const l = limitsFromUsage(usage, fallbackPlan);
   // Plan-ended lock (20270210): the server's answer only. No answer = open.
