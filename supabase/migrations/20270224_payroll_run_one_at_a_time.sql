@@ -14,7 +14,8 @@
 --   * after the replay check, before anything is written: refuse only what
 --     the screen did not see. The client sends p_options.seen_run_ids, the
 --     ids of every live run of this shop that its costing read (payroll-run
---     returns them as seen_run_ids). Refused when some line L of p_items has
+--     returns them as seen_run_ids; ids are compared exactly, letter case
+--     included, so an id that differs only in case is NOT seen). Refused when some line L of p_items has
 --     netPay > 0 AND another live run r of this shop (r.id <> p_run_id) that
 --     is NOT in that list paid the same employee (an item of r with that
 --     employeeId and earnedNet, else netPay, > 0) for a period that overlaps

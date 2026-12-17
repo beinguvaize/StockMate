@@ -27,6 +27,9 @@
 --  13  daily runs every 2-3 days, each seeing all earlier runs: all save
 --  14  pay-one (a run of one line) after a run it did not see: refused;
 --      after costing again (seen): saves
+--  15  run ids match EXACTLY, letter case included: an id in seen_run_ids
+--      that differs only in case from the stored id does not count as seen
+--      (refused, never silently passed); the exact id saves
 
 CREATE OR REPLACE FUNCTION pg_temp.try(p_sql text) RETURNS text
 LANGUAGE plpgsql AS $$
@@ -204,6 +207,20 @@ BEGIN
                    jsonb_build_object('seen_run_ids', jsonb_build_array('P1-' || k)));
   PERFORM pg_temp.eqt('14 pay-one seen', s, 'OK');
   ok := ok || '14: pay-one after an unseen run is refused; costed again, it saves'::text;
+
+  -- 15: exact id match, letter case included
+  s := pg_temp.pay(t, 'Case-Ab-' || k, '2027-07', jsonb_build_array(pg_temp.line('emp-g-' || k, 'Gita', 5000)), '{"seen_run_ids": []}');
+  PERFORM pg_temp.eqt('15 run', s, 'OK');
+  s := pg_temp.pay(t, 'Case-2-' || k, '2027-07', jsonb_build_array(pg_temp.line('emp-g-' || k, 'Gita', 100, 5000)),
+                   jsonb_build_object('seen_run_ids', jsonb_build_array(upper('Case-Ab-' || k))));
+  PERFORM pg_temp.eqt('15 upper-cased id is not seen', split_part(s, '|', 1), 'PT409');
+  s := pg_temp.pay(t, 'Case-2-' || k, '2027-07', jsonb_build_array(pg_temp.line('emp-g-' || k, 'Gita', 100, 5000)),
+                   jsonb_build_object('seen_run_ids', jsonb_build_array(lower('Case-Ab-' || k))));
+  PERFORM pg_temp.eqt('15 lower-cased id is not seen', split_part(s, '|', 1), 'PT409');
+  s := pg_temp.pay(t, 'Case-2-' || k, '2027-07', jsonb_build_array(pg_temp.line('emp-g-' || k, 'Gita', 100, 5000)),
+                   jsonb_build_object('seen_run_ids', jsonb_build_array('Case-Ab-' || k)));
+  PERFORM pg_temp.eqt('15 exact id is seen', s, 'OK');
+  ok := ok || '15: ids match exactly; a case-only difference is refused, never passed'::text;
 
   RAISE EXCEPTION 'ALL OK: %', array_to_string(ok, ' || ');
 END $t$;
