@@ -185,9 +185,10 @@ BEGIN
   PERFORM set_config('app.till_offline_accept', '', true);
   PERFORM pg_temp.eqt('d till offline taken (marker beats header)', r, NULL);
   PERFORM pg_temp.eqt('d flags',
-    (SELECT string_agg(doc_kind || ':' || replace(doc_id, k, '') || ':' || reason, ',' ORDER BY doc_id)
+    (SELECT string_agg(doc_kind || ':' || split_part(replace(doc_id, k, ''), ':', 1) || ':' || split_part(replace(doc_id, k, ''), ':', 2)
+                       || ':' || source_app || ':' || reason, ',' ORDER BY doc_id)
        FROM public.plan_limit_overages WHERE tenant_id = tE),
-    'ENTRY:sales:D1:INSERT:PLAN_ENDED,ENTRY:sales:D2:INSERT:PLAN_ENDED');
+    'ENTRY:sales:D1:INSERT rpc/process_sale:PLAN_ENDED,ENTRY:sales:D2:INSERT rpc/till_process_sale:PLAN_ENDED');
   ok := ok || 'd: queued replay + till offline accepted, one ENTRY/PLAN_ENDED flag each, no flags for their side rows'::text;
 
   -- e. open paths
@@ -235,7 +236,7 @@ BEGIN
                               k || 'E4', tE, to_char(now(), 'YYYY-MM-DD'), 'CASH', 'PAID', '[]'));
   PERFORM pg_temp.eqt('e platform admin', r, NULL);
   PERFORM pg_temp.eqt('e no flags from open paths',
-    (SELECT count(*)::text FROM public.plan_limit_overages WHERE tenant_id = tE AND doc_id NOT LIKE '%:D_:%'), '0');
+    (SELECT count(*)::text FROM public.plan_limit_overages WHERE tenant_id = tE AND doc_id NOT LIKE '%-D_:%'), '0');
   ok := ok || 'e: open and unflagged: collection RPC, write via client_payments, cron, service role, restore, platform admin; customer edit refused'::text;
 
   -- f. exempt and grace shops bill live

@@ -291,9 +291,11 @@ BEGIN
   IF v_flag THEN
     INSERT INTO public.plan_limit_overages
       (tenant_id, doc_kind, doc_id, bill_month, used_before, bill_limit, plan, source_app, reason)
-    VALUES (v_tenant, 'ENTRY', TG_TABLE_NAME || ':' || COALESCE(v_row->>'id', '?') || ':' || TG_OP,
+    -- One flag per entry per transaction: a bill's own follow-up UPDATE in
+    -- the same RPC is the same action. source_app = first operation + request.
+    VALUES (v_tenant, 'ENTRY', TG_TABLE_NAME || ':' || COALESCE(v_row->>'id', '?') || ':' || txid_current(),
             to_char(now() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM'), 0, 0,
-            COALESCE(v_state->>'last_plan', 'FREE'), left(v_path, 120), 'PLAN_ENDED')
+            COALESCE(v_state->>'last_plan', 'FREE'), left(TG_OP || ' ' || v_path, 120), 'PLAN_ENDED')
     ON CONFLICT (doc_kind, doc_id) DO NOTHING;
   END IF;
 
