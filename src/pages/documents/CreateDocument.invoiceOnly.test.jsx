@@ -138,6 +138,21 @@ describe('Invoice only switch', () => {
     expect(state.placeSale).toHaveBeenCalledTimes(1);
   });
 
+  it('a sale that may have saved: closing the message does not offer Save again', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    state.placeSale = vi.fn(async () => ({ error: { message: '', status: 504 } }));
+    await mount('/documents/new?type=SALES_INVOICE&duplicate=inv1');
+    await click(saveButton());
+    expect(text()).toContain("Couldn't confirm");
+    await click(find((n) => n.nodeName === 'BUTTON' && n.getAttribute('aria-label') === 'Dismiss'));
+    expect(text()).not.toContain("Couldn't confirm");
+    expect(text()).toContain('It may already be saved');
+    expect(props(saveButton()).disabled).toBe(true);
+    await click(saveButton());
+    expect(state.placeSale).toHaveBeenCalledTimes(1);
+    err.mockRestore();
+  });
+
   it('customer is required: no party, nothing is saved and it says so', async () => {
     state.invoices = [];
     await mount('/documents/new?type=SALES_INVOICE');

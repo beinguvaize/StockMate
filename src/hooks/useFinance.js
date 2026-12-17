@@ -162,7 +162,10 @@ export const useFinance = (tenantId, { only = null } = {}) => {
   });
 
   const addExpense = async (expense) => {
-    const id = crypto.randomUUID();
+    // The form's own id when it gives one (one per opened form): a re-read
+    // can then tell whether an unclear save landed, and a second press can
+    // never log it twice (the same id is refused as a duplicate).
+    const id = expense.id || crypto.randomUUID();
     const row = { id, ...toDbRow(expense), tenant_id: tenantId };
     // Desktop offline-first: queue + cache immediately.
     if (isElectron()) {

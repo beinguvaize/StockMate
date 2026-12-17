@@ -290,7 +290,9 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
   const addUser = async (rawUserData, { onError } = {}) => {
     const userData = caseRow(rawUserData, NAME_FIELDS.users);
     const newUser = {
-      id: generateUUID(),
+      // The form's own id when it gives one (one per opened form), so an
+      // upsert sent again after an unclear answer rewrites the same row.
+      id: userData.id || generateUUID(),
       name: userData.name,
       email: userData.email,
       roles: userData.roles || ['STAFF'],
@@ -342,7 +344,7 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
       console.error('addUser insert error:', error);
       if (onError) onError(error);
       else alert(mayHaveCommitted(error)
-        ? `Couldn't confirm the staff profile was saved (${error.message || 'no answer'}). It may have been; saving again is safe.`
+        ? `Couldn't confirm the staff profile was saved (${error.message || 'no answer'}). It may have been: check the staff list before adding again.`
         : 'Failed to save staff profile: ' + error.message);
       return false;
     }
