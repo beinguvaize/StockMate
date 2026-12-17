@@ -31,8 +31,8 @@ const priceText = (p = '') => String(p).replace('/yr', ' a year');
 const labelOf = (p) => PLANS[p]?.label || p;
 
 const OFFERS = [
-  ['GROWTH', 'Purchases, suppliers and reports, 1 user, 300 bills a month'],
-  ['PRO', 'Payroll, multi-location stock, price lists, up to 3 users'],
+  ['GROWTH', 'Purchases, suppliers and basic reports, 1 user, 300 bills a month'],
+  ['PRO', 'Detailed reports, payroll, multi-location stock, up to 3 users'],
   ['ENTERPRISE', 'Everything in Pro, API access, unlimited users'],
 ];
 
@@ -84,7 +84,12 @@ export function QuoteBreakdown({ quote }) {
   );
 }
 
-export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan that fits' }) {
+/**
+ * `highlight` (e.g. 'PRO' from a locked report) marks that plan's row and,
+ * when this owner can pay online and it is an upgrade or a first purchase,
+ * opens its price breakdown straight away. Nothing is paid until Pay.
+ */
+export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan that fits', highlight = null }) {
   const { currentTenant, reloadTenant } = useTenant();
   const { currentUser } = useAuth() || {};
   const mayAsk = !onlinePaymentSwitchedOff() && canBuyPlan(currentUser?.roles);
@@ -101,6 +106,12 @@ export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan t
   const [pick, setPick] = useState(null); // { plan, quote, loading, error }
 
   useEffect(() => { if (!open) { setPick(null); setNote(null); } }, [open]);
+  useEffect(() => {
+    if (!open || !payOn || !highlight) return;
+    const a = changeAction(highlight, currentTenant);
+    if (a === 'upgrade' || a === 'buy') showQuote(highlight);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, payOn, highlight]);
 
   const showQuote = async (planKey) => {
     setNote(null);
@@ -181,7 +192,8 @@ export default function UpgradeDialog({ open, onClose, reason = 'Pick the plan t
         const action = payOn ? changeAction(id, currentTenant) : null;
         const picked = pick?.plan === id;
         return (
-          <div key={id} className="border-t border-sep py-3 first:border-t-0">
+          <div key={id} data-highlight={id === highlight ? 'true' : undefined}
+            className={cn('border-t border-sep py-3 first:border-t-0', id === highlight && '-mx-2 rounded-[12px] bg-amber-soft/40 px-2')}>
             <div className="flex items-center gap-3">
               <span className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[10px] bg-tile text-ink-2"><Sparkles size={16} aria-hidden="true" /></span>
               <div className="min-w-0 flex-1">

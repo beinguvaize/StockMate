@@ -1,6 +1,11 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { useTenant } from '../context/TenantContext';
+import { hasFeature, PLANS } from '../lib/tenancy';
+import { canBuyPlan } from '../lib/billing';
+import { LockPill } from './settings/parts';
+import UpgradeDialog from './settings/UpgradeDialog';
 import BusinessReport from '../components/reports/BusinessReport';
 import InventoryReport from '../components/reports/InventoryReport';
 import ClientOutstandingReport from '../components/reports/ClientOutstandingReport';
@@ -41,11 +46,11 @@ import ProductSalesReport from '../components/reports/ProductSalesReport';
 import PurchasesReport from '../components/reports/PurchasesReport';
 import ProductMovementReport from '../components/reports/ProductMovementReport';
 
-import { BarChart3, ChevronDown, Search, LayoutGrid } from 'lucide-react';
+import { BarChart3, ChevronDown, Search, LayoutGrid, Lock } from 'lucide-react';
 import { cn } from '../lib/utils';
 import {
   REPORT_CATALOGUE, visibleReports, groupReports, groupChips, groupLabel,
-  matchReports, searchCatalogue, findReport,
+  matchReports, searchCatalogue, findReport, reportLock, DETAILED_FEATURE,
 } from '../lib/reportsView';
 import { FilterPills } from '../components/ui/Tabs';
 
@@ -73,7 +78,7 @@ const ReportIcon = () => (
 );
 
 /** The searchable report picker (reports-01, 02): reports of the open group. */
-function ReportPicker({ reports, current, onPick }) {
+function ReportPicker({ reports, current, onPick, lockOf }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
   const ref = useRef(null);
@@ -109,7 +114,9 @@ function ReportPicker({ reports, current, onPick }) {
                 onClick={() => { onPick(r.id); setOpen(false); setQ(''); }}
                 className={cn('flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-[9px] text-left font-tight text-[13px] font-semibold text-ink transition-colors duration-(--dur-press) hover:bg-tile',
                   r.id === current?.id && 'bg-tile')}>
-                <BarChart3 size={16} strokeWidth={1.9} className="shrink-0 text-ink-2" aria-hidden="true" />{r.label}
+                <BarChart3 size={16} strokeWidth={1.9} className="shrink-0 text-ink-2" aria-hidden="true" />
+                <span className="flex-1">{r.label}</span>
+                {lockOf?.(r) && <Lock size={12} className="shrink-0 text-mute" aria-label={`Needs the ${PLANS[lockOf(r).plan]?.label || 'Pro'} plan`} />}
               </button>
             ))}
           </div>
@@ -120,7 +127,7 @@ function ReportPicker({ reports, current, onPick }) {
 }
 
 /** Every report in one place (reports-03). */
-function ReportsHome({ grouped, total, onPick }) {
+function ReportsHome({ grouped, total, onPick, lockOf }) {
   const [q, setQ] = useState('');
   return (
     <div className="pb-16">
@@ -146,13 +153,21 @@ function ReportsHome({ grouped, total, onPick }) {
               <small className="text-[12.5px] text-mute">{list.length} report{list.length === 1 ? '' : 's'}</small>
             </div>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              {list.map((r) => (
-                <button data-card key={r.id} type="button" onClick={() => onPick(r.id)}
-                  className="m-press rounded-xl border border-line bg-surface px-3.5 py-3 text-left hover:bg-tile">
-                  <b className="block font-tight text-[14px] font-semibold text-ink">{r.label}</b>
-                  <small className="mt-0.5 block text-[12px] text-mute">{r.blurb}</small>
-                </button>
-              ))}
+              {list.map((r) => {
+                const lock = lockOf?.(r);
+                return (
+                  <button data-card key={r.id} type="button" onClick={() => onPick(r.id)}
+                    data-locked={lock ? 'true' : undefined}
+                    aria-label={lock ? `${r.label}, needs the ${PLANS[lock.plan]?.label || 'Pro'} plan` : undefined}
+                    className={cn('m-press rounded-xl border border-line px-3.5 py-3 text-left hover:bg-tile', lock ? 'bg-canvas' : 'bg-surface')}>
+                    <span className="flex items-start gap-2">
+                      <b className={cn('block flex-1 font-tight text-[14px] font-semibold', lock ? 'text-ink-2' : 'text-ink')}>{r.label}</b>
+                      {lock && <LockPill>{PLANS[lock.plan]?.label || 'Pro'}</LockPill>}
+                    </span>
+                    <small className="mt-0.5 block text-[12px] text-mute">{r.blurb}</small>
+                  </button>
+                );
+              })}
             </div>
           </section>
         );
@@ -165,21 +180,63 @@ function ReportsHome({ grouped, total, onPick }) {
 }
 
 /**
+ * A report this shop's plan does not include (reports split). Shown instead
+ * of the report, from the hub, the picker or a direct link: the report is
+ * never mounted, so nothing is fetched or exported.
+ */
+export function LockedReport({ report, plan = 'PRO', owner, onUpgrade }) {
+  const label = PLANS[plan]?.label || 'Pro';
+  return (
+    <div data-testid="report-locked" className="mx-auto mt-6 max-w-[460px] rounded-2xl border border-line bg-surface px-6 py-7 text-center">
+      <span className="mx-auto mb-3 grid h-11 w-11 place-items-center rounded-full bg-well text-ink-2" aria-hidden="true">
+        <Lock size={18} strokeWidth={2} />
+      </span>
+      <h2 className="font-tight text-[18px] font-semibold text-ink">{report.label}</h2>
+      <p className="mt-1 text-[13px] text-body">{report.blurb}</p>
+      <p className="mt-3 font-tight text-[14px] font-semibold text-ink">This report is on the {label} plan.</p>
+      {owner ? (
+        <button type="button" onClick={onUpgrade}
+          className="m-press mt-4 inline-flex h-9 items-center rounded-pill bg-ink px-4 font-tight text-[13px] font-semibold text-white">
+          Upgrade
+        </button>
+      ) : (
+        <p className="mt-3 text-[13px] text-mute">Ask the owner to move the shop to {label}.</p>
+      )}
+    </div>
+  );
+}
+
+/**
  * Reports (web redesign, approved mockups reports-01 to 29). /reports opens
  * on the reports home (All reports); ?tab=ID opens that report in its own
  * group (?tab=BUSINESS for the Business Report, which /reports used to show).
  * "Reports" in the trail, or All reports, goes back to the home page.
  */
 const Reports = () => {
-  const { hasPermission } = useAuth();
+  const { hasPermission, currentUser } = useAuth();
+  const { planInEffect, isModuleAllowed } = useTenant() || {};
+  const [upgradeOpen, setUpgradeOpen] = useState(false);
+  // The reports split: PRO reports need the reports_detailed feature of the
+  // plan in effect (a trial is PRO, so it sees everything). A platform admin
+  // or a page with no shop loaded is not locked, as isModuleAllowed does.
+  const admin = currentUser?.roles?.includes('GLOBAL_ADMIN');
+  const detailed = admin || !planInEffect || hasFeature(planInEffect, DETAILED_FEATURE);
+  const lockOf = (r) => (admin ? null : reportLock(r, { detailed, module: isModuleAllowed }));
+  const owner = canBuyPlan(currentUser?.roles);
+  const upgradeDialog = (
+    <UpgradeDialog open={upgradeOpen} onClose={() => setUpgradeOpen(false)} highlight="PRO"
+      reason="Detailed reports are on the Pro plan" />
+  );
   const [searchParams] = useSearchParams();
   const { key: navKey } = useLocation();
   const linkedTab = searchParams.get('tab');
-  const [activeTab, setActiveTab] = useState('BUSINESS');
-  const [activeGroup, setActiveGroup] = useState('OPERATIONAL');
+  const reports = useMemo(() => visibleReports(hasPermission, REPORT_CATALOGUE), [hasPermission]);
+  // A direct link opens its report on the first paint (the effect below
+  // keeps it in step when the link changes).
+  const [activeTab, setActiveTab] = useState(() => findReport(reports, linkedTab)?.id || 'BUSINESS');
+  const [activeGroup, setActiveGroup] = useState(() => findReport(reports, linkedTab)?.group || 'OPERATIONAL');
   const [home, setHome] = useState(() => !linkedTab);
 
-  const reports = useMemo(() => visibleReports(hasPermission, REPORT_CATALOGUE), [hasPermission]);
   const grouped = useMemo(() => groupReports(reports), [reports]);
 
   // ?tab=DAILY_SALES opens a report directly, in its own group. A report
@@ -209,7 +266,7 @@ const Reports = () => {
   };
 
   if (home) {
-    return <ReportsHome grouped={grouped} total={reports.length} onPick={openReport} />;
+    return <ReportsHome grouped={grouped} total={reports.length} onPick={openReport} lockOf={lockOf} />;
   }
 
   const Page = current ? PAGES[current.id] : null;
@@ -231,14 +288,17 @@ const Reports = () => {
           className="m-press inline-flex h-[34px] items-center gap-1.5 rounded-pill px-3 font-tight text-[13px] font-semibold text-ink-2 hover:bg-tile">
           <LayoutGrid size={15} strokeWidth={2} aria-hidden="true" />All reports
         </button>
-        <ReportPicker reports={visibleTabs} current={current} onPick={setActiveTab} />
+        <ReportPicker reports={visibleTabs} current={current} onPick={setActiveTab} lockOf={lockOf} />
       </div>
 
-      {Page && (
+      {Page && (lockOf(current) ? (
+        <LockedReport report={current} plan={lockOf(current).plan} owner={owner} onUpgrade={() => setUpgradeOpen(true)} />
+      ) : (
         <div key={current.id} className="m-rise">
           <Page />
         </div>
-      )}
+      ))}
+      {upgradeDialog}
     </div>
   );
 };
