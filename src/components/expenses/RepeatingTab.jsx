@@ -8,6 +8,7 @@ import { describeRecurring, paymentLabel } from '../../lib/recurring';
 import { cn, getAppTimezone } from '../../lib/utils';
 import { Pill, rupees } from './parts';
 import { usePlanLock } from '../../context/planLockState';
+import { planEndedError } from '../../lib/planLock';
 
 /**
  * Repeating expenses (expenses-06, 07): the templates the nightly job logs
@@ -19,8 +20,11 @@ export default function RepeatingTab({ templates = [], sym = '₹', canAdd, onNe
   const [failure, setFailure] = useState(null);     // { error, noun }
   const [removing, setRemoving] = useState(null);
   const onCount = templates.filter((t) => t.active).length;
+  // Plan ended (20270210): pause / resume / remove are checked where they are made.
+  const { blocked: planBlocked } = usePlanLock();
 
   const toggle = async (t) => {
+    if (planBlocked()) return;
     setBusyId(t.id); setFailure(null);
     let res;
     try { res = await setRecurringActive(t.id, !t.active); } catch (e) { res = { error: e }; }
@@ -99,7 +103,7 @@ export default function RepeatingTab({ templates = [], sym = '₹', canAdd, onNe
       )}
 
       <RemoveDialog template={removing} sym={sym} onClose={() => setRemoving(null)} onReread={onReread}
-        onRemove={(t) => deleteRecurringTemplate(t.id)} />
+        onRemove={(t) => (planBlocked() ? { error: planEndedError() } : deleteRecurringTemplate(t.id))} />
     </>
   );
 }

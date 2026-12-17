@@ -33,9 +33,12 @@ const String kWebAppUrl = String.fromEnvironment('WEB_BASE_URL', defaultValue: '
 const String kRenewUrl = '$kWebAppUrl/settings?tab=pricing';
 
 /// May this signed-in owner pay online right now? Asked of create-order
-/// ({action: 'availability'}), the same answer the web uses. Any failure
-/// (offline, function missing, not configured) is no. Tests override it.
-final onlinePaymentAvailableProvider = FutureProvider<bool>((ref) async {
+/// ({action: 'availability'}), the same answer the web uses. true / false is
+/// the server's answer; null means it could not be read (offline, function
+/// missing): shown as off, and asked again the next time the poster opens,
+/// so one offline try does not leave it off for the whole app run.
+/// Tests override it.
+final onlinePaymentAvailableProvider = FutureProvider<bool?>((ref) async {
   try {
     final res = await supabase.functions
         .invoke('create-order', body: {'action': 'availability'})
@@ -44,8 +47,8 @@ final onlinePaymentAvailableProvider = FutureProvider<bool>((ref) async {
     return data is Map && data['online_payment_available'] == true;
   } catch (e) {
     // ignore: avoid_print
-    print('[planLock] payment availability not read, treating as off: $e');
-    return false;
+    print('[planLock] payment availability not read, treating as off for now: $e');
+    return null;
   }
 });
 
@@ -438,6 +441,18 @@ class _Trust extends StatelessWidget {
   );
 }
 
+/// The owner's "pay online" answer for a poster about to open. A cached
+/// "could not read" is dropped first, so it is asked again now.
+Future<bool> readPayOn(WidgetRef ref) async {
+  final cached = ref.read(onlinePaymentAvailableProvider);
+  if (cached.hasValue && cached.value == null) ref.invalidate(onlinePaymentAvailableProvider);
+  try {
+    return await ref.read(onlinePaymentAvailableProvider.future).timeout(const Duration(seconds: 6)) == true;
+  } catch (_) {
+    return false;
+  }
+}
+
 /// Opens the poster as a tall sheet. Owner or staff is read from the shop.
 Future<void> showRenewPoster(BuildContext context, WidgetRef ref) async {
   final ctx = ref.read(tenantContextProvider).valueOrNull;
@@ -447,11 +462,7 @@ Future<void> showRenewPoster(BuildContext context, WidgetRef ref) async {
   // button never changes under a finger; no answer in time is "off".
   var payOn = false;
   if (owner) {
-    try {
-      payOn = await ref.read(onlinePaymentAvailableProvider.future).timeout(const Duration(seconds: 6));
-    } catch (_) {
-      payOn = false;
-    }
+    payOn = await readPayOn(ref);
     if (!context.mounted) return;
   }
   return showModalBottomSheet<void>(
@@ -542,12 +553,34 @@ class _PlanLockGateState extends ConsumerState<PlanLockGate> {
 /// is locked (entry screens check once, in their own State:
 /// `late final bool _planLocked = currentPlanLock(ref).locked;` and
 /// `if (_planLocked) return const PlanLockedScreen();` first in build).
-class PlanLockedScreen extends ConsumerWidget {
+class PlanLockedScreen extends ConsumerStatefulWidget {
   const PlanLockedScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<PlanLockedScreen> createState() => _PlanLockedScreenState();
+}
+
+class _PlanLockedScreenState extends ConsumerState<PlanLockedScreen> {
+  @override
+  void initState() {
+    super.initState();
+    // A "could not read" from an earlier try is asked again now.
+    // (After the first frame: a provider is not changed while the tree builds.)
+    final cached = ref.read(onlinePaymentAvailableProvider);
+    if (cached.hasValue && cached.value == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) ref.invalidate(onlinePaymentAvailableProvider);
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final ctx = ref.watch(tenantContextProvider).valueOrNull;
+    final owner = ctx?.isOwner ?? false;
+    // Owners only, as on the poster: "Renew now" when paying online is on,
+    // "Contact us to renew" otherwise (and while the answer is not in).
+    final payOn = owner && ref.watch(onlinePaymentAvailableProvider).valueOrNull == true;
     void close() => Navigator.of(context).maybePop();
     return Scaffold(
       key: const Key('plan-lock-gate'),
@@ -555,9 +588,10 @@ class PlanLockedScreen extends ConsumerWidget {
       body: SafeArea(
         child: SingleChildScrollView(
           child: RenewPosterBody(
-            owner: ctx?.isOwner ?? false,
+            owner: owner,
             shopName: ctx?.tenant.name,
             lock: currentPlanLock(ref),
+            payOn: payOn,
             onClose: close,
             onRenew: () => unawaited(_openRenew(context)),
             onCompare: () => unawaited(_openRenew(context)),

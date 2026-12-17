@@ -8,7 +8,8 @@
  * `from` is a router location ({ pathname, search, hash }) or a string.
  * Returns the path (pathname + search + hash) or null.
  */
-const AUTH_PAGES = /^\/(login|register|reset-password)(\/|$|\?|#)/;
+// Any case: the router matches /LOGIN as /login.
+const AUTH_PAGES = /^\/(login|register|reset-password)(\/|$|\?|#)/i;
 
 export function safeFromPath(from) {
   let p = null;

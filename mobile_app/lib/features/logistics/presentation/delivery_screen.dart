@@ -106,7 +106,8 @@ class _DeliveryScreenState extends ConsumerState<DeliveryScreen> {
   }
 
   Future<void> _completeRoute(String id) async {
-    if (isPlanLockedOrPoster(context, ref)) return;
+    // Open while the plan has ended: end trip returns unsold stock; settlement of something already taken
+    // (Director, 17 Dec 2026), as on the web.
     if (_busyId != null) return;
     if (_odo(id).text.isEmpty) {
       _say('Enter the final odometer reading first.');

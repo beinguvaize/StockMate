@@ -15,7 +15,6 @@ import { Button } from '../../components/ui/button';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '../../components/ui/table';
 import { SkeletonRows } from '../../components/ui/States';
 import TillBillPanel from './components/TillBillPanel';
-import { usePlanLock } from '../../context/planLockState';
 
 /**
  * Sales › Till bills: bills the desktop till sent that the server refused
@@ -174,8 +173,6 @@ export function TillBillsView({
 }
 
 export default function TillBills() {
-  // Plan ended (20270210): checked again at Save; the form is kept as typed.
-  const { blocked: planBlocked } = usePlanLock();
   const navigate = useNavigate();
   const { currentUser } = useAuth();
   const { currentTenantId } = useTenant();
@@ -196,8 +193,8 @@ export default function TillBills() {
     );
   }
 
+  // Open while the plan has ended: reviewing a bill already taken.
   const onResolve = async (note) => {
-    if (planBlocked()) return;
     const r = await resolveTillBill(openItem.id, note);
     if (r.ok) {
       setOpenId(null);

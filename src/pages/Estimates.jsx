@@ -28,6 +28,8 @@ import QuotationSheet from '../components/estimates/QuotationSheet';
 import { ShareDialog, ConvertDialog, DeleteEstimateDialog } from '../components/estimates/EstimateDialogs';
 import { rupees, EstimateStatusPill, failWords } from '../components/estimates/parts';
 import { Lockable } from '../components/planlock/LockBadge';
+import { usePlanLock } from '../context/planLockState';
+import { planEndedError } from '../lib/planLock';
 
 /**
  * Estimates (approved mockups estimates-01 to 11): quotations, proformas,
@@ -44,6 +46,8 @@ const Estimates = () => {
   const navigate = useNavigate();
   const { tenantSlug } = useParams();
   const { addNotification } = useNotifications();
+  // Plan ended (20270210): every write below is checked again where it is made.
+  const { blocked: planBlocked } = usePlanLock();
   const { estimates, loading, refetch, create, update, setStatus, remove } = useEstimates(currentTenantId);
   const { clients } = usePeople(currentTenantId);
   const { products } = useInventory(currentTenantId);
@@ -89,7 +93,7 @@ const Estimates = () => {
     navigate(`/${tenantSlug}/sales`);
   };
 
-  const saveEdit = async (id, payload) => (id ? update(id, payload) : create(payload));
+  const saveEdit = async (id, payload) => (planBlocked() ? { error: planEndedError() } : id ? update(id, payload) : create(payload));
 
   if (loading && !estimates.length) return <PageSkeleton cards={4} rows={8} />;
 
@@ -253,7 +257,7 @@ const Estimates = () => {
       {convertEst && <ConvertDialog estimate={convertEst} onNewSale={toNewSale} onClose={() => setConvertEst(null)} />}
       {deleteEst && (
         <DeleteEstimateDialog key={deleteEst.id} estimate={deleteEst} onReread={refetch}
-          onDelete={async (e) => { const res = await remove(e.id); if (!res?.error) { if (openId === e.id) setOpenId(null); addNotification(`${e.estimate_number} deleted`, 'success'); } return res; }}
+          onDelete={async (e) => { if (planBlocked()) return { error: planEndedError() }; const res = await remove(e.id); if (!res?.error) { if (openId === e.id) setOpenId(null); addNotification(`${e.estimate_number} deleted`, 'success'); } return res; }}
           onClose={() => setDeleteEst(null)} />
       )}
 

@@ -462,7 +462,8 @@ class _StopCardState extends ConsumerState<_StopCard> {
   }
 
   Future<void> _markStatus(String status) async {
-    if (isPlanLockedOrPoster(context, ref)) return;
+    // Open while the plan has ended: settlement of something already taken
+    // (Director, 17 Dec 2026), as on the web.
     setState(() => _loading = true);
     try {
       await updateStopStatus(
@@ -480,7 +481,8 @@ class _StopCardState extends ConsumerState<_StopCard> {
   // Failed delivery — re-queue the invoice for a future dispatch and
   // record the reason (mirrors the web markFailedDelivery flow).
   Future<void> _markFailed() async {
-    if (isPlanLockedOrPoster(context, ref)) return;
+    // Open while the plan has ended: settlement of something already taken
+    // (Director, 17 Dec 2026), as on the web.
     final reason = await _askFailReason();
     if (reason == null) return; // cancelled
     setState(() => _loading = true);
@@ -637,7 +639,8 @@ class _StopCardState extends ConsumerState<_StopCard> {
 
   // Mark a stop delivered, capturing optional proof of delivery on the invoice.
   Future<void> _markDelivered() async {
-    if (isPlanLockedOrPoster(context, ref)) return;
+    // Open while the plan has ended: settlement of something already taken
+    // (Director, 17 Dec 2026), as on the web.
     final ctrl = TextEditingController();
     final cash = _cash;
     final proof = await showBlCustomDialog<String>(

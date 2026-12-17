@@ -119,7 +119,7 @@ void main() {
   });
 
   group('reading the lock', () {
-    test('a failed read is open (the server still refuses a live write)', () async {
+    test('a failed read is open (the server still refuses a live bill)', () async {
       final c = ProviderContainer(overrides: overrides(answer: null, throws: true));
       addTearDown(c.dispose);
       expect((await c.read(planLockProvider.future)).locked, isFalse);
@@ -393,6 +393,54 @@ void main() {
       );
       await Future<void>.delayed(Duration.zero);
       expect(n, 1);
+    });
+  });
+
+  group('locked screen: pay online', () {
+    Future<void> pump(WidgetTester t, List<Override> extra, {bool owner = true}) async {
+      t.view.physicalSize = const Size(390, 1600);
+      t.view.devicePixelRatio = 1.0;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(ProviderScope(
+        overrides: [...overrides(answer: usage(), owner: owner), ...extra],
+        child: const MaterialApp(home: PlanLockedScreen()),
+      ));
+      await t.pumpAndSettle();
+    }
+
+    testWidgets('owner with paying online on sees Renew now (was always Contact us)', (t) async {
+      await pump(t, [onlinePaymentAvailableProvider.overrideWith((ref) async => true)]);
+      expect(find.text('Renew now'), findsOneWidget);
+      expect(find.text('Contact us to renew'), findsNothing);
+    });
+
+    testWidgets('paying online off: Contact us to renew', (t) async {
+      await pump(t, [onlinePaymentAvailableProvider.overrideWith((ref) async => false)]);
+      expect(find.text('Contact us to renew'), findsOneWidget);
+    });
+
+    testWidgets('an unread answer (offline) is asked again when the screen next opens', (t) async {
+      var calls = 0;
+      final answers = <bool?>[null, true];
+      final extra = [onlinePaymentAvailableProvider.overrideWith((ref) async => answers[calls++])];
+      t.view.physicalSize = const Size(390, 1600);
+      t.view.devicePixelRatio = 1.0;
+      addTearDown(t.view.reset);
+      final container = ProviderContainer(overrides: [...overrides(answer: usage()), ...extra]);
+      addTearDown(container.dispose);
+      Widget app(bool show) => UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(home: show ? const PlanLockedScreen() : const Scaffold(body: Text('HOME'))),
+          );
+      await t.pumpWidget(app(true));
+      await t.pumpAndSettle();
+      expect(find.text('Contact us to renew'), findsOneWidget);
+      await t.pumpWidget(app(false));
+      await t.pumpAndSettle();
+      await t.pumpWidget(app(true));
+      await t.pumpAndSettle();
+      expect(calls, 2);
+      expect(find.text('Renew now'), findsOneWidget);
     });
   });
 }

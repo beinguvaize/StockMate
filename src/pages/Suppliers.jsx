@@ -16,6 +16,7 @@ import SupplierForm from '../components/suppliers/SupplierForm';
 import PaySupplierDialog from '../components/suppliers/PaySupplierDialog';
 import { HoldConfirmDialog, WarnBox, money, rupees } from '../components/suppliers/parts';
 import { usePlanLock } from '../context/planLockState';
+import { planEndedError } from '../lib/planLock';
 
 /**
  * Suppliers (web redesign, approved mockups suppliers-01 … 04, 06, 11 … 13).
@@ -51,7 +52,7 @@ export default function Suppliers() {
   const [form, setForm] = useState(null);          // { supplier|null }
   const [deleting, setDeleting] = useState(null);  // row
   // Plan ended (20270210): deleting a supplier changes an entry; paying one stays open.
-  const { guard: guardPlan } = usePlanLock();
+  const { guard: guardPlan, blocked: planBlocked } = usePlanLock();
   const [paying, setPaying] = useState(null);      // row
   const panelRow = rows.find((r) => r.id === panelId) || null;
 
@@ -101,6 +102,7 @@ export default function Suppliers() {
         text="Purchase history is kept; the supplier record is removed."
         holdLabel="Hold to delete supplier"
         onConfirm={async () => {
+          if (planBlocked()) return { success: false, error: planEndedError() };
           let res;
           try { res = await deleteSupplier(deleting.id); } catch (e) { res = { success: false, error: e }; }
           if (res?.success) {

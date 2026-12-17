@@ -34,6 +34,8 @@ import { NeedsInternetChip, NeedsInternetPage } from '../components/ui/NeedsInte
 import { useOnline } from '../hooks/useNeedsInternet';
 import { WORDS, readState, unavailable } from '../lib/needsInternet';
 import { Lockable } from '../components/planlock/LockBadge';
+import { usePlanLock } from '../context/planLockState';
+import { planEndedError } from '../lib/planLock';
 
 /**
  * Payroll (web redesign, approved mockups payroll-01 … 20).
@@ -56,6 +58,8 @@ export default function Payroll() {
   const navigate = useNavigate();
   const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
+  // Plan ended (20270210): every write below is checked again where it is made.
+  const { blocked: planBlocked } = usePlanLock();
   const { accounts = [] } = useAccounts(currentTenantId);
   const { users = [] } = usePeople(currentTenantId);
   const {
@@ -133,6 +137,7 @@ export default function Payroll() {
   };
 
   const toggleActive = async (emp) => {
+    if (planBlocked()) return;
     const next = String(emp.status).toUpperCase() === 'INACTIVE' ? 'ACTIVE' : 'INACTIVE';
     const res = await updateEmployee({ ...emp, status: next });
     if (res?.success) {
@@ -148,6 +153,7 @@ export default function Payroll() {
   const lastPaidFor = (empId) => (payrollRecords || []).find((r) => (r.items || []).some((i) => String(i.employeeId) === String(empId) && Number(i.netPay) > 0));
 
   const rerun = async (record) => {
+    if (planBlocked()) return { success: false, error: planEndedError() };
     const res = await deletePayrollRecord(record.id);
     if (res && res.success === false) return res;
     const p = parsePeriod(record.period);
@@ -258,6 +264,7 @@ export default function Payroll() {
           employees={employees} business={businessProfile}
           onRunPayroll={() => openRun()} onAddEmployee={() => setForm({ employee: null })}
           onDelete={async (r) => {
+            if (planBlocked()) return;
             const res = await deletePayrollRecord(r.id);
             if (res?.success) addNotification(`Deleted ${periodWords(r.period)}: ${inr(res.amountReversed)} of salary expenses reversed.`, 'success');
             return res;
@@ -287,6 +294,7 @@ export default function Payroll() {
         ] : []}
         confirmLabel="Delete employee"
         onConfirm={async () => {
+          if (planBlocked()) return null;
           const res = await deleteEmployee(deleting.id);
           if (res?.success) { addNotification(`${deleting.name} was removed from the staff list.`, 'success'); return null; }
           const f = classifyWriteFailure(res?.error, { noun: 'delete' });
