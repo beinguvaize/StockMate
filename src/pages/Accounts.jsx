@@ -19,6 +19,7 @@ import { HeldButton } from '../components/UpdatingState';
 import { useOnline, useRefill } from '../hooks/useNeedsInternet';
 import { WORDS, readState, unavailable, accountsFailedText } from '../lib/needsInternet';
 import { usePlanLock } from '../context/planLockState';
+import { planEndedError } from '../lib/planLock';
 import {
   AddAccountDialog, EditAccountDialog, TransferDialog, EntryDialog, PayEmiDialog,
 } from '../components/accounts/AccountDialogs';
@@ -321,7 +322,7 @@ const Accounts = () => {
       {modal === 'txn' && activeAcc && (
         <EntryDialog open accountName={activeAcc.name} onClose={() => setModal(null)} onReread={reread}
           onSave={async (t) => {
-            if (planBlocked()) return { held: true };
+            if (planBlocked()) return { error: planEndedError() };
             const res = done(await addTxn({ ...t, account_id: active }), 'Entry added');
             if (!res?.error) setModal(null);
             return res;
@@ -331,7 +332,7 @@ const Accounts = () => {
       {modal === 'transfer' && !transferHeld && (
         <TransferDialog open accounts={accounts} onClose={() => setModal(null)} onReread={reread}
           onSave={async (t) => {
-            if (planBlocked()) return { held: true };
+            if (planBlocked()) return { error: planEndedError() };
             const res = done(await transfer(t), 'Transfer done');
             if (!res?.error) setModal(null);
             return res;
@@ -342,7 +343,7 @@ const Accounts = () => {
         <PayEmiDialog key={emiFor.id} loan={emiFor} accounts={accounts.filter((a) => a.type !== 'LOAN')} stats={statsOf(emiFor)}
           onClose={() => setEmiFor(null)} onReread={reread}
           onSave={async (fromAccountId, amount) => {
-            if (planBlocked()) return { held: true };
+            if (planBlocked()) return { error: planEndedError() };
             const res = done(await payEMI({ loan: emiFor, fromAccountId, amount }), 'Payment recorded');
             if (!res?.error) setEmiFor(null);
             return res;

@@ -5,7 +5,7 @@ import { useTenant } from './TenantContext';
 import { useAuth } from './AuthContext';
 import { canBuyPlan } from '../lib/billing';
 import { onlinePaymentAvailable } from '../lib/razorpayCheckout';
-import { PLAN_ENDED_EVENT, PLAN_PAID_EVENT, gateAction, renewedText } from '../lib/planLock';
+import { PLAN_ENDED_EVENT, PLAN_PAID_EVENT, gateAction, planEndedError, renewedText } from '../lib/planLock';
 import * as store from '../lib/planUsageStore';
 import { supabase } from '../lib/supabase';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -49,7 +49,12 @@ export function PlanLockProvider({ children }) {
   // refusal and after a payment completes, always; when the tab comes back
   // to the front, at most once every 10 minutes. Nothing else.
   useEffect(() => {
-    const onEnded = () => { store.refresh(currentTenantId); setPosterOpen(true); };
+    // Already known to be locked (a Save refused here, or by the server):
+    // no new read is needed, only the poster.
+    const onEnded = () => {
+      if (store.getState().usage?.locked !== true) store.refresh(currentTenantId);
+      setPosterOpen(true);
+    };
     const onPaid = () => { store.refresh(currentTenantId); };
     const onVisible = () => { if (document.visibilityState === 'visible') store.onFocus(currentTenantId); };
     window.addEventListener(PLAN_ENDED_EVENT, onEnded);
@@ -69,9 +74,15 @@ export function PlanLockProvider({ children }) {
   // while locked they open the poster and go back to the shop's home page.
   const location = useLocation();
   const navigate = useNavigate();
+  // Arriving on such a page while locked goes back; a lock that arrives while
+  // someone is already on it (typed work) only opens the poster: the page
+  // stays, and its Save is refused at submit (blocked()).
+  const lastPath = useRef(null);
   useEffect(() => {
+    const arrived = lastPath.current !== location.pathname;
+    lastPath.current = location.pathname;
     if (!locked || !CREATE_ONLY.test(location.pathname)) return;
-    navigate(location.pathname.replace(CREATE_ONLY, '/dashboard'), { replace: true });
+    if (arrived) navigate(location.pathname.replace(CREATE_ONLY, '/dashboard'), { replace: true });
     setPosterOpen(true);
   }, [locked, location.pathname, navigate]);
 
@@ -133,8 +144,10 @@ export function PlanLockProvider({ children }) {
     return true;
   }, [currentTenantId]);
 
-  const value = useMemo(() => (locked ? { locked, guard, openPoster, blocked, lock } : { ...OPEN, blocked, lock }),
-    [locked, guard, openPoster, blocked, lock]);
+  const held = useCallback((fn) => async (...args) => (blocked() ? { error: planEndedError() } : fn?.(...args)), [blocked]);
+
+  const value = useMemo(() => (locked ? { locked, guard, openPoster, blocked, held, lock } : { ...OPEN, blocked, held, lock }),
+    [locked, guard, openPoster, blocked, held, lock]);
 
   return (
     <PlanLockContext.Provider value={value}>

@@ -12,6 +12,7 @@ import { Button } from '../components/ui/button';
 import { FilterPills } from '../components/ui/Tabs';
 import { Note, Eyebrow, IconTile, ProgressBar, downloadCsv } from '../components/tools/parts';
 import { cn, randomChars } from '../lib/utils';
+import { usePlanLock } from '../context/planLockState';
 import {
   Upload, Download, Check, FileSpreadsheet, ArrowRight, ChevronDown, AlertTriangle, CheckCircle2,
 } from 'lucide-react';
@@ -268,7 +269,10 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
   const validRows = validated?.filter(v => !v.errors.length) ?? [];
   const invalidCount = (validated?.length ?? 0) - validRows.length;
 
+  // Plan ended (20270210): checked again at Save; the form is kept as typed.
+  const { blocked: planBlocked } = usePlanLock();
   const handleImport = async () => {
+    if (planBlocked()) return;
     if (!validRows.length || importingRef.current) return;
     importingRef.current = true;
     setStatus('importing');

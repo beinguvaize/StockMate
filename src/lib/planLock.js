@@ -84,6 +84,15 @@ export function announcePlanPaid() {
   }
 }
 
+/**
+ * The refusal a Save gets on the screen while the shop is locked, without
+ * asking the server: the same tag and code as the server's (20270210), so
+ * every screen shows it as the definite "Not saved" it is and keeps the form.
+ */
+export function planEndedError() {
+  return Object.assign(new Error('PLAN_ENDED: Your plan has ended. Renew it to make new entries.'), { code: 'P0001', local: true });
+}
+
 /** Does this error (or text) carry the server's PLAN_ENDED refusal? */
 export function isPlanEndedError(err) {
   if (!err) return false;

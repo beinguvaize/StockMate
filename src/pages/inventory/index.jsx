@@ -31,6 +31,8 @@ import { PillSelect } from './components/parts';
 import { isElectron } from '../../lib/offline/hookAdapter';
 import { readLastBuyRates } from '../../lib/lastBuyRates';
 import { Lockable } from '../../components/planlock/LockBadge';
+import { usePlanLock } from '../../context/planLockState';
+import { planEndedError } from '../../lib/planLock';
 
 /**
  * Inventory (web redesign, approved inventory-01…16).
@@ -154,7 +156,12 @@ const Inventory = () => {
     return fromBalances || Number(product.stock) || 0;
   };
 
+  // Plan ended (20270210): every product / stock write below is checked at
+  // Save; refused, it comes back as the definite "Not saved" and the form stays.
+  const { held: planHeld, blocked: planBlocked } = usePlanLock();
+
   const handleAdjust = async (productId, delta, reason, locationId, unitCost) => {
+    if (planBlocked()) return { error: planEndedError() };
     setAdjustSaving(true);
     try {
       return await adjustStock(productId, delta, reason, locationId ?? null, unitCost);
@@ -164,6 +171,7 @@ const Inventory = () => {
   };
 
   const handleSaveProduct = async (data) => {
+    if (planBlocked()) return { error: planEndedError() };
     if (form?.product) {
       const { error } = await updateProduct(form.product.id, data);
       return { error };
@@ -179,7 +187,7 @@ const Inventory = () => {
   const runBulkEdit = async (patch) => {
     const res = await applyEach(selectedProducts, (p) => {
       const updates = bulkEditPatch(p, patch);
-      return Object.keys(updates).length ? updateProduct(p.id, updates) : { error: null };
+      return Object.keys(updates).length ? planHeld(updateProduct)(p.id, updates) : { error: null };
     });
     if (!res.failed.length) { setSelected(new Set()); setBulkEditOpen(false); }
     else setSelected(new Set(res.failed.map(f => f.item.id)));
@@ -188,9 +196,9 @@ const Inventory = () => {
   // Set GST rates: the product update path, one product at a time; the patch
   // is { taxRate } and nothing else (lib/inventoryView gstSavePlan). The tab
   // passes { refresh: false } and re-reads once at the end (refreshProducts).
-  const writeGstRate = (p, patch, opts) => updateProduct(p.id, patch, opts);
+  const writeGstRate = (p, patch, opts) => planHeld(updateProduct)(p.id, patch, opts);
   const runDelete = async (list) => {
-    const res = await applyEach(list, (p) => deleteProduct(p.id));
+    const res = await applyEach(list, (p) => planHeld(deleteProduct)(p.id));
     const gone = new Set(res.done.map(p => p.id));
     setSelected(prev => new Set([...prev].filter(id => !gone.has(id))));
     if (viewing && gone.has(viewing.product.id)) setViewing(null);

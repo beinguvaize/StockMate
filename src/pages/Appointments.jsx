@@ -14,6 +14,7 @@ import { BookDialog, AppointmentConfirm } from '../components/appointments/Appoi
 import { isService } from '../lib/productTypes';
 import { monthMatrix, inMonth } from '../lib/appointmentCalendar';
 import { usePlanLock } from '../context/planLockState';
+import { planEndedError } from '../lib/planLock';
 import { Lockable } from '../components/planlock/LockBadge';
 import {
   LEGEND, statusOf, appointmentActions, isDim, shopToday, shopTime, groupByShopDay, sortedDays,
@@ -62,7 +63,7 @@ const Appointments = () => {
   const goToday = () => { setCursor(cursorOf(today)); setSelectedDay(today); };
 
   const save = async (payload) => {
-    if (blocked()) return { error: null, held: true };
+    if (blocked()) return { error: planEndedError() };
     const isNew = editing === 'new';
     const res = isNew ? await book(payload) : await update(editing.id, payload.patch);
     if (res?.error) return res;

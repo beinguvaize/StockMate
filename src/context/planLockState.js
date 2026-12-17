@@ -16,6 +16,9 @@ export const OPEN = Object.freeze({
   // At the moment of Save: true (and the poster opens) if the shop is locked
   // NOW, even when the form was opened before the answer arrived.
   blocked: () => false,
+  // held(fn): the same write, or while locked { error: planEndedError() }
+  // without calling it (for screens that show a write's { error }).
+  held: (fn) => fn,
   lock: null,
 });
 
