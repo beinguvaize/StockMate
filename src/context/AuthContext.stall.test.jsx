@@ -252,5 +252,27 @@ describe('AuthContext during a stall', () => {
     await act(async () => { await seen.ctx.logout({ force: true }); });
     expect(window.localStorage.getItem('sm-auth-token')).not.toBe(null);
   });
+
+  it('no users row: answered once, a second SIGNED_IN does not read again', async () => {
+    sb.getSession = async () => ({ data: { session: SESSION }, error: null });
+    sb.users = async () => ({ data: null, error: null });
+    await mount();
+    await flush();
+    expect(seen.ctx.currentUser?.status).toBe('NO_PROFILE');
+    await act(async () => { await sb.listener('SIGNED_IN', SESSION); });
+    await flush();
+    expect(sb.usersReads).toEqual(['users']);
+  });
+
+  it('a removed account: answered once, a second SIGNED_IN does not read again', async () => {
+    sb.getSession = async () => ({ data: { session: SESSION }, error: null });
+    sb.users = async () => ({ data: { ...PROFILE, deleted_at: '2026-12-01T00:00:00Z' }, error: null });
+    await mount();
+    await flush();
+    expect(seen.ctx.currentUser?.profileMissing).toBe(true);
+    await act(async () => { await sb.listener('SIGNED_IN', SESSION); });
+    await flush();
+    expect(sb.usersReads).toEqual(['users']);
+  });
 });
 

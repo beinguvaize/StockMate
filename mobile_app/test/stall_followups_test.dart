@@ -66,15 +66,18 @@ void main() {
           'Slide again: if it did go through, nobody is paid twice.');
       expect(payCostFailureText(TimeoutException('x')), kUnreachableText);
     });
-    test("23505 on the run's own key is saved; any other 23505 is not", () {
+    test("23505 on the run's payroll row is saved; any other 23505 is not", () {
       const run = 'r-1';
       PostgrestException dup(String constraint, String key) => PostgrestException(
           message: 'duplicate key value violates unique constraint "$constraint"',
           code: '23505',
           details: 'Key (id)=($key) already exists.');
       expect(isRunAlreadySaved(dup('payroll_pkey', run), run), isTrue);
-      expect(isRunAlreadySaved(dup('expenses_pkey', 'PAY-$run-emp-7'), run), isTrue);
-      expect(isRunAlreadySaved(dup('expenses_pkey', 'PAYADV-$run-emp-7'), run), isTrue);
+      // This run's own expense / advance key: its insert rolled back, nothing saved.
+      expect(isRunAlreadySaved(dup('expenses_pkey', 'PAY-$run-emp-7'), run), isFalse);
+      expect(isRunAlreadySaved(dup('expenses_pkey', 'PAYADV-$run-emp-7'), run), isFalse);
+      expect(isRunAlreadySaved(dup('staff_advance_entries_pkey', 'ADVREC-$run-a'), run), isFalse);
+      expect(isRunAlreadySaved(dup('payroll_pkey', '$run-x'), run), isFalse);
       // Another key, another run, another constraint: not "Paid".
       expect(isRunAlreadySaved(dup('payroll_pkey', 'r-2'), run), isFalse);
       expect(isRunAlreadySaved(dup('expenses_pkey', 'PAY-r-10-emp'), 'r-1'), isFalse);

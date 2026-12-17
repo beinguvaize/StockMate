@@ -252,6 +252,8 @@ export const AuthProvider = ({ children }) => {
         if (profile?.deleted_at) {
           console.warn('[auth] %s was removed from this workspace', session.user.email);
           profile = null;
+          // An answer, so loaded: a second SIGNED_IN must not read it again.
+          markProfile(session.user.id, 'loaded');
           setCurrentUser({
             id: session.user.id,
             email: session.user.email,
@@ -306,6 +308,7 @@ export const AuthProvider = ({ children }) => {
             status: 'ACTIVE',
           };
           const { error: provErr } = await supabase.from('users').upsert(newUserProfile);
+          markProfile(session.user.id, 'loaded');
           if (provErr) {
             console.error('[auth] superuser provisioning failed:', provErr);
             setCurrentUser({ ...newUserProfile, roles: [], status: 'NO_PROFILE', profileMissing: true });
@@ -327,6 +330,7 @@ export const AuthProvider = ({ children }) => {
           // customer report and three fixes to find.
           console.error('[auth] signed in as %s but no users row exists — account not provisioned',
             session.user.email);
+          markProfile(session.user.id, 'loaded');
           setCurrentUser({
             id: session.user.id,
             email: session.user.email,

@@ -165,8 +165,10 @@ describe('a server stall (gateway 504 / 502)', () => {
   it("only the run's own key counts as its collision", () => {
     const dup = (c, key) => ({ code: '23505', message: `duplicate key value violates unique constraint "${c}"`, details: `Key (id)=(${key}) already exists.` });
     expect(isRunOwnKeyCollision(dup('payroll_pkey', 'r-1'), 'r-1')).toBe(true);
-    expect(isRunOwnKeyCollision(dup('expenses_pkey', 'PAY-r-1-emp'), 'r-1')).toBe(true);
-    expect(isRunOwnKeyCollision(dup('staff_advance_entries_pkey', 'ADVREC-r-1-adv'), 'r-1')).toBe(true);
+    // This run's own expense / advance key: its insert rolled back, nothing saved.
+    expect(isRunOwnKeyCollision(dup('expenses_pkey', 'PAY-r-1-emp'), 'r-1')).toBe(false);
+    expect(isRunOwnKeyCollision(dup('staff_advance_entries_pkey', 'ADVREC-r-1-adv'), 'r-1')).toBe(false);
+    expect(isRunOwnKeyCollision(dup('payroll_pkey', 'r-1-x'), 'r-1')).toBe(false);
     expect(isRunOwnKeyCollision(dup('payroll_pkey', 'r-2'), 'r-1')).toBe(false);
     expect(isRunOwnKeyCollision(dup('expenses_pkey', 'PAY-r-10-emp'), 'r-1')).toBe(false);
     expect(isRunOwnKeyCollision(dup('expenses_one_per_recurring_day', 'r-1'), 'r-1')).toBe(false);

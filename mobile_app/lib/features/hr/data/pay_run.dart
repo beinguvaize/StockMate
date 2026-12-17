@@ -129,16 +129,15 @@ bool payrollUnreachable(Object e) {
   return classifyFailure(e) == FailureKind.transport;
 }
 
-/// process_payroll_run refused with 23505 on THIS run's own key: the payroll
-/// row (payroll_pkey, id = the run id) or one of its expense / advance-entry
-/// rows (PAY-<run>-…, PAYADV-<run>-…, ADVREC-<run>-…). Only then is the run
-/// saved. Any other 23505 is a refusal and must never read as "Paid".
+/// process_payroll_run refused with 23505 on THIS run's payroll row:
+/// constraint payroll_pkey with the key exactly the run id. Only then is the
+/// run saved (by an earlier slide). A collision on an expense or advance-entry
+/// key means this call's own insert rolled back: nothing was saved, so it is
+/// a refusal and must never read as "Paid". Same for any other 23505.
 bool isRunAlreadySaved(Object e, String runId) {
   if (e is! PostgrestException || e.code != '23505' || runId.isEmpty) return false;
   final text = '${e.message} ${e.details ?? ''}';
-  final ownConstraint = RegExp(r'"(payroll_pkey|expenses_pkey|staff_advance_entries_pkey)"').hasMatch(text);
-  final ownKey = RegExp(r'Key \(id\)=\((PAY-|PAYADV-|ADVREC-)?' + RegExp.escape(runId) + r'(-[^)]*)?\)').hasMatch(text);
-  return ownConstraint && ownKey;
+  return text.contains('"payroll_pkey"') && text.contains('Key (id)=($runId)');
 }
 
 /// The words when the slide could not be costed: this slide sent nothing.
