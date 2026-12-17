@@ -62,10 +62,16 @@
 --
 -- INDEXES. This migration builds none (a plain CREATE INDEX on sales takes a
 -- SHARE lock that stops every sale while it builds). It works without them,
--- only slower per bill. Build them, before or after this migration, outside a
--- transaction with supabase/manual/20270207_plan_limits_indexes.concurrently.sql.
+-- only slower per bill (the shop's whole history is read). Build them, before
+-- or after this migration, outside a transaction with
+-- supabase/manual/20270207_plan_limits_indexes.concurrently.sql: per table one
+-- (tenant_id, date) index for the month's range and one tiny partial index
+-- of the rows with a NULL / unreadable date.
 --
 -- Every trigger here stands aside during a shop restore (app.restoring = on).
+
+-- Shared DEV/prod etiquette: give up rather than queue behind a long lock.
+SET LOCAL lock_timeout = '10s';
 
 -- ── the plan in effect ─────────────────────────────────────────────────────
 -- The rule of get_my_effective_plan (20270181), with the shop as an argument.
@@ -196,10 +202,49 @@ $function$;
 REVOKE ALL ON FUNCTION public.bill_month(text, timestamptz) FROM PUBLIC, anon, authenticated;
 
 -- ── bills used in a month ──────────────────────────────────────────────────
+-- Is this date one that bill_month() places by created_at, or might place
+-- outside the text range below? NULL, empty, not starting with YYYY-MM-DD
+-- (month 01-12), or a zoned value that does not parse. Every other value's
+-- month is read from the text itself (as written, or converted to India
+-- time, which moves it by less than a day), so a one-day-wide text range
+-- around the month finds all of them through the (tenant_id, date) index.
+-- Postgres takes zone offsets up to about +-15:59; with India's +05:30 that
+-- moves the date by under 24 hours, so a parsed zoned value's India date is
+-- always within one day of its text date, inside the range.
+-- IMMUTABLE is true here: the only cast is of a value that carries its own
+-- zone, in ISO order, so neither TimeZone nor DateStyle changes it. The
+-- partial "odd date" indexes in the manual file depend on it.
+CREATE OR REPLACE FUNCTION public._bill_date_odd(p_date text)
+RETURNS boolean
+LANGUAGE plpgsql
+IMMUTABLE
+SET search_path TO 'public'
+AS $function$
+DECLARE
+  v text := btrim(p_date);
+BEGIN
+  IF p_date IS NULL OR p_date !~ '^[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{2}' THEN
+    RETURN true;
+  END IF;
+  IF v ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?\s*(Z|z|[+-][0-9]{2}(:?[0-9]{2})?)$' THEN
+    BEGIN
+      PERFORM v::timestamptz;
+    EXCEPTION WHEN others THEN
+      RETURN true;
+    END;
+  END IF;
+  RETURN false;
+END
+$function$;
+REVOKE ALL ON FUNCTION public._bill_date_odd(text) FROM PUBLIC, anon, authenticated;
+
 -- p_month is 'YYYY-MM'; NULL is this month in India. Internal.
--- The text range (one day either side) narrows to rows the (tenant_id, date)
--- index can find; bill_month() then decides. Rows whose date is NULL or not an
--- ISO date are always looked at, and placed by created_at.
+-- Two counts per table, so the planner can use an index for each:
+--   well-formed dates   text range one day either side of the month, on the
+--                       (tenant_id, date) partial index; bill_month() decides
+--   odd dates           the shop's few NULL / unreadable dates, on a partial
+--                       index of exactly those rows; placed by created_at
+-- The answer is bill_month(date, created_at) = month for every row, as before.
 CREATE OR REPLACE FUNCTION public.shop_bill_usage(p_tenant uuid, p_month text DEFAULT NULL)
 RETURNS integer
 LANGUAGE plpgsql
@@ -219,17 +264,30 @@ BEGIN
   v_hi := to_char((v_month || '-01')::date + interval '1 month' + interval '1 day', 'YYYY-MM-DD');
   SELECT (SELECT count(*) FROM public.sales s
            WHERE s.tenant_id = p_tenant AND s.deleted_at IS NULL
-             AND ((s.date >= v_lo AND s.date < v_hi) OR s.date IS NULL OR s.date !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}')
+             AND s.date >= v_lo AND s.date < v_hi
+             AND NOT public._bill_date_odd(s.date)
+             AND public.bill_month(s.date, s.created_at) = v_month)
+       + (SELECT count(*) FROM public.sales s
+           WHERE s.tenant_id = p_tenant AND s.deleted_at IS NULL
+             AND public._bill_date_odd(s.date)
              AND public.bill_month(s.date, s.created_at) = v_month)
        + (SELECT count(*) FROM public.invoices i
            WHERE i.tenant_id = p_tenant AND i.sale_id IS NULL AND i.deleted_at IS NULL
-             AND ((i.invoice_date >= v_lo AND i.invoice_date < v_hi) OR i.invoice_date IS NULL
-                  OR i.invoice_date !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}')
+             AND i.invoice_date >= v_lo AND i.invoice_date < v_hi
+             AND NOT public._bill_date_odd(i.invoice_date)
+             AND public.bill_month(i.invoice_date, i.created_at) = v_month)
+       + (SELECT count(*) FROM public.invoices i
+           WHERE i.tenant_id = p_tenant AND i.sale_id IS NULL AND i.deleted_at IS NULL
+             AND public._bill_date_odd(i.invoice_date)
              AND public.bill_month(i.invoice_date, i.created_at) = v_month)
        + (SELECT count(*) FROM public.estimates e
            WHERE e.tenant_id = p_tenant AND e.doc_type = 'MANUAL_INVOICE' AND e.deleted_at IS NULL
-             AND ((e.estimate_date >= v_lo AND e.estimate_date < v_hi) OR e.estimate_date IS NULL
-                  OR e.estimate_date !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}')
+             AND e.estimate_date >= v_lo AND e.estimate_date < v_hi
+             AND NOT public._bill_date_odd(e.estimate_date)
+             AND public.bill_month(e.estimate_date, e.created_at) = v_month)
+       + (SELECT count(*) FROM public.estimates e
+           WHERE e.tenant_id = p_tenant AND e.doc_type = 'MANUAL_INVOICE' AND e.deleted_at IS NULL
+             AND public._bill_date_odd(e.estimate_date)
              AND public.bill_month(e.estimate_date, e.created_at) = v_month)
     INTO v_n;
   RETURN v_n;
@@ -245,11 +303,14 @@ LANGUAGE sql
 IMMUTABLE
 SET search_path TO 'public'
 AS $function$
+  -- Platform admin: the EXACT test is_global_admin() and the platform-admin
+  -- guard use. 'global_admin' or ' GLOBAL_ADMIN' is not a platform admin
+  -- anywhere, so it takes a seat. Status: every whitespace character
+  -- (space, tab, newline) is removed before comparing, any case.
   SELECT p_tenant IS NOT NULL
      AND p_deleted IS NULL
-     AND upper(btrim(COALESCE(p_status, 'ACTIVE'))) = 'ACTIVE'
-     AND NOT EXISTS (SELECT 1 FROM unnest(COALESCE(p_roles, '{}'::text[])) r
-                      WHERE upper(btrim(r)) = 'GLOBAL_ADMIN');
+     AND upper(regexp_replace(COALESCE(p_status, 'ACTIVE'), '\s', '', 'g')) = 'ACTIVE'
+     AND NOT (COALESCE(p_roles, '{}'::text[]) @> ARRAY['GLOBAL_ADMIN']::text[]);
 $function$;
 REVOKE ALL ON FUNCTION public.user_takes_seat(uuid, text, timestamptz, text[]) FROM PUBLIC, anon, authenticated;
 
@@ -483,7 +544,8 @@ BEGIN
   END IF;
   SELECT l.plan, l.max_users, l.max_bills_month, l.enforced INTO v_plan, v_users_max, v_bills_max, v_enforced
     FROM public.plan_limits(public.limits_plan_of(v_tenant)) l;
-  v_used   := public.shop_bill_usage(v_tenant, v_month);
+  -- No bill limit: the count is not shown anywhere, so it is not made.
+  v_used   := CASE WHEN v_bills_max IS NULL THEN NULL ELSE public.shop_bill_usage(v_tenant, v_month) END;
   v_active := public.shop_active_users(v_tenant, NULL);
   SELECT count(*)::int INTO v_over FROM public.plan_limit_overages o
    WHERE o.tenant_id = v_tenant AND o.bill_month = v_month;
@@ -493,18 +555,38 @@ BEGIN
     'enforced',      v_enforced,
     'bills_used',    v_used,
     'bills_limit',   v_bills_max,
-    'bills_left',    CASE WHEN v_bills_max IS NULL THEN NULL ELSE GREATEST(0, v_bills_max - v_used) END,
-    'bills_pct',     CASE WHEN v_bills_max IS NULL THEN NULL ELSE LEAST(100, round(v_used * 100.0 / v_bills_max))::int END,
+    -- Not enforced (Free): the limits are shown, but nothing is "left".
+    'bills_left',    CASE WHEN v_bills_max IS NULL OR NOT v_enforced THEN NULL ELSE GREATEST(0, v_bills_max - v_used) END,
+    'bills_pct',     CASE WHEN v_bills_max IS NULL OR NOT v_enforced THEN NULL ELSE LEAST(100, round(v_used * 100.0 / v_bills_max))::int END,
     'bills_warning', v_enforced AND v_bills_max IS NOT NULL AND v_used * 100 >= v_bills_max * 80,
     'bills_reached', v_enforced AND v_bills_max IS NOT NULL AND v_used >= v_bills_max,
     'bills_over_limit_accepted', v_over,
     'users_active',  v_active,
     'users_limit',   v_users_max,
+    'users_left',    CASE WHEN v_users_max IS NULL OR NOT v_enforced THEN NULL ELSE GREATEST(0, v_users_max - v_active) END,
     'users_full',    v_enforced AND v_users_max IS NOT NULL AND v_active >= v_users_max);
 END
 $function$;
 REVOKE ALL ON FUNCTION public.get_plan_usage() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.get_plan_usage() TO authenticated;
+
+-- ── an unfinished login, by email (dynamic-service retry) ──────────────────
+-- The auth user with this email (case-insensitive) and the shop its metadata
+-- names, or NULL. Service role only: it reads auth.users.
+CREATE OR REPLACE FUNCTION public.auth_login_by_email(p_email text)
+RETURNS jsonb
+LANGUAGE sql
+STABLE SECURITY DEFINER
+SET search_path TO 'public'
+AS $function$
+  SELECT jsonb_build_object('id', u.id, 'tenant_id', u.raw_user_meta_data->>'tenant_id')
+    FROM auth.users u
+   WHERE lower(u.email) = lower(btrim(p_email))
+   ORDER BY u.created_at DESC
+   LIMIT 1;
+$function$;
+REVOKE ALL ON FUNCTION public.auth_login_by_email(text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.auth_login_by_email(text) TO service_role;
 
 -- For the dynamic-service edge function (service role): may this shop take
 -- one more login? Asked before the auth user is made, so a refused login

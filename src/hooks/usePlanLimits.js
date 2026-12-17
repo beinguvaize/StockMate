@@ -20,8 +20,9 @@
  *                            but the server does not refuse or flag (17 Dec)
  *   canCreateInvoice()  bool
  *   canAddUser()        bool
- *   invoiceUsagePct     0–100 (null if unlimited)
- *   userUsagePct        0–100 (null if unlimited)
+ *   invoiceUsagePct     0–100 (null if unlimited or not enforced)
+ *   userUsagePct        0–100 (null if unlimited or not enforced)
+ *   billsLeft / usersLeft  number, or null if unlimited or not enforced
  *   planLabel       string
  */
 import { useState, useEffect, useCallback } from 'react';
@@ -42,6 +43,9 @@ export function limitsFromUsage(usage, fallbackPlan) {
     userCount: Number(usage?.users_active) || 0,
     billsWarning: usage?.bills_warning === true,
     overLimitAccepted: Number(usage?.bills_over_limit_accepted) || 0,
+    // null = nothing is "left" (no limit, or Free's limits are not enforced).
+    billsLeft: typeof usage?.bills_left === 'number' ? usage.bills_left : null,
+    usersLeft: typeof usage?.users_left === 'number' ? usage.users_left : null,
     // Free's numbers are for display only; the server says so with enforced.
     enforced: usage && typeof usage.enforced === 'boolean'
       ? usage.enforced
@@ -80,7 +84,8 @@ export const usePlanLimits = () => {
 
   const canCreateInvoice = () => !l.enforced || l.maxInvoices === -1 || l.invoiceCount < l.maxInvoices;
   const canAddUser = () => !l.enforced || l.maxUsers === -1 || l.userCount < l.maxUsers;
-  const pct = (used, max) => (max === -1 ? null : Math.min(100, Math.round((used / max) * 100)));
+  // Not enforced (Free): no percentage, as the server answers (bills_pct null).
+  const pct = (used, max) => (!l.enforced || max === -1 || !(max > 0) ? null : Math.min(100, Math.round((used / max) * 100)));
 
   return {
     loading,
@@ -95,6 +100,8 @@ export const usePlanLimits = () => {
     billsWarning:    l.billsWarning,
     enforced:        l.enforced,
     overLimitAccepted: l.overLimitAccepted,
+    billsLeft:       l.billsLeft,
+    usersLeft:       l.usersLeft,
     canCreateInvoice,
     canAddUser,
     invoiceUsagePct: pct(l.invoiceCount, l.maxInvoices),

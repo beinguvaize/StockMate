@@ -124,6 +124,14 @@ DECLARE
   t3   uuid := gen_random_uuid();  u3 uuid := gen_random_uuid();
   t4   uuid := gen_random_uuid();  u4 uuid := gen_random_uuid();
   t5   uuid := gen_random_uuid();  u5 uuid := gen_random_uuid();
+  t6   uuid := gen_random_uuid();  u6 uuid := gen_random_uuid();
+  t7   uuid := gen_random_uuid();
+  t8   uuid := gen_random_uuid();  u8 uuid := gen_random_uuid();
+  dates text[];
+  ca    timestamptz;
+  i     int;
+  mm    text;
+  want  int;
   mp   text;
   pd   text;
   f    text;
@@ -393,6 +401,11 @@ BEGIN
   PERFORM pg_temp.eqt('n no warning', j->>'bills_warning', 'false');
   PERFORM pg_temp.eqt('n not reached', j->>'bills_reached', 'false');
   PERFORM pg_temp.eq('n shown limit', (j->>'bills_limit')::int, 100);
+  -- D: not enforced -> nothing is "left" and there is no percentage
+  PERFORM pg_temp.eqt('n bills_left null', j->>'bills_left', NULL);
+  PERFORM pg_temp.eqt('n bills_pct null', j->>'bills_pct', NULL);
+  PERFORM pg_temp.eqt('n users_left null', j->>'users_left', NULL);
+  PERFORM pg_temp.eq('n bills_used still shown', (j->>'bills_used')::int, 151);
   ok := ok || ('n: lapsed trial + lapsed paid (Free) at 151 bills: online bills taken, nothing flagged, 2nd login allowed; ' || j::text)::text;
 
   -- o. login cap bypasses closed (Growth shop t5, owner only = full)
@@ -490,11 +503,109 @@ BEGIN
      OR has_function_privilege('authenticated', 'public.limits_plan_of(uuid)', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public.bill_month(text,timestamptz)', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public.plan_seat_status(uuid)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.auth_login_by_email(text)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.auth_login_by_email(text)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public._bill_date_odd(text)', 'EXECUTE')
+     OR NOT has_function_privilege('service_role', 'public.auth_login_by_email(text)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.get_plan_usage()', 'EXECUTE')
      OR NOT has_function_privilege('authenticated', 'public.get_plan_usage()', 'EXECUTE') THEN
     RAISE EXCEPTION 'FAIL r grants';
   END IF;
   ok := ok || 'r: helpers closed to anon/authenticated; get_plan_usage signed-in only'::text;
+
+  -- s. A + B: the seat rule cannot be dodged by spelling (Growth shop t6, full)
+  INSERT INTO public.tenants (id, name, slug, plan, status) VALUES (t6, 'pl spell ' || tag, 'pl-sp-' || tag, 'GROWTH', 'ACTIVE');
+  INSERT INTO public.users (id, name, tenant_id, roles) VALUES (u6::text, 'pl sp owner', t6, ARRAY['OWNER']);
+  PERFORM set_config('request.jwt.claims', '', true);       -- operator session, as in o
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  BEGIN
+    INSERT INTO public.users (id, name, tenant_id, roles, status) VALUES (k || 'S1', 'pl s1', t6, ARRAY['STAFF','global_admin'], 'ACTIVE');
+    RAISE EXCEPTION 'FAIL s lowercase global_admin should take a seat (refused)';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  BEGIN
+    INSERT INTO public.users (id, name, tenant_id, roles, status) VALUES (k || 'S2', 'pl s2', t6, ARRAY[' GLOBAL_ADMIN'], 'ACTIVE');
+    RAISE EXCEPTION 'FAIL s spaced GLOBAL_ADMIN should take a seat (refused)';
+  EXCEPTION WHEN check_violation THEN NULL;
+  END;
+  r := pg_temp.add_user(k || 'S3', t6, E'ACTIVE\t');
+  IF r IS NULL OR r NOT LIKE '23514 PLAN_USER_LIMIT:%' THEN RAISE EXCEPTION 'FAIL s ACTIVE+tab should be refused, got %', r; END IF;
+  r := pg_temp.add_user(k || 'S4', t6, E'ACTIVE\n');
+  IF r IS NULL OR r NOT LIKE '23514 PLAN_USER_LIMIT:%' THEN RAISE EXCEPTION 'FAIL s ACTIVE+newline should be refused, got %', r; END IF;
+  r := pg_temp.add_user(k || 'S5', t6, E'\r\n ac tive\t');
+  IF r IS NULL OR r NOT LIKE '23514 PLAN_USER_LIMIT:%' THEN RAISE EXCEPTION 'FAIL s spaced active should be refused, got %', r; END IF;
+  -- exact GLOBAL_ADMIN (any other roles with it) takes no seat
+  INSERT INTO public.users (id, name, tenant_id, roles, status) VALUES (k || 'S6', 'pl s6', t6, ARRAY['STAFF','GLOBAL_ADMIN'], 'ACTIVE');
+  -- rows already there (restore) are counted by the same rule
+  PERFORM set_config('app.restoring', 'on', true);
+  INSERT INTO public.users (id, name, tenant_id, roles, status) VALUES
+    (k || 'S7', 'pl s7', t6, ARRAY['global_admin'], 'ACTIVE'),
+    (k || 'S8', 'pl s8', t6, ARRAY['STAFF'], E'ACTIVE\t'),
+    (k || 'S9', 'pl s9', t6, ARRAY['STAFF'], E'INACTIVE\n');
+  PERFORM set_config('app.restoring', '', true);
+  PERFORM pg_temp.eq('s counted (owner, global_admin, ACTIVE+tab)', public.shop_active_users(t6), 3);
+  PERFORM pg_temp.eqt('s direct exact', public.user_takes_seat(t6, 'ACTIVE', NULL, ARRAY['GLOBAL_ADMIN'])::text, 'false');
+  PERFORM pg_temp.eqt('s direct lower', public.user_takes_seat(t6, 'ACTIVE', NULL, ARRAY['global_admin'])::text, 'true');
+  PERFORM pg_temp.eqt('s direct tab', public.user_takes_seat(t6, E'\tActive\n', NULL, ARRAY['STAFF'])::text, 'true');
+  PERFORM pg_temp.eqt('s direct null status', public.user_takes_seat(t6, NULL, NULL, NULL)::text, 'true');
+  PERFORM pg_temp.eqt('s direct inactive', public.user_takes_seat(t6, E'INACTIVE\t', NULL, NULL)::text, 'false');
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', u5, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', u5::text, true);
+  ok := ok || 's: global_admin / " GLOBAL_ADMIN" / ACTIVE+tab / ACTIVE+newline refused at the cap and counted; exact GLOBAL_ADMIN takes no seat'::text;
+
+  -- t. C: the index-friendly count gives the same answer as bill_month() over
+  --    every row, for odd and edge dates, in all three sources, three months.
+  INSERT INTO public.tenants (id, name, slug, plan, status) VALUES (t7, 'pl count ' || tag, 'pl-ct-' || tag, 'GROWTH', 'ACTIVE');
+  mp := to_char(d::date - 1, 'YYYY-MM');
+  dates := ARRAY[
+    d || 'T00:00:00Z', to_char(d::date - 1, 'YYYY-MM-DD') || 'T20:00:00Z', to_char(d::date - 1, 'YYYY-MM-DD') || 'T18:00:00Z',
+    to_char(dn::date - 1, 'YYYY-MM-DD') || 'T19:00:00Z', to_char(dn::date - 1, 'YYYY-MM-DD') || 'T18:00:00.123+00:00',
+    d || 'T00:30:00+14:00', to_char(dn::date - 1, 'YYYY-MM-DD') || 'T23:30:00-15:00', d || 'T03:00:00+0530',
+    d, to_char(dn::date - 1, 'YYYY-MM-DD'), to_char(d::date - 1, 'YYYY-MM-DD'), dn, d || 'T10:00:00', d || ' 23:59:59',
+    ' ' || d, d || ' ', ' ' || d || 'T20:00:00Z',
+    NULL, '', '   ', 'garbage', '31/12/2026', left(m, 4) || '-13-01', m || '-45T10:00:00Z', m || '-99', m || '-00'];
+  PERFORM set_config('app.restoring', 'on', true);
+  FOR i IN 1 .. array_length(dates, 1) LOOP
+    ca := CASE i % 3 WHEN 0 THEN (d::timestamp AT TIME ZONE 'Asia/Kolkata') + interval '1 hour'
+                     WHEN 1 THEN (d::timestamp AT TIME ZONE 'Asia/Kolkata') - interval '2 hours'
+                     ELSE (dn::timestamp AT TIME ZONE 'Asia/Kolkata') + interval '1 hour' END;
+    INSERT INTO public.sales (id, tenant_id, date, "totalAmount", "paidAmount", "paymentMethod", "paymentStatus", items, created_at)
+    VALUES (k || 'TS' || i, t7, dates[i], 10, 10, 'CASH', 'PAID', '[]'::jsonb, ca);
+    INSERT INTO public.invoices (id, tenant_id, invoice_number, invoice_date, created_at)
+    VALUES (k || 'TI' || i, t7, 'PLT-T-' || tag || '-' || i, dates[i], ca);
+    INSERT INTO public.estimates (id, tenant_id, estimate_number, doc_type, status, estimate_date, created_at)
+    VALUES (k || 'TE' || i, t7, 'PLT-TE-' || tag || '-' || i, 'MANUAL_INVOICE', 'DRAFT', dates[i], ca);
+  END LOOP;
+  PERFORM set_config('app.restoring', '', true);
+  f := '';
+  FOREACH mm IN ARRAY ARRAY[mp, m, mn] LOOP
+    want := (SELECT count(*) FROM public.sales s WHERE s.tenant_id = t7 AND s.deleted_at IS NULL AND public.bill_month(s.date, s.created_at) = mm)
+          + (SELECT count(*) FROM public.invoices x WHERE x.tenant_id = t7 AND x.sale_id IS NULL AND x.deleted_at IS NULL AND public.bill_month(x.invoice_date, x.created_at) = mm)
+          + (SELECT count(*) FROM public.estimates e WHERE e.tenant_id = t7 AND e.doc_type = 'MANUAL_INVOICE' AND e.deleted_at IS NULL AND public.bill_month(e.estimate_date, e.created_at) = mm);
+    IF want = 0 THEN RAISE EXCEPTION 'FAIL t test data puts nothing in %', mm; END IF;
+    PERFORM pg_temp.eq('t same answer ' || mm, public.shop_bill_usage(t7, mm), want);
+    f := COALESCE(f, '') || mm || '=' || want || ' ';
+  END LOOP;
+  PERFORM pg_temp.eq('t every row in exactly one of the three months',
+    public.shop_bill_usage(t7, mp) + public.shop_bill_usage(t7, m) + public.shop_bill_usage(t7, mn), 3 * array_length(dates, 1));
+  ok := ok || ('t: ' || array_length(dates, 1) || ' dates x 3 sources, range+odd count = bill_month() count: ' || f)::text;
+
+  -- u. D + skip: Pro (no bill limit) does not count; Growth shows what is left
+  INSERT INTO public.tenants (id, name, slug, plan, status) VALUES (t8, 'pl pro ' || tag, 'pl-pr-' || tag, 'PRO', 'ACTIVE');
+  INSERT INTO public.users (id, name, tenant_id, roles) VALUES (u8::text, 'pl pr owner', t8, ARRAY['OWNER']);
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', u8, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', u8::text, true);
+  j := public.get_plan_usage();
+  PERFORM pg_temp.eqt('u pro bills_used not counted', j->>'bills_used', NULL);
+  PERFORM pg_temp.eqt('u pro bills_left', j->>'bills_left', NULL);
+  PERFORM pg_temp.eq('u pro users_left', (j->>'users_left')::int, 2);
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', u, 'role', 'authenticated')::text, true);
+  PERFORM set_config('request.jwt.claim.sub', u::text, true);
+  j := public.get_plan_usage();
+  PERFORM pg_temp.eq('u growth bills_left', (j->>'bills_left')::int, 0);
+  PERFORM pg_temp.eq('u growth bills_pct', (j->>'bills_pct')::int, 100);
+  PERFORM pg_temp.eq('u growth users_left', (j->>'users_left')::int, 0);
+  ok := ok || ('u: Pro answers without counting bills; Growth left/pct numbers; Free nulls (n): ' || j::text)::text;
 
   RAISE EXCEPTION 'ALL OK (rolled back): %', array_to_string(ok, ' | ');
 END
