@@ -115,6 +115,15 @@ export const AuthProvider = ({ children }) => {
   // could not read; the next token refresh then reads it.
   const needsProfileRef = React.useRef(false);
   const profileLoadingRef = React.useRef(false);
+  // The user the LATEST auth event (or start-up) says is signed in; null when
+  // signed out. Deferred sign-in work applies a profile only while this still
+  // names the same user, so a sign-out (login() refusing a stopped shop) or a
+  // switch to another user during the read is never overwritten by it.
+  const authUserRef = React.useRef(null);
+  // Whose profile is loaded or being loaded: { uid, state: 'loading' | 'loaded' }.
+  // A second SIGNED_IN for the same user (Google sign-in return) is skipped,
+  // so the shop-switch step and its notice run once.
+  const profileStateRef = React.useRef({ uid: null, state: null });
   // In-place "Try again": the same steps as opening the app (set in the effect).
   const initSessionRef = React.useRef(null);
   const applyShopSignIn = async (profile) => {
@@ -157,8 +166,18 @@ export const AuthProvider = ({ children }) => {
     // 1. Initial Session check
     // Who is signed in: the users row for this session. Used on opening the
     // app, by Try again, and when a token refresh follows a stall.
+    const stillSignedIn = (uid) => !!uid && authUserRef.current === uid;
+    const markProfile = (uid, state) => {
+      if (state === null) {
+        if (profileStateRef.current.uid === uid) profileStateRef.current = { uid: null, state: null };
+      } else {
+        profileStateRef.current = { uid, state };
+      }
+    };
+
     const loadProfile = async (session) => {
       if (session?.user) {
+        markProfile(session.user.id, 'loading');
         const userEmail = session.user.email?.toLowerCase();
         const isSuperUser = userEmail === 'uvaize@hotmail.com' || userEmail === 'gladmin@ledgrpro.ca';
 
@@ -259,7 +278,9 @@ export const AuthProvider = ({ children }) => {
           if (isSuperUser && !enrichedProfile.roles?.includes('GLOBAL_ADMIN')) {
              enrichedProfile.roles = [...(enrichedProfile.roles || []), 'GLOBAL_ADMIN', 'OWNER'];
           }
+          if (!stillSignedIn(session.user.id)) { markProfile(session.user.id, null); return; }
           setCurrentUser(enrichedProfile);
+          markProfile(session.user.id, 'loaded');
 
           // Desktop: persist bootstrap snapshot (user + subscription) after
           // a successful ONLINE validation so subsequent launches can run
@@ -271,6 +292,7 @@ export const AuthProvider = ({ children }) => {
           // The server did not answer, so nothing is known about this account.
           // Say that, and do not invent "not set up" or a STAFF role from it.
           console.error('[auth] profile could not be read:', profileReadError);
+          markProfile(session.user.id, null);
           needsProfileRef.current = true;
           setProfileReadFailure(profileReadError);
         } else if (isSuperUser) {
@@ -343,6 +365,7 @@ export const AuthProvider = ({ children }) => {
       if (sessionErr) console.error('[auth] getSession failed:', sessionErr);
       setSessionStalled(null);
       setSession(session);
+      authUserRef.current = session?.user?.id ?? null;
       await loadProfile(session);
       } catch (err) {
         // Network/transient failure on first load — log and proceed so the
@@ -363,6 +386,7 @@ export const AuthProvider = ({ children }) => {
       profileLoadingRef.current = true;
       setTimeout(async () => {
         try {
+          if (!stillSignedIn(session.user.id)) return;
           setSessionStalled(null);
           await loadProfile(session);
         } catch (err) {
@@ -375,13 +399,17 @@ export const AuthProvider = ({ children }) => {
     };
 
     // A sign-in, read from the users row. Runs OUTSIDE the auth callback
-    // (see the listener): auth-js holds its lock while it awaits callbacks,
-    // and it emits SIGNED_IN from inside that lock (session recovery on
-    // start-up and whenever the tab becomes visible again). A request awaited
-    // in the callback asks auth for the token, waits on the same lock, and
-    // every later request then hangs: getSession never answered again.
+    // (see the listener): auth-js awaits callbacks while it holds its lock,
+    // and it emits SIGNED_IN from inside that lock on the Google sign-in
+    // return (and setSession). A request awaited in the callback asks auth for
+    // the token, waits on the same lock, and every later request then hangs:
+    // getSession never answered again.
     const onSignedIn = async (session) => {
       if (session?.user) {
+        const uid = session.user.id;
+        // Already loaded, or being loaded, for this user: once is enough.
+        if (profileStateRef.current.uid === uid && profileStateRef.current.state) return;
+        markProfile(uid, 'loading');
         const userEmail = session.user.email?.toLowerCase();
         const isSuperUser = userEmail === 'uvaize@hotmail.com' || userEmail === 'gladmin@ledgrpro.ca';
         const { data: profile, error: profileErr } = await supabase
@@ -390,9 +418,14 @@ export const AuthProvider = ({ children }) => {
           .eq('id', session.user.id)
           .maybeSingle();
 
+        // Signed out (login() refused a stopped shop) or another user signed
+        // in while this was read: this answer is no longer anyone's.
+        if (!stillSignedIn(uid)) { markProfile(uid, null); return; }
+
         // Could not read it: not "no profile". Inventing a STAFF profile
         // here took away payroll edit from an owner during a stall.
         if (profileErr && !profile) {
+          markProfile(uid, null);
           console.error('[auth] profile could not be read after sign-in:', profileErr);
           needsProfileRef.current = true;
           setProfileReadFailure(profileErr);
@@ -406,6 +439,7 @@ export const AuthProvider = ({ children }) => {
         // the moment they signed in again.
         if (profile?.deleted_at) {
           console.warn('[auth] %s was removed from this workspace', session.user.email);
+          markProfile(uid, null);
           setCurrentUser({
             id: session.user.id,
             email: session.user.email,
@@ -429,7 +463,9 @@ export const AuthProvider = ({ children }) => {
           // A fresh login without a reload (sign out, other shop signs in)
           // arrives here, not in initSession: same shop-switch handling.
           await applyShopSignIn(enrichedProfile);
+          if (!stillSignedIn(uid)) { markProfile(uid, null); return; }
           setCurrentUser(enrichedProfile);
+          markProfile(uid, 'loaded');
 
           // Desktop: write bootstrap snapshot on every fresh SIGNED_IN so
           // grace timer resets and subscription status is current.
@@ -438,6 +474,7 @@ export const AuthProvider = ({ children }) => {
             refreshOfflineBootstrap(session.user, enrichedProfile.tenant_id);
           }
         } else {
+          markProfile(uid, 'loaded');
           setCurrentUser({
             id: session.user.id,
             email: session.user.email,
@@ -454,6 +491,7 @@ export const AuthProvider = ({ children }) => {
     // 2. Auth state listener
     const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
       setSession(session);
+      authUserRef.current = session?.user?.id ?? null;
 
       if ((event === 'TOKEN_REFRESHED' || event === 'INITIAL_SESSION') && needsProfileRef.current) {
         loadProfileAfterStall(session);
@@ -478,6 +516,7 @@ export const AuthProvider = ({ children }) => {
           });
         }, 0);
       } else if (event === 'SIGNED_OUT') {
+        profileStateRef.current = { uid: null, state: null };
         setCurrentUser(null);
         setProfileReadFailure(null);
         setSessionStalled(null);
@@ -613,7 +652,29 @@ export const AuthProvider = ({ children }) => {
         console.error('[auth] unsent-work check before sign-out failed:', err);
       }
     }
-    await supabase.auth.signOut();
+    // A sign-out that fails (the server did not answer during a stall) must
+    // still sign out on this device: otherwise the stored session signs the
+    // person silently back in later. Only the stored keys are removed; auth's
+    // storage adapter, lock and refresh are untouched.
+    let signOutErr = null;
+    try {
+      ({ error: signOutErr } = await supabase.auth.signOut());
+    } catch (err) {
+      signOutErr = err;
+    }
+    if (signOutErr) {
+      console.error('[auth] sign-out did not reach the server; removing the stored sign-in here:', signOutErr);
+      try {
+        window.localStorage.removeItem('sm-auth-token');
+        window.localStorage.removeItem('sm-auth-token-code-verifier');
+      } catch (err) {
+        console.error('[auth] could not remove the stored sign-in:', err);
+      }
+      // No SIGNED_OUT event comes when auth's own sign-out failed.
+      setSession(null);
+    }
+    authUserRef.current = null;
+    profileStateRef.current = { uid: null, state: null };
     clearActiveOwner();
     // Saved copies of what this user read, and the saved shop shell: gone
     // before the next person signs in on this device.

@@ -20,13 +20,14 @@ const sb = {
   listener: null,
   usersReads: [],
   users: async () => ({ data: null, error: null }),
+  signOut: async () => ({ error: null }),
 };
 vi.mock('../lib/supabase', () => ({
   supabase: {
     auth: {
       getSession: () => sb.getSession(),
       onAuthStateChange: (cb) => { sb.listener = cb; return { data: { subscription: { unsubscribe() {} } } }; },
-      signOut: async () => ({ error: null }),
+      signOut: () => sb.signOut(),
     },
     from: (table) => ({
       select: () => ({
@@ -42,7 +43,7 @@ vi.mock('../lib/supabase', () => ({
 vi.mock('../lib/realtime', () => ({ realtimeEnabled: () => false }));
 vi.mock('../lib/readStore', () => ({ clearReadStore: async () => {} }));
 vi.mock('../lib/shellCache', () => ({ dropShell: () => {} }));
-vi.mock('../lib/offline/outbox.js', () => ({ ownerKeyFor: () => 'k', setActiveOwner: () => {} }));
+vi.mock('../lib/offline/outbox.js', () => ({ ownerKeyFor: () => 'k', setActiveOwner: (...a) => sb.owners.push(a[0]) }));
 vi.mock('../lib/offline/mode.js', () => ({ localFirstEnabled: () => false, localFirstFor: () => false, isElectron: () => false }));
 
 globalThis.React = React;
@@ -67,6 +68,8 @@ beforeEach(() => {
   dom = installMiniDom();
   sb.usersReads = [];
   sb.listener = null;
+  sb.owners = [];
+  sb.signOut = async () => ({ error: null });
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 afterEach(async () => {
@@ -167,6 +170,87 @@ describe('AuthContext during a stall', () => {
     await act(async () => { release(); });
     await flush();
     expect(seen.ctx.currentUser?.id).toBe('u1');
+  });
+
+  it('a sign-out while the deferred profile read is in flight wins (login() refusing a stopped shop)', async () => {
+    sb.getSession = async () => ({ data: { session: null }, error: null });
+    let release;
+    sb.users = () => new Promise((r) => { release = () => r({ data: PROFILE, error: null }); });
+    await mount();
+    await flush();
+    await act(async () => { await sb.listener('SIGNED_IN', SESSION); });
+    await flush();
+    await act(async () => { await sb.listener('SIGNED_OUT', null); });
+    await act(async () => { release(); });
+    await flush();
+    expect(seen.ctx.currentUser).toBe(null);
+    expect(seen.ctx.session).toBe(null);
+  });
+
+  it('a user switch while the first read is in flight keeps the second user', async () => {
+    sb.getSession = async () => ({ data: { session: null }, error: null });
+    const pending = [];
+    sb.users = () => new Promise((r) => { pending.push(r); });
+    await mount();
+    await flush();
+    await act(async () => { await sb.listener('SIGNED_IN', SESSION); });
+    await flush();
+    const S2 = { ...SESSION, user: { id: 'u2', email: 'other@example.test' } };
+    await act(async () => { await sb.listener('SIGNED_IN', S2); });
+    await flush();
+    await act(async () => { pending[1]({ data: { ...PROFILE, id: 'u2' }, error: null }); });
+    await flush();
+    await act(async () => { pending[0]({ data: PROFILE, error: null }); });
+    await flush();
+    expect(seen.ctx.currentUser?.id).toBe('u2');
+  });
+
+  it('a second SIGNED_IN for the same user (Google return) reads and prepares the shop once', async () => {
+    sb.getSession = async () => ({ data: { session: null }, error: null });
+    let release;
+    sb.users = () => new Promise((r) => { release = () => r({ data: PROFILE, error: null }); });
+    await mount();
+    await flush();
+    await act(async () => { await sb.listener('SIGNED_IN', SESSION); });
+    await flush();
+    await act(async () => { await sb.listener('SIGNED_IN', SESSION); });
+    await flush();
+    await act(async () => { release(); });
+    await flush();
+    await act(async () => { await sb.listener('SIGNED_IN', SESSION); });
+    await flush();
+    expect(sb.usersReads).toEqual(['users']);
+    expect(sb.owners).toEqual(['k']);
+    expect(seen.ctx.currentUser?.id).toBe('u1');
+  });
+
+  it('a sign-out that fails during a stall still removes the stored sign-in', async () => {
+    window.localStorage.setItem('sm-auth-token', JSON.stringify(SESSION));
+    window.localStorage.setItem('sm-auth-token-code-verifier', 'v');
+    window.localStorage.setItem('other', 'kept');
+    sb.getSession = async () => ({ data: { session: SESSION }, error: null });
+    sb.users = async () => ({ data: PROFILE, error: null });
+    sb.signOut = async () => ({ error: Object.assign(new Error('upstream request timeout'), { name: 'AuthRetryableFetchError', status: 504 }) });
+    await mount();
+    await flush();
+    expect(seen.ctx.currentUser?.id).toBe('u1');
+    await act(async () => { await seen.ctx.logout({ force: true }); });
+    await flush();
+    expect(window.localStorage.getItem('sm-auth-token')).toBe(null);
+    expect(window.localStorage.getItem('sm-auth-token-code-verifier')).toBe(null);
+    expect(window.localStorage.getItem('other')).toBe('kept');
+    expect(seen.ctx.currentUser).toBe(null);
+    expect(seen.ctx.session).toBe(null);
+  });
+
+  it('a sign-out that worked leaves storage to auth', async () => {
+    window.localStorage.setItem('sm-auth-token', JSON.stringify(SESSION));
+    sb.getSession = async () => ({ data: { session: SESSION }, error: null });
+    sb.users = async () => ({ data: PROFILE, error: null });
+    await mount();
+    await flush();
+    await act(async () => { await seen.ctx.logout({ force: true }); });
+    expect(window.localStorage.getItem('sm-auth-token')).not.toBe(null);
   });
 });
 

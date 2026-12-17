@@ -24,7 +24,7 @@ export function classifyPayFailure(error, { noun = 'pay run' } = {}) {
   // The run id is already taken (23505): an earlier press of this same run
   // committed, and reading it back did not work. It IS saved; "Not saved.
   // duplicate key" read as the opposite.
-  if (error?.alreadySaved || String(error?.code || '') === '23505') {
+  if (error?.alreadySaved) {
     return {
       kind: 'ALREADY_SAVED', maySaved: false, alreadySaved: true, title: `This ${noun} is already saved`,
       detail: String(error?.message || '').trim(),
@@ -56,6 +56,19 @@ export function costFailureText(error, { maySavedBefore = false, again = 'Press 
     ? 'This press could not reach the server, so it sent nothing.'
     : `This press sent nothing: the pay figures could not be worked out${reason ? ` (${reason})` : ''}.`;
   return `The last press may already be saved: the server did not confirm it. ${thisPress} ${again}: if it did go through, nobody is paid twice.`;
+}
+
+/**
+ * A 23505 from process_payroll_run on THIS run's own key: the payroll row
+ * (payroll_pkey, id = the run id) or one of its expense / advance-entry rows
+ * (PAY-<run>-…, PAYADV-<run>-…, ADVREC-<run>-…). Only that means "saved".
+ */
+export function isRunOwnKeyCollision(error, runId) {
+  if (!error || String(error.code || '') !== '23505' || !runId) return false;
+  const text = `${error.message || ''} ${error.details || ''}`;
+  if (!/"(payroll_pkey|expenses_pkey|staff_advance_entries_pkey)"/.test(text)) return false;
+  const esc = String(runId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`Key \\(id\\)=\\((PAY-|PAYADV-|ADVREC-)?${esc}(-[^)]*)?\\)`).test(text);
 }
 
 const num = (v) => {

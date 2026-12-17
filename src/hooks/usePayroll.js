@@ -6,6 +6,7 @@ import { normalizeNumericRows } from '../lib/numeric';
 import useRefetchOnFocus from './useRefetchOnFocus';
 import { usePageRead } from './usePageRead';
 import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
+import { isRunOwnKeyCollision } from '../lib/payrollCommit';
 import { readFailureText } from '../lib/serverReach';
 
 const EMPLOYEE_NUMERIC = ['daily_rate', 'days_worked', 'amount_paid', 'salary'];
@@ -246,13 +247,16 @@ export const usePayroll = (tenantId) => {
           setPayrollRecords(prev => [toPayrollRecord(there), ...prev.filter(r => r.id !== there.id)]);
           return { success: true, expensesPosted: 0, replayed: true, runId };
         }
-        // Could not read it back (another stall, or not visible yet): the id
-        // being taken still means this run was saved. Never "Not saved".
+        // Could not read it back (another stall, or not visible yet). It is
+        // "already saved" only when the collision is this run's OWN key; any
+        // other 23505 stays the server's refusal.
         if (readErr) console.error('pay run read-back after 23505 failed:', readErr);
-        return {
-          success: false, runId,
-          error: { code: '23505', alreadySaved: true, message: String(error.message || ''), details: error.details ?? null },
-        };
+        if (isRunOwnKeyCollision(error, runId)) {
+          return {
+            success: false, runId,
+            error: { code: '23505', alreadySaved: true, message: String(error.message || ''), details: error.details ?? null },
+          };
+        }
       }
       return { success: false, error: status ? Object.assign({ status }, error) : error, runId };
     }

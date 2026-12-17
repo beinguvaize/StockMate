@@ -129,9 +129,17 @@ bool payrollUnreachable(Object e) {
   return classifyFailure(e) == FailureKind.transport;
 }
 
-/// process_payroll_run refused with 23505: this run id's rows (payroll id,
-/// PAY-/PAYADV- expense ids, all primary keys) already exist, so it is saved.
-bool isRunAlreadySaved(Object e) => e is PostgrestException && e.code == '23505';
+/// process_payroll_run refused with 23505 on THIS run's own key: the payroll
+/// row (payroll_pkey, id = the run id) or one of its expense / advance-entry
+/// rows (PAY-<run>-…, PAYADV-<run>-…, ADVREC-<run>-…). Only then is the run
+/// saved. Any other 23505 is a refusal and must never read as "Paid".
+bool isRunAlreadySaved(Object e, String runId) {
+  if (e is! PostgrestException || e.code != '23505' || runId.isEmpty) return false;
+  final text = '${e.message} ${e.details ?? ''}';
+  final ownConstraint = RegExp(r'"(payroll_pkey|expenses_pkey|staff_advance_entries_pkey)"').hasMatch(text);
+  final ownKey = RegExp(r'Key \(id\)=\((PAY-|PAYADV-|ADVREC-)?' + RegExp.escape(runId) + r'(-[^)]*)?\)').hasMatch(text);
+  return ownConstraint && ownKey;
+}
 
 /// The words when the slide could not be costed: this slide sent nothing.
 /// When the slide before it may have saved (its reply was lost), that is still
@@ -212,7 +220,7 @@ Future<({int expenses, bool replayed})> savePayRun({
     // The run id is already taken: an earlier slide of this same run
     // committed (its reply was lost, or it was still saving when this one
     // arrived). The run IS saved; never "may not have saved. duplicate key".
-    if (isRunAlreadySaved(e)) return (expenses: 0, replayed: true);
+    if (isRunAlreadySaved(e, runId)) return (expenses: 0, replayed: true);
     rethrow;
   }
   final m = data is Map ? data : const {};

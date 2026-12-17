@@ -33,14 +33,15 @@
 
 -- The cost loop of a function body: from 'v_remaining := item.quantity;'
 -- through the 'END IF;' that closes 'IF v_remaining > 0 THEN' (the costPrice
--- fallback). Each anchor must occur exactly once. Comment lines are dropped,
--- whitespace collapsed. NULL when an anchor is missing or doubled.
+-- fallback; nested IFs inside it are counted, so the whole block is taken).
+-- Each anchor must occur exactly once. Comments are dropped, whitespace
+-- collapsed. NULL when an anchor is missing or doubled, or the block is open.
 CREATE OR REPLACE FUNCTION pg_temp.cost_loop(p_src text) RETURNS text
 LANGUAGE plpgsql AS $$
 DECLARE
   a1 text := 'v_remaining := item.quantity;';
   a2 text := 'IF v_remaining > 0 THEN';
-  b text; i int; j int;
+  b text; w text; i int; j int; k int; p int; d int;
 BEGIN
   IF p_src IS NULL
      OR (length(p_src) - length(replace(p_src, a1, ''))) / length(a1) <> 1
@@ -50,12 +51,23 @@ BEGIN
   i := position(a1 IN p_src);
   j := position(a2 IN p_src);
   IF j < i THEN RETURN NULL; END IF;
-  b := substr(p_src, i);
+  -- Comments out first, so a word in a comment cannot count as an IF.
+  b := regexp_replace(substr(p_src, i), '--[^\n]*', '', 'g');
   j := position(a2 IN b);
-  i := position('END IF;' IN substr(b, j));
-  IF i = 0 THEN RETURN NULL; END IF;
-  b := left(b, j + i - 1 + length('END IF;') - 1);
-  b := regexp_replace(b, '^\s*--[^\n]*\n', '', 'gn');
+  IF j = 0 THEN RETURN NULL; END IF;
+  -- The END IF that closes this IF: count nested IF / END IF (ELSIF is one
+  -- word and does not count), so an IF inside the fallback is taken whole.
+  d := 0; p := j;
+  LOOP
+    k := regexp_instr(b, '\mEND\s+IF\M|\mIF\M', p);
+    IF k = 0 THEN RETURN NULL; END IF;
+    w := regexp_substr(b, '\mEND\s+IF\M|\mIF\M', p);
+    p := k + length(w);
+    IF left(w, 3) = 'END' THEN d := d - 1; ELSE d := d + 1; END IF;
+    EXIT WHEN d = 0;
+  END LOOP;
+  IF substr(b, p, 1) = ';' THEN p := p + 1; END IF;
+  b := left(b, p - 1);
   RETURN btrim(regexp_replace(b, '\s+', ' ', 'g'));
 END $$;
 

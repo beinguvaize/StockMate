@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { payRun, payOne, payFailureText, costFailureText } from './payrollCommit';
+import { payRun, payOne, payFailureText, costFailureText, isRunOwnKeyCollision } from './payrollCommit';
 import { readReply, cleanAdjustments } from './payRunClient';
 
 vi.mock('./supabase', () => ({ supabase: { auth: { getSession: async () => ({ data: { session: null } }) } } }));
@@ -151,8 +151,26 @@ describe('a server stall (gateway 504 / 502)', () => {
     expect(run.failure.alreadySaved).toBe(true);
     expect(run.failure.maySaved).toBe(false);
     expect(payFailureText(run.failure)).toBe('This pay run is already saved: an earlier press went through, so nothing was paid twice. Close this and check the payroll history.');
-    const one = await payOne({ cost: async () => answer(lines), save: async () => ({ success: false, error: { code: '23505', message: 'duplicate key' } }), runId: 'r', method: 'CASH', employeeId: lines[0].employeeId });
+    const one = await payOne({ cost: async () => answer(lines), save: async () => ({ success: false, error: { ...dup } }), runId: 'r', method: 'CASH', employeeId: lines[0].employeeId });
     expect(payFailureText(one.failure)).toMatch(/^This payment is already saved: /);
-    expect(payFailureText(one.failure)).not.toMatch(/Not saved/);
+  });
+
+  it('any other 23505 is the server refusing, not "already saved"', async () => {
+    const other = { code: '23505', message: 'duplicate key value violates unique constraint "expenses_one_per_recurring_day"' };
+    const run = await payRun({ cost: async () => answer(lines), save: async () => ({ success: false, error: other }), runId: 'r', method: 'CASH', shownTotal: 7000 });
+    expect(run.failure.alreadySaved).toBeFalsy();
+    expect(payFailureText(run.failure)).toMatch(/^Not saved\. /);
+  });
+
+  it("only the run's own key counts as its collision", () => {
+    const dup = (c, key) => ({ code: '23505', message: `duplicate key value violates unique constraint "${c}"`, details: `Key (id)=(${key}) already exists.` });
+    expect(isRunOwnKeyCollision(dup('payroll_pkey', 'r-1'), 'r-1')).toBe(true);
+    expect(isRunOwnKeyCollision(dup('expenses_pkey', 'PAY-r-1-emp'), 'r-1')).toBe(true);
+    expect(isRunOwnKeyCollision(dup('staff_advance_entries_pkey', 'ADVREC-r-1-adv'), 'r-1')).toBe(true);
+    expect(isRunOwnKeyCollision(dup('payroll_pkey', 'r-2'), 'r-1')).toBe(false);
+    expect(isRunOwnKeyCollision(dup('expenses_pkey', 'PAY-r-10-emp'), 'r-1')).toBe(false);
+    expect(isRunOwnKeyCollision(dup('expenses_one_per_recurring_day', 'r-1'), 'r-1')).toBe(false);
+    expect(isRunOwnKeyCollision({ code: '23505', message: 'duplicate key' }, 'r-1')).toBe(false);
+    expect(isRunOwnKeyCollision({ code: '42501', message: 'x' }, 'r-1')).toBe(false);
   });
 });
