@@ -113,6 +113,17 @@ describe('payroll-run server function', () => {
     expect(out.must_confirm_already_paid).toBe(true);
   });
 
+  it('returns the id of every live run it read, overlapping or not (20270224)', async () => {
+    const payroll = [
+      { id: 'r1', period: '2026-11-01/2026-11-08', total_net: 500, items: [{ employeeId: 'ks', netPay: 500 }] },
+      { id: 'r0', period: '2026-09', total_net: 900, items: [{ employeeId: 'ks', netPay: 900 }] },
+      { id: 'legacy', period: null, total_net: 100, items: [] },
+    ];
+    const res = await call({ tenant_id: TENANT, from: '2026-11-01', to: '2026-11-30' },
+      { employees: staff, attendance: marks, payroll });
+    expect((await res.json()).seen_run_ids).toEqual(['r1', 'r0', 'legacy']);
+  });
+
   it('names the period the way the web stores it', () => {
     expect(periodFor('2026-02-01', '2026-02-28')).toBe('2026-02');
     expect(periodFor('2028-02-01', '2028-02-29')).toBe('2028-02');

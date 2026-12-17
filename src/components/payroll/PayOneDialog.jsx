@@ -63,7 +63,15 @@ export default function PayOneDialog({ open, onClose, tenantId, employee, month,
       return;
     }
     if (out.failure.maySaved) maySavedBefore.current = true;
-    setMsg({ tone: out.failure.alreadySaved ? 'info' : out.failure.maySaved ? 'warn' : 'bad', text: payFailureText(out.failure, { again: 'Press Pay again' }) });
+    // Refused as a repeat: the amount was worked out again with that run counted.
+    if (out.recosted) {
+      if (!out.line || Number(out.line.netPay) <= 0) {
+        setMsg({ tone: 'info', text: `${out.failure.detail} Nothing is left to pay ${employee.name} for ${monthWords(month)}.` });
+        return;
+      }
+      setShown(out.line.netPay);
+    }
+    setMsg({ tone: out.failure.alreadySaved ? 'info' : (out.failure.maySaved || out.failure.repeat) ? 'warn' : 'bad', text: payFailureText(out.failure, { again: 'Press Pay again' }) });
   };
 
   const acc = (m) => accountFor?.(m);
