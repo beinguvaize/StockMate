@@ -83,6 +83,32 @@ jobs:
         run: flutter test
         working-directory: mobile_app
 
+  functions:
+    name: Edge functions — type-check
+    # Nothing else ever type-checks supabase/functions: vitest strips the
+    # types of the handlers it runs, and functions are deployed by hand.
+    # continue-on-error while the first runs show what already fails; the
+    # findings get fixed in their own PRs, then this flag comes off.
+    # No secrets, no deploy: deno check only reads the code and its imports.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: deno check (every function)
+        run: |
+          status=0
+          for f in supabase/functions/*/index.ts; do
+            echo "::group::$f"
+            # node_modules mode on the command only (no deno.json, which the
+            # deploy bundler could pick up): fetch npm packages as needed.
+            deno check --node-modules-dir=auto "$f" || { echo "::error file=$f::deno check failed"; status=1; }
+            echo "::endgroup::"
+          done
+          exit $status
+
   future:
     name: Web — suite still true next year
     # Separate job so a stale-date failure is legible on its own: the deploy
