@@ -23,7 +23,8 @@ const withTimeout = (promise, ms = 15000, label = 'request') =>
   ]);
 
 const applyTZFromProfile = (profile) => {
-  if (!profile) return;
+  // No profile (none loaded for this shop): the defaults, not the last shop's.
+  if (!profile) { setAppTZ({}); return; }
   setAppTZ({
     timezone: profile.timezone,
     locale: profile.locale,
@@ -116,7 +117,7 @@ export const TenantProvider = ({ children }) => {
             15000, 'business profile'
           );
           if (profile) { setBusinessProfile(profile); applyTZFromProfile(profile); }
-          else setBusinessProfile({ currencySymbol: '$' });
+          else { setBusinessProfile({ currencySymbol: '$' }); applyTZFromProfile(null); }
           return;
         }
 
@@ -151,7 +152,7 @@ export const TenantProvider = ({ children }) => {
                 // The server answered and this user can no longer see the shop:
                 // access removed. Drop the saved shell and leave the shop.
                 dropShell(cu?.id);
-                if (shell?.tenant) { setCurrentTenant(null); setBusinessProfile(null); }
+                if (shell?.tenant) { setCurrentTenant(null); setBusinessProfile(null); applyTZFromProfile(null); }
               }
             }
             if (isDesktop) {
@@ -197,7 +198,7 @@ export const TenantProvider = ({ children }) => {
               15000, 'business profile'
             );
             if (profile) { setBusinessProfile(profile); applyTZFromProfile(profile); }
-            else setBusinessProfile({ currencySymbol: '$' });
+            else { setBusinessProfile({ currencySymbol: '$' }); applyTZFromProfile(null); }
           }
         }
       } catch (err) {
@@ -243,7 +244,7 @@ export const TenantProvider = ({ children }) => {
       setCurrentTenant(tenant);
       const { data: profile } = await supabase.from('business_profile').select('*').eq('tenant_id', tenant.id).maybeSingle();
       if (profile) { setBusinessProfile(profile); applyTZFromProfile(profile); }
-      else setBusinessProfile({ currencySymbol: '$' });
+      else { setBusinessProfile({ currencySymbol: '$' }); applyTZFromProfile(null); }
       return tenant;
     }
     return null;

@@ -100,8 +100,10 @@ export const formatCurrency = (amount, currencySymbol = '₹') => {
 // Tenant-configurable timezone/locale. TenantContext calls setAppTZ() after
 // loading business_profile. Defaults to IST for India-first launch; any tenant
 // in another country gets their own TZ applied automatically.
-let _appTimezone = 'Asia/Kolkata';
-let _appLocale = 'en-IN';
+const DEFAULT_TZ = 'Asia/Kolkata';
+const DEFAULT_LOCALE = 'en-IN';
+let _appTimezone = DEFAULT_TZ;
+let _appLocale = DEFAULT_LOCALE;
 
 // ISO country code -> { tz, locale } mapping for common markets. Extend as
 // tenants onboard new countries. Fallback: browser-resolved options.
@@ -147,10 +149,13 @@ export const resolveCountryTZ = (country) => {
   return COUNTRY_TZ[key] || null;
 };
 
+// Each call describes ONE shop completely: what it does not say falls back to
+// the India default, never to the shop opened before it (a shop with no
+// country opened after a UAE shop used to keep en-AE / Asia/Dubai).
 export const setAppTZ = ({ timezone, locale, country } = {}) => {
   const fromCountry = resolveCountryTZ(country);
-  _appTimezone = timezone || fromCountry?.tz || _appTimezone;
-  _appLocale = locale || fromCountry?.locale || _appLocale;
+  _appTimezone = timezone || fromCountry?.tz || DEFAULT_TZ;
+  _appLocale = locale || fromCountry?.locale || DEFAULT_LOCALE;
 };
 
 export const getAppTimezone = () => _appTimezone;
