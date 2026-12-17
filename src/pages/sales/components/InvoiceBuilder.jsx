@@ -1148,6 +1148,8 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
       onAdded={(row) => setAddedClients(prev => [...prev, row])}
       onClosed={focusSearch}
       locked={stage === 'payment'}
+      billTotal={total}
+      cur={currency}
     />
   );
 

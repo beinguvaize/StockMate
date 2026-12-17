@@ -9,6 +9,7 @@ import { formatCurrency, generateRef, cn } from '../../../../lib/utils';
 import { nameBlur } from '../../../../lib/shopTextStyle';
 import { useNotifications } from '../../../../context/NotificationContext';
 import Kbd from './Kbd';
+import { BalanceStrip } from '../../../../components/ui/BalanceFigure';
 import DuplicateClientDialog from '../../../../components/clients/DuplicateClientDialog';
 import { safeFindDuplicateClients } from '../../../../lib/duplicateClient';
 
@@ -33,7 +34,7 @@ const matches = (c, q) => {
  * `locked`: the payment step shows the client but does not change it.
  */
 export default function ClientPicker({
-  clients, selectedId, onSelect, open, onOpenChange, inputRef, currentTenantId, onAdded, onClosed, locked = false,
+  clients, selectedId, onSelect, open, onOpenChange, inputRef, currentTenantId, onAdded, onClosed, locked = false, billTotal = 0, cur = '₹',
 }) {
   const { addNotification } = useNotifications();
   const wrapRef = useRef(null);
@@ -130,7 +131,7 @@ export default function ClientPicker({
             <b className="block font-tight text-[13.5px] font-semibold text-ink truncate">{selected ? (selected.name || 'Unknown') : 'Walk-in customer'}</b>
             <small className="block text-[12px] text-mute truncate tabular-nums">
               {selected
-                ? [selected.phone, owes > 0 ? `owes ${formatCurrency(owes)}` : null].filter(Boolean).join(' · ') || 'No phone'
+                ? [selected.phone, locked && owes > 0 ? `owes ${formatCurrency(owes)}` : null].filter(Boolean).join(' · ') || 'No phone'
                 : 'No client on this bill'}
             </small>
           </span>
@@ -172,6 +173,10 @@ export default function ClientPicker({
           <button type="button" onClick={close} aria-label="Close client search"
             className="absolute right-3 top-1/2 -translate-y-1/2 text-mute hover:text-ink"><X size={12} /></button>
         </div>
+      )}
+
+      {selected && !open && !locked && (
+        <BalanceStrip balance={selected.outstanding_balance} billTotal={billTotal} cur={cur} className="mt-1.5" />
       )}
 
       {open && (
