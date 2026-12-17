@@ -7,6 +7,7 @@ import SaveFailedCard from './SaveFailedCard';
 import DeliveryFields from './DeliveryFields';
 import SerialFields from './SerialFields';
 import UpiQr from './UpiQr';
+import ClientAccount from './ClientAccount';
 
 const secHead = 'font-tight text-[11px] font-semibold uppercase tracking-[0.07em] text-mute';
 const ICON = { CASH: Banknote, UPI: Smartphone, BANK: Landmark, CARD: CreditCard, CREDIT: FileText };
@@ -21,13 +22,14 @@ const TONE = {
 
 /**
  * Left pane, payment step. The bill stays on the right. The big panel says
- * plainly where the money goes (lib checkoutMoney); "After this bill" counts
- * only what goes on the account (lib posPayment owedAfterBill). Methods are
+ * plainly where the money goes (lib checkoutMoney). Under it, for any named
+ * client, the "Client account" block (owes now, + this bill, - paying now,
+ * = after); its "after" is the till's own owedAfterBill, passed in. Methods are
  * tiles with Alt+1..4, amounts are chips, delivery is the same fields as
  * before. A failed save shows the error card in place of the money panel.
  */
 export default function PaymentPane({
-  clientName, itemCount, money, owes, owedAfter, showOwes,
+  clientName, itemCount, money, owes, owedAfter, showOwes, paidNow = 0,
   tiles, method, onMethod, subAccounts, paymentAccountId, onSubAccount,
   amount, onAmount, amountRef, chips, onBack,
   fulfillmentType, onFulfillment, deliveryDetails, setDeliveryDetails, client,
@@ -60,16 +62,7 @@ export default function PaymentPane({
             </div>
           )}
           {showOwes && (
-            <div className="grid grid-cols-2 gap-2.5 mt-3" data-testid="pos-owes">
-              <div className="rounded-xl bg-tile px-3.5 py-3">
-                <span className={secHead}>Already owes</span>
-                <b className="block mt-0.5 font-tight text-[19px] font-semibold text-ink tabular-nums">{formatCurrency(owes)}</b>
-              </div>
-              <div className="rounded-xl bg-amber-soft px-3.5 py-3">
-                <span className={cn(secHead, 'text-amber-text')}>After this bill</span>
-                <b className="block mt-0.5 font-tight text-[19px] font-semibold text-ink tabular-nums" data-testid="pos-owed-after">{formatCurrency(owedAfter)}</b>
-              </div>
-            </div>
+            <ClientAccount name={clientName} owes={owes} bill={total} paying={paidNow} after={owedAfter} />
           )}
         </div>
 

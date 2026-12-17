@@ -9,7 +9,7 @@ import { formatCurrency, generateRef, cn } from '../../../../lib/utils';
 import { nameBlur } from '../../../../lib/shopTextStyle';
 import { useNotifications } from '../../../../context/NotificationContext';
 import Kbd from './Kbd';
-import { BalanceStrip } from '../../../../components/ui/BalanceFigure';
+import BalanceFigure, { BalanceStrip } from '../../../../components/ui/BalanceFigure';
 import DuplicateClientDialog from '../../../../components/clients/DuplicateClientDialog';
 import { safeFindDuplicateClients } from '../../../../lib/duplicateClient';
 
@@ -51,7 +51,6 @@ export default function ClientPicker({
   useEffect(() => { setErr(''); }, [newCust]);
 
   const selected = selectedId !== 'WALKIN' ? clients.find((c) => c.id === selectedId) : null;
-  const owes = Number(selected?.outstanding_balance) || 0;
 
   const close = () => { onOpenChange(false); setQ(''); setShowAdd(false); onClosed?.(); };
   const pick = (id) => { onSelect(id); close(); };
@@ -131,10 +130,15 @@ export default function ClientPicker({
             <b className="block font-tight text-[13.5px] font-semibold text-ink truncate">{selected ? (selected.name || 'Unknown') : 'Walk-in customer'}</b>
             <small className="block text-[12px] text-mute truncate tabular-nums">
               {selected
-                ? [selected.phone, locked && owes > 0 ? `owes ${formatCurrency(owes)}` : null].filter(Boolean).join(' · ') || 'No phone'
+                ? selected.phone || 'No phone'
                 : 'No client on this bill'}
             </small>
           </span>
+          {locked && selected && (
+            /* Payment step: the balance on the chip, red / green / grey. */
+            <BalanceFigure amount={selected.outstanding_balance} cur={cur} size="row" settledAs="pill"
+              fmt={(n) => formatCurrency(n, cur)} className="shrink-0 [&>b]:text-[14px]" />
+          )}
           {!locked && (
             <>
               <Button variant={selected ? 'link' : 'secondary'} size="xs" className={selected ? 'px-0 h-auto' : 'bg-surface'}

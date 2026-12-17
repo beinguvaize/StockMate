@@ -1220,7 +1220,8 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
             money={money}
             owes={clientOwes}
             owedAfter={owedAfter}
-            showOwes={!!selectedClient && (clientOwes > 0.004 || onAccountNow > 0)}
+            showOwes={!!selectedClient}
+            paidNow={paidNow}
             tiles={tiles}
             method={paymentMethod}
             onMethod={chooseTile}
