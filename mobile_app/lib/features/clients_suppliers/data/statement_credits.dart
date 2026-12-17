@@ -23,10 +23,16 @@ class StatementCredit {
   /// later collection is a different event from money taken at the till.
   final bool collectedLater;
 
+  /// True for an OUT row on the sale: money taken back off the bill (a later
+  /// collection reversed, 20270230). [amount] stays positive; the client owes
+  /// it again, so it is a debit on the statement, never a credit.
+  final bool reversal;
+
   const StatementCredit({
     required this.date,
     required this.amount,
     required this.collectedLater,
+    this.reversal = false,
   });
 }
 
@@ -67,10 +73,13 @@ List<StatementCredit> creditsForSale({
   for (final e in events) {
     final amt = _num(e['amount']);
     if (amt == 0) continue;
+    final out_ = (e['direction'] ?? 'IN').toString().toUpperCase() == 'OUT';
     out.add(StatementCredit(
       date: (e['date'] ?? fallbackDate).toString().split('T').first,
       amount: amt,
-      collectedLater: (e['note'] ?? '').toString().startsWith('Collection'),
+      collectedLater:
+          !out_ && (e['note'] ?? '').toString().startsWith('Collection'),
+      reversal: out_,
     ));
   }
   // Every event summed to zero (a posting and its reversal): show nothing

@@ -749,7 +749,18 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
             fallbackDate: fallbackDate,
             receipts: receiptsBySale[saleId] ?? const [],
           )
-              .map((c) => _StatementRow(
+              .map((c) => c.reversal
+                  // Money taken back off the bill (20270230): owed again.
+                  ? _StatementRow(
+                      date: c.date,
+                      title: 'Collection reversed',
+                      detail: '$label · taken back off the bill',
+                      description: 'Collection reversed · $label',
+                      debit: c.amount,
+                      credit: 0,
+                      type: 'PAYMENT',
+                    )
+                  : _StatementRow(
                     date: c.date,
                     title: 'Payment received',
                     // Not a payment record: say where it came from, since

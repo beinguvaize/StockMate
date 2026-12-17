@@ -280,12 +280,17 @@ class DaybookRepository {
       final id = (r['ref_id'] ?? '').toString();
       if (todaysSaleIds.contains(id)) continue;
       final mode = (r['mode'] ?? 'CASH').toString().toUpperCase();
+      // OUT: a later collection reversed (20270230); signed below, so it
+      // takes the money back off today's totals. Say what it is.
+      final back = (r['direction'] ?? 'IN').toString().toUpperCase() == 'OUT';
       entries.add(DayBookEntry(
         id: (r['id'] ?? id).toString(),
         type: EntryType.income,
         category: 'Collection',
-        title: 'Payment Received',
-        note: 'Bill #${id.split('-').last} · collected later',
+        title: back ? 'Collection reversed' : 'Payment Received',
+        note: back
+            ? 'Bill #${id.split('-').last} · taken back off the bill'
+            : 'Bill #${id.split('-').last} · collected later',
         method: methodKindFromString(mode),
         methodLabel: mode,
         amount: signedLedgerAmount(r),
