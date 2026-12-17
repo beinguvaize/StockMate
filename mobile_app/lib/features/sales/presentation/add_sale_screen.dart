@@ -291,6 +291,13 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
 
   double get _subtotal => _cart.fold(0, (s, c) => s + c.lineTotal);
 
+  /// The bill as checkout charges it (saleTotals: GST on top for an EXCLUSIVE
+  /// shop), before any discount: the discount is only typed at checkout. The
+  /// New-sale strip uses this so it agrees with checkout's "after" figure.
+  double get _billTotal => saleTotals(
+          _cart, ref.read(tenantProfileProvider).valueOrNull?['tax_mode'] as String?, 0)
+      .net;
+
   // ── Product detail sheet ──────────────────────────────────────────────────
 
   void _showProductDetail(Product p) {
@@ -942,7 +949,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
                     padding: const EdgeInsets.fromLTRB(14, 6, 14, 0),
                     child: BlBalanceStrip(
                       balance: _selectedClient!.outstandingBalance ?? 0,
-                      billTotal: _subtotal,
+                      billTotal: _billTotal,
                     ),
                   ),
                 const OfflineSalesBanner(

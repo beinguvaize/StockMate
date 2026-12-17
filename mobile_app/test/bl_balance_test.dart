@@ -126,4 +126,47 @@ void main() {
     expect(src('lib/features/clients_suppliers/presentation/client_detail_sheet.dart'), contains('BlBalanceCard('));
     expect(src('lib/features/cash_collection/presentation/cash_collection_screen.dart'), contains('BlBalanceCard(owed)'));
   });
+
+  // 360 wide, text scale 1.0 / 1.3 / 2.0, 8-digit amounts, a long name: no
+  // overflow (flutter_test fails the test on any RenderFlex overflow).
+  for (final scale in [1.0, 1.3, 2.0]) {
+    testWidgets('no overflow at 360 wide, text x$scale, 8-digit amounts', (t) async {
+      t.view.physicalSize = const Size(360, 1600);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(size: const Size(360, 1600), textScaler: TextScaler.linear(scale)),
+          child: Scaffold(
+            body: SingleChildScrollView(
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(children: [
+                  const Text('Sri Venkateshwara Wholesale Provision and General Stores Pvt Ltd'),
+                  const BlBalanceStrip(balance: 98765432, billTotal: 12345678),
+                  const SizedBox(height: 8),
+                  const BlBalanceCard(-98765432,
+                      caption: '128 bills · limit ₹99,00,000 · ₹12,34,568 left'),
+                  const SizedBox(height: 8),
+                  BlClientAccount(
+                      owes: 98765432,
+                      bill: 12345678,
+                      paying: 1234567,
+                      after: owedWithThisBill(98765432, 12345678, 1234567, credit: false)),
+                ]),
+              ),
+            ),
+          ),
+        ),
+      ));
+      expect(t.takeException(), isNull);
+      expect(_text(t, const Key('ca-after')), '₹10,98,76,543');
+    });
+  }
+
+  test('New-sale strip uses the checkout total (saleTotals), not the line subtotal', () {
+    final sale = File('lib/features/sales/presentation/add_sale_screen.dart').readAsStringSync();
+    expect(sale, contains('billTotal: _billTotal,'));
+    expect(sale, contains('double get _billTotal => saleTotals('));
+  });
 }

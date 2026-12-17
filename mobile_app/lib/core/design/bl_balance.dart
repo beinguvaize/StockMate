@@ -117,11 +117,16 @@ class BlBalanceCard extends StatelessWidget {
                     Text(blBalanceWord(s).toUpperCase(),
                         style: Bl.tight(11, w: FontWeight.w700, c: c, ls: 0.07)),
                     const SizedBox(height: 2),
-                    Text(
-                        s == BlBalanceState.settled
-                            ? Money.inr(0)
-                            : Money.inr(blBalanceAbs(amount)),
-                        style: Bl.tight(30, w: FontWeight.w700, c: c, ls: -0.03, h: 1.1)),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                          s == BlBalanceState.settled
+                              ? Money.inr(0)
+                              : Money.inr(blBalanceAbs(amount)),
+                          maxLines: 1,
+                          style: Bl.tight(30, w: FontWeight.w700, c: c, ls: -0.03, h: 1.1)),
+                    ),
                     if (caption != null && caption!.isNotEmpty) ...[
                       const SizedBox(height: 4),
                       Text(caption!,
@@ -164,12 +169,17 @@ class BlBalanceStrip extends StatelessWidget {
                     style: Bl.tight(10.5,
                         w: FontWeight.w700, c: blBalanceColor(s), ls: 0.07)),
                 const SizedBox(height: 2),
-                Text(
-                    s == BlBalanceState.settled
-                        ? 'Settled'
-                        : Money.inr(blBalanceAbs(amount)),
-                    style: Bl.tight(19,
-                        w: FontWeight.w700, c: blBalanceColor(s), h: 1.1)),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                      s == BlBalanceState.settled
+                          ? 'Settled'
+                          : Money.inr(blBalanceAbs(amount)),
+                      maxLines: 1,
+                      style: Bl.tight(19,
+                          w: FontWeight.w700, c: blBalanceColor(s), h: 1.1)),
+                ),
               ],
             ),
           ),
@@ -259,9 +269,18 @@ class BlClientAccount extends StatelessWidget {
           child: Row(
             children: [
               Expanded(child: Text(l, style: Bl.inter(13, c: c))),
-              Text(v,
-                  key: key,
-                  style: Bl.tight(13.5, w: FontWeight.w600, c: c == Bl.body ? Bl.ink : c)),
+              const SizedBox(width: 8),
+              // Big amounts at large text sizes shrink instead of overflowing.
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: Text(v,
+                      key: key,
+                      maxLines: 1,
+                      style: Bl.tight(13.5, w: FontWeight.w600, c: c == Bl.body ? Bl.ink : c)),
+                ),
+              ),
             ],
           ),
         );
@@ -306,12 +325,20 @@ class BlClientAccount extends StatelessWidget {
                     ],
                   ),
                 ),
-                Text(
-                    aft == BlBalanceState.settled
-                        ? 'Settled'
-                        : Money.inr(blBalanceAbs(after)),
-                    key: const Key('ca-after'),
-                    style: Bl.tight(22, w: FontWeight.w700, c: tc, ls: -0.02)),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                        aft == BlBalanceState.settled
+                            ? 'Settled'
+                            : Money.inr(blBalanceAbs(after)),
+                        key: const Key('ca-after'),
+                        maxLines: 1,
+                        style: Bl.tight(22, w: FontWeight.w700, c: tc, ls: -0.02)),
+                  ),
+                ),
               ],
             ),
           ),
