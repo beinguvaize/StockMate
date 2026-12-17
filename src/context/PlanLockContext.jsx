@@ -48,8 +48,15 @@ export function PlanLockProvider({ children }) {
   const { refetch } = limits;
   useEffect(() => {
     const onEnded = () => { refetch?.(); setPosterOpen(true); };
+    // A plan can end while the app sits open all day: re-read when the tab
+    // comes back to the front (one small RPC, no polling).
+    const onVisible = () => { if (document.visibilityState === 'visible') refetch?.(); };
     window.addEventListener(PLAN_ENDED_EVENT, onEnded);
-    return () => window.removeEventListener(PLAN_ENDED_EVENT, onEnded);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener(PLAN_ENDED_EVENT, onEnded);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [refetch]);
 
   // Pages that only make new entries (deep links, bookmarks, the back button):

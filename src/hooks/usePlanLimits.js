@@ -27,7 +27,7 @@
  *                   from the same answer (plan-ended lock, 20270210)
  *   planLabel       string
  */
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { supabase } from '../lib/supabase';
 import { getPlanLimits, PLANS, effectivePlan } from '../lib/tenancy';
 import { lockFromUsage } from '../lib/planLock';
@@ -88,7 +88,7 @@ export const usePlanLimits = () => {
 
   const l = limitsFromUsage(usage, fallbackPlan);
   // Plan-ended lock (20270210): the server's answer only. No answer = open.
-  const lock = lockFromUsage(usage);
+  const lock = useMemo(() => lockFromUsage(usage), [usage]);
   const planMeta = PLANS[l.plan] || PLANS.STARTER;
 
   const canCreateInvoice = () => !l.enforced || l.maxInvoices === -1 || l.invoiceCount < l.maxInvoices;
