@@ -35,7 +35,7 @@ const SEL_SUPPLIERPAY = 'id, tenant_id, deleted_at, date, amount, payment_method
 // ref_type is selected because it is FILTERED on: fetchWithCache replays the
 // query's filters against cached rows, so a column it filters by but does not
 // select silently matches nothing offline (selectFilterAgreement.test.js).
-const SEL_SALETXN = 'id, tenant_id, date, direction, amount, mode, ref_type, ref_id, note, location_id';
+const SEL_SALETXN = 'id, tenant_id, date, direction, amount, mode, ref_type, ref_id, note, location_id, created_at';
 
 export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) {
   const [sales, setSales]                     = useState([]);

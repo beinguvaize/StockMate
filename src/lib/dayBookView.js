@@ -160,7 +160,23 @@ export function buildDayLedger({
     totalPurchPaid, cashOut, bankOut, totalPayments, cashRefunds, bankRefunds, totalRefunds,
     cashReversed, bankReversed, totalReversed,
   } = flow;
+  // Rows name their bill (ref_id); one that does not cannot be placed on a line.
+  const dayLedger = (saleReceipts || []).filter(r => onDay(r) && storeMatch(r) && r.ref_id != null && r.ref_id !== '');
   const dayReversals = (saleReceipts || []).filter(r => onDay(r) && storeMatch(r) && isCollectionReversal(r));
+  // A later collection (settle_sale_payment): its own line, its own mode.
+  const isLater = (r) => String(r.direction || 'IN').toUpperCase() !== 'OUT'
+    && String(r.note || '').startsWith('Collection');
+  // What each of today's bills took at the till today, from the cash book
+  // (later collections and reversals are their own lines). A bill with no
+  // cash-book row today (not uploaded yet, or the read failed) falls back to
+  // its own figure, as before.
+  const tillBySale = new Map();
+  for (const r of dayLedger) {
+    if (isCollectionReversal(r) || isLater(r)) { if (!tillBySale.has(String(r.ref_id))) tillBySale.set(String(r.ref_id), 0); continue; }
+    const v = String(r.direction || 'IN').toUpperCase() === 'OUT' ? -amt(r) : amt(r);
+    tillBySale.set(String(r.ref_id), (tillBySale.get(String(r.ref_id)) || 0) + v);
+  }
+  const todaysSaleIds = new Set(daySales.map(s => String(s.id)));
 
   const carried     = record?.id ? null : carriedOpeningFor({
     selectedDate, dayBook, storeFilter, ...gap,
@@ -179,7 +195,10 @@ export function buildDayLedger({
   const entries = [
     ...daySales.map(s => {
       const tot = Number(s.totalAmount) || 0;
-      const got = recv(s);
+      const isCredit = (s.paymentMethod || '').toUpperCase() === 'CREDIT';
+      // Takings at the till today (cash book), so the log adds each rupee
+      // once next to its collection and reversal lines.
+      const got = !isCredit && tillBySale.has(String(s.id)) ? tillBySale.get(String(s.id)) : recv(s);
       const due = Math.max(0, tot - got);
       const items = s.items?.map(i => i.name || i.productName).filter(Boolean).slice(0, 3).join(', ') || '';
       return {
@@ -194,6 +213,22 @@ export function buildDayLedger({
         createdAt: s.created_at || selectedDate,
       };
     }),
+    // Money taken at the counter on a credit bill: in cash in (creditPaid),
+    // so in the drawer's running balance too.
+    ...daySales.filter(s => (s.paymentMethod || '').toUpperCase() === 'CREDIT' && recv(s) > 0).map(s => ({
+      id: `${s.id}-paid`, type: 'INCOME', category: 'Sale', title: 'Paid on credit bill',
+      note: `Bill #${String(s.id).split('-').pop()}`, method: 'CASH',
+      amount: recv(s), createdAt: s.created_at || selectedDate,
+    })),
+    // Cash-book money today that is not a today's bill's till money: a later
+    // collection (any bill), or money on a bill raised another day.
+    ...dayLedger.filter(r => !isCollectionReversal(r) && (isLater(r) || !todaysSaleIds.has(String(r.ref_id)))).map(r => ({
+      id: r.id, type: 'INCOME', category: 'Collection', title: 'Payment received',
+      note: `Bill #${String(r.ref_id || '').split('-').pop()} · collected later`,
+      method: r.mode || 'CASH',
+      amount: String(r.direction || 'IN').toUpperCase() === 'OUT' ? -amt(r) : amt(r),
+      createdAt: r.created_at || r.date || selectedDate,
+    })),
     ...dayCollect.map(p => ({
       id: p.id, type: 'INCOME', category: 'Collection', title: 'Client Collection',
       note: p.notes || '', method: p.payment_method || 'CASH',

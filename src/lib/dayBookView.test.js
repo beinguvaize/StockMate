@@ -199,3 +199,29 @@ describe('day book: a later collection reversed (20270230) is its own money-out 
     expect(f).toMatchObject({ cashSales: -400, cashReversed: 0 });
   });
 });
+
+describe('day book log: a same-day bill with a later collection reversed adds each rupee once', () => {
+  // Tester's shape: bill raised today, 200 at the till, 400 collected later
+  // today, 200 of that reversed. The bill now says paid 400.
+  const D2 = '2026-12-17';
+  const ts = (hm) => `${D2}T${hm}:00+05:30`;
+  const l = buildDayLedger({
+    selectedDate: D2, dayBook: [], record: { id: 'DB-2', date: D2, opening_balance: 0 },
+    sales: [{ id: 'SAL-0001', date: D2, totalAmount: 1000, paidAmount: 400, paymentStatus: 'PARTIAL', paymentMethod: 'CASH', created_at: ts('09:00') }],
+    saleReceipts: [
+      { id: 'T1', date: D2, direction: 'IN', amount: 200, mode: 'CASH', ref_type: 'SALE', ref_id: 'SAL-0001', note: 'POS sale', created_at: ts('09:00') },
+      { id: 'T2', date: D2, direction: 'IN', amount: 400, mode: 'CASH', ref_type: 'SALE', ref_id: 'SAL-0001', note: 'Collection on sale', created_at: ts('11:00') },
+      { id: 'T3', date: D2, direction: 'OUT', amount: 200, mode: 'CASH', ref_type: 'SALE', ref_id: 'SAL-0001', note: 'Collection reversed', created_at: ts('12:00') },
+    ],
+    expenses: [], clientPayments: [], purchases: [], supplierPayments: [], clientRefunds: [],
+  });
+  it('the bill line is its till money; the collection and the reversal are their own lines', () => {
+    expect(l.entries.map((e) => [e.title, e.amount])).toEqual([
+      ['Sale (Walk-in)', 200], ['Payment received', 400], ['Collection reversed', 200],
+    ]);
+  });
+  it('the running balance ends at the closing', () => {
+    expect([l.cashSales, l.cashOut, l.closingBal]).toEqual([600, 200, 400]);
+    expect(l.entries[l.entries.length - 1].runningBalance).toBe(l.closingBal);
+  });
+});
