@@ -30,7 +30,7 @@ const applyTZFromProfile = (profile) => {
   });
 };
 
-const TenantContext = createContext();
+export const TenantContext = createContext();
 
 export const useTenant = () => useContext(TenantContext);
 

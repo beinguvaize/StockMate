@@ -23,6 +23,7 @@ import { cn } from '../../lib/utils';
 export const FEATURE_LABELS = {
   gstr_export: 'GSTR export', offline_30_days: '30 days offline', price_lists: 'Price lists', wac_costing: 'WAC costing',
   multi_location_inventory: 'Multi-location stock', api_access: 'API access', white_label: 'White label', priority_support: 'Priority support',
+  reports_detailed: 'Detailed reports',
 };
 const featureText = (f) => FEATURE_LABELS[f] || String(f).replaceAll('_', ' ');
 

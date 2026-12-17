@@ -47,8 +47,8 @@ const planModules = <String, List<String>>{
 const planFeatures = <String, List<String>>{
   'FREE': [],
   'GROWTH': ['gstr_export', 'offline_30_days'],
-  'PRO': ['price_lists', 'wac_costing', 'gstr_export', 'multi_location_inventory', 'offline_30_days'],
-  'ENTERPRISE': ['price_lists', 'wac_costing', 'gstr_export', 'multi_location_inventory', 'api_access', 'white_label', 'priority_support', 'offline_30_days'],
+  'PRO': ['price_lists', 'wac_costing', 'gstr_export', 'multi_location_inventory', 'offline_30_days', 'reports_detailed'],
+  'ENTERPRISE': ['price_lists', 'wac_costing', 'gstr_export', 'multi_location_inventory', 'api_access', 'white_label', 'priority_support', 'offline_30_days', 'reports_detailed'],
 };
 
 /// Self-service on every plan (tenancy.js SELF_SERVICE_MODULES).
