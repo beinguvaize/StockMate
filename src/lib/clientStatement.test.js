@@ -565,3 +565,37 @@ describe('a collection is one receipt (allocated_to)', () => {
     expect(rows.find((r) => r.date === '2026-11-04').description).toBe('Payment (Cash) — Sale #B1 — collected later (saved on the bill)');
   });
 });
+
+describe('a later collection reversed (reverse_sale_collection, 20270230)', () => {
+  // Tester's case: bill 1,000, 400 at the till, 600 recorded as collected
+  // later, 540 of it reversed (60 really came). Paid is now 460: 540 owed.
+  const client = { id: 'CLI-R', name: 'Test client' };
+  const sale = {
+    id: 'SAL-R1', shopId: 'CLI-R', date: '2026-12-10',
+    paymentMethod: 'CASH', paymentStatus: 'PARTIAL',
+    totalAmount: 1000, paidAmount: 460, items: [],
+  };
+  const receipts = [
+    { id: 'ATX-T', ref_type: 'SALE', ref_id: 'SAL-R1', date: '2026-12-10', direction: 'IN', amount: 400, note: 'POS sale' },
+    { id: 'ATX-C', ref_type: 'SALE', ref_id: 'SAL-R1', date: '2026-12-12', direction: 'IN', amount: 600, note: 'Collection on sale' },
+    { id: 'ATX-V', ref_type: 'SALE', ref_id: 'SAL-R1', date: '2026-12-17', direction: 'OUT', amount: 540, note: 'Collection reversed' },
+  ];
+
+  it('closes at +540 owed, not -540', () => {
+    const rows = buildClientStatement({ client, sales: [sale], saleReceipts: receipts });
+    expect(closingBalance(rows)).toBe(540);
+  });
+
+  it('shows the reversal as its own debit row, named as such', () => {
+    const rows = buildClientStatement({ client, sales: [sale], saleReceipts: receipts });
+    const rev = rows.find(r => r.date === '2026-12-17');
+    expect([rev.debit, rev.credit, rev.type]).toEqual([540, 0, 'PAYMENT']);
+    expect(rev.description).toMatch(/collection reversed/i);
+    expect(rev.description).not.toMatch(/collected later/i);
+  });
+
+  it('the payments filter totals what was really paid: 460', () => {
+    const rows = buildClientStatement({ client, sales: [sale], saleReceipts: receipts });
+    expect(runningTotalOfShown(rows.filter(r => r.type === 'PAYMENT'), 'PAYMENT').total).toBe(460);
+  });
+});

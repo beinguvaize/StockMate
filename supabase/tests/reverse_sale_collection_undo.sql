@@ -45,7 +45,7 @@ BEGIN
 
   v_def := pg_get_functiondef('public.edit_sale'::regproc);
   v_def := pg_temp.rc_swap(v_def,
-    E'                    || ''. Reverse '' || chr(8377)\n                    || to_char(v_kc_floor - v_total_rounded, ''FM999999999990.00'')\n                    || '' of that collection first (Reverse collection on this bill), then edit.'',  -- 20270230\n',
+    E'                    -- 20270230: only the collections can be reversed here; receipts are the rest.\n                    || ''. Reverse '' || chr(8377)\n                    || to_char(LEAST(v_kc_floor - v_total_rounded, v_kc_coll), ''FM999999999990.00'')\n                    || '' of that collection first (Reverse collection on this bill)''\n                    || CASE WHEN v_kc_floor - v_total_rounded > v_kc_coll\n                            THEN '' and take '' || chr(8377)\n                                 || to_char(v_kc_floor - v_total_rounded - v_kc_coll, ''FM999999999990.00'')\n                                 || '' of client receipt money off this bill (change the receipt)''\n                            ELSE '''' END\n                    || '', then edit.'',\n',
     E'                    || ''. Refund the extra '' || chr(8377)\n                    || to_char(v_kc_floor - v_total_rounded, ''FM999999999990.00'')\n                    || '' first (cash refund), then edit.'',\n',
     'edit wording');
   EXECUTE v_def;

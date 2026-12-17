@@ -245,7 +245,7 @@ const ClientSettlement = () => {
     let alive = true;
     supabase
       .from('account_transactions')
-      .select('id, tenant_id, date, amount, mode, ref_type, ref_id, note')
+      .select('id, tenant_id, date, direction, amount, mode, ref_type, ref_id, note')
       .eq('tenant_id', currentTenantId)
       .eq('ref_type', 'SALE')
       .in('ref_id', saleIds)

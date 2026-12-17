@@ -76,4 +76,29 @@ void main() {
       {'ref_type': 'SALE', 'ref_id': 'SAL-1', 'date': '2026-08-10', 'amount': 0},
     ]), isEmpty);
   });
+
+  // A later collection reversed (20270230). Tester's case, mirrors the web
+  // test: bill 1,000, 400 at the till, 600 collected later, 540 reversed.
+  test('a reversed collection is a debit, never a credit', () {
+    final c = creditsForSale(
+      saleId: 'SAL-R1', fallbackAmount: 460, fallbackDate: '2026-12-10',
+      receipts: [
+        {'id': 'T', 'ref_type': 'SALE', 'ref_id': 'SAL-R1', 'date': '2026-12-10',
+         'direction': 'IN', 'amount': 400, 'note': 'POS sale'},
+        {'id': 'C', 'ref_type': 'SALE', 'ref_id': 'SAL-R1', 'date': '2026-12-12',
+         'direction': 'IN', 'amount': 600, 'note': 'Collection on sale'},
+        {'id': 'V', 'ref_type': 'SALE', 'ref_id': 'SAL-R1', 'date': '2026-12-17',
+         'direction': 'OUT', 'amount': 540, 'note': 'Collection reversed'},
+      ],
+    );
+    expect(c.map((x) => [x.date, x.amount, x.reversal, x.collectedLater]), [
+      ['2026-12-10', 400.0, false, false],
+      ['2026-12-12', 600.0, false, true],
+      ['2026-12-17', 540.0, true, false],
+    ]);
+    // Bill 1,000 less what is credited, plus what was taken back: 540 owed.
+    final owed = 1000 +
+        c.fold<double>(0, (t, x) => t + (x.reversal ? x.amount : -x.amount));
+    expect(owed, 540);
+  });
 }

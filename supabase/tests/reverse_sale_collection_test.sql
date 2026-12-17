@@ -195,11 +195,54 @@ BEGIN
   PERFORM pg_temp.eqt('i1', pg_temp.rev(k || 'I', NULL, 150, 'client paid 50', 'op9'), '150.00 150.00 PARTIAL false');
   SELECT COALESCE(outstanding_balance, 0) INTO v_bal1 FROM public.clients WHERE id = v_cl;
   PERFORM pg_temp.eqt('i2 balance +150', (v_bal1 - v_bal0)::numeric(12,2)::text, '150.00');
-  PERFORM pg_temp.eqt('i3 invoice follows', COALESCE((SELECT format('%s %s', paid_amount::numeric(12,2), payment_status)
-      FROM public.invoices WHERE id = 'INV-' || k || 'I' AND deleted_at IS NULL), 'no invoice'), COALESCE((SELECT '150.00 PARTIAL'
-      FROM public.invoices WHERE id = 'INV-' || k || 'I' AND deleted_at IS NULL), 'no invoice'));
+  PERFORM pg_temp.eqt('i3 invoice follows', (SELECT format('%s %s', paid_amount::numeric(12,2), payment_status)
+      FROM public.invoices WHERE id = 'INV-' || k || 'I' AND deleted_at IS NULL), '150.00 PARTIAL');
   PERFORM pg_temp.eqt('i4 audit clean', (SELECT count(*)::text FROM public.audit_sale_ledger(t)), '0');
   ok := ok || format('i: named client: 150 of 200 reversed, outstanding %s -> %s; invoice follows', v_bal0, v_bal1);
+
+  -- k: Tester's case: named client, receipt 500 + a collection of 100, edit to 300.
+  -- Only 100 can be reversed here; the other 200 is receipt money.
+  INSERT INTO public.clients (id, tenant_id, name) VALUES (k || 'CL2', t, 'test client 2');
+  PERFORM public.process_sale(p_id => k || 'K', p_shop_id => k || 'CL2', p_items => '[]'::jsonb, p_total_amount => 1000,
+    p_payment_method => 'CASH', p_payment_status => 'UNPAID', p_date => '2026-12-10', p_user_id => u, p_tenant_id => t, p_paid_amount => 0);
+  PERFORM public.settle_client_payment(p_id => k || 'P1', p_tenant_id => t, p_client_id => k || 'CL2', p_amount => 500,
+    p_date => '2026-12-11', p_method => 'CASH', p_notes => NULL, p_recorded_by => u::text, p_bills => ARRAY[k || 'K']);
+  UPDATE public.sales SET "paidAmount" = 600 WHERE id = k || 'K';
+  PERFORM pg_temp.eqt('k0', (SELECT format('%s %s | %s', "paidAmount"::numeric(12,2), receipt_paid::numeric(12,2), pg_temp.rows(k || 'K'))
+      FROM public.sales WHERE id = k || 'K'), '600.00 500.00 | 2026-12-11 CASH 100.00 Collection on sale');
+  PERFORM pg_temp.eqt('k1 sentence', pg_temp.try_sql(format(
+      'SELECT public.edit_sale(p_id => %L, p_items => %L::jsonb, p_total_amount => 300, p_payment_method => %L, p_payment_status => %L, p_paid_amount => 300, p_date => %L, p_shop_id => %L, p_user_id => %L, p_tenant_id => %L)',
+      k || 'K', '[]', 'CASH', 'PAID', '2026-12-10', k || 'CL2', u, t)),
+    'P0001|PAID_BELOW_COLLECTED|PAID_BELOW_COLLECTED: ' || chr(8377) || '600.00 was collected on this bill later, more than the new total '
+    || chr(8377) || '300.00. Reverse ' || chr(8377) || '100.00 of that collection first (Reverse collection on this bill) and take '
+    || chr(8377) || '200.00 of client receipt money off this bill (change the receipt), then edit.');
+  ok := ok || 'k: receipt 500 + collection 100, edit to 300: asks to reverse 100 (not 300) and names the 200 receipt money'::text;
+
+  -- l: same op id on another bill; m: NaN / Infinity; n: deleted account
+  PERFORM pg_temp.eqt('l1 op reused', pg_temp.rev(k || 'K', NULL, 10, 'x', 'op1'),
+    '22023|OP_ID_REUSED|This operation id was already used for another action. Send a new one.');
+  PERFORM pg_temp.eqt('l2 nothing written', pg_temp.rows(k || 'K'), '2026-12-11 CASH 100.00 Collection on sale');
+  PERFORM pg_temp.eqt('m1 NaN', pg_temp.rev(k || 'K', NULL, 'NaN'::numeric, 'x', 'op10'),
+    '22023|REVERSE_AMOUNT|The amount to reverse must be more than zero.');
+  PERFORM pg_temp.eqt('m2 Infinity', pg_temp.rev(k || 'K', NULL, 'Infinity'::numeric, 'x', 'op11'),
+    '22023|REVERSE_AMOUNT|The amount to reverse must be more than zero.');
+  PERFORM pg_temp.eqt('m3 -1', pg_temp.rev(k || 'K', NULL, -1, 'x', 'op12'),
+    '22023|REVERSE_AMOUNT|The amount to reverse must be more than zero.');
+  ok := ok || 'l: same op id on another bill refused (OP_ID_REUSED), nothing written; m: NaN, Infinity, -1 refused (REVERSE_AMOUNT)'::text;
+
+  PERFORM public.process_sale(p_id => k || 'N', p_shop_id => NULL, p_items => '[]'::jsonb, p_total_amount => 100,
+    p_payment_method => 'CASH', p_payment_status => 'UNPAID', p_date => '2026-12-10', p_user_id => u, p_tenant_id => t, p_paid_amount => 0);
+  PERFORM public.settle_sale_payment(p_sale_id => k || 'N', p_amount => 80, p_tenant_id => t, p_method => 'BANK', p_date => '2026-12-12');
+  INSERT INTO public.accounts (id, tenant_id, name, type, opening_balance, is_default) VALUES (k || 'BANK2', t, 'Bank 2', 'BANK', 0, false);
+  UPDATE public.accounts SET deleted_at = now() WHERE id = k || 'BANK';
+  PERFORM pg_temp.eqt('n1', pg_temp.rev(k || 'N', NULL, 30, 'x', 'op13'), '30.00 50.00 PARTIAL false');
+  PERFORM pg_temp.eqt('n2 routed', (SELECT format('%s %s', account_id, mode) FROM public.account_transactions
+      WHERE ref_id = k || 'N' AND note = 'Collection reversed'), k || 'BANK2 BANK');
+  SELECT id INTO v_coll FROM public.account_transactions WHERE ref_id = k || 'N' AND note = 'Collection on sale';
+  PERFORM pg_temp.eqt('n3 rest', pg_temp.rev(k || 'N', v_coll, NULL, 'x', 'op14'), '50.00 0.00 UNPAID false');
+  PERFORM pg_temp.eqt('n4 full', pg_temp.rev(k || 'N', v_coll, NULL, 'x', 'op15'),
+    'P0001|NOTHING_TO_REVERSE|This collection has already been reversed in full.');
+  ok := ok || 'n: collection account deleted: reversal goes to the shop''s BANK account (as a cash refund routes); fully reversed by id: NOTHING_TO_REVERSE'::text;
 
   -- j: restore guard still first; one function each
   PERFORM pg_temp.eqt('j1', (SELECT (position('is_restoring()' in prosrc) < position('app.collection_reverse' in prosrc))::text
