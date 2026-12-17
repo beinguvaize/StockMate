@@ -62,6 +62,18 @@ describe('plan cards', () => {
       expect(TENANCY_PLANS[p.id].price.replace('/yr', '')).toBe(p.price);
     }
   });
+  it('bill and seat numbers come from tenancy.js PLANS (Growth 300 bills, 1 user; Pro unlimited, 3 users)', () => {
+    const all = (id) => JSON.stringify(SETUP_PLANS.find((p) => p.id === id));
+    expect(all('GROWTH')).toContain('300 bills a month');
+    expect(all('GROWTH')).toContain('"1 user"');
+    expect(all('PRO')).toContain('Unlimited bills, 3 users');
+    expect(all('ENTERPRISE')).toContain('Unlimited users');
+    for (const p of SETUP_PLANS.filter((x) => x.id !== 'ENTERPRISE')) { // Enterprise says "All Pro features"
+      const t = TENANCY_PLANS[p.id];
+      expect(JSON.stringify(p)).toContain(t.maxInvoices < 0 ? 'Unlimited bills' : `${t.maxInvoices} bills a month`);
+    }
+    expect(welcomeIncludes('PRO').items).toContain('Unlimited bills');
+  });
   it('names a plan, old STARTER rows aside', () => {
     expect(planLabel('growth')).toBe('Growth');
     expect(planLabel('nonsense')).toBe('Free');
@@ -147,5 +159,19 @@ describe('address step', () => {
     const copy = { ...a, line1: ' 14 ' };
     joinAddress(copy); addressErrors(copy);
     expect(copy.line1).toBe(' 14 ');
+  });
+});
+
+describe('plan cards name only shipped features', () => {
+  it('no plan card or welcome list offers API access or white label', async () => {
+    const m = await import('./setupFlow.js');
+    const all = JSON.stringify([m.SETUP_PLANS, ['FREE', 'GROWTH', 'PRO', 'ENTERPRISE'].map((p) => m.welcomeIncludes(p))]);
+    expect(all).not.toMatch(/\bAPI\b|white label/i);
+  });
+  it('no plan card or welcome list sells "User management" (Users is on every plan; seats follow maxUsers)', async () => {
+    const m = await import('./setupFlow.js');
+    const all = JSON.stringify([m.SETUP_PLANS, ['FREE', 'GROWTH', 'PRO', 'ENTERPRISE'].map((p) => m.welcomeIncludes(p))]);
+    expect(all).not.toMatch(/user management/i);
+    expect(all).toContain('Unlimited users');
   });
 });
