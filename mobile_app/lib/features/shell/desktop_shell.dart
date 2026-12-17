@@ -199,7 +199,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
                         children: _navItems.asMap().entries.map((entry) {
                           final i = entry.key;
                           final item = entry.value;
-                          final accessible = canAccess(item.feature,
+                          final accessible = canOpen(item.feature,
                               roles: roles, plan: plan, permissions: permissions, payrollKept: kept);
                           final isSelected = _selectedIndex == i && accessible;
 
@@ -481,7 +481,7 @@ class _DesktopShellState extends ConsumerState<DesktopShell> {
                       final permissions = ctx?.permissions;
                       final item = _navItems[_selectedIndex];
                       final kept = payrollKeptFor(ctx, ref.watch(payrollKeptProvider).valueOrNull);
-                      if (!canAccess(item.feature,
+                      if (!canOpen(item.feature,
                           roles: roles, plan: plan, permissions: permissions, payrollKept: kept)) {
                         return _LockedScreen(feature: item.feature);
                       }

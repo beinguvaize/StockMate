@@ -169,6 +169,23 @@ bool canAccess(
   );
 }
 
+/// Whether a menu, drawer or shell may OPEN [feature]'s screen. The same as
+/// [canAccess], except Payroll: off the plan it still opens, because
+/// HRScreen then shows the read-only pay history (Director, 17 Dec), so only
+/// the login's own payroll view permission decides.
+bool canOpen(
+  String feature, {
+  required List<String> roles,
+  required String plan,
+  Map<dynamic, dynamic>? permissions,
+  bool payrollKept = false,
+}) {
+  if (feature == 'payroll') {
+    return hasModulePermission('payroll', 'view', roles: roles, permissions: permissions);
+  }
+  return canAccess(feature, roles: roles, plan: plan, permissions: permissions, payrollKept: payrollKept);
+}
+
 /// Returns true if the user can edit [feature].
 /// Uses the web role matrix with action='edit'.
 /// No plan check (caller should use canAccess for plan gate).

@@ -16,9 +16,40 @@ const moduleMap = Object.fromEntries(
   [...moduleMapSrc.matchAll(/^\s*'([\w-]+)':\s*'([\w-]+)'/gm)].map((m) => [m[1], m[2]]),
 );
 
-// The shop layout block: from the AppLayout route to its closing </Route>.
+// Where the <Route> opened at `start` closes, by depth: a nested
+// <Route>…</Route> inside it cannot end the block early. A tag's end is the
+// first '>' outside {…} (element={<X />} holds '>' of its own); '/>' is a
+// self-closing route.
+function routeEnd(src, start) {
+  let depth = 0;
+  let i = start;
+  while (i < src.length) {
+    if (src.startsWith('</Route>', i)) {
+      depth -= 1;
+      if (depth === 0) return i;
+      i += 8;
+    } else if (/^<Route\b/.test(src.slice(i, i + 7))) {
+      let braces = 0;
+      let j = i + 6;
+      for (; j < src.length; j += 1) {
+        const c = src[j];
+        if (c === '{') braces += 1;
+        else if (c === '}') braces -= 1;
+        else if (c === '>' && braces === 0) break;
+      }
+      if (src[j - 1] !== '/') depth += 1;
+      else if (depth === 0) return j + 1; // the start route itself was self-closing
+      i = j + 1;
+    } else {
+      i += 1;
+    }
+  }
+  return -1;
+}
+
+// The shop layout block: from the AppLayout route to its own closing </Route>.
 const layoutStart = app.search(/<Route\s+element\s*=\s*\{\s*<TenantGate>\s*<AppLayout\s*\/>/);
-const layoutEnd = app.indexOf('</Route>', layoutStart);
+const layoutEnd = routeEnd(app, layoutStart);
 const shopBlock = app.slice(layoutStart, layoutEnd).replace(/\{\/\*[\s\S]*?\*\/\}/g, '');
 // Every <Route> inside it (whitespace and attribute spacing tolerated).
 const ROUTE_RE = /<Route\s+path\s*=\s*"([^"]+)"\s+element\s*=\s*\{\s*<(\w+)/g;
@@ -54,6 +85,17 @@ describe('plan gate on every shop route', () => {
   it('every shop route goes through ProtectedRoute, unless listed open with a reason', () => {
     const bare = shopRouteTags.filter((r) => r.wrapper !== 'ProtectedRoute' && !OPEN_SHOP_ROUTES[r.path]).map((r) => r.path);
     expect(bare).toEqual([]);
+  });
+
+  it('the layout block ends at its own </Route>, not a nested one', () => {
+    expect(layoutStart).toBeGreaterThan(-1);
+    expect(layoutEnd).toBeGreaterThan(layoutStart);
+    const sample = '<Route element={<L />}>\n  <Route path="a" element={<A />} />\n  <Route path="b" element={<B />}>\n    <Route path="c" element={<C />} />\n  </Route>\n  <Route path="d" element={<D />} />\n</Route>\n<Route path="out" element={<O />} />';
+    const end = routeEnd(sample, 0);
+    const block = sample.slice(0, end);
+    expect(block).toContain('path="d"');
+    expect(block).not.toContain('path="out"');
+    expect(sample.slice(end, end + 8)).toBe('</Route>');
   });
 
   it('the parser tolerates spacing and catches an unguarded route', () => {
