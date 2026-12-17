@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { posSaveFailure, refusalSentence } from './posSaveFailure';
+import { editFailureMessage } from './saleSaveOutcome';
+import { classifyError } from '../../../lib/errorCodes';
 
 describe('POS save failure card', () => {
   it('connection dropped: May have saved, never Not saved', () => {
@@ -38,5 +40,40 @@ describe('POS save failure card', () => {
   it('no error, no card', () => {
     expect(posSaveFailure({ success: true })).toBeNull();
     expect(refusalSentence('NEGATIVE_STOCK_BLOCKED: Rice has 0 in stock')).toBe('Rice has 0 in stock');
+  });
+});
+
+// edit_sale (20270227) refuses an edit that would take paid below money
+// collected later on the bill. PostgREST hands back code P0001 + the hint.
+describe('edit refused: money already collected', () => {
+  const err = {
+    code: 'P0001',
+    hint: 'PAID_BELOW_COLLECTED',
+    message: 'PAID_BELOW_COLLECTED: This bill has \u20b9120.00 collected later; paid cannot go below that.',
+  };
+
+  it('the edit form card: Not saved, the rule, the server sentence without the marker', () => {
+    const c = posSaveFailure({ error: err });
+    expect(c).toMatchObject({
+      code: 'DB-06', headline: 'Not saved · Money already collected',
+      refusal: 'Money already collected', mayHaveSaved: false,
+    });
+    expect(c.sentence).toBe('This bill has \u20b9120.00 collected later; paid cannot go below that.');
+  });
+
+  it('the edit notification: the sentence, never the marker or a bare failure', () => {
+    const m = editFailureMessage({ error: err });
+    expect(m).toBe('Update failed: This bill has \u20b9120.00 collected later; paid cannot go below that.');
+    expect(m).not.toMatch(/PAID_BELOW_COLLECTED/);
+  });
+
+  it('a queued desktop edit refused on replay: SYNC-03 with DB-06 beside the server sentence', () => {
+    // syncEngine stores lastError = err.message and lastCode = classifyError(err).code.
+    expect(classifyError(err).code).toBe('DB-06');
+    expect(refusalSentence(err.message)).toBe('This bill has \u20b9120.00 collected later; paid cannot go below that.');
+  });
+
+  it('other edit failures keep their wording', () => {
+    expect(editFailureMessage({ error: { message: 'Access denied' } })).toBe('Update failed: Access denied');
   });
 });
