@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { payRun, payOne, payFailureText } from './payrollCommit';
+import { payRun, payOne, payFailureText, costFailureText } from './payrollCommit';
 import { readReply, cleanAdjustments } from './payRunClient';
 
 vi.mock('./supabase', () => ({ supabase: { auth: { getSession: async () => ({ data: { session: null } }) } } }));
@@ -98,11 +98,42 @@ describe('the server reply', () => {
   it('surfaces the server’s message', async () => {
     await expect(readReply(res(400, { reason: 'bad_dates', message: 'The end date is before the start date.' })))
       .rejects.toMatchObject({ kind: 'reason', reason: 'bad_dates', message: 'The end date is before the start date.' });
-    await expect(readReply({ ok: false, status: 502, json: async () => { throw new Error('html'); } }))
-      .rejects.toMatchObject({ message: 'The server answered 502.' });
+    await expect(readReply({ ok: false, status: 500, json: async () => { throw new Error('html'); } }))
+      .rejects.toMatchObject({ message: 'The server answered 500.' });
   });
 
   it('sends only real adjustments', () => {
     expect(cleanAdjustments({ a: { bonus: '500', deductions: '', overtime: 0 }, b: { bonus: 'x' } })).toEqual({ a: { bonus: 500 } });
+  });
+});
+
+describe('a server stall (gateway 504 / 502)', () => {
+  const res = (status, body) => ({ ok: status < 400, status, json: async () => { if (body === undefined) throw new Error('not json'); return body; } });
+
+  it('a save that got "upstream request timeout" may have saved: never "Not saved"', async () => {
+    const save = vi.fn(async () => ({ success: false, error: { message: 'upstream request timeout', status: 504 } }));
+    const out = await payRun({ cost: async () => answer(lines), save, runId: 'r', method: 'CASH', shownTotal: 7000 });
+    expect(out.status).toBe('failed');
+    expect(out.failure.maySaved).toBe(true);
+    const text = payFailureText(out.failure);
+    expect(text).not.toMatch(/Not saved/);
+    expect(text).toMatch(/^This may already be saved: the server did not confirm it\. Press Confirm again: if it did go through, nobody is paid twice\./);
+  });
+
+  it('payroll-run 502 read_failed and a bare 504 are "could not reach", not a refusal', async () => {
+    await expect(readReply(res(502, { error: 'read_failed', reason: 'read_failed', message: "Could not read the shop's payroll data: upstream request timeout" })))
+      .rejects.toMatchObject({ kind: 'connection', message: "Couldn't reach the server. Nothing was changed. Try again." });
+    await expect(readReply(res(504))).rejects.toMatchObject({ kind: 'connection' });
+    await expect(readReply(res(403, { reason: 'forbidden', message: 'No.' }))).rejects.toMatchObject({ kind: 'reason', message: 'No.' });
+  });
+
+  it('a run that could not be costed says nothing was changed', async () => {
+    const err = Object.assign(new Error("Couldn't reach the server. Nothing was changed. Try again."), { kind: 'connection' });
+    const save = vi.fn();
+    const out = await payRun({ cost: async () => { throw err; }, save, runId: 'r', method: 'CASH', shownTotal: 7000 });
+    expect(out.status).toBe('cost-failed');
+    expect(save).not.toHaveBeenCalled();
+    expect(costFailureText(out.error)).toBe("Couldn't reach the server. Nothing was changed. Try again.");
+    expect(costFailureText(new Error('Choose a start and an end date.'))).toBe('Nothing was paid: the pay figures could not be worked out. Choose a start and an end date.');
   });
 });

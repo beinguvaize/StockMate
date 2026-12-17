@@ -164,7 +164,10 @@ export default function Payroll() {
   const runsThisMonth = useMemo(() => findOverlapping(month, payrollRecords || []), [month, payrollRecords]);
   const lastRun = payrollRecords?.[0] || null;
   const mShort = monthWords(month).split(' ')[0];
-  const noStaff = !loading && employees.length === 0;
+  // "No employees yet" only when the server said so. A list that could not
+  // be read is an error, not an empty shop (a stall showed the empty state).
+  const listFailed = !!payrollError && employees.length === 0;
+  const noStaff = !loading && !payrollError && employees.length === 0;
   const fig = (v, tone) => (figuresFailed ? <span className="text-faint">—</span>
     : !run ? <span className="text-faint">…</span>
     : <span className={tone}><CountUp value={v} format={(n) => inr(n)} /></span>);
@@ -191,7 +194,7 @@ export default function Payroll() {
           { key: 'HISTORY', label: 'Pay history', count: recordsMissing ? undefined : payrollRecords.length },
         ]} />
 
-      {payrollError && <ErrorBar action="Reload" onAction={refetch}>The staff list could not be loaded: {payrollError}</ErrorBar>}
+      {payrollError && <ErrorBar action="Try again" onAction={refetch}>{payrollError}</ErrorBar>}
 
       {tab === 'EMPLOYEES' && (
         <>
@@ -214,12 +217,14 @@ export default function Payroll() {
           </div>
 
           {figuresFailed && !noStaff && (
-            <ErrorBar action="Reload" onAction={monthRun.reload}>
-              <b className="font-semibold">Pay figures could not be loaded</b>, so days, earned and pending are not shown. Check the connection and reload. ({monthRun.error.message})
+            <ErrorBar action="Try again" onAction={monthRun.reload}>
+              {monthRun.error.kind === 'connection'
+                ? <><b className="font-semibold">Couldn't reach the server</b>, so days, earned and pending are not shown. Nothing was changed. Try again.</>
+                : <><b className="font-semibold">Pay figures could not be loaded</b>, so days, earned and pending are not shown. ({monthRun.error.message})</>}
             </ErrorBar>
           )}
 
-          {noStaff ? (
+          {listFailed ? null : noStaff ? (
             <EmptyState icon={Users} title="No employees yet" text="Add the people you pay to start running payroll."
               steps={[
                 ['1 · Add staff', 'Monthly, weekly or a rate per day.'],
@@ -240,7 +245,7 @@ export default function Payroll() {
         </>
       )}
 
-      {tab === 'ATTENDANCE' && (
+      {tab === 'ATTENDANCE' && !listFailed && (
         <AttendanceTab month={month} today={today} employees={employees} att={att} lines={lines}
           figuresFailed={figuresFailed} records={payrollRecords}
           onPrevMonth={() => goMonth(shiftMonth(month, -1))} onNextMonth={() => goMonth(shiftMonth(month, 1))}

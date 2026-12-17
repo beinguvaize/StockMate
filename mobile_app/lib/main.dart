@@ -6,6 +6,7 @@ import 'package:mobile_app/core/design/launch_logo.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/database/sync_errors.dart' show classifyFailure, FailureKind;
 import 'package:mobile_app/core/database/database.dart';
 import 'package:mobile_app/core/database/realtime_sync.dart';
 import 'package:mobile_app/core/update/auto_updater.dart';
@@ -439,6 +440,10 @@ class _ContactAdminScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // The load failed because the server did not answer (a stall), not
+    // because the server said there is no shop: say that, not "No account".
+    final failure = lastTenantContextFailure ?? ref.read(tenantContextProvider).error;
+    final unreachable = failure != null && classifyFailure(failure) == FailureKind.transport;
     return Scaffold(
       backgroundColor: AppColors.canvas,
       body: Center(
@@ -456,15 +461,17 @@ class _ContactAdminScreen extends ConsumerWidget {
                 child: const Icon(LucideIcons.alertCircle, color: AppColors.info, size: 40),
               ),
               const SizedBox(height: 20),
-              const Text(
-                'No Business Account',
-                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, letterSpacing: -0.5),
+              Text(
+                unreachable ? "Couldn't reach the server" : 'No Business Account',
+                style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900, letterSpacing: -0.5),
               ),
               const SizedBox(height: 8),
-              const Text(
-                "We couldn't load your workspace. This usually clears up with a retry — sometimes the session needs a moment to settle.",
+              Text(
+                unreachable
+                    ? 'Nothing was changed. This is not about your account or your plan: the server did not answer in time. Try again in a moment.'
+                    : "We couldn't load your workspace. This usually clears up with a retry — sometimes the session needs a moment to settle.",
                 textAlign: TextAlign.center,
-                style: TextStyle(color: AppColors.inkSecondary, fontSize: 14),
+                style: const TextStyle(color: AppColors.inkSecondary, fontSize: 14),
               ),
               const SizedBox(height: 32),
               ElevatedButton.icon(

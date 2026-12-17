@@ -4,7 +4,7 @@ import Dialog from '../ui/Dialog';
 import { Button } from '../ui/button';
 import OptionCard, { OptionGroup } from '../ui/OptionCard';
 import { fetchPayRun } from '../../lib/payRunClient';
-import { payOne, payFailureText } from '../../lib/payrollCommit';
+import { payOne, payFailureText, costFailureText } from '../../lib/payrollCommit';
 import { monthBounds, monthWords } from '../../lib/payrollView';
 import { inr } from './parts';
 
@@ -53,7 +53,7 @@ export default function PayOneDialog({ open, onClose, tenantId, employee, month,
       setMsg({ tone: 'warn', text: `The amount is now ${inr(out.line.netPay)}: attendance or a payment changed since this opened. Check it and press Pay again.` });
       return;
     }
-    if (out.status === 'cost-failed') { setMsg({ tone: 'bad', text: `Nothing was paid: the pay figures could not be worked out. ${out.error?.message || ''}` }); return; }
+    if (out.status === 'cost-failed') { setMsg({ tone: 'bad', text: costFailureText(out.error) }); return; }
     setMsg({ tone: out.failure.maySaved ? 'warn' : 'bad', text: payFailureText(out.failure, { again: 'Press Pay again' }) });
   };
 

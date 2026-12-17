@@ -1,3 +1,5 @@
+import 'package:mobile_app/core/database/sync_errors.dart'
+    show classifyFailure, FailureKind;
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:supabase_flutter/supabase_flutter.dart'
@@ -109,6 +111,28 @@ class PayRun {
 
 String isoDay(DateTime d) =>
     '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+/// Said when the server did not answer (a gateway 502/503/504 while the
+/// database stalls, no connection, a time limit). Same words as the web.
+const kUnreachableText =
+    "Couldn't reach the server. Nothing was changed. Try again.";
+
+/// True when the server (or the gateway in front of it) did not give its own
+/// answer. payroll-run's own 502 `read_failed` is that too: it could not read.
+/// A refusal the database gave is false.
+bool payrollUnreachable(Object e) {
+  if (e is FunctionException) {
+    final d = e.details;
+    if (d is Map && d['reason'] == 'read_failed') return true;
+    return const {408, 429, 502, 503, 504}.contains(e.status);
+  }
+  return classifyFailure(e) == FailureKind.transport;
+}
+
+/// What a failed read says: the plain sentence when the server did not
+/// answer, the server's own reason otherwise.
+String payrollProblem(Object e, String what) =>
+    payrollUnreachable(e) ? kUnreachableText : '$what (${payrollError(e)})';
 
 /// The real reason a call failed, never `Instance of ...`.
 String payrollError(Object e) {

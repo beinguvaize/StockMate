@@ -98,6 +98,10 @@ export const AuthProvider = ({ children }) => {
   const [statusBlock, setStatusBlock] = useState(null);
   // Shown once by ShopSwitchNotice (App.jsx) through the notification stack.
   const [shopNotice, setShopNotice] = useState(null);
+  // The profile could not be READ (the server did not answer: a gateway 504
+  // while the database stalls, a time limit). Not the same as "no profile":
+  // App.jsx shows "Couldn't reach the server" instead of "not set up yet".
+  const [profileUnreachable, setProfileUnreachable] = useState(null);
   const applyShopSignIn = async (profile) => {
     const notice = await prepareShopForSignIn(profile);
     if (notice) setShopNotice(notice);
@@ -151,12 +155,17 @@ export const AuthProvider = ({ children }) => {
         // when network fails. Web/mobile keep the original behaviour.
         const isDesktop = typeof navigator !== 'undefined' && /Electron/i.test(navigator.userAgent);
         let profile = null;
+        // Why the profile could not be read, when it could not. A gateway
+        // answer comes back as `error`, not a throw, and used to fall through
+        // to "no users row": the account looked unprovisioned during a stall.
+        let profileReadError = null;
         try {
           const res = await withTimeout(
             supabase.from('users').select('*').eq('id', session.user.id).maybeSingle(),
             15000, 'profile load'
           );
           profile = res?.data || null;
+          if (res?.error) profileReadError = res.error;
           if (profile && isDesktop) {
             try {
               const { setMeta } = await import('../lib/offline/cache.js');
@@ -164,6 +173,7 @@ export const AuthProvider = ({ children }) => {
             } catch (_) {/* ignore cache write fail */}
           }
         } catch (netErr) {
+          profileReadError = netErr;
           if (isDesktop) {
             try {
               const { getMeta } = await import('../lib/offline/cache.js');
@@ -224,6 +234,7 @@ export const AuthProvider = ({ children }) => {
         }
 
         if (profile) {
+          setProfileUnreachable(null);
           // Merge session email into profile to ensure bypass logic always has the data
           const enrichedProfile = { ...profile, email: session.user.email };
 
@@ -244,6 +255,11 @@ export const AuthProvider = ({ children }) => {
           if (isDesktop && enrichedProfile.tenant_id) {
             refreshOfflineBootstrap(session.user, enrichedProfile.tenant_id);
           }
+        } else if (profileReadError) {
+          // The server did not answer, so nothing is known about this account.
+          // Say that, and do not invent "not set up" or a STAFF role from it.
+          console.error('[auth] profile could not be read:', profileReadError);
+          setProfileUnreachable(profileReadError);
         } else if (isSuperUser) {
           // A bootstrap admin is provisioned for real -- the row is written, so
           // the database agrees with what is in state.
@@ -316,11 +332,19 @@ export const AuthProvider = ({ children }) => {
         if (session?.user) {
           const userEmail = session.user.email?.toLowerCase();
           const isSuperUser = userEmail === 'uvaize@hotmail.com' || userEmail === 'gladmin@ledgrpro.ca';
-          const { data: profile } = await supabase
+          const { data: profile, error: profileErr } = await supabase
             .from('users')
             .select('*')
             .eq('id', session.user.id)
             .maybeSingle();
+
+          // Could not read it: not "no profile". Inventing a STAFF profile
+          // here took away payroll edit from an owner during a stall.
+          if (profileErr && !profile) {
+            console.error('[auth] profile could not be read after sign-in:', profileErr);
+            setProfileUnreachable(profileErr);
+            return;
+          }
 
           // A removed staff member must not get back in. The initial getSession
           // path checks this, but a fresh credential login arrives here instead
@@ -342,6 +366,7 @@ export const AuthProvider = ({ children }) => {
           }
 
           if (profile) {
+            setProfileUnreachable(null);
             const enrichedProfile = { ...profile, email: session.user.email };
             if (isSuperUser && !enrichedProfile.roles?.includes('GLOBAL_ADMIN')) {
               enrichedProfile.roles = [...(enrichedProfile.roles || []), 'GLOBAL_ADMIN', 'OWNER'];
@@ -369,6 +394,7 @@ export const AuthProvider = ({ children }) => {
         }
       } else if (event === 'SIGNED_OUT') {
         setCurrentUser(null);
+        setProfileUnreachable(null);
         clearActiveOwner();
         // The web's saved copies and shop shell belong to the user who left.
         clearReadStore().catch((err) => console.error('[auth] clearing saved copies failed:', err));
@@ -600,6 +626,7 @@ export const AuthProvider = ({ children }) => {
     session,
     loading,
     offlineLock,
+    profileUnreachable,
     shopNotice,
     clearShopNotice: () => setShopNotice(null),
     login,

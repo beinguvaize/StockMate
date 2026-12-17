@@ -7,7 +7,7 @@ import { Skeleton } from '../ui/States';
 import { cn } from '../../lib/utils';
 import { usePayRunPreview } from '../../hooks/usePayRunPreview';
 import { fetchPayRun, cleanAdjustments } from '../../lib/payRunClient';
-import { payRun, payFailureText } from '../../lib/payrollCommit';
+import { payRun, payFailureText, costFailureText } from '../../lib/payrollCommit';
 import {
   runWindow, windowProblem, rangeWords, monthWords, daysInclusive, mondayOf, periodWords,
   runLineNote, isDayRateType, PAY_METHODS, methodLabel, daysText, shopDay, dayWords,
@@ -114,7 +114,7 @@ export default function RunPayrollDialog({ open, onClose, tenantId, initial, tod
       return;
     }
     if (out.status === 'confirm') { setMsg({ tone: 'warn', text: 'These dates have already been paid. Tick the box above to pay them again.' }); return; }
-    if (out.status === 'cost-failed') { setMsg({ tone: 'bad', text: `Nothing was paid: the pay figures could not be worked out. ${out.error?.message || ''}` }); return; }
+    if (out.status === 'cost-failed') { setMsg({ tone: 'bad', text: costFailureText(out.error) }); return; }
     setMsg({ tone: out.failure.maySaved ? 'warn' : 'bad', text: payFailureText(out.failure, { again: 'Press Confirm again' }) });
   };
 
@@ -183,7 +183,9 @@ export default function RunPayrollDialog({ open, onClose, tenantId, initial, tod
             <p className="px-[22px] py-8 text-center text-[13.5px] text-bad-text">{problem}</p>
           ) : preview.error && !data ? (
             <div className="px-[22px] py-8 text-center text-[13.5px] text-bad-text">
-              The pay figures could not be worked out: {preview.error.message}{' '}
+              {preview.error.kind === 'connection'
+                ? "Couldn't reach the server. Nothing was changed."
+                : `The pay figures could not be worked out: ${preview.error.message}`}{' '}
               <button type="button" onClick={preview.reload} className="font-tight font-semibold underline">Try again</button>
             </div>
           ) : !data ? (

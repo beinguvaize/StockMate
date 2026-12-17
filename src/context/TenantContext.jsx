@@ -39,6 +39,10 @@ export const TenantProvider = ({ children }) => {
   const [currentTenant, setCurrentTenant] = useState(null);
   const [businessProfile, setBusinessProfile] = useState(null);
   const [loading, setLoading] = useState(true);
+  // The shop could not be READ (the server did not answer) and this device
+  // holds no copy of it. Not "no shop": App.jsx shows "Couldn't reach the
+  // server" instead of the setup page or an empty workspace.
+  const [tenantUnreachable, setTenantUnreachable] = useState(null);
   const [isMaintenance, setIsMaintenance] = useState(false);
   // Track which user ID we last completed a load for.
   // isSyncComplete is false until resolvedForUserId === currentUser?.id
@@ -88,6 +92,7 @@ export const TenantProvider = ({ children }) => {
     const cu = currentUserRef.current;
     const initTenant = async () => {
       setLoading(true);
+      setTenantUnreachable(null);
       try {
         // 1. Priority: Impersonation — gated to verified GLOBAL_ADMIN only.
         // Without this check, anyone who set sessionStorage manually
@@ -154,6 +159,10 @@ export const TenantProvider = ({ children }) => {
               } catch (_) {/* ignore cache write fail */}
             }
           } catch (netErr) {
+            console.error('[tenant] shop could not be read:', netErr);
+            // Nothing to show this shop from: say the server did not answer.
+            // (The web keeps going on its saved shell; desktop on its copy.)
+            if (!isDesktop && !shell?.tenant) setTenantUnreachable(netErr);
             if (isDesktop) {
               try {
                 const { getMeta } = await import('../lib/offline/cache.js');
@@ -185,6 +194,7 @@ export const TenantProvider = ({ children }) => {
         // Network/transient failure — log and proceed so the app never
         // hangs on the loading screen.
         console.error('[tenant] initTenant failed:', err);
+        setTenantUnreachable((prev) => prev || err);
       } finally {
         setResolvedForUserId(cu?.id ?? null);
         setLoading(false);
@@ -375,6 +385,7 @@ const isModuleAllowed = (moduleKey) => {
   const value = {
     currentTenant,
     currentTenantId,
+    tenantUnreachable,
     businessProfile,
     loading,
     resolveTenantBySlug,

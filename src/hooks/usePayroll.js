@@ -6,6 +6,7 @@ import { normalizeNumericRows } from '../lib/numeric';
 import useRefetchOnFocus from './useRefetchOnFocus';
 import { usePageRead } from './usePageRead';
 import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
+import { readFailureText } from '../lib/serverReach';
 
 const EMPLOYEE_NUMERIC = ['daily_rate', 'days_worked', 'amount_paid', 'salary'];
 const PAYROLL_NUMERIC  = ['total_base', 'total_net', 'total_overtime', 'total_commission', 'total_bonus', 'total_deductions'];
@@ -126,6 +127,10 @@ export const usePayroll = (tenantId) => {
       const empData = mine(empRes.data)
         .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
       setEmployees(normalizeNumericRows(empData, EMPLOYEE_NUMERIC));
+      // The device path hands back its saved copy WITH the error instead of
+      // throwing. The copy is shown, but the miss is said: an empty copy
+      // during a server stall read as "No employees yet".
+      setError(empRes.error ? readFailureText(empRes.error, { what: 'The staff list' }) : null);
 
       // payroll_id -> payment method. One method per run: every line of a run
       // is paid the same way, so the first expense answers for all of them.
@@ -139,7 +144,7 @@ export const usePayroll = (tenantId) => {
       await records;
     } catch (err) {
       console.error("usePayroll Fetch Error:", err);
-      setError(err.message);
+      setError(readFailureText(err, { what: 'The staff list' }));
     } finally {
       setLoading(false);
       initialLoadDone.current = true;
@@ -221,7 +226,7 @@ export const usePayroll = (tenantId) => {
    * saved instead of paying everyone a second time.
    */
   const processPayroll = async (record, runId = crypto.randomUUID()) => {
-    const { data, error } = await supabase.rpc('process_payroll_run', {
+    const { data, error, status } = await supabase.rpc('process_payroll_run', {
       p_tenant_id:      tenantId,
       p_run_id:         runId,
       p_period:         record.period,
@@ -231,7 +236,18 @@ export const usePayroll = (tenantId) => {
     });
     if (error) {
       console.error('process_payroll_run error:', error);
-      return { success: false, error, runId };
+      // The same run id already taken: a first press that the server was
+      // still saving when this one arrived (a stall), or that committed
+      // behind a lost reply. The run is there; read it back and say so.
+      if (error.code === '23505') {
+        const { data: there } = await supabase.from('payroll').select('*')
+          .eq('id', runId).eq('tenant_id', tenantId).maybeSingle();
+        if (there) {
+          setPayrollRecords(prev => [toPayrollRecord(there), ...prev.filter(r => r.id !== there.id)]);
+          return { success: true, expensesPosted: 0, replayed: true, runId };
+        }
+      }
+      return { success: false, error: status ? Object.assign({ status }, error) : error, runId };
     }
     const run = data?.run;
     if (run) {
