@@ -88,3 +88,18 @@ describe('edit refused: money already collected', () => {
     expect(editFailureMessage({ error: { message: 'Access denied' } })).toBe('Update failed: Access denied');
   });
 });
+
+describe('an edit refusal is said once: by the card, not a toast as well', () => {
+  it('a refusal the card handles gets no toast', async () => {
+    const { editToastMessage } = await import('./saleSaveOutcome');
+    const refused = { error: { message: 'PAID_BELOW_COLLECTED: This bill has ₹600.00 collected later.' } };
+    expect(posSaveFailure(refused).refusal).toBe('Money already collected');
+    expect(editToastMessage(refused, posSaveFailure)).toBe(null);
+  });
+  it('no card, the toast as before; no error, nothing', async () => {
+    const { editToastMessage, editFailureMessage } = await import('./saleSaveOutcome');
+    const refused = { error: { message: 'Something else' } };
+    expect(editToastMessage(refused, () => null)).toBe(editFailureMessage(refused));
+    expect(editToastMessage({ success: true }, posSaveFailure)).toBe(null);
+  });
+});

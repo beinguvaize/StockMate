@@ -127,7 +127,10 @@ export function buildClientStatement({
       .filter((e) => num(e.amount) !== 0)
       .map((e, i) => {
         // OUT on a sale takes money back off the bill (reverse_sale_collection,
-        // 20270230): the client owes it again, so it is a debit, never a credit.
+        // 20270230): the client owes it again. It reads as a NEGATIVE in the
+        // Received column, not as a bill: Billed stays what was bought and
+        // Received is what was really kept, and both columns still tie to the
+        // balance (balance = debit - credit).
         const out = String(e.direction || 'IN').toUpperCase() === 'OUT';
         const note = String(e.note || '');
         return {
@@ -143,8 +146,8 @@ export function buildClientStatement({
             : note.startsWith('Collection')
               ? `${label} — collected later (saved on the bill)`
               : label,
-          debit: out ? num(e.amount) : 0,
-          credit: out ? 0 : num(e.amount),
+          debit: 0,
+          credit: out ? -num(e.amount) : num(e.amount),
           type: 'PAYMENT',
           ...(out ? { reversal: true } : {}),
         };
@@ -437,9 +440,9 @@ export function runningTotalOfShown(rows = [], kind = 'PAYMENT') {
   const byId = new Map();
   let total = 0;
   for (const r of rows) {
+    // A reversed collection is a negative credit, so it takes its money back
+    // off "paid so far" by itself.
     total += Number(r?.[field] || 0);
-    // A reversed collection shows among payments and takes its money back off.
-    if (kind === 'PAYMENT' && r?.reversal) total -= Number(r.debit || 0);
     byId.set(r?.id, total);
   }
   return { byId, total };

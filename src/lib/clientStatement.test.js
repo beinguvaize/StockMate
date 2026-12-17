@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { buildClientStatement, closingBalance, parseItems, runningTotalOfShown } from './clientStatement';
+import { ledgerWindow } from './clientView';
 
 /**
  * THOLIKUZHI VEG SHOP, exactly as production holds it on 7 Aug 2026.
@@ -586,10 +587,10 @@ describe('a later collection reversed (reverse_sale_collection, 20270230)', () =
     expect(closingBalance(rows)).toBe(540);
   });
 
-  it('shows the reversal as its own debit row, named as such', () => {
+  it('shows the reversal as its own row: a negative in Received, never in Billed', () => {
     const rows = buildClientStatement({ client, sales: [sale], saleReceipts: receipts });
     const rev = rows.find(r => r.date === '2026-12-17');
-    expect([rev.debit, rev.credit, rev.type]).toEqual([540, 0, 'PAYMENT']);
+    expect([rev.debit, rev.credit, rev.type, rev.reversal]).toEqual([0, -540, 'PAYMENT', true]);
     expect(rev.description).toMatch(/collection reversed/i);
     expect(rev.description).not.toMatch(/collected later/i);
   });
@@ -597,5 +598,15 @@ describe('a later collection reversed (reverse_sale_collection, 20270230)', () =
   it('the payments filter totals what was really paid: 460', () => {
     const rows = buildClientStatement({ client, sales: [sale], saleReceipts: receipts });
     expect(runningTotalOfShown(rows.filter(r => r.type === 'PAYMENT'), 'PAYMENT').total).toBe(460);
+  });
+
+  it('the columns tie: Billed is what was bought, Received what was kept, their gap the balance', () => {
+    // Invoice-backed shape the Tester saw: Billed 1,200 against 1,000 bought.
+    const rows = buildClientStatement({ client, sales: [sale], saleReceipts: receipts });
+    const w = ledgerWindow(rows);
+    expect(w.credit).toBe(460);
+    expect(rows.filter(r => r.type !== 'PAYMENT').every(r => r.debit >= 0)).toBe(true);
+    expect(rows.reduce((t, r) => t + r.debit, 0)).toBe(rows.filter(r => r.type !== 'PAYMENT').reduce((t, r) => t + r.debit, 0));
+    expect(w.debit - w.credit).toBe(closingBalance(rows));
   });
 });

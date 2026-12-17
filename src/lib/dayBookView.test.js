@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  ALL_STORES, buildDayLedger, varianceOf, varianceLook, dayPills, methodLabel, entryPill,
+  ALL_STORES, buildDayLedger, dayCashFlow, varianceOf, varianceLook, dayPills, methodLabel, entryPill,
   dayLabel, closedAtLabel, historySummary, historyRows, timeLabel,
 } from './dayBookView';
 
@@ -162,5 +162,40 @@ describe('history', () => {
     expect(r[1]).toMatchObject({ isSelected: true, net: 8500, hasDiscrep: false });
     expect(r[2]).toMatchObject({ variance: -40, hasDiscrep: true });
     expect(r[2].closedAt).toMatch(/^24 Nov, 9:30\s?pm$/i);
+  });
+});
+
+describe('day book: a later collection reversed (20270230) is its own money-out line', () => {
+  // Tester's case: 600 cash collected later on the 12th, reversed on the 17th.
+  const rev = { id: 'ATX-REV-1', tenant_id: 'T', date: '2026-12-17', direction: 'OUT', amount: 600, mode: 'CASH', ref_type: 'SALE', ref_id: 'SAL-0007', note: 'Collection reversed' };
+  const upiRev = { ...rev, id: 'ATX-REV-2', amount: 50, mode: 'UPI' };
+  const tillCash = { id: 'ATX-S', tenant_id: 'T', date: '2026-12-17', direction: 'IN', amount: 200, mode: 'CASH', ref_type: 'SALE', ref_id: 'SAL-0009', note: 'POS sale' };
+  const base = { sales: [], expenses: [], clientPayments: [], purchases: [], supplierPayments: [], clientRefunds: [], dayBook: [], selectedDate: '2026-12-17' };
+
+  it('cash sales are not netted: the reversal sits in money out, by mode', () => {
+    const f = dayCashFlow({ ...base, saleReceipts: [tillCash, rev, upiRev] });
+    expect(f).toMatchObject({ cashSales: 200, bankSales: 0, cashReversed: 600, bankReversed: 50, totalReversed: 650 });
+    expect(f.cashOut).toBe(600);
+    expect(f.bankOut).toBe(50);
+    // Ties to the cash account: +200 in, -600 out.
+    expect(f.net).toBe(200 - 600);
+  });
+
+  it('is a line in the log, counted, slate pill, and the running balance ends at the closing', () => {
+    const d = buildDayLedger({ ...base, saleReceipts: [rev] });
+    const line = d.entries.find(e => e.type === 'REVERSAL');
+    expect([line.title, line.amount, line.method]).toEqual(['Collection reversed', 600, 'CASH']);
+    expect(line.note).toMatch(/0007 · taken back off the bill/);
+    expect(entryPill(line)).toEqual({ tone: 'out', label: 'Reversed' });
+    expect(d.txCount).toBe(1);
+    expect(d.cashSales).toBe(0);
+    expect(d.closingBal).toBe(-600);
+    expect(d.entries[d.entries.length - 1].runningBalance).toBe(d.closingBal);
+  });
+
+  it('another OUT on a sale (a correction) still nets into sales, as before', () => {
+    const other = { ...rev, id: 'ATX-X', note: 'Sale edit' };
+    const f = dayCashFlow({ ...base, saleReceipts: [tillCash, other] });
+    expect(f).toMatchObject({ cashSales: -400, cashReversed: 0 });
   });
 });

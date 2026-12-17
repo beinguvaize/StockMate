@@ -41,7 +41,8 @@ import { billBlocks, billRef } from '../../lib/billDelete';
 import { knownBalance } from '../../components/clients/paymentActions';
 import { isElectron } from '../../lib/offline/hookAdapter';
 import { NO_HOLD } from '../../lib/moneyGate';
-import { editFailureMessage } from './lib/saleSaveOutcome';
+import { editToastMessage } from './lib/saleSaveOutcome';
+import { posSaveFailure } from './lib/posSaveFailure';
 import useReturnRefunds from './lib/useReturnRefunds';
 import { runDispatch } from './lib/billDispatch';
 
@@ -342,7 +343,10 @@ const SalesPage = () => {
   }, [inventoryLocations]);
   const handleEditSale = async (saleData) => {
     const result = await editSale(editingSale.id, saleData);
-    if (result?.error) { addNotification(editFailureMessage(result), 'error'); return result; }
+    // The payment step shows the error card (InvoiceBuilder); a toast only
+    // when there is no card for it, so a refusal is said once.
+    const toast = editToastMessage(result, posSaveFailure);
+    if (toast) addNotification(toast, 'error');
     return result;
   };
 

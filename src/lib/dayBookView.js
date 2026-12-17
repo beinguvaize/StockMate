@@ -7,7 +7,7 @@
  * opening replays.
  * The rest are display helpers: labels, tones, the history table's rows.
  */
-import { receivedOnDay, carriedOpening, carryAnchor, isBankMethod, saleReceiptsByMode } from './dayBook';
+import { receivedOnDay, carriedOpening, carryAnchor, isBankMethod, saleReceiptsByMode, isCollectionReversal } from './dayBook';
 import { formatDate, formatTime, formatShortDateTime } from './utils';
 
 export const ALL_STORES = '00000000-0000-0000-0000-000000000000';
@@ -30,6 +30,8 @@ const amt = (r) => Number(r.amount) || 0;
  *          sale trigger posts nothing for CREDIT)
  *  · out = cash expenses + cash purchases + cash supplier payments
  *        + cash paid back to customers (refunds: CLIENT_REFUND ledger rows)
+ *        + cash collections taken back off a bill (20270230 reversals; kept
+ *          out of cash sales so the sales line never goes negative)
  *
  * Bank/UPI and credit are reported beside it, never inside it. Pass rows
  * for one day; `storeFilter` narrows the rows that carry a store.
@@ -76,8 +78,12 @@ export function dayCashFlow({
   const cashRefunds    = sum(refundRows.filter(r => isCashM(r.mode)), amt);
   const bankRefunds    = sum(refundRows.filter(r => !isCashM(r.mode)), amt);
   const totalRefunds   = cashRefunds + bankRefunds;
-  const cashOut        = cashExpenses + cashPurchPaid + cashSupPay + cashRefunds;
-  const bankOut        = bankPurchPaid + bankSupPay + bankExpenses + bankRefunds;
+  // Later collections taken back off a bill (20270230): money out, by mode.
+  const cashReversed   = receipts.cashReversed;
+  const bankReversed   = receipts.bankReversed;
+  const totalReversed  = cashReversed + bankReversed;
+  const cashOut        = cashExpenses + cashPurchPaid + cashSupPay + cashRefunds + cashReversed;
+  const bankOut        = bankPurchPaid + bankSupPay + bankExpenses + bankRefunds + bankReversed;
   const totalPayments  = cashOut + bankOut;
 
   return {
@@ -87,6 +93,7 @@ export function dayCashFlow({
     totalExpenses, cashExpenses, bankExpenses,
     cashPurchPaid, bankPurchPaid, cashSupPay, bankSupPay, totalPurchPaid,
     cashRefunds, bankRefunds, totalRefunds,
+    cashReversed, bankReversed, totalReversed,
     cashOut, bankOut, totalPayments,
     net: cashIn - cashOut,
   };
@@ -151,7 +158,9 @@ export function buildDayLedger({
     cashSales, bankSales, creditSales, cashCollect, bankCollect, cashIn, bankIn, totalReceipts,
     totalExpenses, cashExpenses, bankExpenses, cashPurchPaid, bankPurchPaid, cashSupPay, bankSupPay,
     totalPurchPaid, cashOut, bankOut, totalPayments, cashRefunds, bankRefunds, totalRefunds,
+    cashReversed, bankReversed, totalReversed,
   } = flow;
+  const dayReversals = (saleReceipts || []).filter(r => onDay(r) && storeMatch(r) && isCollectionReversal(r));
 
   const carried     = record?.id ? null : carriedOpeningFor({
     selectedDate, dayBook, storeFilter, ...gap,
@@ -213,6 +222,13 @@ export function buildDayLedger({
       note: 'Paid back', method: r.mode || 'CASH',
       amount: Number(r.amount) || 0, createdAt: r.created_at || r.date || selectedDate,
     })),
+    // A later collection taken back off a bill (20270230): money out.
+    ...dayReversals.map(r => ({
+      id: r.id, type: 'REVERSAL', category: 'Collection reversed', title: 'Collection reversed',
+      note: r.ref_id ? `Bill #${String(r.ref_id).split('-').pop()} · taken back off the bill` : 'Taken back off the bill',
+      method: r.mode || 'CASH',
+      amount: Number(r.amount) || 0, createdAt: r.created_at || r.date || selectedDate,
+    })),
   ].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
 
   // Running balance: the physical drawer only. `movesCash` says whether this
@@ -234,6 +250,7 @@ export function buildDayLedger({
     cashIn, bankIn, cashOut, bankOut, bankPurchPaid,
     cashExpenses, bankExpenses, cashSupPay, bankSupPay,
     cashRefunds, bankRefunds, totalRefunds,
+    cashReversed, bankReversed, totalReversed,
     totalReceipts, totalExpenses, cashPurchPaid, totalPurchPaid, totalPayments,
     entries: entriesWithBal,
     sales: daySales, expenses: dayExpenses, collect: dayCollect,
@@ -283,6 +300,8 @@ export function entryPill(e) {
   if (e.type === 'INCOME') return { tone: 'good', label: e.category };
   // Money paid back: slate, never green (cash-refund mockup colours).
   if (e.type === 'REFUND') return { tone: 'out', label: 'Refund' };
+  // A collection taken back off a bill (20270230): money out, slate too.
+  if (e.type === 'REVERSAL') return { tone: 'out', label: 'Reversed' };
   return { tone: 'bad', label: e.category };
 }
 

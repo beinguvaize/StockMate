@@ -24,8 +24,8 @@ class StatementCredit {
   final bool collectedLater;
 
   /// True for an OUT row on the sale: money taken back off the bill (a later
-  /// collection reversed, 20270230). [amount] stays positive; the client owes
-  /// it again, so it is a debit on the statement, never a credit.
+  /// collection reversed, 20270230). [amount] stays positive; the statement
+  /// shows it as a NEGATIVE received amount (owed again), never as billed.
   final bool reversal;
 
   const StatementCredit({

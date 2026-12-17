@@ -26,12 +26,32 @@ double signedLedgerAmount(Map<String, dynamic> r) =>
         ? -_num(r['amount'])
         : _num(r['amount']);
 
+/// A reversing row written by reverse_sale_collection (20270230): an OUT on a
+/// sale with the note 'Collection reversed'. Read by the note (the web does
+/// the same), so it works before the reverses_id column is on a server.
+bool isCollectionReversal(Map<String, dynamic> r) =>
+    (r['direction'] ?? '').toString().toUpperCase() == 'OUT' &&
+    (r['note'] ?? '').toString().trim() == 'Collection reversed';
+
 /// Sale money that reached the drawer on the day, by where it landed. Pass
 /// only ref_type SALE rows. An unknown mode is left out of both.
-({double cash, double bank}) saleReceiptsByMode(List<Map<String, dynamic>> rows) {
-  var cash = 0.0, bank = 0.0;
+///
+/// A later collection taken back (20270230) is NOT netted into sales: it is
+/// money out on the day it was reversed, its own line ([cashReversed],
+/// [bankReversed]). Any other OUT on a sale still nets, as before.
+({double cash, double bank, double cashReversed, double bankReversed})
+    saleReceiptsByMode(List<Map<String, dynamic>> rows) {
+  var cash = 0.0, bank = 0.0, cashRev = 0.0, bankRev = 0.0;
   for (final r in rows) {
     final mode = (r['mode'] ?? 'CASH').toString().toUpperCase();
+    if (isCollectionReversal(r)) {
+      if (mode == 'CASH') {
+        cashRev += _num(r['amount']);
+      } else if (isBankMethod(mode)) {
+        bankRev += _num(r['amount']);
+      }
+      continue;
+    }
     final v = signedLedgerAmount(r);
     if (mode == 'CASH') {
       cash += v;
@@ -39,7 +59,7 @@ double signedLedgerAmount(Map<String, dynamic> r) =>
       bank += v;
     }
   }
-  return (cash: cash, bank: bank);
+  return (cash: cash, bank: bank, cashReversed: cashRev, bankReversed: bankRev);
 }
 
 /// When the cash book could not be read (offline): what a non-credit bill
