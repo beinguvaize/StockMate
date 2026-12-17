@@ -1,0 +1,29 @@
+import { describe, it, expect } from 'vitest';
+import { receiptMoveLine } from './receiptMoveLine';
+
+// edit_sale's answers from supabase/tests/receipt_money_respreads_test.sql (made-up figures).
+describe('receipt money moved by an edit (20270233)', () => {
+  it('all of it to the advance', () => {
+    const a = { receipt_before: 500, receipt_after: 50, receipt_moved: 450, moved_to: [], advance_change: 450 };
+    expect(receiptMoveLine(a, { clientName: 'Client One' }))
+      .toBe("₹450 of client receipt money no longer fits this bill: it is now Client One's advance.");
+  });
+  it('to another open bill and the rest to the advance', () => {
+    const a = { receipt_moved: 450, moved_to: [{ sale_id: 'SAL-0007', amount: 400 }], advance_change: 50 };
+    expect(receiptMoveLine(a, { clientName: 'Client One' }))
+      .toBe("₹450 of client receipt money no longer fits this bill: ₹400 went to Bill #0007 and ₹50 is now Client One's advance.");
+  });
+  it('all of it to one other bill', () => {
+    const a = { receipt_moved: '200.00', moved_to: [{ sale_id: 'SAL-A2', amount: '200.00' }], advance_change: '0.00' };
+    expect(receiptMoveLine(a, {})).toBe('₹200 of client receipt money no longer fits this bill: it went to Bill #A2.');
+  });
+  it('nothing moved, a replayed edit, or no answer (older server): no line', () => {
+    expect(receiptMoveLine({ receipt_moved: '0.00', moved_to: [], advance_change: '0.00' })).toBe(null);
+    expect(receiptMoveLine(null)).toBe(null);
+    expect(receiptMoveLine(undefined)).toBe(null);
+  });
+  it('no client name: says "the client"', () => {
+    expect(receiptMoveLine({ receipt_moved: 20, moved_to: [], advance_change: 20 }))
+      .toBe("₹20 of client receipt money no longer fits this bill: it is now the client's advance.");
+  });
+});
