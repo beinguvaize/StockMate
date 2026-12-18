@@ -42,6 +42,7 @@ export global S {
     // 0 nothing waiting, 1 bills waiting, 2 sending (demo), 3 checking, 4 needs owner
     in property <int> sync-state;
     in property <bool> sync-ever;          // the till has reached the server at least once
+    in property <bool> shop-linked;        // linked to a shop (About says where products come from)
     in property <int> sync-waiting;
     // strip under the search box: 0 none, 1-4 sending states (demo), 5 offline 24 h+,
     // 6 offline limit reached, 7 clock behind (warning), 8 clock behind 6 h+ (stop)
@@ -384,7 +385,6 @@ export global Words {
         if (code == 5) { return @tr("Rate below cost needs the owner's PIN."); }
         if (code == 6) { return @tr("Pick a customer first (F3) to put this on credit."); }
         if (code == 7) { return @tr("That is more than the {} left to take.", arg); }
-        if (code == 8) { return @tr("Returns are not in this build yet."); }
         if (code == 9) { return @tr("Type a quantity above zero (whole numbers for packed items)."); }
         if (code == 10) { return @tr("The discount can't be more than the bill."); }
         if (code == 11) { return @tr("Nothing to hold: the bill is empty."); }

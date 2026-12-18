@@ -181,6 +181,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             s.set_last_sent(last.map(|u| crate::clock::Stamp::from_unix(u, t.clock.offset_minutes()).hhmm()).unwrap_or_else(|| "—".into()).into());
         }
     }
+    s.set_shop_linked(t.net.as_ref().is_some_and(|n| n.linked));
     // shop sign-in (screen 5): the password is shown as dots only
     let net = t.net.clone().unwrap_or_default();
     s.set_si_email(t.si_email.clone().into());
