@@ -42,6 +42,7 @@ import { knownBalance } from '../../components/clients/paymentActions';
 import { isElectron } from '../../lib/offline/hookAdapter';
 import { NO_HOLD } from '../../lib/moneyGate';
 import { editToastMessage } from './lib/saleSaveOutcome';
+import { receiptMoveLine, ownReducedLine, paidKeptLine } from './lib/receiptMoveLine';
 import { posSaveFailure } from './lib/posSaveFailure';
 import useReturnRefunds from './lib/useReturnRefunds';
 import { runDispatch } from './lib/billDispatch';
@@ -347,6 +348,22 @@ const SalesPage = () => {
     // when there is no card for it, so a refusal is said once.
     const toast = editToastMessage(result, posSaveFailure);
     if (toast) addNotification(toast, 'error');
+    // Client receipt money the lower total no longer holds (20270233): say
+    // where it went. Needs edit_sale's answer on the result (`respread`);
+    // useSales.editSale does not pass it on yet, so this stays quiet until it does.
+    const moved = !result?.error && receiptMoveLine(result?.respread, {
+      clientName: clients.find(c => c.id === result?.respread?.client_id)?.name,
+      cur: businessProfile?.currencySymbol || '₹',
+    });
+    if (moved) addNotification(moved, 'info');
+    const back = !result?.error && ownReducedLine(result?.respread, { cur: businessProfile?.currencySymbol || '₹' });
+    if (back) addNotification(back, 'info');
+    // A credit bill's paid comes from the client's payments (20270236).
+    const kept = !result?.error && paidKeptLine(result?.respread, {
+      clientName: clients.find(c => c.id === result?.respread?.client_id)?.name,
+      cur: businessProfile?.currencySymbol || '₹',
+    });
+    if (kept) addNotification(kept, 'info');
     return result;
   };
 
