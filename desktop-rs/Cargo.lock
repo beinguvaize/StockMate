@@ -623,27 +623,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "bookledger-sync"
+version = "0.1.0"
+dependencies = [
+ "bookledger-core",
+ "bookledger-store",
+ "getrandom 0.3.4",
+ "keyring",
+ "num-bigint",
+ "num-rational",
+ "num-traits",
+ "reqwest",
+ "rusqlite",
+ "rustls",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "bookledger-till"
 version = "0.1.0"
 dependencies = [
  "bookledger-core",
  "bookledger-print",
  "bookledger-store",
- "getrandom 0.3.4",
- "keyring",
- "num-bigint",
- "num-integer",
+ "bookledger-sync",
  "num-rational",
- "num-traits",
  "png 0.17.16",
- "reqwest",
- "rusqlite",
- "rustls",
  "serde_json",
  "slint",
  "slint-build",
- "tokio",
- "uuid",
  "windows-sys 0.61.2",
 ]
 

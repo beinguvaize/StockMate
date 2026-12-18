@@ -26,7 +26,9 @@ use serde_json::Value;
 
 // The key's wiped buffers live in `bookledger-store` (`store/src/secret.rs`): the
 // database opener needs them too.
-pub use bookledger_store::secret::{wipe, wipe_string, SecretBytes};
+pub use bookledger_store::secret::SecretBytes;
+#[cfg(test)]
+use bookledger_store::secret::{wipe, wipe_string};
 
 /// Standard base64 with padding (what the function's `b64decode` accepts).
 fn b64_into(out: &mut Vec<u8>, data: &[u8]) {
