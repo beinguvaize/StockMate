@@ -87,7 +87,7 @@ BEGIN
     ('public.get_gl_balances(uuid)', '6da2e17942e9b4dbe7eb896d849eed11', 'public'),
     ('public.get_pl_ranged(uuid,date,date)', '26524b8fd84f2de501e2a0e2f6dbfb28', 'public'),
     ('public.lock_van_opening_stock(text,text,uuid)', '31541b89cf46bfb6c0eed0f384c2db60', 'public'),
-    ('public.process_sales_return(text,uuid,text,text,text,text,jsonb,numeric,text,date,numeric,text)', '1857d19624c1cc7603fac873f79918d7', 'public'),
+    ('public.process_sales_return(text,uuid,text,text,text,text,jsonb,numeric,text,date,numeric,text)', '5157b5104fc6cea97bfb39d003a45f19', 'public'),  -- 20270237 adds the client lock
     ('public.recompute_client_outstanding(uuid,text)', NULL, 'public'),
     ('public.reconcile_vehicle_route(text,numeric,jsonb,numeric,uuid)', NULL, 'public'),
     ('public.record_platform_error(uuid,uuid,text,text,text,text,text,text,text,text)', '808170fb97101d96121ba43f89a8b079', 'public'),
