@@ -598,18 +598,30 @@ dependencies = [
 ]
 
 [[package]]
-name = "bookledger-till"
+name = "bookledger-print"
 version = "0.1.0"
 dependencies = [
  "bookledger-core",
  "escpos",
+ "fontique",
+ "parley",
+ "png 0.17.16",
+ "swash",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "bookledger-till"
+version = "0.1.0"
+dependencies = [
+ "bookledger-core",
+ "bookledger-print",
  "getrandom 0.3.4",
  "keyring",
  "num-bigint",
  "num-integer",
  "num-rational",
  "num-traits",
- "parley",
  "png 0.17.16",
  "reqwest",
  "rusqlite",
@@ -617,7 +629,6 @@ dependencies = [
  "serde_json",
  "slint",
  "slint-build",
- "swash",
  "tokio",
  "uuid",
  "windows-sys 0.61.2",
