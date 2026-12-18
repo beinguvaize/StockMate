@@ -10,7 +10,7 @@
 //!   till dies after the server rotated the token but before the save, the next start
 //!   sends the OLD refresh token again; the server's rules (reuse interval, and "the
 //!   parent of the active token returns the active token") answer with the active pair,
-//!   so the till is not signed out. Proven against the mock (tests/mock).
+//!   so the till is not signed out. Proven against the mock (`mock/`).
 
 use crate::api::{reason, Api, Reply};
 use serde_json::Value;
@@ -156,6 +156,8 @@ impl Auth {
     }
 
     /// The signed-in user's id, if a session is stored.
+    // Not called by the till; kept from before the crate split.
+    #[allow(dead_code)]
     pub fn user_id(&self) -> Option<String> {
         self.store.load().ok().flatten().and_then(|s| parse_stored(&s)).map(|(_, u)| u)
     }

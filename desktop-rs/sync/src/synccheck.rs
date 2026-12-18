@@ -1,4 +1,4 @@
-//! Proof that the till and the server (the local mock, `tests/mock`) agree, run by
+//! Proof that the till and the server (the local mock, `mock/`) agree, run by
 //! `--selftest` (the linked-shop flow) and `--sync-chaos N` (the long crash test).
 //!
 //! `--sync-chaos N`: the parent starts the mock server with about 40% of writes going
