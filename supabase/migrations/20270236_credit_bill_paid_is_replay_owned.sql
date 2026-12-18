@@ -18,11 +18,23 @@
 --     (the client's balance rose by it).
 -- (Old bug; on main before 20270233..235.)
 --
--- Now a typed paid on a client's credit bill is ignored: the bill keeps the
--- paid it has (a bill made credit by this edit starts at 0) and the replay
--- sets it whenever the total, date, method or client changes. Money is
--- taken on Collect payment / Record payment. A credit bill of no client
--- (walk-in) is unchanged.
+-- Now the typed paid on a client's credit bill is read against the bill's
+-- stored paid (capped at the new total; for a bill made credit by this edit,
+-- its client receipt money):
+--   * above: refused, nothing saved, hint CREDIT_PAID_IS_PAYMENTS:
+--     "Money for a credit bill is recorded as a payment. Take the Rs 500 on
+--      <client>'s page (Collect payment), then edit the bill."
+--   * below (a lower figure, or 0 from a cleared field): the stored paid
+--     stays and the rest of the edit saves; the transaction setting
+--     app.edit_sale_paid_kept holds the stored paid (20270233's answer
+--     carries it as paid_kept);
+--   * equal, or none sent: the stored paid stays.
+-- The replay sets the paid whenever the total, date, method or client
+-- changes. Money is taken on Collect payment / Record payment. A credit bill
+-- of no client (walk-in) is unchanged.
+-- What the web and desktop send (useSales.editSale, online and queued): the
+-- form is prefilled with the stored paid, so an untouched field is equal; a
+-- cleared field sends 0; a total lowered under the paid sends the total.
 --
 -- Anchored on a line every edit_sale since 20270107 has, so it applies with
 -- or without 20270233 / 20270234 / 20270235, in any order; each undo stays
@@ -54,7 +66,7 @@ BEGIN
 
   v_def := pg_temp.sw_20270236(v_def,
     E'\n  END IF;\n  v_outstanding := GREATEST(0, v_total_rounded - v_paid);\n',
-    E'\n  END IF;\n  v_outstanding := GREATEST(0, v_total_rounded - v_paid);\n\n  -- credit_bill_paid_is_replay_owned (20270236): a client''s CREDIT bill holds\n  -- only what the client''s payments give it, and the replay\n  -- (_fifo_replay_client_payments) decides that: counter payments\n  -- (''CP-'' || bill) and older receipts spread over credit bills by age, new\n  -- receipts on the bills they name or by age. The paid typed on the edit\n  -- was written as is, and the sales trigger does not re-spread a credit bill\n  -- for a paid change: typed 300 on a bill whose counter money sits on an\n  -- older bill counted the 300 twice (the client''s balance dropped by it);\n  -- typed 0 (what the web sends for a credit bill) dropped money the bill\n  -- did hold. The typed paid is ignored: the bill keeps the paid it has (a\n  -- bill made credit by this edit starts at 0), and the replay sets it when\n  -- the total, date, method or client changes. Money is taken on Collect\n  -- payment / Record payment. A credit bill of no client is unchanged.\n  IF UPPER(COALESCE(p_payment_method, ''CASH'')) = ''CREDIT'' AND p_shop_id IS NOT NULL\n     AND EXISTS (SELECT 1 FROM public.clients WHERE id = p_shop_id AND tenant_id = v_tenant_id) THEN\n    v_paid := CASE WHEN UPPER(COALESCE(v_sale."paymentMethod", ''CASH'')) = ''CREDIT''\n                   THEN LEAST(v_total_rounded, GREATEST(0, ROUND(COALESCE(v_sale."paidAmount", 0)::numeric, 2)))\n                   ELSE 0 END;\n    v_status := CASE WHEN v_paid >= v_total_rounded AND v_total_rounded > 0 THEN ''PAID''\n                     WHEN v_paid > 0 THEN ''PARTIAL'' ELSE ''UNPAID'' END;\n    v_outstanding := GREATEST(0, v_total_rounded - v_paid);\n  END IF;\n',
+    E'\n  END IF;\n  v_outstanding := GREATEST(0, v_total_rounded - v_paid);\n\n  -- credit_bill_paid_is_replay_owned (20270236): a client''s CREDIT bill holds\n  -- only what the client''s payments give it, and the replay\n  -- (_fifo_replay_client_payments) decides that: counter payments\n  -- (''CP-'' || bill) and older receipts spread over credit bills by age, new\n  -- receipts on the bills they name or by age. The paid typed on the edit\n  -- was written as is, and the sales trigger does not re-spread a credit bill\n  -- for a paid change: typed 300 on a bill whose counter money sits on an\n  -- older bill counted the 300 twice; typed 0 dropped money the bill held.\n  -- Now, against the bill''s stored paid (capped at the new total; a bill\n  -- made credit by this edit: its client receipt money):\n  --   typed above  -> refused, nothing saved: money for a credit bill is a\n  --                   payment (Collect payment on the client''s page);\n  --   typed below  -> the stored paid stays, the rest of the edit saves, and\n  --                   app.edit_sale_paid_kept says so (edit_sale''s answer\n  --                   carries it as paid_kept where it returns one);\n  --   equal / none -> the stored paid stays.\n  -- The replay sets the paid when the total, date, method or client changes.\n  -- A credit bill of no client is unchanged.\n  PERFORM set_config(''app.edit_sale_paid_kept'', '''', true);\n  IF UPPER(COALESCE(p_payment_method, ''CASH'')) = ''CREDIT'' AND p_shop_id IS NOT NULL\n     AND EXISTS (SELECT 1 FROM public.clients WHERE id = p_shop_id AND tenant_id = v_tenant_id) THEN\n    DECLARE\n      v_cb_base NUMERIC; v_cb_typed NUMERIC; v_cb_who TEXT;\n    BEGIN\n      v_cb_base := LEAST(v_total_rounded, GREATEST(0, ROUND((CASE\n                     WHEN UPPER(COALESCE(v_sale."paymentMethod", ''CASH'')) = ''CREDIT'' THEN COALESCE(v_sale."paidAmount", 0)\n                     ELSE COALESCE(v_sale.receipt_paid, 0) END)::numeric, 2)));\n      IF p_paid_amount IS NOT NULL THEN\n        v_cb_typed := LEAST(v_total_rounded, GREATEST(0, ROUND(p_paid_amount, 2)));\n        IF v_cb_typed > v_cb_base THEN\n          SELECT COALESCE(NULLIF(TRIM(name), ''''), ''the client'') INTO v_cb_who\n            FROM public.clients WHERE id = p_shop_id AND tenant_id = v_tenant_id;\n          RAISE EXCEPTION USING\n            MESSAGE = ''Money for a credit bill is recorded as a payment. Take the '' || chr(8377)\n                      || to_char(v_cb_typed - v_cb_base, ''FM999999999990.00'') || '' on ''\n                      || v_cb_who || ''''''s page (Collect payment), then edit the bill.'',\n            HINT = ''CREDIT_PAID_IS_PAYMENTS'';\n        ELSIF v_cb_typed < v_cb_base THEN\n          PERFORM set_config(''app.edit_sale_paid_kept'', v_cb_base::text, true);\n        END IF;\n      END IF;\n    END;\n    v_paid := CASE WHEN UPPER(COALESCE(v_sale."paymentMethod", ''CASH'')) = ''CREDIT''\n                   THEN LEAST(v_total_rounded, GREATEST(0, ROUND(COALESCE(v_sale."paidAmount", 0)::numeric, 2)))\n                   ELSE 0 END;\n    v_status := CASE WHEN v_paid >= v_total_rounded AND v_total_rounded > 0 THEN ''PAID''\n                     WHEN v_paid > 0 THEN ''PARTIAL'' ELSE ''UNPAID'' END;\n    v_outstanding := GREATEST(0, v_total_rounded - v_paid);\n  END IF;\n',
     'credit_paid');
 
   -- Same arguments and return type: CREATE OR REPLACE keeps the grants

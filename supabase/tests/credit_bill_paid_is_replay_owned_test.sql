@@ -6,15 +6,20 @@
 -- 20270234 / 20270235. Every edit is sent twice: the second must change
 -- nothing in the shop. Figures are made up.
 --   a  F3: K1 credit 500 (older, unpaid), K2 credit 1000 with 300 at the
---      counter (CP-K2's money on K1 by age). Edit K2 paid 300, edit K1 paid
---      300, edit K1 paid 0 (what the web sends), edit K2 paid 0: nothing
---      moves, the client owes 1200 throughout.
+--      counter (CP-K2's money on K1 by age). K2 typed 300 (above its 0):
+--      refused, nothing saved. K1 typed 300 (equal): ok. K1 typed 0 (a
+--      cleared field): paid 300 kept, paid_kept 300. K2 typed 0: ok. The
+--      client owes 1200 throughout.
 --   b  K2's total lowered (the replay runs): the money stays on K1, owed 1100
---   c  a credit bill with a new receipt on it: paid typed 0 or 1000 changes
---      nothing (paid 400 = the receipt)
+--   c  a credit bill with a 400 receipt: typed 0 keeps 400 (paid_kept);
+--      typed 1000 refused (Rs 600)
 --   d  an unpaid cash bill made credit with an older receipt in the pool:
---      the replay puts the receipt on it (paid 200), typed paid ignored
+--      typed 500 refused; typed 0: the replay puts the receipt on it (200)
 --   e  a credit bill of no client (walk-in): the typed paid is written, as before
+--   w  what the web sends for a credit bill holding 300 (its own counter
+--      money): untouched field 300, null, cleared 0, lower 100, higher 800,
+--      the total lowered to 200 with the field capped to 200
+-- Every edit is sent twice; a refusal leaves the shop unchanged.
 
 CREATE OR REPLACE FUNCTION pg_temp.eqt(p_label text, p_got text, p_want text) RETURNS void
 LANGUAGE plpgsql AS $$
@@ -76,6 +81,22 @@ EXCEPTION WHEN OTHERS THEN
   RETURN format('%s|%s|%s', v_state, v_hint, v_msg);
 END $$;
 
+CREATE OR REPLACE FUNCTION pg_temp.kept() RETURNS text
+LANGUAGE sql AS $$ SELECT COALESCE(NULLIF(current_setting('app.edit_sale_paid_kept', true), ''), '-') $$;
+
+-- A refusal: its hint and sentence, and the shop unchanged.
+CREATE OR REPLACE FUNCTION pg_temp.refused(p_id text, p_total numeric, p_paid numeric, p_shop text,
+                                           p_user uuid, p_tenant uuid) RETURNS text
+LANGUAGE plpgsql AS $$
+DECLARE f0 text := pg_temp.fp(p_tenant); v text;
+BEGIN
+  v := pg_temp.ed(p_id, p_total, p_paid, 'CREDIT', p_shop, p_user, p_tenant);
+  IF pg_temp.fp(p_tenant) IS DISTINCT FROM f0 THEN
+    RAISE EXCEPTION 'FAIL refusal changed the shop (%)', p_id;
+  END IF;
+  RETURN split_part(v, '|', 2) || ': ' || split_part(v, '|', 3);
+END $$;
+
 DO $t$
 DECLARE
   tag text := substr(md5(random()::text), 1, 6);
@@ -99,38 +120,40 @@ BEGIN
   s := pg_temp.st(k || 'K1') || ' / ' || pg_temp.st(k || 'K2');
   PERFORM pg_temp.eqt('a0', s || ' owed ' || pg_temp.owed(k || 'C1'),
     '500.00 300.00 0.00 CREDIT PARTIAL | - / 1000.00 0.00 0.00 CREDIT UNPAID | - owed 1200.00');
-  PERFORM pg_temp.eqt('a1 K2 paid 300', pg_temp.ed(k || 'K2', 1000, 300, 'CREDIT', k || 'C1', u, t)
+  PERFORM pg_temp.eqt('a1 K2 typed 300 (above 0)', pg_temp.refused(k || 'K2', 1000, 300, k || 'C1', u, t),
+    'CREDIT_PAID_IS_PAYMENTS: Money for a credit bill is recorded as a payment. Take the ' || chr(8377)
+    || '300.00 on client one''s page (Collect payment), then edit the bill.');
+  PERFORM pg_temp.eqt('a2 K1 typed 300 (equal)', pg_temp.ed(k || 'K1', 500, 300, 'CREDIT', k || 'C1', u, t) || ' kept ' || pg_temp.kept()
       || ' | ' || pg_temp.st(k || 'K1') || ' / ' || pg_temp.st(k || 'K2') || ' owed ' || pg_temp.owed(k || 'C1'),
-    'ok | ' || s || ' owed 1200.00');
-  PERFORM pg_temp.eqt('a2 K1 paid 300', pg_temp.ed(k || 'K1', 500, 300, 'CREDIT', k || 'C1', u, t)
+    'ok kept - | ' || s || ' owed 1200.00');
+  PERFORM pg_temp.eqt('a3 K1 typed 0 (cleared)', pg_temp.ed(k || 'K1', 500, 0, 'CREDIT', k || 'C1', u, t) || ' kept ' || pg_temp.kept()
       || ' | ' || pg_temp.st(k || 'K1') || ' / ' || pg_temp.st(k || 'K2') || ' owed ' || pg_temp.owed(k || 'C1'),
-    'ok | ' || s || ' owed 1200.00');
-  PERFORM pg_temp.eqt('a3 K1 paid 0 (web)', pg_temp.ed(k || 'K1', 500, 0, 'CREDIT', k || 'C1', u, t)
+    'ok kept 300.00 | ' || s || ' owed 1200.00');
+  PERFORM pg_temp.eqt('a4 K2 typed 0 (equal)', pg_temp.ed(k || 'K2', 1000, 0, 'CREDIT', k || 'C1', u, t) || ' kept ' || pg_temp.kept()
       || ' | ' || pg_temp.st(k || 'K1') || ' / ' || pg_temp.st(k || 'K2') || ' owed ' || pg_temp.owed(k || 'C1'),
-    'ok | ' || s || ' owed 1200.00');
-  PERFORM pg_temp.eqt('a4 K2 paid 0 (web)', pg_temp.ed(k || 'K2', 1000, 0, 'CREDIT', k || 'C1', u, t)
-      || ' | ' || pg_temp.st(k || 'K1') || ' / ' || pg_temp.st(k || 'K2') || ' owed ' || pg_temp.owed(k || 'C1'),
-    'ok | ' || s || ' owed 1200.00');
+    'ok kept - | ' || s || ' owed 1200.00');
   PERFORM pg_temp.eqt('a5 cash rows', (SELECT string_agg(format('%s %s %s', ref_id, direction, amount::numeric(12,2)), ', ')
       FROM public.account_transactions WHERE tenant_id = t), 'CP-' || k || 'K2 IN 300.00');
-  ok := ok || 'a: F3 K1 500 unpaid + K2 1000 with 300 at the counter (on K1 by age): K2 paid 300, K1 paid 300, K1 paid 0, K2 paid 0 (each twice): nothing moves, owed 1200, one cash row (CP-K2)'::text;
+  ok := ok || 'a: F3 K2 typed 300 refused (take it on the client''s page), nothing saved; K1 300 equal ok; K1 0 keeps 300 (paid_kept 300); K2 0 ok; owed 1200 throughout, one cash row'::text;
 
   -- b: K2 total lowered: the replay runs, the counter money stays on K1
-  PERFORM pg_temp.eqt('b K2 total 900', pg_temp.ed(k || 'K2', 900, 300, 'CREDIT', k || 'C1', u, t)
+  PERFORM pg_temp.eqt('b K2 total 900', pg_temp.ed(k || 'K2', 900, 0, 'CREDIT', k || 'C1', u, t)
       || ' | ' || pg_temp.st(k || 'K1') || ' / ' || pg_temp.st(k || 'K2') || ' owed ' || pg_temp.owed(k || 'C1'),
     'ok | 500.00 300.00 0.00 CREDIT PARTIAL | - / 900.00 0.00 0.00 CREDIT UNPAID | - owed 1100.00');
-  ok := ok || 'b: K2 1000 -> 900 typed 300: the 300 stays on K1, K2 0, owed 1100'::text;
+  ok := ok || 'b: K2 1000 -> 900: the 300 stays on K1, K2 0, owed 1100'::text;
 
   -- c: a credit bill with a new receipt on it
   PERFORM public.process_sale(p_id => k || 'R', p_shop_id => k || 'C2', p_items => '[]'::jsonb, p_total_amount => 1000,
     p_payment_method => 'CREDIT', p_payment_status => 'UNPAID', p_date => '2026-12-10', p_user_id => u, p_tenant_id => t, p_paid_amount => 0);
   PERFORM public.settle_client_payment(p_id => k || 'PR', p_tenant_id => t, p_client_id => k || 'C2', p_amount => 400,
     p_date => '2026-12-11', p_method => 'CASH', p_notes => NULL, p_recorded_by => u::text, p_bills => ARRAY[k || 'R']);
-  PERFORM pg_temp.eqt('c paid 0', pg_temp.ed(k || 'R', 1000, 0, 'CREDIT', k || 'C2', u, t) || ' | ' || pg_temp.st(k || 'R') || ' owed ' || pg_temp.owed(k || 'C2'),
-    'ok | 1000.00 400.00 400.00 CREDIT PARTIAL | - owed 600.00');
-  PERFORM pg_temp.eqt('c paid 1000', pg_temp.ed(k || 'R', 1000, 1000, 'CREDIT', k || 'C2', u, t) || ' | ' || pg_temp.st(k || 'R') || ' owed ' || pg_temp.owed(k || 'C2'),
-    'ok | 1000.00 400.00 400.00 CREDIT PARTIAL | - owed 600.00');
-  ok := ok || 'c: credit bill with a 400 receipt: typed 0 and typed 1000 change nothing (paid 400, owed 600)'::text;
+  PERFORM pg_temp.eqt('c typed 0', pg_temp.ed(k || 'R', 1000, 0, 'CREDIT', k || 'C2', u, t) || ' kept ' || pg_temp.kept()
+      || ' | ' || pg_temp.st(k || 'R') || ' owed ' || pg_temp.owed(k || 'C2'),
+    'ok kept 400.00 | 1000.00 400.00 400.00 CREDIT PARTIAL | - owed 600.00');
+  PERFORM pg_temp.eqt('c typed 1000', pg_temp.refused(k || 'R', 1000, 1000, k || 'C2', u, t),
+    'CREDIT_PAID_IS_PAYMENTS: Money for a credit bill is recorded as a payment. Take the ' || chr(8377)
+    || '600.00 on client two''s page (Collect payment), then edit the bill.');
+  ok := ok || 'c: credit bill with a 400 receipt: typed 0 keeps 400 (paid_kept 400, owed 600); typed 1000 refused (Rs 600)'::text;
 
   -- d: an unpaid cash bill made credit, an older receipt in the pool
   PERFORM public.process_sale(p_id => k || 'D', p_shop_id => k || 'C3', p_items => '[]'::jsonb, p_total_amount => 600,
@@ -139,9 +162,30 @@ BEGIN
   INSERT INTO public.client_payments (id, tenant_id, client_id, amount, date, payment_method, notes, recorded_by)
   VALUES (k || 'OLD', t, k || 'C3', 200, '2026-12-11', 'CASH', 'old receipt', u::text);
   PERFORM set_config('app.restoring', '', true);
-  PERFORM pg_temp.eqt('d cash to credit', pg_temp.ed(k || 'D', 600, 500, 'CREDIT', k || 'C3', u, t) || ' | ' || pg_temp.st(k || 'D') || ' owed ' || pg_temp.owed(k || 'C3'),
+  PERFORM pg_temp.eqt('d typed 500', pg_temp.refused(k || 'D', 600, 500, k || 'C3', u, t),
+    'CREDIT_PAID_IS_PAYMENTS: Money for a credit bill is recorded as a payment. Take the ' || chr(8377)
+    || '500.00 on client three''s page (Collect payment), then edit the bill.');
+  PERFORM pg_temp.eqt('d typed 0', pg_temp.ed(k || 'D', 600, 0, 'CREDIT', k || 'C3', u, t) || ' | ' || pg_temp.st(k || 'D') || ' owed ' || pg_temp.owed(k || 'C3'),
     'ok | 600.00 200.00 0.00 CREDIT PARTIAL | - owed 400.00');
-  ok := ok || 'd: unpaid cash bill 600 -> credit typed 500 with a 200 old receipt in the pool: paid 200 (the receipt), owed 400'::text;
+  ok := ok || 'd: unpaid cash bill 600 -> credit: typed 500 refused; typed 0: paid 200 from the pool, owed 400'::text;
+
+  -- w: what the web sends for a credit bill holding 300 (its own counter money, one bill)
+  INSERT INTO public.clients (id, tenant_id, name) VALUES (k || 'C4', t, 'client four');
+  PERFORM public.process_sale(p_id => k || 'WB', p_shop_id => k || 'C4', p_items => '[]'::jsonb, p_total_amount => 1000,
+    p_payment_method => 'CREDIT', p_payment_status => 'PARTIAL', p_date => '2026-12-10', p_user_id => u, p_tenant_id => t, p_paid_amount => 300);
+  ok := ok || ('w untouched 300 : ' || pg_temp.ed(k || 'WB', 1000, 300, 'CREDIT', k || 'C4', u, t) || ' kept ' || pg_temp.kept() || ' | ' || pg_temp.st(k || 'WB') || ' owed ' || pg_temp.owed(k || 'C4'))
+           || ('w null          : ' || pg_temp.ed(k || 'WB', 1000, NULL, 'CREDIT', k || 'C4', u, t) || ' kept ' || pg_temp.kept() || ' | ' || pg_temp.st(k || 'WB') || ' owed ' || pg_temp.owed(k || 'C4'))
+           || ('w cleared 0     : ' || pg_temp.ed(k || 'WB', 1000, 0, 'CREDIT', k || 'C4', u, t) || ' kept ' || pg_temp.kept() || ' | ' || pg_temp.st(k || 'WB') || ' owed ' || pg_temp.owed(k || 'C4'))
+           || ('w lower 100     : ' || pg_temp.ed(k || 'WB', 1000, 100, 'CREDIT', k || 'C4', u, t) || ' kept ' || pg_temp.kept() || ' | ' || pg_temp.st(k || 'WB') || ' owed ' || pg_temp.owed(k || 'C4'))
+           || ('w higher 800    : ' || pg_temp.refused(k || 'WB', 1000, 800, k || 'C4', u, t))
+           || ('w total 200 cap : ' || pg_temp.ed(k || 'WB', 200, 200, 'CREDIT', k || 'C4', u, t) || ' kept ' || pg_temp.kept() || ' | ' || pg_temp.st(k || 'WB') || ' owed ' || pg_temp.owed(k || 'C4'));
+  PERFORM pg_temp.eqt('w table', array_to_string(ok[array_length(ok, 1) - 5 : array_length(ok, 1)], E'\n'),
+    'w untouched 300 : ok kept - | 1000.00 300.00 0.00 CREDIT PARTIAL | - owed 700.00' || E'\n'
+    || 'w null          : ok kept - | 1000.00 300.00 0.00 CREDIT PARTIAL | - owed 700.00' || E'\n'
+    || 'w cleared 0     : ok kept 300.00 | 1000.00 300.00 0.00 CREDIT PARTIAL | - owed 700.00' || E'\n'
+    || 'w lower 100     : ok kept 300.00 | 1000.00 300.00 0.00 CREDIT PARTIAL | - owed 700.00' || E'\n'
+    || 'w higher 800    : CREDIT_PAID_IS_PAYMENTS: Money for a credit bill is recorded as a payment. Take the ' || chr(8377) || '500.00 on client four''s page (Collect payment), then edit the bill.' || E'\n'
+    || 'w total 200 cap : ok kept - | 200.00 200.00 0.00 CREDIT PAID | - owed -100.00');
 
   -- e: a credit bill of no client
   PERFORM public.process_sale(p_id => k || 'W', p_shop_id => NULL, p_items => '[]'::jsonb, p_total_amount => 300,
