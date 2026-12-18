@@ -1,7 +1,9 @@
-//! bookledger till: screens, bill maths and the local encrypted store.
-//! The screens talk to `store::TillStore`; `store::SqlStore` keeps bills, held bills,
-//! shifts and the waiting list (outbox) in one SQLCipher file opened by `secure`.
-//! No network, sync or sign-in code yet: waiting rows simply wait for the sender.
+//! bookledger till: the screens, the till's flow (`app`) and its checks.
+//! Since the stage 2 split the parts the full desktop app will share live in their own
+//! crates and are re-exported here under their old names, so `crate::store` etc. still
+//! work: `bookledger-print` (fonts, receipt raster, printers), `bookledger-store` (the
+//! encrypted local file) and `bookledger-sync` (sign-in, waiting list, sender, download,
+//! test server). The screens talk to `store::TillStore`; only `sync` talks to the server.
 
 pub mod app;
 pub mod bill;

@@ -38,7 +38,7 @@ jobs:
       # SQLCipher is built from source with its own OpenSSL (openssl-src): needs Perl
       # (Strawberry Perl is on windows-latest); without NASM it builds with no-asm.
       - name: Unit tests (money, numbering, store, secure file, sync outcomes, short crash tests)
-        run: cargo test --release --locked -p bookledger-till
+        run: cargo test --release --locked -p bookledger-print -p bookledger-store -p bookledger-sync -p bookledger-till
 
       - name: Self-test (synthetic keys through the real window, software renderer)
         run: |
