@@ -4,7 +4,7 @@ import Dialog from '../ui/Dialog';
 import { Button } from '../ui/button';
 import WriteFailure from '../invoices/WriteFailure';
 import { emiOf } from '../../hooks/useAccounts';
-import { todayISOInAppTZ } from '../../lib/utils';
+import { todayISOInAppTZ, generateUUID } from '../../lib/utils';
 import {
   ACCOUNT_TYPES, inr, emiPreview, defaultPayFrom, settleBanks, canTransfer, canSaveEntry,
 } from '../../lib/accountsView';
@@ -105,7 +105,7 @@ export function AddAccountDialog({ open, accounts = [], onClose, onSave, onRerea
 }
 
 /* ── Edit account (06) and its delete confirm (07) ──────────────────────── */
-export function EditAccountDialog({ account, accounts = [], onClose, onSave, onDelete, onReread }) {
+export function EditAccountDialog({ account, accounts = [], onClose, onSave, onDelete, onReread, deleteBlocked = null }) {
   const [f, setF] = useState(() => ({
     name: account?.name || '', bank_name: account?.bank_name || '', account_no: account?.account_no || '',
     upi_id: account?.upi_id || '', linked_bank_account_id: account?.linked_bank_account_id || '',
@@ -152,7 +152,11 @@ export function EditAccountDialog({ account, accounts = [], onClose, onSave, onD
       <SubmitButton className="mt-4 h-11 w-full" disabled={busy || !f.name.trim()} onClick={() => save.run(f)}>
         {save.busy ? 'Saving…' : 'Save changes'}
       </SubmitButton>
-      {onDelete && (confirmDelete ? (
+      {onDelete && deleteBlocked && (
+        // The server refuses this delete (a loan with payments): say why, no button.
+        <p role="note" className="mt-3 rounded-[10px] bg-tile px-3 py-2.5 text-[12.5px] text-body">{deleteBlocked}</p>
+      )}
+      {onDelete && !deleteBlocked && (confirmDelete ? (
         <div className="mt-3 rounded-xl border border-[#F5C2C2] bg-bad-soft p-3">
           <p className="mb-2.5 text-[13px] text-bad-text">Delete "{account.name}"? Transaction history stays, but the account is removed from the list.</p>
           <Failure error={del.failure} noun="delete" onReread={onReread} />
@@ -223,6 +227,9 @@ export function EntryDialog({ open, accountName, onClose, onSave, onReread }) {
 export function PayEmiDialog({ loan, accounts = [], stats, onClose, onSave, onReread }) {
   const [from, setFrom] = useState(() => defaultPayFrom(accounts));
   const [amount, setAmount] = useState(() => String(stats?.emi ?? ''));
+  // One id for this payment, kept while the dialog is open: pressing Pay
+  // again after a lost answer cannot pay twice (pay_loan_emi).
+  const [payKey] = useState(() => generateUUID());
   const { busy, failure, run } = useSave(onSave);
   if (!loan || !stats) return null;
   const p = emiPreview(loan, stats, amount);
@@ -246,7 +253,7 @@ export function PayEmiDialog({ loan, accounts = [], stats, onClose, onSave, onRe
         </select>
       </Field>
       <Failure error={failure} noun="payment" onReread={onReread} />
-      <SubmitButton disabled={busy || !from || !(p.amount > 0)} onClick={() => run(from, p.amount)}>
+      <SubmitButton disabled={busy || !from || !(p.amount > 0)} onClick={() => run(from, p.amount, payKey)}>
         {busy ? 'Saving…' : `Pay ${inr(p.amount)}`}
       </SubmitButton>
     </Dialog>
