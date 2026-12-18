@@ -245,7 +245,7 @@ const ClientSettlement = () => {
     let alive = true;
     supabase
       .from('account_transactions')
-      .select('id, tenant_id, date, amount, mode, ref_type, ref_id, note')
+      .select('id, tenant_id, date, direction, amount, mode, ref_type, ref_id, note')
       .eq('tenant_id', currentTenantId)
       .eq('ref_type', 'SALE')
       .in('ref_id', saleIds)
@@ -605,7 +605,7 @@ const ClientSettlement = () => {
                           </div>
                         </td>
                         <td className={cn(td, 'text-right tabular-nums')}>{r.debit > 0 ? money(r.debit, cur) : <span className="text-faint">none</span>}</td>
-                        <td className={cn(td, 'text-right tabular-nums text-good-text')}>{r.credit > 0 ? money(r.credit, cur) : <span className="text-faint">none</span>}</td>
+                        <td className={cn(td, 'text-right tabular-nums', r.credit < 0 ? 'font-semibold text-out' : 'text-good-text')}>{r.credit !== 0 && r.credit != null ? money(r.credit, cur) : <span className="text-faint">none</span>}</td>
                         <td className={cn(td, 'text-right tabular-nums', r.paidBack > 0 && 'font-semibold text-out')}>{r.paidBack > 0 ? money(r.paidBack, cur) : <span className="text-faint">none</span>}</td>
                         <td className={cn(td, 'text-right font-tight font-semibold tabular-nums', rowKind !== 'ALL' && 'text-mute')}>
                           {rowKind === 'ALL' ? money(r.balance, cur) : money(runningShown.get(r.id) || 0, cur)}

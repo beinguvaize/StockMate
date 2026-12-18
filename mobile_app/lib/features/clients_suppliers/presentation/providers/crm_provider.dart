@@ -246,7 +246,7 @@ final saleReceiptsForClientProvider =
   try {
     final res = await supabase
         .from('account_transactions')
-        .select('id, date, amount, mode, ref_type, ref_id, note')
+        .select('id, date, direction, amount, mode, ref_type, ref_id, note')
         .eq('tenant_id', ctx.tenantId)
         .eq('ref_type', 'SALE')
         .inFilter('ref_id', saleIds);

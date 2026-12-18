@@ -70,7 +70,7 @@ export function buildTimeline({ invoice = {}, payments = [], returns = [], money
   for (const p of paymentsSummary(payments, invoice).list) {
     ev.push({
       key: `pay-${p.id}`, kind: 'payment', tone: p.in ? 'g' : 'n',
-      title: p.in ? `Payment received · ${p.mode}` : `Money paid back · ${p.mode}`,
+      title: p.in ? `Payment received · ${p.mode}` : `${p.note === 'Collection reversed' ? 'Collection reversed' : 'Money paid back'} · ${p.mode}`,
       detail: [money(p.amount), p.note].filter(Boolean).join(' · '),
       when: p.when,
     });

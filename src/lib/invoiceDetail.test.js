@@ -66,3 +66,15 @@ describe('details', () => {
     expect(collectedShare({ grand_total: 100, paid_amount: 150 })).toBe(100);
   });
 });
+
+describe('a reversed later collection (20270230)', () => {
+  const payments = [
+    { id: 'C', direction: 'IN', amount: 600, mode: 'CASH', note: 'Collection on sale', date: '2026-12-12' },
+    { id: 'V', direction: 'OUT', amount: 540, mode: 'CASH', note: 'Collection reversed', date: '2026-12-17' },
+  ];
+  it('nets it out of received and names it on the timeline', () => {
+    expect(paymentsSummary(payments, { paid_amount: 60 }).received).toBe(60);
+    const ev = buildTimeline({ invoice: {}, payments });
+    expect(ev.find(e => e.key === 'pay-V').title).toMatch(/^Collection reversed/);
+  });
+});

@@ -522,7 +522,11 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
               Text(
                   row.credit > 0
                       ? '− ${Money.inr(row.credit)}'
-                      : '+ ${Money.inr(row.debit)}',
+                      // A reversed collection: a negative received amount,
+                      // owed again.
+                      : row.credit < 0
+                          ? '+ ${Money.inr(-row.credit)}'
+                          : '+ ${Money.inr(row.debit)}',
                   style: Bl.tight(14.5,
                       w: FontWeight.w600,
                       c: row.isRefund
@@ -749,7 +753,20 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
             fallbackDate: fallbackDate,
             receipts: receiptsBySale[saleId] ?? const [],
           )
-              .map((c) => _StatementRow(
+              .map((c) => c.reversal
+                  // Money taken back off the bill (20270230): owed again.
+                  // A NEGATIVE received amount, never a bill, so Billed stays
+                  // what was bought and both columns tie to the balance.
+                  ? _StatementRow(
+                      date: c.date,
+                      title: 'Collection reversed',
+                      detail: '$label · taken back off the bill',
+                      description: 'Collection reversed · $label',
+                      debit: 0,
+                      credit: -c.amount,
+                      type: 'PAYMENT',
+                    )
+                  : _StatementRow(
                     date: c.date,
                     title: 'Payment received',
                     // Not a payment record: say where it came from, since

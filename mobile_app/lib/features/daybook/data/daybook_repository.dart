@@ -59,9 +59,9 @@ class DaybookRepository {
     var servedFromCache = false;
     try {
       final results = await Future.wait([
-        _client.from('sales').select('id, totalAmount, paymentMethod, customerInfo, items, created_at')
+        _client.from('sales').select('id, totalAmount, paymentMethod, paymentStatus, paidAmount, shopId, date, updated_at, customerInfo, items, created_at')
             .eq('tenant_id', tenantId).eq('date', date).isFilter('deleted_at', null),
-        _client.from('expenses').select('id, amount, category, note, created_at')
+        _client.from('expenses').select('id, amount, category, note, payment_method, created_at')
             .eq('tenant_id', tenantId).eq('date', date).isFilter('deleted_at', null),
         _client.from('client_payments').select('id, amount, payment_method, notes, client_id, created_at')
             .eq('tenant_id', tenantId).eq('date', date).isFilter('deleted_at', null),
@@ -151,241 +151,21 @@ class DaybookRepository {
       }
     }
 
-    const bankMethods = dayBookBankMethods;
-
-    // Sale money per bill on this day, from the cash book.
-    final ledgerBySale = <String, double>{};
-    final ledgerModeBySale = <String, String>{};
-    for (final r in saleLedger ?? const <Map<String, dynamic>>[]) {
-      final id = (r['ref_id'] ?? '').toString();
-      ledgerBySale[id] = (ledgerBySale[id] ?? 0) + signedLedgerAmount(r);
-      ledgerModeBySale[id] = (r['mode'] ?? 'CASH').toString().toUpperCase();
-    }
-    bool pendingSale(Map<String, dynamic> s) => s['_sync'] == 'pending';
-    // What a bill put in the drawer today: its cash-book rows when they were
-    // read (a queued bill is not in the books yet), else the bill's own
-    // figure less any receipt money on it.
-    double takings(Map<String, dynamic> s) =>
-        saleLedger != null && !pendingSale(s)
-            ? (ledgerBySale[s['id']] ?? 0)
-            : offlineSaleTakings(s);
-
-    // Compute aggregates
-    double cashSales = 0, bankSales = 0, creditSales = 0;
-    if (saleLedger != null) {
-      final byMode = saleReceiptsByMode(saleLedger);
-      cashSales = byMode.cash;
-      bankSales = byMode.bank;
-    }
-    for (final s in sales) {
-      final method = ((s['paymentMethod'] as String?) ?? '').toUpperCase();
-      if (method == 'CREDIT') {
-        creditSales += (s['totalAmount'] as num?)?.toDouble() ?? 0;
-        continue;
-      }
-      if (saleLedger != null && !pendingSale(s)) continue; // counted above
-      final amt = takings(s);
-      if (bankMethods.contains(method)) { bankSales += amt; }
-      else { cashSales += amt; }
-    }
-
-    double cashCollect = 0, bankCollect = 0;
-    for (final p in collections) {
-      final method = ((p['payment_method'] as String?) ?? '').toUpperCase();
-      final amt = (p['amount'] as num?)?.toDouble() ?? 0;
-      if (bankMethods.contains(method)) { bankCollect += amt; }
-      else { cashCollect += amt; }
-    }
-
-    double totalExpenses = 0;
-    for (final e in expenses) {
-      totalExpenses += (e['amount'] as num?)?.toDouble() ?? 0;
-    }
-
-    double cashPurchPaid = 0, bankPurchPaid = 0;
-    for (final p in purchases) {
-      final method = ((p['payment_type'] as String?) ?? '').toUpperCase();
-      final amt = (p['total_amount'] as num?)?.toDouble() ?? 0;
-      if (bankMethods.contains(method)) { bankPurchPaid += amt; }
-      else { cashPurchPaid += amt; }
-    }
-
-    // Refunds: cash ones leave the drawer; UPI and bank ones do not.
-    double cashRefunds = 0, bankRefunds = 0;
-    for (final r in refunds ?? const <Map<String, dynamic>>[]) {
-      final amt = (r['amount'] as num?)?.toDouble() ?? 0;
-      if (((r['method'] as String?) ?? 'CASH').toUpperCase() == 'CASH') {
-        cashRefunds += amt;
-      } else {
-        bankRefunds += amt;
-      }
-    }
-
-    final cashIn = cashSales + cashCollect;
-    final bankIn = bankSales + bankCollect;
-    final cashOut = totalExpenses + cashPurchPaid + cashRefunds;
-    final totalPurchPaid = cashPurchPaid + bankPurchPaid;
-    final closingBal = openingBal + cashIn - cashOut;
-
-    // Build entries list sorted by createdAt
-    final entries = <DayBookEntry>[];
-
-    for (final s in sales) {
-      final method = ((s['paymentMethod'] as String?) ?? 'CASH').toUpperCase();
-      final isCredit = method == 'CREDIT';
-      final amt = (s['totalAmount'] as num?)?.toDouble() ?? 0;
-      final custInfo = s['customerInfo'] as Map?;
-      final custName = custInfo?['name'] as String? ?? custInfo?['customerName'] as String?;
-      final items = s['items'] as List?;
-      final itemSummary = items != null && items.isNotEmpty
-          ? (items.take(2).map((i) => (i as Map?)?['name'] ?? '').where((n) => n.isNotEmpty).join(', '))
-          : null;
-      final at = DateTime.tryParse(s['created_at'] as String? ?? '') ?? DateTime.now();
-      entries.add(DayBookEntry(
-        id: s['id'] as String? ?? '',
-        type: isCredit ? EntryType.creditSale : EntryType.income,
-        category: 'Sale',
-        title: custName != null ? 'Sale to $custName' : 'Sale',
-        note: s['_note'] != null
-            ? [s['_note'], itemSummary].whereType<String>().join(' · ')
-            : itemSummary,
-        method: methodKindFromString(method),
-        methodLabel: method,
-        amount: isCredit ? amt : takings(s),
-        createdAt: at,
-      ));
-      // Money paid at the counter on a credit bill is in the cash book too.
-      final paidOnCredit = isCredit && saleLedger != null && !pendingSale(s)
-          ? (ledgerBySale[s['id']] ?? 0)
-          : 0.0;
-      if (paidOnCredit.abs() > 0.004) {
-        entries.add(DayBookEntry(
-          id: '${s['id']}-paid',
-          type: EntryType.income,
-          category: 'Sale',
-          title: custName != null ? 'Paid by $custName' : 'Paid on credit bill',
-          note: 'Bill #${(s['id'] as String? ?? '').split('-').last}',
-          method: methodKindFromString(ledgerModeBySale[s['id']]),
-          methodLabel: ledgerModeBySale[s['id']] ?? 'CASH',
-          amount: paidOnCredit,
-          createdAt: at,
-        ));
-      }
-    }
-
-    // Cash-book money today for a bill dated another day: a collection made
-    // the old way (before receipts). Counted in the totals above, so listed.
-    final todaysSaleIds = {for (final s in sales) s['id']};
-    for (final r in saleLedger ?? const <Map<String, dynamic>>[]) {
-      final id = (r['ref_id'] ?? '').toString();
-      if (todaysSaleIds.contains(id)) continue;
-      final mode = (r['mode'] ?? 'CASH').toString().toUpperCase();
-      entries.add(DayBookEntry(
-        id: (r['id'] ?? id).toString(),
-        type: EntryType.income,
-        category: 'Collection',
-        title: 'Payment Received',
-        note: 'Bill #${id.split('-').last} · collected later',
-        method: methodKindFromString(mode),
-        methodLabel: mode,
-        amount: signedLedgerAmount(r),
-        createdAt: DateTime.tryParse('${r['created_at'] ?? ''}') ?? DateTime.now(),
-      ));
-    }
-
-    for (final e in expenses) {
-      entries.add(DayBookEntry(
-        id: e['id'] as String? ?? '',
-        type: EntryType.expense,
-        category: (e['category'] as String?) ?? 'Expense',
-        title: (e['category'] as String?) ?? 'Expense',
-        note: e['note'] as String?,
-        method: MethodKind.cash,
-        methodLabel: 'CASH',
-        amount: (e['amount'] as num?)?.toDouble() ?? 0,
-        createdAt: DateTime.tryParse(e['created_at'] as String? ?? '') ?? DateTime.now(),
-      ));
-    }
-
-    for (final p in collections) {
-      entries.add(DayBookEntry(
-        id: p['id'] as String? ?? '',
-        type: EntryType.income,
-        category: 'Collection',
-        title: 'Payment Received',
-        note: p['notes'] as String?,
-        method: methodKindFromString(p['payment_method'] as String?),
-        methodLabel: ((p['payment_method'] as String?) ?? 'CASH').toUpperCase(),
-        amount: (p['amount'] as num?)?.toDouble() ?? 0,
-        createdAt: DateTime.tryParse(p['created_at'] as String? ?? '') ?? DateTime.now(),
-      ));
-    }
-
-    for (final p in purchases) {
-      entries.add(DayBookEntry(
-        id: p['id'] as String? ?? '',
-        type: EntryType.expense,
-        category: 'Purchase',
-        title: 'Purchase Payment',
-        note: null,
-        method: methodKindFromString(p['payment_type'] as String?),
-        methodLabel: ((p['payment_type'] as String?) ?? 'CASH').toUpperCase(),
-        amount: (p['total_amount'] as num?)?.toDouble() ?? 0,
-        createdAt: DateTime.tryParse(p['created_at'] as String? ?? '') ?? DateTime.now(),
-      ));
-    }
-
-    for (final r in refunds ?? const <Map<String, dynamic>>[]) {
-      final method = ((r['method'] as String?) ?? 'CASH').toUpperCase();
-      entries.add(DayBookEntry(
-        id: r['id'] as String? ?? '',
-        type: EntryType.refund,
-        category: 'Refund',
-        title: 'Refund paid',
-        note: r['client_id'] == null ? 'Walk-in' : (r['notes'] as String?),
-        method: method == 'CASH' ? MethodKind.cash : MethodKind.bank,
-        methodLabel: method,
-        amount: (r['amount'] as num?)?.toDouble() ?? 0,
-        createdAt: DateTime.tryParse(r['created_at'] as String? ?? '') ?? DateTime.now(),
-      ));
-    }
-
-    entries.sort((a, b) => a.createdAt.compareTo(b.createdAt));
-
-    // Compute running balance (skip credit sales)
-    double running = openingBal;
-    for (final e in entries) {
-      if (e.type == EntryType.creditSale) { e.runningBalance = running; continue; }
-      // A UPI or bank refund does not leave the cash drawer.
-      if (e.type == EntryType.refund && e.method != MethodKind.cash) {
-        e.runningBalance = running;
-        continue;
-      }
-      if (e.type == EntryType.income) { running += e.amount; }
-      else { running -= e.amount; }
-      e.runningBalance = running;
-    }
-
-    return DayBookLedger(
-      fromCache: servedFromCache,
-      unsyncedEntries: unsynced,
+    return computeDayBookLedger(
       date: date,
       openingBal: openingBal,
-      cashSales: cashSales, bankSales: bankSales, creditSales: creditSales,
-      cashCollect: cashCollect, bankCollect: bankCollect,
-      cashIn: cashIn, bankIn: bankIn,
-      totalExpenses: totalExpenses,
-      cashPurchPaid: cashPurchPaid, bankPurchPaid: bankPurchPaid,
-      totalPurchPaid: totalPurchPaid, cashOut: cashOut,
-      cashRefunds: cashRefunds, bankRefunds: bankRefunds,
-      refundsRead: refunds != null,
-      closingBal: closingBal,
-      isLocked: isLocked, closedAt: rec?.closedAt,
+      isLocked: isLocked,
+      rec: rec,
       hasOpening: hasOpening,
-      savedPhysicalCash: rec?.physicalCash,
-      savedVariance: rec?.variance,
       prevClosing: prevClosing,
-      entries: entries,
+      sales: sales,
+      expenses: expenses,
+      collections: collections,
+      purchases: purchases,
+      saleLedger: saleLedger,
+      refunds: refunds,
+      servedFromCache: servedFromCache,
+      unsynced: unsynced,
     );
   }
 
@@ -412,3 +192,327 @@ class DaybookRepository {
     }, onConflict: 'tenant_id,date,location_id');
   }
 }
+
+
+/// The day's figures and log from rows already read. Pure, so it can be
+/// tested: [DaybookRepository.buildLedger] reads, this adds up.
+DayBookLedger computeDayBookLedger({
+  required String date,
+  required double openingBal,
+  required bool isLocked,
+  required DayBookRecord? rec,
+  required bool hasOpening,
+  required double? prevClosing,
+  required List<Map<String, dynamic>> sales,
+  required List<Map<String, dynamic>> expenses,
+  required List<Map<String, dynamic>> collections,
+  required List<Map<String, dynamic>> purchases,
+  required List<Map<String, dynamic>>? saleLedger,
+  required List<Map<String, dynamic>>? refunds,
+  bool servedFromCache = false,
+  int unsynced = 0,
+}) {
+  const bankMethods = dayBookBankMethods;
+
+  // Sale money per bill on this day, from the cash book.
+  final ledgerBySale = <String, double>{};
+  final ledgerModeBySale = <String, String>{};
+  // The cash part of it (mode CASH, as the totals read it).
+  final ledgerCashBySale = <String, double>{};
+  for (final r in saleLedger ?? const <Map<String, dynamic>>[]) {
+    // A reversed collection is its own money-out line (below), never
+    // netted into what a bill took; a later collection is its own line too
+    // (its own mode), so the running balance adds each once.
+    if (isCollectionReversal(r) || isLaterCollection(r)) continue;
+    final id = (r['ref_id'] ?? '').toString();
+    ledgerBySale[id] = (ledgerBySale[id] ?? 0) + signedLedgerAmount(r);
+    ledgerModeBySale[id] = (r['mode'] ?? 'CASH').toString().toUpperCase();
+    if (ledgerModeBySale[id] == 'CASH') {
+      ledgerCashBySale[id] = (ledgerCashBySale[id] ?? 0) + signedLedgerAmount(r);
+    }
+  }
+  bool pendingSale(Map<String, dynamic> s) => s['_sync'] == 'pending';
+  // What a bill put in the drawer today: its cash-book rows when they were
+  // read (a queued bill is not in the books yet), else the bill's own
+  // figure less any receipt money on it.
+  double takings(Map<String, dynamic> s) =>
+      saleLedger != null && !pendingSale(s)
+          ? (ledgerBySale[s['id']] ?? 0)
+          : offlineSaleTakings(s);
+
+  // Compute aggregates
+  double cashSales = 0, bankSales = 0, creditSales = 0;
+  double cashReversed = 0, bankReversed = 0;
+  if (saleLedger != null) {
+    final byMode = saleReceiptsByMode(saleLedger);
+    cashSales = byMode.cash;
+    bankSales = byMode.bank;
+    cashReversed = byMode.cashReversed;
+    bankReversed = byMode.bankReversed;
+  }
+  for (final s in sales) {
+    final method = ((s['paymentMethod'] as String?) ?? '').toUpperCase();
+    if (method == 'CREDIT') {
+      creditSales += (s['totalAmount'] as num?)?.toDouble() ?? 0;
+      continue;
+    }
+    if (saleLedger != null && !pendingSale(s)) continue; // counted above
+    final amt = takings(s);
+    if (bankMethods.contains(method)) { bankSales += amt; }
+    else { cashSales += amt; }
+  }
+
+  double cashCollect = 0, bankCollect = 0;
+  for (final p in collections) {
+    final method = ((p['payment_method'] as String?) ?? '').toUpperCase();
+    final amt = (p['amount'] as num?)?.toDouble() ?? 0;
+    if (bankMethods.contains(method)) { bankCollect += amt; }
+    else { cashCollect += amt; }
+  }
+
+  // Only CASH expenses leave the drawer; UPI/bank ones are listed but do not
+  // move it (same rule as the web). No method on the row = cash (legacy).
+  double totalExpenses = 0, cashExpenses = 0;
+  for (final e in expenses) {
+    final amt = (e['amount'] as num?)?.toDouble() ?? 0;
+    totalExpenses += amt;
+    final m = ((e['payment_method'] as String?) ?? 'CASH').toUpperCase();
+    if (m == 'CASH') cashExpenses += amt;
+  }
+
+  double cashPurchPaid = 0, bankPurchPaid = 0;
+  for (final p in purchases) {
+    final method = ((p['payment_type'] as String?) ?? '').toUpperCase();
+    final amt = (p['total_amount'] as num?)?.toDouble() ?? 0;
+    if (bankMethods.contains(method)) { bankPurchPaid += amt; }
+    else { cashPurchPaid += amt; }
+  }
+
+  // Refunds: cash ones leave the drawer; UPI and bank ones do not.
+  double cashRefunds = 0, bankRefunds = 0;
+  for (final r in refunds ?? const <Map<String, dynamic>>[]) {
+    final amt = (r['amount'] as num?)?.toDouble() ?? 0;
+    if (((r['method'] as String?) ?? 'CASH').toUpperCase() == 'CASH') {
+      cashRefunds += amt;
+    } else {
+      bankRefunds += amt;
+    }
+  }
+
+  final cashIn = cashSales + cashCollect;
+  final bankIn = bankSales + bankCollect;
+  final cashOut = cashExpenses + cashPurchPaid + cashRefunds + cashReversed;
+  final totalPurchPaid = cashPurchPaid + bankPurchPaid;
+  final closingBal = openingBal + cashIn - cashOut;
+
+  // Build entries list sorted by createdAt. Each line's drawer effect (cash
+  // in +, cash out −) is kept beside it by the same rule as the totals, so
+  // the running balance ends at the closing on every day.
+  final entries = <DayBookEntry>[];
+  final effect = Map<DayBookEntry, double>.identity();
+  void add(DayBookEntry e, double cash) { entries.add(e); effect[e] = cash; }
+
+  for (final s in sales) {
+    final method = ((s['paymentMethod'] as String?) ?? 'CASH').toUpperCase();
+    final isCredit = method == 'CREDIT';
+    final amt = (s['totalAmount'] as num?)?.toDouble() ?? 0;
+    final custInfo = s['customerInfo'] as Map?;
+    final custName = custInfo?['name'] as String? ?? custInfo?['customerName'] as String?;
+    final items = s['items'] as List?;
+    final itemSummary = items != null && items.isNotEmpty
+        ? (items.take(2).map((i) => (i as Map?)?['name'] ?? '').where((n) => n.isNotEmpty).join(', '))
+        : null;
+    final at = DateTime.tryParse(s['created_at'] as String? ?? '') ?? DateTime.now();
+    final inBook = saleLedger != null && !pendingSale(s);
+    final saleCash = isCredit
+        ? 0.0
+        : inBook
+            ? (ledgerCashBySale[s['id']] ?? 0)
+            : (bankMethods.contains(method) ? 0.0 : takings(s));
+    add(DayBookEntry(
+      id: s['id'] as String? ?? '',
+      type: isCredit ? EntryType.creditSale : EntryType.income,
+      category: 'Sale',
+      title: custName != null ? 'Sale to $custName' : 'Sale',
+      note: s['_note'] != null
+          ? [s['_note'], itemSummary].whereType<String>().join(' · ')
+          : itemSummary,
+      method: methodKindFromString(method),
+      methodLabel: method,
+      amount: isCredit ? amt : takings(s),
+      createdAt: at,
+    ), saleCash);
+    // Money paid at the counter on a credit bill is in the cash book too.
+    final paidOnCredit = isCredit && saleLedger != null && !pendingSale(s)
+        ? (ledgerBySale[s['id']] ?? 0)
+        : 0.0;
+    // A credit bill of NO client taking money at the counter has no cash-book
+    // row on the server (a client's is a client payment, in the collections).
+    // Show it, marked, and move nothing: same as the web.
+    final walkInCounter = isCredit && paidOnCredit.abs() <= 0.004
+        ? walkInCreditCounterMoney(s)
+        : 0.0;
+    if (walkInCounter > 0.004) {
+      add(DayBookEntry(
+        id: '${s['id']}-paid',
+        type: EntryType.income,
+        category: 'Sale',
+        title: 'Paid on credit bill',
+        note: 'Bill #${(s['id'] as String? ?? '').split('-').last} · not in the cash book',
+        method: MethodKind.cash,
+        methodLabel: 'CASH',
+        amount: walkInCounter,
+        createdAt: at,
+      ), 0);
+    }
+    if (paidOnCredit.abs() > 0.004) {
+      add(DayBookEntry(
+        id: '${s['id']}-paid',
+        type: EntryType.income,
+        category: 'Sale',
+        title: custName != null ? 'Paid by $custName' : 'Paid on credit bill',
+        note: 'Bill #${(s['id'] as String? ?? '').split('-').last}',
+        method: methodKindFromString(ledgerModeBySale[s['id']]),
+        methodLabel: ledgerModeBySale[s['id']] ?? 'CASH',
+        amount: paidOnCredit,
+        createdAt: at,
+      ), ledgerCashBySale[s['id']] ?? 0);
+    }
+  }
+
+  // Cash-book money today for a bill dated another day: a collection made
+  // the old way (before receipts). Counted in the totals above, so listed.
+  final todaysSaleIds = {for (final s in sales) s['id']};
+  for (final r in saleLedger ?? const <Map<String, dynamic>>[]) {
+    final id = (r['ref_id'] ?? '').toString();
+    final mode = (r['mode'] ?? 'CASH').toString().toUpperCase();
+    // A later collection taken back off a bill (20270230), whatever day the
+    // bill is from: money out, its own line, slate like a refund (a UPI or
+    // bank one does not leave the drawer).
+    if (isCollectionReversal(r)) {
+      add(DayBookEntry(
+        id: (r['id'] ?? id).toString(),
+        type: EntryType.refund,
+        category: 'Collection reversed',
+        title: 'Collection reversed',
+        note: 'Bill #${id.split('-').last} · taken back off the bill',
+        method: mode == 'CASH' ? MethodKind.cash : MethodKind.bank,
+        methodLabel: mode,
+        amount: _amount(r['amount']),
+        createdAt: DateTime.tryParse('${r['created_at'] ?? ''}') ?? DateTime.now(),
+      ), mode == 'CASH' ? -_amount(r['amount']) : 0);
+      continue;
+    }
+    // A bill of today: its till money is on the bill's line; a later
+    // collection on it gets its own line below.
+    if (todaysSaleIds.contains(id) && !isLaterCollection(r)) continue;
+    add(DayBookEntry(
+      id: (r['id'] ?? id).toString(),
+      type: EntryType.income,
+      category: 'Collection',
+      title: 'Payment Received',
+      note: 'Bill #${id.split('-').last} · collected later',
+      method: methodKindFromString(mode),
+      methodLabel: mode,
+      amount: signedLedgerAmount(r),
+      createdAt: DateTime.tryParse('${r['created_at'] ?? ''}') ?? DateTime.now(),
+    ), mode == 'CASH' ? signedLedgerAmount(r) : 0);
+  }
+
+  for (final e in expenses) {
+    add(DayBookEntry(
+      id: e['id'] as String? ?? '',
+      type: EntryType.expense,
+      category: (e['category'] as String?) ?? 'Expense',
+      title: (e['category'] as String?) ?? 'Expense',
+      note: e['note'] as String?,
+      method: methodKindFromString(e['payment_method'] as String?),
+      methodLabel: ((e['payment_method'] as String?) ?? 'CASH').toUpperCase(),
+      amount: (e['amount'] as num?)?.toDouble() ?? 0,
+      createdAt: DateTime.tryParse(e['created_at'] as String? ?? '') ?? DateTime.now(),
+    ), ((e['payment_method'] as String?) ?? 'CASH').toUpperCase() == 'CASH'
+        ? -((e['amount'] as num?)?.toDouble() ?? 0)
+        : 0);
+  }
+
+  for (final p in collections) {
+    final pm = ((p['payment_method'] as String?) ?? '').toUpperCase();
+    add(DayBookEntry(
+      id: p['id'] as String? ?? '',
+      type: EntryType.income,
+      category: 'Collection',
+      title: 'Payment Received',
+      note: p['notes'] as String?,
+      method: methodKindFromString(p['payment_method'] as String?),
+      methodLabel: ((p['payment_method'] as String?) ?? 'CASH').toUpperCase(),
+      amount: (p['amount'] as num?)?.toDouble() ?? 0,
+      createdAt: DateTime.tryParse(p['created_at'] as String? ?? '') ?? DateTime.now(),
+    ), bankMethods.contains(pm) ? 0 : ((p['amount'] as num?)?.toDouble() ?? 0));
+  }
+
+  for (final p in purchases) {
+    final pt = ((p['payment_type'] as String?) ?? '').toUpperCase();
+    add(DayBookEntry(
+      id: p['id'] as String? ?? '',
+      type: EntryType.expense,
+      category: 'Purchase',
+      title: 'Purchase Payment',
+      note: null,
+      method: methodKindFromString(p['payment_type'] as String?),
+      methodLabel: ((p['payment_type'] as String?) ?? 'CASH').toUpperCase(),
+      amount: (p['total_amount'] as num?)?.toDouble() ?? 0,
+      createdAt: DateTime.tryParse(p['created_at'] as String? ?? '') ?? DateTime.now(),
+    ), bankMethods.contains(pt) ? 0 : -((p['total_amount'] as num?)?.toDouble() ?? 0));
+  }
+
+  for (final r in refunds ?? const <Map<String, dynamic>>[]) {
+    final method = ((r['method'] as String?) ?? 'CASH').toUpperCase();
+    add(DayBookEntry(
+      id: r['id'] as String? ?? '',
+      type: EntryType.refund,
+      category: 'Refund',
+      title: 'Refund paid',
+      note: r['client_id'] == null ? 'Walk-in' : (r['notes'] as String?),
+      method: method == 'CASH' ? MethodKind.cash : MethodKind.bank,
+      methodLabel: method,
+      amount: (r['amount'] as num?)?.toDouble() ?? 0,
+      createdAt: DateTime.tryParse(r['created_at'] as String? ?? '') ?? DateTime.now(),
+    ), method == 'CASH' ? -((r['amount'] as num?)?.toDouble() ?? 0) : 0);
+  }
+
+  entries.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+
+  // Running balance: each line's drawer effect, the same figures the totals
+  // add up, so the last balance is the closing on every day.
+  double running = openingBal;
+  for (final e in entries) {
+    running += effect[e] ?? 0;
+    e.runningBalance = (running * 100).roundToDouble() / 100;
+  }
+
+  return DayBookLedger(
+    fromCache: servedFromCache,
+    unsyncedEntries: unsynced,
+    date: date,
+    openingBal: openingBal,
+    cashSales: cashSales, bankSales: bankSales, creditSales: creditSales,
+    cashCollect: cashCollect, bankCollect: bankCollect,
+    cashIn: cashIn, bankIn: bankIn,
+    totalExpenses: totalExpenses,
+    cashPurchPaid: cashPurchPaid, bankPurchPaid: bankPurchPaid,
+    totalPurchPaid: totalPurchPaid, cashOut: cashOut,
+    cashRefunds: cashRefunds, bankRefunds: bankRefunds,
+    cashReversed: cashReversed, bankReversed: bankReversed,
+    refundsRead: refunds != null,
+    closingBal: closingBal,
+    isLocked: isLocked, closedAt: rec?.closedAt,
+    hasOpening: hasOpening,
+    savedPhysicalCash: rec?.physicalCash,
+    savedVariance: rec?.variance,
+    prevClosing: prevClosing,
+    entries: entries,
+  );
+}
+
+double _amount(dynamic v) =>
+    v is num ? v.toDouble() : double.tryParse('${v ?? ''}') ?? 0;
