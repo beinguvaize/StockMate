@@ -611,11 +611,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "bookledger-store"
+version = "0.1.0"
+dependencies = [
+ "bookledger-core",
+ "bookledger-print",
+ "getrandom 0.3.4",
+ "keyring",
+ "rusqlite",
+ "uuid",
+]
+
+[[package]]
 name = "bookledger-till"
 version = "0.1.0"
 dependencies = [
  "bookledger-core",
  "bookledger-print",
+ "bookledger-store",
  "getrandom 0.3.4",
  "keyring",
  "num-bigint",
