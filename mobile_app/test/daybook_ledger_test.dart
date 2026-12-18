@@ -72,7 +72,7 @@ void main() {
     final sales = [
       {'id': 'SAL-1', 'totalAmount': 500, 'paymentMethod': 'CASH', 'created_at': at('09:00')},
       {'id': 'SAL-2', 'totalAmount': 300, 'paymentMethod': 'UPI', 'created_at': at('09:30')},
-      {'id': 'SAL-3', 'totalAmount': 1000, 'paidAmount': 200, 'paymentMethod': 'CREDIT', 'created_at': at('10:00')},
+      {'id': 'SAL-3', 'totalAmount': 1000, 'paidAmount': 200, 'paymentMethod': 'CREDIT', 'shopId': 'C1', 'created_at': at('10:00')},
       {'id': 'SAL-4', 'totalAmount': 800, 'paidAmount': 300, 'paymentMethod': 'CASH', 'created_at': at('10:30')},
       // old-style bill, no cash-book row
       {'id': 'SAL-5', 'totalAmount': 150, 'paymentMethod': 'CASH', 'created_at': at('11:00')},
@@ -108,5 +108,37 @@ void main() {
           refunds: drop == 'refunds' ? const [] : refunds);
       expect([drop, one.entries.isEmpty ? one.openingBal : one.entries.last.runningBalance], [drop, one.closingBal]);
     }
+  });
+
+  test('F8: a UPI expense is listed but does not move the drawer; cash one does', () {
+    final l = day(opening: 500, expenses: [
+      {'id': 'E1', 'amount': 100, 'category': 'Tea', 'payment_method': 'CASH', 'created_at': '2026-12-17T10:00:00Z'},
+      {'id': 'E2', 'amount': 70, 'category': 'Rent', 'payment_method': 'UPI', 'created_at': '2026-12-17T11:00:00Z'},
+    ]);
+    expect([l.totalExpenses, l.cashOut, l.closingBal], [170, 100, 400]);
+    expect(l.entries.length, 2);
+    expect(l.entries.last.runningBalance, l.closingBal);
+  });
+
+  test('F7: walk-in credit counter money is shown, marked, and not in the closing', () {
+    final l = day(opening: 500, sales: [
+      {'id': 'SAL-9', 'totalAmount': 400, 'paidAmount': 100, 'paymentMethod': 'CREDIT',
+       'date': '2026-12-17', 'created_at': '2026-12-17T09:00:00Z'},
+    ]);
+    expect([l.cashIn, l.closingBal], [0, 500]);
+    final e = l.entries.firstWhere((x) => x.id == 'SAL-9-paid');
+    expect([e.amount, e.note!.contains('not in the cash book')], [100, true]);
+    expect(l.entries.last.runningBalance, l.closingBal);
+  });
+
+  test('F7: a client credit bill gets no walk-in counter line', () {
+    final l = day(opening: 500, sales: [
+      {'id': 'SAL-8', 'totalAmount': 400, 'paidAmount': 100, 'paymentMethod': 'CREDIT', 'shopId': 'C1',
+       'created_at': '2026-12-17T09:00:00Z'},
+    ], collections: [
+      {'id': 'CP-SAL-8', 'amount': 100, 'payment_method': 'CASH', 'created_at': '2026-12-17T09:00:00Z'},
+    ]);
+    expect(l.entries.where((x) => x.id == 'SAL-8-paid'), isEmpty);
+    expect([l.cashIn, l.closingBal - l.openingBal], [100, 100]);
   });
 }
