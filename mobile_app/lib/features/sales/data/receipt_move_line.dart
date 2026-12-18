@@ -53,14 +53,3 @@ String? ownReducedLine(Map<String, dynamic>? answer) {
   final cut = _num(answer['own_reduced']);
   return cut > 0 ? '${Money.inr(cut)} goes back to the customer.' : null;
 }
-
-/// The line when the client's receipt money filled the bill past the typed
-/// paid (edit_sale's receipt_filled). Port of receiptFilledLine (web).
-String? receiptFilledLine(Map<String, dynamic>? answer, {String? clientName}) {
-  if (answer == null) return null;
-  final filled = _num(answer['receipt_filled']);
-  if (!(filled > 0)) return null;
-  final name = (clientName ?? '').trim();
-  final who = name.isEmpty ? "the client's" : "$name's";
-  return '${Money.inr(filled)} of $who receipt money was put on this bill.';
-}

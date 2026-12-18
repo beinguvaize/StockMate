@@ -11,6 +11,12 @@
 --   e  the same edit sent again (a queued edit replayed): nothing moves
 --   f  the refusal sentence names only the collection, no receipt clause
 --   g  a credit bill with receipt money: the replay as before, answer says so
+--   h..r15  a paid typed on a bill holding receipt money (closed form):
+--      X = later collections + the receipt money that reaches the bill
+--      (refitted to the new total); typed below X refused; below the total
+--      till = P - X; at the total the till stays as far as it fits.
+--   t  tables: the Tester's F2 bill, r07, r09, i, i4, j, k at blank / total /
+--      total - 0.01 / total - 1 / lower; every edit sent twice.
 
 CREATE OR REPLACE FUNCTION pg_temp.eqt(p_label text, p_got text, p_want text) RETURNS void
 LANGUAGE plpgsql AS $$
@@ -70,12 +76,12 @@ LANGUAGE plpgsql AS $$
 DECLARE r jsonb; r2 jsonb; f1 text; f2 text;
 BEGIN
   r := public.edit_sale(p_id => p_id, p_items => '[]'::jsonb, p_total_amount => p_total, p_payment_method => p_method,
-    p_payment_status => 'PAID', p_paid_amount => p_paid, p_date => '2026-12-10', p_shop_id => p_shop,
-    p_user_id => p_user, p_tenant_id => p_tenant);
+    p_payment_status => CASE WHEN p_paid IS NULL THEN 'PARTIAL' ELSE 'PAID' END, p_paid_amount => p_paid,
+    p_date => '2026-12-10', p_shop_id => p_shop, p_user_id => p_user, p_tenant_id => p_tenant);
   f1 := pg_temp.fp(p_tenant);
   r2 := public.edit_sale(p_id => p_id, p_items => '[]'::jsonb, p_total_amount => p_total, p_payment_method => p_method,
-    p_payment_status => 'PAID', p_paid_amount => p_paid, p_date => '2026-12-10', p_shop_id => p_shop,
-    p_user_id => p_user, p_tenant_id => p_tenant);
+    p_payment_status => CASE WHEN p_paid IS NULL THEN 'PARTIAL' ELSE 'PAID' END, p_paid_amount => p_paid,
+    p_date => '2026-12-10', p_shop_id => p_shop, p_user_id => p_user, p_tenant_id => p_tenant);
   f2 := pg_temp.fp(p_tenant);
   IF f1 IS DISTINCT FROM f2 THEN
     RAISE EXCEPTION 'FAIL not idempotent (% total % paid %): after 1st % | after 2nd %', p_id, p_total, p_paid, f1, f2;
@@ -107,6 +113,56 @@ $f$;
 
 CREATE OR REPLACE FUNCTION pg_temp.owed(p_client text) RETURNS text
 LANGUAGE sql AS $$ SELECT COALESCE(outstanding_balance, 0)::numeric(12,2)::text FROM public.clients WHERE id = p_client $$;
+
+-- A client of its own and a bill: `total`, `till` at the counter, a receipt
+-- of `rcpt` naming the bill (what the bill cannot hold is the advance),
+-- `later` collected later.
+CREATE OR REPLACE FUNCTION pg_temp.mk(p_id text, p_total numeric, p_till numeric, p_rcpt numeric, p_later numeric,
+                                      p_user uuid, p_tenant uuid) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO public.clients (id, tenant_id, name) VALUES (p_id || 'c', p_tenant, 'client ' || p_id);
+  PERFORM public.process_sale(p_id => p_id, p_shop_id => p_id || 'c', p_items => '[]'::jsonb, p_total_amount => p_total,
+    p_payment_method => 'CASH', p_payment_status => CASE WHEN p_till > 0 THEN 'PARTIAL' ELSE 'UNPAID' END,
+    p_date => '2026-12-10', p_user_id => p_user, p_tenant_id => p_tenant, p_paid_amount => p_till);
+  PERFORM public.settle_client_payment(p_id => p_id || 'p', p_tenant_id => p_tenant, p_client_id => p_id || 'c',
+    p_amount => p_rcpt, p_date => '2026-12-11', p_method => 'CASH', p_notes => NULL, p_recorded_by => p_user::text,
+    p_bills => ARRAY[p_id]);
+  IF p_later > 0 THEN
+    UPDATE public.sales SET "paidAmount" = "paidAmount" + p_later WHERE id = p_id;
+  END IF;
+END $$;
+
+-- One table row: the edit sent twice (pg_temp.ed), then the bill's paid,
+-- its till row, later collections, receipt money, status and the client's
+-- balance; or the refusal.
+CREATE OR REPLACE FUNCTION pg_temp.row(p_id text, p_total numeric, p_paid numeric, p_user uuid, p_tenant uuid)
+RETURNS text LANGUAGE plpgsql AS $$
+DECLARE v text;
+BEGIN
+  v := pg_temp.try_ed(p_id, p_total, p_paid, 'CASH', p_id || 'c', p_user, p_tenant);
+  IF v <> 'ok' THEN
+    RETURN 'REFUSED ' || split_part(v, '|', 2) || ': ' || split_part(v, '|', 3);
+  END IF;
+  RETURN format('paid %s = till %s + later %s + receipt %s, %s | owed %s',
+    (SELECT "paidAmount"::numeric(12,2) FROM public.sales WHERE id = p_id),
+    (SELECT COALESCE(SUM(amount), 0)::numeric(12,2) FROM public.account_transactions
+      WHERE ref_type = 'SALE' AND ref_id = p_id AND note LIKE 'POS sale%'),
+    (SELECT COALESCE(SUM(CASE WHEN note = 'Collection reversed' THEN -amount ELSE amount END), 0)::numeric(12,2)
+       FROM public.account_transactions WHERE ref_type = 'SALE' AND ref_id = p_id
+        AND note IN ('Collection on sale', 'Collection reversed')),
+    (SELECT COALESCE(receipt_paid, 0)::numeric(12,2) FROM public.sales WHERE id = p_id),
+    (SELECT "paymentStatus" FROM public.sales WHERE id = p_id),
+    pg_temp.owed(p_id || 'c'));
+END $$;
+
+-- A table row checked against what it must say; returns the row for the list.
+CREATE OR REPLACE FUNCTION pg_temp.chk(p_label text, p_got text, p_want text) RETURNS text
+LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_temp.eqt(p_label, p_got, p_want);
+  RETURN p_label || p_got;
+END $$;
 
 DO $t$
 DECLARE
@@ -249,16 +305,15 @@ BEGIN
   r := pg_temp.ed(k || 'I', 1000, 900, 'CASH', k || 'C7', u, t);
   PERFORM pg_temp.eqt('i2 higher', pg_temp.own(r) || ' | ' || pg_temp.st(k || 'I'),
     'own 100.00>400.00 cut 0.00 add 300.00 | 1000.00 900.00 500.00 PARTIAL | IN 400.00 POS sale (edited)');
-  -- i3: no paid sent (blank): own money stays
+  -- i3: no paid sent (blank, status PARTIAL): the old paid; own money stays
   r := pg_temp.ed(k || 'I', 1000, NULL, 'CASH', k || 'C7', u, t);
   PERFORM pg_temp.eqt('i3 blank', pg_temp.own(r) || ' | ' || pg_temp.st(k || 'I'),
     'own 400.00>400.00 cut 0.00 add 0.00 | 1000.00 900.00 500.00 PARTIAL | IN 400.00 POS sale (edited)');
-  -- i4: typed below the receipt money: the till gives way to 0, receipt money is not cut by
-  -- typing (it stays on the bill: paid 500); receipt_filled says the bill shows 300 more than typed
-  r := pg_temp.ed(k || 'I', 1000, 200, 'CASH', k || 'C7', u, t);
-  PERFORM pg_temp.eqt('i4 below receipt', pg_temp.own(r) || ' filled ' || (r->>'receipt_filled') || ' | ' || pg_temp.st(k || 'I'),
-    'own 400.00>0.00 cut 400.00 add 0.00 filled 300.00 | 1000.00 500.00 500.00 PARTIAL | -');
-  ok := ok || 'i: part paid 800 (300 till + 500 receipt): typed 600 -> till 100; typed 900 -> till 400; blank keeps; typed 200 -> till 0, receipt 500 stays (paid 500, receipt_filled 300)'::text;
+  -- i4: typed below the receipt money: refused, nothing changes
+  PERFORM pg_temp.eqt('i4 below receipt', pg_temp.try_ed(k || 'I', 1000, 200, 'CASH', k || 'C7', u, t) || ' | ' || pg_temp.st(k || 'I'),
+    'P0001|PAID_BELOW_COLLECTED|PAID_BELOW_COLLECTED: Client receipts and collections already pay ' || chr(8377) || '500.00 on this bill; Received cannot be below '
+    || chr(8377) || '500.00. | 1000.00 900.00 500.00 PARTIAL | IN 400.00 POS sale (edited)');
+  ok := ok || 'i: part paid 800 (300 till + 500 receipt): typed 600 -> till 100; typed 900 -> till 400; blank keeps; typed 200 refused (receipts pay 500)'::text;
 
   -- j: typed lower than the later collection: refused
   PERFORM public.process_sale(p_id => k || 'J', p_shop_id => k || 'C8', p_items => '[]'::jsonb, p_total_amount => 1000,
@@ -271,10 +326,13 @@ BEGIN
     'own 300.00>150.00 cut 150.00 add 0.00 | 1000.00 650.00 500.00 PARTIAL | IN 100.00 Collection on sale ; IN 50.00 POS sale (edited)');
   PERFORM pg_temp.eqt('j2 below collection', pg_temp.try_ed(k || 'J', 1000, 50, 'CASH', k || 'C8', u, t),
     'P0001|PAID_BELOW_COLLECTED|PAID_BELOW_COLLECTED: This bill has ' || chr(8377) || '100.00 collected later; paid cannot go below that.');
-  r := pg_temp.ed(k || 'J', 1000, 550, 'CASH', k || 'C8', u, t);
-  PERFORM pg_temp.eqt('j3 till to 0, collection stays', pg_temp.own(r) || ' | ' || pg_temp.st(k || 'J'),
+  PERFORM pg_temp.eqt('j3 below receipts + collection', pg_temp.try_ed(k || 'J', 1000, 550, 'CASH', k || 'C8', u, t),
+    'P0001|PAID_BELOW_COLLECTED|PAID_BELOW_COLLECTED: Client receipts and collections already pay ' || chr(8377) || '600.00 on this bill; Received cannot be below '
+    || chr(8377) || '600.00.');
+  r := pg_temp.ed(k || 'J', 1000, 600, 'CASH', k || 'C8', u, t);
+  PERFORM pg_temp.eqt('j4 till to 0, collection stays', pg_temp.own(r) || ' | ' || pg_temp.st(k || 'J'),
     'own 150.00>100.00 cut 50.00 add 0.00 | 1000.00 600.00 500.00 PARTIAL | IN 100.00 Collection on sale');
-  ok := ok || 'j: 200 till + 100 later + 500 receipt: typed 650 -> till 50, collection stays; typed 50 refused (below the 100 collected); typed 550 -> till 0, paid 600'::text;
+  ok := ok || 'j: 200 till + 100 later + 500 receipt: typed 650 -> till 50, collection stays; typed 50 refused (below the 100 collected); typed 550 refused (receipts + collection pay 600); typed 600 -> till 0'::text;
 
   -- k: own money above the new total (own 300, total 250): till cut to 250, 50 back, all receipt money moves off
   PERFORM public.process_sale(p_id => k || 'K', p_shop_id => k || 'C9', p_items => '[]'::jsonb, p_total_amount => 800,
@@ -314,17 +372,85 @@ BEGIN
     'own 0.00>150.00 cut 0.00 add 150.00 | 300.00 300.00 300.00 PAID | - / 300.00 250.00 100.00 PARTIAL | IN 150.00 POS sale (edited) | owed 50.00');
   ok := ok || 'r15 fifo: receipt 400 by age over 300+300 (F2 holds 100), F2 typed 250 -> till 150 + receipt 100; repeat changes nothing'::text;
 
-  -- r09: total lowered to 350, typed 300; the client's advance refits into the gap: answer says receipt_filled 50
-  PERFORM public.process_sale(p_id => k || 'N9', p_shop_id => k || 'C12', p_items => '[]'::jsonb, p_total_amount => 500,
-    p_payment_method => 'CASH', p_payment_status => 'PARTIAL', p_date => '2026-12-10', p_user_id => u, p_tenant_id => t, p_paid_amount => 100);
-  PERFORM public.settle_client_payment(p_id => k || 'P9', p_tenant_id => t, p_client_id => k || 'C12', p_amount => 600,
-    p_date => '2026-12-11', p_method => 'CASH', p_notes => NULL, p_recorded_by => u::text, p_bills => ARRAY[k || 'N9']);
-  PERFORM pg_temp.eqt('r09 before', pg_temp.st(k || 'N9') || ' | owed ' || pg_temp.owed(k || 'C12'),
-    '500.00 500.00 400.00 PAID | IN 100.00 POS sale | owed -200.00');
-  r := pg_temp.ed(k || 'N9', 350, 300, 'CASH', k || 'C12', u, t);
-  PERFORM pg_temp.eqt('r09', pg_temp.own(r) || ' filled ' || (r->>'receipt_filled') || ' | ' || pg_temp.st(k || 'N9') || ' | owed ' || pg_temp.owed(k || 'C12'),
-    'own 100.00>0.00 cut 100.00 add 0.00 filled 50.00 | 350.00 350.00 350.00 PAID | - | owed -250.00');
-  ok := ok || 'r09: 500 (100 till + 400 receipt, 200 advance) -> 350 typed 300: the advance fills the gap, so the till gives way fully (100 back), bill 350 all receipt; receipt_filled 50; a repeat changes nothing'::text;
+  -- t: tables. Each accepted row on a fresh bill (mk); refused rows change nothing, so
+  -- they share one bill. Every edit is sent twice with the whole-shop fingerprint check.
+  -- F2 (Tester): 500 = 100 till + 400 receipt, no advance; total lowered to 350.
+  PERFORM pg_temp.mk(k || 'T2a', 500, 100, 400, 0, u, t);
+  PERFORM pg_temp.mk(k || 'T2b', 500, 100, 400, 0, u, t);
+  PERFORM pg_temp.mk(k || 'T2r', 500, 100, 400, 0, u, t);
+  ok := ok || pg_temp.chk('F2 blank  : ', pg_temp.row(k || 'T2a', 350, NULL, u, t), 'paid 350.00 = till 100.00 + later 0.00 + receipt 250.00, PAID | owed -150.00')
+           || pg_temp.chk('F2 350    : ', pg_temp.row(k || 'T2b', 350, 350, u, t), 'paid 350.00 = till 100.00 + later 0.00 + receipt 250.00, PAID | owed -150.00')
+           || pg_temp.chk('F2 349.99 : ', pg_temp.row(k || 'T2r', 350, 349.99, u, t), 'REFUSED PAID_BELOW_COLLECTED: PAID_BELOW_COLLECTED: Client receipts and collections already pay ' || chr(8377) || '350.00 on this bill; Received cannot be below ' || chr(8377) || '350.00.')
+           || pg_temp.chk('F2 349    : ', pg_temp.row(k || 'T2r', 350, 349, u, t), 'REFUSED PAID_BELOW_COLLECTED: PAID_BELOW_COLLECTED: Client receipts and collections already pay ' || chr(8377) || '350.00 on this bill; Received cannot be below ' || chr(8377) || '350.00.')
+           || pg_temp.chk('F2 300    : ', pg_temp.row(k || 'T2r', 350, 300, u, t), 'REFUSED PAID_BELOW_COLLECTED: PAID_BELOW_COLLECTED: Client receipts and collections already pay ' || chr(8377) || '350.00 on this bill; Received cannot be below ' || chr(8377) || '350.00.')
+           || pg_temp.chk('F2 100    : ', pg_temp.row(k || 'T2r', 350, 100, u, t), 'REFUSED PAID_BELOW_COLLECTED: PAID_BELOW_COLLECTED: Client receipts and collections already pay ' || chr(8377) || '350.00 on this bill; Received cannot be below ' || chr(8377) || '350.00.')
+           || pg_temp.chk('F2 0      : ', pg_temp.row(k || 'T2r', 350, 0, u, t), 'REFUSED PAID_BELOW_COLLECTED: PAID_BELOW_COLLECTED: Client receipts and collections already pay ' || chr(8377) || '350.00 on this bill; Received cannot be below ' || chr(8377) || '350.00.');
+  -- r09: the same bill with a 600 receipt (200 advance); total 350.
+  PERFORM pg_temp.mk(k || 'T9a', 500, 100, 600, 0, u, t);
+  PERFORM pg_temp.mk(k || 'T9b', 500, 100, 600, 0, u, t);
+  PERFORM pg_temp.mk(k || 'T9r', 500, 100, 600, 0, u, t);
+  ok := ok || pg_temp.chk('r09 blank : ', pg_temp.row(k || 'T9a', 350, NULL, u, t), 'paid 350.00 = till 100.00 + later 0.00 + receipt 250.00, PAID | owed -350.00')
+           || pg_temp.chk('r09 350   : ', pg_temp.row(k || 'T9b', 350, 350, u, t), 'paid 350.00 = till 100.00 + later 0.00 + receipt 250.00, PAID | owed -350.00')
+           || pg_temp.chk('r09 349.99: ', pg_temp.row(k || 'T9r', 350, 349.99, u, t), 'REFUSED PAID_BELOW_COLLECTED: PAID_BELOW_COLLECTED: Client receipts and collections already pay ' || chr(8377) || '350.00 on this bill; Received cannot be below ' || chr(8377) || '350.00.')
+           || pg_temp.chk('r09 349   : ', pg_temp.row(k || 'T9r', 350, 349, u, t), 'REFUSED PAID_BELOW_COLLECTED: PAID_BELOW_COLLECTED: Client receipts and collections already pay ' || chr(8377) || '350.00 on this bill; Received cannot be below ' || chr(8377) || '350.00.')
+           || pg_temp.chk('r09 300   : ', pg_temp.row(k || 'T9r', 350, 300, u, t), 'REFUSED PAID_BELOW_COLLECTED: PAID_BELOW_COLLECTED: Client receipts and collections already pay ' || chr(8377) || '350.00 on this bill; Received cannot be below ' || chr(8377) || '350.00.');
+  -- r07: 800 = 200 till + 100 later + 500 receipt; total stays 800.
+  PERFORM pg_temp.mk(k || 'T7a', 800, 200, 500, 100, u, t);
+  PERFORM pg_temp.mk(k || 'T7b', 800, 200, 500, 100, u, t);
+  PERFORM pg_temp.mk(k || 'T7c', 800, 200, 500, 100, u, t);
+  PERFORM pg_temp.mk(k || 'T7d', 800, 200, 500, 100, u, t);
+  PERFORM pg_temp.mk(k || 'T7r', 800, 200, 500, 100, u, t);
+  ok := ok || pg_temp.chk('r07 blank : ', pg_temp.row(k || 'T7a', 800, NULL, u, t), 'paid 800.00 = till 200.00 + later 100.00 + receipt 500.00, PAID | owed 0.00')
+           || pg_temp.chk('r07 799.99: ', pg_temp.row(k || 'T7b', 800, 799.99, u, t), 'paid 799.99 = till 199.99 + later 100.00 + receipt 500.00, PARTIAL | owed 0.01')
+           || pg_temp.chk('r07 799   : ', pg_temp.row(k || 'T7c', 800, 799, u, t), 'paid 799.00 = till 199.00 + later 100.00 + receipt 500.00, PARTIAL | owed 1.00')
+           || pg_temp.chk('r07 600   : ', pg_temp.row(k || 'T7d', 800, 600, u, t), 'paid 600.00 = till 0.00 + later 100.00 + receipt 500.00, PARTIAL | owed 200.00')
+           || pg_temp.chk('r07 599.99: ', pg_temp.row(k || 'T7r', 800, 599.99, u, t), 'REFUSED PAID_BELOW_COLLECTED: PAID_BELOW_COLLECTED: Client receipts and collections already pay ' || chr(8377) || '600.00 on this bill; Received cannot be below ' || chr(8377) || '600.00.')
+           || pg_temp.chk('r07 400   : ', pg_temp.row(k || 'T7r', 800, 400, u, t), 'REFUSED PAID_BELOW_COLLECTED: PAID_BELOW_COLLECTED: Client receipts and collections already pay ' || chr(8377) || '600.00 on this bill; Received cannot be below ' || chr(8377) || '600.00.')
+           || pg_temp.chk('r07 50    : ', pg_temp.row(k || 'T7r', 800, 50, u, t), 'REFUSED PAID_BELOW_COLLECTED: PAID_BELOW_COLLECTED: This bill has ' || chr(8377) || '100.00 collected later; paid cannot go below that.');
+  -- i: 1000 = 300 till + 500 receipt (part paid 800).
+  PERFORM pg_temp.mk(k || 'TIa', 1000, 300, 500, 0, u, t);
+  PERFORM pg_temp.mk(k || 'TIb', 1000, 300, 500, 0, u, t);
+  PERFORM pg_temp.mk(k || 'TIc', 1000, 300, 500, 0, u, t);
+  PERFORM pg_temp.mk(k || 'TId', 1000, 300, 500, 0, u, t);
+  PERFORM pg_temp.mk(k || 'TIr', 1000, 300, 500, 0, u, t);
+  ok := ok || pg_temp.chk('i blank   : ', pg_temp.row(k || 'TIa', 1000, NULL, u, t), 'paid 800.00 = till 300.00 + later 0.00 + receipt 500.00, PARTIAL | owed 200.00')
+           || pg_temp.chk('i 1000    : ', pg_temp.row(k || 'TIb', 1000, 1000, u, t), 'paid 1000.00 = till 500.00 + later 0.00 + receipt 500.00, PAID | owed 0.00')
+           || pg_temp.chk('i 999.99  : ', pg_temp.row(k || 'TIc', 1000, 999.99, u, t), 'paid 999.99 = till 499.99 + later 0.00 + receipt 500.00, PARTIAL | owed 0.01')
+           || pg_temp.chk('i 999     : ', pg_temp.row(k || 'TId', 1000, 999, u, t), 'paid 999.00 = till 499.00 + later 0.00 + receipt 500.00, PARTIAL | owed 1.00')
+           || pg_temp.chk('i 499.99  : ', pg_temp.row(k || 'TIr', 1000, 499.99, u, t), 'REFUSED PAID_BELOW_COLLECTED: PAID_BELOW_COLLECTED: Client receipts and collections already pay ' || chr(8377) || '500.00 on this bill; Received cannot be below ' || chr(8377) || '500.00.')
+           || pg_temp.chk('i 200     : ', pg_temp.row(k || 'TIr', 1000, 200, u, t), 'REFUSED PAID_BELOW_COLLECTED: PAID_BELOW_COLLECTED: Client receipts and collections already pay ' || chr(8377) || '500.00 on this bill; Received cannot be below ' || chr(8377) || '500.00.');
+  -- i4: the same bill, total lowered to 600 (receipt 500 fits).
+  PERFORM pg_temp.mk(k || 'T4a', 1000, 300, 500, 0, u, t);
+  PERFORM pg_temp.mk(k || 'T4b', 1000, 300, 500, 0, u, t);
+  PERFORM pg_temp.mk(k || 'T4c', 1000, 300, 500, 0, u, t);
+  PERFORM pg_temp.mk(k || 'T4r', 1000, 300, 500, 0, u, t);
+  ok := ok || pg_temp.chk('i4 T600 blank : ', pg_temp.row(k || 'T4a', 600, NULL, u, t), 'paid 600.00 = till 300.00 + later 0.00 + receipt 300.00, PAID | owed -200.00')
+           || pg_temp.chk('i4 T600 599.99: ', pg_temp.row(k || 'T4b', 600, 599.99, u, t), 'paid 599.99 = till 99.99 + later 0.00 + receipt 500.00, PARTIAL | owed 0.01')
+           || pg_temp.chk('i4 T600 599   : ', pg_temp.row(k || 'T4c', 600, 599, u, t), 'paid 599.00 = till 99.00 + later 0.00 + receipt 500.00, PARTIAL | owed 1.00')
+           || pg_temp.chk('i4 T600 499.99: ', pg_temp.row(k || 'T4r', 600, 499.99, u, t), 'REFUSED PAID_BELOW_COLLECTED: PAID_BELOW_COLLECTED: Client receipts and collections already pay ' || chr(8377) || '500.00 on this bill; Received cannot be below ' || chr(8377) || '500.00.');
+  -- j: 1000 = 200 till + 100 later + 500 receipt.
+  PERFORM pg_temp.mk(k || 'TJa', 1000, 200, 500, 100, u, t);
+  PERFORM pg_temp.mk(k || 'TJb', 1000, 200, 500, 100, u, t);
+  PERFORM pg_temp.mk(k || 'TJc', 1000, 200, 500, 100, u, t);
+  PERFORM pg_temp.mk(k || 'TJr', 1000, 200, 500, 100, u, t);
+  ok := ok || pg_temp.chk('j blank   : ', pg_temp.row(k || 'TJa', 1000, NULL, u, t), 'paid 800.00 = till 200.00 + later 100.00 + receipt 500.00, PARTIAL | owed 200.00')
+           || pg_temp.chk('j 999.99  : ', pg_temp.row(k || 'TJb', 1000, 999.99, u, t), 'paid 999.99 = till 399.99 + later 100.00 + receipt 500.00, PARTIAL | owed 0.01')
+           || pg_temp.chk('j 600     : ', pg_temp.row(k || 'TJc', 1000, 600, u, t), 'paid 600.00 = till 0.00 + later 100.00 + receipt 500.00, PARTIAL | owed 400.00')
+           || pg_temp.chk('j 599.99  : ', pg_temp.row(k || 'TJr', 1000, 599.99, u, t), 'REFUSED PAID_BELOW_COLLECTED: PAID_BELOW_COLLECTED: Client receipts and collections already pay ' || chr(8377) || '600.00 on this bill; Received cannot be below ' || chr(8377) || '600.00.')
+           || pg_temp.chk('j 50      : ', pg_temp.row(k || 'TJr', 1000, 50, u, t), 'REFUSED PAID_BELOW_COLLECTED: PAID_BELOW_COLLECTED: This bill has ' || chr(8377) || '100.00 collected later; paid cannot go below that.');
+  -- k: 800 = 300 till + 500 receipt; total lowered to 250 (own above the total).
+  PERFORM pg_temp.mk(k || 'TKa', 800, 300, 500, 0, u, t);
+  PERFORM pg_temp.mk(k || 'TKb', 800, 300, 500, 0, u, t);
+  PERFORM pg_temp.mk(k || 'TKr', 800, 300, 500, 0, u, t);
+  ok := ok || pg_temp.chk('k T250 blank : ', pg_temp.row(k || 'TKa', 250, NULL, u, t), 'paid 250.00 = till 250.00 + later 0.00 + receipt 0.00, PAID | owed -500.00')
+           || pg_temp.chk('k T250 250   : ', pg_temp.row(k || 'TKb', 250, 250, u, t), 'paid 250.00 = till 250.00 + later 0.00 + receipt 0.00, PAID | owed -500.00')
+           || pg_temp.chk('k T250 249.99: ', pg_temp.row(k || 'TKr', 250, 249.99, u, t), 'REFUSED PAID_BELOW_COLLECTED: PAID_BELOW_COLLECTED: Client receipts and collections already pay ' || chr(8377) || '250.00 on this bill; Received cannot be below ' || chr(8377) || '250.00.')
+           || pg_temp.chk('k T250 249   : ', pg_temp.row(k || 'TKr', 250, 249, u, t), 'REFUSED PAID_BELOW_COLLECTED: PAID_BELOW_COLLECTED: Client receipts and collections already pay ' || chr(8377) || '250.00 on this bill; Received cannot be below ' || chr(8377) || '250.00.');
+  -- unchanged edit of a full bill with an advance (no till cut for receipts):
+  -- 500 = 100 till + 400 receipt, receipt 600 (200 advance), total 500, paid sent back 500.
+  PERFORM pg_temp.mk(k || 'TUa', 500, 100, 600, 0, u, t);
+  ok := ok || pg_temp.chk('u same 500: ', pg_temp.row(k || 'TUa', 500, 500, u, t), 'paid 500.00 = till 100.00 + later 0.00 + receipt 400.00, PAID | owed -200.00');
+  PERFORM pg_temp.eqt('t audit clean', (SELECT count(*)::text FROM public.audit_sale_ledger(t)), '0');
 
   RAISE EXCEPTION 'ALL OK (rolled back): %', array_to_string(ok, E'\n  ');
 END

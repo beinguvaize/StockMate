@@ -63,17 +63,3 @@ export function ownReducedLine(answer, { cur = '₹' } = {}) {
   const cut = num(answer.own_reduced);
   return cut > 0 ? `${money(cut, cur)} goes back to the customer.` : null;
 }
-
-/**
- * The line when the client's receipt money filled the bill past the paid
- * that was typed (edit_sale's receipt_filled, 20270233): the bill shows more
- * than typed because the client's own money is put on it while there is room.
- *   "₹50 of Client One's receipt money was put on this bill."
- */
-export function receiptFilledLine(answer, { clientName, cur = '₹' } = {}) {
-  if (!answer || typeof answer !== 'object') return null;
-  const filled = num(answer.receipt_filled);
-  if (!(filled > 0)) return null;
-  const who = String(clientName || '').trim() ? `${String(clientName).trim()}'s` : "the client's";
-  return `${money(filled, cur)} of ${who} receipt money was put on this bill.`;
-}

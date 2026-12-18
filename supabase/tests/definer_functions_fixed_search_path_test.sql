@@ -69,7 +69,7 @@ DECLARE
 BEGIN
   -- d1
   FOR r IN SELECT * FROM (VALUES
-    ('public._fifo_replay_client_payments(uuid,text)', 'e5691161f3280abd21b93e717da95030', 'public'),
+    ('public._fifo_replay_client_payments(uuid,text)', NULL, 'public'),  -- 20270233 adds the client lock
     ('public._recalc_outstanding_for_client(uuid,text)', '1bc22ac417ff0bdff6192051dc442c14', 'public'),
     ('public._trg_payments_recalc_outstanding()', '3985fab518841e824fcf2df00b56d4d2', 'public'),
     ('public.adjust_inventory_atomic(text,uuid,numeric,text,text,uuid,text,text,text,boolean,numeric,text)', '603a93e007941efeb32a435981d6771d', 'public'),
