@@ -1,0 +1,9 @@
+[package]
+name = "proof-sqlite-speed"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# Same crate, version and encryption as the till (till/Cargo.toml), plus the backup API.
+rusqlite = { version = "0.44", default-features = false, features = ["bundled-sqlcipher-vendored-openssl", "cache", "backup"] }
