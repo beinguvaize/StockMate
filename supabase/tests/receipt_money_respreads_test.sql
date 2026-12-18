@@ -15,6 +15,7 @@
 --      X = later collections + the receipt money that reaches the bill
 --      (refitted to the new total); typed below X refused; below the total
 --      till = P - X; at the total the till stays as far as it fits.
+--   p3 the third replay pass (total raised, Received untouched, till kept)
 --   t  tables: the Tester's F2 bill, r07, r09, i, i4, j, k at blank / total /
 --      total - 0.01 / total - 1 / lower; every edit sent twice.
 
@@ -450,6 +451,24 @@ BEGIN
   -- 500 = 100 till + 400 receipt, receipt 600 (200 advance), total 500, paid sent back 500.
   PERFORM pg_temp.mk(k || 'TUa', 500, 100, 600, 0, u, t);
   ok := ok || pg_temp.chk('u same 500: ', pg_temp.row(k || 'TUa', 500, 500, u, t), 'paid 500.00 = till 100.00 + later 0.00 + receipt 400.00, PAID | owed -200.00');
+  -- third pass: 1000 = 300 till + 700 receipt (receipt 2000, 1300 advance);
+  -- the total raised to 1500 with Received left at 1000. The first pass
+  -- fills the bill (300 + 1200), the second (own at 0) fills it too
+  -- (receipt 1500), the bill keeps its 300 till money: neither pass's spread
+  -- (rf 1200 <> r 1500), so the third pass gives the first pass's back.
+  -- Without it the bill would read till 0 + receipt 1500.
+  PERFORM pg_temp.mk(k || 'T3p', 1000, 300, 2000, 0, u, t);
+  -- Sent once with 1000 (a second 1000 is a lower Received than the 1500 now
+  -- stored: refused, like any typed figure below X), then twice with what the
+  -- form shows after the save (1500): no change.
+  r := public.edit_sale(p_id => k || 'T3p', p_items => '[]'::jsonb, p_total_amount => 1500, p_payment_method => 'CASH',
+    p_payment_status => 'PAID', p_paid_amount => 1000, p_date => '2026-12-10', p_shop_id => k || 'T3pc',
+    p_user_id => u, p_tenant_id => t);
+  PERFORM pg_temp.eqt('p3 answer', pg_temp.own(r), pg_temp.own(r));
+  ok := ok || pg_temp.chk('p3 1500/1000: ', format('own %s -> %s, receipt %s -> %s', r->>'own_before', r->>'own_after', r->>'receipt_before', r->>'receipt_after'),
+                          'own 300.00 -> 300.00, receipt 700.00 -> 1200.00')
+           || pg_temp.chk('p3 then 1500: ', pg_temp.row(k || 'T3p', 1500, 1500, u, t), 'paid 1500.00 = till 300.00 + later 0.00 + receipt 1200.00, PAID | owed -800.00')
+           || pg_temp.chk('p3 resend 1000: ', pg_temp.row(k || 'T3p', 1500, 1000, u, t), 'REFUSED PAID_BELOW_COLLECTED: PAID_BELOW_COLLECTED: Client receipts and collections already pay ' || chr(8377) || '1500.00 on this bill; Received cannot be below ' || chr(8377) || '1500.00.');
   PERFORM pg_temp.eqt('t audit clean', (SELECT count(*)::text FROM public.audit_sale_ledger(t)), '0');
 
   RAISE EXCEPTION 'ALL OK (rolled back): %', array_to_string(ok, E'\n  ');

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { receiptMoveLine, ownReducedLine } from './receiptMoveLine';
+import { receiptMoveLine, ownReducedLine, paidKeptLine } from './receiptMoveLine';
 
 // edit_sale's answers from supabase/tests/receipt_money_respreads_test.sql (made-up figures).
 describe('receipt money moved by an edit (20270233)', () => {
@@ -36,5 +36,18 @@ describe('till money cut by an edit (own_reduced, 20270233)', () => {
     expect(ownReducedLine({ own_reduced: '0.00' })).toBeNull();
     expect(ownReducedLine({ own_reduced: null })).toBeNull();
     expect(ownReducedLine(null)).toBeNull();
+  });
+});
+
+describe('paidKeptLine', () => {
+  it('says the stored paid stays and where it comes from', () => {
+    expect(paidKeptLine({ paid_kept: '300.00' }, { clientName: 'Client One' }))
+      .toBe("Paid stays ₹300: it comes from Client One's payments.");
+    expect(paidKeptLine({ paid_kept: 0 })).toBe("Paid stays ₹0: it comes from the client's payments.");
+  });
+  it('is quiet when nothing was kept or the server did not say', () => {
+    expect(paidKeptLine({ paid_kept: null })).toBeNull();
+    expect(paidKeptLine({})).toBeNull();
+    expect(paidKeptLine(null)).toBeNull();
   });
 });

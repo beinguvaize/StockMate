@@ -63,3 +63,15 @@ export function ownReducedLine(answer, { cur = '₹' } = {}) {
   const cut = num(answer.own_reduced);
   return cut > 0 ? `${money(cut, cur)} goes back to the customer.` : null;
 }
+
+/**
+ * A client's credit bill whose Received was typed below its stored paid
+ * (20270236 keeps the stored paid; edit_sale's paid_kept, 20270233 answer):
+ * "Paid stays ₹300: it comes from Client One's payments." Null otherwise.
+ */
+export function paidKeptLine(answer, { clientName, cur = '₹' } = {}) {
+  if (!answer || typeof answer !== 'object' || answer.paid_kept == null) return null;
+  const kept = num(answer.paid_kept);
+  const who = String(clientName || '').trim() ? `${String(clientName).trim()}'s` : "the client's";
+  return `Paid stays ${money(kept, cur)}: it comes from ${who} payments.`;
+}
