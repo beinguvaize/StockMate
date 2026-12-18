@@ -124,8 +124,9 @@ BEGIN
   VALUES (k || 'OLD', t, k || 'C3', 400, '2026-12-11', 'CASH', 'old receipt', u::text);
   PERFORM pg_temp.eqt('c0', pg_temp.st(k || 'C'), '1000.00 400.00 0.00 CREDIT PARTIAL | -');
   PERFORM pg_temp.eqt('c older receipt', pg_temp.ed(k || 'C', 1000, 400, 'CASH', k || 'C3', u, t),
-    'P0001|CLIENT_MONEY_ON_BILL|' || chr(8377) || '400.00 on this credit bill is client three''s money from another payment (receipt '
-    || k || 'OLD), placed here because this is the oldest open credit bill. A cash bill cannot hold it; keep it a credit bill.');
+    'P0001|CLIENT_MONEY_ON_BILL|' || chr(8377) || '400.00 on this credit bill is client three''s money from another payment: a receipt.'
+    || ' It sits here because this is the oldest open credit bill. A cash bill cannot hold it: keep it a credit bill, or delete that payment ('
+    || k || 'OLD) on the client''s page first.');
   ok := ok || 'c: an older unallocated receipt of 400 on the bill -> CASH refused'::text;
 
   -- d: unpaid credit -> cash; f: credit -> credit
@@ -177,11 +178,16 @@ BEGIN
     || 'client seven (CP-' || k || 'K2). Delete that payment on the client''s page first, then make it a cash bill.');
   PERFORM pg_temp.eqt('i F4 K2 to cash, paid 0', split_part(pg_temp.ed(k || 'K2', 1000, 0, 'CASH', k || 'C7', u, t), '|', 2), 'CLIENT_MONEY_ON_BILL');
   PERFORM pg_temp.eqt('i F5 K1 to cash', pg_temp.ed(k || 'K1', 500, 300, 'CASH', k || 'C7', u, t),
-    'P0001|CLIENT_MONEY_ON_BILL|' || chr(8377) || '300.00 on this credit bill is client seven''s money from another payment (paid at the counter for bill '
-    || COALESCE((SELECT bill_no::text FROM public.sales WHERE id = k || 'K2'), k || 'K2') || ' (CP-' || k || 'K2)), placed here because this is the oldest open credit bill.'
-    || ' A cash bill cannot hold it; keep it a credit bill.');
+    'P0001|CLIENT_MONEY_ON_BILL|' || chr(8377) || '300.00 on this credit bill is client seven''s money from another payment: paid at the counter for bill '
+    || COALESCE((SELECT bill_no::text FROM public.sales WHERE id = k || 'K2'), k || 'K2')
+    || '. It sits here because this is the oldest open credit bill. A cash bill cannot hold it: keep it a credit bill, or delete that payment (CP-'
+    || k || 'K2) on the client''s page first.');
   PERFORM pg_temp.eqt('i nothing changed', pg_temp.fp(t), wasfp);
-  ok := ok || 'i: F4 K2 (300 at the counter, money on K1 by age, K2 shows 0) -> CASH refused naming CP-K2 (paid 300 and paid 0); F5 K1 -> CASH refused naming K2''s counter money; shop unchanged'::text;
+  -- F5 way out: delete CP-K2 on the client's page, then K1 switches (paid 0, no money left on it)
+  PERFORM public.delete_client_payment(t, 'CP-' || k || 'K2');
+  PERFORM pg_temp.eqt('i F5 after delete', pg_temp.ed(k || 'K1', 500, 0, 'CASH', k || 'C7', u, t) || ' | ' || pg_temp.st(k || 'K1')
+      || ' owed ' || pg_temp.owed(k || 'C7'), 'ok | 500.00 0.00 0.00 CASH UNPAID | - owed 1500.00');
+  ok := ok || 'i: F4 K2 (300 at the counter, money on K1 by age, K2 shows 0) -> CASH refused naming CP-K2 (paid 300 and paid 0); F5 K1 -> CASH refused naming K2''s counter money and the way out; shop unchanged; after deleting CP-K2, K1 -> CASH saves (paid 0, owed 1500)'::text;
 
   RAISE EXCEPTION 'ALL OK (rolled back): %', array_to_string(ok, E'\n  ');
 END
