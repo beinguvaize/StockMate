@@ -345,6 +345,22 @@ export function varianceOf(physical, closingBal) {
   return (parseFloat(physical) || 0) - closingBal;
 }
 
+/**
+ * A CLOSED day's verdict: the SAVED count against the book as it reads NOW,
+ * the same way the phone does (counted - current closing). Saved rows are never
+ * rewritten. A day with no saved count keeps its saved variance as it is.
+ * `closingWas` is the saved closing when it differs from today's book, else null.
+ */
+export function closedDayVerdict({ savedCounted, savedVariance, savedClosing, bookNow }) {
+  const counted = savedCounted != null ? Number(savedCounted) : null;
+  const variance = counted != null
+    ? Math.round((counted - bookNow) * 100) / 100
+    : (savedVariance != null ? Number(savedVariance) : null);
+  const was = savedClosing != null ? Number(savedClosing) : null;
+  const closingWas = counted != null && was != null && Math.abs(was - bookNow) >= 0.01 ? was : null;
+  return { variance, closingWas };
+}
+
 /** How a count compares with the book: tone + words, as the page has always said them. */
 export function varianceLook(v, { surplusWord = 'Cash Over' } = {}) {
   if (v == null) return null;
@@ -451,14 +467,20 @@ export function historySummary(dayBook = []) {
  * History table rows, newest first. A figure the day_book row does not
  * hold (an open day has no totals until it is closed) is null, drawn "—".
  */
-export function historyRows(dayBook = [], { today, selectedDate } = {}) {
+export function historyRows(dayBook = [], { today, selectedDate, bookNow = null } = {}) {
   const n = (v) => (v == null ? null : Number(v) || 0);
   return [...(dayBook || [])]
     .sort((a, b) => b.date.localeCompare(a.date))
     .map(rec => {
       const sales = n(rec.total_sales);
       const exp = n(rec.total_expenses);
-      const variance = rec.variance != null ? Number(rec.variance) : null;
+      let variance = rec.variance != null ? Number(rec.variance) : null;
+      let closing = n(rec.closing_balance);
+      // The selected closed day: judge the saved count against today's book.
+      if (bookNow && rec.is_closed && rec.date === bookNow.date && rec.physical_cash != null) {
+        variance = closedDayVerdict({ savedCounted: rec.physical_cash, savedVariance: rec.variance, savedClosing: rec.closing_balance, bookNow: bookNow.closing }).variance;
+        closing = bookNow.closing;
+      }
       return {
         key: rec.id || rec.date,
         date: rec.date,
@@ -468,7 +490,7 @@ export function historyRows(dayBook = [], { today, selectedDate } = {}) {
         opening: n(rec.opening_balance),
         sales,
         expenses: exp,
-        closing: n(rec.closing_balance),
+        closing,
         net: sales == null && exp == null ? null : (sales || 0) - (exp || 0),
         variance,
         hasDiscrep: variance != null && Math.abs(variance) >= 0.01,

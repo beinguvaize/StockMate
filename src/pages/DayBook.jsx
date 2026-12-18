@@ -23,7 +23,7 @@ import CloseDayDialog from '../components/daybook/CloseDayDialog';
 import DayBookHistory from '../components/daybook/DayBookHistory';
 import { Tile, Tiles, Box, Line, VarianceStrip, Banner, AmountField, money } from '../components/daybook/parts';
 import {
-  ALL_STORES, buildDayLedger, varianceOf, varianceLook, dayPills, methodLabel, entryPill,
+  ALL_STORES, buildDayLedger, closedDayVerdict, varianceOf, varianceLook, dayPills, methodLabel, entryPill,
   dayLabel, timeLabel, closedAtLabel, shiftDay,
 } from '../lib/dayBookView';
 import { todayISOInAppTZ, cn } from '../lib/utils';
@@ -189,7 +189,7 @@ const DayBook = () => {
 
   if (showHistory) {
     return (
-      <DayBookHistory dayBook={dayBook || []} cy={cy} today={today} selectedDate={selectedDate}
+      <DayBookHistory bookNow={{ date: selectedDate, closing: ledger.closingBal }} dayBook={dayBook || []} cy={cy} today={today} selectedDate={selectedDate}
         onBack={() => setShowHistory(false)}
         onPick={(d) => { setSelectedDate(d); setShowHistory(false); }} />
     );
@@ -199,7 +199,11 @@ const DayBook = () => {
   const net = ledger.cashIn - ledger.cashOut;
   const noRows = ledger.entries.length === 0;
   const countLook = varianceLook(variance);
-  const savedLook = varianceLook(ledger.savedVariance);
+  const closedVerdict = ledger.isLocked ? closedDayVerdict({
+    savedCounted: ledger.savedPhysicalCash, savedVariance: ledger.savedVariance,
+    savedClosing: record?.closing_balance, bookNow: ledger.closingBal,
+  }) : null;
+  const savedLook = varianceLook(closedVerdict ? closedVerdict.variance : ledger.savedVariance);
   const varWords = (look, v) => look && (look.exact ? 'Exact match' : money(v, cy, { signed: true, plus: true }));
 
   return (
@@ -411,7 +415,10 @@ const DayBook = () => {
             {ledger.isLocked ? (
               <>
                 <Line label="Counted" value={ledger.savedPhysicalCash != null ? money(ledger.savedPhysicalCash, cy) : '—'} />
-                <VarianceStrip look={savedLook} value={savedLook && !savedLook.exact ? varWords(savedLook, ledger.savedVariance) : null} />
+                <VarianceStrip look={savedLook} value={savedLook && !savedLook.exact ? varWords(savedLook, closedVerdict.variance) : null} />
+                {closedVerdict.closingWas != null && (
+                  <p className="mt-1.5 text-[12px] text-mute">Book balance was {money(closedVerdict.closingWas, cy)} when this day was closed</p>
+                )}
               </>
             ) : (
               <>
