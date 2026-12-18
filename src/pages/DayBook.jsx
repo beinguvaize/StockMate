@@ -189,7 +189,7 @@ const DayBook = () => {
 
   if (showHistory) {
     return (
-      <DayBookHistory bookNow={{ date: selectedDate, closing: ledger.closingBal }} dayBook={dayBook || []} cy={cy} today={today} selectedDate={selectedDate}
+      <DayBookHistory bookNow={{ date: selectedDate, location: storeFilter, closing: ledger.closingBal }} dayBook={dayBook || []} cy={cy} today={today} selectedDate={selectedDate}
         onBack={() => setShowHistory(false)}
         onPick={(d) => { setSelectedDate(d); setShowHistory(false); }} />
     );

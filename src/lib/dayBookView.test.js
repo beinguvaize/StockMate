@@ -357,3 +357,23 @@ describe('closed day verdict: saved Counted against the book now', () => {
     expect(by['2026-12-11']).toEqual([500, -50]);
   });
 });
+
+describe('History: location rule and summary use the same verdict', () => {
+  const A = '00000000-0000-0000-0000-000000000000';
+  const rec = (id, loc, extra = {}) => ({ id, date: '2026-12-10', location_id: loc, is_closed: true, closing_balance: 500, physical_cash: 450, variance: -50, ...extra });
+  const recs = [rec('a', 'S1'), rec('b', 'S2'), rec('c', A)];
+  const bookNow = { date: '2026-12-10', location: 'S1', closing: 450 };
+  it('only this store row is recomputed', () => {
+    const rows = historyRows(recs, { today: '2026-12-17', selectedDate: '2026-12-10', bookNow });
+    expect(Object.fromEntries(rows.map(r => [r.key, [r.closing, r.variance]]))).toEqual({ a: [450, 0], b: [500, -50], c: [500, -50] });
+  });
+  it('a row with no location counts as All Stores', () => {
+    const rows = historyRows([rec('x', null)], { today: '2026-12-17', selectedDate: '2026-12-10', bookNow: { ...bookNow, location: A } });
+    expect([rows[0].closing, rows[0].variance]).toEqual([450, 0]);
+  });
+  it('summary tiles agree with the row: the selected day is no longer short', () => {
+    const s = historySummary(recs, { bookNow });
+    expect([s.discrepDays, s.shortDays]).toEqual([2, 2]);
+    expect(historySummary(recs).shortDays).toBe(3);
+  });
+});

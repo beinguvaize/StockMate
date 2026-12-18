@@ -447,9 +447,28 @@ export function closedAtLabel(v) {
   return time ? `${formatDate(v)}, ${time}` : formatDate(v);
 }
 
+/**
+ * One row's variance and closing for History and its summary. Only the
+ * selected closed, counted row of THIS drawer (same date AND same location)
+ * is judged against today's book; every other row keeps its saved figures.
+ */
+export function rowVerdict(rec, bookNow = null) {
+  const saved = rec.variance != null ? Number(rec.variance) : null;
+  const closing = rec.closing_balance;
+  if (bookNow && rec.is_closed && rec.date === bookNow.date && rec.physical_cash != null
+      && (rec.location_id || ALL_STORES) === (bookNow.location || ALL_STORES)) {
+    return {
+      variance: closedDayVerdict({ savedCounted: rec.physical_cash, savedVariance: rec.variance, savedClosing: closing, bookNow: bookNow.closing }).variance,
+      closing: bookNow.closing,
+    };
+  }
+  return { variance: saved, closing: closing == null ? null : Number(closing) || 0 };
+}
+
 /** History strip: the same counts and sums the page showed. */
-export function historySummary(dayBook = []) {
+export function historySummary(dayBook = [], { bookNow = null } = {}) {
   const rows = dayBook || [];
+  const vOf = (r) => rowVerdict(r, bookNow).variance;
   const totalSales = rows.reduce((s, r) => s + (Number(r.total_sales) || 0), 0);
   const totalExp = rows.reduce((s, r) => s + (Number(r.total_expenses) || 0), 0);
   return {
@@ -458,8 +477,8 @@ export function historySummary(dayBook = []) {
     totalSales,
     totalExp,
     net: totalSales - totalExp,
-    discrepDays: rows.filter(r => r.variance != null && Math.abs(Number(r.variance)) >= 0.01).length,
-    shortDays: rows.filter(r => r.variance != null && Number(r.variance) < -0.01).length,
+    discrepDays: rows.filter(r => vOf(r) != null && Math.abs(vOf(r)) >= 0.01).length,
+    shortDays: rows.filter(r => vOf(r) != null && vOf(r) < -0.01).length,
   };
 }
 
@@ -474,13 +493,9 @@ export function historyRows(dayBook = [], { today, selectedDate, bookNow = null 
     .map(rec => {
       const sales = n(rec.total_sales);
       const exp = n(rec.total_expenses);
-      let variance = rec.variance != null ? Number(rec.variance) : null;
-      let closing = n(rec.closing_balance);
-      // The selected closed day: judge the saved count against today's book.
-      if (bookNow && rec.is_closed && rec.date === bookNow.date && rec.physical_cash != null) {
-        variance = closedDayVerdict({ savedCounted: rec.physical_cash, savedVariance: rec.variance, savedClosing: rec.closing_balance, bookNow: bookNow.closing }).variance;
-        closing = bookNow.closing;
-      }
+      const v = rowVerdict(rec, bookNow);
+      const variance = v.variance;
+      const closing = rec.closing_balance == null ? null : v.closing;
       return {
         key: rec.id || rec.date,
         date: rec.date,

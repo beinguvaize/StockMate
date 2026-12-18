@@ -9,7 +9,7 @@ import { historySummary, historyRows, dayLabel } from '../../lib/dayBookView';
 
 /** Day Book History (mockup daybook-07). Clicking a day opens its ledger. */
 export default function DayBookHistory({ bookNow, dayBook, cy, today, selectedDate, onBack, onPick }) {
-  const s = historySummary(dayBook);
+  const s = historySummary(dayBook, { bookNow });
   const rows = historyRows(dayBook, { today, selectedDate, bookNow });
   const dash = <span className="text-faint">—</span>;
   const amt = (v) => (v == null ? dash : money(v, cy, { signed: true }));
