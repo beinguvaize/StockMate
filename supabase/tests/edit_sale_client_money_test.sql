@@ -5,9 +5,13 @@
 -- Works whether edit_sale returns void or jsonb, with or without 20270233 /
 -- 20270234. Every edit that saves is sent twice: the second must change
 -- nothing in the shop. Figures are made up.
---   a  counter money (CP-<bill>) -> CASH: refused, nothing changed
+--   a  counter money (CP-<bill>) -> CASH: refused, names CP-<bill>, nothing changed
 --   b  counter money + a new receipt -> UPI: refused, names the counter money only
---   c  an older unallocated receipt spread on the bill -> CASH: refused
+--   c  an older unallocated receipt spread on the bill -> CASH: refused, names the receipt
+--   i  F4: K1 credit 500 older unpaid, K2 credit 1000 with 300 at the counter
+--      (CP-K2's money sits on K1 by age; K2 shows paid 0): K2 -> CASH paid 300
+--      refused, names CP-K2. F5: K1 -> CASH refused, names CP-K2 as another
+--      bill's counter money. Shop unchanged by both.
 --   d  an unpaid credit bill -> CASH: saves, as before
 --   e  a credit bill of no client, paid at the counter -> CASH: saves, as before
 --   f  credit -> credit: saves, as before
@@ -91,8 +95,8 @@ BEGIN
   INSERT INTO public.clients (id, tenant_id, name) VALUES
     (k || 'C1', t, 'client one'), (k || 'C2', t, 'client two'), (k || 'C3', t, 'client three'),
     (k || 'C4', t, 'client four'), (k || 'C5', t, 'client five'), (k || 'C6', t, 'client six');
-  msg200 := 'P0001|CLIENT_MONEY_ON_BILL|' || chr(8377) || '200.00 on this credit bill is the client''s payment (paid at the counter or an older receipt).'
-            || ' A cash bill cannot hold it. Keep it a credit bill, or delete that payment first.';
+  msg200 := 'P0001|CLIENT_MONEY_ON_BILL|' || chr(8377) || '200.00 was taken at the counter for this bill and is recorded as a payment from '
+            || 'client one (CP-' || k || 'A). Delete that payment on the client''s page first, then make it a cash bill.';
 
   -- a: counter money
   PERFORM public.process_sale(p_id => k || 'A', p_shop_id => k || 'C1', p_items => '[]'::jsonb, p_total_amount => 1000,
@@ -109,7 +113,8 @@ BEGIN
   PERFORM public.settle_client_payment(p_id => k || 'PB', p_tenant_id => t, p_client_id => k || 'C2', p_amount => 300,
     p_date => '2026-12-11', p_method => 'CASH', p_notes => NULL, p_recorded_by => u::text, p_bills => ARRAY[k || 'B']);
   PERFORM pg_temp.eqt('b0', pg_temp.st(k || 'B'), '1000.00 500.00 300.00 CREDIT PARTIAL | -');
-  PERFORM pg_temp.eqt('b counter + receipt', pg_temp.ed(k || 'B', 1000, 500, 'UPI', k || 'C2', u, t), msg200);
+  PERFORM pg_temp.eqt('b counter + receipt', pg_temp.ed(k || 'B', 1000, 500, 'UPI', k || 'C2', u, t),
+    replace(replace(msg200, 'client one', 'client two'), k || 'A)', k || 'B)'));
   ok := ok || 'b: 200 counter + 300 receipt -> UPI refused, names the 200 only'::text;
 
   -- c: an older unallocated receipt (before 20270132) spread on the bill by age
@@ -119,7 +124,8 @@ BEGIN
   VALUES (k || 'OLD', t, k || 'C3', 400, '2026-12-11', 'CASH', 'old receipt', u::text);
   PERFORM pg_temp.eqt('c0', pg_temp.st(k || 'C'), '1000.00 400.00 0.00 CREDIT PARTIAL | -');
   PERFORM pg_temp.eqt('c older receipt', pg_temp.ed(k || 'C', 1000, 400, 'CASH', k || 'C3', u, t),
-    replace(msg200, '200.00', '400.00'));
+    'P0001|CLIENT_MONEY_ON_BILL|' || chr(8377) || '400.00 on this credit bill is client three''s money from another payment (receipt '
+    || k || 'OLD), placed here because this is the oldest open credit bill. A cash bill cannot hold it; keep it a credit bill.');
   ok := ok || 'c: an older unallocated receipt of 400 on the bill -> CASH refused'::text;
 
   -- d: unpaid credit -> cash; f: credit -> credit
@@ -156,6 +162,26 @@ BEGIN
       || ' | ' || pg_temp.st(k || 'H') || ' owed ' || pg_temp.owed(k || 'C6'),
     'ok | 600.00 250.00 250.00 CASH PARTIAL | - owed 350.00');
   ok := ok || 'h: paid only from a new receipt (receipt_paid 250) -> CASH saves; no sale row, owed 350'::text;
+
+  -- i: F4 / F5. K1 older unpaid credit 500; K2 credit 1000 with 300 at the counter.
+  INSERT INTO public.clients (id, tenant_id, name) VALUES (k || 'C7', t, 'client seven');
+  PERFORM public.process_sale(p_id => k || 'K1', p_shop_id => k || 'C7', p_items => '[]'::jsonb, p_total_amount => 500,
+    p_payment_method => 'CREDIT', p_payment_status => 'UNPAID', p_date => '2026-12-09', p_user_id => u, p_tenant_id => t, p_paid_amount => 0);
+  PERFORM public.process_sale(p_id => k || 'K2', p_shop_id => k || 'C7', p_items => '[]'::jsonb, p_total_amount => 1000,
+    p_payment_method => 'CREDIT', p_payment_status => 'PARTIAL', p_date => '2026-12-10', p_user_id => u, p_tenant_id => t, p_paid_amount => 300);
+  was := pg_temp.st(k || 'K1') || ' / ' || pg_temp.st(k || 'K2') || ' owed ' || pg_temp.owed(k || 'C7'); wasfp := pg_temp.fp(t);
+  PERFORM pg_temp.eqt('i0 spread by age', was,
+    '500.00 300.00 0.00 CREDIT PARTIAL | - / 1000.00 0.00 0.00 CREDIT UNPAID | - owed 1200.00');
+  PERFORM pg_temp.eqt('i F4 K2 to cash', pg_temp.ed(k || 'K2', 1000, 300, 'CASH', k || 'C7', u, t),
+    'P0001|CLIENT_MONEY_ON_BILL|' || chr(8377) || '300.00 was taken at the counter for this bill and is recorded as a payment from '
+    || 'client seven (CP-' || k || 'K2). Delete that payment on the client''s page first, then make it a cash bill.');
+  PERFORM pg_temp.eqt('i F4 K2 to cash, paid 0', split_part(pg_temp.ed(k || 'K2', 1000, 0, 'CASH', k || 'C7', u, t), '|', 2), 'CLIENT_MONEY_ON_BILL');
+  PERFORM pg_temp.eqt('i F5 K1 to cash', pg_temp.ed(k || 'K1', 500, 300, 'CASH', k || 'C7', u, t),
+    'P0001|CLIENT_MONEY_ON_BILL|' || chr(8377) || '300.00 on this credit bill is client seven''s money from another payment (paid at the counter for bill '
+    || COALESCE((SELECT bill_no::text FROM public.sales WHERE id = k || 'K2'), k || 'K2') || ' (CP-' || k || 'K2)), placed here because this is the oldest open credit bill.'
+    || ' A cash bill cannot hold it; keep it a credit bill.');
+  PERFORM pg_temp.eqt('i nothing changed', pg_temp.fp(t), wasfp);
+  ok := ok || 'i: F4 K2 (300 at the counter, money on K1 by age, K2 shows 0) -> CASH refused naming CP-K2 (paid 300 and paid 0); F5 K1 -> CASH refused naming K2''s counter money; shop unchanged'::text;
 
   RAISE EXCEPTION 'ALL OK (rolled back): %', array_to_string(ok, E'\n  ');
 END
