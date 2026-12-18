@@ -44,13 +44,48 @@ LANGUAGE sql AS $$
            replace((p->'moved_to')::text, p_k, ''), p->>'advance_change')
 $$;
 
+-- The whole shop's money, ids and times left out: bills, cash-book rows,
+-- receipt allocations, client balances.
+CREATE OR REPLACE FUNCTION pg_temp.fp(p_tenant uuid) RETURNS text
+LANGUAGE sql AS $$
+  SELECT concat_ws(' || ',
+    (SELECT string_agg(format('%s %s/%s/%s %s %s', id, "totalAmount"::numeric(12,2), "paidAmount"::numeric(12,2),
+              COALESCE(receipt_paid, 0)::numeric(12,2), "paymentStatus", "paymentMethod"), ', ' ORDER BY id)
+       FROM public.sales WHERE tenant_id = p_tenant),
+    (SELECT string_agg(format('%s %s %s %s %s', ref_id, direction, amount::numeric(12,2), mode, note), ', '
+              ORDER BY ref_id, note, direction, amount)
+       FROM public.account_transactions WHERE tenant_id = p_tenant),
+    (SELECT string_agg(format('%s %s', id, allocated_to), ', ' ORDER BY id)
+       FROM public.client_payments WHERE tenant_id = p_tenant AND deleted_at IS NULL),
+    (SELECT string_agg(format('%s %s', id, COALESCE(outstanding_balance, 0)::numeric(12,2)), ', ' ORDER BY id)
+       FROM public.clients WHERE tenant_id = p_tenant))
+$$;
+
+-- Every edit is sent twice (a queued edit replayed, or Save pressed again):
+-- the second must change nothing anywhere in the shop, and its answer must
+-- say nothing moved. The first answer is returned.
 CREATE OR REPLACE FUNCTION pg_temp.ed(p_id text, p_total numeric, p_paid numeric, p_method text, p_shop text,
                                       p_user uuid, p_tenant uuid) RETURNS jsonb
-LANGUAGE sql AS $$
-  SELECT public.edit_sale(p_id => p_id, p_items => '[]'::jsonb, p_total_amount => p_total, p_payment_method => p_method,
+LANGUAGE plpgsql AS $$
+DECLARE r jsonb; r2 jsonb; f1 text; f2 text;
+BEGIN
+  r := public.edit_sale(p_id => p_id, p_items => '[]'::jsonb, p_total_amount => p_total, p_payment_method => p_method,
     p_payment_status => 'PAID', p_paid_amount => p_paid, p_date => '2026-12-10', p_shop_id => p_shop,
-    p_user_id => p_user, p_tenant_id => p_tenant)
-$$;
+    p_user_id => p_user, p_tenant_id => p_tenant);
+  f1 := pg_temp.fp(p_tenant);
+  r2 := public.edit_sale(p_id => p_id, p_items => '[]'::jsonb, p_total_amount => p_total, p_payment_method => p_method,
+    p_payment_status => 'PAID', p_paid_amount => p_paid, p_date => '2026-12-10', p_shop_id => p_shop,
+    p_user_id => p_user, p_tenant_id => p_tenant);
+  f2 := pg_temp.fp(p_tenant);
+  IF f1 IS DISTINCT FROM f2 THEN
+    RAISE EXCEPTION 'FAIL not idempotent (% total % paid %): after 1st % | after 2nd %', p_id, p_total, p_paid, f1, f2;
+  END IF;
+  IF COALESCE((r2->>'receipt_moved')::numeric, 0) <> 0 OR COALESCE((r2->>'own_reduced')::numeric, 0) <> 0
+     OR COALESCE((r2->>'own_added')::numeric, 0) <> 0 OR COALESCE((r2->>'advance_change')::numeric, 0) <> 0 THEN
+    RAISE EXCEPTION 'FAIL second answer not quiet (%): %', p_id, r2;
+  END IF;
+  RETURN r;
+END $$;
 
 CREATE OR REPLACE FUNCTION pg_temp.try_ed(p_id text, p_total numeric, p_paid numeric, p_method text, p_shop text,
                                           p_user uuid, p_tenant uuid) RETURNS text
@@ -90,7 +125,8 @@ BEGIN
     (k || 'C1', t, 'client one'), (k || 'C2', t, 'client two'), (k || 'C3', t, 'client three'),
     (k || 'C4', t, 'client four'), (k || 'C5', t, 'client five'),
     (k || 'C6', t, 'client six'), (k || 'C7', t, 'client seven'), (k || 'C8', t, 'client eight'),
-    (k || 'C9', t, 'client nine');
+    (k || 'C9', t, 'client nine'), (k || 'C10', t, 'client ten'), (k || 'C11', t, 'client eleven'),
+    (k || 'C12', t, 'client twelve');
 
   -- a: no receipts, no collections (walk-in, and a named client): as before
   PERFORM public.process_sale(p_id => k || 'A', p_shop_id => NULL, p_items => '[]'::jsonb, p_total_amount => 1000,
@@ -217,12 +253,12 @@ BEGIN
   r := pg_temp.ed(k || 'I', 1000, NULL, 'CASH', k || 'C7', u, t);
   PERFORM pg_temp.eqt('i3 blank', pg_temp.own(r) || ' | ' || pg_temp.st(k || 'I'),
     'own 400.00>400.00 cut 0.00 add 0.00 | 1000.00 900.00 500.00 PARTIAL | IN 400.00 POS sale (edited)');
-  -- i4: typed below the receipt money: refused (typing cannot take receipt money off; the
-  -- receipt is changed on its own screen), the bill as it was
-  PERFORM pg_temp.eqt('i4 below receipt', pg_temp.try_ed(k || 'I', 1000, 200, 'CASH', k || 'C7', u, t) || ' | ' || pg_temp.st(k || 'I'),
-    'P0001|PAID_BELOW_COLLECTED|PAID_BELOW_COLLECTED: This bill holds ' || chr(8377) || '500.00 collected later or paid by the client''s receipts; paid cannot go below that.'
-    || ' | 1000.00 900.00 500.00 PARTIAL | IN 400.00 POS sale (edited)');
-  ok := ok || 'i: part paid 800 (300 till + 500 receipt): typed 600 -> till 100; typed 900 -> till 400; blank keeps; typed 200 (below the 500 receipt) refused'::text;
+  -- i4: typed below the receipt money: the till gives way to 0, receipt money is not cut by
+  -- typing (it stays on the bill: paid 500); receipt_filled says the bill shows 300 more than typed
+  r := pg_temp.ed(k || 'I', 1000, 200, 'CASH', k || 'C7', u, t);
+  PERFORM pg_temp.eqt('i4 below receipt', pg_temp.own(r) || ' filled ' || (r->>'receipt_filled') || ' | ' || pg_temp.st(k || 'I'),
+    'own 400.00>0.00 cut 400.00 add 0.00 filled 300.00 | 1000.00 500.00 500.00 PARTIAL | -');
+  ok := ok || 'i: part paid 800 (300 till + 500 receipt): typed 600 -> till 100; typed 900 -> till 400; blank keeps; typed 200 -> till 0, receipt 500 stays (paid 500, receipt_filled 300)'::text;
 
   -- j: typed lower than the later collection: refused
   PERFORM public.process_sale(p_id => k || 'J', p_shop_id => k || 'C8', p_items => '[]'::jsonb, p_total_amount => 1000,
@@ -233,9 +269,12 @@ BEGIN
   r := pg_temp.ed(k || 'J', 1000, 650, 'CASH', k || 'C8', u, t);
   PERFORM pg_temp.eqt('j1 till gives way first', pg_temp.own(r) || ' | ' || pg_temp.st(k || 'J'),
     'own 300.00>150.00 cut 150.00 add 0.00 | 1000.00 650.00 500.00 PARTIAL | IN 100.00 Collection on sale ; IN 50.00 POS sale (edited)');
-  PERFORM pg_temp.eqt('j2 below collection', pg_temp.try_ed(k || 'J', 1000, 550, 'CASH', k || 'C8', u, t),
-    'P0001|PAID_BELOW_COLLECTED|PAID_BELOW_COLLECTED: This bill holds ' || chr(8377) || '600.00 collected later or paid by the client''s receipts; paid cannot go below that.');
-  ok := ok || 'j: 200 till + 100 later + 500 receipt: typed 650 -> till 50, collection stays; typed 550 refused (floor 600)'::text;
+  PERFORM pg_temp.eqt('j2 below collection', pg_temp.try_ed(k || 'J', 1000, 50, 'CASH', k || 'C8', u, t),
+    'P0001|PAID_BELOW_COLLECTED|PAID_BELOW_COLLECTED: This bill has ' || chr(8377) || '100.00 collected later; paid cannot go below that.');
+  r := pg_temp.ed(k || 'J', 1000, 550, 'CASH', k || 'C8', u, t);
+  PERFORM pg_temp.eqt('j3 till to 0, collection stays', pg_temp.own(r) || ' | ' || pg_temp.st(k || 'J'),
+    'own 150.00>100.00 cut 50.00 add 0.00 | 1000.00 600.00 500.00 PARTIAL | IN 100.00 Collection on sale');
+  ok := ok || 'j: 200 till + 100 later + 500 receipt: typed 650 -> till 50, collection stays; typed 50 refused (below the 100 collected); typed 550 -> till 0, paid 600'::text;
 
   -- k: own money above the new total (own 300, total 250): till cut to 250, 50 back, all receipt money moves off
   PERFORM public.process_sale(p_id => k || 'K', p_shop_id => k || 'C9', p_items => '[]'::jsonb, p_total_amount => 800,
@@ -247,6 +286,45 @@ BEGIN
     'own 300.00>250.00 cut 50.00 add 0.00 | 500.00>0.00 moved 500.00 to [] adv 500.00 | 250.00 250.00 0.00 PAID | IN 250.00 POS sale (edited) | owed -500.00');
   PERFORM pg_temp.eqt('k audit clean', (SELECT count(*)::text FROM public.audit_sale_ledger(t)), '0');
   ok := ok || 'k: own 300 > total 250: till row 300 -> 250 (50 back, own_reduced 50, as a bill without receipts), receipt 500 all to advance'::text;
+
+
+  -- r15 (Tester run 3): own money 0, receipt 200 on a 500 bill, typed 400 -> till 200 + receipt 200 in
+  -- the same edit (the sales trigger did not re-spread: the written paid did not change)
+  PERFORM public.process_sale(p_id => k || 'Q', p_shop_id => k || 'C10', p_items => '[]'::jsonb, p_total_amount => 500,
+    p_payment_method => 'CASH', p_payment_status => 'UNPAID', p_date => '2026-12-10', p_user_id => u, p_tenant_id => t, p_paid_amount => 0);
+  PERFORM public.settle_client_payment(p_id => k || 'PQ', p_tenant_id => t, p_client_id => k || 'C10', p_amount => 200,
+    p_date => '2026-12-11', p_method => 'CASH', p_notes => NULL, p_recorded_by => u::text, p_bills => ARRAY[k || 'Q']);
+  r := pg_temp.ed(k || 'Q', 500, 400, 'CASH', k || 'C10', u, t);
+  PERFORM pg_temp.eqt('r15', pg_temp.own(r) || ' | ' || pg_temp.st(k || 'Q') || ' | owed ' || pg_temp.owed(k || 'C10')
+      || ' | ' || (SELECT replace(allocated_to::text, k, '') FROM public.client_payments WHERE id = k || 'PQ'),
+    'own 0.00>200.00 cut 0.00 add 200.00 | 500.00 400.00 200.00 PARTIAL | IN 200.00 POS sale (edited) | owed 100.00 | [{"amount": 200.00, "sale_id": "Q"}]');
+  ok := ok || 'r15: 500 bill, receipt 200, own 0, typed 400 -> till 200 + receipt 200 = 400 in one edit; repeat changes nothing'::text;
+
+  -- r15 FIFO: the receipt was spread by age (no bill named), two open bills; typed paid on the older one
+  PERFORM public.process_sale(p_id => k || 'F1', p_shop_id => k || 'C11', p_items => '[]'::jsonb, p_total_amount => 300,
+    p_payment_method => 'CASH', p_payment_status => 'UNPAID', p_date => '2026-12-09', p_user_id => u, p_tenant_id => t, p_paid_amount => 0);
+  PERFORM public.process_sale(p_id => k || 'F2', p_shop_id => k || 'C11', p_items => '[]'::jsonb, p_total_amount => 300,
+    p_payment_method => 'CASH', p_payment_status => 'UNPAID', p_date => '2026-12-10', p_user_id => u, p_tenant_id => t, p_paid_amount => 0);
+  PERFORM public.settle_client_payment(p_id => k || 'PF1', p_tenant_id => t, p_client_id => k || 'C11', p_amount => 400,
+    p_date => '2026-12-11', p_method => 'CASH', p_notes => NULL, p_recorded_by => u::text);
+  PERFORM pg_temp.eqt('r15 fifo before', pg_temp.st(k || 'F1') || ' / ' || pg_temp.st(k || 'F2'),
+    '300.00 300.00 300.00 PAID | - / 300.00 100.00 100.00 PARTIAL | -');
+  r := pg_temp.ed(k || 'F2', 300, 250, 'CASH', k || 'C11', u, t);
+  PERFORM pg_temp.eqt('r15 fifo', pg_temp.own(r) || ' | ' || pg_temp.st(k || 'F1') || ' / ' || pg_temp.st(k || 'F2') || ' | owed ' || pg_temp.owed(k || 'C11'),
+    'own 0.00>150.00 cut 0.00 add 150.00 | 300.00 300.00 300.00 PAID | - / 300.00 250.00 100.00 PARTIAL | IN 150.00 POS sale (edited) | owed 50.00');
+  ok := ok || 'r15 fifo: receipt 400 by age over 300+300 (F2 holds 100), F2 typed 250 -> till 150 + receipt 100; repeat changes nothing'::text;
+
+  -- r09: total lowered to 350, typed 300; the client's advance refits into the gap: answer says receipt_filled 50
+  PERFORM public.process_sale(p_id => k || 'N9', p_shop_id => k || 'C12', p_items => '[]'::jsonb, p_total_amount => 500,
+    p_payment_method => 'CASH', p_payment_status => 'PARTIAL', p_date => '2026-12-10', p_user_id => u, p_tenant_id => t, p_paid_amount => 100);
+  PERFORM public.settle_client_payment(p_id => k || 'P9', p_tenant_id => t, p_client_id => k || 'C12', p_amount => 600,
+    p_date => '2026-12-11', p_method => 'CASH', p_notes => NULL, p_recorded_by => u::text, p_bills => ARRAY[k || 'N9']);
+  PERFORM pg_temp.eqt('r09 before', pg_temp.st(k || 'N9') || ' | owed ' || pg_temp.owed(k || 'C12'),
+    '500.00 500.00 400.00 PAID | IN 100.00 POS sale | owed -200.00');
+  r := pg_temp.ed(k || 'N9', 350, 300, 'CASH', k || 'C12', u, t);
+  PERFORM pg_temp.eqt('r09', pg_temp.own(r) || ' filled ' || (r->>'receipt_filled') || ' | ' || pg_temp.st(k || 'N9') || ' | owed ' || pg_temp.owed(k || 'C12'),
+    'own 100.00>0.00 cut 100.00 add 0.00 filled 50.00 | 350.00 350.00 350.00 PAID | - | owed -250.00');
+  ok := ok || 'r09: 500 (100 till + 400 receipt, 200 advance) -> 350 typed 300: the advance fills the gap, so the till gives way fully (100 back), bill 350 all receipt; receipt_filled 50; a repeat changes nothing'::text;
 
   RAISE EXCEPTION 'ALL OK (rolled back): %', array_to_string(ok, E'\n  ');
 END

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { receiptMoveLine, ownReducedLine } from './receiptMoveLine';
+import { receiptMoveLine, ownReducedLine, receiptFilledLine } from './receiptMoveLine';
 
 // edit_sale's answers from supabase/tests/receipt_money_respreads_test.sql (made-up figures).
 describe('receipt money moved by an edit (20270233)', () => {
@@ -36,5 +36,17 @@ describe('till money cut by an edit (own_reduced, 20270233)', () => {
     expect(ownReducedLine({ own_reduced: '0.00' })).toBeNull();
     expect(ownReducedLine({ own_reduced: null })).toBeNull();
     expect(ownReducedLine(null)).toBeNull();
+  });
+});
+
+describe('receipt money filled the bill past the typed paid (receipt_filled, 20270233)', () => {
+  it('r09: 50 filled', () => {
+    expect(receiptFilledLine({ receipt_filled: '50.00' }, { clientName: 'Client One' }))
+      .toBe("₹50 of Client One's receipt money was put on this bill.");
+  });
+  it('nothing filled, no paid typed, no answer: no line', () => {
+    expect(receiptFilledLine({ receipt_filled: '0.00' })).toBeNull();
+    expect(receiptFilledLine({ receipt_filled: null })).toBeNull();
+    expect(receiptFilledLine(null)).toBeNull();
   });
 });

@@ -42,4 +42,11 @@ void main() {
     expect(ownReducedLine({'own_reduced': null}), isNull);
     expect(ownReducedLine(null), isNull);
   });
+
+  test('receipt money filled past the typed paid', () {
+    expect(receiptFilledLine({'receipt_filled': '50.00'}, clientName: 'Client One'),
+        contains("of Client One's receipt money was put on this bill."));
+    expect(receiptFilledLine({'receipt_filled': '0.00'}), isNull);
+    expect(receiptFilledLine(null), isNull);
+  });
 }

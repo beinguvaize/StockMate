@@ -42,7 +42,7 @@ import { knownBalance } from '../../components/clients/paymentActions';
 import { isElectron } from '../../lib/offline/hookAdapter';
 import { NO_HOLD } from '../../lib/moneyGate';
 import { editToastMessage } from './lib/saleSaveOutcome';
-import { receiptMoveLine, ownReducedLine } from './lib/receiptMoveLine';
+import { receiptMoveLine, ownReducedLine, receiptFilledLine } from './lib/receiptMoveLine';
 import { posSaveFailure } from './lib/posSaveFailure';
 import useReturnRefunds from './lib/useReturnRefunds';
 import { runDispatch } from './lib/billDispatch';
@@ -358,6 +358,11 @@ const SalesPage = () => {
     if (moved) addNotification(moved, 'info');
     const back = !result?.error && ownReducedLine(result?.respread, { cur: businessProfile?.currencySymbol || '₹' });
     if (back) addNotification(back, 'info');
+    const filled = !result?.error && receiptFilledLine(result?.respread, {
+      clientName: clients.find(c => c.id === result?.respread?.client_id)?.name,
+      cur: businessProfile?.currencySymbol || '₹',
+    });
+    if (filled) addNotification(filled, 'info');
     return result;
   };
 
