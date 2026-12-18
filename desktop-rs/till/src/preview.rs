@@ -151,6 +151,34 @@ fn run_inner(dir: &Path) -> std::io::Result<Vec<String>> {
         let bm = crate::raster::render(&mut ts, &rows, paper);
         std::fs::write(dir.join(format!("9-test-slip-{}mm.png", paper.code())), bm.to_png())?;
     }
+    // the shift summary (close shift, Ctrl+P), the close shift mockup's figures
+    let sum = receipt::ShiftSummary {
+        shop: s.shop(),
+        counter: "Counter 1".into(),
+        cashier: "Anil".into(),
+        opened_at: at(9, 2),
+        printed_at: at(21, 14),
+        bills: 48,
+        returns: 2,
+        expected: [1_874_000, 986_000, 231_000, 148_000],
+        opening_cash: 584_000,
+        cash_sales: 1_350_000,
+        cash_refunds: 60_000,
+        counted: Some(1_869_000),
+        note: "Gave Rs 50 change twice on bill 188".into(),
+        sales: 2_715_000,
+        refunds: 60_000,
+        discounts: 41_000,
+        waiting: 0,
+        held: 0,
+    };
+    for paper in [Paper::Mm80, Paper::Mm58] {
+        let rows = receipt::shift_rows(&sum, &words, &INR);
+        let bm = crate::raster::render(&mut ts, &rows, paper);
+        std::fs::write(dir.join(format!("10-shift-summary-{}mm.png", paper.code())), bm.to_png())?;
+        let text = receipt::text_lines(&receipt::ascii_rows(&rows), paper.cols()).into_iter().map(|l| l.text).collect::<Vec<_>>().join("\n");
+        std::fs::write(dir.join(format!("10-shift-summary-{}mm.txt", paper.code())), text + "\n")?;
+    }
     Ok(out)
 }
 

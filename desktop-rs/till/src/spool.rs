@@ -39,6 +39,8 @@ enum Job {
     Kick,
     /// A printer test slip (settings dialog).
     Test(Vec<crate::receipt::Row>),
+    /// Any other slip laid out as rows (the shift summary), with its name for the log.
+    Slip(&'static str, Vec<crate::receipt::Row>),
 }
 
 struct Shared {
@@ -153,6 +155,16 @@ impl Spool {
         true
     }
 
+    /// Queues a slip that is not a bill (the shift summary). Nothing happens when no
+    /// printer is set. A failure shows in the top bar like a test slip's.
+    pub fn slip(&mut self, name: &'static str, rows: Vec<crate::receipt::Row>) -> bool {
+        if !self.settings().is_set() {
+            return false;
+        }
+        self.queue(Job::Slip(name, rows));
+        true
+    }
+
     /// Ctrl+P with a failed receipt waiting: send it again (taken off the failed slot;
     /// it comes back if it fails again).
     pub fn retry_failed(&mut self) -> Option<String> {
@@ -193,6 +205,10 @@ fn run(shared: &Arc<Mutex<Shared>>, job: Job, currency: &Currency, label: &str, 
         Job::Test(rows) => {
             let ts = ts.get_or_insert_with(Typesetter::new);
             t.send("test", &printer::rows_job(rows, settings.paper, settings.mode, ts))
+        }
+        Job::Slip(name, rows) => {
+            let ts = ts.get_or_insert_with(Typesetter::new);
+            t.send(name, &printer::rows_job(rows, settings.paper, settings.mode, ts))
         }
         Job::Receipt(r) => {
             let look = Look { words: &words, currency, tax_label: label };
@@ -236,6 +252,14 @@ fn run(shared: &Arc<Mutex<Shared>>, job: Job, currency: &Currency, label: &str, 
         }
         (Job::Test(_), Err(f)) => {
             eprintln!("bookledger till: test slip did not print: {f}");
+            st.printer = Some(f);
+        }
+        (Job::Slip(..), Ok(())) => {
+            st.printer = None;
+            st.printed += 1;
+        }
+        (Job::Slip(name, _), Err(f)) => {
+            eprintln!("bookledger till: {name} did not print: {f}");
             st.printer = Some(f);
         }
         (Job::Receipt(r), Err(f)) => {
@@ -282,6 +306,27 @@ mod tests {
         assert!(slip.windows(11).any(|w| w == b"C1/26-27/1 "), "bill number printed");
         let st = s.status();
         assert_eq!((st.printed, st.kicked, st.printer.is_none(), st.failed.is_none()), (1, 1, true, true));
+    }
+
+    #[test]
+    fn a_slip_prints_and_a_failed_one_shows_in_the_top_bar_only() {
+        let fake = FakePrinter::start(Behaviour::Normal);
+        let mut s = spool_to(fake.port(), Mode::Text);
+        let rows = vec![crate::receipt::Row::Center { text: "SHIFT SUMMARY".into(), bold: true, size: crate::receipt::Size::Normal }];
+        assert!(s.slip("shift-summary", rows.clone()));
+        assert!(s.wait_idle(10_000));
+        let jobs = fake.wait_jobs(1);
+        assert!(jobs[0].windows(13).any(|w| w == b"SHIFT SUMMARY"), "slip printed");
+        assert_eq!((s.status().printed, s.status().printer.is_none()), (1, true));
+        // printer gone: the fault shows, but nothing waits for Ctrl+P (it is not a bill)
+        let mut down = spool_to(FakePrinter::closed_port(), Mode::Text);
+        assert!(down.slip("shift-summary", rows));
+        assert!(down.wait_idle(10_000));
+        let st = down.status();
+        assert!(st.printer.is_some() && st.failed.is_none() && st.missed.is_empty());
+        // no printer set: nothing queued
+        let mut none = Spool::new(Settings::default(), INR, "GST");
+        assert!(!none.slip("shift-summary", vec![]));
     }
 
     #[test]
