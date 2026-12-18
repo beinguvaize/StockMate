@@ -19,6 +19,8 @@ path = "src/main.rs"
 bookledger-core = { path = "../core" }
 # Fonts, receipt raster, ESC/POS, printer transports and the print queue.
 bookledger-print = { path = "../print" }
+# The encrypted local file, its key, the folder lock and the system clock.
+bookledger-store = { path = "../store" }
 # Same pin as the proof spikes (desktop-rs/spikes/a-screens on spike/rust-desktop-proof).
 # unstable-fontique-012: bundled-font collection with per-script fallbacks.
 # unstable-winit-030: raw key filter so Alt+1..4 route by physical key.

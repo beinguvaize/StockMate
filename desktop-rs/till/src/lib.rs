@@ -6,13 +6,10 @@
 pub mod app;
 pub mod bill;
 pub mod chaos;
-pub mod clock;
 pub mod money;
-pub mod sample;
-pub mod secure;
-pub mod instance;
-pub mod store;
 pub mod fonts;
+// The local store lives in `bookledger-store`; the till's code keeps its `crate::store` paths.
+pub use bookledger_store::{clock, instance, secure, store};
 // Printing lives in `bookledger-print`; the till's code keeps its `crate::printer` paths.
 pub use bookledger_print::{fakeprinter, printer, raster, spool, transport};
 pub mod headless;

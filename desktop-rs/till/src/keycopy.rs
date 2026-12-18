@@ -24,49 +24,9 @@
 use crate::api::Reply;
 use serde_json::Value;
 
-/// Bytes that are wiped when dropped and never printed.
-pub struct SecretBytes(Vec<u8>);
-
-impl SecretBytes {
-    pub fn new(v: Vec<u8>) -> SecretBytes {
-        SecretBytes(v)
-    }
-    pub fn bytes(&self) -> &[u8] {
-        &self.0
-    }
-    /// Hands the bytes over (to the HTTP request); the caller owns wiping from here.
-    fn take(mut self) -> Vec<u8> {
-        std::mem::take(&mut self.0)
-    }
-}
-
-impl Drop for SecretBytes {
-    fn drop(&mut self) {
-        wipe(&mut self.0);
-    }
-}
-
-impl std::fmt::Debug for SecretBytes {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "<{} secret bytes>", self.0.len())
-    }
-}
-
-/// Overwrites with zeros in a way the compiler may not drop.
-pub fn wipe(b: &mut [u8]) {
-    for x in b.iter_mut() {
-        // SAFETY: a valid, aligned &mut u8.
-        unsafe { std::ptr::write_volatile(x, 0) };
-    }
-    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
-}
-
-/// Wipes a String's bytes in place, then empties it.
-pub fn wipe_string(s: &mut String) {
-    // SAFETY: zero bytes are valid UTF-8.
-    unsafe { wipe(s.as_bytes_mut()) };
-    s.clear();
-}
+// The key's wiped buffers live in `bookledger-store` (`store/src/secret.rs`): the
+// database opener needs them too.
+pub use bookledger_store::secret::{wipe, wipe_string, SecretBytes};
 
 /// Standard base64 with padding (what the function's `b64decode` accepts).
 fn b64_into(out: &mut Vec<u8>, data: &[u8]) {
@@ -88,7 +48,7 @@ pub fn deposit_body(device_id: &str, key: &SecretBytes) -> SecretBytes {
     v.extend_from_slice(b",\"key\":\"");
     b64_into(&mut v, key.bytes());
     v.extend_from_slice(b"\"}");
-    SecretBytes(v)
+    SecretBytes::new(v)
 }
 
 /// What one deposit call came to.

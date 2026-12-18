@@ -125,7 +125,7 @@ fn apply_key(c: &Connection, key: &str) -> rusqlite::Result<()> {
     // Raw-key form: x'<64 hex>'. The key is only ever in this pragma and in memory.
     let mut pragma = format!("PRAGMA key = \"x'{key}'\";");
     let r = c.execute_batch(&pragma);
-    crate::keycopy::wipe_string(&mut pragma);
+    crate::secret::wipe_string(&mut pragma);
     r
 }
 
@@ -155,7 +155,7 @@ pub fn open_till_store(dir: &Path, src: &KeySource, now_unix: i64) -> Result<Sql
     };
     let mut c = Connection::open(&db).map_err(|e| OpenFail::Io(e.to_string()))?;
     let applied = apply_key(&c, &key);
-    crate::keycopy::wipe_string(&mut key);
+    crate::secret::wipe_string(&mut key);
     applied.map_err(|e| OpenFail::Io(e.to_string()))?;
     if let Err(e) = readable(&c) {
         return Err(match e.sqlite_error_code() {
@@ -171,7 +171,7 @@ pub fn open_till_store(dir: &Path, src: &KeySource, now_unix: i64) -> Result<Sql
 
 /// The database key of the till whose data folder is `dir`, as raw bytes (wiped when
 /// dropped), for the spare copy on the server. Errors never contain the key.
-pub fn database_key(dir: &Path, src: &KeySource) -> Result<crate::keycopy::SecretBytes, String> {
+pub fn database_key(dir: &Path, src: &KeySource) -> Result<crate::secret::SecretBytes, String> {
     let mut hex = load_key(src, &dir.join(DB_FILE)).map_err(|e| format!("the credential store failed: {e}"))?.ok_or("there is no database key on this PC")?;
     let ok = hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit());
     let mut out = Vec::with_capacity(32);
@@ -181,11 +181,11 @@ pub fn database_key(dir: &Path, src: &KeySource) -> Result<crate::keycopy::Secre
             out.push(d(pair[0]) << 4 | d(pair[1]));
         }
     }
-    crate::keycopy::wipe_string(&mut hex);
+    crate::secret::wipe_string(&mut hex);
     if !ok {
         return Err("the database key is not in the expected form".into());
     }
-    Ok(crate::keycopy::SecretBytes::new(out))
+    Ok(crate::secret::SecretBytes::new(out))
 }
 
 /// Writes, reads back and deletes a throwaway entry in the OS credential store.
