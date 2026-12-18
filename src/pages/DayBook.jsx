@@ -274,7 +274,7 @@ const DayBook = () => {
               <Badge tone="neutral">{ledger.txCount}</Badge>
               <span className="flex-1" />
               {!(isFuture && noRows) && (
-                <Badge tone={net >= 0 ? 'good' : 'bad'}>Net {money(Math.abs(net), cy)}</Badge>
+                <Badge tone={net >= 0 ? 'good' : 'bad'}>Net {money(net, cy, { signed: true, plus: true })}</Badge>
               )}
             </>
           )}>
@@ -397,8 +397,10 @@ const DayBook = () => {
             <Line label="Expenses" tone={ledger.totalExpenses > 0 ? 'bad' : 'plain'} value={money(ledger.totalExpenses, cy)} />
             <Line label="Purchase Payments" tone={ledger.totalPurchPaid > 0 ? 'amber' : 'plain'} value={money(ledger.totalPurchPaid, cy)} />
             {ledger.totalRefunds > 0 && <Line label="Refunds paid back" value={money(ledger.totalRefunds, cy)} />}
+            {ledger.cashReversed > 0 && <Line label="Collections reversed (cash)" value={money(ledger.cashReversed, cy)} />}
             <Line label="Total Cash Out" total tone="bad" value={money(ledger.cashOut, cy)} />
             <Line label="+ Bank / UPI Purchases" value={money(ledger.bankPurchPaid, cy)} />
+            {ledger.bankReversed > 0 && <Line label="+ Bank / UPI collections reversed" value={money(ledger.bankReversed, cy)} />}
           </Box>
 
           <Box title="Cash Reconciliation" icon={Banknote}
