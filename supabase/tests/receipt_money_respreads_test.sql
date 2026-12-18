@@ -70,7 +70,7 @@ $$;
 
 -- Every edit is sent twice (a queued edit replayed, or Save pressed again):
 -- the second must change nothing anywhere in the shop, and its answer must
--- say nothing moved. The first answer is returned.
+-- say nothing moved (sent three times). The first answer is returned.
 CREATE OR REPLACE FUNCTION pg_temp.ed(p_id text, p_total numeric, p_paid numeric, p_method text, p_shop text,
                                       p_user uuid, p_tenant uuid) RETURNS jsonb
 LANGUAGE plpgsql AS $$
@@ -80,6 +80,14 @@ BEGIN
     p_payment_status => CASE WHEN p_paid IS NULL THEN 'PARTIAL' ELSE 'PAID' END, p_paid_amount => p_paid,
     p_date => '2026-12-10', p_shop_id => p_shop, p_user_id => p_user, p_tenant_id => p_tenant);
   f1 := pg_temp.fp(p_tenant);
+  r2 := public.edit_sale(p_id => p_id, p_items => '[]'::jsonb, p_total_amount => p_total, p_payment_method => p_method,
+    p_payment_status => CASE WHEN p_paid IS NULL THEN 'PARTIAL' ELSE 'PAID' END, p_paid_amount => p_paid,
+    p_date => '2026-12-10', p_shop_id => p_shop, p_user_id => p_user, p_tenant_id => p_tenant);
+  f2 := pg_temp.fp(p_tenant);
+  IF f1 IS DISTINCT FROM f2 THEN
+    RAISE EXCEPTION 'FAIL not idempotent (% total % paid %): after 1st % | after 2nd %', p_id, p_total, p_paid, f1, f2;
+  END IF;
+  -- a third send (the queue and a retry both resend): same answer, no change
   r2 := public.edit_sale(p_id => p_id, p_items => '[]'::jsonb, p_total_amount => p_total, p_payment_method => p_method,
     p_payment_status => CASE WHEN p_paid IS NULL THEN 'PARTIAL' ELSE 'PAID' END, p_paid_amount => p_paid,
     p_date => '2026-12-10', p_shop_id => p_shop, p_user_id => p_user, p_tenant_id => p_tenant);
@@ -458,17 +466,25 @@ BEGIN
   -- (rf 1200 <> r 1500), so the third pass gives the first pass's back.
   -- Without it the bill would read till 0 + receipt 1500.
   PERFORM pg_temp.mk(k || 'T3p', 1000, 300, 2000, 0, u, t);
-  -- Sent once with 1000 (a second 1000 is a lower Received than the 1500 now
-  -- stored: refused, like any typed figure below X), then twice with what the
-  -- form shows after the save (1500): no change.
-  r := public.edit_sale(p_id => k || 'T3p', p_items => '[]'::jsonb, p_total_amount => 1500, p_payment_method => 'CASH',
-    p_payment_status => 'PAID', p_paid_amount => 1000, p_date => '2026-12-10', p_shop_id => k || 'T3pc',
-    p_user_id => u, p_tenant_id => t);
-  PERFORM pg_temp.eqt('p3 answer', pg_temp.own(r), pg_temp.own(r));
-  ok := ok || pg_temp.chk('p3 1500/1000: ', format('own %s -> %s, receipt %s -> %s', r->>'own_before', r->>'own_after', r->>'receipt_before', r->>'receipt_after'),
-                          'own 300.00 -> 300.00, receipt 700.00 -> 1200.00')
-           || pg_temp.chk('p3 then 1500: ', pg_temp.row(k || 'T3p', 1500, 1500, u, t), 'paid 1500.00 = till 300.00 + later 0.00 + receipt 1200.00, PAID | owed -800.00')
-           || pg_temp.chk('p3 resend 1000: ', pg_temp.row(k || 'T3p', 1500, 1000, u, t), 'REFUSED PAID_BELOW_COLLECTED: PAID_BELOW_COLLECTED: Client receipts and collections already pay ' || chr(8377) || '1500.00 on this bill; Received cannot be below ' || chr(8377) || '1500.00.');
+  -- Sent three times with 1000 (the form's figure, as the queue or a retry
+  -- resends it): the first save raises the paid to 1500 and marks it; the
+  -- resends find the mark and change nothing. Then: Received 1500 (what the
+  -- form shows after the save): no change; a deliberate 1200: refused at
+  -- 1500; 1000 typed again on purpose cannot be told from a resend: ok, no
+  -- change.
+  ok := ok || pg_temp.chk('p3 1000 x3  : ', pg_temp.row(k || 'T3p', 1500, 1000, u, t), 'paid 1500.00 = till 300.00 + later 0.00 + receipt 1200.00, PAID | owed -800.00')
+           || pg_temp.chk('p3 1500 x3  : ', pg_temp.row(k || 'T3p', 1500, 1500, u, t), 'paid 1500.00 = till 300.00 + later 0.00 + receipt 1200.00, PAID | owed -800.00')
+           || pg_temp.chk('p3 1200     : ', pg_temp.row(k || 'T3p', 1500, 1200, u, t), 'REFUSED PAID_BELOW_COLLECTED: PAID_BELOW_COLLECTED: Client receipts and collections already pay ' || chr(8377) || '1500.00 on this bill; Received cannot be below ' || chr(8377) || '1500.00.')
+           || pg_temp.chk('p3 1000 again: ', pg_temp.row(k || 'T3p', 1500, 1000, u, t), 'paid 1500.00 = till 300.00 + later 0.00 + receipt 1200.00, PAID | owed -800.00');
+  PERFORM pg_temp.eqt('p3 one mark', (SELECT count(*)::text FROM public.audit_log WHERE entity_id = k || 'T3p' AND action = 'SALE_EDIT_PAID_RAISED'), '1');
+  -- the same edit arriving late, after the receipt dropped to 1000 (the
+  -- replay left paid 1300 = till 300 + receipt 1000): still that edit
+  -- again; the paid stays as it is now, nothing moves (no till cut). A new
+  -- figure, 1200, is a real edit: X is now 1000, so the till gives 100 back.
+  UPDATE public.client_payments SET amount = 1000 WHERE id = k || 'T3pp';
+  PERFORM public._fifo_replay_client_payments(t, k || 'T3pc');
+  ok := ok || pg_temp.chk('p3 late 1000: ', pg_temp.row(k || 'T3p', 1500, 1000, u, t), 'paid 1300.00 = till 300.00 + later 0.00 + receipt 1000.00, PARTIAL | owed 200.00')
+           || pg_temp.chk('p3 late 1200: ', pg_temp.row(k || 'T3p', 1500, 1200, u, t), 'paid 1200.00 = till 200.00 + later 0.00 + receipt 1000.00, PARTIAL | owed 300.00');
   PERFORM pg_temp.eqt('t audit clean', (SELECT count(*)::text FROM public.audit_sale_ledger(t)), '0');
 
   RAISE EXCEPTION 'ALL OK (rolled back): %', array_to_string(ok, E'\n  ');
