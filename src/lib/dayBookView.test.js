@@ -284,9 +284,57 @@ describe("day book log on an ordinary day (Tester run 3): every rupee once, last
       expect([drop, last]).toEqual([drop, one.closingBal]);
     }
   });
-  it('a credit bill of no client: counter money is its own cash line', () => {
+  it('a credit bill of no client: the counter money is shown, marked, and not in cash in or the closing', () => {
     const w = buildDayLedger({ ...day, sales: [{ id: 'SAL-9', date: D3, totalAmount: 400, paidAmount: 100, paymentStatus: 'PARTIAL', paymentMethod: 'CREDIT', created_at: ts('17:00') }],
       saleReceipts: [], clientPayments: [], purchases: [], expenses: [], clientRefunds: [] });
-    expect([w.cashIn, w.closingBal, w.entries.find(e => e.id === 'SAL-9-paid').amount, w.entries[w.entries.length - 1].runningBalance]).toEqual([100, 1100, 100, 1100]);
+    const e = w.entries.find(x => x.id === 'SAL-9-paid');
+    expect([w.cashIn, w.closingBal, e.amount, e.movesCash, w.entries[w.entries.length - 1].runningBalance]).toEqual([0, 1000, 100, false, 1000]);
+    expect(e.note).toContain('not in the cash book');
+  });
+});
+
+describe('F6: a named client\'s credit bill paid the same day by a receipt or another bill\'s counter money', () => {
+  const D = '2026-12-16';
+  const ts = (hm) => `${D}T${hm}:00+05:30`;
+  const day = {
+    selectedDate: D, dayBook: [], record: { id: 'DB', date: D, opening_balance: 1000 },
+    sales: [
+      // Z1: credit 400 for client Z, then a 150 receipt settles it the same day
+      { id: 'Z1', date: D, totalAmount: 400, paidAmount: 150, paymentStatus: 'PARTIAL', paymentMethod: 'CREDIT', shopId: 'CZ', created_at: ts('09:00') },
+      // K1: an older credit bill of client K, today holding 300 of another bill's counter money
+      { id: 'K1', date: D, totalAmount: 900, paidAmount: 300, paymentStatus: 'PARTIAL', paymentMethod: 'CREDIT', shopId: 'CK', created_at: ts('10:00') },
+    ],
+    saleReceipts: [], expenses: [], purchases: [], supplierPayments: [], clientRefunds: [],
+    clientPayments: [
+      { id: 'RC-Z', date: D, amount: 150, payment_method: 'CASH', created_at: ts('11:00') },
+      { id: 'CP-OTHER', date: D, amount: 300, payment_method: 'CASH', created_at: ts('10:00') },
+    ],
+  };
+  const l = buildDayLedger(day);
+  it('cash in is the cash account movement (450), not 900', () => {
+    expect([l.cashIn, l.closingBal - l.openingBal]).toEqual([450, 450]);
+  });
+  it('no "Paid on credit bill" line for a client\'s bill; the client payments are the lines', () => {
+    expect(l.entries.filter(e => String(e.id).endsWith('-paid'))).toHaveLength(0);
+    expect(l.entries.filter(e => e.title === 'Client Collection')).toHaveLength(2);
+  });
+  it('last running balance == closing, and closing - opening == net movement', () => {
+    expect(l.entries[l.entries.length - 1].runningBalance).toBe(l.closingBal);
+  });
+});
+
+describe('F7: walk-in credit counter money has no cash-book row', () => {
+  const D = '2026-12-16';
+  const l = buildDayLedger({
+    selectedDate: D, dayBook: [], record: { id: 'DB', date: D, opening_balance: 500 },
+    sales: [{ id: 'W1', date: D, totalAmount: 400, paidAmount: 100, paymentStatus: 'PARTIAL', paymentMethod: 'CREDIT', created_at: `${D}T09:00:00+05:30` }],
+    saleReceipts: [], expenses: [], purchases: [], supplierPayments: [], clientRefunds: [], clientPayments: [],
+  });
+  it('web closing - opening == the cash account movement (0): the line shows but does not move cash', () => {
+    expect(l.closingBal - l.openingBal).toBe(0);
+    const e = l.entries.find(x => x.id === 'W1-paid');
+    expect([e.amount, e.cash, e.movesCash]).toEqual([100, 0, false]);
+    expect(e.note).toContain('not in the cash book');
+    expect(l.entries[l.entries.length - 1].runningBalance).toBe(l.closingBal);
   });
 });

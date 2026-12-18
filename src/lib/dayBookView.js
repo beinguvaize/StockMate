@@ -12,6 +12,21 @@ import { formatDate, formatTime, formatShortDateTime } from './utils';
 
 export const ALL_STORES = '00000000-0000-0000-0000-000000000000';
 
+/** The client a bill belongs to, if any ('WALKIN' and blanks are no client). */
+const billClientId = (s) => {
+  const id = s?.shopId ?? s?.clientId ?? s?.customerInfo?.id ?? null;
+  return id && String(id).toUpperCase() !== 'WALKIN' ? String(id) : null;
+};
+/**
+ * Money taken at the counter on a CREDIT bill of NO client. A client's counter
+ * money is a client payment (process_sale books 'CP-' + bill id), so it is in
+ * the collections already, whichever bill the receipt later settled. A bill of
+ * no client has no such payment and, on the server, no cash-book row either:
+ * it is shown but never counted in cash in or the closing.
+ */
+const isWalkInCreditCounter = (s, recv) => (s.paymentMethod || '').toUpperCase() === 'CREDIT'
+  && !billClientId(s) && recv(s) > 0;
+
 const isCashM = (m) => (m || 'CASH').toUpperCase() === 'CASH';
 
 const dayOf = (v) => String(v || '').slice(0, 10);
@@ -26,10 +41,9 @@ const amt = (r) => Number(r.amount) || 0;
  *
  *  · in  = sale receipts taken in CASH (ledger rows, by the day received)
  *        + cash client collections
- *        + money taken at the counter on a CREDIT sale (no ledger row: the
- *          sale trigger posts nothing for CREDIT), unless it was booked as
- *          the client's payment ('CP-' + bill id): then it is in the
- *          collections already
+ *        (money taken at the counter on a CREDIT bill: a client's is a client
+ *        payment, already in the collections; a bill of no client has no
+ *        cash-book row, so it is shown but not counted here)
  *  · out = cash expenses + cash purchases + cash supplier payments
  *        + cash paid back to customers (refunds: CLIENT_REFUND ledger rows)
  *        + cash collections taken back off a bill (20270230 reversals; kept
@@ -58,15 +72,13 @@ export function dayCashFlow({
   const cashSales   = receipts.cash;
   const bankSales   = receipts.bank;
   const creditSales = sum(daySales, s => Math.max(0, (Number(s.totalAmount) || 0) - recv(s)));
-  // Money taken at the counter on a CREDIT bill. A bill of a client books it
-  // as a client payment ('CP-' + bill id, process_sale 20270101), already in
-  // the collections: counted there only, never twice.
-  const counterPaidIds = new Set(dayCollect.map(p => String(p.id || '')).filter(id => id.startsWith('CP-')).map(id => id.slice(3)));
-  const creditPaid  = sum(daySales.filter(s => (s.paymentMethod || '').toUpperCase() === 'CREDIT'
-    && !counterPaidIds.has(String(s.id))), recv);
+  // Money taken at the counter on a CREDIT bill of NO client: reported, but
+  // not cash in (the server posts no cash-book row for it). A client's
+  // counter money is a client payment, already in the collections.
+  const creditPaid  = sum(daySales.filter(s => isWalkInCreditCounter(s, recv)), recv);
   const cashCollect = sum(dayCollect.filter(p => (p.payment_method || '').toUpperCase() === 'CASH'), amt);
   const bankCollect = sum(dayCollect.filter(p => isBankMethod(p.payment_method)), amt);
-  const cashIn        = cashSales + cashCollect + creditPaid;
+  const cashIn        = cashSales + cashCollect;
   const bankIn        = bankSales + bankCollect;
   const totalReceipts = cashIn + bankIn;
 
@@ -189,7 +201,6 @@ export function buildDayLedger({
     tillBySale.set(id, (tillBySale.get(id) || 0) + signed(r));
     tillCashBySale.set(id, (tillCashBySale.get(id) || 0) + (isCashRow(r) ? signed(r) : 0));
   }
-  const counterPaidIds = new Set(dayCollect.map(p => String(p.id || '')).filter(id => id.startsWith('CP-')).map(id => id.slice(3)));
   const carried     = record?.id ? null : carriedOpeningFor({
     selectedDate, dayBook, storeFilter, ...gap,
   });
@@ -235,12 +246,12 @@ export function buildDayLedger({
       };
     }),
     // Money taken at the counter on a credit bill of no client (a client's is
-    // its payment, the Client Collection line below).
-    ...daySales.filter(s => (s.paymentMethod || '').toUpperCase() === 'CREDIT' && recv(s) > 0
-        && !counterPaidIds.has(String(s.id))).map(s => ({
+    // its payment, the Client Collection line below). The server posts no
+    // cash-book row for it, so the line is shown, marked, and moves nothing.
+    ...daySales.filter(s => isWalkInCreditCounter(s, recv)).map(s => ({
       id: `${s.id}-paid`, type: 'INCOME', category: 'Sale', title: 'Paid on credit bill',
-      note: `Bill #${String(s.id).split('-').pop()}`, method: 'CASH',
-      amount: recv(s), cash: recv(s), createdAt: s.created_at || selectedDate,
+      note: `Bill #${String(s.id).split('-').pop()} · not in the cash book`, method: 'CASH',
+      amount: recv(s), cash: 0, createdAt: s.created_at || selectedDate,
     })),
     // Cash-book money today that is not a today's bill's till money: a later
     // collection (any bill), money on a bill raised another day, a row with
