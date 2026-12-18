@@ -76,13 +76,16 @@ export function scrollDetaches(target, button) {
 }
 
 /** One menu line: icon, words, an optional hint on the right. `primary` is the amber one. */
-export function MenuItem({ icon: Icon, children, hint, onClick, disabled, title, primary = false, danger = false }) {
+export function MenuItem({ icon: Icon, children, hint, sub, onClick, disabled, title, primary = false, danger = false }) {
   return (
     <button type="button" role="menuitem" onClick={onClick} disabled={disabled} title={title}
       className={cn('flex w-full items-center gap-2.5 rounded-pill px-2.5 py-2 text-left font-tight text-[13.5px] font-medium text-ink-2 hover:bg-tile disabled:opacity-50 disabled:cursor-default disabled:hover:bg-transparent',
         primary && 'font-semibold text-amber-text', danger && 'text-bad-text')}>
       {Icon && <Icon size={16} strokeWidth={1.8} className={cn('shrink-0', primary ? 'text-amber' : danger ? 'text-bad-text' : 'text-mute')} />}
-      <span className="min-w-0 flex-1 truncate">{children}</span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate">{children}</span>
+        {sub && <small className="block truncate font-sans text-[12px] font-normal text-mute">{sub}</small>}
+      </span>
       {hint && <small className="ml-auto shrink-0 font-sans text-[12px] font-medium text-mute tabular-nums">{hint}</small>}
     </button>
   );

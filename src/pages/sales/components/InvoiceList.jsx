@@ -14,6 +14,8 @@ import { Input } from '../../../components/ui/input';
 import { FilterPills } from '../../../components/ui/Tabs';
 import { FigureStrip, Figure } from '../../../components/ui/FigureStrip';
 import SidePanel from '../../../components/ui/SidePanel';
+import MoneyOnBill from '../../../components/sales/MoneyOnBill';
+import { liveDetail } from '../lib/liveDetail';
 import { useCashierNames } from '../lib/cashierNames';
 import { formatCurrency, formatShortDateTime, formatTime as timeOf, todayISOInAppTZ, getAppTimezone, getAppLocale } from '../../../lib/utils';
 import { surplusLabel } from '../lib/checkoutMoney';
@@ -102,7 +104,7 @@ const NO_BLOCKS = { edit: '', del: '' };
  * greyed with a clock, and the reason is said under it.
  * `initialDetailId` opens that bill's panel once (Open bill from the Client Account).
  */
-const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [], returnedSaleIds = null, onDelete, onPrint, onSettle, onReturn, onEdit, onDispatch, onConvertToInvoice, blocksFor = null, initialDetailId = null }) => {
+const InvoiceList = ({ tenantId = null, sales, clients, staff = [], products = [], invoices = [], returnedSaleIds = null, onDelete, onPrint, onSettle, onReturn, onEdit, onDispatch, onConvertToInvoice, blocksFor = null, initialDetailId = null }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL'); // ALL | PAID | PENDING
   // Cashier names, including accounts from another shop (lib/cashierNames).
@@ -112,7 +114,10 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
   const [payFilter, setPayFilter] = useState('ALL');        // ALL | CASH | UPI | CARD | BANK | CREDIT
   const [cashierFilter, setCashierFilter] = useState('ALL');
   const [sort, setSort] = useState({ key: 'date', dir: 'desc' });
-  const [detailSale, setDetailSale] = useState(null);
+  // The panel holds the bill the person clicked; what it shows is that bill as the
+  // list has it NOW, so a re-read (a reversal, a payment) moves its totals too.
+  const [heldDetail, setDetailSale] = useState(null);
+  const detailSale = useMemo(() => liveDetail(heldDetail, sales), [heldDetail, sales]);
   const [settleInput, setSettleInput] = useState('');
   const openedInitial = useRef(false);
   useEffect(() => {
@@ -626,6 +631,7 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
               clientOutstanding={clientOutstanding}
               clientBills={clientBills}
             />
+            {tenantId && <MoneyOnBill sale={detailSale} tenantId={tenantId} live={!voided} />}
             <div className="flex flex-wrap gap-1.5 mt-3">
               {can.dispatch && (
                 <Button variant="secondary" size="sm" title="Mark as dispatched, deducts stock"
