@@ -4,6 +4,7 @@ import { fetchAllPages } from '../lib/fetchAllPages';
 import { normalizeNumericRows } from '../lib/numeric';
 import { windowOrFilter, windowsKey, windowsFromKey } from '../lib/dashboardWindow';
 import { readLane } from '../lib/readLane';
+import { isFromServer, listKey, listRead, onListRead } from '../lib/listAnswers';
 import { readSavedFigure, saveFigure } from '../lib/dashboardSaved';
 import { localFirstEnabled } from '../lib/offline/mode';
 import { isElectron } from '../lib/offline/hookAdapter';
@@ -209,38 +210,35 @@ export const ASK_MS = 5_000;
  *               screen is the device's copy, and "Try again" asks
  *
  * A local-first shop's hooks hand out the device's copy at once and re-read
- * behind it without saying when, so this watches the read itself (lib/readLane)
- * and then waits for the hook to replace its rows. A shop that is not local-first has
- * `loading` and `freshness` to go by. The desktop app is always 'answered':
- * it works from its own copy, as before.
+ * behind it. Only an array the server gave counts (lib/listAnswers): never the
+ * copy, which a retry puts back on screen first, and never a read that only
+ * got part of the way. A shop that is not local-first has `loading` and
+ * `freshness` to go by. The desktop app is always 'answered': it works from its
+ * own copy, as before.
  */
 export function useListAnswer(table, tenantId, rows, { loading = false, freshness = null, online = true } = {}) {
-  const key = `${table}|${tenantId}`;
-  const [seen, setSeen] = useState(null);     // { key, ok, rows: on screen when answered, late }
-  const now = useRef(null);
-  const landed = !!seen && seen.key === key && seen.ok && !loading && !seen.loading && seen.rows !== rows;
-  const [done, setDone] = useState(null);
-  useEffect(() => { now.current = { key, rows, loading }; });
-  useEffect(() => { if (landed) setDone(key); }, [landed, key]);
+  const key = listKey(table, tenantId);
+  const read = useSyncExternalStore(onListRead, () => listRead(key), () => listRead(key));
+  const [atOpen] = useState(read);            // how an earlier visit's read went says nothing now
+  const shown = isFromServer(rows);
+  // Once answered it stays so, whatever array a later refresh puts up, unless
+  // the server gave rows and the screen has none.
+  const [done, setDone] = useState(null);     // { key, empty }
+  const empty = !rows?.length;
+  useEffect(() => { if (shown) setDone({ key, empty }); }, [shown, key, empty]);
+  const answered = shown || (done?.key === key && (!empty || done.empty));
 
-  useEffect(() => readLane.onListAnswer((k, ok) => {
-    if (k === now.current.key) setSeen({ key: k, ok, rows: now.current.rows, loading: now.current.loading, late: false });
-  }), []);
-  // The device's copy was still being read when the server answered: count from it.
-  useEffect(() => {
-    if (seen?.loading && !loading) setSeen({ ...seen, loading: false, rows });
-  }, [seen, loading, rows]);
-  // Answered, but its rows never arrived (a later part of the read failed).
-  const pending = !!seen && seen.key === key && seen.ok && !seen.late && !landed;
+  // Read, but its rows never reached the screen.
+  const landing = read !== atOpen && !read.out && read.ok && !answered;
+  const [late, setLate] = useState(null);     // the read that never landed
   const busy = useSyncExternalStore(subscribeLane, laneBusy, laneBusy);
   useEffect(() => {
-    if (!pending || busy) return undefined;
-    const t = setTimeout(() => setSeen((s) => (s ? { ...s, late: true } : s)), LANDING_MS);
+    if (!landing || busy) return undefined;
+    const t = setTimeout(() => setLate(read), LANDING_MS);
     return () => clearTimeout(t);
-  }, [pending, busy]);
+  }, [landing, busy, read]);
 
   // Nothing asked for it in the time a page needs to ask: do not claim to be loading.
-  const isOut = useSyncExternalStore(subscribeLane, () => readLane.isOut(key), () => false);
   const askKey = online && !loading ? key : null;
   const [unasked, setUnasked] = useState(null);
   useEffect(() => {
@@ -255,10 +253,10 @@ export function useListAnswer(table, tenantId, rows, { loading = false, freshnes
     if (freshness?.error) return 'failed';
     return loading || freshness?.savedCopy ? 'waiting' : 'answered';
   }
-  if (landed || done === key) return 'answered';
+  if (answered) return 'answered';
   if (!online) return 'failed';
-  if (isOut) return 'waiting';
-  if (seen?.key === key) return seen.ok && !seen.late ? 'waiting' : 'failed';
+  if (read.out) return 'waiting';
+  if (read !== atOpen) return landing && late !== read ? 'waiting' : 'failed';
   return unasked === key ? 'failed' : 'waiting';
 }
 

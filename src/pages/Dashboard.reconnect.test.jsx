@@ -23,7 +23,7 @@ const SHOP = {
 const NONE = Object.fromEntries(['sales', 'clients', 'products', 'employees', 'users', 'routes', 'invoices', 'sales_returns', 'product_categories',
   'inventory_balances', 'inventory_locations', 'expenses', 'purchases', 'movement_log', 'product_batches', 'banners', 'settings'].map((t) => [t, []]));
 
-let dom; let act; let root; let pg; let pushOnline;
+let dom; let act; let root; let pg; let pushOnline; let failRows; let latency; let rowsAsked;
 
 const wait = (ms) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
 const until = async (ok, ms = 4000) => { for (let i = 0; i < ms / 50 && !ok(); i++) await wait(50); };   // eslint-disable-line no-await-in-loop
@@ -35,11 +35,11 @@ const connect = (on) => act(async () => {
   if (on) window.dispatchEvent({ type: 'online' });
 });
 
-const open = async (rows) => {
+const open = async (rows, { online = false } = {}) => {
   vi.resetModules();
   globalThis.indexedDB = new IDBFactory();   // a new browser: nothing saved
   dom = installMiniDom();
-  Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 Chrome/131', onLine: false, language: 'en' }, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 Chrome/131', onLine: online, language: 'en' }, configurable: true, writable: true });
   localStorage.setItem('sm-auth-token', JSON.stringify({
     access_token: 't', refresh_token: 'r', token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 86400, user: { id: 'u1', aud: 'authenticated' },
   }));
@@ -55,14 +55,24 @@ const open = async (rows) => {
     },
     other: { '/functions/v1/payroll-run': () => ({ run: null }) },
   });
-  globalThis.fetch = async (...a) => { if (!globalThis.navigator.onLine) throw new TypeError('Failed to fetch'); return pg.fetch(...a); };
+  globalThis.fetch = async (...a) => {
+    const net = () => { if (!globalThis.navigator.onLine) throw new TypeError('Failed to fetch'); };
+    net();
+    const url = String(a[0]?.url || a[0]);
+    const list = url.includes('offset=0') || url.includes('id=in.');
+    if (latency && list) await new Promise((r) => setTimeout(r, latency));
+    net();
+    // The second step of the sales read: the bills themselves, by id.
+    if (failRows && url.includes('/sales?') && url.includes('id=in.')) { rowsAsked += 1; return new Response('{"message":"boom"}', { status: 500 }); }
+    return pg.fetch(...a);
+  };
   globalThis.React = React;
   vi.doMock('../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: T, currentTenant: { id: T }, businessProfile: { currencySymbol: '₹' } }) }));
   vi.doMock('../context/AuthContext', () => ({ useAuth: () => ({ currentUser: { id: 'u1', roles: ['TENANT_ADMIN'] }, isOwner: true }) }));
   vi.doMock('../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification: () => {}, notifications: [] }) }));
   vi.doMock('../context/OfflineContext', () => ({
     useOffline: () => {
-      const [online, set] = React.useState(false);
+      const [online, set] = React.useState(globalThis.navigator.onLine);
       React.useEffect(() => { const f = pushOnline; pushOnline = (v) => { f?.(v); set(v); }; }, []);
       return { online };
     },
@@ -85,8 +95,19 @@ const open = async (rows) => {
   await act(async () => { root.render(<MemoryRouter><Dashboard /></MemoryRouter>); });
 };
 
-beforeEach(() => { pushOnline = null; vi.spyOn(console, 'error').mockImplementation(() => {}); vi.spyOn(console, 'warn').mockImplementation(() => {}); });
+beforeEach(() => { pushOnline = null; failRows = false; latency = 0; rowsAsked = 0; vi.spyOn(console, 'error').mockImplementation(() => {}); vi.spyOn(console, 'warn').mockImplementation(() => {}); });
 afterEach(async () => { await act(async () => root.unmount()); dom.cleanup(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+
+/** The "Try again" nearest to this sentence. */
+const tryAgain = (sentence) => {
+  const holds = (n) => (n.textContent || '').includes(sentence);
+  let box = dom.container;
+  for (let next = box; next; next = [...(box.childNodes || [])].find((c) => holds(c) && c.textContent.includes('Try again'))) box = next;
+  const find = (n) => (n.textContent === 'Try again' && Object.keys(n).some((k) => k.startsWith('__reactProps') && n[k].onClick) ? n
+    : [...(n.childNodes || [])].map(find).find(Boolean));
+  const el = find(box);
+  return () => el[Object.keys(el).find((k) => k.startsWith('__reactProps'))].onClick({});
+};
 
 const CLAIMS = ['No sales yet this month', 'Nobody owes you money', 'Nothing to reorder', 'no routes yet'];
 
@@ -120,3 +141,62 @@ describe('opened offline with nothing on this device, then the internet comes ba
     expect(page()).not.toContain('Loading');
   }, 25_000);
 });
+
+describe('a list read in two steps, bill ids then bills', () => {
+  it('ids arrive, bills fail: "Try again" never turns it into "no sales"', async () => {
+    failRows = true;
+    await open(SHOP, { online: true });
+    await until(() => page().includes('Sales could not be updated'), 14_000);
+    expect(page()).toContain('Sales could not be updated');
+    for (let i = 0; i < 2; i++) {
+      const before = rowsAsked;
+      await act(async () => tryAgain('Sales could not be updated')());   // eslint-disable-line no-await-in-loop
+      await until(() => rowsAsked > before);                             // eslint-disable-line no-await-in-loop
+      await wait(500);                                                   // eslint-disable-line no-await-in-loop
+      expect(rowsAsked).toBeGreaterThan(before);
+      expect(page()).not.toContain('No sales yet this month');
+      expect(page()).toContain('Sales could not be updated');
+    }
+    failRows = false;
+    await act(async () => tryAgain('Sales could not be updated')());
+    await until(() => !page().includes('Sales could not be updated') && !page().includes('Loading'));
+    expect(page()).not.toContain('could not be updated');
+    expect(page()).not.toContain('No sales yet this month');
+  }, 40_000);
+
+  it('a connection that comes and goes: never "no sales", and the next reconnect reads them', async () => {
+    latency = 400;
+    await open(SHOP);
+    await until(() => page().includes('Sales could not be updated'));
+    let on = false; let said = false;
+    for (let i = 0; i < 10; i++) {
+      on = !on;
+      await connect(on); await wait(150);     // eslint-disable-line no-await-in-loop
+      said = said || page().includes('No sales yet this month');
+    }
+    failRows = true;                            // the bills still cannot be read
+    await connect(true); await wait(2500);
+    said = said || page().includes('No sales yet this month');
+    expect(said).toBe(false);
+    failRows = false;
+    await connect(false); await connect(true);
+    await until(() => page().includes('Client One') && !page().includes('Loading') && !page().includes('could not be updated'), 8000);
+    expect(page()).not.toContain('could not be updated');
+    expect(page()).not.toContain('Loading');
+    expect(page()).not.toContain('No sales yet this month');
+  }, 30_000);
+});
+
+it('ten clicks on the salary card\'s "Try again" send one request at a time', async () => {
+  await open(SHOP, { online: true });
+  await until(() => page().includes('Salary dues could not be loaded'), 10_000);
+  const sent = () => pg.requests.filter((r) => r.url.includes('payroll-run')).length;
+  const before = sent();
+  const click = tryAgain('Salary dues could not be loaded');
+  await act(async () => { for (let i = 0; i < 10; i++) click(); });
+  await wait(300);
+  expect(sent() - before).toBe(1);
+  await act(async () => tryAgain('Salary dues could not be loaded')());
+  await wait(300);
+  expect(sent() - before).toBe(2);
+}, 25_000);

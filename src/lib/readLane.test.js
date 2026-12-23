@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { createReadLane, laneOf, listKeyOf, MAX_BULK, HOLD_MS } from './readLane.js';
+import { createReadLane, laneOf, MAX_BULK, HOLD_MS } from './readLane.js';
 import { createRequestShare } from './requestShare.js';
 
 const U = 'https://x.supabase.co/rest/v1';
@@ -108,16 +108,6 @@ describe('the lane', () => {
     await vi.advanceTimersByTimeAsync(HOLD_MS);
     sent.forEach((s) => s.done()); await flush();
     expect(names()).toContain('c');
-  });
-
-  it("says how each shop's whole list was answered", async () => {
-    const lane = createReadLane({ active: () => open });
-    const said = []; lane.onListAnswer((k, ok) => said.push([k, ok]));
-    lane.release();
-    await lane.run('list', async () => ({ ok: true }), listKeyOf(LIST('clients')));
-    await lane.run('list', async () => ({ ok: false }), listKeyOf(LIST('sales')));
-    await lane.run('list', async () => ({ ok: true }), listKeyOf(LIST('sales', 1000)));
-    expect(said).toEqual([['clients|A', true], ['sales|A', false]]);
   });
 
   it('hands back the answer or the failure of each read, and a failure frees its place', async () => {

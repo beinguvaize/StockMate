@@ -60,15 +60,6 @@ export function laneOf(urlStr) {
 
 const ORDER = ['list', 'later'];
 
-/** `table|tenant` when this read is the first page of a shop's whole list. */
-export function listKeyOf(urlStr) {
-  if (laneOf(urlStr) !== 'list') return null;
-  const url = new URL(urlStr);
-  const tenant = url.searchParams.get('tenant_id') || '';
-  if (url.searchParams.get('offset') !== '0' || !tenant.startsWith('eq.')) return null;
-  return `${url.pathname.split('/').pop()}|${tenant.slice(3)}`;
-}
-
 const openingPath = () => {
   if (typeof window === 'undefined' || window.electron?.isElectron) return false;
   // '/login' and '/' too: they lead here, and reads can start on the way.
@@ -81,8 +72,6 @@ export function createReadLane({ active = openingPath, max = MAX_BULK, holdMs = 
   let running = 0;
   let released = false;
   let timer = null;            // runs whenever a read is being held, and only then
-  const answerers = new Set();
-  const out = new Map();       // listKey -> first pages asked (held or sent) and not answered
 
   const waiting = () => queues.list.length + queues.later.length;
   const tell = () => { for (const fn of listeners) fn(); };
@@ -107,32 +96,19 @@ export function createReadLane({ active = openingPath, max = MAX_BULK, holdMs = 
     if (!waiting()) stopTimer();
   }
 
-  /** Tell the page how the first page of a whole list was answered. */
-  const watch = (listKey, p) => {
-    if (!listKey) return p;
-    out.set(listKey, (out.get(listKey) || 0) + 1);
-    tell();
-    const say = (ok) => {
-      out.set(listKey, out.get(listKey) - 1);
-      for (const fn of [...answerers]) fn(listKey, ok);
-      tell();
-    };
-    return Promise.resolve(p).then((r) => { say(r?.ok !== false); return r; }, (err) => { say(false); throw err; });
-  };
-
   return {
     /** Run `send` now, or when its turn comes. Resolves / rejects as `send` does. */
-    run(lane, send, listKey = null) {
+    run(lane, send) {
       if (!lane || lane === 'first') return send();
-      if (!active()) { if (waiting()) pump(); return watch(listKey, send()); }
-      return watch(listKey, new Promise((resolve, reject) => {
+      if (!active()) { if (waiting()) pump(); return send(); }
+      return new Promise((resolve, reject) => {
         queues[lane].push({ send, resolve, reject });
         // The clock starts with the first read held and is never restarted
         // while one waits, so no read is held longer than holdMs.
         if (!released && !timer) timer = setTimeout(() => { timer = null; released = true; pump(); }, holdMs);
         pump();
         tell();
-      }));
+      });
     },
     /**
      * The Dashboard is opening: hold again. A hold already begun keeps its
@@ -158,10 +134,6 @@ export function createReadLane({ active = openingPath, max = MAX_BULK, holdMs = 
     },
     /** Bulk reads waiting or running: lists on screen are not confirmed yet. */
     get busy() { return waiting() + running > 0; },
-    /** true while a read of this whole list is really out. */
-    isOut(listKey) { return (out.get(listKey) || 0) > 0; },
-    /** fn(`table|tenant`, ok) each time a whole list's first page is answered. */
-    onListAnswer(fn) { answerers.add(fn); return () => answerers.delete(fn); },
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
   };
 }

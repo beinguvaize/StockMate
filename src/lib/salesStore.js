@@ -32,6 +32,7 @@ import { hydrateSale, hydrateInvoicesFromSales, SALE_ITEMS_EMBED } from './saleL
 import { fetchAllPages } from './fetchAllPages.js';
 import { fetchIdsThenRows } from './fetchIdsThenRows.js';
 import { isTransportFailure } from './writeOutcome.js';
+import { fromServer, trackList } from './listAnswers.js';
 import { decide } from './syncProbe.js';
 import {
   mergeRecords, advanceWatermark, sinceWatermark, createIdBatcher, createRecentWrites,
@@ -201,6 +202,9 @@ export function createSalesStore({
       .order('date', { ascending: false }), { label: 'sales_returns' }),
   };
 
+  // Its start and real outcome, both steps, for the Dashboard (lib/listAnswers).
+  fullQueries.sales = trackList('sales', tenantId, fullQueries.sales);
+
   const throwIf = (res) => { if (res?.error) throw res.error; return res?.data || []; };
 
   /**
@@ -226,13 +230,14 @@ export function createSalesStore({
     fullInflight = (async () => {
       if (!tenantId) { set({ loading: false }); return; }
       set({ error: null });
-      const replaceSales = (fresh) => {
+      const replaceSales = (fresh, server = false) => {
         marks.sales = advanceWatermark(null, fresh);
         // Server order as it came; re-sorted only when a just-saved row the
         // read missed has to be put back in.
         const own = ownFor('sales').filter((o) => !fresh.some((f) => f?.id === o.id));
         const rows = [...own, ...fresh].map(prepSale);
-        set({ sales: own.length ? rows.sort(byCreatedDesc) : rows });
+        if (own.length) rows.sort(byCreatedDesc);
+        set({ sales: server ? fromServer(rows) : rows });
       };
       const replaceInvoices = (fresh) => {
         marks.invoices = advanceWatermark(null, fresh);
@@ -246,7 +251,7 @@ export function createSalesStore({
       };
       try {
         const [sales, clients, invoices, returns] = await Promise.all([
-          readCacheThenRevalidate('sales', fullQueries.sales, replaceSales, so.sales),
+          readCacheThenRevalidate('sales', fullQueries.sales, (fresh) => replaceSales(fresh, true), so.sales),
           readCacheThenRevalidate('clients', fullQueries.clients, replaceClients, so.clients),
           readCacheThenRevalidate('invoices', fullQueries.invoices, replaceInvoices, so.invoices),
           readCacheThenRevalidate('sales_returns', fullQueries.sales_returns, (fresh) => set({ salesReturns: fresh }), so.sales_returns),

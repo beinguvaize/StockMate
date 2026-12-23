@@ -5,6 +5,7 @@ import { fetchWithCache, readCacheThenRevalidate, queueFirst, queueAfterTranspor
 import { generateRef } from '../lib/utils';
 import { createResendKeys, stockAdjustKey } from '../lib/resendKeys';
 import { fetchAllPages } from '../lib/fetchAllPages';
+import { fromServer, trackList } from '../lib/listAnswers';
 import { realtimeEnabled } from '../lib/realtime';
 import { isMissingRpc, singleAddSplit } from '../lib/bulkRows';
 import { updateProductRow, rereadProducts } from '../lib/productUpdate';
@@ -91,8 +92,8 @@ export const useInventory = (tenantId) => {
           // said so. At the till that is not a short list: a scanned barcode for
           // product 1001 does not resolve, and the cashier is told the shop does
           // not stock something that is on the shelf in front of them.
-          () => fetchAllPages(() => supabase.from('products').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'products' }),
-          mine((rows) => setProducts(rows.map(r => normalizeRow(r, NUMERIC_PRODUCT_COLS)))),
+          trackList('products', tenantId, () => fetchAllPages(() => supabase.from('products').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'products' })),
+          mine((rows) => setProducts(fromServer(rows.map(r => normalizeRow(r, NUMERIC_PRODUCT_COLS))))),
           shared('products', { keep: (r) => !r.deleted_at, compare: byName }),
         ),
         readCacheThenRevalidate(

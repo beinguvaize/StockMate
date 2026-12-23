@@ -474,7 +474,7 @@ const Dashboard = () => {
     if (top.error) refetchTop();
     if (recentExp.error) refetchRecent();
     if (routesAns === 'failed') refetchOps();
-    if (staffDue.error) refetchStaffDue();
+    if (staffDue.error) staffDue.retry();
   });
 
   // Realtime: auto-refresh dashboard when sales/expenses/payments change
@@ -1090,7 +1090,7 @@ const Dashboard = () => {
          <CardTitle>Staff pay due{pendingSalaryAlerts.length > 0 && <Count tone="warn">{pendingSalaryAlerts.length}</Count>}</CardTitle>
        </CardHeader>
        {staffDue.error ? (
-         <LoadFailed what="Salary dues" onRetry={refetchStaffDue} />
+         <LoadFailed what="Salary dues" onRetry={staffDue.retry} />
        ) : !(employees || []).length && !peopleLoading ? (notYet(staffAns, 'Staff', refetchPeople) ||
          <EmptyNote title="No staff yet" action="Invite staff" onAction={() => navigate('/users')} />
        ) : !staffDue.ready ? (
