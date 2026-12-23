@@ -1,5 +1,5 @@
 -- ==============================================================
--- UNDO 20270237 (exact reverse: the 10 bodies lose the lock lines, the
+-- UNDO 20270237 (exact reverse: the 12 bodies lose the lock lines, the
 -- two helpers go)
 -- ==============================================================
 DO $undo$
@@ -21,6 +21,18 @@ BEGIN
       RETURN replace(p_src, p_from, p_to);
     END $f$
   $ddl$;
+
+  v_def := pg_temp.sw_20270237(pg_get_functiondef('public.reverse_sales_return(text,uuid)'::regprocedure),
+    E'  IF NOT FOUND THEN RAISE EXCEPTION ''Return % not found'', p_return_id; END IF;\n  -- client_lock_order (20270237): the bill''s client before the bill row, the\n  -- order edit_sale and the replay use (no lock inversion).\n  IF NOT public._lock_sale_client(v_ret.sale_id, p_tenant_id) THEN NULL; END IF;\n',
+    E'  IF NOT FOUND THEN RAISE EXCEPTION ''Return % not found'', p_return_id; END IF;\n',
+    'reverse_sales_return');
+  EXECUTE v_def;
+
+  v_def := pg_temp.sw_20270237(pg_get_functiondef('public.dispatch_sale(text,uuid)'::regprocedure),
+    E'  -- client_lock_order (20270237): the bill''s client first, then the bill row,\n  -- the order edit_sale and the replay use (no lock inversion).\n  IF NOT public._lock_sale_client(p_sale_id, v_sale.tenant_id) THEN NULL; END IF;\n  SELECT * INTO v_sale FROM public.sales\n   WHERE id = p_sale_id AND tenant_id = v_sale.tenant_id\n   FOR UPDATE;\n',
+    E'  SELECT * INTO v_sale FROM public.sales\n   WHERE id = p_sale_id AND tenant_id = v_sale.tenant_id\n   FOR UPDATE;\n',
+    'dispatch_sale');
+  EXECUTE v_def;
 
   v_def := pg_temp.sw_20270237(pg_get_functiondef('public.edit_client_payment(uuid,text,numeric,text,date,text)'::regprocedure),
     E'  -- client_lock_order (20270237): the payment''s client first, then the payment row.\n  PERFORM public._lock_client(p_tenant_id, (SELECT cp.client_id FROM public.client_payments cp\n                                              WHERE cp.id = p_payment_id AND cp.tenant_id = p_tenant_id));\n  SELECT client_id INTO v_client\n  FROM public.client_payments\n  WHERE tenant_id = p_tenant_id AND id = p_payment_id AND deleted_at IS NULL\n  FOR UPDATE;\n',
@@ -85,7 +97,7 @@ BEGIN
   DROP FUNCTION pg_temp.sw_20270237(text, text, text, text);
 
   IF EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace
-              AND proname IN ('void_sale', 'unvoid_sale', 'till_void_sale', 'settle_sale_payment', 'delete_sale', 'reverse_sale_collection', 'confirm_upi_sale', 'process_sales_return', 'delete_client_payment', 'edit_client_payment') AND prosrc LIKE '%20270237%') THEN
+              AND proname IN ('void_sale', 'unvoid_sale', 'till_void_sale', 'settle_sale_payment', 'delete_sale', 'reverse_sale_collection', 'confirm_upi_sale', 'process_sales_return', 'delete_client_payment', 'edit_client_payment', 'dispatch_sale', 'reverse_sales_return') AND prosrc LIKE '%20270237%') THEN
     RAISE EXCEPTION 'undo 20270237: a body still carries 20270237';
   END IF;
   DROP FUNCTION public._lock_sale_client(text, uuid);

@@ -19,7 +19,12 @@
 --   a client changed in between is locked then);
 --   process_sales_return: the client before its first row lock on the bill;
 --   delete_client_payment, edit_client_payment: the payment's client before
---   the payment row.
+--   the payment row;
+--   dispatch_sale, reverse_sales_return: these never reach the replay (they
+--   change only the fulfilment status / the cost on the bill), but they hold
+--   the bill row and then write the client's row (the balance is re-summed on
+--   every bill write). An edit that replays twice holds the client's row and
+--   then wants bill rows, so the same two sessions could still deadlock.
 -- Only a bill of a real client is locked (walk-in bills: nothing). Nothing
 -- else in the bodies changes: one call alone does what it did.
 -- Two helpers, not callable by app users:
@@ -144,12 +149,24 @@ BEGIN
     'edit_client_payment');
   EXECUTE v_def;
 
+  v_def := pg_temp.sw_20270237(pg_get_functiondef('public.dispatch_sale(text,uuid)'::regprocedure),
+    E'  SELECT * INTO v_sale FROM public.sales\n   WHERE id = p_sale_id AND tenant_id = v_sale.tenant_id\n   FOR UPDATE;\n',
+    E'  -- client_lock_order (20270237): the bill''s client first, then the bill row,\n  -- the order edit_sale and the replay use (no lock inversion).\n  IF NOT public._lock_sale_client(p_sale_id, v_sale.tenant_id) THEN NULL; END IF;\n  SELECT * INTO v_sale FROM public.sales\n   WHERE id = p_sale_id AND tenant_id = v_sale.tenant_id\n   FOR UPDATE;\n',
+    'dispatch_sale');
+  EXECUTE v_def;
+
+  v_def := pg_temp.sw_20270237(pg_get_functiondef('public.reverse_sales_return(text,uuid)'::regprocedure),
+    E'  IF NOT FOUND THEN RAISE EXCEPTION ''Return % not found'', p_return_id; END IF;\n',
+    E'  IF NOT FOUND THEN RAISE EXCEPTION ''Return % not found'', p_return_id; END IF;\n  -- client_lock_order (20270237): the bill''s client before the bill row, the\n  -- order edit_sale and the replay use (no lock inversion).\n  IF NOT public._lock_sale_client(v_ret.sale_id, p_tenant_id) THEN NULL; END IF;\n',
+    'reverse_sales_return');
+  EXECUTE v_def;
+
   DROP FUNCTION pg_temp.sw_20270237(text, text, text, text);
 
   -- Same arguments and return types: CREATE OR REPLACE keeps the grants and
   -- adds no overload.
   IF (SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
-       AND proname IN ('void_sale', 'unvoid_sale', 'till_void_sale', 'settle_sale_payment', 'delete_sale', 'reverse_sale_collection', 'confirm_upi_sale', 'process_sales_return', 'delete_client_payment', 'edit_client_payment') AND prosrc LIKE '%20270237%') <> 10 THEN
+       AND proname IN ('void_sale', 'unvoid_sale', 'till_void_sale', 'settle_sale_payment', 'delete_sale', 'reverse_sale_collection', 'confirm_upi_sale', 'process_sales_return', 'delete_client_payment', 'edit_client_payment', 'dispatch_sale', 'reverse_sales_return') AND prosrc LIKE '%20270237%') <> 12 THEN
     RAISE EXCEPTION '20270237: self-check failed';
   END IF;
   NOTIFY pgrst, 'reload schema';
