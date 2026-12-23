@@ -223,6 +223,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&t);
     }
 
+    /// The folder's own time counts as well as its files'.
+    #[test]
+    fn a_folder_changed_just_now_stays() {
+        let t = tmp("time");
+        fill(&t.join("ours"));
+        let first = std::cell::Cell::new(true);
+        assert!(!remove_ours(&t, "ours", "marker", &["till.db"], &|_| !first.replace(false), &|| {}).unwrap());
+        assert!(t.join("ours/till.db").exists());
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
     #[test]
     fn a_folder_is_known_by_what_it_is_not_by_its_path() {
         let t = tmp("inside");

@@ -559,12 +559,20 @@ fn child_of_the_backup_tests() {
         let mut o = std::io::stdout();
         let _ = o.write_all(line.as_bytes()).and_then(|()| o.flush());
     };
-    if std::env::var("TILL_BACKUP_TEST_JOB").as_deref() == Ok("take over") {
-        // possible only if no other process holds till.db
-        let c = Connection::open(dir.join(DB_FILE)).unwrap();
-        with_key(&c, &database_key(&dir, &src).unwrap(), "").unwrap();
-        let r: rusqlite::Result<String> = c.query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0));
-        say(format!("\nTOOK {}\n", r.is_ok_and(|m| m == "delete")));
+    #[cfg(unix)]
+    if std::env::var("TILL_BACKUP_TEST_JOB").as_deref() == Ok("lock") {
+        use std::os::fd::AsRawFd;
+        let f = File::options().read(true).write(true).open(dir.join(DB_FILE)).unwrap();
+        // SAFETY: a zeroed plain struct that the call reads and fills.
+        let held = unsafe {
+            let mut l: libc::flock = std::mem::zeroed();
+            l.l_type = libc::F_WRLCK as _;
+            // the bytes that every open SQLite connection in WAL mode holds shared
+            (l.l_start, l.l_len) = (0x4000_0002, 510);
+            assert_eq!(libc::fcntl(f.as_raw_fd(), libc::F_GETLK, &mut l), 0);
+            l.l_type != libc::F_UNLCK as libc::c_short
+        };
+        say(format!("\nHELD {held}\n"));
         return;
     }
     if std::env::var("TILL_BACKUP_TEST_JOB").as_deref() == Ok("sell") {
@@ -761,6 +769,10 @@ fn a_bad_copy_counts_for_nothing_and_a_good_one_stays_in_its_place() {
     // nothing changed since the newest good one, though a newer bad one is there
     damage(&p.to.join(&left[3]));
     let good = made(p.back_up(day(0))).0;
+    let name = good.file_name().unwrap().to_str().unwrap();
+    let newer = file_name(&name[PREFIX.len()..PREFIX.len() + 8], 500, &day(0));
+    std::fs::write(p.to.join(&newer), "x").unwrap();
+    p.list_as_made(&newer);
     assert!(matches!(p.back_up(day(0)), Ok(Outcome::Unchanged { file, .. }) if file == good));
 }
 
@@ -827,24 +839,25 @@ fn an_absurd_running_number_stops_nothing() {
 }
 
 /// On macOS and Linux, closing any handle on till.db drops the locks of the whole process.
+#[cfg(unix)]
 #[test]
 fn a_backup_does_not_drop_the_running_tills_file_lock() {
     let (p, mut s) = place("lock");
     sell(&mut s);
-    let took = || {
-        let out = start_child(&p, "take over").wait_with_output().unwrap();
+    let held = || {
+        let out = start_child(&p, "lock").wait_with_output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
-        assert!(text.contains("TOOK "), "{text}");
-        text.contains("TOOK true")
+        assert!(text.contains("HELD "), "{text}");
+        text.contains("HELD true")
     };
-    assert!(!took(), "before");
+    assert!(held(), "before");
     made(p.back_up(day(0)));
     assert!(matches!(p.back_up(day(0)), Ok(Outcome::Unchanged { .. })));
-    assert!(!took(), "after a backup");
+    assert!(held(), "after a backup");
     drop(open_till_store(&p.dir, &p.src, 0).unwrap());
-    assert!(!took(), "after a second connection came and went");
+    assert!(held(), "after a second connection came and went");
     drop(s);
-    assert!(took(), "the check itself works");
+    assert!(!held(), "the check itself works");
 }
 
 /// The same folder by a path that `canonicalize` keeps as it is.

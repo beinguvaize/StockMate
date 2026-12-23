@@ -1570,6 +1570,14 @@ mod tests {
     }
 
     #[test]
+    fn page_1_with_a_wrong_key_is_an_error() {
+        let (d, _) = folder("page-1-key", "");
+        assert!(super::page_1(&d.join(DB_FILE), &hex_key(&d)).is_ok());
+        assert!(super::page_1(&d.join(DB_FILE), &"0".repeat(64)).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn crafted_pages_are_what_sqlcipher_reads() {
         let (d, _, old) = half_switched("craft", false);
         let same = change_page_1(&d, &old, |_| {});
@@ -1776,7 +1784,7 @@ mod tests {
                 3 => s.as_mut().unwrap().new_generation().unwrap(),
                 // closed and opened again
                 5 => {
-                    s = None;
+                    drop(s.take());
                     s = Some(open_till_store(&d, &src, 0).unwrap());
                 }
                 _ => drop(sell(s.as_mut().unwrap())),
@@ -1870,6 +1878,8 @@ mod tests {
         let id = s.recent_bills(1).remove(0).id;
         let at = crate::clock::Stamp::civil(2026, 12, 1, 13, 0, 330);
         s.save_return(at, &id, &[crate::bill::MILLI], crate::store::Method::Cash).unwrap();
+        // both are in the file before the till says "saved"
+        assert!(lastbill::read(&d).unwrap().numbers.values().eq([&4, &1]));
         drop(s);
         let newest = std::fs::read(d.join(DB_FILE)).unwrap();
         std::fs::write(d.join(DB_FILE), &copy).unwrap();
@@ -1894,6 +1904,45 @@ mod tests {
         c.execute("UPDATE series SET last_n = 0 WHERE series LIKE '%R'", []).unwrap();
         drop(c);
         assert!(matches!(open_till_store(&d, &src, 0).err(), Some(OpenFail::Behind { printed, has, .. }) if printed.ends_with("/R1") && has == "none"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The older data with its own -wal, as a crash left them: also refused before SQLite
+    /// makes a -shm or folds anything in.
+    #[test]
+    fn an_older_pair_of_files_is_refused_and_not_touched() {
+        let (d, src) = folder("behind-pair", "");
+        let mut s = open_till_store(&d, &src, 0).unwrap();
+        sell(&mut s);
+        let x = tmp("behind-pair-x");
+        std::fs::create_dir_all(&x).unwrap();
+        for f in [DB_FILE, "till.db-wal", "test.key", DONE_FILE] {
+            std::fs::copy(d.join(f), x.join(f)).unwrap();
+        }
+        sell(&mut s);
+        std::fs::copy(d.join(lastbill::LAST_BILL_FILE), x.join(lastbill::LAST_BILL_FILE)).unwrap();
+        let before = snapshot(&x);
+        assert!(matches!(open_till_store(&x, &src, 0).err(), Some(OpenFail::Behind { printed, has, .. }) if printed.ends_with("/2") && has.ends_with("/1")));
+        assert!(snapshot(&x) == before, "a file changed, appeared or went");
+        drop(s);
+        for d in [&d, &x] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// Killed between the bill and its number: the next start brings the file up to date.
+    #[test]
+    fn a_last_bill_that_is_behind_is_brought_up_to_date() {
+        let (d, src) = folder("lift", "");
+        let f = d.join(lastbill::LAST_BILL_FILE);
+        let mut s = open_till_store(&d, &src, 0).unwrap();
+        sell(&mut s);
+        let at_1 = std::fs::read(&f).unwrap();
+        sell(&mut s);
+        drop(s);
+        std::fs::write(&f, at_1).unwrap();
+        assert_eq!(open_till_store(&d, &src, 0).unwrap().take_problem(), None);
+        assert!(lastbill::read(&d).unwrap().numbers.values().eq([&2]));
         let _ = std::fs::remove_dir_all(&d);
     }
 
