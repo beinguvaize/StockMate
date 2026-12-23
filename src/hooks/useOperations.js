@@ -32,6 +32,9 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
   const [movementLoading,  setMovementLoading]  = useState(true);
   const [vehicles,         setVehicles]         = useState([]);
   const [deliveryInvoices, setDeliveryInvoices] = useState([]);
+  // { tenantId, ok }: how the last read of the routes went. An empty list is
+  // "no routes" only when the server said so.
+  const [routesRead, setRoutesRead] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error,   setError]   = useState(null);
   const tabId = useRef(Math.random().toString(36).slice(2, 8));
@@ -106,6 +109,7 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
         .sort((a, b) => (Number(a.sequence) || 0) - (Number(b.sequence) || 0));
 
       setRoutes(rtData);
+      setRoutesRead({ tenantId, ok: !rtRes.error });
       setVehicles(vhData);
       setDeliveryInvoices(invData);
       setRouteStops(stData);
@@ -113,6 +117,7 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
     } catch (err) {
       console.error('useOperations Fetch Error:', err);
       setError(err.message);
+      setRoutesRead({ tenantId, ok: false });
     } finally {
       setLoading(false);
       initialLoadDone.current = true;
@@ -459,6 +464,7 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
 
   return {
     routes,
+    routesAnswer: !tenantId || routesRead?.tenantId !== tenantId ? 'waiting' : routesRead.ok ? 'answered' : 'failed',
     routeStops,
     movementLog,
     movementError,

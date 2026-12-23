@@ -33,6 +33,28 @@ describe('saved Dashboard figures', () => {
     expect(readSavedFigure('u1', 'A', 'kpis', 'd')).toEqual({ value: { today_sales: 2 }, at: 500 });
   });
 
+  it('a copy timed later than now is not shown and never beats a newer answer', () => {
+    const now = Date.now(); const h = 3600_000;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // The clock was three hours ahead when it was saved, then corrected.
+      vi.setSystemTime(now + 3 * h); saveFigure('u1', 'A', 'owed', 'now', { total: 1 }, now + 3 * h);
+      vi.setSystemTime(now);
+      expect(readSavedFigure('u1', 'A', 'owed', 'now')).toBe(null);
+      saveFigure('u1', 'A', 'owed', 'now', { total: 2 }, now);
+      expect(readSavedFigure('u1', 'A', 'owed', 'now')).toEqual({ value: { total: 2 }, at: now });
+      // The clock falls an hour behind: the answer that comes now still wins...
+      vi.setSystemTime(now - h); saveFigure('u1', 'A', 'owed', 'now', { total: 3 }, now - h);
+      expect(readSavedFigure('u1', 'A', 'owed', 'now').value.total).toBe(3);
+      // ...and so does the next one after it is put right.
+      vi.setSystemTime(now + h); saveFigure('u1', 'A', 'owed', 'now', { total: 4 }, now + h);
+      expect(readSavedFigure('u1', 'A', 'owed', 'now').value.total).toBe(4);
+      // A figure still in memory from the fast clock is not saved under that time.
+      saveFigure('u1', 'A', 'owed', 'now', { total: 5 }, now + 9 * h);
+      expect(readSavedFigure('u1', 'A', 'owed', 'now').value.total).toBe(4);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('goes with the saved shell on sign-out', () => {
     saveFigure('u1', 'A', 'owed', 'now', { total: 9 }, 222);
     dropSavedFigures('u2');

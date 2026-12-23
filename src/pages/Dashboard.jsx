@@ -28,6 +28,7 @@ import {
   useHoldListReads, useReleaseListReads, useListsUpdating, useSavedFigure,
   useBusinessToday, useListAnswer,
 } from '../hooks/useDashboardReads';
+import { inFuture } from '../lib/dashboardSaved';
 import { periodFetchWindows, expenseFetchWindows } from '../lib/dashboardWindow';
 import { Check, Circle, X } from 'lucide-react';
 import { useNavigate} from 'react-router-dom';
@@ -400,7 +401,9 @@ const Dashboard = () => {
  const refetchStaffDue = staffDue.refetch;
  // Routes and the movement log only: vehicles, delivery invoices and stops
  // are the dispatch board's, three requests this page never read.
- const { routes, movementLog, movementError, movementLoading, refetchMovements, loading: opsLoading, refetch: refetchOps } = useOperations(belowTenant, { deliveries: false });
+ const { routes, movementLog, movementError, movementLoading, refetchMovements, routesAnswer, refetch: refetchOps } = useOperations(belowTenant, { deliveries: false });
+ // The desktop app works from its own copy, as before.
+ const routesAns = desk && routesAnswer === 'failed' ? 'answered' : routesAnswer;
  // Web: "Recent transactions" needs only the newest expenses (the 10 newest
  // of sales and expenses together can only be among the 10 newest of each).
  const recentExp = useRecentRows(below ? webTenant : null, 'expenses', RECENT_EXPENSE_READ);
@@ -454,6 +457,25 @@ const Dashboard = () => {
     if (!desk) { refetchWinExpenses(); refetchWinPurchases(); refetchBalances(); refetchRecent(); }
   }, [desk, refetchPeople, fetchKpis, refetchPl, refetchPriorPl, refetchTop, refetchWinExpenses, refetchWinPurchases, refetchBalances, refetchRecent]);
   useRefetchOnFocus(refetchUnwatched, 15_000);
+
+  // The internet came back: what the server has not answered is asked again by
+  // itself. The lists go through the same limited lane (lib/readLane).
+  useOnReconnect(() => {
+    if (desk) return;
+    if (salesAns !== 'answered' || salesError) refetchSales();
+    if (productsAns !== 'answered' || invError) refetchInventory();
+    if ([clientsAns, staffAns, usersAns].some((a) => a !== 'answered') || peopleError) refetchPeople();
+    if (kpiError || !kpiData) fetchKpis();
+    if (plError) refetchPl();
+    if (priorPlError) refetchPriorPl();
+    if (finError) refetchFinance();
+    if (purError) refetchPurchases();
+    if (serverBalances.cashError || serverBalances.owedError) refetchBalances();
+    if (top.error) refetchTop();
+    if (recentExp.error) refetchRecent();
+    if (routesAns === 'failed') refetchOps();
+    if (staffDue.error) refetchStaffDue();
+  });
 
   // Realtime: auto-refresh dashboard when sales/expenses/payments change
   const refetchAllRef = useRef(refetchAll);
@@ -524,9 +546,6 @@ const Dashboard = () => {
  const currentCashBalance = desk ? deskCashBalance : (serverBalances.cash ? serverBalances.cash.value : null);
  const cashRefilled = useRefill(cashState, WORDS.cash.label);
  const retryCash = desk ? refetchAccounts : refetchBalances;
- // The web's balance read is not a hook of the ledger: re-read it here when
- // the internet comes back (the desktop's useAccounts does its own).
- useOnReconnect(() => { if (!desk && serverBalances.cashError) refetchBalances(); });
 
  // Stock turnover needs the movement log, which is online-only.
  const turnoverState = readState({ error: movementError, loading: movementLoading, online });
@@ -709,13 +728,13 @@ const Dashboard = () => {
  const kpiNow = datePreset === 'Today' ? (kpisToday || savedKpis?.value) : null;
  const useKpi = !!kpiNow;
  const tagFor = (saved, updating = true) => (saved ? {
-   savedCopy: true, updating, error: !updating, savedAt: saved.at,
-   savedLabel: new Date(saved.at).toDateString() === new Date().toDateString() ? undefined : formatShortDateTime(new Date(saved.at).toISOString()),
+   savedCopy: true, updating, error: !updating, savedAt: inFuture(saved.at) ? null : saved.at,
+   savedLabel: inFuture(saved.at) || new Date(saved.at).toDateString() === new Date().toDateString() ? undefined : formatShortDateTime(new Date(saved.at).toISOString()),
  } : null);
  // An answer already on screen, more than a minute old and being read again,
  // or whose re-read failed, is a saved one too (the rule of useFreshness).
  const oldTag = (at, loading, error) => (
-   desk || !at || !(loading ? nowMs - at > 60_000 : error) ? null : tagFor({ at }, !!loading));
+   desk || !at || !(loading ? Math.abs(nowMs - at) > 60_000 : error) ? null : tagFor({ at }, !!loading));
  const kpiTag = datePreset !== 'Today' ? null
    : kpisToday ? oldTag(kpiAt, kpiLoading, kpiError) : tagFor(savedKpis);
  // No server figure for today: the sum of the rows, marked as that.
@@ -1012,8 +1031,8 @@ const Dashboard = () => {
            value={<b className="font-tight text-[16px] font-semibold tabular-nums">{kpiData?.total_products ?? ((products || []).length || (productsAns === 'answered' ? 0 : '…'))}</b>} />
          <OpsRow label="Low stock items" onClick={() => navigate('/inventory')}
            value={lowStockCount > 0 ? <Badge tone="warn">{lowStockCount} need attention</Badge> : !invError && productsAns !== 'answered' ? '…' : <Badge tone="good">All stocked</Badge>} />
-         <OpsRow label="Active trips" sub={routes?.length ? `${routes.length} routes in all` : (!below || opsLoading ? null : 'no routes yet')} onClick={() => navigate('/vehicles')}
-           value={<b className="font-tight text-[16px] font-semibold tabular-nums">{kpiData?.active_trips ?? (!below || opsLoading ? '…' : runningTrips)}</b>} />
+         <OpsRow label="Active trips" sub={routes?.length ? `${routes.length} routes in all` : ({ answered: 'no routes yet', failed: 'Routes could not be updated' }[routesAns] || null)} onClick={() => navigate('/vehicles')}
+           value={<b className="font-tight text-[16px] font-semibold tabular-nums">{kpiData?.active_trips ?? (routesAns === 'answered' || routes?.length ? runningTrips : routesAns === 'failed' ? '—' : '…')}</b>} />
          {efficiencyStats.map((stat) => {
            // Stock turnover offline or failed: a chip where the % was and no
            // meter bar (an empty bar reads as 0%). Still loading: no figure yet.
@@ -1025,11 +1044,11 @@ const Dashboard = () => {
                  value={<NeedsInternetChip state={ni} size="row" />} />
              );
            }
-           const waiting = stat.turnover ? turnoverState === 'loading' : (!below || opsLoading);
+           const waiting = stat.turnover ? turnoverState === 'loading' : (routesAns !== 'answered' && !routes?.length);
            return (
              <OpsRow key={stat.label} label={stat.label} className={stat.turnover && turnoverRefilled ? 'ni-refill' : undefined}
                meter={waiting ? undefined : stat.value}
-               value={<b className={`font-tight text-[16px] font-semibold tabular-nums ${waiting ? 'text-faint' : ''}`}>{waiting ? '…' : `${stat.value}%`}</b>} />
+               value={<b className={`font-tight text-[16px] font-semibold tabular-nums ${waiting ? 'text-faint' : ''}`}>{waiting ? (!stat.turnover && routesAns === 'failed' ? '—' : '…') : `${stat.value}%`}</b>} />
            );
          })}
        </div>

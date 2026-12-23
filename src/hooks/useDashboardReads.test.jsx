@@ -11,7 +11,7 @@ vi.mock('../lib/offline/mode', () => ({ localFirstEnabled: () => state.localFirs
 const { installMiniDom } = await import('../test/miniDom.js');
 const { readSavedFigure } = await import('../lib/dashboardSaved.js');
 const { readLane } = await import('../lib/readLane.js');
-const { useSavedFigure, useListAnswer, useBusinessToday, LANDING_MS } = await import('./useDashboardReads.js');
+const { useSavedFigure, useListAnswer, useBusinessToday, LANDING_MS, ASK_MS } = await import('./useDashboardReads.js');
 
 let dom; let root; let act; let out;
 const mount = async (use) => {
@@ -83,6 +83,25 @@ describe('has the server answered for this list', () => {
     expect(out).toBe('waiting');
     await act(async () => { await vi.advanceTimersByTimeAsync(LANDING_MS); });
     expect(out).toBe('failed');
+    await show({ rows: [] });
+    expect(out).toBe('answered');
+  });
+
+  it('says loading only while a read is out', async () => {
+    const show = await mount(use);
+    const copy = [];
+    await show({ rows: copy, online: false });
+    await act(async () => { await vi.advanceTimersByTimeAsync(ASK_MS * 4); });
+    await show({ rows: copy, online: true });
+    expect(out).toBe('waiting');       // about to be asked
+    await act(async () => { await vi.advanceTimersByTimeAsync(ASK_MS); });
+    expect(out).toBe('failed');        // nobody asked
+    let answer;
+    await act(async () => { readLane.run('list', () => new Promise((r) => { answer = r; }), LIST); });
+    expect(out).toBe('waiting');       // "Try again"
+    await act(async () => { await vi.advanceTimersByTimeAsync(ASK_MS * 4); });
+    expect(out).toBe('waiting');       // slow, but still out
+    await act(async () => { answer({ ok: true }); });
     await show({ rows: [] });
     expect(out).toBe('answered');
   });

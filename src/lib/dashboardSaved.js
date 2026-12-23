@@ -29,10 +29,17 @@ const readAll = (userId, tenantId) => {
   }
 };
 
+/**
+ * A time later than now is not a time the server answered: this device's clock
+ * was ahead then, or is behind now. Such a copy is not shown and never wins.
+ */
+const CLOCK_SLACK_MS = 60_000;
+export const inFuture = (at, now = Date.now()) => at > now + CLOCK_SLACK_MS;
+
 /** { value, at } saved for this user, shop and key; null when there is none. */
 export function readSavedFigure(userId, tenantId, part, key) {
   const p = readAll(userId, tenantId)?.[part];
-  return p && p.value && p.key === String(key) ? { value: p.value, at: p.at } : null;
+  return p && p.value && p.key === String(key) && !inFuture(p.at) ? { value: p.value, at: p.at } : null;
 }
 
 /**
@@ -41,10 +48,10 @@ export function readSavedFigure(userId, tenantId, part, key) {
  */
 export function saveFigure(userId, tenantId, part, key, value, at) {
   const ls = store();
-  if (!ls || !userId || !tenantId || !value || !Number.isFinite(at)) return;
+  if (!ls || !userId || !tenantId || !value || !Number.isFinite(at) || inFuture(at)) return;
   try {
     const all = readAll(userId, tenantId) || { userId: String(userId), tenantId: String(tenantId) };
-    if (all[part]?.key === String(key) && all[part].at > at) return;
+    if (all[part]?.key === String(key) && all[part].at > at && !inFuture(all[part].at)) return;
     ls.setItem(KEY, JSON.stringify({ ...all, [part]: { key: String(key), value, at } }));
   } catch (err) {
     console.warn('[dashboardSaved] could not save:', err?.message || err);

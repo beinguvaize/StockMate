@@ -82,6 +82,7 @@ export function createReadLane({ active = openingPath, max = MAX_BULK, holdMs = 
   let released = false;
   let timer = null;            // runs whenever a read is being held, and only then
   const answerers = new Set();
+  const out = new Map();       // listKey -> first pages asked (held or sent) and not answered
 
   const waiting = () => queues.list.length + queues.later.length;
   const tell = () => { for (const fn of listeners) fn(); };
@@ -109,7 +110,13 @@ export function createReadLane({ active = openingPath, max = MAX_BULK, holdMs = 
   /** Tell the page how the first page of a whole list was answered. */
   const watch = (listKey, p) => {
     if (!listKey) return p;
-    const say = (ok) => { for (const fn of [...answerers]) fn(listKey, ok); };
+    out.set(listKey, (out.get(listKey) || 0) + 1);
+    tell();
+    const say = (ok) => {
+      out.set(listKey, out.get(listKey) - 1);
+      for (const fn of [...answerers]) fn(listKey, ok);
+      tell();
+    };
     return Promise.resolve(p).then((r) => { say(r?.ok !== false); return r; }, (err) => { say(false); throw err; });
   };
 
@@ -151,6 +158,8 @@ export function createReadLane({ active = openingPath, max = MAX_BULK, holdMs = 
     },
     /** Bulk reads waiting or running: lists on screen are not confirmed yet. */
     get busy() { return waiting() + running > 0; },
+    /** true while a read of this whole list is really out. */
+    isOut(listKey) { return (out.get(listKey) || 0) > 0; },
     /** fn(`table|tenant`, ok) each time a whole list's first page is answered. */
     onListAnswer(fn) { answerers.add(fn); return () => answerers.delete(fn); },
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },

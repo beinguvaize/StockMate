@@ -197,13 +197,16 @@ export function useBusinessToday() {
 
 /** How long after the server's answer the rows may take to reach the screen. */
 export const LANDING_MS = 10_000;
+/** How soon after the page opens, or the internet returns, a list is asked for. */
+export const ASK_MS = 5_000;
 
 /**
  * Has the server answered for this whole list since the page opened?
  *
- *   'waiting'   not yet: an empty list on screen means nothing
+ *   'waiting'   not yet, and a read is out (or about to be): empty means nothing
  *   'answered'  yes, and the rows on screen are that answer: empty is empty
- *   'failed'    offline, or the read failed: what is on screen is the device's copy
+ *   'failed'    offline, the read failed, or nothing is being read: what is on
+ *               screen is the device's copy, and "Try again" asks
  *
  * A local-first shop's hooks hand out the device's copy at once and re-read
  * behind it without saying when, so this watches the read itself (lib/readLane)
@@ -236,20 +239,33 @@ export function useListAnswer(table, tenantId, rows, { loading = false, freshnes
     return () => clearTimeout(t);
   }, [pending, busy]);
 
+  // Nothing asked for it in the time a page needs to ask: do not claim to be loading.
+  const isOut = useSyncExternalStore(subscribeLane, () => readLane.isOut(key), () => false);
+  const askKey = online && !loading ? key : null;
+  const [unasked, setUnasked] = useState(null);
+  useEffect(() => {
+    setUnasked(null);
+    if (!askKey) return undefined;
+    const t = setTimeout(() => setUnasked(askKey), ASK_MS);
+    return () => clearTimeout(t);
+  }, [askKey]);
+
   if (isElectron()) return 'answered';
   if (!localFirstEnabled()) {
     if (freshness?.error) return 'failed';
     return loading || freshness?.savedCopy ? 'waiting' : 'answered';
   }
   if (landed || done === key) return 'answered';
-  if (!online || (seen?.key === key && (!seen.ok || seen.late))) return 'failed';
-  return 'waiting';
+  if (!online) return 'failed';
+  if (isOut) return 'waiting';
+  if (seen?.key === key) return seen.ok && !seen.late ? 'waiting' : 'failed';
+  return unasked === key ? 'failed' : 'waiting';
 }
 
 /**
  * A server figure with its saved copy: `fresh`, which the server gave at `at`
- * (ms), is saved with that time; until it arrives `saved` is { value, at } from this device, or null. Never once the
- * read has `failed`: the page then says so.
+ * (ms), is saved with that time; until it arrives `saved` is { value, at } from
+ * this device, or null. Never once the read has `failed`: the page then says so.
  */
 export function useSavedFigure(userId, tenantId, part, key, fresh, at, failed = false) {
   useEffect(() => { if (fresh) saveFigure(userId, tenantId, part, key, fresh, at); }, [userId, tenantId, part, key, fresh, at]);
