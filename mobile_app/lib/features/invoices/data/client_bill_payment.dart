@@ -60,8 +60,6 @@ class SheetSession {
       : checked = checked ?? <String>{},
         sent = sent ?? <String>{};
 
-  final DateTime opened = PendingBillPayments.instance.clock();
-
   /// The person answered "record another" for the send being made.
   bool another = false;
 
@@ -98,9 +96,12 @@ class PaymentNotReadBack implements Exception {
 /// Thrown before anything is sent: this amount and method on this bill was
 /// just said to be saved, so the person is asked whether there is another.
 class RepeatOfSaved implements Exception {
-  const RepeatOfSaved(this.amount, this.method);
+  const RepeatOfSaved(this.amount, this.method, this.at);
   final double amount;
   final String method;
+
+  /// When it was said to be saved.
+  final DateTime at;
 }
 
 /// Why no payment can be recorded on this sale row, or null.
@@ -153,10 +154,13 @@ Future<(SettleAnswer, dynamic, PendingBillPayment)> _attempt(
   }
   final resend = same != null;
   // A resend of a held attempt is counted once; only a new payment is asked.
-  if (!resend &&
-      !sheet.another &&
-      store.wasSaidSaved(saleId, amount, method, sheet.opened)) {
-    throw RepeatOfSaved(amount, method);
+  if (!resend) {
+    final said = store.saidSavedAt(tenantId, saleId, amount, method);
+    if (sheet.another) {
+      await store.answeredAnother(tenantId, saleId, amount, method);
+    } else if (said != null) {
+      throw RepeatOfSaved(amount, method, said);
+    }
   }
   final attempt = same ??
       PendingBillPayment(
@@ -237,7 +241,7 @@ Future<SettleAnswer> recordOnClientBill(
     ),
   );
   if (what == SettleAnswer.alreadyRecorded) {
-    store.saidSaved(saleId, attempt.amount, attempt.method);
+    store.saidSaved(tenantId, saleId, attempt.amount, attempt.method);
     throw PaymentAlreadySaved(attempt);
   }
   onAnswer?.call(answer);
@@ -298,7 +302,7 @@ Future<Map<String, dynamic>?> recordOnSaleBill(
     throw PaymentNotFullyRecorded(attempt, recorded < 0 ? 0 : recorded);
   }
   if (what == SettleAnswer.alreadyRecorded) {
-    store.saidSaved(saleId, attempt.amount, attempt.method);
+    store.saidSaved(tenantId, saleId, attempt.amount, attempt.method);
     throw PaymentAlreadySaved(attempt);
   }
   if (recorded == null && paidBefore != null && readPaid != null) {
@@ -365,7 +369,7 @@ class BillPaymentCheck {
       store?.forget(p.id);
     }
     for (final p in landed) {
-      store?.saidSaved(p.saleId, p.amount, p.method);
+      store?.saidSaved(p.tenantId, p.saleId, p.amount, p.method);
     }
   }
 

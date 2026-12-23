@@ -2295,7 +2295,8 @@ class PaymentSheetState extends State<PaymentSheet> {
     final yes = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        content: Text(repeatQuestion(e.amount, e.method)),
+        content: Text(repeatQuestion(e.amount, e.method, e.at,
+            now: PendingBillPayments.instance.clock())),
         actionsOverflowDirection: VerticalDirection.down,
         actions: [
           TextButton(

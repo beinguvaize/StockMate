@@ -422,7 +422,9 @@ void main() {
       check: () async => const BillPaymentCheck(
           paid: 500, total: 1000, landed: [], unconfirmed: []),
       onRecord: (_, _, sheet) async {
-        if (!sheet.another) throw const RepeatOfSaved(500, 'CASH');
+        if (!sheet.another) {
+          throw RepeatOfSaved(500, 'CASH', DateTime.now());
+        }
         sent.add(sheet.another);
       },
     );

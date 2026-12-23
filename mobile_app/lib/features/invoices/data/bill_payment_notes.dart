@@ -91,10 +91,27 @@ String clearedNote(BillPaymentCheck c) => [
     ].join(' ');
 
 /// "Record another" question for a payment just said to be saved.
-String repeatQuestion(double amount, String method) {
+String repeatQuestion(double amount, String method, DateTime at,
+    {DateTime? now}) {
   final how = method == 'UPI' ? 'UPI' : method.toLowerCase();
-  return '${Money.inr(amount)} $how was already saved on this bill a moment '
-      'ago. Record another ${Money.inr(amount)} $how?';
+  return '${Money.inr(amount)} $how was already saved on this bill '
+      '${_when(at, now ?? DateTime.now())}. '
+      'Record another ${Money.inr(amount)} $how?';
+}
+
+/// "a moment ago", "today at 3:40 pm", "yesterday at 3:40 pm".
+String _when(DateTime at, DateTime now) {
+  if (now.difference(at) < const Duration(minutes: 10)) return 'a moment ago';
+  final time = DateFormat('h:mm a').format(at).toLowerCase();
+  final days = DateTime.utc(now.year, now.month, now.day)
+      .difference(DateTime.utc(at.year, at.month, at.day))
+      .inDays;
+  final day = days == 0
+      ? 'today'
+      : days == 1
+          ? 'yesterday'
+          : 'on ${DateFormat('d MMM').format(at)}';
+  return '$day at $time';
 }
 
 String billCheckNote(BillPaymentCheck c) => [
