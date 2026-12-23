@@ -289,6 +289,8 @@ pub(crate) enum Step {
     Copied,
     Checked,
     Renamed,
+    /// Before each old copy that is read, to see whether it counts.
+    Looking,
     Removing,
 }
 
@@ -525,6 +527,7 @@ pub(crate) fn run(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Kno
         let unchecked = live.iter().zip(&stay).find(|(c, stay)| **stay && !good.contains_key(&c.0.number));
         match unchecked {
             Some((c, _)) if !due.is_empty() => {
+                (knobs.at)(Step::Looking);
                 good.insert(c.0.number, check(&c.1, &key).is_ok());
             }
             _ => break due,

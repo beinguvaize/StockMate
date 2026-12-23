@@ -622,8 +622,8 @@ fn killed_at_any_moment_no_real_name_is_ever_torn() {
         let (data, before) = (p.data(), p.names());
         let newest = before.iter().rfind(|n| n.ends_with(".db")).unwrap().clone();
         let mut child = start_child(&p, "copy");
-        // kill after the n-th step line, 0 to 3.5 ms later; every 9th after the last one
-        let steps = if i % 9 == 8 { usize::MAX - 1 } else { i % 9 };
+        // kill after the n-th step line, 0 to 3.5 ms later; every 10th after the last one
+        let steps = if i % 10 == 9 { usize::MAX - 1 } else { i % 10 };
         let mut last = "Start".to_string();
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
         for l in lines.map_while(Result::ok).filter(|l| l.starts_with("STEP ")).take(steps + 1) {
@@ -651,7 +651,7 @@ fn killed_at_any_moment_no_real_name_is_ever_torn() {
         assert!(after.len() >= 3);
     }
     println!("{kills} kills, after step: {hit:?}; {parts} times a .part was left");
-    for step in ["Copying", "Copied", "Checked", "Renamed", "Removing"] {
+    for step in ["Copying", "Copied", "Checked", "Renamed", "Looking", "Removing"] {
         assert!(hit.get(step).is_some_and(|n| *n > kills / 20), "{step}: {hit:?}");
     }
     assert!(parts > 0);

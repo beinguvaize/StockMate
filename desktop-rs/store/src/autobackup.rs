@@ -11,7 +11,7 @@
 //!   more backup, nothing else.
 //! * It runs on its own thread, reads `till.db` through its own connection and never writes to
 //!   it. Bills first: it does not begin while a bill is being made, and stops between two
-//!   steps of the copy (1 MB) while one is.
+//!   steps of the copy (1 MB), and between two old copies that it reads, while one is.
 
 use crate::backup::{self, BackupFail, Knobs, Outcome, Step};
 use crate::clock::Stamp;
@@ -358,7 +358,7 @@ fn one(host: &Host, place: &Place, now: Stamp, stop: &AtomicBool) -> Result<Outc
     let to = usb::find(id, &(host.drives)())?;
     let stopping = || stop.load(SeqCst);
     let at = |step| {
-        while step == Step::Copying && (host.sale)() && !stopping() {
+        while matches!(step, Step::Copying | Step::Looking) && (host.sale)() && !stopping() {
             std::thread::sleep(GAP);
         }
     };
