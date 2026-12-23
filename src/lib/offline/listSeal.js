@@ -70,6 +70,36 @@ async function sealedRows(table, seal) {
   return rows.every(Boolean) ? rows.map((r) => project(r, seal.cols)) : null;
 }
 
+/** More rows than this to find a place for: the whole list is read instead. */
+const MAX_TO_PLACE = 50;
+
+/**
+ * The server's order, kept. Only a row that is new, or whose sort key changed,
+ * is moved; it goes where the fewest rows are out of order with it. The rest
+ * is never sorted here: a browser does not sort names as the database does, so
+ * one changed price would move rows nobody touched. (Beside a name the two sort
+ * differently, a new row can sit a place off until the next whole read.)
+ * null = too many to place.
+ */
+function inServerOrder(held, rows, upserted, compare) {
+  if (!compare || !upserted.length) return rows;
+  const was = new Map(held.map((r) => [r.id, r]));
+  const touched = new Set(upserted);
+  const toPlace = rows.filter((r) => touched.has(r.id) && !(was.has(r.id) && compare(was.get(r.id), r) === 0));
+  if (toPlace.length > MAX_TO_PLACE) return null;
+  const moving = new Set(toPlace.map((r) => r.id));
+  const out = rows.filter((r) => !moving.has(r.id));
+  for (const row of toPlace.sort(compare)) {
+    let best = 0; let at = 0; let score = 0;
+    out.forEach((r, i) => {
+      score += compare(r, row) <= 0 ? -1 : 1;
+      if (score < best) { best = score; at = i + 1; }
+    });
+    out.splice(at, 0, row);
+  }
+  return out;
+}
+
 /** The list from this device, brought up to date; null = read it whole. */
 async function fromSeal({ table, tenantId, client, compare }, seal, ans) {
   if (ans.restored_at && !(Date.parse(ans.restored_at) < Date.parse(sinceWatermark(seal.at)))) return null;
@@ -82,8 +112,9 @@ async function fromSeal({ table, tenantId, client, compare }, seal, ans) {
   const gone = new Set(changed.filter((r) => r.deleted_at).map((r) => r.id));
   const held = await sealedRows(table, { ...seal, ids: seal.ids.filter((id) => !gone.has(id)) });
   if (!held) return null;
-  const { rows } = mergeRecords(held, changed, { tenantId, removeIds: tombstoneIds(held, said.tombstones), compare });
-  return { rows, changed };
+  const merged = mergeRecords(held, changed, { tenantId, removeIds: tombstoneIds(held, said.tombstones) });
+  const rows = inServerOrder(held, merged.rows, merged.upserted, compare);
+  return rows && { rows, changed };
 }
 
 /**
@@ -125,8 +156,9 @@ export async function readList({ table, query, opts, scope }) {
 
   if (seal) {
     const finished = listReadStartedAs(listKey(table, tenantId));
+    let ans = null;
     try {
-      const ans = await ask();
+      ans = await ask();
       const got = await fromSeal({ table, tenantId, client, compare: opts.delta.compare }, seal, ans);
       if (got) {
         finished(got.rows);
@@ -138,7 +170,10 @@ export async function readList({ table, query, opts, scope }) {
     // Still being read: the whole read below reports how it ends.
     const res = await whole();
     finished(res.error ? null : res.store);
-    return res;
+    if (res.error || res.complete === false || !ans) return res;
+    // Sealed again as of the question, which was answered before this read
+    // began: anything that changes from then on is asked for next time.
+    return { ...res, seal: sealer(res.store, ans.now, today) };
   }
 
   // Read whole, and ask the server's time beside it for the seal.

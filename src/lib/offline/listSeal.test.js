@@ -157,6 +157,114 @@ describe('anything unsure reads the whole list, as before', () => {
   });
 });
 
+describe('a whole read that had to be made seals the list again', () => {
+  const wholeThenAsk = async () => {
+    asked(); const rows = await open();
+    expect([...new Set(asked())]).toEqual(['probe', 'products whole']);   // a long list comes in pages
+    later(30);
+    expect(await open()).toEqual(rows);
+    expect(asked()).toEqual(['probe']);
+  };
+
+  it('after a restore', async () => {
+    await open(); later(30); restoredAt = iso(clock); later(10);
+    await wholeThenAsk();
+  });
+
+  it('after too many changes to read one by one', async () => {
+    await open(); later(30);
+    pg.db.products.push(...Array.from({ length: 1000 }, (_, i) => row(`n${i}`, `New ${String(i).padStart(4, '0')}`, { updated_at: iso(clock) })));
+    later(10);
+    await wholeThenAsk();
+  });
+
+  it('after a row went missing from the copy', async () => {
+    await open(); later(30);
+    await cache.removeRecord('products', 'p1');
+    await wholeThenAsk();
+  });
+
+  it('a change made while the whole list was being read is seen by the next open', async () => {
+    await open(); later(30); restoredAt = iso(clock); later(10);
+    const real = pg.fetch; let hit = false;
+    pg.fetch = async (...a) => {
+      const res = await real(...a);
+      if (!hit && String(a[0]?.url ?? a[0]).includes('/products')) { hit = true; Object.assign(server('products', 'p1'), { stock: 1, updated_at: iso(clock) }); }
+      return res;
+    };
+    expect((await open()).find((r) => r.id === 'p1').stock).toBe(5);
+    asked(); later(30);
+    expect((await open()).find((r) => r.id === 'p1').stock).toBe(1);
+    expect(asked()).toEqual(['probe', 'products changes']);
+  });
+
+  it('not when this device changed its copy meanwhile, and not when the question failed', async () => {
+    await open(); later(30); restoredAt = iso(clock); later(10);
+    const real = pg.fetch; let hit = false;
+    pg.fetch = async (...a) => {
+      if (!hit && String(a[0]?.url ?? a[0]).includes('/products')) { hit = true; await H.decrementCachedStock([{ id: 'p1', quantity: 1 }]); }
+      return real(...a);
+    };
+    await open(); asked(); later(30);
+    await open();
+    expect(asked()).toEqual(['probe', 'products whole']);
+    later(30); probeFails = true;
+    await open(); expect(asked()).toEqual(['probe', 'products whole']);
+    probeFails = false;
+    await open(); expect(asked()).toEqual(['probe']);          // the good seal is still there
+  });
+});
+
+describe("the server's order is kept", () => {
+  // The server sorts names its own way (here: punctuation ignored), which a
+  // browser's sort does not repeat.
+  const strip = (r) => r.name.replace(/[^a-z0-9]/gi, '').toLowerCase();
+  const order = () => { pg.db.products.sort((a, b) => (strip(a) < strip(b) ? -1 : 1)); };
+  const openOrdered = async () => {
+    const c = client();
+    return new Promise((resolve) => {
+      H.readCacheThenRevalidate('products',
+        () => fetchAllPages(() => c.from('products').select('*').is('deleted_at', null).eq('tenant_id', T), { label: 'products' }),
+        (rows) => setTimeout(() => resolve(rows), 80),
+        { key: 'products', tenantId: T, reuse: true, owner: {}, delta: { client: c, compare: byName } });
+    });
+  };
+  beforeEach(() => {
+    pg.db.products = ['Atta', '(Basmati) rice', 'Dal', '"Everest" masala', 'Ghee', '-Jaggery', 'Oil', 'oil', 'Salt', 'Tea'].map((n, i) => row(`q${i}`, n));
+    order();
+  });
+
+  it('a changed row stays where the server had it, and so does every other', async () => {
+    const first = names(await openOrdered()); later(30);
+    Object.assign(server('products', 'q3'), { stock: 1, updated_at: iso(clock) });
+    Object.assign(server('products', 'q7'), { stock: 1, updated_at: iso(clock) });
+    const rows = await openOrdered();
+    expect(names(rows)).toEqual(first);
+    expect(rows.filter((r) => r.stock === 1).map((r) => r.id).sort()).toEqual(['q3', 'q7']);
+    later(30);
+    expect(names(await openOrdered())).toEqual(first);
+  });
+
+  it('a new or renamed row goes to its place; nothing else moves', async () => {
+    await openOrdered(); later(30);
+    Object.assign(server('products', 'q0'), { name: 'Rava', updated_at: iso(clock) });
+    pg.db.products.push(row('q99', 'Flour', { updated_at: iso(clock) }));
+    asked();
+    const rows = names(await openOrdered());
+    expect(asked()).toEqual(['probe', 'products changes']);
+    order();
+    expect(rows).toEqual(names(pg.db.products));
+  });
+
+  it('many new rows: the whole list, in the server order', async () => {
+    await openOrdered(); later(30);
+    pg.db.products.push(...Array.from({ length: 60 }, (_, i) => row(`m${i}`, `Item ${i}`, { updated_at: iso(clock) })));
+    order(); asked();
+    expect(names(await openOrdered())).toEqual(names(pg.db.products));
+    expect(asked()).toContain('products whole');
+  });
+});
+
 it('a row still waiting to be sent stays on screen', async () => {
   await open('clients'); later(30);
   await H.localFirstWrite({ table: 'clients', type: 'insert', payload: row('c9', 'New'), cacheRow: row('c9', 'New') });
