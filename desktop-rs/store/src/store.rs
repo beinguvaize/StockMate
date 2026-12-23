@@ -631,7 +631,7 @@ pub fn check_version(c: &Connection) -> rusqlite::Result<Result<(), VersionProbl
         return if others == 0 { Ok(Ok(())) } else { bad("the file has no version record") };
     }
     let row = c.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(typeof(version) <> 'integer' OR version < 1), 0), COALESCE(MAX(version), 0) FROM schema_migrations",
+        "SELECT COUNT(DISTINCT version), COALESCE(SUM(typeof(version) <> 'integer' OR version < 1), 0), COALESCE(MAX(version), 0) FROM schema_migrations",
         [],
         |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, rusqlite::types::Value>(2)?)),
     );
@@ -645,6 +645,9 @@ pub fn check_version(c: &Connection) -> rusqlite::Result<Result<(), VersionProbl
     match max {
         _ if rows == 0 && others > 0 => bad("the version record is empty"),
         rusqlite::types::Value::Integer(file) if damaged == 0 && file > known => Ok(Err(VersionProblem::Newer { file, known })),
+        // versions are recorded one by one from 1, so a gap means lost rows; going on would
+        // run an old migration again over its own tables
+        rusqlite::types::Value::Integer(file) if damaged == 0 && file != rows => bad("the version record is incomplete"),
         rusqlite::types::Value::Integer(_) if damaged == 0 => Ok(Ok(())),
         _ => bad("the version record is damaged"),
     }
