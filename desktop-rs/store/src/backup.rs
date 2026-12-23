@@ -9,8 +9,10 @@
 //!   So a file with a real name is always whole.
 //! * In the target folder only names that this module makes for THIS till are ever touched:
 //!   `bookledger-till-<till>-<number>-<yyyymmdd>-<hhmmss>.db`, the same with `.part`, and
-//!   `bookledger-till-<till>.lock`. `<till>` is the start of the file's salt, which is public
+//!   `bookledger-till-<till>.made`. `<till>` is the start of the file's salt, which is public
 //!   and stays the same in the copies.
+//! * The `.made` file is our mark on the folder: the names of the copies made there. Only a
+//!   file whose name is in it is ever removed.
 
 use crate::clock::Stamp;
 use crate::secret::{wipe_string, SecretBytes};
@@ -18,6 +20,7 @@ use crate::secure::{apply_key, database_key, immutable_uri, KeySource, DB_FILE};
 use crate::store::{check_version, schema_version, VersionProblem};
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{config::DbConfig, Connection, ErrorCode, OpenFlags};
+use std::collections::HashSet;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
@@ -335,19 +338,9 @@ fn run(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Knobs) -> Resu
     let source = open_source(&db, &key)?;
     let now = moment(&source)?;
 
-    // One backup of this till per target folder at a time: the numbers and the .part files
-    // are then ours alone. As with till.lock, only the lock counts, not the file.
-    let lock = to.join(format!("{PREFIX}{till}.lock"));
-    let _lock = {
-        let f = File::options().read(true).write(true).create(true).truncate(false).open(&lock).map_err(|e| io(&lock, e))?;
-        match f.try_lock() {
-            Ok(()) => f,
-            Err(std::fs::TryLockError::WouldBlock) => return Err(BackupFail::Busy),
-            Err(std::fs::TryLockError::Error(e)) => return Err(io(&lock, e)),
-        }
-    };
-
-    let found = list(&to, &till)?;
+    // locked until the end: one backup of this till per target folder at a time
+    let mut made_here = MadeHere::open(to.join(format!("{PREFIX}{till}.made")))?;
+    let found = list(&to, &till, &made_here.names)?;
     for part in &found.parts {
         let _ = std::fs::remove_file(part); // left by a backup that was cut off
     }
@@ -359,6 +352,7 @@ fn run(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Knobs) -> Resu
 
     let name = file_name(&till, found.highest + 1, &at);
     let (file, part) = (to.join(&name), to.join(format!("{name}.part")));
+    made_here.add(&name)?;
     let made = write_part(&source, &part, &key, &whole_salt, knobs).and_then(|()| {
         // the till's -wal can be reused again
         drop(source);
@@ -427,16 +421,51 @@ fn write_part(source: &Connection, part: &Path, key: &SecretBytes, salt: &str, k
     c.close().map_err(|(_, e)| e.into())
 }
 
+/// The list of the copies made in a folder, held locked.
+struct MadeHere {
+    path: PathBuf,
+    file: File,
+    names: HashSet<String>,
+}
+
+impl MadeHere {
+    fn open(path: PathBuf) -> Result<MadeHere, BackupFail> {
+        use std::io::Read;
+        // never through a link into another file
+        if path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
+            return Err(BackupFail::Io(format!("{} is not a file", path.display())));
+        }
+        let mut file = File::options().read(true).write(true).create(true).truncate(false).open(&path).map_err(|e| io(&path, e))?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Err(BackupFail::Busy),
+            Err(std::fs::TryLockError::Error(e)) => return Err(io(&path, e)),
+        }
+        let mut text = Vec::new();
+        file.read_to_end(&mut text).map_err(|e| io(&path, e))?;
+        let names = String::from_utf8_lossy(&text).lines().map(str::to_owned).collect();
+        Ok(MadeHere { path, file, names })
+    }
+
+    /// On the disk before the copy is begun, so that a copy or .part of ours is always listed.
+    fn add(&mut self, name: &str) -> Result<(), BackupFail> {
+        use std::io::Write;
+        // the file is read to its end. A line cut off before must not run into this one.
+        self.file.write_all(format!("\n{name}\n").as_bytes()).and_then(|()| self.file.sync_all()).map_err(|e| io(&self.path, e))
+    }
+}
+
 struct Found {
     copies: Vec<(CopyName, PathBuf)>,
     parts: Vec<PathBuf>,
     highest: u64,
 }
 
-/// This till's files in the folder. Links and folders with such a name are not ours, but
-/// their numbers are not used again.
-fn list(to: &Path, till: &str) -> Result<Found, BackupFail> {
-    let mut f = Found { copies: Vec::new(), parts: Vec::new(), highest: 0 };
+/// This till's files in the folder: real files with an exact name that is in the list. Any
+/// other with such a name is not ours, but its number is not used again.
+fn list(to: &Path, till: &str, made_here: &HashSet<String>) -> Result<Found, BackupFail> {
+    let highest = made_here.iter().filter_map(|n| parse_name(n, till)).map(|n| n.number).max().unwrap_or(0);
+    let mut f = Found { copies: Vec::new(), parts: Vec::new(), highest };
     for e in std::fs::read_dir(to).map_err(|e| io(to, e))? {
         let e = e.map_err(|e| io(to, e))?;
         let name = e.file_name();
@@ -444,10 +473,10 @@ fn list(to: &Path, till: &str) -> Result<Found, BackupFail> {
         let is_file = e.file_type().is_ok_and(|t| t.is_file());
         if let Some(n) = parse_name(name, till) {
             f.highest = f.highest.max(n.number);
-            if is_file {
+            if is_file && made_here.contains(name) {
                 f.copies.push((n, e.path()));
             }
-        } else if is_file && name.strip_suffix(".part").is_some_and(|n| parse_name(n, till).is_some()) {
+        } else if is_file && name.strip_suffix(".part").is_some_and(|n| parse_name(n, till).is_some() && made_here.contains(n)) {
             f.parts.push(e.path());
         }
     }

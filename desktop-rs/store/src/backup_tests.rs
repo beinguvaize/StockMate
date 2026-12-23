@@ -58,6 +58,11 @@ fn fatten(p: &Place, mb: u32) {
 }
 
 impl Place {
+    /// Says that this till made `name` here.
+    fn list_as_made(&self, name: &str) {
+        let list = std::fs::read_dir(&self.to).unwrap().map(|e| e.unwrap().path()).find(|f| f.extension().is_some_and(|x| x == "made")).unwrap();
+        writeln!(std::fs::OpenOptions::new().append(true).open(list).unwrap(), "{name}").unwrap();
+    }
     fn key(&self) -> SecretBytes {
         database_key(&self.dir, &self.src).unwrap()
     }
@@ -67,9 +72,9 @@ impl Place {
     fn with(&self, at: &dyn Fn(Step), max_pages: Option<u32>) -> Result<Outcome, BackupFail> {
         run(&self.dir, &self.src, &self.to, day(0), &Knobs { at, max_pages })
     }
-    /// Names in the backup folder, without the lock file.
+    /// Names in the backup folder, without the list.
     fn names(&self) -> Vec<String> {
-        let mut v: Vec<String> = std::fs::read_dir(&self.to).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| !n.ends_with(".lock")).collect();
+        let mut v: Vec<String> = std::fs::read_dir(&self.to).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| !n.ends_with(".made")).collect();
         v.sort();
         v
     }
@@ -265,6 +270,9 @@ fn files_it_did_not_make_are_never_touched() {
     let mut foreign: Vec<String> = (10..40).map(|n| file_name("ffffffff", n, &day(-400))).collect();
     foreign.extend((10..40).map(|n| format!("{}.bak", file_name(till, n, &day(-400)))));
     foreign.extend((10..40).map(|n| format!("copy of {}", file_name(till, n, &day(-400)))));
+    // exact names of this till, but not in the list of what was made here: put there by hand
+    foreign.extend((100..110).map(|n| file_name(till, n, &day(-400))));
+    foreign.push(format!("{}.part", file_name(till, 111, &day(-400))));
     foreign.extend([format!("{}.part", file_name("ffffffff", 3, &day(0))), "till.db".into(), "photos.zip".into(), "x.part".into()]);
     for f in &foreign {
         std::fs::write(p.to.join(f), f).unwrap();
@@ -276,6 +284,7 @@ fn files_it_did_not_make_are_never_touched() {
     // ours: left by a backup that was cut off
     let stale = format!("{}.part", file_name(till, 2, &day(0)));
     std::fs::write(p.to.join(&stale), "half").unwrap();
+    p.list_as_made(stale.strip_suffix(".part").unwrap());
     for n in 0..6 {
         s.set_setting("k", &n.to_string()).unwrap();
         made(p.back_up(day(0)));
@@ -285,9 +294,9 @@ fn files_it_did_not_make_are_never_touched() {
     }
     assert!(p.to.join(&folder).is_dir() && p.to.join(&part_folder).is_dir());
     assert!(!p.to.join(&stale).exists());
-    // the folder's number is not used again
-    let ours: Vec<u64> = p.names().iter().filter(|n| **n != folder).filter_map(|n| parse_name(n, till)).map(|n| n.number).collect();
-    assert_eq!(ours, [54, 55, 56]);
+    // the numbers of the others are not used again
+    let ours: Vec<u64> = p.names().iter().filter(|n| **n != folder && !foreign.contains(n)).filter_map(|n| parse_name(n, till)).map(|n| n.number).collect();
+    assert_eq!(ours, [113, 114, 115]);
 }
 
 #[cfg(unix)]
@@ -300,6 +309,9 @@ fn a_link_with_a_copys_name_is_never_followed_or_removed() {
     let outside = p.root.join("outside");
     std::fs::write(&outside, "mine").unwrap();
     let links = [file_name(till, 5, &day(-400)), format!("{}.part", file_name(till, 6, &day(-400)))];
+    // even when they are in the list
+    p.list_as_made(&links[0]);
+    p.list_as_made(links[1].strip_suffix(".part").unwrap());
     for l in &links {
         std::os::unix::fs::symlink(&outside, p.to.join(l)).unwrap();
     }
@@ -308,6 +320,13 @@ fn a_link_with_a_copys_name_is_never_followed_or_removed() {
         made(p.back_up(day(0)));
     }
     assert!(links.iter().all(|l| p.to.join(l).symlink_metadata().is_ok()));
+    assert_eq!(std::fs::read(&outside).unwrap(), b"mine");
+    // nor is the list written through a link
+    let list = p.to.join(format!("{PREFIX}{till}.made"));
+    std::fs::remove_file(&list).unwrap();
+    std::os::unix::fs::symlink(&outside, &list).unwrap();
+    s.set_setting("k", "again").unwrap();
+    assert!(matches!(p.back_up(day(0)), Err(BackupFail::Io(_))));
     assert_eq!(std::fs::read(&outside).unwrap(), b"mine");
 }
 
@@ -345,11 +364,11 @@ fn a_read_only_target_is_a_clean_error() {
     let (p, mut s) = place("read-only");
     made(p.back_up(day(0)));
     let mode = |m| std::fs::set_permissions(&p.to, std::fs::Permissions::from_mode(m)).unwrap();
-    // the lock file is there already, or not
-    for lock_there in [true, false] {
-        if !lock_there {
-            let lock = std::fs::read_dir(&p.to).unwrap().map(|e| e.unwrap().path()).find(|f| f.extension().is_some_and(|x| x == "lock")).unwrap();
-            std::fs::remove_file(lock).unwrap();
+    // the list is there already, or not
+    for list_there in [true, false] {
+        if !list_there {
+            let list = std::fs::read_dir(&p.to).unwrap().map(|e| e.unwrap().path()).find(|f| f.extension().is_some_and(|x| x == "made")).unwrap();
+            std::fs::remove_file(list).unwrap();
         }
         mode(0o555);
         fails(&p, &mut s, &|e| matches!(e, BackupFail::Io(_)), &|| p.back_up(day(0)));
@@ -486,8 +505,11 @@ fn old_copies_are_removed_only_after_a_new_one_is_in_place() {
     // a failed backup removes nothing, even when old copies are due
     let extra = file_name(left[0].split('-').nth(2).unwrap(), 1, &day(-300));
     std::fs::copy(p.to.join(&left[0]), p.to.join(&extra)).unwrap();
+    p.list_as_made(&extra);
     fails(&p, &mut s, &|e| *e == BackupFail::Full, &|| p.with(&|_| {}, Some(3)));
     assert!(p.to.join(&extra).exists());
+    made(p.back_up(day(40)));
+    assert!(!p.to.join(&extra).exists(), "it was due");
 }
 
 // ---- real processes ----
