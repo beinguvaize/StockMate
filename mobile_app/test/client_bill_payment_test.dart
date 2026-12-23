@@ -6,9 +6,12 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mobile_app/core/utils/ids.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:mobile_app/features/invoices/data/bill_payment_notes.dart';
+import 'package:mobile_app/features/invoices/data/pending_bill_payments.dart';
 import 'package:mobile_app/core/database/rpc_params.dart';
 import 'package:mobile_app/core/sync/money_actions.dart' show writeFailureText;
-import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/features/invoices/data/client_bill_payment.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
@@ -37,22 +40,48 @@ class _Server {
   }
 }
 
-Future<SettleAnswer> _record(_Server s, ActionId payId,
-        {double amount = 400, String method = 'UPI'}) =>
-    recordOnClientBill(s.rpc, payId,
+final _store = PendingBillPayments.instance;
+
+Future<SettleAnswer> _record(_Server s,
+        {double amount = 400,
+        String method = 'UPI',
+        String sale = 'SAL-1',
+        String date = '2026-12-22',
+        Set<String> checked = const {}}) =>
+    recordOnClientBill(s.rpc, _store,
         tenantId: 'T1',
         clientId: 'C1',
-        saleId: 'SAL-1',
+        saleId: sale,
         amount: amount,
-        date: '2026-12-22',
+        date: date,
         method: method,
-        recordedBy: 'U1');
+        recordedBy: 'U1',
+        checked: checked);
+
+Future<BillPaymentCheck> _check(_Server s, {double paid = 0}) =>
+    checkPendingPayments(_store, 'SAL-1',
+        readBill: (_) async => {'paidAmount': paid, 'totalAmount': 1000},
+        hasReceipt: (id) async => s.receipts.containsKey(id));
+
+Future<Object?> _error(Future<Object?> f) async {
+  try {
+    await f;
+  } catch (e) {
+    return e;
+  }
+  return null;
+}
 
 void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    _store.forgetMemory();
+  });
+
   test('one call, all nine parameters, for the bill it is recorded on', () async {
     for (final m in ['CASH', 'UPI', 'BANK']) {
       final s = _Server();
-      expect(await _record(s, ActionId('CP'), method: m), SettleAnswer.recorded);
+      expect(await _record(s, method: m), SettleAnswer.recorded);
       final p = s.calls.single;
       expect(p.keys.toSet(), kProductionRpcParams[kSettleClientPayment]);
       expect(p['p_bills'], ['SAL-1']);
@@ -62,74 +91,155 @@ void main() {
       expect(p['p_date'], '2026-12-22');
       expect(p['p_recorded_by'], 'U1');
     }
+    expect(await _store.forBill('SAL-1'), isEmpty);
   });
 
-  test('a lost reply: pressing again resends the id and is recorded once', () async {
+  test('a lost reply: the sheet reopened resends the id, date too, once', () async {
     final s = _Server()..loseReply = true;
-    final payId = ActionId('CP');
-    await expectLater(_record(s, payId), throwsA(isA<TimeoutException>()));
-    expect(await _record(s, payId), SettleAnswer.alreadyRecorded);
+    await expectLater(_record(s), throwsA(isA<TimeoutException>()));
+    expect(await _record(s, date: '2026-12-23'), SettleAnswer.alreadyRecorded);
     expect(s.calls[1]['p_id'], s.calls[0]['p_id']);
+    expect(s.calls[1]['p_date'], '2026-12-22');
+    expect(s.receipts, hasLength(1));
+    expect(await _store.forBill('SAL-1'), isEmpty);
+  });
+
+  test('it survives an app restart', () async {
+    final s = _Server()..loseReply = true;
+    await expectLater(_record(s), throwsA(isA<TimeoutException>()));
+    _store.forgetMemory();
+    expect(await _record(s), SettleAnswer.alreadyRecorded);
     expect(s.receipts, hasLength(1));
   });
 
-  test('a confirmed payment, or another amount or method, gets a new id', () async {
+  test('a second payment of the same amount after a confirmed one records', () async {
     final s = _Server();
-    final payId = ActionId('CP');
-    await _record(s, payId);
-    await _record(s, payId);
-    s.refuse = TimeoutException('x');
-    await expectLater(_record(s, payId, amount: 50), throwsA(isA<TimeoutException>()));
-    await _record(s, payId, amount: 60);
-    await _record(s, payId, amount: 60, method: 'CASH');
-    expect({for (final c in s.calls) c['p_id']}, hasLength(5));
+    await _record(s, amount: 500, method: 'CASH');
+    await _record(s, amount: 500, method: 'CASH');
+    expect(s.receipts, hasLength(2));
   });
 
-  test('a refusal comes back as it was, and the id is kept', () async {
+  test('another amount or method waits for the bill to be read', () async {
+    final s = _Server()..loseReply = true;
+    await expectLater(_record(s), throwsA(isA<TimeoutException>()));
+    for (final other in [
+      () => _record(s, amount: 50),
+      () => _record(s, method: 'CASH'),
+    ]) {
+      expect(await _error(other()), isA<UnconfirmedPaymentExists>());
+    }
+    expect(s.calls, hasLength(1), reason: 'nothing sent');
+    // Another bill is not held back.
+    await _record(s, sale: 'SAL-2', amount: 50);
+  });
+
+  test('amount changed and changed back keeps the first id', () async {
+    final s = _Server()..loseReply = true;
+    await expectLater(_record(s), throwsA(isA<TimeoutException>()));
+    final first = s.calls.single['p_id'] as String;
+    s.receipts.clear(); // it had not landed yet
+    final c = await _check(s);
+    expect(c.unconfirmed.single.id, first);
+    s.loseReply = true;
+    await expectLater(_record(s, amount: 50, checked: {first}),
+        throwsA(isA<TimeoutException>()));
+    expect(s.calls[1]['p_id'], isNot(first));
+    await _record(s);
+    expect(s.calls[2]['p_id'], first);
+  });
+
+  test('the check finds a landed receipt, drops it and shows the bill', () async {
+    final s = _Server()..loseReply = true;
+    await expectLater(_record(s), throwsA(isA<TimeoutException>()));
+    final c = await _check(s, paid: 400);
+    expect(c.landed, hasLength(1));
+    expect(c.unconfirmed, isEmpty);
+    expect(billCheckNote(c), contains('was saved'));
+    expect(billCheckNote(c), contains('paid of'));
+    expect(await _store.forBill('SAL-1'), isEmpty);
+    // A genuine second payment now gets a new id.
+    expect(await _record(s), SettleAnswer.recorded);
+    expect(s.receipts, hasLength(2));
+  });
+
+  test('a check that cannot read drops nothing', () async {
+    final s = _Server()..loseReply = true;
+    await expectLater(_record(s), throwsA(isA<TimeoutException>()));
+    await expectLater(
+        checkPendingPayments(_store, 'SAL-1',
+            readBill: (_) async => throw TimeoutException('no'),
+            hasReceipt: (_) async => true),
+        throwsA(isA<TimeoutException>()));
+    expect(await _store.forBill('SAL-1'), hasLength(1));
+    expect(readFailureReason(TimeoutException('no')), contains('could not be reached'));
+    expect(earlierPaymentNote(await _store.forBill('SAL-1')),
+        allOf(contains('may have been saved'), contains('Checking')));
+  });
+
+  test('a refusal comes back as it was, and clears the attempt', () async {
     final s = _Server()
       ..refuse = const PostgrestException(
           message: 'Bill SAL-1 was voided or deleted.',
           code: 'P0001',
           hint: 'BILL_NOT_LIVE');
-    final payId = ActionId('CP');
-    Object? got;
-    try {
-      await _record(s, payId);
-    } catch (e) {
-      got = e;
-    }
+    final got = await _error(_record(s));
     expect(got, isA<PostgrestException>());
     expect(writeFailureText(got!), 'Bill SAL-1 was voided or deleted.');
-    expect(payId.current, s.calls.single['p_id']);
+    expect(await _store.forBill('SAL-1'), isEmpty);
     expect(s.receipts, isEmpty);
+  });
+
+  test('a first send that never left clears; a resend keeps and says why', () async {
+    final s = _Server()..refuse = const SocketException('Failed host lookup');
+    await expectLater(_record(s), throwsA(isA<SocketException>()));
+    expect(await _store.forBill('SAL-1'), isEmpty);
+
+    s.loseReply = true;
+    await expectLater(_record(s), throwsA(isA<TimeoutException>()));
+    s.refuse = const SocketException('Failed host lookup');
+    final got = await _error(_record(s));
+    expect(writeFailureText(got!), kResendNotSent);
+    expect(await _store.forBill('SAL-1'), hasLength(1));
+  });
+
+  test('a lost reply never reads as not saved', () async {
+    final s = _Server()..loseReply = true;
+    final got = await _error(_record(s));
+    expect(writeFailureText(got!).toLowerCase(), isNot(contains('not saved')));
+    expect(writeFailureText(got).toLowerCase(), isNot(contains('nothing was')));
   });
 
   test('an id the server had from another payment is not called recorded', () async {
     final s = _Server();
-    final payId = ActionId('CP');
-    final id = payId.forAction(salePaymentKey('SAL-1', 400, 'UPI'));
-    s.receipts[id] = 999;
-    await expectLater(_record(s, payId), throwsA(kSettleNotRecorded));
-    expect(payId.current, isNull, reason: 'the next try draws a new id');
+    final other = _Server();
+    // The server answers duplicate to a first send.
+    Future<dynamic> dup(String n, Map<String, dynamic> p) async {
+      other.calls.add(p);
+      return {'duplicate': true};
+    }
+
+    await expectLater(
+        recordOnClientBill(dup, _store,
+            tenantId: 'T1', clientId: 'C1', saleId: 'SAL-1',
+            amount: 400, date: '2026-12-22', method: 'UPI'),
+        throwsA(kSettleNotRecorded));
+    expect(await _store.forBill('SAL-1'), isEmpty);
+    expect(s.calls, isEmpty);
   });
 
   test('a server without p_bills: a plain sentence, nothing sent untargeted', () async {
     final s = _Server()
       ..refuse = const PostgrestException(message: 'no function', code: 'PGRST202');
-    Object? got;
-    try {
-      await _record(s, ActionId('CP'));
-    } catch (e) {
-      got = e;
-    }
+    final got = await _error(_record(s));
     expect(got, kBillPaymentNotOnServer);
     expect(writeFailureText(got!), kBillPaymentNotOnServer);
     expect(s.calls, hasLength(1));
+    expect(await _store.forBill('SAL-1'), isEmpty);
   });
 
   test('no screen writes client_payments itself', () {
     final write = RegExp(
-        r"from\(\s*'client_payments'\s*\)\s*\.\s*(insert|upsert|update|delete)\(");
+        r"""from\(\s*['"]client_payments['"]\s*\)\s*\.\s*(insert|upsert|update|delete)\(""");
     final bad = [
       for (final f in Directory('lib').listSync(recursive: true).whereType<File>())
         if (f.path.endsWith('.dart') && write.hasMatch(f.readAsStringSync())) f.path,
