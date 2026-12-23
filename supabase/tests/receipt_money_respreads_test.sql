@@ -22,6 +22,9 @@
 --   qc after a mark: the receipt deleted, then real cash typed is recorded;
 --      a malformed mark is no mark
 --   qp a bill of till money only, an advance arriving on it with the edit
+--   qs only the bill's newest edit can be a repeat (Tester run 7): a figure
+--      typed again after another save is real, also after a save as CREDIT or
+--      with no Received; after 24 hours too
 --   qr the race fixture's pattern: date and total flipped back and forth
 --   t  tables: the Tester's F2 bill, r07, r09, i, i4, j, k at blank / total /
 --      total - 0.01 / total - 1 / lower; every edit sent twice.
@@ -512,15 +515,14 @@ BEGIN
   PERFORM pg_temp.mk(k || 'T3p', 1000, 300, 2000, 0, u, t);
   -- Sent three times with 1000 (the form's figure, as the queue or a retry
   -- resends it): the first save raises the paid to 1500 and marks it; the
-  -- resends find the mark and change nothing. Then: Received 1500 (what the
-  -- form shows after the save): no change; a deliberate 1200: refused at
-  -- 1500; 1000 typed again on purpose cannot be told from a resend: ok, no
-  -- change.
+  -- resends find the mark and change nothing; 1000 typed again on purpose
+  -- cannot be told from a resend. Then a deliberate 1200: refused at 1500;
+  -- Received 1500 (what the form shows after the save): no change, and it is
+  -- now the newest edit, so 1000 after it is a real figure: refused.
   ok := ok || pg_temp.chk('p3 1000 x3  : ', pg_temp.row(k || 'T3p', 1500, 1000, u, t), 'paid 1500.00 = till 300.00 + later 0.00 + receipt 1200.00, PAID | owed -800.00')
-           || pg_temp.chk('p3 1500 x3  : ', pg_temp.row(k || 'T3p', 1500, 1500, u, t), 'paid 1500.00 = till 300.00 + later 0.00 + receipt 1200.00, PAID | owed -800.00')
-           || pg_temp.chk('p3 1200     : ', pg_temp.row(k || 'T3p', 1500, 1200, u, t), 'REFUSED PAID_BELOW_COLLECTED: PAID_BELOW_COLLECTED: Client receipts and collections already pay ' || chr(8377) || '1500.00 on this bill; Received cannot be below ' || chr(8377) || '1500.00.')
            || pg_temp.chk('p3 1000 again: ', pg_temp.row(k || 'T3p', 1500, 1000, u, t), 'paid 1500.00 = till 300.00 + later 0.00 + receipt 1200.00, PAID | owed -800.00');
   PERFORM pg_temp.eqt('p3 one mark', (SELECT count(*)::text FROM public.audit_log WHERE entity_id = k || 'T3p' AND action = 'SALE_EDIT_PAID_RAISED'), '1');
+  ok := ok || pg_temp.chk('p3 1200     : ', pg_temp.row(k || 'T3p', 1500, 1200, u, t), 'REFUSED PAID_BELOW_COLLECTED: PAID_BELOW_COLLECTED: Client receipts and collections already pay ' || chr(8377) || '1500.00 on this bill; Received cannot be below ' || chr(8377) || '1500.00.');
   -- the same edit arriving late, after the receipt dropped to 1000 (the
   -- replay left paid 1300 = till 300 + receipt 1000): still that edit
   -- again; the paid stays as it is now, nothing moves (no till cut). A new
@@ -529,6 +531,11 @@ BEGIN
   PERFORM public._fifo_replay_client_payments(t, k || 'T3pc');
   ok := ok || pg_temp.chk('p3 late 1000: ', pg_temp.row(k || 'T3p', 1500, 1000, u, t), 'paid 1300.00 = till 300.00 + later 0.00 + receipt 1000.00, PARTIAL | owed 200.00')
            || pg_temp.chk('p3 late 1200: ', pg_temp.row(k || 'T3p', 1500, 1200, u, t), 'paid 1200.00 = till 200.00 + later 0.00 + receipt 1000.00, PARTIAL | owed 300.00');
+  PERFORM pg_temp.mk(k || 'T4p', 1000, 300, 2000, 0, u, t);
+  PERFORM pg_temp.row(k || 'T4p', 1500, 1000, u, t);
+  ok := ok || pg_temp.chk('p4 1500 x3  : ', pg_temp.row(k || 'T4p', 1500, 1500, u, t), 'paid 1500.00 = till 300.00 + later 0.00 + receipt 1200.00, PAID | owed -800.00')
+           || pg_temp.chk('p4 1000 after it: ', pg_temp.row(k || 'T4p', 1500, 1000, u, t), 'REFUSED PAID_BELOW_COLLECTED: PAID_BELOW_COLLECTED: Client receipts and collections already pay ' || chr(8377) || '1500.00 on this bill; Received cannot be below ' || chr(8377) || '1500.00.');
+  PERFORM pg_temp.eqt('p4 two marks', (SELECT count(*)::text FROM public.audit_log WHERE entity_id = k || 'T4p' AND action = 'SALE_EDIT_PAID_RAISED'), '2');
 
   -- qa: the date moved past the credit bill: the 300 receipt goes to it, by age.
   FOR q IN SELECT * FROM (VALUES
@@ -607,6 +614,67 @@ BEGIN
     PERFORM pg_temp.eqt('qp invoice', (SELECT paid_amount::numeric(12,2)::text FROM public.invoices WHERE id = 'INV-' || k || q.id),
       (SELECT "paidAmount"::numeric(12,2)::text FROM public.sales WHERE id = k || q.id));
   END LOOP;
+
+  -- qs: only the newest edit can be a repeat. Every edit is sent three times.
+  -- 500 till, a 200 advance; the total to 800 with 500 left: 700.
+  FOR q IN SELECT * FROM (VALUES
+      ('QS1', '500 then 600 then 500', ARRAY[500, 600, 500, 600, 500]::numeric[], ARRAY['700.00 till 500.00', '600.00 till 400.00', '500.00 till 300.00', '600.00 till 400.00', '500.00 till 300.00']),
+      ('QS2', '500 then 499.99',       ARRAY[500, 499.99, 500]::numeric[],        ARRAY['700.00 till 500.00', '499.99 till 299.99', '500.00 till 300.00']),
+      ('QS3', '500 then none then 500', ARRAY[500, NULL, 500]::numeric[],         ARRAY['700.00 till 500.00', '700.00 till 500.00', '500.00 till 300.00']),
+      ('QS4', '500 then 700 (the form) then 500', ARRAY[500, 700, 500]::numeric[], ARRAY['700.00 till 500.00', '700.00 till 500.00', '500.00 till 300.00'])) v(id, what, sends, want)
+  LOOP
+    PERFORM pg_temp.mk(k || q.id, 500, 500, 200, 0, u, t);
+    FOR n IN 1..cardinality(q.sends) LOOP
+      PERFORM pg_temp.ed(k || q.id, 800, q.sends[n], 'CASH', k || q.id || 'c', u, t);
+      PERFORM pg_temp.eqt(format('qs %s step %s', q.what, n), (SELECT format('%s till %s', "paidAmount"::numeric(12,2),
+        (SELECT SUM(amount)::numeric(12,2) FROM public.account_transactions WHERE ref_type = 'SALE' AND ref_id = s.id)) FROM public.sales s WHERE id = k || q.id), q.want[n]);
+    END LOOP;
+    PERFORM pg_temp.eqt('qs marks ' || q.what, (SELECT count(*)::text FROM public.audit_log WHERE entity_id = k || q.id AND action = 'SALE_EDIT_PAID_RAISED'), cardinality(q.sends)::text);
+    ok := ok || format('qs %s: paid %s', q.what, array_to_string(q.want, ', '));
+  END LOOP;
+  -- the date moved, the receipt left (400 -> 100); 450 saved, corrected to 400
+  PERFORM pg_temp.mkq(k || 'QS5', 100, u, t);
+  PERFORM pg_temp.ed(k || 'QS5', 1000, 400, 'CASH', k || 'QS5c', u, t);
+  PERFORM pg_temp.ed(k || 'QS5', 1000, 450, 'CASH', k || 'QS5c', u, t);
+  PERFORM pg_temp.ed(k || 'QS5', 1000, 400, 'CASH', k || 'QS5c', u, t);
+  ok := ok || pg_temp.chk('qs date change, 450, then 400 : ', pg_temp.q(k || 'QS5', k || 'QS5o', k || 'QS5c'),
+    '1000.00 paid 400.00 = till 400.00 + receipt 0.00, PARTIAL | other 300.00 | owed 800.00 | cash 700.00');
+  -- a save as CREDIT in between: 300 of real cash afterwards is recorded
+  PERFORM pg_temp.mkq(k || 'QS6', 0, u, t);
+  PERFORM pg_temp.ed(k || 'QS6', 1000, 300, 'CASH', k || 'QS6c', u, t);
+  PERFORM pg_temp.eqt('qs credit start', pg_temp.q(k || 'QS6', k || 'QS6o', k || 'QS6c'),
+    '1000.00 paid 0.00 = till 0.00 + receipt 0.00, UNPAID | other 300.00 | owed 1200.00 | cash 300.00');
+  PERFORM pg_temp.ed(k || 'QS6', 1000, 0, 'CREDIT', k || 'QS6c', u, t);
+  PERFORM pg_temp.eqt('qs credit marked', (SELECT string_agg(metadata->>'method', ',' ORDER BY created_at) FROM public.audit_log WHERE entity_id = k || 'QS6' AND action = 'SALE_EDIT_PAID_RAISED'), 'CASH,CREDIT');
+  PERFORM pg_temp.ed(k || 'QS6', 1000, 300, 'CASH', k || 'QS6c', u, t);
+  ok := ok || pg_temp.chk('qs CREDIT in between, then 300 cash : ', pg_temp.q(k || 'QS6', k || 'QS6o', k || 'QS6c'),
+    '1000.00 paid 300.00 = till 300.00 + receipt 0.00, PARTIAL | other 300.00 | owed 900.00 | cash 600.00');
+  -- 24 hours: at 23 hours a repeat, at 25 a real figure
+  PERFORM pg_temp.mk(k || 'QS7', 500, 500, 200, 0, u, t);
+  PERFORM pg_temp.ed(k || 'QS7', 800, 500, 'CASH', k || 'QS7c', u, t);
+  UPDATE public.audit_log SET created_at = now() - interval '23 hours' WHERE entity_id = k || 'QS7' AND action = 'SALE_EDIT_PAID_RAISED';
+  r := pg_temp.ed(k || 'QS7', 800, 500, 'CASH', k || 'QS7c', u, t);
+  ok := ok || pg_temp.chk('qs 500 again at 23 hours : ', 'same_edit ' || (r->>'same_edit') || ' ' || pg_temp.q(k || 'QS7', NULL, k || 'QS7c'),
+    'same_edit true 800.00 paid 700.00 = till 500.00 + receipt 200.00, PARTIAL | other - | owed 100.00 | cash 700.00');
+  UPDATE public.audit_log SET created_at = now() - interval '25 hours' WHERE entity_id = k || 'QS7' AND action = 'SALE_EDIT_PAID_RAISED';
+  r := pg_temp.ed(k || 'QS7', 800, 500, 'CASH', k || 'QS7c', u, t);
+  ok := ok || pg_temp.chk('qs 500 again at 25 hours : ', 'same_edit ' || (r->>'same_edit') || ' ' || pg_temp.q(k || 'QS7', NULL, k || 'QS7c'),
+    'same_edit false 800.00 paid 500.00 = till 300.00 + receipt 200.00, PARTIAL | other - | owed 300.00 | cash 500.00');
+  -- a walk-in bill given a client who has an advance: the advance comes onto
+  -- it; sent again, the till stays; the invoice says the same paid
+  INSERT INTO public.clients (id, tenant_id, name) VALUES (k || 'QS9c', t, 'client QS9');
+  PERFORM public.settle_client_payment(p_id => k || 'QS9p', p_tenant_id => t, p_client_id => k || 'QS9c', p_amount => 200,
+    p_date => '2026-12-11', p_method => 'CASH', p_notes => NULL, p_recorded_by => u::text, p_bills => NULL);
+  PERFORM public.process_sale(p_id => k || 'QS9', p_shop_id => NULL, p_items => '[]'::jsonb, p_total_amount => 800, p_payment_method => 'CASH',
+    p_payment_status => 'PARTIAL', p_date => '2026-12-10', p_user_id => u, p_tenant_id => t, p_paid_amount => 500);
+  PERFORM pg_temp.ed(k || 'QS9', 800, 500, 'CASH', k || 'QS9c', u, t);
+  ok := ok || pg_temp.chk('qs walk-in given a client with an advance : ', pg_temp.q(k || 'QS9', NULL, k || 'QS9c')
+      || ' | invoice ' || (SELECT paid_amount::numeric(12,2) FROM public.invoices WHERE id = 'INV-' || k || 'QS9'),
+    '800.00 paid 700.00 = till 500.00 + receipt 200.00, PARTIAL | other - | owed 100.00 | cash 700.00 | invoice 700.00');
+  -- a bill whose paid always equals what was typed gets no mark
+  PERFORM pg_temp.mk(k || 'QS8', 1000, 300, 200, 0, u, t);
+  PERFORM pg_temp.ed(k || 'QS8', 1000, 600, 'CASH', k || 'QS8c', u, t);
+  PERFORM pg_temp.eqt('qs no mark', (SELECT count(*)::text FROM public.audit_log WHERE entity_id = k || 'QS8' AND action = 'SALE_EDIT_PAID_RAISED'), '0');
 
   -- qr: total 900 / date 12-01 and total 1000 / date 12-10 in turn, eight
   -- edits, Received none or as the form shows it: the till never moves.
