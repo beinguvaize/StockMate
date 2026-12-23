@@ -2,7 +2,7 @@
  * offline/outbox.js
  * Persistent write outbox backed by IndexedDB.
  *
- * Each entry: { opId, table, type, payload, createdAt, attempts, tenantId }
+ * Each entry: { opId, table, type, payload, createdAt, seq, attempts, tenantId }
  *   type: 'insert' | 'update' | 'delete'
  *   tenantId: the shop (owner key, see ownerKeyFor) that was signed in when the
  *             op was written. The sync engine only sends an op under that same
@@ -101,6 +101,31 @@ const isQuota = (err) => {
 };
 
 /**
+ * The order entries are sent in: the order they were queued.
+ *
+ * `seq` is a running number, so it needs no clock: one more than the highest
+ * waiting. Two tabs queueing at the same instant may share numbers; entries
+ * written together never do, and nor does one queued after another. The
+ * time alone was not enough: a bill and the "amount received" after it are
+ * written together and share one `createdAt`, so half the time the update was
+ * sent first, matched no bill, and was lost. Entries from before `seq` go
+ * first, by time, and at the same time a new row goes before a change to it.
+ */
+let lastSeq = 0;
+async function nextSeq(db) {
+  try {
+    lastSeq = (await db.getAll('outbox')).reduce((m, r) => Math.max(m, r?.seq ?? 0), lastSeq);
+  } catch (err) {
+    console.warn('[offline/outbox] could not read the last number; using this tab\'s own:', err?.message || err);
+  }
+  return lastSeq + 1;
+}
+const RANK = { rpc: 0, insert: 0, update: 1, delete: 2 };
+const byQueueOrder = (a, b) => (a.seq ?? 0) - (b.seq ?? 0)
+  || (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0)
+  || (RANK[a.type] ?? 0) - (RANK[b.type] ?? 0);
+
+/**
  * Add several operations to the outbox ALL OR NOTHING.
  *
  * One IndexedDB transaction: if any add fails the transaction aborts and none
@@ -130,12 +155,14 @@ export async function enqueueAll(ops) {
 
   const now = new Date().toISOString();
   const owner = _activeOwner;
-  const rows = list.map(({ table, type, payload }) => ({
+  const first = await nextSeq(db);
+  const rows = list.map(({ table, type, payload }, i) => ({
     opId: crypto.randomUUID(),
     table,
     type,
     payload,
     createdAt: now,
+    seq: first + i,
     attempts: 0,
     // Untagged only if nobody is signed in; such an op falls back to opOwner().
     ...(owner ? { tenantId: owner } : {}),
@@ -180,6 +207,7 @@ export async function enqueueAll(ops) {
     console.error('[offline/outbox] enqueue: read-back failed:', err);
     throw new LocalWriteError('not-read-back', err);
   }
+  lastSeq = Math.max(lastSeq, rows.at(-1).seq);
   return rows.map((r) => r.opId);
 }
 
@@ -203,7 +231,7 @@ export async function allOps() {
     const db = await getDb();
     if (!db) return [];
     const all = await db.getAll('outbox');
-    return all.sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+    return all.sort(byQueueOrder);
   } catch (err) {
     console.error('[offline/outbox] allOps error:', err);
     return [];
@@ -324,7 +352,7 @@ export async function readAllOpsStrict() {
   const db = await getDb();
   if (!db) throw new LocalWriteError('no-db');
   const all = await db.getAll('outbox');
-  return all.sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+  return all.sort(byQueueOrder);
 }
 
 /**

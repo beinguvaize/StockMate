@@ -124,7 +124,8 @@ const SyncDiagnostics = () => {
       } else if (op.type === 'insert') {
         res = await supabase.from(op.table).insert(op.payload);
       } else if (op.type === 'update') {
-        res = await supabase.from(op.table).update(op.payload).eq('id', op.payload.id);
+        res = await supabase.from(op.table).update(op.payload).eq('id', op.payload.id).select('id');
+        if (!res.error && !res.data?.length) throw new Error('There is no matching record on the server yet. The job is kept.');
       } else if (op.type === 'delete') {
         res = await supabase.from(op.table).update({ deleted_at: new Date().toISOString() }).eq('id', op.payload.id);
       }
