@@ -25,6 +25,9 @@ import OrderPanel from '../components/orders/OrderPanel';
 import { ConvertOrderDialog, CancelOrderDialog, DeleteOrderDialog } from '../components/orders/OrderDialogs';
 import { StagePill, Tag, SquareBtn, STAGE_DOT } from '../components/orders/parts';
 import { rupees, failWords } from '../components/estimates/parts';
+import { Lockable } from '../components/planlock/LockBadge';
+import { usePlanLock } from '../context/planLockState';
+import { planEndedError } from '../lib/planLock';
 
 const ROW_GRID = 'md:grid md:grid-cols-[200px_minmax(0,1fr)_120px_128px_116px_minmax(200px,auto)] md:gap-3 md:items-center';
 
@@ -41,6 +44,8 @@ const Orders = () => {
   const { currentUser } = useAuth();
   const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
+  // Plan ended (20270210): every write below is checked again where it is made.
+  const { blocked: planBlocked } = usePlanLock();
   const { orders, priceLists, loading, refetch, createOrder, updateOrder, advanceStatus, deleteOrder } = useOrders(currentTenantId);
   const { invoices, refetch: refetchInvoices } = useSales(currentTenantId);
   const { clients } = usePeople(currentTenantId);
@@ -68,6 +73,7 @@ const Orders = () => {
   const reread = () => { refetch?.(); refetchInvoices?.(); };
 
   const submitForm = async (f) => {
+    if (planBlocked()) return { error: planEndedError() };
     const subtotal = f.items.reduce((s, i) => s + (Number(i.total) || 0), 0);
     if (form?.order) {
       return updateOrder(form.order.id, {
@@ -90,6 +96,7 @@ const Orders = () => {
     if (!next) return;
     // Last hop (Delivered → Invoiced) = turn the order into a real sale.
     if (next === 'INVOICED') { setConvertOrder(order); return; }
+    if (planBlocked()) return;
     setSaving(order.id);
     let res;
     try { res = await advanceStatus(order.id, next); } catch (e) { res = { error: e }; }
@@ -109,11 +116,13 @@ const Orders = () => {
   };
 
   const doCancel = async (order) => {
+    if (planBlocked()) return { error: planEndedError() };
     const res = await advanceStatus(order.id, 'CANCELLED');
     if (!res?.error) addNotification(`${order.order_number} cancelled`, 'success');
     return res;
   };
   const doDelete = async (order) => {
+    if (planBlocked()) return { error: planEndedError() };
     const res = await deleteOrder(order.id);
     if (!res?.error) { if (openId === order.id) setOpenId(null); addNotification(`${order.order_number} deleted`, 'success'); }
     return res;
@@ -260,7 +269,7 @@ const Orders = () => {
                 className="h-9 w-full rounded-pill bg-well pl-10 pr-4 text-[13px] text-ink outline-none placeholder:text-mute transition-shadow duration-(--dur-press) focus:shadow-[inset_0_0_0_2px_var(--color-ink)]" />
             </div>
             <div className="flex-1" />
-            <Button size="sm" onClick={() => setForm({ order: null })}><Plus /> New order</Button>
+            <Lockable><Button size="sm" onClick={() => setForm({ order: null })}><Plus /> New order</Button></Lockable>
           </div>
 
           <div className="m-rise overflow-hidden rounded-2xl shadow-[inset_0_0_0_1px_var(--color-line)]" style={{ '--i': 4 }}>

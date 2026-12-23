@@ -7,6 +7,7 @@ import MfgDialog, { Note } from './MfgDialog';
 import { Sec, selCls } from './Cards';
 import { canSaveBom } from '../../lib/manufacturingView';
 import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { usePlanLock } from '../../context/planLockState';
 
 const blank = () => ({ productId: '', quantity: '', unit: 'BASE' });
 
@@ -54,7 +55,10 @@ export default function NewBomDialog({ open, onClose, products = [], words, crea
   const filled = rows.filter((r) => r.productId && Number(r.quantity) > 0).length;
   const ok = canSaveBom({ finishedId, outputQty, rows });
 
+  // Plan ended (20270210): checked again at Save; the form is kept as typed.
+  const { blocked: planBlocked } = usePlanLock();
   const save = async () => {
+    if (planBlocked()) return;
     if (!ok || saving) return;
     setSaving(true);
     setFail(null);

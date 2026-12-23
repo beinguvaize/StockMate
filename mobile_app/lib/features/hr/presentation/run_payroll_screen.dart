@@ -12,6 +12,8 @@ import 'package:mobile_app/features/hr/data/pay_run.dart';
 import 'package:mobile_app/features/hr/presentation/providers/hr_provider.dart';
 import 'package:mobile_app/features/hr/presentation/widgets/hr_widgets.dart';
 import 'package:uuid/uuid.dart';
+import 'package:mobile_app/core/plan/plan_lock.dart' show currentPlanLock;
+import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen, planEndedSaveFailure;
 
 /// "Run Payroll" (canvas hr-05 … hr-11).
 ///
@@ -26,6 +28,9 @@ class RunPayrollScreen extends ConsumerStatefulWidget {
 }
 
 class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
+  // Plan-ended lock (20270210): decided once, when the screen opens.
+  late final bool _planLocked = currentPlanLock(ref).locked;
+
   static const _methods = ['CASH', 'BANK', 'UPI'];
   static const _methodLabels = ['Cash', 'Bank', 'UPI'];
 
@@ -171,6 +176,10 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
             'Paid ${Money.inr(run.totalNet)} to ${run.items.where((i) => i.netPay > 0).length} staff'),
       ));
     } catch (e) {
+      if (planEndedSaveFailure(context, e)) {
+        if (mounted) setState(() => _saving = false);
+        return;
+      }
       debugPrint('[payroll] run save failed: $e');
       if (!mounted) return;
       setState(() {
@@ -505,6 +514,7 @@ class _RunPayrollScreenState extends ConsumerState<RunPayrollScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_planLocked) return const PlanLockedScreen();
     final run = _run;
     final days = daysInclusive(_start, _end);
     final shown = run == null
@@ -789,6 +799,10 @@ class _OnePersonSheetState extends State<_OnePersonSheet> {
       }
       await _recost();
     } catch (e) {
+      if (planEndedSaveFailure(context, e)) {
+        if (mounted) setState(() => _busy = false);
+        return;
+      }
       debugPrint('[payroll] attendance write failed: $e');
       if (!mounted) return;
       setState(() {

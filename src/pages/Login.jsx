@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate} from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { safeFromPath } from '../lib/safeRedirect';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { isElectron as isDesktopApp, loadBootstrap, isGraceValid, isSubscriptionActive, offlineDaysLeft } from '../lib/offline/authGuard';
@@ -31,9 +32,13 @@ const Login = () => {
   // tab while a session exists) → don't show the form; hand off to
   // RootRedirect, which routes global admins to /nexus-hq and everyone else
   // to their tenant dashboard.
+  // Sent here from a page (ProtectedRoute's state.from): back to it after
+  // signing in, if it is a path inside this app (lib/safeRedirect).
+  const location = useLocation();
+  const back = safeFromPath(location.state?.from);
   useEffect(() => {
-    if (!loading && currentUser) navigate('/', { replace: true });
-  }, [loading, currentUser, navigate]);
+    if (!loading && currentUser) navigate(back || '/', { replace: true });
+  }, [loading, currentUser, navigate, back]);
 
   // Inline signup — same page, right panel swaps between login and register.
   const [mode, setMode] = useState('login'); // 'login' | 'signup'
@@ -251,8 +256,9 @@ const Login = () => {
       // listening to the new session) and routes to /nexus-hq, the tenant
       // dashboard, or /welcome. Doing it here was racing the contexts and
       // breaking sign-ins for users whose tenant_id lives in public.users
-      // rather than supabase user_metadata.
-      navigate('/');
+      // rather than supabase user_metadata. A same-app page the sign-in was
+      // asked from goes through the same hand-off (GuestRoute reads it too).
+      navigate(back || '/', back ? { replace: true } : undefined);
     } else {
       setError(result.error || 'Invalid email or password');
     }

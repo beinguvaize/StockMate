@@ -105,6 +105,8 @@ const KDS = () => {
   const failing = !!error;
   const counts = statusCounts(tickets);
 
+  // Open while the plan has ended: moving an existing ticket along is
+  // settlement of something already taken stays open while the plan has ended (Director, 17 Dec 2026). New KOTs stay locked.
   const bump = async (tk) => {
     const s = ticketStatus(tk);
     const res = await updateStatus(tk.id, s.next);

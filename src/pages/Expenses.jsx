@@ -25,6 +25,8 @@ import ExpenseForm, { formFromExpense } from '../components/expenses/ExpenseForm
 import ExpenseDetail from '../components/expenses/ExpenseDetail';
 import RepeatingTab from '../components/expenses/RepeatingTab';
 import { CategoryChip, Pill, rowTags, rupees, rupeesPaise } from '../components/expenses/parts';
+import { usePlanLock } from '../context/planLockState';
+import { useDeepLinkLock } from '../components/planlock/useDeepLinkLock';
 
 const PAGE_SIZE = 50;
 const SORT_WORDS = { 'date:desc': 'newest first', 'date:asc': 'oldest first', 'amount:desc': 'biggest first', 'amount:asc': 'smallest first' };
@@ -64,15 +66,22 @@ const Expenses = () => {
   const [form, setForm] = useState(null);        // null | { editing, initial }
   const [rowFailure, setRowFailure] = useState(null);
 
-  const openNew = useCallback(() => setForm({ editing: null, initial: null }), []);
+  // Plan ended: a new expense or an edit opens the renew poster instead.
+  const { locked: planLocked, openPoster: openPlanPoster, guard: guardPlan } = usePlanLock();
+  const openNew = useCallback(() => (planLocked ? openPlanPoster() : setForm({ editing: null, initial: null })), [planLocked, openPlanPoster]);
   const openEdit = (e) => { setOpenId(null); setForm({ editing: e, initial: formFromExpense(e) }); };
 
   // The Dashboard's "Record expense" lands here as ?new=1: open the new-expense
   // form, then drop the param so a refresh does not open it again.
   const [searchParams, setSearchParams] = useSearchParams();
+  // Opened from a link before the plan answer: closes into the poster if the
+  // answer says locked and nothing was typed (useDeepLinkLock).
+  const [fromLink, setFromLink] = useState(false);
+  const closeForm = useCallback(() => { setForm(null); setFromLink(false); }, []);
+  const deepLink = useDeepLinkLock({ open: !!form, fromLink, onClose: closeForm });
   useEffect(() => {
     if (searchParams.get('new') !== '1') return;
-    if (hasPermission('ADD_EXPENSE')) openNew();
+    if (hasPermission('ADD_EXPENSE')) { openNew(); setFromLink(true); }
     const next = new URLSearchParams(searchParams);
     next.delete('new');
     setSearchParams(next, { replace: true });
@@ -366,16 +375,18 @@ const Expenses = () => {
 
       <ExpenseDetail key={openId || 'none'} expense={opened} actions={expenseRowActions(opened, hasPermission)} sym={sym}
         storeName={opened ? storeName(opened.location_id) : null}
-        onClose={() => setOpenId(null)} onEdit={openEdit} onDelete={removeExpense}
+        onClose={() => setOpenId(null)} onEdit={guardPlan(openEdit)} onDelete={guardPlan(removeExpense)}
         onReread={() => { refetch?.(); setOpenId(null); }}
         onOpenRepeating={() => { setOpenId(null); setTab('REPEATING'); }}
         onOpenPayroll={() => navigate('/payroll')} />
 
-      <ExpenseForm open={!!form} editing={form?.editing || null} initial={form?.initial || null}
-        onClose={() => setForm(null)} onSaved={() => setForm(null)} refetch={refetch}
-        categories={expenseCategories} posStores={posStores} sym={sym}
-        addExpense={addExpense} updateExpense={updateExpense}
-        addRecurringTemplate={addRecurringTemplate} addExpenseCategory={addExpenseCategory} />
+      <div className="contents" {...deepLink.touchProps}>
+        <ExpenseForm open={!!form} editing={form?.editing || null} initial={form?.initial || null}
+          onClose={closeForm} onSaved={closeForm} refetch={refetch}
+          categories={expenseCategories} posStores={posStores} sym={sym}
+          addExpense={addExpense} updateExpense={updateExpense}
+          addRecurringTemplate={addRecurringTemplate} addExpenseCategory={addExpenseCategory} />
+      </div>
     </div>
   );
 };

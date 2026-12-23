@@ -15,6 +15,7 @@ const withTimeout = (promise, ms = 15000, label = 'request') =>
     ),
   ]);
 
+// Exported for the dev preview and tests only; screens use useAuth().
 export const AuthContext = createContext();
 
 /**

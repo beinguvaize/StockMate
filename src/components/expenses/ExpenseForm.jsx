@@ -11,6 +11,7 @@ import { recurringTemplateFor, scheduleLine, nextRun, WEEKDAYS } from '../../lib
 import { dayMonth } from '../../lib/expenseList';
 import { Dot, Toggle, Seg, Label, Hint, rupees, rupeesPaise } from './parts';
 import { caseName } from '../../lib/shopTextStyle';
+import { usePlanLock } from '../../context/planLockState';
 
 /**
  * New / edit expense (expenses-03, 04, 05). A wide dialog in two columns:
@@ -83,9 +84,12 @@ export default function ExpenseForm({
   }), [form.repeat, form.weekdays, form.date, today]);
 
   const close = () => { if (!saving) onClose?.(); };
+  const { blocked: planBlocked } = usePlanLock();
 
   const handleSubmit = async (e) => {
     e?.preventDefault?.();
+    // Plan ended (20270210): checked again at Save, the form is kept as typed.
+    if (planBlocked()) return;
     setFailure(null); setPlainError('');
 
     const amount = parseFloat(form.amount);

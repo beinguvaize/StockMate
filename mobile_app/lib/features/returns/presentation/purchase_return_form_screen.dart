@@ -9,6 +9,8 @@ import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/theme/colors.dart';
 import 'package:mobile_app/features/purchases/presentation/purchases_screen.dart';
 import 'package:mobile_app/features/returns/presentation/providers/returns_provider.dart';
+import 'package:mobile_app/core/plan/plan_lock.dart' show currentPlanLock;
+import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen, planEndedSaveFailure;
 
 class PurchaseReturnFormScreen extends ConsumerStatefulWidget {
   final Purchase purchase;
@@ -21,6 +23,9 @@ class PurchaseReturnFormScreen extends ConsumerStatefulWidget {
 
 class _PurchaseReturnFormScreenState
     extends ConsumerState<PurchaseReturnFormScreen> {
+  // Plan-ended lock (20270210): decided once, when the screen opens.
+  late final bool _planLocked = currentPlanLock(ref).locked;
+
   late final TextEditingController _qtyController;
   late final TextEditingController _reason;
   double _returnQty = 0;
@@ -164,6 +169,7 @@ class _PurchaseReturnFormScreenState
         Navigator.pop(context);
       }
     } catch (e) {
+      if (mounted && planEndedSaveFailure(context, e)) return;
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(
@@ -210,6 +216,7 @@ class _PurchaseReturnFormScreenState
 
   @override
   Widget build(BuildContext context) {
+    if (_planLocked) return const PlanLockedScreen();
     final pur = widget.purchase;
     final supplier = pur.supplierName ?? 'Unknown Supplier';
     // The bill stores the product's id; show its name when we have it.

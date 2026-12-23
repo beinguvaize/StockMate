@@ -8,6 +8,7 @@ import { reorderOf, statusOf } from '../../../lib/inventoryView';
 import { marginOnPrice } from '../../../lib/margin';
 import { cn } from '../../../lib/utils';
 import { ProductAvatar, CheckBox } from './parts';
+import { Lockable } from '../../../components/planlock/LockBadge';
 
 // Veg/non-veg/egg square (restaurant menu). null = nothing.
 const FoodMark = ({ type }) => {
@@ -164,7 +165,7 @@ const StockTable = ({
           {none ? 'Products you add show up here with live stock, cost and margin.' : 'Nothing fits the current search and filters.'}
         </p>
         {none ? (
-          onAddProduct && <Button onClick={onAddProduct}><Plus /> Add product</Button>
+          onAddProduct && <Lockable><Button onClick={onAddProduct}><Plus /> Add product</Button></Lockable>
         ) : (
           onClearFilters && <Button variant="secondary" onClick={onClearFilters}>Clear filters</Button>
         )}
@@ -322,10 +323,10 @@ const StockTable = ({
                         {(close) => (
                           <>
                             {view && <MenuItem icon={Eye} onClick={() => { close(); view(product); }}>Open details</MenuItem>}
-                            {onEdit && <MenuItem icon={Pencil} onClick={() => { close(); onEdit(product); }}>Edit</MenuItem>}
+                            {onEdit && <Lockable inline><MenuItem icon={Pencil} onClick={() => { close(); onEdit(product); }}>Edit</MenuItem></Lockable>}
                             {onAdjust && !svc && (adjustHold?.held
                               ? <MenuItem icon={Clock} disabled title={adjustHold.reason}>Adjust stock</MenuItem>
-                              : <MenuItem icon={SlidersHorizontal} onClick={() => { close(); onAdjust(product); }}>Adjust stock</MenuItem>)}
+                              : <Lockable inline><MenuItem icon={SlidersHorizontal} onClick={() => { close(); onAdjust(product); }}>Adjust stock</MenuItem></Lockable>)}
                             {onBatches && !svc && <MenuItem icon={Layers} onClick={() => { close(); onBatches(product); }}>Batches</MenuItem>}
                             {onPrintBarcode && <MenuItem icon={ScanLine} onClick={() => { close(); onPrintBarcode(product); }}>Print barcode</MenuItem>}
                             {onDelete && (<>

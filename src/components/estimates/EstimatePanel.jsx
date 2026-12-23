@@ -8,6 +8,7 @@ import {
   docTypeLabel, statusOf, STATUSES, SETTABLE, estimateActions, estimateDay, longDay, validity, maskPhone, lineAmount,
 } from '../../lib/estimateView';
 import { amt2, rupees2, EstimateStatusPill, Tile, Tots, TotRow, SectionHead } from './parts';
+import { Lockable } from '../planlock/LockBadge';
 
 /** The "Set status" menu (estimates-08): Draft, Sent, Accepted, Rejected. */
 export function StatusMenu({ estimate, onSet, trigger }) {
@@ -71,7 +72,7 @@ export default function EstimatePanel({ estimate, today, onClose, onSetStatus, o
           )}
           <Button variant="secondary" size="sm" onClick={() => onShare(e)}>Share</Button>
           <Button variant="secondary" size="sm" onClick={() => onPrint(e)}>Print</Button>
-          {a.edit && <Button variant="secondary" size="sm" onClick={() => onEdit(e)}>Edit</Button>}
+          {a.edit && <Lockable><Button variant="secondary" size="sm" onClick={() => onEdit(e)}>Edit</Button></Lockable>}
           <span className="flex-1" />
           {a.convert && <Button size="sm" onClick={() => onConvert(e)}>Convert to sale</Button>}
         </div>

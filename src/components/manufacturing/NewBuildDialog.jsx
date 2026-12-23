@@ -11,6 +11,7 @@ import {
   buildMaterials, buildRollup, shortages, shortNotice, productName, qtyText, unitSuffix,
 } from '../../lib/manufacturingView';
 import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { usePlanLock } from '../../context/planLockState';
 
 /**
  * New build (mockups manufacturing-04 and 05): a draft production order from
@@ -41,7 +42,10 @@ export default function NewBuildDialog({ open, onClose, products = [], boms = []
   const setCost = (i, k, v) => setCosts((cs) => cs.map((c, idx) => (idx === i ? { ...c, [k]: v } : c)));
   const ok = !!bom && Number(qty) > 0;
 
+  // Plan ended (20270210): checked again at Save; the form is kept as typed.
+  const { blocked: planBlocked } = usePlanLock();
   const save = async () => {
+    if (planBlocked()) return;
     if (!ok || saving) return;
     setSaving(true);
     setFail(null);

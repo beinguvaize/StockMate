@@ -4,6 +4,7 @@ import { Button } from '../../../../components/ui/button';
 import QtyField from '../QtyField';
 import { formatCurrency, cn } from '../../../../lib/utils';
 import Kbd from './Kbd';
+import LockBadge from '../../../../components/planlock/LockBadge';
 
 const secHead = 'font-tight text-[11px] font-semibold uppercase tracking-[0.07em] text-mute';
 
@@ -255,9 +256,10 @@ export default function BillPane({
           <p className="text-center text-[12px] text-mute">The bill stays in view. Go back to change it.</p>
         ) : (
           <Button size="lg" disabled={stage !== 'items' || cart.length === 0 || blocked || canPay === false} onClick={onTakePayment}
-            aria-keyshortcuts="F10" className="w-full justify-between !h-[52px] !rounded-[14px] px-5 !text-[15px]" data-testid="pos-take-payment">
+            aria-keyshortcuts="F10" className="relative w-full justify-between !h-[52px] !rounded-[14px] px-5 !text-[15px]" data-testid="pos-take-payment">
             <span>Take payment</span>
             <span className="inline-flex items-center tabular-nums">{cart.length > 0 ? formatCurrency(shownTotal ?? total) : ''}<Kbd onDark>F10</Kbd></span>
+            <LockBadge />
           </Button>
         )}
       </div>

@@ -12,6 +12,7 @@ import 'package:mobile_app/features/hr/presentation/providers/hr_provider.dart';
 import 'package:mobile_app/features/hr/presentation/run_payroll_screen.dart';
 import 'package:mobile_app/features/hr/presentation/widgets/hr_widgets.dart';
 import 'package:uuid/uuid.dart';
+import 'package:mobile_app/core/plan/renew_poster.dart';
 
 const _grey = Color(0xFF7A8088);
 const _paidGreen = Color(0xFF17663A);
@@ -339,6 +340,7 @@ class _EmployeeSheetState extends ConsumerState<_EmployeeSheet> {
   Employee get emp => widget.employee;
 
   Future<void> _pay() async {
+    if (isPlanLockedOrPoster(context, ref)) return;
     if (_busy) return;
     final how = await showBlPicker(context,
         title: 'Paid by', options: const ['Cash', 'Bank', 'UPI']);
@@ -390,6 +392,10 @@ class _EmployeeSheetState extends ConsumerState<_EmployeeSheet> {
         content: Text('Paid ${Money.inr(line.netPay)} to ${emp.name ?? 'employee'}'),
       ));
     } catch (e) {
+      if (planEndedSaveFailure(context, e)) {
+        if (mounted) setState(() => _busy = false);
+        return;
+      }
       debugPrint('[payroll] single payment failed: $e');
       if (!mounted) return;
       setState(() {
@@ -401,6 +407,7 @@ class _EmployeeSheetState extends ConsumerState<_EmployeeSheet> {
   }
 
   Future<void> _delete() async {
+    if (isPlanLockedOrPoster(context, ref)) return;
     final yes = await showBlDialog<bool>(
       context: context,
       title: 'Delete ${emp.name ?? 'this employee'}?',
@@ -436,6 +443,10 @@ class _EmployeeSheetState extends ConsumerState<_EmployeeSheet> {
           behavior: SnackBarBehavior.floating,
           content: Text('${emp.name ?? 'Employee'} deleted')));
     } catch (e) {
+      if (planEndedSaveFailure(context, e)) {
+        if (mounted) setState(() => _busy = false);
+        return;
+      }
       debugPrint('[payroll] employee delete failed: $e');
       if (!mounted) return;
       setState(() {
@@ -628,6 +639,7 @@ class _AttendanceTabState extends ConsumerState<_AttendanceTab> {
   }
 
   Future<void> _mark(Employee e, String status, String? current) async {
+    if (isPlanLockedOrPoster(context, ref)) return;
     final next = current == status ? null : status; // same mark again clears it
     setState(() {
       _pending[e.id] = next;
@@ -647,6 +659,7 @@ class _AttendanceTabState extends ConsumerState<_AttendanceTab> {
       ref.invalidate(monthPayRunProvider);
       await ref.read(attendanceRangeProvider(_span).future);
     } catch (err) {
+      if (planEndedSaveFailure(context, err)) return;
       debugPrint('[payroll] attendance mark failed: $err');
       if (mounted) {
         setState(() => _error =

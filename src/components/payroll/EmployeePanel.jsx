@@ -5,6 +5,7 @@ import { Button } from '../ui/button';
 import { formatDate } from '../../lib/utils';
 import { monthBounds, monthWords, periodWords, shopDay, dayWords, methodLabel, daysText } from '../../lib/payrollView';
 import { inr, statusPill, Pill, payTypeWords, rateWords, Fact, LinkButton, Eyebrow } from './parts';
+import { Lockable } from '../planlock/LockBadge';
 
 /**
  * The quick panel for one employee (approved mockup 03). Every figure is the
@@ -41,7 +42,7 @@ export default function EmployeePanel({ row, month, records = [], methods = {}, 
               {line && row.pending > 0 ? `Pay ${inr(row.pending)}` : 'Nothing to pay'}
             </Button>
           )}
-          <Button variant="secondary" onClick={() => onEdit?.(e)}><Pencil /> Edit</Button>
+          <Lockable><Button variant="secondary" onClick={() => onEdit?.(e)}><Pencil /> Edit</Button></Lockable>
           <Button variant="secondary" className="text-bad-text" onClick={() => onDelete?.(e)}>Delete</Button>
         </div>
       )}>

@@ -9,6 +9,8 @@ import 'package:mobile_app/main.dart' show syncServiceProvider;
 import 'package:mobile_app/core/utils/shop_text_style.dart';
 import 'package:mobile_app/core/utils/gst_states.dart';
 import 'package:mobile_app/features/purchases/data/purchase_gst.dart';
+import 'package:mobile_app/core/plan/plan_lock.dart' show currentPlanLock;
+import 'package:mobile_app/core/plan/renew_poster.dart' show PlanLockedScreen, planEndedSaveFailure;
 
 class AddSupplierScreen extends ConsumerStatefulWidget {
   final Supplier? supplier; // null = create, non-null = edit
@@ -19,6 +21,9 @@ class AddSupplierScreen extends ConsumerStatefulWidget {
 }
 
 class _AddSupplierScreenState extends ConsumerState<AddSupplierScreen> {
+  // Plan-ended lock (20270210): decided once, when the screen opens.
+  late final bool _planLocked = currentPlanLock(ref).locked;
+
   final _nameController    = TextEditingController();
   final _contactController = TextEditingController();
   final _phoneController   = TextEditingController();
@@ -127,6 +132,7 @@ class _AddSupplierScreenState extends ConsumerState<AddSupplierScreen> {
         );
       }
     } catch (e) {
+      if (planEndedSaveFailure(context, e)) return;
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -153,6 +159,7 @@ class _AddSupplierScreenState extends ConsumerState<AddSupplierScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_planLocked) return const PlanLockedScreen();
     return Scaffold(
       backgroundColor: Bl.white,
       body: SafeArea(

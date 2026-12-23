@@ -7,6 +7,7 @@ import { markCounts, isDayRate } from '../../lib/payRun';
 import { paidByEmployeeInMonth } from '../../lib/payrollPeriods';
 import { monthBounds, monthWords, dayWords, shopDay, periodWords, daysText } from '../../lib/payrollView';
 import { inr, MARK, MARK_ORDER, markOf, MonthStep, Pill, Hint } from './parts';
+import { Lockable } from '../planlock/LockBadge';
 
 /**
  * The attendance grids (approved mockups 07, 08, 09): one for day-rate staff,
@@ -143,7 +144,7 @@ export default function AttendanceTab({ month, today, employees = [], att, lines
           {att.loading && <span className="font-sans font-medium text-mute animate-pulse">Loading…</span>}
         </div>
         <div className="flex-1" />
-        <Button variant="secondary" onClick={onAddEmployee}><UserPlus /> Add employee</Button>
+        <Lockable><Button variant="secondary" onClick={onAddEmployee}><UserPlus /> Add employee</Button></Lockable>
       </div>
 
       {showBar && (

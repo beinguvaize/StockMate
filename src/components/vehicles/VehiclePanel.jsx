@@ -7,6 +7,7 @@ import { serviceLine, typeLabel, fuelLabel, dayMon, dayMonYear, ymdOf, driverIdO
 import { getAppTimezone } from '../../lib/utils';
 import { VehicleIcon, Plate, StatusPill, DotPill, Sec, IconBtn } from './parts';
 import { ServiceLine } from './FleetTab';
+import { Lockable } from '../planlock/LockBadge';
 
 const Mini = ({ left, right }) => (
   <div className="mb-1.5 flex justify-between gap-3 rounded-[10px] bg-tile px-3 py-2 text-[13px]">
@@ -39,7 +40,7 @@ export default function VehiclePanel({
       )}
       footer={(
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => onEdit(v)}><Pencil />Edit</Button>
+          <Lockable><Button variant="outline" size="sm" onClick={() => onEdit(v)}><Pencil />Edit</Button></Lockable>
           {canUnload && <Button variant="outline" size="sm" onClick={() => onUnload(v)}><MinusCircle />Unload</Button>}
           <IconBtn label={`Delete ${v.name}`} danger onClick={() => onDelete(v)}><Trash2 /></IconBtn>
           <span className="flex-1" />

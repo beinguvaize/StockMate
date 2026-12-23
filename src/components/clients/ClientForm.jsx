@@ -12,6 +12,7 @@ import { Pill } from '../payroll/parts';
 import { ClientAvatar } from './parts';
 import DuplicateClientDialog from './DuplicateClientDialog';
 import { safeFindDuplicateClients } from '../../lib/duplicateClient';
+import { usePlanLock } from '../../context/planLockState';
 
 /**
  * Add Client / Edit Client (approved mockup clients-14), the page today's
@@ -89,7 +90,10 @@ export default function ClientForm({ client = null, addClient, updateClient, onC
 
   const addAnyway = () => { setDupes(null); save(); };
 
+  // Plan ended (20270210): checked again at Save; the form is kept as typed.
+  const { blocked: planBlocked } = usePlanLock();
   const save = async () => {
+    if (planBlocked()) return;
     setSaving(true);
     try {
       const data = { ...f };

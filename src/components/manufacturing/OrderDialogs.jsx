@@ -7,6 +7,7 @@ import MfgDialog, { Note } from './MfgDialog';
 import { FailNote } from './NewBomDialog';
 import { draftEstimate, lossOf, qtyText, isQty } from '../../lib/manufacturingView';
 import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { usePlanLock } from '../../context/planLockState';
 
 /**
  * Complete build (mockups manufacturing-06 and 09).
@@ -31,6 +32,8 @@ export function CompleteDialog({ open, onClose, card, data, money, setProducedQt
   const [fail, setFail] = useState(null); // { title, detail, maySaved }
   const [rereading, setRereading] = useState(false);
   const inFlight = useRef(false);
+  // Plan ended (20270210): checked again at Save; the form is kept as typed.
+  const { blocked: planBlocked } = usePlanLock();
 
   useEffect(() => {
     if (open) { setActual(String(planned || '')); setBusy(false); setBad(''); setFail(null); inFlight.current = false; }
@@ -41,6 +44,7 @@ export function CompleteDialog({ open, onClose, card, data, money, setProducedQt
   const loss = lossOf(planned, actual);
 
   const go = async () => {
+    if (planBlocked()) return;
     if (inFlight.current) return;
     const a = Number(actual);
     if (!isQty(a)) { setBad('Quantity must be more than 0'); return; }
@@ -159,11 +163,14 @@ export function EditQtyDialog({ open, onClose, card, setProducedQty, onSaved, on
   const [bad, setBad] = useState('');
   const [fail, setFail] = useState(null);
   const [rereading, setRereading] = useState(false);
+  // Plan ended (20270210): checked again at Save; the form is kept as typed.
+  const { blocked: planBlocked } = usePlanLock();
 
   useEffect(() => { if (open) { setQty(String(planned || '')); setBusy(false); setBad(''); setFail(null); } }, [open, planned]);
   if (!card) return null;
 
   const save = async () => {
+    if (planBlocked()) return;
     if (busy) return;
     const q = Number(qty);
     if (!isQty(q)) { setBad('Quantity must be more than 0'); return; }

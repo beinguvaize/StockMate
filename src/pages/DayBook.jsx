@@ -26,6 +26,7 @@ import {
   dayLabel, timeLabel, closedAtLabel, shiftDay,
 } from '../lib/dayBookView';
 import { todayISOInAppTZ, cn } from '../lib/utils';
+import { usePlanLock } from '../context/planLockState';
 
 
 /**
@@ -89,8 +90,12 @@ const DayBook = () => {
   const fail = (noun, error) => { console.error(`[daybook] ${noun} failed`, error); setFailure({ noun, error }); };
 
   // ── Actions (the same writes as before the redesign) ──────────────────────
+  // Plan ended (20270210): the day book is written only through entries, so
+  // opening balance, cash count and Close day open the poster; typed figures stay.
+  const { blocked: planBlocked, guard: guardPlan } = usePlanLock();
   const handleSaveOpening = async () => {
     if (!canEdit || isSaving || !openingInput) return;
+    if (planBlocked()) return;
     setIsSaving(true);
     setFailure(null);
     const { error } = await updateDayBook({
@@ -110,6 +115,7 @@ const DayBook = () => {
 
   const handleUseYesterdayClosing = async () => {
     if (!canEdit || !ledger.prevClosing) return;
+    if (planBlocked()) return;
     setIsSaving(true);
     setFailure(null);
     const { error } = await updateDayBook({
@@ -124,6 +130,7 @@ const DayBook = () => {
   const handleSavePhysicalCash = async () => {
     const pc = parseFloat(physicalCash);
     if (!canEdit || isNaN(pc)) return;
+    if (planBlocked()) return;
     setFailure(null);
     const v = Math.round((pc - ledger.closingBal) * 100) / 100;
     const res = await updateDayBook({
@@ -138,6 +145,7 @@ const DayBook = () => {
 
   const handleCloseDay = async (physicalCount, note) => {
     if (!canEdit || isClosing) return;
+    if (planBlocked()) return;
     setIsClosing(true);
     setFailure(null);
     const pc  = typeof physicalCount === 'number' ? physicalCount : parseFloat(physicalCash);
@@ -423,7 +431,7 @@ const DayBook = () => {
           </Box>
 
           {!ledger.isLocked && ledger.hasOpening && canEdit && !isFuture && (
-            <Button size="lg" className="w-full" onClick={() => setShowCloseModal(true)} disabled={isClosing}>
+            <Button size="lg" className="w-full" onClick={guardPlan(() => setShowCloseModal(true))} disabled={isClosing}>
               {isClosing ? <RefreshCcw className="animate-spin" /> : <Lock />} Close &amp; Lock Day
             </Button>
           )}

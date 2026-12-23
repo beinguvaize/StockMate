@@ -28,6 +28,7 @@ import { computePosTotals, totalsRows, totalsNote } from '../lib/posTotals';
 import { shadowBillTotals } from '../../../lib/rustcore/shadow';
 import { useCoreDrive } from '../../../lib/rustcore/useCoreDrive';
 import { resolvePaid, owedAfterBill, toAccount, amountChips } from '../lib/posPayment';
+import { usePlanLock } from '../../../context/planLockState';
 import { posKeyAction, isPrintableKey } from '../lib/posKeys';
 import { posSaveFailure } from '../lib/posSaveFailure';
 import ModifierSheet from './pos/ModifierSheet';
@@ -94,6 +95,9 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
   // ── The step on the left ──────────────────────────────────────────────
   // items: search and add · payment: take the money · saved: the bill went in
   const [stage, setStage] = useState('items');
+  // Plan ended (server's answer): the bill stops HERE, at the button, before
+  // anything is saved or queued. The save path below is not touched.
+  const { locked: planLocked, openPoster: openPlanPoster } = usePlanLock();
   // Layout only: the page holds back an update reload while paying.
   useEffect(() => {
     onCheckoutChange?.(stage === 'payment');
@@ -762,6 +766,7 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
   };
 
   const handleCompleteSale = async () => {
+    if (planLocked) { openPlanPoster(); return; }
     if (isSubmitting) return;
     if (cart.length === 0) {
       addNotification('Cart is empty', 'error');
@@ -965,6 +970,7 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
   const goItems = () => { setStage('items'); setFailure(null); focusSearch(); };
   const newSale = () => { setLastSaved(null); goItems(); };
   const takePayment = () => {
+    if (planLocked) { openPlanPoster(); return; }
     if (!canPay || stage !== 'items') return;
     setDiscountOpen(false); setClientOpen(false); setSelectedUid(null);
     setStage('payment');

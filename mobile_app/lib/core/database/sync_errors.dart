@@ -208,6 +208,14 @@ RefusalInfo describeRefusal(String? lastError, {String? rpcName}) {
       'Switch off a login or upgrade the plan, then try again.',
     );
   }
+  if (raw.contains('PLAN_ENDED')) {
+    return RefusalInfo(
+      'Plan ended',
+      after('PLAN_ENDED'),
+      'It is NOT in the books. Ask the shop owner to renew the plan, then tap '
+          'Retry. Or tap Discard.',
+    );
+  }
   final gst = purchaseGstRefusal(raw);
   if (gst != null) {
     return RefusalInfo(gst.title, msg, gst.whatToDo);

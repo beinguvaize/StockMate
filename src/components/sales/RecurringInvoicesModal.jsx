@@ -7,6 +7,7 @@ import { Input } from '../ui/input';
 import { Badge } from '../ui/badge';
 import WriteFailure from '../invoices/WriteFailure';
 import { formatShortDateTime } from '../../lib/utils';
+import { usePlanLock } from '../../context/planLockState';
 
 // Recurring invoices manager — templates auto-generate invoices nightly
 // (generate_due_recurring_invoices RPC via the recurring cron workflow).
@@ -71,7 +72,10 @@ const RecurringInvoicesModal = ({ tenantId, clients = [], onClose }) => {
     return { taxable, tax, total: taxable + tax };
   }, [lines]);
 
+  // Plan ended (20270210): checked again at Save; the form is kept as typed.
+  const { blocked: planBlocked } = usePlanLock();
   const saveTemplate = async () => {
+    if (planBlocked()) return;
     setErr('');
     const client = clients.find(c => c.id === clientId);
     const validLines = lines.filter(l => l.name.trim() && Number(l.qty) > 0 && Number(l.rate) > 0);
@@ -98,6 +102,7 @@ const RecurringInvoicesModal = ({ tenantId, clients = [], onClose }) => {
   };
 
   const toggleActive = async (t) => {
+    if (planBlocked()) return;
     setRowErr(null);
     const { error } = await supabase.from('recurring_invoice_templates')
       .update({ active: !t.active }).eq('id', t.id);
@@ -105,6 +110,7 @@ const RecurringInvoicesModal = ({ tenantId, clients = [], onClose }) => {
     load();
   };
   const removeTemplate = async (t) => {
+    if (planBlocked()) return;
     setRowErr(null);
     const { error } = await supabase.from('recurring_invoice_templates')
       .update({ deleted_at: new Date().toISOString(), active: false }).eq('id', t.id);

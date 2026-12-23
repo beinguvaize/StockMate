@@ -22,6 +22,9 @@ import OfflineGraceBanner from './OfflineGraceBanner';
 import UpdateNotice from './UpdateNotice';
 import OfflineLockScreen from './OfflineLockScreen';
 import { TopBarSlotProvider, TopBarSlotTarget } from './TopBarSlot';
+import { PlanLockProvider } from '../context/PlanLockContext';
+import { usePlanLock } from '../context/planLockState';
+import LockBadge from './planlock/LockBadge';
 import { useOfflineGrace } from '../lib/offline/useOfflineGrace';
 import { Button } from './ui/button';
 import SearchPalette from './shell/SearchPalette';
@@ -240,6 +243,7 @@ const Navbar = () => {
   const { currentTenant, currentTenantId } = useTenant();
  const navigate = useNavigate();
  const { navGroups, allNavItems, basePath, isOwner, roles, gates, tillBadge } = useNavModel();
+ const { guard: guardPlan, locked: railLocked } = usePlanLock();
  const [isUserMenuOpen, setIsUserMenuOpen] = React.useState(false);
  const [isMoreMenuOpen, setIsMoreMenuOpen] = React.useState(false);
  // Remembered per browser: a shop on a small laptop collapses once, not
@@ -433,14 +437,16 @@ const Navbar = () => {
    <div className={`shrink-0 pt-2.5 pb-3.5 ${narrow ? 'px-3 flex flex-col items-center gap-2' : 'px-3'}`} ref={railUserRef}>
      {canSell && (narrow
        ? (
-         <button type="button" onClick={() => navigate(`${basePath}/sales`)} title="New sale" aria-label="New sale"
-           className="m-press grid place-items-center w-10 h-10 rounded-xl bg-amber text-white hover:bg-amber-hover">
+         <button type="button" onClick={guardPlan(() => navigate(`${basePath}/sales`))} title="New sale" aria-label={railLocked ? 'New sale, locked: plan ended' : 'New sale'}
+           className="relative m-press grid place-items-center w-10 h-10 rounded-xl bg-amber text-white hover:bg-amber-hover">
            <Plus size={18} />
+           <LockBadge />
          </button>
        ) : (
-         <button type="button" onClick={() => navigate(`${basePath}/sales`)} data-testid="new-sale"
-           className="m-press w-full px-4 py-3 rounded-pill bg-amber text-white font-tight text-[13.5px] font-semibold hover:bg-amber-hover">
+         <button type="button" onClick={guardPlan(() => navigate(`${basePath}/sales`))} data-testid="new-sale"
+           className="relative m-press w-full px-4 py-3 rounded-pill bg-amber text-white font-tight text-[13.5px] font-semibold hover:bg-amber-hover">
            New sale
+           <LockBadge />
          </button>
        ))}
 
@@ -690,9 +696,10 @@ const Navbar = () => {
 
  {canSell && (
    <div className="px-3 pt-2">
-     <button type="button" onClick={() => { setIsMobileMenuOpen(false); navigate(`${basePath}/sales`); }}
-       className="m-press w-full px-4 py-3 rounded-pill bg-amber text-white font-tight text-[13.5px] font-semibold hover:bg-amber-hover">
+     <button type="button" onClick={guardPlan(() => { setIsMobileMenuOpen(false); navigate(`${basePath}/sales`); })}
+       className="relative m-press w-full px-4 py-3 rounded-pill bg-amber text-white font-tight text-[13.5px] font-semibold hover:bg-amber-hover">
        New sale
+       <LockBadge />
      </button>
    </div>
  )}
@@ -778,20 +785,26 @@ export const pageTitleFor = (pathname, t = (k) => k) => {
 export const DashboardQuickActions = ({ className = '' }) => {
   const navigate = useNavigate();
   const { basePath, gates } = useNavModel();
+  const { locked: planLocked, guard: guardPlan } = usePlanLock();
   const quick = [
-    gates.quick?.expense && { key: 'expense', label: 'Record expense', to: '/expenses?new=1' },
-    gates.quick?.purchase && { key: 'purchase', label: 'Add purchase', to: '/purchases?new=1' },
+    gates.quick?.expense && { key: 'expense', label: 'Record expense', to: '/expenses?new=1', lock: true },
+    gates.quick?.purchase && { key: 'purchase', label: 'Add purchase', to: '/purchases?new=1', lock: true },
+    // Collect payment on existing dues stays OPEN when the plan has ended.
     gates.collect && { key: 'collect', label: 'Collect payment', to: '/clients/collect' },
   ].filter(Boolean);
   if (!quick.length) return null;
   return (
     <div className={`flex flex-wrap items-center gap-1.5 ${className}`} data-testid="dashboard-quick-actions">
-      {quick.map(q => (
-        <Button key={q.key} variant="secondary" size="sm" onClick={() => navigate(`${basePath}${q.to}`)}
-          data-testid={`quick-${q.key}`}>
-          {q.label}
-        </Button>
-      ))}
+      {quick.map(q => {
+        const go = () => navigate(`${basePath}${q.to}`);
+        return (
+          <Button key={q.key} variant="secondary" size="sm" onClick={q.lock ? guardPlan(go) : go}
+            data-testid={`quick-${q.key}`} className={q.lock && planLocked ? 'relative' : undefined}>
+            {q.label}
+            {q.lock && <LockBadge />}
+          </Button>
+        );
+      })}
     </div>
   );
 };
@@ -968,6 +981,7 @@ const AppLayout = () => {
 
   return (
     <TopBarSlotProvider>
+    <PlanLockProvider>
     <div className="min-h-screen bg-canvas font-inter selection:bg-accent-signature/30 flex flex-col relative">
       {isImpersonating && (
         <div className="group fixed top-0 left-0 right-0 z-[200] h-2.5 print:hidden">
@@ -1026,6 +1040,7 @@ const AppLayout = () => {
         <Splash tenantId={currentTenant.id} onDone={() => setBulkSyncDismissed(true)} />
       )}
     </div>
+    </PlanLockProvider>
     </TopBarSlotProvider>
   );
 };

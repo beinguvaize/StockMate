@@ -4,6 +4,7 @@ import { Button } from '../ui/button';
 import { cn } from '../../lib/utils';
 import { statusSummary, serviceLine, typeLabel, fuelLabel, plural } from '../../lib/vehiclesView';
 import { VehicleIcon, Plate, StatusPill, DotPill, Eyebrow, Empty, IconBtn, Bar } from './parts';
+import { Lockable } from '../planlock/LockBadge';
 
 const SVL = { bad: 'bg-bad-soft text-bad-text', warn: 'bg-amber-soft text-amber-text', neutral: 'bg-tile text-body' };
 
@@ -20,7 +21,7 @@ export default function FleetTab({ vehicles, today, stockOf, inTripOf, canManage
     return (
       <div className="m-rise" style={{ '--i': 1 }}>
         <Empty icon={Truck} title="No vehicles yet"
-          action={canManageFleet ? <Button onClick={onAdd}><Plus />Add vehicle</Button> : null}>
+          action={canManageFleet ? <Lockable><Button onClick={onAdd}><Plus />Add vehicle</Button></Lockable> : null}>
           Add a van, bike or truck to send deliveries out and sell from the van.
         </Empty>
       </div>
@@ -35,7 +36,7 @@ export default function FleetTab({ vehicles, today, stockOf, inTripOf, canManage
           <div className="mt-0.5 text-[13px] text-body">{plural(vehicles.length, 'vehicle')} · {statusSummary(vehicles)}</div>
         </div>
         <span className="flex-1" />
-        {canManageFleet && <Button onClick={onAdd}><Plus />Add vehicle</Button>}
+        {canManageFleet && <Lockable><Button onClick={onAdd}><Plus />Add vehicle</Button></Lockable>}
       </div>
       {banner}
       <div className="m-rise grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4" style={{ '--i': 3 }}>

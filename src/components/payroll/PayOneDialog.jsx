@@ -7,6 +7,7 @@ import { fetchPayRun } from '../../lib/payRunClient';
 import { payOne, payFailureText } from '../../lib/payrollCommit';
 import { monthBounds, monthWords } from '../../lib/payrollView';
 import { inr } from './parts';
+import { usePlanLock } from '../../context/planLockState';
 
 /**
  * Pay one person what they are still owed for a month: the employee panel's
@@ -33,7 +34,10 @@ export default function PayOneDialog({ open, onClose, tenantId, employee, month,
   }, [open, amount, employee?.id, month]);
 
   const win = monthBounds(month);
+  // Plan ended (20270210): checked again at Save; the form is kept as typed.
+  const { blocked: planBlocked } = usePlanLock();
   const go = async () => {
+    if (planBlocked()) return;
     if (busy || !win || !employee) return;
     setBusy(true);
     setMsg(null);
