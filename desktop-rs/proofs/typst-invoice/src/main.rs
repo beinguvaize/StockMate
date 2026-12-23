@@ -1,5 +1,5 @@
 //! Stage 0 proof (a): an A4 tax invoice in Malayalam + English, made by Typst used as a
-//! library, with the same Noto/Inter fonts the till already ships (`till/fonts`).
+//! library, with the same Noto/Inter fonts the till already ships (`print/fonts`, or `till/fonts` before the crate split).
 //!
 //! Usage: proof-typst-invoice <out.pdf>
 //! Writes the PDF and prints how long compile and PDF export took. No network, no
@@ -17,12 +17,12 @@ use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World};
 
 const FONTS: &[&[u8]] = &[
-    include_bytes!("../../../till/fonts/Inter-Regular.ttf"),
-    include_bytes!("../../../till/fonts/Inter-SemiBold.ttf"),
-    include_bytes!("../../../till/fonts/Inter-Bold.ttf"),
-    include_bytes!("../../../till/fonts/NotoSansMalayalam-Regular.ttf"),
-    include_bytes!("../../../till/fonts/NotoSansMalayalam-Bold.ttf"),
-    include_bytes!("../../../till/fonts/NotoSansDevanagari-Regular.ttf"),
+    include_bytes!(concat!(env!("FONT_DIR"), "/Inter-Regular.ttf")),
+    include_bytes!(concat!(env!("FONT_DIR"), "/Inter-SemiBold.ttf")),
+    include_bytes!(concat!(env!("FONT_DIR"), "/Inter-Bold.ttf")),
+    include_bytes!(concat!(env!("FONT_DIR"), "/NotoSansMalayalam-Regular.ttf")),
+    include_bytes!(concat!(env!("FONT_DIR"), "/NotoSansMalayalam-Bold.ttf")),
+    include_bytes!(concat!(env!("FONT_DIR"), "/NotoSansDevanagari-Regular.ttf")),
 ];
 
 const TEMPLATE: &str = include_str!("invoice.typ");
