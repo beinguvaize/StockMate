@@ -4,7 +4,7 @@ import { fetchAllPages } from '../lib/fetchAllPages';
 import { normalizeNumericRows } from '../lib/numeric';
 import { windowOrFilter, windowsKey, windowsFromKey } from '../lib/dashboardWindow';
 import { readLane } from '../lib/readLane';
-import { isFromServer, listKey, listRead, onListRead } from '../lib/listAnswers';
+import { listKey, listRead, onListRead } from '../lib/listAnswers';
 import { readSavedFigure, saveFigure } from '../lib/dashboardSaved';
 import { localFirstEnabled } from '../lib/offline/mode';
 import { isElectron } from '../lib/offline/hookAdapter';
@@ -210,23 +210,30 @@ export const ASK_MS = 5_000;
  *               screen is the device's copy, and "Try again" asks
  *
  * A local-first shop's hooks hand out the device's copy at once and re-read
- * behind it. Only an array the server gave counts (lib/listAnswers): never the
- * copy, which a retry puts back on screen first, and never a read that only
- * got part of the way. A shop that is not local-first has `loading` and
+ * behind it. What counts is the server's own answer (lib/listAnswers): the
+ * whole read succeeded, and every row it gave is on screen. So the device's
+ * empty copy, which a retry puts back first, is never taken for "none" unless
+ * the server said none. A shop that is not local-first has `loading` and
  * `freshness` to go by. The desktop app is always 'answered': it works from its
  * own copy, as before.
  */
 export function useListAnswer(table, tenantId, rows, { loading = false, freshness = null, online = true } = {}) {
   const key = listKey(table, tenantId);
   const read = useSyncExternalStore(onListRead, () => listRead(key), () => listRead(key));
-  const [atOpen] = useState(read);            // how an earlier visit's read went says nothing now
-  const shown = isFromServer(rows);
-  // Once answered it stays so, whatever array a later refresh puts up, unless
-  // the server gave rows and the screen has none.
-  const [done, setDone] = useState(null);     // { key, empty }
-  const empty = !rows?.length;
-  useEffect(() => { if (shown) setDone({ key, empty }); }, [shown, key, empty]);
-  const answered = shown || (done?.key === key && (!empty || done.empty));
+  const [atOpen] = useState(read);            // an earlier visit's answer says nothing now
+  const ids = read === atOpen ? null : read.ids;
+  const shown = useMemo(() => {
+    if (!ids) return false;
+    if (!ids.size) return true;
+    const here = new Set((rows || []).map((r) => r?.id));
+    return [...ids].every((id) => here.has(id));
+  }, [ids, rows]);
+  // Once answered it stays so, whatever a later refresh puts up, unless the
+  // server gave rows and the screen has none.
+  const [done, setDone] = useState(null);     // { key, none: the server said there are none }
+  const none = shown && !ids.size;
+  useEffect(() => { if (shown) setDone({ key, none }); }, [shown, key, none]);
+  const answered = shown || (done?.key === key && (!!rows?.length || (done.none && !ids?.size)));
 
   // Read, but its rows never reached the screen.
   const landing = read !== atOpen && !read.out && read.ok && !answered;

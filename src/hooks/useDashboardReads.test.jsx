@@ -10,7 +10,7 @@ vi.mock('../lib/offline/mode', () => ({ localFirstEnabled: () => state.localFirs
 
 const { installMiniDom } = await import('../test/miniDom.js');
 const { readSavedFigure } = await import('../lib/dashboardSaved.js');
-const { fromServer, trackList } = await import('../lib/listAnswers.js');
+const { listReadStarted } = await import('../lib/listAnswers.js');
 const { readLane } = await import('../lib/readLane.js');
 const { useSavedFigure, useListAnswer, useBusinessToday, LANDING_MS, ASK_MS } = await import('./useDashboardReads.js');
 
@@ -48,47 +48,58 @@ it('a figure from 10:00 mounted again at 14:00 is still saved as 10:00', async (
 
 describe('has the server answered for this list', () => {
   const use = ({ rows, ...o }) => useListAnswer('clients', 'A', rows, o);
-  const read = (query, tenant = 'A') => act(async () => { await trackList('clients', tenant, query)().catch(() => {}); });
-  const ok = async () => ({ data: [], error: null });
-  const bad = async () => ({ data: [], error: new Error('500') });
+  const query = (tenant = 'A') => ({ url: new URL(`https://x.supabase.co/rest/v1/clients?select=*&tenant_id=eq.${tenant}`) });
+  /** A whole read: `gave` is its rows, or null when it failed. */
+  const read = (gave, tenant) => act(async () => { listReadStarted(query(tenant))(gave); });
+  const one = [{ id: 1 }];
 
-  it("answered only by the server's own array, never by the device's copy", async () => {
+  it("answered once the server's rows are on screen, never by the device's copy", async () => {
     const show = await mount(use);
     await show({ rows: [] });
     expect(out).toBe('waiting');
-    await read(ok);
+    await read([{ id: 1 }, { id: 2 }]);
     expect(out).toBe('waiting');       // answered, but its rows are not here yet
     await show({ rows: [] });          // the copy, put back as a new empty array
     expect(out).toBe('waiting');
-    await show({ rows: fromServer([]) });
+    await show({ rows: one });         // an old copy with only some of them
+    expect(out).toBe('waiting');
+    await show({ rows: [{ id: 2 }, { id: 1 }] });
     expect(out).toBe('answered');
-    await read(bad); await show({ rows: [] });   // a later re-read does not take it back
+    await read(null); await show({ rows: one });   // a later re-read does not take it back
     expect(out).toBe('answered');
+    await show({ rows: [] });          // but rows the server gave are never "none"
+    expect(out).toBe('failed');
   });
 
-  it('a failed read then the copy again is still failed, however the read fails', async () => {
+  it('the server said none: none', async () => {
     const show = await mount(use);
     await show({ rows: [] });
-    for (const query of [bad, async () => { throw new Error('no internet'); }]) {
-      await read(query); await show({ rows: [] });   // eslint-disable-line no-await-in-loop
-      expect(out).toBe('failed');
-    }
-  });
-
-  it('the server gave rows but the screen has none: not "there are none"', async () => {
-    const show = await mount(use);
-    await show({ rows: fromServer([{ id: 1 }]) });
+    await read([]);
     expect(out).toBe('answered');
-    await show({ rows: [{ id: 1 }] }); expect(out).toBe('answered');
-    await show({ rows: [], online: false }); expect(out).toBe('failed');
+    await read(null); await show({ rows: [] });
+    expect(out).toBe('answered');
   });
 
-  it("another shop's answer does not count", async () => {
+  it('a failed read then the copy again is still failed', async () => {
     const show = await mount(use);
     await show({ rows: [] });
-    await read(ok, 'B');
+    await read(null); await show({ rows: [] });
+    expect(out).toBe('failed');
+  });
+
+  it("another shop's answer, and an earlier visit's, do not count", async () => {
+    listReadStarted(query())([]);
+    const show = await mount(use);
     await show({ rows: [] });
     expect(out).toBe('waiting');
+    await read([], 'B');
+    await show({ rows: [] });
+    expect(out).toBe('waiting');
+    let finish;
+    await act(async () => { finish = listReadStarted(query()); });
+    expect(out).toBe('waiting');       // the earlier answer is not carried into this read
+    await act(async () => { finish(null); });
+    expect(out).toBe('failed');
   });
 
   it('failed when offline, and when its rows never arrive', async () => {
@@ -96,11 +107,11 @@ describe('has the server answered for this list', () => {
     await show({ rows: [], online: false });
     expect(out).toBe('failed');
     await show({ rows: [], online: true });
-    await read(ok);
+    await read(one);
     expect(out).toBe('waiting');
     await act(async () => { await vi.advanceTimersByTimeAsync(LANDING_MS); });
     expect(out).toBe('failed');
-    await show({ rows: fromServer([]) });
+    await show({ rows: one });
     expect(out).toBe('answered');
   });
 
@@ -113,12 +124,11 @@ describe('has the server answered for this list', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(ASK_MS); });
     expect(out).toBe('failed');        // nobody asked
     let answer;
-    await act(async () => { trackList('clients', 'A', () => new Promise((r) => { answer = r; }))(); });
+    await act(async () => { answer = listReadStarted(query()); });
     expect(out).toBe('waiting');       // "Try again"
     await act(async () => { await vi.advanceTimersByTimeAsync(ASK_MS * 4); });
     expect(out).toBe('waiting');       // slow, but still out
-    await act(async () => { answer({ data: [], error: null }); });
-    await show({ rows: fromServer([]) });
+    await act(async () => { answer([]); });
     expect(out).toBe('answered');
   });
 

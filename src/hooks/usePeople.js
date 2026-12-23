@@ -6,7 +6,6 @@ import { fetchWithCache, queueFirst, queueAfterTransportFailure, upsertCachedRow
 import { mayHaveCommitted, withStatus } from '../lib/serverReach';
 import { readBackInto, byName } from '../lib/recordMerge';
 import { fetchAllPages } from '../lib/fetchAllPages';
-import { fromServer, trackList } from '../lib/listAnswers';
 import { generateUUID } from '../lib/utils';
 import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 import { useFreshness, useReadOwner } from './useFreshness';
@@ -75,8 +74,8 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
       const [cliCached, supCached, empCached, userCached] = await Promise.all([
         readCacheThenRevalidate(
           'clients',
-          trackList('clients', tenantId, () => fetchAllPages(() => supabase.from('clients').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'clients' })),
-          mine((rows) => setClients(fromServer(normalizeNumericRows(rows, CLIENT_NUMERIC)))),
+          () => fetchAllPages(() => supabase.from('clients').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'clients' }),
+          mine((rows) => setClients(normalizeNumericRows(rows, CLIENT_NUMERIC))),
           shared('clients'),
         ),
         withSuppliers
@@ -89,14 +88,14 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
           : Promise.resolve([]),
         readCacheThenRevalidate(
           'employees',
-          trackList('employees', tenantId, () => fetchAllPages(() => supabase.from('employees').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'employees' })),
-          mine((rows) => setEmployees(fromServer(normalizeNumericRows(rows, EMPLOYEE_NUMERIC)))),
+          () => fetchAllPages(() => supabase.from('employees').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'employees' }),
+          mine((rows) => setEmployees(normalizeNumericRows(rows, EMPLOYEE_NUMERIC))),
           shared('employees'),
         ),
         readCacheThenRevalidate(
           'users',
-          trackList('users', tenantId, () => fetchAllPages(() => supabase.from('users').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'users' })),
-          mine((rows) => setUsers(fromServer(rows))),
+          () => fetchAllPages(() => supabase.from('users').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'users' }),
+          mine((rows) => setUsers(rows)),
           shared('users'),
         ),
       ]);

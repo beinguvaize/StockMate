@@ -26,6 +26,7 @@
  * simply absent, as it would be from a read started a moment later.
  */
 import { fetchAllPages } from './fetchAllPages.js';
+import { listReadStarted } from './listAnswers.js';
 
 /**
  * Longest `in.(...)` list, in URL characters, per request. Proxies in front of
@@ -68,7 +69,25 @@ export function chunkIdsForUrl(ids, { budget = ID_URL_BUDGET, max = MAX_IDS_PER_
  * @param {{ limit: number, read: (n: number) => object, compare: Function }} [p.small]
  * @returns {Promise<{ data: object[], error: any, complete: boolean }>}  fetchAllPages' shape
  */
-export async function fetchIdsThenRows({
+export async function fetchIdsThenRows(p) {
+  // Reported as one read (lib/listAnswers): answered only when both steps are.
+  let finished = null;
+  const listIds = () => {
+    const query = p.listIds();
+    if (!finished) finished = listReadStarted(query);
+    return query;
+  };
+  try {
+    const res = await readBoth({ ...p, listIds });
+    finished?.(res.error ? null : res.data);
+    return res;
+  } catch (err) {
+    finished?.(null);
+    throw err;
+  }
+}
+
+async function readBoth({
   listIds, readRows, label = 'rows', concurrency = BATCH_CONCURRENCY, budget, max, ceiling,
   small = null,
 }) {
@@ -84,7 +103,7 @@ export async function fetchIdsThenRows({
     const got = Array.isArray(res?.data) ? res.data : [];
     if (got.length <= small.limit) return { data: got.slice().sort(small.compare), error: null, complete: true };
   }
-  const idRes = await fetchAllPages(listIds, { label: `${label} (ids)`, ceiling });
+  const idRes = await fetchAllPages(listIds, { label: `${label} (ids)`, ceiling, part: true });
   if (idRes.error) return { data: [], error: idRes.error, complete: false };
   const ids = [];
   const seen = new Set();
