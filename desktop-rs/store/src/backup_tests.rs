@@ -32,6 +32,13 @@ pub(crate) fn place(name: &str) -> (Place, SqlStore) {
     (p, s)
 }
 
+/// The tests that write a lot or go by the time run one after the other: side by side they
+/// keep a slow disk so busy that a single save takes longer than a whole backup.
+pub(crate) fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Noon on 1 December 2026 plus `n` days.
 pub(crate) fn day(n: i64) -> Stamp {
     Stamp::from_unix(Stamp::civil(2026, 12, 1, 12, 0, 330).unix + n * 86_400, 330)
@@ -607,6 +614,7 @@ fn start_child(p: &Place, job: &str) -> std::process::Child {
 /// `TILL_KILLS=2000` for a long run.
 #[test]
 fn killed_at_any_moment_no_real_name_is_ever_torn() {
+    let _alone = alone();
     let kills = std::env::var("TILL_KILLS").ok().and_then(|n| n.parse().ok()).unwrap_or(320usize);
     let (p, mut s) = place("kill");
     fatten(&p, 4);
@@ -664,6 +672,7 @@ fn killed_at_any_moment_no_real_name_is_ever_torn() {
 
 #[test]
 fn while_another_process_makes_bills_a_copy_is_one_fixed_moment() {
+    let _alone = alone();
     let (p, s) = place("writer");
     drop(s);
     fatten(&p, 4);

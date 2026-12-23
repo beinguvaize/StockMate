@@ -1,5 +1,5 @@
 use super::*;
-use crate::backup::tests::{damage, day, fatten, number, place, sell, Place as Till};
+use crate::backup::tests::{alone, damage, day, fatten, number, place, sell, Place as Till};
 use crate::backup::{check, copies, last_good, MOST};
 use crate::secure::open_till_store;
 use std::io::{BufRead, BufReader, Write};
@@ -255,6 +255,7 @@ fn one_copy_a_day_also_over_restarts_and_none_on_a_day_without_changes() {
 
 #[test]
 fn it_does_not_begin_during_a_bill_and_stops_between_two_steps_when_one_begins() {
+    let _alone = alone();
     let (p, mut s) = place("auto-sale");
     fatten(&p, 60);
     let r = rig(&p);
@@ -287,6 +288,7 @@ fn it_does_not_begin_during_a_bill_and_stops_between_two_steps_when_one_begins()
 
 #[test]
 fn stopping_during_a_copy_is_quick_and_leaves_no_copy() {
+    let _alone = alone();
     let (p, _s) = place("auto-stop");
     fatten(&p, 30);
     let r = rig(&p);
@@ -307,6 +309,7 @@ fn stopping_during_a_copy_is_quick_and_leaves_no_copy() {
 
 #[test]
 fn thirty_good_copies_stay_and_damaged_ones_do_not_count() {
+    let _alone = alone();
     let (p, mut s) = place("auto-thirty");
     let r = rig(&p);
     let stop = AtomicBool::new(false);
@@ -424,6 +427,7 @@ fn a_place_that_fails_does_not_keep_the_other_from_its_copy() {
 
 #[test]
 fn two_tills_share_one_drive() {
+    let _alone = alone();
     let (p, mut s) = place("auto-two-a");
     let (q, mut t) = place("auto-two-b");
     let r = rig(&p);
@@ -483,15 +487,19 @@ fn child_of_the_autobackup_tests() {
 /// `TILL_KILLS=400` for a long run.
 #[test]
 fn killed_during_a_scheduled_backup_while_selling() {
+    let _alone = alone();
     let kills = std::env::var("TILL_KILLS").ok().and_then(|n| n.parse().ok()).unwrap_or(60usize);
     let (p, mut s) = place("auto-kill");
     let r = rig(&p);
     r.plan.save(&mut s).unwrap();
     fatten(&p, 3);
     // so many that every backup has one to remove
+    let mut longest = Duration::from_millis(100);
     for n in 0..MOST as i64 {
+        let t = Instant::now();
         sell(&mut s);
         one(&r.host(&p), &r.plan.places[0], day(n - 40), &AtomicBool::new(false)).unwrap();
+        longest = longest.max(t.elapsed());
     }
     drop(s);
     let (mut parts, mut over, mut bills, mut slowest, mut before) = (0, 0, 0, 0, MOST);
@@ -519,7 +527,8 @@ fn killed_during_a_scheduled_backup_while_selling() {
             assert!(out.read_line(&mut line).unwrap() > 0, "kill {i}: the till did not start");
         }
         hear(&line);
-        std::thread::sleep(Duration::from_micros((i as u64 * 7_919) % 400_000));
+        // up to four times as long as a backup takes on this disk
+        std::thread::sleep(longest * 4 * (i as u32 * 37 % 100) / 100);
         child.kill().unwrap();
         child.wait().unwrap();
         out.lines().map_while(Result::ok).for_each(|l| hear(&l));
@@ -548,7 +557,7 @@ fn killed_during_a_scheduled_backup_while_selling() {
     }
     let made: u64 = r.copies().last().unwrap().split('-').nth(3).unwrap().parse().unwrap();
     println!("{kills} kills: {bills} bills, copy number {made}, {} there; {parts} times a .part was left, {over} times more than 30 copies; slowest save {slowest} ms", r.copies().len());
-    // the kills did land in backups (a slow disk begins fewer of them)
+    // the kills did land in backups
     assert!(parts > 0 && made as usize > MOST + kills / 4);
     // and the next start catches up
     r.now.store(day(kills as i64 * 1000 + 100).unix, SeqCst);
