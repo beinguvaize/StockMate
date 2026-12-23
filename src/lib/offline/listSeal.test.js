@@ -7,20 +7,22 @@ import { fetchAllPages } from '../fetchAllPages.js';
 
 // A list is read whole once; the next screen that opens asks what changed.
 // Real adapter, device database, outbox and supabase-js; the server is in memory.
+// Pages can be made short, so a long list need not be.
+vi.mock('../fetchAllPages.js', async (orig) => ({ ...(await orig()), get PAGE_SIZE() { return pageSize; } }));
 const T = '3d666d92-f5b4-44c3-a811-270557ad2fc6';
 const NOW = Date.parse('2026-12-10T06:00:00Z');
 const iso = (min) => new Date(NOW + min * 60000).toISOString();
 const row = (id, name, x = {}) => ({ id, tenant_id: T, name, stock: 5, updated_at: iso(-1000), deleted_at: null, ...x });
 const byName = (a, b) => a.name.localeCompare(b.name);
 
-let clock; let pg; let H; let cache; let outbox; let readStore; let restoredAt; let probeFails; let tombs;
+let clock; let pg; let H; let cache; let outbox; let readStore; let restoredAt; let probeFails; let tombs; let tooMany; let pageSize;
 
 const probe = ({ p_tenant_id, p_since }, db) => {
   if (probeFails) throw new Error('probe down');
   const t = {};
   for (const [k, { t: tbl, s }] of Object.entries(p_since)) {
     const c = db[tbl].filter((r) => r.tenant_id === p_tenant_id && Date.parse(r.updated_at) > Date.parse(s)).length;
-    t[k] = { c, m: null, ...(tombs[tbl] ? { d: tombs[tbl].filter(([, at]) => Date.parse(at) > Date.parse(s)), dx: false } : {}) };
+    t[k] = { c: tooMany != null && NOW + tooMany * 60000 > Date.parse(s) ? 1000 : c, m: null, ...(tombs[tbl] ? { d: tombs[tbl].filter(([, at]) => Date.parse(at) > Date.parse(s)), dx: false } : {}) };
   }
   return { v: 2, now: iso(clock), restored_at: restoredAt, t };
 };
@@ -29,7 +31,7 @@ const client = () => createClient('https://fake.supabase.co', 'anon', { global: 
 beforeAll(installMiniDom);
 beforeEach(async () => {
   vi.resetModules();
-  clock = 0; restoredAt = null; probeFails = false; tombs = {};
+  clock = 0; restoredAt = null; probeFails = false; tombs = {}; tooMany = null; pageSize = 1000;
   vi.useFakeTimers({ toFake: ['Date'], now: NOW });
   Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Chrome/131', onLine: true }, configurable: true, writable: true });
   vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -55,7 +57,7 @@ const open = (table = 'products', { reuse = true } = {}) => new Promise((resolve
   const c = client();
   const t = setTimeout(() => reject(new Error(`${table}: no answer`)), 2000);
   H.readCacheThenRevalidate(table,
-    () => fetchAllPages(() => c.from(table).select('*').is('deleted_at', null).eq('tenant_id', T).order('name'), { label: table }),
+    () => fetchAllPages(() => c.from(table).select('*').is('deleted_at', null).eq('tenant_id', T).order('name'), { label: table, pageSize }),
     (rows) => { clearTimeout(t); setTimeout(() => resolve(rows), 80); },   // time for the seal
     { key: table, tenantId: T, reuse, owner: {}, delta: { client: c, compare: byName } });
 });
@@ -160,7 +162,7 @@ describe('anything unsure reads the whole list, as before', () => {
 describe('a whole read that had to be made seals the list again', () => {
   const wholeThenAsk = async () => {
     asked(); const rows = await open();
-    expect([...new Set(asked())]).toEqual(['probe', 'products whole']);   // a long list comes in pages
+    expect(asked()).toEqual(['probe', 'products whole']);
     later(30);
     expect(await open()).toEqual(rows);
     expect(asked()).toEqual(['probe']);
@@ -173,7 +175,7 @@ describe('a whole read that had to be made seals the list again', () => {
 
   it('after too many changes to read one by one', async () => {
     await open(); later(30);
-    pg.db.products.push(...Array.from({ length: 1000 }, (_, i) => row(`n${i}`, `New ${String(i).padStart(4, '0')}`, { updated_at: iso(clock) })));
+    tooMany = clock;                        // as if 1,000 rows moved now
     later(10);
     await wholeThenAsk();
   });
@@ -212,6 +214,40 @@ describe('a whole read that had to be made seals the list again', () => {
     await open(); expect(asked()).toEqual(['probe', 'products whole']);
     probeFails = false;
     await open(); expect(asked()).toEqual(['probe']);          // the good seal is still there
+  });
+});
+
+describe('a list read in pages while rows were being changed', () => {
+  // Pages are cut by position. A row that leaves an earlier page during the
+  // read pulls the rest up by one, and an untouched row falls between pages.
+  beforeEach(() => { pageSize = 10; });
+  const many = () => { pg.db.products = Array.from({ length: 15 }, (_, i) => row(`k${i}`, `Item ${String(i).padStart(4, '0')}`)); };
+  const deleteDuringRead = () => {
+    const real = pg.fetch; let hit = false;
+    pg.fetch = async (...a) => {
+      const res = await real(...a);
+      if (!hit && String(a[0]?.url ?? a[0]).includes('/products')) { hit = true; Object.assign(server('products', 'k5'), { deleted_at: iso(clock), updated_at: iso(clock) }); }
+      return res;
+    };
+  };
+  const complete = async () => { later(30); const rows = await open(); expect(rows.length).toBe(14); expect(rows.some((r) => r.id === 'k10')).toBe(true); };
+
+  it('is not sealed: the next open has the row that was missed', async () => {
+    many(); deleteDuringRead();
+    expect((await open()).some((r) => r.id === 'k10')).toBe(false);   // what the pages gave
+    await complete();
+  });
+
+  it('nor after a fallback whole read', async () => {
+    many(); await open(); later(30); restoredAt = iso(clock); later(10);
+    deleteDuringRead(); await open();
+    await complete();
+  });
+
+  it('is sealed when nothing changed during the read', async () => {
+    many(); await open(); asked(); later(30);
+    expect(await open()).toHaveLength(15);
+    expect(asked()).toEqual(['probe']);
   });
 });
 
