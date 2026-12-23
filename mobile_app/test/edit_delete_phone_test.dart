@@ -31,7 +31,9 @@ import 'package:mobile_app/features/daybook/data/day_book_rules.dart';
 import 'package:mobile_app/features/inventory/presentation/providers/inventory_provider.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/invoices/presentation/invoice_detail_screen.dart'
-    show BillPaymentRoute, billPaymentRoute, salePaymentKey;
+    show BillPaymentRoute, billPaymentRoute;
+import 'package:mobile_app/features/invoices/data/client_bill_payment.dart'
+    show salePaymentKey;
 import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_actions.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_detail_screen.dart'
