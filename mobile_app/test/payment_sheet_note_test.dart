@@ -241,7 +241,112 @@ void main() {
     await t.tap(find.text(kNewPaymentLabel));
     await t.pump();
     expect(dropped, ['CP-1']);
+    expect(find.textContaining('it will be counted twice'), findsOneWidget);
+    expect(find.textContaining('paid of'), findsOneWidget);
     expect(find.text(kNewPaymentLabel), findsNothing);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a failed Resend does not turn the next payment into the old one',
+      (t) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = PendingBillPayments.instance..forgetMemory();
+    final old = PendingBillPayment(
+        id: 'CP-OLD',
+        tenantId: 'T1',
+        saleId: 'SAL-1',
+        amount: 500,
+        method: 'CASH',
+        date: '2026-12-22',
+        savedAt: DateTime.now().subtract(const Duration(days: 1)));
+    await store.add(old);
+    var online = false;
+    final sent = <(double, String, String)>[];
+    await pumpSheet(
+      t,
+      pending: () => store.forBill('T1', 'SAL-1'),
+      check: () async => BillPaymentCheck(
+          paid: 0,
+          total: 1000,
+          landed: const [],
+          unconfirmed: const [],
+          cannotTell: [old],
+          choose: [old]),
+      onRecord: (amt, method, sheet) async {
+        if (!online) throw 'Recording a payment on this bill needs the internet.';
+        await recordOnSaleBill(store,
+            tenantId: 'T1',
+            saleId: 'SAL-1',
+            amount: amt,
+            date: '2026-12-23',
+            method: method,
+            sheet: sheet,
+            settle: (
+                {required amount,
+                required method,
+                required date,
+                required opId}) async {
+          sent.add((amount, date, opId));
+          return {'paid_amount': amount};
+        });
+      },
+    );
+    await t.tap(find.textContaining('Resend the'));
+    await t.pump();
+    expect(find.textContaining('needs the internet'), findsOneWidget);
+    online = true;
+    await t.enterText(find.byType(TextField), '300');
+    await slide(t);
+    expect(sent, hasLength(1));
+    expect((sent.single.$1, sent.single.$2), (300.0, '2026-12-23'));
+    expect(sent.single.$3, isNot('CP-OLD'));
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('signed-in shop differs from the bill\'s: note shown, not held '
+      'for ever', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = PendingBillPayments.instance..forgetMemory();
+    await store.add(PendingBillPayment(
+        id: 'CP-B',
+        tenantId: 'BILL-SHOP',
+        saleId: 'SAL-1',
+        amount: 400,
+        method: 'CASH',
+        date: '2026-12-22',
+        savedAt: DateTime.now()));
+    final sent = <double>[];
+    await pumpSheet(
+      t,
+      pending: () => store.forBill('SIGNED-IN-SHOP', 'SAL-1'),
+      check: () => checkPendingPayments(store, 'SAL-1',
+          readBill: (_) async =>
+              {'tenant_id': 'BILL-SHOP', 'paidAmount': 0, 'totalAmount': 1000},
+          hasReceipt: (_, _) async => null),
+      onRecord: (amt, method, sheet) async {
+        await recordOnSaleBill(store,
+            tenantId: 'BILL-SHOP',
+            saleId: 'SAL-1',
+            amount: amt,
+            date: '2026-12-23',
+            method: method,
+            sheet: sheet,
+            settle: (
+                {required amount,
+                required method,
+                required date,
+                required opId}) async {
+          sent.add(amount);
+          return {'paid_amount': amount};
+        });
+      },
+    );
+    await t.enterText(find.byType(TextField), '300');
+    await slide(t);
+    expect(sent, isEmpty);
+    expect(find.textContaining('may or may not'), findsOneWidget);
+    await slide(t);
+    expect(sent, [300]);
     await t.pumpWidget(const SizedBox());
   });
 }

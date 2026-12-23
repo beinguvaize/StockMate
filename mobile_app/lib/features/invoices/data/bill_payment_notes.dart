@@ -28,6 +28,19 @@ String resendLabel(PendingBillPayment p) =>
 
 const kNewPaymentLabel = 'This is a new payment today';
 
+const kNotReadBackNote =
+    'Sent. Could not read the bill to confirm: check the bill before taking '
+    'more.';
+
+/// After "This is a new payment today". [c] is the bill as last read.
+String newPaymentNote(PendingBillPayment p, BillPaymentCheck? c) => [
+      'If this is the same ${Money.inr(p.amount)} as on ${_day(p)}, it will be '
+          'counted twice.',
+      if (c != null)
+        'This bill shows ${Money.inr(c.paid)} paid of ${Money.inr(c.total)}.',
+      'Slide to record ${Money.inr(p.amount)} as a new payment today.',
+    ].join(' ');
+
 String billChangedNote(PendingBillPayment p, BillPaymentCheck? c) => [
       'The ${Money.inr(p.amount)} was sent, but this bill does not show exactly '
           'that much more: it changed on another device, or less was taken.',

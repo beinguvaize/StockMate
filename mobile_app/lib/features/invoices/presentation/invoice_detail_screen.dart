@@ -1221,6 +1221,9 @@ class InvoiceDetailScreen extends ConsumerWidget {
           } on PaymentBillChanged {
             refresh();
             rethrow;
+          } on PaymentNotReadBack {
+            refresh();
+            rethrow;
           }
           // The server's status when it gave one; the old sum otherwise.
           final status = (answer?['status'] as String?)?.toUpperCase();
@@ -2131,6 +2134,7 @@ class PaymentSheetState extends State<PaymentSheet> {
   bool _checking = false;
   final _session = SheetSession();
   List<PendingBillPayment> _choose = const [];
+  BillPaymentCheck? _bill; // as last read
 
   @override
   void initState() {
@@ -2153,6 +2157,7 @@ class PaymentSheetState extends State<PaymentSheet> {
       final c = await widget.check(_session.sent);
       if (!mounted) return false;
       setState(() {
+        _bill = c;
         _checking = false;
         // Every attempt the person has now been told about, whether or not
         // it has a receipt that can be looked for.
@@ -2206,6 +2211,7 @@ class PaymentSheetState extends State<PaymentSheet> {
     if (!mounted) return;
     setState(() {
       _checking = false;
+      if (c != null) _bill = c;
       if (c != null) _due = (c.total - c.paid).clamp(0, double.infinity).toDouble();
       if (box == null) {
         _quick = 2;
@@ -2258,8 +2264,14 @@ class PaymentSheetState extends State<PaymentSheet> {
     if (_checking) return;
     _session.resend = p.id;
     setState(() => _checking = true);
-    await _send(p.amount, p.method);
-    if (mounted) setState(() => _checking = false);
+    try {
+      await _send(p.amount, p.method);
+    } finally {
+      // However it ended, the choice was for that one send: the next slide is
+      // its own payment.
+      _session.resend = null;
+      if (mounted) setState(() => _checking = false);
+    }
   }
 
   Future<void> _newPayment(PendingBillPayment p) async {
@@ -2271,7 +2283,7 @@ class PaymentSheetState extends State<PaymentSheet> {
       _quick = 2;
       _ctrl.text = _plain(p.amount);
       _error = null;
-      _note = 'Slide to record ${Money.inr(p.amount)} as a new payment today.';
+      _note = newPaymentNote(p, _bill);
     });
   }
 
@@ -2305,6 +2317,15 @@ class PaymentSheetState extends State<PaymentSheet> {
       await _showBillAgain(
           (c) => notFullyRecordedNote(e.attempt, e.recorded, c),
           e.attempt.amount - e.recorded);
+    } on PaymentNotReadBack {
+      if (mounted) {
+        setState(() {
+          _quick = 2;
+          _ctrl.text = '';
+          _choose = const [];
+          _note = kNotReadBackNote;
+        });
+      }
     } on PaymentBillChanged catch (e) {
       await _showBillAgain((c) => billChangedNote(e.attempt, c), null);
     } catch (e) {

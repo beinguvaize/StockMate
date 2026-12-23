@@ -496,6 +496,27 @@ void main() {
     });
   });
 
+  test('walk-in: a failed re-read keeps the attempt unconfirmed', () async {
+    final s = _SaleServer();
+    Future<Object?> go(Future<double?> Function() read) =>
+        _error(recordOnSaleBill(_store,
+            tenantId: 'T1',
+            saleId: 'SAL-1',
+            paidBefore: 0,
+            readPaid: read,
+            amount: 400,
+            date: '2026-12-22',
+            method: 'CASH',
+            settle: s.settle));
+    final got = await go(() async => throw TimeoutException('x'));
+    expect(got, isA<PaymentNotReadBack>());
+    expect(kNotReadBackNote, isNot(contains('another device')));
+    final kept = (await _store.forBill('T1', 'SAL-1')).single;
+    expect(await go(() async => 400), isA<PaymentAlreadySaved>());
+    expect(s.calls.last['opId'], kept.id);
+    expect(s.ops, hasLength(1));
+  });
+
   group('the settle_sale_payment route', () {
     test('a lost reply then reopen resends the op id, date too, once', () async {
       final s = _SaleServer()..loseReply = true;

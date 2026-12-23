@@ -81,6 +81,13 @@ class PaymentBillChanged implements Exception {
   final PendingBillPayment attempt;
 }
 
+/// A walk-in payment was accepted but the bill could not be read to confirm
+/// it. The attempt is kept as unconfirmed.
+class PaymentNotReadBack implements Exception {
+  const PaymentNotReadBack(this.attempt);
+  final PendingBillPayment attempt;
+}
+
 /// Why no payment can be recorded on this sale row, or null.
 String? billClosedReason(Map<String, dynamic>? sale) {
   if (sale == null) return null;
@@ -274,7 +281,11 @@ Future<Map<String, dynamic>?> recordOnSaleBill(
     } catch (e) {
       debugPrint('[record payment] could not re-read the bill: $e');
     }
-    if (now == null || (now - paidBefore - attempt.amount).abs() > 0.005) {
+    if (now == null) {
+      await store.add(attempt);
+      throw PaymentNotReadBack(attempt);
+    }
+    if ((now - paidBefore - attempt.amount).abs() > 0.005) {
       throw PaymentBillChanged(attempt);
     }
   }
