@@ -130,6 +130,10 @@ export async function readCacheThenRevalidate(table, queryFn, onRefresh, opts = 
     }
   };
 
+  // What was waiting when this read began. A bill sent while the server was
+  // working out its answer has left the outbox, but is not in that answer.
+  const waitingBefore = pendingIds();
+
   // Fire-and-forget revalidation. If offline or the query fails we keep
   // the cached snapshot — never blank the UI.
   (async () => {
@@ -145,10 +149,12 @@ export async function readCacheThenRevalidate(table, queryFn, onRefresh, opts = 
         // Put back anything still waiting in the outbox, so a local sale is not
         // erased from the screen by a refresh that happened before it synced.
         let merged = rows;
-        const pending = await pendingIds();
+        const pending = new Set([...await waitingBefore, ...await pendingIds()]);
         if (pending.size) {
           const onServer = new Set(rows.map((r) => r?.id));
-          const unsynced = cached.filter((r) => pending.has(r?.id) && !onServer.has(r?.id));
+          // Read again: a bill saved since this read began is not in `cached`.
+          const copyNow = new Map([...cached, ...await getRecords(table)].map((r) => [r?.id, r]));
+          const unsynced = [...copyNow.values()].filter((r) => pending.has(r?.id) && !onServer.has(r?.id));
           if (unsynced.length) merged = [...unsynced, ...rows];
         }
         try { onRefresh(merged); } catch (_) {}
