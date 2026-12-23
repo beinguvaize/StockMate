@@ -25,6 +25,7 @@ import { localFirstEnabled, outboxEnabled, isElectron as detectElectron } from '
 import { isTransportFailure } from '../writeOutcome.js';
 import { readStore } from '../readStore.js';
 import { neverStored } from './tiers.js';
+import { readList, noteLocalEdit } from './listSeal.js';
 import { ONLINE_READ_TIMEOUT_MS, offlineError, timeoutError } from '../needsInternet.js';
 
 /**
@@ -135,12 +136,14 @@ export async function readCacheThenRevalidate(table, queryFn, onRefresh, opts = 
   (async () => {
     try {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-      const res = await queryFn();
+      // The whole list, or proof that the copy already is it (listSeal.js).
+      const res = await readList({ table, query: queryFn, opts, scope: readStore.scope });
       if (res?.error) throw res.error;
       const rows = Array.isArray(res?.data) ? res.data : [];
-      if (rows.length) {
-        try { await putRecords(table, rows); } catch (_) {}
+      if (res.store.length) {
+        try { await putRecords(table, res.store); } catch (_) {}
       }
+      res.seal().catch((err) => console.warn(`[hookAdapter] ${table}: not sealed:`, err?.message || err));
       if (typeof onRefresh === 'function') {
         // Put back anything still waiting in the outbox, so a local sale is not
         // erased from the screen by a refresh that happened before it synced.
@@ -428,6 +431,7 @@ export async function localFirstWrite({ table, type = 'insert', payload, cacheRo
   if (q.stop) return q.stop;
   if (!q.queued) return onlineWrite();
   if (cacheRow) {
+    await noteLocalEdit(table);
     try { await putRecords(table, [cacheRow]); } catch (err) {
       console.warn(`[hookAdapter] optimistic cache write for ${table} failed (op is queued):`, err);
     }
@@ -455,6 +459,7 @@ export const isOfflineError = isTransportFailure;
  */
 export async function upsertCachedRow(table, row) {
   if (!localFirstEnabled() || !row || !row.id) return;
+  await noteLocalEdit(table);
   try { await putRecords(table, [row]); } catch (_) {}
 }
 
@@ -497,6 +502,8 @@ export async function decrementCachedStock(items = []) {
     const updated = cached
       .filter(p => decBy.has(p.id))
       .map(p => ({ ...p, stock: Math.max(0, Number(p.stock || 0) - decBy.get(p.id)) }));
-    if (updated.length) await putRecords('products', updated);
+    if (!updated.length) return;
+    await noteLocalEdit('products');
+    await putRecords('products', updated);
   } catch (_) {/* ignore — cache is best-effort */}
 }
