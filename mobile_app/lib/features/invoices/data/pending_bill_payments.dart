@@ -4,8 +4,10 @@
 // in the sheet: closing and reopening it, changing the amount and back, or
 // restarting the app resends the SAME id, and the server records an id once.
 //
-// An entry goes only on a confirmed answer, a refusal of its first send, when
-// the receipt is found on the server, or after 30 days. Entries are kept by
+// An entry goes only on a confirmed answer, a refusal of its first send, or
+// after a bill check that says so on screen (found, not found, or over 30
+// days old) or the person saying it was a different payment. Nothing is
+// dropped silently: [forget] is called only from client_bill_payment.dart. Entries are kept by
 // shop, not by cashier, and signing out does not touch them. Kept in memory and copied to shared preferences (which
 // the app already uses); a storage failure is logged and memory still holds it.
 
@@ -118,10 +120,6 @@ class PendingBillPayments {
   Future<List<PendingBillPayment>> forBill(
       String tenantId, String saleId) async {
     await _load();
-    final oldest = clock().subtract(keepFor);
-    final before = _items.length;
-    _items.removeWhere((p) => p.savedAt.isBefore(oldest));
-    if (_items.length != before) await _save();
     return [
       for (final p in _items)
         if (p.tenantId == tenantId && p.saleId == saleId) p
@@ -134,10 +132,11 @@ class PendingBillPayments {
     await _save();
   }
 
-  Future<void> remove(String id) async {
-    await _load();
+  /// Gone from memory at once (so a caller can show its words in the same
+  /// frame), then from disk. Only for an id already read or added here.
+  Future<void> forget(String id) {
     _items.removeWhere((p) => p.id == id);
-    await _save();
+    return _save();
   }
 
   /// As after an app restart: memory is gone, the saved copy is not.

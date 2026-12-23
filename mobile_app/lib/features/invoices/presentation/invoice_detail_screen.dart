@@ -1175,7 +1175,8 @@ class InvoiceDetailScreen extends ConsumerWidget {
         pending: () async => billSaleId == null
             ? const []
             : await PendingBillPayments.instance.forBill(shopId, billSaleId),
-        drop: PendingBillPayments.instance.remove,
+        drop: (p, bill) =>
+            takeAsNewPayment(PendingBillPayments.instance, p, bill),
         check: (session) => checkPendingPayments(
           PendingBillPayments.instance,
           billSaleId!,
@@ -2109,8 +2110,9 @@ class PaymentSheet extends StatefulWidget {
   final Future<List<PendingBillPayment>> Function() pending;
   final Future<BillPaymentCheck> Function(Set<String> session) check;
 
-  /// Forgets an old attempt the person says was not this payment.
-  final Future<void> Function(String id) drop;
+  /// Forgets an old attempt the person says was not this payment, and
+  /// answers the words to show for it.
+  final String Function(PendingBillPayment p, BillPaymentCheck? bill) drop;
   const PaymentSheet(
       {super.key,
       required this.invoice,
@@ -2168,7 +2170,7 @@ class PaymentSheetState extends State<PaymentSheet> {
           _setBox(c.landed.last.amount);
         }
         _choose = c.choose;
-        _note = billCheckNote(c);
+        _note = _join(takeCleared(c), billCheckNote(c));
       });
       return true;
     } catch (e) {
@@ -2183,6 +2185,8 @@ class PaymentSheetState extends State<PaymentSheet> {
       return false;
     }
   }
+
+  static String _join(String a, String b) => a.isEmpty ? b : '$a $b';
 
   /// The box holds the smaller of [amount] and what is left.
   void _setBox(double amount) {
@@ -2220,8 +2224,9 @@ class PaymentSheetState extends State<PaymentSheet> {
         _setBox(box);
       }
       _choose = c?.choose ?? const [];
+      // Anything this read cleared is said first.
       _note = failed == null
-          ? note(c)
+          ? _join(c == null ? '' : takeCleared(c), note(c))
           : '${note(null)} The bill could not be read: $failed';
     });
   }
@@ -2274,16 +2279,14 @@ class PaymentSheetState extends State<PaymentSheet> {
     }
   }
 
-  Future<void> _newPayment(PendingBillPayment p) async {
-    await widget.drop(p.id);
-    if (!mounted) return;
+  void _newPayment(PendingBillPayment p) {
     setState(() {
       _choose = [for (final o in _choose) if (o.id != p.id) o];
       _method = p.method;
       _quick = 2;
       _ctrl.text = _plain(p.amount);
       _error = null;
-      _note = newPaymentNote(p, _bill);
+      _note = widget.drop(p, _bill);
     });
   }
 

@@ -44,7 +44,7 @@ void main() {
           onRecord: (_, _, _) async {},
           pending: () async => [_earlier],
           check: (_) => gate.future,
-          drop: (_) async {},
+          drop: (_, _) => '',
         ),
       ),
     ));
@@ -66,7 +66,7 @@ void main() {
     WidgetTester t, {
     required Future<void> Function(double, String, SheetSession) onRecord,
     required Future<BillPaymentCheck> Function() check,
-    Future<void> Function(String)? drop,
+    String Function(PendingBillPayment, BillPaymentCheck?)? drop,
     double total = 1000,
     required Future<List<PendingBillPayment>> Function() pending,
   }) async {
@@ -84,7 +84,7 @@ void main() {
           onRecord: onRecord,
           pending: pending,
           check: (_) => check(),
-          drop: drop ?? (_) async {},
+          drop: drop ?? (_, _) => '',
         ),
       ),
     ));
@@ -222,7 +222,10 @@ void main() {
     Future<void> open() => pumpSheet(
           t,
           pending: () async => [_earlier],
-          drop: (id) async => dropped.add(id),
+          drop: (p, bill) {
+            dropped.add(p.id);
+            return newPaymentNote(p, bill);
+          },
           check: () async => BillPaymentCheck(
               paid: 0,
               total: 1000,
@@ -348,5 +351,79 @@ void main() {
     await slide(t);
     expect(sent, [300]);
     await t.pumpWidget(const SizedBox());
+  });
+
+  for (final landed300 in [true, false]) {
+    testWidgets(
+        'already saved, and the re-read also clears the ₹300: it is said '
+        '(${landed300 ? 'landed' : 'did not land'})', (t) async {
+      SharedPreferences.setMockInitialValues({});
+      final store = PendingBillPayments.instance..forgetMemory();
+      PendingBillPayment held(String id, double amount, String method,
+              Duration age) =>
+          PendingBillPayment(
+              id: id,
+              tenantId: 'T1',
+              saleId: 'SAL-1',
+              amount: amount,
+              method: method,
+              date: '2026-12-23',
+              savedAt: DateTime.now().subtract(age));
+      await store.add(held('CP-300', 300, 'UPI',
+          landed300 ? Duration.zero : const Duration(hours: 1)));
+      await store.add(held('CP-100', 100, 'CASH', Duration.zero));
+      final receipts = {'CP-100', if (landed300) 'CP-300'};
+      var online = false;
+      await pumpSheet(
+        t,
+        pending: () => store.forBill('T1', 'SAL-1'),
+        check: () => checkPendingPayments(store, 'SAL-1',
+            readBill: (_) async {
+              if (!online) throw TimeoutException('bad connection');
+              return {
+                'tenant_id': 'T1',
+                'paidAmount': landed300 ? 400 : 100,
+                'totalAmount': 1000
+              };
+            },
+            hasReceipt: (p, _) async => receipts.contains(p.id)),
+        onRecord: (amt, method, sheet) async {
+          await recordOnClientBill((_, _) async => {'duplicate': true}, store,
+              tenantId: 'T1',
+              clientId: 'C1',
+              saleId: 'SAL-1',
+              amount: amt,
+              date: '2026-12-23',
+              method: method,
+              sheet: sheet);
+        },
+      );
+      online = true;
+      await t.enterText(find.byType(TextField), '100');
+      await slide(t);
+      await t.pump();
+      expect(find.textContaining('was already saved'), findsOneWidget);
+      expect(
+          find.textContaining(landed300
+              ? 'The earlier payment of ₹300 (UPI) from 23 Dec was saved.'
+              : 'The payment of ₹300 (UPI) from 23 Dec did not reach the server'),
+          findsOneWidget);
+      expect(await store.forBill('T1', 'SAL-1'), isEmpty);
+      await t.pumpWidget(const SizedBox());
+    });
+  }
+
+  test('the resend buttons name the method', () {
+    PendingBillPayment p(String method) => PendingBillPayment(
+        id: method,
+        tenantId: 'T1',
+        saleId: 'S',
+        amount: 100,
+        method: method,
+        date: '2026-12-23',
+        savedAt: DateTime.now());
+    expect(resendLabel(p('CASH')),
+        'Resend the ₹100 cash from 23 Dec (safe: counted once)');
+    expect(resendLabel(p('UPI')), contains('₹100 UPI from'));
   });
 }

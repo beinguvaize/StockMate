@@ -20,6 +20,8 @@ import 'package:mobile_app/core/database/sync_errors.dart';
 import 'package:mobile_app/core/sync/money_actions.dart' show serverReason;
 import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/features/clients_suppliers/data/collect_with_bills.dart';
+import 'package:mobile_app/features/invoices/data/bill_payment_notes.dart'
+    show newPaymentNote;
 import 'package:mobile_app/features/invoices/data/pending_bill_payments.dart';
 
 /// Said when the server cannot take a payment for one named bill.
@@ -154,7 +156,7 @@ Future<(SettleAnswer, dynamic, PendingBillPayment)> _attempt(
   try {
     answer = await send(attempt);
   } on TickedBillsNotOnServer {
-    if (!resend) await store.remove(attempt.id);
+    if (!resend) await store.forget(attempt.id);
     throw kBillPaymentNotOnServer;
   } catch (e) {
     // On a first send, a refusal or a request that never left wrote nothing.
@@ -162,7 +164,7 @@ Future<(SettleAnswer, dynamic, PendingBillPayment)> _attempt(
     // kept; the receipt check is what drops it.
     final refused = classifyFailure(e) == FailureKind.refused;
     if (!resend) {
-      if (refused || requestNeverLeft(e)) await store.remove(attempt.id);
+      if (refused || requestNeverLeft(e)) await store.forget(attempt.id);
       rethrow;
     }
     // "Nothing was changed" would be wrong for a resend.
@@ -173,7 +175,7 @@ Future<(SettleAnswer, dynamic, PendingBillPayment)> _attempt(
     }
     rethrow;
   }
-  await store.remove(attempt.id);
+  await store.forget(attempt.id);
   final what = readSettleAnswer(answer, resend: resend);
   // The id belongs to some other payment: this money was not recorded.
   if (what == SettleAnswer.notRecorded) throw kSettleNotRecorded;
@@ -307,12 +309,14 @@ class BillPaymentCheck {
     this.cannotTell = const [],
     this.dropped = const [],
     this.choose = const [],
+    this.expired = const [],
+    this.store,
   });
 
   final double paid;
   final double total;
 
-  /// Attempts whose receipt is on the server (now dropped from the store).
+  /// Attempts whose receipt is on the server.
   final List<PendingBillPayment> landed;
 
   /// Attempts with no receipt yet: kept, a resend of one cannot count twice.
@@ -321,16 +325,37 @@ class BillPaymentCheck {
   /// Kept too: the payment writes no receipt to look for (a walk-in bill).
   final List<PendingBillPayment> cannotTell;
 
-  /// Old attempts with no receipt: they did not land, and are dropped.
+  /// Old attempts with no receipt: they did not land.
   final List<PendingBillPayment> dropped;
+
+  /// Over 30 days old with no receipt to look for.
+  final List<PendingBillPayment> expired;
+
+  final PendingBillPayments? store;
+
+  /// Forgets [landed], [dropped] and [expired]. Call only through
+  /// takeCleared, which also says so.
+  void release() {
+    for (final p in [...landed, ...dropped, ...expired]) {
+      store?.forget(p.id);
+    }
+  }
 
   /// Old ones among [cannotTell]: the person says whether to resend.
   final List<PendingBillPayment> choose;
 }
 
+/// "This is a new payment today": forgets the old attempt and says so.
+String takeAsNewPayment(PendingBillPayments store, PendingBillPayment p,
+    BillPaymentCheck? bill) {
+  store.forget(p.id);
+  return newPaymentNote(p, bill);
+}
+
 /// Reads the bill, then looks each unconfirmed attempt's receipt up.
 /// [hasReceipt] answers null when there is none to look for. A read that
-/// fails is rethrown and nothing is dropped.
+/// fails is rethrown. Nothing is forgotten here: that happens when the sheet
+/// shows it (takeCleared).
 Future<BillPaymentCheck> checkPendingPayments(
   PendingBillPayments store,
   String saleId, {
@@ -352,10 +377,15 @@ Future<BillPaymentCheck> checkPendingPayments(
   final cannotTell = <PendingBillPayment>[];
   final dropped = <PendingBillPayment>[];
   final choose = <PendingBillPayment>[];
+  final expired = <PendingBillPayment>[];
   for (final p in pending) {
     final found = await hasReceipt(p, bill);
     final stale = isStaleAttempt(store, p, session);
-    if (found == null) {
+    final over = !session.contains(p.id) &&
+        store.clock().difference(p.savedAt) > PendingBillPayments.keepFor;
+    if (found == null && over) {
+      expired.add(p);
+    } else if (found == null) {
       cannotTell.add(p);
       if (stale) choose.add(p);
     } else if (found) {
@@ -366,9 +396,6 @@ Future<BillPaymentCheck> checkPendingPayments(
   }
   // Read again so the figure includes a receipt found above.
   if (landed.isNotEmpty) bill = await read();
-  for (final p in [...landed, ...dropped]) {
-    await store.remove(p.id);
-  }
   return BillPaymentCheck(
     paid: (bill['paidAmount'] as num?)?.toDouble() ?? 0,
     total: (bill['totalAmount'] as num?)?.toDouble() ?? 0,
@@ -377,5 +404,7 @@ Future<BillPaymentCheck> checkPendingPayments(
     cannotTell: cannotTell,
     dropped: dropped,
     choose: choose,
+    expired: expired,
+    store: store,
   );
 }

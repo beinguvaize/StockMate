@@ -195,9 +195,12 @@ void main() {
     final s = _Server()..loseReply = true;
     await expectLater(_record(s), throwsA(isA<TimeoutException>()));
     final c = await _check(s, paid: 400);
+    expect(await _store.forBill('T1', 'SAL-1'), hasLength(1),
+        reason: 'not forgotten until it is said');
+    final said = takeCleared(c);
     expect(c.landed, hasLength(1));
     expect(c.unconfirmed, isEmpty);
-    expect(billCheckNote(c), contains('was saved'));
+    expect(said, contains('was saved'));
     expect(billCheckNote(c), contains('paid of'));
     expect(await _store.forBill('T1', 'SAL-1'), isEmpty);
     // A genuine second payment now gets a new id.
@@ -365,18 +368,34 @@ void main() {
           contains('from 2 Dec'));
     });
 
-    test('kept by shop, dropped after 30 days', () async {
+    test('kept by shop; over 30 days it goes, and says so', () async {
       final s = _SaleServer()..loseReply = true;
       await expectLater(_sale(s), throwsA(isA<TimeoutException>()));
       expect(await _store.forBill('T2', 'SAL-1'), isEmpty);
       addTearDown(() => _store.clock = DateTime.now);
+      Future<BillPaymentCheck> check() => checkPendingPayments(_store, 'SAL-1',
+          readBill: (_) async =>
+              {'tenant_id': 'T1', 'paidAmount': 0, 'totalAmount': 1000},
+          hasReceipt: (_, _) async => null);
       _store.clock = () => DateTime.now().add(const Duration(days: 29));
-      expect(await _store.forBill('T1', 'SAL-1'), hasLength(1));
+      expect((await check()).expired, isEmpty);
       _store.clock = () => DateTime.now().add(const Duration(days: 31));
-      expect(await _store.forBill('T1', 'SAL-1'), isEmpty);
+      expect(await _store.forBill('T1', 'SAL-1'), hasLength(1),
+          reason: 'never dropped silently');
+      expect(takeCleared(await check()), contains('over 30 days old'));
       _store.forgetMemory();
-      _store.clock = DateTime.now;
       expect(await _store.forBill('T1', 'SAL-1'), isEmpty);
+    });
+
+    test('nothing else in the app removes an attempt', () {
+      final users = [
+        for (final f
+            in Directory('lib').listSync(recursive: true).whereType<File>())
+          if (f.path.endsWith('.dart') &&
+              f.readAsStringSync().contains('.forget('))
+            f.path.split('/').last,
+      ];
+      expect(users, ['client_bill_payment.dart']);
     });
 
     test('a voided or deleted bill takes no payment', () {
@@ -413,7 +432,7 @@ void main() {
           isA<UnconfirmedPaymentExists>(), reason: 'not resent unasked');
       final c = await checkSale(false);
       expect(c.dropped, hasLength(1));
-      expect(billCheckNote(c), contains('did not reach the server'));
+      expect(takeCleared(c), contains('did not reach the server'));
       await _record(s, date: '2026-12-25');
       expect(s.calls.last['p_id'], isNot(s.calls.first['p_id']));
       expect(s.calls.last['p_date'], '2026-12-25');
@@ -452,7 +471,7 @@ void main() {
       await expectLater(_sale(s), throwsA(isA<TimeoutException>()));
       _store.clock = () => DateTime.now().add(later * 2);
       final second = (await checkSale(null)).choose.single;
-      await _store.remove(second.id); // "This is a new payment today"
+      takeAsNewPayment(_store, second, null); // "This is a new payment today"
       await _sale(s, date: '2026-12-28');
       expect(s.calls.last['opId'], isNot(second.id));
       expect(s.calls.last['date'], '2026-12-28');

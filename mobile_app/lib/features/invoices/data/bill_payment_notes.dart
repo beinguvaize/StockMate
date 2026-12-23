@@ -23,8 +23,12 @@ String _figures(BillPaymentCheck c) =>
 List<PendingBillPayment> _young(BillPaymentCheck c) =>
     [for (final p in c.cannotTell) if (!c.choose.contains(p)) p];
 
+String _how(PendingBillPayment p) =>
+    p.method == 'UPI' ? 'UPI' : p.method.toLowerCase();
+
 String resendLabel(PendingBillPayment p) =>
-    'Resend the ${Money.inr(p.amount)} from ${_day(p)} (safe: counted once)';
+    'Resend the ${Money.inr(p.amount)} ${_how(p)} from ${_day(p)} '
+    '(safe: counted once)';
 
 const kNewPaymentLabel = 'This is a new payment today';
 
@@ -52,7 +56,7 @@ String billChangedNote(PendingBillPayment p, BillPaymentCheck? c) => [
 
 /// After "already recorded": [c] is null when the bill could not be read.
 String alreadySavedNote(PendingBillPayment p, BillPaymentCheck? c) => [
-      'The ${Money.inr(p.amount)} ${p.method.toLowerCase()} payment from '
+      'The ${Money.inr(p.amount)} ${_how(p)} payment from '
           '${_day(p)} was already saved.',
       if (c != null) _figures(c),
       if (c == null || c.total - c.paid > 0.005)
@@ -74,16 +78,27 @@ String notFullyRecordedNote(
 String earlierPaymentNote(List<PendingBillPayment> ps) =>
     'The last payment of ${_list(ps)} may have been saved. Checking…';
 
+/// The only way a bill check forgets attempts: it also returns the words for
+/// every one of them, to be shown in the same frame. Empty when none.
+String takeCleared(BillPaymentCheck c) {
+  c.release();
+  return [
+    if (c.landed.isNotEmpty)
+      'The earlier payment of ${_list(c.landed)} was saved.',
+    if (c.dropped.isNotEmpty)
+      'The payment of ${_list(c.dropped)} did not reach the server, so it has '
+          'not been recorded.',
+    if (c.expired.isNotEmpty)
+      'The payment of ${_list(c.expired)} is over 30 days old and is no '
+          'longer held. Check it is on the bill before recording it again.',
+  ].join(' ');
+}
+
 String billCheckNote(BillPaymentCheck c) => [
-      if (c.landed.isNotEmpty)
-        'The earlier payment of ${_list(c.landed)} was saved.',
       if (c.unconfirmed.isNotEmpty)
         'The last payment of ${_list(c.unconfirmed)} is not showing as saved '
             'yet. Recording the same amount the same way sends that payment '
             'again, so it cannot count twice.',
-      if (c.dropped.isNotEmpty)
-        'The payment of ${_list(c.dropped)} did not reach the server, so it '
-            'has not been recorded.',
       if (_young(c).isNotEmpty)
         'The last payment of ${_list(_young(c))} may or may not be in the '
             'figure below. Recording the same amount the same way sends that '
