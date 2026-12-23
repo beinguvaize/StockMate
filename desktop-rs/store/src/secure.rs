@@ -273,11 +273,30 @@ fn wal_problem(db: &Path, key: &str) -> Option<OpenFail> {
     if alone.is_some_and(|a| a > last || first.is_some_and(|s| a < s - 1)) {
         return not_ours;
     }
-    match c.query_row("PRAGMA integrity_check(1)", [], |r| r.get::<_, String>(0)) {
-        Ok(ok) if ok == "ok" => None,
-        Err(e) if busy(&e) => None,
+    // The -wal's last write says how long the database is, and so does page 1. The full check
+    // does not compare them.
+    let long = c.query_row("PRAGMA page_count", [], |r| r.get::<_, i64>(0));
+    match (long, c.query_row("PRAGMA integrity_check(1)", [], |r| r.get::<_, String>(0))) {
+        (Err(e), _) | (_, Err(e)) if busy(&e) => None,
+        (Ok(long), Ok(ok)) if ok == "ok" && length_after(db, frames) == Some(long) => None,
         _ => not_ours,
     }
+}
+
+/// How many pages the database has after the `-wal`'s write number `frames`.
+fn length_after(db: &Path, frames: i64) -> Option<i64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut b = [0u8; 4];
+    let mut f = std::fs::File::open(wal_of(db)).ok()?;
+    f.seek(SeekFrom::Start(32 + (frames as u64 - 1) * (24 + FIRST_WRITE) + 4)).ok()?;
+    f.read_exact(&mut b).ok()?;
+    Some(u32::from_be_bytes(b).into())
+}
+
+fn wal_of(db: &Path) -> PathBuf {
+    let mut wal = db.as_os_str().to_owned();
+    wal.push("-wal");
+    wal.into()
 }
 
 /// The counter in a decrypted page 1.
@@ -289,11 +308,9 @@ fn count_in(page: &[u8]) -> i64 {
 /// Layout: https://www.sqlite.org/fileformat2.html#the_write_ahead_log
 fn first_count(db: &Path, key: &str) -> Option<i64> {
     use std::io::Read;
-    let mut wal = db.as_os_str().to_owned();
-    wal.push("-wal");
     // its header, and the first frame: page number, 20 bytes more, page
     let mut b = [0u8; 32 + 24 + FIRST_WRITE as usize];
-    std::fs::File::open(wal).and_then(|mut f| f.read_exact(&mut b)).ok()?;
+    std::fs::File::open(wal_of(db)).and_then(|mut f| f.read_exact(&mut b)).ok()?;
     if b[32..36] != 1u32.to_be_bytes() {
         return None;
     }
@@ -2306,6 +2323,72 @@ mod tests {
         assert!(s.new_generation().unwrap());
         assert_eq!(sound(s.conn()), 4);
         drop((s, reader));
+        for d in [&d, &x] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// The sender thread writes at any time. Every new -wal still begins with the counter.
+    #[test]
+    fn a_new_wal_begins_with_the_counter_whoever_writes() {
+        let (d, src) = folder("begins", "");
+        let key = hex_key(&d);
+        // also the first one after a clean close, before anything is folded in
+        let mut s = open_beside_the_till(&d, &src, 0).unwrap();
+        s.set_setting("k", "v").unwrap();
+        assert!(first_count(&d.join(DB_FILE), &key).is_some());
+        drop(s);
+        let mut s = open_till_store(&d, &src, 0).unwrap();
+        let mut other = open_till_store(&d, &src, 0).unwrap();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let mut folded = 0;
+        std::thread::scope(|t| {
+            t.spawn(|| {
+                let mut n = 0u64;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    n += 1;
+                    other.set_setting("k", &n.to_string()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_micros(n * 37 % 900));
+                }
+            });
+            let t0 = std::time::Instant::now();
+            while folded < 60 && t0.elapsed().as_secs() < 60 {
+                // busy: the other one has just begun to write
+                folded += s.new_generation().unwrap_or(false) as u32;
+                let begins = first_count(&d.join(DB_FILE), &key);
+                if begins.is_none() {
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    panic!("the -wal begins with something else");
+                }
+            }
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        assert!(folded > 5, "only {folded} folds");
+        drop((s, other));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Without the counter (an older till) the full check still finds two files that make a
+    /// damaged one.
+    #[test]
+    fn files_from_before_the_counter_that_do_not_fit_are_refused() {
+        let (d, src) = folder("no-counter", "PRAGMA user_version = 0;");
+        let older = std::fs::read(d.join(DB_FILE)).unwrap();
+        let c = raw(&d);
+        c.execute_batch("CREATE TABLE fat (b BLOB); INSERT INTO fat SELECT randomblob(4000) FROM products; PRAGMA wal_checkpoint(TRUNCATE); INSERT INTO fat VALUES (1); INSERT INTO settings VALUES ('k', 'v')").unwrap();
+        let x = tmp("no-counter-x");
+        std::fs::create_dir_all(&x).unwrap();
+        for f in [DB_FILE, "till.db-wal", "test.key", DONE_FILE] {
+            std::fs::copy(d.join(f), x.join(f)).unwrap();
+        }
+        let own = std::fs::read(x.join(DB_FILE)).unwrap();
+        std::fs::write(x.join(DB_FILE), older).unwrap();
+        let before = snapshot(&x);
+        assert_eq!(open_till_store(&x, &src, 0).err(), Some(OpenFail::WalNotOurs(x.join(DB_FILE))));
+        assert!(snapshot(&x) == before, "a file changed, appeared or went");
+        std::fs::write(x.join(DB_FILE), own).unwrap();
+        assert_eq!(open_till_store(&x, &src, 0).unwrap().setting("k").as_deref(), Some("v"));
+        drop(c);
         for d in [&d, &x] {
             let _ = std::fs::remove_dir_all(d);
         }
