@@ -59,9 +59,9 @@ class DaybookRepository {
     var servedFromCache = false;
     try {
       final results = await Future.wait([
-        _client.from('sales').select('id, totalAmount, paymentMethod, customerInfo, items, created_at')
+        _client.from('sales').select('id, totalAmount, paymentMethod, paymentStatus, paidAmount, shopId, date, updated_at, customerInfo, items, created_at')
             .eq('tenant_id', tenantId).eq('date', date).isFilter('deleted_at', null),
-        _client.from('expenses').select('id, amount, category, note, created_at')
+        _client.from('expenses').select('id, amount, category, note, payment_method, created_at')
             .eq('tenant_id', tenantId).eq('date', date).isFilter('deleted_at', null),
         _client.from('client_payments').select('id, amount, payment_method, notes, client_id, created_at')
             .eq('tenant_id', tenantId).eq('date', date).isFilter('deleted_at', null),
@@ -270,9 +270,14 @@ DayBookLedger computeDayBookLedger({
     else { cashCollect += amt; }
   }
 
-  double totalExpenses = 0;
+  // Only CASH expenses leave the drawer; UPI/bank ones are listed but do not
+  // move it (same rule as the web). No method on the row = cash (legacy).
+  double totalExpenses = 0, cashExpenses = 0;
   for (final e in expenses) {
-    totalExpenses += (e['amount'] as num?)?.toDouble() ?? 0;
+    final amt = (e['amount'] as num?)?.toDouble() ?? 0;
+    totalExpenses += amt;
+    final m = ((e['payment_method'] as String?) ?? 'CASH').toUpperCase();
+    if (m == 'CASH') cashExpenses += amt;
   }
 
   double cashPurchPaid = 0, bankPurchPaid = 0;
@@ -296,7 +301,7 @@ DayBookLedger computeDayBookLedger({
 
   final cashIn = cashSales + cashCollect;
   final bankIn = bankSales + bankCollect;
-  final cashOut = totalExpenses + cashPurchPaid + cashRefunds + cashReversed;
+  final cashOut = cashExpenses + cashPurchPaid + cashRefunds + cashReversed;
   final totalPurchPaid = cashPurchPaid + bankPurchPaid;
   final closingBal = openingBal + cashIn - cashOut;
 
@@ -341,6 +346,25 @@ DayBookLedger computeDayBookLedger({
     final paidOnCredit = isCredit && saleLedger != null && !pendingSale(s)
         ? (ledgerBySale[s['id']] ?? 0)
         : 0.0;
+    // A credit bill of NO client taking money at the counter has no cash-book
+    // row on the server (a client's is a client payment, in the collections).
+    // Show it, marked, and move nothing: same as the web.
+    final walkInCounter = isCredit && paidOnCredit.abs() <= 0.004
+        ? walkInCreditCounterMoney(s)
+        : 0.0;
+    if (walkInCounter > 0.004) {
+      add(DayBookEntry(
+        id: '${s['id']}-paid',
+        type: EntryType.income,
+        category: 'Sale',
+        title: 'Paid on credit bill',
+        note: 'Bill #${(s['id'] as String? ?? '').split('-').last} · not in the cash book',
+        method: MethodKind.cash,
+        methodLabel: 'CASH',
+        amount: walkInCounter,
+        createdAt: at,
+      ), 0);
+    }
     if (paidOnCredit.abs() > 0.004) {
       add(DayBookEntry(
         id: '${s['id']}-paid',
@@ -402,11 +426,13 @@ DayBookLedger computeDayBookLedger({
       category: (e['category'] as String?) ?? 'Expense',
       title: (e['category'] as String?) ?? 'Expense',
       note: e['note'] as String?,
-      method: MethodKind.cash,
-      methodLabel: 'CASH',
+      method: methodKindFromString(e['payment_method'] as String?),
+      methodLabel: ((e['payment_method'] as String?) ?? 'CASH').toUpperCase(),
       amount: (e['amount'] as num?)?.toDouble() ?? 0,
       createdAt: DateTime.tryParse(e['created_at'] as String? ?? '') ?? DateTime.now(),
-    ), -((e['amount'] as num?)?.toDouble() ?? 0));
+    ), ((e['payment_method'] as String?) ?? 'CASH').toUpperCase() == 'CASH'
+        ? -((e['amount'] as num?)?.toDouble() ?? 0)
+        : 0);
   }
 
   for (final p in collections) {

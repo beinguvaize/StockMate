@@ -78,3 +78,20 @@ double offlineSaleTakings(Map<String, dynamic> s) {
   final own = _num(s['paidAmount']) - receipt;
   return own <= 0 ? 0 : (own > total ? total : own);
 }
+
+/// Money taken at the counter on a CREDIT bill of NO client, as the web reads
+/// it (dayBook.js receivedOnDay): the bill's paidAmount (capped at the total),
+/// unless the bill was written to on a later day (a settlement, counted on its
+/// own day). 0 for a client's bill (its counter money is a client payment).
+double walkInCreditCounterMoney(Map<String, dynamic> s) {
+  if ((s['paymentMethod'] ?? '').toString().toUpperCase() != 'CREDIT') return 0;
+  final shop = (s['shopId'] ?? (s['customerInfo'] is Map ? (s['customerInfo'] as Map)['id'] : null))
+      ?.toString();
+  if (shop != null && shop.isNotEmpty && shop.toUpperCase() != 'WALKIN') return 0;
+  final d = (s['date'] ?? '').toString();
+  final u = (s['updated_at'] ?? '').toString();
+  if (d.length >= 10 && u.length >= 10 && u.substring(0, 10).compareTo(d.substring(0, 10)) > 0) return 0;
+  final total = _num(s['totalAmount']);
+  final paid = _num(s['paidAmount']);
+  return paid <= 0 ? 0 : (paid > total ? total : paid);
+}
