@@ -227,6 +227,14 @@ fn db_err(e: rusqlite::Error) -> StoreError {
 
 /// Everything the till screens need from storage.
 pub trait TillStore {
+    /// The till's record of its last bill was gone and was made again: the last numbers in the
+    /// data, to be compared with the last printed bill. Until `confirm_last_bill`.
+    fn last_bill_remade(&self) -> Option<String> {
+        None
+    }
+    fn confirm_last_bill(&mut self) -> Result<(), StoreError> {
+        Ok(())
+    }
     /// Something that went wrong beside a save that worked, for the owner. Told once.
     fn take_problem(&mut self) -> Option<String> {
         None
@@ -698,7 +706,9 @@ pub(crate) fn prepare_to(c: &mut Connection, last: i64) -> rusqlite::Result<()> 
     // SqlStore::new_generation does it
     c.query_row("PRAGMA wal_autocheckpoint = 0", [], |_| Ok(()))?;
     c.pragma_update(None, "foreign_keys", "ON")?;
-    c.pragma_update(None, "busy_timeout", 5000)?;
+    c.busy_timeout(BUSY)?;
+    // before anything else is written: this may begin a new -wal
+    count_on(c, || Ok(()))?;
     c.execute_batch("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_unix INTEGER NOT NULL)")?;
     for (v, sql) in MIGRATIONS.iter().filter(|(v, _)| *v <= last) {
         let done: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)", [v], |r| r.get(0))?;
@@ -732,11 +742,66 @@ pub(crate) fn chaos_pause() {
 
 // ---------------------------------------------------------------------------- store
 
+/// How long the `-wal` gets, in pages.
+const FOLD_PAGES: i64 = 1_000;
+
+/// Backups of this process that are reading the data file now.
+pub(crate) static LONG_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub(crate) fn last_bill_problem(why: &str) -> String {
+    format!("the last bill number could not be written beside the data: {why}")
+}
+
+/// One step of the counter in page 1.
+fn count(c: &Connection) -> rusqlite::Result<()> {
+    let now: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    c.pragma_update(None, "user_version", now.max(0) + 1)
+}
+
+/// The same as a write of its own. `locked` runs once no other connection can write.
+fn count_on(c: &mut Connection, locked: impl Fn() -> rusqlite::Result<()>) -> rusqlite::Result<()> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    locked()?;
+    count(&tx)?;
+    tx.commit()
+}
+
+/// Folds the whole `-wal` into the database, or none of it. SQLite by itself folds in what no
+/// reader needs any more, a part. But it asks the busy handler before it writes the first
+/// page, and looks at the interrupt flag before every page, also the first: so the handler
+/// interrupts. Ok(false) = someone reads or writes, nothing was folded in.
+fn fold_all(c: &mut Connection) -> rusqlite::Result<bool> {
+    thread_local!(static STOP: std::cell::RefCell<Option<rusqlite::InterruptHandle>> = const { std::cell::RefCell::new(None) });
+    STOP.with_borrow_mut(|s| *s = Some(c.get_interrupt_handle()));
+    c.busy_handler(Some(|_| {
+        STOP.with_borrow(|s| s.iter().for_each(|h| h.interrupt()));
+        false
+    }))?;
+    let r = c.query_row("PRAGMA wal_checkpoint(FULL)", [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)));
+    STOP.with_borrow_mut(|s| *s = None);
+    c.busy_timeout(BUSY)?;
+    match r {
+        Ok((busy, long, done)) => Ok(busy == 0 && long == done),
+        Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+const BUSY: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub struct SqlStore {
+    /// Reads only, to hold the `-wal` in place while it is folded in (`new_generation`). Only
+    /// in the till's first connection. Before `conn`: SQLite's last fold is for the one that
+    /// is closed last, and this one cannot write.
+    pub(crate) helper: Option<Connection>,
     conn: Connection,
+    /// How long the `-wal` must be before the next try to fold it in.
+    fold_at: i64,
     cashiers: Vec<(Cashier, String)>,
     /// The numbers kept outside the database. None in memory, or when it cannot be used.
     pub(crate) last_bill: Option<crate::lastbill::LastBill>,
+    /// Why `last_bill` cannot be used.
+    pub(crate) no_last_bill: Option<String>,
     /// See [`TillStore::take_problem`].
     pub(crate) problem: Option<String>,
     /// After `conn`: the file counts as open until that is closed.
@@ -789,7 +854,7 @@ fn opt_u32(v: Option<i64>) -> Option<u32> {
 impl SqlStore {
     /// Wraps an open, prepared connection.
     pub fn from_connection(conn: Connection) -> SqlStore {
-        SqlStore { conn, cashiers: sample::cashiers(), last_bill: None, problem: None, open_here: None }
+        SqlStore { helper: None, conn, fold_at: FOLD_PAGES, cashiers: sample::cashiers(), last_bill: None, no_last_bill: None, problem: None, open_here: None }
     }
 
     pub fn conn(&self) -> &Connection {
@@ -802,40 +867,76 @@ impl SqlStore {
         &mut self.conn
     }
 
-    /// Folds the `-wal` into the database, between two steps of the counter in page 1 that
-    /// ties the two together (`secure::wal_problem`): even just before, odd just after.
-    /// SQLite's own folding is off (`prepare`), since it would leave the counter as it is.
-    /// Never waits: with a reader in the way (a backup) it folds in what it can, and the next
-    /// call does the rest.
-    pub(crate) fn new_generation(&mut self) -> rusqlite::Result<()> {
-        let version = |c: &Connection| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let now = version(&tx)?;
-        let even = if now <= 0 { 2 } else { now + now % 2 };
-        if even != now {
-            tx.pragma_update(None, "user_version", even)?;
-        }
-        tx.commit()?;
-        chaos_pause();
-        let (busy, long, done) = self.conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))?;
-        if busy != 0 || long != done {
-            return Ok(());
-        }
-        chaos_pause();
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // not if another connection has taken a step meanwhile
-        if version(&tx)? == even {
-            tx.pragma_update(None, "user_version", even + 1)?;
-        }
-        tx.commit()
+    /// Folds the `-wal` into the database so that `secure::wal_problem` can tell which file
+    /// belongs to which `-wal`. The counter in page 1 only goes up, by one each time:
+    /// 1. count, then fold everything in. A kill here leaves a file with some pages new and
+    ///    some old, and this count (SQLite writes page 1 first) or an earlier one.
+    /// 2. count again, then fold in that one page. Only a whole file ever says this count.
+    /// 3. count again. This is the first write to the new `-wal`.
+    ///
+    /// No other connection may begin the new `-wal`: `helper` reads until step 3 has the
+    /// write lock, and SQLite keeps a `-wal` that someone reads. A fold is all or nothing
+    /// (`fold_all`), and a write of another connection in between ends the attempt.
+    /// A new try after any stop counts on, so no count is ever used twice.
+    ///
+    /// Ok(false) = not now: someone is reading or writing. Never waits, loses nothing.
+    pub(crate) fn new_generation(&mut self) -> rusqlite::Result<bool> {
+        let Some(helper) = &self.helper else { return Ok(false) };
+        // changes when another connection has written
+        let others = |c: &Connection| c.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0));
+        let read = || helper.execute_batch("BEGIN; SELECT COUNT(*) FROM sqlite_master;");
+        let stop = || if helper.is_autocommit() { Ok(()) } else { helper.execute_batch("COMMIT") };
+        stop()?;
+        let before = others(&self.conn)?;
+        let c = &mut self.conn;
+        let done = (|| {
+            count_on(c, || Ok(()))?;
+            read()?;
+            chaos_pause();
+            if !fold_all(c)? {
+                return Ok(false);
+            }
+            chaos_pause();
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if others(&tx)? != before {
+                return Ok(false);
+            }
+            count(&tx)?;
+            tx.commit()?;
+            stop()?;
+            read()?;
+            chaos_pause();
+            if others(c)? != before || !fold_all(c)? {
+                return Ok(false);
+            }
+            chaos_pause();
+            count_on(c, stop)?;
+            Ok(true)
+        })();
+        stop()?;
+        done
+    }
+
+    /// See `helper`.
+    pub(crate) fn fold_helper(db: &std::path::Path, key: &str) -> rusqlite::Result<Connection> {
+        let c = Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        crate::secure::apply_key(&c, key)?;
+        c.busy_timeout(std::time::Duration::from_secs(5))?;
+        Ok(c)
     }
 
     /// As often as SQLite would do it by itself: from 1,000 pages on.
     fn fold_in_when_long(&mut self) {
-        let (long, done) = self.conn.query_row("PRAGMA wal_checkpoint(NOOP)", [], |r| Ok((r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))).unwrap_or((0, 0));
-        if long >= 1_000 && done < long {
-            // a failure loses nothing: the -wal stays, and the next save tries again
+        // a backup of this till reads for a while: the first save after it does the work
+        if self.helper.is_none() || LONG_READS.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            return;
+        }
+        let pages = |c: &Connection| c.query_row("PRAGMA wal_checkpoint(NOOP)", [], |r| r.get::<_, i64>(1)).unwrap_or(0);
+        if pages(&self.conn) >= self.fold_at {
+            // a failure loses nothing: the -wal stays
             let _ = self.new_generation();
+            // Still long if someone reads (a backup by another process): not at every save.
+            self.fold_at = FOLD_PAGES.max(pages(&self.conn) + FOLD_PAGES / 5);
         }
     }
 
@@ -844,8 +945,8 @@ impl SqlStore {
     /// saved" would make the cashier bill it twice.
     fn number_issued(&mut self, series: &str, fy: &str, n: i64) {
         chaos_pause();
-        if let Some(Err(e)) = self.last_bill.as_mut().map(|l| l.add(series, fy, n)) {
-            self.problem = Some(format!("the last bill number could not be written beside the data: {e}"));
+        if let Some(e) = self.last_bill.as_mut().map_or_else(|| self.no_last_bill.clone(), |l| l.add(series, fy, n).err().map(|e| e.to_string())) {
+            self.problem = Some(last_bill_problem(&e));
         }
         self.fold_in_when_long();
     }
@@ -1088,6 +1189,13 @@ fn raise_high_water(tx: &rusqlite::Transaction, unix: i64) -> rusqlite::Result<(
 impl TillStore for SqlStore {
     fn take_problem(&mut self) -> Option<String> {
         self.problem.take()
+    }
+    fn last_bill_remade(&self) -> Option<String> {
+        self.setting(crate::secure::REMADE_SETTING)
+    }
+    fn confirm_last_bill(&mut self) -> Result<(), StoreError> {
+        self.conn.execute("DELETE FROM settings WHERE key = ?1", [crate::secure::REMADE_SETTING]).map_err(db_err)?;
+        Ok(())
     }
     fn shop_name(&self) -> String {
         self.setting("shop_name").unwrap_or_else(|| "Demo Kirana Store".into())

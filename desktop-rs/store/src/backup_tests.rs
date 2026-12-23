@@ -873,3 +873,37 @@ fn the_tills_own_folder_is_seen_through_the_data_volume_alias() {
         assert!(matches!(back_up(&p.dir, &p.src, &alias, day(0)), Err(BackupFail::Target(_))), "{}", alias.display());
     }
 }
+
+/// Not a check: `cargo test --release -p bookledger-store save_times -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement"]
+fn save_times_beside_backups_without_a_break() {
+    let (p, mut s) = place("times");
+    fatten(&p, 20);
+    for backups in [false, true] {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let copies = std::sync::atomic::AtomicUsize::new(0);
+        let mut us: Vec<u128> = Vec::new();
+        std::thread::scope(|t| {
+            let p = &p;
+            let (stop, copies) = (&stop, &copies);
+            if backups {
+                t.spawn(move || {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        made(p.back_up(day(0)));
+                        copies.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                });
+            }
+            for _ in 0..4_000 {
+                let t0 = Instant::now();
+                sell(&mut s);
+                us.push(t0.elapsed().as_micros());
+                std::thread::sleep(Duration::from_micros(300));
+            }
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        us.sort_unstable();
+        println!("backups: {backups} ({} copies): save median {} us, 95% {}, 99% {}, longest {}", copies.into_inner(), us[2_000], us[3_800], us[3_960], us[3_999]);
+    }
+}

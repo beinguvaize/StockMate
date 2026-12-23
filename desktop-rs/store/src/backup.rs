@@ -367,10 +367,27 @@ fn names(made: &[u8]) -> HashSet<String> {
     String::from_utf8_lossy(made).lines().map(str::to_owned).collect()
 }
 
+/// While it is there, the till does not try to fold its `-wal` in.
+struct Reading;
+
+impl Reading {
+    fn new() -> Reading {
+        crate::store::LONG_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Reading
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        crate::store::LONG_READS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 fn run(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Knobs) -> Result<Outcome, BackupFail> {
     let to = usable_target(dir, to)?;
     let db = dir.join(DB_FILE);
     let key = database_key(dir, src).map_err(BackupFail::Key)?;
+    let reading = Reading::new();
     let source = open_source(&db, &key)?;
     let now = moment(&source)?;
     let (till, whole_salt) = salt(&source)?;
@@ -401,6 +418,7 @@ fn run(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Knobs) -> Resu
     let made = write_part(&source, &part, &key, &whole_salt, knobs).and_then(|()| {
         // the till's -wal can be reused again
         drop(source);
+        drop(reading);
         (knobs.at)(Step::Copied);
         // Windows flushes only through a handle that may write
         File::options().write(true).open(&part).and_then(|f| f.sync_all()).map_err(|e| io(&part, e))?;

@@ -176,16 +176,26 @@ pub fn measure(dir: &Path, times: i64) -> std::io::Result<Vec<u128>> {
     Ok(took)
 }
 
+/// As printed on the bill. Returns have their own series, "C1R", and are printed as C1/26-27/R2.
+fn printed_form(series: &str, fy: &str, n: i64) -> String {
+    match series.strip_suffix('R') {
+        Some(till) => format!("{till}/{fy}/R{n}"),
+        None => format!("{series}/{fy}/{n}"),
+    }
+}
+
+/// The last numbers of the newest financial year, for a person to compare with the paper.
+pub fn newest(numbers: &Numbers) -> String {
+    let year = numbers.keys().map(|(_, fy)| fy).max();
+    let last: Vec<String> = numbers.iter().filter(|((_, fy), _)| Some(fy) == year).map(|((s, fy), n)| printed_form(s, fy, *n)).collect();
+    last.join(", ")
+}
+
 /// The first number that was issued but is not in the database, with the database's last one.
 pub fn ahead_of(printed: &Numbers, db: &Numbers) -> Option<(String, String)> {
     printed.iter().find_map(|((s, fy), n)| {
         let has = db.get(&(s.clone(), fy.clone())).copied().unwrap_or(0);
-        // returns have their own series, "C1R", and are printed as C1/26-27/R2
-        let show = |n: i64| match s.strip_suffix('R') {
-            _ if n == 0 => "none".to_string(),
-            Some(till) => format!("{till}/{fy}/R{n}"),
-            None => format!("{s}/{fy}/{n}"),
-        };
+        let show = |n: i64| if n == 0 { "none".to_string() } else { printed_form(s, fy, n) };
         (*n > has).then(|| (show(*n), show(has)))
     })
 }

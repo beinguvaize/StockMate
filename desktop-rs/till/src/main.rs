@@ -186,6 +186,7 @@ fn main() {
         till.note_setup_file(&why);
     }
     till.note_store_problem();
+    till.ask_last_bill();
     // The server link runs on its own thread; the screens never wait for it.
     let sync = if !ok {
         None
@@ -265,11 +266,12 @@ fn status(dir: &std::path::Path) -> i32 {
             return 1;
         }
         Err(OpenFail::Behind { printed, has, .. }) => {
-            println!("data folder: {}\nthis till's data is older than its last printed bill: {printed} was given out, the data ends at {has}. An older copy was put back. Nothing was changed. Do not delete anything. Call support.", dir.display());
+            let ends = if has == till::secure::UNREADABLE { "the last number in the data cannot be read".into() } else { format!("the data ends at {has}") };
+            println!("data folder: {}\ndata is missing: the last number recorded is {printed}, {ends}. Nothing was changed. Do not delete anything, also not the file last-bill. Call support.", dir.display());
             return 1;
         }
         Err(OpenFail::WalNotOurs(_)) => {
-            println!("data folder: {}\ntill.db and till.db-wal do not belong together: one of them was put there by hand. Nothing was changed. Do not delete anything. Call support.", dir.display());
+            println!("data folder: {}\ntill.db and till.db-wal do not belong together, or are damaged. Nothing was changed. Do not delete anything. Call support.", dir.display());
             return 1;
         }
         Err(e) => {

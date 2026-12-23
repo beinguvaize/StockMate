@@ -22,7 +22,7 @@ Work on the copy. Never delete, rename or "repair" the original.
 | `till.db-shm`, `till.lock` | Hold no data. |
 | `till.db-journal` | SQLite's undo file. Normally not there. |
 | `first-setup` | A first setup has started and not finished. |
-| `setup-done` | The till has opened well at least once. |
+| `setup-done` | The till has opened well at least once. The word `last-bill` in it means that file was there too. |
 | `till.db.torn-<time>`, `till.db-journal.torn-<time>` | Put aside by the till: a first setup that a power cut damaged. There may be several. No bills in them. Leave them there. |
 | `till-config.txt` | Server settings, if set. |
 
@@ -67,43 +67,69 @@ stopped in that moment the copy stays; the next start after ten minutes removes 
 a folder that has the marker `.bookledger-undo-copy` and nothing but such copies in it. A data folder
 must not have a name that starts with `bookledger-till-undo-`: the till refuses to start with it.
 
-## "This till's data is older than its last printed bill"
+## "Data is missing on this till"
 
-An older copy of `till.db` was put back. The till remembers its last number in `last-bill`, and the
-data ends before it. If it went on, two customers would get bills with the same number, so it stops.
-The screen shows both numbers. The shop owner has to know: bills are missing in this data.
+The till writes every number it gives out into `last-bill`, outside `till.db`. The data ends before
+that number, or its numbers cannot be read. If the till went on, two customers would get bills with
+the same number, so it stops. The screen shows both numbers. The shop owner has to know: at least
+one bill is missing in this data.
+
+Two ways to get here:
+
+- **An older copy of `till.db` was put back.** Usually many numbers are missing.
+- **A power cut lost the last bill.** Then exactly one number is missing. That bill may have been
+  printed. This should not happen on a healthy disk.
 
 1. Look for the newer `till.db`: the files that were moved away, the recycle bin, a newer backup.
    Put that one back in the way described below. The till then opens by itself.
-2. There is no newer one: do not delete `last-bill` to get past the screen. Pass the folder to the
-   developers. The bills in between may be on the server, and the numbers must go on after the last one.
+2. There is no newer one: pass the folder to the developers. The bills in between may be on the
+   server, and the numbers must go on after the last one.
 
-The till sees this only if `last-bill` stayed in the folder. **If the whole folder is replaced by an
-older one, `last-bill` is old too, and the till cannot tell.** So never replace the whole folder.
+**Never delete, rename or edit `last-bill` to get past this screen.** It does work: the till makes the
+file again from the data and sells. But then it gives out numbers that may already be on a printed
+bill. There is no safe way to unblock the till by hand yet.
 
-If `last-bill` is missing or damaged the till makes it again from the data and says so once. Then
-compare the last printed bill with the last bill on the till before selling.
+## "Check the last printed bill"
 
-## "The till's data files do not belong together"
+`last-bill` was missing or damaged, and the till made it again from the data. Nothing is wrong if
+only that file was lost. But if `till.db` is an older copy, the till cannot tell any more. Compare the
+number on the screen with the last bill that was printed:
 
-`till.db` and `till.db-wal` are from different moments, or from different tills. Opened together
-they would become one damaged file. The till changed nothing.
+- The paper shows no higher number: press F10. The till starts.
+- The paper shows a higher number: do not press F10. Close the till and go on as above.
+
+The question comes back at every start until F10 is pressed.
+
+## "The till's data files do not belong together, or they are damaged"
+
+`till.db` and `till.db-wal` are from different moments, or from different tills, or one of them is
+damaged. Opened together they could become one damaged file. The till changed nothing.
 
 1. Do not delete either file. The `-wal` can hold the newest bills.
 2. Find the partner of each: `till.db` and `till.db-wal` that were in one folder at the same time.
    Put both of them back together.
-3. If the partner is gone, pass everything to the developers.
+3. If the partner is gone, or they did belong together, pass everything to the developers.
 
 ## Putting a copy of `till.db` back
 
-**Two ways this goes wrong. The till now stops at both, but do not count on it:**
+What the till does, if someone puts files back by hand:
 
-- **An older `till.db` beside a newer `till.db-wal` makes a damaged file.** Move the old `-wal` away
-  first (keep it). A till from before this check opens the two, sells, and is damaged. The check
-  also cannot help if the `-wal` was written by such an older till.
-- **An older copy gives the same bill numbers again.** After bill 4, a copy made at bill 1 would
-  print bill 2 a second time. Always put back the newest copy there is, and leave `last-bill` alone.
+| What was put back | What the till does |
+|---|---|
+| An older `till.db`, with the newer `till.db-wal` still there | Stops: "do not belong together". |
+| An older `till.db`, `last-bill` left alone | Stops: "Data is missing". |
+| An older `till.db`, and `last-bill` deleted | Asks once to check the last printed bill. After F10 it sells, and **numbers repeat**. |
+| The whole folder replaced by an older one | Sells without a word, and **numbers repeat**. The till cannot see it: `last-bill` is old too. |
 
+So: never replace the whole folder, never delete `last-bill`, move the old `-wal` away first (keep it),
+and always put back the newest copy there is.
+
+The till cannot stop at these:
+
+- `setup-done` deleted together with `last-bill`, and a `till.db` from before this version: no question.
+- A till from before this version opens any two files, sells, and can be damaged by it.
+- A `-wal` that such an older till wrote has no mark in it. The till then only checks that the two
+  files together are not damaged.
 
 - The till must be closed. Move the old `till.db`, `-wal`, `-shm` and `-journal` away together. Never
   put a copy beside a `-wal` or `-journal` that is not its own.

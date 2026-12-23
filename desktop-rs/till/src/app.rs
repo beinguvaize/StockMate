@@ -559,6 +559,8 @@ pub struct Till {
     restored: usize,
     /// Why the data could not be opened (Screen::Blocked).
     pub blocked: Option<OpenFail>,
+    /// The last numbers in the data, to compare with the last printed bill (Screen::Blocked).
+    pub last_bill_remade: Option<String>,
 
     // server link (None: no server configured; the till works on its own)
     pub net: Option<NetView>,
@@ -665,6 +667,7 @@ impl Till {
             saved_cart: Bill::default(),
             restored: 0,
             blocked: None,
+            last_bill_remade: None,
             net: None,
             wake: false,
             outbox_mark: 0,
@@ -806,6 +809,14 @@ impl Till {
         self.show_toast(Toast::Msg(Msg::SetupFileStays, crate::secure::SETUP_FILE.into()));
     }
 
+    /// Shows the question about a `last-bill` that was made again, until it is answered.
+    pub fn ask_last_bill(&mut self) {
+        self.last_bill_remade = self.store.last_bill_remade();
+        if self.last_bill_remade.is_some() {
+            self.screen = Screen::Blocked;
+        }
+    }
+
     /// What the store has to say beside a save that worked (`TillStore::take_problem`).
     pub fn note_store_problem(&mut self) {
         if let Some(why) = self.store.take_problem() {
@@ -895,6 +906,16 @@ impl Till {
 
     fn key_inner(&mut self, k: Key, m: Mods) -> bool {
         if self.screen == Screen::Blocked {
+            // F10, not Enter: a barcode scanner sends Enter
+            if self.last_bill_remade.is_some() && k == Key::F(10) {
+                match self.store.confirm_last_bill() {
+                    Ok(()) => {
+                        self.last_bill_remade = None;
+                        self.screen = Screen::SignIn;
+                    }
+                    Err(e) => eprintln!("bookledger till: {e:?}"),
+                }
+            }
             return true;
         }
         // A toast goes away on the next key (it also times out after 4 s).

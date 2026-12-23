@@ -545,6 +545,19 @@ pub fn selftest() -> i32 {
         c.check(name, s.get_screen() == 4 && s.get_block_kind() == kind && (kind > 9 || s.get_block_unsure() == (kind == 9)) && s.get_block_detail() == "till.db", format!("screen={} kind={}", s.get_screen(), s.get_block_kind()));
     }
 
+    // last-bill was made again: asked until F10; a scanner's Enter does not answer it
+    let mut m = MemoryStore::sample();
+    m.set_setting("last_bill_remade", "C1/26-27/3").expect("setting");
+    *d.h.till.borrow_mut() = Till::new(Box::new(m), d.clock.clone(), INR, GST);
+    d.h.till.borrow_mut().ask_last_bill();
+    d.h.after();
+    d.key(SK::Return);
+    d.key(SK::Escape);
+    c.check("a last-bill that was made again: asked, with the last number", s.get_screen() == 4 && s.get_block_kind() == 12 && s.get_block_has() == "C1/26-27/3", format!("screen={} kind={}", s.get_screen(), s.get_block_kind()));
+    d.key(SK::F10);
+    let left = d.h.till.borrow().store.last_bill_remade();
+    c.check("F10 answers it and the till starts", s.get_screen() == 0 && left.is_none(), format!("screen={} left={left:?}", s.get_screen()));
+
     let ms = t0.elapsed().as_millis();
     let _ = std::fs::remove_dir_all(selftest_dir());
     println!("selftest: {} passed, {} failed ({} ms, {})", c.pass, c.fail, ms, headless::mem_line());
@@ -928,7 +941,8 @@ pub fn shots(dir: PathBuf) -> i32 {
         (OpenFail::MissingFile { db: db.clone(), finished: false }, "24h-blocked-missing-file-unsure"),
         (OpenFail::WalNotOurs(db.clone()), "24j-blocked-files-do-not-belong"),
         (OpenFail::Behind { db: db.clone(), printed: "C1/26-27/1042".into(), has: "C1/26-27/987".into() }, "24k-blocked-older-than-last-bill"),
-        (OpenFail::Behind { db, printed: "C1/26-27/1042".into(), has: "none".into() }, "24l-blocked-older-than-last-bill-none"),
+        (OpenFail::Behind { db: db.clone(), printed: "C1/26-27/1042".into(), has: "none".into() }, "24l-blocked-older-than-last-bill-none"),
+        (OpenFail::Behind { db, printed: "C1/26-27/1042".into(), has: crate::secure::UNREADABLE.into() }, "24m-blocked-numbers-unreadable"),
     ] {
         *d.h.till.borrow_mut() = Till::blocked(fail, Box::new(MemoryStore::sample()), d.clock.clone(), INR, GST);
         d.h.after();
@@ -940,6 +954,14 @@ pub fn shots(dir: PathBuf) -> i32 {
     d.h.till.borrow_mut().note_setup_file("first-setup stays");
     d.h.after();
     d.shot(&dir, "24i-setup-file-stays");
+
+    // last-bill was gone and was made again
+    let mut m = MemoryStore::sample();
+    m.set_setting("last_bill_remade", "C1/26-27/987, C1/26-27/R12").expect("setting");
+    *d.h.till.borrow_mut() = Till::new(Box::new(m), d.clock.clone(), INR, GST);
+    d.h.till.borrow_mut().ask_last_bill();
+    d.h.after();
+    d.shot(&dir, "24n-check-the-last-bill");
 
     pay_shots(&dir);
     return_refused_shots(&dir);

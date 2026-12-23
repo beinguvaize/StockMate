@@ -141,6 +141,12 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
         s.set_block_detail(detail.into());
     }
 
+    if let Some(last) = &t.last_bill_remade {
+        s.set_block_kind(12);
+        s.set_block_has(last.into());
+        s.set_block_detail(bookledger_store::lastbill::LAST_BILL_FILE.into());
+    }
+
     // shell
     s.set_screen(t.screen as i32);
     s.set_dialog(t.dialog as i32);
