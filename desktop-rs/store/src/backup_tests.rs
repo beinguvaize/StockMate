@@ -88,7 +88,7 @@ impl Place {
 
 fn made(o: Result<Outcome, BackupFail>) -> (PathBuf, Moment, usize) {
     match o {
-        Ok(Outcome::Made { file, moment, removed, not_removed }) => {
+        Ok(Outcome::Made { file, moment, removed, not_removed, .. }) => {
             assert!(not_removed.is_empty(), "{not_removed:?}");
             (file, moment, removed)
         }
@@ -559,6 +559,22 @@ fn child_of_the_backup_tests() {
         let mut o = std::io::stdout();
         let _ = o.write_all(line.as_bytes()).and_then(|()| o.flush());
     };
+    #[cfg(unix)]
+    if std::env::var("TILL_BACKUP_TEST_JOB").as_deref() == Ok("lock") {
+        use std::os::fd::AsRawFd;
+        let f = File::options().read(true).write(true).open(dir.join(DB_FILE)).unwrap();
+        // SAFETY: a zeroed plain struct that the call reads and fills.
+        let held = unsafe {
+            let mut l: libc::flock = std::mem::zeroed();
+            l.l_type = libc::F_WRLCK as _;
+            // the bytes that every open SQLite connection in WAL mode holds shared
+            (l.l_start, l.l_len) = (0x4000_0002, 510);
+            assert_eq!(libc::fcntl(f.as_raw_fd(), libc::F_GETLK, &mut l), 0);
+            l.l_type != libc::F_UNLCK as libc::c_short
+        };
+        say(format!("\nHELD {held}\n"));
+        return;
+    }
     if std::env::var("TILL_BACKUP_TEST_JOB").as_deref() == Ok("sell") {
         let mut s = open_till_store(&dir, &src, 0).unwrap();
         loop {
@@ -721,4 +737,173 @@ fn big_file_timing() {
     let t = Instant::now();
     assert!(matches!(p.back_up(day(0)), Ok(Outcome::Unchanged { .. })));
     println!("nothing changed {:?}", t.elapsed());
+}
+
+// ---- copies that do not count, and the till's own files ----
+
+fn damage(copy: &Path) {
+    let mut b = std::fs::read(copy).unwrap();
+    let at = b.len() / 2;
+    b[at] ^= 1;
+    std::fs::write(copy, b).unwrap();
+}
+
+#[test]
+fn a_bad_copy_counts_for_nothing_and_a_good_one_stays_in_its_place() {
+    let (p, mut s) = place("bad");
+    for _ in 0..3 {
+        sell(&mut s);
+        made(p.back_up(day(0)));
+    }
+    let names = p.names();
+    // the newest is bad: "nothing changed" cannot lean on it
+    damage(&p.to.join(&names[2]));
+    let Ok(Outcome::Made { bad, removed: 0, .. }) = p.back_up(day(0)) else { panic!("no copy") };
+    assert_eq!(bad, [std::fs::canonicalize(p.to.join(&names[2])).unwrap()]);
+    // copy 5: the last 3 good ones are 5, 4 and 2. Without the check it would be 5, 4, 3.
+    sell(&mut s);
+    let Ok(Outcome::Made { bad, removed: 1, .. }) = p.back_up(day(0)) else { panic!("no copy") };
+    assert_eq!(bad, [std::fs::canonicalize(p.to.join(&names[2])).unwrap()]);
+    let left = p.names();
+    assert!(!left.contains(&names[0]) && left[..2] == names[1..] && left.len() == 4, "{left:?}");
+    // nothing changed since the newest good one, though a newer bad one is there
+    damage(&p.to.join(&left[3]));
+    let good = made(p.back_up(day(0))).0;
+    let name = good.file_name().unwrap().to_str().unwrap();
+    let newer = file_name(&name[PREFIX.len()..PREFIX.len() + 8], 500, &day(0));
+    std::fs::write(p.to.join(&newer), "x").unwrap();
+    p.list_as_made(&newer);
+    assert!(matches!(p.back_up(day(0)), Ok(Outcome::Unchanged { file, .. }) if file == good));
+}
+
+/// Only bad copies: a new one is made and nothing is removed.
+#[test]
+fn bad_copies_never_push_the_only_good_one_out() {
+    let (p, mut s) = place("all-bad");
+    sell(&mut s);
+    let only = made(p.back_up(day(0))).0;
+    let text = std::fs::read(&only).unwrap();
+    let till = only.file_name().unwrap().to_str().unwrap()[PREFIX.len()..PREFIX.len() + 8].to_string();
+    for n in 2..20 {
+        let name = file_name(&till, n, &day(n as i64));
+        std::fs::write(p.to.join(&name), &text[..text.len() / 2]).unwrap();
+        p.list_as_made(&name);
+    }
+    sell(&mut s);
+    made(p.back_up(day(20)));
+    assert!(check(&only, &p.key()).is_ok());
+}
+
+#[test]
+fn a_full_disk_says_so_and_the_last_good_copy_is_known() {
+    let (p, mut s) = place("full-state");
+    let good = || last_good(&p.dir, &p.src, &p.to);
+    assert_eq!(good(), Ok(None));
+    sell(&mut s);
+    let (first, m, _) = made(p.back_up(day(0)));
+    sell(&mut s);
+    let (second, ..) = made(p.back_up(day(1)));
+    damage(&second);
+    sell(&mut s);
+    let e = p.with(&|_| {}, Some(3)).unwrap_err();
+    assert_eq!(e, BackupFail::Full);
+    assert!(e.to_string().contains("backups have stopped"));
+    let before = p.names();
+    assert_eq!(good(), Ok(Some((std::fs::canonicalize(first).unwrap(), m))));
+    assert_eq!(p.names(), before);
+    for kind in [std::io::ErrorKind::StorageFull, std::io::ErrorKind::QuotaExceeded] {
+        assert_eq!(io(&p.to, kind.into()), BackupFail::Full);
+    }
+}
+
+#[test]
+fn an_absurd_running_number_stops_nothing() {
+    let (p, mut s) = place("absurd");
+    let (first, ..) = made(p.back_up(day(0)));
+    let till = first.file_name().unwrap().to_str().unwrap()[PREFIX.len()..PREFIX.len() + 8].to_string();
+    let absurd: Vec<String> = [99_999_999, 999_999_999_999_999_999, u64::MAX].iter().map(|n| file_name(&till, *n, &day(0))).collect();
+    for name in &absurd {
+        std::fs::write(p.to.join(name), "x").unwrap();
+        // in the list too: the worst case
+        p.list_as_made(name);
+    }
+    assert!(matches!(p.back_up(day(0)), Ok(Outcome::Unchanged { .. })));
+    for n in 0..5 {
+        s.set_setting("k", &n.to_string()).unwrap();
+        made(p.back_up(day(0)));
+    }
+    let names = p.names();
+    assert!(absurd.iter().all(|a| names.contains(a)));
+    let ours: Vec<u64> = names.iter().filter(|n| !absurd.contains(n)).filter_map(|n| parse_name(n, &till)).map(|n| n.number).collect();
+    assert_eq!(ours, [4, 5, 6]);
+}
+
+/// On macOS and Linux, closing any handle on till.db drops the locks of the whole process.
+#[cfg(unix)]
+#[test]
+fn a_backup_does_not_drop_the_running_tills_file_lock() {
+    let (p, mut s) = place("lock");
+    sell(&mut s);
+    let held = || {
+        let out = start_child(&p, "lock").wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(text.contains("HELD "), "{text}");
+        text.contains("HELD true")
+    };
+    assert!(held(), "before");
+    made(p.back_up(day(0)));
+    assert!(matches!(p.back_up(day(0)), Ok(Outcome::Unchanged { .. })));
+    assert!(held(), "after a backup");
+    drop(open_till_store(&p.dir, &p.src, 0).unwrap());
+    assert!(held(), "after a second connection came and went");
+    drop(s);
+    assert!(!held(), "the check itself works");
+}
+
+/// The same folder by a path that `canonicalize` keeps as it is.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_tills_own_folder_is_seen_through_the_data_volume_alias() {
+    let (p, _s) = place("alias");
+    let real = std::fs::canonicalize(&p.dir).unwrap();
+    std::fs::create_dir_all(p.dir.join("sub")).unwrap();
+    for to in [real.clone(), real.join("sub")] {
+        let alias = Path::new("/System/Volumes/Data").join(to.strip_prefix("/").unwrap());
+        assert!(!std::fs::canonicalize(&alias).unwrap().starts_with(&real), "no alias to test with");
+        assert!(matches!(back_up(&p.dir, &p.src, &alias, day(0)), Err(BackupFail::Target(_))), "{}", alias.display());
+    }
+}
+
+/// Not a check: `cargo test --release -p bookledger-store save_times -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement"]
+fn save_times_beside_backups_without_a_break() {
+    let (p, mut s) = place("times");
+    fatten(&p, 20);
+    for backups in [false, true] {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let copies = std::sync::atomic::AtomicUsize::new(0);
+        let mut us: Vec<u128> = Vec::new();
+        std::thread::scope(|t| {
+            let p = &p;
+            let (stop, copies) = (&stop, &copies);
+            if backups {
+                t.spawn(move || {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        made(p.back_up(day(0)));
+                        copies.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                });
+            }
+            for _ in 0..4_000 {
+                let t0 = Instant::now();
+                sell(&mut s);
+                us.push(t0.elapsed().as_micros());
+                std::thread::sleep(Duration::from_micros(300));
+            }
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        us.sort_unstable();
+        println!("backups: {backups} ({} copies): save median {} us, 95% {}, 99% {}, longest {}", copies.into_inner(), us[2_000], us[3_800], us[3_960], us[3_999]);
+    }
 }

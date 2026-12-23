@@ -20,7 +20,7 @@ use crate::secure::{apply_key, database_key, immutable_uri, KeySource, DB_FILE};
 use crate::store::{check_version, schema_version, VersionProblem};
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{config::DbConfig, Connection, ErrorCode, OpenFlags};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
@@ -42,8 +42,9 @@ pub struct Moment {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    Made { file: PathBuf, moment: Moment, removed: usize, not_removed: Vec<String> },
-    /// The newest copy is good and holds the same data: nothing was written.
+    /// `bad`: copies that fail their check. They count for nothing and are left as they are.
+    Made { file: PathBuf, moment: Moment, removed: usize, not_removed: Vec<String>, bad: Vec<PathBuf> },
+    /// The newest good copy and holds the same data: nothing was written.
     Unchanged { file: PathBuf, moment: Moment },
 }
 
@@ -58,7 +59,9 @@ pub enum BackupFail {
     Target(String),
     /// Another backup of this till is writing to this folder now.
     Busy,
-    /// The disk is full.
+    /// The target disk (or its quota) is full. No new copies until someone makes room: the
+    /// old ones are never given up for a new one that is not there yet. For the screen, with
+    /// [`last_good`].
     Full,
     /// The key does not open the file: another till's copy, or damaged at the start.
     WrongKey,
@@ -77,7 +80,7 @@ impl std::fmt::Display for BackupFail {
             BackupFail::Key(why) => write!(f, "the till's key could not be read: {why}"),
             BackupFail::Target(why) => write!(f, "the backup folder cannot be used: {why}"),
             BackupFail::Busy => write!(f, "another backup to this folder is running"),
-            BackupFail::Full => write!(f, "the disk is full"),
+            BackupFail::Full => write!(f, "the backup disk is full, so backups have stopped. The old copies are kept. Make room on it, or choose another disk"),
             BackupFail::WrongKey => write!(f, "this till's key does not open the file: it is another till's copy, or it is damaged"),
             BackupFail::Newer { file, known } => write!(f, "a newer till wrote it (data version {file}, this till knows up to {known})"),
             BackupFail::Damaged(why) => write!(f, "the file is damaged: {why}"),
@@ -98,7 +101,7 @@ impl From<rusqlite::Error> for BackupFail {
 }
 
 fn io(what: &Path, e: std::io::Error) -> BackupFail {
-    if e.kind() == std::io::ErrorKind::StorageFull {
+    if matches!(e.kind(), std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded) {
         BackupFail::Full
     } else {
         BackupFail::Io(format!("{}: {e}", what.display()))
@@ -127,7 +130,8 @@ fn parse_name(name: &str, till: &str) -> Option<CopyName> {
     let parts: Vec<&str> = rest.split('-').collect();
     let [number, date, time] = parts[..] else { return None };
     let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
-    if !(6..=18).contains(&number.len()) || date.len() != 8 || time.len() != 6 || !digits(number) || !digits(date) || !digits(time) {
+    // far more than a till can ever make; a longer number is not ours
+    if !(6..=8).contains(&number.len()) || date.len() != 8 || time.len() != 6 || !digits(number) || !digits(date) || !digits(time) {
         return None;
     }
     let n = |s: &str| s.parse::<u32>().ok();
@@ -298,7 +302,8 @@ fn usable_target(dir: &Path, to: &Path) -> Result<PathBuf, BackupFail> {
         return Err(fail("it is not a folder".into()));
     }
     let own = std::fs::canonicalize(dir).map_err(|e| BackupFail::NoTill(format!("{}: {e}", dir.display())))?;
-    if real.starts_with(&own) {
+    // also by what the system calls the folders: canonicalize keeps some aliases
+    if real.starts_with(&own) || crate::folder::is_inside(&real, &own).map_err(|e| fail(e.to_string()))? {
         return Err(fail("it is the till's own data folder, or inside it".into()));
     }
     Ok(real)
@@ -307,6 +312,9 @@ fn usable_target(dir: &Path, to: &Path) -> Result<PathBuf, BackupFail> {
 /// The second connection: it can only read, and closing it folds no `-wal` in. A leftover
 /// `-journal` makes it fail instead of being played back.
 fn open_source(db: &Path, key: &SecretBytes) -> Result<Connection, BackupFail> {
+    if !db.is_file() {
+        return Err(BackupFail::NoTill(format!("there is no {}", db.display())));
+    }
     let c = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     c.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     c.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -321,32 +329,86 @@ fn open_source(db: &Path, key: &SecretBytes) -> Result<Connection, BackupFail> {
     Ok(c)
 }
 
-/// The start of the file's salt, and the whole salt, in hex.
-fn salt(db: &Path) -> Result<(String, String), BackupFail> {
-    use std::io::Read;
-    let mut b = [0u8; 16];
-    File::open(db).and_then(|mut f| f.read_exact(&mut b)).map_err(|e| BackupFail::NoTill(format!("{}: {e}", db.display())))?;
-    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+/// The start of the file's salt, and the whole salt, in hex. Asked of the connection: opening
+/// and closing till.db itself would drop the running till's file locks on macOS and Linux.
+fn salt(c: &Connection) -> Result<(String, String), BackupFail> {
+    let hex: String = c.query_row("PRAGMA cipher_salt", [], |r| r.get(0))?;
+    if hex.len() != 32 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(BackupFail::Io("SQLCipher gave no salt".into()));
+    }
     Ok((hex[..8].to_string(), hex))
+}
+
+fn made_file(to: &Path, till: &str) -> PathBuf {
+    to.join(format!("{PREFIX}{till}.made"))
+}
+
+/// The newest copy in `to` that passes its check, for the screen that says why there is no
+/// newer one. Changes nothing. Slow: it reads the copy.
+pub fn last_good(dir: &Path, src: &KeySource, to: &Path) -> Result<Option<(PathBuf, Moment)>, BackupFail> {
+    let to = usable_target(dir, to)?;
+    let key = database_key(dir, src).map_err(BackupFail::Key)?;
+    let source = open_source(&dir.join(DB_FILE), &key)?;
+    moment(&source)?;
+    let (till, _) = salt(&source)?;
+    drop(source);
+    let list_file = made_file(&to, &till);
+    let names = match std::fs::read(&list_file) {
+        Ok(text) => names(&text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io(&list_file, e)),
+    };
+    let mut copies = list(&to, &till, &names)?.copies;
+    copies.sort_by_key(|c| std::cmp::Reverse(c.0.number));
+    Ok(copies.into_iter().find_map(|(_, file)| check(&file, &key).ok().map(|m| (file, m))))
+}
+
+fn names(made: &[u8]) -> HashSet<String> {
+    String::from_utf8_lossy(made).lines().map(str::to_owned).collect()
+}
+
+/// While it is there, the till does not try to fold its `-wal` in.
+struct Reading;
+
+impl Reading {
+    fn new() -> Reading {
+        crate::store::LONG_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Reading
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        crate::store::LONG_READS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 fn run(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Knobs) -> Result<Outcome, BackupFail> {
     let to = usable_target(dir, to)?;
     let db = dir.join(DB_FILE);
-    let (till, whole_salt) = salt(&db)?;
     let key = database_key(dir, src).map_err(BackupFail::Key)?;
+    let reading = Reading::new();
     let source = open_source(&db, &key)?;
     let now = moment(&source)?;
+    let (till, whole_salt) = salt(&source)?;
 
     // locked until the end: one backup of this till per target folder at a time
-    let mut made_here = MadeHere::open(to.join(format!("{PREFIX}{till}.made")))?;
-    let found = list(&to, &till, &made_here.names)?;
+    let mut made_here = MadeHere::open(made_file(&to, &till))?;
+    let mut found = list(&to, &till, &made_here.names)?;
     for part in &found.parts {
         let _ = std::fs::remove_file(part); // left by a backup that was cut off
     }
-    if let Some((_, newest)) = found.copies.iter().max_by_key(|c| c.0.number) {
-        if check(newest, &key).is_ok_and(|m| m == now) && same_data(&source, &open_copy(newest, &key)?)? {
-            return Ok(Outcome::Unchanged { file: newest.clone(), moment: now });
+    found.copies.sort_by_key(|c| std::cmp::Reverse(c.0.number));
+    // what this run knows of each copy, by number
+    let mut good: HashMap<u64, bool> = HashMap::new();
+    for (name, copy) in &found.copies {
+        let checked = check(copy, &key);
+        good.insert(name.number, checked.is_ok());
+        if let Ok(m) = checked {
+            if m == now && same_data(&source, &open_copy(copy, &key)?)? {
+                return Ok(Outcome::Unchanged { file: copy.clone(), moment: now });
+            }
+            break; // the newest good one
         }
     }
 
@@ -356,6 +418,7 @@ fn run(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Knobs) -> Resu
     let made = write_part(&source, &part, &key, &whole_salt, knobs).and_then(|()| {
         // the till's -wal can be reused again
         drop(source);
+        drop(reading);
         (knobs.at)(Step::Copied);
         // Windows flushes only through a handle that may write
         File::options().write(true).open(&part).and_then(|f| f.sync_all()).map_err(|e| io(&part, e))?;
@@ -378,18 +441,33 @@ fn run(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Knobs) -> Resu
     #[cfg(unix)]
     File::open(&to).and_then(|f| f.sync_all()).map_err(|e| io(&to, e))?;
 
+    good.insert(found.highest + 1, true);
     let mut all = found.copies;
     all.push((CopyName { number: found.highest + 1, day: parse_name(&name, &till).map_or(0, |n| n.day) }, file.clone()));
-    let stay = keep(&all.iter().map(|c| c.0).collect::<Vec<_>>());
+    // Before anything is removed, every copy that is to stay is checked. A bad one counts for
+    // nothing, so an older one stays in its place.
+    let due = loop {
+        let live: Vec<&(CopyName, PathBuf)> = all.iter().filter(|c| good.get(&c.0.number) != Some(&false)).collect();
+        let stay = keep(&live.iter().map(|c| c.0).collect::<Vec<_>>());
+        let due: Vec<PathBuf> = live.iter().zip(&stay).filter(|(_, stay)| !**stay).map(|(c, _)| c.1.clone()).collect();
+        let unchecked = live.iter().zip(&stay).find(|(c, stay)| **stay && !good.contains_key(&c.0.number));
+        match unchecked {
+            Some((c, _)) if !due.is_empty() => {
+                good.insert(c.0.number, check(&c.1, &key).is_ok());
+            }
+            _ => break due,
+        }
+    };
+    let bad = all.iter().filter(|c| good.get(&c.0.number) == Some(&false)).map(|c| c.1.clone()).collect();
     let (mut removed, mut not_removed) = (0, Vec::new());
-    for ((_, old), _) in all.iter().zip(&stay).filter(|(_, stay)| !**stay) {
+    for old in &due {
         (knobs.at)(Step::Removing);
         match std::fs::remove_file(old) {
             Ok(()) => removed += 1,
             Err(e) => not_removed.push(format!("{}: {e}", old.display())),
         }
     }
-    Ok(Outcome::Made { file, moment: now, removed, not_removed })
+    Ok(Outcome::Made { file, moment: now, removed, not_removed, bad })
 }
 
 fn write_part(source: &Connection, part: &Path, key: &SecretBytes, salt: &str, knobs: &Knobs) -> Result<(), BackupFail> {
@@ -443,8 +521,7 @@ impl MadeHere {
         }
         let mut text = Vec::new();
         file.read_to_end(&mut text).map_err(|e| io(&path, e))?;
-        let names = String::from_utf8_lossy(&text).lines().map(str::to_owned).collect();
-        Ok(MadeHere { path, file, names })
+        Ok(MadeHere { path, file, names: names(&text) })
     }
 
     /// On the disk before the copy is begun, so that a copy or .part of ours is always listed.
@@ -462,9 +539,11 @@ struct Found {
 }
 
 /// This till's files in the folder: real files with an exact name that is in the list. Any
-/// other with such a name is not ours, but its number is not used again.
+/// other with such a name is not ours, but its number is not used again if it is a likely one
+/// (a till makes far fewer than `LIKELY` copies): one stray name must not use up the numbers.
 fn list(to: &Path, till: &str, made_here: &HashSet<String>) -> Result<Found, BackupFail> {
-    let highest = made_here.iter().filter_map(|n| parse_name(n, till)).map(|n| n.number).max().unwrap_or(0);
+    const LIKELY: u64 = 10_000_000;
+    let highest = made_here.iter().filter_map(|n| parse_name(n, till)).map(|n| n.number).filter(|n| *n <= LIKELY).max().unwrap_or(0);
     let mut f = Found { copies: Vec::new(), parts: Vec::new(), highest };
     for e in std::fs::read_dir(to).map_err(|e| io(to, e))? {
         let e = e.map_err(|e| io(to, e))?;
@@ -472,6 +551,9 @@ fn list(to: &Path, till: &str, made_here: &HashSet<String>) -> Result<Found, Bac
         let Some(name) = name.to_str() else { continue };
         let is_file = e.file_type().is_ok_and(|t| t.is_file());
         if let Some(n) = parse_name(name, till) {
+            if n.number > LIKELY {
+                continue;
+            }
             f.highest = f.highest.max(n.number);
             if is_file && made_here.contains(name) {
                 f.copies.push((n, e.path()));

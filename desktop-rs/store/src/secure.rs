@@ -24,6 +24,7 @@
 //! A key file is used only by the crash test and self-test (`KeySource::TestFile`),
 //! never by the till itself.
 
+use crate::lastbill::{self, LastBill, Numbers, Printed};
 use crate::store::{check_version, prepare, SqlStore, VersionProblem};
 use rusqlite::{config::DbConfig, Connection, ErrorCode, OpenFlags};
 use std::path::{Path, PathBuf};
@@ -77,6 +78,12 @@ pub enum OpenFail {
     NewerFile { db: PathBuf, file: i64, known: i64 },
     /// The file's version record is missing or damaged. Nothing was written to it.
     VersionUnreadable { db: PathBuf, why: String },
+    /// `till.db` and the `till.db-wal` beside it are not from the same moment: one of them
+    /// was put there by hand. Together they would make a damaged file. Nothing was written.
+    WalNotOurs(PathBuf),
+    /// The till has given out number `printed`, but the data file only knows `has`: an older
+    /// copy was put back. Going on would give the same numbers again. Nothing was written.
+    Behind { db: PathBuf, printed: String, has: String },
 }
 
 impl OpenFail {
@@ -189,24 +196,135 @@ fn readable(c: &Connection) -> rusqlite::Result<()> {
 /// With an undo file (`-journal`) only the first way is safe: the second would play it back.
 ///
 /// Ok(Ok(true)) = the file holds no tables of ours yet.
-fn look_first(db: &Path, key: &str) -> rusqlite::Result<Result<bool, VersionProblem>> {
-    let c = if has_beside(db, "-wal") && !has_beside(db, "-journal") {
-        let c = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-        c.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
-        c.busy_timeout(std::time::Duration::ZERO)?;
-        apply_key(&c, key)?;
-        c.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
-        c
-    } else {
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let c = Connection::open_with_flags(immutable_uri(db)?, flags)?;
-        apply_key(&c, key)?;
-        c
-    };
+fn look_first(db: &Path, key: &str, printed: &Numbers) -> rusqlite::Result<Result<bool, OpenFail>> {
+    let c = if has_beside(db, "-wal") && !has_beside(db, "-journal") { open_with_wal(db, key)? } else { open_immutable(db, key)? };
     if let Err(p) = check_version(&c)? {
-        return Ok(Err(p));
+        return Ok(Err(OpenFail::version(db, p)));
     }
-    c.query_row("SELECT NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name <> 'schema_migrations')", [], |r| r.get(0)).map(Ok)
+    let empty: bool = c.query_row("SELECT NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name <> 'schema_migrations')", [], |r| r.get(0))?;
+    Ok(match behind(db, printed, &c) {
+        Some(fail) if !empty => Err(fail),
+        _ => Ok(empty),
+    })
+}
+
+/// Has the till given out a number that this database does not know? Also if the database's
+/// numbers cannot be read: then nobody knows, and the next number could be a used one.
+fn behind(db: &Path, printed: &Numbers, c: &Connection) -> Option<OpenFail> {
+    let fail = |(printed, has)| OpenFail::Behind { db: db.into(), printed, has };
+    match numbers(c) {
+        Ok(has) => lastbill::ahead_of(printed, &has).map(fail),
+        // in use: the ordinary open waits, and asks again
+        Err(e) if busy(&e) => None,
+        Err(_) => lastbill::ahead_of(printed, &Numbers::new()).map(|(printed, _)| fail((printed, UNREADABLE.into()))),
+    }
+}
+
+/// `OpenFail::Behind::has` when the database's own numbers cannot be read.
+pub const UNREADABLE: &str = "?";
+
+fn busy(e: &rusqlite::Error) -> bool {
+    matches!(e.sqlite_error_code(), Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked))
+}
+
+fn numbers(c: &Connection) -> rusqlite::Result<Numbers> {
+    c.prepare("SELECT series, fy, last_n FROM series WHERE last_n > 0")?.query_map([], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?.collect()
+}
+
+/// Does the `-wal` beside the file belong to it? SQLite never asks: a `-wal` names only itself
+/// (two random numbers and a count in its header, repeated in each frame), the database's
+/// header says nothing about its `-wal`, and with the same key the pages of an older copy
+/// decrypt as well as the right ones. So the till keeps a counter in page 1 (SQLite's
+/// `user_version`), which only goes up. `SqlStore::new_generation` says when, so that:
+/// * every new `-wal` begins with a step of the counter, to S;
+/// * the file alone was whole at S-1, and a file that was only partly brought up to date
+///   (a kill while the `-wal` was folded in) never says S-1;
+/// * a page of this `-wal` gets into the file only together with a later count.
+///
+/// So the file alone must say S-1 up to the last count in the `-wal`. An older copy says less,
+/// whole or not, and a newer file says more.
+///
+/// Last, the two together must pass the full check. That also covers what has no counter: a
+/// `-wal` begun by a till from before it. It costs time only after a crash.
+fn wal_problem(db: &Path, key: &str) -> Option<OpenFail> {
+    let not_ours = Some(OpenFail::WalNotOurs(db.into()));
+    let counter = |c: &Connection| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
+    // Page 1 itself, not a query: a file that was partly brought up to date fails those.
+    let opens = !matches!(open_immutable(db, key).and_then(|c| counter(&c)), Err(e) if e.sqlite_error_code() == Some(ErrorCode::NotADatabase));
+    let alone = page_1(db, key).ok().filter(|_| opens).map(|p| count_in(&p));
+    let both = open_with_wal(db, key).and_then(|c| {
+        let last = counter(&c)?;
+        let frames: i64 = c.query_row("PRAGMA wal_checkpoint(NOOP)", [], |r| r.get(1))?;
+        Ok((c, last, frames))
+    });
+    let (c, last, frames) = match both {
+        Ok(x) => x,
+        // in use by another process, so nothing can be said
+        Err(e) if busy(&e) => return None,
+        // Neither opens: a wrong key or a damaged start, which the caller tells.
+        Err(e) if alone.is_none() && e.sqlite_error_code() == Some(ErrorCode::NotADatabase) => return None,
+        Err(_) => return not_ours,
+    };
+    if frames == 0 {
+        return None; // SQLite sees nothing in it (cut off at its first write)
+    }
+    let first = first_count(db, key);
+    // `alone` None: page 1 torn by a power cut. The -wal has it whole.
+    if alone.is_some_and(|a| a > last || first.is_some_and(|s| a < s - 1)) {
+        return not_ours;
+    }
+    // The -wal's last write says how long the database is, and so does page 1. The full check
+    // does not compare them.
+    let long = c.query_row("PRAGMA page_count", [], |r| r.get::<_, i64>(0));
+    match (long, c.query_row("PRAGMA integrity_check(1)", [], |r| r.get::<_, String>(0))) {
+        (Err(e), _) | (_, Err(e)) if busy(&e) => None,
+        (Ok(long), Ok(ok)) if ok == "ok" && length_after(db, frames) == Some(long) => None,
+        _ => not_ours,
+    }
+}
+
+/// How many pages the database has after the `-wal`'s write number `frames`.
+fn length_after(db: &Path, frames: i64) -> Option<i64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut b = [0u8; 4];
+    let mut f = std::fs::File::open(wal_of(db)).ok()?;
+    f.seek(SeekFrom::Start(32 + (frames as u64 - 1) * (24 + FIRST_WRITE) + 4)).ok()?;
+    f.read_exact(&mut b).ok()?;
+    Some(u32::from_be_bytes(b).into())
+}
+
+fn wal_of(db: &Path) -> PathBuf {
+    let mut wal = db.as_os_str().to_owned();
+    wal.push("-wal");
+    wal.into()
+}
+
+/// The counter in a decrypted page 1.
+fn count_in(page: &[u8]) -> i64 {
+    i64::from(i32::from_be_bytes([page[60], page[61], page[62], page[63]]))
+}
+
+/// The count that this `-wal` begins with. None = begun by a till from before the counter.
+/// Layout: https://www.sqlite.org/fileformat2.html#the_write_ahead_log
+fn first_count(db: &Path, key: &str) -> Option<i64> {
+    use std::io::Read;
+    // its header, and the first frame: page number, 20 bytes more, page
+    let mut b = [0u8; 32 + 24 + FIRST_WRITE as usize];
+    std::fs::File::open(wal_of(db)).and_then(|mut f| f.read_exact(&mut b)).ok()?;
+    if b[32..36] != 1u32.to_be_bytes() {
+        return None;
+    }
+    decrypt_page_1(b[56..].try_into().ok()?, key).ok().map(|p| count_in(&p)).filter(|n| *n > 0)
+}
+
+/// With the `-wal`, and still changing nothing: see `look_first`.
+fn open_with_wal(db: &Path, key: &str) -> rusqlite::Result<Connection> {
+    let c = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    c.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    c.busy_timeout(std::time::Duration::ZERO)?;
+    apply_key(&c, key)?;
+    c.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+    Ok(c)
 }
 
 /// Is there a file with something in it beside the database (`-wal`, `-journal`)?
@@ -222,10 +340,15 @@ const FIRST_WRITE: u64 = 4096;
 /// Looks at a file that has something in it, and says why the ordinary open must not
 /// follow. That open changes files even when the key is wrong: it plays back a `-journal`
 /// (which can empty the file) and, on closing, folds in a `-wal`.
-fn refuse_open(db: &Path, size: u64, key: &str, finished: bool) -> Option<OpenFail> {
-    let look = look_first(db, key);
+fn refuse_open(db: &Path, size: u64, key: &str, finished: bool, printed: &Numbers) -> Option<OpenFail> {
+    if has_beside(db, "-wal") && !has_beside(db, "-journal") {
+        if let Some(fail) = wal_problem(db, key) {
+            return Some(fail);
+        }
+    }
+    let look = look_first(db, key, printed);
     match &look {
-        Ok(Err(p)) => return Some(OpenFail::version(db, p.clone())),
+        Ok(Err(fail)) => return Some(fail.clone()),
         // also a first write torn by a power cut: it cannot be told from a wrong key, so the
         // caller goes by the first-setup files
         Err(e) if e.sqlite_error_code() == Some(ErrorCode::NotADatabase) => return Some(OpenFail::KeyWrong(db.into())),
@@ -259,13 +382,14 @@ fn refuse_open(db: &Path, size: u64, key: &str, finished: bool) -> Option<OpenFa
 /// copy left there by a kill could be taken for the till's data.
 fn undoes_only_the_wal_switch(db: &Path, key: &str) -> Result<bool, Box<dyn std::error::Error>> {
     let journal = db.with_file_name(format!("{DB_FILE}-journal"));
-    if !only_page_1(&std::fs::read(&journal)?, std::fs::metadata(db)?.len()) {
+    // the longest that can be ours: the largest header, one page and 8 bytes
+    if std::fs::metadata(&journal)?.len() > 65_536 + FIRST_WRITE + 8 || !only_page_1(&std::fs::read(&journal)?, std::fs::metadata(db)?.len()) {
         return Ok(false);
     }
     struct Temp(PathBuf);
     impl Drop for Temp {
         fn drop(&mut self) {
-            let _ = remove_undo_folder(&self.0);
+            let _ = crate::folder::remove_own(&self.0, UNDO_MARKER, &UNDO_FILES);
         }
     }
     let t = Temp(make_undo_folder(&std::env::temp_dir())?);
@@ -316,17 +440,55 @@ fn only_page_1(journal: &[u8], db_len: u64) -> bool {
     }
 }
 
-/// Page 1 decrypted, but for the end of it that belongs to the encryption (a random start
-/// value and a checksum). Changes nothing.
+// SQLite has no way to hand out one decrypted page, only the whole file. So page 1 is
+// decrypted here, with the OpenSSL that is linked in with SQLCipher anyway.
+extern "C" {
+    fn EVP_CIPHER_CTX_new() -> *mut std::ffi::c_void;
+    fn EVP_CIPHER_CTX_free(c: *mut std::ffi::c_void);
+    fn EVP_aes_256_cbc() -> *const std::ffi::c_void;
+    fn EVP_DecryptInit_ex(c: *mut std::ffi::c_void, cipher: *const std::ffi::c_void, engine: *mut std::ffi::c_void, key: *const u8, iv: *const u8) -> i32;
+    fn EVP_CIPHER_CTX_set_padding(c: *mut std::ffi::c_void, on: i32) -> i32;
+    fn EVP_DecryptUpdate(c: *mut std::ffi::c_void, to: *mut u8, len: *mut i32, from: *const u8, from_len: i32) -> i32;
+}
+
+/// Page 1 decrypted, but for the 80 bytes at its end that belong to the encryption. Only page
+/// 1 is read. Its first 16 bytes stay as they are in the file: SQLCipher keeps its salt there.
+/// The caller has opened the file with this key, so SQLCipher has checked the page.
 fn page_1(db: &Path, key: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let mut c = open_immutable(db, key)?;
-    let all = c.serialize("main")?;
-    let page = all.get(..FIRST_WRITE as usize).ok_or("no page 1")?;
-    // a page that cannot be read comes back as zeros
-    if !page.starts_with(b"SQLite format 3\0") {
-        return Err("page 1 cannot be read".into());
+    use std::io::Read;
+    let mut page = [0u8; FIRST_WRITE as usize];
+    std::fs::File::open(db)?.read_exact(&mut page)?;
+    decrypt_page_1(&page, key)
+}
+
+fn decrypt_page_1(page: &[u8; FIRST_WRITE as usize], key: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    const DATA: usize = FIRST_WRITE as usize - 80;
+    let mut k = [0u8; 32];
+    if key.len() != 64 || !key.is_ascii() {
+        return Err("the key is not in the expected form".into());
     }
-    Ok(page[..page.len() - page[20] as usize].to_vec())
+    for (i, b) in k.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&key[2 * i..2 * i + 2], 16)?;
+    }
+    let mut out = page[..DATA].to_vec();
+    let mut len = 0;
+    // SAFETY: key 32 and start value 16 bytes long; without padding a decrypt of whole blocks
+    // writes as many bytes as it reads, and both ranges are DATA - 16 long.
+    let ok = unsafe {
+        let c = EVP_CIPHER_CTX_new();
+        let ok = !c.is_null()
+            && EVP_DecryptInit_ex(c, EVP_aes_256_cbc(), std::ptr::null_mut(), k.as_ptr(), page[DATA..DATA + 16].as_ptr()) == 1
+            && EVP_CIPHER_CTX_set_padding(c, 0) == 1
+            && EVP_DecryptUpdate(c, out[16..].as_mut_ptr(), &mut len, page[16..].as_ptr(), (DATA - 16) as i32) == 1;
+        EVP_CIPHER_CTX_free(c);
+        ok
+    };
+    crate::secret::wipe(&mut k);
+    // page size 4096, 80 bytes kept free, and three numbers that never change
+    if !ok || len as usize != DATA - 16 || out[16..18] != [16, 0] || out[20..24] != [80, 64, 32, 32] {
+        return Err("page 1 is not as SQLCipher 4 writes it".into());
+    }
+    Ok(out)
 }
 
 /// `now` is `old` itself, or `old` after the switch to WAL mode. The switch writes these
@@ -389,18 +551,8 @@ fn make_undo_folder(temp: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
-/// Removes one of our folders, file by file and by exact name, the marker last. A folder
-/// with anything else in it stays: it is never emptied as a whole.
-fn remove_undo_folder(folder: &Path) -> std::io::Result<()> {
-    for suffix in ["-journal", "-wal", "-shm", ""] {
-        match std::fs::remove_file(folder.join(format!("{DB_FILE}{suffix}"))) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        }
-    }
-    std::fs::remove_file(folder.join(UNDO_MARKER))?;
-    std::fs::remove_dir(folder)
-}
+/// All that such a folder may hold, but for the marker.
+const UNDO_FILES: [&str; 4] = ["till.db", "till.db-journal", "till.db-wal", "till.db-shm"];
 
 /// A data folder with a name like our temp copies is refused: the till removes those.
 pub fn folder_problem(dir: &Path) -> Option<OpenFail> {
@@ -419,33 +571,19 @@ pub fn remove_stale_undo_folders() {
     sweep_undo_folders(&std::env::temp_dir(), std::time::SystemTime::now());
 }
 
-/// Only real folders (no links or junctions) directly in `temp`, named as `make_undo_folder`
-/// names them, with our marker and nothing but our copies inside, in which nothing has
-/// changed for a while: another till may be using a newer one.
+/// Only folders directly in `temp`, named as `make_undo_folder` names them, in which nothing
+/// has changed for a while: another till may be using a newer one. `folder::remove_ours` looks
+/// inside and removes through an open handle, so a folder swapped in meanwhile is safe.
 fn sweep_undo_folders(temp: &Path, now: std::time::SystemTime) {
     let named = |name: &str| {
         let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
         name.strip_prefix(UNDO_FOLDER).and_then(|r| r.split_once('-')).is_some_and(|(pid, n)| number(pid) && number(n))
     };
-    let old = |m: std::io::Result<std::fs::Metadata>| {
-        m.and_then(|m| m.modified()).is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age > UNDO_FOLDER_STALE))
-    };
-    let copy = |f: &std::fs::DirEntry| {
-        let name = f.file_name();
-        let known = name == UNDO_MARKER || ["", "-journal", "-wal", "-shm"].iter().any(|s| name.to_str() == Some(&format!("{DB_FILE}{s}")));
-        known && f.file_type().is_ok_and(|t| t.is_file()) && old(f.metadata())
-    };
+    let old = |t: std::time::SystemTime| now.duration_since(t).is_ok_and(|age| age > UNDO_FOLDER_STALE);
     let Ok(all) = std::fs::read_dir(temp) else { return };
-    for e in all.flatten() {
-        // file_type and DirEntry::metadata do not follow links
-        if !e.file_name().to_str().is_some_and(named) || !e.file_type().is_ok_and(|t| t.is_dir()) || !old(e.metadata()) {
-            continue;
-        }
-        let Ok(inside) = std::fs::read_dir(e.path()).and_then(|r| r.collect::<std::io::Result<Vec<_>>>()) else { continue };
-        if inside.iter().all(copy) && inside.iter().any(|f| f.file_name() == UNDO_MARKER) {
-            if let Err(why) = remove_undo_folder(&e.path()) {
-                eprintln!("bookledger till: could not remove {}: {why}", e.path().display());
-            }
+    for name in all.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| named(n)) {
+        if let Err(why) = crate::folder::remove_ours(temp, &name, UNDO_MARKER, &UNDO_FILES, &old, &|| {}) {
+            eprintln!("bookledger till: could not remove {}: {why}", temp.join(name).display());
         }
     }
 }
@@ -535,8 +673,9 @@ struct Setup {
 }
 
 impl Setup {
-    fn read(dir: &Path) -> Setup {
-        let finished = dir.join(DONE_FILE).exists() || has_beside(&dir.join(DB_FILE), "-wal");
+    fn read(dir: &Path, printed: &Numbers) -> Setup {
+        // a number in `last-bill` proves it too: that till has sold
+        let finished = dir.join(DONE_FILE).exists() || has_beside(&dir.join(DB_FILE), "-wal") || !printed.is_empty();
         Setup { running: !finished && dir.join(SETUP_FILE).exists(), finished }
     }
 }
@@ -564,13 +703,17 @@ pub fn has_till(dir: &Path, src: &KeySource) -> Result<bool, OpenFail> {
     let db = dir.join(DB_FILE);
     let size = file_size(&db)?;
     let mut key = load_key(src, &db).map_err(OpenFail::KeyStore)?;
-    let setup = Setup::read(dir);
+    let setup = Setup::read(dir, &printed(dir)?.numbers);
     let fail = lost(&db, size, key.is_some(), &setup);
     if let Some(k) = key.as_mut() {
         crate::secret::wipe_string(k);
     }
     let nothing = if setup.running { FIRST_WRITE } else { 0 };
     fail.map_or(Ok(size.is_some_and(|n| n > nothing)), Err)
+}
+
+fn printed(dir: &Path) -> Result<Printed, OpenFail> {
+    lastbill::read(dir).map_err(|e| OpenFail::Io(format!("{}: {e}", dir.join(lastbill::LAST_BILL_FILE).display())))
 }
 
 /// Makes the first-setup marker, on the disk before the key is stored.
@@ -587,10 +730,18 @@ fn make_file(dir: &Path, name: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+fn had_last_bill(dir: &Path) -> bool {
+    std::fs::read(dir.join(DONE_FILE)).is_ok_and(|b| b == lastbill::LAST_BILL_FILE.as_bytes())
+}
+
 /// After a good open: records that the setup ended, then removes the marker. What fails is
 /// tried again at the next start; [`setup_problem`] says so on the screen.
 fn finish_setup(dir: &Path) {
-    if !dir.join(DONE_FILE).exists() {
+    let done = dir.join(DONE_FILE);
+    // It also says that `last-bill` was there: an older till.db does not know that.
+    if !had_last_bill(dir) && dir.join(lastbill::LAST_BILL_FILE).is_file() {
+        let _ = std::fs::write(&done, lastbill::LAST_BILL_FILE).and_then(|()| std::fs::File::options().write(true).open(&done)?.sync_all());
+    } else if !done.exists() {
         let _ = make_file(dir, DONE_FILE);
     }
     if dir.join(SETUP_FILE).exists() {
@@ -614,10 +765,10 @@ pub fn check_backup(file: &Path, key: &crate::secret::SecretBytes) -> Result<(),
         return Err(OpenFail::EmptyFile { db: file.into(), finished: true });
     }
     let mut hex: String = key.bytes().iter().map(|x| format!("{x:02x}")).collect();
-    let r = look_first(file, &hex);
+    let r = look_first(file, &hex, &Numbers::new());
     crate::secret::wipe_string(&mut hex);
     match r {
-        Ok(v) => v.map(|_| ()).map_err(|p| OpenFail::version(file, p)),
+        Ok(v) => v.map(|_| ()),
         Err(e) if e.sqlite_error_code() == Some(ErrorCode::NotADatabase) => Err(OpenFail::KeyWrong(file.into())),
         Err(e) => Err(OpenFail::Io(e.to_string())),
     }
@@ -625,12 +776,25 @@ pub fn check_backup(file: &Path, key: &crate::secret::SecretBytes) -> Result<(),
 
 /// Opens (or on first run creates) the till's database in `dir`.
 pub fn open_till_store(dir: &Path, src: &KeySource, now_unix: i64) -> Result<SqlStore, OpenFail> {
+    open_store(dir, src, now_unix, true)
+}
+
+/// The same while another process, the running till, has it open (`--status`): without the
+/// upkeep that only one may do.
+pub fn open_beside_the_till(dir: &Path, src: &KeySource, now_unix: i64) -> Result<SqlStore, OpenFail> {
+    open_store(dir, src, now_unix, false)
+}
+
+fn open_store(dir: &Path, src: &KeySource, now_unix: i64, alone: bool) -> Result<SqlStore, OpenFail> {
     if let Some(fail) = folder_problem(dir) {
         return Err(fail);
     }
     let db = dir.join(DB_FILE);
     let size = file_size(&db)?;
-    let setup = Setup::read(dir);
+    // Before the database: a bill saved meanwhile by this till's other thread is in the
+    // database first, so it can only be ahead.
+    let printed = printed(dir)?;
+    let setup = Setup::read(dir, &printed.numbers);
     let mut key = load_key(src, &db).map_err(OpenFail::KeyStore)?;
     if let Some(fail) = lost(&db, size, key.is_some(), &setup) {
         if let Some(k) = key.as_mut() {
@@ -654,9 +818,13 @@ pub fn open_till_store(dir: &Path, src: &KeySource, now_unix: i64) -> Result<Sql
             }
         }
     };
-    if size > 0 {
+    // This till's other thread has the file open: it has been looked at. A second
+    // look in the middle of its work could see till.db and the -wal at two different moments.
+    let here = OpenHere::new(&db);
+    let first = here.first && alone;
+    if size > 0 && here.first {
         // finished: not from a -wal here, a first setup cut off after its tables has one too
-        let fail = match refuse_open(&db, size, &key, dir.join(DONE_FILE).exists()) {
+        let fail = match refuse_open(&db, size, &key, dir.join(DONE_FILE).exists() || !printed.numbers.is_empty(), &printed.numbers) {
             // One page at most, in a setup that never ended (`running`: the marker is there,
             // no setup-done, no -wal): a torn first write, or the wrong key for a file with
             // no bill in it. The same key goes on: its spare copy may be on the server.
@@ -671,9 +839,9 @@ pub fn open_till_store(dir: &Path, src: &KeySource, now_unix: i64) -> Result<Sql
         }
     }
     let mut c = Connection::open(&db).map_err(|e| OpenFail::Io(e.to_string()))?;
-    let applied = apply_key(&c, &key);
+    let applied = apply_key(&c, &key).and_then(|()| if first { SqlStore::fold_helper(&db, &key).map(Some) } else { Ok(None) });
     crate::secret::wipe_string(&mut key);
-    applied.map_err(|e| OpenFail::Io(e.to_string()))?;
+    let helper = applied.map_err(|e| OpenFail::Io(e.to_string()))?;
     if let Err(e) = readable(&c) {
         return Err(match e.sqlite_error_code() {
             Some(ErrorCode::NotADatabase) => OpenFail::KeyWrong(db),
@@ -682,11 +850,81 @@ pub fn open_till_store(dir: &Path, src: &KeySource, now_unix: i64) -> Result<Sql
     }
     // Again on the real connection, for when the look above was not possible.
     check_version(&c).map_err(|e| OpenFail::Io(e.to_string()))?.map_err(|p| OpenFail::version(&db, p))?;
+    if let Some(fail) = behind(&db, &printed.numbers, &c) {
+        return Err(fail);
+    }
     prepare(&mut c).map_err(|e| OpenFail::Io(e.to_string()))?;
     let mut s = SqlStore::from_connection(c);
+    s.helper = helper;
     s.seed_if_empty(now_unix).map_err(|e| OpenFail::Io(e.to_string()))?;
+    if first {
+        s.new_generation().map_err(|e| OpenFail::Io(e.to_string()))?;
+    }
+    keep_last_bill(dir, printed, &mut s, first);
+    s.open_here = Some(here);
     finish_setup(dir);
     Ok(s)
+}
+
+/// In the settings from the first time `last-bill` is there: from then on it must be there.
+const LAST_BILL_SETTING: &str = "last_bill_file";
+
+/// Opens `last-bill` for the store. A failure does not stop the till: the bills are safe in
+/// the database, and the till says it (`TillStore::take_problem`).
+fn keep_last_bill(dir: &Path, printed: Printed, s: &mut SqlStore, first: bool) {
+    let known = s.setting(LAST_BILL_SETTING).is_some();
+    let r = numbers(s.conn()).map_err(|e| e.to_string()).and_then(|n| {
+        if !printed.whole && !n.is_empty() && (known || had_last_bill(dir)) {
+            // Before the file is there again, so that a stop in between does not lose the
+            // question. It stays until someone answers it.
+            s.set_setting(REMADE_SETTING, &lastbill::newest(&n)).map_err(|e| e.to_string())?;
+        }
+        LastBill::open(dir, printed, &n, first).map_err(|e| e.to_string())
+    });
+    match r {
+        Ok(l) => {
+            s.last_bill = Some(l);
+            if !known {
+                let _ = s.set_setting(LAST_BILL_SETTING, "1");
+            }
+        }
+        Err(e) => {
+            // said now and again at every bill
+            s.problem = Some(crate::store::last_bill_problem(&e));
+            s.no_last_bill = Some(e);
+        }
+    }
+}
+
+/// `last-bill` was gone or damaged and was made again: the last numbers in the data at that
+/// time, until someone has compared them with the last printed bill.
+pub(crate) const REMADE_SETTING: &str = "last_bill_remade";
+
+/// Data files that this process has open, so that only the first open looks at them.
+static OPEN: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) struct OpenHere {
+    db: PathBuf,
+    first: bool,
+}
+
+impl OpenHere {
+    fn new(db: &Path) -> OpenHere {
+        let db = db.parent().and_then(|d| std::fs::canonicalize(d).ok()).map_or_else(|| db.into(), |d| d.join(DB_FILE));
+        let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        let first = !open.contains(&db);
+        open.push(db.clone());
+        OpenHere { db, first }
+    }
+}
+
+impl Drop for OpenHere {
+    fn drop(&mut self) {
+        let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = open.iter().position(|p| *p == self.db) {
+            open.swap_remove(i);
+        }
+    }
 }
 
 /// The database key of the till whose data folder is `dir`, as raw bytes (wiped when
@@ -1015,6 +1253,24 @@ mod tests {
             crate::store::CHAOS_PAUSE_US.store(100_000, std::sync::atomic::Ordering::Relaxed);
             let _ = open_till_store(&dir, &src, 0);
             return;
+        }
+        if let Ok("sell") = std::env::var("TILL_KILL_TEST_JOB").as_deref() {
+            // folds the -wal in all the time, slowly, and sells in between
+            crate::store::CHAOS_PAUSE_US.store(300, std::sync::atomic::Ordering::Relaxed);
+            let mut s = open_till_store(&dir, &src, 0).expect("child open");
+            loop {
+                sell(&mut s);
+                s.new_generation().unwrap();
+            }
+        }
+        if let Ok("fold") = std::env::var("TILL_KILL_TEST_JOB").as_deref() {
+            // a long -wal that is folded in all the time, at full speed
+            let mut s = open_till_store(&dir, &src, 0).expect("child open");
+            loop {
+                sell(&mut s);
+                s.conn().execute("UPDATE fat SET b = randomblob(4000)", []).unwrap();
+                assert!(s.new_generation().unwrap());
+            }
         }
         // "switch": put the old-mode copy back and open it, over and over
         for _ in 0..100_000 {
@@ -1421,6 +1677,14 @@ mod tests {
     }
 
     #[test]
+    fn page_1_with_a_wrong_key_is_an_error() {
+        let (d, _) = folder("page-1-key", "");
+        assert!(super::page_1(&d.join(DB_FILE), &hex_key(&d)).is_ok());
+        assert!(super::page_1(&d.join(DB_FILE), &"0".repeat(64)).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn crafted_pages_are_what_sqlcipher_reads() {
         let (d, _, old) = half_switched("craft", false);
         let same = change_page_1(&d, &old, |_| {});
@@ -1588,6 +1852,606 @@ mod tests {
             assert_eq!(crate::store::integrity_problems(s.conn()), Vec::<String>::new(), "kill {i}");
         }
         eprintln!("{kills} kills, {undo_files} left an undo file");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // ---- files put in place by hand: an older till.db, or a -wal that is not its own ----
+
+    fn sell(s: &mut SqlStore) -> String {
+        use crate::bill::{Bill, Line, TaxMode, MILLI};
+        let at = crate::clock::Stamp::civil(2026, 12, 1, 12, 0, 330);
+        if s.shift().is_none() {
+            s.open_shift(crate::store::Shift { id: String::new(), cashier_id: 1, opened_at: at, opening_cash: 0, count_skipped: false }).unwrap();
+        }
+        let p = s.search_products("sugar 1", 1).0.remove(0);
+        let line = Line { product_id: p.id, name: p.name, code: p.code, qty: MILLI, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
+        let b = Bill { lines: vec![line], discount: 0, customer_id: None, mode: TaxMode::Inclusive };
+        let total = b.totals().total;
+        s.save_bill(at, b, vec![(crate::store::Method::Cash, total)], 0).unwrap().number
+    }
+
+    /// The last bill's running number, and nothing wrong in the file.
+    fn sound(c: &Connection) -> i64 {
+        assert_eq!(c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+        assert_eq!(crate::store::integrity_problems(c), Vec::<String>::new());
+        c.query_row("SELECT COUNT(*) FROM bills", [], |r| r.get(0)).unwrap()
+    }
+
+    /// Every till.db of a till's life beside every -wal of it, also each till.db as a kill
+    /// leaves it in the middle of a fold. What is let through must open as exactly the moment
+    /// of that -wal.
+    #[test]
+    fn a_till_db_beside_a_wal_of_another_moment_is_refused_or_whole() {
+        let (d, src) = folder("pairs", "");
+        let key = hex_key(&d);
+        let mut s = Some(open_till_store(&d, &src, 0).unwrap());
+        let read = |f: &str| std::fs::read(d.join(f)).unwrap();
+        // (till.db, which -wal is its own); (-wal, bills)
+        let mut files: Vec<(Vec<u8>, Option<usize>)> = vec![];
+        let mut wals: Vec<(Vec<u8>, i64)> = vec![];
+        for step in 0..14 {
+            let before = read(DB_FILE);
+            match step % 7 {
+                3 | 6 => assert!(s.as_mut().unwrap().new_generation().unwrap()),
+                // closed and opened again
+                5 => {
+                    drop(s.take());
+                    s = Some(open_till_store(&d, &src, 0).unwrap());
+                }
+                _ => drop(sell(s.as_mut().unwrap())),
+            }
+            let bills = s.as_ref().unwrap().conn().query_row("SELECT COUNT(*) FROM bills", [], |r| r.get(0)).unwrap();
+            let after = read(DB_FILE);
+            if before != after {
+                // SQLite writes the changed pages in order, page 1 first, and that with the
+                // count of the first step, one less than in the end
+                let count = count_in(&super::page_1(&d.join(DB_FILE), &key).unwrap()) as i32;
+                let first = change_page_1(&d, after[..4096].try_into().unwrap(), |p| p[60..64].copy_from_slice(&(count - 1).to_be_bytes()));
+                let page = |b: &[u8], n: usize| b.get(n * 4096..(n + 1) * 4096).map(<[u8]>::to_vec);
+                let changed: Vec<usize> = (1..after.len() / 4096).filter(|n| page(&before, *n) != page(&after, *n)).collect();
+                // (only page 1: the second step, a whole file)
+                for k in [0, 1, changed.len() / 2, changed.len().saturating_sub(1), changed.len()].into_iter().filter(|_| !changed.is_empty()) {
+                    let mut torn = before.clone();
+                    torn[..4096].copy_from_slice(&first);
+                    for n in &changed[..k] {
+                        torn.resize(torn.len().max((n + 1) * 4096), 0);
+                        torn[n * 4096..(n + 1) * 4096].copy_from_slice(&page(&after, *n).unwrap());
+                    }
+                    files.push((torn, None));
+                }
+            }
+            files.push((after, Some(wals.len())));
+            wals.push((read("till.db-wal"), bills));
+        }
+        drop(s);
+        let x = tmp("pairs-x");
+        std::fs::create_dir_all(&x).unwrap();
+        let db = x.join(DB_FILE);
+        let (mut refused, mut whole) = (0, 0);
+        for (i, (file, own)) in files.iter().enumerate() {
+            for (j, (wal, bills)) in wals.iter().enumerate() {
+                std::fs::write(&db, file).unwrap();
+                std::fs::write(x.join("till.db-wal"), wal).unwrap();
+                let before = tree(&x);
+                let fail = wal_problem(&db, &key);
+                assert!(tree(&x) == before, "{i}/{j}: a file changed, appeared or went");
+                if fail.is_some() {
+                    assert_ne!(*own, Some(j), "its own -wal is refused");
+                    refused += 1;
+                } else {
+                    std::fs::copy(d.join("test.key"), x.join("test.key")).unwrap();
+                    assert_eq!(sound(&raw(&x)), *bills, "till.db {i} (whole: {}) with the -wal of {j}", own.is_some());
+                    whole += 1;
+                }
+                for f in ["till.db", "till.db-wal", "till.db-shm", "test.key"] {
+                    let _ = std::fs::remove_file(x.join(f));
+                }
+            }
+        }
+        println!("{refused} pairs refused, {whole} whole");
+        assert!(refused > 200 && whole >= 14);
+        for d in [&d, &x] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// A working till is killed again and again, often while it folds its -wal in. After every
+    /// kill its own folder opens, and each till.db that earlier kills left, put beside the
+    /// -wal and the last-bill of now, is refused or opens as exactly this moment.
+    /// `TILL_KILLS=400` for a long run.
+    #[test]
+    fn a_till_db_left_by_an_earlier_kill_is_never_mixed_with_a_newer_wal() {
+        const BLOB: &str = "CREATE TABLE fat (b BLOB); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400) INSERT INTO fat SELECT randomblob(4000) FROM n;";
+        let kills = std::env::var("TILL_KILLS").ok().and_then(|n| n.parse().ok()).unwrap_or(24usize);
+        // as many of the earlier files, spread over all of them
+        let beside = 12;
+        let (d, src) = folder("old-main", BLOB);
+        let x = tmp("old-main-x");
+        let key = hex_key(&d);
+        let mut old: Vec<(Vec<u8>, bool)> = Vec::new();
+        let (mut refused, mut behind, mut same, mut halves) = (0, 0, 0, 0);
+        for i in 0..kills {
+            let size = || std::fs::metadata(d.join(lastbill::LAST_BILL_FILE)).map_or(0, |m| m.len());
+            let before = size();
+            let t0 = std::time::Instant::now();
+            let mut child = start_child(&d, "fold");
+            while size() <= before {
+                assert!(t0.elapsed().as_secs() < 30, "the child never sold");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            if i % 3 == 0 {
+                std::thread::sleep(std::time::Duration::from_micros((i as u64 * 7_919) % 60_000));
+            } else {
+                // SQLite writes page 1 first: once it changes, a fold has just begun
+                let page_1 = || {
+                    use std::io::Read;
+                    let mut b = [0u8; 4096];
+                    std::fs::File::open(d.join(DB_FILE)).unwrap().read_exact(&mut b).unwrap();
+                    b
+                };
+                let was = page_1();
+                while page_1() == was {
+                    assert!(t0.elapsed().as_secs() < 30, "the child never folded");
+                }
+            }
+            child.kill().unwrap();
+            child.wait().unwrap();
+
+            let read = |f: &str| std::fs::read(d.join(f)).unwrap_or_default();
+            let (db, wal, last_bill) = (read(DB_FILE), read("till.db-wal"), read(lastbill::LAST_BILL_FILE));
+            let confirmed = lastbill::read(&d).unwrap().numbers.values().max().copied().unwrap();
+            let put = |db: &[u8], wal: &[u8]| {
+                let _ = std::fs::remove_dir_all(&x);
+                std::fs::create_dir_all(&x).unwrap();
+                for (f, b) in [(DB_FILE, db), ("till.db-wal", wal), (lastbill::LAST_BILL_FILE, &last_bill), ("test.key", key.as_bytes()), (DONE_FILE, b"")] {
+                    std::fs::write(x.join(f), b).unwrap();
+                }
+            };
+            put(&db, &wal);
+            let now = sound(open_till_store(&x, &src, 0).unwrap_or_else(|e| panic!("kill {i}: its own folder: {e:?}")).conn());
+            assert!(now >= confirmed, "kill {i}: {now} bills, {confirmed} confirmed");
+            // is it half folded in?
+            put(&db, b"");
+            let half = !open_immutable(&x.join(DB_FILE), &key).and_then(|c| c.query_row("PRAGMA integrity_check(1)", [], |r| r.get::<_, String>(0))).is_ok_and(|r| r == "ok");
+            halves += half as usize;
+            let step = old.len().div_ceil(beside).max(1);
+            for (k, (file, half)) in old.iter().enumerate().rev().step_by(step).chain(old.iter().enumerate().filter(|(_, o)| o.1).rev().take(beside)) {
+                put(file, &wal);
+                let files = snapshot(&x);
+                match open_till_store(&x, &src, 0) {
+                    Ok(s) => {
+                        assert_eq!(sound(s.conn()), now, "till.db of kill {k} (half: {half}) with the -wal of {i}");
+                        same += 1;
+                    }
+                    Err(e) => {
+                        match e {
+                            OpenFail::WalNotOurs(_) => refused += 1,
+                            OpenFail::Behind { .. } => behind += 1,
+                            e => panic!("till.db of kill {k} with the -wal of {i}: {e:?}"),
+                        }
+                        assert!(snapshot(&x) == files, "a file changed, appeared or went");
+                    }
+                }
+            }
+            old.push((db, half));
+        }
+        println!("{kills} kills, {halves} left till.db half folded in; older files: {refused} do not belong, {behind} too old, {same} opened whole");
+        assert!(refused > kills && halves > kills / 12, "too few folds were hit");
+        for d in [&d, &x] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn a_wal_that_is_not_the_files_own_is_refused_and_not_touched() {
+        let (d, src) = folder("not-own", "");
+        let older = std::fs::read(d.join(DB_FILE)).unwrap();
+        let mut s = open_till_store(&d, &src, 0).unwrap();
+        sell(&mut s);
+        // a crash: till.db and its -wal, as they are
+        let x = tmp("not-own-x");
+        std::fs::create_dir_all(&x).unwrap();
+        for f in [DB_FILE, "till.db-wal", "test.key", DONE_FILE] {
+            std::fs::copy(d.join(f), x.join(f)).unwrap();
+        }
+        let own = std::fs::read(x.join(DB_FILE)).unwrap();
+        let refused = |what: &str| {
+            let before = snapshot(&x);
+            assert_eq!(open_till_store(&x, &src, 0).err(), Some(OpenFail::WalNotOurs(x.join(DB_FILE))), "{what}");
+            assert!(snapshot(&x) == before, "{what}: a file changed, appeared or went");
+        };
+        std::fs::write(x.join(DB_FILE), &older).unwrap();
+        refused("an older till.db");
+        // another till's -wal: another key
+        std::fs::write(x.join(DB_FILE), &own).unwrap();
+        let (other, other_src) = folder("not-own-other", "");
+        let o = open_till_store(&other, &other_src, 0).unwrap();
+        std::fs::copy(other.join("till.db-wal"), x.join("till.db-wal")).unwrap();
+        refused("another till's -wal");
+        // its own: fine
+        std::fs::copy(d.join("till.db-wal"), x.join("till.db-wal")).unwrap();
+        assert_eq!(sound(open_till_store(&x, &src, 0).unwrap().conn()), 1);
+        drop((s, o));
+        for d in [&d, &x, &other] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn an_older_copy_never_gives_a_number_twice() {
+        let (d, src) = folder("behind", "");
+        let mut s = open_till_store(&d, &src, 0).unwrap();
+        let first = sell(&mut s);
+        drop(s);
+        let copy = std::fs::read(d.join(DB_FILE)).unwrap();
+        let mut s = open_till_store(&d, &src, 0).unwrap();
+        let mut last = String::new();
+        for _ in 0..3 {
+            last = sell(&mut s);
+        }
+        let id = s.recent_bills(1).remove(0).id;
+        let at = crate::clock::Stamp::civil(2026, 12, 1, 13, 0, 330);
+        s.save_return(at, &id, &[crate::bill::MILLI], crate::store::Method::Cash).unwrap();
+        // both are in the file before the till says "saved"
+        assert!(lastbill::read(&d).unwrap().numbers.values().eq([&4, &1]));
+        drop(s);
+        let newest = std::fs::read(d.join(DB_FILE)).unwrap();
+        std::fs::write(d.join(DB_FILE), &copy).unwrap();
+        // the marks of the setup make no difference
+        for mark in ["", DONE_FILE] {
+            let _ = std::fs::remove_file(d.join(mark));
+            let before = snapshot(&d);
+            let want = OpenFail::Behind { db: d.join(DB_FILE), printed: last.clone(), has: first.clone() };
+            for _ in 0..2 {
+                assert_eq!(open_till_store(&d, &src, 0).err(), Some(want.clone()));
+            }
+            assert!(snapshot(&d) == before, "a file changed, appeared or went");
+        }
+        // the newer data back: it goes on
+        std::fs::write(d.join(DB_FILE), &newest).unwrap();
+        let mut s = open_till_store(&d, &src, 0).unwrap();
+        assert_eq!(s.take_problem(), None);
+        assert!(sell(&mut s).ends_with("/5"));
+        drop(s);
+        // the numbers cannot be read at all
+        let c = raw(&d);
+        c.execute_batch("ALTER TABLE series RENAME TO series_gone").unwrap();
+        drop(c);
+        let before = snapshot(&d);
+        assert!(matches!(open_till_store(&d, &src, 0).err(), Some(OpenFail::Behind { printed, has, .. }) if printed.ends_with("/5") && has == UNREADABLE));
+        assert!(snapshot(&d) == before);
+        raw(&d).execute_batch("ALTER TABLE series_gone RENAME TO series").unwrap();
+        // only the return is missing
+        let c = raw(&d);
+        c.execute("UPDATE series SET last_n = 0 WHERE series LIKE '%R'", []).unwrap();
+        drop(c);
+        assert!(matches!(open_till_store(&d, &src, 0).err(), Some(OpenFail::Behind { printed, has, .. }) if printed.ends_with("/R1") && has == "none"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The older data with its own -wal, as a crash left them: also refused before SQLite
+    /// makes a -shm or folds anything in.
+    #[test]
+    fn an_older_pair_of_files_is_refused_and_not_touched() {
+        let (d, src) = folder("behind-pair", "");
+        let mut s = open_till_store(&d, &src, 0).unwrap();
+        sell(&mut s);
+        let x = tmp("behind-pair-x");
+        std::fs::create_dir_all(&x).unwrap();
+        for f in [DB_FILE, "till.db-wal", "test.key", DONE_FILE] {
+            std::fs::copy(d.join(f), x.join(f)).unwrap();
+        }
+        sell(&mut s);
+        std::fs::copy(d.join(lastbill::LAST_BILL_FILE), x.join(lastbill::LAST_BILL_FILE)).unwrap();
+        let before = snapshot(&x);
+        assert!(matches!(open_till_store(&x, &src, 0).err(), Some(OpenFail::Behind { printed, has, .. }) if printed.ends_with("/2") && has.ends_with("/1")));
+        assert!(snapshot(&x) == before, "a file changed, appeared or went");
+        drop(s);
+        for d in [&d, &x] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// Killed between the bill and its number: the next start brings the file up to date.
+    #[test]
+    fn a_last_bill_that_is_behind_is_brought_up_to_date() {
+        let (d, src) = folder("lift", "");
+        let f = d.join(lastbill::LAST_BILL_FILE);
+        let mut s = open_till_store(&d, &src, 0).unwrap();
+        sell(&mut s);
+        let at_1 = std::fs::read(&f).unwrap();
+        sell(&mut s);
+        drop(s);
+        std::fs::write(&f, at_1).unwrap();
+        assert_eq!(open_till_store(&d, &src, 0).unwrap().take_problem(), None);
+        assert!(lastbill::read(&d).unwrap().numbers.values().eq([&2]));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// With `last-bill` there and a number in it, nothing starts as a new till.
+    #[test]
+    fn last_bill_proves_a_used_till_and_a_new_folder_starts_at_1() {
+        let (d, src) = folder("used", "");
+        sell(&mut open_till_store(&d, &src, 0).unwrap());
+        let printed = std::fs::read(d.join(lastbill::LAST_BILL_FILE)).unwrap();
+        for f in [DONE_FILE, DB_FILE] {
+            std::fs::remove_file(d.join(f)).unwrap();
+        }
+        let refused = |d: &Path, src: &KeySource, want: OpenFail| {
+            let before = snapshot(d);
+            assert_eq!(open_till_store(d, src, 0).err(), Some(want));
+            assert!(snapshot(d) == before, "a file changed, appeared or went");
+        };
+        refused(&d, &src, OpenFail::MissingFile { db: d.join(DB_FILE), finished: true });
+        std::fs::write(d.join(DB_FILE), b"").unwrap();
+        std::fs::write(d.join(SETUP_FILE), b"").unwrap();
+        refused(&d, &src, OpenFail::EmptyFile { db: d.join(DB_FILE), finished: true });
+        // a first setup torn by a power cut is started again, but not here
+        let (t, t_src) = torn_setup("used-torn");
+        std::fs::write(t.join(lastbill::LAST_BILL_FILE), &printed).unwrap();
+        refused(&t, &t_src, OpenFail::KeyWrong(t.join(DB_FILE)));
+        // the whole folder moved away: a new till
+        let moved = tmp("used-moved");
+        std::fs::rename(&d, &moved).unwrap();
+        let mut s = open_till_store(&d, &src, 0).unwrap();
+        assert_eq!(s.take_problem(), None);
+        assert!(sell(&mut s).ends_with("/1"));
+        drop(s);
+        for d in [&d, &t, &moved] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn a_missing_or_damaged_last_bill_is_made_again_and_told() {
+        let (d, src) = folder("no-last-bill", "");
+        let f = d.join(lastbill::LAST_BILL_FILE);
+        sell(&mut open_till_store(&d, &src, 0).unwrap());
+        let remade = || lastbill::read(&d).unwrap().numbers.values().eq([&1]);
+        for damage in [|f: &Path| std::fs::remove_file(f).unwrap(), |f: &Path| std::fs::write(f, b"").unwrap(), |f: &Path| std::fs::write(f, [0u8; 300]).unwrap()] {
+            damage(&f);
+            // asked at every start until it is answered
+            for _ in 0..2 {
+                let s = open_till_store(&d, &src, 0).unwrap();
+                assert!(s.last_bill_remade().is_some_and(|m| m.ends_with("/1")));
+                assert!(remade());
+            }
+            open_till_store(&d, &src, 0).unwrap().confirm_last_bill().unwrap();
+            assert_eq!(open_till_store(&d, &src, 0).unwrap().last_bill_remade(), None);
+        }
+        // the data is from before the file, so it does not know: `setup-done` does
+        std::fs::remove_file(&f).unwrap();
+        raw(&d).execute("DELETE FROM settings WHERE key = ?1", [LAST_BILL_SETTING]).unwrap();
+        let mut s = open_till_store(&d, &src, 0).unwrap();
+        assert!(s.last_bill_remade().is_some());
+        s.confirm_last_bill().unwrap();
+        drop(s);
+        // it cannot be written: the till sells, and says so at every bill
+        let mut read_only = std::fs::metadata(&f).unwrap().permissions();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&f, read_only.clone()).unwrap();
+        let mut s = open_till_store(&d, &src, 0).unwrap();
+        for n in 1..=3 {
+            assert!(s.take_problem().is_some_and(|m| m.contains("could not be written")), "bill {n}");
+            sell(&mut s);
+        }
+        drop(s);
+        #[allow(clippy::permissions_set_readonly_false)]
+        read_only.set_readonly(false);
+        std::fs::set_permissions(&f, read_only).unwrap();
+        assert!(open_till_store(&d, &src, 0).unwrap().take_problem().is_none());
+        assert!(lastbill::read(&d).unwrap().numbers.values().eq([&4]));
+        // a till from before the file: made without a word
+        std::fs::remove_file(&f).unwrap();
+        std::fs::write(d.join(DONE_FILE), b"").unwrap();
+        raw(&d).execute("DELETE FROM settings WHERE key = ?1", [LAST_BILL_SETTING]).unwrap();
+        assert_eq!(open_till_store(&d, &src, 0).unwrap().last_bill_remade(), None);
+        assert!(lastbill::read(&d).unwrap().numbers.values().eq([&4]));
+        std::fs::remove_file(&f).unwrap();
+        std::fs::create_dir(&f).unwrap();
+        assert!(matches!(open_till_store(&d, &src, 0).err(), Some(OpenFail::Io(_))), "it cannot even be read: nobody knows the last number");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The till and its sender thread each have the file open.
+    #[test]
+    fn a_second_connection_of_the_same_till_opens_beside_the_first() {
+        let (d, src) = folder("second", "");
+        let mut a = open_till_store(&d, &src, 0).unwrap();
+        for n in 1..=5 {
+            let mut b = open_till_store(&d, &src, 0).unwrap();
+            assert_eq!(b.setting("k").is_some(), n > 1);
+            b.set_setting("k", "v").unwrap();
+            assert!(sell(&mut a).ends_with(&format!("/{n}")));
+            a.new_generation().unwrap();
+        }
+        assert_eq!(a.take_problem(), None);
+        drop(a);
+        // all closed: the next open is a first one again
+        assert!(OpenHere::new(&d.join(DB_FILE)).first);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A shop's day without a restart: the -wal does not grow without end.
+    #[test]
+    fn the_wal_is_folded_in_while_the_till_sells() {
+        let (d, src) = folder("long", "");
+        let mut s = open_till_store(&d, &src, 0).unwrap();
+        let count = |s: &SqlStore| s.conn().query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap();
+        for _ in 0..2 {
+            let (before, mut sold) = (count(&s), 0);
+            // the backup tests beside this one can put it off for a while
+            while count(&s) == before {
+                sell(&mut s);
+                sold += 1;
+                assert!(sold < 5_000, "never folded in");
+            }
+            assert_eq!(count(&s), before + 3);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Someone reads, for however long: the fold waits, and the file is not touched at all.
+    /// A part folded in would give a file that no -wal copied earlier belongs to.
+    #[test]
+    fn a_fold_is_all_or_nothing_and_never_waits() {
+        let (d, src) = folder("reader", "");
+        let mut s = open_till_store(&d, &src, 0).unwrap();
+        sell(&mut s);
+        let reader = raw(&d);
+        reader.execute_batch("BEGIN; SELECT * FROM bills").unwrap();
+        for _ in 0..3 {
+            sell(&mut s);
+            let before = std::fs::read(d.join(DB_FILE)).unwrap();
+            let t = std::time::Instant::now();
+            assert!(!s.new_generation().unwrap());
+            assert!(t.elapsed().as_secs() < 2, "it waited");
+            assert!(std::fs::read(d.join(DB_FILE)).unwrap() == before, "a part was folded in");
+        }
+        // stopped here, it opens as it should
+        let x = tmp("reader-x");
+        std::fs::create_dir_all(&x).unwrap();
+        for f in [DB_FILE, "till.db-wal", "test.key", DONE_FILE, lastbill::LAST_BILL_FILE] {
+            std::fs::copy(d.join(f), x.join(f)).unwrap();
+        }
+        assert_eq!(sound(open_till_store(&x, &src, 0).unwrap().conn()), 4);
+        // a writer in between ends the attempt as well
+        reader.execute_batch("COMMIT; BEGIN IMMEDIATE").unwrap();
+        s.conn().busy_timeout(std::time::Duration::ZERO).unwrap();
+        assert!(!matches!(s.new_generation(), Ok(true)));
+        reader.execute_batch("COMMIT").unwrap();
+        assert!(s.new_generation().unwrap());
+        assert_eq!(sound(s.conn()), 4);
+        drop((s, reader));
+        for d in [&d, &x] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// The sender thread writes at any time. Every new -wal still begins with the counter.
+    #[test]
+    fn a_new_wal_begins_with_the_counter_whoever_writes() {
+        let (d, src) = folder("begins", "");
+        let key = hex_key(&d);
+        // also the first one after a clean close, before anything is folded in
+        let mut s = open_beside_the_till(&d, &src, 0).unwrap();
+        s.set_setting("k", "v").unwrap();
+        assert!(first_count(&d.join(DB_FILE), &key).is_some());
+        drop(s);
+        let mut s = open_till_store(&d, &src, 0).unwrap();
+        let mut other = open_till_store(&d, &src, 0).unwrap();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let mut folded = 0;
+        std::thread::scope(|t| {
+            t.spawn(|| {
+                let mut n = 0u64;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    n += 1;
+                    let t = std::time::Instant::now();
+                    // This folds without a break, so on a slow PC the writer may find the lock
+                    // taken at every look for 5 s. Refused sooner than that is a fault.
+                    if let Err(e) = other.set_setting("k", &n.to_string()) {
+                        assert!(t.elapsed().as_millis() > 4_500, "refused after {:?}: {e:?}", t.elapsed());
+                        println!("a write waited in vain for {:?}", t.elapsed());
+                    }
+                    std::thread::sleep(std::time::Duration::from_micros(n * 37 % 900));
+                }
+            });
+            let t0 = std::time::Instant::now();
+            while t0.elapsed().as_secs() < 10 || (folded < 60 && t0.elapsed().as_secs() < 60) {
+                // busy: the other one has just begun to write
+                folded += s.new_generation().unwrap_or(false) as u32;
+                let begins = first_count(&d.join(DB_FILE), &key);
+                if begins.is_none() {
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    panic!("the -wal begins with something else");
+                }
+            }
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        assert!(folded > 5, "only {folded} folds");
+        drop((s, other));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Without the counter (an older till) the full check still finds two files that make a
+    /// damaged one.
+    #[test]
+    fn files_from_before_the_counter_that_do_not_fit_are_refused() {
+        let (d, src) = folder("no-counter", "PRAGMA user_version = 0;");
+        let older = std::fs::read(d.join(DB_FILE)).unwrap();
+        let c = raw(&d);
+        c.execute_batch("CREATE TABLE fat (b BLOB); INSERT INTO fat SELECT randomblob(4000) FROM products; PRAGMA wal_checkpoint(TRUNCATE); INSERT INTO fat VALUES (1); INSERT INTO settings VALUES ('k', 'v')").unwrap();
+        let x = tmp("no-counter-x");
+        std::fs::create_dir_all(&x).unwrap();
+        for f in [DB_FILE, "till.db-wal", "test.key", DONE_FILE] {
+            std::fs::copy(d.join(f), x.join(f)).unwrap();
+        }
+        let own = std::fs::read(x.join(DB_FILE)).unwrap();
+        std::fs::write(x.join(DB_FILE), older).unwrap();
+        let before = snapshot(&x);
+        assert_eq!(open_till_store(&x, &src, 0).err(), Some(OpenFail::WalNotOurs(x.join(DB_FILE))));
+        assert!(snapshot(&x) == before, "a file changed, appeared or went");
+        std::fs::write(x.join(DB_FILE), own).unwrap();
+        assert_eq!(open_till_store(&x, &src, 0).unwrap().setting("k").as_deref(), Some("v"));
+        drop(c);
+        for d in [&d, &x] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// The first start after the update, with a -wal that the older till left in a crash.
+    #[test]
+    fn a_wal_from_before_the_counter_still_opens() {
+        let (d, src) = folder("before-counter", "");
+        sell(&mut open_till_store(&d, &src, 0).unwrap());
+        raw(&d).execute_batch("PRAGMA user_version = 0").unwrap();
+        let c = raw(&d);
+        c.execute_batch("UPDATE settings SET value = value; DELETE FROM settings WHERE key = 'last_bill_file'; INSERT INTO settings VALUES ('k', 'in the wal')").unwrap();
+        let x = tmp("before-counter-x");
+        std::fs::create_dir_all(&x).unwrap();
+        for f in [DB_FILE, "till.db-wal", "test.key", DONE_FILE] {
+            std::fs::copy(d.join(f), x.join(f)).unwrap();
+        }
+        assert_eq!(first_count(&x.join(DB_FILE), &hex_key(&d)), None);
+        for _ in 0..2 {
+            let s = open_till_store(&x, &src, 0).unwrap();
+            assert_eq!(s.setting("k").as_deref(), Some("in the wal"));
+            assert_eq!(sound(s.conn()), 1);
+        }
+        drop(c);
+        for d in [&d, &x] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// `TILL_KILLS=400` for a long run.
+    #[test]
+    fn killed_while_selling_and_folding_the_wal_in_the_next_start_works() {
+        let kills = std::env::var("TILL_KILLS").ok().and_then(|n| n.parse().ok()).unwrap_or(60u64);
+        let (d, src) = folder("fold-kill", "");
+        let mut last = 0;
+        for i in 0..kills {
+            let size = || std::fs::metadata(d.join(lastbill::LAST_BILL_FILE)).map_or(0, |m| m.len());
+            let before = size();
+            let t0 = std::time::Instant::now();
+            let mut child = start_child(&d, "sell");
+            // every 4th while it opens, the others once it has sold: a slow PC needs longer to start
+            while i % 4 != 3 && size() <= before {
+                assert!(t0.elapsed().as_secs() < 30, "the child never sold");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            std::thread::sleep(std::time::Duration::from_micros((i * 7_919) % 60_000));
+            child.kill().unwrap();
+            child.wait().unwrap();
+            let printed = lastbill::read(&d).unwrap().numbers.values().max().copied().unwrap_or(0);
+            let s = open_till_store(&d, &src, 0).unwrap_or_else(|e| panic!("kill {i}: {e:?}"));
+            let bills = sound(s.conn());
+            assert!(bills >= last && (bills == printed || bills == printed + 1), "kill {i}: {bills} bills, last-bill says {printed}");
+            last = bills;
+        }
+        println!("{kills} kills, {last} bills");
+        assert!(last > kills as i64 / 4, "{last} bills in {kills} kills");
         let _ = std::fs::remove_dir_all(&d);
     }
 

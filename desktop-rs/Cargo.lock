@@ -618,8 +618,10 @@ dependencies = [
  "bookledger-print",
  "getrandom 0.3.4",
  "keyring",
+ "libc",
  "rusqlite",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

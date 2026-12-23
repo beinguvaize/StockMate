@@ -126,6 +126,12 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
                 (6, db.display().to_string())
             }
             OpenFail::VersionUnreadable { why, .. } => (7, why.clone()),
+            OpenFail::WalNotOurs(db) => (10, db.display().to_string()),
+            OpenFail::Behind { db, printed, has } => {
+                s.set_block_printed(printed.into());
+                s.set_block_has(if has == "none" { "".into() } else { has.into() });
+                (11, db.display().to_string())
+            }
             OpenFail::EmptyFile { db, finished } | OpenFail::MissingFile { db, finished } => {
                 s.set_block_unsure(!finished);
                 (if matches!(b, OpenFail::EmptyFile { .. }) { 8 } else { 9 }, db.display().to_string())
@@ -133,6 +139,12 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
         };
         s.set_block_kind(kind);
         s.set_block_detail(detail.into());
+    }
+
+    if let Some(last) = &t.last_bill_remade {
+        s.set_block_kind(12);
+        s.set_block_has(last.into());
+        s.set_block_detail(bookledger_store::lastbill::LAST_BILL_FILE.into());
     }
 
     // shell
@@ -925,6 +937,7 @@ pub fn wire_with_sync(win: &TillWindow, mut till: Till, sync: Option<crate::sync
     if sync.is_some() {
         till.net = Some(NetView::default());
         till.note_outbox();
+        till.note_store_problem();
     }
     let ui = Rc::new(Ui {
         till: Rc::new(RefCell::new(till)),

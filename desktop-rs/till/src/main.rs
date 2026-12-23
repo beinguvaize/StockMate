@@ -185,6 +185,8 @@ fn main() {
     if let Some(why) = ok.then(|| till::secure::setup_problem(&dir)).flatten() {
         till.note_setup_file(&why);
     }
+    till.note_store_problem();
+    till.ask_last_bill();
     // The server link runs on its own thread; the screens never wait for it.
     let sync = if !ok {
         None
@@ -254,10 +256,22 @@ fn status(dir: &std::path::Path) -> i32 {
             return 1;
         }
     }
-    let s = match open_till_store(dir, &KeySource::OsStore, now) {
+    // the till may be running; if not, none can start until this is done
+    let alone = till::instance::acquire(dir);
+    let open = if alone.is_ok() { open_till_store } else { till::secure::open_beside_the_till };
+    let s = match open(dir, &KeySource::OsStore, now) {
         Ok(s) => s,
         Err(OpenFail::NewerFile { file, known, .. }) => {
             println!("data folder: {}\nthe data was last used by a newer bookledger till (data version {file}; this till knows up to {known}). No data was changed. Install the newer till.", dir.display());
+            return 1;
+        }
+        Err(OpenFail::Behind { printed, has, .. }) => {
+            let ends = if has == till::secure::UNREADABLE { "the last number in the data cannot be read".into() } else { format!("the data ends at {has}") };
+            println!("data folder: {}\ndata is missing: the last number recorded is {printed}, {ends}. Nothing was changed. Do not delete anything, also not the file last-bill. Call support.", dir.display());
+            return 1;
+        }
+        Err(OpenFail::WalNotOurs(_)) => {
+            println!("data folder: {}\ntill.db and till.db-wal do not belong together, or are damaged. Nothing was changed. Do not delete anything. Call support.", dir.display());
             return 1;
         }
         Err(e) => {
