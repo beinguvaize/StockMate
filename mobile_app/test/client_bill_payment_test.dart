@@ -3,6 +3,7 @@
 // refusal, and no client_payments row written by the phone.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -271,6 +272,82 @@ void main() {
       _store.forgetMemory();
       expect(await _record(s), SettleAnswer.recorded);
     });
+  });
+
+  group('a damaged saved list', () {
+    const attempts = 'pending_bill_payments_v1';
+    const said = 'said_saved_bill_payments_v1';
+    final good = {
+      attempts: jsonEncode([
+        PendingBillPayment(
+                id: 'CP-1',
+                tenantId: 'T1',
+                saleId: 'SAL-1',
+                amount: 400,
+                method: 'UPI',
+                date: '2026-12-22',
+                savedAt: DateTime.now())
+            .toJson()
+      ]),
+      said: jsonEncode([
+        SavedReport('T1', 'SAL-1', 500, 'CASH', DateTime.now()).toJson()
+      ]),
+    };
+    final damage = <String, Object>{
+      'not JSON': 'xx{',
+      'cut short': '[{"id":"CP-9",',
+      'not a list': '{"a":1}',
+      'entry not a map': '[7]',
+      'entry missing fields': '[{"id":"CP-9"}]',
+      'not text at all': 42,
+    };
+    for (final bad in [attempts, said]) {
+      for (final kind in damage.entries) {
+        test('${bad == attempts ? 'attempts' : 'saved reports'}: ${kind.key}',
+            () async {
+          final other = bad == attempts ? said : attempts;
+          SharedPreferences.setMockInitialValues(
+              {bad: kind.value, other: good[other]!});
+          _store.forgetMemory();
+          expect(await _store.warning(), PendingBillPayments.damagedLine);
+          expect((await _store.forBill('T1', 'SAL-1')).length,
+              other == attempts ? 1 : 0);
+          expect(_store.saidSavedAt('T1', 'SAL-1', 500, 'CASH') != null,
+              other == said);
+          final prefs = await SharedPreferences.getInstance();
+          expect(prefs.get('$bad.damaged'), '${kind.value}');
+          // A save writes over neither the aside copy nor the good list.
+          await _store.add(PendingBillPayment(
+              id: 'CP-2',
+              tenantId: 'T1',
+              saleId: 'SAL-2',
+              amount: 1,
+              method: 'CASH',
+              date: '2026-12-22',
+              savedAt: DateTime.now()));
+          _store.forgetMemory();
+          expect((await _store.forBill('T1', 'SAL-1')).length,
+              other == attempts ? 1 : 0);
+          expect(prefs.get('$bad.damaged'), '${kind.value}');
+          expect(await _store.warning(), PendingBillPayments.damagedLine,
+              reason: 'still said after a restart');
+        });
+      }
+    }
+
+    test('nothing damaged says nothing', () async {
+      SharedPreferences.setMockInitialValues({...good});
+      _store.forgetMemory();
+      expect(await _store.warning(), isNull);
+    });
+  });
+
+  test('a clock set back says "earlier", with no time', () {
+    final now = DateTime(2026, 12, 23, 12);
+    expect(
+        repeatQuestion(500, 'CASH', now.add(const Duration(hours: 2)), now: now),
+        '₹500 cash was already saved on this bill earlier. '
+        'Record another ₹500 cash?');
   });
 
   test('a check that cannot read drops nothing', () async {
