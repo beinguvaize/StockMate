@@ -248,8 +248,9 @@ fn refuse_open(db: &Path, size: u64, key: &str, finished: bool) -> Option<OpenFa
 }
 
 /// Would playing back the `-journal` undo a cut-off switch to WAL mode and nothing else?
-/// Tried on a copy of both files in the system's temp folder (they are encrypted), so that
-/// nothing changes here. The switch rewrites page 1 only, and in it only the mode and a
+/// Tried on a copy of both files (they are encrypted) in the system's temp folder, not in the
+/// data folder: this may end in a refusal, which must leave the data folder as it was, and a
+/// copy left there by a kill could be taken for the till's data. The switch rewrites page 1 only, and in it only the mode and a
 /// change counter. So afterwards the length and every other page must be the same byte for
 /// byte, page 1 must say the same about the data, and the copy must be in the older mode.
 fn undoes_only_the_wal_switch(db: &Path, key: &str) -> Result<bool, Box<dyn std::error::Error>> {
@@ -259,14 +260,11 @@ fn undoes_only_the_wal_switch(db: &Path, key: &str) -> Result<bool, Box<dyn std:
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let t = Temp(std::env::temp_dir().join(format!("bookledger-till-undo-{}-{n}", std::process::id())));
-    let _ = std::fs::remove_dir_all(&t.0);
-    std::fs::create_dir_all(&t.0)?;
+    let t = Temp(make_undo_folder(&std::env::temp_dir())?);
     let copy = t.0.join(DB_FILE);
     std::fs::copy(db, &copy)?;
     std::fs::copy(db.with_file_name(format!("{DB_FILE}-journal")), t.0.join(format!("{DB_FILE}-journal")))?;
+    crate::store::chaos_pause();
     {
         let c = Connection::open(&copy)?;
         apply_key(&c, key)?;
@@ -277,6 +275,60 @@ fn undoes_only_the_wal_switch(db: &Path, key: &str) -> Result<bool, Box<dyn std:
         }
     }
     Ok(same_after_page_1(db, &copy)? && page_1_facts(db, key)? == page_1_facts(&copy, key)?)
+}
+
+const UNDO_FOLDER: &str = "bookledger-till-undo-";
+/// Older than this, a folder of ours in the temp folder was left by a till that was killed.
+const UNDO_FOLDER_STALE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Makes a new, empty folder that only this user can open. On Unix that is mode 0700. On
+/// Windows it takes the access of the temp folder, which by default is inside the user's
+/// profile: the user, SYSTEM and administrators.
+fn make_undo_folder(temp: &Path) -> std::io::Result<PathBuf> {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    loop {
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = temp.join(format!("{UNDO_FOLDER}{}-{n}", std::process::id()));
+        match b.create(&p) {
+            Ok(()) => return Ok(p),
+            // never a folder that is already there: it may be someone else's, or a link
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// At the start of the till: removes the copies that a killed till left in the temp folder.
+pub fn remove_stale_undo_folders() {
+    sweep_undo_folders(&std::env::temp_dir(), std::time::SystemTime::now());
+}
+
+/// Only real folders (no links) directly in `temp`, named as `make_undo_folder` names them,
+/// in which nothing has changed for a while: another till may be using a newer one.
+fn sweep_undo_folders(temp: &Path, now: std::time::SystemTime) {
+    let ours = |name: &str| {
+        let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        name.strip_prefix(UNDO_FOLDER).and_then(|r| r.split_once('-')).is_some_and(|(pid, n)| number(pid) && number(n))
+    };
+    let old = |m: std::io::Result<std::fs::Metadata>| {
+        m.and_then(|m| m.modified()).is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age > UNDO_FOLDER_STALE))
+    };
+    let Ok(all) = std::fs::read_dir(temp) else { return };
+    for e in all.flatten() {
+        // file_type and DirEntry::metadata do not follow links
+        if !e.file_name().to_str().is_some_and(ours) || !e.file_type().is_ok_and(|t| t.is_dir()) || !old(e.metadata()) {
+            continue;
+        }
+        let Ok(mut inside) = std::fs::read_dir(e.path()) else { continue };
+        if inside.all(|f| f.is_ok_and(|f| old(f.metadata()))) {
+            if let Err(why) = std::fs::remove_dir_all(e.path()) {
+                eprintln!("bookledger till: could not remove {}: {why}", e.path().display());
+            }
+        }
+    }
 }
 
 /// Same length, and the same bytes from the second page on.
@@ -849,7 +901,7 @@ mod tests {
     fn child_of_the_kill_tests() {
         let Ok(dir) = std::env::var("TILL_KILL_TEST_DIR").map(PathBuf::from) else { return };
         let src = KeySource::TestFile(dir.join("test.key"));
-        if std::env::var("TILL_KILL_TEST_JOB").as_deref() == Ok("torn") {
+        if matches!(std::env::var("TILL_KILL_TEST_JOB").as_deref(), Ok("torn" | "undo-copy")) {
             crate::store::CHAOS_PAUSE_US.store(100_000, std::sync::atomic::Ordering::Relaxed);
             let _ = open_till_store(&dir, &src, 0);
             return;
@@ -863,8 +915,16 @@ mod tests {
     }
 
     fn start_child(dir: &Path, job: &str) -> std::process::Child {
-        std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["secure::tests::child_of_the_kill_tests", "--exact", "--nocapture"])
+        start_child_in(dir, job, None)
+    }
+
+    fn start_child_in(dir: &Path, job: &str, temp: Option<&Path>) -> std::process::Child {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        if let Some(t) = temp {
+            // Unix reads the first, Windows the others
+            c.env("TMPDIR", t).env("TMP", t).env("TEMP", t);
+        }
+        c.args(["secure::tests::child_of_the_kill_tests", "--exact", "--nocapture"])
             .env("TILL_KILL_TEST_DIR", dir)
             .env("TILL_KILL_TEST_JOB", job)
             .stdout(std::process::Stdio::null())
@@ -944,6 +1004,77 @@ mod tests {
             assert!(!d.join("till.db-journal").exists());
             let _ = std::fs::remove_dir_all(&d);
         }
+    }
+
+    #[test]
+    fn killed_while_it_tries_the_undo_file_only_a_private_copy_stays_and_is_swept_later() {
+        for _ in 0..5 {
+            let (d, src) = old_mode("undo-copy");
+            std::fs::write(d.join("till.db-journal"), undo_file(pages(&d), &[page_1(&d)])).unwrap();
+            let before = snapshot(&d);
+            // the child's own temp folder
+            let temp = tmp("undo-copy-temp");
+            std::fs::create_dir_all(&temp).unwrap();
+            let left = || std::fs::read_dir(&temp).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>();
+            let mut child = start_child_in(&d, "undo-copy", Some(&temp));
+            let t0 = std::time::Instant::now();
+            while !left().iter().any(|p| p.join("till.db-journal").exists()) {
+                assert!(t0.elapsed().as_secs() < 30, "the child never got there");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            child.kill().unwrap();
+            child.wait().unwrap();
+            assert_eq!(left().len(), 1);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(std::fs::metadata(&left()[0]).unwrap().permissions().mode() & 0o777, 0o700);
+            }
+            assert!(snapshot(&d) == before, "the data folder is as it was");
+            // too new to be sure that no till uses it
+            sweep_undo_folders(&temp, std::time::SystemTime::now());
+            assert_eq!(left().len(), 1);
+            sweep_undo_folders(&temp, std::time::SystemTime::now() + UNDO_FOLDER_STALE * 2);
+            assert!(left().is_empty());
+            assert_eq!(open_till_store(&d, &src, 0).unwrap().setting("k").as_deref(), Some("kept"));
+            for x in [&d, &temp] {
+                let _ = std::fs::remove_dir_all(x);
+            }
+        }
+    }
+
+    #[test]
+    fn the_sweep_takes_only_our_own_old_folders() {
+        let temp = tmp("sweep");
+        let keep = ["bookledger-till-undo-", "bookledger-till-undo-12", "bookledger-till-undo-12-x", "bookledger-till-undo-1-2-3", "bookledger-till", "my-bookledger-till-undo-1-2"];
+        for name in keep.iter().chain(&["bookledger-till-undo-12-0", "bookledger-till-undo-12-1"]) {
+            std::fs::create_dir_all(temp.join(name)).unwrap();
+            std::fs::write(temp.join(name).join("till.db"), b"x").unwrap();
+        }
+        // a file with such a name, and a link with such a name to a folder with data
+        std::fs::write(temp.join("bookledger-till-undo-3-0"), b"a file").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(temp.join("bookledger-till"), temp.join("bookledger-till-undo-4-0")).unwrap();
+        // one of ours with a link inside: the link goes, what it points to stays
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(temp.join("bookledger-till"), temp.join("bookledger-till-undo-12-1").join("link")).unwrap();
+        let later = std::time::SystemTime::now() + UNDO_FOLDER_STALE * 2;
+
+        sweep_undo_folders(&temp, std::time::SystemTime::now());
+        assert!(temp.join("bookledger-till-undo-12-0").exists(), "new ones stay");
+        sweep_undo_folders(&temp, later);
+        assert!(!temp.join("bookledger-till-undo-12-0").exists() && !temp.join("bookledger-till-undo-12-1").exists());
+        for name in keep {
+            assert!(temp.join(name).join("till.db").exists(), "{name}");
+        }
+        assert!(temp.join("bookledger-till-undo-3-0").exists());
+        #[cfg(unix)]
+        assert!(temp.join("bookledger-till-undo-4-0").symlink_metadata().is_ok());
+        // a folder that is already there is never taken over
+        let a = make_undo_folder(&temp).unwrap();
+        let b = make_undo_folder(&temp).unwrap();
+        assert!(a != b && a.is_dir() && b.is_dir());
+        let _ = std::fs::remove_dir_all(&temp);
     }
 
     /// Looks like the switch's undo file, but is not: refused, nothing touched.

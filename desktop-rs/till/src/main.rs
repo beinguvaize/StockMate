@@ -165,6 +165,7 @@ fn main() {
     if already_open {
         eprintln!("The till is already open on this computer ({}). Close the other window first.", dir.display());
     }
+    till::secure::remove_stale_undo_folders();
     let opened = match &instance {
         Ok(_) => open_till_store(&dir, &KeySource::OsStore, clock.now().unix),
         Err(fail) => Err(fail.clone()),

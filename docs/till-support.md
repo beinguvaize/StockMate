@@ -22,7 +22,7 @@ Work on the copy. Never delete, rename or "repair" the original.
 | `till.db-journal` | SQLite's undo file. Normally not there. |
 | `first-setup` | A first setup has started and not finished. |
 | `setup-done` | The till has opened well at least once. |
-| `till.db.torn-<time>`, `till.db-journal.torn-<time>` | Put aside by the till: a first setup that a power cut damaged. No bills in them. |
+| `till.db.torn-<time>`, `till.db-journal.torn-<time>` | Put aside by the till: a first setup that a power cut damaged. There may be several. No bills in them. Leave them there. |
 | `till-config.txt` | Server settings, if set. |
 
 ## "The key ... does not open this till's data file, or the data file is damaged"
@@ -59,6 +59,10 @@ it) and remove the till's `database-key` entry from Credential Manager. The till
 Opening the file with that undo file beside it could undo saved bills. Do not delete the undo file.
 Copy the folder and pass it to the developers. The two undo files the till makes itself (first
 setup, and the switch to WAL mode below) are dealt with by the till and never show this.
+
+To check such an undo file the till makes a copy in the user's temp folder
+(`bookledger-till-undo-<numbers>`: encrypted, no key in it) and removes it again. If the till is
+stopped in that moment the copy stays; the next start after ten minutes removes it.
 
 ## Putting a copy of `till.db` back
 
