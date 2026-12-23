@@ -191,9 +191,10 @@ class PendingBillPayments {
         [for (final r in _said) if (_current(r)) r.toJson()]);
     try {
       final prefs = await SharedPreferences.getInstance();
-      final ok = await prefs.setString(_key, items);
-      final okSaid = await prefs.setString(_saidKey, said);
-      if (!ok || !okSaid) {
+      // Both started before either is awaited, so neither waits on the other.
+      final written = await Future.wait(
+          [prefs.setString(_key, items), prefs.setString(_saidKey, said)]);
+      if (written.contains(false)) {
         debugPrint('[pending payment] attempts were not saved to disk');
       }
     } catch (e) {
