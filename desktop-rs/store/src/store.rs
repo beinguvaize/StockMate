@@ -717,7 +717,7 @@ pub fn schema_version(c: &Connection) -> rusqlite::Result<i64> {
 /// (so a kill lands inside the transaction more often). Zero in normal use.
 pub static CHAOS_PAUSE_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn chaos_pause() {
+pub(crate) fn chaos_pause() {
     let us = CHAOS_PAUSE_US.load(std::sync::atomic::Ordering::Relaxed);
     if us > 0 {
         std::thread::sleep(std::time::Duration::from_micros(us));

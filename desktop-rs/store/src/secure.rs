@@ -14,6 +14,9 @@
 //! * If the file is gone or empty but its key is stored, the till was used before: it
 //!   stops too, unless its first setup never finished (`SETUP_FILE`, `DONE_FILE`).
 //!
+//! * If a power cut tore the very first write of a first setup, that file is put aside
+//!   under another name and the setup starts again with the same key (`put_aside`).
+//!
 //! * If a newer till has already changed the file's layout, this till stops before it
 //!   writes anything: the file and its `-wal` / `-shm` stay byte for byte as they were
 //!   (`look_first`). The same holds when the key is wrong.
@@ -223,7 +226,8 @@ fn refuse_open(db: &Path, size: u64, key: &str, finished: bool) -> Option<OpenFa
     let look = look_first(db, key);
     match &look {
         Ok(Err(p)) => return Some(OpenFail::version(db, p.clone())),
-        // also a first write torn by a power cut: it cannot be told from a wrong key
+        // also a first write torn by a power cut: it cannot be told from a wrong key, so the
+        // caller goes by the first-setup files
         Err(e) if e.sqlite_error_code() == Some(ErrorCode::NotADatabase) => return Some(OpenFail::KeyWrong(db.into())),
         Ok(Ok(true)) if finished => return Some(OpenFail::EmptyFile { db: db.into(), finished }),
         // Any other failure (file in use by this till's other thread) is left to the
@@ -232,11 +236,113 @@ fn refuse_open(db: &Path, size: u64, key: &str, finished: bool) -> Option<OpenFa
     }
     // The till keeps a -journal only during its very first write. SQLite may undo that one:
     // the key opens the file and there is nothing in it. Beside anything else it is not ours.
-    let first_write = size <= FIRST_WRITE && matches!(look, Ok(Ok(true))) && !has_beside(db, "-wal");
-    if has_beside(db, "-journal") && !first_write {
+    // The one other -journal of ours: a data file put back in SQLite's older mode is switched
+    // to WAL at the first open (`prepare`), and that writes one.
+    let wal = has_beside(db, "-wal");
+    let first_write = size <= FIRST_WRITE && matches!(look, Ok(Ok(true))) && !wal;
+    let ours = || first_write || (matches!(look, Ok(Ok(false))) && !wal && undoes_only_the_wal_switch(db, key).unwrap_or(false));
+    if has_beside(db, "-journal") && !ours() {
         return Some(OpenFail::Io(format!("{DB_FILE}-journal should not be there: opening the data file with it could undo saved bills")));
     }
     None
+}
+
+/// Would playing back the `-journal` undo a cut-off switch to WAL mode and nothing else?
+/// Tried on a copy of both files in the system's temp folder (they are encrypted), so that
+/// nothing changes here. The switch rewrites page 1 only, and in it only the mode and a
+/// change counter. So afterwards the length and every other page must be the same byte for
+/// byte, page 1 must say the same about the data, and the copy must be in the older mode.
+fn undoes_only_the_wal_switch(db: &Path, key: &str) -> Result<bool, Box<dyn std::error::Error>> {
+    struct Temp(PathBuf);
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let t = Temp(std::env::temp_dir().join(format!("bookledger-till-undo-{}-{n}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&t.0);
+    std::fs::create_dir_all(&t.0)?;
+    let copy = t.0.join(DB_FILE);
+    std::fs::copy(db, &copy)?;
+    std::fs::copy(db.with_file_name(format!("{DB_FILE}-journal")), t.0.join(format!("{DB_FILE}-journal")))?;
+    {
+        let c = Connection::open(&copy)?;
+        apply_key(&c, key)?;
+        readable(&c)?; // plays it back
+        let mode: String = c.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+        if mode != "delete" {
+            return Ok(false);
+        }
+    }
+    Ok(same_after_page_1(db, &copy)? && page_1_facts(db, key)? == page_1_facts(&copy, key)?)
+}
+
+/// Same length, and the same bytes from the second page on.
+fn same_after_page_1(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::io::{BufReader, Read, Seek, SeekFrom};
+    let (a, b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
+    let mut left = a.metadata()?.len();
+    if left != b.metadata()?.len() {
+        return Ok(false);
+    }
+    left = left.saturating_sub(FIRST_WRITE);
+    let (mut a, mut b) = (BufReader::new(a), BufReader::new(b));
+    a.seek(SeekFrom::Start(FIRST_WRITE))?;
+    b.seek(SeekFrom::Start(FIRST_WRITE))?;
+    let (mut x, mut y) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
+    while left > 0 {
+        let n = left.min(x.len() as u64) as usize;
+        a.read_exact(&mut x[..n])?;
+        b.read_exact(&mut y[..n])?;
+        if x[..n] != y[..n] {
+            return Ok(false);
+        }
+        left -= n as u64;
+    }
+    Ok(true)
+}
+
+/// What page 1 says, but for the mode and the change counter. Changes nothing.
+fn page_1_facts(db: &Path, key: &str) -> rusqlite::Result<Vec<String>> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let c = Connection::open_with_flags(immutable_uri(db)?, flags)?;
+    apply_key(&c, key)?;
+    let mut facts: Vec<String> = c
+        .prepare("SELECT type || '|' || name || '|' || tbl_name || '|' || rootpage || '|' || COALESCE(sql, '') FROM sqlite_master ORDER BY rowid")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for p in ["schema_version", "user_version", "application_id", "page_count", "freelist_count", "auto_vacuum"] {
+        facts.push(format!("{p}={}", c.query_row(&format!("PRAGMA {p}"), [], |r| r.get::<_, i64>(0))?));
+    }
+    Ok(facts)
+}
+
+/// Puts the torn first write of a first setup aside, so that the setup can start again.
+/// Nothing is deleted. The `-journal` goes first: cut off in between, the next start finds
+/// the same torn file and goes on; the other way round an old undo file would lie beside
+/// the new till.db.
+fn put_aside(dir: &Path, now_unix: i64) -> std::io::Result<()> {
+    let t = bookledger_core::clock::Stamp::from_unix(now_unix, 0);
+    let when = format!("{:04}{:02}{:02}-{:02}{:02}Z", t.year, t.month, t.day, t.hour, t.minute);
+    for name in [format!("{DB_FILE}-journal"), DB_FILE.to_string()] {
+        let from = dir.join(&name);
+        crate::store::chaos_pause();
+        if !from.exists() {
+            continue;
+        }
+        // a rename would replace a file that is already there
+        let to = (1..)
+            .map(|n| dir.join(if n == 1 { format!("{name}.torn-{when}") } else { format!("{name}.torn-{when}-{n}") }))
+            .find(|p| !p.exists())
+            .expect("a free name");
+        std::fs::rename(&from, to)?;
+        #[cfg(unix)]
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    crate::store::chaos_pause();
+    Ok(())
 }
 
 /// `file:///...?immutable=1` for a path on any system.
@@ -294,16 +400,18 @@ fn lost(db: &Path, size: Option<u64>, has_key: bool, setup: &Setup) -> Option<Op
 }
 
 /// For `--status`, which must never make a till: Ok(false) = no till was set up here yet.
-/// Only reads.
+/// Only reads. While a first setup is running, one page is not a till yet.
 pub fn has_till(dir: &Path, src: &KeySource) -> Result<bool, OpenFail> {
     let db = dir.join(DB_FILE);
     let size = file_size(&db)?;
     let mut key = load_key(src, &db).map_err(OpenFail::KeyStore)?;
-    let fail = lost(&db, size, key.is_some(), &Setup::read(dir));
+    let setup = Setup::read(dir);
+    let fail = lost(&db, size, key.is_some(), &setup);
     if let Some(k) = key.as_mut() {
         crate::secret::wipe_string(k);
     }
-    fail.map_or(Ok(size.is_some_and(|n| n > 0)), Err)
+    let nothing = if setup.running { FIRST_WRITE } else { 0 };
+    fail.map_or(Ok(size.is_some_and(|n| n > nothing)), Err)
 }
 
 /// Makes the first-setup marker, on the disk before the key is stored.
@@ -340,7 +448,8 @@ pub fn setup_problem(dir: &Path) -> Option<String> {
 
 /// For a restore: may this till use the backup copy `file`? Call it BEFORE the copy
 /// replaces anything; it changes nothing. (The till has no restore yet. A copy put in
-/// place by hand is checked by `open_till_store` like any other file.)
+/// place by hand is checked by `open_till_store` like any other file.) The restore must also
+/// switch the copy to WAL mode BEFORE it puts it in place: docs/till-support.md.
 pub fn check_backup(file: &Path, key: &crate::secret::SecretBytes) -> Result<(), OpenFail> {
     if file_size(file)? == Some(0) {
         return Err(OpenFail::EmptyFile { db: file.into(), finished: true });
@@ -385,7 +494,16 @@ pub fn open_till_store(dir: &Path, src: &KeySource, now_unix: i64) -> Result<Sql
     };
     if size > 0 {
         // finished: not from a -wal here, a first setup cut off after its tables has one too
-        if let Some(fail) = refuse_open(&db, size, &key, dir.join(DONE_FILE).exists()) {
+        let fail = match refuse_open(&db, size, &key, dir.join(DONE_FILE).exists()) {
+            // One page at most, in a setup that never ended (`running`: the marker is there,
+            // no setup-done, no -wal): a torn first write, or the wrong key for a file with
+            // no bill in it. The same key goes on: its spare copy may be on the server.
+            Some(OpenFail::KeyWrong(_)) if setup.running && size <= FIRST_WRITE => {
+                put_aside(dir, now_unix).err().map(|e| OpenFail::Io(format!("{}: {e}", db.display())))
+            }
+            other => other,
+        };
+        if let Some(fail) = fail {
             crate::secret::wipe_string(&mut key);
             return Err(fail);
         }
@@ -633,28 +751,259 @@ mod tests {
         }
     }
 
-    /// A first write with the wrong key, or torn: refused like any wrong key, marker or not.
+    /// A folder where a power cut tore the first write: marker, key, torn page, undo file.
+    fn torn_setup(name: &str) -> (PathBuf, KeySource) {
+        let d = tmp(name);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(SETUP_FILE), b"").unwrap();
+        std::fs::write(d.join("test.key"), "11".repeat(32)).unwrap();
+        first_write(&d);
+        let mut b = std::fs::read(d.join(DB_FILE)).unwrap();
+        b[2048..].fill(0);
+        std::fs::write(d.join(DB_FILE), b).unwrap();
+        std::fs::write(d.join("till.db-journal"), undo_file(0, &[])).unwrap();
+        let src = KeySource::TestFile(d.join("test.key"));
+        (d, src)
+    }
+
+    /// Names and bytes of what was put aside, `till.db` first.
+    fn aside(d: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut v: Vec<_> = snapshot(d).into_iter().filter(|f| f.0.contains(".torn-")).map(|f| (f.0, f.1)).collect();
+        v.sort_by_key(|f| f.0.contains("-journal"));
+        v
+    }
+
     #[test]
-    fn a_first_write_the_key_does_not_open_is_not_touched() {
-        for torn in [false, true] {
-            let d = tmp("first-write");
-            std::fs::create_dir_all(&d).unwrap();
-            std::fs::write(d.join(SETUP_FILE), b"").unwrap();
-            std::fs::write(d.join("test.key"), "11".repeat(32)).unwrap();
-            first_write(&d);
-            if torn {
-                let mut b = std::fs::read(d.join(DB_FILE)).unwrap();
-                b[2048..].fill(0);
-                std::fs::write(d.join(DB_FILE), b).unwrap();
-            } else {
-                std::fs::write(d.join("test.key"), "00".repeat(32)).unwrap();
+    fn a_torn_first_write_is_put_aside_and_setup_starts_again_with_the_same_key() {
+        for damage in [|_: &mut Vec<u8>| {}, |b: &mut Vec<u8>| b.truncate(100), |b: &mut Vec<u8>| b.fill(0)] {
+            for journal in [true, false] {
+                let (d, src) = torn_setup("torn");
+                let mut torn = std::fs::read(d.join(DB_FILE)).unwrap();
+                damage(&mut torn);
+                std::fs::write(d.join(DB_FILE), &torn).unwrap();
+                if !journal {
+                    std::fs::remove_file(d.join("till.db-journal")).unwrap();
+                }
+                assert_eq!(has_till(&d, &src), Ok(false), "--status does not start it again");
+                // 24 Dec 2026, 10:15 UTC
+                let now = 1_798_107_300;
+                let s = open_till_store(&d, &src, now).unwrap();
+                assert!(s.product_count() > 200);
+                drop(s);
+                assert_eq!(std::fs::read_to_string(d.join("test.key")).unwrap(), "11".repeat(32), "the same key");
+                assert!(d.join(DONE_FILE).exists() && !d.join(SETUP_FILE).exists());
+                let mut want = vec![("till.db.torn-20261224-1015Z".to_string(), torn.clone())];
+                if journal {
+                    want.push(("till.db-journal.torn-20261224-1015Z".into(), undo_file(0, &[])));
+                }
+                assert!(aside(&d) == want, "{:?}", aside(&d).iter().map(|f| &f.0).collect::<Vec<_>>());
+
+                // torn again in the same minute: the first one is not replaced
+                std::fs::remove_file(d.join(DONE_FILE)).unwrap();
+                std::fs::write(d.join(SETUP_FILE), b"").unwrap();
+                std::fs::write(d.join(DB_FILE), b"another").unwrap();
+                assert!(open_till_store(&d, &src, now).is_ok());
+                let names: Vec<_> = aside(&d);
+                assert!(names.iter().any(|f| f.0 == "till.db.torn-20261224-1015Z" && f.1 == torn));
+                assert!(names.iter().any(|f| f.0 == "till.db.torn-20261224-1015Z-2" && f.1 == b"another"));
+                let _ = std::fs::remove_dir_all(&d);
             }
-            std::fs::write(d.join("till.db-journal"), undo_file(0, &[])).unwrap();
+        }
+    }
+
+    /// Each condition for starting again, missing alone.
+    #[test]
+    fn a_torn_file_is_refused_and_not_touched_unless_every_condition_holds() {
+        let cases: [(&str, fn(&Path)); 4] = [
+            ("no marker", |d| std::fs::remove_file(d.join(SETUP_FILE)).unwrap()),
+            ("setup-done", |d| std::fs::write(d.join(DONE_FILE), b"").unwrap()),
+            ("a -wal with data", |d| std::fs::write(d.join("till.db-wal"), b"x").unwrap()),
+            ("one byte too long", |d| {
+                let mut b = std::fs::read(d.join(DB_FILE)).unwrap();
+                b.push(0);
+                std::fs::write(d.join(DB_FILE), b).unwrap();
+            }),
+        ];
+        for (case, change) in cases {
+            let (d, src) = torn_setup("torn-not");
+            change(&d);
             let before = snapshot(&d);
-            assert_eq!(open_till_store(&d, &KeySource::TestFile(d.join("test.key")), 0).err(), Some(OpenFail::KeyWrong(d.join(DB_FILE))));
-            assert!(snapshot(&d) == before, "torn={torn}: a file changed, appeared or went");
+            assert_eq!(open_till_store(&d, &src, 0).err(), Some(OpenFail::KeyWrong(d.join(DB_FILE))), "{case}");
+            assert!(snapshot(&d) == before, "{case}: a file changed, appeared or went");
             let _ = std::fs::remove_dir_all(&d);
         }
+        // the key opens it: not torn, so nothing is put aside and the setup just goes on
+        let (d, src) = torn_setup("torn-opens");
+        std::fs::remove_file(d.join(DB_FILE)).unwrap();
+        std::fs::remove_file(d.join("till.db-journal")).unwrap();
+        first_write(&d);
+        assert!(open_till_store(&d, &src, 0).is_ok());
+        assert!(aside(&d).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // ---- kill tests: a real process, killed for real ----
+
+    /// Not a test: the process the kill tests start and kill. Does nothing in a normal run.
+    #[test]
+    fn child_of_the_kill_tests() {
+        let Ok(dir) = std::env::var("TILL_KILL_TEST_DIR").map(PathBuf::from) else { return };
+        let src = KeySource::TestFile(dir.join("test.key"));
+        if std::env::var("TILL_KILL_TEST_JOB").as_deref() == Ok("torn") {
+            crate::store::CHAOS_PAUSE_US.store(100_000, std::sync::atomic::Ordering::Relaxed);
+            let _ = open_till_store(&dir, &src, 0);
+            return;
+        }
+        // "switch": put the old-mode copy back and open it, over and over
+        for _ in 0..100_000 {
+            drop(open_till_store(&dir, &src, 0).expect("child open"));
+            std::fs::copy(dir.join("old-mode.db"), dir.join("next.db")).unwrap();
+            std::fs::rename(dir.join("next.db"), dir.join(DB_FILE)).unwrap();
+        }
+    }
+
+    fn start_child(dir: &Path, job: &str) -> std::process::Child {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["secure::tests::child_of_the_kill_tests", "--exact", "--nocapture"])
+            .env("TILL_KILL_TEST_DIR", dir)
+            .env("TILL_KILL_TEST_JOB", job)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    #[test]
+    fn killed_while_putting_a_torn_file_aside_the_next_start_goes_on() {
+        // how many files are aside at the kill: 0 = before the first rename, 1 = between
+        // the two, 2 = after both, before the new till.db
+        for at in 0..=2 {
+            let (d, src) = torn_setup("torn-kill");
+            let torn = std::fs::read(d.join(DB_FILE)).unwrap();
+            let mut child = start_child(&d, "torn");
+            let t0 = std::time::Instant::now();
+            // names only: the child is renaming these files, so they must not be opened
+            let count = || std::fs::read_dir(&d).unwrap().filter(|e| e.as_ref().is_ok_and(|e| e.file_name().to_string_lossy().contains(".torn-"))).count();
+            while count() < at {
+                assert!(t0.elapsed().as_secs() < 30, "the child never got there");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            child.kill().unwrap();
+            child.wait().unwrap();
+            assert_eq!(aside(&d).len(), at, "killed at the wrong place");
+            assert_eq!(d.join(DB_FILE).exists(), at < 2);
+            assert!(open_till_store(&d, &src, 0).unwrap().product_count() > 200, "killed at {at}");
+            let kept = aside(&d);
+            assert_eq!(kept.len(), 2, "killed at {at}");
+            assert!(kept[0].1 == torn && kept[1].1 == undo_file(0, &[]), "killed at {at}: both files kept as they were");
+            assert!(!d.join(SETUP_FILE).exists() && d.join(DONE_FILE).exists());
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    // ---- a data file put back in SQLite's older mode ----
+
+    /// A used till whose file is in the older mode, with "k" = "kept" in it.
+    fn old_mode(name: &str) -> (PathBuf, KeySource) {
+        let (d, src) = folder(name, "");
+        open_till_store(&d, &src, 0).unwrap().set_setting("k", "kept").unwrap();
+        let mode: String = raw(&d).query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0)).unwrap();
+        assert_eq!(mode, "delete");
+        (d, src)
+    }
+
+    fn page_1(d: &Path) -> [u8; 4096] {
+        std::fs::read(d.join(DB_FILE)).unwrap()[..4096].try_into().unwrap()
+    }
+
+    fn pages(d: &Path) -> u32 {
+        (std::fs::metadata(d.join(DB_FILE)).unwrap().len() / 4096) as u32
+    }
+
+    #[test]
+    fn a_switch_to_wal_mode_cut_off_before_or_after_its_write_is_put_right() {
+        for written in [false, true] {
+            let (d, src) = old_mode("switch");
+            let undo = undo_file(pages(&d), &[page_1(&d)]);
+            if written {
+                let mode: String = raw(&d).query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0)).unwrap();
+                assert_eq!(mode, "wal");
+            }
+            std::fs::write(d.join("till.db-journal"), undo).unwrap();
+            // with a wrong key it is refused like any other
+            let wrong = d.join("wrong.key");
+            std::fs::write(&wrong, "00".repeat(32)).unwrap();
+            let before = snapshot(&d);
+            assert_eq!(open_till_store(&d, &KeySource::TestFile(wrong), 0).err(), Some(OpenFail::KeyWrong(d.join(DB_FILE))));
+            assert!(snapshot(&d) == before);
+
+            let s = open_till_store(&d, &src, 0).unwrap_or_else(|e| panic!("written={written}: {e:?}"));
+            assert_eq!(s.setting("k").as_deref(), Some("kept"));
+            assert!(s.product_count() > 200);
+            drop(s);
+            assert!(!d.join("till.db-journal").exists());
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    /// Looks like the switch's undo file, but is not: refused, nothing touched.
+    #[test]
+    fn an_undo_file_that_would_undo_more_than_the_switch_is_refused() {
+        let cases: [(&str, fn(&Path) -> Vec<u8>); 4] = [
+            ("an older page 1 of this very till", |d| {
+                let old = page_1(d);
+                raw(d).execute_batch("PRAGMA user_version = 5").unwrap();
+                undo_file(pages(d), &[old])
+            }),
+            ("page 1 and page 2", |d| {
+                let b = std::fs::read(d.join(DB_FILE)).unwrap();
+                undo_file(pages(d), &[page_1(d), std::array::from_fn(|i| b[4096 + i] ^ 1)])
+            }),
+            ("one page fewer", |d| undo_file(pages(d) - 1, &[page_1(d)])),
+            ("nothing to undo, beside a file in WAL mode", |d| {
+                raw(d).query_row("PRAGMA journal_mode = WAL", [], |_| Ok(())).unwrap();
+                undo_file(pages(d), &[])
+            }),
+        ];
+        for (case, make) in cases {
+            let (d, src) = old_mode("switch-not");
+            let undo = make(&d);
+            std::fs::write(d.join("till.db-journal"), undo).unwrap();
+            let before = snapshot(&d);
+            let r = open_till_store(&d, &src, 0).err();
+            assert!(matches!(r, Some(OpenFail::Io(_))), "{case}: {r:?}");
+            assert!(snapshot(&d) == before, "{case}: a file changed, appeared or went");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+        // the right undo file, but bills are waiting in a -wal
+        let (d, src) = old_mode("switch-wal");
+        std::fs::write(d.join("till.db-journal"), undo_file(pages(&d), &[page_1(&d)])).unwrap();
+        std::fs::write(d.join("till.db-wal"), vec![7u8; 5000]).unwrap();
+        let before = snapshot(&d);
+        assert!(matches!(open_till_store(&d, &src, 0).err(), Some(OpenFail::Io(_))));
+        assert!(snapshot(&d) == before);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// `TILL_KILLS=400` for a long run.
+    #[test]
+    fn killed_while_switching_to_wal_mode_the_next_start_works() {
+        let kills = std::env::var("TILL_KILLS").ok().and_then(|n| n.parse().ok()).unwrap_or(40u64);
+        let (d, src) = old_mode("switch-kill");
+        std::fs::copy(d.join(DB_FILE), d.join("old-mode.db")).unwrap();
+        let mut undo_files = 0;
+        for i in 0..kills {
+            let mut child = start_child(&d, "switch");
+            std::thread::sleep(std::time::Duration::from_micros(40_000 + (i * 7_919) % 60_000));
+            child.kill().unwrap();
+            child.wait().unwrap();
+            undo_files += has_beside(&d.join(DB_FILE), "-journal") as u32;
+            let s = open_till_store(&d, &src, 0).unwrap_or_else(|e| panic!("kill {i}: {e:?}"));
+            assert_eq!(s.setting("k").as_deref(), Some("kept"), "kill {i}");
+            assert_eq!(crate::store::integrity_problems(s.conn()), Vec::<String>::new(), "kill {i}");
+        }
+        eprintln!("{kills} kills, {undo_files} left an undo file");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// The marker will not go away: billing works, it is said at every start, and a later
