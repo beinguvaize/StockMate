@@ -62,7 +62,9 @@ setup, and the switch to WAL mode below) are dealt with by the till and never sh
 
 To check such an undo file the till makes a copy in the user's temp folder
 (`bookledger-till-undo-<numbers>`: encrypted, no key in it) and removes it again. If the till is
-stopped in that moment the copy stays; the next start after ten minutes removes it.
+stopped in that moment the copy stays; the next start after ten minutes removes it. It removes only
+a folder that has the marker `.bookledger-undo-copy` and nothing but such copies in it. A data folder
+must not have a name that starts with `bookledger-till-undo-`: the till refuses to start with it.
 
 ## Putting a copy of `till.db` back
 
