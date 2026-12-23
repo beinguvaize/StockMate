@@ -1,4 +1,4 @@
-// "Record payment" attempts on a client's bill that the server has not
+// "Record payment" attempts on a bill that the server has not
 // confirmed. A lost reply leaves the phone not knowing whether the money was
 // written, so the attempt (id, bill, amount, method, date) is kept here, not
 // in the sheet: closing and reopening it, changing the amount and back, or
@@ -20,16 +20,24 @@ class PendingBillPayment {
     required this.amount,
     required this.method,
     required this.date,
+    this.route = receiptRoute,
   });
+
+  /// settle_client_payment: [id] is the receipt's own id.
+  static const receiptRoute = 'receipt';
+
+  /// settle_sale_payment: [id] is the op id (p_op_id).
+  static const saleRoute = 'sale';
 
   final String id;
   final String saleId;
   final double amount;
   final String method;
   final String date;
+  final String route;
 
-  bool sameAs(double amt, String m) =>
-      method == m && (amount - amt).abs() < 0.005;
+  bool sameAs(String r, double amt, String m) =>
+      route == r && method == m && (amount - amt).abs() < 0.005;
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -37,6 +45,7 @@ class PendingBillPayment {
         'amount': amount,
         'method': method,
         'date': date,
+        'route': route,
       };
 
   static PendingBillPayment fromJson(Map<String, dynamic> j) =>
@@ -46,6 +55,7 @@ class PendingBillPayment {
         amount: (j['amount'] as num).toDouble(),
         method: j['method'] as String,
         date: j['date'] as String,
+        route: j['route'] as String? ?? receiptRoute,
       );
 }
 

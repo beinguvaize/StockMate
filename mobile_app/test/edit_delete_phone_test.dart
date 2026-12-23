@@ -18,7 +18,6 @@ import 'package:mobile_app/core/design/bl_row_menu.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart' show BlSlide, showBlSheet;
 import 'package:mobile_app/core/sync/money_actions.dart';
 import 'package:mobile_app/core/sync/sync_ui.dart';
-import 'package:mobile_app/core/utils/ids.dart' show ActionId;
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/client.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/client_payment.dart';
@@ -32,8 +31,6 @@ import 'package:mobile_app/features/inventory/presentation/providers/inventory_p
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/invoices/presentation/invoice_detail_screen.dart'
     show BillPaymentRoute, billPaymentRoute;
-import 'package:mobile_app/features/invoices/data/client_bill_payment.dart'
-    show salePaymentKey;
 import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_actions.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_detail_screen.dart'
@@ -799,21 +796,6 @@ void main() {
           BillPaymentRoute.server);
       expect(billPaymentRoute({'paymentMethod': 'CREDIT'}), BillPaymentRoute.server);
       expect(billPaymentRoute(null), BillPaymentRoute.legacyInvoice);
-    });
-
-    test('one op id per payment: same bill, amount and method keep it', () {
-      final ids = ActionId('CP');
-      final first = ids.forAction(salePaymentKey('S1', 500, 'CASH'));
-      // Pressed again after an unclear failure: the same payment, same id.
-      expect(ids.forAction(salePaymentKey('S1', 500, 'CASH')), first);
-      // A different amount or method is a different payment.
-      expect(ids.forAction(salePaymentKey('S1', 400, 'CASH')), isNot(first));
-      final second = ids.current;
-      expect(ids.forAction(salePaymentKey('S1', 400, 'UPI')), isNot(second));
-      // Confirmed: the next payment of the same amount is a new one.
-      final third = ids.current;
-      ids.done();
-      expect(ids.forAction(salePaymentKey('S1', 400, 'UPI')), isNot(third));
     });
 
     test('the op id reaches settle_sale_payment', () async {

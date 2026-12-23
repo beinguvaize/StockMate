@@ -19,6 +19,10 @@ String billCheckNote(BillPaymentCheck c) => [
         'The last payment of ${_list(c.unconfirmed)} is not showing as saved '
             'yet. Recording the same amount the same way sends that payment '
             'again, so it cannot count twice.',
+      if (c.cannotTell.isNotEmpty)
+        'The last payment of ${_list(c.cannotTell)} may or may not be in the '
+            'figure below. Recording the same amount the same way sends that '
+            'payment again, so it cannot count twice.',
       'This bill now shows ${Money.inr(c.paid)} paid of ${Money.inr(c.total)}.',
     ].join(' ');
 

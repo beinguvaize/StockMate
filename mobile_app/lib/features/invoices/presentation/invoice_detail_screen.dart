@@ -1031,8 +1031,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
   /// Answers the server's word on the bill afterwards (null for a legacy
   /// invoice and for a client's credit bill, whose answer has no bill status).
   Future<Map<String, dynamic>?> _writePayment(
-      WidgetRef ref, double amt, String method, ActionId payId,
-      Set<String> checked) async {
+      WidgetRef ref, double amt, String method, Set<String> checked) async {
     final supabase = Supabase.instance.client;
     // Resolve the underlying SALE — that's what the
     // outstanding + Cash & Bank triggers read. Updating only
@@ -1082,24 +1081,32 @@ class InvoiceDetailScreen extends ConsumerWidget {
       // and updates its invoice. The phone used to read paidAmount and write
       // paid + amount to sales and invoices itself (live fault 18).
       //
-      // p_op_id: one id per payment the person makes ([payId] lives as long
-      // as the sheet). Pressing Record again for the same amount and method
-      // after an unclear failure resends the same id, and the server records
-      // the payment once ("duplicate"). Only a confirmed answer retires it.
-      // Internet only: nothing is queued.
+      // The same attempt rule and store as the client's credit bill above: the
+      // op id is kept until the server confirms, and the server records an op
+      // id once. Internet only: nothing is queued.
       final api = ref.read(moneyActionsProvider);
-      final opId = payId.forAction(salePaymentKey(saleId!, amt, method));
-      final answer = await onlineOnly(
-          api, 'Recording a payment on this bill needs the internet.', () {
-        payId.markSent();
-        return api.settleSalePayment(saleRow!['tenant_id'] as String, saleId,
-            amount: amt,
-            method: method,
-            date: DateTime.now().toIso8601String().substring(0, 10),
-            opId: opId);
-      });
-      payId.done();
-      return answer;
+      return onlineOnly(
+          api,
+          'Recording a payment on this bill needs the internet.',
+          () => recordOnSaleBill(
+                PendingBillPayments.instance,
+                saleId: saleId!,
+                amount: amt,
+                date: DateTime.now().toIso8601String().substring(0, 10),
+                method: method,
+                checked: checked,
+                settle: (
+                        {required amount,
+                        required method,
+                        required date,
+                        required opId}) =>
+                    api.settleSalePayment(
+                        saleRow!['tenant_id'] as String, saleId,
+                        amount: amount,
+                        method: method,
+                        date: date,
+                        opId: opId),
+              ));
     } else {
       // Legacy invoice with no linked sale — old behaviour.
       final newPaid = invoice.paidAmount + amt;
@@ -1116,12 +1123,11 @@ class InvoiceDetailScreen extends ConsumerWidget {
     // A payment against a bill still waiting on this phone: send it first.
     if (!await ensureBillOnServer(context, invoice.saleId ?? invoice.id)) return;
     if (!context.mounted) return;
-    final payId = ActionId('CP');
     final billSaleId = invoice.saleId ??
         (invoice.id.startsWith('INV-') ? null : invoice.id);
     showBlSheet(
       context: context,
-      builder: (ctx) => _PaymentSheet(
+      builder: (ctx) => PaymentSheet(
         invoice: invoice,
         pending: () async => billSaleId == null
             ? const []
@@ -1131,20 +1137,28 @@ class InvoiceDetailScreen extends ConsumerWidget {
           billSaleId!,
           readBill: (id) => Supabase.instance.client
               .from('sales')
-              .select('"totalAmount", "paidAmount"')
+              .select('tenant_id, "shopId", "totalAmount", "paidAmount"')
               .eq('id', id)
               .maybeSingle(),
-          hasReceipt: (id) async =>
-              await Supabase.instance.client
-                  .from('client_payments')
-                  .select('id')
-                  .eq('id', id)
-                  .maybeSingle() !=
-              null,
+          hasReceipt: (p, bill) async {
+            final sale = p.route == PendingBillPayment.saleRoute;
+            // A walk-in bill's payment writes no receipt.
+            if (sale && bill['shopId'] == null) return null;
+            final row = await Supabase.instance.client
+                .from('client_payments')
+                .select('id')
+                .eq(
+                    'id',
+                    sale
+                        ? saleRouteReceiptId(
+                            bill['tenant_id'] as String, p.saleId, p.id)
+                        : p.id)
+                .maybeSingle();
+            return row != null;
+          },
         ),
         onRecord: (amt, method, checked) async {
-          final answer =
-              await _writePayment(ref, amt, method, payId, checked);
+          final answer = await _writePayment(ref, amt, method, checked);
           // The server's status when it gave one; the old sum otherwise.
           final status = (answer?['status'] as String?)?.toUpperCase();
           final paidInFull = status != null
@@ -2019,7 +2033,8 @@ class _Field extends StatelessWidget {
 
 /// "Record payment" (canvas): amount, quick amounts, how it was paid, what is
 /// left after, and slide to record.
-class _PaymentSheet extends StatefulWidget {
+@visibleForTesting
+class PaymentSheet extends StatefulWidget {
   final Invoice invoice;
   final Future<void> Function(
       double amount, String method, Set<String> checked) onRecord;
@@ -2027,17 +2042,18 @@ class _PaymentSheet extends StatefulWidget {
   /// Unconfirmed earlier attempts on this bill, and the server read for them.
   final Future<List<PendingBillPayment>> Function() pending;
   final Future<BillPaymentCheck> Function() check;
-  const _PaymentSheet(
-      {required this.invoice,
+  const PaymentSheet(
+      {super.key,
+      required this.invoice,
       required this.onRecord,
       required this.pending,
       required this.check});
 
   @override
-  State<_PaymentSheet> createState() => _PaymentSheetState();
+  State<PaymentSheet> createState() => PaymentSheetState();
 }
 
-class _PaymentSheetState extends State<_PaymentSheet> {
+class PaymentSheetState extends State<PaymentSheet> {
   late double _due = widget.invoice.outstanding;
   late final _ctrl = TextEditingController(text: _plain(_due));
   final _focus = FocusNode();
