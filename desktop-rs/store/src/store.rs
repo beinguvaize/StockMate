@@ -648,9 +648,35 @@ pub fn check_version(c: &Connection) -> rusqlite::Result<Result<(), VersionProbl
         // versions are recorded one by one from 1, so a gap means lost rows; going on would
         // run an old migration again over its own tables
         rusqlite::types::Value::Integer(file) if damaged == 0 && file != rows => bad("the version record is incomplete"),
+        // the newest rows are lost: the file already holds what the next migration makes
+        rusqlite::types::Value::Integer(file) if damaged == 0 && file < known && ahead_of(c, file)? => bad("the version record is incomplete"),
         rusqlite::types::Value::Integer(_) if damaged == 0 => Ok(Ok(())),
         _ => bad("the version record is damaged"),
     }
+}
+
+/// True if the file holds a table, column, index or trigger that only a migration after
+/// `version` makes. Each migration is one transaction, so a file really at `version` has
+/// none of them. Only reads `c`; the comparison is built in memory.
+fn ahead_of(c: &Connection, version: i64) -> rusqlite::Result<bool> {
+    let made_by = |last: i64| {
+        let mut m = Connection::open_in_memory()?;
+        prepare_to(&mut m, last)?;
+        schema_names(&m)
+    };
+    let (then, now, here) = (made_by(version)?, made_by(i64::MAX)?, schema_names(c)?);
+    Ok(now.difference(&then).any(|x| here.contains(x)))
+}
+
+/// Names of the tables, indexes and triggers, and `table.column` for ordinary tables.
+fn schema_names(c: &Connection) -> rusqlite::Result<std::collections::BTreeSet<String>> {
+    c.prepare(
+        "SELECT type || ' ' || name FROM sqlite_master
+         UNION SELECT 'column ' || t.name || '.' || i.name FROM sqlite_master t JOIN pragma_table_info(t.name) i
+          WHERE t.type = 'table' AND t.sql NOT LIKE 'CREATE VIRTUAL%'",
+    )?
+    .query_map([], |r| r.get(0))?
+    .collect()
 }
 
 /// Applies connection settings and any migrations not yet recorded. Callers run

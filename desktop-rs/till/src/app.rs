@@ -186,6 +186,8 @@ pub enum Msg {
     PrintingSlip = 58,
     /// The return was not saved. arg: SQLite's own reason ("" = the disk is full)
     ReturnNotSaved = 59,
+    /// The first-setup marker could not be removed. arg: its name
+    SetupFileStays = 60,
 }
 
 /// Local setting keys for the Animations choice and auto mode's verdict.
@@ -793,6 +795,12 @@ impl Till {
     pub fn note_problem(&mut self, why: &str) {
         eprintln!("bookledger till: {why}");
         self.show_toast(Toast::Msg(Msg::ServerSetup, why.to_string()));
+    }
+
+    /// The first-setup marker would not go away (`secure::setup_problem`): said at every start.
+    pub fn note_setup_file(&mut self, why: &str) {
+        eprintln!("bookledger till: {why}");
+        self.show_toast(Toast::Msg(Msg::SetupFileStays, crate::secure::SETUP_FILE.into()));
     }
 
     /// Sets `wake` when a save put something new on the waiting list.

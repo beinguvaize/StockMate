@@ -11,6 +11,9 @@
 //!   NOT make a fresh empty file over it: it stops with a clear message, so no bill on
 //!   that file can be lost by starting again.
 //!
+//! * If the file is gone or empty but its key is stored, the till was used before: it
+//!   stops too, unless its first setup never finished (`SETUP_FILE`, `DONE_FILE`).
+//!
 //! * If a newer till has already changed the file's layout, this till stops before it
 //!   writes anything: the file and its `-wal` / `-shm` stay byte for byte as they were
 //!   (`look_first`). The same holds when the key is wrong.
@@ -23,6 +26,16 @@ use rusqlite::{config::DbConfig, Connection, ErrorCode, OpenFlags};
 use std::path::{Path, PathBuf};
 
 pub const DB_FILE: &str = "till.db";
+/// In the data folder only while a first setup runs: made before the key is stored,
+/// removed once the database has opened with its tables in place. So "no data, but a key"
+/// with it is a first setup that was cut off, and without it is a till that lost its data.
+pub const SETUP_FILE: &str = "first-setup";
+/// In the data folder from the first good open on, never removed. The marker above is not
+/// trusted alone: it may refuse to go away, or an older till may have finished the setup.
+/// With this file the till counts as used, marker or not. A file, not an entry in the
+/// credential store: it only has to outlive `till.db`, a folder that goes takes the marker
+/// with it, and the store is one more thing that can fail at every start.
+pub const DONE_FILE: &str = "setup-done";
 const SERVICE: &str = "bookledger-till";
 
 /// Where the database key comes from.
@@ -39,8 +52,16 @@ pub enum KeySource {
 pub enum OpenFail {
     /// The data file exists but its key is not in the credential store.
     KeyMissing(PathBuf),
-    /// The key in the credential store does not open the data file.
+    /// The key in the credential store does not open the data file, or the start of the
+    /// file is damaged (cut, overwritten): SQLCipher cannot tell the two apart.
     KeyWrong(PathBuf),
+    /// The data file has no bytes, but the credential store already holds its key: the
+    /// till was used before and its data is gone. Nothing was written to it.
+    /// `finished`: there is proof that the first setup ended. Without it, the setup may
+    /// have been cut off in a till older than the marker, and the till never used.
+    EmptyFile { db: PathBuf, finished: bool },
+    /// The same, but the data file is not there at all.
+    MissingFile { db: PathBuf, finished: bool },
     /// The credential store could not be used (reason from the OS).
     KeyStore(String),
     /// The folder or the file could not be used (reason from the OS / SQLite).
@@ -161,11 +182,12 @@ fn readable(c: &Connection) -> rusqlite::Result<()> {
 ///   be read. Exclusive mode keeps SQLite's index of it in memory instead of `-shm`, and
 ///   closing is told not to fold it in. If someone has the file open this is refused
 ///   (busy), and the caller decides.
-fn look_first(db: &Path, key: &str) -> rusqlite::Result<Result<(), VersionProblem>> {
-    let mut wal = db.as_os_str().to_owned();
-    wal.push("-wal");
-    let has_wal = std::fs::metadata(&wal).is_ok_and(|m| m.len() > 0);
-    let c = if has_wal {
+///
+/// With an undo file (`-journal`) only the first way is safe: the second would play it back.
+///
+/// Ok(Ok(true)) = the file holds no tables of ours yet.
+fn look_first(db: &Path, key: &str) -> rusqlite::Result<Result<bool, VersionProblem>> {
+    let c = if has_beside(db, "-wal") && !has_beside(db, "-journal") {
         let c = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         c.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
         c.busy_timeout(std::time::Duration::ZERO)?;
@@ -178,7 +200,43 @@ fn look_first(db: &Path, key: &str) -> rusqlite::Result<Result<(), VersionProble
         apply_key(&c, key)?;
         c
     };
-    check_version(&c)
+    if let Err(p) = check_version(&c)? {
+        return Ok(Err(p));
+    }
+    c.query_row("SELECT NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name <> 'schema_migrations')", [], |r| r.get(0)).map(Ok)
+}
+
+/// Is there a file with something in it beside the database (`-wal`, `-journal`)?
+fn has_beside(db: &Path, suffix: &str) -> bool {
+    let mut p = db.as_os_str().to_owned();
+    p.push(suffix);
+    std::fs::metadata(p).is_ok_and(|m| m.len() > 0)
+}
+
+/// The first thing SQLite writes to a new till.db is this one page, with no tables.
+const FIRST_WRITE: u64 = 4096;
+
+/// Looks at a file that has something in it, and says why the ordinary open must not
+/// follow. That open changes files even when the key is wrong: it plays back a `-journal`
+/// (which can empty the file) and, on closing, folds in a `-wal`.
+fn refuse_open(db: &Path, size: u64, key: &str, finished: bool) -> Option<OpenFail> {
+    let look = look_first(db, key);
+    match &look {
+        Ok(Err(p)) => return Some(OpenFail::version(db, p.clone())),
+        // also a first write torn by a power cut: it cannot be told from a wrong key
+        Err(e) if e.sqlite_error_code() == Some(ErrorCode::NotADatabase) => return Some(OpenFail::KeyWrong(db.into())),
+        Ok(Ok(true)) if finished => return Some(OpenFail::EmptyFile { db: db.into(), finished }),
+        // Any other failure (file in use by this till's other thread) is left to the
+        // ordinary open, which handles it.
+        _ => {}
+    }
+    // The till keeps a -journal only during its very first write. SQLite may undo that one:
+    // the key opens the file and there is nothing in it. Beside anything else it is not ours.
+    let first_write = size <= FIRST_WRITE && matches!(look, Ok(Ok(true))) && !has_beside(db, "-wal");
+    if has_beside(db, "-journal") && !first_write {
+        return Some(OpenFail::Io(format!("{DB_FILE}-journal should not be there: opening the data file with it could undo saved bills")));
+    }
+    None
 }
 
 /// `file:///...?immutable=1` for a path on any system.
@@ -196,15 +254,102 @@ fn immutable_uri(db: &Path) -> rusqlite::Result<String> {
     Ok(uri)
 }
 
+/// None = there is no such file.
+fn file_size(file: &Path) -> Result<Option<u64>, OpenFail> {
+    match std::fs::metadata(file) {
+        Ok(m) => Ok(Some(m.len())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(OpenFail::Io(format!("{}: {e}", file.display()))),
+    }
+}
+
+/// What the data folder says about the first setup.
+struct Setup {
+    /// The marker is there and nothing says that the setup ended.
+    running: bool,
+    /// Something says that it ended: `DONE_FILE`, or a `-wal`, which only a till.db with
+    /// tables in it can have had.
+    finished: bool,
+}
+
+impl Setup {
+    fn read(dir: &Path) -> Setup {
+        let finished = dir.join(DONE_FILE).exists() || has_beside(&dir.join(DB_FILE), "-wal");
+        Setup { running: !finished && dir.join(SETUP_FILE).exists(), finished }
+    }
+}
+
+/// Why the till must not go on with this mix of file, key and first-setup files.
+fn lost(db: &Path, size: Option<u64>, has_key: bool, setup: &Setup) -> Option<OpenFail> {
+    let (db, finished) = (db.to_path_buf(), setup.finished);
+    match (size, has_key) {
+        (Some(1..), true) => None,
+        (Some(1..), false) => Some(OpenFail::KeyMissing(db)),
+        _ if setup.running => None,
+        (Some(0), false) => Some(OpenFail::KeyMissing(db)),
+        (Some(0), true) => Some(OpenFail::EmptyFile { db, finished }),
+        (None, has_key) if has_key || finished => Some(OpenFail::MissingFile { db, finished }),
+        (None, _) => None,
+    }
+}
+
+/// For `--status`, which must never make a till: Ok(false) = no till was set up here yet.
+/// Only reads.
+pub fn has_till(dir: &Path, src: &KeySource) -> Result<bool, OpenFail> {
+    let db = dir.join(DB_FILE);
+    let size = file_size(&db)?;
+    let mut key = load_key(src, &db).map_err(OpenFail::KeyStore)?;
+    let fail = lost(&db, size, key.is_some(), &Setup::read(dir));
+    if let Some(k) = key.as_mut() {
+        crate::secret::wipe_string(k);
+    }
+    fail.map_or(Ok(size.is_some_and(|n| n > 0)), Err)
+}
+
+/// Makes the first-setup marker, on the disk before the key is stored.
+fn mark_setup(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    make_file(dir, SETUP_FILE)
+}
+
+/// Makes an empty file that is still there after a power cut.
+fn make_file(dir: &Path, name: &str) -> std::io::Result<()> {
+    std::fs::File::create(dir.join(name))?.sync_all()?;
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
+/// After a good open: records that the setup ended, then removes the marker. What fails is
+/// tried again at the next start; [`setup_problem`] says so on the screen.
+fn finish_setup(dir: &Path) {
+    if !dir.join(DONE_FILE).exists() {
+        let _ = make_file(dir, DONE_FILE);
+    }
+    if dir.join(SETUP_FILE).exists() {
+        let _ = std::fs::remove_file(dir.join(SETUP_FILE));
+    }
+}
+
+/// After a good open: the line to show if the first-setup marker would not go away. The
+/// till works; support should remove the file.
+pub fn setup_problem(dir: &Path) -> Option<String> {
+    let marker = dir.join(SETUP_FILE);
+    marker.exists().then(|| format!("Could not remove {}. Billing works. Tell bookledger support.", marker.display()))
+}
+
 /// For a restore: may this till use the backup copy `file`? Call it BEFORE the copy
 /// replaces anything; it changes nothing. (The till has no restore yet. A copy put in
 /// place by hand is checked by `open_till_store` like any other file.)
 pub fn check_backup(file: &Path, key: &crate::secret::SecretBytes) -> Result<(), OpenFail> {
+    if file_size(file)? == Some(0) {
+        return Err(OpenFail::EmptyFile { db: file.into(), finished: true });
+    }
     let mut hex: String = key.bytes().iter().map(|x| format!("{x:02x}")).collect();
     let r = look_first(file, &hex);
     crate::secret::wipe_string(&mut hex);
     match r {
-        Ok(v) => v.map_err(|p| OpenFail::version(file, p)),
+        Ok(v) => v.map(|_| ()).map_err(|p| OpenFail::version(file, p)),
         Err(e) if e.sqlite_error_code() == Some(ErrorCode::NotADatabase) => Err(OpenFail::KeyWrong(file.into())),
         Err(e) => Err(OpenFail::Io(e.to_string())),
     }
@@ -212,14 +357,23 @@ pub fn check_backup(file: &Path, key: &crate::secret::SecretBytes) -> Result<(),
 
 /// Opens (or on first run creates) the till's database in `dir`.
 pub fn open_till_store(dir: &Path, src: &KeySource, now_unix: i64) -> Result<SqlStore, OpenFail> {
-    std::fs::create_dir_all(dir).map_err(|e| OpenFail::Io(format!("{}: {e}", dir.display())))?;
     let db = dir.join(DB_FILE);
-    let exists = db.exists();
-    let key = load_key(src, &db).map_err(OpenFail::KeyStore)?;
-    let mut key = match (exists, key) {
-        (true, None) => return Err(OpenFail::KeyMissing(db)),
-        (_, Some(k)) => k,
-        (false, None) => {
+    let size = file_size(&db)?;
+    let setup = Setup::read(dir);
+    let mut key = load_key(src, &db).map_err(OpenFail::KeyStore)?;
+    if let Some(fail) = lost(&db, size, key.is_some(), &setup) {
+        if let Some(k) = key.as_mut() {
+            crate::secret::wipe_string(k);
+        }
+        return Err(fail);
+    }
+    let size = size.unwrap_or(0);
+    if size == 0 && !setup.running {
+        mark_setup(dir).map_err(|e| OpenFail::Io(format!("{}: {e}", dir.join(SETUP_FILE).display())))?;
+    }
+    let mut key = match key {
+        Some(k) => k,
+        None => {
             // First run: store the key, read it back, and only then make the file.
             let k = new_key().map_err(OpenFail::KeyStore)?;
             store_key(src, &db, &k).map_err(OpenFail::KeyStore)?;
@@ -229,17 +383,9 @@ pub fn open_till_store(dir: &Path, src: &KeySource, now_unix: i64) -> Result<Sql
             }
         }
     };
-    if exists {
-        // A wrong key must stop here too: closing an ordinary open folds a `-wal` left by a
-        // crash into the file, even when the key could not read it.
-        // Any other failure (file in use by this till's other thread, a cut-off first run)
-        // is left to the ordinary open below, which handles it.
-        let fail = match look_first(&db, &key) {
-            Ok(Err(p)) => Some(OpenFail::version(&db, p)),
-            Err(e) if e.sqlite_error_code() == Some(ErrorCode::NotADatabase) => Some(OpenFail::KeyWrong(db.clone())),
-            _ => None,
-        };
-        if let Some(fail) = fail {
+    if size > 0 {
+        // finished: not from a -wal here, a first setup cut off after its tables has one too
+        if let Some(fail) = refuse_open(&db, size, &key, dir.join(DONE_FILE).exists()) {
             crate::secret::wipe_string(&mut key);
             return Err(fail);
         }
@@ -259,6 +405,7 @@ pub fn open_till_store(dir: &Path, src: &KeySource, now_unix: i64) -> Result<Sql
     prepare(&mut c).map_err(|e| OpenFail::Io(e.to_string()))?;
     let mut s = SqlStore::from_connection(c);
     s.seed_if_empty(now_unix).map_err(|e| OpenFail::Io(e.to_string()))?;
+    finish_setup(dir);
     Ok(s)
 }
 
@@ -378,6 +525,346 @@ mod tests {
             for x in [&d, &left, &main_only] {
                 let _ = std::fs::remove_dir_all(x);
             }
+        }
+    }
+
+    /// A cut or overwritten start of the file looks like a wrong key, and is left alone.
+    #[test]
+    fn a_damaged_start_of_the_file_is_refused_and_not_touched() {
+        for (i, damage) in [
+            (|b: &mut Vec<u8>| b.truncate(100)) as fn(&mut Vec<u8>),
+            |b| b.truncate(2000),
+            |b| b[..4096].fill(0),
+            |b| b[1000] ^= 1,
+            |b| b.fill(b'x'),
+        ]
+        .iter()
+        .enumerate()
+        {
+            for with_wal in [false, true] {
+                let (d, src) = folder(&format!("cut{i}{with_wal}"), "");
+                let mut bytes = std::fs::read(d.join(DB_FILE)).unwrap();
+                damage(&mut bytes);
+                std::fs::write(d.join(DB_FILE), bytes).unwrap();
+                if with_wal {
+                    std::fs::write(d.join("till.db-wal"), b"not a real one").unwrap();
+                }
+                let before = snapshot(&d);
+                assert_eq!(open_till_store(&d, &src, 0).err(), Some(OpenFail::KeyWrong(d.join(DB_FILE))), "damage {i}, wal={with_wal}");
+                assert!(snapshot(&d) == before, "damage {i}, wal={with_wal}: a file changed, appeared or went");
+                let _ = std::fs::remove_dir_all(&d);
+            }
+        }
+    }
+
+    /// An SQLite undo file by hand: the database had `pages` pages, and `saved` are the old
+    /// contents of page 1, 2, ...
+    fn undo_file(pages: u32, saved: &[[u8; 4096]]) -> Vec<u8> {
+        let mut j = vec![0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+        for n in [saved.len() as u32, 1, pages, 512, 4096] {
+            j.extend(n.to_be_bytes());
+        }
+        j.resize(512, 0);
+        for (i, page) in saved.iter().enumerate() {
+            j.extend((i as u32 + 1).to_be_bytes());
+            j.extend(page);
+            // SQLite's checksum: the nonce (1) plus every 200th byte from the end
+            let sum = (1..=20).map(|k| page[4096 - 200 * k] as u32).sum::<u32>() + 1;
+            j.extend(sum.to_be_bytes());
+        }
+        j
+    }
+
+    /// A till.db with only what SQLite writes first.
+    fn first_write(d: &Path) {
+        raw(d).pragma_update(None, "journal_mode", "WAL").unwrap();
+        assert_eq!(std::fs::metadata(d.join(DB_FILE)).unwrap().len(), FIRST_WRITE);
+    }
+
+    /// Undo files beside a used till.db: playing one back empties or breaks the file.
+    #[test]
+    fn an_undo_file_beside_a_used_till_is_never_played_back() {
+        for (journal, pages, saved) in [("0 pages", 0u32, vec![]), ("1 page", 1, vec![]), ("old pages", 3, vec![[9u8; 4096], [8; 4096]])] {
+            for marker in [false, true] {
+                for done in [false, true] {
+                    for wal in [false, true] {
+                        for right_key in [false, true] {
+                            let case = format!("{journal}, marker={marker}, done={done}, wal={wal}, right key={right_key}");
+                            let (src_dir, src) = folder("undo-src", "");
+                            let mut s = open_till_store(&src_dir, &src, 0).unwrap();
+                            s.set_setting("k", "v").unwrap();
+                            let d = tmp("undo");
+                            std::fs::create_dir_all(&d).unwrap();
+                            if !wal {
+                                drop(s); // closing folds the -wal in
+                            }
+                            std::fs::copy(src_dir.join(DB_FILE), d.join(DB_FILE)).unwrap();
+                            if wal {
+                                std::fs::copy(src_dir.join("till.db-wal"), d.join("till.db-wal")).unwrap();
+                            }
+                            std::fs::write(d.join("till.db-journal"), undo_file(pages, &saved)).unwrap();
+                            if marker {
+                                std::fs::write(d.join(SETUP_FILE), b"").unwrap();
+                            }
+                            if done {
+                                std::fs::write(d.join(DONE_FILE), b"").unwrap();
+                            }
+                            let key = if right_key { std::fs::read_to_string(src_dir.join("test.key")).unwrap() } else { "00".repeat(32) };
+                            std::fs::write(d.join("test.key"), key).unwrap();
+                            let before = snapshot(&d);
+                            let r = open_till_store(&d, &KeySource::TestFile(d.join("test.key")), 0).err();
+                            if right_key {
+                                assert!(matches!(r, Some(OpenFail::Io(_))), "{case}: {r:?}");
+                            } else {
+                                assert_eq!(r, Some(OpenFail::KeyWrong(d.join(DB_FILE))), "{case}");
+                            }
+                            assert!(snapshot(&d) == before, "{case}: a file changed, appeared or went");
+                            // without the undo file the right key still finds everything
+                            if right_key {
+                                std::fs::remove_file(d.join("till.db-journal")).unwrap();
+                                assert_eq!(open_till_store(&d, &KeySource::TestFile(d.join("test.key")), 0).unwrap().setting("k").as_deref(), Some("v"), "{case}");
+                            }
+                            let _ = std::fs::remove_dir_all(&d);
+                            let _ = std::fs::remove_dir_all(&src_dir);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A first write with the wrong key, or torn: refused like any wrong key, marker or not.
+    #[test]
+    fn a_first_write_the_key_does_not_open_is_not_touched() {
+        for torn in [false, true] {
+            let d = tmp("first-write");
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join(SETUP_FILE), b"").unwrap();
+            std::fs::write(d.join("test.key"), "11".repeat(32)).unwrap();
+            first_write(&d);
+            if torn {
+                let mut b = std::fs::read(d.join(DB_FILE)).unwrap();
+                b[2048..].fill(0);
+                std::fs::write(d.join(DB_FILE), b).unwrap();
+            } else {
+                std::fs::write(d.join("test.key"), "00".repeat(32)).unwrap();
+            }
+            std::fs::write(d.join("till.db-journal"), undo_file(0, &[])).unwrap();
+            let before = snapshot(&d);
+            assert_eq!(open_till_store(&d, &KeySource::TestFile(d.join("test.key")), 0).err(), Some(OpenFail::KeyWrong(d.join(DB_FILE))));
+            assert!(snapshot(&d) == before, "torn={torn}: a file changed, appeared or went");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    /// The marker will not go away: billing works, it is said at every start, and a later
+    /// loss of till.db is still seen.
+    #[test]
+    fn a_marker_that_stays_does_not_hide_lost_data() {
+        let (d, src) = folder("stuck", "");
+        std::fs::remove_file(d.join(DONE_FILE)).unwrap();
+        // remove_file does not remove a folder, on any system
+        std::fs::create_dir(d.join(SETUP_FILE)).unwrap();
+        for _ in 0..2 {
+            assert!(open_till_store(&d, &src, 0).is_ok());
+            assert!(setup_problem(&d).is_some_and(|m| m.contains(SETUP_FILE)));
+        }
+        std::fs::remove_file(d.join(DB_FILE)).unwrap();
+        assert_eq!(open_till_store(&d, &src, 0).err(), Some(OpenFail::MissingFile { db: d.join(DB_FILE), finished: true }));
+        std::fs::write(d.join(DB_FILE), b"").unwrap();
+        assert_eq!(open_till_store(&d, &src, 0).err(), Some(OpenFail::EmptyFile { db: d.join(DB_FILE), finished: true }));
+        // a file with no tables is just as empty: all of it was in a -wal that is gone
+        std::fs::remove_file(d.join(DB_FILE)).unwrap();
+        first_write(&d);
+        assert_eq!(open_till_store(&d, &src, 0).err(), Some(OpenFail::EmptyFile { db: d.join(DB_FILE), finished: true }));
+        // once it can be removed, the next good start does it
+        std::fs::remove_dir(d.join(SETUP_FILE)).unwrap();
+        std::fs::write(d.join(SETUP_FILE), b"").unwrap();
+        std::fs::remove_file(d.join(DB_FILE)).unwrap();
+        prepare(&mut raw(&d)).unwrap();
+        assert!(open_till_store(&d, &src, 0).is_ok());
+        assert_eq!(setup_problem(&d), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// An older till finished the setup, so the marker stayed; the next start of this till
+    /// puts that right. Marker, no record, but a -wal: tables were there.
+    #[test]
+    fn a_marker_left_by_an_older_till_does_not_hide_lost_data() {
+        let (d, src) = folder("older-finished", "");
+        std::fs::remove_file(d.join(DONE_FILE)).unwrap();
+        std::fs::write(d.join(SETUP_FILE), b"").unwrap();
+        assert!(open_till_store(&d, &src, 0).is_ok());
+        assert!(d.join(DONE_FILE).exists() && !d.join(SETUP_FILE).exists());
+
+        std::fs::remove_file(d.join(DONE_FILE)).unwrap();
+        std::fs::write(d.join(SETUP_FILE), b"").unwrap();
+        std::fs::remove_file(d.join(DB_FILE)).unwrap();
+        std::fs::write(d.join("till.db-wal"), vec![7u8; 5000]).unwrap();
+        let before = snapshot(&d);
+        assert_eq!(open_till_store(&d, &src, 0).err(), Some(OpenFail::MissingFile { db: d.join(DB_FILE), finished: true }));
+        assert!(snapshot(&d) == before);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// An older till was cut off right after it stored the key. It was never used, but
+    /// nothing proves that, so it is refused and the screen says both.
+    #[test]
+    fn a_setup_cut_off_in_an_older_till_is_refused_as_unsure() {
+        let d = tmp("older-cut");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("test.key"), "11".repeat(32)).unwrap();
+        let src = KeySource::TestFile(d.join("test.key"));
+        assert_eq!(open_till_store(&d, &src, 0).err(), Some(OpenFail::MissingFile { db: d.join(DB_FILE), finished: false }));
+        std::fs::write(d.join(DB_FILE), b"").unwrap();
+        assert_eq!(open_till_store(&d, &src, 0).err(), Some(OpenFail::EmptyFile { db: d.join(DB_FILE), finished: false }));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_first_run_cut_off_at_any_step_starts_normally() {
+        let key = "11".repeat(32);
+        let put = |d: &Path, name: &str, b: &[u8]| std::fs::write(d.join(name), b).unwrap();
+        type Step<'a> = (&'a str, Box<dyn Fn(&Path) + 'a>);
+        let after_key = |d: &Path| {
+            put(d, SETUP_FILE, b"");
+            put(d, "test.key", key.as_bytes());
+        };
+        let steps: Vec<Step> = vec![
+            ("before the marker", Box::new(|_| {})),
+            ("after the marker", Box::new(|d| put(d, SETUP_FILE, b""))),
+            ("after the key", Box::new(after_key)),
+            (
+                "after the empty file",
+                Box::new(|d| {
+                    after_key(d);
+                    put(d, DB_FILE, b"");
+                }),
+            ),
+            (
+                "at the end of the first write, its undo file still there",
+                Box::new(|d| {
+                    after_key(d);
+                    first_write(d);
+                    put(d, "till.db-journal", &undo_file(0, &[]));
+                }),
+            ),
+            (
+                "after the version table",
+                Box::new(|d| {
+                    after_key(d);
+                    crate::store::prepare_to(&mut raw(d), 0).unwrap();
+                }),
+            ),
+            (
+                "after the tables",
+                Box::new(|d| {
+                    after_key(d);
+                    prepare(&mut raw(d)).unwrap();
+                }),
+            ),
+            (
+                "after everything but the marker",
+                Box::new(|d| {
+                    drop(open_till_store(d, &KeySource::TestFile(d.join("test.key")), 0).unwrap());
+                    std::fs::remove_file(d.join(DONE_FILE)).unwrap();
+                    put(d, SETUP_FILE, b"");
+                }),
+            ),
+            (
+                "after the end was recorded, the marker still there",
+                Box::new(|d| {
+                    drop(open_till_store(d, &KeySource::TestFile(d.join("test.key")), 0).unwrap());
+                    put(d, SETUP_FILE, b"");
+                }),
+            ),
+        ];
+        for (step, make) in steps {
+            let d = tmp("setup-step");
+            std::fs::create_dir_all(&d).unwrap();
+            make(&d);
+            let src = KeySource::TestFile(d.join("test.key"));
+            for again in [false, true] {
+                let s = open_till_store(&d, &src, 0).unwrap_or_else(|e| panic!("{step} (again={again}): {e:?}"));
+                assert!(s.product_count() > 200, "{step}");
+                assert!(!d.join(SETUP_FILE).exists() && d.join(DONE_FILE).exists(), "{step}: setup is over");
+                assert_eq!(setup_problem(&d), None);
+            }
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
+    fn the_setup_marker_is_made_before_the_key_and_kept_until_the_end() {
+        let d = tmp("setup-order");
+        // the key cannot be stored: its folder does not exist
+        let r = open_till_store(&d, &KeySource::TestFile(d.join("no folder").join("k")), 0);
+        assert!(matches!(r.err(), Some(OpenFail::KeyStore(_))));
+        assert!(d.join(SETUP_FILE).exists() && !d.join(DB_FILE).exists());
+        assert!(open_till_store(&d, &KeySource::TestFile(d.join("test.key")), 0).is_ok());
+        assert!(!d.join(SETUP_FILE).exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A till set up by a build that had no marker.
+    #[test]
+    fn a_till_from_before_the_marker_opens_as_usual() {
+        let d = tmp("before-marker");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("test.key"), "11".repeat(32)).unwrap();
+        prepare(&mut raw(&d)).unwrap();
+        raw(&d).execute("INSERT INTO settings (key, value) VALUES ('k', 'kept')", []).unwrap();
+        assert!(!d.join(SETUP_FILE).exists());
+        let src = KeySource::TestFile(d.join("test.key"));
+        assert_eq!(has_till(&d, &src), Ok(true));
+        assert_eq!(open_till_store(&d, &src, 0).unwrap().setting("k").as_deref(), Some("kept"));
+        assert!(!d.join(SETUP_FILE).exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_missing_file_of_a_used_till_is_refused_and_nothing_is_made() {
+        for with_wal in [false, true] {
+            let (d, src) = folder("gone", "");
+            std::fs::remove_file(d.join(DB_FILE)).unwrap();
+            if with_wal {
+                std::fs::write(d.join("till.db-wal"), vec![7u8; 5000]).unwrap();
+            }
+            let before = snapshot(&d);
+            assert_eq!(open_till_store(&d, &src, 0).err(), Some(OpenFail::MissingFile { db: d.join(DB_FILE), finished: true }));
+            assert_eq!(has_till(&d, &src), Err(OpenFail::MissingFile { db: d.join(DB_FILE), finished: true }));
+            assert!(snapshot(&d) == before, "a file changed, appeared or went (wal={with_wal})");
+            // the whole folder is gone, the key is not (it is kept elsewhere)
+            let gone = tmp("gone-folder");
+            assert_eq!(open_till_store(&gone, &src, 0).err(), Some(OpenFail::MissingFile { db: gone.join(DB_FILE), finished: false }));
+            assert!(!gone.exists());
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
+    fn asking_for_the_status_never_makes_a_till() {
+        let d = tmp("status");
+        std::fs::create_dir_all(&d).unwrap();
+        let src = KeySource::TestFile(d.join("test.key"));
+        assert_eq!(has_till(&d, &src), Ok(false));
+        assert!(snapshot(&d).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_empty_file_of_a_used_till_is_refused_and_not_touched() {
+        for with_wal in [false, true] {
+            let (d, src) = folder("empty", "");
+            std::fs::write(d.join(DB_FILE), b"").unwrap();
+            if with_wal {
+                std::fs::write(d.join("till.db-wal"), vec![7u8; 5000]).unwrap();
+            }
+            let before = snapshot(&d);
+            assert_eq!(open_till_store(&d, &src, 0).err(), Some(OpenFail::EmptyFile { db: d.join(DB_FILE), finished: true }));
+            assert_eq!(check_backup(&d.join(DB_FILE), &database_key(&d, &src).unwrap()), Err(OpenFail::EmptyFile { db: d.join(DB_FILE), finished: true }));
+            assert!(snapshot(&d) == before, "a file changed, appeared or went (wal={with_wal})");
+            let _ = std::fs::remove_dir_all(&d);
         }
     }
 
@@ -508,6 +995,8 @@ mod tests {
             "INSERT INTO schema_migrations VALUES (-5, 0)",
             "DELETE FROM schema_migrations WHERE version < 3",
             "DELETE FROM schema_migrations WHERE version = 2",
+            "DELETE FROM schema_migrations WHERE version = 3",
+            "DELETE FROM schema_migrations WHERE version > 1",
             "DROP TABLE schema_migrations; CREATE TABLE schema_migrations (version TEXT); INSERT INTO schema_migrations VALUES ('three')",
             "DROP TABLE schema_migrations; CREATE TABLE schema_migrations (other TEXT)",
         ]

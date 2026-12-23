@@ -525,6 +525,24 @@ pub fn selftest() -> i32 {
     d.key(SK::Escape);
     c.check("a newer till's file: the out-of-date screen with both versions, and it stays", s.get_screen() == 4 && s.get_block_kind() == 6 && s.get_block_file_version() == "9" && s.get_block_known_version() == "3", format!("screen={} kind={}", s.get_screen(), s.get_block_kind()));
 
+    // the first-setup marker would not go away: said, and the till is not blocked
+    *d.h.till.borrow_mut() = Till::new(Box::new(MemoryStore::sample()), d.clock.clone(), INR, GST);
+    d.h.till.borrow_mut().note_setup_file("first-setup stays");
+    d.h.after();
+    c.check("a first-setup file that stays: said, and the till still starts", s.get_toast() && s.get_toast_kind() == 1 && s.get_toast_msg() == 60 && s.get_screen() != 4, format!("screen={} msg={}", s.get_screen(), s.get_toast_msg()));
+
+    // an emptied or missing data file of a used till: its own screen, and it stays
+    for (fail, kind, name) in [
+        (OpenFail::EmptyFile { db: PathBuf::from("till.db"), finished: true }, 8, "an empty data file of a used till: refused, and it stays"),
+        (OpenFail::MissingFile { db: PathBuf::from("till.db"), finished: false }, 9, "a missing data file of a used till: refused, and it stays"),
+    ] {
+        *d.h.till.borrow_mut() = Till::blocked(fail, Box::new(MemoryStore::sample()), d.clock.clone(), INR, GST);
+        d.h.after();
+        d.key(SK::Return);
+        d.key(SK::Escape);
+        c.check(name, s.get_screen() == 4 && s.get_block_kind() == kind && s.get_block_unsure() == (kind == 9) && s.get_block_detail() == "till.db", format!("screen={} kind={}", s.get_screen(), s.get_block_kind()));
+    }
+
     let ms = t0.elapsed().as_millis();
     let _ = std::fs::remove_dir_all(selftest_dir());
     println!("selftest: {} passed, {} failed ({} ms, {})", c.pass, c.fail, ms, headless::mem_line());
@@ -901,12 +919,22 @@ pub fn shots(dir: PathBuf) -> i32 {
     let db = PathBuf::from("%LOCALAPPDATA%\\bookledger\\till\\till.db");
     for (fail, name) in [
         (OpenFail::NewerFile { db: db.clone(), file: 4, known: 3 }, "24c-blocked-newer-file"),
-        (OpenFail::VersionUnreadable { db, why: "the version record is damaged".into() }, "24d-blocked-version-unreadable"),
+        (OpenFail::VersionUnreadable { db: db.clone(), why: "the version record is damaged".into() }, "24d-blocked-version-unreadable"),
+        (OpenFail::KeyWrong(db.clone()), "24e-blocked-wrong-key-or-damaged"),
+        (OpenFail::EmptyFile { db: db.clone(), finished: true }, "24f-blocked-empty-file"),
+        (OpenFail::MissingFile { db: db.clone(), finished: true }, "24g-blocked-missing-file"),
+        (OpenFail::MissingFile { db, finished: false }, "24h-blocked-missing-file-unsure"),
     ] {
         *d.h.till.borrow_mut() = Till::blocked(fail, Box::new(MemoryStore::sample()), d.clock.clone(), INR, GST);
         d.h.after();
         d.shot(&dir, name);
     }
+
+    // a good start, but the first-setup marker would not go away
+    *d.h.till.borrow_mut() = Till::new(Box::new(MemoryStore::sample()), d.clock.clone(), INR, GST);
+    d.h.till.borrow_mut().note_setup_file("first-setup stays");
+    d.h.after();
+    d.shot(&dir, "24i-setup-file-stays");
 
     pay_shots(&dir);
     return_refused_shots(&dir);
