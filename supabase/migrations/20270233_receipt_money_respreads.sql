@@ -31,10 +31,18 @@
 --     every case, sent three times); a mark in audit_log tells a repeat from
 --     a new figure, and the answer says same_edit. Only the bill's newest
 --     edit, for 24 hours, can be a repeat.
---     Not covered (needs an id sent with each edit): the same figure typed on
---     purpose right after the marked save reads as a repeat and is ignored,
---     also when the receipt that save moved to another bill was deleted in
---     between. Another figure, or any other save first, is read as typed.
+--     NOT COVERED (the server sees two identical sends; it needs an id sent
+--     with each edit). Only on a bill that already has a mark:
+--       1. The same figure typed again on purpose right after the save that
+--          wrote the mark: ignored.
+--       2. The same, when the receipt that save moved to another bill was
+--          deleted in between and the cashier then took that cash: the cash
+--          is not recorded.
+--       3. The bill is corrected to exactly 500, a receipt of 200 comes in,
+--          and 500 is typed again: ignored.
+--       4. An edit that waited in a queue and is sent again more than 24
+--          hours later: read as a new edit, not as a repeat.
+--     Way out of 1 to 3: save any other figure once, then the right one.
 --     The answer carries own_before / own_after / own_reduced / own_added.
 --     Before this, the paid sent (receipts included) was read as own money
 --     and dropped the till and collection rows from the cash book.
