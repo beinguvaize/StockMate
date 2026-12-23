@@ -61,7 +61,15 @@ fetch() {
     else
       url="${PROD_SUPABASE_URL:?}"; key="${PROD_SERVICE_ROLE_KEY:?}"
     fi
-    rpc_array_all "$url" "$key" schema_signature entry | jq -r '.[].entry' > "$raw" || return 1
+    # One call where the project has schema_signature_all (20270245): each page
+    # of schema_signature works out the whole list again. Pages otherwise. The
+    # count check below holds for both.
+    if rpc_array "$url" "$key" schema_signature_all > "$tmp/$side.all" 2> "$tmp/$side.err"; then
+      jq -r '.[].entry' < "$tmp/$side.all" > "$raw" || return 1
+    else
+      echo "$side: schema_signature_all not usable ($(grep -m1 -o 'HTTP [0-9]*' "$tmp/$side.err" || echo 'no answer')); reading schema_signature in pages." >&2
+      rpc_array_all "$url" "$key" schema_signature entry | jq -r '.[].entry' > "$raw" || return 1
+    fi
   fi
 
   # An empty signature is never legitimate, and two empty ones diff clean -- the
