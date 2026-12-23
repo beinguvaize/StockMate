@@ -398,6 +398,7 @@ export const isBillOp = (op) => BILL_OPS.has(op?.table);
  * `failed` are ops the sync engine has given up on (status FAILED after
  * MAX_NON_NETWORK_ATTEMPTS refusals by the server). They stay in the outbox
  * and are retried on every sync, but they will not go through on their own.
+ * (Not a bill's update that matches no bill: that waits for Retry All.)
  *
  * THROWS if the outbox cannot be read. Unlike allOps(), an unreadable outbox
  * must not look like an empty one here: Clear Local Data asks this question

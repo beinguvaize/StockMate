@@ -10,7 +10,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { RefreshCw, Download, ArrowLeft, AlertTriangle, CheckCircle2, Loader2, Play } from 'lucide-react';
 import { allOps, removeOp, resetFailed, getActiveOwner, opBelongsTo, summariseOps } from '../lib/offline/outbox.js';
-import { syncNow } from '../lib/offline/syncEngine.js';
+import { syncNow, mustMatchRow, rowsToCome } from '../lib/offline/syncEngine.js';
 import { supabase } from '../lib/supabase';
 import { localFirstEnabled } from '../lib/offline/mode.js';
 
@@ -125,7 +125,7 @@ const SyncDiagnostics = () => {
         res = await supabase.from(op.table).insert(op.payload);
       } else if (op.type === 'update') {
         res = await supabase.from(op.table).update(op.payload).eq('id', op.payload.id).select('id');
-        if (!res.error && !res.data?.length) throw new Error('There is no matching record on the server yet. The job is kept.');
+        if (!res.error && !res.data?.length && mustMatchRow(op, rowsToCome(await allOps()))) throw new Error('There is no matching record on the server yet. The job is kept.');
       } else if (op.type === 'delete') {
         res = await supabase.from(op.table).update({ deleted_at: new Date().toISOString() }).eq('id', op.payload.id);
       }

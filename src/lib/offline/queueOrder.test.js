@@ -135,3 +135,87 @@ it.each([1, 2, 3])('closed during call %i, then reopened: one bill, amount recei
   expect([...sales.values()]).toEqual([expect.objectContaining({ id: 'G1', paidAmount: 480, amount_received: 500, times: 1 })]);
   expect(await M.outbox.allOps()).toEqual([]);
 });
+
+describe('an update whose row is not there', () => {
+  const passes = async (n) => { for (let i = 0; i < n; i += 1) await M.eng.pushOutbox(); };
+  const table = (rows, { refuseInsert = false } = {}) => {
+    const real = globalThis.fetch; const seen = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input?.url || input)); const name = url.pathname.split('/').pop();
+      if (name !== 'products' && name !== 'suppliers') return real(input, init);
+      const body = JSON.parse(init.body); seen.push(`${init.method} ${name}`);
+      if (init.method === 'POST') {
+        if (rows.has(body.id)) return json({ message: 'duplicate key', code: '23505' }, 409);
+        if (refuseInsert) return json({ message: 'refused', code: 'P0001' }, 400);
+        rows.set(body.id, body); return json(null, 201);
+      }
+      const row = rows.get(url.searchParams.get('id').slice(3));
+      if (row) Object.assign(row, body);
+      return new Headers(init.headers).get('Prefer') === 'return=representation' ? json(row ? [row] : []) : json(null, 204);
+    });
+    return seen;
+  };
+
+  it('a bill not in the queue: "not sent" with the reason after 6 tries, then no more requests until Retry All', async () => {
+    await M.outbox.enqueueAll(saleOps('H1').slice(2));
+    await passes(12);
+    expect(calls).toHaveLength(6);
+    expect(await M.outbox.allOps()).toEqual([expect.objectContaining({ status: 'FAILED', attempts: 6, lastError: expect.stringMatching(/No matching row/) })]);
+    sales.set('H1', { id: 'H1' });
+    await passes(2);
+    expect(calls).toHaveLength(6);
+    expect(await M.outbox.resetFailed()).toBe(1);
+    await passes(1);
+    expect(sales.get('H1').amount_received).toBe(500);
+    expect(await M.outbox.allOps()).toEqual([]);
+  });
+
+  it('given up on, it does not hold back other bills', async () => {
+    await M.outbox.enqueueAll(saleOps('H2').slice(2)); await passes(6);
+    await M.outbox.enqueueAll(saleOps('H3')); await passes(1);
+    expect(sales.get('H3').amount_received).toBe(500);
+    expect(await M.outbox.allOps()).toHaveLength(1);
+  });
+
+  it('a bill update refused for another reason is still tried on every sync', async () => {
+    await M.outbox.enqueueAll(saleOps('H4').slice(2));
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => json({ message: 'closed day', code: 'P0001' }, 400));
+    await passes(9);
+    expect(spy).toHaveBeenCalledTimes(9);
+  });
+
+  it('behind a bill that stays refused it never gives up', async () => {
+    refuse = true; await M.outbox.enqueueAll(saleOps('H5')); await passes(10);
+    refuse = false; await passes(1);
+    expect(sales.get('H5').amount_received).toBe(500);
+    expect(await M.outbox.allOps()).toEqual([]);
+  });
+
+  it.each(['products', 'suppliers'])('%s, with no insert waiting: one request and gone, as before', async (name) => {
+    const seen = table(new Map());
+    await M.outbox.enqueue({ table: name, type: 'update', payload: { id: 'P1', name: 'New' } });
+    await passes(3);
+    expect(seen).toEqual([`PATCH ${name}`]);
+    expect(await M.outbox.allOps()).toEqual([]);
+  });
+
+  it('behind its own refused insert it waits, uses up no try, and lands after it', async () => {
+    const rows = new Map(); const opts = { refuseInsert: true }; table(rows, opts);
+    await M.outbox.enqueue({ table: 'products', type: 'insert', payload: { id: 'P2', name: 'Old' } });
+    await M.outbox.enqueue({ table: 'products', type: 'update', payload: { id: 'P2', name: 'New' } });
+    await passes(8);
+    expect((await M.outbox.allOps()).map((o) => [o.type, o.attempts])).toEqual([['insert', 8], ['update', 0]]);
+    vi.restoreAllMocks(); table(rows); await passes(1);
+    expect(rows.get('P2').name).toBe('New');
+    expect(await M.outbox.allOps()).toEqual([]);
+  });
+
+  it('its insert is refused because the row is already there: the update still lands', async () => {
+    const rows = new Map([['P3', { id: 'P3', name: 'Old' }]]); table(rows);
+    await M.outbox.enqueue({ table: 'products', type: 'insert', payload: { id: 'P3', name: 'Old' } });
+    await M.outbox.enqueue({ table: 'products', type: 'update', payload: { id: 'P3', name: 'New' } });
+    await passes(1);
+    expect(rows.get('P3').name).toBe('New');
+    expect((await M.outbox.allOps()).map((o) => o.type)).toEqual(['insert']);
+  });
+});
