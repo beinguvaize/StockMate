@@ -882,7 +882,9 @@ mod tests {
             let torn = std::fs::read(d.join(DB_FILE)).unwrap();
             let mut child = start_child(&d, "torn");
             let t0 = std::time::Instant::now();
-            while aside(&d).len() < at {
+            // names only: the child is renaming these files, so they must not be opened
+            let count = || std::fs::read_dir(&d).unwrap().filter(|e| e.as_ref().is_ok_and(|e| e.file_name().to_string_lossy().contains(".torn-"))).count();
+            while count() < at {
                 assert!(t0.elapsed().as_secs() < 30, "the child never got there");
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
