@@ -507,7 +507,8 @@ BEGIN
      OR has_function_privilege('authenticated', 'public.plan_seat_status(uuid)', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public.auth_login_by_email(text)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.auth_login_by_email(text)', 'EXECUTE')
-     OR has_function_privilege('authenticated', 'public._bill_date_odd(text)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public._bill_date_odd(text)', 'EXECUTE')
+     OR NOT has_function_privilege('authenticated', 'public._bill_date_odd(text)', 'EXECUTE')   -- index predicate, see 20270207
      OR NOT has_function_privilege('service_role', 'public.auth_login_by_email(text)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.get_plan_usage()', 'EXECUTE')
      OR NOT has_function_privilege('authenticated', 'public.get_plan_usage()', 'EXECUTE') THEN

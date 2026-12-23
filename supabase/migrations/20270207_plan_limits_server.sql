@@ -255,7 +255,13 @@ BEGIN
   RETURN false;
 END
 $function$;
-REVOKE ALL ON FUNCTION public._bill_date_odd(text) FROM PUBLIC, anon, authenticated;
+-- Postgres works out an index predicate with the rights of whoever writes the
+-- row, so a signed-in login that writes sales, invoices or estimates directly
+-- (the phone, the web) must be able to run it, or the write is refused with
+-- 42501 once the odd-date indexes exist. It reads no table and answers only
+-- about the text it is given. anon never gets a row past row security.
+REVOKE ALL ON FUNCTION public._bill_date_odd(text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public._bill_date_odd(text) TO authenticated, service_role;
 
 -- p_month is 'YYYY-MM'; NULL is this month in India. Internal.
 -- Two counts per table, so the planner can use an index for each:

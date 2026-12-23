@@ -10,6 +10,11 @@
 -- dates) AFTER it, since they are built on public._bill_date_odd(). All are
 -- safe to run again (IF NOT EXISTS).
 --
+-- BEFORE the last three: signed-in logins must be able to run the function, or
+-- every direct write of a bill by the phone or the web is refused (42501).
+-- This must answer true:
+--   SELECT has_function_privilege('authenticated', 'public._bill_date_odd(text)', 'EXECUTE');
+--
 -- REBUILD: the last three store _bill_date_odd()'s answers. Whenever that
 -- function changes (as it did on 17 Dec 2026 for absurd years), drop them
 -- (DROP INDEX CONCURRENTLY) and build them again, or they answer the old rule.
