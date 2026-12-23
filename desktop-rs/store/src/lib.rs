@@ -14,6 +14,7 @@
 //!   key. Lines scattered by random v4 ids (what rows downloaded from the web and phone
 //!   carry) made a year GST summary 954 ms; time order made it 132 ms.
 
+pub mod backup;
 pub mod clock;
 pub mod instance;
 pub mod secret;

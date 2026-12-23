@@ -141,6 +141,11 @@ fn main() {
         std::process::exit(till::chaos::main(n, dir));
     }
 
+    // hidden: --backup-to <folder> and --check-backup <file>, only with --data-dir
+    if let Some(code) = till::backupcli::run(&args, &KeySource::OsStore) {
+        std::process::exit(code);
+    }
+
     let data_dir = match args.iter().position(|a| a == "--data-dir") {
         Some(i) => args.get(i + 1).map(std::path::PathBuf::from).unwrap_or_else(default_dir),
         None => default_dir(),
