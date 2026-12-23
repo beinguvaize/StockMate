@@ -13,7 +13,7 @@
 //!
 //! * If a newer till has already changed the file's layout, this till stops before it
 //!   writes anything: the file and its `-wal` / `-shm` stay byte for byte as they were
-//!   (`look_first`).
+//!   (`look_first`). The same holds when the key is wrong.
 //!
 //! A key file is used only by the crash test and self-test (`KeySource::TestFile`),
 //! never by the till itself.
@@ -230,11 +230,18 @@ pub fn open_till_store(dir: &Path, src: &KeySource, now_unix: i64) -> Result<Sql
         }
     };
     if exists {
-        // Any other failure here (wrong key, file in use by this till's other thread, a
-        // cut-off first run) is left to the ordinary open below, which handles it.
-        if let Ok(Err(p)) = look_first(&db, &key) {
+        // A wrong key must stop here too: closing an ordinary open folds a `-wal` left by a
+        // crash into the file, even when the key could not read it.
+        // Any other failure (file in use by this till's other thread, a cut-off first run)
+        // is left to the ordinary open below, which handles it.
+        let fail = match look_first(&db, &key) {
+            Ok(Err(p)) => Some(OpenFail::version(&db, p)),
+            Err(e) if e.sqlite_error_code() == Some(ErrorCode::NotADatabase) => Some(OpenFail::KeyWrong(db.clone())),
+            _ => None,
+        };
+        if let Some(fail) = fail {
             crate::secret::wipe_string(&mut key);
-            return Err(OpenFail::version(&db, p));
+            return Err(fail);
         }
     }
     let mut c = Connection::open(&db).map_err(|e| OpenFail::Io(e.to_string()))?;
@@ -335,6 +342,43 @@ mod tests {
         std::fs::write(&key, "00".repeat(32)).unwrap();
         assert_eq!(open_till_store(&d, &src, 0).err(), Some(OpenFail::KeyWrong(d.join(DB_FILE))));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A crash left bills in the -wal, and the key in the safe store is wrong.
+    #[test]
+    fn a_wrong_key_changes_nothing_and_the_right_key_still_finds_the_wal() {
+        for with_shm in [true, false] {
+            let (d, src) = folder("wrong-key-src", "");
+            let mut s = open_till_store(&d, &src, 0).unwrap();
+            s.set_setting("k", "only in the wal").unwrap();
+            // copy the files while they are open: what a power cut leaves
+            let left = tmp("wrong-key");
+            std::fs::create_dir_all(&left).unwrap();
+            for f in ["till.db", "till.db-wal", "test.key"] {
+                std::fs::copy(d.join(f), left.join(f)).unwrap();
+            }
+            if with_shm {
+                std::fs::write(left.join("till.db-shm"), vec![7u8; 32768]).unwrap();
+            }
+            // the value really is only in the -wal
+            let main_only = tmp("wrong-key-main");
+            std::fs::create_dir_all(&main_only).unwrap();
+            std::fs::copy(left.join(DB_FILE), main_only.join(DB_FILE)).unwrap();
+            assert_eq!(open_till_store(&main_only, &src, 0).unwrap().setting("k"), None);
+
+            let wrong = d.join("wrong.key");
+            std::fs::write(&wrong, "00".repeat(32)).unwrap();
+            let before = snapshot(&left);
+            assert_eq!(open_till_store(&left, &KeySource::TestFile(wrong), 0).err(), Some(OpenFail::KeyWrong(left.join(DB_FILE))));
+            assert!(snapshot(&left) == before, "a file changed, appeared or went (shm={with_shm})");
+
+            let right = open_till_store(&left, &src, 0).unwrap();
+            assert_eq!(right.setting("k").as_deref(), Some("only in the wal"));
+            drop((s, right));
+            for x in [&d, &left, &main_only] {
+                let _ = std::fs::remove_dir_all(x);
+            }
+        }
     }
 
     // ---- files from other versions ----
@@ -462,6 +506,8 @@ mod tests {
             "DROP TABLE schema_migrations",
             "DELETE FROM schema_migrations",
             "INSERT INTO schema_migrations VALUES (-5, 0)",
+            "DELETE FROM schema_migrations WHERE version < 3",
+            "DELETE FROM schema_migrations WHERE version = 2",
             "DROP TABLE schema_migrations; CREATE TABLE schema_migrations (version TEXT); INSERT INTO schema_migrations VALUES ('three')",
             "DROP TABLE schema_migrations; CREATE TABLE schema_migrations (other TEXT)",
         ]
@@ -471,7 +517,8 @@ mod tests {
             let (d, src) = folder(&format!("damaged{i}"), sql);
             let before = snapshot(&d);
             let r = open_till_store(&d, &src, 0).err();
-            assert!(matches!(r, Some(OpenFail::VersionUnreadable { .. })), "{sql}: {r:?}");
+            // the reason is one short line on the screen, never SQL
+            assert!(matches!(&r, Some(OpenFail::VersionUnreadable { why, .. }) if why.len() < 60), "{sql}: {r:?}");
             assert!(snapshot(&d) == before, "{sql}: a file changed or appeared");
             let _ = std::fs::remove_dir_all(&d);
         }
