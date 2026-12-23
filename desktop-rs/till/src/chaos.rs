@@ -206,7 +206,13 @@ pub fn run(n: usize, dir: &Path, pause_us: u64, quiet: bool) -> Report {
                 return rep;
             }
         };
-        // a random moment: from before the database is open to well into the work
+        // a random moment: every 4th from before the database is open, the others from the
+        // first write on, however long this PC takes to get there
+        let journal = dir.join(format!("journal-{seed}.txt"));
+        let t = Instant::now();
+        while i % 4 != 3 && t.elapsed().as_secs() < 10 && !std::fs::metadata(&journal).is_ok_and(|m| m.len() > 0) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         std::thread::sleep(Duration::from_micros(2_000 + rng.below(60_000)));
         let _ = child.kill(); // SIGKILL / TerminateProcess: no clean-up runs
         let _ = child.wait();
