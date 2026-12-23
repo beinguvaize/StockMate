@@ -15,6 +15,7 @@
 DO $test$
 DECLARE
   t   uuid := gen_random_uuid();
+  u   uuid := gen_random_uuid();
   l1  uuid := gen_random_uuid();
   l2  uuid := gen_random_uuid();
   d   text := '2026-12-30';
@@ -84,6 +85,11 @@ BEGIN
     ('KT-R3', t, 'COMPLETED',  d, NULL),
     ('KT-R4', t, 'ACTIVE',     d, now());
 
+  -- Sign in as this shop's owner: the function answers members only.
+  INSERT INTO public.users (id, name, tenant_id, roles, permissions) VALUES (u::text, 'KPI owner', t, ARRAY['OWNER'], '{}'::jsonb);
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', u, 'role', 'authenticated')::text, true),
+          set_config('request.jwt.claim.sub', u::text, true);
+
   -- The figures must not depend on the session's time zone.
   FOREACH tz IN ARRAY ARRAY['UTC', 'Asia/Kolkata', 'America/Los_Angeles'] LOOP
     PERFORM set_config('TimeZone', tz, true);
@@ -125,7 +131,7 @@ BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM pg_proc p
      WHERE p.oid = 'public.get_dashboard_kpis(uuid,text)'::regprocedure
-       AND p.provolatile = 'v' AND p.prosecdef AND p.proconfig IS NULL
+       AND p.provolatile = 'v' AND p.prosecdef AND p.proconfig = ARRAY['search_path=public']   -- since 20270205
        AND pg_get_function_result(p.oid) = 'jsonb'
        AND pg_get_function_arguments(p.oid) = 'p_tenant_id uuid, p_date text DEFAULT NULL::text'
        AND p.proacl::text = '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}'

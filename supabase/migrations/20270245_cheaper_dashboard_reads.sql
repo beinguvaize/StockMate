@@ -17,13 +17,35 @@
 --                          again (5 times for about 4,400 rows).
 --                          scripts/check-schema-drift.sh uses it when present.
 --
+-- FIRST run supabase/manual/20270245_step1_sales_date_index.sql, on its own: it
+-- builds the index without holding up bills. This file checks it is there and whole.
+--
 -- Undo: supabase/tests/cheaper_dashboard_reads_undo.sql
 -- Test: supabase/tests/cheaper_dashboard_reads_test.sql
 
 SET LOCAL lock_timeout = '10s';
 
-CREATE INDEX IF NOT EXISTS idx_sales_tenant_bill_date_c
-  ON public.sales (tenant_id, date COLLATE "C") WHERE deleted_at IS NULL;
+DO $idx$
+DECLARE
+  v_oid oid := to_regclass('public.idx_sales_tenant_bill_date_c');
+BEGIN
+  IF v_oid IS NULL THEN
+    -- A database being built from these files has no bills to hold up.
+    IF EXISTS (SELECT 1 FROM public.sales) THEN
+      RAISE EXCEPTION '20270245: idx_sales_tenant_bill_date_c is missing. Run supabase/manual/20270245_step1_sales_date_index.sql first; nothing changed';
+    END IF;
+    CREATE INDEX idx_sales_tenant_bill_date_c
+      ON public.sales (tenant_id, date COLLATE "C") WHERE deleted_at IS NULL;
+    RETURN;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid = v_oid AND i.indisvalid AND i.indisready) THEN
+    RAISE EXCEPTION '20270245: idx_sales_tenant_bill_date_c is broken (its build was cut off). Drop it and run step 1 again; nothing changed';
+  END IF;
+  IF pg_get_indexdef(v_oid) <> 'CREATE INDEX idx_sales_tenant_bill_date_c ON public.sales USING btree (tenant_id, date COLLATE "C") WHERE (deleted_at IS NULL)' THEN
+    RAISE EXCEPTION '20270245: idx_sales_tenant_bill_date_c is a different index: %; nothing changed', pg_get_indexdef(v_oid);
+  END IF;
+END
+$idx$;
 
 -- Edited in place, so the shop check added since 20261230 is kept as it is.
 DO $mig$
