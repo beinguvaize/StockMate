@@ -617,14 +617,28 @@ impl Disk {
         d.diskpart("attach vdisk\r\ncreate partition primary\r\nformat fs=exfat quick label=TILLTEST\r\ndetach vdisk");
         d
     }
+    /// Not diskpart: a new one can still believe that a disk just attached is not.
+    fn powershell(&self, text: &str) -> String {
+        let text = format!("$ErrorActionPreference = 'Stop'; $image = '{}'; {text}", self.image.display());
+        let o = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &text]).output().unwrap();
+        assert!(o.status.success(), "{text}: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_owned()
+    }
+    /// Under the letter R, S or T; write-protected, under the one that Windows gives it.
     fn plug_in(&mut self, place: usize, read_only: bool) {
-        let letter = ["R", "S", "T"][place];
-        self.diskpart(&format!("attach vdisk{}\r\nselect partition 1\r\nremove all noerr\r\nassign letter={letter}", if read_only { " readonly" } else { "" }));
+        let part = "$part = Get-DiskImage $image | Get-Disk | Get-Partition | Where-Object Type -ne 'Reserved' | Select-Object -First 1;";
+        let letter = if read_only {
+            self.powershell(&format!("Mount-DiskImage $image -Access ReadOnly | Out-Null; {part} $part.DriveLetter"))
+        } else {
+            let letter = ["R", "S", "T"][place];
+            self.powershell(&format!("Mount-DiskImage $image -Access ReadWrite | Out-Null; {part} if ($part.DriveLetter -ne '{letter}') {{ $part | Set-Partition -NewDriveLetter {letter} }}"));
+            letter.to_owned()
+        };
         self.at = PathBuf::from(format!("{letter}:\\"));
         until("the drive", || self.at.is_dir());
     }
     fn pull_out(&self) {
-        self.diskpart("detach vdisk");
+        self.powershell("Dismount-DiskImage $image | Out-Null");
     }
 }
 
