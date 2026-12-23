@@ -130,29 +130,34 @@ class ClientDetailSheet extends ConsumerWidget {
                 ],
               ),
             ),
-            const SizedBox(width: 8),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Text(Money.inr(owed.abs()),
-                    style: Bl.tight(20,
-                        w: FontWeight.w700,
-                        ls: -0.02,
-                        c: owes
-                            ? Bl.redDeep
-                            : owed < -0.5
-                                ? const Color(0xFF17663A)
-                                : Bl.ink)),
-                Text(
-                    owes
-                        ? 'owes you'
-                        : owed < -0.5
-                            ? 'paid in advance'
-                            : 'settled',
-                    style: Bl.inter(11.5, c: const Color(0xFF7A8088))),
-              ],
-            ),
+            if (owes && bills.isNotEmpty) ...[
+              const SizedBox(width: 8),
+              () {
+                final days = bills.map((b) => b.days).reduce((a, b) => a > b ? a : b);
+                return days > 60
+                    ? BlStatusPill.red('$days days')
+                    : days > 30
+                        ? BlStatusPill.yellow('$days days')
+                        : BlStatusPill.green('$days days');
+              }(),
+            ],
           ],
+        ),
+        // The balance is the first thing under the name (approved mockup
+        // client-balance 2): red owes you, green advance, grey settled.
+        const SizedBox(height: 12),
+        BlBalanceCard(
+          owed,
+          caption: owes
+              ? [
+                  if (bills.isNotEmpty)
+                    '${bills.length} unpaid bill${bills.length == 1 ? '' : 's'}',
+                  if ((client.creditLimit ?? 0) > 0) ...[
+                    'limit ${Money.inr(client.creditLimit!)}',
+                    '${Money.inr((client.creditLimit! - owed).clamp(0, double.infinity))} left',
+                  ],
+                ].join(' · ')
+              : null,
         ),
         if (bills.isNotEmpty) ...[
           Padding(

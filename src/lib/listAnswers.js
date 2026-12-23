@@ -48,7 +48,11 @@ export function wholeListKey(builder) {
  */
 export function listReadStarted(builder) {
   const key = wholeListKey(builder);
-  if (!key) return () => {};
+  return key ? listReadStartedAs(key) : () => {};
+}
+
+/** The same, for a read that knows its list. */
+export function listReadStartedAs(key) {
   note(key, (r) => ({ ...r, out: r.out + 1, ids: null }));
   let over = false;
   return (rows) => {
