@@ -163,7 +163,7 @@ fn new_key() -> Result<String, String> {
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
-fn apply_key(c: &Connection, key: &str) -> rusqlite::Result<()> {
+pub(crate) fn apply_key(c: &Connection, key: &str) -> rusqlite::Result<()> {
     // Raw-key form: x'<64 hex>'. The key is only ever in this pragma and in memory.
     let mut pragma = format!("PRAGMA key = \"x'{key}'\";");
     let r = c.execute_batch(&pragma);
@@ -502,7 +502,7 @@ fn put_aside(dir: &Path, now_unix: i64) -> std::io::Result<()> {
 }
 
 /// `file:///...?immutable=1` for a path on any system.
-fn immutable_uri(db: &Path) -> rusqlite::Result<String> {
+pub(crate) fn immutable_uri(db: &Path) -> rusqlite::Result<String> {
     let p = std::path::absolute(db).ok().and_then(|p| p.to_str().map(str::to_owned)).ok_or_else(|| rusqlite::Error::InvalidPath(db.into()))?;
     let p = if cfg!(windows) { p.replace('\\', "/") } else { p };
     let mut uri = String::from(if p.starts_with('/') { "file://" } else { "file:///" });

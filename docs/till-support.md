@@ -74,5 +74,5 @@ must not have a name that starts with `bookledger-till-undo-`: the till refuses 
 - **The copy must be in WAL mode before it is put in place.** A file in SQLite's older mode is
   switched at the first open. That survives a till that is stopped halfway, but a power cut that
   tears the write still leads to the "key or damaged" screen.
-- For the restore feature, when it is built: check the copy (`secure::check_backup`), switch it to
+- For the restore feature, when it is built: check the copy (`backup::check`), switch it to
   WAL mode in its own folder, close it, and only then move it into place.
