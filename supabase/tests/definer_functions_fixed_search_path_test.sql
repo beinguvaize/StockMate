@@ -79,7 +79,7 @@ BEGIN
     ('public.auto_create_vehicle_inventory_location()', '0e4d912e7a0644d6980b602fd18b70ff', 'public'),
     ('public.complete_production_order(uuid,uuid)', '6f57bd910b4cdae15e6869403aaddf43', 'public'),
     ('public.create_staff_account(text,text,text[],text,uuid)', '4549b3c50d605f9104fd668b4cca422e', 'public, extensions'),
-    ('public.dispatch_sale(text,uuid)', 'dee204add80d7c86af068d26b76ba627', 'public'),
+    ('public.dispatch_sale(text,uuid)', 'f40a2fd1bbfa2837ff929ffa58dbc0c2', 'public'),  -- 20270237 adds the client lock
     ('public.dispatch_vehicle_route(text,text,text,numeric,jsonb,jsonb,uuid,text,numeric,text)', '2b1c781b7bad67627a08bb5187774a92', 'public'),
     ('public.edit_sale(text,jsonb,numeric,text,text,numeric,text,text,uuid,uuid,boolean,numeric)', NULL, 'public'),
     ('public.generate_due_recurring_invoices()', NULL, 'public'),
@@ -92,7 +92,7 @@ BEGIN
     ('public.reconcile_vehicle_route(text,numeric,jsonb,numeric,uuid)', NULL, 'public'),
     ('public.record_platform_error(uuid,uuid,text,text,text,text,text,text,text,text)', '808170fb97101d96121ba43f89a8b079', 'public'),
     ('public.record_van_damage(text,text,numeric,text,text,text,uuid,text)', 'a005be41024a12ee058057084605738a', 'public'),
-    ('public.reverse_sales_return(text,uuid)', 'f810baeac8c50f1b6851215492699b53', 'public'),
+    ('public.reverse_sales_return(text,uuid)', '96b93b7de5171b51e86e564a593668f7', 'public'),  -- 20270237 adds the client lock
     ('public.seed_tenant_chart_of_accounts()', NULL, 'public'),
     ('public.set_invoice_delivery(text,boolean,uuid)', '56512e74371f9d7d283b180b8d416b5e', 'public'),
     ('public.soft_delete_row()', '7c79b90833e84ad81ee87a88ebdc184e', 'public'),
