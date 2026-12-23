@@ -525,12 +525,17 @@ pub fn selftest() -> i32 {
     d.key(SK::Escape);
     c.check("a newer till's file: the out-of-date screen with both versions, and it stays", s.get_screen() == 4 && s.get_block_kind() == 6 && s.get_block_file_version() == "9" && s.get_block_known_version() == "3", format!("screen={} kind={}", s.get_screen(), s.get_block_kind()));
 
-    // an emptied data file: its own screen, and it stays
-    *d.h.till.borrow_mut() = Till::blocked(OpenFail::EmptyFile(PathBuf::from("till.db")), Box::new(MemoryStore::sample()), d.clock.clone(), INR, GST);
-    d.h.after();
-    d.key(SK::Return);
-    d.key(SK::Escape);
-    c.check("an empty data file of a used till: refused, and it stays", s.get_screen() == 4 && s.get_block_kind() == 8 && s.get_block_detail() == "till.db", format!("screen={} kind={}", s.get_screen(), s.get_block_kind()));
+    // an emptied or missing data file of a used till: its own screen, and it stays
+    for (fail, kind, name) in [
+        (OpenFail::EmptyFile(PathBuf::from("till.db")), 8, "an empty data file of a used till: refused, and it stays"),
+        (OpenFail::MissingFile(PathBuf::from("till.db")), 9, "a missing data file of a used till: refused, and it stays"),
+    ] {
+        *d.h.till.borrow_mut() = Till::blocked(fail, Box::new(MemoryStore::sample()), d.clock.clone(), INR, GST);
+        d.h.after();
+        d.key(SK::Return);
+        d.key(SK::Escape);
+        c.check(name, s.get_screen() == 4 && s.get_block_kind() == kind && s.get_block_detail() == "till.db", format!("screen={} kind={}", s.get_screen(), s.get_block_kind()));
+    }
 
     let ms = t0.elapsed().as_millis();
     let _ = std::fs::remove_dir_all(selftest_dir());
@@ -910,7 +915,8 @@ pub fn shots(dir: PathBuf) -> i32 {
         (OpenFail::NewerFile { db: db.clone(), file: 4, known: 3 }, "24c-blocked-newer-file"),
         (OpenFail::VersionUnreadable { db: db.clone(), why: "the version record is damaged".into() }, "24d-blocked-version-unreadable"),
         (OpenFail::KeyWrong(db.clone()), "24e-blocked-wrong-key-or-damaged"),
-        (OpenFail::EmptyFile(db), "24f-blocked-empty-file"),
+        (OpenFail::EmptyFile(db.clone()), "24f-blocked-empty-file"),
+        (OpenFail::MissingFile(db), "24g-blocked-missing-file"),
     ] {
         *d.h.till.borrow_mut() = Till::blocked(fail, Box::new(MemoryStore::sample()), d.clock.clone(), INR, GST);
         d.h.after();

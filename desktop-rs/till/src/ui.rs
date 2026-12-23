@@ -127,6 +127,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             }
             OpenFail::VersionUnreadable { why, .. } => (7, why.clone()),
             OpenFail::EmptyFile(p) => (8, p.display().to_string()),
+            OpenFail::MissingFile(p) => (9, p.display().to_string()),
         };
         s.set_block_kind(kind);
         s.set_block_detail(detail.into());

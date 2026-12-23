@@ -226,9 +226,21 @@ fn main() {
 fn status(dir: &std::path::Path) -> i32 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     // never make a new till file just to report on it
-    if !dir.join(till::secure::DB_FILE).exists() {
-        println!("data folder: {}\nno till data here yet", dir.display());
-        return 1;
+    match till::secure::has_till(dir, &KeySource::OsStore) {
+        Ok(true) => {}
+        Ok(false) => {
+            println!("data folder: {}\nno till data here yet", dir.display());
+            return 1;
+        }
+        Err(f @ (OpenFail::EmptyFile(_) | OpenFail::MissingFile(_))) => {
+            let what = if matches!(f, OpenFail::EmptyFile(_)) { "empty" } else { "missing" };
+            println!("data folder: {}\nthe data file is {what} but this till has been used before. Do not delete anything. Call support.", dir.display());
+            return 1;
+        }
+        Err(e) => {
+            println!("data folder: {}\ncannot open the till's file: {e:?}", dir.display());
+            return 1;
+        }
     }
     let s = match open_till_store(dir, &KeySource::OsStore, now) {
         Ok(s) => s,
