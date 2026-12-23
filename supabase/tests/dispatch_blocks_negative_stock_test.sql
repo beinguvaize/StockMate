@@ -19,8 +19,12 @@
 --   6  stock topped up at W2: dispatches, costed
 --   7  resend of a dispatched bill when stock is short again: quiet no-op
 --   8  a voided pending bill: still BILL_IS_VOIDED (checked before stock)
---   9  one signature; grants, SECURITY DEFINER, VOLATILE kept; process_sale
---      untouched (99d0a100)
+--   9  one signature; grants, SECURITY DEFINER, VOLATILE kept; dispatch_sale's
+--      cost loop is still the same as process_sale's (it is a copy of it,
+--      20270192: the two must stay in step). Each loop is cut out of the live
+--      body between two anchors, comment lines dropped, whitespace collapsed,
+--      and the known differences (the variable names) mapped; then the two
+--      must be equal. A missing or doubled anchor fails too.
 
 CREATE OR REPLACE FUNCTION pg_temp.eq(p_label text, p_got numeric, p_want numeric) RETURNS void
 LANGUAGE plpgsql AS $$
@@ -45,6 +49,54 @@ EXCEPTION WHEN OTHERS THEN
   GET STACKED DIAGNOSTICS m = MESSAGE_TEXT, h = PG_EXCEPTION_HINT, c = RETURNED_SQLSTATE;
   RETURN c || '|' || COALESCE(h, '') || '|' || m;
 END $$;
+
+-- The cost loop of a function body: from 'v_remaining := item.quantity;'
+-- through the 'END IF;' that closes 'IF v_remaining > 0 THEN' (the costPrice
+-- fallback; nested IFs inside it are counted, so the whole block is taken).
+-- Each anchor must occur exactly once. Comments are dropped, whitespace
+-- collapsed. NULL when an anchor is missing or doubled, or the block is open.
+CREATE OR REPLACE FUNCTION pg_temp.cost_loop(p_src text) RETURNS text
+LANGUAGE plpgsql AS $$
+DECLARE
+  a1 text := 'v_remaining := item.quantity;';
+  a2 text := 'IF v_remaining > 0 THEN';
+  b text; w text; i int; j int; k int; p int; d int;
+BEGIN
+  IF p_src IS NULL
+     OR (length(p_src) - length(replace(p_src, a1, ''))) / length(a1) <> 1
+     OR (length(p_src) - length(replace(p_src, a2, ''))) / length(a2) <> 1 THEN
+    RETURN NULL;
+  END IF;
+  i := position(a1 IN p_src);
+  j := position(a2 IN p_src);
+  IF j < i THEN RETURN NULL; END IF;
+  -- Comments out first, so a word in a comment cannot count as an IF.
+  b := regexp_replace(substr(p_src, i), '--[^\n]*', '', 'g');
+  j := position(a2 IN b);
+  IF j = 0 THEN RETURN NULL; END IF;
+  -- The END IF that closes this IF: count nested IF / END IF (ELSIF is one
+  -- word and does not count), so an IF inside the fallback is taken whole.
+  d := 0; p := j;
+  LOOP
+    k := regexp_instr(b, '\mEND\s+IF\M|\mIF\M', p);
+    IF k = 0 THEN RETURN NULL; END IF;
+    w := regexp_substr(b, '\mEND\s+IF\M|\mIF\M', p);
+    p := k + length(w);
+    IF left(w, 3) = 'END' THEN d := d - 1; ELSE d := d + 1; END IF;
+    EXIT WHEN d = 0;
+  END LOOP;
+  IF substr(b, p, 1) = ';' THEN p := p + 1; END IF;
+  b := left(b, p - 1);
+  RETURN btrim(regexp_replace(b, '\s+', ' ', 'g'));
+END $$;
+
+-- dispatch_sale's loop with its known differences mapped to process_sale's
+-- names: the bill is v_sale (tenant v_sale.tenant_id, id p_sale_id) where
+-- process_sale has v_tenant_id and p_id. Nothing else may differ.
+CREATE OR REPLACE FUNCTION pg_temp.cost_loop_dispatch(p_src text) RETURNS text
+LANGUAGE sql AS $$
+  SELECT replace(replace(pg_temp.cost_loop(p_src), 'v_sale.tenant_id', 'v_tenant_id'), 'p_sale_id', 'p_id')
+$$;
 
 CREATE OR REPLACE FUNCTION pg_temp.bal(p_product text, p_loc uuid) RETURNS numeric
 LANGUAGE sql AS $$
@@ -72,6 +124,7 @@ DECLARE
   t   uuid := gen_random_uuid();  u uuid := gen_random_uuid();
   w1  uuid := gen_random_uuid();  w2 uuid := gen_random_uuid();
   k text; c text; pa text; pb text; ps text;
+  loop_ps text; loop_ds text;
   s text; s_counter text; n_move int;
   ok  text[] := ARRAY[]::text[];
   sig text := 'public.dispatch_sale(text,uuid)';
@@ -156,13 +209,17 @@ BEGIN
   PERFORM pg_temp.eqt('8 voided', split_part(s, '|', 2), 'BILL_IS_VOIDED');
   ok := ok || '8: voided short bill: BILL_IS_VOIDED (not the stock message)'::text;
 
-  -- ── 9. signature, grants, process_sale untouched ─────────────────────────
+  -- ── 9. signature, grants, cost loop in step with process_sale ──────────
   PERFORM pg_temp.eq('9 one dispatch_sale', (SELECT count(*) FROM pg_proc WHERE proname = 'dispatch_sale' AND pronamespace = 'public'::regnamespace), 1);
   PERFORM pg_temp.eqt('9 grants', (SELECT proacl::text FROM pg_proc WHERE oid = sig::regprocedure),
                       '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}');
   PERFORM pg_temp.eqt('9 definer/volatile', (SELECT prosecdef::text || provolatile::text FROM pg_proc WHERE oid = sig::regprocedure), 'truev');
-  PERFORM pg_temp.eqt('9 process_sale untouched', (SELECT left(md5(prosrc), 8) FROM pg_proc WHERE proname = 'process_sale' AND pronamespace = 'public'::regnamespace), '99d0a100');
-  ok := ok || '9: one signature; grants, SECURITY DEFINER, VOLATILE kept; process_sale 99d0a100'::text;
+  SELECT pg_temp.cost_loop(prosrc) INTO loop_ps FROM pg_proc WHERE proname = 'process_sale' AND pronamespace = 'public'::regnamespace;
+  SELECT pg_temp.cost_loop_dispatch(prosrc) INTO loop_ds FROM pg_proc WHERE oid = sig::regprocedure;
+  IF loop_ps IS NULL THEN RAISE EXCEPTION 'FAIL 9 cost loop: anchors not found once in process_sale'; END IF;
+  IF loop_ds IS NULL THEN RAISE EXCEPTION 'FAIL 9 cost loop: anchors not found once in dispatch_sale'; END IF;
+  PERFORM pg_temp.eqt('9 dispatch_sale cost loop = process_sale cost loop', loop_ds, loop_ps);
+  ok := ok || format('9: one signature; grants, SECURITY DEFINER, VOLATILE kept; cost loops in step (%s chars)', length(loop_ps));
 
   RAISE EXCEPTION 'ALL OK: %', array_to_string(ok, ' || ');
 END $t$;

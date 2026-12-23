@@ -3,7 +3,7 @@ import { HeldButton } from '../UpdatingState';
 import Dialog from '../ui/Dialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
-import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { classifyWrite } from '../../lib/serverReach';
 import { fmtDate } from '../../pages/purchases/lib/register';
 import { HoldConfirmDialog, Label, Msg, money, rupees } from './parts';
 
@@ -19,7 +19,7 @@ import { HoldConfirmDialog, Label, Msg, money, rupees } from './parts';
  *   target  { id, amount, date, method, many, ref }
  */
 const failureText = (error, noun) => {
-  const f = classifyWriteFailure(error, { noun });
+  const f = classifyWrite(error, { noun });
   return f.maySaved
     ? { tone: 'warn', message: `${f.title}. It may have gone through: reload the ledger to check before trying again. (${f.detail})` }
     : { tone: 'bad', message: `${f.title}: ${f.detail}` };

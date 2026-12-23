@@ -5,7 +5,7 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Seg } from '../documents/DocParts';
 import WriteFailure from '../invoices/WriteFailure';
-import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { classifyWrite } from '../../lib/serverReach';
 import { todayISOInAppTZ } from '../../lib/utils';
 import { money } from '../../lib/clientView';
 import { ClientAvatar } from './parts';
@@ -49,7 +49,7 @@ export default function CollectPaymentDialog({ client, cur = '₹', recordClient
   const amt = parseFloat(amount);
   const valid = Number.isFinite(amt) && amt > 0;
   // A dropped connection may have saved it: no second press until re-read.
-  const unconfirmed = failure && classifyWriteFailure(failure).maySaved;
+  const unconfirmed = failure && classifyWrite(failure).maySaved;
 
   const submit = async (e) => {
     e?.preventDefault();

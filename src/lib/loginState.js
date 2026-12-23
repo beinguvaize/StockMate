@@ -11,6 +11,8 @@
  * then refused with Supabase's "banned" error, shown in the same words.
  */
 
+import { withStatus } from './serverReach.js';
+
 /** The words for a switched-off login (sign-in screen and the blocked screen). */
 export const OFF_WORDS = 'This login is switched off. Ask the shop owner to switch it back on.';
 
@@ -19,20 +21,36 @@ export const SESSION_LATER_WORDS = 'The login is switched off. Its session on ot
 
 const STATES = new Set(['ACTIVE', 'OFF', 'REMOVED', 'NONE']);
 
-/** The caller's login state; any failure (offline, old server) is NONE, logged. */
-export async function readLoginState(rpc) {
+/**
+ * The caller's login state, with what went wrong when it could not be asked.
+ * The state is NONE then, so a caller that must not guess looks at `error`
+ * (the server did not answer: neither "removed" nor "not set up").
+ */
+export async function askLoginState(rpc) {
   try {
-    const { data, error } = await rpc('my_login_state');
+    const { data, error } = withStatus(await rpc('my_login_state'));
     if (error) {
       console.error('[auth] my_login_state failed:', error);
-      return 'NONE';
+      return { state: 'NONE', error };
     }
-    return STATES.has(data) ? data : 'NONE';
+    return { state: STATES.has(data) ? data : 'NONE', error: null };
   } catch (err) {
     console.error('[auth] my_login_state failed:', err);
-    return 'NONE';
+    return { state: 'NONE', error: err };
   }
 }
+
+/** The caller's login state; any failure (offline, old server) is NONE, logged. */
+export async function readLoginState(rpc) {
+  return (await askLoginState(rpc)).state;
+}
+
+/**
+ * A users row that says the login is switched off: the server's off rule
+ * (20270212), any case or spacing. A login that can still read its own row
+ * must land on the same screen as one that cannot.
+ */
+export const isOffRow = (row) => String(row?.status || '').replace(/\s/g, '').toUpperCase() === 'INACTIVE';
 
 /** The signed-in user shown when there is no readable users row. */
 export function missingRowUser(sessionUser, state) {

@@ -5,6 +5,7 @@ import { fetchWithCache, readCacheThenRevalidate, queueFirst, queueAfterTranspor
 import { generateRef } from '../lib/utils';
 import { createResendKeys, stockAdjustKey } from '../lib/resendKeys';
 import { fetchAllPages } from '../lib/fetchAllPages';
+import { createLateCopyGuard } from '../lib/lateCopy';
 import { realtimeEnabled } from '../lib/realtime';
 import { isMissingRpc, singleAddSplit } from '../lib/bulkRows';
 import { updateProductRow, rereadProducts } from '../lib/productUpdate';
@@ -13,6 +14,7 @@ import { caseName, caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 import { useFreshness, useReadOwner, focusRefresh } from './useFreshness';
 import { holdGate } from '../lib/moneyGate';
 import { byName } from '../lib/recordMerge';
+import { withStatus } from '../lib/serverReach';
 
 // The lists this hook reads through the shared store (lib/tableStore.js).
 // Keys equal the table names: every screen reads them with the same query.
@@ -63,6 +65,7 @@ export const useInventory = (tenantId) => {
   const tenantRef = useRef(tenantId);
   tenantRef.current = tenantId;
   const owner = useReadOwner();
+  const [lateCopy] = useState(() => createLateCopyGuard());
   const freshness = useFreshness(tenantId, INVENTORY_KEYS);
 
   // `opts.reuse`: a screen opening may reuse rows already read (shared store).
@@ -74,6 +77,7 @@ export const useInventory = (tenantId) => {
     }
     const reuse = opts?.reuse === true;
     const mine = (fn) => (rows) => { if (tenantRef.current === tenantId) fn(rows); };
+    const load = lateCopy.begin();
     const shared = (key, delta) => ({ key, tenantId, reuse, owner, delta: delta ? { client: supabase, ...delta } : null });
 
     setError(null);
@@ -91,13 +95,13 @@ export const useInventory = (tenantId) => {
           // product 1001 does not resolve, and the cashier is told the shop does
           // not stock something that is on the shelf in front of them.
           () => fetchAllPages(() => supabase.from('products').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'products' }),
-          mine((rows) => setProducts(rows.map(r => normalizeRow(r, NUMERIC_PRODUCT_COLS)))),
+          mine(load.server('products', (rows) => setProducts(rows.map(r => normalizeRow(r, NUMERIC_PRODUCT_COLS))))),
           shared('products', { keep: (r) => !r.deleted_at, compare: byName }),
         ),
         readCacheThenRevalidate(
           'product_categories',
           () => fetchAllPages(() => supabase.from('product_categories').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'product_categories' }),
-          mine((rows) => setProductCategories(rows)),
+          mine(load.server('product_categories', (rows) => setProductCategories(rows))),
           shared('product_categories'),
         ),
         readCacheThenRevalidate(
@@ -105,22 +109,22 @@ export const useInventory = (tenantId) => {
           // One row per product PER LOCATION, so this is the first read to pass
           // 1000 -- a 600-SKU shop with two stores is already over.
           () => fetchAllPages(() => supabase.from('inventory_balances').select('*').eq('tenant_id', tenantId), { label: 'inventory_balances' }),
-          mine((rows) => setInventoryBalances(rows.map(r => normalizeRow(r, NUMERIC_BALANCE_COLS)))),
+          mine(load.server('inventory_balances', (rows) => setInventoryBalances(rows.map(r => normalizeRow(r, NUMERIC_BALANCE_COLS))))),
           shared('inventory_balances', {}),
         ),
         readCacheThenRevalidate(
           'inventory_locations',
           () => fetchAllPages(() => supabase.from('inventory_locations').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'inventory_locations' }),
-          mine((rows) => setInventoryLocations(rows)),
+          mine(load.server('inventory_locations', (rows) => setInventoryLocations(rows))),
           shared('inventory_locations', { keep: (r) => !r.deleted_at, compare: byName }),
         ),
       ]);
 
       if (tenantRef.current !== tenantId) return;   // the shop changed meanwhile
-      setProducts(cachedProds.map(r => normalizeRow(r, NUMERIC_PRODUCT_COLS)));
-      setProductCategories(cachedCats);
-      setInventoryBalances(cachedBals.map(r => normalizeRow(r, NUMERIC_BALANCE_COLS)));
-      setInventoryLocations(cachedLocs);
+      load.copy('products', (rows) => setProducts(rows.map(r => normalizeRow(r, NUMERIC_PRODUCT_COLS))))(cachedProds);
+      load.copy('product_categories', setProductCategories)(cachedCats);
+      load.copy('inventory_balances', (rows) => setInventoryBalances(rows.map(r => normalizeRow(r, NUMERIC_BALANCE_COLS))))(cachedBals);
+      load.copy('inventory_locations', setInventoryLocations)(cachedLocs);
       setLoadedFor(tenantId);
     } catch (err) {
       console.error("useInventory Fetch Error:", err);
@@ -129,7 +133,7 @@ export const useInventory = (tenantId) => {
       setLoading(false);
       initialLoadDone.current = true;
     }
-  }, [tenantId, owner]);
+  }, [tenantId, owner, lateCopy]);
 
   fetchRef.current = fetchInventory;
 
@@ -364,7 +368,7 @@ export const useInventory = (tenantId) => {
   // rows, which is the only record of WHY stock moved; `userId` is who did it.
   const transferStock = async (productId, fromLocId, toLocId, quantity, { note, userId } = {}) => {
     if (stockGate.held) return { error: stockGate.error, held: true };
-    const { error } = await supabase.rpc('transfer_inventory_atomic', {
+    const { error } = withStatus(await supabase.rpc('transfer_inventory_atomic', {
       p_product_id: productId,
       p_from_location_id: fromLocId,
       p_to_location_id: toLocId,
@@ -372,7 +376,7 @@ export const useInventory = (tenantId) => {
       p_tenant_id: tenantId,
       p_user_id: userId ?? null,
       p_note: note?.trim() ? note.trim() : null,
-    });
+    }));
     if (error) {
       // Surfaced AND logged. A transfer that failed silently leaves the shop
       // believing stock is in a place it never reached.
@@ -391,21 +395,21 @@ export const useInventory = (tenantId) => {
   const addLocation = async ({ name, type = 'WAREHOUSE', address = '' }) => {
     const id = crypto.randomUUID();
     // Name and address in the shop's Text style (lib/shopTextStyle).
-    const { data, error } = await supabase
+    const { data, error } = withStatus(await supabase
       .from('inventory_locations')
       .insert([{ id, name: caseName(name), type, address: caseName(address), tenant_id: tenantId }])
       .select()
-      .single();
+      .single());
     if (!error) await fetchInventory();
     return { data, error };
   };
 
   const updateLocation = async ({ id, name, type, address }) => {
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('inventory_locations')
       .update({ name: caseName(name), type, address: caseName(address) })
       .eq('id', id)
-      .eq('tenant_id', tenantId);
+      .eq('tenant_id', tenantId));
     if (!error) await fetchInventory();
     return { error };
   };
@@ -413,11 +417,11 @@ export const useInventory = (tenantId) => {
   const deleteLocation = async (id) => {
     const MAIN = '00000000-0000-0000-0000-000000000001';
     if (id === MAIN) return { error: new Error('Cannot delete main warehouse.') };
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('inventory_locations')
       .update({ deleted_at: new Date().toISOString() })
       .eq('id', id)
-      .eq('tenant_id', tenantId);
+      .eq('tenant_id', tenantId));
     if (!error) await fetchInventory();
     return { error };
   };
@@ -426,19 +430,19 @@ export const useInventory = (tenantId) => {
   // exactly as it is; a newly typed one takes the shop's Text style.
   const addProductCategory = async (rawName, { asIs = false } = {}) => {
     const name = asIs ? rawName : caseName(rawName);
-    const { data: newCat, error } = await supabase.from('product_categories').insert([{ name, tenant_id: tenantId }]).select().single();
+    const { data: newCat, error } = withStatus(await supabase.from('product_categories').insert([{ name, tenant_id: tenantId }]).select().single());
     if (!error) await fetchInventory();
     return { data: newCat, error };
   };
 
   const updateProductCategory = async (cat) => {
-    const { error } = await supabase.from('product_categories').update({ name: caseName(cat.name) }).eq('id', cat.id).eq('tenant_id', tenantId);
+    const { error } = withStatus(await supabase.from('product_categories').update({ name: caseName(cat.name) }).eq('id', cat.id).eq('tenant_id', tenantId));
     if (!error) await fetchInventory();
     return { error };
   };
 
   const deleteProductCategory = async (id) => {
-    const { error } = await supabase.from('product_categories').update({ deleted_at: new Date().toISOString() }).eq('id', id).eq('tenant_id', tenantId);
+    const { error } = withStatus(await supabase.from('product_categories').update({ deleted_at: new Date().toISOString() }).eq('id', id).eq('tenant_id', tenantId));
     if (!error) await fetchInventory();
     return { error };
   };

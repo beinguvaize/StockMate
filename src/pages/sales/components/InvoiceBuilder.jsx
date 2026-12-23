@@ -677,6 +677,11 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
   const paidNow = resolvePaid(amountReceived, total, paymentMethod === 'CREDIT').paid;
   const owedAfter = owedAfterBill(clientOwes, total, paidNow);
   const onAccountNow = toAccount(total, paidNow);
+  // Editing a saved bill: what it was, for the balance figures only (the
+  // client's balance already holds what it left unpaid). Display only.
+  const editBill = editId && editMeta
+    ? { clientId: editMeta.clientId ?? null, total: editMeta.totalAmount, paid: editMeta.paidAmount }
+    : null;
 
   // Park the current cart (hold sale) and start fresh.
   const holdSale = () => {
@@ -1148,6 +1153,9 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
       onAdded={(row) => setAddedClients(prev => [...prev, row])}
       onClosed={focusSearch}
       locked={stage === 'payment'}
+      billTotal={total}
+      editBill={editBill}
+      cur={currency}
     />
   );
 
@@ -1218,7 +1226,9 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
             money={money}
             owes={clientOwes}
             owedAfter={owedAfter}
-            showOwes={!!selectedClient && (clientOwes > 0.004 || onAccountNow > 0)}
+            showOwes={!!selectedClient}
+            paidNow={paidNow}
+            editBill={editBill}
             tiles={tiles}
             method={paymentMethod}
             onMethod={chooseTile}

@@ -12,7 +12,7 @@ import { useAccounts, accountForMethod } from '../../hooks/useAccounts';
 import { usePayRunPreview } from '../../hooks/usePayRunPreview';
 import { supabase } from '../../lib/supabase';
 import { formatDate, todayISOInAppTZ, cn } from '../../lib/utils';
-import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { classifyWrite } from '../../lib/serverReach';
 import { useHiddenAmounts, maskedMoney, MASK } from '../../lib/hideAmounts';
 import {
   monthBounds, monthWords, salaryStatement, periodWords, runKindLabel, shopDay, dayWords, rangeWords,
@@ -172,7 +172,7 @@ export default function EmployeeProfile() {
   const toggleActive = async () => {
     const res = await updateEmployee({ ...emp, status: inactive ? 'ACTIVE' : 'INACTIVE' });
     if (res?.success) { addNotification(`${emp.name} is now ${inactive ? 'active' : 'inactive'}.`, 'success'); return; }
-    const f = classifyWriteFailure(res?.error, { noun: 'change' });
+    const f = classifyWrite(res?.error, { noun: 'change' });
     addNotification(f.maySaved ? `Couldn't confirm the change — it may have saved. Reload to check. (${f.detail})` : `Not changed: ${f.detail}`, 'error', 9000);
   };
 
@@ -344,7 +344,7 @@ export default function EmployeeProfile() {
         onConfirm={async () => {
           const res = await deleteEmployee(emp.id);
           if (res?.success) { addNotification(`${emp.name} was removed from the staff list.`, 'success'); navigate('/payroll'); return null; }
-          const f = classifyWriteFailure(res?.error, { noun: 'delete' });
+          const f = classifyWrite(res?.error, { noun: 'delete' });
           return f.maySaved ? `Couldn't confirm the delete — it may have gone through. Reload to check. (${f.detail})` : `Not deleted: ${f.detail}`;
         }} />
       {slip && <PaySlip run={slip.run} items={slip.items} employees={employees} records={payrollRecords}

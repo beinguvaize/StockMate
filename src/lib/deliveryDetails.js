@@ -29,7 +29,7 @@
  * queue path and the sync engine are unchanged, only CALLED.
  */
 import { sendAfterBill, isSaleQueued, isBillWaitingError, BILL_STILL_SAVING } from './returnWaitsForBill';
-import { classifyWriteFailure } from './writeOutcome';
+import { classifyWrite } from './serverReach';
 
 export const NO_ROW_CODE = 'NO_ROW_UPDATED';
 
@@ -82,7 +82,7 @@ export function deliveryFailureWords(error) {
   const kept = 'The delivery details are kept on this device: use Try again on Sales.';
   if (isBillWaitingError(error)) return `${BILL_STILL_SAVING} ${kept}`;
   if (error?.code === NO_ROW_CODE) return `Delivery details not saved: ${error.message} ${kept}`;
-  const f = classifyWriteFailure(error, { noun: 'delivery update' });
+  const f = classifyWrite(error, { noun: 'delivery update' });
   if (f.maySaved) return `${f.title}. It may have been saved. ${kept} (${f.detail})`;
   return `Delivery details not saved: ${f.detail} ${kept}`;
 }

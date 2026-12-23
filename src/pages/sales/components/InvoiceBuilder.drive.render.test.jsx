@@ -65,6 +65,18 @@ const BILLS = [
 const productsOf = (lines) => lines.map((_, i) => ({ id: `p${i}`, name: `Item ${i}`, stock: 1e6, price: lines[i][0], unit: 'PCS' }));
 const cartOf = (lines) => lines.map(([price, quantity, taxRate], i) => ({ uid: `u${i}`, productId: `p${i}`, name: `Item ${i}`, price, quantity, taxRate, unit: 'PCS' }));
 
+const driveStats = () => JSON.parse(localStorage.getItem('bl.rustShadow.stats') || '{}').drive || null;
+
+// Lets React and pending imports run until `ready()` holds. Each turn is its own
+// act(): state set inside one act() is only rendered when that act() ends.
+async function until(act, ready, what) {
+  const end = Date.now() + 10_000;
+  while (!ready()) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await act(async () => { await new Promise((r) => setTimeout(r, 1)); });
+  }
+}
+
 async function ringUp(taxMode, lines, driveOn) {
   const dom = installMiniDom();
   if (driveOn) localStorage.setItem('bl.rustDrive', '1');
@@ -78,15 +90,18 @@ async function ringUp(taxMode, lines, driveOn) {
     root.render(<InvoiceBuilder products={productsOf(lines)} clients={[]} onPlaceSale={onPlaceSale}
       currentTenantId={DEMO} taxMode={taxMode} initialCart={cartOf(lines)} />);
   });
-  await act(async () => { await new Promise((r) => setTimeout(r, 0)); }); // the core's load settles
+  // On: drive.js and the core are imported when first needed, which takes longer
+  // on a busy machine. The bill is counted once the pane has been driven.
+  if (driveOn) await until(act, driveStats, 'the core to drive the bill pane');
   const pane = dom.container.textContent;
   const key = (k) => window.dispatchEvent({ type: 'keydown', key: k, code: k, preventDefault() {}, defaultPrevented: false });
   await act(async () => { key('F10'); });
   await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
   await act(async () => { key('Enter'); });
   await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
+  await until(act, () => saved.length > 0, 'the sale to be handed to the save');
   await act(async () => root.unmount());
-  const drive = JSON.parse(localStorage.getItem('bl.rustShadow.stats') || '{}').drive || null;
+  const drive = driveStats();
   dom.cleanup();
   return { saved, pane, drive };
 }

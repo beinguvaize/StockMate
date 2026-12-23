@@ -147,18 +147,38 @@ export const isBankMethod = (m) => BANK_METHODS.includes(String(m || '').toUpper
 export function saleReceiptsByMode(rows = []) {
   let cash = 0;
   let bank = 0;
+  let cashReversed = 0;
+  let bankReversed = 0;
   for (const r of rows || []) {
     if (!r) continue;
-    // OUT on a sale is a reversal (a refund or a correction); it reduces the
-    // day's takings rather than being ignored.
+    const mode = String(r.mode || 'CASH').toUpperCase();
+    // A later collection taken back (reverse_sale_collection, 20270230) is
+    // money OUT of the drawer on the day it was reversed, its own line. Netting
+    // it into the day's sales showed "Cash Sales -600" and no log line.
+    if (isCollectionReversal(r)) {
+      if (mode === 'CASH') cashReversed += num(r.amount);
+      else if (isBankMethod(mode)) bankReversed += num(r.amount);
+      continue;
+    }
+    // Any other OUT on a sale is a correction; it reduces the day's takings
+    // rather than being ignored.
     const signed = String(r.direction || 'IN').toUpperCase() === 'OUT'
       ? -num(r.amount)
       : num(r.amount);
-    const mode = String(r.mode || 'CASH').toUpperCase();
     if (mode === 'CASH') cash += signed;
     else if (isBankMethod(mode)) bank += signed;
     // Anything else (an unrecognised mode) is deliberately left out of both
     // rather than guessed into one — a drawer count must not inherit a guess.
   }
-  return { cash, bank, total: cash + bank };
+  return { cash, bank, total: cash + bank, cashReversed, bankReversed };
+}
+
+/**
+ * A reversing row written by reverse_sale_collection (20270230): an OUT on a
+ * sale with the note 'Collection reversed'. Read by the note, not by the
+ * reverses_id column, so this works before the column exists on a server.
+ */
+export function isCollectionReversal(r) {
+  return !!r && String(r.direction || '').toUpperCase() === 'OUT'
+    && String(r.note || '').trim() === 'Collection reversed';
 }

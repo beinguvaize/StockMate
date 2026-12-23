@@ -32,6 +32,7 @@ import { hydrateSale, hydrateInvoicesFromSales, SALE_ITEMS_EMBED } from './saleL
 import { fetchAllPages } from './fetchAllPages.js';
 import { fetchIdsThenRows } from './fetchIdsThenRows.js';
 import { isTransportFailure } from './writeOutcome.js';
+import { createLateCopyGuard } from './lateCopy.js';
 import { decide } from './syncProbe.js';
 import {
   mergeRecords, advanceWatermark, sinceWatermark, createIdBatcher, createRecentWrites,
@@ -99,6 +100,7 @@ export function createSalesStore({
   const marks = { sales: null, invoices: null, clients: null };
   let lastFullDay = null;
   let fullInflight = null;
+  const lateCopy = createLateCopyGuard({ enabled: () => electron });
   const recent = createRecentWrites({ now });
   // Rows this tab saved and read back. A full read that STARTED before the save
   // finishes after it without the row; these are put back over it.
@@ -226,6 +228,7 @@ export function createSalesStore({
     fullInflight = (async () => {
       if (!tenantId) { set({ loading: false }); return; }
       set({ error: null });
+      const load = lateCopy.begin();
       const replaceSales = (fresh) => {
         marks.sales = advanceWatermark(null, fresh);
         // Server order as it came; re-sorted only when a just-saved row the
@@ -246,16 +249,21 @@ export function createSalesStore({
       };
       try {
         const [sales, clients, invoices, returns] = await Promise.all([
-          readCacheThenRevalidate('sales', fullQueries.sales, replaceSales, so.sales),
-          readCacheThenRevalidate('clients', fullQueries.clients, replaceClients, so.clients),
-          readCacheThenRevalidate('invoices', fullQueries.invoices, replaceInvoices, so.invoices),
-          readCacheThenRevalidate('sales_returns', fullQueries.sales_returns, (fresh) => set({ salesReturns: fresh }), so.sales_returns),
+          readCacheThenRevalidate('sales', fullQueries.sales, load.server('sales', replaceSales), so.sales),
+          readCacheThenRevalidate('clients', fullQueries.clients, load.server('clients', replaceClients), so.clients),
+          readCacheThenRevalidate('invoices', fullQueries.invoices, load.server('invoices', replaceInvoices), so.invoices),
+          readCacheThenRevalidate('sales_returns', fullQueries.sales_returns, load.server('sales_returns', (fresh) => set({ salesReturns: fresh })), so.sales_returns),
         ]);
         if (disposed) return;
-        replaceSales(sales);
-        replaceClients(clients);
-        replaceInvoices(invoices);
-        set({ salesReturns: returns, stale: null });
+        load.copy('sales', replaceSales)(sales);
+        load.copy('clients', replaceClients)(clients);
+        // The server's invoices stay, but may have come before the bills whose
+        // lines they show.
+        if (!load.copy('invoices', replaceInvoices)(invoices)) {
+          set({ invoices: hydrateInvoicesFromSales(state.invoices, state.sales) });
+        }
+        load.copy('sales_returns', (rows) => set({ salesReturns: rows }))(returns);
+        set({ stale: null });
         lastFullDay = today();
       } catch (err) {
         console.error('useSales Fetch Error:', err);

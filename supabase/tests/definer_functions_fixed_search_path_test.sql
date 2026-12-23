@@ -7,13 +7,56 @@
 -- With 20270205 undone, d1 fails (no search_path) and d2 fails (with the
 -- caller's search_path set to pg_catalog, crypt() is not found).
 --
---   d1  each of the 30: search_path as set, body md5 as production's,
---       SECURITY DEFINER, VOLATILE
+--   d1  each of the 30: search_path as set, SECURITY DEFINER, VOLATILE;
+--       body md5 as production's where the body has not changed since
+--       (rows with NULL: later migrations change it on purpose, so no md5
+--       pin; edit_sale instead must keep process_sale's cost loop)
 --   d2  create_staff_account works whatever the caller's search_path is:
 --       called with search_path = pg_catalog it makes the auth user with a
 --       bcrypt password and the public.users row in the given shop
 --   d3  no SECURITY DEFINER function in public is left without a
 --       search_path, apart from DEV-only functions production does not have
+
+-- The cost loop of a function body: from 'v_remaining := item.quantity;'
+-- through the 'END IF;' that closes 'IF v_remaining > 0 THEN' (the costPrice
+-- fallback; nested IFs inside it are counted, so the whole block is taken).
+-- Each anchor must occur exactly once. Comments are dropped, whitespace
+-- collapsed. NULL when an anchor is missing or doubled, or the block is open.
+CREATE OR REPLACE FUNCTION pg_temp.cost_loop(p_src text) RETURNS text
+LANGUAGE plpgsql AS $$
+DECLARE
+  a1 text := 'v_remaining := item.quantity;';
+  a2 text := 'IF v_remaining > 0 THEN';
+  b text; w text; i int; j int; k int; p int; d int;
+BEGIN
+  IF p_src IS NULL
+     OR (length(p_src) - length(replace(p_src, a1, ''))) / length(a1) <> 1
+     OR (length(p_src) - length(replace(p_src, a2, ''))) / length(a2) <> 1 THEN
+    RETURN NULL;
+  END IF;
+  i := position(a1 IN p_src);
+  j := position(a2 IN p_src);
+  IF j < i THEN RETURN NULL; END IF;
+  -- Comments out first, so a word in a comment cannot count as an IF.
+  b := regexp_replace(substr(p_src, i), '--[^\n]*', '', 'g');
+  j := position(a2 IN b);
+  IF j = 0 THEN RETURN NULL; END IF;
+  -- The END IF that closes this IF: count nested IF / END IF (ELSIF is one
+  -- word and does not count), so an IF inside the fallback is taken whole.
+  d := 0; p := j;
+  LOOP
+    k := regexp_instr(b, '\mEND\s+IF\M|\mIF\M', p);
+    IF k = 0 THEN RETURN NULL; END IF;
+    w := regexp_substr(b, '\mEND\s+IF\M|\mIF\M', p);
+    p := k + length(w);
+    IF left(w, 3) = 'END' THEN d := d - 1; ELSE d := d + 1; END IF;
+    EXIT WHEN d = 0;
+  END LOOP;
+  IF substr(b, p, 1) = ';' THEN p := p + 1; END IF;
+  b := left(b, p - 1);
+  RETURN btrim(regexp_replace(b, '\s+', ' ', 'g'));
+END $$;
+
 
 DO $t$
 DECLARE
@@ -38,19 +81,19 @@ BEGIN
     ('public.create_staff_account(text,text,text[],text,uuid)', '4549b3c50d605f9104fd668b4cca422e', 'public, extensions'),
     ('public.dispatch_sale(text,uuid)', 'dee204add80d7c86af068d26b76ba627', 'public'),
     ('public.dispatch_vehicle_route(text,text,text,numeric,jsonb,jsonb,uuid,text,numeric,text)', '2b1c781b7bad67627a08bb5187774a92', 'public'),
-    ('public.edit_sale(text,jsonb,numeric,text,text,numeric,text,text,uuid,uuid,boolean,numeric)', '0f227a2f93b8f17e8afbeb7c7b1594a9', 'public'),
-    ('public.generate_due_recurring_invoices()', 'f1f2e0b049484d7ba9a6582bfe9e4924', 'public'),
+    ('public.edit_sale(text,jsonb,numeric,text,text,numeric,text,text,uuid,uuid,boolean,numeric)', NULL, 'public'),
+    ('public.generate_due_recurring_invoices()', NULL, 'public'),
     ('public.get_dashboard_kpis(uuid,text)', '721ae9269d07563e56e76064f66ff6b4', 'public'),
     ('public.get_gl_balances(uuid)', '6da2e17942e9b4dbe7eb896d849eed11', 'public'),
     ('public.get_pl_ranged(uuid,date,date)', '26524b8fd84f2de501e2a0e2f6dbfb28', 'public'),
     ('public.lock_van_opening_stock(text,text,uuid)', '31541b89cf46bfb6c0eed0f384c2db60', 'public'),
     ('public.process_sales_return(text,uuid,text,text,text,text,jsonb,numeric,text,date,numeric,text)', '1857d19624c1cc7603fac873f79918d7', 'public'),
-    ('public.recompute_client_outstanding(uuid,text)', 'c39d55a1fc2333e93cebe77c8648348a', 'public'),
-    ('public.reconcile_vehicle_route(text,numeric,jsonb,numeric,uuid)', '59ce165812a220502a47d3bb1e5b2600', 'public'),
+    ('public.recompute_client_outstanding(uuid,text)', NULL, 'public'),
+    ('public.reconcile_vehicle_route(text,numeric,jsonb,numeric,uuid)', NULL, 'public'),
     ('public.record_platform_error(uuid,uuid,text,text,text,text,text,text,text,text)', '808170fb97101d96121ba43f89a8b079', 'public'),
     ('public.record_van_damage(text,text,numeric,text,text,text,uuid,text)', 'a005be41024a12ee058057084605738a', 'public'),
     ('public.reverse_sales_return(text,uuid)', 'f810baeac8c50f1b6851215492699b53', 'public'),
-    ('public.seed_tenant_chart_of_accounts()', 'e17dcad3660f978dbfdfc5ff7b53e22c', 'public'),
+    ('public.seed_tenant_chart_of_accounts()', NULL, 'public'),
     ('public.set_invoice_delivery(text,boolean,uuid)', '56512e74371f9d7d283b180b8d416b5e', 'public'),
     ('public.soft_delete_row()', '7c79b90833e84ad81ee87a88ebdc184e', 'public'),
     ('public.submit_van_eod(text,text,uuid,jsonb)', 'c75cdff0f420f5b024ee90bb7241a6ec', 'public'),
@@ -62,12 +105,27 @@ BEGIN
       RAISE EXCEPTION 'FAIL d1: % has settings %, want search_path=%',
         r.sig, (SELECT proconfig::text FROM pg_proc WHERE oid = to_regprocedure(r.sig)), r.target;
     END IF;
-    IF (SELECT md5(prosrc) || '|' || prosecdef::text || '|' || provolatile::text FROM pg_proc WHERE oid = to_regprocedure(r.sig))
-       <> r.md5 || '|true|v' THEN
-      RAISE EXCEPTION 'FAIL d1: % body, SECURITY DEFINER or volatility changed', r.sig;
+    IF (SELECT prosecdef::text || '|' || provolatile::text FROM pg_proc WHERE oid = to_regprocedure(r.sig)) <> 'true|v' THEN
+      RAISE EXCEPTION 'FAIL d1: % SECURITY DEFINER or volatility changed', r.sig;
+    END IF;
+    IF r.md5 IS NOT NULL THEN
+      IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure(r.sig)) <> r.md5 THEN
+        RAISE EXCEPTION 'FAIL d1: % body changed', r.sig;
+      END IF;
+    ELSIF r.sig LIKE 'public.edit_sale(%' THEN
+      -- Bodies that later migrations change on purpose (edit_sale: bill-date
+      -- check, security fixes; the four other NULL rows likewise) are not
+      -- pinned to one version's md5. 20270205 only set search_path, which is
+      -- checked above. edit_sale also keeps a structural check: its cost loop
+      -- is still exactly process_sale's.
+      IF pg_temp.cost_loop((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure(r.sig))) IS NULL
+         OR pg_temp.cost_loop((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure(r.sig)))
+            IS DISTINCT FROM pg_temp.cost_loop((SELECT prosrc FROM pg_proc WHERE proname = 'process_sale' AND pronamespace = 'public'::regnamespace)) THEN
+        RAISE EXCEPTION 'FAIL d1: % cost loop no longer process_sale''s', r.sig;
+      END IF;
     END IF;
   END LOOP;
-  ok := ok || 'd1 30 functions: fixed search_path, bodies unchanged'::text;
+  ok := ok || 'd1 30 functions: fixed search_path; pinned bodies unchanged, edit_sale cost loop in step'::text;
 
   -- d2
   INSERT INTO public.tenants (id, name, slug) VALUES (t, 'staff acct test ' || k, 'staff-acct-test-' || k);

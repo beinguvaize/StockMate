@@ -7,12 +7,13 @@ import { useNotifications } from '../context/NotificationContext';
 import { MODULES_CONFIG } from '../lib/constants';
 import { staffCreateSchema, passwordStrength } from '../lib/validation';
 import { effectivePlan } from '../lib/tenancy';
-import { cn } from '../lib/utils';
+import { cn, generateUUID } from '../lib/utils';
 import {
   templatesFor, seatsFull, blankForm, formFromUser, pickTemplate, togglePermission, visibleUsers,
   rolesOf, primaryRole, roleLabel, canOpenWords, userRowActions, initialsOf, avatarTone, seatNote, strengthWords,
 } from '../lib/usersView';
 import { canManageUsers } from '../lib/userPermissions';
+import { classifyWrite } from '../lib/serverReach';
 import Dialog from '../components/ui/Dialog';
 import OptionCard, { OptionGroup } from '../components/ui/OptionCard';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '../components/ui/table';
@@ -96,12 +97,17 @@ const Users = () => {
     return () => { live = false; };
   }, [currentTenantId, canChange]);
   const [seatBlock, setSeatBlock] = useState(null);   // refused before any write: every seat is in use
+  // One id per opened "New login" form: a second press after an unclear
+  // answer writes the same staff row again instead of a second one.
+  const [addId, setAddId] = useState(null);
+  // The last save may have gone through: Create stays held, like ClientForm.
+  const unconfirmed = !editingUser && !!formError && !formError.validation && classifyWrite(formError).maySaved;
 
   const closeForm = () => { setIsAdding(false); setEditingUser(null); setFormError(null); };
   const openAdd = () => {
     if (!canChange) return;
     if (full) { setSeatBlock(seatsFullMessage()); return; }
-    setEditingUser(null); setFormData(blankForm()); setFormError(null); setIsAdding(true); };
+    setEditingUser(null); setFormData(blankForm()); setFormError(null); setAddId(generateUUID()); setIsAdding(true); };
   const openEdit = (user) => { if (!canChange) return; setEditingUser(user); setFormData(formFromUser(user)); setFormError(null); setIsAdding(true); };
 
   // Body scroll lock while the form is open, as before.
@@ -112,7 +118,7 @@ const Users = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (isSaving || !canChange) return;
+    if (isSaving || !canChange || unconfirmed) return;
     setFormError(null);
     if (!editingUser && full) { setFormError({ validation: seatsFullMessage() }); return; }
     setIsSaving(true);
@@ -136,7 +142,7 @@ const Users = () => {
           return;
         }
         let failure = null;
-        const success = await addUser(formData, { onError: (err) => { failure = err; } });
+        const success = await addUser({ ...formData, id: addId }, { onError: (err) => { failure = err; } });
         if (!success) { setFormError(failure || new Error('The login was not created.')); return; }
       }
       setIsAdding(false);
@@ -339,7 +345,7 @@ const Users = () => {
         footer={(
           <div className="flex w-full items-center gap-2 border-t border-sep pt-3.5">
             <Button variant="secondary" onClick={closeForm}>Cancel</Button>
-            <Button type="submit" form="login-form" disabled={isSaving} className="ml-auto">
+            <Button type="submit" form="login-form" disabled={isSaving || unconfirmed} className="ml-auto">
               {isSaving ? 'Saving…' : editingUser ? 'Save permissions' : 'Create login'}
             </Button>
           </div>

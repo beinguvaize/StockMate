@@ -1,0 +1,166 @@
+import 'fake-indexeddb/auto';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
+import { createClient } from '@supabase/supabase-js';
+import { installMiniDom } from '../../test/miniDom.js';
+import { fakePostgrest } from '../fakePostgrest.testutil.js';
+import { fetchAllPages } from '../fetchAllPages.js';
+
+// A list is read whole once; the next screen that opens asks what changed.
+// Real adapter, device database, outbox and supabase-js; the server is in memory.
+const T = '3d666d92-f5b4-44c3-a811-270557ad2fc6';
+const NOW = Date.parse('2026-12-10T06:00:00Z');
+const iso = (min) => new Date(NOW + min * 60000).toISOString();
+const row = (id, name, x = {}) => ({ id, tenant_id: T, name, stock: 5, updated_at: iso(-1000), deleted_at: null, ...x });
+const byName = (a, b) => a.name.localeCompare(b.name);
+
+let clock; let pg; let H; let cache; let outbox; let readStore; let restoredAt; let probeFails; let tombs;
+
+const probe = ({ p_tenant_id, p_since }, db) => {
+  if (probeFails) throw new Error('probe down');
+  const t = {};
+  for (const [k, { t: tbl, s }] of Object.entries(p_since)) {
+    const c = db[tbl].filter((r) => r.tenant_id === p_tenant_id && Date.parse(r.updated_at) > Date.parse(s)).length;
+    t[k] = { c, m: null, ...(tombs[tbl] ? { d: tombs[tbl].filter(([, at]) => Date.parse(at) > Date.parse(s)), dx: false } : {}) };
+  }
+  return { v: 2, now: iso(clock), restored_at: restoredAt, t };
+};
+const client = () => createClient('https://fake.supabase.co', 'anon', { global: { fetch: (...a) => pg.fetch(...a) }, auth: { persistSession: false, autoRefreshToken: false } });
+
+beforeAll(installMiniDom);
+beforeEach(async () => {
+  vi.resetModules();
+  clock = 0; restoredAt = null; probeFails = false; tombs = {};
+  vi.useFakeTimers({ toFake: ['Date'], now: NOW });
+  Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Chrome/131', onLine: true }, configurable: true, writable: true });
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const mode = await import('./mode.js');
+  outbox = await import('./outbox.js');
+  cache = await import('./cache.js');
+  H = await import('./hookAdapter.js');
+  ({ readStore } = await import('../readStore.js'));
+  await cache.clearAll();
+  await outbox.clearOps();
+  outbox.setActiveOwner(T); mode.ensureLocalFirstFor(T);
+  readStore.setScope({ userId: 'u1', tenantId: T });
+  pg = fakePostgrest({
+    products: [row('p3', 'Atta'), row('p1', 'Rice'), row('p2', 'Sugar')],
+    clients: [row('c1', 'Asha')],
+    users: [row('u1', 'Owner'), row('u2', 'Staff')],
+  }, { rpc: { phone_sync_probe: probe } });
+});
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+/** One screen opening one list; resolves with what the server side gave. */
+const open = (table = 'products', { reuse = true } = {}) => new Promise((resolve, reject) => {
+  const c = client();
+  const t = setTimeout(() => reject(new Error(`${table}: no answer`)), 2000);
+  H.readCacheThenRevalidate(table,
+    () => fetchAllPages(() => c.from(table).select('*').is('deleted_at', null).eq('tenant_id', T).order('name'), { label: table }),
+    (rows) => { clearTimeout(t); setTimeout(() => resolve(rows), 80); },   // time for the seal
+    { key: table, tenantId: T, reuse, owner: {}, delta: { client: c, compare: byName } });
+});
+const asked = () => { const r = pg.requests.map((q) => (q.table.startsWith('rpc/') ? 'probe' : `${q.table}${q.url.includes('updated_at=gt') ? ' changes' : ' whole'}`)); pg.requests.length = 0; return r.sort(); };
+const later = (min) => { clock += min; vi.setSystemTime(NOW + clock * 60000); };
+const server = (table, id) => pg.db[table].find((r) => r.id === id);
+const names = (rows) => rows.map((r) => r.name);
+
+describe('a list that has not changed is not read again', () => {
+  it('the second open asks one question and gives the same rows, in the server order', async () => {
+    const first = await open();
+    expect(asked()).toEqual(['probe', 'products whole']);
+    later(30);
+    const second = await open();
+    expect(asked()).toEqual(['probe']);
+    expect(second).toEqual(first);
+  });
+
+  it('several lists opening together share the question', async () => {
+    await Promise.all([open(), open('clients')]); asked();
+    later(30);
+    await Promise.all([open(), open('clients')]);
+    expect(asked()).toEqual(['probe']);
+  });
+
+  it('a row changed elsewhere is the only one read', async () => {
+    await open(); asked(); later(30);
+    Object.assign(server('products', 'p1'), { stock: 2, updated_at: iso(clock) });
+    const rows = await open();
+    expect(asked()).toEqual(['probe', 'products changes']);
+    expect(rows.find((r) => r.id === 'p1').stock).toBe(2);
+    expect(names(rows)).toEqual(['Atta', 'Rice', 'Sugar']);
+    expect((await cache.getRecords('products')).find((r) => r.id === 'p1').stock).toBe(2);
+  });
+
+  it('rows added and deleted elsewhere arrive', async () => {
+    await open(); later(30);
+    Object.assign(server('products', 'p2'), { deleted_at: iso(clock), updated_at: iso(clock) });
+    pg.db.products.push(row('p9', 'Dal', { updated_at: iso(clock) }));
+    later(10);
+    expect(names(await open())).toEqual(['Atta', 'Dal', 'Rice']);
+    asked(); later(30);
+    expect(names(await open())).toEqual(['Atta', 'Dal', 'Rice']);
+    expect(asked()).toEqual(['probe']);
+  });
+
+  it('a row deleted for good elsewhere goes', async () => {
+    await open('users'); later(30);
+    pg.db.users = pg.db.users.filter((r) => r.id !== 'u2');
+    tombs.users = [['u2', iso(clock)]];
+    expect(names(await open('users'))).toEqual(['Owner']);
+  });
+});
+
+describe('anything unsure reads the whole list, as before', () => {
+  const again = async () => { asked(); const rows = await open(); return [rows, asked()]; };
+
+  it('after this device changed its own copy', async () => {
+    await open(); later(30);
+    await H.decrementCachedStock([{ id: 'p1', quantity: 3 }]);
+    const [rows, reqs] = await again();
+    expect(reqs).toContain('products whole');
+    expect(rows.find((r) => r.id === 'p1').stock).toBe(5);
+  });
+
+  it('after a local edit or a queued write', async () => {
+    await open(); later(30);
+    await H.upsertCachedRow('products', row('p1', 'Rice', { stock: 99 }));
+    expect((await again())[1]).toContain('products whole');
+    await H.localFirstWrite({ table: 'products', type: 'update', payload: { id: 'p1', tenant_id: T, stock: 1 }, cacheRow: { id: 'p1', tenant_id: T, stock: 1 } });
+    expect((await again())[1]).toContain('products whole');
+  });
+
+  it('on another day, for another user, and after a restore', async () => {
+    await open(); later(24 * 60);
+    expect((await again())[1]).toContain('products whole');
+    readStore.setScope({ userId: 'u2', tenantId: T });
+    expect((await again())[1]).toContain('products whole');
+    later(10); restoredAt = iso(clock);
+    expect((await again())[1]).toContain('products whole');
+  });
+
+  it('when a row is missing from the copy, or the question fails', async () => {
+    await open(); later(30);
+    await cache.removeRecord('products', 'p1');
+    const [rows, reqs] = await again();
+    expect(reqs).toContain('products whole');
+    expect(names(rows)).toEqual(['Atta', 'Rice', 'Sugar']);
+    probeFails = true;
+    const [rows2, reqs2] = await again();
+    expect(reqs2).toContain('products whole');
+    expect(names(rows2)).toEqual(['Atta', 'Rice', 'Sugar']);
+  });
+
+  it('Refresh, a save and a realtime event', async () => {
+    await open(); asked(); later(30);
+    await open('products', { reuse: false });
+    expect(asked()).toEqual(['products whole']);
+  });
+});
+
+it('a row still waiting to be sent stays on screen', async () => {
+  await open('clients'); later(30);
+  await H.localFirstWrite({ table: 'clients', type: 'insert', payload: row('c9', 'New'), cacheRow: row('c9', 'New') });
+  expect(names(await open('clients'))).toContain('New');
+  later(1);
+  expect(names(await open('clients'))).toContain('New');
+});

@@ -13,5 +13,6 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { handleRefundRetry } from "../_shared/billingHandlers.ts";
 import { billingDeps } from "../_shared/billingDeps.ts";
 
+// @ts-ignore EdgeRuntime is provided by the Supabase runtime (as in drive-backup)
 const deps = { ...billingDeps(), background: (p: Promise<unknown>) => EdgeRuntime.waitUntil(p) };
 Deno.serve((req) => handleRefundRetry(req, deps));

@@ -187,6 +187,35 @@ pub struct Words {
     /// "{}" = "80 mm, 48 characters"-style detail, filled with the paper width.
     pub test_paper: String,
     pub test_ok: String,
+    /// The shift summary slip (close shift, Ctrl+P). Labels follow the close shift screen.
+    pub shift_title: String,
+    /// "Opened: {}" / "Printed: {}", "{}" = date · time.
+    pub shift_opened: String,
+    pub shift_printed: String,
+    /// The summary is printed from the close shift screen, before F10 closes it.
+    pub shift_still_open: String,
+    pub paid_by: String,
+    pub expected: String,
+    pub opening_cash: String,
+    pub cash_sales: String,
+    pub cash_refunds: String,
+    pub expected_drawer: String,
+    pub counted: String,
+    pub not_counted: String,
+    pub difference: String,
+    pub cash_matches: String,
+    /// "{}" = the amount.
+    pub short_by: String,
+    pub over_by: String,
+    /// "{}" = the cashier's note for the owner.
+    pub note: String,
+    pub bills_returns: String,
+    pub sales: String,
+    pub returns: String,
+    pub discounts_given: String,
+    pub net: String,
+    pub waiting_send: String,
+    pub held_left: String,
     /// CASH, UPI, CARD, CREDIT (index = Method as usize).
     pub methods: [String; 4],
     pub months: [String; 12],
@@ -241,6 +270,30 @@ impl Words {
             test_title: s("Printer test"),
             test_paper: s("Paper: {} mm"),
             test_ok: s("If this is clear, the printer is ready."),
+            shift_title: s("Shift summary"),
+            shift_opened: s("Opened: {}"),
+            shift_printed: s("Printed: {}"),
+            shift_still_open: s("Printed before the shift was closed."),
+            paid_by: s("Paid by"),
+            expected: s("Expected"),
+            opening_cash: s("Opening cash"),
+            cash_sales: s("Cash sales"),
+            cash_refunds: s("Cash refunds"),
+            expected_drawer: s("Expected in drawer"),
+            counted: s("Counted"),
+            not_counted: s("Not typed yet"),
+            difference: s("Difference"),
+            cash_matches: s("Counted cash matches."),
+            short_by: s("Short by {}"),
+            over_by: s("Over by {}"),
+            note: s("Note: {}"),
+            bills_returns: s("Bills / Returns"),
+            sales: s("Sales"),
+            returns: s("Returns"),
+            discounts_given: s("Discounts given"),
+            net: s("NET"),
+            waiting_send: s("Bills waiting to send"),
+            held_left: s("Held bills left"),
             methods: [s("CASH"), s("UPI"), s("CARD"), s("CREDIT")],
             months: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].map(s),
             am: s("am"),
@@ -435,6 +488,110 @@ pub fn test_rows(shop: &Shop, w: &Words, cur: &Currency, paper: Paper) -> Vec<Ro
         Row::Rule,
         Row::Center { text: w.test_ok.clone(), bold: false, size: Size::Normal },
     ]
+}
+
+/// The open shift's figures, as the close shift screen shows them. The till works them
+/// out once (`Till::shift_summary`) for both the screen and the printed slip, so the
+/// two cannot disagree. Amounts in paise; voided bills are left out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShiftSummary {
+    pub shop: Shop,
+    pub counter: String,
+    pub cashier: String,
+    pub opened_at: Stamp,
+    pub printed_at: Stamp,
+    pub bills: usize,
+    pub returns: usize,
+    /// Expected per method, refunds taken off: [cash in drawer, upi, card, credit].
+    pub expected: [i64; 4],
+    pub opening_cash: i64,
+    pub cash_sales: i64,
+    pub cash_refunds: i64,
+    /// What the cashier typed, if anything yet.
+    pub counted: Option<i64>,
+    pub note: String,
+    pub sales: i64,
+    /// All refunds, every method.
+    pub refunds: i64,
+    pub discounts: i64,
+    pub waiting: usize,
+    pub held: usize,
+}
+
+impl ShiftSummary {
+    pub fn net(&self) -> i64 {
+        self.sales - self.refunds
+    }
+    /// Counted minus expected cash (None until the cashier types a count).
+    pub fn difference(&self) -> Option<i64> {
+        self.counted.map(|c| c - self.expected[0])
+    }
+}
+
+/// The shift summary slip (close shift, Ctrl+P): the close shift screen's figures in
+/// its order. Prints only what the till already shows; works nothing out but the
+/// difference the screen shows too.
+pub fn shift_rows(s: &ShiftSummary, w: &Words, cur: &Currency) -> Vec<Row> {
+    let money = |m: i64| cur.format(m);
+    let when = |at: &Stamp| format!("{} \u{b7} {}", date_text(at, w), time_text(at, w));
+    let mut out = Vec::new();
+    if !s.shop.name.trim().is_empty() {
+        out.push(Row::Center { text: s.shop.name.trim().to_uppercase(), bold: true, size: Size::Large });
+    }
+    out.push(Row::Rule);
+    out.push(Row::Center { text: w.shift_title.to_uppercase(), bold: true, size: Size::Normal });
+    out.push(pair(s.counter.clone(), fill(&w.cashier, &s.cashier)));
+    out.push(pair(fill(&w.shift_opened, &when(&s.opened_at)), ""));
+    out.push(pair(fill(&w.shift_printed, &when(&s.printed_at)), ""));
+    out.push(Row::Center { text: w.shift_still_open.clone(), bold: false, size: Size::Normal });
+    out.push(Row::Rule);
+    // ---- paid by: expected per method
+    out.push(Row::Pair { left: w.paid_by.to_uppercase(), right: w.expected.to_uppercase(), bold: true, size: Size::Normal });
+    for (i, m) in [Method::Cash, Method::Upi, Method::Card, Method::Credit].into_iter().enumerate() {
+        out.push(pair(w.method(m).to_string(), money(s.expected[i])));
+    }
+    out.push(Row::Rule);
+    // ---- cash in the drawer
+    out.push(pair(w.opening_cash.clone(), money(s.opening_cash)));
+    out.push(pair(w.cash_sales.clone(), money(s.cash_sales)));
+    if s.cash_refunds != 0 {
+        out.push(pair(w.cash_refunds.clone(), money(-s.cash_refunds)));
+    }
+    out.push(Row::Pair { left: w.expected_drawer.clone(), right: money(s.expected[0]), bold: true, size: Size::Normal });
+    match (s.counted, s.difference()) {
+        (Some(c), Some(d)) => {
+            out.push(pair(w.counted.clone(), money(c)));
+            let signed = if d > 0 { format!("+{}", money(d)) } else { money(d) };
+            out.push(Row::Pair { left: w.difference.clone(), right: signed, bold: true, size: Size::Normal });
+            let verdict = match d {
+                0 => w.cash_matches.clone(),
+                d if d < 0 => fill(&w.short_by, &money(-d)),
+                d => fill(&w.over_by, &money(d)),
+            };
+            out.push(Row::Center { text: verdict, bold: d != 0, size: Size::Normal });
+        }
+        _ => out.push(pair(w.counted.clone(), w.not_counted.clone())),
+    }
+    if !s.note.trim().is_empty() {
+        out.push(Row::Center { text: fill(&w.note, s.note.trim()), bold: false, size: Size::Normal });
+    }
+    out.push(Row::Rule);
+    // ---- shift total
+    out.push(pair(w.bills_returns.clone(), format!("{} / {}", s.bills, s.returns)));
+    out.push(pair(w.sales.clone(), money(s.sales)));
+    if s.refunds != 0 {
+        out.push(pair(w.returns.clone(), money(-s.refunds)));
+    }
+    if s.discounts != 0 {
+        out.push(pair(w.discounts_given.clone(), money(s.discounts)));
+    }
+    out.push(Row::Rule);
+    out.push(Row::Pair { left: w.net.clone(), right: money(s.net()), bold: true, size: Size::Tall });
+    out.push(Row::Rule);
+    out.push(pair(w.waiting_send.clone(), s.waiting.to_string()));
+    out.push(pair(w.held_left.clone(), s.held.to_string()));
+    out.push(Row::Feed(1));
+    out
 }
 
 // ---------------------------------------------------------------------------- text mode
@@ -804,5 +961,86 @@ mod tests {
         assert_eq!(wrap("a bb ccc", 4), vec!["a bb", "ccc"]);
         assert_eq!(wrap("abcdefghij", 4), vec!["abcd", "efgh", "ij"]);
         assert_eq!(wrap("", 4), vec![""]);
+    }
+
+    fn shift(counted: Option<i64>, note: &str) -> ShiftSummary {
+        ShiftSummary {
+            shop: sample_shop(),
+            counter: "Counter 1".into(),
+            cashier: "Anil".into(),
+            opened_at: Stamp::civil(2026, 12, 12, 9, 2, 330),
+            printed_at: Stamp::civil(2026, 12, 12, 21, 14, 330),
+            bills: 48,
+            returns: 2,
+            expected: [1_874_000, 986_000, 231_000, 148_000],
+            opening_cash: 584_000,
+            cash_sales: 1_350_000,
+            cash_refunds: 60_000,
+            counted,
+            note: note.into(),
+            sales: 2_715_000,
+            refunds: 60_000,
+            discounts: 41_000,
+            waiting: 0,
+            held: 1,
+        }
+    }
+
+    fn shift_text(s: &ShiftSummary, cols: usize) -> Vec<String> {
+        text_lines(&ascii_rows(&shift_rows(s, &Words::english(), &INR)), cols).into_iter().map(|l| l.text).collect()
+    }
+
+    #[test]
+    fn shift_summary_prints_the_close_shift_figures() {
+        for cols in [32, 48] {
+            let t = shift_text(&shift(Some(1_869_000), "Gave 50 change twice"), cols);
+            let find = |label: &str| t.iter().find(|l| l.starts_with(label)).unwrap_or_else(|| panic!("{label} in {t:?}")).clone();
+            assert!(t.iter().any(|l| l.trim() == "SHIFT SUMMARY"), "{t:?}");
+            assert!(find("Counter 1").ends_with("Cashier: Anil"));
+            assert!(find("Opened:").contains("12 Dec 2026 - 9:02 am"));
+            assert!(find("Printed:").contains("12 Dec 2026 - 9:14 pm"));
+            assert!(find("CASH").ends_with("Rs.18,740.00"));
+            assert!(find("UPI").ends_with("Rs.9,860.00"));
+            assert!(find("CARD").ends_with("Rs.2,310.00"));
+            assert!(find("CREDIT").ends_with("Rs.1,480.00"));
+            assert!(find("Opening cash").ends_with("Rs.5,840.00"));
+            assert!(find("Cash sales").ends_with("Rs.13,500.00"));
+            assert!(find("Cash refunds").ends_with("-Rs.600.00"));
+            assert!(find("Expected in drawer").ends_with("Rs.18,740.00"));
+            assert!(find("Counted").ends_with("Rs.18,690.00"));
+            assert!(find("Difference").ends_with("-Rs.50.00"));
+            assert!(t.iter().any(|l| l.trim() == "Short by Rs.50.00"), "{t:?}");
+            assert!(t.iter().any(|l| l.contains("Note: Gave 50 change twice")));
+            assert!(find("Bills / Returns").ends_with("48 / 2"));
+            assert!(find("Sales").ends_with("Rs.27,150.00"));
+            assert!(find("Returns").ends_with("-Rs.600.00"));
+            assert!(find("Discounts given").ends_with("Rs.410.00"));
+            assert!(find("NET").ends_with("Rs.26,550.00"));
+            assert!(find("Bills waiting to send").ends_with("0"));
+            assert!(find("Held bills left").ends_with("1"));
+            for l in &t {
+                assert!(l.chars().count() <= cols, "{l:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn shift_summary_over_match_and_not_counted() {
+        let over = shift_text(&shift(Some(1_875_000), ""), 48);
+        assert!(over.iter().any(|l| l.starts_with("Difference") && l.ends_with("+Rs.10.00")), "{over:?}");
+        assert!(over.iter().any(|l| l.trim() == "Over by Rs.10.00"));
+        assert!(!over.iter().any(|l| l.contains("Note:")), "an empty note prints nothing");
+        let same = shift_text(&shift(Some(1_874_000), ""), 48);
+        assert!(same.iter().any(|l| l.trim() == "Counted cash matches."));
+        let none = shift_text(&shift(None, ""), 48);
+        assert!(none.iter().any(|l| l.starts_with("Counted") && l.ends_with("Not typed yet")), "{none:?}");
+        assert!(!none.iter().any(|l| l.starts_with("Difference")), "no difference before a count");
+        // nothing refunded: no refund rows
+        let mut quiet = shift(None, "");
+        quiet.cash_refunds = 0;
+        quiet.refunds = 0;
+        quiet.discounts = 0;
+        let q = shift_text(&quiet, 48);
+        assert!(!q.iter().any(|l| l.starts_with("Cash refunds") || l.starts_with("Returns ") || l.starts_with("Discounts")), "{q:?}");
     }
 }
