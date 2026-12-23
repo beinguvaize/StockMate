@@ -96,7 +96,7 @@ const DELIVERY_BADGE = {
 // Date from the sale's own date (a back-dated or edited sale keeps it), time
 // from when it was rung up: "22 Nov, 4:10 pm".
 const whenOf = (sale) => {
-  const day = formatShortDateTime(String(sale.date || '').slice(0, 10));
+  const day = formatShortDateTime(ymdOf(sale.date));
   if (!day) return formatShortDateTime(sale.created_at) || '—';
   const t = timeOf(sale.created_at);
   return t ? `${day}, ${t}` : day;

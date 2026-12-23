@@ -68,6 +68,15 @@ describe('Sales page: Today', () => {
     expect(dashboard()).toBe(220);
   });
 
+  it('a bill dated with a time and zone: counted, and labelled, on its day in India', () => {
+    sales = [bill('Z', 75, { date: '2026-12-22T20:30:00Z', created_at: '2026-12-22T20:30:00+00:00' })];
+    expect(header()).toEqual({ revenue: 75, count: 1 });
+    expect(history()).toBe(75);
+    const list = text(<InvoiceList sales={sales} clients={[]} />);
+    expect(list).toMatch(/23 Dec|Dec 23/);
+    expect(list).not.toMatch(/22 Dec|Dec 22/);
+  });
+
   it("does not count yesterday's bills, or tomorrow's night bill seen from today", () => {
     sales = [bill('Y', 80, { date: '2026-12-22', created_at: '2026-12-22T17:00:00+00:00' }),
       bill('T', 60, { date: '2026-12-24', created_at: '2026-12-23T20:30:00+00:00' })];
