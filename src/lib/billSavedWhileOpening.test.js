@@ -46,12 +46,12 @@ describe('a bill saved before the device copy is shown', () => {
     expect(ids(store.state.sales)).toEqual(['S3', 'S2', 'S1']);
   });
 
-  it('the server answer still replaces everything', async () => {
+  it('the server answer replaces the rest; a bill made since the read began stays', async () => {
     const { store, copyIn, server } = opening();
     save(store);
     await copyIn();
     server.sales([row('S2', { h: 2 })]);
-    expect(ids(store.state.sales)).toEqual(['S2']);
+    expect(ids(store.state.sales)).toEqual(['S3', 'S2']);
   });
 
   it('the server answered first: its row of the bill is kept, not ours', async () => {
@@ -61,6 +61,15 @@ describe('a bill saved before the device copy is shown', () => {
     await copyIn();
     expect(store.state.sales).toHaveLength(1);
     expect(store.state.sales[0]).toMatchObject({ id: 'S3', bill_no: 'B-3', totalCogs: 30 });
+  });
+
+  it('deleted again before the server answers: it does not come back', async () => {
+    const { store, copyIn, server } = opening();
+    save(store);
+    await copyIn();
+    store.onRealtime('sales', { eventType: 'DELETE', old: { id: 'S3' } });
+    server.sales([row('S2', { h: 2 })]);
+    expect(ids(store.state.sales)).toEqual(['S2']);
   });
 
   it('deleted again before the copy is shown: it does not come back', async () => {
