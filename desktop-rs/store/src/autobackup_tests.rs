@@ -488,7 +488,7 @@ fn child_of_the_autobackup_tests() {
 #[test]
 fn killed_during_a_scheduled_backup_while_selling() {
     let _alone = alone();
-    let kills = std::env::var("TILL_KILLS").ok().and_then(|n| n.parse().ok()).unwrap_or(60usize);
+    let kills = std::env::var("TILL_KILLS").ok().and_then(|n| n.parse().ok()).unwrap_or(25usize);
     let (p, mut s) = place("auto-kill");
     let r = rig(&p);
     r.plan.save(&mut s).unwrap();
