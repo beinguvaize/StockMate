@@ -179,6 +179,8 @@ impl Api {
         Ok(Api { http, base: cfg.url.clone(), anon: cfg.anon_key.clone(), device: device_id.to_string() })
     }
 
+    // Not called by the till; kept from before the crate split.
+    #[allow(dead_code)]
     pub fn set_device(&mut self, device_id: &str) {
         self.device = device_id.to_string();
     }
@@ -233,6 +235,8 @@ impl Api {
         self.send(self.with_keys(rb, None)).await
     }
 
+    // Not called by the till; kept from before the crate split.
+    #[allow(dead_code)]
     pub async fn sign_out(&self, token: &str) -> Reply {
         let rb = self.http.post(format!("{}/auth/v1/logout", self.base));
         self.send(self.with_keys(rb, Some(token))).await

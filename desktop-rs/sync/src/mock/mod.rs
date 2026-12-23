@@ -20,7 +20,7 @@
 //! * It records what a real server would make visible: first-application order, refusals,
 //!   and contract-order violations (a void before its bill, a bill before its shift ...).
 //!
-//! It is compiled into the till (`till::mock`) so `--selftest` and `--sync-chaos` can run
+//! It is compiled into `bookledger-sync` and re-exported by the till (`till::mock`) so `--selftest` and `--sync-chaos` can run
 //! it; it only ever binds to the loopback address. The credentials in here are test
 //! values made up for this file.
 
