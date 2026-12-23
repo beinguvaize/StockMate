@@ -24,6 +24,7 @@ Work on the copy. Never delete, rename or "repair" the original.
 | `first-setup` | A first setup has started and not finished. |
 | `setup-done` | The till has opened well at least once. The word `last-bill` in it means that file was there too. |
 | `till.db.torn-<time>`, `till.db-journal.torn-<time>` | Put aside by the till: a first setup that a power cut damaged. There may be several. No bills in them. Leave them there. |
+| `backup-state` | When each backup place last got a copy. No shop data. If it is lost, the till makes one backup more. |
 | `till-config.txt` | Server settings, if set. |
 
 ## "The key ... does not open this till's data file, or the data file is damaged"
@@ -153,3 +154,20 @@ Closing the window is safe, but the next start checks again.
 The bill is still on screen and nothing was saved. Press Enter again. The till's own download and
 sending let a bill go first, so this points to another program: a virus scanner, a sync or backup
 tool on the data folder, or a second program that opened `till.db`.
+
+## The backup folder on a USB drive
+
+(The daily backup has no screen yet, so no shop uses it.) The folder is `bookledger-backup` at the
+top of the drive. Several tills can share one drive.
+
+| File | Meaning |
+|---|---|
+| `drive-<id>.id` | Empty. The till knows the drive by this name, not by its letter. Without it the till says that the drive is not plugged in: choose the drive again. |
+| `bookledger-till-<till>-<number>-<date>-<time>.db` | One copy, encrypted with that till's key. Up to 30 for each till, and any damaged ones, which do not count. |
+| the same with `.part` | A copy that was cut off. It is not a backup. The next backup removes it. |
+| `bookledger-till-<till>.made` | The names of the copies made here. The till removes only files that are in it. |
+
+- "Two drives look like the backup USB drive": one was copied from the other. Take one out, or choose
+  the drive again.
+- A copy opens only with the key of the till that made it. If that PC is gone, the key is gone from it
+  too: see `docs/till-key-escrow.md`.

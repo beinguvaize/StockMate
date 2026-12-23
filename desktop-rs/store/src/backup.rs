@@ -1,5 +1,5 @@
-//! Backup copies of the till's database (stage 1: the engine; no schedule, no settings,
-//! no restore, reachable only through `--backup-to` and `--check-backup`).
+//! Backup copies of the till's database (the engine; no restore). `autobackup` calls it
+//! once a day; `--backup-to` and `--check-backup` are there for support.
 //!
 //! * A copy is one fixed moment of `till.db`, made with SQLite's online backup through a
 //!   second, read-only connection. Under WAL a reader never blocks the till's writes. The
@@ -63,6 +63,14 @@ pub enum BackupFail {
     /// old ones are never given up for a new one that is not there yet. For the screen, with
     /// [`last_good`].
     Full,
+    /// The target is write-protected.
+    ReadOnly,
+    /// The chosen USB drive is not plugged in, or was taken out during the copy (`usb`).
+    NoDrive,
+    /// Two drives carry the mark of the chosen one: one was copied from the other.
+    TwoDrives,
+    /// The till is closing.
+    Stopped,
     /// The key does not open the file: another till's copy, or damaged at the start.
     WrongKey,
     /// A newer till wrote it.
@@ -81,6 +89,10 @@ impl std::fmt::Display for BackupFail {
             BackupFail::Target(why) => write!(f, "the backup folder cannot be used: {why}"),
             BackupFail::Busy => write!(f, "another backup to this folder is running"),
             BackupFail::Full => write!(f, "the backup disk is full, so backups have stopped. The old copies are kept. Make room on it, or choose another disk"),
+            BackupFail::ReadOnly => write!(f, "the backup disk is write-protected. The old copies are kept"),
+            BackupFail::NoDrive => write!(f, "the backup USB drive is not plugged in"),
+            BackupFail::TwoDrives => write!(f, "two drives look like the backup USB drive. Take one out, or choose the drive again"),
+            BackupFail::Stopped => write!(f, "the backup was stopped because the till is closing"),
             BackupFail::WrongKey => write!(f, "this till's key does not open the file: it is another till's copy, or it is damaged"),
             BackupFail::Newer { file, known } => write!(f, "a newer till wrote it (data version {file}, this till knows up to {known})"),
             BackupFail::Damaged(why) => write!(f, "the file is damaged: {why}"),
@@ -100,11 +112,12 @@ impl From<rusqlite::Error> for BackupFail {
     }
 }
 
-fn io(what: &Path, e: std::io::Error) -> BackupFail {
-    if matches!(e.kind(), std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded) {
-        BackupFail::Full
-    } else {
-        BackupFail::Io(format!("{}: {e}", what.display()))
+pub(crate) fn io(what: &Path, e: std::io::Error) -> BackupFail {
+    use std::io::ErrorKind::*;
+    match e.kind() {
+        StorageFull | QuotaExceeded => BackupFail::Full,
+        ReadOnlyFilesystem => BackupFail::ReadOnly,
+        _ => BackupFail::Io(format!("{}: {e}", what.display())),
     }
 }
 
@@ -142,25 +155,28 @@ fn parse_name(name: &str, till: &str) -> Option<CopyName> {
     Some(CopyName { number: number.parse().ok()?, day: Stamp::civil(year as i32, month, day, 0, 0, 0).unix.div_euclid(86_400) })
 }
 
-/// Which copies stay: the last 3, the last one of each of the 7 latest days that have
-/// copies, and the last one of each of the 4 latest weeks (Monday to Sunday) that have
-/// copies. "Last" and "latest" go by the number, not the date, so a clock that was set back
-/// or ran ahead cannot push out the copies made after it. The newest always stays.
+/// The newest copies that stay whatever their day.
+const LAST: usize = 3;
+/// How many copies stay in one place: the only number to change if the owner wants another.
+pub const MOST: usize = 30;
+
+/// Which copies stay: the last 3, then the last one of each of the latest days that have
+/// copies, until 30 stay. With one copy a day that is the last 30 copies. "Last" and "latest"
+/// go by the number, not the date, so a clock that was set back or ran ahead cannot push out
+/// the copies made after it. The newest always stays.
 pub fn keep(copies: &[CopyName]) -> Vec<bool> {
     let mut order: Vec<usize> = (0..copies.len()).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(copies[i].number));
     let mut stay = vec![false; copies.len()];
-    for &i in order.iter().take(3) {
+    for &i in order.iter().take(LAST) {
         stay[i] = true;
     }
-    for (most, group) in [(7, (|day| day) as fn(i64) -> i64), (4, |day| (day + 3).div_euclid(7))] {
-        let mut seen: Vec<i64> = Vec::new();
-        for &i in &order {
-            let g = group(copies[i].day);
-            if seen.len() < most && !seen.contains(&g) {
-                seen.push(g);
-                stay[i] = true;
-            }
+    let mut left = MOST - LAST;
+    let mut seen = HashSet::new();
+    for &i in &order {
+        if left > 0 && seen.insert(copies[i].day) && !stay[i] {
+            stay[i] = true;
+            left -= 1;
         }
     }
     stay
@@ -268,7 +284,7 @@ fn rows_hash(c: &Connection, table: &str) -> rusqlite::Result<u64> {
 
 /// Where a backup has got to. The tests stop, kill or break it there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Step {
+pub(crate) enum Step {
     Copying,
     Copied,
     Checked,
@@ -276,16 +292,18 @@ enum Step {
     Removing,
 }
 
-/// For the tests: `at` is called at every step; `max_pages` makes the target "full".
-struct Knobs<'a> {
-    at: &'a dyn Fn(Step),
-    max_pages: Option<u32>,
+/// `at` is called at every step: `autobackup` waits there while a bill is being made, the
+/// tests break things there. `stop`: give up now. `max_pages` makes the target "full" (tests).
+pub(crate) struct Knobs<'a> {
+    pub at: &'a dyn Fn(Step),
+    pub stop: &'a dyn Fn() -> bool,
+    pub max_pages: Option<u32>,
 }
 
 /// Makes a copy of the till in `dir` in the folder `to`, then removes the copies that the
 /// keep rule lets go. Slow (it reads the whole file): call it through [`start`].
 pub fn back_up(dir: &Path, src: &KeySource, to: &Path, at: Stamp) -> Result<Outcome, BackupFail> {
-    run(dir, src, to, at, &Knobs { at: &|_| {}, max_pages: None })
+    run(dir, src, to, at, &Knobs { at: &|_| {}, stop: &|| false, max_pages: None })
 }
 
 /// [`back_up`] on its own thread.
@@ -363,6 +381,56 @@ pub fn last_good(dir: &Path, src: &KeySource, to: &Path) -> Result<Option<(PathB
     Ok(copies.into_iter().find_map(|(_, file)| check(&file, &key).ok().map(|m| (file, m))))
 }
 
+/// One copy in a folder, for a list on the screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Copy {
+    pub file: PathBuf,
+    /// Its running number: the order they were made in.
+    pub number: u64,
+    /// The till's date and time in its name, "2026-12-22 21:30".
+    pub made: String,
+    pub bytes: u64,
+    /// What it holds, last bill number included; or why it does not count.
+    pub state: Result<Moment, BackupFail>,
+}
+
+/// The copies of this till in `to`, newest first. Changes nothing. What a copy holds is read
+/// from the copy itself, which is encrypted: the list file beside it names files only, so that
+/// a drive that is lost tells nothing about the shop. `whole`: read every page of every copy
+/// (slow). Without it only a copy that is cut off or damaged near its start is seen; [`check`]
+/// tells for one copy.
+pub fn copies(dir: &Path, src: &KeySource, to: &Path, whole: bool) -> Result<Vec<Copy>, BackupFail> {
+    let to = usable_target(dir, to)?;
+    let key = database_key(dir, src).map_err(BackupFail::Key)?;
+    let source = open_source(&dir.join(DB_FILE), &key)?;
+    moment(&source)?;
+    let (till, _) = salt(&source)?;
+    drop(source);
+    let list_file = made_file(&to, &till);
+    let names = match std::fs::read(&list_file) {
+        Ok(text) => names(&text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io(&list_file, e)),
+    };
+    let mut found = list(&to, &till, &names)?.copies;
+    found.sort_by_key(|c| std::cmp::Reverse(c.0.number));
+    let one = |(name, file): (CopyName, PathBuf)| {
+        let bytes = std::fs::metadata(&file).map_or(0, |m| m.len());
+        let state = if whole { check(&file, &key) } else { open_copy(&file, &key).and_then(|c| not_cut_off(&c, bytes).and_then(|()| moment(&c))) };
+        let text = file.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        // parse_name has seen that it ends in -yyyymmdd-hhmmss.db
+        let t = &text[text.len() - 18..];
+        let made = format!("{}-{}-{} {}:{}", &t[..4], &t[4..6], &t[6..8], &t[9..11], &t[11..13]);
+        Copy { file, number: name.number, made, bytes, state }
+    };
+    Ok(found.into_iter().map(one).collect())
+}
+
+fn not_cut_off(c: &Connection, bytes: u64) -> Result<(), BackupFail> {
+    let want: i64 = c.query_row("SELECT page_count * page_size FROM pragma_page_count, pragma_page_size", [], |r| r.get(0))?;
+    if want as u64 == bytes { Ok(()) } else { Err(BackupFail::Damaged(format!("it has {bytes} of {want} bytes"))) }
+}
+
 fn names(made: &[u8]) -> HashSet<String> {
     String::from_utf8_lossy(made).lines().map(str::to_owned).collect()
 }
@@ -383,7 +451,7 @@ impl Drop for Reading {
     }
 }
 
-fn run(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Knobs) -> Result<Outcome, BackupFail> {
+pub(crate) fn run(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Knobs) -> Result<Outcome, BackupFail> {
     let to = usable_target(dir, to)?;
     let db = dir.join(DB_FILE);
     let key = database_key(dir, src).map_err(BackupFail::Key)?;
@@ -447,6 +515,10 @@ fn run(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Knobs) -> Resu
     // Before anything is removed, every copy that is to stay is checked. A bad one counts for
     // nothing, so an older one stays in its place.
     let due = loop {
+        if (knobs.stop)() {
+            // the new copy is in place; the next backup removes what is due
+            break Vec::new();
+        }
         let live: Vec<&(CopyName, PathBuf)> = all.iter().filter(|c| good.get(&c.0.number) != Some(&false)).collect();
         let stay = keep(&live.iter().map(|c| c.0).collect::<Vec<_>>());
         let due: Vec<PathBuf> = live.iter().zip(&stay).filter(|(_, stay)| !**stay).map(|(c, _)| c.1.clone()).collect();
@@ -485,6 +557,9 @@ fn write_part(source: &Connection, part: &Path, key: &SecretBytes, salt: &str, k
         let b = Backup::new(source, &mut c)?;
         let mut waits = 0;
         loop {
+            if (knobs.stop)() {
+                return Err(BackupFail::Stopped);
+            }
             match b.step(STEP_PAGES)? {
                 StepResult::Done => break,
                 StepResult::More => (knobs.at)(Step::Copying),
@@ -567,4 +642,4 @@ fn list(to: &Path, till: &str, made_here: &HashSet<String>) -> Result<Found, Bac
 
 #[cfg(test)]
 #[path = "backup_tests.rs"]
-mod tests;
+pub(crate) mod tests;

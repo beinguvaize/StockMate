@@ -7,11 +7,11 @@ use std::io::{BufRead, BufReader, Write};
 use std::time::{Duration, Instant};
 
 /// A till's data folder and a backup folder beside it, both new.
-struct Place {
-    root: PathBuf,
-    dir: PathBuf,
-    to: PathBuf,
-    src: KeySource,
+pub(crate) struct Place {
+    pub root: PathBuf,
+    pub dir: PathBuf,
+    pub to: PathBuf,
+    pub src: KeySource,
 }
 
 impl Drop for Place {
@@ -20,7 +20,7 @@ impl Drop for Place {
     }
 }
 
-fn place(name: &str) -> (Place, SqlStore) {
+pub(crate) fn place(name: &str) -> (Place, SqlStore) {
     let root = std::env::temp_dir().join(format!("till-backup-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let (dir, to) = (root.join("data"), root.join("copies"));
@@ -33,11 +33,11 @@ fn place(name: &str) -> (Place, SqlStore) {
 }
 
 /// Noon on 1 December 2026 plus `n` days.
-fn day(n: i64) -> Stamp {
+pub(crate) fn day(n: i64) -> Stamp {
     Stamp::from_unix(Stamp::civil(2026, 12, 1, 12, 0, 330).unix + n * 86_400, 330)
 }
 
-fn sell(s: &mut SqlStore) -> String {
+pub(crate) fn sell(s: &mut SqlStore) -> String {
     let p = s.search_products("sun", 1).0.remove(0);
     let line = Line { product_id: p.id, name: p.name, code: p.code, qty: MILLI, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
     let b = Bill { lines: vec![line], discount: 0, customer_id: None, mode: TaxMode::Inclusive };
@@ -46,7 +46,7 @@ fn sell(s: &mut SqlStore) -> String {
 }
 
 /// Makes the data file about `mb` MB bigger, so that a copy takes many steps.
-fn fatten(p: &Place, mb: u32) {
+pub(crate) fn fatten(p: &Place, mb: u32) {
     let c = Connection::open(p.dir.join(DB_FILE)).unwrap();
     with_key(&c, &p.key(), "").unwrap();
     c.execute_batch(&format!(
@@ -63,14 +63,14 @@ impl Place {
         let list = std::fs::read_dir(&self.to).unwrap().map(|e| e.unwrap().path()).find(|f| f.extension().is_some_and(|x| x == "made")).unwrap();
         writeln!(std::fs::OpenOptions::new().append(true).open(list).unwrap(), "{name}").unwrap();
     }
-    fn key(&self) -> SecretBytes {
+    pub(crate) fn key(&self) -> SecretBytes {
         database_key(&self.dir, &self.src).unwrap()
     }
     fn back_up(&self, at: Stamp) -> Result<Outcome, BackupFail> {
         back_up(&self.dir, &self.src, &self.to, at)
     }
     fn with(&self, at: &dyn Fn(Step), max_pages: Option<u32>) -> Result<Outcome, BackupFail> {
-        run(&self.dir, &self.src, &self.to, day(0), &Knobs { at, max_pages })
+        run(&self.dir, &self.src, &self.to, day(0), &Knobs { at, stop: &|| false, max_pages })
     }
     /// Names in the backup folder, without the list.
     fn names(&self) -> Vec<String> {
@@ -493,24 +493,24 @@ fn kept(days: &[i64]) -> Vec<usize> {
 
 #[test]
 fn the_keep_rule() {
-    let cases: [(&str, Vec<i64>, Vec<usize>); 10] = [
+    let cases: [(&str, Vec<i64>, Vec<usize>); 12] = [
         ("none", vec![], vec![]),
         ("one", vec![0], vec![1]),
         ("six on one day: the last 3", vec![0; 6], vec![4, 5, 6]),
         ("two a day for 3 days: the last 3 and the last of each day", vec![0, 0, 1, 1, 2, 2], vec![2, 4, 5, 6]),
-        // days 0-29: 7 days (24-30), then the last of the 4 latest weeks: Mon 28 Dec on
-        // (day 29), and the weeks that end on days 26, 19 and 12
-        ("one a day for 30 days", (0..30).collect(), vec![13, 20, 24, 25, 26, 27, 28, 29, 30]),
-        ("one a week for 10 weeks: 7 days with copies", (0..10).map(|w| w * 7).collect(), vec![4, 5, 6, 7, 8, 9, 10]),
+        ("one a day for 30 days", (0..30).collect(), (1..=30).collect()),
+        ("one a day for 45 days", (0..45).collect(), (16..=45).collect()),
+        ("one a week for 40 weeks: days without a copy do not count", (0..40).map(|w| w * 7).collect(), (11..=40).collect()),
+        ("two a day for 30 days: 30 in all, the last 3 and the last of 28 days", (0..60).map(|n| n / 2).collect(), (4..=60).filter(|n| n % 2 == 0 || *n == 59).collect()),
         ("a till not used for a year keeps what it has", vec![0, 1, 366], vec![1, 2, 3]),
         ("clock set back a year: the new copies stay, the newest first of all", vec![0, 1, 2, -365, -365, -365, -365], vec![1, 2, 3, 5, 6, 7]),
         ("clock ran a year ahead once and was put right", vec![0, 365, 0, 0, 0, 1, 1, 1], vec![2, 5, 6, 7, 8]),
-        ("clock back by a day at every copy", vec![9, 8, 7, 6, 5, 4, 3, 2, 1, 0], vec![4, 5, 6, 7, 8, 9, 10]),
+        ("clock back by a day at every copy", vec![9, 8, 7, 6, 5, 4, 3, 2, 1, 0], (1..=10).collect()),
     ];
     for (what, days, want) in cases {
         assert_eq!(kept(&days), want, "{what}");
     }
-    // whatever the clock did, the newest 3 stay and no more than 14
+    // whatever the clock did, the newest 3 stay and no more than 30
     let mut x = 12345u64;
     for n in 3..200 {
         let days: Vec<i64> = (0..n)
@@ -521,7 +521,7 @@ fn the_keep_rule() {
             .collect();
         let k = kept(&days);
         let newest: Vec<usize> = (n - 2..=n).collect();
-        assert!(k.ends_with(&newest) && k.len() <= 14, "{days:?}: {k:?}");
+        assert!(k.ends_with(&newest) && k.len() <= MOST, "{days:?}: {k:?}");
     }
 }
 
@@ -588,7 +588,7 @@ fn child_of_the_backup_tests() {
         // time to be killed in
         std::thread::sleep(Duration::from_millis(3));
     };
-    run(&dir, &src, &to, day(0), &Knobs { at: &at, max_pages: None }).unwrap();
+    run(&dir, &src, &to, day(0), &Knobs { at: &at, stop: &|| false, max_pages: None }).unwrap();
     say("\nSTEP Done\n".into());
     std::thread::sleep(Duration::from_secs(30));
 }
@@ -703,7 +703,7 @@ fn while_another_process_makes_bills_a_copy_is_one_fixed_moment() {
 }
 
 /// The running number at the end of a bill number.
-fn number(bill: &str) -> i64 {
+pub(crate) fn number(bill: &str) -> i64 {
     let digits = bill.len() - bill.bytes().rev().take_while(|b| b.is_ascii_digit()).count();
     bill[digits..].parse().unwrap()
 }
@@ -741,7 +741,7 @@ fn big_file_timing() {
 
 // ---- copies that do not count, and the till's own files ----
 
-fn damage(copy: &Path) {
+pub(crate) fn damage(copy: &Path) {
     let mut b = std::fs::read(copy).unwrap();
     let at = b.len() / 2;
     b[at] ^= 1;
