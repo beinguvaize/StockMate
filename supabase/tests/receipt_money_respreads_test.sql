@@ -15,7 +15,14 @@
 --      X = later collections + the receipt money that reaches the bill
 --      (refitted to the new total); typed below X refused; below the total
 --      till = P - X; at the total the till stays as far as it fits.
---   p3 the third replay pass (total raised, Received untouched, till kept)
+--   p3 the total raised, Received untouched, the till kept; the repeat mark
+--   qa a date change moves the receipt to another bill (Tester run 6): the
+--      till stays 100, no phantom cash; Received untouched / none / typed
+--   qb the total raised with an advance waiting: the till stays 100
+--   qc after a mark: the receipt deleted, then real cash typed is recorded;
+--      a malformed mark is no mark
+--   qp a bill of till money only, an advance arriving on it with the edit
+--   qr the race fixture's pattern: date and total flipped back and forth
 --   t  tables: the Tester's F2 bill, r07, r09, i, i4, j, k at blank / total /
 --      total - 0.01 / total - 1 / lower; every edit sent twice.
 
@@ -72,25 +79,26 @@ $$;
 -- the second must change nothing anywhere in the shop, and its answer must
 -- say nothing moved (sent three times). The first answer is returned.
 CREATE OR REPLACE FUNCTION pg_temp.ed(p_id text, p_total numeric, p_paid numeric, p_method text, p_shop text,
-                                      p_user uuid, p_tenant uuid) RETURNS jsonb
+                                      p_user uuid, p_tenant uuid,
+                                      p_date text DEFAULT '2026-12-10') RETURNS jsonb
 LANGUAGE plpgsql AS $$
 DECLARE r jsonb; r2 jsonb; f1 text; f2 text;
 BEGIN
   r := public.edit_sale(p_id => p_id, p_items => '[]'::jsonb, p_total_amount => p_total, p_payment_method => p_method,
-    p_payment_status => CASE WHEN p_paid IS NULL THEN 'PARTIAL' ELSE 'PAID' END, p_paid_amount => p_paid,
-    p_date => '2026-12-10', p_shop_id => p_shop, p_user_id => p_user, p_tenant_id => p_tenant);
+    p_payment_status => CASE WHEN p_paid IS NULL THEN 'UNPAID' ELSE 'PAID' END, p_paid_amount => p_paid,
+    p_date => p_date, p_shop_id => p_shop, p_user_id => p_user, p_tenant_id => p_tenant);
   f1 := pg_temp.fp(p_tenant);
   r2 := public.edit_sale(p_id => p_id, p_items => '[]'::jsonb, p_total_amount => p_total, p_payment_method => p_method,
-    p_payment_status => CASE WHEN p_paid IS NULL THEN 'PARTIAL' ELSE 'PAID' END, p_paid_amount => p_paid,
-    p_date => '2026-12-10', p_shop_id => p_shop, p_user_id => p_user, p_tenant_id => p_tenant);
+    p_payment_status => CASE WHEN p_paid IS NULL THEN 'UNPAID' ELSE 'PAID' END, p_paid_amount => p_paid,
+    p_date => p_date, p_shop_id => p_shop, p_user_id => p_user, p_tenant_id => p_tenant);
   f2 := pg_temp.fp(p_tenant);
   IF f1 IS DISTINCT FROM f2 THEN
     RAISE EXCEPTION 'FAIL not idempotent (% total % paid %): after 1st % | after 2nd %', p_id, p_total, p_paid, f1, f2;
   END IF;
   -- a third send (the queue and a retry both resend): same answer, no change
   r2 := public.edit_sale(p_id => p_id, p_items => '[]'::jsonb, p_total_amount => p_total, p_payment_method => p_method,
-    p_payment_status => CASE WHEN p_paid IS NULL THEN 'PARTIAL' ELSE 'PAID' END, p_paid_amount => p_paid,
-    p_date => '2026-12-10', p_shop_id => p_shop, p_user_id => p_user, p_tenant_id => p_tenant);
+    p_payment_status => CASE WHEN p_paid IS NULL THEN 'UNPAID' ELSE 'PAID' END, p_paid_amount => p_paid,
+    p_date => p_date, p_shop_id => p_shop, p_user_id => p_user, p_tenant_id => p_tenant);
   f2 := pg_temp.fp(p_tenant);
   IF f1 IS DISTINCT FROM f2 THEN
     RAISE EXCEPTION 'FAIL not idempotent (% total % paid %): after 1st % | after 2nd %', p_id, p_total, p_paid, f1, f2;
@@ -173,12 +181,51 @@ BEGIN
   RETURN p_label || p_got;
 END $$;
 
+-- Till rows, receipt money and paid of a bill, another bill's paid, and the
+-- shop's cash: cash book in minus out for the named bills, plus receipts.
+CREATE OR REPLACE FUNCTION pg_temp.q(p_id text, p_other text, p_client text) RETURNS text
+LANGUAGE sql AS $$
+  SELECT format('%s paid %s = till %s + receipt %s, %s | other %s | owed %s | cash %s', "totalAmount"::numeric(12,2), "paidAmount"::numeric(12,2),
+    (SELECT COALESCE(SUM(CASE direction WHEN 'IN' THEN amount ELSE -amount END), 0)::numeric(12,2)
+       FROM public.account_transactions WHERE ref_type = 'SALE' AND ref_id = p_id),
+    COALESCE(receipt_paid, 0)::numeric(12,2), "paymentStatus",
+    COALESCE((SELECT "paidAmount"::numeric(12,2)::text FROM public.sales WHERE id = p_other), '-'),
+    pg_temp.owed(p_client),
+    (SELECT COALESCE(SUM(CASE direction WHEN 'IN' THEN amount ELSE -amount END), 0)::numeric(12,2) FROM public.account_transactions
+      WHERE ref_id IN (p_id, p_other) OR ref_id IN (SELECT id FROM public.client_payments WHERE client_id = p_client)))
+    FROM public.sales WHERE id = p_id
+$$;
+
+-- 1000 cash bill dated 12-01 (`till` at the counter), credit 500 dated 12-09,
+-- a 300 receipt by age: it sits on the cash bill.
+CREATE OR REPLACE FUNCTION pg_temp.mkq(p_id text, p_till numeric, p_user uuid, p_tenant uuid) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO public.clients (id, tenant_id, name) VALUES (p_id || 'c', p_tenant, 'client ' || p_id);
+  PERFORM public.process_sale(p_id => p_id || 'o', p_shop_id => p_id || 'c', p_items => '[]'::jsonb, p_total_amount => 500,
+    p_payment_method => 'CREDIT', p_payment_status => 'UNPAID', p_date => '2026-12-09', p_user_id => p_user, p_tenant_id => p_tenant, p_paid_amount => 0);
+  PERFORM public.process_sale(p_id => p_id, p_shop_id => p_id || 'c', p_items => '[]'::jsonb, p_total_amount => 1000,
+    p_payment_method => 'CASH', p_payment_status => CASE WHEN p_till > 0 THEN 'PARTIAL' ELSE 'UNPAID' END, p_date => '2026-12-01',
+    p_user_id => p_user, p_tenant_id => p_tenant, p_paid_amount => p_till);
+  PERFORM public.settle_client_payment(p_id => p_id || 'p', p_tenant_id => p_tenant, p_client_id => p_id || 'c', p_amount => 300,
+    p_date => '2026-12-12', p_method => 'CASH', p_notes => NULL, p_recorded_by => p_user::text);
+END $$;
+
+-- 500 = 100 till + 400 receipt, and 200 of advance from a second receipt.
+CREATE OR REPLACE FUNCTION pg_temp.mkb(p_id text, p_user uuid, p_tenant uuid) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_temp.mk(p_id, 500, 100, 400, 0, p_user, p_tenant);
+  PERFORM public.settle_client_payment(p_id => p_id || 'p2', p_tenant_id => p_tenant, p_client_id => p_id || 'c', p_amount => 200,
+    p_date => '2026-12-12', p_method => 'CASH', p_notes => NULL, p_recorded_by => p_user::text);
+END $$;
+
 DO $t$
 DECLARE
   tag text := substr(md5(gen_random_uuid()::text), 1, 6);
   t uuid := gen_random_uuid(); u uuid := gen_random_uuid(); k text; ok text[] := '{}'; r jsonb;
   -- a bill of `total`, `till` at the counter, a receipt of `rcpt` on it, `later` collected later
-  rup text;
+  rup text; q record; n int := 0;
 BEGIN
   k := 'RS' || tag || '-';
   INSERT INTO public.tenants (id, name, slug) VALUES (t, 'respread test ' || tag, 'rs-test-' || tag);
@@ -459,12 +506,9 @@ BEGIN
   -- 500 = 100 till + 400 receipt, receipt 600 (200 advance), total 500, paid sent back 500.
   PERFORM pg_temp.mk(k || 'TUa', 500, 100, 600, 0, u, t);
   ok := ok || pg_temp.chk('u same 500: ', pg_temp.row(k || 'TUa', 500, 500, u, t), 'paid 500.00 = till 100.00 + later 0.00 + receipt 400.00, PAID | owed -200.00');
-  -- third pass: 1000 = 300 till + 700 receipt (receipt 2000, 1300 advance);
-  -- the total raised to 1500 with Received left at 1000. The first pass
-  -- fills the bill (300 + 1200), the second (own at 0) fills it too
-  -- (receipt 1500), the bill keeps its 300 till money: neither pass's spread
-  -- (rf 1200 <> r 1500), so the third pass gives the first pass's back.
-  -- Without it the bill would read till 0 + receipt 1500.
+  -- p3: 1000 = 300 till + 700 receipt (receipt 2000, 1300 advance); the total
+  -- raised to 1500 with Received left at 1000: the till stays 300, receipts
+  -- fill 1200.
   PERFORM pg_temp.mk(k || 'T3p', 1000, 300, 2000, 0, u, t);
   -- Sent three times with 1000 (the form's figure, as the queue or a retry
   -- resends it): the first save raises the paid to 1500 and marks it; the
@@ -485,6 +529,104 @@ BEGIN
   PERFORM public._fifo_replay_client_payments(t, k || 'T3pc');
   ok := ok || pg_temp.chk('p3 late 1000: ', pg_temp.row(k || 'T3p', 1500, 1000, u, t), 'paid 1300.00 = till 300.00 + later 0.00 + receipt 1000.00, PARTIAL | owed 200.00')
            || pg_temp.chk('p3 late 1200: ', pg_temp.row(k || 'T3p', 1500, 1200, u, t), 'paid 1200.00 = till 200.00 + later 0.00 + receipt 1000.00, PARTIAL | owed 300.00');
+
+  -- qa: the date moved past the credit bill: the 300 receipt goes to it, by age.
+  FOR q IN SELECT * FROM (VALUES
+      (1000, 400::numeric, '1000.00 paid 100.00 = till 100.00 + receipt 0.00, PARTIAL | other 300.00 | owed 1100.00 | cash 400.00'),
+      (1000, NULL,         '1000.00 paid 100.00 = till 100.00 + receipt 0.00, PARTIAL | other 300.00 | owed 1100.00 | cash 400.00'),
+      (900,  400,          '900.00 paid 100.00 = till 100.00 + receipt 0.00, PARTIAL | other 300.00 | owed 1000.00 | cash 400.00'),
+      (900,  NULL,         '900.00 paid 100.00 = till 100.00 + receipt 0.00, PARTIAL | other 300.00 | owed 1000.00 | cash 400.00'),
+      (1100, 400,          '1100.00 paid 100.00 = till 100.00 + receipt 0.00, PARTIAL | other 300.00 | owed 1200.00 | cash 400.00'),
+      (1000, 500,          '1000.00 paid 500.00 = till 500.00 + receipt 0.00, PARTIAL | other 300.00 | owed 700.00 | cash 800.00')) v(tot, paid, want)
+  LOOP
+    n := n + 1; rup := k || 'QA' || n;
+    PERFORM pg_temp.mkq(rup, 100, u, t);
+    PERFORM pg_temp.eqt('qa start', pg_temp.q(rup, rup || 'o', rup || 'c'),
+      '1000.00 paid 400.00 = till 100.00 + receipt 300.00, PARTIAL | other 0.00 | owed 1100.00 | cash 400.00');
+    PERFORM pg_temp.ed(rup, q.tot, q.paid, 'CASH', rup || 'c', u, t, '2026-12-10');
+    ok := ok || pg_temp.chk(format('qa date, T%s P%s : ', q.tot, COALESCE(q.paid::text, 'none')), pg_temp.q(rup, rup || 'o', rup || 'c'), q.want);
+  END LOOP;
+  -- on the first one (paid 100, mark 400 -> 100) 50 is collected later: the
+  -- bill is no longer as the mark left it, so 400 typed is a real figure
+  UPDATE public.sales SET "paidAmount" = "paidAmount" + 50 WHERE id = k || 'QA1';
+  PERFORM pg_temp.ed(k || 'QA1', 1000, 400, 'CASH', k || 'QA1c', u, t, '2026-12-10');
+  ok := ok || pg_temp.chk('qa then 50 collected, 400 typed : ', pg_temp.q(k || 'QA1', k || 'QA1o', k || 'QA1c'),
+    '1000.00 paid 400.00 = till 400.00 + receipt 0.00, PARTIAL | other 300.00 | owed 800.00 | cash 700.00');
+
+  -- qb: 500 = 100 till + 400 receipt, advance 200, the total raised.
+  n := 0;
+  FOR q IN SELECT * FROM (VALUES
+      (800, 500::numeric, '800.00 paid 700.00 = till 100.00 + receipt 600.00, PARTIAL | other - | owed 100.00 | cash 700.00'),
+      (800, NULL,         '800.00 paid 700.00 = till 100.00 + receipt 600.00, PARTIAL | other - | owed 100.00 | cash 700.00'),
+      (800, 700,          '800.00 paid 700.00 = till 100.00 + receipt 600.00, PARTIAL | other - | owed 100.00 | cash 700.00'),
+      (800, 750,          '800.00 paid 750.00 = till 150.00 + receipt 600.00, PARTIAL | other - | owed 50.00 | cash 750.00'),
+      (800, 800,          '800.00 paid 800.00 = till 200.00 + receipt 600.00, PAID | other - | owed 0.00 | cash 800.00'),
+      (700, 500,          '700.00 paid 700.00 = till 100.00 + receipt 600.00, PAID | other - | owed 0.00 | cash 700.00'),
+      (701, NULL,         '701.00 paid 700.00 = till 100.00 + receipt 600.00, PARTIAL | other - | owed 1.00 | cash 700.00'),
+      (600, 500,          '600.00 paid 600.00 = till 100.00 + receipt 500.00, PAID | other - | owed -100.00 | cash 700.00'),
+      (900, 500,          '900.00 paid 700.00 = till 100.00 + receipt 600.00, PARTIAL | other - | owed 200.00 | cash 700.00')) v(tot, paid, want)
+  LOOP
+    n := n + 1; rup := k || 'QB' || n;
+    PERFORM pg_temp.mkb(rup, u, t);
+    PERFORM pg_temp.ed(rup, q.tot, q.paid, 'CASH', rup || 'c', u, t);
+    ok := ok || pg_temp.chk(format('qb raise T%s P%s : ', q.tot, COALESCE(q.paid::text, 'none')), pg_temp.q(rup, NULL, rup || 'c'), q.want);
+  END LOOP;
+
+  -- qc: on the first (paid 700, mark 500 -> 700) the 400 receipt is deleted;
+  -- the bill shows 300. Received 500 typed: 200 taken now, it is recorded.
+  PERFORM public.delete_client_payment(t, k || 'QB1p');
+  ok := ok || pg_temp.chk('qc receipt deleted : ', pg_temp.q(k || 'QB1', NULL, k || 'QB1c'),
+    '800.00 paid 300.00 = till 100.00 + receipt 200.00, PARTIAL | other - | owed 500.00 | cash 300.00');
+  PERFORM pg_temp.ed(k || 'QB1', 800, 500, 'CASH', k || 'QB1c', u, t);
+  ok := ok || pg_temp.chk('qc 500 typed      : ', pg_temp.q(k || 'QB1', NULL, k || 'QB1c'),
+    '800.00 paid 500.00 = till 300.00 + receipt 200.00, PARTIAL | other - | owed 300.00 | cash 500.00');
+  -- malformed marks, newer than the good one: ignored, no cast error; the
+  -- good mark still answers the repeat.
+  PERFORM pg_temp.mkb(k || 'QC', u, t);
+  PERFORM pg_temp.ed(k || 'QC', 800, 500, 'CASH', k || 'QCc', u, t);
+  INSERT INTO public.audit_log (tenant_id, action, entity_type, entity_id, summary, metadata, created_at)
+  SELECT t, 'SALE_EDIT_PAID_RAISED', 'sale', k || 'QC', 'malformed', m, now() + interval '1 hour'
+    FROM unnest(ARRAY['{"typed": "abc", "total": 800}', '{"typed": {}, "total": null}', '[]', '7']::jsonb[]) m;
+  r := pg_temp.ed(k || 'QC', 800, 500, 'CASH', k || 'QCc', u, t);
+  ok := ok || pg_temp.chk('qc malformed marks : ', 'same_edit ' || (r->>'same_edit') || ' ' || pg_temp.q(k || 'QC', NULL, k || 'QCc'),
+    'same_edit true 800.00 paid 700.00 = till 100.00 + receipt 600.00, PARTIAL | other - | owed 100.00 | cash 700.00');
+  UPDATE public.audit_log SET deleted_at = now() WHERE entity_id = k || 'QC' AND action = 'SALE_EDIT_PAID_RAISED' AND jsonb_typeof(metadata->'typed') = 'number';
+  ok := ok || pg_temp.chk('qc only malformed  : ', split_part(pg_temp.try_ed(k || 'QC', 800, 500, 'CASH', k || 'QCc', u, t), '|', 2), 'PAID_BELOW_COLLECTED');
+
+  -- qp: 500 all till money, an advance of 200, the total raised to 800: the
+  -- advance comes onto the bill with the save, no till money moves.
+  FOR q IN SELECT * FROM (VALUES
+      ('QP1', 500::numeric, '800.00 paid 700.00 = till 500.00 + receipt 200.00, PARTIAL | other - | owed 100.00 | cash 700.00'),
+      ('QP2', NULL,         '800.00 paid 700.00 = till 500.00 + receipt 200.00, PARTIAL | other - | owed 100.00 | cash 700.00'),
+      ('QP3', 600,          '800.00 paid 800.00 = till 600.00 + receipt 200.00, PAID | other - | owed 0.00 | cash 800.00'),
+      ('QP4', 800,          '800.00 paid 800.00 = till 800.00 + receipt 0.00, PAID | other - | owed -200.00 | cash 1000.00')) v(id, paid, want)
+  LOOP
+    PERFORM pg_temp.mk(k || q.id, 500, 500, 200, 0, u, t);
+    PERFORM pg_temp.ed(k || q.id, 800, q.paid, 'CASH', k || q.id || 'c', u, t);
+    ok := ok || pg_temp.chk(format('qp till-only T800 P%s : ', COALESCE(q.paid::text, 'none')), pg_temp.q(k || q.id, NULL, k || q.id || 'c'), q.want);
+    PERFORM pg_temp.eqt('qp invoice', (SELECT paid_amount::numeric(12,2)::text FROM public.invoices WHERE id = 'INV-' || k || q.id),
+      (SELECT "paidAmount"::numeric(12,2)::text FROM public.sales WHERE id = k || q.id));
+  END LOOP;
+
+  -- qr: total 900 / date 12-01 and total 1000 / date 12-10 in turn, eight
+  -- edits, Received none or as the form shows it: the till never moves.
+  FOR q IN SELECT * FROM (VALUES ('QR1', 0, false), ('QR2', 0, true), ('QR3', 100, false), ('QR4', 100, true)) v(id, till, form)
+  LOOP
+    PERFORM pg_temp.mkq(k || q.id, q.till, u, t);
+    FOR n IN 1..8 LOOP
+      PERFORM pg_temp.ed(k || q.id, CASE WHEN n % 2 = 1 THEN 1000 ELSE 900 END,
+        CASE WHEN q.form THEN (SELECT "paidAmount" FROM public.sales WHERE id = k || q.id) END, 'CASH', k || q.id || 'c', u, t,
+        CASE WHEN n % 2 = 1 THEN '2026-12-10' ELSE '2026-12-01' END);
+      PERFORM pg_temp.eqt(format('qr %s edit %s', q.id, n), pg_temp.q(k || q.id, k || q.id || 'o', k || q.id || 'c'),
+        CASE WHEN n % 2 = 1
+          THEN format('1000.00 paid %s = till %s + receipt 0.00, %s | other 300.00 | owed %s | cash %s', q.till::numeric(12,2), q.till::numeric(12,2),
+                 CASE WHEN q.till > 0 THEN 'PARTIAL' ELSE 'UNPAID' END, (1200 - q.till)::numeric(12,2), (300 + q.till)::numeric(12,2))
+          ELSE format('900.00 paid %s = till %s + receipt 300.00, PARTIAL | other 0.00 | owed %s | cash %s', (300 + q.till)::numeric(12,2),
+                 q.till::numeric(12,2), (1100 - q.till)::numeric(12,2), (300 + q.till)::numeric(12,2)) END);
+    END LOOP;
+    ok := ok || format('qr till %s, Received %s: 8 flips of date and total, sent 3 times each: till and cash never move', q.till, CASE WHEN q.form THEN 'untouched' ELSE 'none' END);
+  END LOOP;
+
   PERFORM pg_temp.eqt('t audit clean', (SELECT count(*)::text FROM public.audit_sale_ledger(t)), '0');
 
   RAISE EXCEPTION 'ALL OK (rolled back): %', array_to_string(ok, E'\n  ');
