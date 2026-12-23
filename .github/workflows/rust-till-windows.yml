@@ -40,6 +40,17 @@ jobs:
       - name: Unit tests (money, numbering, store, secure file, sync outcomes, short crash tests)
         run: cargo test --release --locked -p bookledger-print -p bookledger-store -p bookledger-sync -p bookledger-till
 
+      # One crate at a time: built together, one crate can lean on a feature that only
+      # another one turns on (Slint did this for the receipt fonts).
+      - name: Each library crate builds and tests on its own
+        run: |
+          foreach ($c in 'bookledger-print', 'bookledger-store', 'bookledger-sync') {
+            cargo build --release --locked -p $c
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            cargo test --release --locked -p $c
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+
       - name: Self-test (synthetic keys through the real window, software renderer)
         run: |
           .\target\release\bookledger-till.exe --selftest
