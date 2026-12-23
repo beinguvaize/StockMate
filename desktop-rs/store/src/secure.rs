@@ -2048,8 +2048,16 @@ mod tests {
         let (d, src) = folder("fold-kill", "");
         let mut last = 0;
         for i in 0..kills {
+            let size = || std::fs::metadata(d.join(lastbill::LAST_BILL_FILE)).map_or(0, |m| m.len());
+            let before = size();
+            let t0 = std::time::Instant::now();
             let mut child = start_child(&d, "sell");
-            std::thread::sleep(std::time::Duration::from_micros(60_000 + (i * 7_919) % 90_000));
+            // every 4th while it opens, the others once it has sold: a slow PC needs longer to start
+            while i % 4 != 3 && size() <= before {
+                assert!(t0.elapsed().as_secs() < 30, "the child never sold");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            std::thread::sleep(std::time::Duration::from_micros((i * 7_919) % 60_000));
             child.kill().unwrap();
             child.wait().unwrap();
             let printed = lastbill::read(&d).unwrap().numbers.values().max().copied().unwrap_or(0);
