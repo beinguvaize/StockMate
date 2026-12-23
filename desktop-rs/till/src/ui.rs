@@ -126,8 +126,10 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
                 (6, db.display().to_string())
             }
             OpenFail::VersionUnreadable { why, .. } => (7, why.clone()),
-            OpenFail::EmptyFile(p) => (8, p.display().to_string()),
-            OpenFail::MissingFile(p) => (9, p.display().to_string()),
+            OpenFail::EmptyFile { db, finished } | OpenFail::MissingFile { db, finished } => {
+                s.set_block_unsure(!finished);
+                (if matches!(b, OpenFail::EmptyFile { .. }) { 8 } else { 9 }, db.display().to_string())
+            }
         };
         s.set_block_kind(kind);
         s.set_block_detail(detail.into());

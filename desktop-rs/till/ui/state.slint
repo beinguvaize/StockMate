@@ -34,6 +34,7 @@ export global S {
     // 9 the file is missing but its key is stored
     in property <int> block-kind;
     in property <string> block-detail;
+    in property <bool> block-unsure;           // kinds 8, 9: no proof that the first setup ever finished
     in property <string> block-file-version;   // kind 6: the file's data version, and
     in property <string> block-known-version;  // the newest this till knows
     in property <string> shop-name;
@@ -437,6 +438,7 @@ export global Words {
         if (code == 57) { return @tr("Everything on this bill has come back already."); }
         if (code == 58) { return @tr("Printing return slip {}.", arg); }
         if (code == 59) { return @tr("Return not saved on this PC: {}. Nothing was paid out. The quantities are still on screen.", arg); }
+        if (code == 60) { return @tr("The file \"{}\" could not be removed from the till's folder. Billing works. Tell bookledger support.", arg); }
         return "";
     }
 }

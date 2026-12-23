@@ -176,6 +176,9 @@ fn main() {
         Err(fail) => Till::blocked(fail, Box::new(MemoryStore::sample()), clock, INR, GST),
     };
     till.demo_keys = cfg!(debug_assertions) || args.iter().any(|a| a == "--demo-keys");
+    if let Some(why) = ok.then(|| till::secure::setup_problem(&dir)).flatten() {
+        till.note_setup_file(&why);
+    }
     // The server link runs on its own thread; the screens never wait for it.
     let sync = if !ok {
         None
@@ -232,9 +235,12 @@ fn status(dir: &std::path::Path) -> i32 {
             println!("data folder: {}\nno till data here yet", dir.display());
             return 1;
         }
-        Err(f @ (OpenFail::EmptyFile(_) | OpenFail::MissingFile(_))) => {
-            let what = if matches!(f, OpenFail::EmptyFile(_)) { "empty" } else { "missing" };
-            println!("data folder: {}\nthe data file is {what} but this till has been used before. Do not delete anything. Call support.", dir.display());
+        Err(f @ (OpenFail::EmptyFile { finished, .. } | OpenFail::MissingFile { finished, .. })) => {
+            let what = if matches!(f, OpenFail::EmptyFile { .. }) { "empty" } else { "missing" };
+            println!("data folder: {}\nthe data file is {what} but this till {} been used before. Do not delete anything. Call support.", dir.display(), if finished { "has" } else { "may have" });
+            if !finished {
+                println!("for support: there is no record that the first setup finished. If an older version was stopped during its very first start, the till was never used.");
+            }
             return 1;
         }
         Err(e) => {
@@ -259,6 +265,9 @@ fn status(dir: &std::path::Path) -> i32 {
         Err(e) => format!("not usable: {e}"),
     };
     let signed_in = till::sync::secret_store(dir, &till::sync::Secrets::Os).map(|x| matches!(x.load(), Ok(Some(_)))).unwrap_or(false);
+    if let Some(why) = till::secure::setup_problem(dir) {
+        println!("{why}");
+    }
     print!("{}", till::synccheck::status_report(&s, dir, &cfg, signed_in, now));
     0
 }
