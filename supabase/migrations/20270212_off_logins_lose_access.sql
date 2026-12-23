@@ -23,6 +23,15 @@
 -- Unchanged: service role, cron and SQL (no auth.uid(): the helpers already
 -- answered NULL/false), the restore path, till devices (they sign in as a
 -- login; an ACTIVE login is unaffected), and every ACTIVE login.
+--
+-- Till PINs: _till_caller_can_manage, set_till_pin and clear_till_pin are not
+-- on every database (20261223_till_pins_and_overrides.sql is on DEV, not on
+-- prod). Those three, and only those, may be missing: 19 helpers on DEV, 16 on
+-- prod. Any other missing helper, a second function of one of these names, or
+-- any other count stops the migration with nothing written.
+-- WHEN THE TILL PIN MIGRATION GOES TO PROD it must carry the off rule itself,
+-- in all three functions, with the same condition and marker as below. This
+-- file does not run again for it, so without that an off login could set PINs.
 -- Undo: supabase/tests/off_logins_lose_access_undo.sql (exact).
 
 SET lock_timeout = '10s';
@@ -45,8 +54,18 @@ DECLARE
     -- restore (_assert_shop_owner), till PINs, pass flags, shop settings
     '_assert_shop_owner', 'set_till_pin', 'clear_till_pin', 'pass_flags_list',
     'set_shop_setting'];
+  -- may be missing (see the header); nothing else may
+  v_maybe text[] := ARRAY['_till_caller_can_manage', 'set_till_pin', 'clear_till_pin'];
+  v_gone  text[];
   v_done  int := 0;
 BEGIN
+  SELECT coalesce(array_agg(x ORDER BY x), '{}') INTO v_gone FROM unnest(v_names) x
+   WHERE NOT EXISTS (SELECT 1 FROM pg_proc p
+                      WHERE p.pronamespace = 'public'::regnamespace AND p.proname = x);
+  IF NOT (v_gone <@ v_maybe) THEN
+    RAISE EXCEPTION 'off login: required helpers missing: %; not changed',
+      (SELECT string_agg(x, ', ') FROM unnest(v_gone) x WHERE x <> ALL (v_maybe));
+  END IF;
   FOR r IN
     SELECT p.oid, p.proname, p.prosrc
       FROM pg_proc p
@@ -72,7 +91,8 @@ BEGIN
     EXECUTE replace(v_def, v_src, v_new);
     v_done := v_done + 1;
   END LOOP;
-  IF v_done <> cardinality(v_names) THEN
-    RAISE EXCEPTION 'off login: patched % of % helpers', v_done, cardinality(v_names);
+  IF v_done <> cardinality(v_names) - cardinality(v_gone) THEN
+    RAISE EXCEPTION 'off login: patched % helpers, expected %', v_done, cardinality(v_names) - cardinality(v_gone);
   END IF;
+  RAISE NOTICE 'off login: % helpers carry the rule; not on this database: %', v_done, v_gone;
 END $off$;

@@ -20,9 +20,9 @@
 --   o7  re-activation restores access on the next statement
 --   o8  an active global admin keeps platform access; a switched-off one loses it
 --   o9  no signed-in user (service role, cron, SQL): unchanged
---   o10 the 19 functions: SECURITY DEFINER, volatility as before, the rule
+--   o10 the 19 functions (16 without the till PIN three): SECURITY DEFINER, volatility as before, the rule
 --       present once
---   o11 an off owner: backup/restore owner check and till PIN refused; the
+--   o11 an off owner: backup/restore owner check and till PIN (where it exists) refused; the
 --       same owner re-activated passes both
 
 CREATE OR REPLACE FUNCTION pg_temp.as_user(p_u text) RETURNS void LANGUAGE plpgsql AS $$
@@ -80,7 +80,7 @@ DECLARE
   sw text := gen_random_uuid()::text; sl text := gen_random_uuid()::text; sn text := gen_random_uuid()::text;
   ga text := gen_random_uuid()::text;
   d text := to_char(now() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD');
-  j jsonb; err text; n int;
+  j jsonb; err text; n int; want int;
   ok text[] := '{}';
 BEGIN
   INSERT INTO public.tenants (id, name, slug, plan, plan_paid_until)
@@ -250,12 +250,14 @@ BEGIN
   err := NULL;
   BEGIN PERFORM public._assert_shop_owner(ta); EXCEPTION WHEN OTHERS THEN err := SQLERRM; END;
   IF err IS NULL THEN RAISE EXCEPTION 'FAIL o11: off owner passes the backup/restore owner check'; END IF;
-  err := NULL;
-  BEGIN PERFORM public.set_till_pin(ta, oa, '4821', true); EXCEPTION WHEN OTHERS THEN err := SQLERRM; END;
-  IF err IS NULL THEN RAISE EXCEPTION 'FAIL o11: off owner set a till PIN'; END IF;
+  IF to_regproc('public.set_till_pin') IS NOT NULL THEN
+    err := NULL;
+    BEGIN PERFORM public.set_till_pin(ta, oa, '4821', true); EXCEPTION WHEN OTHERS THEN err := SQLERRM; END;
+    IF err IS NULL THEN RAISE EXCEPTION 'FAIL o11: off owner set a till PIN'; END IF;
+  END IF;
   UPDATE public.users SET status = 'ACTIVE' WHERE id = oa;
   PERFORM public._assert_shop_owner(ta);
-  ok := ok || 'o11 off owner: backup/restore owner check and till PIN refused; re-activated owner passes'::text;
+  ok := ok || 'o11 off owner: backup/restore owner check and till PIN (where it exists) refused; re-activated owner passes'::text;
 
   -- o9
   PERFORM pg_temp.no_user();
@@ -271,7 +273,10 @@ BEGIN
        'is_admin', 'is_admin_safe', 'is_staff', 'can_manage_users', 'can_write_daybook',
        'can_write_inventory', 'can_edit_settings', 'can_edit_payroll', 'caller_may', '_till_caller_can_manage',
        '_assert_shop_owner', 'set_till_pin', 'clear_till_pin', 'pass_flags_list', 'set_shop_setting');
-  IF n <> 19 THEN RAISE EXCEPTION 'FAIL o10: % of 19 functions carry the rule once', n; END IF;
+  -- only the three till PIN functions may be missing
+  want := 16 + (SELECT count(*) FROM unnest(ARRAY['_till_caller_can_manage', 'set_till_pin', 'clear_till_pin']) x
+                 WHERE to_regproc('public.' || x) IS NOT NULL);
+  IF n <> want THEN RAISE EXCEPTION 'FAIL o10: % of % functions carry the rule once', n, want; END IF;
   SELECT count(*) INTO n FROM pg_proc p
    WHERE p.pronamespace = 'public'::regnamespace
      AND ((p.proname IN ('is_admin', 'is_admin_safe', 'is_staff') AND p.provolatile <> 'v')
@@ -279,7 +284,7 @@ BEGIN
             'can_write_daybook', 'can_write_inventory', 'can_edit_settings', 'can_edit_payroll', 'caller_may', '_till_caller_can_manage')
            AND p.provolatile <> 's'));
   IF n <> 0 THEN RAISE EXCEPTION 'FAIL o10: % helpers changed volatility', n; END IF;
-  ok := ok || 'o10 19 functions: rule once, SECURITY DEFINER, volatility as before'::text;
+  ok := ok || format('o10 %s functions: rule once, SECURITY DEFINER, volatility as before', want);
 
   RAISE EXCEPTION 'ALL OK (rolled back): %', array_to_string(ok, ' | ');
 END $t$;
