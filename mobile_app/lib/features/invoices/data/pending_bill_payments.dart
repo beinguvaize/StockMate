@@ -77,6 +77,40 @@ class PendingBillPayment {
       );
 }
 
+/// "That payment was already saved", as the sheet told the cashier.
+class SavedReport {
+  const SavedReport(
+      this.tenantId, this.saleId, this.amount, this.method, this.at);
+
+  final String tenantId;
+  final String saleId;
+  final double amount;
+  final String method;
+  final DateTime at;
+
+  bool matches(String tenant, String sale, double amt, String m) =>
+      tenantId == tenant &&
+      saleId == sale &&
+      method == m &&
+      (amount - amt).abs() < 0.005;
+
+  Map<String, dynamic> toJson() => {
+        'tenantId': tenantId,
+        'saleId': saleId,
+        'amount': amount,
+        'method': method,
+        'at': at.toIso8601String(),
+      };
+
+  static SavedReport fromJson(Map<String, dynamic> j) => SavedReport(
+        j['tenantId'] as String,
+        j['saleId'] as String,
+        (j['amount'] as num).toDouble(),
+        j['method'] as String,
+        DateTime.parse(j['at'] as String),
+      );
+}
+
 class PendingBillPayments {
   PendingBillPayments._();
   static final instance = PendingBillPayments._();
@@ -88,24 +122,43 @@ class PendingBillPayments {
   static const keepFor = Duration(days: 30);
 
   /// Payments the sheet has said were already saved, so the same money is
-  /// not taken twice by a second slide. Memory only.
-  final _saidSaved =
-      <({String saleId, double amount, String method, DateTime at})>[];
+  /// not taken twice by a second slide. On disk like the attempts, by shop
+  /// and bill, for [askFor].
+  final _said = <SavedReport>[];
 
-  static const askFor = Duration(minutes: 10);
+  static const _saidKey = 'said_saved_bill_payments_v1';
+  static const askFor = Duration(hours: 24);
 
-  void saidSaved(String saleId, double amount, String method) => _saidSaved
-      .add((saleId: saleId, amount: amount, method: method, at: clock()));
+  bool _current(SavedReport s) => clock().difference(s.at) < askFor;
 
-  /// True when this amount and method on this bill was said to be saved since
-  /// [sheetOpened], or within [askFor].
-  bool wasSaidSaved(
-          String saleId, double amount, String method, DateTime sheetOpened) =>
-      _saidSaved.any((s) =>
-          s.saleId == saleId &&
-          s.method == method &&
-          (s.amount - amount).abs() < 0.005 &&
-          (!s.at.isBefore(sheetOpened) || clock().difference(s.at) < askFor));
+  /// Only after the bill's attempts have been read or added (so loaded).
+  void saidSaved(
+      String tenantId, String saleId, double amount, String method) {
+    _said
+      ..removeWhere(
+          (s) => !_current(s) || s.matches(tenantId, saleId, amount, method))
+      ..add(SavedReport(tenantId, saleId, amount, method, clock()));
+    _save();
+  }
+
+  /// When this amount and method on this bill was last said to be saved,
+  /// within [askFor]; null when it was not.
+  DateTime? saidSavedAt(
+      String tenantId, String saleId, double amount, String method) {
+    for (final s in _said) {
+      if (s.matches(tenantId, saleId, amount, method) && _current(s)) {
+        return s.at;
+      }
+    }
+    return null;
+  }
+
+  /// The person answered "record another": that report is done with.
+  Future<void> answeredAnother(
+      String tenantId, String saleId, double amount, String method) {
+    _said.removeWhere((s) => s.matches(tenantId, saleId, amount, method));
+    return _save();
+  }
 
   /// Replaced only by tests.
   DateTime Function() clock = DateTime.now;
@@ -113,7 +166,12 @@ class PendingBillPayments {
   Future<void> _load() async {
     if (_loaded) return;
     try {
-      final raw = (await SharedPreferences.getInstance()).getString(_key);
+      final prefs = await SharedPreferences.getInstance();
+      for (final j in (jsonDecode(prefs.getString(_saidKey) ?? '[]') as List)) {
+        final r = SavedReport.fromJson(Map<String, dynamic>.from(j));
+        if (_current(r)) _said.add(r);
+      }
+      final raw = prefs.getString(_key);
       if (raw != null) {
         for (final j in (jsonDecode(raw) as List)) {
           final p = PendingBillPayment.fromJson(Map<String, dynamic>.from(j));
@@ -127,11 +185,17 @@ class PendingBillPayments {
   }
 
   Future<void> _save() async {
+    // Taken now, so what is written is the list as it is at this call.
+    final items = jsonEncode([for (final p in _items) p.toJson()]);
+    final said = jsonEncode(
+        [for (final r in _said) if (_current(r)) r.toJson()]);
     try {
       final prefs = await SharedPreferences.getInstance();
-      final ok = await prefs.setString(
-          _key, jsonEncode([for (final p in _items) p.toJson()]));
-      if (!ok) debugPrint('[pending payment] attempts were not saved to disk');
+      final ok = await prefs.setString(_key, items);
+      final okSaid = await prefs.setString(_saidKey, said);
+      if (!ok || !okSaid) {
+        debugPrint('[pending payment] attempts were not saved to disk');
+      }
     } catch (e) {
       debugPrint('[pending payment] could not save the attempts: $e');
     }
@@ -163,7 +227,7 @@ class PendingBillPayments {
   @visibleForTesting
   void forgetMemory() {
     _items.clear();
-    _saidSaved.clear();
+    _said.clear();
     _loaded = false;
   }
 }

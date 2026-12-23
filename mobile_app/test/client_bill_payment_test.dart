@@ -224,9 +224,16 @@ void main() {
       expect(await _error(_record(s)), isA<RepeatOfSaved>());
       expect(s.calls, hasLength(calls));
       expect(await _store.forBill('T1', 'SAL-1'), isEmpty);
-      expect(repeatQuestion(400, 'UPI'),
-          '₹400 UPI was already saved on this bill a moment ago. '
-          'Record another ₹400 UPI?');
+      final now = DateTime(2026, 12, 23, 18);
+      String q(DateTime at) => repeatQuestion(500, 'CASH', at, now: now);
+      expect(
+          q(now.subtract(const Duration(minutes: 3))),
+          '₹500 cash was already saved on this bill a moment ago. '
+          'Record another ₹500 cash?');
+      expect(q(DateTime(2026, 12, 23, 15, 40)),
+          contains('on this bill today at 3:40 pm.'));
+      expect(q(DateTime(2026, 12, 22, 19, 5)),
+          contains('yesterday at 7:05 pm.'));
     });
 
     test('a different amount or method, or another bill, is not asked',
@@ -238,15 +245,31 @@ void main() {
       await _record(s, sale: 'SAL-2');
     });
 
-    test('the same sheet asks however late; a new one after 10 minutes not',
-        () async {
+    test('after a restart it still asks at 23h, not at 25h', () async {
       final s = _Server();
-      final sheet = SheetSession();
       await saved(s);
-      _store.clock = () => DateTime.now().add(const Duration(minutes: 11));
       addTearDown(() => _store.clock = DateTime.now);
-      expect(await _error(_record(s, sheet: sheet)), isA<RepeatOfSaved>());
-      expect(await _record(s, sheet: SheetSession()), SettleAnswer.recorded);
+      for (final (hours, asked) in [(23, true), (25, false)]) {
+        _store.forgetMemory(); // app restarted
+        _store.clock = () => DateTime.now().add(Duration(hours: hours));
+        final got = await _error(_record(s));
+        expect(got is RepeatOfSaved, asked, reason: '${hours}h');
+      }
+    });
+
+    test('kept by shop and bill', () async {
+      final s = _Server();
+      await saved(s);
+      expect(_store.saidSavedAt('T1', 'SAL-1', 400, 'UPI'), isNotNull);
+      expect(_store.saidSavedAt('T2', 'SAL-1', 400, 'UPI'), isNull);
+    });
+
+    test('"record another" ends the question, also after a restart', () async {
+      final s = _Server();
+      await saved(s);
+      await _record(s, sheet: SheetSession()..another = true);
+      _store.forgetMemory();
+      expect(await _record(s), SettleAnswer.recorded);
     });
   });
 
