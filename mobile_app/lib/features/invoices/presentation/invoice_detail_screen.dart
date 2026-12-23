@@ -15,6 +15,7 @@ import 'package:mobile_app/core/design/bl_row_menu.dart' show blKebabIcon;
 import 'package:mobile_app/core/sync/money_actions.dart';
 import 'package:mobile_app/features/sales/presentation/bill_actions.dart';
 import 'package:mobile_app/core/theme/colors.dart';
+import 'package:mobile_app/features/invoices/data/client_bill_payment.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
 import 'package:mobile_app/features/returns/presentation/sales_return_form_screen.dart';
@@ -71,32 +72,10 @@ String _computeDueDateStr(String? iso) {
 
 // ─── Screen ───────────────────────────────────────────────────────────────────
 
-/// The client_payments row for money received against a credit bill from the
-/// bill screen. [pickedMethod] is what the person chose in the sheet (Cash,
-/// UPI, Bank), never the bill's own CREDIT.
-Map<String, dynamic> creditReceiptRow({
-  required String id,
-  required String tenantId,
-  required String clientId,
-  required double amount,
-  required String date,
-  required String pickedMethod,
-  String? recordedBy,
-}) =>
-    {
-      'id': id,
-      'tenant_id': tenantId,
-      'client_id': clientId,
-      'amount': amount,
-      'date': date,
-      'payment_method': pickedMethod,
-      'recorded_by': recordedBy,
-    };
-
 /// How "Record payment" on a bill is saved.
 enum BillPaymentRoute {
-  /// A client's credit bill: a client_payments receipt under this sheet's
-  /// own id (a resend cannot record it twice); the server spreads it.
+  /// A client's credit bill: settle_client_payment for this bill, under this
+  /// sheet's own id (a resend cannot record it twice).
   clientReceipt,
 
   /// Any other bill with a sale: settle_sale_payment on the server.
@@ -114,12 +93,6 @@ BillPaymentRoute billPaymentRoute(Map<String, dynamic>? saleRow) {
       ? BillPaymentRoute.clientReceipt
       : BillPaymentRoute.server;
 }
-
-/// The key for "record this amount, this way, on this bill": the same key
-/// keeps the same op id until the server confirms (the web's salePaymentKey,
-/// with the method, since the phone's sheet picks one).
-String salePaymentKey(String saleId, double amount, String method) =>
-    '$saleId|$amount|$method';
 
 class InvoiceDetailScreen extends ConsumerWidget {
   final Invoice invoice;
@@ -1054,7 +1027,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
   /// the server refuses it. [payId] lives as long as the payment sheet, so
   /// pressing Record again for the same amount resends the same id.
   /// Answers the server's word on the bill afterwards (null for a legacy
-  /// invoice).
+  /// invoice and for a client's credit bill, whose answer has no bill status).
   Future<Map<String, dynamic>?> _writePayment(
       WidgetRef ref, double amt, String method, ActionId payId) async {
     final supabase = Supabase.instance.client;
@@ -1080,29 +1053,20 @@ class InvoiceDetailScreen extends ConsumerWidget {
 
     final route = billPaymentRoute(saleRow);
     if (route == BillPaymentRoute.clientReceipt) {
-      // Credit sale with a registered client: record a
-      // client payment — the DB replay allocates it FIFO,
-      // posts Cash & Bank and recomputes outstanding.
-      final paymentId = payId.forAction('$saleId|$amt|$method');
-      final resend = payId.sentBefore;
-      payId.markSent();
-      try {
-        await supabase.from('client_payments').insert(creditReceiptRow(
-          id: paymentId,
-          tenantId: saleRow!['tenant_id'] as String,
-          clientId: clientId!,
-          amount: amt,
-          date: DateTime.now().toIso8601String().substring(0, 10),
-          pickedMethod: method,
-          recordedBy: supabase.auth.currentUser?.id,
-        ));
-      } on PostgrestException catch (e) {
-        // Our own id already there on a resend: the earlier try landed and
-        // only its reply was lost. Recorded once; not an error.
-        if (!(resend && e.code == '23505')) rethrow;
-        debugPrint('[invoice] payment $paymentId already recorded');
-      }
-      payId.done();
+      // A client's credit bill: the server writes the receipt, puts it on this
+      // bill, posts Cash & Bank and recomputes what the client owes
+      // (client_bill_payment.dart). Internet only: nothing is queued.
+      await recordOnClientBill(
+        (name, params) => supabase.rpc(name, params: params),
+        payId,
+        tenantId: saleRow!['tenant_id'] as String,
+        clientId: clientId!,
+        saleId: saleId!,
+        amount: amt,
+        date: DateTime.now().toIso8601String().substring(0, 10),
+        method: method,
+        recordedBy: supabase.auth.currentUser?.id,
+      );
       return null;
     } else if (route == BillPaymentRoute.server) {
       // Cash/UPI bill (or a walk-in's credit bill): the server records it,
