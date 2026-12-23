@@ -1,11 +1,12 @@
 import React, { useMemo, useState, useEffect, useCallback, useRef } from 'react';
 import { isStocked } from '../lib/productTypes';
 import useRefetchOnFocus from '../hooks/useRefetchOnFocus';
-import { useDashboardKpis } from '../hooks/useDashboardKpis';
+import { useDashboardKpis, kpisJustRead } from '../hooks/useDashboardKpis';
 import BannerCarousel from '../components/BannerCarousel';
 import ExpiryAlertCard from '../components/ExpiryAlertCard';
 import DashboardBackupNotice from '../components/backup/FreshBackupNotice';
 import { useTenant } from '../context/TenantContext';
+import { useAuth } from '../context/AuthContext';
 import { supabase, invalidateRequestShare } from '../lib/supabase';
 import { isElectron } from '../lib/offline/hookAdapter';
 import { showsSyncControl } from '../lib/offline/mode';
@@ -22,7 +23,10 @@ import { useAccounts } from '../hooks/useAccounts';
 import { useOnline, useOnReconnect, useRefill } from '../hooks/useNeedsInternet';
 import { NeedsInternetChip, NeedsInternetSub } from '../components/ui/NeedsInternet';
 import { WORDS, readState, unavailable } from '../lib/needsInternet';
-import { useWindowRows, useRecentRows, useDashboardBalances, useAfterFirstFigures } from '../hooks/useDashboardReads';
+import {
+  useWindowRows, useRecentRows, useDashboardBalances, useAfterFirstFigures,
+  useHoldListReads, useReleaseListReads, useListsUpdating, useSavedFigure,
+} from '../hooks/useDashboardReads';
 import { periodFetchWindows, expenseFetchWindows } from '../lib/dashboardWindow';
 import { Check, Circle, X } from 'lucide-react';
 import { useNavigate} from 'react-router-dom';
@@ -277,12 +281,17 @@ const EXPENSE_READ = { columns: EXPENSE_COLS, numeric: ['amount'] };
 const PURCHASE_READ = { columns: PURCHASE_COLS, numeric: ['total_amount'] };
 const RECENT_EXPENSE_READ = { ...EXPENSE_READ, limit: 10 };
 const PEOPLE_READ = { suppliers: false };
+// The charts, lists and period sums come from this device's copy until re-read.
+const LISTS_UPDATING = Object.freeze({ savedCopy: true, updating: true });
 
 const Dashboard = () => {
   // Entrance motion: blocks rise once per page open (CSS, .m-rise); charts
   // draw / grow once while this is true, then redraw in place on refresh.
   const playing = usePlayOnce();
   const { currentTenantId, businessProfile } = useTenant();
+  const { currentUser } = useAuth();
+  // Before every data hook below: the lists they re-read wait for the figures.
+  useHoldListReads();
   const { products, inventoryBalances, refetch: refetchInventory, loading: invLoading, error: invError } = useInventory(currentTenantId);
   const { sales, refetch: refetchSales, loading: salesLoading, error: salesError } = useSales(currentTenantId, { lean: true });
 
@@ -306,16 +315,14 @@ const Dashboard = () => {
   // Suppliers are not read here: You owe comes from the server (web) or from
   // usePurchases' own suppliers (desktop).
   const { clients, employees, users, refetch: refetchPeople, loading: peopleLoading, error: peopleError, freshness: peopleFresh } = usePeople(currentTenantId, PEOPLE_READ);
-  // What staff are still owed this month, from attendance and pay runs.
-  const staffDue = useStaffDues(currentTenantId, employees);
-  const refetchStaffDue = staffDue.refetch;
-
   // Server-side KPI aggregation via Supabase RPC (replaces 7 client-side filters).
   // Shared with the side menu's low-stock count and the notifications
   // (useDashboardKpis), so all three read one answer and cannot disagree.
-  const { data: kpiData, error: kpiError, refetch: fetchKpis } = useDashboardKpis(currentTenantId);
+  const { data: kpiData, error: kpiError, forDate: kpiDate, refetch: fetchKpis } = useDashboardKpis(currentTenantId);
 
-  useEffect(() => { fetchKpis(); }, [fetchKpis]);
+  // Coming back to the page reads them again; an answer the menu got a moment
+  // ago, with nothing saved since (the app just opened), is not asked twice.
+  useEffect(() => { if (!kpisJustRead(currentTenantId)) fetchKpis(); }, [fetchKpis, currentTenantId]);
 
  const navigate = useNavigate();
 
@@ -358,12 +365,26 @@ const Dashboard = () => {
  const refetchFinance = desk ? refetchDeskFinance : winExpenses.refetch;
  const refetchPurchases = desk ? refetchDeskPurchases : winPurchases.refetch;
 
- // Below the fold: the Operations card, top sellers and recent expenses start
- // once the figures at the top have answered (or after 2 s), so they do not
- // queue in front of them. What they show is unchanged.
+ // Profit: get_pl_ranged's gross_profit, the figure the Business report and
+ // the P&L show (sales.totalCogs based, returns netted). Never worked out here.
+ // All time has no window, so it reads from far enough back to cover the books.
+ const plWindow = range || { start: '2000-01-01', end: todayStr };
+ const plKey = `${plWindow.start}|${plWindow.end}`;
+ const { pl: plRead, forKey: plFor, error: plError, refetch: refetchPl } = usePLRanged(plWindow.start, plWindow.end);
+ // Only the profit of THIS period, never the last one under a new label.
+ const pl = plFor === plKey ? plRead : null;
+
+ // Below the fold: the Operations card, salary dues (payroll-run, the heaviest
+ // call here), top sellers and recent expenses start once the figures at the
+ // top have answered (or after a limit), so they do not queue in front of them.
+ // What they show is unchanged.
  const topReady = (!!kpiData || !!kpiError) && (desk || ((!finLoading || !!finError) && serverBalances.settled));
- const below = useAfterFirstFigures(topReady);
+ const below = useAfterFirstFigures(topReady, desk ? 2000 : 8000);
  const belowTenant = below ? currentTenantId : null;
+ useReleaseListReads(topReady && (!!pl || !!plError));
+ // What staff are still owed this month, from attendance and pay runs.
+ const staffDue = useStaffDues(desk ? currentTenantId : belowTenant, employees);
+ const refetchStaffDue = staffDue.refetch;
  // Routes and the movement log only: vehicles, delivery invoices and stops
  // are the dispatch board's, three requests this page never read.
  const { routes, movementLog, movementError, movementLoading, refetchMovements, refetch: refetchOps } = useOperations(belowTenant, { deliveries: false });
@@ -375,17 +396,24 @@ const Dashboard = () => {
  const { refetch: refetchBalances } = serverBalances;
  const { refetch: refetchRecent } = recentExp;
 
- // Profit: get_pl_ranged's gross_profit, the figure the Business report and
- // the P&L show (sales.totalCogs based, returns netted). Never worked out here.
- // All time has no window, so it reads from far enough back to cover the books.
- const plWindow = range || { start: '2000-01-01', end: todayStr };
- const { pl, error: plError, refetch: refetchPl } = usePLRanged(plWindow.start, plWindow.end);
  const { pl: priorPl, error: priorPlError, refetch: refetchPriorPl } = usePLRanged(
    profitCmpWhole ? cmp.range.start : null, profitCmpWhole ? cmp.range.end : null);
 
  // Top-selling items for the same window (lib/topSelling, shared with Sales).
  const top = useTopSellingItems(belowTenant, range, { limit: 5 });
  const refetchTop = top.refetch;
+
+  // The last answers, kept on this device for the next open (web only).
+  const savedUser = desk ? null : (currentUser?.id ?? null);
+  const kpisToday = kpiDate === todayStr ? kpiData : null;
+  const collections = useMemo(
+    () => (kpiData && kpiData.outstanding_collections != null ? { total: kpiData.outstanding_collections } : null), [kpiData]);
+  const savedKpis = useSavedFigure(savedUser, currentTenantId, 'kpis', todayStr, kpisToday, !!kpiError);
+  const savedCollections = useSavedFigure(savedUser, currentTenantId, 'collections', 'now', collections, !!kpiError);
+  const savedOwed = useSavedFigure(savedUser, currentTenantId, 'owed', 'now', serverBalances.owed, !!serverBalances.owedError);
+  const savedPl = useSavedFigure(savedUser, currentTenantId, 'pl', plKey, pl, !!plError);
+  // The lists under the figures show this device's copy while they are read again.
+  const listsUpdating = useListsUpdating();
 
   // The Refresh button: everything, from the server -- never a read that is
   // already in flight (lib/requestShare.js).
@@ -500,7 +528,7 @@ const Dashboard = () => {
  const deskOwed = useMemo(
    () => (desk ? supplierOwedSummary(suppliers, { purchases: deskPurchases, purchaseReturns, supplierPayments }) : null),
    [desk, suppliers, deskPurchases, purchaseReturns, supplierPayments]);
- const owed = desk ? deskOwed : serverBalances.owed;
+ const owed = desk ? deskOwed : (serverBalances.owed || savedOwed?.value || null);
  const owedError = desk ? deskPurError : serverBalances.owedError;
  const owing = owed ? owed.owing : [];
 
@@ -647,30 +675,43 @@ const Dashboard = () => {
  // Today's three sums come from get_dashboard_kpis, as before. The pill
  // compares the same client-side sums on both sides, so a figure is never
  // compared with one worked out a different way.
- const useKpi = datePreset === 'Today' && kpiData;
- const salesValue = useKpi ? (kpiData.today_sales ?? rangeSales) : rangeSales;
- const expensesValue = useKpi ? (kpiData.today_expenses ?? rangeExpenses) : rangeExpenses;
- const purchasesValue = useKpi ? (kpiData.today_purchases ?? rangePurchases) : rangePurchases;
- const profitValue = pl ? Number(pl.gross_profit || 0) : null;
+ // Until the server answers, a figure it gave earlier is shown from this
+ // device, marked with when it was saved (lib/dashboardSaved). Web only; the
+ // cash balance has no saved copy.
+ const kpiNow = datePreset === 'Today' ? (kpiData || savedKpis?.value) : null;
+ const useKpi = !!kpiNow;
+ const tagFor = (saved) => (saved ? {
+   savedCopy: true, updating: true, savedAt: saved.at,
+   savedLabel: new Date(saved.at).toDateString() === new Date().toDateString() ? undefined : formatShortDateTime(new Date(saved.at).toISOString()),
+ } : null);
+ const kpiTag = datePreset === 'Today' && !kpiData ? tagFor(savedKpis) : null;
+ // Web: this device's bills are not today's figure until the server has said
+ // so, and an empty list still loading is not ₹0. A dash until then.
+ const salesUnknown = !desk && ((datePreset === 'Today' && !kpiError) || (salesLoading && !(sales || []).length));
+ const salesValue = useKpi ? (kpiNow.today_sales ?? rangeSales) : (salesUnknown ? null : rangeSales);
+ const expensesValue = useKpi ? (kpiNow.today_expenses ?? rangeExpenses) : rangeExpenses;
+ const purchasesValue = useKpi ? (kpiNow.today_purchases ?? rangePurchases) : rangePurchases;
+ const plNow = pl || savedPl?.value || null;
+ const profitValue = plNow ? Number(plNow.gross_profit || 0) : null;
  const priorProfit = priorPl ? Number(priorPl.gross_profit || 0) : null;
 
  const periodFigures = [
    { key: 'sales', label: `Sales ${rangeWord}`, to: '/sales', count: true,
-     value: salesError && !useKpi ? null : salesValue, failed: salesError && !useKpi,
+     value: salesError && !useKpi ? null : salesValue, failed: salesError && !useKpi, tag: kpiTag,
      sub: compareSub({ kind: 'income', pct: salesError ? null : deltaPct(rangeSales, priorSales), failed: !!salesError }),
      cap: hasAnySale ? 'all bills, cash and credit' : 'your first sale shows here' },
    { key: 'profit', label: `Profit ${rangeWord}`, to: '/reports?tab=BUSINESS',
-     value: plError ? null : profitValue, failed: !!plError, loading: !pl && !plError,
+     value: plError ? null : profitValue, failed: !!plError, loading: !pl && !plError, tag: tagFor(savedPl),
      sub: plError ? null
        : cmp && !profitCmpWhole ? <><Badge tone="neutral">—</Badge><span className="text-mute">compares at end of day</span></>
        : compareSub({ kind: 'income', pct: priorProfit === null ? null : deltaPct(profitValue, priorProfit), failed: !!priorPlError }),
      cap: 'Sales minus cost of goods' },
    { key: 'expenses', label: `Expenses ${rangeWord}`, to: '/expenses',
-     value: finError && !useKpi ? null : expensesValue, failed: !!finError && !useKpi,
+     value: finError && !useKpi ? null : expensesValue, failed: !!finError && !useKpi, tag: kpiTag,
      sub: compareSub({ kind: 'cost', pct: finError ? null : deltaPct(rangeExpenses, priorExpenses), failed: !!finError }),
      cap: 'shop running costs' },
    { key: 'purchases', label: `Purchases ${rangeWord}`, to: '/purchases',
-     value: purError && !useKpi ? null : purchasesValue, failed: !!purError && !useKpi,
+     value: purError && !useKpi ? null : purchasesValue, failed: !!purError && !useKpi, tag: kpiTag,
      sub: compareSub({ kind: 'neutral', pct: purError ? null : deltaPct(rangePurchases, priorPurchases), failed: !!purError }),
      cap: 'stock bought' },
  ];
@@ -681,7 +722,7 @@ const Dashboard = () => {
  // it answers); the desktop falls back to its cached clients when offline.
  const owedToYou = desk
    ? (kpiData ? (kpiData.outstanding_collections ?? totalOutstanding) : totalOutstanding)
-   : (kpiData?.outstanding_collections ?? null);
+   : (kpiData?.outstanding_collections ?? savedCollections?.value.total ?? null);
  const owedToYouFailed = desk ? (!kpiData && (!!kpiError || !!peopleError)) : (!kpiData && !!kpiError);
  const balanceFigures = [
    // Clicking the tile still opens the Day Book, in every state.
@@ -692,11 +733,11 @@ const Dashboard = () => {
      onRetry: retryCash, className: cashRefilled ? 'ni-refill' : undefined,
      sub: newShop && currentCashBalance === 0 ? 'add your opening cash' : 'all cash and bank' },
    { key: 'owed-to-you', label: 'Owed to you', to: '/clients',
-     value: owedToYouFailed ? null : owedToYou, failed: owedToYouFailed,
+     value: owedToYouFailed ? null : owedToYou, failed: owedToYouFailed, tag: tagFor(savedCollections),
      sub: debtorCount ? `from ${plural(debtorCount, 'client')}` : (newShop ? 'no credit sales yet' : 'nobody owes you') },
    { key: 'you-owe', label: 'You owe', to: '/suppliers',
      value: owedError || !owed ? null : owed.total, failed: !!owedError,
-     reason: desk ? null : serverBalances.owedError,
+     reason: desk ? null : serverBalances.owedError, tag: tagFor(savedOwed),
      sub: !owed ? null : owed.count ? `to ${plural(owed.count, 'supplier')}` : (newShop ? 'no supplier bills yet' : 'nothing owed') },
    { key: 'salary', label: 'Salary pending', to: '/payroll',
      value: staffDue.error ? null : salariesPending, failed: !!staffDue.error,
@@ -711,7 +752,7 @@ const Dashboard = () => {
        ? '—'
        : m.count ? <CountUp value={Math.round(m.value)} format={(n) => fmtMoney(n)} /> : fmtMoney(m.value)}
      sub={m.ni ? (m.ni === 'getting' ? m.sub : <NeedsInternetSub state={m.ni} text={m.niText} error={m.niError} onRetry={m.onRetry} />)
-       : m.failed ? <FailedSub reason={m.reason} /> : m.sub}
+       : m.failed ? <FailedSub reason={m.reason} /> : m.tag ? <SavedTag f={m.tag} /> : m.sub}
      cap={m.cap} />
  );
 
@@ -754,6 +795,7 @@ const Dashboard = () => {
          className="[&_button]:font-tight [&_button]:text-[13px] [&_button]:font-semibold [&_button]:px-[15px] [&_button:not([aria-selected=true])]:text-body"
        />
      </div>
+     {listsUpdating && <SavedTag f={LISTS_UPDATING} />}
      {datePreset === 'Custom Range' && (
        <div className="flex items-center gap-2">
          <Input type="date" aria-label="From" value={customRange.start} onChange={e => setCustomRange({...customRange, start: e.target.value})} className="h-8 w-auto text-[12.5px]" />

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { todayISOInAppTZ } from '../lib/utils';
 import { usePageRead } from './usePageRead';
+import { writeEpoch } from '../lib/writeEpoch';
 
 /**
  * The Dashboard's figures from the get_dashboard_kpis RPC, shared.
@@ -21,14 +22,14 @@ const stores = new Map();   // tenantId -> { data, error, loading, inflight, lis
 
 const storeFor = (tenantId) => {
   if (!stores.has(tenantId)) {
-    stores.set(tenantId, { data: null, error: null, loading: false, fetchedAt: null, inflight: null, listeners: new Set() });
+    stores.set(tenantId, { data: null, error: null, loading: false, fetchedAt: null, forDate: null, inflight: null, listeners: new Set() });
   }
   return stores.get(tenantId);
 };
 
-const snapshot = (s) => ({ data: s.data, error: s.error, loading: s.loading, fetchedAt: s.fetchedAt });
+const snapshot = (s) => ({ data: s.data, error: s.error, loading: s.loading, fetchedAt: s.fetchedAt, forDate: s.forDate });
 const notify = (s) => { s.listeners.forEach(fn => fn()); };
-const EMPTY = { data: null, error: null, loading: false, fetchedAt: null };
+const EMPTY = { data: null, error: null, loading: false, fetchedAt: null, forDate: null };
 
 export function fetchDashboardKpis(tenantId) {
   if (!tenantId) return Promise.resolve(null);
@@ -39,6 +40,7 @@ export function fetchDashboardKpis(tenantId) {
   // The shop's own today. toISOString() is UTC, so before 05:30 in India it
   // asked for YESTERDAY's figures under the "today" label.
   const todayStr = todayISOInAppTZ();
+  const epoch = writeEpoch();
   s.inflight = Promise.resolve(supabase.rpc('get_dashboard_kpis', { p_tenant_id: tenantId, p_date: todayStr }))
     .then(({ data, error }) => {
       if (error) {
@@ -48,6 +50,8 @@ export function fetchDashboardKpis(tenantId) {
         s.data = data;
         s.error = null;
         s.fetchedAt = new Date();
+        s.epoch = epoch;
+        s.forDate = todayStr;   // the business day these figures are for
       }
       return s.data;
     })
@@ -62,6 +66,13 @@ export function fetchDashboardKpis(tenantId) {
       notify(s);
     });
   return s.inflight;
+}
+
+/** Read in the last 15 s, for today, with nothing saved from this tab since. */
+export function kpisJustRead(tenantId) {
+  const s = tenantId ? stores.get(tenantId) : null;
+  return !!s?.data && !s.error && s.forDate === todayISOInAppTZ()
+    && s.epoch === writeEpoch() && Date.now() - s.fetchedAt.getTime() < 15_000;
 }
 
 /**

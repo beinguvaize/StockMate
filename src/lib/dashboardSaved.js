@@ -1,0 +1,62 @@
+/**
+ * The Dashboard's last server figures, saved on this device per user and shop,
+ * so opening the page shows them at once (marked as saved) while the server
+ * works out the current ones.
+ *
+ * One record in localStorage: { userId, tenantId, kpis, owed, pl }, each part
+ * { key, value, at }. `key` is what the figure was asked for (the business day,
+ * the period), and a part is only read back for the same key: yesterday's
+ * "sales today" is never shown today. Read back only for the same user AND
+ * shop; removed on sign-out with the saved shell (lib/shellCache dropShell).
+ *
+ * Cash balance is not here on purpose: that figure needs the internet and has
+ * no saved copy (approved offline-message boards B and E).
+ */
+const KEY = 'sm.dashFigures';
+
+const store = () => {
+  try { return typeof localStorage !== 'undefined' ? localStorage : null; } catch { return null; }
+};
+
+const readAll = (userId, tenantId) => {
+  const ls = store();
+  if (!ls || !userId || !tenantId) return null;
+  try {
+    const v = JSON.parse(ls.getItem(KEY) || 'null');
+    return v && v.userId === String(userId) && v.tenantId === String(tenantId) ? v : null;
+  } catch {
+    return null;
+  }
+};
+
+/** { value, at } saved for this user, shop and key; null when there is none. */
+export function readSavedFigure(userId, tenantId, part, key) {
+  const p = readAll(userId, tenantId)?.[part];
+  return p && p.value && p.key === String(key) ? { value: p.value, at: p.at } : null;
+}
+
+export function saveFigure(userId, tenantId, part, key, value, at = Date.now()) {
+  const ls = store();
+  if (!ls || !userId || !tenantId || !value) return;
+  try {
+    const all = readAll(userId, tenantId) || { userId: String(userId), tenantId: String(tenantId) };
+    ls.setItem(KEY, JSON.stringify({ ...all, [part]: { key: String(key), value, at } }));
+  } catch (err) {
+    console.warn('[dashboardSaved] could not save:', err?.message || err);
+  }
+}
+
+/** Sign-out, or access removed. With a userId, only that user's record. */
+export function dropSavedFigures(userId = null) {
+  const ls = store();
+  if (!ls) return;
+  try {
+    if (userId) {
+      const v = JSON.parse(ls.getItem(KEY) || 'null');
+      if (v && v.userId !== String(userId)) return;
+    }
+    ls.removeItem(KEY);
+  } catch {
+    try { ls.removeItem(KEY); } catch { /* blocked storage */ }
+  }
+}

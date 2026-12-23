@@ -60,7 +60,8 @@ export function RefreshBar({ on }) {
 /** Tag next to a rupee total that comes from the saved copy; null when current. */
 export function SavedTag({ f, short = false }) {
   if (!f?.savedCopy) return null;
-  const at = savedTime(f.savedAt);
+  // `savedLabel`: the date too, for a copy that can be older than today.
+  const at = f.savedLabel || savedTime(f.savedAt);
   const failed = !!f.error && !f.updating;
   const text = short ? (failed ? 'May be out of date' : 'Updating')
     : `${at ? `Saved ${at} · ` : ''}${failed ? 'may be out of date' : 'updating'}`;

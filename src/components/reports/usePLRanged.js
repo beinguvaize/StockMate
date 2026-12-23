@@ -12,12 +12,15 @@ import { useTenant } from '../../context/TenantContext';
  * Reimplementing that here would be a second, drifting definition of profit —
  * which is how a report can quietly disagree with the books.
  *
- * Returns { pl, loading, error, refetch }; pl is null until loaded, then:
+ * Returns { pl, forKey, loading, error, refetch }; `forKey` is the `from|to` that
+ * `pl` answers (the last period's figures stay while the next is read).
+ * pl is null until loaded, then:
  * { revenue_net, output_gst, cogs, returns_total, expenses, gross_profit, net_profit }
  */
 export default function usePLRanged(from, to) {
   const { currentTenantId } = useTenant();
   const [pl, setPl] = useState(null);
+  const [forKey, setForKey] = useState(null);
   const [loading, setLoading] = useState(true);
   // Kept so a caller can say "could not load" instead of showing a zero.
   const [error, setError] = useState(null);
@@ -38,6 +41,7 @@ export default function usePLRanged(from, to) {
         // strip that looks like "no trade this period" rather than a failure.
         if (error) console.error('[usePLRanged] get_pl_ranged failed:', error.message, error);
         setPl(error ? null : (Array.isArray(data) ? data[0] : data));
+        setForKey(`${from}|${to}`);
         setError(error ? (error.message || 'Read failed') : null);
         setLoading(false);
         settle();
@@ -55,5 +59,5 @@ export default function usePLRanged(from, to) {
   const refetch = useCallback(() => new Promise((res) => { waiters.current.push(res); setNonce(n => n + 1); }), []);
   // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).
   usePageRead(refetch, { loading, error, enabled: !!currentTenantId && !!from && !!to });
-  return { pl, loading, error, refetch };
+  return { pl, forKey, loading, error, refetch };
 }

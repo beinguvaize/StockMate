@@ -33,8 +33,9 @@ vi.mock('../context/OfflineContext', async () => ({
   useOffline: () => ({ online: true, onSyncNowDone: state.onSyncNowDone }),
 }));
 vi.mock('../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', businessProfile: state.profile }) }));
+vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ currentUser: { id: 'u1' } }) }));
 vi.mock('../hooks/useRefetchOnFocus', () => ({ default: () => {} }));
-vi.mock('../hooks/useDashboardKpis', () => ({ useDashboardKpis: () => state.kpis }));
+vi.mock('../hooks/useDashboardKpis', () => ({ useDashboardKpis: () => state.kpis, kpisJustRead: () => false }));
 vi.mock('../hooks/useInventory', () => ({ useInventory: () => state.inventory }));
 vi.mock('../hooks/useSales', () => ({ useSales: () => state.sales }));
 vi.mock('../hooks/usePurchases', () => ({ usePurchases: () => state.purchases }));
@@ -45,13 +46,16 @@ vi.mock('../hooks/useOperations', () => ({ useOperations: () => state.ops }));
 vi.mock('../hooks/useAccounts', () => ({ useAccounts: () => state.accounts }));
 // The web's narrow reads: the period's rows and the two server balances.
 vi.mock('../hooks/useDashboardReads', () => ({
+  useHoldListReads: () => {}, useReleaseListReads: () => {},
+  useListsUpdating: () => !!state.listsUpdating,
+  useSavedFigure: (_u, _t, part, _k, fresh, failed) => (fresh || failed ? null : state.saved?.[part] || null),
   useWindowRows: (tenantId, table) => state.window[table],
   useRecentRows: () => state.recent,
   useDashboardBalances: () => state.balances,
   useAfterFirstFigures: () => true,
 }));
 vi.mock('../hooks/useTopSellingItems', () => ({ useTopSellingItems: () => state.top }));
-vi.mock('../components/reports/usePLRanged', () => ({ default: (from) => (from ? state.pl : { pl: null, loading: true, error: null, refetch: () => {} }) }));
+vi.mock('../components/reports/usePLRanged', () => ({ default: (from, to) => (from ? { forKey: `${from}|${to}`, ...state.pl } : { pl: null, loading: true, error: null, refetch: () => {} }) }));
 vi.mock('../components/AppLayout', () => ({ DashboardQuickActions: () => null }));
 vi.mock('../components/BannerCarousel', () => ({ default: () => null }));
 vi.mock('../components/ExpiryAlertCard', () => ({ default: () => null }));
@@ -193,6 +197,28 @@ describe('Dashboard renders', () => {
       expect(tile).toContain('—');
       expect(tile).not.toMatch(/₹\d/);
     }
+  });
+
+  it('until the server answers, saved figures show as saved, and cash never does', () => {
+    state.balances = { cash: null, cashError: null, owed: null, owedError: null, settled: false, refetch: () => {} };
+    state.kpis = { data: null, error: null, refetch: () => {} };
+    state.pl = { pl: null, loading: true, error: null, refetch: () => {} };
+    const at = Date.now();
+    state.saved = {
+      kpis: { value: { today_sales: 7111, today_expenses: 72, today_purchases: 73 }, at }, collections: { value: { total: 7444 }, at },
+      owed: { value: { total: 7555, count: 1, owing: [] }, at: at - 3 * 86400000 }, pl: { value: { gross_profit: 7666 }, at },
+    };
+    state.listsUpdating = true;
+    try {
+      const t = text(render());
+      for (const [from, to, fig] of [['Sales today', 'Profit today', '₹7,111'], ['Profit today', 'Expenses today', '₹7,666'],
+        ['Owed to you', 'You owe', '₹7,444'], ['You owe', 'Salary pending', '₹7,555']]) {
+        const tile = t.slice(t.indexOf(from), t.indexOf(to));
+        expect(tile).toContain(fig);
+        expect(tile).toMatch(/Saved .* · updating/);
+      }
+      expect(t.slice(t.indexOf('Cash balance'), t.indexOf('Owed to you'))).toContain('—');
+    } finally { state.saved = null; state.listsUpdating = false; }
   });
 
   // Approved offline-message board B: the desktop app with no internet.

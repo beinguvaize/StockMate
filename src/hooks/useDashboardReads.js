@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { supabase } from '../lib/supabase';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { normalizeNumericRows } from '../lib/numeric';
 import { windowOrFilter, windowsKey, windowsFromKey } from '../lib/dashboardWindow';
+import { readLane } from '../lib/readLane';
+import { readSavedFigure, saveFigure } from '../lib/dashboardSaved';
 import { usePageRead } from './usePageRead';
 
 /**
@@ -145,7 +147,7 @@ export function useDashboardBalances(tenantId, today) {
  * `maxWaitMs`, whichever is first; then stays true. Reads behind it start
  * after the page's first figures instead of queueing in front of them.
  */
-export function useAfterFirstFigures(ready, maxWaitMs = 2000) {
+export function useAfterFirstFigures(ready, maxWaitMs = 8000) {
   const [go, setGo] = useState(false);
   useEffect(() => {
     if (go) return undefined;
@@ -154,4 +156,36 @@ export function useAfterFirstFigures(ready, maxWaitMs = 2000) {
     return () => clearTimeout(t);
   }, [ready, go, maxWaitMs]);
   return go;
+}
+
+/**
+ * Whole-list reads wait for the figures at the top (lib/readLane). Call the
+ * first one BEFORE the page's data hooks, so the hold is on when they ask, and
+ * the second with `ready` once the figures have answered or failed.
+ */
+export function useHoldListReads() {
+  useEffect(() => {
+    readLane.arrive();
+    return () => readLane.leave();
+  }, []);
+}
+export function useReleaseListReads(ready) {
+  useEffect(() => { if (ready) readLane.release(); }, [ready]);
+}
+
+const subscribeLane = (fn) => readLane.subscribe(fn);
+const laneBusy = () => readLane.busy;
+/** true while lists on this page are still being read again from the server. */
+export const useListsUpdating = () => useSyncExternalStore(subscribeLane, laneBusy, laneBusy);
+
+/**
+ * A server figure with its saved copy: `fresh` is saved when it arrives; until
+ * then `saved` is { value, at } from this device, or null. Never once the
+ * read has `failed`: the page then says so.
+ */
+export function useSavedFigure(userId, tenantId, part, key, fresh, failed = false) {
+  useEffect(() => { if (fresh) saveFigure(userId, tenantId, part, key, fresh); }, [userId, tenantId, part, key, fresh]);
+  // Read again when `fresh` goes (a refresh): the answer it just had is saved by then.
+  const saved = useMemo(() => (fresh ? null : readSavedFigure(userId, tenantId, part, key)), [userId, tenantId, part, key, fresh]);
+  return failed ? null : saved;
 }
