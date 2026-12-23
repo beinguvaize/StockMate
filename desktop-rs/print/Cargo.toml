@@ -22,7 +22,8 @@ escpos = { version = "=0.20.2", default-features = false, features = ["std"] }
 # fonts and script fallbacks from fonts.rs), swash rasterises the outlines. Both are
 # already in the build through Slint; these pins keep them the same versions.
 parley = { version = "=0.12.0", default-features = false, features = ["std", "complex-scripts"] }
-swash = { version = "=0.2.10", default-features = false, features = ["std", "scale"] }
+# "render" was only on because Slint turns it on; named here so this crate builds alone.
+swash = { version = "=0.2.10", default-features = false, features = ["std", "scale", "render"] }
 # The font collection type. Must stay the version Slint re-exports as `fontique_012`
 # (the till installs this collection into Slint). No extra features: Slint and parley
 # already turn on what is used.
