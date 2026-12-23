@@ -307,6 +307,8 @@ const CreateDocument = () => {
         // Payment In — settle the party's oldest open sale by the amount.
         const open = sales
           .filter((s) => (s.shopId ?? s.shop_id ?? s.clientId) === party.id
+            // A voided or deleted bill is not owed: the server refuses money on it.
+            && !s.voided_at && !s.deleted_at
             && Math.max(0, (Number(s.totalAmount) || 0) - (Number(s.paidAmount) || 0)) > 0.5)
           .sort((a, b) => new Date(a.date) - new Date(b.date));
         if (!open.length) return fail('No open invoice for this party to settle.');
