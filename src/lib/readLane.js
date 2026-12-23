@@ -16,8 +16,8 @@
  * Only reads this file positively recognises as bulk ever wait (`laneOf`).
  * A save, a sale, a one-record look-up, a read-back after a save and every
  * request it does not recognise go straight out. So do the sync engine's own
- * "changed since" checks: it sends waiting bills only between two of those
- * rounds, so making them wait would make a bill wait. Web only: the desktop app
+ * "changed since" checks: the engine itself asks `figures()` before it starts
+ * them, because it has bills to send meanwhile. Web only: the desktop app
  * never waits. The wait happens before the request's own time limit starts.
  */
 
@@ -66,9 +66,13 @@ const openingPath = () => {
   return /^\/(login|dashboard)?\/?$/.test(window.location?.pathname || '');
 };
 
-export function createReadLane({ active = openingPath, max = MAX_BULK, holdMs = HOLD_MS } = {}) {
+/** For the sync's checks: only where a Dashboard is open or the next page. '/' only redirects. */
+const checksHeldHere = () => openingPath() && window.location.pathname !== '/';
+
+export function createReadLane({ active = openingPath, checksHeld = checksHeldHere, max = MAX_BULK, holdMs = HOLD_MS } = {}) {
   const queues = { list: [], later: [] };
   const listeners = new Set();
+  const gates = new Set();     // who waits for the figures without a read of their own
   let running = 0;
   let released = false;
   let timer = null;            // runs whenever a read is being held, and only then
@@ -76,6 +80,8 @@ export function createReadLane({ active = openingPath, max = MAX_BULK, holdMs = 
   const waiting = () => queues.list.length + queues.later.length;
   const tell = () => { for (const fn of listeners) fn(); };
   const stopTimer = () => { if (timer) { clearTimeout(timer); timer = null; } };
+
+  const openGates = () => { for (const open of [...gates]) open(); };
 
   const start = (item) => {
     running += 1;
@@ -100,7 +106,7 @@ export function createReadLane({ active = openingPath, max = MAX_BULK, holdMs = 
     /** Run `send` now, or when its turn comes. Resolves / rejects as `send` does. */
     run(lane, send) {
       if (!lane || lane === 'first') return send();
-      if (!active()) { if (waiting()) pump(); return send(); }
+      if (!active()) { openGates(); if (waiting()) pump(); return send(); }
       return new Promise((resolve, reject) => {
         queues[lane].push({ send, resolve, reject });
         // The clock starts with the first read held and is never restarted
@@ -120,16 +126,30 @@ export function createReadLane({ active = openingPath, max = MAX_BULK, holdMs = 
       for (const lane of ORDER) while (queues[lane].length) start(queues[lane].shift());
       released = false;
     },
+    /**
+     * null when nothing is being held; else a promise that settles when the
+     * figures have answered, the Dashboard closes, or holdMs has passed.
+     */
+    figures() {
+      if (released || !checksHeld()) return null;
+      return new Promise((resolve) => {
+        const open = () => { clearTimeout(limit); gates.delete(open); resolve(); };
+        const limit = setTimeout(open, holdMs);
+        gates.add(open);
+      });
+    },
     /** The Dashboard's figures have answered. */
     release() {
       if (released) return;
       released = true;
       stopTimer();
+      openGates();
       pump();
     },
     /** The Dashboard closed: send everything still waiting. */
     leave() {
       this.release();
+      openGates();
       for (const lane of ORDER) while (queues[lane].length) start(queues[lane].shift());
     },
     /** Bulk reads waiting or running: lists on screen are not confirmed yet. */
