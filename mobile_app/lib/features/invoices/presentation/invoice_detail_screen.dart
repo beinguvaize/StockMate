@@ -1044,7 +1044,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
         ? null
         : await supabase
             .from('sales')
-            .select('id, tenant_id, "shopId", "paymentMethod", "totalAmount", "paidAmount"')
+            .select('id, tenant_id, "shopId", "paymentMethod", "totalAmount", "paidAmount", "paymentStatus", voided_at, deleted_at')
             .eq('id', saleId)
             .maybeSingle();
 
@@ -1053,12 +1053,16 @@ class InvoiceDetailScreen extends ConsumerWidget {
     // method, so every receipt here was saved as CREDIT.
     final clientId = saleRow?['shopId'] as String?;
 
+    final closed = billClosedReason(saleRow);
+    if (closed != null) throw closed;
+
     final route = billPaymentRoute(saleRow);
     if (route == BillPaymentRoute.clientReceipt) {
       // A client's credit bill: the server writes the receipt, puts it on this
       // bill, posts Cash & Bank and recomputes what the client owes
       // (client_bill_payment.dart). Internet only: nothing is queued.
-      final answer = await recordOnClientBill(
+      double? onBill;
+      await recordOnClientBill(
         (name, params) => supabase.rpc(name, params: params),
         PendingBillPayments.instance,
         checked: checked,
@@ -1069,10 +1073,9 @@ class InvoiceDetailScreen extends ConsumerWidget {
         date: DateTime.now().toIso8601String().substring(0, 10),
         method: method,
         recordedBy: supabase.auth.currentUser?.id,
+        onAnswer: (a) => onBill = amountOnBill(a, saleId),
       );
-      return answer == SettleAnswer.alreadyRecorded
-          ? {'alreadyRecorded': true}
-          : null;
+      return onBill == null ? null : {'onBill': onBill};
     } else if (route == BillPaymentRoute.server) {
       // Cash/UPI bill (or a walk-in's credit bill): the server records it,
       // settle_sale_payment. For a client's bill that is a receipt pinned
@@ -1090,7 +1093,9 @@ class InvoiceDetailScreen extends ConsumerWidget {
           'Recording a payment on this bill needs the internet.',
           () => recordOnSaleBill(
                 PendingBillPayments.instance,
+                tenantId: saleRow!['tenant_id'] as String,
                 saleId: saleId!,
+                paidBefore: (saleRow['paidAmount'] as num?)?.toDouble() ?? 0,
                 amount: amt,
                 date: DateTime.now().toIso8601String().substring(0, 10),
                 method: method,
@@ -1101,7 +1106,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
                         required date,
                         required opId}) =>
                     api.settleSalePayment(
-                        saleRow!['tenant_id'] as String, saleId,
+                        saleRow['tenant_id'] as String, saleId,
                         amount: amount,
                         method: method,
                         date: date,
@@ -1125,15 +1130,39 @@ class InvoiceDetailScreen extends ConsumerWidget {
     if (!context.mounted) return;
     final billSaleId = invoice.saleId ??
         (invoice.id.startsWith('INV-') ? null : invoice.id);
+    // A voided or deleted bill takes no payment. If this read fails (offline)
+    // the sheet opens; recording reads the bill again and refuses there.
+    if (billSaleId != null) {
+      try {
+        final closed = billClosedReason(await Supabase.instance.client
+            .from('sales')
+            .select('"paymentStatus", voided_at, deleted_at')
+            .eq('id', billSaleId)
+            .maybeSingle()
+            .timeout(const Duration(seconds: 6)));
+        if (!context.mounted) return;
+        if (closed != null) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text(closed), behavior: SnackBarBehavior.floating));
+          return;
+        }
+      } catch (e) {
+        debugPrint('[invoice] could not check the bill before payment: $e');
+        if (!context.mounted) return;
+      }
+    }
+    final tenantId =
+        ref.read(tenantContextProvider).valueOrNull?.tenantId ?? '';
     showBlSheet(
       context: context,
       builder: (ctx) => PaymentSheet(
         invoice: invoice,
         pending: () async => billSaleId == null
             ? const []
-            : await PendingBillPayments.instance.forBill(billSaleId),
+            : await PendingBillPayments.instance.forBill(tenantId, billSaleId),
         check: () => checkPendingPayments(
           PendingBillPayments.instance,
+          tenantId,
           billSaleId!,
           readBill: (id) => Supabase.instance.client
               .from('sales')
@@ -1158,7 +1187,22 @@ class InvoiceDetailScreen extends ConsumerWidget {
           },
         ),
         onRecord: (amt, method, checked) async {
-          final answer = await _writePayment(ref, amt, method, checked);
+          void refresh() {
+            ref.invalidate(invoicesProvider);
+            ref.invalidate(recentSalesProvider);
+            try { ref.invalidate(clientsProvider); } catch (_) {}
+          }
+
+          final Map<String, dynamic>? answer;
+          try {
+            answer = await _writePayment(ref, amt, method, checked);
+          } on PaymentAlreadySaved {
+            refresh(); // the sheet stays open and says so
+            rethrow;
+          } on PaymentNotFullyRecorded {
+            refresh();
+            rethrow;
+          }
           // The server's status when it gave one; the old sum otherwise.
           final status = (answer?['status'] as String?)?.toUpperCase();
           final paidInFull = status != null
@@ -1166,14 +1210,14 @@ class InvoiceDetailScreen extends ConsumerWidget {
               : (invoice.paidAmount + amt) >= invoice.grandTotal;
           if (!ctx.mounted) return;
           Navigator.pop(ctx);
-          ref.invalidate(invoicesProvider);
-          ref.invalidate(recentSalesProvider);
-          try { ref.invalidate(clientsProvider); } catch (_) {}
+          refresh();
+          final onBill = answer?['onBill'] as double?;
           if (context.mounted) {
             Navigator.pop(context); // go back to list
             ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-              content: Text(answer?['alreadyRecorded'] == true
-                  ? kSettleAlreadyRecorded
+              content: Text(onBill != null && onBill < amt - 0.005
+                  ? '${Money.inr(amt)} recorded: ${Money.inr(onBill)} on this '
+                      'bill, the rest on other bills or as an advance.'
                   : paidInFull
                       ? 'Invoice marked as paid'
                       : 'Part payment recorded'),
@@ -2085,7 +2129,10 @@ class PaymentSheetState extends State<PaymentSheet> {
       if (!mounted) return false;
       setState(() {
         _checking = false;
-        _checked.addAll(c.unconfirmed.map((p) => p.id));
+        // Every attempt the person has now been told about, whether or not
+        // it has a receipt that can be looked for.
+        _checked.addAll(
+            [...c.unconfirmed, ...c.cannotTell].map((p) => p.id));
         _due = (c.total - c.paid).clamp(0, double.infinity).toDouble();
         if (c.landed.isNotEmpty) {
           _quick = 0;
@@ -2104,6 +2151,35 @@ class PaymentSheetState extends State<PaymentSheet> {
         });
       }
       return false;
+    }
+  }
+
+  /// The sheet stays open: read the bill again, set the amount to what is
+  /// left and say what happened.
+  Future<void> _showBillAgain(String Function(BillPaymentCheck?) note) async {
+    if (!mounted) return;
+    setState(() {
+      _checking = true;
+      _error = null;
+    });
+    try {
+      final c = await widget.check();
+      if (!mounted) return;
+      setState(() {
+        _checking = false;
+        _due = (c.total - c.paid).clamp(0, double.infinity).toDouble();
+        _quick = 0;
+        _ctrl.text = _plain(_due);
+        _note = note(c);
+      });
+    } catch (e) {
+      debugPrint('[invoice] could not re-read the bill: $e');
+      if (!mounted) return;
+      setState(() {
+        _checking = false;
+        _note = '${note(null)} The bill could not be read: '
+            '${readFailureReason(e)}';
+      });
     }
   }
 
@@ -2142,8 +2218,26 @@ class PaymentSheetState extends State<PaymentSheet> {
     try {
       await widget.onRecord(amt, _method, _checked);
     } on UnconfirmedPaymentExists {
-      // Nothing was sent. Show the bill; the next slide can go through.
-      await _checkEarlier();
+      // Nothing was sent. Show the bill; the next slide can go through. Said
+      // on screen whatever happens: never a slide that does nothing.
+      var read = false;
+      try {
+        read = await _checkEarlier();
+      } catch (e) {
+        debugPrint('[invoice] could not check the earlier payment: $e');
+      }
+      if (mounted) {
+        setState(() => _error = read
+            ? '${Money.inr(amt)} has not been sent yet. Read the note above, '
+                'then slide again to record it.'
+            : '${Money.inr(amt)} was not sent: the earlier payment has to be '
+                'checked first.');
+      }
+    } on PaymentAlreadySaved catch (e) {
+      await _showBillAgain((c) => alreadySavedNote(e.attempt, c));
+    } on PaymentNotFullyRecorded catch (e) {
+      await _showBillAgain(
+          (c) => notFullyRecordedNote(e.attempt, e.recorded, c));
     } catch (e) {
       debugPrint('[invoice] record payment failed: $e');
       if (mounted) {

@@ -4,8 +4,9 @@
 // in the sheet: closing and reopening it, changing the amount and back, or
 // restarting the app resends the SAME id, and the server records an id once.
 //
-// An entry goes only on a confirmed answer, a refusal, or when the receipt is
-// found on the server. Kept in memory and copied to shared preferences (which
+// An entry goes only on a confirmed answer, a refusal of its first send, when
+// the receipt is found on the server, or after 30 days. Entries are kept by
+// shop, not by cashier, and signing out does not touch them. Kept in memory and copied to shared preferences (which
 // the app already uses); a storage failure is logged and memory still holds it.
 
 import 'dart:convert';
@@ -16,7 +17,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 class PendingBillPayment {
   const PendingBillPayment({
     required this.id,
+    required this.tenantId,
     required this.saleId,
+    required this.savedAt,
     required this.amount,
     required this.method,
     required this.date,
@@ -30,7 +33,11 @@ class PendingBillPayment {
   static const saleRoute = 'sale';
 
   final String id;
+  final String tenantId;
   final String saleId;
+
+  /// When the attempt was first made (for the 30-day limit).
+  final DateTime savedAt;
   final double amount;
   final String method;
   final String date;
@@ -41,7 +48,9 @@ class PendingBillPayment {
 
   Map<String, dynamic> toJson() => {
         'id': id,
+        'tenantId': tenantId,
         'saleId': saleId,
+        'savedAt': savedAt.toIso8601String(),
         'amount': amount,
         'method': method,
         'date': date,
@@ -51,7 +60,9 @@ class PendingBillPayment {
   static PendingBillPayment fromJson(Map<String, dynamic> j) =>
       PendingBillPayment(
         id: j['id'] as String,
+        tenantId: j['tenantId'] as String? ?? '',
         saleId: j['saleId'] as String,
+        savedAt: DateTime.tryParse('${j['savedAt']}') ?? DateTime.now(),
         amount: (j['amount'] as num).toDouble(),
         method: j['method'] as String,
         date: j['date'] as String,
@@ -66,6 +77,11 @@ class PendingBillPayments {
   static const _key = 'pending_bill_payments_v1';
   final _items = <PendingBillPayment>[];
   bool _loaded = false;
+
+  static const keepFor = Duration(days: 30);
+
+  /// Replaced only by tests.
+  DateTime Function() clock = DateTime.now;
 
   Future<void> _load() async {
     if (_loaded) return;
@@ -94,9 +110,17 @@ class PendingBillPayments {
     }
   }
 
-  Future<List<PendingBillPayment>> forBill(String saleId) async {
+  Future<List<PendingBillPayment>> forBill(
+      String tenantId, String saleId) async {
     await _load();
-    return [for (final p in _items) if (p.saleId == saleId) p];
+    final oldest = clock().subtract(keepFor);
+    final before = _items.length;
+    _items.removeWhere((p) => p.savedAt.isBefore(oldest));
+    if (_items.length != before) await _save();
+    return [
+      for (final p in _items)
+        if (p.tenantId == tenantId && p.saleId == saleId) p
+    ];
   }
 
   Future<void> add(PendingBillPayment p) async {

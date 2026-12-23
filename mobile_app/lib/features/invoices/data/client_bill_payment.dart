@@ -16,6 +16,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 import 'package:mobile_app/core/database/sync_errors.dart';
+import 'package:mobile_app/core/sync/money_actions.dart' show serverReason;
 import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/features/clients_suppliers/data/collect_with_bills.dart';
 import 'package:mobile_app/features/invoices/data/pending_bill_payments.dart';
@@ -36,8 +37,33 @@ class UnconfirmedPaymentExists implements Exception {
   final List<PendingBillPayment> pending;
 }
 
+/// The server already had this attempt: the earlier send landed. Nothing new
+/// was added, and the id is cleared, so the next press is a new payment.
+class PaymentAlreadySaved implements Exception {
+  const PaymentAlreadySaved(this.attempt);
+  final PendingBillPayment attempt;
+}
+
+/// The server recorded less than was sent (nothing, on a bill already paid).
+class PaymentNotFullyRecorded implements Exception {
+  const PaymentNotFullyRecorded(this.attempt, this.recorded);
+  final PendingBillPayment attempt;
+  final double recorded;
+}
+
+/// Why no payment can be recorded on this sale row, or null.
+String? billClosedReason(Map<String, dynamic>? sale) {
+  if (sale == null) return null;
+  final status = '${sale['paymentStatus'] ?? ''}'.toUpperCase();
+  return sale['voided_at'] != null ||
+          sale['deleted_at'] != null ||
+          status == 'VOIDED'
+      ? 'This bill was voided or deleted, so a payment cannot be recorded on it.'
+      : null;
+}
+
 /// The one rule both routes follow. An attempt is saved in [store] before it
-/// is sent and dropped only on a confirmed answer or a refusal, so the same
+/// is sent and dropped only on a confirmed answer or a refused first send, so the same
 /// bill, route, amount and method resend the same id however the sheet was
 /// left. [checked] holds the ids of unconfirmed attempts the person has been
 /// shown the bill for; any other one that differs stops the send with
@@ -46,8 +72,9 @@ class UnconfirmedPaymentExists implements Exception {
 /// Throws a plain sentence when this money is certainly not in the books;
 /// every server or network error is rethrown as it came, for the sheet to show
 /// its real reason.
-Future<(SettleAnswer, dynamic)> _attempt(
+Future<(SettleAnswer, dynamic, PendingBillPayment)> _attempt(
   PendingBillPayments store, {
+  required String tenantId,
   required String route,
   required String saleId,
   required double amount,
@@ -56,7 +83,7 @@ Future<(SettleAnswer, dynamic)> _attempt(
   required Set<String> checked,
   required Future<dynamic> Function(PendingBillPayment attempt) send,
 }) async {
-  final pending = await store.forBill(saleId);
+  final pending = await store.forBill(tenantId, saleId);
   PendingBillPayment? same;
   for (final p in pending) {
     if (p.sameAs(route, amount, method)) same = p;
@@ -68,6 +95,8 @@ Future<(SettleAnswer, dynamic)> _attempt(
   final attempt = same ??
       PendingBillPayment(
           id: newId('CP'),
+          tenantId: tenantId,
+          savedAt: store.clock(),
           saleId: saleId,
           amount: amount,
           method: method,
@@ -78,17 +107,22 @@ Future<(SettleAnswer, dynamic)> _attempt(
   try {
     answer = await send(attempt);
   } on TickedBillsNotOnServer {
-    await store.remove(attempt.id);
+    if (!resend) await store.remove(attempt.id);
     throw kBillPaymentNotOnServer;
   } catch (e) {
-    // A refusal wrote nothing. A first send that never left wrote nothing
-    // either; a resend keeps the id, its earlier send may have landed.
-    if (classifyFailure(e) == FailureKind.refused ||
-        (!resend && requestNeverLeft(e))) {
-      await store.remove(attempt.id);
-    } else if (resend && requestNeverLeft(e)) {
-      // "Nothing was changed" would be wrong: the earlier send may have.
-      throw kResendNotSent;
+    // On a first send, a refusal or a request that never left wrote nothing.
+    // On a resend neither says anything about the earlier send, so the id is
+    // kept; the receipt check is what drops it.
+    final refused = classifyFailure(e) == FailureKind.refused;
+    if (!resend) {
+      if (refused || requestNeverLeft(e)) await store.remove(attempt.id);
+      rethrow;
+    }
+    // "Nothing was changed" would be wrong for a resend.
+    if (requestNeverLeft(e)) throw kResendNotSent;
+    if (refused) {
+      throw '${serverReason(e)} The earlier try may have been saved; it is '
+          'still held, so sending it again cannot count twice.';
     }
     rethrow;
   }
@@ -96,7 +130,7 @@ Future<(SettleAnswer, dynamic)> _attempt(
   final what = readSettleAnswer(answer, resend: resend);
   // The id belongs to some other payment: this money was not recorded.
   if (what == SettleAnswer.notRecorded) throw kSettleNotRecorded;
-  return (what, answer);
+  return (what, answer, attempt);
 }
 
 /// A client's credit bill: settle_client_payment with this bill as p_bills.
@@ -111,9 +145,11 @@ Future<SettleAnswer> recordOnClientBill(
   required String method,
   String? recordedBy,
   Set<String> checked = const {},
+  void Function(dynamic answer)? onAnswer,
 }) async {
-  final (what, _) = await _attempt(
+  final (what, answer, attempt) = await _attempt(
     store,
+    tenantId: tenantId,
     route: PendingBillPayment.receiptRoute,
     saleId: saleId,
     amount: amount,
@@ -132,15 +168,34 @@ Future<SettleAnswer> recordOnClientBill(
       bills: [saleId],
     ),
   );
+  if (what == SettleAnswer.alreadyRecorded) throw PaymentAlreadySaved(attempt);
+  onAnswer?.call(answer);
   return what;
+}
+
+/// How much of a settle_client_payment answer went on [saleId], or null when
+/// the answer does not say.
+double? amountOnBill(dynamic answer, String saleId) {
+  if (answer is! Map || answer['on_bills'] is! List) return null;
+  var sum = 0.0;
+  for (final e in answer['on_bills'] as List) {
+    if (e is Map && e['sale_id'] == saleId) {
+      sum += (e['amount'] as num?)?.toDouble() ?? 0;
+    }
+  }
+  return sum;
 }
 
 /// Any other bill with a sale (cash/UPI, walk-in): settle_sale_payment, which
 /// records a p_op_id once (20270104, kept in 20270132). Answers the server's
-/// word on the bill, with 'alreadyRecorded' on a resend it already had.
+/// word on the bill. A resend it already had is [PaymentAlreadySaved]; less
+/// recorded than sent is [PaymentNotFullyRecorded]. [paidBefore] is the bill's
+/// paid figure before this send, for a walk-in answer with no 'recorded'.
 Future<Map<String, dynamic>?> recordOnSaleBill(
   PendingBillPayments store, {
+  required String tenantId,
   required String saleId,
+  double? paidBefore,
   required double amount,
   required String date,
   required String method,
@@ -152,8 +207,9 @@ Future<Map<String, dynamic>?> recordOnSaleBill(
       settle,
   Set<String> checked = const {},
 }) async {
-  final (what, answer) = await _attempt(
+  final (what, answer, attempt) = await _attempt(
     store,
+    tenantId: tenantId,
     route: PendingBillPayment.saleRoute,
     saleId: saleId,
     amount: amount,
@@ -164,9 +220,19 @@ Future<Map<String, dynamic>?> recordOnSaleBill(
         amount: a.amount, method: a.method, date: a.date, opId: a.id),
   );
   final map = answer is Map ? Map<String, dynamic>.from(answer) : null;
-  return what == SettleAnswer.alreadyRecorded
-      ? {...?map, 'alreadyRecorded': true}
-      : map;
+  var recorded = (map?['recorded'] as num?)?.toDouble();
+  final paidNow = (map?['paid_amount'] as num?)?.toDouble();
+  if (recorded == null &&
+      what == SettleAnswer.recorded &&
+      paidBefore != null &&
+      paidNow != null) {
+    recorded = paidNow - paidBefore;
+  }
+  if (recorded != null && recorded < attempt.amount - 0.005) {
+    throw PaymentNotFullyRecorded(attempt, recorded < 0 ? 0 : recorded);
+  }
+  if (what == SettleAnswer.alreadyRecorded) throw PaymentAlreadySaved(attempt);
+  return map;
 }
 
 /// The id settle_sale_payment gives the receipt it writes for an op id
@@ -202,13 +268,14 @@ class BillPaymentCheck {
 /// fails is rethrown and nothing is dropped.
 Future<BillPaymentCheck> checkPendingPayments(
   PendingBillPayments store,
+  String tenantId,
   String saleId, {
   required Future<Map<String, dynamic>?> Function(String saleId) readBill,
   required Future<bool?> Function(
           PendingBillPayment p, Map<String, dynamic> bill)
       hasReceipt,
 }) async {
-  final pending = await store.forBill(saleId);
+  final pending = await store.forBill(tenantId, saleId);
   Future<Map<String, dynamic>> read() async =>
       await readBill(saleId) ??
       (throw 'This bill was not found on the server.');

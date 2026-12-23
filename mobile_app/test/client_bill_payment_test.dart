@@ -75,6 +75,7 @@ Future<Map<String, dynamic>?> _sale(_SaleServer s,
         String date = '2026-12-22',
         Set<String> checked = const {}}) =>
     recordOnSaleBill(_store,
+        tenantId: 'T1',
         saleId: 'SAL-1',
         amount: amount,
         date: date,
@@ -99,7 +100,7 @@ Future<SettleAnswer> _record(_Server s,
         checked: checked);
 
 Future<BillPaymentCheck> _check(_Server s, {double paid = 0}) =>
-    checkPendingPayments(_store, 'SAL-1',
+    checkPendingPayments(_store, 'T1', 'SAL-1',
         readBill: (_) async => {'paidAmount': paid, 'totalAmount': 1000},
         hasReceipt: (p, _) async => s.receipts.containsKey(p.id));
 
@@ -131,24 +132,24 @@ void main() {
       expect(p['p_date'], '2026-12-22');
       expect(p['p_recorded_by'], 'U1');
     }
-    expect(await _store.forBill('SAL-1'), isEmpty);
+    expect(await _store.forBill('T1', 'SAL-1'), isEmpty);
   });
 
   test('a lost reply: the sheet reopened resends the id, date too, once', () async {
     final s = _Server()..loseReply = true;
     await expectLater(_record(s), throwsA(isA<TimeoutException>()));
-    expect(await _record(s, date: '2026-12-23'), SettleAnswer.alreadyRecorded);
+    expect(await _error(_record(s, date: '2026-12-23')), isA<PaymentAlreadySaved>());
     expect(s.calls[1]['p_id'], s.calls[0]['p_id']);
     expect(s.calls[1]['p_date'], '2026-12-22');
     expect(s.receipts, hasLength(1));
-    expect(await _store.forBill('SAL-1'), isEmpty);
+    expect(await _store.forBill('T1', 'SAL-1'), isEmpty);
   });
 
   test('it survives an app restart', () async {
     final s = _Server()..loseReply = true;
     await expectLater(_record(s), throwsA(isA<TimeoutException>()));
     _store.forgetMemory();
-    expect(await _record(s), SettleAnswer.alreadyRecorded);
+    expect(await _error(_record(s)), isA<PaymentAlreadySaved>());
     expect(s.receipts, hasLength(1));
   });
 
@@ -196,7 +197,7 @@ void main() {
     expect(c.unconfirmed, isEmpty);
     expect(billCheckNote(c), contains('was saved'));
     expect(billCheckNote(c), contains('paid of'));
-    expect(await _store.forBill('SAL-1'), isEmpty);
+    expect(await _store.forBill('T1', 'SAL-1'), isEmpty);
     // A genuine second payment now gets a new id.
     expect(await _record(s), SettleAnswer.recorded);
     expect(s.receipts, hasLength(2));
@@ -206,13 +207,13 @@ void main() {
     final s = _Server()..loseReply = true;
     await expectLater(_record(s), throwsA(isA<TimeoutException>()));
     await expectLater(
-        checkPendingPayments(_store, 'SAL-1',
+        checkPendingPayments(_store, 'T1', 'SAL-1',
             readBill: (_) async => throw TimeoutException('no'),
             hasReceipt: (_, _) async => true),
         throwsA(isA<TimeoutException>()));
-    expect(await _store.forBill('SAL-1'), hasLength(1));
+    expect(await _store.forBill('T1', 'SAL-1'), hasLength(1));
     expect(readFailureReason(TimeoutException('no')), contains('could not be reached'));
-    expect(earlierPaymentNote(await _store.forBill('SAL-1')),
+    expect(earlierPaymentNote(await _store.forBill('T1', 'SAL-1')),
         allOf(contains('may have been saved'), contains('Checking')));
   });
 
@@ -225,21 +226,21 @@ void main() {
     final got = await _error(_record(s));
     expect(got, isA<PostgrestException>());
     expect(writeFailureText(got!), 'Bill SAL-1 was voided or deleted.');
-    expect(await _store.forBill('SAL-1'), isEmpty);
+    expect(await _store.forBill('T1', 'SAL-1'), isEmpty);
     expect(s.receipts, isEmpty);
   });
 
   test('a first send that never left clears; a resend keeps and says why', () async {
     final s = _Server()..refuse = const SocketException('Failed host lookup');
     await expectLater(_record(s), throwsA(isA<SocketException>()));
-    expect(await _store.forBill('SAL-1'), isEmpty);
+    expect(await _store.forBill('T1', 'SAL-1'), isEmpty);
 
     s.loseReply = true;
     await expectLater(_record(s), throwsA(isA<TimeoutException>()));
     s.refuse = const SocketException('Failed host lookup');
     final got = await _error(_record(s));
     expect(writeFailureText(got!), kResendNotSent);
-    expect(await _store.forBill('SAL-1'), hasLength(1));
+    expect(await _store.forBill('T1', 'SAL-1'), hasLength(1));
   });
 
   test('a lost reply never reads as not saved', () async {
@@ -263,7 +264,7 @@ void main() {
             tenantId: 'T1', clientId: 'C1', saleId: 'SAL-1',
             amount: 400, date: '2026-12-22', method: 'UPI'),
         throwsA(kSettleNotRecorded));
-    expect(await _store.forBill('SAL-1'), isEmpty);
+    expect(await _store.forBill('T1', 'SAL-1'), isEmpty);
     expect(s.calls, isEmpty);
   });
 
@@ -274,7 +275,116 @@ void main() {
     expect(got, kBillPaymentNotOnServer);
     expect(writeFailureText(got!), kBillPaymentNotOnServer);
     expect(s.calls, hasLength(1));
-    expect(await _store.forBill('SAL-1'), isEmpty);
+    expect(await _store.forBill('T1', 'SAL-1'), isEmpty);
+  });
+
+  group('after the Tester run', () {
+    test('two genuine 500s on a walk-in bill end with 1000 recorded', () async {
+      var paid = 0.0;
+      var lose = true;
+      final ops = <String>{};
+      Future<Map<String, dynamic>?> settle(
+          {required double amount,
+          required String method,
+          required String date,
+          required String opId}) async {
+        final dup = !ops.add(opId);
+        if (!dup) paid += amount;
+        if (lose) {
+          lose = false;
+          throw TimeoutException('reply lost');
+        }
+        return {'paid_amount': paid, if (dup) 'duplicate': true};
+      }
+
+      Future<Object?> go() => _error(recordOnSaleBill(_store,
+          tenantId: 'T1',
+          saleId: 'SAL-1',
+          paidBefore: paid,
+          amount: 500,
+          date: '2026-12-22',
+          method: 'CASH',
+          settle: settle));
+
+      expect(await go(), isA<TimeoutException>());
+      final again = await go();
+      expect(again, isA<PaymentAlreadySaved>());
+      final note = alreadySavedNote((again as PaymentAlreadySaved).attempt,
+          const BillPaymentCheck(
+              paid: 500, total: 1000, landed: [], unconfirmed: []));
+      expect(note, contains('cash payment from 22 Dec was already saved'));
+      expect(note, contains('slide again to record it'));
+      expect(await go(), isNull);
+      expect(paid, 1000);
+    });
+
+    test('a refusal on a resend keeps the id and counts once', () async {
+      final s = _SaleServer()..loseReply = true;
+      await expectLater(_sale(s), throwsA(isA<TimeoutException>()));
+      s.refuse =
+          const PostgrestException(message: 'Access denied', code: 'P0001');
+      final got = await _error(_sale(s));
+      expect(writeFailureText(got!), contains('Access denied'));
+      expect(writeFailureText(got), contains('may have been saved'));
+      expect(await _error(_sale(s)), isA<PaymentAlreadySaved>());
+      expect(s.ops, hasLength(1));
+    });
+
+    test('less recorded than sent is said exactly', () async {
+      for (final (answer, before, want) in [
+        ({'recorded': 0, 'paid_amount': 1000}, 1000.0, 0.0),
+        ({'recorded': 100, 'paid_amount': 1000}, 900.0, 100.0),
+        ({'paid_amount': 1000}, 900.0, 100.0), // walk-in: no 'recorded'
+      ]) {
+        final got = await _error(recordOnSaleBill(_store,
+            tenantId: 'T1',
+            saleId: 'SAL-1',
+            paidBefore: before,
+            amount: 400,
+            date: '2026-12-22',
+            method: 'CASH',
+            settle: (
+                    {required amount,
+                    required method,
+                    required date,
+                    required opId}) async =>
+                answer));
+        expect((got as PaymentNotFullyRecorded).recorded, want);
+        final note = notFullyRecordedNote(got.attempt, got.recorded, null);
+        expect(note, contains(want == 0 ? 'Nothing was recorded' : 'was not'));
+      }
+      expect(await _store.forBill('T1', 'SAL-1'), isEmpty);
+    });
+
+    test('the note carries the attempt\'s own date', () async {
+      final s = _SaleServer()..loseReply = true;
+      await expectLater(
+          _sale(s, date: '2026-12-02'), throwsA(isA<TimeoutException>()));
+      expect(earlierPaymentNote(await _store.forBill('T1', 'SAL-1')),
+          contains('from 2 Dec'));
+    });
+
+    test('kept by shop, dropped after 30 days', () async {
+      final s = _SaleServer()..loseReply = true;
+      await expectLater(_sale(s), throwsA(isA<TimeoutException>()));
+      expect(await _store.forBill('T2', 'SAL-1'), isEmpty);
+      addTearDown(() => _store.clock = DateTime.now);
+      _store.clock = () => DateTime.now().add(const Duration(days: 29));
+      expect(await _store.forBill('T1', 'SAL-1'), hasLength(1));
+      _store.clock = () => DateTime.now().add(const Duration(days: 31));
+      expect(await _store.forBill('T1', 'SAL-1'), isEmpty);
+      _store.forgetMemory();
+      _store.clock = DateTime.now;
+      expect(await _store.forBill('T1', 'SAL-1'), isEmpty);
+    });
+
+    test('a voided or deleted bill takes no payment', () {
+      expect(billClosedReason({'voided_at': '2026-12-01'}), isNotNull);
+      expect(billClosedReason({'deleted_at': '2026-12-01'}), isNotNull);
+      expect(billClosedReason({'paymentStatus': 'voided'}), isNotNull);
+      expect(billClosedReason({'paymentStatus': 'UNPAID'}), isNull);
+      expect(billClosedReason(null), isNull);
+    });
   });
 
   group('the settle_sale_payment route', () {
@@ -282,17 +392,16 @@ void main() {
       final s = _SaleServer()..loseReply = true;
       await expectLater(_sale(s), throwsA(isA<TimeoutException>()));
       _store.forgetMemory(); // and an app restart
-      final answer = await _sale(s, date: '2026-12-23');
-      expect(answer!['alreadyRecorded'], true);
-      expect(answer['status'], 'PARTIAL');
+      final got = await _error(_sale(s, date: '2026-12-23'));
+      expect(got, isA<PaymentAlreadySaved>());
       expect(s.ops, hasLength(1));
       expect(s.calls[1], s.calls[0]);
-      expect(await _store.forBill('SAL-1'), isEmpty);
+      expect(await _store.forBill('T1', 'SAL-1'), isEmpty);
     });
 
     test('a confirmed payment then another of the same amount records', () async {
       final s = _SaleServer();
-      expect((await _sale(s))!.containsKey('alreadyRecorded'), false);
+      expect((await _sale(s))!['status'], 'PARTIAL');
       await _sale(s);
       expect(s.ops, hasLength(2));
     });
@@ -306,7 +415,7 @@ void main() {
       expect(s.calls, hasLength(1));
       final first = s.calls.single['opId'] as String;
       await _sale(s, amount: 50, checked: {first});
-      await _sale(s);
+      expect(await _error(_sale(s)), isA<PaymentAlreadySaved>());
       expect(s.calls.last['opId'], first);
     });
 
@@ -314,20 +423,20 @@ void main() {
       final s = _SaleServer()
         ..refuse = const PostgrestException(message: 'voided', code: 'P0001');
       expect(await _error(_sale(s)), isA<PostgrestException>());
-      expect(await _store.forBill('SAL-1'), isEmpty);
+      expect(await _store.forBill('T1', 'SAL-1'), isEmpty);
     });
 
     test('the check says so when a walk-in bill has no receipt to look for',
         () async {
       final s = _SaleServer()..loseReply = true;
       await expectLater(_sale(s), throwsA(isA<TimeoutException>()));
-      final c = await checkPendingPayments(_store, 'SAL-1',
+      final c = await checkPendingPayments(_store, 'T1', 'SAL-1',
           readBill: (_) async => {'paidAmount': 0, 'totalAmount': 1000},
           hasReceipt: (_, _) async => null);
       expect(c.cannotTell, hasLength(1));
       expect(c.landed, isEmpty);
       expect(billCheckNote(c), contains('cannot count twice'));
-      expect(await _store.forBill('SAL-1'), hasLength(1));
+      expect(await _store.forBill('T1', 'SAL-1'), hasLength(1));
     });
 
     test('the receipt id is the server\'s', () {
