@@ -228,8 +228,12 @@ mod tests {
     fn a_folder_changed_just_now_stays() {
         let t = tmp("time");
         fill(&t.join("ours"));
-        let first = std::cell::Cell::new(true);
-        assert!(!remove_ours(&t, "ours", "marker", &["till.db"], &|_| !first.replace(false), &|| {}).unwrap());
+        let long_ago = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        for f in ["marker", "till.db"] {
+            // the folder itself keeps the time of its last change: now
+            std::fs::File::options().write(true).open(t.join("ours").join(f)).unwrap().set_modified(long_ago).unwrap();
+        }
+        assert!(!remove_ours(&t, "ours", "marker", &["till.db"], &|time| time == long_ago, &|| {}).unwrap());
         assert!(t.join("ours/till.db").exists());
         let _ = std::fs::remove_dir_all(&t);
     }

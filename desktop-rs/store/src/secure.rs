@@ -733,8 +733,8 @@ fn open_store(dir: &Path, src: &KeySource, now_unix: i64, alone: bool) -> Result
             }
         }
     };
-    // This till's other thread has the file open: it has been looked at. Closing a second
-    // look would also drop the first one's file locks on macOS and Linux.
+    // This till's other thread has the file open: it has been looked at. A second
+    // look in the middle of its work could see till.db and the -wal at two different moments.
     let here = OpenHere::new(&db);
     let first = here.first && alone;
     if size > 0 && here.first {
