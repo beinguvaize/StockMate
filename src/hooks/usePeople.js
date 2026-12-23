@@ -6,6 +6,7 @@ import { fetchWithCache, queueFirst, queueAfterTransportFailure, upsertCachedRow
 import { mayHaveCommitted, withStatus } from '../lib/serverReach';
 import { readBackInto, byName } from '../lib/recordMerge';
 import { fetchAllPages } from '../lib/fetchAllPages';
+import { createLateCopyGuard } from '../lib/lateCopy';
 import { generateUUID } from '../lib/utils';
 import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 import { useFreshness, useReadOwner } from './useFreshness';
@@ -52,6 +53,7 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
   const tenantRef = useRef(tenantId);
   tenantRef.current = tenantId;
   const owner = useReadOwner();
+  const [lateCopy] = useState(() => createLateCopyGuard());
   const peopleKeys = withSuppliers ? ['clients', 'suppliers', 'employees', 'users'] : ['clients', 'employees', 'users'];
   const freshness = useFreshness(tenantId, peopleKeys);
   // A client payment starts from the client's balance only: a failed re-check
@@ -65,6 +67,7 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
     }
     const reuse = opts?.reuse === true;
     const mine = (fn) => (rows) => { if (tenantRef.current === tenantId) fn(rows); };
+    const load = lateCopy.begin();
     const shared = (key) => ({ key, tenantId, reuse, owner, delta: { client: supabase, keep: alive, compare: byName } });
     try {
       // Cache-first reads — render immediately from IDB, refresh in background.
@@ -75,37 +78,37 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
         readCacheThenRevalidate(
           'clients',
           () => fetchAllPages(() => supabase.from('clients').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'clients' }),
-          mine((rows) => setClients(normalizeNumericRows(rows, CLIENT_NUMERIC))),
+          mine(load.server('clients', (rows) => setClients(normalizeNumericRows(rows, CLIENT_NUMERIC)))),
           shared('clients'),
         ),
         withSuppliers
           ? readCacheThenRevalidate(
             'suppliers',
             () => fetchAllPages(() => supabase.from('suppliers').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'suppliers' }),
-            mine((rows) => setSuppliers(normalizeNumericRows(rows, SUPPLIER_NUMERIC))),
+            mine(load.server('suppliers', (rows) => setSuppliers(normalizeNumericRows(rows, SUPPLIER_NUMERIC)))),
             shared('suppliers'),
           )
           : Promise.resolve([]),
         readCacheThenRevalidate(
           'employees',
           () => fetchAllPages(() => supabase.from('employees').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'employees' }),
-          mine((rows) => setEmployees(normalizeNumericRows(rows, EMPLOYEE_NUMERIC))),
+          mine(load.server('employees', (rows) => setEmployees(normalizeNumericRows(rows, EMPLOYEE_NUMERIC)))),
           shared('employees'),
         ),
         readCacheThenRevalidate(
           'users',
           () => fetchAllPages(() => supabase.from('users').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'users' }),
-          mine((rows) => setUsers(rows)),
+          mine(load.server('users', (rows) => setUsers(rows))),
           shared('users'),
         ),
       ]);
 
       if (tenantRef.current !== tenantId) return;   // the shop changed meanwhile
       setLoadedFor(tenantId);
-      setClients(normalizeNumericRows(cliCached, CLIENT_NUMERIC));
-      setSuppliers(normalizeNumericRows(supCached, SUPPLIER_NUMERIC));
-      setEmployees(normalizeNumericRows(empCached, EMPLOYEE_NUMERIC));
-      setUsers(userCached);
+      load.copy('clients', (rows) => setClients(normalizeNumericRows(rows, CLIENT_NUMERIC)))(cliCached);
+      load.copy('suppliers', (rows) => setSuppliers(normalizeNumericRows(rows, SUPPLIER_NUMERIC)))(supCached);
+      load.copy('employees', (rows) => setEmployees(normalizeNumericRows(rows, EMPLOYEE_NUMERIC)))(empCached);
+      load.copy('users', setUsers)(userCached);
     } catch (err) {
       console.error("usePeople Fetch Error:", err);
       setError(err.message);
@@ -113,7 +116,7 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
       setLoading(false);
       initialLoadDone.current = true;
     }
-  }, [tenantId, withSuppliers, owner]);
+  }, [tenantId, withSuppliers, owner, lateCopy]);
 
   fetchRef.current = fetchPeopleData;
 

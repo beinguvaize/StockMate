@@ -105,9 +105,9 @@ export async function readCacheThenRevalidate(table, queryFn, onRefresh, opts = 
    * Matching on the outbox rather than merging the whole cache is deliberate:
    * a row genuinely deleted on the server must still disappear.
    */
-  const pendingIds = async () => {
+  const pendingIds = async (pick = (ops) => ops) => {
     try {
-      const ops = await allOps();
+      const ops = pick(await allOps());
       const ids = new Set();
       for (const op of ops) {
         if (op?.table === table && op?.payload?.id) ids.add(op.payload.id);
@@ -131,6 +131,15 @@ export async function readCacheThenRevalidate(table, queryFn, onRefresh, opts = 
     }
   };
 
+  // Rows MADE here that were waiting when this read began. One sent while the
+  // server was working out its answer has left the outbox, but is not in that
+  // answer. Only new rows: a row the server already had and no longer gives was
+  // deleted, and one this device was deleting must not come back either.
+  const newBefore = pendingIds((ops) => {
+    const going = new Set(ops.filter((op) => op?.type === 'delete' || op?.payload?.deleted_at).map((op) => op.payload?.id));
+    return ops.filter((op) => (op?.type === 'insert' || op?.table === 'process_sale') && !going.has(op.payload?.id ?? op.payload?.p_id));
+  });
+
   // Fire-and-forget revalidation. If offline or the query fails we keep
   // the cached snapshot — never blank the UI.
   (async () => {
@@ -149,9 +158,16 @@ export async function readCacheThenRevalidate(table, queryFn, onRefresh, opts = 
         // erased from the screen by a refresh that happened before it synced.
         let merged = rows;
         const pending = await pendingIds();
-        if (pending.size) {
+        const sentMeanwhile = await newBefore;
+        if (pending.size || sentMeanwhile.size) {
           const onServer = new Set(rows.map((r) => r?.id));
-          const unsynced = cached.filter((r) => pending.has(r?.id) && !onServer.has(r?.id));
+          // Read again: a bill saved since this read began is not in `cached`.
+          const copyNow = new Map((await getRecords(table)).map((r) => [r?.id, r]));
+          const known = new Map([...cached.map((r) => [r?.id, r]), ...copyNow]);
+          // Already sent: only if this device still has it. A bill voided since
+          // was taken out of the copy.
+          const unsynced = [...known.values()].filter((r) => !onServer.has(r?.id)
+            && (pending.has(r?.id) || (sentMeanwhile.has(r?.id) && copyNow.has(r?.id))));
           if (unsynced.length) merged = [...unsynced, ...rows];
         }
         try { onRefresh(merged); } catch (_) {}
