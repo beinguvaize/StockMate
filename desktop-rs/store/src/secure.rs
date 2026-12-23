@@ -39,8 +39,12 @@ pub enum KeySource {
 pub enum OpenFail {
     /// The data file exists but its key is not in the credential store.
     KeyMissing(PathBuf),
-    /// The key in the credential store does not open the data file.
+    /// The key in the credential store does not open the data file, or the start of the
+    /// file is damaged (cut, overwritten): SQLCipher cannot tell the two apart.
     KeyWrong(PathBuf),
+    /// The data file has no bytes, but the credential store already holds its key: the
+    /// till was used before and its data is gone. Nothing was written to it.
+    EmptyFile(PathBuf),
     /// The credential store could not be used (reason from the OS).
     KeyStore(String),
     /// The folder or the file could not be used (reason from the OS / SQLite).
@@ -196,10 +200,17 @@ fn immutable_uri(db: &Path) -> rusqlite::Result<String> {
     Ok(uri)
 }
 
+fn is_empty(file: &Path) -> bool {
+    std::fs::metadata(file).is_ok_and(|m| m.len() == 0)
+}
+
 /// For a restore: may this till use the backup copy `file`? Call it BEFORE the copy
 /// replaces anything; it changes nothing. (The till has no restore yet. A copy put in
 /// place by hand is checked by `open_till_store` like any other file.)
 pub fn check_backup(file: &Path, key: &crate::secret::SecretBytes) -> Result<(), OpenFail> {
+    if is_empty(file) {
+        return Err(OpenFail::EmptyFile(file.into()));
+    }
     let mut hex: String = key.bytes().iter().map(|x| format!("{x:02x}")).collect();
     let r = look_first(file, &hex);
     crate::secret::wipe_string(&mut hex);
@@ -229,6 +240,11 @@ pub fn open_till_store(dir: &Path, src: &KeySource, now_unix: i64) -> Result<Sql
             }
         }
     };
+    if exists && is_empty(&db) {
+        // SQLite takes an empty file for a new database, and would drop a -wal beside it.
+        crate::secret::wipe_string(&mut key);
+        return Err(OpenFail::EmptyFile(db));
+    }
     if exists {
         // A wrong key must stop here too: closing an ordinary open folds a `-wal` left by a
         // crash into the file, even when the key could not read it.
@@ -381,6 +397,51 @@ mod tests {
         }
     }
 
+    /// A cut or overwritten start of the file looks like a wrong key, and is left alone.
+    #[test]
+    fn a_damaged_start_of_the_file_is_refused_and_not_touched() {
+        for (i, damage) in [
+            (|b: &mut Vec<u8>| b.truncate(100)) as fn(&mut Vec<u8>),
+            |b| b.truncate(2000),
+            |b| b[..4096].fill(0),
+            |b| b[1000] ^= 1,
+            |b| b.fill(b'x'),
+        ]
+        .iter()
+        .enumerate()
+        {
+            for with_wal in [false, true] {
+                let (d, src) = folder(&format!("cut{i}{with_wal}"), "");
+                let mut bytes = std::fs::read(d.join(DB_FILE)).unwrap();
+                damage(&mut bytes);
+                std::fs::write(d.join(DB_FILE), bytes).unwrap();
+                if with_wal {
+                    std::fs::write(d.join("till.db-wal"), b"not a real one").unwrap();
+                }
+                let before = snapshot(&d);
+                assert_eq!(open_till_store(&d, &src, 0).err(), Some(OpenFail::KeyWrong(d.join(DB_FILE))), "damage {i}, wal={with_wal}");
+                assert!(snapshot(&d) == before, "damage {i}, wal={with_wal}: a file changed, appeared or went");
+                let _ = std::fs::remove_dir_all(&d);
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_file_of_a_used_till_is_refused_and_not_touched() {
+        for with_wal in [false, true] {
+            let (d, src) = folder("empty", "");
+            std::fs::write(d.join(DB_FILE), b"").unwrap();
+            if with_wal {
+                std::fs::write(d.join("till.db-wal"), vec![7u8; 5000]).unwrap();
+            }
+            let before = snapshot(&d);
+            assert_eq!(open_till_store(&d, &src, 0).err(), Some(OpenFail::EmptyFile(d.join(DB_FILE))));
+            assert_eq!(check_backup(&d.join(DB_FILE), &database_key(&d, &src).unwrap()), Err(OpenFail::EmptyFile(d.join(DB_FILE))));
+            assert!(snapshot(&d) == before, "a file changed, appeared or went (wal={with_wal})");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
     // ---- files from other versions ----
 
     /// A till folder with the given versions recorded on top of a normal file.
@@ -508,6 +569,8 @@ mod tests {
             "INSERT INTO schema_migrations VALUES (-5, 0)",
             "DELETE FROM schema_migrations WHERE version < 3",
             "DELETE FROM schema_migrations WHERE version = 2",
+            "DELETE FROM schema_migrations WHERE version = 3",
+            "DELETE FROM schema_migrations WHERE version > 1",
             "DROP TABLE schema_migrations; CREATE TABLE schema_migrations (version TEXT); INSERT INTO schema_migrations VALUES ('three')",
             "DROP TABLE schema_migrations; CREATE TABLE schema_migrations (other TEXT)",
         ]

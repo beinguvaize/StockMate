@@ -30,7 +30,7 @@ export global S {
     in property <int> dialog;
     // blocked: 1 key missing, 2 key does not open the file, 3 safe store unusable, 4 file unusable,
     // 5 another till on this computer has the data folder open, 6 a newer till wrote the file,
-    // 7 the file's version cannot be read
+    // 7 the file's version cannot be read, 8 the file is empty but its key is stored
     in property <int> block-kind;
     in property <string> block-detail;
     in property <string> block-file-version;   // kind 6: the file's data version, and

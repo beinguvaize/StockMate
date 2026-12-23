@@ -1225,10 +1225,11 @@ export component BlockedScreen inherits Rectangle {
                         font-size: 15px;
                         color: Tok.ink2;
                         text: S.block-kind == 1 ? @tr("This till's data file is encrypted, and its key is missing from this PC's safe store (Windows Credential Manager). The till will not start a new, empty file over it, so no saved or waiting bill is lost.")
-                            : S.block-kind == 2 ? @tr("The key in this PC's safe store does not open this till's data file. Nothing was changed, and the till will not start a new, empty file over it.")
+                            : S.block-kind == 2 ? @tr("The key in this PC's safe store does not open this till's data file, or the data file is damaged. Nothing was changed, and the till will not start a new, empty file over it.")
                             : S.block-kind == 5 ? @tr("The till is already open on this computer. Close the other window first, then start the till again. Nothing was changed.")
                             : S.block-kind == 6 ? @tr("The data on this PC was last used by a newer version of the bookledger till, so this older version did not open it. No data was changed. Install the newer bookledger till on this PC, then start it. Do not delete the data file.")
                             : S.block-kind == 7 ? @tr("The till could not tell which version of bookledger wrote its data file, so it did not open it. No data was changed.")
+                            : S.block-kind == 8 ? @tr("The data file is empty but this till has been used before. Nothing was changed, and the till will not start as a new till.")
                             : S.block-kind == 3 ? @tr("This PC's safe store (Windows Credential Manager) could not be used, so the till cannot unlock its data. Nothing was changed.")
                             : @tr("The till's data file could not be opened. Nothing was changed.");
                     }
@@ -1238,11 +1239,11 @@ export component BlockedScreen inherits Rectangle {
                         border-radius: Tok.r-card;
                         VerticalLayout {
                             padding: 12px;
-                            UiText { text: @tr("Do not delete the data file. Call bookledger support before doing anything else on this PC."); wrap: word-wrap; font-size: 14px; font-weight: 600; color: Tok.red-text; }
+                            UiText { text: S.block-kind == 8 ? @tr("Do not delete anything. Call bookledger support before doing anything else on this PC.") : @tr("Do not delete the data file. Call bookledger support before doing anything else on this PC."); wrap: word-wrap; font-size: 14px; font-weight: 600; color: Tok.red-text; }
                         }
                     }
                     UiText {
-                        text: S.block-kind <= 2 ? @tr("File: {}", S.block-detail) : S.block-kind == 6 ? @tr("File: {0} (data version {1}; this till knows up to {2})", S.block-detail, S.block-file-version, S.block-known-version) : S.block-kind == 5 ? @tr("Data folder: {}", S.block-detail) : @tr("Reason: {}", S.block-detail);
+                        text: S.block-kind <= 2 || S.block-kind == 8 ? @tr("File: {}", S.block-detail) : S.block-kind == 6 ? @tr("File: {0} (data version {1}; this till knows up to {2})", S.block-detail, S.block-file-version, S.block-known-version) : S.block-kind == 5 ? @tr("Data folder: {}", S.block-detail) : @tr("Reason: {}", S.block-detail);
                         wrap: word-wrap;
                         font-size: 12.5px;
                         color: Tok.mute;
