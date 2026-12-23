@@ -87,6 +87,26 @@ class PendingBillPayments {
 
   static const keepFor = Duration(days: 30);
 
+  /// Payments the sheet has said were already saved, so the same money is
+  /// not taken twice by a second slide. Memory only.
+  final _saidSaved =
+      <({String saleId, double amount, String method, DateTime at})>[];
+
+  static const askFor = Duration(minutes: 10);
+
+  void saidSaved(String saleId, double amount, String method) => _saidSaved
+      .add((saleId: saleId, amount: amount, method: method, at: clock()));
+
+  /// True when this amount and method on this bill was said to be saved since
+  /// [sheetOpened], or within [askFor].
+  bool wasSaidSaved(
+          String saleId, double amount, String method, DateTime sheetOpened) =>
+      _saidSaved.any((s) =>
+          s.saleId == saleId &&
+          s.method == method &&
+          (s.amount - amount).abs() < 0.005 &&
+          (!s.at.isBefore(sheetOpened) || clock().difference(s.at) < askFor));
+
   /// Replaced only by tests.
   DateTime Function() clock = DateTime.now;
 
@@ -143,6 +163,7 @@ class PendingBillPayments {
   @visibleForTesting
   void forgetMemory() {
     _items.clear();
+    _saidSaved.clear();
     _loaded = false;
   }
 }

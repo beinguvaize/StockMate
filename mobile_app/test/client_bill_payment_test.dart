@@ -204,8 +204,50 @@ void main() {
     expect(billCheckNote(c), contains('paid of'));
     expect(await _store.forBill('T1', 'SAL-1'), isEmpty);
     // A genuine second payment now gets a new id.
-    expect(await _record(s), SettleAnswer.recorded);
+    expect(await _error(_record(s)), isA<RepeatOfSaved>());
+    expect(await _record(s, sheet: SheetSession()..another = true),
+        SettleAnswer.recorded);
     expect(s.receipts, hasLength(2));
+  });
+
+  group('asked once before repeating a payment just said to be saved', () {
+    Future<void> saved(_Server s) async {
+      s.loseReply = true;
+      await expectLater(_record(s), throwsA(isA<TimeoutException>()));
+      takeCleared(await _check(s, paid: 400));
+    }
+
+    test('same amount and method: held, nothing sent or stored', () async {
+      final s = _Server();
+      await saved(s);
+      final calls = s.calls.length;
+      expect(await _error(_record(s)), isA<RepeatOfSaved>());
+      expect(s.calls, hasLength(calls));
+      expect(await _store.forBill('T1', 'SAL-1'), isEmpty);
+      expect(repeatQuestion(400, 'UPI'),
+          '₹400 UPI was already saved on this bill a moment ago. '
+          'Record another ₹400 UPI?');
+    });
+
+    test('a different amount or method, or another bill, is not asked',
+        () async {
+      final s = _Server();
+      await saved(s);
+      await _record(s, amount: 300);
+      await _record(s, method: 'CASH');
+      await _record(s, sale: 'SAL-2');
+    });
+
+    test('the same sheet asks however late; a new one after 10 minutes not',
+        () async {
+      final s = _Server();
+      final sheet = SheetSession();
+      await saved(s);
+      _store.clock = () => DateTime.now().add(const Duration(minutes: 11));
+      addTearDown(() => _store.clock = DateTime.now);
+      expect(await _error(_record(s, sheet: sheet)), isA<RepeatOfSaved>());
+      expect(await _record(s, sheet: SheetSession()), SettleAnswer.recorded);
+    });
   });
 
   test('a check that cannot read drops nothing', () async {
@@ -302,7 +344,8 @@ void main() {
         return {'paid_amount': paid, if (dup) 'duplicate': true};
       }
 
-      Future<Object?> go() => _error(recordOnSaleBill(_store,
+      Future<Object?> go({SheetSession? sheet}) => _error(recordOnSaleBill(_store,
+          sheet: sheet,
           tenantId: 'T1',
           saleId: 'SAL-1',
           paidBefore: paid,
@@ -319,7 +362,9 @@ void main() {
               paid: 500, total: 1000, landed: [], unconfirmed: []));
       expect(note, contains('cash payment from 22 Dec was already saved'));
       expect(note, contains('slide again to record it'));
-      expect(await go(), isNull);
+      expect(await go(), isA<RepeatOfSaved>());
+      expect(paid, 500, reason: 'nothing sent before the answer');
+      expect(await go(sheet: SheetSession()..another = true), isNull);
       expect(paid, 1000);
     });
 
@@ -396,6 +441,22 @@ void main() {
             f.path.split('/').last,
       ];
       expect(users, ['client_bill_payment.dart']);
+      // The other remover, the check's release, is private to that file.
+      final outside = [
+        for (final f
+            in Directory('lib').listSync(recursive: true).whereType<File>())
+          if (f.path.endsWith('.dart') &&
+              !f.path.endsWith('/client_bill_payment.dart') &&
+              RegExp(r'\b_?release\(').hasMatch(f.readAsStringSync()) &&
+              f.readAsStringSync().contains('BillPaymentCheck'))
+            f.path,
+      ];
+      expect(outside, isEmpty);
+      expect(
+          File('lib/features/invoices/data/client_bill_payment.dart')
+              .readAsStringSync(),
+          isNot(contains(' release(')),
+          reason: 'a public release() would remove without saying so');
     });
 
     test('a voided or deleted bill takes no payment', () {
@@ -468,7 +529,8 @@ void main() {
       expect(s.calls.last['date'], '2026-12-22');
 
       s.loseReply = true;
-      await expectLater(_sale(s), throwsA(isA<TimeoutException>()));
+      await expectLater(_sale(s, sheet: SheetSession()..another = true),
+          throwsA(isA<TimeoutException>()));
       _store.clock = () => DateTime.now().add(later * 2);
       final second = (await checkSale(null)).choose.single;
       takeAsNewPayment(_store, second, null); // "This is a new payment today"
