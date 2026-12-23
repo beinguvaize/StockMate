@@ -75,6 +75,9 @@ const uniq = (xs) => [...new Set((xs || []).filter((x) => x != null && x !== '' 
  *                                         (shared cache), no web probe
  * @param {Function} deps.readCacheThenRevalidate  offline/hookAdapter's, injected
  * @param {{ put: Function, remove: Function }} [deps.cache]  local-first cache merge
+ * @param {(versions: object[]) => Promise<Map>} [deps.billsHeld]  offline/cache's: bills this
+ *                                         device already has whole. Given by a lean
+ *                                         screen (the Dashboard) on a local-first shop
  * @param {() => string} [deps.today]      the shop's calendar day (daily reconcile)
  * @param {object} [deps.owner]            this screen, for the shared read store (web)
  * @param {object} [deps.probe]            lib/syncProbe createProbeBatcher (web): a
@@ -84,7 +87,7 @@ const uniq = (xs) => [...new Set((xs || []).filter((x) => x != null && x !== '' 
  */
 export function createSalesStore({
   client, tenantId, lean = false, electron = false,
-  readCacheThenRevalidate, cache = { put: async () => {}, remove: async () => {} },
+  readCacheThenRevalidate, cache = { put: async () => {}, remove: async () => {} }, billsHeld = null,
   today = () => new Date().toISOString().slice(0, 10),
   now = () => Date.now(),
   owner = null, probe = null, learnRestore = async () => false,
@@ -203,6 +206,23 @@ export function createSalesStore({
       .order('date', { ascending: false }), { label: 'sales_returns' }),
   };
 
+  // The Dashboard shows no bill's lines, but on a local-first shop its read is
+  // also what keeps them on this device for the Sales page offline. So it asks
+  // for every bill's id and version, and downloads only the bills this device
+  // does not already have whole. Same rows out, same copy kept.
+  const knowsBills = !!(lean && electron && billsHeld);
+  if (knowsBills) {
+    fullQueries.sales = () => fetchIdsThenRows({
+      listIds: () => client.from('sales').select('id, updated_at')
+        .is('deleted_at', null).eq('tenant_id', tenantId)
+        .order('created_at', { ascending: false, nullsFirst: false }),
+      held: billsHeld,
+      readRows: (ids) => client.from('sales').select(saleSelect)
+        .is('deleted_at', null).eq('tenant_id', tenantId).in('id', ids),
+      label: 'sales',
+    });
+  }
+
   const throwIf = (res) => { if (res?.error) throw res.error; return res?.data || []; };
 
   /**
@@ -235,7 +255,10 @@ export function createSalesStore({
         // read missed has to be put back in.
         const own = ownFor('sales').filter((o) => !fresh.some((f) => f?.id === o.id));
         const rows = [...own, ...fresh].map(prepSale);
-        set({ sales: own.length ? rows.sort(byCreatedDesc) : rows });
+        const sales = own.length ? rows.sort(byCreatedDesc) : rows;
+        // Looking through this device's bills can let the invoices land first;
+        // they take their lines from their bill all the same.
+        set(knowsBills ? { sales, invoices: hydrateInvoicesFromSales(state.invoices, sales) } : { sales });
       };
       const replaceInvoices = (fresh) => {
         marks.invoices = advanceWatermark(null, fresh);
