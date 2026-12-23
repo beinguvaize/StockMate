@@ -448,6 +448,32 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
+  testWidgets('unreadable saved notes are said on the sheet', (t) async {
+    t.view.physicalSize = const Size(900, 1600);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: PaymentSheet(
+          invoice: Invoice(
+              id: 'SAL-1',
+              grandTotal: 1000,
+              paidAmount: 0,
+              paymentStatus: 'UNPAID'),
+          warning: () async => PendingBillPayments.damagedLine,
+          onRecord: (_, _, _) async {},
+          pending: () async => const [],
+          check: (_) async => const BillPaymentCheck(
+              paid: 0, total: 1000, landed: [], unconfirmed: []),
+          drop: (_, _) => '',
+        ),
+      ),
+    ));
+    await t.pump();
+    expect(find.text(PendingBillPayments.damagedLine), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
   test('the resend buttons name the method', () {
     PendingBillPayment p(String method) => PendingBillPayment(
         id: method,

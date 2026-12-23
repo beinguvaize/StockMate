@@ -1175,6 +1175,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
         pending: () async => billSaleId == null
             ? const []
             : await PendingBillPayments.instance.forBill(shopId, billSaleId),
+        warning: PendingBillPayments.instance.warning,
         drop: (p, bill) =>
             takeAsNewPayment(PendingBillPayments.instance, p, bill),
         check: (session) => checkPendingPayments(
@@ -2113,8 +2114,11 @@ class PaymentSheet extends StatefulWidget {
   /// Forgets an old attempt the person says was not this payment, and
   /// answers the words to show for it.
   final String Function(PendingBillPayment p, BillPaymentCheck? bill) drop;
+  /// A line about the phone's own saved notes, or null.
+  final Future<String?> Function()? warning;
   const PaymentSheet(
       {super.key,
+      this.warning,
       required this.invoice,
       required this.onRecord,
       required this.pending,
@@ -2133,6 +2137,7 @@ class PaymentSheetState extends State<PaymentSheet> {
   int _quick = 0; // 0 full, 1 half, 2 other
   String? _error;
   String? _note;
+  String? _warning; // stays, whatever the note says
   bool _checking = false;
   final _session = SheetSession();
   List<PendingBillPayment> _choose = const [];
@@ -2141,6 +2146,9 @@ class PaymentSheetState extends State<PaymentSheet> {
   @override
   void initState() {
     super.initState();
+    widget.warning?.call().then((w) {
+      if (mounted && w != null) setState(() => _warning = w);
+    });
     _checkEarlier();
   }
 
@@ -2571,6 +2579,12 @@ class PaymentSheetState extends State<PaymentSheet> {
             ],
           ),
         ),
+        if (_warning != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Text(_warning!,
+                style: Bl.inter(11.5, w: FontWeight.w500, c: Bl.redDeep)),
+          ),
         if (_note != null)
           Container(
             margin: const EdgeInsets.only(top: 10),
