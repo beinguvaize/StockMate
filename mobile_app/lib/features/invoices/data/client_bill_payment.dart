@@ -21,7 +21,7 @@ import 'package:mobile_app/core/sync/money_actions.dart' show serverReason;
 import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/features/clients_suppliers/data/collect_with_bills.dart';
 import 'package:mobile_app/features/invoices/data/bill_payment_notes.dart'
-    show newPaymentNote;
+    show clearedNote, newPaymentNote;
 import 'package:mobile_app/features/invoices/data/pending_bill_payments.dart';
 
 /// Said when the server cannot take a payment for one named bill.
@@ -60,6 +60,11 @@ class SheetSession {
       : checked = checked ?? <String>{},
         sent = sent ?? <String>{};
 
+  final DateTime opened = PendingBillPayments.instance.clock();
+
+  /// The person answered "record another" for the send being made.
+  bool another = false;
+
   /// Attempts the person has been shown the bill for.
   final Set<String> checked;
 
@@ -88,6 +93,14 @@ class PaymentBillChanged implements Exception {
 class PaymentNotReadBack implements Exception {
   const PaymentNotReadBack(this.attempt);
   final PendingBillPayment attempt;
+}
+
+/// Thrown before anything is sent: this amount and method on this bill was
+/// just said to be saved, so the person is asked whether there is another.
+class RepeatOfSaved implements Exception {
+  const RepeatOfSaved(this.amount, this.method);
+  final double amount;
+  final String method;
 }
 
 /// Why no payment can be recorded on this sale row, or null.
@@ -139,6 +152,12 @@ Future<(SettleAnswer, dynamic, PendingBillPayment)> _attempt(
     throw UnconfirmedPaymentExists(pending);
   }
   final resend = same != null;
+  // A resend of a held attempt is counted once; only a new payment is asked.
+  if (!resend &&
+      !sheet.another &&
+      store.wasSaidSaved(saleId, amount, method, sheet.opened)) {
+    throw RepeatOfSaved(amount, method);
+  }
   final attempt = same ??
       PendingBillPayment(
           id: newId('CP'),
@@ -217,7 +236,10 @@ Future<SettleAnswer> recordOnClientBill(
       bills: [saleId],
     ),
   );
-  if (what == SettleAnswer.alreadyRecorded) throw PaymentAlreadySaved(attempt);
+  if (what == SettleAnswer.alreadyRecorded) {
+    store.saidSaved(saleId, attempt.amount, attempt.method);
+    throw PaymentAlreadySaved(attempt);
+  }
   onAnswer?.call(answer);
   return what;
 }
@@ -275,7 +297,10 @@ Future<Map<String, dynamic>?> recordOnSaleBill(
   if (recorded != null && recorded < attempt.amount - 0.005) {
     throw PaymentNotFullyRecorded(attempt, recorded < 0 ? 0 : recorded);
   }
-  if (what == SettleAnswer.alreadyRecorded) throw PaymentAlreadySaved(attempt);
+  if (what == SettleAnswer.alreadyRecorded) {
+    store.saidSaved(saleId, attempt.amount, attempt.method);
+    throw PaymentAlreadySaved(attempt);
+  }
   if (recorded == null && paidBefore != null && readPaid != null) {
     double? now;
     try {
@@ -333,16 +358,26 @@ class BillPaymentCheck {
 
   final PendingBillPayments? store;
 
-  /// Forgets [landed], [dropped] and [expired]. Call only through
-  /// takeCleared, which also says so.
-  void release() {
+  /// Forgets [landed], [dropped] and [expired]. Private: only [takeCleared],
+  /// which also says so.
+  void _release() {
     for (final p in [...landed, ...dropped, ...expired]) {
       store?.forget(p.id);
+    }
+    for (final p in landed) {
+      store?.saidSaved(p.saleId, p.amount, p.method);
     }
   }
 
   /// Old ones among [cannotTell]: the person says whether to resend.
   final List<PendingBillPayment> choose;
+}
+
+/// The only way a bill check forgets attempts: it also returns the words for
+/// every one of them, to be shown in the same frame. Empty when none.
+String takeCleared(BillPaymentCheck c) {
+  c._release();
+  return clearedNote(c);
 }
 
 /// "This is a new payment today": forgets the old attempt and says so.

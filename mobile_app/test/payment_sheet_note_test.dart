@@ -413,6 +413,39 @@ void main() {
     });
   }
 
+  testWidgets('same amount just reported saved: asked; No sends nothing',
+      (t) async {
+    final sent = <bool>[];
+    await pumpSheet(
+      t,
+      pending: () async => const [],
+      check: () async => const BillPaymentCheck(
+          paid: 500, total: 1000, landed: [], unconfirmed: []),
+      onRecord: (_, _, sheet) async {
+        if (!sheet.another) throw const RepeatOfSaved(500, 'CASH');
+        sent.add(sheet.another);
+      },
+    );
+    for (final answer in ['No, it is the same payment', 'Record another ₹500']) {
+      t.widget<BlSlide>(find.byType(BlSlide)).onConfirmed();
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      expect(
+          find.text('₹500 cash was already saved on this bill a moment ago. '
+              'Record another ₹500 cash?'),
+          findsOneWidget);
+      final no = t.widget<FilledButton>(find.byType(FilledButton));
+      expect(no.autofocus, true, reason: 'the default is No');
+      expect(sent, isEmpty);
+      await t.tap(find.text(answer));
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      expect(find.byType(PaymentSheet), findsOneWidget);
+      expect(sent, answer.startsWith('No') ? isEmpty : [true]);
+    }
+    await t.pumpWidget(const SizedBox());
+  });
+
   test('the resend buttons name the method', () {
     PendingBillPayment p(String method) => PendingBillPayment(
         id: method,

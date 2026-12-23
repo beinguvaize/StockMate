@@ -2290,10 +2290,41 @@ class PaymentSheetState extends State<PaymentSheet> {
     });
   }
 
+  Future<bool> _askAnother(RepeatOfSaved e) async {
+    if (!mounted) return false;
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        content: Text(repeatQuestion(e.amount, e.method)),
+        actionsOverflowDirection: VerticalDirection.down,
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text('Record another ${Money.inr(e.amount)}')),
+          FilledButton(
+              autofocus: true,
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('No, it is the same payment')),
+        ],
+      ),
+    );
+    return yes ?? false;
+  }
+
   Future<void> _send(double amt, String method) async {
     setState(() => _error = null);
     try {
       await widget.onRecord(amt, method, _session);
+    } on RepeatOfSaved catch (e) {
+      // Nothing was sent. "No" (the default, and tapping outside) leaves the
+      // sheet as it is.
+      if (!await _askAnother(e) || !mounted) return;
+      _session.another = true;
+      try {
+        await _send(amt, method);
+      } finally {
+        _session.another = false;
+      }
     } on UnconfirmedPaymentExists catch (e) {
       // Nothing was sent. Show the bill; the next slide can go through. Said
       // on screen whatever happens: never a slide that does nothing.

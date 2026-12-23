@@ -78,20 +78,23 @@ String notFullyRecordedNote(
 String earlierPaymentNote(List<PendingBillPayment> ps) =>
     'The last payment of ${_list(ps)} may have been saved. Checking…';
 
-/// The only way a bill check forgets attempts: it also returns the words for
-/// every one of them, to be shown in the same frame. Empty when none.
-String takeCleared(BillPaymentCheck c) {
-  c.release();
-  return [
-    if (c.landed.isNotEmpty)
-      'The earlier payment of ${_list(c.landed)} was saved.',
-    if (c.dropped.isNotEmpty)
-      'The payment of ${_list(c.dropped)} did not reach the server, so it has '
-          'not been recorded.',
-    if (c.expired.isNotEmpty)
-      'The payment of ${_list(c.expired)} is over 30 days old and is no '
-          'longer held. Check it is on the bill before recording it again.',
-  ].join(' ');
+/// The words for every attempt a bill check is clearing. Empty when none.
+String clearedNote(BillPaymentCheck c) => [
+      if (c.landed.isNotEmpty)
+        'The earlier payment of ${_list(c.landed)} was saved.',
+      if (c.dropped.isNotEmpty)
+        'The payment of ${_list(c.dropped)} did not reach the server, so it has '
+            'not been recorded.',
+      if (c.expired.isNotEmpty)
+        'The payment of ${_list(c.expired)} is over 30 days old and is no '
+            'longer held. Check it is on the bill before recording it again.',
+    ].join(' ');
+
+/// "Record another" question for a payment just said to be saved.
+String repeatQuestion(double amount, String method) {
+  final how = method == 'UPI' ? 'UPI' : method.toLowerCase();
+  return '${Money.inr(amount)} $how was already saved on this bill a moment '
+      'ago. Record another ${Money.inr(amount)} $how?';
 }
 
 String billCheckNote(BillPaymentCheck c) => [
