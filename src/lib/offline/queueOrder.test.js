@@ -78,6 +78,32 @@ describe('a queued bill goes before what follows it', () => {
   });
 });
 
+describe('two tabs queueing at the same instant', () => {
+  // Both read the last number before either has written, so they share numbers.
+  // Between two bills rung up at the same instant neither is "first"; what
+  // must hold is each bill before its own updates, everything sent once, and
+  // the same order at every read.
+  it('share numbers, and still: each bill before its updates, once, one steady order', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-10T10:00:00Z') });
+    const tabA = M; vi.resetModules(); await load(); const tabB = M;
+    expect(tabB.outbox).not.toBe(tabA.outbox);
+    for (let i = 0; i < 12; i += 1) await Promise.all([tabA.outbox.enqueueAll(saleOps(`A${i}`)), tabB.outbox.enqueueAll(saleOps(`B${i}`))]);   // eslint-disable-line no-await-in-loop
+    const ops = await M.outbox.allOps();
+    expect(ops).toHaveLength(72);
+    expect(new Set(ops.map((o) => o.seq)).size).toBeLessThan(72);          // the overlap is real
+    const order = ops.map((o) => o.opId);
+    expect((await tabA.outbox.allOps()).map((o) => o.opId)).toEqual(order);
+    expect((await M.outbox.readAllOpsStrict()).map((o) => o.opId)).toEqual(order);
+    const round = (c) => Number(c.match(/[AB](\d+)$/)[1]);
+    await M.eng.pushOutbox();
+    for (const id of sales.keys()) expect(calls.filter((c) => c.endsWith(` ${id}`))).toEqual([`bill ${id}`, `update ${id}`, `update ${id}`]);
+    expect(calls.map(round)).toEqual(calls.map(round).sort((x, y) => x - y)); // a later bill never passes an earlier one
+    expect([...sales.values()].filter((x) => x.amount_received !== 500 || x.times !== 1)).toEqual([]);
+    expect(sales.size).toBe(24);
+    expect(await M.outbox.allOps()).toEqual([]);
+  });
+});
+
 describe('an update the server had no row for is kept', () => {
   it('stays in the queue with the reason, and goes when the row is there', async () => {
     await M.outbox.enqueueAll(saleOps('E1').slice(2));
