@@ -221,6 +221,7 @@ pub fn over_limit(sold: &[i64], before: &[i64], want: &[i64]) -> Option<(usize, 
 fn db_err(e: rusqlite::Error) -> StoreError {
     match e.sqlite_error_code() {
         Some(ErrorCode::DiskFull) => StoreError::DiskFull,
+        Some(ErrorCode::DatabaseBusy) => StoreError::Db(format!("the data was in use for too long, try again ({e})")),
         _ => StoreError::Db(e.to_string()),
     }
 }
@@ -706,9 +707,9 @@ pub(crate) fn prepare_to(c: &mut Connection, last: i64) -> rusqlite::Result<()> 
     // SqlStore::new_generation does it
     c.query_row("PRAGMA wal_autocheckpoint = 0", [], |_| Ok(()))?;
     c.pragma_update(None, "foreign_keys", "ON")?;
-    c.busy_timeout(BUSY)?;
+    c.busy_timeout(crate::turn::PATIENCE)?;
     // before anything else is written: this may begin a new -wal
-    count_on(c, || Ok(()))?;
+    count_on(c, |_| Ok(()))?;
     c.execute_batch("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_unix INTEGER NOT NULL)")?;
     for (v, sql) in MIGRATIONS.iter().filter(|(v, _)| *v <= last) {
         let done: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)", [v], |r| r.get(0))?;
@@ -745,6 +746,13 @@ pub(crate) fn chaos_pause() {
 /// How long the `-wal` gets, in pages.
 const FOLD_PAGES: i64 = 1_000;
 
+/// Test hook for the crash tests: less than `FOLD_PAGES`, so that a short run folds often.
+pub static CHAOS_FOLD_PAGES: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(FOLD_PAGES);
+
+fn fold_pages() -> i64 {
+    CHAOS_FOLD_PAGES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Backups of this process that are reading the data file now.
 pub(crate) static LONG_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -759,9 +767,9 @@ fn count(c: &Connection) -> rusqlite::Result<()> {
 }
 
 /// The same as a write of its own. `locked` runs once no other connection can write.
-fn count_on(c: &mut Connection, locked: impl Fn() -> rusqlite::Result<()>) -> rusqlite::Result<()> {
+fn count_on(c: &mut Connection, locked: impl FnOnce(&Connection) -> rusqlite::Result<()>) -> rusqlite::Result<()> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    locked()?;
+    locked(&tx)?;
     count(&tx)?;
     tx.commit()
 }
@@ -770,7 +778,7 @@ fn count_on(c: &mut Connection, locked: impl Fn() -> rusqlite::Result<()>) -> ru
 /// reader needs any more, a part. But it asks the busy handler before it writes the first
 /// page, and looks at the interrupt flag before every page, also the first: so the handler
 /// interrupts. Ok(false) = someone reads or writes, nothing was folded in.
-fn fold_all(c: &mut Connection) -> rusqlite::Result<bool> {
+fn fold_all(c: &mut Connection, bills_first: bool) -> rusqlite::Result<bool> {
     thread_local!(static STOP: std::cell::RefCell<Option<rusqlite::InterruptHandle>> = const { std::cell::RefCell::new(None) });
     STOP.with_borrow_mut(|s| *s = Some(c.get_interrupt_handle()));
     c.busy_handler(Some(|_| {
@@ -779,7 +787,7 @@ fn fold_all(c: &mut Connection) -> rusqlite::Result<bool> {
     }))?;
     let r = c.query_row("PRAGMA wal_checkpoint(FULL)", [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)));
     STOP.with_borrow_mut(|s| *s = None);
-    c.busy_timeout(BUSY)?;
+    crate::turn::wait_like(c, bills_first)?;
     match r {
         Ok((busy, long, done)) => Ok(busy == 0 && long == done),
         Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted) => Ok(false),
@@ -787,16 +795,26 @@ fn fold_all(c: &mut Connection) -> rusqlite::Result<bool> {
     }
 }
 
-const BUSY: std::time::Duration = std::time::Duration::from_secs(5);
+/// A stop between two steps of `new_generation`, for the crash test and the unit tests.
+fn between_steps(_n: u8) {
+    chaos_pause();
+    #[cfg(test)]
+    BETWEEN.with_borrow_mut(|f| f.iter_mut().for_each(|f| f(_n)));
+}
+
+#[cfg(test)]
+thread_local!(pub(crate) static BETWEEN: std::cell::RefCell<Option<Box<dyn FnMut(u8)>>> = const { std::cell::RefCell::new(None) });
 
 pub struct SqlStore {
-    /// Reads only, to hold the `-wal` in place while it is folded in (`new_generation`). Only
-    /// in the till's first connection. Before `conn`: SQLite's last fold is for the one that
+    /// Reads only, to hold the `-wal` in place while it is folded in (`new_generation`). In
+    /// every connection of the till itself, so that each folds in what it writes. Before `conn`: SQLite's last fold is for the one that
     /// is closed last, and this one cannot write.
     pub(crate) helper: Option<Connection>,
     conn: Connection,
     /// How long the `-wal` must be before the next try to fold it in.
     fold_at: i64,
+    /// The server link's connection: lets the cashier's write first (`turn`).
+    bills_first: bool,
     cashiers: Vec<(Cashier, String)>,
     /// The numbers kept outside the database. None in memory, or when it cannot be used.
     pub(crate) last_bill: Option<crate::lastbill::LastBill>,
@@ -853,12 +871,21 @@ fn opt_u32(v: Option<i64>) -> Option<u32> {
 
 impl SqlStore {
     /// Wraps an open, prepared connection.
-    pub fn from_connection(conn: Connection) -> SqlStore {
-        SqlStore { helper: None, conn, fold_at: FOLD_PAGES, cashiers: sample::cashiers(), last_bill: None, no_last_bill: None, problem: None, open_here: None }
+    pub fn from_connection(mut conn: Connection) -> SqlStore {
+        // cannot fail: it only registers two functions
+        let _ = crate::turn::set(&mut conn, false);
+        SqlStore { helper: None, conn, fold_at: fold_pages(), bills_first: false, cashiers: sample::cashiers(), last_bill: None, no_last_bill: None, problem: None, open_here: None }
     }
 
     pub fn conn(&self) -> &Connection {
         &self.conn
+    }
+
+    /// For the server link's connection: from now on every write of this one waits until the
+    /// cashier's is done, if the cashier's is waiting (`turn`).
+    pub fn let_bills_go_first(&mut self) -> Result<(), StoreError> {
+        self.bills_first = true;
+        crate::turn::set(&mut self.conn, true).map_err(db_err)
     }
 
     /// For the sync thread's own transactions (pull pages, link).
@@ -876,8 +903,13 @@ impl SqlStore {
     ///
     /// No other connection may begin the new `-wal`: `helper` reads until step 3 has the
     /// write lock, and SQLite keeps a `-wal` that someone reads. A fold is all or nothing
-    /// (`fold_all`), and a write of another connection in between ends the attempt.
-    /// A new try after any stop counts on, so no count is ever used twice.
+    /// (`fold_all`). A new try after any stop counts on, so no count is ever used twice.
+    ///
+    /// `helper` also keeps a write that comes after it began to read out of a fold. But if
+    /// another connection wrote between the two folds, before `helper` read again, step 2 has
+    /// folded in more than its one page, and a copy of `till.db` taken during it can be half new with this count. Then
+    /// step 3 does not begin a new `-wal`, which would take that copy for whole; the next try
+    /// counts past it. This is looked at under the write lock, so no write can slip through.
     ///
     /// `helper` lets go only when the `-wal` holds a count that is not folded in yet: SQLite
     /// begins a new one only when all of the old one is. After an error that is not sure, so
@@ -890,33 +922,31 @@ impl SqlStore {
         let others = |c: &Connection| c.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0));
         let read = || helper.execute_batch("BEGIN; SELECT COUNT(*) FROM sqlite_master;");
         let stop = || if helper.is_autocommit() { Ok(()) } else { helper.execute_batch("COMMIT") };
-        let c = &mut self.conn;
+        let (c, bills_first) = (&mut self.conn, self.bills_first);
         let done = (|| {
-            count_on(c, || Ok(()))?;
+            count_on(c, |_| Ok(()))?;
             stop()?;
             read()?;
             let before = others(c)?;
-            chaos_pause();
-            if !fold_all(c)? {
+            between_steps(1);
+            if !fold_all(c, bills_first)? {
                 return Ok(false);
             }
-            chaos_pause();
-            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let alone = others(&tx)? == before;
-            count(&tx)?;
-            tx.commit()?;
-            if !alone {
-                return Ok(false);
-            }
+            between_steps(2);
+            count_on(c, |_| Ok(()))?;
             stop()?;
             read()?;
-            chaos_pause();
-            if others(c)? != before || !fold_all(c)? {
+            between_steps(3);
+            if !fold_all(c, bills_first)? {
                 return Ok(false);
             }
-            chaos_pause();
-            count_on(c, stop)?;
-            Ok(true)
+            between_steps(4);
+            let mut alone = false;
+            count_on(c, |tx| {
+                alone = others(tx)? == before;
+                if alone { stop() } else { Ok(()) }
+            })?;
+            Ok(alone)
         })();
         if done.is_ok() {
             stop()?;
@@ -932,8 +962,9 @@ impl SqlStore {
         Ok(c)
     }
 
-    /// As often as SQLite would do it by itself: from 1,000 pages on.
-    fn fold_in_when_long(&mut self) {
+    /// As often as SQLite would do it by itself: from 1,000 pages on. After a save, and after
+    /// each step of the server link.
+    pub fn fold_in_when_long(&mut self) {
         // a backup of this till reads for a while: the first save after it does the work
         if self.helper.is_none() || LONG_READS.load(std::sync::atomic::Ordering::Relaxed) > 0 {
             return;
@@ -943,7 +974,7 @@ impl SqlStore {
             // a failure loses nothing: the -wal stays
             let _ = self.new_generation();
             // Still long if someone reads (a backup by another process): not at every save.
-            self.fold_at = FOLD_PAGES.max(pages(&self.conn) + FOLD_PAGES / 5);
+            self.fold_at = fold_pages().max(pages(&self.conn) + fold_pages() / 5);
         }
     }
 

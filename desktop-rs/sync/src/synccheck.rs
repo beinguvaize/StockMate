@@ -379,6 +379,8 @@ pub struct ChaosReport {
 /// nothing is owed and exits 0 (2 if it gives up).
 pub fn chaos_child(dir: &Path, url: &str, seed: u64, mode: &str) -> i32 {
     let now = || SystemClock { offset_minutes: 330 }.now();
+    // both threads fold the -wal in, every few saves
+    crate::store::CHAOS_FOLD_PAGES.store(30, std::sync::atomic::Ordering::Relaxed);
     let mut s = match open_till_store(dir, &key_source(dir), now().unix) {
         Ok(s) => s,
         Err(e) => {

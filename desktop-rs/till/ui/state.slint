@@ -33,12 +33,13 @@ export global S {
     // 7 the file's version cannot be read, 8 the file is empty but its key is stored,
     // 9 the file is missing but its key is stored, 10 till.db and its -wal do not belong together,
     // 11 the data ends before the last number given out, 12 the record of that number was made
-    // again (not an error: F10 goes on)
+    // again (not an error: F10 goes on), 13 the data is being opened and checked (no error)
     in property <int> block-kind;
     in property <string> block-detail;
     // kind 11: the last number given out, and the last one in the data ("" = none, "?" = unreadable)
     in property <string> block-printed;
     in property <string> block-has;
+    in property <string> block-problem;        // kind 12: why the answer could not be saved ("" = no problem)
     in property <bool> block-unsure;           // kinds 8, 9: no proof that the first setup ever finished
     in property <string> block-file-version;   // kind 6: the file's data version, and
     in property <string> block-known-version;  // the newest this till knows

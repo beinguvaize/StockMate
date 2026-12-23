@@ -561,6 +561,8 @@ pub struct Till {
     pub blocked: Option<OpenFail>,
     /// The last numbers in the data, to compare with the last printed bill (Screen::Blocked).
     pub last_bill_remade: Option<String>,
+    /// Why the answer to that could not be saved.
+    pub last_bill_error: Option<String>,
 
     // server link (None: no server configured; the till works on its own)
     pub net: Option<NetView>,
@@ -668,6 +670,7 @@ impl Till {
             restored: 0,
             blocked: None,
             last_bill_remade: None,
+            last_bill_error: None,
             net: None,
             wake: false,
             outbox_mark: 0,
@@ -911,9 +914,13 @@ impl Till {
                 match self.store.confirm_last_bill() {
                     Ok(()) => {
                         self.last_bill_remade = None;
+                        self.last_bill_error = None;
                         self.screen = Screen::SignIn;
                     }
-                    Err(e) => eprintln!("bookledger till: {e:?}"),
+                    Err(e) => {
+                        eprintln!("bookledger till: {e:?}");
+                        self.last_bill_error = Some(not_saved_reason(&e));
+                    }
                 }
             }
             return true;
@@ -2718,7 +2725,7 @@ impl Till {
                 // nothing was written (one transaction) and nothing paid out (the drawer
                 // opens only after a save): the real reason, logged, the quantities kept
                 eprintln!("bookledger till: return against bill {} not saved: {e:?}", b.number);
-                self.set_msg(Msg::ReturnNotSaved, return_fail_reason(&e));
+                self.set_msg(Msg::ReturnNotSaved, not_saved_reason(&e));
             }
         }
     }
@@ -2769,8 +2776,8 @@ impl Till {
     }
 }
 
-/// Why a return was not saved, in the store's own words.
-fn return_fail_reason(e: &StoreError) -> String {
+/// Why something was not saved, in the store's own words.
+fn not_saved_reason(e: &StoreError) -> String {
     match e {
         StoreError::DiskFull => "the disk is full".into(),
         StoreError::Db(why) => why.clone(),

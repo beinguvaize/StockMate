@@ -96,6 +96,8 @@ only that file was lost. But if `till.db` is an older copy, the till cannot tell
 number on the screen with the last bill that was printed:
 
 - The paper shows no higher number: press F10. The till starts.
+- "Your answer was not saved on this PC": the reason is in the same line. Press F10 again. If it
+  stays, look at the reason first (disk full, folder read-only, another program using the file).
 - The paper shows a higher number: do not press F10. Close the till and go on as above.
 
 The question comes back at every start until F10 is pressed.
@@ -139,3 +141,15 @@ The till cannot stop at these:
   tears the write still leads to the "key or damaged" screen.
 - For the restore feature, when it is built: check the copy (`backup::check`), switch it to
   WAL mode in its own folder, close it, and only then move it into place.
+
+## "Checking this till's data" at the start
+
+Not an error. After a power cut or a sudden stop the whole data file is checked before it is opened:
+under a second for 100 MB on a fast disk, longer on a slow one. Wait, and do not switch off the PC.
+Closing the window is safe, but the next start checks again.
+
+## "Not saved on this PC: the data was in use for too long"
+
+The bill is still on screen and nothing was saved. Press Enter again. The till's own download and
+sending let a bill go first, so this points to another program: a virus scanner, a sync or backup
+tool on the data folder, or a second program that opened `till.db`.

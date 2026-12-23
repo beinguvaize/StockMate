@@ -25,5 +25,6 @@ pub mod receipt;
 pub mod preview;
 pub mod motion;
 pub mod motioncheck;
+pub mod opening;
 
 slint::include_modules!();

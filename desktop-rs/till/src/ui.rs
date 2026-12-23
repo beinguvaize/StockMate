@@ -106,6 +106,13 @@ fn highlight(name: &str, q: &str) -> (String, String, String) {
     }
 }
 
+/// The data is being opened and checked (`opening`): there is no `Till` yet.
+pub fn show_checking(ui: &TillWindow) {
+    let s = ui.global::<S>();
+    s.set_block_kind(13);
+    s.set_screen(crate::app::Screen::Blocked as i32);
+}
+
 /// Copies the whole till state into the window.
 pub fn render(t: &mut Till, ui: &TillWindow) {
     let s = ui.global::<S>();
@@ -144,6 +151,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
     if let Some(last) = &t.last_bill_remade {
         s.set_block_kind(12);
         s.set_block_has(last.into());
+        s.set_block_problem(t.last_bill_error.clone().unwrap_or_default().into());
         s.set_block_detail(bookledger_store::lastbill::LAST_BILL_FILE.into());
     }
 

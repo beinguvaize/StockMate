@@ -1212,9 +1212,9 @@ export component BlockedScreen inherits Rectangle {
                     HorizontalLayout {
                         spacing: 10px;
                         alignment: start;
-                        VerticalLayout { alignment: center; Icon { commands: Icons.lock; size: 20px; stroke: Tok.red-text; } }
+                        VerticalLayout { alignment: center; Icon { commands: S.block-kind == 13 ? Icons.clock : Icons.lock; size: 20px; stroke: S.block-kind == 13 ? Tok.ink2 : Tok.red-text; } }
                         TightText {
-                            text: S.block-kind == 5 ? @tr("The till is already open") : S.block-kind == 6 ? @tr("This till is out of date") : S.block-kind == 11 ? @tr("Data is missing on this till") : S.block-kind == 12 ? @tr("Check the last printed bill") : S.block-kind == 1 || S.block-kind == 2 ? @tr("The till's data is locked") : @tr("The till cannot open its data");
+                            text: S.block-kind == 13 ? @tr("Checking this till's data") : S.block-kind == 5 ? @tr("The till is already open") : S.block-kind == 6 ? @tr("This till is out of date") : S.block-kind == 11 ? @tr("Data is missing on this till") : S.block-kind == 12 ? @tr("Check the last printed bill") : S.block-kind == 1 || S.block-kind == 2 ? @tr("The till's data is locked") : @tr("The till cannot open its data");
                             font-weight: 600;
                             font-size: 22px;
                             color: Tok.ink;
@@ -1224,7 +1224,8 @@ export component BlockedScreen inherits Rectangle {
                         wrap: word-wrap;
                         font-size: 15px;
                         color: Tok.ink2;
-                        text: S.block-kind == 1 ? @tr("This till's data file is encrypted, and its key is missing from this PC's safe store (Windows Credential Manager). The till will not start a new, empty file over it, so no saved or waiting bill is lost.")
+                        text: S.block-kind == 13 ? @tr("The till checks its data before billing starts. After a power cut or a sudden stop this can take from a few seconds to a minute. Please wait, and do not switch off this PC.")
+                            : S.block-kind == 1 ? @tr("This till's data file is encrypted, and its key is missing from this PC's safe store (Windows Credential Manager). The till will not start a new, empty file over it, so no saved or waiting bill is lost.")
                             : S.block-kind == 2 ? @tr("The key in this PC's safe store does not open this till's data file, or the data file is damaged. Nothing was changed, and the till will not start a new, empty file over it.")
                             : S.block-kind == 5 ? @tr("The till is already open on this computer. Close the other window first, then start the till again. Nothing was changed.")
                             : S.block-kind == 6 ? @tr("The data on this PC was last used by a newer version of the bookledger till, so this older version did not open it. No data was changed. Install the newer bookledger till on this PC, then start it. Do not delete the data file.")
@@ -1240,7 +1241,7 @@ export component BlockedScreen inherits Rectangle {
                             : @tr("The till's data file could not be opened. Nothing was changed.");
                     }
                     // not for "already open" or "out of date": nothing is wrong with the data
-                    if S.block-kind != 5 && S.block-kind != 6 && S.block-kind != 12: Rectangle {
+                    if S.block-kind != 5 && S.block-kind != 6 && S.block-kind != 12 && S.block-kind != 13: Rectangle {
                         background: Tok.red-soft;
                         border-radius: Tok.r-card;
                         VerticalLayout {
@@ -1248,7 +1249,7 @@ export component BlockedScreen inherits Rectangle {
                             UiText { text: S.block-kind >= 8 ? @tr("Do not delete anything. Call bookledger support before doing anything else on this PC.") : @tr("Do not delete the data file. Call bookledger support before doing anything else on this PC."); wrap: word-wrap; font-size: 14px; font-weight: 600; color: Tok.red-text; }
                         }
                     }
-                    UiText {
+                    if S.block-kind != 13: UiText {
                         text: S.block-kind <= 2 || S.block-kind >= 8 ? @tr("File: {}", S.block-detail) : S.block-kind == 6 ? @tr("File: {0} (data version {1}; this till knows up to {2})", S.block-detail, S.block-file-version, S.block-known-version) : S.block-kind == 5 ? @tr("Data folder: {}", S.block-detail) : @tr("Reason: {}", S.block-detail);
                         wrap: word-wrap;
                         font-size: 12.5px;
@@ -1266,6 +1267,12 @@ export component BlockedScreen inherits Rectangle {
                         wrap: word-wrap;
                         font-size: 14px;
                         font-weight: 600;
+                        color: Tok.red-text;
+                    }
+                    if S.block-kind == 12 && S.block-problem != "": UiText {
+                        text: @tr("Your answer was not saved on this PC: {}. Press F10 again. If this stays, call bookledger support.", S.block-problem);
+                        wrap: word-wrap;
+                        font-size: 14px;
                         color: Tok.red-text;
                     }
                     if S.block-kind == 12: HorizontalLayout {
