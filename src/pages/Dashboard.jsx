@@ -1,11 +1,12 @@
 import React, { useMemo, useState, useEffect, useCallback, useRef } from 'react';
 import { isStocked } from '../lib/productTypes';
 import useRefetchOnFocus from '../hooks/useRefetchOnFocus';
-import { useDashboardKpis } from '../hooks/useDashboardKpis';
+import { useDashboardKpis, kpisJustRead } from '../hooks/useDashboardKpis';
 import BannerCarousel from '../components/BannerCarousel';
 import ExpiryAlertCard from '../components/ExpiryAlertCard';
 import DashboardBackupNotice from '../components/backup/FreshBackupNotice';
 import { useTenant } from '../context/TenantContext';
+import { useAuth } from '../context/AuthContext';
 import { supabase, invalidateRequestShare } from '../lib/supabase';
 import { isElectron } from '../lib/offline/hookAdapter';
 import { showsSyncControl } from '../lib/offline/mode';
@@ -22,7 +23,12 @@ import { useAccounts } from '../hooks/useAccounts';
 import { useOnline, useOnReconnect, useRefill } from '../hooks/useNeedsInternet';
 import { NeedsInternetChip, NeedsInternetSub } from '../components/ui/NeedsInternet';
 import { WORDS, readState, unavailable } from '../lib/needsInternet';
-import { useWindowRows, useRecentRows, useDashboardBalances, useAfterFirstFigures } from '../hooks/useDashboardReads';
+import {
+  useWindowRows, useRecentRows, useDashboardBalances, useAfterFirstFigures,
+  useHoldListReads, useReleaseListReads, useListsUpdating, useSavedFigure,
+  useBusinessToday, useListAnswer,
+} from '../hooks/useDashboardReads';
+import { inFuture } from '../lib/dashboardSaved';
 import { periodFetchWindows, expenseFetchWindows } from '../lib/dashboardWindow';
 import { Check, Circle, X } from 'lucide-react';
 import { useNavigate} from 'react-router-dom';
@@ -51,7 +57,7 @@ import {
   minutesOfDay, periodComparison, sumInPeriodComparison, periodComparisonWords,
 } from '../lib/salesComparison';
 import { DashboardQuickActions } from '../components/AppLayout';
-import { todayISOInAppTZ, formatShortDateTime, getAppTimezone, getAppLocale } from '../lib/utils';
+import { formatShortDateTime, getAppTimezone, getAppLocale } from '../lib/utils';
 import { realtimeEnabled } from '../lib/realtime';
 import {
  ResponsiveContainer,
@@ -277,14 +283,21 @@ const EXPENSE_READ = { columns: EXPENSE_COLS, numeric: ['amount'] };
 const PURCHASE_READ = { columns: PURCHASE_COLS, numeric: ['total_amount'] };
 const RECENT_EXPENSE_READ = { ...EXPENSE_READ, limit: 10 };
 const PEOPLE_READ = { suppliers: false };
+// The charts, lists and period sums come from this device's copy until re-read.
+const LISTS_UPDATING = Object.freeze({ savedCopy: true, updating: true });
+// The server's figure did not come; this one is added up in the browser.
+const NOT_FROM_SERVER = Object.freeze({ savedCopy: true, error: true, note: 'Worked out on this device · could not update' });
 
 const Dashboard = () => {
   // Entrance motion: blocks rise once per page open (CSS, .m-rise); charts
   // draw / grow once while this is true, then redraw in place on refresh.
   const playing = usePlayOnce();
   const { currentTenantId, businessProfile } = useTenant();
-  const { products, inventoryBalances, refetch: refetchInventory, loading: invLoading, error: invError } = useInventory(currentTenantId);
-  const { sales, refetch: refetchSales, loading: salesLoading, error: salesError } = useSales(currentTenantId, { lean: true });
+  const { currentUser } = useAuth();
+  // Before every data hook below: the lists they re-read wait for the figures.
+  useHoldListReads();
+  const { products, inventoryBalances, refetch: refetchInventory, loading: invLoading, error: invError, freshness: invFresh } = useInventory(currentTenantId);
+  const { sales, refetch: refetchSales, loading: salesLoading, error: salesError, freshness: salesFresh } = useSales(currentTenantId, { lean: true });
 
   // Web and desktop read the money figures differently. The desktop app keeps
   // the whole-table hooks: they read through its offline cache, so the
@@ -306,16 +319,24 @@ const Dashboard = () => {
   // Suppliers are not read here: You owe comes from the server (web) or from
   // usePurchases' own suppliers (desktop).
   const { clients, employees, users, refetch: refetchPeople, loading: peopleLoading, error: peopleError, freshness: peopleFresh } = usePeople(currentTenantId, PEOPLE_READ);
-  // What staff are still owed this month, from attendance and pay runs.
-  const staffDue = useStaffDues(currentTenantId, employees);
-  const refetchStaffDue = staffDue.refetch;
-
+  // Whether the server has answered for each list yet. Until it has, an empty
+  // one is "Loading", never "nobody owes you" or "No sales yet".
+  const online = useOnline();
+  const salesAns = useListAnswer('sales', currentTenantId, sales, { loading: salesLoading, freshness: salesFresh, online });
+  const productsAns = useListAnswer('products', currentTenantId, products, { loading: invLoading, freshness: invFresh, online });
+  const clientsAns = useListAnswer('clients', currentTenantId, clients, { loading: peopleLoading, freshness: peopleFresh, online });
+  const staffAns = useListAnswer('employees', currentTenantId, employees, { loading: peopleLoading, freshness: peopleFresh, online });
+  const usersAns = useListAnswer('users', currentTenantId, users, { loading: peopleLoading, freshness: peopleFresh, online });
   // Server-side KPI aggregation via Supabase RPC (replaces 7 client-side filters).
   // Shared with the side menu's low-stock count and the notifications
   // (useDashboardKpis), so all three read one answer and cannot disagree.
-  const { data: kpiData, error: kpiError, refetch: fetchKpis } = useDashboardKpis(currentTenantId);
+  const { data: kpiData, error: kpiError, forDate: kpiDate, fetchedAt: kpiFetchedAt, loading: kpiLoading, refetch: fetchKpis } = useDashboardKpis(currentTenantId);
 
-  useEffect(() => { fetchKpis(); }, [fetchKpis]);
+  // Coming back to the page reads them again; an answer the menu got a moment
+  // ago, with nothing saved since (the app just opened), is not asked twice.
+  // A new day (page left open past midnight) reads them again too.
+  const todayStr = useBusinessToday();
+  useEffect(() => { if (!kpisJustRead(currentTenantId)) fetchKpis(); }, [fetchKpis, currentTenantId, todayStr]);
 
  const navigate = useNavigate();
 
@@ -328,7 +349,6 @@ const Dashboard = () => {
  // same time of day, as the phone): the period of equal length just before
  // it, its last day cut at the current time when `range` is still running,
  // so today compares with yesterday up to this time.
- const todayStr = todayISOInAppTZ();
  const range = useMemo(() => periodRange(datePreset, todayStr, customRange), [datePreset, todayStr, customRange]);
  const tz = getAppTimezone();
  const nowMinutes = minutesOfDay(new Date(), tz) ?? 24 * 60;
@@ -358,15 +378,32 @@ const Dashboard = () => {
  const refetchFinance = desk ? refetchDeskFinance : winExpenses.refetch;
  const refetchPurchases = desk ? refetchDeskPurchases : winPurchases.refetch;
 
- // Below the fold: the Operations card, top sellers and recent expenses start
- // once the figures at the top have answered (or after 2 s), so they do not
- // queue in front of them. What they show is unchanged.
+ // Profit: get_pl_ranged's gross_profit, the figure the Business report and
+ // the P&L show (sales.totalCogs based, returns netted). Never worked out here.
+ // All time has no window, so it reads from far enough back to cover the books.
+ const plWindow = range || { start: '2000-01-01', end: todayStr };
+ const plKey = `${plWindow.start}|${plWindow.end}`;
+ const { pl: plRead, forKey: plFor, fetchedAt: plAt, loading: plLoading, error: plReadError, refetch: refetchPl } = usePLRanged(plWindow.start, plWindow.end);
+ // Only the profit (or failure) of THIS period, never the last one's under a new label.
+ const pl = plFor === plKey ? plRead : null;
+ const plError = plFor === plKey ? plReadError : null;
+
+ // Below the fold: the Operations card, salary dues (payroll-run, the heaviest
+ // call here), top sellers and recent expenses start once the figures at the
+ // top have answered (or after a limit), so they do not queue in front of them.
+ // What they show is unchanged.
  const topReady = (!!kpiData || !!kpiError) && (desk || ((!finLoading || !!finError) && serverBalances.settled));
- const below = useAfterFirstFigures(topReady);
+ const below = useAfterFirstFigures(topReady, desk ? 2000 : 8000);
  const belowTenant = below ? currentTenantId : null;
+ useReleaseListReads(topReady && (!!pl || !!plError));
+ // What staff are still owed this month, from attendance and pay runs.
+ const staffDue = useStaffDues(desk ? currentTenantId : belowTenant, employees);
+ const refetchStaffDue = staffDue.refetch;
  // Routes and the movement log only: vehicles, delivery invoices and stops
  // are the dispatch board's, three requests this page never read.
- const { routes, movementLog, movementError, movementLoading, refetchMovements, refetch: refetchOps } = useOperations(belowTenant, { deliveries: false });
+ const { routes, movementLog, movementError, movementLoading, refetchMovements, routesAnswer, refetch: refetchOps } = useOperations(belowTenant, { deliveries: false });
+ // The desktop app works from its own copy, as before.
+ const routesAns = desk && routesAnswer === 'failed' ? 'answered' : routesAnswer;
  // Web: "Recent transactions" needs only the newest expenses (the 10 newest
  // of sales and expenses together can only be among the 10 newest of each).
  const recentExp = useRecentRows(below ? webTenant : null, 'expenses', RECENT_EXPENSE_READ);
@@ -375,17 +412,28 @@ const Dashboard = () => {
  const { refetch: refetchBalances } = serverBalances;
  const { refetch: refetchRecent } = recentExp;
 
- // Profit: get_pl_ranged's gross_profit, the figure the Business report and
- // the P&L show (sales.totalCogs based, returns netted). Never worked out here.
- // All time has no window, so it reads from far enough back to cover the books.
- const plWindow = range || { start: '2000-01-01', end: todayStr };
- const { pl, error: plError, refetch: refetchPl } = usePLRanged(plWindow.start, plWindow.end);
- const { pl: priorPl, error: priorPlError, refetch: refetchPriorPl } = usePLRanged(
+ const { pl: priorPlRead, forKey: priorPlFor, error: priorPlReadError, refetch: refetchPriorPl } = usePLRanged(
    profitCmpWhole ? cmp.range.start : null, profitCmpWhole ? cmp.range.end : null);
+ const priorPlNow = profitCmpWhole && priorPlFor === `${cmp.range.start}|${cmp.range.end}`;
+ const priorPl = priorPlNow ? priorPlRead : null;
+ const priorPlError = priorPlNow ? priorPlReadError : null;
 
  // Top-selling items for the same window (lib/topSelling, shared with Sales).
  const top = useTopSellingItems(belowTenant, range, { limit: 5 });
  const refetchTop = top.refetch;
+
+  // The last answers, kept on this device for the next open (web only).
+  const savedUser = desk ? null : (currentUser?.id ?? null);
+  const kpiAt = kpiFetchedAt ? new Date(kpiFetchedAt).getTime() : null;   // when the server gave them
+  const kpisToday = kpiDate === todayStr ? kpiData : null;
+  const collections = useMemo(
+    () => (kpiData && kpiData.outstanding_collections != null ? { total: kpiData.outstanding_collections } : null), [kpiData]);
+  const savedKpis = useSavedFigure(savedUser, currentTenantId, 'kpis', todayStr, kpisToday, kpiAt, !!kpiError);
+  const savedCollections = useSavedFigure(savedUser, currentTenantId, 'collections', 'now', collections, kpiAt, !!kpiError);
+  const savedOwed = useSavedFigure(savedUser, currentTenantId, 'owed', 'now', serverBalances.owed, serverBalances.owedAt, !!serverBalances.owedError);
+  const savedPl = useSavedFigure(savedUser, currentTenantId, 'pl', plKey, pl, plAt, !!plError);
+  // The lists under the figures show this device's copy while they are read again.
+  const listsUpdating = useListsUpdating();
 
   // The Refresh button: everything, from the server -- never a read that is
   // already in flight (lib/requestShare.js).
@@ -409,6 +457,25 @@ const Dashboard = () => {
     if (!desk) { refetchWinExpenses(); refetchWinPurchases(); refetchBalances(); refetchRecent(); }
   }, [desk, refetchPeople, fetchKpis, refetchPl, refetchPriorPl, refetchTop, refetchWinExpenses, refetchWinPurchases, refetchBalances, refetchRecent]);
   useRefetchOnFocus(refetchUnwatched, 15_000);
+
+  // The internet came back: what the server has not answered is asked again by
+  // itself. The lists go through the same limited lane (lib/readLane).
+  useOnReconnect(() => {
+    if (desk) return;
+    if (salesAns !== 'answered' || salesError) refetchSales();
+    if (productsAns !== 'answered' || invError) refetchInventory();
+    if ([clientsAns, staffAns, usersAns].some((a) => a !== 'answered') || peopleError) refetchPeople();
+    if (kpiError || !kpiData) fetchKpis();
+    if (plError) refetchPl();
+    if (priorPlError) refetchPriorPl();
+    if (finError) refetchFinance();
+    if (purError) refetchPurchases();
+    if (serverBalances.cashError || serverBalances.owedError) refetchBalances();
+    if (top.error) refetchTop();
+    if (recentExp.error) refetchRecent();
+    if (routesAns === 'failed') refetchOps();
+    if (staffDue.error) staffDue.retry();
+  });
 
   // Realtime: auto-refresh dashboard when sales/expenses/payments change
   const refetchAllRef = useRef(refetchAll);
@@ -465,7 +532,6 @@ const Dashboard = () => {
  // Desktop sums the accounts over a ledger read from the server; the web asks
  // get_account_balances. Either way a miss is a state, never a figure: no
  // fallback to the Day Book's closing balance, no ₹0.
- const online = useOnline();
  const deskCashError = ledgerError || (accountsError && !(accounts || []).length ? accountsError : null);
  const cashState = desk
    ? readState({ error: deskCashError, loading: ledgerLoading, online })
@@ -480,9 +546,6 @@ const Dashboard = () => {
  const currentCashBalance = desk ? deskCashBalance : (serverBalances.cash ? serverBalances.cash.value : null);
  const cashRefilled = useRefill(cashState, WORDS.cash.label);
  const retryCash = desk ? refetchAccounts : refetchBalances;
- // The web's balance read is not a hook of the ledger: re-read it here when
- // the internet comes back (the desktop's useAccounts does its own).
- useOnReconnect(() => { if (!desk && serverBalances.cashError) refetchBalances(); });
 
  // Stock turnover needs the movement log, which is online-only.
  const turnoverState = readState({ error: movementError, loading: movementLoading, online });
@@ -500,13 +563,15 @@ const Dashboard = () => {
  const deskOwed = useMemo(
    () => (desk ? supplierOwedSummary(suppliers, { purchases: deskPurchases, purchaseReturns, supplierPayments }) : null),
    [desk, suppliers, deskPurchases, purchaseReturns, supplierPayments]);
- const owed = desk ? deskOwed : serverBalances.owed;
+ const owed = desk ? deskOwed : (serverBalances.owed || savedOwed?.value || null);
  const owedError = desk ? deskPurError : serverBalances.owedError;
  const owing = owed ? owed.owing : [];
 
  // null until attendance and pay runs have been read: the tile shows a dash
  // rather than a 0 nobody checked.
- const salariesPending = staffDue.ready ? staffDue.total : null;
+ // Nor a 0 worked out for a staff list that has not arrived.
+ const noStaffYet = !(employees || []).length && staffAns !== 'answered';
+ const salariesPending = staffDue.ready && !noStaffYet ? staffDue.total : null;
 
  const lowStockProducts = useMemo(
    () => (products || []).filter(p => {
@@ -602,11 +667,11 @@ const Dashboard = () => {
    products, inventoryBalances, businessProfile,
    salesCount: (sales || []).length, usersCount: (users || []).length,
  }), [products, inventoryBalances, businessProfile, sales, users]);
- const newShop = !salesLoading && !salesError && isNewShop(sales, todayStr);
- // Only once what the steps read has loaded, so it never flashes "0 of 5".
- const setupReady = !invLoading && !salesLoading && !peopleLoading && !invError && !salesError && !peopleError;
- const showSetup = setupReady && newShop && !setup.complete && !setupHidden;
  const hasAnySale = (sales || []).length > 0;
+ const newShop = !salesLoading && !salesError && (hasAnySale || salesAns === 'answered') && isNewShop(sales, todayStr);
+ // Only once what the steps read has loaded, so it never flashes "0 of 5".
+ const setupReady = [salesAns, productsAns, usersAns].every((a) => a === 'answered') && !invLoading && !salesLoading && !peopleLoading && !invError && !salesError && !peopleError;
+ const showSetup = setupReady && newShop && !setup.complete && !setupHidden;
 
  // ── Display helpers (wording and formatting only; no figure changes) ─────
  const sym = businessProfile?.currencySymbol || '₹';
@@ -617,6 +682,7 @@ const Dashboard = () => {
  const rangeTitle = rangeWord ? rangeWord.charAt(0).toUpperCase() + rangeWord.slice(1) : null;
  const words = periodComparisonWords(datePreset, range, cmp, PRESET_LABEL[datePreset]);
  const now = new Date();
+ const nowMs = now.getTime();
  const thisMonthName = now.toLocaleString('en-IN', { month: 'long' });
  const lastMonthName = new Date(now.getFullYear(), now.getMonth() - 1, 1).toLocaleString('en-IN', { month: 'long' });
  // Counted from the loaded products by the one rule (lib/stockLevels,
@@ -635,6 +701,15 @@ const Dashboard = () => {
  const LIST_ROWS = 5;
  const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
+ // What an empty list shows until the server has answered for it: nothing is
+ // claimed ("no sales yet") that nobody has checked. null once it has.
+ const notYet = (ans, what, retry, className) => (
+   ans === 'answered' ? null
+     : ans === 'failed' ? <EmptyNote title={`${what} could not be updated`} className={className} action="Try again" onAction={retry}>Nothing is saved on this device to show here</EmptyNote>
+     : <ListNote>Loading</ListNote>
+ );
+ const salesNotYet = (className) => notYet(salesAns, 'Sales', refetchSales, className);
+
  // A comparison under a period figure: the pill, then "vs yesterday".
  // `failed` is the previous period's read failing: say so, never a made-up 0%.
  const compareSub = ({ kind, pct, failed }) => {
@@ -647,30 +722,52 @@ const Dashboard = () => {
  // Today's three sums come from get_dashboard_kpis, as before. The pill
  // compares the same client-side sums on both sides, so a figure is never
  // compared with one worked out a different way.
- const useKpi = datePreset === 'Today' && kpiData;
- const salesValue = useKpi ? (kpiData.today_sales ?? rangeSales) : rangeSales;
- const expensesValue = useKpi ? (kpiData.today_expenses ?? rangeExpenses) : rangeExpenses;
- const purchasesValue = useKpi ? (kpiData.today_purchases ?? rangePurchases) : rangePurchases;
- const profitValue = pl ? Number(pl.gross_profit || 0) : null;
+ // Until the server answers, a figure it gave earlier is shown from this
+ // device, marked with when it was saved (lib/dashboardSaved). Web only; the
+ // cash balance has no saved copy.
+ const kpiNow = datePreset === 'Today' ? (kpisToday || savedKpis?.value) : null;
+ const useKpi = !!kpiNow;
+ const tagFor = (saved, updating = true) => (saved ? {
+   savedCopy: true, updating, error: !updating, savedAt: inFuture(saved.at) ? null : saved.at,
+   savedLabel: inFuture(saved.at) || new Date(saved.at).toDateString() === new Date().toDateString() ? undefined : formatShortDateTime(new Date(saved.at).toISOString()),
+ } : null);
+ // An answer already on screen, more than a minute old and being read again,
+ // or whose re-read failed, is a saved one too (the rule of useFreshness).
+ const oldTag = (at, loading, error) => (
+   desk || !at || !(loading ? Math.abs(nowMs - at) > 60_000 : error) ? null : tagFor({ at }, !!loading));
+ const kpiTag = datePreset !== 'Today' ? null
+   : kpisToday ? oldTag(kpiAt, kpiLoading, kpiError) : tagFor(savedKpis);
+ // No server figure for today: the sum of the rows, marked as that.
+ const kpiFellBack = !desk && datePreset === 'Today' && !kpiNow && !!kpiError;
+ // Web: this device's bills are not today's figure until the server has said
+ // so, and an empty list still loading is not ₹0. A dash until then.
+ const salesUnknown = !desk && ((datePreset === 'Today' && !kpiError) || (salesAns !== 'answered' && !hasAnySale));
+ const salesValue = useKpi ? (kpiNow.today_sales ?? rangeSales) : (salesUnknown ? null : rangeSales);
+ const expensesValue = useKpi ? (kpiNow.today_expenses ?? rangeExpenses) : rangeExpenses;
+ const purchasesValue = useKpi ? (kpiNow.today_purchases ?? rangePurchases) : rangePurchases;
+ const plNow = pl || savedPl?.value || null;
+ const profitValue = plNow ? Number(plNow.gross_profit || 0) : null;
  const priorProfit = priorPl ? Number(priorPl.gross_profit || 0) : null;
 
  const periodFigures = [
    { key: 'sales', label: `Sales ${rangeWord}`, to: '/sales', count: true,
-     value: salesError && !useKpi ? null : salesValue, failed: salesError && !useKpi,
-     sub: compareSub({ kind: 'income', pct: salesError ? null : deltaPct(rangeSales, priorSales), failed: !!salesError }),
-     cap: hasAnySale ? 'all bills, cash and credit' : 'your first sale shows here' },
+     value: salesError && !useKpi ? null : salesValue, failed: (salesError || (salesAns === 'failed' && !hasAnySale)) && !useKpi,
+     tag: kpiTag || (!desk && !useKpi && (kpiFellBack || salesAns === 'failed') ? NOT_FROM_SERVER : null),
+     sub: !hasAnySale && salesAns !== 'answered' ? null : compareSub({ kind: 'income', pct: salesError ? null : deltaPct(rangeSales, priorSales), failed: !!salesError }),
+     cap: hasAnySale || salesAns !== 'answered' ? 'all bills, cash and credit' : 'your first sale shows here' },
    { key: 'profit', label: `Profit ${rangeWord}`, to: '/reports?tab=BUSINESS',
-     value: plError ? null : profitValue, failed: !!plError, loading: !pl && !plError,
-     sub: plError ? null
+     value: plError ? null : profitValue, failed: !!plError, tag: pl ? oldTag(plAt, plLoading, false) : tagFor(savedPl),
+     sub: plError || profitValue === null ? null
        : cmp && !profitCmpWhole ? <><Badge tone="neutral">—</Badge><span className="text-mute">compares at end of day</span></>
+       : priorProfit === null && !priorPlError && !!cmp ? <><Badge tone="neutral">—</Badge><span className="text-mute">{words.short}</span></>
        : compareSub({ kind: 'income', pct: priorProfit === null ? null : deltaPct(profitValue, priorProfit), failed: !!priorPlError }),
      cap: 'Sales minus cost of goods' },
    { key: 'expenses', label: `Expenses ${rangeWord}`, to: '/expenses',
-     value: finError && !useKpi ? null : expensesValue, failed: !!finError && !useKpi,
+     value: finError && !useKpi ? null : expensesValue, failed: !!finError && !useKpi, tag: kpiTag || (kpiFellBack ? NOT_FROM_SERVER : null),
      sub: compareSub({ kind: 'cost', pct: finError ? null : deltaPct(rangeExpenses, priorExpenses), failed: !!finError }),
      cap: 'shop running costs' },
    { key: 'purchases', label: `Purchases ${rangeWord}`, to: '/purchases',
-     value: purError && !useKpi ? null : purchasesValue, failed: !!purError && !useKpi,
+     value: purError && !useKpi ? null : purchasesValue, failed: !!purError && !useKpi, tag: kpiTag || (kpiFellBack ? NOT_FROM_SERVER : null),
      sub: compareSub({ kind: 'neutral', pct: purError ? null : deltaPct(rangePurchases, priorPurchases), failed: !!purError }),
      cap: 'stock bought' },
  ];
@@ -681,7 +778,7 @@ const Dashboard = () => {
  // it answers); the desktop falls back to its cached clients when offline.
  const owedToYou = desk
    ? (kpiData ? (kpiData.outstanding_collections ?? totalOutstanding) : totalOutstanding)
-   : (kpiData?.outstanding_collections ?? null);
+   : (kpiData?.outstanding_collections ?? savedCollections?.value.total ?? null);
  const owedToYouFailed = desk ? (!kpiData && (!!kpiError || !!peopleError)) : (!kpiData && !!kpiError);
  const balanceFigures = [
    // Clicking the tile still opens the Day Book, in every state.
@@ -692,15 +789,15 @@ const Dashboard = () => {
      onRetry: retryCash, className: cashRefilled ? 'ni-refill' : undefined,
      sub: newShop && currentCashBalance === 0 ? 'add your opening cash' : 'all cash and bank' },
    { key: 'owed-to-you', label: 'Owed to you', to: '/clients',
-     value: owedToYouFailed ? null : owedToYou, failed: owedToYouFailed,
-     sub: debtorCount ? `from ${plural(debtorCount, 'client')}` : (newShop ? 'no credit sales yet' : 'nobody owes you') },
+     value: owedToYouFailed ? null : owedToYou, failed: owedToYouFailed, tag: kpiData ? oldTag(kpiAt, kpiLoading, kpiError) : tagFor(savedCollections),
+     sub: debtorCount ? `from ${plural(debtorCount, 'client')}` : clientsAns !== 'answered' ? null : (newShop ? 'no credit sales yet' : 'nobody owes you') },
    { key: 'you-owe', label: 'You owe', to: '/suppliers',
      value: owedError || !owed ? null : owed.total, failed: !!owedError,
-     reason: desk ? null : serverBalances.owedError,
+     reason: desk ? null : serverBalances.owedError, tag: tagFor(savedOwed),
      sub: !owed ? null : owed.count ? `to ${plural(owed.count, 'supplier')}` : (newShop ? 'no supplier bills yet' : 'nothing owed') },
    { key: 'salary', label: 'Salary pending', to: '/payroll',
      value: staffDue.error ? null : salariesPending, failed: !!staffDue.error,
-     sub: (employees || []).length ? `for ${thisMonthName}` : 'no staff added' },
+     sub: (employees || []).length ? `for ${thisMonthName}` : noStaffYet ? null : 'no staff added' },
  ];
 
  const renderFigure = (m) => (
@@ -711,7 +808,7 @@ const Dashboard = () => {
        ? '—'
        : m.count ? <CountUp value={Math.round(m.value)} format={(n) => fmtMoney(n)} /> : fmtMoney(m.value)}
      sub={m.ni ? (m.ni === 'getting' ? m.sub : <NeedsInternetSub state={m.ni} text={m.niText} error={m.niError} onRetry={m.onRetry} />)
-       : m.failed ? <FailedSub reason={m.reason} /> : m.sub}
+       : m.failed ? <FailedSub reason={m.reason} /> : m.tag && m.value != null ? <SavedTag f={m.tag} /> : m.sub}
      cap={m.cap} />
  );
 
@@ -754,6 +851,7 @@ const Dashboard = () => {
          className="[&_button]:font-tight [&_button]:text-[13px] [&_button]:font-semibold [&_button]:px-[15px] [&_button:not([aria-selected=true])]:text-body"
        />
      </div>
+     {listsUpdating && <SavedTag f={LISTS_UPDATING} />}
      {datePreset === 'Custom Range' && (
        <div className="flex items-center gap-2">
          <Input type="date" aria-label="From" value={customRange.start} onChange={e => setCustomRange({...customRange, start: e.target.value})} className="h-8 w-auto text-[12.5px]" />
@@ -783,7 +881,7 @@ const Dashboard = () => {
      <Card className="m-rise flex flex-col" style={{ '--i': 3 }}>
        <CardHeader title="Sales this month" aside={hasAnySale ? <><Key swatch="var(--color-amber)">{thisMonthName}</Key><Key dashed>{lastMonthName}</Key></> : null} />
        {salesError ? <LoadFailed what="Sales" onRetry={refetchSales} className="min-h-[200px]" />
-       : chart2Data.reduce((s, d) => s + d.thisMonth + d.lastMonth, 0) === 0 ? (
+       : chart2Data.reduce((s, d) => s + d.thisMonth + d.lastMonth, 0) === 0 ? (salesNotYet('min-h-[200px]') ||
          <EmptyNote title="No sales yet this month" className="min-h-[200px]"
            action={hasAnySale ? null : 'Make your first sale'} onAction={() => navigate('/sales')}>
            Your daily sales line starts after your first sale
@@ -797,7 +895,7 @@ const Dashboard = () => {
      <Card className="m-rise flex flex-col" style={{ '--i': 4 }}>
        <CardHeader title="Sales this week" aside={hasAnySale ? <><Key swatch="var(--color-amber)">This week</Key><Key swatch="#D9D8D5">Last week</Key></> : null} />
        {salesError ? <LoadFailed what="Sales" onRetry={refetchSales} className="min-h-[200px]" />
-       : chart1Data.reduce((s, d) => s + d.value, 0) === 0 ? (
+       : chart1Data.reduce((s, d) => s + d.value, 0) === 0 ? (salesNotYet('min-h-[200px]') ||
          <EmptyNote title="No sales this week yet" className="min-h-[200px]">This week and last week show side by side</EmptyNote>
        ) : (
          <div className="relative mt-3.5 h-[210px]">
@@ -809,10 +907,10 @@ const Dashboard = () => {
 
    {/* Charts, row 2 */}
    <div className="grid grid-cols-1 lg:grid-cols-[1.6fr_1fr] gap-5 mt-5">
-     <DailyRevenueTrendChart sales={sales} today={todayStr} playing={playing} className="m-rise" style={{ '--i': 5 }} />
+     <DailyRevenueTrendChart sales={sales} emptyText={salesAns === 'answered' ? undefined : salesAns === 'failed' ? 'Sales could not be updated' : 'Loading'} today={todayStr} playing={playing} className="m-rise" style={{ '--i': 5 }} />
      <Card className="m-rise flex flex-col" style={{ '--i': 6 }}>
        <CardHeader title="How you were paid" aside="This month" />
-       {salesError ? <LoadFailed what="Sales" onRetry={refetchSales} /> : chart3Total === 0 ? (
+       {salesError ? <LoadFailed what="Sales" onRetry={refetchSales} /> : chart3Total === 0 ? (salesNotYet() ||
          <>
            <div className="mt-2.5 font-tight text-[28px] font-semibold leading-tight tracking-[-0.02em] tabular-nums">{sym}0</div>
            <div className="flex h-2.5 overflow-hidden rounded-pill mt-4 mb-2 bg-well" aria-hidden="true" />
@@ -843,7 +941,7 @@ const Dashboard = () => {
        <CardHeader title="Money in and out" aside="Last 7 days" />
        {salesError || finError ? <LoadFailed what={salesError ? 'Sales' : 'Expenses'} onRetry={salesError ? refetchSales : refetchFinance} />
        : !expenses ? <ListNote>Loading</ListNote>
-       : moneyInOutEmpty ? (
+       : moneyInOutEmpty ? (salesNotYet() ||
          <EmptyNote title="No money in or out yet">Sales and expenses for the last 7 days</EmptyNote>
        ) : (
          <>
@@ -887,7 +985,7 @@ const Dashboard = () => {
      <Card className="m-rise flex flex-col" style={{ '--i': 8 }}>
        <CardHeader title="Top-selling items" aside={rangeTitle} />
        {top.error ? <LoadFailed what="Top-selling items" onRetry={refetchTop} />
-       : top.loading && top.rows.length === 0 ? <ListNote>Loading</ListNote>
+       : (top.loading || !below) && top.rows.length === 0 ? <ListNote>Loading</ListNote>
        : top.rows.length === 0 ? (
          <EmptyNote title="No items sold yet">Your best sellers show here after a few sales</EmptyNote>
        ) : (
@@ -930,11 +1028,11 @@ const Dashboard = () => {
        <CardHeader title="Operations" />
        <div className="mt-1.5">
          <OpsRow label="Products" onClick={() => navigate('/inventory')}
-           value={<b className="font-tight text-[16px] font-semibold tabular-nums">{kpiData ? (kpiData.total_products ?? (products || []).length) : (products || []).length}</b>} />
+           value={<b className="font-tight text-[16px] font-semibold tabular-nums">{kpiData?.total_products ?? ((products || []).length || (productsAns === 'answered' ? 0 : '…'))}</b>} />
          <OpsRow label="Low stock items" onClick={() => navigate('/inventory')}
-           value={lowStockCount > 0 ? <Badge tone="warn">{lowStockCount} need attention</Badge> : <Badge tone="good">All stocked</Badge>} />
-         <OpsRow label="Active trips" sub={routes?.length ? `${routes.length} routes in all` : 'no routes yet'} onClick={() => navigate('/vehicles')}
-           value={<b className="font-tight text-[16px] font-semibold tabular-nums">{kpiData ? (kpiData.active_trips ?? runningTrips) : runningTrips}</b>} />
+           value={lowStockCount > 0 ? <Badge tone="warn">{lowStockCount} need attention</Badge> : !invError && productsAns !== 'answered' ? '…' : <Badge tone="good">All stocked</Badge>} />
+         <OpsRow label="Active trips" sub={routes?.length ? `${routes.length} routes in all` : ({ answered: 'no routes yet', failed: 'Routes could not be updated' }[routesAns] || null)} onClick={() => navigate('/vehicles')}
+           value={<b className="font-tight text-[16px] font-semibold tabular-nums">{kpiData?.active_trips ?? (routesAns === 'answered' || routes?.length ? runningTrips : routesAns === 'failed' ? '—' : '…')}</b>} />
          {efficiencyStats.map((stat) => {
            // Stock turnover offline or failed: a chip where the % was and no
            // meter bar (an empty bar reads as 0%). Still loading: no figure yet.
@@ -946,11 +1044,11 @@ const Dashboard = () => {
                  value={<NeedsInternetChip state={ni} size="row" />} />
              );
            }
-           const waiting = stat.turnover && turnoverState === 'loading';
+           const waiting = stat.turnover ? turnoverState === 'loading' : (routesAns !== 'answered' && !routes?.length);
            return (
              <OpsRow key={stat.label} label={stat.label} className={stat.turnover && turnoverRefilled ? 'ni-refill' : undefined}
                meter={waiting ? undefined : stat.value}
-               value={<b className={`font-tight text-[16px] font-semibold tabular-nums ${waiting ? 'text-faint' : ''}`}>{waiting ? '…' : `${stat.value}%`}</b>} />
+               value={<b className={`font-tight text-[16px] font-semibold tabular-nums ${waiting ? 'text-faint' : ''}`}>{waiting ? (!stat.turnover && routesAns === 'failed' ? '—' : '…') : `${stat.value}%`}</b>} />
            );
          })}
        </div>
@@ -961,7 +1059,7 @@ const Dashboard = () => {
    <div className="grid grid-cols-1 md:grid-cols-2 gap-5 mt-5">
      <Card className="m-rise flex flex-col" style={{ '--i': 8 }}>
        <CardHeader><CardTitle>Reorder soon{lowStockCount > 0 && <Count tone="warn">{lowStockCount}</Count>}</CardTitle></CardHeader>
-       {invError ? <LoadFailed what="Stock" onRetry={refetchInventory} /> : lowStockProducts.length === 0 ? (
+       {invError ? <LoadFailed what="Stock" onRetry={refetchInventory} /> : lowStockProducts.length === 0 ? (notYet(productsAns, 'Stock', refetchInventory) ||
          <EmptyNote title="Nothing to reorder">Every product is above its reorder level</EmptyNote>
        ) : (
          <div className="mt-1.5 flex-1">
@@ -992,8 +1090,8 @@ const Dashboard = () => {
          <CardTitle>Staff pay due{pendingSalaryAlerts.length > 0 && <Count tone="warn">{pendingSalaryAlerts.length}</Count>}</CardTitle>
        </CardHeader>
        {staffDue.error ? (
-         <LoadFailed what="Salary dues" onRetry={refetchStaffDue} />
-       ) : !(employees || []).length && !peopleLoading ? (
+         <LoadFailed what="Salary dues" onRetry={staffDue.retry} />
+       ) : !(employees || []).length && !peopleLoading ? (notYet(staffAns, 'Staff', refetchPeople) ||
          <EmptyNote title="No staff yet" action="Invite staff" onAction={() => navigate('/users')} />
        ) : !staffDue.ready ? (
          <ListNote>Loading</ListNote>
@@ -1027,7 +1125,7 @@ const Dashboard = () => {
      <Card className="m-rise flex flex-col" style={{ '--i': 8 }}>
        {/* Client balances can be a saved copy (lib/tableStore): tagged until confirmed. */}
        <CardHeader title="Owed to you most" aside={peopleFresh?.savedCopy ? <SavedTag f={peopleFresh} /> : undefined} />
-       {peopleError ? <LoadFailed what="Clients" onRetry={refetchPeople} /> : topDebtors.length === 0 ? (
+       {peopleError ? <LoadFailed what="Clients" onRetry={refetchPeople} /> : topDebtors.length === 0 ? (notYet(clientsAns, 'Clients', refetchPeople) ||
          <EmptyNote title="Nobody owes you money">Clients who buy on credit show here</EmptyNote>
        ) : (
          <div className="mt-1.5 flex-1">
@@ -1091,7 +1189,7 @@ const Dashboard = () => {
      <CardHeader title="Recent transactions" aside="Last 10" />
      {salesError || recentError ? <LoadFailed what={salesError ? 'Sales' : 'Expenses'} onRetry={salesError ? refetchSales : (desk ? refetchFinance : recentExp.refetch)} className="min-h-[110px]" />
      : recentWaiting ? <ListNote>Loading</ListNote>
-     : recentTransactions.length === 0 ? (
+     : recentTransactions.length === 0 ? (salesNotYet('min-h-[110px]') ||
        <EmptyNote title="No sales or expenses yet" className="min-h-[110px]">Your first sale will show here</EmptyNote>
      ) : (
        <Table wrapperClassName="mt-2" className="min-w-[560px]">
