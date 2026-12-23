@@ -120,6 +120,12 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             OpenFail::KeyStore(why) => (3, why.clone()),
             OpenFail::Io(why) => (4, why.clone()),
             OpenFail::AlreadyOpen(dir) => (5, dir.display().to_string()),
+            OpenFail::NewerFile { db, file, known } => {
+                s.set_block_file_version(file.to_string().into());
+                s.set_block_known_version(known.to_string().into());
+                (6, db.display().to_string())
+            }
+            OpenFail::VersionUnreadable { why, .. } => (7, why.clone()),
         };
         s.set_block_kind(kind);
         s.set_block_detail(detail.into());

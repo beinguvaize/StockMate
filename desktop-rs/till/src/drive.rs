@@ -518,6 +518,13 @@ pub fn selftest() -> i32 {
     crate::motioncheck::checks(&mut |name, ok, detail| c.check(name, ok, detail));
     crate::motioncheck::timing();
 
+    // ---- last: a data file from a newer till shows the blocking screen, and keys do nothing
+    *d.h.till.borrow_mut() = Till::blocked(OpenFail::NewerFile { db: PathBuf::from("till.db"), file: 9, known: 3 }, Box::new(MemoryStore::sample()), d.clock.clone(), INR, GST);
+    d.h.after();
+    d.key(SK::Return);
+    d.key(SK::Escape);
+    c.check("a newer till's file: the out-of-date screen with both versions, and it stays", s.get_screen() == 4 && s.get_block_kind() == 6 && s.get_block_file_version() == "9" && s.get_block_known_version() == "3", format!("screen={} kind={}", s.get_screen(), s.get_block_kind()));
+
     let ms = t0.elapsed().as_millis();
     let _ = std::fs::remove_dir_all(selftest_dir());
     println!("selftest: {} passed, {} failed ({} ms, {})", c.pass, c.fail, ms, headless::mem_line());
@@ -889,6 +896,17 @@ pub fn shots(dir: PathBuf) -> i32 {
     }
     d.h.after();
     d.shot(&dir, "24b-blocked-already-open");
+
+    // the data file was last used by a newer till; then one whose version is unreadable
+    let db = PathBuf::from("%LOCALAPPDATA%\\bookledger\\till\\till.db");
+    for (fail, name) in [
+        (OpenFail::NewerFile { db: db.clone(), file: 4, known: 3 }, "24c-blocked-newer-file"),
+        (OpenFail::VersionUnreadable { db, why: "the version record is damaged".into() }, "24d-blocked-version-unreadable"),
+    ] {
+        *d.h.till.borrow_mut() = Till::blocked(fail, Box::new(MemoryStore::sample()), d.clock.clone(), INR, GST);
+        d.h.after();
+        d.shot(&dir, name);
+    }
 
     pay_shots(&dir);
     return_refused_shots(&dir);
