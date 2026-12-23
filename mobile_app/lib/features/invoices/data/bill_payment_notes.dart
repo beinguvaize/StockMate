@@ -20,6 +20,23 @@ String _list(List<PendingBillPayment> ps) => ps
 String _figures(BillPaymentCheck c) =>
     'This bill now shows ${Money.inr(c.paid)} paid of ${Money.inr(c.total)}.';
 
+List<PendingBillPayment> _young(BillPaymentCheck c) =>
+    [for (final p in c.cannotTell) if (!c.choose.contains(p)) p];
+
+String resendLabel(PendingBillPayment p) =>
+    'Resend the ${Money.inr(p.amount)} from ${_day(p)} (safe: counted once)';
+
+const kNewPaymentLabel = 'This is a new payment today';
+
+String billChangedNote(PendingBillPayment p, BillPaymentCheck? c) => [
+      'The ${Money.inr(p.amount)} was sent, but this bill does not show exactly '
+          'that much more: it changed on another device, or less was taken.',
+      if (c != null)
+        'It now shows ${Money.inr(c.paid)} paid, '
+            '${Money.inr((c.total - c.paid).clamp(0, double.infinity))} left.',
+      'Check before taking more.',
+    ].join(' ');
+
 /// After "already recorded": [c] is null when the bill could not be read.
 String alreadySavedNote(PendingBillPayment p, BillPaymentCheck? c) => [
       'The ${Money.inr(p.amount)} ${p.method.toLowerCase()} payment from '
@@ -51,10 +68,16 @@ String billCheckNote(BillPaymentCheck c) => [
         'The last payment of ${_list(c.unconfirmed)} is not showing as saved '
             'yet. Recording the same amount the same way sends that payment '
             'again, so it cannot count twice.',
-      if (c.cannotTell.isNotEmpty)
-        'The last payment of ${_list(c.cannotTell)} may or may not be in the '
+      if (c.dropped.isNotEmpty)
+        'The payment of ${_list(c.dropped)} did not reach the server, so it '
+            'has not been recorded.',
+      if (_young(c).isNotEmpty)
+        'The last payment of ${_list(_young(c))} may or may not be in the '
             'figure below. Recording the same amount the same way sends that '
             'payment again, so it cannot count twice.',
+      if (c.choose.isNotEmpty)
+        'The payment of ${_list(c.choose)} may or may not be in the figure '
+            'below. Choose below before recording the same amount.',
       _figures(c),
     ].join(' ');
 

@@ -73,7 +73,8 @@ class _SaleServer {
 Future<Map<String, dynamic>?> _sale(_SaleServer s,
         {double amount = 400,
         String date = '2026-12-22',
-        Set<String> checked = const {}}) =>
+        Set<String> checked = const {},
+        SheetSession? sheet}) =>
     recordOnSaleBill(_store,
         tenantId: 'T1',
         saleId: 'SAL-1',
@@ -81,14 +82,15 @@ Future<Map<String, dynamic>?> _sale(_SaleServer s,
         date: date,
         method: 'CASH',
         settle: s.settle,
-        checked: checked);
+        sheet: sheet ?? SheetSession(checked: {...checked}));
 
 Future<SettleAnswer> _record(_Server s,
         {double amount = 400,
         String method = 'UPI',
         String sale = 'SAL-1',
         String date = '2026-12-22',
-        Set<String> checked = const {}}) =>
+        Set<String> checked = const {},
+        SheetSession? sheet}) =>
     recordOnClientBill(s.rpc, _store,
         tenantId: 'T1',
         clientId: 'C1',
@@ -97,11 +99,11 @@ Future<SettleAnswer> _record(_Server s,
         date: date,
         method: method,
         recordedBy: 'U1',
-        checked: checked);
+        sheet: sheet ?? SheetSession(checked: {...checked}));
 
 Future<BillPaymentCheck> _check(_Server s, {double paid = 0}) =>
-    checkPendingPayments(_store, 'T1', 'SAL-1',
-        readBill: (_) async => {'paidAmount': paid, 'totalAmount': 1000},
+    checkPendingPayments(_store, 'SAL-1',
+        readBill: (_) async => {'tenant_id': 'T1', 'paidAmount': paid, 'totalAmount': 1000},
         hasReceipt: (p, _) async => s.receipts.containsKey(p.id));
 
 Future<Object?> _error(Future<Object?> f) async {
@@ -207,7 +209,7 @@ void main() {
     final s = _Server()..loseReply = true;
     await expectLater(_record(s), throwsA(isA<TimeoutException>()));
     await expectLater(
-        checkPendingPayments(_store, 'T1', 'SAL-1',
+        checkPendingPayments(_store, 'SAL-1',
             readBill: (_) async => throw TimeoutException('no'),
             hasReceipt: (_, _) async => true),
         throwsA(isA<TimeoutException>()));
@@ -334,7 +336,6 @@ void main() {
       for (final (answer, before, want) in [
         ({'recorded': 0, 'paid_amount': 1000}, 1000.0, 0.0),
         ({'recorded': 100, 'paid_amount': 1000}, 900.0, 100.0),
-        ({'paid_amount': 1000}, 900.0, 100.0), // walk-in: no 'recorded'
       ]) {
         final got = await _error(recordOnSaleBill(_store,
             tenantId: 'T1',
@@ -387,6 +388,114 @@ void main() {
     });
   });
 
+  group('old attempts and walk-in re-read', () {
+    final later = const Duration(days: 3);
+    Future<void> age() async {
+      final t = DateTime.now().add(later);
+      _store.clock = () => t;
+      addTearDown(() => _store.clock = DateTime.now);
+    }
+
+    Future<BillPaymentCheck> checkSale(bool? found, {Set<String> sent = const {}}) =>
+        checkPendingPayments(_store, 'SAL-1',
+            session: sent,
+            readBill: (_) async =>
+                {'tenant_id': 'T1', 'paidAmount': 0, 'totalAmount': 1000},
+            hasReceipt: (_, _) async => found);
+
+    test('client bill: an old attempt with no receipt is dropped, new date',
+        () async {
+      final s = _Server()..loseReply = true;
+      await expectLater(_record(s), throwsA(isA<TimeoutException>()));
+      s.receipts.clear();
+      await age();
+      expect(await _error(_record(s, date: '2026-12-25')),
+          isA<UnconfirmedPaymentExists>(), reason: 'not resent unasked');
+      final c = await checkSale(false);
+      expect(c.dropped, hasLength(1));
+      expect(billCheckNote(c), contains('did not reach the server'));
+      await _record(s, date: '2026-12-25');
+      expect(s.calls.last['p_id'], isNot(s.calls.first['p_id']));
+      expect(s.calls.last['p_date'], '2026-12-25');
+    });
+
+    test('the same sheet session resends the id and date however late',
+        () async {
+      final s = _Server()..loseReply = true;
+      final sheet = SheetSession();
+      await expectLater(
+          _record(s, sheet: sheet), throwsA(isA<TimeoutException>()));
+      await age();
+      expect(await _error(_record(s, sheet: sheet, date: '2026-12-25')),
+          isA<PaymentAlreadySaved>());
+      expect(s.calls.last['p_id'], s.calls.first['p_id']);
+      expect(s.calls.last['p_date'], '2026-12-22');
+    });
+
+    test('walk-in: old attempt needs a choice; resend or new', () async {
+      final s = _SaleServer()..loseReply = true;
+      await expectLater(_sale(s), throwsA(isA<TimeoutException>()));
+      await age();
+      final c = await checkSale(null);
+      final old = c.choose.single;
+      expect(resendLabel(old), contains('from 22 Dec (safe: counted once)'));
+      final sheet = SheetSession(checked: {old.id});
+      expect(await _error(_sale(s, sheet: sheet)),
+          isA<UnconfirmedPaymentExists>());
+      sheet.resend = old.id;
+      expect(await _error(_sale(s, sheet: sheet, date: '2026-12-25')),
+          isA<PaymentAlreadySaved>());
+      expect(s.calls.last['opId'], old.id);
+      expect(s.calls.last['date'], '2026-12-22');
+
+      s.loseReply = true;
+      await expectLater(_sale(s), throwsA(isA<TimeoutException>()));
+      _store.clock = () => DateTime.now().add(later * 2);
+      final second = (await checkSale(null)).choose.single;
+      await _store.remove(second.id); // "This is a new payment today"
+      await _sale(s, date: '2026-12-28');
+      expect(s.calls.last['opId'], isNot(second.id));
+      expect(s.calls.last['date'], '2026-12-28');
+    });
+
+    test('the bill\'s shop is used, whatever shop is signed in', () async {
+      final s = _SaleServer()..loseReply = true;
+      await expectLater(_sale(s), throwsA(isA<TimeoutException>()));
+      expect(await _store.forBill('OTHER', 'SAL-1'), isEmpty);
+      final c = await checkSale(null);
+      expect(c.cannotTell, hasLength(1), reason: 'read under the bill\'s shop');
+    });
+
+    test('walk-in: the bill not reading before + sent is never "recorded"',
+        () async {
+      Future<Object?> go(double after) => _error(recordOnSaleBill(_store,
+          tenantId: 'T1',
+          saleId: 'SAL-1',
+          paidBefore: 100,
+          readPaid: () async => after,
+          amount: 400,
+          date: '2026-12-22',
+          method: 'CASH',
+          settle: (
+                  {required amount,
+                  required method,
+                  required date,
+                  required opId}) async =>
+              {'paid_amount': 500}));
+      expect(await go(500), isNull);
+      expect(await go(900), isA<PaymentBillChanged>()); // another device
+      expect(await go(300), isA<PaymentBillChanged>());
+      final got = await go(900) as PaymentBillChanged;
+      expect(
+          billChangedNote(
+              got.attempt,
+              const BillPaymentCheck(
+                  paid: 900, total: 1000, landed: [], unconfirmed: [])),
+          allOf(contains('another device'), contains('left'),
+              contains('Check before taking more')));
+    });
+  });
+
   group('the settle_sale_payment route', () {
     test('a lost reply then reopen resends the op id, date too, once', () async {
       final s = _SaleServer()..loseReply = true;
@@ -430,8 +539,8 @@ void main() {
         () async {
       final s = _SaleServer()..loseReply = true;
       await expectLater(_sale(s), throwsA(isA<TimeoutException>()));
-      final c = await checkPendingPayments(_store, 'T1', 'SAL-1',
-          readBill: (_) async => {'paidAmount': 0, 'totalAmount': 1000},
+      final c = await checkPendingPayments(_store, 'SAL-1',
+          readBill: (_) async => {'tenant_id': 'T1', 'paidAmount': 0, 'totalAmount': 1000},
           hasReceipt: (_, _) async => null);
       expect(c.cannotTell, hasLength(1));
       expect(c.landed, isEmpty);

@@ -43,6 +43,11 @@ class PendingBillPayment {
   final String date;
   final String route;
 
+  /// How long an attempt is resent without being asked (same id, its own
+  /// date). After that, only the sheet session that sent it, or the person
+  /// choosing it, may resend: a later payment must not go out misdated.
+  static const freshFor = Duration(minutes: 10);
+
   bool sameAs(String r, double amt, String m) =>
       route == r && method == m && (amount - amt).abs() < 0.005;
 

@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
+import 'package:mobile_app/features/invoices/data/bill_payment_notes.dart';
 import 'package:mobile_app/features/invoices/data/client_bill_payment.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/invoices/data/pending_bill_payments.dart';
@@ -42,7 +43,8 @@ void main() {
               paymentStatus: 'UNPAID'),
           onRecord: (_, _, _) async {},
           pending: () async => [_earlier],
-          check: () => gate.future,
+          check: (_) => gate.future,
+          drop: (_) async {},
         ),
       ),
     ));
@@ -56,14 +58,16 @@ void main() {
     await t.pump();
     expect(find.textContaining('was saved'), findsOneWidget);
     expect(t.widget<BlSlide>(find.byType(BlSlide)).enabled, true);
-    expect(t.widget<BlSlide>(find.byType(BlSlide)).label, contains('600'));
+    expect(t.widget<BlSlide>(find.byType(BlSlide)).label, contains('400'));
     await t.pumpWidget(const SizedBox());
   });
 
   Future<void> pumpSheet(
     WidgetTester t, {
-    required Future<void> Function(double, String, Set<String>) onRecord,
+    required Future<void> Function(double, String, SheetSession) onRecord,
     required Future<BillPaymentCheck> Function() check,
+    Future<void> Function(String)? drop,
+    double total = 1000,
     required Future<List<PendingBillPayment>> Function() pending,
   }) async {
     t.view.physicalSize = const Size(900, 1600);
@@ -74,12 +78,13 @@ void main() {
         body: PaymentSheet(
           invoice: Invoice(
               id: 'SAL-1',
-              grandTotal: 1000,
+              grandTotal: total,
               paidAmount: 0,
               paymentStatus: 'UNPAID'),
           onRecord: onRecord,
           pending: pending,
-          check: check,
+          check: (_) => check(),
+          drop: drop ?? (_) async {},
         ),
       ),
     ));
@@ -106,13 +111,13 @@ void main() {
           landed: const [],
           unconfirmed: const [],
           cannotTell: [_earlier]),
-      onRecord: (amt, method, checked) => recordOnSaleBill(store,
+      onRecord: (amt, method, sheet) => recordOnSaleBill(store,
           tenantId: 'T1',
           saleId: 'SAL-1',
           amount: amt,
           date: '2026-12-22',
           method: method,
-          checked: checked,
+          sheet: sheet,
           settle: (
               {required amount,
               required method,
@@ -140,7 +145,7 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
 
-  testWidgets('already saved: the sheet stays, shows what is left', (t) async {
+  testWidgets('already saved: the sheet stays, box holds that payment', (t) async {
     var tries = 0;
     await pumpSheet(
       t,
@@ -156,7 +161,87 @@ void main() {
     expect(tries, 1);
     expect(find.textContaining('was already saved'), findsOneWidget);
     expect(find.textContaining('slide again'), findsOneWidget);
+    expect(t.widget<BlSlide>(find.byType(BlSlide)).label, contains('400'));
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('already saved: box holds that payment, not all that is left',
+      (t) async {
+    final sent = <double>[];
+    final p = PendingBillPayment(
+        id: 'CP-2',
+        tenantId: 'T1',
+        saleId: 'SAL-1',
+        amount: 500,
+        method: 'CASH',
+        date: '2026-12-22',
+        savedAt: DateTime.now());
+    await pumpSheet(
+      t,
+      total: 2000,
+      pending: () async => const [],
+      check: () async => const BillPaymentCheck(
+          paid: 500, total: 2000, landed: [], unconfirmed: []),
+      onRecord: (amt, _, _) async {
+        sent.add(amt);
+        if (sent.length == 1) throw PaymentAlreadySaved(p);
+      },
+    );
+    await slide(t);
     expect(t.widget<BlSlide>(find.byType(BlSlide)).label, contains('500'));
+    await slide(t);
+    expect(sent.last, 500);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a held send keeps what was typed (and shows the note)',
+      (t) async {
+    final sent = <double>[];
+    await pumpSheet(
+      t,
+      pending: () async => const [], // a different shop id would find nothing
+      check: () async => BillPaymentCheck(
+          paid: 500, total: 1000, landed: [_earlier], unconfirmed: const []),
+      onRecord: (amt, _, _) async {
+        sent.add(amt);
+        if (sent.length == 1) throw UnconfirmedPaymentExists([_earlier]);
+      },
+    );
+    await t.enterText(find.byType(TextField), '300');
+    await slide(t);
+    expect(find.textContaining('was saved'), findsOneWidget);
+    expect(t.widget<TextField>(find.byType(TextField)).controller!.text, '300');
+    await slide(t);
+    expect(sent, [300, 300]);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('walk-in old attempt: the two choices', (t) async {
+    final sent = <(double, String?)>[];
+    final dropped = <String>[];
+    Future<void> open() => pumpSheet(
+          t,
+          pending: () async => [_earlier],
+          drop: (id) async => dropped.add(id),
+          check: () async => BillPaymentCheck(
+              paid: 0,
+              total: 1000,
+              landed: const [],
+              unconfirmed: const [],
+              cannotTell: [_earlier],
+              choose: [_earlier]),
+          onRecord: (amt, _, sheet) async => sent.add((amt, sheet.resend)),
+        );
+    await open();
+    await t.tap(find.textContaining('Resend the'));
+    await t.pump();
+    expect(sent, [(400.0, 'CP-1')]);
+    await t.pumpWidget(const SizedBox());
+    await open();
+    await t.tap(find.text(kNewPaymentLabel));
+    await t.pump();
+    expect(dropped, ['CP-1']);
+    expect(find.text(kNewPaymentLabel), findsNothing);
     await t.pumpWidget(const SizedBox());
   });
 }

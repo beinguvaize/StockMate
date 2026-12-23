@@ -15,6 +15,7 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:mobile_app/core/database/sync_errors.dart';
 import 'package:mobile_app/core/sync/money_actions.dart' show serverReason;
 import 'package:mobile_app/core/utils/ids.dart';
@@ -51,6 +52,35 @@ class PaymentNotFullyRecorded implements Exception {
   final double recorded;
 }
 
+/// One Record payment sheet, from opening to closing.
+class SheetSession {
+  SheetSession({Set<String>? checked, Set<String>? sent, this.resend})
+      : checked = checked ?? <String>{},
+        sent = sent ?? <String>{};
+
+  /// Attempts the person has been shown the bill for.
+  final Set<String> checked;
+
+  /// Attempts sent from this sheet.
+  final Set<String> sent;
+
+  /// An old attempt the person has just chosen to send again.
+  String? resend;
+}
+
+/// True when [p] is too old to be resent unless the person says so.
+bool isStaleAttempt(
+        PendingBillPayments store, PendingBillPayment p, Set<String> sent) =>
+    !sent.contains(p.id) &&
+    store.clock().difference(p.savedAt) > PendingBillPayment.freshFor;
+
+/// The server accepted a walk-in payment but the bill does not read as the
+/// paid figure before plus what was sent, so it is not called fully recorded.
+class PaymentBillChanged implements Exception {
+  const PaymentBillChanged(this.attempt);
+  final PendingBillPayment attempt;
+}
+
 /// Why no payment can be recorded on this sale row, or null.
 String? billClosedReason(Map<String, dynamic>? sale) {
   if (sale == null) return null;
@@ -65,8 +95,9 @@ String? billClosedReason(Map<String, dynamic>? sale) {
 /// The one rule both routes follow. An attempt is saved in [store] before it
 /// is sent and dropped only on a confirmed answer or a refused first send, so the same
 /// bill, route, amount and method resend the same id however the sheet was
-/// left. [checked] holds the ids of unconfirmed attempts the person has been
-/// shown the bill for; any other one that differs stops the send with
+/// left, for as long as [isStaleAttempt] is false (or the person chose it). Any
+/// unconfirmed attempt that differs and is not in [SheetSession.checked], or a
+/// stale one of the same kind not chosen, stops the send with
 /// [UnconfirmedPaymentExists]. Both server functions record an id once.
 ///
 /// Throws a plain sentence when this money is certainly not in the books;
@@ -80,15 +111,22 @@ Future<(SettleAnswer, dynamic, PendingBillPayment)> _attempt(
   required double amount,
   required String date,
   required String method,
-  required Set<String> checked,
+  required SheetSession sheet,
   required Future<dynamic> Function(PendingBillPayment attempt) send,
 }) async {
   final pending = await store.forBill(tenantId, saleId);
   PendingBillPayment? same;
   for (final p in pending) {
-    if (p.sameAs(route, amount, method)) same = p;
+    if (sheet.resend != null) {
+      if (p.id == sheet.resend) same = p;
+    } else if (p.sameAs(route, amount, method)) {
+      if (isStaleAttempt(store, p, sheet.sent)) {
+        throw UnconfirmedPaymentExists(pending);
+      }
+      same = p;
+    }
   }
-  if (same == null && pending.any((p) => !checked.contains(p.id))) {
+  if (same == null && pending.any((p) => !sheet.checked.contains(p.id))) {
     throw UnconfirmedPaymentExists(pending);
   }
   final resend = same != null;
@@ -103,6 +141,8 @@ Future<(SettleAnswer, dynamic, PendingBillPayment)> _attempt(
           date: date,
           route: route);
   if (!resend) await store.add(attempt);
+  sheet.sent.add(attempt.id);
+  sheet.resend = null;
   final dynamic answer;
   try {
     answer = await send(attempt);
@@ -144,7 +184,7 @@ Future<SettleAnswer> recordOnClientBill(
   required String date,
   required String method,
   String? recordedBy,
-  Set<String> checked = const {},
+  SheetSession? sheet,
   void Function(dynamic answer)? onAnswer,
 }) async {
   final (what, answer, attempt) = await _attempt(
@@ -155,7 +195,7 @@ Future<SettleAnswer> recordOnClientBill(
     amount: amount,
     date: date,
     method: method,
-    checked: checked,
+    sheet: sheet ?? SheetSession(),
     send: (a) => sendClientCollection(
       rpc,
       id: a.id,
@@ -189,13 +229,15 @@ double? amountOnBill(dynamic answer, String saleId) {
 /// Any other bill with a sale (cash/UPI, walk-in): settle_sale_payment, which
 /// records a p_op_id once (20270104, kept in 20270132). Answers the server's
 /// word on the bill. A resend it already had is [PaymentAlreadySaved]; less
-/// recorded than sent is [PaymentNotFullyRecorded]. [paidBefore] is the bill's
-/// paid figure before this send, for a walk-in answer with no 'recorded'.
+/// recorded than sent is [PaymentNotFullyRecorded]. A walk-in answer has no
+/// 'recorded': the bill is read again ([readPaid]) and unless it shows exactly
+/// [paidBefore] plus the amount, it is [PaymentBillChanged].
 Future<Map<String, dynamic>?> recordOnSaleBill(
   PendingBillPayments store, {
   required String tenantId,
   required String saleId,
   double? paidBefore,
+  Future<double?> Function()? readPaid,
   required double amount,
   required String date,
   required String method,
@@ -205,7 +247,7 @@ Future<Map<String, dynamic>?> recordOnSaleBill(
           required String date,
           required String opId})
       settle,
-  Set<String> checked = const {},
+  SheetSession? sheet,
 }) async {
   final (what, answer, attempt) = await _attempt(
     store,
@@ -215,23 +257,27 @@ Future<Map<String, dynamic>?> recordOnSaleBill(
     amount: amount,
     date: date,
     method: method,
-    checked: checked,
+    sheet: sheet ?? SheetSession(),
     send: (a) => settle(
         amount: a.amount, method: a.method, date: a.date, opId: a.id),
   );
   final map = answer is Map ? Map<String, dynamic>.from(answer) : null;
-  var recorded = (map?['recorded'] as num?)?.toDouble();
-  final paidNow = (map?['paid_amount'] as num?)?.toDouble();
-  if (recorded == null &&
-      what == SettleAnswer.recorded &&
-      paidBefore != null &&
-      paidNow != null) {
-    recorded = paidNow - paidBefore;
-  }
+  final recorded = (map?['recorded'] as num?)?.toDouble();
   if (recorded != null && recorded < attempt.amount - 0.005) {
     throw PaymentNotFullyRecorded(attempt, recorded < 0 ? 0 : recorded);
   }
   if (what == SettleAnswer.alreadyRecorded) throw PaymentAlreadySaved(attempt);
+  if (recorded == null && paidBefore != null && readPaid != null) {
+    double? now;
+    try {
+      now = await readPaid();
+    } catch (e) {
+      debugPrint('[record payment] could not re-read the bill: $e');
+    }
+    if (now == null || (now - paidBefore - attempt.amount).abs() > 0.005) {
+      throw PaymentBillChanged(attempt);
+    }
+  }
   return map;
 }
 
@@ -248,6 +294,8 @@ class BillPaymentCheck {
     required this.landed,
     required this.unconfirmed,
     this.cannotTell = const [],
+    this.dropped = const [],
+    this.choose = const [],
   });
 
   final double paid;
@@ -261,6 +309,12 @@ class BillPaymentCheck {
 
   /// Kept too: the payment writes no receipt to look for (a walk-in bill).
   final List<PendingBillPayment> cannotTell;
+
+  /// Old attempts with no receipt: they did not land, and are dropped.
+  final List<PendingBillPayment> dropped;
+
+  /// Old ones among [cannotTell]: the person says whether to resend.
+  final List<PendingBillPayment> choose;
 }
 
 /// Reads the bill, then looks each unconfirmed attempt's receipt up.
@@ -268,28 +322,40 @@ class BillPaymentCheck {
 /// fails is rethrown and nothing is dropped.
 Future<BillPaymentCheck> checkPendingPayments(
   PendingBillPayments store,
-  String tenantId,
   String saleId, {
+  Set<String> session = const {},
   required Future<Map<String, dynamic>?> Function(String saleId) readBill,
   required Future<bool?> Function(
           PendingBillPayment p, Map<String, dynamic> bill)
       hasReceipt,
 }) async {
-  final pending = await store.forBill(tenantId, saleId);
   Future<Map<String, dynamic>> read() async =>
       await readBill(saleId) ??
       (throw 'This bill was not found on the server.');
   var bill = await read();
+  // The shop is the bill's own, as when the attempt was saved.
+  final pending =
+      await store.forBill('${bill['tenant_id'] ?? ''}', saleId);
   final landed = <PendingBillPayment>[];
   final unconfirmed = <PendingBillPayment>[];
   final cannotTell = <PendingBillPayment>[];
+  final dropped = <PendingBillPayment>[];
+  final choose = <PendingBillPayment>[];
   for (final p in pending) {
     final found = await hasReceipt(p, bill);
-    (found == null ? cannotTell : found ? landed : unconfirmed).add(p);
+    final stale = isStaleAttempt(store, p, session);
+    if (found == null) {
+      cannotTell.add(p);
+      if (stale) choose.add(p);
+    } else if (found) {
+      landed.add(p);
+    } else {
+      (stale ? dropped : unconfirmed).add(p);
+    }
   }
   // Read again so the figure includes a receipt found above.
   if (landed.isNotEmpty) bill = await read();
-  for (final p in landed) {
+  for (final p in [...landed, ...dropped]) {
     await store.remove(p.id);
   }
   return BillPaymentCheck(
@@ -298,5 +364,7 @@ Future<BillPaymentCheck> checkPendingPayments(
     landed: landed,
     unconfirmed: unconfirmed,
     cannotTell: cannotTell,
+    dropped: dropped,
+    choose: choose,
   );
 }
