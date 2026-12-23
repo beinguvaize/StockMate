@@ -248,35 +248,206 @@ fn refuse_open(db: &Path, size: u64, key: &str, finished: bool) -> Option<OpenFa
 }
 
 /// Would playing back the `-journal` undo a cut-off switch to WAL mode and nothing else?
-/// Tried on a copy of both files in the system's temp folder (they are encrypted), so that
-/// nothing changes here. The switch rewrites page 1 only, and in it only the mode and a
-/// change counter. So afterwards the length and every other page must be the same byte for
-/// byte, page 1 must say the same about the data, and the copy must be in the older mode.
+/// Anything that is not exactly that is refused:
+/// * the journal is whole and holds page 1 only (`only_page_1`);
+/// * tried on a copy, every other page stays the same byte for byte, and page 1 differs in
+///   nothing but the bytes that the switch writes (`only_the_switch`);
+/// * the copy passes the full `integrity_check` and has the same bills as the file.
+///
+/// The copy of both files (they are encrypted) is in the system's temp folder, not in the
+/// data folder: this may end in a refusal, which must leave the data folder as it was, and a
+/// copy left there by a kill could be taken for the till's data.
 fn undoes_only_the_wal_switch(db: &Path, key: &str) -> Result<bool, Box<dyn std::error::Error>> {
+    let journal = db.with_file_name(format!("{DB_FILE}-journal"));
+    if !only_page_1(&std::fs::read(&journal)?, std::fs::metadata(db)?.len()) {
+        return Ok(false);
+    }
     struct Temp(PathBuf);
     impl Drop for Temp {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            let _ = remove_undo_folder(&self.0);
         }
     }
-    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let t = Temp(std::env::temp_dir().join(format!("bookledger-till-undo-{}-{n}", std::process::id())));
-    let _ = std::fs::remove_dir_all(&t.0);
-    std::fs::create_dir_all(&t.0)?;
+    let t = Temp(make_undo_folder(&std::env::temp_dir())?);
     let copy = t.0.join(DB_FILE);
     std::fs::copy(db, &copy)?;
-    std::fs::copy(db.with_file_name(format!("{DB_FILE}-journal")), t.0.join(format!("{DB_FILE}-journal")))?;
+    std::fs::copy(&journal, t.0.join(format!("{DB_FILE}-journal")))?;
+    crate::store::chaos_pause();
     {
         let c = Connection::open(&copy)?;
         apply_key(&c, key)?;
         readable(&c)?; // plays it back
         let mode: String = c.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
-        if mode != "delete" {
+        let whole: String = c.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+        if mode != "delete" || whole != "ok" {
             return Ok(false);
         }
     }
-    Ok(same_after_page_1(db, &copy)? && page_1_facts(db, key)? == page_1_facts(&copy, key)?)
+    Ok(same_after_page_1(db, &copy)? && only_the_switch(&page_1(&copy, key)?, &page_1(db, key)?) && bills(db, key)? == bills(&copy, key)?)
+}
+
+/// Is this SQLite undo file whole, does it hold page 1 once and nothing else, and does it
+/// leave the file's length alone? Layout: https://www.sqlite.org/fileformat2.html#the_rollback_journal
+fn only_page_1(journal: &[u8], db_len: u64) -> bool {
+    const PAGE: usize = FIRST_WRITE as usize;
+    let n = |at: usize| journal.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+    let (Some(nonce), Some(pages), Some(sector), Some(page_size)) = (n(12), n(16), n(20), n(24)) else { return false };
+    let header = sector as usize;
+    if !(512..=65_536).contains(&sector)
+        || !sector.is_power_of_two()
+        || page_size as usize != PAGE
+        || u64::from(pages) * FIRST_WRITE != db_len
+    {
+        return false;
+    }
+    // one record: page number, page, checksum
+    let whole = journal.len() == header + PAGE + 8 && n(header) == Some(1) && {
+        let page = &journal[header + 4..header + 4 + PAGE];
+        let sum = (1..).map_while(|k| PAGE.checked_sub(200 * k).filter(|at| *at > 0)).fold(nonce, |sum, at| sum.wrapping_add(page[at].into()));
+        n(header + 4 + PAGE) == Some(sum)
+    };
+    // The mark and the number of records come last, before SQLite touches the data file.
+    match &journal[..12] {
+        [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7, 0, 0, 0, 1] => whole,
+        // Stopped before that: SQLite sees nothing to play back. The record is there, or a
+        // part of it.
+        [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] => whole || (header..header + PAGE + 8).contains(&journal.len()) && n(header).is_none_or(|page| page == 1),
+        _ => false,
+    }
+}
+
+/// Page 1 decrypted, but for the end of it that belongs to the encryption (a random start
+/// value and a checksum). Changes nothing.
+fn page_1(db: &Path, key: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mut c = open_immutable(db, key)?;
+    let all = c.serialize("main")?;
+    let page = all.get(..FIRST_WRITE as usize).ok_or("no page 1")?;
+    // a page that cannot be read comes back as zeros
+    if !page.starts_with(b"SQLite format 3\0") {
+        return Err("page 1 cannot be read".into());
+    }
+    Ok(page[..page.len() - page[20] as usize].to_vec())
+}
+
+/// `now` is `old` itself, or `old` after the switch to WAL mode. The switch writes these
+/// bytes of page 1 and no others (https://www.sqlite.org/fileformat2.html#the_database_header):
+/// * 18 and 19, the format's write and read version: 1 becomes 2;
+/// * 24-27, the change counter: a new one (in an encrypted file not simply one more, because
+///   SQLite counts up from the encrypted bytes);
+/// * 92-95, the change counter for which 96-99 is valid: the same as the counter;
+/// * 96-99, the version number of the SQLite that wrote it.
+fn only_the_switch(old: &[u8], now: &[u8]) -> bool {
+    if old == now {
+        return true;
+    }
+    old.len() == now.len()
+        && old.len() > 100
+        && (0..old.len()).all(|at| old[at] == now[at] || matches!(at, 18 | 19 | 24..=27 | 92..=99))
+        && old[18..20] == [1, 1]
+        && now[18..20] == [2, 2]
+        && now[92..96] == now[24..28]
+}
+
+/// How many bills, and the number of the last one. Changes nothing.
+fn bills(db: &Path, key: &str) -> rusqlite::Result<(i64, Option<String>)> {
+    open_immutable(db, key)?.query_row("SELECT COUNT(*), (SELECT number FROM bills ORDER BY rowid DESC LIMIT 1) FROM bills", [], |r| Ok((r.get(0)?, r.get(1)?)))
+}
+
+fn open_immutable(db: &Path, key: &str) -> rusqlite::Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let c = Connection::open_with_flags(immutable_uri(db)?, flags)?;
+    apply_key(&c, key)?;
+    Ok(c)
+}
+
+const UNDO_FOLDER: &str = "bookledger-till-undo-";
+/// Made first in every such folder. Without it the folder is not ours to remove.
+const UNDO_MARKER: &str = ".bookledger-undo-copy";
+/// Older than this, a folder of ours in the temp folder was left by a till that was killed.
+const UNDO_FOLDER_STALE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Makes a new folder that only this user can open, with the marker in it. On Unix that is
+/// mode 0700. On Windows it takes the access of the temp folder, which by default is inside
+/// the user's profile: the user, SYSTEM and administrators.
+fn make_undo_folder(temp: &Path) -> std::io::Result<PathBuf> {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    loop {
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = temp.join(format!("{UNDO_FOLDER}{}-{n}", std::process::id()));
+        match b.create(&p) {
+            Ok(()) => {
+                std::fs::File::create_new(p.join(UNDO_MARKER))?;
+                return Ok(p);
+            }
+            // never a folder that is already there: it may be someone else's, or a link
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Removes one of our folders, file by file and by exact name, the marker last. A folder
+/// with anything else in it stays: it is never emptied as a whole.
+fn remove_undo_folder(folder: &Path) -> std::io::Result<()> {
+    for suffix in ["-journal", "-wal", "-shm", ""] {
+        match std::fs::remove_file(folder.join(format!("{DB_FILE}{suffix}"))) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    std::fs::remove_file(folder.join(UNDO_MARKER))?;
+    std::fs::remove_dir(folder)
+}
+
+/// A data folder with a name like our temp copies is refused: the till removes those.
+pub fn folder_problem(dir: &Path) -> Option<OpenFail> {
+    let ours = |p: &Path| p.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().starts_with(UNDO_FOLDER));
+    let real = std::fs::canonicalize(dir).ok();
+    (ours(dir) || real.is_some_and(|p| ours(&p))).then(|| {
+        OpenFail::Io(format!(
+            "The till's data cannot be kept in {}: folder names that start with {UNDO_FOLDER} are for temporary copies, which the till removes. Rename the folder, or choose another one",
+            dir.display()
+        ))
+    })
+}
+
+/// At the start of the till: removes the copies that a killed till left in the temp folder.
+pub fn remove_stale_undo_folders() {
+    sweep_undo_folders(&std::env::temp_dir(), std::time::SystemTime::now());
+}
+
+/// Only real folders (no links or junctions) directly in `temp`, named as `make_undo_folder`
+/// names them, with our marker and nothing but our copies inside, in which nothing has
+/// changed for a while: another till may be using a newer one.
+fn sweep_undo_folders(temp: &Path, now: std::time::SystemTime) {
+    let named = |name: &str| {
+        let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        name.strip_prefix(UNDO_FOLDER).and_then(|r| r.split_once('-')).is_some_and(|(pid, n)| number(pid) && number(n))
+    };
+    let old = |m: std::io::Result<std::fs::Metadata>| {
+        m.and_then(|m| m.modified()).is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age > UNDO_FOLDER_STALE))
+    };
+    let copy = |f: &std::fs::DirEntry| {
+        let name = f.file_name();
+        let known = name == UNDO_MARKER || ["", "-journal", "-wal", "-shm"].iter().any(|s| name.to_str() == Some(&format!("{DB_FILE}{s}")));
+        known && f.file_type().is_ok_and(|t| t.is_file()) && old(f.metadata())
+    };
+    let Ok(all) = std::fs::read_dir(temp) else { return };
+    for e in all.flatten() {
+        // file_type and DirEntry::metadata do not follow links
+        if !e.file_name().to_str().is_some_and(named) || !e.file_type().is_ok_and(|t| t.is_dir()) || !old(e.metadata()) {
+            continue;
+        }
+        let Ok(inside) = std::fs::read_dir(e.path()).and_then(|r| r.collect::<std::io::Result<Vec<_>>>()) else { continue };
+        if inside.iter().all(copy) && inside.iter().any(|f| f.file_name() == UNDO_MARKER) {
+            if let Err(why) = remove_undo_folder(&e.path()) {
+                eprintln!("bookledger till: could not remove {}: {why}", e.path().display());
+            }
+        }
+    }
 }
 
 /// Same length, and the same bytes from the second page on.
@@ -302,21 +473,6 @@ fn same_after_page_1(a: &Path, b: &Path) -> std::io::Result<bool> {
         left -= n as u64;
     }
     Ok(true)
-}
-
-/// What page 1 says, but for the mode and the change counter. Changes nothing.
-fn page_1_facts(db: &Path, key: &str) -> rusqlite::Result<Vec<String>> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let c = Connection::open_with_flags(immutable_uri(db)?, flags)?;
-    apply_key(&c, key)?;
-    let mut facts: Vec<String> = c
-        .prepare("SELECT type || '|' || name || '|' || tbl_name || '|' || rootpage || '|' || COALESCE(sql, '') FROM sqlite_master ORDER BY rowid")?
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    for p in ["schema_version", "user_version", "application_id", "page_count", "freelist_count", "auto_vacuum"] {
-        facts.push(format!("{p}={}", c.query_row(&format!("PRAGMA {p}"), [], |r| r.get::<_, i64>(0))?));
-    }
-    Ok(facts)
 }
 
 /// Puts the torn first write of a first setup aside, so that the setup can start again.
@@ -402,6 +558,9 @@ fn lost(db: &Path, size: Option<u64>, has_key: bool, setup: &Setup) -> Option<Op
 /// For `--status`, which must never make a till: Ok(false) = no till was set up here yet.
 /// Only reads. While a first setup is running, one page is not a till yet.
 pub fn has_till(dir: &Path, src: &KeySource) -> Result<bool, OpenFail> {
+    if let Some(fail) = folder_problem(dir) {
+        return Err(fail);
+    }
     let db = dir.join(DB_FILE);
     let size = file_size(&db)?;
     let mut key = load_key(src, &db).map_err(OpenFail::KeyStore)?;
@@ -466,6 +625,9 @@ pub fn check_backup(file: &Path, key: &crate::secret::SecretBytes) -> Result<(),
 
 /// Opens (or on first run creates) the till's database in `dir`.
 pub fn open_till_store(dir: &Path, src: &KeySource, now_unix: i64) -> Result<SqlStore, OpenFail> {
+    if let Some(fail) = folder_problem(dir) {
+        return Err(fail);
+    }
     let db = dir.join(DB_FILE);
     let size = file_size(&db)?;
     let setup = Setup::read(dir);
@@ -849,7 +1011,7 @@ mod tests {
     fn child_of_the_kill_tests() {
         let Ok(dir) = std::env::var("TILL_KILL_TEST_DIR").map(PathBuf::from) else { return };
         let src = KeySource::TestFile(dir.join("test.key"));
-        if std::env::var("TILL_KILL_TEST_JOB").as_deref() == Ok("torn") {
+        if matches!(std::env::var("TILL_KILL_TEST_JOB").as_deref(), Ok("torn" | "undo-copy")) {
             crate::store::CHAOS_PAUSE_US.store(100_000, std::sync::atomic::Ordering::Relaxed);
             let _ = open_till_store(&dir, &src, 0);
             return;
@@ -863,8 +1025,16 @@ mod tests {
     }
 
     fn start_child(dir: &Path, job: &str) -> std::process::Child {
-        std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["secure::tests::child_of_the_kill_tests", "--exact", "--nocapture"])
+        start_child_in(dir, job, None)
+    }
+
+    fn start_child_in(dir: &Path, job: &str, temp: Option<&Path>) -> std::process::Child {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        if let Some(t) = temp {
+            // Unix reads the first, Windows the others
+            c.env("TMPDIR", t).env("TMP", t).env("TEMP", t);
+        }
+        c.args(["secure::tests::child_of_the_kill_tests", "--exact", "--nocapture"])
             .env("TILL_KILL_TEST_DIR", dir)
             .env("TILL_KILL_TEST_JOB", job)
             .stdout(std::process::Stdio::null())
@@ -946,6 +1116,193 @@ mod tests {
         }
     }
 
+    #[test]
+    fn killed_while_it_tries_the_undo_file_only_a_private_copy_stays_and_is_swept_later() {
+        for _ in 0..5 {
+            let (d, src) = old_mode("undo-copy");
+            std::fs::write(d.join("till.db-journal"), undo_file(pages(&d), &[page_1(&d)])).unwrap();
+            let before = snapshot(&d);
+            // the child's own temp folder
+            let temp = tmp("undo-copy-temp");
+            std::fs::create_dir_all(&temp).unwrap();
+            let left = || std::fs::read_dir(&temp).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>();
+            let mut child = start_child_in(&d, "undo-copy", Some(&temp));
+            let t0 = std::time::Instant::now();
+            while !left().iter().any(|p| p.join("till.db-journal").exists()) {
+                assert!(t0.elapsed().as_secs() < 30, "the child never got there");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            child.kill().unwrap();
+            child.wait().unwrap();
+            assert_eq!(left().len(), 1);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(std::fs::metadata(&left()[0]).unwrap().permissions().mode() & 0o777, 0o700);
+            }
+            assert!(snapshot(&d) == before, "the data folder is as it was");
+            // too new to be sure that no till uses it
+            sweep_undo_folders(&temp, std::time::SystemTime::now());
+            assert_eq!(left().len(), 1);
+            sweep_undo_folders(&temp, std::time::SystemTime::now() + UNDO_FOLDER_STALE * 2);
+            assert!(left().is_empty());
+            assert_eq!(open_till_store(&d, &src, 0).unwrap().setting("k").as_deref(), Some("kept"));
+            for x in [&d, &temp] {
+                let _ = std::fs::remove_dir_all(x);
+            }
+        }
+    }
+
+    /// A folder in `temp` with these files in it. A name that ends in "/" is a folder.
+    fn temp_folder(temp: &Path, name: &str, files: &[&str]) -> PathBuf {
+        let p = temp.join(name);
+        std::fs::create_dir_all(&p).unwrap();
+        for f in files {
+            if let Some(sub) = f.strip_suffix('/') {
+                std::fs::create_dir_all(p.join(sub)).unwrap();
+            } else {
+                std::fs::write(p.join(f), f).unwrap();
+            }
+        }
+        p
+    }
+
+    #[test]
+    fn the_sweep_takes_only_our_own_old_folders() {
+        let temp = tmp("sweep");
+        let later = std::time::SystemTime::now() + UNDO_FOLDER_STALE * 2;
+        // other names, though the marker is there
+        for name in ["bookledger-till-undo-", "bookledger-till-undo-12", "bookledger-till-undo-12-x", "bookledger-till-undo-1-2-3", "bookledger-till", "my-bookledger-till-undo-1-2"] {
+            temp_folder(&temp, name, &[UNDO_MARKER, "till.db"]);
+        }
+        // our name, but something in it is not ours, or the marker is not there
+        let not_ours: [&[&str]; 12] = [
+            &[],
+            &["till.db"],
+            &["till.db", "till.db-journal", "till.db-wal", "till.db-shm"],
+            &[UNDO_MARKER, "till.db", "setup-done"],
+            &[UNDO_MARKER, "till.db", "first-setup"],
+            &[UNDO_MARKER, "till.db", "till.lock"],
+            &[UNDO_MARKER, "till.db", "till-config.txt"],
+            &[UNDO_MARKER, "till.db.torn-20261224-1015Z"],
+            &[UNDO_MARKER, "till.db", "copy of till.db"],
+            &[UNDO_MARKER, "till.db", "sub/"],
+            &[UNDO_MARKER, "till.db/"],
+            &[".bookledger-undo-copy/", "till.db"],
+        ];
+        for (i, files) in not_ours.iter().enumerate() {
+            temp_folder(&temp, &format!("bookledger-till-undo-7-{i}"), files);
+        }
+        std::fs::write(temp.join("bookledger-till-undo-3-0"), b"a file").unwrap();
+        // links: to a folder that would be removed under its own name, and one inside
+        #[cfg(unix)]
+        {
+            let target = temp_folder(&temp, "target", &[UNDO_MARKER, "till.db"]);
+            std::os::unix::fs::symlink(&target, temp.join("bookledger-till-undo-4-0")).unwrap();
+            let p = temp_folder(&temp, "bookledger-till-undo-4-1", &[UNDO_MARKER]);
+            std::os::unix::fs::symlink(target.join("till.db"), p.join("till.db")).unwrap();
+        }
+        let before = tree(&temp);
+        let ours = [
+            temp_folder(&temp, "bookledger-till-undo-12-0", &[UNDO_MARKER]),
+            temp_folder(&temp, "bookledger-till-undo-12-1", &[UNDO_MARKER, "till.db"]),
+            temp_folder(&temp, "bookledger-till-undo-12-2", &[UNDO_MARKER, "till.db", "till.db-journal", "till.db-wal", "till.db-shm"]),
+        ];
+        sweep_undo_folders(&temp, std::time::SystemTime::now());
+        assert!(ours.iter().all(|p| p.join(UNDO_MARKER).exists()), "new ones stay");
+        sweep_undo_folders(&temp, later);
+        assert!(!ours.iter().any(|p| p.exists()));
+        assert!(tree(&temp) == before, "something else changed");
+        // a folder that is already there is never taken over
+        let a = make_undo_folder(&temp).unwrap();
+        let b = make_undo_folder(&temp).unwrap();
+        assert!(a != b && a.join(UNDO_MARKER).is_file() && b.join(UNDO_MARKER).is_file());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// Everything below `p`: paths, and the bytes of files. Links are not followed.
+    fn tree(p: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut v = Vec::new();
+        for e in std::fs::read_dir(p).unwrap().map(|e| e.unwrap()) {
+            let t = e.file_type().unwrap();
+            v.push((e.path(), if t.is_file() { std::fs::read(e.path()).unwrap() } else { Vec::new() }));
+            if t.is_dir() {
+                v.extend(tree(&e.path()));
+            }
+        }
+        v.sort();
+        v
+    }
+
+    /// A real till in a folder with such a name (made before the name was refused).
+    #[test]
+    fn a_data_folder_with_the_temp_copies_name_is_never_swept_and_is_refused() {
+        let temp = tmp("sweep-real");
+        std::fs::create_dir_all(&temp).unwrap();
+        let (d, _) = folder("sweep-real-data", "");
+        let named = temp.join("bookledger-till-undo-55-0");
+        std::fs::rename(&d, &named).unwrap();
+        let src = KeySource::TestFile(named.join("test.key"));
+        let before = tree(&temp);
+        sweep_undo_folders(&temp, std::time::SystemTime::now() + UNDO_FOLDER_STALE * 100);
+        assert!(tree(&temp) == before);
+        let mut ways = vec![named.clone(), named.join("."), temp.join("BookLedger-Till-Undo-new"), temp.join("bookledger-till-undo-")];
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&named, temp.join("link")).unwrap();
+            ways.push(temp.join("link"));
+        }
+        let before = tree(&temp);
+        ways.push(named.join("..").join("bookledger-till-undo-55-0"));
+        for way in ways {
+            for r in [open_till_store(&way, &src, 0).err(), has_till(&way, &src).err(), folder_problem(&way)] {
+                assert!(matches!(&r, Some(OpenFail::Io(why)) if why.contains("temporary copies")), "{}: {r:?}", way.display());
+            }
+        }
+        assert!(tree(&temp) == before);
+        for fine in ["data", "bookledger-till", "my-bookledger-till-undo-1"] {
+            assert_eq!(folder_problem(&temp.join(fine)), None);
+        }
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// A junction is Windows' link between folders; it needs no special rights.
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_is_never_followed_or_removed() {
+        let junction = |at: &Path, to: &Path| {
+            let r = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(at).arg(to).output().unwrap();
+            assert!(r.status.success(), "{r:?}");
+            assert!(at.join("till.db").exists(), "the junction works");
+        };
+        let temp = tmp("junction");
+        std::fs::create_dir_all(&temp).unwrap();
+        let (data, src) = folder("junction-data", "");
+        // it would be removed under its own name
+        let bait = tmp("junction-bait");
+        temp_folder(&bait, "x", &[UNDO_MARKER, "till.db"]);
+        junction(&temp.join("bookledger-till-undo-1-0"), &data);
+        junction(&temp.join("bookledger-till-undo-1-1"), &bait.join("x"));
+        // and one inside a folder of ours
+        let ours = temp_folder(&temp, "bookledger-till-undo-1-2", &[UNDO_MARKER]);
+        junction(&ours.join("till.db-wal"), &data);
+        let (before, bait_before) = (snapshot(&data), tree(&bait));
+        sweep_undo_folders(&temp, std::time::SystemTime::now() + UNDO_FOLDER_STALE * 100);
+        assert!(snapshot(&data) == before && tree(&bait) == bait_before);
+        for left in ["bookledger-till-undo-1-0", "bookledger-till-undo-1-1", "bookledger-till-undo-1-2"] {
+            assert!(temp.join(left).symlink_metadata().is_ok(), "{left}");
+        }
+        assert!(folder_problem(&temp.join("bookledger-till-undo-1-0")).is_some());
+        assert!(open_till_store(&data, &src, 0).unwrap().product_count() > 200);
+        // remove the junctions themselves before the folders
+        for j in [temp.join("bookledger-till-undo-1-0"), temp.join("bookledger-till-undo-1-1"), ours.join("till.db-wal")] {
+            std::fs::remove_dir(j).unwrap();
+        }
+        for d in [&temp, &data, &bait] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
     /// Looks like the switch's undo file, but is not: refused, nothing touched.
     #[test]
     fn an_undo_file_that_would_undo_more_than_the_switch_is_refused() {
@@ -982,6 +1339,234 @@ mod tests {
         let before = snapshot(&d);
         assert!(matches!(open_till_store(&d, &src, 0).err(), Some(OpenFail::Io(_))));
         assert!(snapshot(&d) == before);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // ---- undo files that SQLite itself accepts: right key, right checksums ----
+
+    // The OpenSSL that is linked in with SQLCipher anyway.
+    extern "C" {
+        fn AES_set_encrypt_key(key: *const u8, bits: i32, out: *mut u32) -> i32;
+        fn AES_set_decrypt_key(key: *const u8, bits: i32, out: *mut u32) -> i32;
+        fn AES_cbc_encrypt(from: *const u8, to: *mut u8, len: usize, key: *const u32, iv: *mut u8, encrypt: i32);
+        fn EVP_sha512() -> *const std::ffi::c_void;
+        fn HMAC(md: *const std::ffi::c_void, key: *const u8, key_len: i32, data: *const u8, len: usize, out: *mut u8, out_len: *mut u32) -> *mut u8;
+        fn PKCS5_PBKDF2_HMAC(pass: *const u8, pass_len: i32, salt: *const u8, salt_len: i32, rounds: i32, md: *const std::ffi::c_void, out_len: i32, out: *mut u8) -> i32;
+    }
+
+    fn cbc(key: &[u8], iv: &[u8], from: &[u8], encrypt: bool) -> Vec<u8> {
+        let (mut k, mut iv, mut to) = ([0u32; 80], iv.to_vec(), vec![0u8; from.len()]);
+        assert!(key.len() == 32 && iv.len() == 16 && from.len() % 16 == 0);
+        // SAFETY: the sizes are checked, and AES_KEY is 244 bytes.
+        unsafe {
+            if encrypt {
+                AES_set_encrypt_key(key.as_ptr(), 256, k.as_mut_ptr());
+            } else {
+                AES_set_decrypt_key(key.as_ptr(), 256, k.as_mut_ptr());
+            }
+            AES_cbc_encrypt(from.as_ptr(), to.as_mut_ptr(), from.len(), k.as_ptr(), iv.as_mut_ptr(), encrypt as i32);
+        }
+        to
+    }
+
+    /// Changes page 1 under the encryption: the result opens with the till's key.
+    /// SQLCipher 4 page 1: salt 16, data (AES-256-CBC), IV 16, HMAC-SHA512 64.
+    fn change_page_1(d: &Path, page: &[u8; 4096], change: impl FnOnce(&mut [u8])) -> [u8; 4096] {
+        let key = database_key(d, &KeySource::TestFile(d.join("test.key"))).unwrap();
+        let mut p = *page;
+        // the first 16 bytes of the plain page are "SQLite format 3"; `plain` counts from 0
+        let mut plain = [&[0u8; 16][..], &cbc(key.bytes(), &p[4016..4032], &p[16..4016], false)].concat();
+        change(&mut plain);
+        let data = cbc(key.bytes(), &p[4016..4032], &plain[16..], true);
+        p[16..4016].copy_from_slice(&data);
+        let salt: Vec<u8> = p[..16].iter().map(|b| b ^ 0x3a).collect();
+        let mut signed = p[16..4032].to_vec();
+        signed.extend(1u32.to_le_bytes());
+        let (mut mac_key, mut mac, mut n) = ([0u8; 32], [0u8; 64], 0u32);
+        // SAFETY: every length is that of the buffer beside it.
+        unsafe {
+            PKCS5_PBKDF2_HMAC(key.bytes().as_ptr(), 32, salt.as_ptr(), 16, 2, EVP_sha512(), 32, mac_key.as_mut_ptr());
+            HMAC(EVP_sha512(), mac_key.as_ptr(), 32, signed.as_ptr(), signed.len(), mac.as_mut_ptr(), &mut n);
+        }
+        p[4032..].copy_from_slice(&mac);
+        p
+    }
+
+    fn hex_key(d: &Path) -> String {
+        std::fs::read_to_string(d.join("test.key")).unwrap()
+    }
+
+    /// An `old_mode` till with bills and free pages. Then page 1 in the older mode, and
+    /// till.db as it is before (`written` = false) or after the switch wrote it.
+    fn half_switched(name: &str, written: bool) -> (PathBuf, KeySource, [u8; 4096]) {
+        let (d, src) = old_mode(name);
+        raw(&d).execute_batch("CREATE TABLE x (b BLOB); INSERT INTO x SELECT randomblob(20000) FROM products LIMIT 5; DROP TABLE x").unwrap();
+        let old = page_1(&d);
+        if written {
+            raw(&d).query_row("PRAGMA journal_mode = WAL", [], |_| Ok(())).unwrap();
+            assert!(page_1(&d) != old);
+        }
+        (d, src, old)
+    }
+
+    fn write_undo(d: &Path, undo: &[u8]) {
+        std::fs::write(d.join("till.db-journal"), undo).unwrap();
+    }
+
+    fn refused(d: &Path, src: &KeySource, case: &str) {
+        let before = snapshot(d);
+        let r = open_till_store(d, src, 0).err();
+        assert!(matches!(&r, Some(OpenFail::Io(why)) if why.contains("-journal")), "{case}: {r:?}");
+        assert!(snapshot(d) == before, "{case}: a file changed, appeared or went");
+    }
+
+    #[test]
+    fn crafted_pages_are_what_sqlcipher_reads() {
+        let (d, _, old) = half_switched("craft", false);
+        let same = change_page_1(&d, &old, |_| {});
+        assert!(same == old, "same data and start value give the same page");
+        let mut seen = Vec::new();
+        change_page_1(&d, &old, |p| seen = p.to_vec());
+        assert!(super::page_1(&d.join(DB_FILE), &hex_key(&d)).unwrap()[16..] == seen[16..]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_undo_file_that_changes_any_header_field_is_refused() {
+        let add = |at: usize| move |p: &mut [u8]| p[at + 3] = p[at + 3].wrapping_add(1);
+        for written in [false, true] {
+            // the fault of the first version: another free page at the head of the list
+            let fields: [(&str, usize); 14] = [
+                ("page count", 28),
+                ("first free page", 32),
+                ("number of free pages", 36),
+                ("schema cookie", 40),
+                ("schema format", 44),
+                ("cache size", 48),
+                ("largest root page", 52),
+                ("text encoding", 56),
+                ("user_version", 60),
+                ("incremental vacuum", 64),
+                ("application id", 68),
+                ("reserved", 72),
+                ("reserved, last", 88),
+                ("tables in page 1", 100),
+            ];
+            for (field, at) in fields {
+                let (d, src, old) = half_switched("field", written);
+                write_undo(&d, &undo_file(pages(&d), &[change_page_1(&d, &old, add(at))]));
+                refused(&d, &src, &format!("{field}, written={written}"));
+                let _ = std::fs::remove_dir_all(&d);
+            }
+            let (d, src, old) = half_switched("field-ok", written);
+            write_undo(&d, &undo_file(pages(&d), &[change_page_1(&d, &old, |_| {})]));
+            let s = open_till_store(&d, &src, 0).unwrap();
+            assert_eq!(crate::store::integrity_problems(s.conn()), Vec::<String>::new());
+            drop(s);
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    /// Every byte of page 1, one at a time.
+    #[test]
+    fn only_the_bytes_of_the_switch_may_differ() {
+        let (d, _, old) = half_switched("bytes", true);
+        let key = hex_key(&d);
+        let (mut old_plain, now) = (Vec::new(), super::page_1(&d.join(DB_FILE), &key).unwrap());
+        change_page_1(&d, &old, |p| old_plain = p.to_vec());
+        old_plain[..16].copy_from_slice(&now[..16]);
+        assert!(only_the_switch(&old_plain, &now) && only_the_switch(&now, &now) && !only_the_switch(&now, &old_plain));
+        // what the switch really wrote is inside the list
+        let wrote: Vec<usize> = (0..now.len()).filter(|i| old_plain[*i] != now[*i]).collect();
+        assert!(wrote.starts_with(&[18, 19]) && wrote.iter().all(|i| matches!(i, 18 | 19 | 24..=27 | 92..=99)), "{wrote:?}");
+        for at in 0..now.len() {
+            let mut p = old_plain.clone();
+            p[at] ^= 1;
+            // what the old page said there is written over by the switch
+            assert_eq!(only_the_switch(&p, &now), matches!(at, 24..=27 | 92..=99), "old page, byte {at}");
+            let mut p = now.clone();
+            p[at] ^= 1;
+            assert_eq!(only_the_switch(&old_plain, &p), (96..100).contains(&at), "new page, byte {at}");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_undo_file_that_is_not_whole_or_not_ours_is_refused() {
+        let (other, _, others) = half_switched("journal-other", false);
+        for written in [false, true] {
+            let (d, src, old) = half_switched("journal", written);
+            let n = pages(&d);
+            let good = undo_file(n, &[old]);
+            let with = |at: usize, v: u32| {
+                let mut j = good.clone();
+                j[at..at + 4].copy_from_slice(&v.to_be_bytes());
+                j
+            };
+            let unmarked = [&[0; 12][..], &good[12..]].concat();
+            let page_2: [u8; 4096] = std::fs::read(d.join(DB_FILE)).unwrap()[4096..8192].try_into().unwrap();
+            let mut only_page_2 = undo_file(n, &[page_2]);
+            only_page_2[512..516].copy_from_slice(&2u32.to_be_bytes());
+            let mut second_header = good.clone();
+            second_header.resize(5120, 0);
+            second_header.extend(&good);
+            let mut cases = vec![
+                ("says 5 records, cut off after page 1".to_string(), with(8, 5)),
+                ("says 2 records".into(), with(8, 2)),
+                ("count from the size".into(), with(8, u32::MAX)),
+                ("another nonce".into(), with(12, 9)),
+                ("one page more".into(), with(16, n + 1)),
+                ("one page fewer".into(), with(16, n - 1)),
+                ("no pages".into(), with(16, 0)),
+                ("another sector size".into(), with(20, 1024)),
+                ("odd sector size".into(), with(20, 513)),
+                ("another page size".into(), with(24, 1024)),
+                ("wrong checksum".into(), with(good.len() - 4, 1)),
+                ("not a journal".into(), with(0, 1)),
+                ("page 1 and an unchanged page 2".into(), undo_file(n, &[old, page_2])),
+                ("page 2 only".into(), only_page_2.clone()),
+                ("a second header".into(), second_header),
+                ("page 1 twice".into(), [&with(8, 2)[..], &good[512..]].concat()),
+                ("one byte more".into(), [&good[..], &[0]].concat()),
+                ("another till's page 1".into(), undo_file(n, &[others])),
+                ("marked, but no records".into(), with(8, 0)),
+                ("counted, but not marked".into(), [&[0; 8][..], &good[8..]].concat()),
+                ("not marked, and page 1 twice".into(), [&unmarked[..], &good[512..]].concat()),
+                ("not marked, one page fewer".into(), [&unmarked[..16], &(n - 1).to_be_bytes(), &unmarked[20..]].concat()),
+                ("only zeros".into(), vec![0; 4616]),
+            ];
+            only_page_2[..12].fill(0);
+            cases.push(("not marked, page 2 only".into(), only_page_2));
+            for cut in [1, 100, 511, 512, 515, 516, 3000, good.len() - 5, good.len() - 1] {
+                cases.push((format!("cut off at {cut}"), good[..cut].to_vec()));
+            }
+            for (case, undo) in &cases {
+                write_undo(&d, undo);
+                refused(&d, &src, &format!("{case}, written={written}"));
+            }
+            // Stopped before the mark was written: SQLite has nothing to undo, wherever the
+            // record ends. The data file is then still in the older mode.
+            for cut in [512, 516, 3000, good.len()] {
+                write_undo(&d, &unmarked[..cut]);
+                assert!(undoes_only_the_wal_switch(&d.join(DB_FILE), &hex_key(&d)).unwrap() != written, "not marked, {cut} bytes, written={written}");
+            }
+            let _ = std::fs::remove_dir_all(&d);
+        }
+        let _ = std::fs::remove_dir_all(&other);
+    }
+
+    /// The same bad list of free pages in the file and in the undo file: page 1 agrees with
+    /// itself, and only the full check sees it.
+    #[test]
+    fn an_undo_file_beside_a_file_that_fails_the_full_check_is_refused() {
+        let (d, src, old) = half_switched("bad-file", false);
+        // the first table page as the head of the free pages
+        let bad = change_page_1(&d, &old, |p| p[32..36].copy_from_slice(&2u32.to_be_bytes()));
+        let mut db = std::fs::read(d.join(DB_FILE)).unwrap();
+        db[..4096].copy_from_slice(&bad);
+        std::fs::write(d.join(DB_FILE), db).unwrap();
+        write_undo(&d, &undo_file(pages(&d), &[bad]));
+        refused(&d, &src, "bad free list in both");
         let _ = std::fs::remove_dir_all(&d);
     }
 

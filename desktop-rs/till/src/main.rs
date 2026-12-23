@@ -160,11 +160,12 @@ fn main() {
     // One till per data folder: take the folder's lock BEFORE the database is touched.
     // Held until this process ends (the OS lets go of it on a crash too). Another till
     // already on this folder: say so on the blocking screen, never open the file.
-    let instance = till::instance::acquire(&dir);
+    let instance = till::secure::folder_problem(&dir).map_or_else(|| till::instance::acquire(&dir), Err);
     let already_open = matches!(instance, Err(OpenFail::AlreadyOpen(_)));
     if already_open {
         eprintln!("The till is already open on this computer ({}). Close the other window first.", dir.display());
     }
+    till::secure::remove_stale_undo_folders();
     let opened = match &instance {
         Ok(_) => open_till_store(&dir, &KeySource::OsStore, clock.now().unix),
         Err(fail) => Err(fail.clone()),

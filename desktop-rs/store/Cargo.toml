@@ -17,7 +17,7 @@ bookledger-print = { path = "../print" }
 # Moved from the till with store.rs / secure.rs; same pins and features.
 # Local database: SQLite with SQLCipher (encrypted), built from source with its own
 # OpenSSL so nothing has to be installed on the shop PC. Same pin as the proof (b3-db).
-rusqlite = { version = "0.44", default-features = false, features = ["bundled-sqlcipher-vendored-openssl", "cache"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled-sqlcipher-vendored-openssl", "cache", "serialize"] }
 # The database key lives in the OS credential store (Windows Credential Manager,
 # macOS Keychain), never in a file. Same pin as the proof (b5-auth).
 keyring = "4.2.0"
