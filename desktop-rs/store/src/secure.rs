@@ -2347,12 +2347,18 @@ mod tests {
                 let mut n = 0u64;
                 while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                     n += 1;
-                    other.set_setting("k", &n.to_string()).unwrap();
+                    let t = std::time::Instant::now();
+                    // This folds without a break, so on a slow PC the writer may find the lock
+                    // taken at every look for 5 s. Refused sooner than that is a fault.
+                    if let Err(e) = other.set_setting("k", &n.to_string()) {
+                        assert!(t.elapsed().as_millis() > 4_500, "refused after {:?}: {e:?}", t.elapsed());
+                        println!("a write waited in vain for {:?}", t.elapsed());
+                    }
                     std::thread::sleep(std::time::Duration::from_micros(n * 37 % 900));
                 }
             });
             let t0 = std::time::Instant::now();
-            while folded < 60 && t0.elapsed().as_secs() < 60 {
+            while t0.elapsed().as_secs() < 10 || (folded < 60 && t0.elapsed().as_secs() < 60) {
                 // busy: the other one has just begun to write
                 folded += s.new_generation().unwrap_or(false) as u32;
                 let begins = first_count(&d.join(DB_FILE), &key);

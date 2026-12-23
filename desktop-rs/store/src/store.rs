@@ -879,6 +879,10 @@ impl SqlStore {
     /// (`fold_all`), and a write of another connection in between ends the attempt.
     /// A new try after any stop counts on, so no count is ever used twice.
     ///
+    /// `helper` lets go only when the `-wal` holds a count that is not folded in yet: SQLite
+    /// begins a new one only when all of the old one is. After an error that is not sure, so
+    /// it reads on until the next try has counted.
+    ///
     /// Ok(false) = not now: someone is reading or writing. Never waits, loses nothing.
     pub(crate) fn new_generation(&mut self) -> rusqlite::Result<bool> {
         let Some(helper) = &self.helper else { return Ok(false) };
@@ -886,23 +890,24 @@ impl SqlStore {
         let others = |c: &Connection| c.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0));
         let read = || helper.execute_batch("BEGIN; SELECT COUNT(*) FROM sqlite_master;");
         let stop = || if helper.is_autocommit() { Ok(()) } else { helper.execute_batch("COMMIT") };
-        stop()?;
-        let before = others(&self.conn)?;
         let c = &mut self.conn;
         let done = (|| {
             count_on(c, || Ok(()))?;
+            stop()?;
             read()?;
+            let before = others(c)?;
             chaos_pause();
             if !fold_all(c)? {
                 return Ok(false);
             }
             chaos_pause();
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if others(&tx)? != before {
-                return Ok(false);
-            }
+            let alone = others(&tx)? == before;
             count(&tx)?;
             tx.commit()?;
+            if !alone {
+                return Ok(false);
+            }
             stop()?;
             read()?;
             chaos_pause();
@@ -913,7 +918,9 @@ impl SqlStore {
             count_on(c, stop)?;
             Ok(true)
         })();
-        stop()?;
+        if done.is_ok() {
+            stop()?;
+        }
         done
     }
 
