@@ -1013,7 +1013,7 @@ const Dashboard = () => {
          <OpsRow label="Low stock items" onClick={() => navigate('/inventory')}
            value={lowStockCount > 0 ? <Badge tone="warn">{lowStockCount} need attention</Badge> : !invError && productsAns !== 'answered' ? '…' : <Badge tone="good">All stocked</Badge>} />
          <OpsRow label="Active trips" sub={routes?.length ? `${routes.length} routes in all` : (!below || opsLoading ? null : 'no routes yet')} onClick={() => navigate('/vehicles')}
-           value={<b className="font-tight text-[16px] font-semibold tabular-nums">{kpiData ? (kpiData.active_trips ?? runningTrips) : runningTrips}</b>} />
+           value={<b className="font-tight text-[16px] font-semibold tabular-nums">{kpiData?.active_trips ?? (!below || opsLoading ? '…' : runningTrips)}</b>} />
          {efficiencyStats.map((stat) => {
            // Stock turnover offline or failed: a chip where the % was and no
            // meter bar (an empty bar reads as 0%). Still loading: no figure yet.
@@ -1025,7 +1025,7 @@ const Dashboard = () => {
                  value={<NeedsInternetChip state={ni} size="row" />} />
              );
            }
-           const waiting = stat.turnover && turnoverState === 'loading';
+           const waiting = stat.turnover ? turnoverState === 'loading' : (!below || opsLoading);
            return (
              <OpsRow key={stat.label} label={stat.label} className={stat.turnover && turnoverRefilled ? 'ni-refill' : undefined}
                meter={waiting ? undefined : stat.value}
