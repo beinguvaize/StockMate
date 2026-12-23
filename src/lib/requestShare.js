@@ -34,7 +34,7 @@
  * Reads also pass lib/readLane, which lets the Dashboard's figures go first
  * while the page opens. A write never does.
  */
-import { laneOf, readLane } from './readLane.js';
+import { laneOf, listKeyOf, readLane } from './readLane.js';
 
 const SHARED_HEADERS = ['authorization', 'apikey', 'range', 'prefer', 'accept', 'accept-profile', 'content-profile'];
 
@@ -96,7 +96,7 @@ export function createRequestShare({ fetchImpl, onWrite = null, lane = readLane 
     }
     // A caller that may abort is neither shared nor made to wait.
     if (init.signal) return fetchImpl(input, init);
-    const send = () => lane.run(laneOf(urlOf(input)), () => fetchImpl(input, init));
+    const send = () => lane.run(laneOf(urlOf(input)), () => fetchImpl(input, init), listKeyOf(urlOf(input)));
     const rpc = method === 'POST' && typeof init.body === 'string' && SHARED_RPC.test(urlOf(input).split('?')[0]);
     if (method !== 'GET' && !rpc) return send();
     const urlKey = requestKey(input, init);

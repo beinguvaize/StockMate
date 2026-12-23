@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { createReadLane, laneOf, MAX_BULK, HOLD_MS } from './readLane.js';
+import { createReadLane, laneOf, listKeyOf, MAX_BULK, HOLD_MS } from './readLane.js';
 import { createRequestShare } from './requestShare.js';
 
 const U = 'https://x.supabase.co/rest/v1';
@@ -83,6 +83,41 @@ describe('the lane', () => {
     lane.release(); lane.arrive();
     lane.run('list', send('a'));
     expect(names()).toEqual([]);
+  });
+
+  it('never holds a read past the limit, whatever happened before it', async () => {
+    const lane = createReadLane({ active: () => open });
+    // Held, sent because the page changed, then held again: a second hold.
+    lane.run('list', send('a'));
+    await vi.advanceTimersByTimeAsync(1000);
+    open = false; lane.run('list', send('b')); expect(names()).toEqual(['a', 'b']);
+    open = true; lane.run('list', send('c'));
+    expect(names()).not.toContain('c');
+    await vi.advanceTimersByTimeAsync(HOLD_MS);
+    expect(names()).toContain('c');
+  });
+
+  it('a read already let go is not held again by the page opening again', async () => {
+    const lane = createReadLane({ active: () => open, max: 1 });
+    lane.release();
+    lane.run('list', send('a')); lane.run('list', send('b'));
+    expect(names()).toEqual(['a']);
+    lane.arrive();
+    expect(names()).toEqual(['a', 'b']);
+    lane.run('list', send('c'));
+    await vi.advanceTimersByTimeAsync(HOLD_MS);
+    sent.forEach((s) => s.done()); await flush();
+    expect(names()).toContain('c');
+  });
+
+  it("says how each shop's whole list was answered", async () => {
+    const lane = createReadLane({ active: () => open });
+    const said = []; lane.onListAnswer((k, ok) => said.push([k, ok]));
+    lane.release();
+    await lane.run('list', async () => ({ ok: true }), listKeyOf(LIST('clients')));
+    await lane.run('list', async () => ({ ok: false }), listKeyOf(LIST('sales')));
+    await lane.run('list', async () => ({ ok: true }), listKeyOf(LIST('sales', 1000)));
+    expect(said).toEqual([['clients|A', true], ['sales|A', false]]);
   });
 
   it('hands back the answer or the failure of each read, and a failure frees its place', async () => {

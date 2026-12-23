@@ -20,13 +20,21 @@ describe('saved Dashboard figures', () => {
   });
 
   it("another shop's figures replace the record; they are never mixed", () => {
-    saveFigure('u1', 'A', 'owed', 'now', { total: 9 });
-    saveFigure('u1', 'B', 'kpis', 'd', { today_sales: 1 });
+    saveFigure('u1', 'A', 'owed', 'now', { total: 9 }, 222);
+    saveFigure('u1', 'B', 'kpis', 'd', { today_sales: 1 }, 333);
     expect(readSavedFigure('u1', 'B', 'owed', 'now')).toBe(null);
   });
 
+  it('keeps the time the server gave it: none is made up, and older never replaces newer', () => {
+    saveFigure('u1', 'A', 'kpis', 'd', { today_sales: 1 });
+    expect(readSavedFigure('u1', 'A', 'kpis', 'd')).toBe(null);
+    saveFigure('u1', 'A', 'kpis', 'd', { today_sales: 2 }, 500);
+    saveFigure('u1', 'A', 'kpis', 'd', { today_sales: 1 }, 400);
+    expect(readSavedFigure('u1', 'A', 'kpis', 'd')).toEqual({ value: { today_sales: 2 }, at: 500 });
+  });
+
   it('goes with the saved shell on sign-out', () => {
-    saveFigure('u1', 'A', 'owed', 'now', { total: 9 });
+    saveFigure('u1', 'A', 'owed', 'now', { total: 9 }, 222);
     dropSavedFigures('u2');
     expect(readSavedFigure('u1', 'A', 'owed', 'now')).not.toBe(null);
     dropShell();

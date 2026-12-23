@@ -22,7 +22,7 @@ const stores = new Map();   // tenantId -> { data, error, loading, inflight, lis
 
 const storeFor = (tenantId) => {
   if (!stores.has(tenantId)) {
-    stores.set(tenantId, { data: null, error: null, loading: false, fetchedAt: null, forDate: null, inflight: null, listeners: new Set() });
+    stores.set(tenantId, { data: null, error: null, loading: false, fetchedAt: null, forDate: null, inflight: null, askedFor: null, listeners: new Set() });
   }
   return stores.get(tenantId);
 };
@@ -34,15 +34,19 @@ const EMPTY = { data: null, error: null, loading: false, fetchedAt: null, forDat
 export function fetchDashboardKpis(tenantId) {
   if (!tenantId) return Promise.resolve(null);
   const s = storeFor(tenantId);
-  if (s.inflight) return s.inflight;
-  s.loading = true;
-  notify(s);
   // The shop's own today. toISOString() is UTC, so before 05:30 in India it
   // asked for YESTERDAY's figures under the "today" label.
   const todayStr = todayISOInAppTZ();
+  // Past midnight, a read still out for yesterday is not today's answer.
+  if (s.inflight && s.askedFor === todayStr) return s.inflight;
+  s.askedFor = todayStr;
+  s.loading = true;
+  notify(s);
+  const current = () => s.askedFor === todayStr;
   const epoch = writeEpoch();
   s.inflight = Promise.resolve(supabase.rpc('get_dashboard_kpis', { p_tenant_id: tenantId, p_date: todayStr }))
     .then(({ data, error }) => {
+      if (!current()) return s.data;
       if (error) {
         console.error('[kpis] get_dashboard_kpis failed:', error.message, error);
         s.error = error.message || 'Read failed';
@@ -57,10 +61,11 @@ export function fetchDashboardKpis(tenantId) {
     })
     .catch((err) => {
       console.error('[kpis] get_dashboard_kpis threw:', err?.message || err, err);
-      s.error = err?.message || 'Read failed';
+      if (current()) s.error = err?.message || 'Read failed';
       return s.data;
     })
     .finally(() => {
+      if (!current()) return;
       s.loading = false;
       s.inflight = null;
       notify(s);

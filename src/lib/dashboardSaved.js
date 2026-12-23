@@ -35,11 +35,16 @@ export function readSavedFigure(userId, tenantId, part, key) {
   return p && p.value && p.key === String(key) ? { value: p.value, at: p.at } : null;
 }
 
-export function saveFigure(userId, tenantId, part, key, value, at = Date.now()) {
+/**
+ * `at` is when the server gave the figure, never "now": without it nothing is
+ * saved, and an older answer never replaces a newer one for the same key.
+ */
+export function saveFigure(userId, tenantId, part, key, value, at) {
   const ls = store();
-  if (!ls || !userId || !tenantId || !value) return;
+  if (!ls || !userId || !tenantId || !value || !Number.isFinite(at)) return;
   try {
     const all = readAll(userId, tenantId) || { userId: String(userId), tenantId: String(tenantId) };
+    if (all[part]?.key === String(key) && all[part].at > at) return;
     ls.setItem(KEY, JSON.stringify({ ...all, [part]: { key: String(key), value, at } }));
   } catch (err) {
     console.warn('[dashboardSaved] could not save:', err?.message || err);

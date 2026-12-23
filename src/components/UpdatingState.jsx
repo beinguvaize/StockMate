@@ -63,11 +63,12 @@ export function SavedTag({ f, short = false }) {
   // `savedLabel`: the date too, for a copy that can be older than today.
   const at = f.savedLabel || savedTime(f.savedAt);
   const failed = !!f.error && !f.updating;
-  const text = short ? (failed ? 'May be out of date' : 'Updating')
+  // `note`: a figure that is not the server's at all, in its own words.
+  const text = f.note ? f.note : short ? (failed ? 'May be out of date' : 'Updating')
     : `${at ? `Saved ${at} · ` : ''}${failed ? 'may be out of date' : 'updating'}`;
   return (
-    <span data-testid="saved-tag" className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-pill bg-amber-soft px-[9px] py-[3px] align-middle font-tight text-[11.5px] font-semibold text-amber-text">
-      {failed ? <Clock className="size-3" aria-hidden="true" /> : <span className="upd-ring sm" aria-hidden="true" />}
+    <span data-testid="saved-tag" className={`inline-flex items-center gap-1.5 ${f.note ? 'whitespace-normal' : 'whitespace-nowrap'} rounded-pill bg-amber-soft px-[9px] py-[3px] align-middle font-tight text-[11.5px] font-semibold text-amber-text`}>
+      {failed ? <Clock className="size-3 shrink-0" aria-hidden="true" /> : <span className="upd-ring sm" aria-hidden="true" />}
       {text}
     </span>
   );

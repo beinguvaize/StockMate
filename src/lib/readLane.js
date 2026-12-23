@@ -3,7 +3,8 @@
  *
  * Opening the web app on the Dashboard used to send every request at once: the
  * page's own figures together with a full re-read of every list. On a small
- * database they all queue behind one another, so four calls that take two seconds took twenty-five.
+ * database they all queue behind one another, so four
+ * calls that take two seconds took twenty-five.
  *
  * While the Dashboard is opening:
  *   - HOLD: whole-list reads wait until the page says its figures have
@@ -59,23 +60,32 @@ export function laneOf(urlStr) {
 
 const ORDER = ['list', 'later'];
 
+/** `table|tenant` when this read is the first page of a shop's whole list. */
+export function listKeyOf(urlStr) {
+  if (laneOf(urlStr) !== 'list') return null;
+  const url = new URL(urlStr);
+  const tenant = url.searchParams.get('tenant_id') || '';
+  if (url.searchParams.get('offset') !== '0' || !tenant.startsWith('eq.')) return null;
+  return `${url.pathname.split('/').pop()}|${tenant.slice(3)}`;
+}
+
 const openingPath = () => {
   if (typeof window === 'undefined' || window.electron?.isElectron) return false;
   // '/login' and '/' too: they lead here, and reads can start on the way.
   return /^\/(login|dashboard)?\/?$/.test(window.location?.pathname || '');
 };
 
-export function createReadLane({ active = openingPath, now = () => Date.now(), max = MAX_BULK, holdMs = HOLD_MS } = {}) {
+export function createReadLane({ active = openingPath, max = MAX_BULK, holdMs = HOLD_MS } = {}) {
   const queues = { list: [], later: [] };
   const listeners = new Set();
   let running = 0;
   let released = false;
-  let heldSince = null;
-  let timer = null;
+  let timer = null;            // runs whenever a read is being held, and only then
+  const answerers = new Set();
 
   const waiting = () => queues.list.length + queues.later.length;
   const tell = () => { for (const fn of listeners) fn(); };
-  const holding = () => !released && (heldSince === null || now() - heldSince < holdMs);
+  const stopTimer = () => { if (timer) { clearTimeout(timer); timer = null; } };
 
   const start = (item) => {
     running += 1;
@@ -89,35 +99,49 @@ export function createReadLane({ active = openingPath, now = () => Date.now(), m
 
   function pump() {
     const open = !active();                            // another page: nothing waits
-    if (!open && holding()) return;
+    if (!open && !released) return;
     for (const lane of ORDER) {
       while (queues[lane].length && (open || running < max)) start(queues[lane].shift());
     }
-    if (!waiting() && timer) { clearTimeout(timer); timer = null; }
+    if (!waiting()) stopTimer();
   }
+
+  /** Tell the page how the first page of a whole list was answered. */
+  const watch = (listKey, p) => {
+    if (!listKey) return p;
+    const say = (ok) => { for (const fn of [...answerers]) fn(listKey, ok); };
+    return Promise.resolve(p).then((r) => { say(r?.ok !== false); return r; }, (err) => { say(false); throw err; });
+  };
 
   return {
     /** Run `send` now, or when its turn comes. Resolves / rejects as `send` does. */
-    run(lane, send) {
+    run(lane, send, listKey = null) {
       if (!lane || lane === 'first') return send();
-      if (!active()) { if (waiting()) pump(); return send(); }
-      return new Promise((resolve, reject) => {
+      if (!active()) { if (waiting()) pump(); return watch(listKey, send()); }
+      return watch(listKey, new Promise((resolve, reject) => {
         queues[lane].push({ send, resolve, reject });
-        if (!released && heldSince === null) {
-          heldSince = now();
-          timer = setTimeout(() => { timer = null; released = true; pump(); }, holdMs);
-        }
+        // The clock starts with the first read held and is never restarted
+        // while one waits, so no read is held longer than holdMs.
+        if (!released && !timer) timer = setTimeout(() => { timer = null; released = true; pump(); }, holdMs);
         pump();
         tell();
-      });
+      }));
     },
-    /** The Dashboard is opening: hold again (a hold already begun keeps its clock). */
-    arrive() { if (released) { released = false; heldSince = null; } },
+    /**
+     * The Dashboard is opening: hold again. A hold already begun keeps its
+     * clock; reads already let go and only waiting their turn are sent now
+     * rather than held a second time.
+     */
+    arrive() {
+      if (!released) return;
+      for (const lane of ORDER) while (queues[lane].length) start(queues[lane].shift());
+      released = false;
+    },
     /** The Dashboard's figures have answered. */
     release() {
       if (released) return;
       released = true;
-      if (timer) { clearTimeout(timer); timer = null; }
+      stopTimer();
       pump();
     },
     /** The Dashboard closed: send everything still waiting. */
@@ -127,6 +151,8 @@ export function createReadLane({ active = openingPath, now = () => Date.now(), m
     },
     /** Bulk reads waiting or running: lists on screen are not confirmed yet. */
     get busy() { return waiting() + running > 0; },
+    /** fn(`table|tenant`, ok) each time a whole list's first page is answered. */
+    onListAnswer(fn) { answerers.add(fn); return () => answerers.delete(fn); },
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
   };
 }
