@@ -29,8 +29,8 @@
 --      only: saves, the receipt stays
 --   v  200 till + 300 collected later: refused (20270227's sentence once
 --      applied)
---   With 20270234 applied its own till sentence comes first (x, y, z), and y
---      with a blank field is refused too.
+--   With 20270234 applied its own till sentence comes first (x, y, z); it
+--      allows the same blank field on a bill paid in full (y).
 -- Every edit is sent twice; a refusal leaves the shop unchanged.
 
 CREATE OR REPLACE FUNCTION pg_temp.eqt(p_label text, p_got text, p_want text) RETURNS void
@@ -226,13 +226,9 @@ BEGIN
     p_payment_method => 'CASH', p_payment_status => 'PAID', p_date => '2026-12-10', p_user_id => u, p_tenant_id => t, p_paid_amount => 500);
   PERFORM pg_temp.eqt('y typed 500', pg_temp.refused(k || 'Y', 500, 500, k || 'C6', u, t), replace(cnt, '400.00', '500.00'));
   PERFORM pg_temp.eqt('y none sent', pg_temp.refused(k || 'Y', 500, NULL, k || 'C6', u, t), replace(cnt, '400.00', '500.00'));
-  IF has234 THEN
-    PERFORM pg_temp.eqt('y blank', pg_temp.refused(k || 'Y', 500, 0, k || 'C6', u, t), replace(cnt, '400.00', '500.00'));
-  ELSE
-    PERFORM pg_temp.eqt('y blank', pg_temp.ed(k || 'Y', 500, 0, 'CREDIT', k || 'C6', u, t) || ' | ' || pg_temp.st(k || 'Y') || ' owed ' || pg_temp.owed(k || 'C6'),
-      'ok | 500.00 0.00 0.00 CREDIT UNPAID | - owed 500.00');
-  END IF;
-  ok := ok || ('y: 500 paid in full at the till -> credit: typed 500 / none refused; blank (0): ' || CASE WHEN has234 THEN 'refused (20270234)' ELSE 'ok, till row gone, owed 500' END);
+  PERFORM pg_temp.eqt('y blank', pg_temp.ed(k || 'Y', 500, 0, 'CREDIT', k || 'C6', u, t) || ' | ' || pg_temp.st(k || 'Y') || ' owed ' || pg_temp.owed(k || 'C6'),
+    'ok | 500.00 0.00 0.00 CREDIT UNPAID | - owed 500.00');
+  ok := ok || 'y: 500 paid in full at the till -> credit: typed 500 / none refused; blank (0): ok, till row gone, owed 500'::text;
 
   PERFORM public.process_sale(p_id => k || 'Z', p_shop_id => k || 'C7', p_items => '[]'::jsonb, p_total_amount => 1000,
     p_payment_method => 'CASH', p_payment_status => 'PARTIAL', p_date => '2026-12-10', p_user_id => u, p_tenant_id => t, p_paid_amount => 400);
