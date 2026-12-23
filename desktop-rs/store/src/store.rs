@@ -227,6 +227,10 @@ fn db_err(e: rusqlite::Error) -> StoreError {
 
 /// Everything the till screens need from storage.
 pub trait TillStore {
+    /// Something that went wrong beside a save that worked, for the owner. Told once.
+    fn take_problem(&mut self) -> Option<String> {
+        None
+    }
     fn shop_name(&self) -> String;
     fn till_name(&self) -> String;
     /// Short code of this till, used in bill numbers ("C1").
@@ -691,6 +695,8 @@ pub(crate) fn prepare_to(c: &mut Connection, last: i64) -> rusqlite::Result<()> 
     // before it returns (a bill is "saved" only once it would survive a power cut).
     c.pragma_update(None, "journal_mode", "WAL")?;
     c.pragma_update(None, "synchronous", "FULL")?;
+    // SqlStore::new_generation does it
+    c.query_row("PRAGMA wal_autocheckpoint = 0", [], |_| Ok(()))?;
     c.pragma_update(None, "foreign_keys", "ON")?;
     c.pragma_update(None, "busy_timeout", 5000)?;
     c.execute_batch("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_unix INTEGER NOT NULL)")?;
@@ -729,6 +735,12 @@ pub(crate) fn chaos_pause() {
 pub struct SqlStore {
     conn: Connection,
     cashiers: Vec<(Cashier, String)>,
+    /// The numbers kept outside the database. None in memory, or when it cannot be used.
+    pub(crate) last_bill: Option<crate::lastbill::LastBill>,
+    /// See [`TillStore::take_problem`].
+    pub(crate) problem: Option<String>,
+    /// After `conn`: the file counts as open until that is closed.
+    pub(crate) open_here: Option<crate::secure::OpenHere>,
 }
 
 /// The in-memory store used by unit tests and `--shots`: the real SQL code on an
@@ -777,7 +789,7 @@ fn opt_u32(v: Option<i64>) -> Option<u32> {
 impl SqlStore {
     /// Wraps an open, prepared connection.
     pub fn from_connection(conn: Connection) -> SqlStore {
-        SqlStore { conn, cashiers: sample::cashiers() }
+        SqlStore { conn, cashiers: sample::cashiers(), last_bill: None, problem: None, open_here: None }
     }
 
     pub fn conn(&self) -> &Connection {
@@ -786,7 +798,56 @@ impl SqlStore {
 
     /// For the sync thread's own transactions (pull pages, link).
     pub fn conn_mut(&mut self) -> &mut Connection {
+        self.fold_in_when_long();
         &mut self.conn
+    }
+
+    /// Folds the `-wal` into the database, between two steps of the counter in page 1 that
+    /// ties the two together (`secure::wal_problem`): even just before, odd just after.
+    /// SQLite's own folding is off (`prepare`), since it would leave the counter as it is.
+    /// Never waits: with a reader in the way (a backup) it folds in what it can, and the next
+    /// call does the rest.
+    pub(crate) fn new_generation(&mut self) -> rusqlite::Result<()> {
+        let version = |c: &Connection| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = version(&tx)?;
+        let even = if now <= 0 { 2 } else { now + now % 2 };
+        if even != now {
+            tx.pragma_update(None, "user_version", even)?;
+        }
+        tx.commit()?;
+        chaos_pause();
+        let (busy, long, done) = self.conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))?;
+        if busy != 0 || long != done {
+            return Ok(());
+        }
+        chaos_pause();
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // not if another connection has taken a step meanwhile
+        if version(&tx)? == even {
+            tx.pragma_update(None, "user_version", even + 1)?;
+        }
+        tx.commit()
+    }
+
+    /// As often as SQLite would do it by itself: from 1,000 pages on.
+    fn fold_in_when_long(&mut self) {
+        let (long, done) = self.conn.query_row("PRAGMA wal_checkpoint(NOOP)", [], |r| Ok((r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))).unwrap_or((0, 0));
+        if long >= 1_000 && done < long {
+            // a failure loses nothing: the -wal stays, and the next save tries again
+            let _ = self.new_generation();
+        }
+    }
+
+    /// The step that confirms a bill or return: its number goes on the disk outside the
+    /// database too. The bill is saved by now, so a failure is told, not returned: "not
+    /// saved" would make the cashier bill it twice.
+    fn number_issued(&mut self, series: &str, fy: &str, n: i64) {
+        chaos_pause();
+        if let Some(Err(e)) = self.last_bill.as_mut().map(|l| l.add(series, fy, n)) {
+            self.problem = Some(format!("the last bill number could not be written beside the data: {e}"));
+        }
+        self.fold_in_when_long();
     }
 
     /// First run: the sample catalogue, customers and default settings, in one step.
@@ -1025,6 +1086,9 @@ fn raise_high_water(tx: &rusqlite::Transaction, unix: i64) -> rusqlite::Result<(
 }
 
 impl TillStore for SqlStore {
+    fn take_problem(&mut self) -> Option<String> {
+        self.problem.take()
+    }
     fn shop_name(&self) -> String {
         self.setting("shop_name").unwrap_or_else(|| "Demo Kirana Store".into())
     }
@@ -1323,6 +1387,7 @@ impl TillStore for SqlStore {
         raise_high_water(&tx, at.unix).map_err(db_err)?;
         tx.execute("DELETE FROM held WHERE kind = 'cart'", []).map_err(db_err)?;
         tx.commit().map_err(db_err)?;
+        self.number_issued(&series, &fy, n);
 
         Ok(SavedBill { id, number, at, totals, bill, payments, change, voided: false, send: SendState::Waiting })
     }
@@ -1529,6 +1594,7 @@ impl TillStore for SqlStore {
         tx.execute("INSERT INTO outbox (op_id, kind, ref_id, payload, created_unix) VALUES (?1, 'return', ?2, ?3, ?4)", params![id, bill_id, payload, at.unix]).map_err(db_err)?;
         raise_high_water(&tx, at.unix).map_err(db_err)?;
         tx.commit().map_err(db_err)?;
+        self.number_issued(&series, &fy, n);
         Ok(SavedReturn { id, number, bill_id: bill_id.to_string(), bill_number: bill.number, at, amount, method })
     }
 

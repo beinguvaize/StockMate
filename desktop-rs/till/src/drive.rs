@@ -535,12 +535,14 @@ pub fn selftest() -> i32 {
     for (fail, kind, name) in [
         (OpenFail::EmptyFile { db: PathBuf::from("till.db"), finished: true }, 8, "an empty data file of a used till: refused, and it stays"),
         (OpenFail::MissingFile { db: PathBuf::from("till.db"), finished: false }, 9, "a missing data file of a used till: refused, and it stays"),
+        (OpenFail::WalNotOurs(PathBuf::from("till.db")), 10, "a -wal that is not the data file's: refused, and it stays"),
+        (OpenFail::Behind { db: PathBuf::from("till.db"), printed: "C1/26-27/4".into(), has: "C1/26-27/1".into() }, 11, "data older than the last printed bill: refused, and it stays"),
     ] {
         *d.h.till.borrow_mut() = Till::blocked(fail, Box::new(MemoryStore::sample()), d.clock.clone(), INR, GST);
         d.h.after();
         d.key(SK::Return);
         d.key(SK::Escape);
-        c.check(name, s.get_screen() == 4 && s.get_block_kind() == kind && s.get_block_unsure() == (kind == 9) && s.get_block_detail() == "till.db", format!("screen={} kind={}", s.get_screen(), s.get_block_kind()));
+        c.check(name, s.get_screen() == 4 && s.get_block_kind() == kind && (kind > 9 || s.get_block_unsure() == (kind == 9)) && s.get_block_detail() == "till.db", format!("screen={} kind={}", s.get_screen(), s.get_block_kind()));
     }
 
     let ms = t0.elapsed().as_millis();
@@ -923,7 +925,10 @@ pub fn shots(dir: PathBuf) -> i32 {
         (OpenFail::KeyWrong(db.clone()), "24e-blocked-wrong-key-or-damaged"),
         (OpenFail::EmptyFile { db: db.clone(), finished: true }, "24f-blocked-empty-file"),
         (OpenFail::MissingFile { db: db.clone(), finished: true }, "24g-blocked-missing-file"),
-        (OpenFail::MissingFile { db, finished: false }, "24h-blocked-missing-file-unsure"),
+        (OpenFail::MissingFile { db: db.clone(), finished: false }, "24h-blocked-missing-file-unsure"),
+        (OpenFail::WalNotOurs(db.clone()), "24j-blocked-files-do-not-belong"),
+        (OpenFail::Behind { db: db.clone(), printed: "C1/26-27/1042".into(), has: "C1/26-27/987".into() }, "24k-blocked-older-than-last-bill"),
+        (OpenFail::Behind { db, printed: "C1/26-27/1042".into(), has: "none".into() }, "24l-blocked-older-than-last-bill-none"),
     ] {
         *d.h.till.borrow_mut() = Till::blocked(fail, Box::new(MemoryStore::sample()), d.clock.clone(), INR, GST);
         d.h.after();

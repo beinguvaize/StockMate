@@ -24,19 +24,30 @@ pub fn run(args: &[String], key: &KeySource) -> Option<i32> {
         (Some(to), None) if !has("--check-backup") => {
             // India: UTC+05:30, as in main
             let at = SystemClock { offset_minutes: 330 }.now();
-            backup::start(dir, key.clone(), to, at)
+            let made = backup::start(dir.clone(), key.clone(), to.clone(), at)
                 .map_err(|e| e.to_string())
                 .and_then(|h| h.join().map_err(|_| "the backup stopped unexpectedly".to_string()))
                 .and_then(|r| r.map_err(|e| e.to_string()))
                 .map(|o| match o {
-                    Outcome::Made { file, moment, removed, not_removed } => {
+                    Outcome::Made { file, moment, removed, not_removed, bad } => {
+                        for copy in bad {
+                            eprintln!("This copy is damaged and does not count: {}", copy.display());
+                        }
                         for why in not_removed {
                             eprintln!("An old copy could not be removed: {why}");
                         }
                         format!("Copy made and checked: {}\n{}\nOld copies removed: {removed}", file.display(), describe(&moment))
                     }
                     Outcome::Unchanged { file, moment } => format!("Nothing changed since the last copy: {}\n{}", file.display(), describe(&moment)),
-                })
+                });
+            if made.is_err() {
+                match backup::last_good(&dir, key, &to) {
+                    Ok(Some((file, m))) => eprintln!("Last good copy: {}\n{}", file.display(), describe(&m)),
+                    Ok(None) => eprintln!("There is no good copy in that folder"),
+                    Err(_) => {}
+                }
+            }
+            made
         }
         (None, Some(file)) if !has("--backup-to") => crate::secure::database_key(&dir, key)
             .and_then(|k| backup::check(&file, &k).map_err(|e| e.to_string()))

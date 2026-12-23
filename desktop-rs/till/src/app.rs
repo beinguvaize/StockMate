@@ -188,6 +188,8 @@ pub enum Msg {
     ReturnNotSaved = 59,
     /// The first-setup marker could not be removed. arg: its name
     SetupFileStays = 60,
+    /// Something beside the saved bill failed. arg: what
+    BesideTheBill = 61,
 }
 
 /// Local setting keys for the Animations choice and auto mode's verdict.
@@ -788,6 +790,7 @@ impl Till {
         let used = self.key_inner(k, m);
         self.persist_cart();
         self.note_outbox();
+        self.note_store_problem();
         used
     }
 
@@ -801,6 +804,14 @@ impl Till {
     pub fn note_setup_file(&mut self, why: &str) {
         eprintln!("bookledger till: {why}");
         self.show_toast(Toast::Msg(Msg::SetupFileStays, crate::secure::SETUP_FILE.into()));
+    }
+
+    /// What the store has to say beside a save that worked (`TillStore::take_problem`).
+    pub fn note_store_problem(&mut self) {
+        if let Some(why) = self.store.take_problem() {
+            eprintln!("bookledger till: {why}");
+            self.show_toast(Toast::Msg(Msg::BesideTheBill, why));
+        }
     }
 
     /// Sets `wake` when a save put something new on the waiting list.
