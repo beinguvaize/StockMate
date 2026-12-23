@@ -1251,6 +1251,12 @@ export component BlockedScreen inherits Rectangle {
                         font-size: 12.5px;
                         color: Tok.mute;
                     }
+                    if S.block-kind == 2: UiText {
+                        text: @tr("For support: first ask if this is a new or reset PC, or if the data file was copied here from another PC. Then its key is not on this PC and the file may be fine. If not, the file may be damaged.");
+                        wrap: word-wrap;
+                        font-size: 12.5px;
+                        color: Tok.mute;
+                    }
                     if S.block-kind >= 8 && S.block-unsure: UiText {
                         text: @tr("For support: this PC holds the till's key, but no record that its first setup finished. Either the till was used and its data is gone, or an older version was stopped during its very first start and the till was never used.");
                         wrap: word-wrap;
