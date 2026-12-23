@@ -602,8 +602,62 @@ CREATE TABLE drawer_opens (
     ),
 ];
 
-/// Applies connection settings and any migrations not yet recorded.
+/// The newest data version this build knows (its last migration).
+pub fn known_version() -> i64 {
+    MIGRATIONS.iter().map(|(v, _)| *v).max().unwrap_or(0)
+}
+
+/// Why this build must not touch a data file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VersionProblem {
+    /// A newer build has already changed the file's layout.
+    Newer { file: i64, known: i64 },
+    /// The version record is missing or damaged in a file that has data in it.
+    Unreadable(String),
+}
+
+/// Reads the version recorded in `schema_migrations` (every build so far writes it).
+/// Only reads. A new, empty file is fine; so is one that was cut off between making the
+/// version table and the first migration.
+pub fn check_version(c: &Connection) -> rusqlite::Result<Result<(), VersionProblem>> {
+    let bad = |why: &str| Ok(Err(VersionProblem::Unreadable(why.into())));
+    let (marker, others): (i64, i64) = c.query_row(
+        "SELECT COALESCE(SUM(name = 'schema_migrations'), 0), COALESCE(SUM(name <> 'schema_migrations'), 0)
+           FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if marker == 0 {
+        return if others == 0 { Ok(Ok(())) } else { bad("the file has no version record") };
+    }
+    let row = c.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(typeof(version) <> 'integer' OR version < 1), 0), COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, rusqlite::types::Value>(2)?)),
+    );
+    let (rows, damaged, max) = match row {
+        Ok(x) => x,
+        // the table is there but is not the one we write (a missing column)
+        Err(rusqlite::Error::SqlInputError { .. }) => return bad("the version record is damaged"),
+        Err(e) => return Err(e),
+    };
+    let known = known_version();
+    match max {
+        _ if rows == 0 && others > 0 => bad("the version record is empty"),
+        rusqlite::types::Value::Integer(file) if damaged == 0 && file > known => Ok(Err(VersionProblem::Newer { file, known })),
+        rusqlite::types::Value::Integer(_) if damaged == 0 => Ok(Ok(())),
+        _ => bad("the version record is damaged"),
+    }
+}
+
+/// Applies connection settings and any migrations not yet recorded. Callers run
+/// [`check_version`] first: this writes.
 pub fn prepare(c: &mut Connection) -> rusqlite::Result<()> {
+    prepare_to(c, i64::MAX)
+}
+
+/// `prepare`, stopping after version `last` (tests make older files with it).
+pub(crate) fn prepare_to(c: &mut Connection, last: i64) -> rusqlite::Result<()> {
     // WAL keeps reads fast while a bill is written; FULL makes each commit durable
     // before it returns (a bill is "saved" only once it would survive a power cut).
     c.pragma_update(None, "journal_mode", "WAL")?;
@@ -611,7 +665,7 @@ pub fn prepare(c: &mut Connection) -> rusqlite::Result<()> {
     c.pragma_update(None, "foreign_keys", "ON")?;
     c.pragma_update(None, "busy_timeout", 5000)?;
     c.execute_batch("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_unix INTEGER NOT NULL)")?;
-    for (v, sql) in MIGRATIONS {
+    for (v, sql) in MIGRATIONS.iter().filter(|(v, _)| *v <= last) {
         let done: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)", [v], |r| r.get(0))?;
         if done {
             continue;

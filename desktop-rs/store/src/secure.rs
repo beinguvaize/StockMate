@@ -11,11 +11,15 @@
 //!   NOT make a fresh empty file over it: it stops with a clear message, so no bill on
 //!   that file can be lost by starting again.
 //!
+//! * If a newer till has already changed the file's layout, this till stops before it
+//!   writes anything: the file and its `-wal` / `-shm` stay byte for byte as they were
+//!   (`look_first`).
+//!
 //! A key file is used only by the crash test and self-test (`KeySource::TestFile`),
 //! never by the till itself.
 
-use crate::store::{prepare, SqlStore};
-use rusqlite::{Connection, ErrorCode};
+use crate::store::{check_version, prepare, SqlStore, VersionProblem};
+use rusqlite::{config::DbConfig, Connection, ErrorCode, OpenFlags};
 use std::path::{Path, PathBuf};
 
 pub const DB_FILE: &str = "till.db";
@@ -44,6 +48,20 @@ pub enum OpenFail {
     /// Another till on this computer has this data folder open (see `instance.rs`).
     /// The database was not opened.
     AlreadyOpen(PathBuf),
+    /// A newer till wrote this file (its data version, and the newest this till knows).
+    /// Nothing was written to it.
+    NewerFile { db: PathBuf, file: i64, known: i64 },
+    /// The file's version record is missing or damaged. Nothing was written to it.
+    VersionUnreadable { db: PathBuf, why: String },
+}
+
+impl OpenFail {
+    fn version(db: &Path, p: VersionProblem) -> OpenFail {
+        match p {
+            VersionProblem::Newer { file, known } => OpenFail::NewerFile { db: db.into(), file, known },
+            VersionProblem::Unreadable(why) => OpenFail::VersionUnreadable { db: db.into(), why },
+        }
+    }
 }
 
 /// The per-user app data folder for the till.
@@ -134,6 +152,64 @@ fn readable(c: &Connection) -> rusqlite::Result<()> {
     c.query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).map(|_| ())
 }
 
+/// Checks the file's version without changing a byte of it, its `-wal` or its `-shm`.
+///
+/// An ordinary open is not enough: it makes or rewrites `-shm`, and closing it folds the
+/// `-wal` into the file. So:
+/// * no waiting `-wal`: open read-only and `immutable`, which uses no other files;
+/// * a `-wal` left by a crash: the newer version may be recorded only there, so it has to
+///   be read. Exclusive mode keeps SQLite's index of it in memory instead of `-shm`, and
+///   closing is told not to fold it in. If someone has the file open this is refused
+///   (busy), and the caller decides.
+fn look_first(db: &Path, key: &str) -> rusqlite::Result<Result<(), VersionProblem>> {
+    let mut wal = db.as_os_str().to_owned();
+    wal.push("-wal");
+    let has_wal = std::fs::metadata(&wal).is_ok_and(|m| m.len() > 0);
+    let c = if has_wal {
+        let c = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        c.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+        c.busy_timeout(std::time::Duration::ZERO)?;
+        apply_key(&c, key)?;
+        c.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+        c
+    } else {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let c = Connection::open_with_flags(immutable_uri(db)?, flags)?;
+        apply_key(&c, key)?;
+        c
+    };
+    check_version(&c)
+}
+
+/// `file:///...?immutable=1` for a path on any system.
+fn immutable_uri(db: &Path) -> rusqlite::Result<String> {
+    let p = std::path::absolute(db).ok().and_then(|p| p.to_str().map(str::to_owned)).ok_or_else(|| rusqlite::Error::InvalidPath(db.into()))?;
+    let p = if cfg!(windows) { p.replace('\\', "/") } else { p };
+    let mut uri = String::from(if p.starts_with('/') { "file://" } else { "file:///" });
+    for b in p.bytes() {
+        match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'/' | b':' | b'-' | b'_' | b'.' | b'~' => uri.push(b as char),
+            _ => uri.push_str(&format!("%{b:02X}")),
+        }
+    }
+    uri.push_str("?immutable=1");
+    Ok(uri)
+}
+
+/// For a restore: may this till use the backup copy `file`? Call it BEFORE the copy
+/// replaces anything; it changes nothing. (The till has no restore yet. A copy put in
+/// place by hand is checked by `open_till_store` like any other file.)
+pub fn check_backup(file: &Path, key: &crate::secret::SecretBytes) -> Result<(), OpenFail> {
+    let mut hex: String = key.bytes().iter().map(|x| format!("{x:02x}")).collect();
+    let r = look_first(file, &hex);
+    crate::secret::wipe_string(&mut hex);
+    match r {
+        Ok(v) => v.map_err(|p| OpenFail::version(file, p)),
+        Err(e) if e.sqlite_error_code() == Some(ErrorCode::NotADatabase) => Err(OpenFail::KeyWrong(file.into())),
+        Err(e) => Err(OpenFail::Io(e.to_string())),
+    }
+}
+
 /// Opens (or on first run creates) the till's database in `dir`.
 pub fn open_till_store(dir: &Path, src: &KeySource, now_unix: i64) -> Result<SqlStore, OpenFail> {
     std::fs::create_dir_all(dir).map_err(|e| OpenFail::Io(format!("{}: {e}", dir.display())))?;
@@ -153,6 +229,14 @@ pub fn open_till_store(dir: &Path, src: &KeySource, now_unix: i64) -> Result<Sql
             }
         }
     };
+    if exists {
+        // Any other failure here (wrong key, file in use by this till's other thread, a
+        // cut-off first run) is left to the ordinary open below, which handles it.
+        if let Ok(Err(p)) = look_first(&db, &key) {
+            crate::secret::wipe_string(&mut key);
+            return Err(OpenFail::version(&db, p));
+        }
+    }
     let mut c = Connection::open(&db).map_err(|e| OpenFail::Io(e.to_string()))?;
     let applied = apply_key(&c, &key);
     crate::secret::wipe_string(&mut key);
@@ -163,6 +247,8 @@ pub fn open_till_store(dir: &Path, src: &KeySource, now_unix: i64) -> Result<Sql
             _ => OpenFail::Io(e.to_string()),
         });
     }
+    // Again on the real connection, for when the look above was not possible.
+    check_version(&c).map_err(|e| OpenFail::Io(e.to_string()))?.map_err(|p| OpenFail::version(&db, p))?;
     prepare(&mut c).map_err(|e| OpenFail::Io(e.to_string()))?;
     let mut s = SqlStore::from_connection(c);
     s.seed_if_empty(now_unix).map_err(|e| OpenFail::Io(e.to_string()))?;
@@ -249,5 +335,175 @@ mod tests {
         std::fs::write(&key, "00".repeat(32)).unwrap();
         assert_eq!(open_till_store(&d, &src, 0).err(), Some(OpenFail::KeyWrong(d.join(DB_FILE))));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // ---- files from other versions ----
+
+    /// A till folder with the given versions recorded on top of a normal file.
+    fn folder(name: &str, sql: &str) -> (PathBuf, KeySource) {
+        let d = tmp(name);
+        let src = KeySource::TestFile(d.join("test.key"));
+        drop(open_till_store(&d, &src, 0).unwrap());
+        raw(&d).execute_batch(sql).unwrap();
+        (d, src)
+    }
+
+    fn raw(d: &Path) -> Connection {
+        let c = Connection::open(d.join(DB_FILE)).unwrap();
+        apply_key(&c, &std::fs::read_to_string(d.join("test.key")).unwrap()).unwrap();
+        c
+    }
+
+    /// Every file in the folder with its bytes and modified time.
+    fn snapshot(d: &Path) -> Vec<(String, Vec<u8>, std::time::SystemTime)> {
+        let mut v: Vec<_> = std::fs::read_dir(d)
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap(), e.metadata().unwrap().modified().unwrap())
+            })
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn future() -> i64 {
+        crate::store::known_version() + 1
+    }
+
+    fn add_future() -> String {
+        format!("INSERT INTO schema_migrations VALUES ({}, 0); CREATE TABLE from_the_future (x);", future())
+    }
+
+    fn newer(db: PathBuf) -> OpenFail {
+        OpenFail::NewerFile { db, file: future(), known: crate::store::known_version() }
+    }
+
+    #[test]
+    fn a_file_from_a_newer_till_is_refused_and_not_touched() {
+        // the folder name checks that the path is escaped for SQLite's file: form
+        let (d, src) = folder(if cfg!(windows) { "newer 100% #1" } else { "newer 100% #1?" }, &add_future());
+        let before = snapshot(&d);
+        assert!(!before.iter().any(|f| f.0.ends_with("-wal")), "closed cleanly");
+        assert_eq!(open_till_store(&d, &src, 0).err(), Some(newer(d.join(DB_FILE))));
+        assert!(snapshot(&d) == before, "a file changed or appeared");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The newer till crashed: its version is only in the -wal, not in the main file.
+    #[test]
+    fn a_newer_version_recorded_only_in_the_wal_is_seen_and_nothing_is_touched() {
+        for with_shm in [true, false] {
+            let (d, _) = folder("newer-wal-src", "");
+            let c = raw(&d);
+            c.execute_batch(&add_future()).unwrap();
+            // copy the files while they are open: what a power cut leaves
+            let left = tmp("newer-wal");
+            std::fs::create_dir_all(&left).unwrap();
+            for f in ["till.db", "till.db-wal", "test.key"] {
+                std::fs::copy(d.join(f), left.join(f)).unwrap();
+            }
+            if with_shm {
+                // not a copy: Windows will not read a locked -shm. Stale content is fine.
+                std::fs::write(left.join("till.db-shm"), vec![7u8; 32768]).unwrap();
+            }
+            drop(c);
+            let src = KeySource::TestFile(left.join("test.key"));
+            let before = snapshot(&left);
+            assert_eq!(open_till_store(&left, &src, 0).err(), Some(newer(left.join(DB_FILE))));
+            assert!(snapshot(&left) == before, "a file changed or appeared (shm={with_shm})");
+            let _ = std::fs::remove_dir_all(&d);
+            let _ = std::fs::remove_dir_all(&left);
+        }
+    }
+
+    #[test]
+    fn the_same_version_opens_also_while_open_and_after_a_crash() {
+        let (d, src) = folder("same", "");
+        let mut one = open_till_store(&d, &src, 0).unwrap();
+        one.set_setting("k", "from the first").unwrap();
+        // the sync thread opens the same file beside the screens
+        let two = open_till_store(&d, &src, 0).unwrap();
+        assert_eq!(two.setting("k").as_deref(), Some("from the first"));
+        // a -wal left by a crash is still read, then used as before
+        let left = tmp("same-crash");
+        std::fs::create_dir_all(&left).unwrap();
+        for f in ["till.db", "till.db-wal", "test.key"] {
+            std::fs::copy(d.join(f), left.join(f)).unwrap();
+        }
+        let s = open_till_store(&left, &KeySource::TestFile(left.join("test.key")), 0).unwrap();
+        assert_eq!(s.setting("k").as_deref(), Some("from the first"));
+        drop((one, two, s));
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&left);
+    }
+
+    #[test]
+    fn an_older_file_is_brought_up_to_date() {
+        let known = crate::store::known_version();
+        for old in 1..known {
+            let d = tmp("older");
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("test.key"), "11".repeat(32)).unwrap();
+            let mut c = raw(&d);
+            crate::store::prepare_to(&mut c, old).unwrap();
+            assert_eq!(crate::store::schema_version(&c).unwrap(), old);
+            drop(c);
+            let s = open_till_store(&d, &KeySource::TestFile(d.join("test.key")), 0).unwrap();
+            assert_eq!(crate::store::schema_version(s.conn()).unwrap(), known);
+            drop(s);
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    #[test]
+    fn a_damaged_version_record_is_refused_and_not_touched() {
+        for (i, sql) in [
+            "DROP TABLE schema_migrations",
+            "DELETE FROM schema_migrations",
+            "INSERT INTO schema_migrations VALUES (-5, 0)",
+            "DROP TABLE schema_migrations; CREATE TABLE schema_migrations (version TEXT); INSERT INTO schema_migrations VALUES ('three')",
+            "DROP TABLE schema_migrations; CREATE TABLE schema_migrations (other TEXT)",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let (d, src) = folder(&format!("damaged{i}"), sql);
+            let before = snapshot(&d);
+            let r = open_till_store(&d, &src, 0).err();
+            assert!(matches!(r, Some(OpenFail::VersionUnreadable { .. })), "{sql}: {r:?}");
+            assert!(snapshot(&d) == before, "{sql}: a file changed or appeared");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    /// Power cut in the first run, after the version table and before the first migration.
+    #[test]
+    fn a_first_run_that_was_cut_off_still_starts() {
+        let d = tmp("cutoff");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("test.key"), "11".repeat(32)).unwrap();
+        crate::store::prepare_to(&mut raw(&d), 0).unwrap();
+        assert!(open_till_store(&d, &KeySource::TestFile(d.join("test.key")), 0).is_ok());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_backup_copy_is_checked_without_changing_it() {
+        for (sql, want_ok) in [(String::new(), true), (add_future(), false)] {
+            let (d, src) = folder("backup-src", &sql);
+            let b = tmp("backup");
+            std::fs::create_dir_all(&b).unwrap();
+            let file = b.join("copy of till.db");
+            std::fs::copy(d.join(DB_FILE), &file).unwrap();
+            let before = snapshot(&b);
+            let key = database_key(&d, &src).unwrap();
+            assert_eq!(check_backup(&file, &key), if want_ok { Ok(()) } else { Err(newer(file.clone())) });
+            let wrong = crate::secret::SecretBytes::new(vec![0; 32]);
+            assert_eq!(check_backup(&file, &wrong), Err(OpenFail::KeyWrong(file.clone())));
+            assert!(snapshot(&b) == before, "the backup changed");
+            let _ = std::fs::remove_dir_all(&d);
+            let _ = std::fs::remove_dir_all(&b);
+        }
     }
 }

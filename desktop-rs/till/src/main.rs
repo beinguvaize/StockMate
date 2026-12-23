@@ -232,6 +232,10 @@ fn status(dir: &std::path::Path) -> i32 {
     }
     let s = match open_till_store(dir, &KeySource::OsStore, now) {
         Ok(s) => s,
+        Err(OpenFail::NewerFile { file, known, .. }) => {
+            println!("data folder: {}\nthe data was last used by a newer bookledger till (data version {file}; this till knows up to {known}). No data was changed. Install the newer till.", dir.display());
+            return 1;
+        }
         Err(e) => {
             println!("data folder: {}\ncannot open the till's file: {e:?}", dir.display());
             return 1;

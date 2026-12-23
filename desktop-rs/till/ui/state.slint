@@ -29,9 +29,12 @@ export global S {
     // 10 printer, 11 no sale, 12 return confirm (over return mode), 13 return done (screen)
     in property <int> dialog;
     // blocked: 1 key missing, 2 key does not open the file, 3 safe store unusable, 4 file unusable,
-    // 5 another till on this computer has the data folder open
+    // 5 another till on this computer has the data folder open, 6 a newer till wrote the file,
+    // 7 the file's version cannot be read
     in property <int> block-kind;
     in property <string> block-detail;
+    in property <string> block-file-version;   // kind 6: the file's data version, and
+    in property <string> block-known-version;  // the newest this till knows
     in property <string> shop-name;
     in property <string> till-name;
     in property <string> cashier-name;
