@@ -16,6 +16,8 @@ import 'package:mobile_app/core/sync/money_actions.dart';
 import 'package:mobile_app/features/sales/presentation/bill_actions.dart';
 import 'package:mobile_app/core/theme/colors.dart';
 import 'package:mobile_app/features/invoices/data/client_bill_payment.dart';
+import 'package:mobile_app/features/invoices/data/pending_bill_payments.dart';
+import 'package:mobile_app/features/invoices/data/bill_payment_notes.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
 import 'package:mobile_app/features/returns/presentation/sales_return_form_screen.dart';
@@ -74,8 +76,8 @@ String _computeDueDateStr(String? iso) {
 
 /// How "Record payment" on a bill is saved.
 enum BillPaymentRoute {
-  /// A client's credit bill: settle_client_payment for this bill, under this
-  /// sheet's own id (a resend cannot record it twice).
+  /// A client's credit bill: settle_client_payment for this bill, under an id
+  /// kept until the server confirms (a resend cannot record it twice).
   clientReceipt,
 
   /// Any other bill with a sale: settle_sale_payment on the server.
@@ -1029,7 +1031,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
   /// Answers the server's word on the bill afterwards (null for a legacy
   /// invoice and for a client's credit bill, whose answer has no bill status).
   Future<Map<String, dynamic>?> _writePayment(
-      WidgetRef ref, double amt, String method, ActionId payId) async {
+      WidgetRef ref, double amt, String method, SheetSession sheet) async {
     final supabase = Supabase.instance.client;
     // Resolve the underlying SALE — that's what the
     // outstanding + Cash & Bank triggers read. Updating only
@@ -1042,7 +1044,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
         ? null
         : await supabase
             .from('sales')
-            .select('id, tenant_id, "shopId", "paymentMethod", "totalAmount", "paidAmount"')
+            .select('id, tenant_id, "shopId", "paymentMethod", "totalAmount", "paidAmount", "paymentStatus", voided_at, deleted_at')
             .eq('id', saleId)
             .maybeSingle();
 
@@ -1051,14 +1053,19 @@ class InvoiceDetailScreen extends ConsumerWidget {
     // method, so every receipt here was saved as CREDIT.
     final clientId = saleRow?['shopId'] as String?;
 
+    final closed = billClosedReason(saleRow);
+    if (closed != null) throw closed;
+
     final route = billPaymentRoute(saleRow);
     if (route == BillPaymentRoute.clientReceipt) {
       // A client's credit bill: the server writes the receipt, puts it on this
       // bill, posts Cash & Bank and recomputes what the client owes
       // (client_bill_payment.dart). Internet only: nothing is queued.
+      double? onBill;
       await recordOnClientBill(
         (name, params) => supabase.rpc(name, params: params),
-        payId,
+        PendingBillPayments.instance,
+        sheet: sheet,
         tenantId: saleRow!['tenant_id'] as String,
         clientId: clientId!,
         saleId: saleId!,
@@ -1066,8 +1073,9 @@ class InvoiceDetailScreen extends ConsumerWidget {
         date: DateTime.now().toIso8601String().substring(0, 10),
         method: method,
         recordedBy: supabase.auth.currentUser?.id,
+        onAnswer: (a) => onBill = amountOnBill(a, saleId),
       );
-      return null;
+      return onBill == null ? null : {'onBill': onBill};
     } else if (route == BillPaymentRoute.server) {
       // Cash/UPI bill (or a walk-in's credit bill): the server records it,
       // settle_sale_payment. For a client's bill that is a receipt pinned
@@ -1076,24 +1084,43 @@ class InvoiceDetailScreen extends ConsumerWidget {
       // and updates its invoice. The phone used to read paidAmount and write
       // paid + amount to sales and invoices itself (live fault 18).
       //
-      // p_op_id: one id per payment the person makes ([payId] lives as long
-      // as the sheet). Pressing Record again for the same amount and method
-      // after an unclear failure resends the same id, and the server records
-      // the payment once ("duplicate"). Only a confirmed answer retires it.
-      // Internet only: nothing is queued.
+      // The same attempt rule and store as the client's credit bill above: the
+      // op id is kept until the server confirms, and the server records an op
+      // id once. Internet only: nothing is queued.
       final api = ref.read(moneyActionsProvider);
-      final opId = payId.forAction(salePaymentKey(saleId!, amt, method));
-      final answer = await onlineOnly(
-          api, 'Recording a payment on this bill needs the internet.', () {
-        payId.markSent();
-        return api.settleSalePayment(saleRow!['tenant_id'] as String, saleId,
-            amount: amt,
-            method: method,
-            date: DateTime.now().toIso8601String().substring(0, 10),
-            opId: opId);
-      });
-      payId.done();
-      return answer;
+      return onlineOnly(
+          api,
+          'Recording a payment on this bill needs the internet.',
+          () => recordOnSaleBill(
+                PendingBillPayments.instance,
+                tenantId: saleRow!['tenant_id'] as String,
+                saleId: saleId!,
+                paidBefore: (saleRow['paidAmount'] as num?)?.toDouble() ?? 0,
+                amount: amt,
+                date: DateTime.now().toIso8601String().substring(0, 10),
+                method: method,
+                sheet: sheet,
+                readPaid: () async {
+                  final row = await supabase
+                      .from('sales')
+                      .select('"paidAmount"')
+                      .eq('id', saleId)
+                      .maybeSingle()
+                      .timeout(const Duration(seconds: 10));
+                  return (row?['paidAmount'] as num?)?.toDouble();
+                },
+                settle: (
+                        {required amount,
+                        required method,
+                        required date,
+                        required opId}) =>
+                    api.settleSalePayment(
+                        saleRow['tenant_id'] as String, saleId,
+                        amount: amount,
+                        method: method,
+                        date: date,
+                        opId: opId),
+              ));
     } else {
       // Legacy invoice with no linked sale — old behaviour.
       final newPaid = invoice.paidAmount + amt;
@@ -1110,13 +1137,95 @@ class InvoiceDetailScreen extends ConsumerWidget {
     // A payment against a bill still waiting on this phone: send it first.
     if (!await ensureBillOnServer(context, invoice.saleId ?? invoice.id)) return;
     if (!context.mounted) return;
-    final payId = ActionId('CP');
+    final billSaleId = invoice.saleId ??
+        (invoice.id.startsWith('INV-') ? null : invoice.id);
+    // The bill's own shop, as the record path saves attempts under.
+    String? billTenant;
+    // A voided or deleted bill takes no payment. If this read fails (offline)
+    // the sheet opens; recording reads the bill again and refuses there.
+    if (billSaleId != null) {
+      try {
+        final row = await Supabase.instance.client
+            .from('sales')
+            .select('tenant_id, "paymentStatus", voided_at, deleted_at')
+            .eq('id', billSaleId)
+            .maybeSingle()
+            .timeout(const Duration(seconds: 6));
+        billTenant = row?['tenant_id'] as String?;
+        final closed = billClosedReason(row);
+        if (!context.mounted) return;
+        if (closed != null) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text(closed), behavior: SnackBarBehavior.floating));
+          return;
+        }
+      } catch (e) {
+        debugPrint('[invoice] could not check the bill before payment: $e');
+        if (!context.mounted) return;
+      }
+    }
+    // Only when the bill could not be read; check() reads it again.
+    final shopId = billTenant ??
+        ref.read(tenantContextProvider).valueOrNull?.tenantId ??
+        '';
     showBlSheet(
       context: context,
-      builder: (ctx) => _PaymentSheet(
+      builder: (ctx) => PaymentSheet(
         invoice: invoice,
-        onRecord: (amt, method) async {
-          final answer = await _writePayment(ref, amt, method, payId);
+        pending: () async => billSaleId == null
+            ? const []
+            : await PendingBillPayments.instance.forBill(shopId, billSaleId),
+        drop: (p, bill) =>
+            takeAsNewPayment(PendingBillPayments.instance, p, bill),
+        check: (session) => checkPendingPayments(
+          PendingBillPayments.instance,
+          billSaleId!,
+          session: session,
+          readBill: (id) => Supabase.instance.client
+              .from('sales')
+              .select('tenant_id, "shopId", "totalAmount", "paidAmount"')
+              .eq('id', id)
+              .maybeSingle(),
+          hasReceipt: (p, bill) async {
+            final sale = p.route == PendingBillPayment.saleRoute;
+            // A walk-in bill's payment writes no receipt.
+            if (sale && bill['shopId'] == null) return null;
+            final row = await Supabase.instance.client
+                .from('client_payments')
+                .select('id')
+                .eq(
+                    'id',
+                    sale
+                        ? saleRouteReceiptId(
+                            bill['tenant_id'] as String, p.saleId, p.id)
+                        : p.id)
+                .maybeSingle();
+            return row != null;
+          },
+        ),
+        onRecord: (amt, method, sheet) async {
+          void refresh() {
+            ref.invalidate(invoicesProvider);
+            ref.invalidate(recentSalesProvider);
+            try { ref.invalidate(clientsProvider); } catch (_) {}
+          }
+
+          final Map<String, dynamic>? answer;
+          try {
+            answer = await _writePayment(ref, amt, method, sheet);
+          } on PaymentAlreadySaved {
+            refresh(); // the sheet stays open and says so
+            rethrow;
+          } on PaymentNotFullyRecorded {
+            refresh();
+            rethrow;
+          } on PaymentBillChanged {
+            refresh();
+            rethrow;
+          } on PaymentNotReadBack {
+            refresh();
+            rethrow;
+          }
           // The server's status when it gave one; the old sum otherwise.
           final status = (answer?['status'] as String?)?.toUpperCase();
           final paidInFull = status != null
@@ -1124,14 +1233,17 @@ class InvoiceDetailScreen extends ConsumerWidget {
               : (invoice.paidAmount + amt) >= invoice.grandTotal;
           if (!ctx.mounted) return;
           Navigator.pop(ctx);
-          ref.invalidate(invoicesProvider);
-          ref.invalidate(recentSalesProvider);
-          try { ref.invalidate(clientsProvider); } catch (_) {}
+          refresh();
+          final onBill = answer?['onBill'] as double?;
           if (context.mounted) {
             Navigator.pop(context); // go back to list
             ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-              content: Text(
-                  paidInFull ? 'Invoice marked as paid' : 'Part payment recorded'),
+              content: Text(onBill != null && onBill < amt - 0.005
+                  ? '${Money.inr(amt)} recorded: ${Money.inr(onBill)} on this '
+                      'bill, the rest on other bills or as an advance.'
+                  : paidInFull
+                      ? 'Invoice marked as paid'
+                      : 'Part payment recorded'),
               behavior: SnackBarBehavior.floating,
             ));
           }
@@ -1988,22 +2100,136 @@ class _Field extends StatelessWidget {
 
 /// "Record payment" (canvas): amount, quick amounts, how it was paid, what is
 /// left after, and slide to record.
-class _PaymentSheet extends StatefulWidget {
+@visibleForTesting
+class PaymentSheet extends StatefulWidget {
   final Invoice invoice;
-  final Future<void> Function(double amount, String method) onRecord;
-  const _PaymentSheet({required this.invoice, required this.onRecord});
+  final Future<void> Function(
+      double amount, String method, SheetSession sheet) onRecord;
+
+  /// Unconfirmed earlier attempts on this bill, and the server read for them.
+  final Future<List<PendingBillPayment>> Function() pending;
+  final Future<BillPaymentCheck> Function(Set<String> session) check;
+
+  /// Forgets an old attempt the person says was not this payment, and
+  /// answers the words to show for it.
+  final String Function(PendingBillPayment p, BillPaymentCheck? bill) drop;
+  const PaymentSheet(
+      {super.key,
+      required this.invoice,
+      required this.onRecord,
+      required this.pending,
+      required this.check,
+      required this.drop});
 
   @override
-  State<_PaymentSheet> createState() => _PaymentSheetState();
+  State<PaymentSheet> createState() => PaymentSheetState();
 }
 
-class _PaymentSheetState extends State<_PaymentSheet> {
-  late final double _due = widget.invoice.outstanding;
+class PaymentSheetState extends State<PaymentSheet> {
+  late double _due = widget.invoice.outstanding;
   late final _ctrl = TextEditingController(text: _plain(_due));
   final _focus = FocusNode();
   String _method = 'CASH';
   int _quick = 0; // 0 full, 1 half, 2 other
   String? _error;
+  String? _note;
+  bool _checking = false;
+  final _session = SheetSession();
+  List<PendingBillPayment> _choose = const [];
+  BillPaymentCheck? _bill; // as last read
+
+  @override
+  void initState() {
+    super.initState();
+    _checkEarlier();
+  }
+
+  /// If an earlier payment on this bill is unconfirmed, say so and read the
+  /// bill. [held] is what a held send reported; the box is then left exactly
+  /// as typed. Answers false when the bill could not be read.
+  Future<bool> _checkEarlier({List<PendingBillPayment>? held}) async {
+    final earlier = held ?? await widget.pending();
+    if (earlier.isEmpty || !mounted) return true;
+    setState(() {
+      _checking = true;
+      _error = null;
+      _note = earlierPaymentNote(earlier);
+    });
+    try {
+      final c = await widget.check(_session.sent);
+      if (!mounted) return false;
+      setState(() {
+        _bill = c;
+        _checking = false;
+        // Every attempt the person has now been told about, whether or not
+        // it has a receipt that can be looked for.
+        _session.checked.addAll(
+            [...c.unconfirmed, ...c.cannotTell].map((p) => p.id));
+        _due = (c.total - c.paid).clamp(0, double.infinity).toDouble();
+        if (held == null && c.landed.isNotEmpty) {
+          _setBox(c.landed.last.amount);
+        }
+        _choose = c.choose;
+        _note = _join(takeCleared(c), billCheckNote(c));
+      });
+      return true;
+    } catch (e) {
+      debugPrint('[invoice] could not check the earlier payment: $e');
+      if (mounted) {
+        setState(() {
+          _checking = false;
+          _note = '${earlierPaymentNote(earlier).replaceAll(' Checking…', '')} '
+              'It could not be checked: ${readFailureReason(e)}';
+        });
+      }
+      return false;
+    }
+  }
+
+  static String _join(String a, String b) => a.isEmpty ? b : '$a $b';
+
+  /// The box holds the smaller of [amount] and what is left.
+  void _setBox(double amount) {
+    final v = amount < _due ? amount : _due;
+    _quick = (v - _due).abs() < 0.005 ? 0 : 2;
+    _ctrl.text = _plain(v);
+  }
+
+  /// The sheet stays open: read the bill again, set the box and say what
+  /// happened. [box] is the amount the note names, or null to empty the box.
+  Future<void> _showBillAgain(
+      String Function(BillPaymentCheck?) note, double? box) async {
+    if (!mounted) return;
+    setState(() {
+      _checking = true;
+      _error = null;
+    });
+    BillPaymentCheck? c;
+    String? failed;
+    try {
+      c = await widget.check(_session.sent);
+    } catch (e) {
+      debugPrint('[invoice] could not re-read the bill: $e');
+      failed = readFailureReason(e);
+    }
+    if (!mounted) return;
+    setState(() {
+      _checking = false;
+      if (c != null) _bill = c;
+      if (c != null) _due = (c.total - c.paid).clamp(0, double.infinity).toDouble();
+      if (box == null) {
+        _quick = 2;
+        _ctrl.text = '';
+      } else {
+        _setBox(box);
+      }
+      _choose = c?.choose ?? const [];
+      // Anything this read cleared is said first.
+      _note = failed == null
+          ? _join(c == null ? '' : takeCleared(c), note(c))
+          : '${note(null)} The bill could not be read: $failed';
+    });
+  }
 
   static String _plain(double v) =>
       v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
@@ -2036,9 +2262,75 @@ class _PaymentSheetState extends State<_PaymentSheet> {
       setState(() => _error = 'Enter the amount received.');
       return;
     }
+    await _send(amt, _method);
+  }
+
+  Future<void> _resend(PendingBillPayment p) async {
+    if (_checking) return;
+    _session.resend = p.id;
+    setState(() => _checking = true);
+    try {
+      await _send(p.amount, p.method);
+    } finally {
+      // However it ended, the choice was for that one send: the next slide is
+      // its own payment.
+      _session.resend = null;
+      if (mounted) setState(() => _checking = false);
+    }
+  }
+
+  void _newPayment(PendingBillPayment p) {
+    setState(() {
+      _choose = [for (final o in _choose) if (o.id != p.id) o];
+      _method = p.method;
+      _quick = 2;
+      _ctrl.text = _plain(p.amount);
+      _error = null;
+      _note = widget.drop(p, _bill);
+    });
+  }
+
+  Future<void> _send(double amt, String method) async {
     setState(() => _error = null);
     try {
-      await widget.onRecord(amt, _method);
+      await widget.onRecord(amt, method, _session);
+    } on UnconfirmedPaymentExists catch (e) {
+      // Nothing was sent. Show the bill; the next slide can go through. Said
+      // on screen whatever happens: never a slide that does nothing.
+      var read = false;
+      try {
+        read = await _checkEarlier(held: e.pending);
+      } catch (err) {
+        debugPrint('[invoice] could not check the earlier payment: $err');
+      }
+      if (mounted) {
+        setState(() => _error = !read
+            ? '${Money.inr(amt)} was not sent: the earlier payment has to be '
+                'checked first.'
+            : _choose.isNotEmpty
+                ? '${Money.inr(amt)} has not been sent yet. Read the note '
+                    'above and choose.'
+                : '${Money.inr(amt)} has not been sent yet. Read the note '
+                    'above, then slide again to record it.');
+      }
+    } on PaymentAlreadySaved catch (e) {
+      await _showBillAgain(
+          (c) => alreadySavedNote(e.attempt, c), e.attempt.amount);
+    } on PaymentNotFullyRecorded catch (e) {
+      await _showBillAgain(
+          (c) => notFullyRecordedNote(e.attempt, e.recorded, c),
+          e.attempt.amount - e.recorded);
+    } on PaymentNotReadBack {
+      if (mounted) {
+        setState(() {
+          _quick = 2;
+          _ctrl.text = '';
+          _choose = const [];
+          _note = kNotReadBackNote;
+        });
+      }
+    } on PaymentBillChanged catch (e) {
+      await _showBillAgain((c) => billChangedNote(e.attempt, c), null);
     } catch (e) {
       debugPrint('[invoice] record payment failed: $e');
       if (mounted) {
@@ -2247,6 +2539,23 @@ class _PaymentSheetState extends State<_PaymentSheet> {
             ],
           ),
         ),
+        if (_note != null)
+          Container(
+            margin: const EdgeInsets.only(top: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+                color: Bl.tile, borderRadius: BorderRadius.circular(12)),
+            child: Text(_note!,
+                style: Bl.inter(11.5, w: FontWeight.w500)),
+          ),
+        for (final p in _choose) ...[
+          TextButton(
+              onPressed: _checking ? null : () => _resend(p),
+              child: Text(resendLabel(p), textAlign: TextAlign.center)),
+          TextButton(
+              onPressed: _checking ? null : () => _newPayment(p),
+              child: const Text(kNewPaymentLabel)),
+        ],
         if (_error != null)
           Container(
             margin: const EdgeInsets.only(top: 10),
@@ -2257,7 +2566,8 @@ class _PaymentSheetState extends State<_PaymentSheet> {
                 style: Bl.inter(11.5, w: FontWeight.w500, c: Bl.redDeep)),
           ),
         const SizedBox(height: 16),
-        BlSlide('Slide to record ${Money.inr(_amount)}', onConfirmed: _record),
+        BlSlide('Slide to record ${Money.inr(_amount)}',
+            enabled: !_checking, onConfirmed: _record),
       ],
     );
   }

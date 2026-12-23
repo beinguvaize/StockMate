@@ -91,6 +91,7 @@ dependencies:
   # "Remember me" — secure credential storage backed by Android Keystore
   flutter_secure_storage: ^9.2.2
   flutter_svg: ^2.3.4
+  crypto: ^3.0.8
 
 dev_dependencies:
   flutter_test:
