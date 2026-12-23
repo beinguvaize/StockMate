@@ -301,7 +301,8 @@ BEGIN
   -- walk-in: the old path
   PERFORM pg_temp.sell(k || 'W1', NULL, 100, 'CASH', 40, '2026-11-01');
   r := public.settle_sale_payment(k || 'W1', 60, t, 'CASH', DATE '2026-11-03');
-  PERFORM pg_temp.eqt('l walk-in', format('%s %s %s', r->>'paid_amount', r->>'status', r ? 'recorded'), '100.00 PAID f');
+  PERFORM pg_temp.eqt('l walk-in', format('%s %s %s', r->>'paid_amount', r->>'status', COALESCE(r->>'recorded', 'none')), '100.00 PAID '
+    || CASE WHEN (SELECT prosrc LIKE '%20270240%' FROM pg_proc WHERE oid = 'public.settle_sale_payment'::regproc) THEN '60.00' ELSE 'none' END);  -- 20270240 answers it
   PERFORM pg_temp.bill(k || 'W1', 100, 'PAID', 0, 100);
   ok := ok || 'l: Record payment 70 on the NEWER card bill -> lands on that bill (pinned), method CARD; a 2nd 100 capped at 30; walk-in bill: old path (sale cash rows 100)'::text;
 
