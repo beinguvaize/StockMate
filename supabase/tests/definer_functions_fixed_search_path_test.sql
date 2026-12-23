@@ -98,7 +98,8 @@ BEGIN
     ('public.soft_delete_row()', '7c79b90833e84ad81ee87a88ebdc184e', 'public'),
     ('public.submit_van_eod(text,text,uuid,jsonb)', 'c75cdff0f420f5b024ee90bb7241a6ec', 'public'),
     ('public.sync_product_stock_sum()', '1a73bf03177fb50a1bce4f0ba2320716', 'public'),
-    ('public.unvoid_sale(text,numeric,uuid)', 'bc595af2d54eba0b6845591b598b6389', 'public')) AS x(sig, md5, target) LOOP
+    -- 20270228 and 20270230 change unvoid_sale, 20270237 adds the client lock
+    ('public.unvoid_sale(text,numeric,uuid)', '09fcfa319c999008627cfe6acdefaca3', 'public')) AS x(sig, md5, target) LOOP
     IF to_regprocedure(r.sig) IS NULL THEN RAISE EXCEPTION 'FAIL d1: % missing', r.sig; END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_proc p, unnest(p.proconfig) c
                     WHERE p.oid = to_regprocedure(r.sig) AND c = 'search_path=' || r.target) THEN
