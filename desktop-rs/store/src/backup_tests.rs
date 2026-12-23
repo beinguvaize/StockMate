@@ -433,6 +433,41 @@ fn a_copy_that_is_not_what_the_till_held_never_gets_a_real_name() {
     });
 }
 
+/// A good copy of this till, but of an earlier moment.
+#[test]
+fn a_whole_file_of_another_moment_is_not_taken_for_the_copy() {
+    let (p, mut s) = place("moment");
+    let (first, ..) = made(p.back_up(day(0)));
+    fails(&p, &mut s, &|e| matches!(e, BackupFail::Damaged(_)), &|| {
+        p.with(
+            &|at| {
+                if at == Step::Copied {
+                    let part = p.names().into_iter().find(|n| n.ends_with(".part")).unwrap();
+                    std::fs::copy(&first, p.to.join(part)).unwrap();
+                }
+            },
+            None,
+        )
+    });
+}
+
+/// The till is not running, and a crash left bills in the `-wal`.
+#[test]
+fn bills_left_in_a_wal_by_a_crash_are_in_the_copy_and_the_wal_stays() {
+    let (p, mut s) = place("wal");
+    sell(&mut s);
+    let left = Place { root: p.root.join("left"), dir: p.root.join("left"), to: p.to.clone(), src: KeySource::TestFile(p.root.join("left").join("test.key")) };
+    std::fs::create_dir_all(&left.dir).unwrap();
+    for f in ["till.db", "till.db-wal", "test.key"] {
+        std::fs::copy(p.dir.join(f), left.dir.join(f)).unwrap();
+    }
+    let before = left.data();
+    assert!(before.iter().any(|f| f.0 == "till.db-wal"));
+    let (file, moment, _) = made(left.back_up(day(0)));
+    assert!(left.data() == before);
+    assert_eq!((moment.bills, check(&file, &p.key())), (1, Ok(moment)));
+}
+
 #[test]
 fn it_runs_on_its_own_thread() {
     let (p, mut s) = place("thread");
