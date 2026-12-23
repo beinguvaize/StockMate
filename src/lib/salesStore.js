@@ -100,6 +100,9 @@ export function createSalesStore({
   const marks = { sales: null, invoices: null, clients: null };
   let lastFullDay = null;
   let fullInflight = null;
+  // Rows this tab made while the device's copy was being read: that copy is
+  // older than they are, so they go back over it. { list -> Map(id -> row) }
+  let madeMeanwhile = null;
   const lateCopy = createLateCopyGuard({ enabled: () => electron });
   const recent = createRecentWrites({ now });
   // Rows this tab saved and read back. A full read that STARTED before the save
@@ -158,6 +161,10 @@ export function createSalesStore({
     if (i.changed) patch.invoices = i.rows;
     const r = mergeInto('salesReturns', salesReturns, { removeIds: removed.salesReturns, compare: byDateDesc });
     if (r.changed) patch.salesReturns = r.rows;
+    // Read from the server meanwhile, or gone: ours is out of date.
+    for (const [key, rows] of Object.entries({ sales, clients, invoices })) {
+      for (const id of [...rows.map((x) => x?.id), ...(removed[key] || [])]) madeMeanwhile?.[key]?.delete(id);
+    }
     if (Object.keys(patch).length) set(patch);
   };
 
@@ -229,6 +236,7 @@ export function createSalesStore({
       if (!tenantId) { set({ loading: false }); return; }
       set({ error: null });
       const load = lateCopy.begin();
+      madeMeanwhile = electron ? { clients: new Map(), sales: new Map(), invoices: new Map() } : null;
       const replaceSales = (fresh) => {
         marks.sales = advanceWatermark(null, fresh);
         // Server order as it came; re-sorted only when a just-saved row the
@@ -255,14 +263,21 @@ export function createSalesStore({
           readCacheThenRevalidate('sales_returns', fullQueries.sales_returns, load.server('sales_returns', (fresh) => set({ salesReturns: fresh })), so.sales_returns),
         ]);
         if (disposed) return;
-        load.copy('sales', replaceSales)(sales);
-        load.copy('clients', replaceClients)(clients);
+        const shown = {
+          sales: load.copy('sales', replaceSales)(sales),
+          clients: load.copy('clients', replaceClients)(clients),
+          invoices: load.copy('invoices', replaceInvoices)(invoices),
+        };
         // The server's invoices stay, but may have come before the bills whose
         // lines they show.
-        if (!load.copy('invoices', replaceInvoices)(invoices)) {
+        if (!shown.invoices) {
           set({ invoices: hydrateInvoicesFromSales(state.invoices, state.sales) });
         }
         load.copy('sales_returns', (rows) => set({ salesReturns: rows }))(returns);
+        const made = madeMeanwhile;
+        madeMeanwhile = null;
+        // Only over the copy: a server answer already has the waiting bills.
+        for (const key of Object.keys(made || {})) if (shown[key] && made[key].size) patchLocal(key, [...made[key].values()]);
         set({ stale: null });
         lastFullDay = today();
       } catch (err) {
@@ -271,6 +286,7 @@ export function createSalesStore({
       } finally {
         set({ loading: false });
         fullInflight = null;
+        madeMeanwhile = null;
       }
     })();
     return fullInflight;
@@ -342,6 +358,7 @@ export function createSalesStore({
 
   /** Merge a row this tab built itself (shown until the server's copy lands). */
   const patchLocal = (key, rows) => {
+    for (const row of rows) if (row?.id) madeMeanwhile?.[key]?.set(row.id, row);
     if (key === 'invoices') {
       const i = mergeInto('invoices', hydrateInvoicesFromSales(rows.map(prepInvoice), state.sales), { compare: byCreatedDescNullsFirst });
       if (i.changed) set({ invoices: i.rows });
