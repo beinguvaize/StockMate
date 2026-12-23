@@ -329,6 +329,9 @@ impl Worker {
             Ok(s) => s,
             Err(e) => return fail(&st, format!("the network thread could not open the till's file: {e:?}")),
         };
+        if let Err(e) = store.let_bills_go_first() {
+            return fail(&st, format!("the network thread could not prepare the till's file: {e:?}"));
+        }
         let device = match link::device_id(&mut store) {
             Ok(d) => d,
             Err(e) => return fail(&st, e),
@@ -790,7 +793,9 @@ impl Worker {
                 Err(e) => return Burst::Stop(format!("reading the waiting list: {e}")),
             };
             set(&self.st, |s| s.sending = Some((sent, total.max(sent + 1))));
-            match self.send_row(&row).await {
+            let r = self.send_row(&row).await;
+            self.store.fold_in_when_long();
+            match r {
                 Burst::Done => {
                     sent += 1;
                     self.progress = true;
@@ -883,6 +888,40 @@ mod tests {
 
     fn state_of(s: &crate::store::SqlStore, kind: &str) -> String {
         s.conn().query_row("SELECT state FROM outbox WHERE kind = ?1", [kind], |r| r.get(0)).unwrap_or_default()
+    }
+
+    /// Only the server link writes, no bill is saved: it folds the -wal in by itself, during
+    /// the first download and at every later round.
+    #[test]
+    fn the_wal_stays_short_while_only_the_server_link_writes() {
+        let dir = std::env::temp_dir().join(format!("till-sync-wal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = Mock::start(5);
+        m.seed_catalogue(4_000);
+        let s = open_till_store(&dir, &key_source(&dir), 1_800_000_000).unwrap();
+        let knobs = super::Knobs { timeout: Duration::from_secs(20), page: 1000, pull_every: Duration::from_millis(1), idle: Duration::from_millis(1), ..fast_knobs() };
+        let h = super::start(test_spec(&dir, &m.url, knobs).unwrap()).unwrap();
+        h.sign_in(mock::EMAIL.into(), mock::PASSWORD.into());
+        let wal = || std::fs::metadata(dir.join("till.db-wal")).map_or(0, |f| f.len()) >> 10;
+        let mut sizes = vec![];
+        for round in 1..=5u64 {
+            let end = Instant::now() + Duration::from_secs(60);
+            while h.status().pulls < round * 2 {
+                assert!(Instant::now() < end, "{:?}", h.status());
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            sizes.push(wal());
+            assert_eq!(s.product_count(), 4_000);
+            // everything goes again
+            s.conn().execute("DELETE FROM sync_marks", []).unwrap();
+        }
+        h.stop();
+        println!("-wal in KB after each full download: {sizes:?}, till.db {} KB", std::fs::metadata(dir.join("till.db")).unwrap().len() >> 10);
+        assert!(crate::store::integrity_problems(s.conn()).is_empty());
+        // one step writes what it writes (the stock of all products at once), but it does not add up
+        assert!(sizes.iter().all(|k| *k < 10_000), "{sizes:?}");
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Closing the till while a send is in flight: the network thread ends there and then

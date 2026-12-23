@@ -839,7 +839,7 @@ fn open_store(dir: &Path, src: &KeySource, now_unix: i64, alone: bool) -> Result
         }
     }
     let mut c = Connection::open(&db).map_err(|e| OpenFail::Io(e.to_string()))?;
-    let applied = apply_key(&c, &key).and_then(|()| if first { SqlStore::fold_helper(&db, &key).map(Some) } else { Ok(None) });
+    let applied = apply_key(&c, &key).and_then(|()| if alone { SqlStore::fold_helper(&db, &key).map(Some) } else { Ok(None) });
     crate::secret::wipe_string(&mut key);
     let helper = applied.map_err(|e| OpenFail::Io(e.to_string()))?;
     if let Err(e) = readable(&c) {
@@ -1270,6 +1270,23 @@ mod tests {
                 sell(&mut s);
                 s.conn().execute("UPDATE fat SET b = randomblob(4000)", []).unwrap();
                 assert!(s.new_generation().unwrap());
+            }
+        }
+        if let Ok("two") = std::env::var("TILL_KILL_TEST_JOB").as_deref() {
+            // as in the till: the server link writes and folds on its own connection, at full
+            // speed, while bills are saved and folded in here
+            let mut s = open_till_store(&dir, &src, 0).expect("child open");
+            let mut link = open_till_store(&dir, &src, 0).expect("child open");
+            link.let_bills_go_first().unwrap();
+            std::thread::spawn(move || loop {
+                link.conn().execute("UPDATE fat SET b = randomblob(4000)", []).unwrap();
+                let _ = link.new_generation();
+            });
+            for n in 0.. {
+                sell(&mut s);
+                if n % 5 == 0 {
+                    let _ = s.new_generation();
+                }
             }
         }
         // "switch": put the old-mode copy back and open it, over and over
@@ -1974,7 +1991,7 @@ mod tests {
             let size = || std::fs::metadata(d.join(lastbill::LAST_BILL_FILE)).map_or(0, |m| m.len());
             let before = size();
             let t0 = std::time::Instant::now();
-            let mut child = start_child(&d, "fold");
+            let mut child = start_child(&d, if i % 2 == 0 { "fold" } else { "two" });
             while size() <= before {
                 assert!(t0.elapsed().as_secs() < 30, "the child never sold");
                 std::thread::sleep(std::time::Duration::from_millis(1));
@@ -2372,6 +2389,107 @@ mod tests {
         assert!(folded > 5, "only {folded} folds");
         drop((s, other));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The server link writes while the cashier's connection folds. A till.db copied in the
+    /// middle of that fold is half new, and must never be taken for whole.
+    #[test]
+    fn a_till_db_copied_during_a_fold_that_others_wrote_into_is_refused() {
+        let (d, src) = folder("others", "CREATE TABLE fat (b BLOB); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60) INSERT INTO fat SELECT randomblob(3000) FROM n;");
+        let key = hex_key(&d);
+        let x = tmp("others-x");
+        std::fs::create_dir_all(&x).unwrap();
+        let mut torn_files = 0;
+        // the other one writes after this step; 0 = not at all
+        for writes_after in 0..=4u8 {
+            let mut s = open_till_store(&d, &src, 0).unwrap();
+            sell(&mut s);
+            let files = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let (seen, dir) = (files.clone(), d.clone());
+            let other = raw(&d);
+            other.query_row("PRAGMA wal_autocheckpoint = 0", [], |_| Ok(())).unwrap();
+            other.query_row("SELECT COUNT(*) FROM fat", [], |_| Ok(())).unwrap();
+            crate::store::BETWEEN.set(Some(Box::new(move |step| {
+                if step == writes_after {
+                    other.execute("UPDATE fat SET b = randomblob(3000)", []).unwrap();
+                }
+                seen.borrow_mut().push(std::fs::read(dir.join(DB_FILE)).unwrap());
+            })));
+            let r = s.new_generation();
+            crate::store::BETWEEN.set(None);
+            assert_eq!(r, Ok(writes_after == 0), "written after step {writes_after}");
+            let files = files.take();
+            // after 1 and 3 `helper` reads an older moment, and nothing is folded in
+            assert_eq!(files.len(), [4, 1, 4, 3, 4][writes_after as usize]);
+            // the -wal of now, and that of the next whole fold
+            let mut wals = vec![std::fs::read(d.join("till.db-wal")).unwrap()];
+            assert!(s.new_generation().unwrap());
+            wals.push(std::fs::read(d.join("till.db-wal")).unwrap());
+            // each fold as a copy taken in the middle of it sees it: page 1 and one more
+            for pair in files.chunks_exact(2) {
+                let [old, new] = pair else { unreachable!() };
+                let changed = (1..new.len() / 4096).filter(|n| old.get(n * 4096..(n + 1) * 4096) != new.get(n * 4096..(n + 1) * 4096)).count();
+                if changed < 2 {
+                    continue;
+                }
+                let mut torn = old.clone();
+                torn.resize(new.len(), 0);
+                torn[..4096].copy_from_slice(&new[..4096]);
+                torn_files += 1;
+                for (later, wal) in wals.iter().enumerate() {
+                    std::fs::write(x.join(DB_FILE), &torn).unwrap();
+                    std::fs::write(x.join("till.db-wal"), wal).unwrap();
+                    std::fs::copy(d.join("test.key"), x.join("test.key")).unwrap();
+                    if wal_problem(&x.join(DB_FILE), &key).is_none() {
+                        // let through: then nothing may be missing
+                        let sum = |c: &Connection| c.query_row("SELECT group_concat(hex(b)) FROM fat", [], |r| r.get::<_, String>(0)).unwrap();
+                        assert!(sum(&raw(&x)) == sum(s.conn()), "half new, taken for whole: written after step {writes_after}, later={later}");
+                    }
+                    for f in [DB_FILE, "till.db-wal", "till.db-shm"] {
+                        let _ = std::fs::remove_file(x.join(f));
+                    }
+                }
+            }
+            drop(s);
+        }
+        assert_eq!(torn_files, 5, "one for each first fold, and the second one after 2");
+        for d in [&d, &x] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// Two files of an older till (no counter) that agree on their length, but the -wal has
+    /// pages for tables that are elsewhere in this till.db. Only the full check sees it.
+    #[test]
+    fn files_from_before_the_counter_of_the_same_length_but_damaged_together_are_refused() {
+        let fill = |t: &str| format!("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60) INSERT INTO {t} SELECT i, randomblob(3000) FROM n;");
+        let (d, src) = folder("same-length", &format!("CREATE TABLE a (i INTEGER PRIMARY KEY, b BLOB); CREATE TABLE c (i INTEGER PRIMARY KEY, b BLOB); {} PRAGMA user_version = 0;", fill("a")));
+        let older = std::fs::read(d.join(DB_FILE)).unwrap();
+        let c = raw(&d);
+        c.query_row("PRAGMA wal_autocheckpoint = 0", [], |_| Ok(())).unwrap();
+        // the pages of `a` go to `c`, the file stays as long as it was
+        c.execute_batch(&format!("DELETE FROM a; {} DELETE FROM c WHERE i > 50; PRAGMA wal_checkpoint(TRUNCATE);", fill("c"))).unwrap();
+        c.execute_batch("INSERT INTO c VALUES (1000, randomblob(3000)); DELETE FROM c WHERE i < 10").unwrap();
+        let x = tmp("same-length-x");
+        std::fs::create_dir_all(&x).unwrap();
+        for f in [DB_FILE, "till.db-wal", "test.key", DONE_FILE] {
+            std::fs::copy(d.join(f), x.join(f)).unwrap();
+        }
+        let own = std::fs::read(x.join(DB_FILE)).unwrap();
+        assert_eq!(own.len(), older.len());
+        let long: i64 = c.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+        assert_eq!(long as usize * 4096, older.len(), "the -wal says another length");
+        assert_eq!(first_count(&x.join(DB_FILE), &hex_key(&d)), None);
+        std::fs::write(x.join(DB_FILE), older).unwrap();
+        let before = snapshot(&x);
+        assert_eq!(open_till_store(&x, &src, 0).err(), Some(OpenFail::WalNotOurs(x.join(DB_FILE))));
+        assert!(snapshot(&x) == before, "a file changed, appeared or went");
+        std::fs::write(x.join(DB_FILE), own).unwrap();
+        assert!(open_till_store(&x, &src, 0).is_ok(), "its own file");
+        drop(c);
+        for d in [&d, &x] {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 
     /// Without the counter (an older till) the full check still finds two files that make a

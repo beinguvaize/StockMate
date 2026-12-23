@@ -558,6 +558,8 @@ pub fn selftest() -> i32 {
     let left = d.h.till.borrow().store.last_bill_remade();
     c.check("F10 answers it and the till starts", s.get_screen() == 0 && left.is_none(), format!("screen={} left={left:?}", s.get_screen()));
 
+    busy_data_flow(None, &mut |name, ok, detail| c.check(name, ok, detail));
+
     let ms = t0.elapsed().as_millis();
     let _ = std::fs::remove_dir_all(selftest_dir());
     println!("selftest: {} passed, {} failed ({} ms, {})", c.pass, c.fail, ms, headless::mem_line());
@@ -566,6 +568,83 @@ pub fn selftest() -> i32 {
     } else {
         1
     }
+}
+
+/// A real file, opened beside the window as after a crash; then something else holds its write
+/// lock while the last-bill question is answered and while a bill is saved. `shots`: also
+/// PNGs of the three screens.
+fn busy_data_flow(shots: Option<&std::path::Path>, check: &mut dyn FnMut(&str, bool, String)) {
+    use crate::opening::Opening;
+    let shot = |d: &Driver, name: &str| shots.iter().for_each(|dir| d.shot(dir, name));
+    let clock = sample_clock();
+    let base = std::env::temp_dir().join(format!("bookledger-till-busy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (used, dir) = (base.join("used"), base.join("till"));
+    let unix = clock.now().unix;
+    // a till that was stopped suddenly: its files as they are while it is open
+    {
+        let mut s = open_till_store(&used, &KeySource::TestFile(used.join("test.key")), unix).expect("open");
+        s.set_setting("last_bill_remade", "C1/26-27/987").expect("setting");
+        std::fs::create_dir_all(&dir).expect("folder");
+        for f in ["till.db", "till.db-wal", "test.key", "setup-done", "last-bill"] {
+            std::fs::copy(used.join(f), dir.join(f)).expect("copy");
+        }
+    }
+    let d = start(Box::new(MemoryStore::sample()), clock.clone());
+    let src = || KeySource::TestFile(dir.join("test.key"));
+    let opened = Rc::new(std::cell::RefCell::new(None));
+    let to = opened.clone();
+    let timer = match Opening::start(dir.clone(), src(), unix) {
+        Ok(o) => crate::opening::checking(&d.ui, Rc::new(o), move |_, r| *to.borrow_mut() = Some(r)),
+        Err(e) => return check("the data opens beside the window", false, format!("{e:?}")),
+    };
+    let s = d.s();
+    check("while the data is opened: the checking screen", s.get_screen() == 4 && s.get_block_kind() == 13, format!("screen={} kind={}", s.get_screen(), s.get_block_kind()));
+    shot(&d, "24o-checking-the-data");
+    let t = std::time::Instant::now();
+    while opened.borrow().is_none() && t.elapsed().as_secs() < 60 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        headless::install().advance(40);
+    }
+    let store = match opened.take() {
+        Some(Ok(s)) => s,
+        other => return check("the data opens beside the window", false, format!("{:?}", other.map(|r| r.err()))),
+    };
+    check("the data opens beside the window, and the waiting ends", !timer.running(), String::new());
+    let other = open_till_store(&dir, &src(), unix).expect("second connection");
+    *d.h.till.borrow_mut() = Till::new(Box::new(store), clock, INR, GST);
+    d.h.till.borrow_mut().ask_last_bill();
+    d.h.after();
+    check("then what it has to ask", s.get_block_kind() == 12 && s.get_block_problem().is_empty(), format!("kind={}", s.get_block_kind()));
+    let hold = |on: bool| other.conn().execute_batch(if on { "BEGIN IMMEDIATE" } else { "COMMIT" }).expect("lock");
+    hold(true);
+    d.key(SK::F10);
+    let why = s.get_block_problem();
+    check("the answer cannot be saved: the reason is on the screen, and it stays", s.get_screen() == 4 && why.contains("database is locked"), format!("screen={} why={why}", s.get_screen()));
+    shot(&d, "24p-answer-not-saved");
+    hold(false);
+    d.key(SK::F10);
+    check("F10 again: saved, and the till starts", s.get_screen() == 0, format!("screen={}", s.get_screen()));
+    d.text("1");
+    d.typ("1111");
+    d.key(SK::Return);
+    d.key(SK::Escape); // skip the count: billing
+    d.add("sugar 1");
+    d.key(SK::F10);
+    hold(true);
+    d.key(SK::Return);
+    let bills = || other.conn().query_row("SELECT COUNT(*) FROM bills", [], |r| r.get::<_, i64>(0)).unwrap_or(-1);
+    check(
+        "the data is in use for 5 s: the bill is not saved, is still on screen, and the till says both",
+        s.get_dialog() == 2 && s.get_msg() == 23 && s.get_msg_arg().contains("database is locked") && s.get_lines().row_count() == 1 && bills() == 0,
+        format!("dialog={} msg={} arg={} lines={} bills={}", s.get_dialog(), s.get_msg(), s.get_msg_arg(), s.get_lines().row_count(), bills()),
+    );
+    shot(&d, "36-bill-not-saved-data-in-use");
+    hold(false);
+    d.key(SK::Return);
+    check("Enter again saves it, once", s.get_dialog() == 0 && s.get_lines().row_count() == 0 && bills() == 1, format!("dialog={} lines={} bills={}", s.get_dialog(), s.get_lines().row_count(), bills()));
+    drop((other, d));
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 /// Waits for the print queue, then lets the UI read it (as its 300 ms timer does).
@@ -963,11 +1042,19 @@ pub fn shots(dir: PathBuf) -> i32 {
     d.h.after();
     d.shot(&dir, "24n-check-the-last-bill");
 
+    let mut bad = 0;
+    busy_data_flow(Some(&dir), &mut |name, ok, detail| {
+        if !ok {
+            println!("FAIL {name}  {detail}");
+            bad = 1;
+        }
+    });
+
     pay_shots(&dir);
     return_refused_shots(&dir);
 
     println!("shots: done ({})", headless::mem_line());
-    0
+    bad
 }
 
 /// Return mode (mockups/till-return-refund.html, option 2B) on the 9-line bill saved

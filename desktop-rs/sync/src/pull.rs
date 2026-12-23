@@ -235,6 +235,20 @@ pub fn recompute_stock(store: &SqlStore) -> rusqlite::Result<usize> {
     )
 }
 
+/// One page and where to go on from, in one transaction.
+fn save_page(store: &mut SqlStore, tbl: &str, rows: &[Value], (since, cur): (&str, Option<(String, String)>)) -> rusqlite::Result<()> {
+    let mode = mode_of(store);
+    // Immediate: it waits for its turn. One that begins as a reader is refused at once when
+    // it goes on to write while a bill is being saved.
+    let tx = store.conn_mut().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    for r in rows {
+        apply_row(&tx, tbl, r, mode)?;
+    }
+    let (u, i) = cur.unzip();
+    tx.execute("INSERT OR REPLACE INTO sync_marks (tbl, since, cur_upd, cur_id) VALUES (?1, ?2, ?3, ?4)", params![tbl, since, u, i])?;
+    tx.commit()
+}
+
 /// Reads one table from `since` (or its saved cursor) to the end, a page at a time.
 async fn read_table(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, tbl: &str, page: usize, next_since: Option<&str>) -> Result<usize, PullError> {
     let m = mark(store, tbl);
@@ -250,23 +264,11 @@ async fn read_table(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, 
         let q = format!("{tbl}?select=*&tenant_id=eq.{}&{filter}&order={order}&limit={page}", enc(tenant));
         let rows = answer(api.get(token, &q).await)?;
         let rows = rows.as_array().ok_or_else(|| PullError::Other(format!("{tbl}: the answer is not a list")))?;
-        let mode = mode_of(store);
         let last = rows.last().map(|r| (r["updated_at"].as_str().unwrap_or("").to_string(), r["id"].as_str().unwrap_or("").to_string()));
         let done = rows.len() < page || !keyset;
-        let tx = store.conn_mut().transaction().map_err(|e| PullError::Other(e.to_string()))?;
-        for r in rows {
-            apply_row(&tx, tbl, r, mode).map_err(|e| PullError::Other(format!("{tbl}: {e}")))?;
-        }
-        if done {
-            // Finished: the next round starts from the server's now (minus the overlap).
-            let since = next_since.map(str::to_string).unwrap_or(m.since.clone());
-            tx.execute("INSERT OR REPLACE INTO sync_marks (tbl, since, cur_upd, cur_id) VALUES (?1, ?2, NULL, NULL)", params![tbl, since])
-        } else {
-            let (u, i) = last.clone().unwrap_or_default();
-            tx.execute("INSERT OR REPLACE INTO sync_marks (tbl, since, cur_upd, cur_id) VALUES (?1, ?2, ?3, ?4)", params![tbl, m.since, u, i])
-        }
-        .map_err(|e| PullError::Other(e.to_string()))?;
-        tx.commit().map_err(|e| PullError::Other(e.to_string()))?;
+        // Finished: the next round starts from the server's now (minus the overlap).
+        let next = if done { (next_since.unwrap_or(&m.since), None) } else { (m.since.as_str(), Some(last.clone().unwrap_or_default())) };
+        save_page(store, tbl, rows, next).map_err(|e| PullError::Other(format!("{tbl}: {e}")))?;
         total += rows.len();
         if done {
             return Ok(total);
@@ -336,12 +338,89 @@ pub async fn pull(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, pa
     if stock_changed {
         recompute_stock(store).map_err(|e| PullError::Other(e.to_string()))?;
     }
+    store.fold_in_when_long();
     Ok(rep)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::{Method, Shift};
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    use std::time::{Duration, Instant};
+
+    /// The guarantee of `turn` (store): however fast the server link writes, a bill waits for
+    /// the one write that is running, and is never refused. The link's own functions, without
+    /// the network in between. `TILL_RACE_SECS=60` for a long run.
+    #[test]
+    fn bills_are_never_refused_while_the_server_link_writes_at_full_speed() {
+        let secs = std::env::var("TILL_RACE_SECS").ok().and_then(|n| n.parse().ok()).unwrap_or(6u64);
+        let dir = std::env::temp_dir().join(format!("till-pull-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = crate::synccheck::key_source(&dir);
+        let mut s = crate::secure::open_till_store(&dir, &src, 0).unwrap();
+        let mut link = crate::secure::open_till_store(&dir, &src, 0).unwrap();
+        link.let_bills_go_first().unwrap();
+        let at = crate::clock::Stamp::civil(2026, 12, 1, 12, 0, 330);
+        s.open_shift(Shift { id: String::new(), cashier_id: 1, opened_at: at, opening_cash: 0, count_skipped: false }).unwrap();
+        let p = s.search_products("sugar 1", 1).0.remove(0);
+        let rows: Vec<Value> = (0..3_000)
+            .map(|i| serde_json::json!({"id": format!("p{i}"), "name": format!("Item {i}"), "sku": format!("S{i}"), "unit": "pcs", "sellingPrice": 10, "costPrice": 5, "taxRate": 5, "updated_at": "2026-12-01T00:00:00Z"}))
+            .collect();
+        let stop = AtomicBool::new(false);
+        let (mut times, mut refused, mut writes, mut longest) = (vec![], vec![], 0u64, Duration::ZERO);
+        std::thread::scope(|t| {
+            let w = t.spawn(|| {
+                let (mut n, mut longest) = (0u64, Duration::ZERO);
+                while !stop.load(Relaxed) {
+                    for page in rows.chunks(1000) {
+                        let t = Instant::now();
+                        save_page(&mut link, "products", page, (EPOCH, None)).unwrap();
+                        longest = longest.max(t.elapsed());
+                    }
+                    let t = Instant::now();
+                    recompute_stock(&link).unwrap();
+                    longest = longest.max(t.elapsed());
+                    // and many short ones, as when bills are sent
+                    for _ in 0..200 {
+                        link.set_setting("last_sync_unix", &n.to_string()).unwrap();
+                        n += 1;
+                    }
+                    link.fold_in_when_long();
+                }
+                (n, longest)
+            });
+            let end = Instant::now() + Duration::from_secs(secs);
+            while Instant::now() < end {
+                let line = crate::bill::Line { product_id: p.id, name: p.name.clone(), code: p.code.clone(), qty: crate::bill::MILLI, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
+                let b = crate::bill::Bill { lines: vec![line], discount: 0, customer_id: None, mode: TaxMode::Inclusive };
+                let total = b.totals().total;
+                let t = Instant::now();
+                if let Err(e) = s.save_bill(at, b, vec![(Method::Cash, total)], 0) {
+                    refused.push(format!("{e:?}"));
+                }
+                times.push(t.elapsed());
+                std::thread::sleep(Duration::from_millis(times.len() as u64 % 7));
+            }
+            stop.store(true, Relaxed);
+            (writes, longest) = w.join().unwrap();
+        });
+        times.sort();
+        let wal = std::fs::metadata(dir.join("till.db-wal")).unwrap().len() >> 10;
+        println!(
+            "{} bills beside {writes} short and many long writes: {} refused, median {:?}, 99% {:?}, longest {:?}; longest write of the link {longest:?}; -wal {wal} KB",
+            times.len(), refused.len(), times[times.len() / 2], times[times.len() * 99 / 100], times[times.len() - 1]
+        );
+        assert_eq!(refused, Vec::<String>::new());
+        assert!(writes > 200 && times.len() > 20, "{writes} writes, {} bills", times.len());
+        drop((s, link));
+        // a new connection: SQLite's check of the search index gives a false alarm in one that
+        // read the index before others wrote it
+        let s = crate::secure::open_till_store(&dir, &src, 0).unwrap();
+        assert_eq!(crate::store::integrity_problems(s.conn()), Vec::<String>::new());
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn prices_follow_the_shop_mode() {

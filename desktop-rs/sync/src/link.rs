@@ -205,7 +205,7 @@ pub fn apply_status(store: &mut SqlStore, s: &Status, now_unix: i64) -> Result<(
     if let Some(t) = s.server_time {
         kv.push(("server_offset_secs", (t - now_unix).to_string()));
     }
-    let tx = store.conn_mut().transaction().map_err(db)?;
+    let tx = store.conn_mut().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db)?;
     for (k, v) in kv {
         tx.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", params![k, v]).map_err(db)?;
     }
