@@ -213,7 +213,7 @@ pub fn linked_flow(check: &mut dyn FnMut(&str, bool, String)) {
         }
         h.wake();
     }
-    let cashier = s.cashiers()[0].clone();
+    let cashier = crate::store::Cashier { id: 1, name: "Selftest".into(), role: crate::store::Role::Owner };
     let v = s.void_bill(&nos[2].id, &cashier, "selftest", now);
     let r = s.save_return(now, &nos[5].id, &[MILLI.min(nos[5].bill.lines[0].qty)], Method::Cash);
     let closed = s.close_shift(s.expected_cash(), "", now);
@@ -440,7 +440,7 @@ pub fn chaos_child(dir: &Path, url: &str, seed: u64, mode: &str) -> i32 {
         rng ^= rng << 17;
         rng % n.max(1)
     };
-    let cashier = s.cashiers()[0].clone();
+    let cashier = crate::store::Cashier { id: 1, name: "Selftest".into(), role: crate::store::Role::Owner };
     loop {
         if s.shift().is_none() {
             let _ = s.open_shift(Shift { id: String::new(), cashier_id: cashier.id, opened_at: now(), opening_cash: 50_000, count_skipped: false });
