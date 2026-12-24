@@ -9,7 +9,8 @@ const NAMED = ['name'];
 
 const COLUMNS = {
   sales: DATED, expenses: DATED, purchases: DATED, client_payments: DATED, sales_returns: DATED,
-  account_transactions: DATED, routes: ['date'],
+  account_transactions: DATED, invoices: DATED, routes: ['date'],
+  sale_batch_consumption: ['created_at'], budgets: ['period', 'category'],
   payroll: ['processed_at', 'created_at'], product_batches: ['received_date', 'created_at'], sale_item_serials: ['created_at'],
   products: NAMED, clients: NAMED, suppliers: NAMED, employees: NAMED, users: NAMED, vehicles: NAMED,
   // No `id` column: their own keys instead.
