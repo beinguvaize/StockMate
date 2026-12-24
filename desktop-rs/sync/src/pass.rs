@@ -16,9 +16,10 @@
 //! ```
 //!
 //! **What time it is.** The clock of a PC can be set by anyone, so three things are kept, all in
-//! the server's time: the last contact, the latest time ever seen, and how long the app has run
-//! since the contact (counted by the PC's own counter, which nobody can set). The time can never
-//! be before any of them. They are kept in the encrypted file and in the credential store of the
+//! the server's time: the last contact, the latest time ever seen, and how long the PC was on since
+//! the contact. That is counted by the PC's own counter, which nobody can set
+//! ([`since_start`](crate::uptime::since_start)): it goes on while the PC sleeps and while the app
+//! is closed. The time can never be before any of them. They are kept in the encrypted file and in the credential store of the
 //! PC, so an old copy of the file does not bring an old time back.
 //!
 //! The note in the credential store is sealed with a random key that is only in the encrypted
@@ -27,7 +28,8 @@
 //! **What it cannot see**
 //! - a clock set back while the app is closed, together with an old copy of the file and a
 //!   credential store that was emptied, or given an old note of our own again;
-//! - a clock set back by a little each night: only the time the app runs counts then;
+//! - a clock set back by a little each night on a PC that is shut down for the night: only the time
+//!   since it was started counts then (on a PC that sleeps, the night counts);
 //! - anything done by someone who can read the encrypted file: the key of the seal is in it.
 //!
 //! The server marks bills made after a pass ran out.
@@ -194,15 +196,17 @@ pub struct Times {
     offset: i64,
     /// The latest time seen.
     latest: i64,
-    /// How long the app has run since the contact.
+    /// How long the PC was certainly on since the contact.
     ran: i64,
+    /// Up to where of the PC's counter `ran` is counted.
+    counted: Option<i64>,
     /// Was a clock that was wrong at the contact put right since? None = not looked at yet.
     put_right: Option<bool>,
 }
 
 impl Times {
-    fn at_contact(server: i64, pc: i64) -> Times {
-        Times { contact: server, offset: server - pc, latest: server, ran: 0, put_right: None }
+    fn at_contact(server: i64, pc: i64, up: Duration) -> Times {
+        Times { contact: server, offset: server - pc, latest: server, ran: 0, counted: Some(up.as_secs() as i64), put_right: None }
     }
 
     fn least(&self) -> i64 {
@@ -237,8 +241,17 @@ impl Times {
         (now.max(least), (least - now).max(0))
     }
 
-    fn go_on(&mut self, pc: i64, ran: i64) {
-        self.ran += ran.max(0);
+    /// `up`: how long ago this PC was started. Less than at the last look: it was started again
+    /// since, and at least so much time went by. More: at least the difference did, whether or not
+    /// it was started again between. So this never counts more than the time that really passed.
+    fn go_on(&mut self, pc: i64, up: Duration) {
+        let up = up.as_secs() as i64;
+        self.ran += match self.counted {
+            Some(c) if up >= c => up - c,
+            Some(_) => up,
+            None => 0,
+        };
+        self.counted = Some(up);
         let right = self.is_put_right(pc);
         self.latest = self.read(pc).0;
         self.put_right = Some(right);
@@ -249,19 +262,23 @@ impl Times {
         match self.contact.cmp(&other.contact) {
             std::cmp::Ordering::Greater => self,
             std::cmp::Ordering::Less => other,
-            std::cmp::Ordering::Equal => Times { latest: self.latest.max(other.latest), ran: self.ran.max(other.ran), put_right: self.put_right.max(other.put_right), ..self },
+            std::cmp::Ordering::Equal => {
+                // `counted` belongs to its `ran`
+                let more = if other.ran > self.ran { other } else { self };
+                Times { latest: self.latest.max(other.latest), put_right: self.put_right.max(other.put_right), ..more }
+            }
         }
     }
 
     fn write(&self) -> String {
-        format!("{} {} {} {} {}", self.contact, self.offset, self.latest, self.ran, self.put_right.map_or(-1, i64::from))
+        format!("{} {} {} {} {} {}", self.contact, self.offset, self.latest, self.ran, self.counted.unwrap_or(-1), self.put_right.map_or(-1, i64::from))
     }
 
     fn parse(s: &str) -> Option<Times> {
         let n: Vec<i64> = s.split(' ').map(|n| n.parse().ok()).collect::<Option<_>>()?;
         // far from any overflow
-        let [contact, offset, latest, ran, right] = n[..] else { return None };
-        (n.iter().all(|n| n.abs() < 1 << 40)).then_some(Times { contact, offset, latest, ran, put_right: (right >= 0).then_some(right == 1) })
+        let [contact, offset, latest, ran, counted, right] = n[..] else { return None };
+        (n.iter().all(|n| n.abs() < 1 << 40)).then_some(Times { contact, offset, latest, ran, counted: (counted >= 0).then_some(counted), put_right: (right >= 0).then_some(right == 1) })
     }
 }
 
@@ -306,8 +323,8 @@ fn standing(pass: Option<&Pass>, times: Option<&Times>, pc: i64) -> Standing {
 
 /// The pass and the time of this PC, kept over restarts.
 ///
-/// `pc` is this PC's clock in seconds; `up` a counter that only goes forward while the app runs
-/// (`Instant` since the start of the app).
+/// `pc` is this PC's clock in seconds; `up` the time since this PC was started
+/// ([`since_start`](crate::uptime::since_start)).
 pub struct Keeper {
     keys: Vec<(String, String)>,
     tenant: String,
@@ -316,14 +333,13 @@ pub struct Keeper {
     seal: Option<hmac::Key>,
     pass: Option<Pass>,
     times: Option<Times>,
-    up: Duration,
     written: Option<Times>,
     /// Something that went wrong beside the work, for the log. The pass goes on.
     pub problem: Option<String>,
 }
 
 impl Keeper {
-    pub fn open(store: &SqlStore, secret: Box<dyn SecretStore>, keys: &[(&str, &str)], tenant: &str, device: &str, up: Duration) -> Keeper {
+    pub fn open(store: &SqlStore, secret: Box<dyn SecretStore>, keys: &[(&str, &str)], tenant: &str, device: &str) -> Keeper {
         let mut problem = None;
         let pass = store.setting(PASS).and_then(|p| {
             // checked at every start: what is in the file is worth as much as its signature
@@ -350,7 +366,7 @@ impl Keeper {
         };
         // a pass without its times (they were lost): it was issued then, and it is not before that
         if let (None, Some(p)) = (times, &pass) {
-            times = Some(Times { contact: p.issued, offset: 0, latest: p.issued, ran: 0, put_right: None });
+            times = Some(Times { contact: p.issued, offset: 0, latest: p.issued, ran: 0, counted: None, put_right: None });
         }
         Keeper {
             keys: keys.iter().map(|k| (k.0.into(), k.1.into())).collect(),
@@ -360,7 +376,6 @@ impl Keeper {
             seal,
             pass,
             times,
-            up,
             written: None,
             problem,
         }
@@ -368,14 +383,14 @@ impl Keeper {
 
     /// The server's answer. A pass that is not newer than the last contact changes nothing: one
     /// that was kept aside cannot turn the time back.
-    pub fn take(&mut self, store: &mut SqlStore, answer: &Value, pc: i64) -> Result<(), PassError> {
+    pub fn take(&mut self, store: &mut SqlStore, answer: &Value, pc: i64, up: Duration) -> Result<(), PassError> {
         let keys: Vec<(&str, &str)> = self.keys.iter().map(|k| (k.0.as_str(), k.1.as_str())).collect();
         let pass = verify(answer, &keys, &self.tenant, &self.device)?;
         if self.times.is_some_and(|t| pass.issued <= t.contact) {
             return Err(PassError::Old);
         }
         // the server knows the time: a wrong later time that was seen here ends with this
-        let times = Times::at_contact(pass.issued, pc);
+        let times = Times::at_contact(pass.issued, pc, up);
         let new_seal = match self.seal {
             Some(_) => None,
             None => {
@@ -402,11 +417,8 @@ impl Keeper {
 
     /// To be called now and then while the app runs (every minute is enough).
     pub fn tick(&mut self, store: &mut SqlStore, pc: i64, up: Duration) {
-        let ran = up.saturating_sub(self.up);
-        // whole seconds; the rest is counted next time
-        self.up += Duration::from_secs(ran.as_secs());
         let Some(t) = &mut self.times else { return };
-        t.go_on(pc, ran.as_secs() as i64);
+        t.go_on(pc, up);
         let t = *t;
         if self.written.is_none_or(|w| t.put_right != w.put_right || t.latest - w.latest >= WRITE_EVERY || t.ran - w.ran >= WRITE_EVERY) {
             match store.set_setting(TIMES, &t.write()) {
