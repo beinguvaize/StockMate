@@ -46,7 +46,7 @@ const DayBook = () => {
   const [storeFilter,    setStoreFilter]   = useState(ALL_STORES);
   const {
     sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook, gap, voidedBillIds,
-    loading: dbLoading, unread, saveDayBook, getDayBookForDate, getPrevDayBook, refetch,
+    loading: dbLoading, unread, readSinceSave, saveDayBook, getDayBookForDate, getPrevDayBook, refetch,
   } = useDayBookData(currentTenantId, selectedDate, storeFilter);
   const { addNotification } = useNotifications();
   const { inventoryLocations } = useInventory(currentTenantId);
@@ -110,7 +110,15 @@ const DayBook = () => {
   // server would refuse the close as changed.
   const [savingDays, setSavingDays] = useState([]);
   const dayOnScreen = `${selectedDate}|${storeFilter}`;
-  const closeHeld = savingDays.includes(dayOnScreen);
+  // A later read of this day than the save's own frees it too.
+  const closeHeld = savingDays.includes(dayOnScreen) && !readSinceSave;
+  // A hold that lasts is explained under the button.
+  const [longHold, setLongHold] = useState(false);
+  React.useEffect(() => {
+    if (!closeHeld) return undefined;
+    const timer = setTimeout(() => setLongHold(true), 3000);
+    return () => { clearTimeout(timer); setLongHold(false); };
+  }, [closeHeld, dayOnScreen]);
   const save = async (action, record) => {
     const day = dayOnScreen;
     setSavingDays(days => [...days, day]);
@@ -466,6 +474,9 @@ const DayBook = () => {
               <Button size="lg" className="w-full" onClick={() => setCloseModal({ count: shownCount.current })} disabled={isClosing || closeHeld}>
                 {isClosing || closeHeld ? <RefreshCcw className="animate-spin" /> : <Lock />} Close &amp; Lock Day
               </Button>
+            )}
+            {!ledger.isLocked && ledger.hasOpening && canEdit && !isFuture && closeHeld && longHold && (
+              <p role="status" className="text-center text-[12px] text-mute">Reading the day again. You can close it when this finishes.</p>
             )}
             {ledger.isLocked && (
               <Banner tone="good" className="text-center"><b className="font-semibold">Day Closed</b></Banner>

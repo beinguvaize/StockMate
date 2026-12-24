@@ -35,7 +35,7 @@ const OLD_OPENING = 'The opening balance changed since this page read it, so the
 const OLD_ENTRIES = 'A bill, a payment, an expense or a cash count was saved while you were closing, so the day was not closed. Check the figures and press Close again.';
 const today = todayISOInAppTZ();
 const said = [];
-let dom; let root; let act; let pg; let posted; let answer; let stampHolds;
+let dom; let root; let act; let pg; let posted; let answer; let stampHolds; let saveHolds;
 
 // Also the day's own opening and count, so saving one makes the page's last answer old.
 const stamp = (_, db) => JSON.stringify([db.day_book[0]?.opening_balance ?? 'none', db.day_book[0]?.physical_cash ?? null, db.sales, db.expenses, db.account_transactions]);
@@ -87,7 +87,7 @@ const open = async () => {
 const reopen = async () => { await act(async () => { root.unmount(); }); await open(); };
 
 beforeEach(async () => {
-  said.length = 0; posted = new Map(); answer = null; stampHolds = []; server.slowRows = null;
+  said.length = 0; posted = new Map(); answer = null; stampHolds = []; saveHolds = []; server.slowRows = null; server.failRows = false;
   vi.spyOn(console, 'error').mockImplementation(() => {});
   dom = installMiniDom();
   pg = fakePostgrest({
@@ -103,10 +103,12 @@ beforeEach(async () => {
       await stampHolds.shift();
       return res;
     }
+    if (server.failRows && String(url).includes('/rest/v1/sales')) return new Response(JSON.stringify({ message: 'down' }), { status: 500 });
     if (!String(url).includes('/rpc/save_day_book')) return pg.fetch(url, init);
     const no = refusal(JSON.parse(init.body), pg.db);
     if (no) return new Response(JSON.stringify({ code: 'P0001', message: no[1], hint: no[0], details: null }), { status: 400 });
     const res = await pg.fetch(url, init);
+    await saveHolds.shift();
     return answer ? answer() : res;
   };
   server.client = createClient('https://fake.supabase.co', 'anon', { global: { fetch } });
@@ -322,6 +324,81 @@ describe('a close waits for the page\'s own save', () => {
     expect(closeButton().disabled).toBe(false);
     await close('90');
     expect(day().is_closed).toBe(true);
+  });
+
+  const LINE = 'Reading the day again. You can close it when this finishes.';
+  const goTo = async (date) => {
+    await act(async () => { props(all(document.body, (e) => props(e)?.['aria-label'] === 'Day')[0]).onChange({ target: { value: date } }); });
+    await settle(60);
+  };
+  const writes = () => calls().map((c) => c.p_action);
+
+  it('a long hold says why, and the line goes with the hold', async () => {
+    const held = slowStamp();
+    await type(FIELD, '90');
+    await click(/Save Count/);
+    await wait(1000);
+    expect([closeButton().disabled, text().includes(LINE)]).toEqual([true, false]);
+    await wait(2200);
+    expect(text()).toContain(LINE);
+    await act(async () => { held(); });
+    await settle(60);
+    expect([closeButton().disabled, text().includes(LINE)]).toEqual([false, false]);
+  }, 15000);
+
+  it('to another date and back reads the day afresh: Close is free while the old read is still out', async () => {
+    const held = slowStamp();
+    await type(FIELD, '90');
+    await click(/Save Count/);
+    await wait(30);
+    await goTo('2000-01-01');
+    await goTo(today);
+    expect(closeButton().disabled).toBe(false);
+    await close('90');
+    expect(writes()).toEqual(['COUNT', 'CLOSE']);
+    expect(said).toEqual(['Day closed & locked']);
+    await act(async () => { held(); });
+    await settle(60);
+    expect(writes()).toEqual(['COUNT', 'CLOSE']);
+  });
+
+  it('a read started before the save was confirmed does not free it', async () => {
+    let confirm;
+    saveHolds.push(new Promise((r) => { confirm = r; }));
+    await type(FIELD, '90');
+    await click(/Save Count/);
+    await wait(30);
+    await goTo('2000-01-01');
+    await goTo(today);   // read, and on screen, with the save still unanswered
+    expect(closeButton().disabled).toBe(true);
+    await goTo('2000-01-01');
+    const early = slowStamp();
+    await goTo(today);   // started before the answer, lands after it
+    const own = slowStamp();
+    await act(async () => { confirm(); });
+    await act(async () => { early(); });
+    await settle(60);
+    // The save's own read has taken over from it, and the day is still being read.
+    expect(button(/Lock Day/) ? closeButton().disabled : true).toBe(true);
+    await act(async () => { own(); });
+    await settle(60);
+    expect(closeButton().disabled).toBe(false);
+  });
+
+  it('the re-read failed: a close does not go out with what the page saw before its save', async () => {
+    server.failRows = true; server.slowRows = 'sales';   // the saved copy answers with the error
+    await type(FIELD, '90');
+    await click(/Save Count/);
+    await settle(60);
+    await close('90');
+    expect(writes()).toEqual(['COUNT']);
+    expect(said.at(-1)).toContain('This day could not be checked');
+    server.failRows = false; server.slowRows = null;
+    await settle(60);
+    await close('90');
+    await close('90');
+    expect(day().is_closed).toBe(true);
+    expect(said.filter((m) => m.includes('while you were closing'))).toEqual([]);
   });
 
   it('another date is not held, and coming back after the save closes', async () => {

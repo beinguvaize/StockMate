@@ -45,7 +45,7 @@ const SEL_SALETXN = 'id, tenant_id, date, direction, amount, mode, ref_type, ref
 // What is shown until the day on screen has been read.
 const UNREAD = {
   key: null, complete: false, sales: [], expenses: [], purchases: [], clientPayments: [],
-  supplierPayments: [], saleReceipts: [], clientRefunds: [], gap: {}, seen: null,
+  supplierPayments: [], saleReceipts: [], clientRefunds: [], gap: {}, seen: null, no: 0,
 };
 
 // The server's short text for a day's entries as they are now (20270269), or
@@ -217,7 +217,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
           sales: day.sales, expenses: day.expenses, purchases: day.purchases,
           clientPayments: day.clientPayments, supplierPayments: day.supplierPayments,
           saleReceipts: day.saleReceipts, clientRefunds: day.clientRefunds,
-          gap: between, seen,
+          gap: between, seen, no: mine,
         }));
         // Not awaited: the page does not wait for a label.
         // A failed one (null) leaves what is already known for the day.
@@ -245,6 +245,10 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
   }, [tenantId, selectedDate, locationId, fetchDayBookRecords, key]);
 
   const newestRead = useRef(null);
+  // Per day, this page's own opening and count saves: how many are unanswered,
+  // and the number of the last read started before one was confirmed. Only a
+  // later read has seen it.
+  const ownSaves = useRef({});
   const fetchDay = useCallback(() => (newestRead.current = readDay()), [readDay]);
   // Until the newest read has landed: a focus or refresh read started meanwhile
   // takes over from an earlier one, which then ends without showing anything.
@@ -257,6 +261,9 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
   };
 
   const mineNow = read.key === key ? read : UNREAD;
+  const own = ownSaves.current[key];
+  // The rows on screen were read after every save of this page's own.
+  const readSinceSave = !own?.pending && mineNow.no > (own?.after || 0);
   const error = failed.key === key ? failed.message : null;
   // Nothing trustworthy to show: this day's rows never arrived from the server,
   // or the day book (opening, count, closed) could not be read.
@@ -296,7 +303,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
    * read again here, so the next press goes through.
    */
   const saveDayBook = async (action, { date, locationId: loc = ALL_STORES, opening, closing, physical, totalSales, totalExpenses, note, countCleared }) => {
-    if (action === 'CLOSE' && !mineNow.seen) {
+    if (action === 'CLOSE' && (!mineNow.seen || !readSinceSave)) {
       await fetchDay();
       return { error: { code: 'UNREAD', status: 400, message: 'This day could not be checked, so it was not closed. Close it again.' } };
     }
@@ -308,7 +315,20 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
     };
     const key = JSON.stringify(params);
     if (lastTry.current?.key !== key) lastTry.current = { key, id: generateUUID() };
-    const { data, error } = withStatus(await supabase.rpc('save_day_book', { ...params, p_op_id: lastTry.current.id }));
+    let mark = null;
+    if (action !== 'CLOSE') {
+      const day = `${tenantId}|${date}|${loc || ALL_STORES}`;
+      mark = ownSaves.current[day] ||= { pending: 0, after: 0 };
+      mark.pending += 1;
+    }
+    let answer;
+    try {
+      answer = withStatus(await supabase.rpc('save_day_book', { ...params, p_op_id: lastTry.current.id }));
+    } finally {
+      if (mark) mark.pending -= 1;
+    }
+    const { data, error } = answer;
+    if (mark && !error) mark.after = dayReads.current;
     if (!error) lastTry.current = null;
     // Refused because another device closed or changed the day: the page must show that.
     if (!error || ['DAY_CLOSED', 'OPENING_CHANGED', 'DAY_CHANGED'].includes(error.hint)) {
@@ -332,6 +352,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
     loading,
     error,
     unread,
+    readSinceSave,
     refetch: fetchDay,
     saveDayBook, getDayBookForDate, getPrevDayBook,
   };
