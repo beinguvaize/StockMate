@@ -313,6 +313,7 @@ export default function Payroll() {
 
       <PayOneDialog open={!!payOne} onClose={() => setPayOne(null)} tenantId={currentTenantId}
         employee={payOne?.employee} month={month} amount={payOne?.pending} accountFor={accountFor} processPayroll={processPayroll}
+        employees={employees} records={knownRecords}
         onPaid={(line, method, res) => {
           bump();
           addNotification(res?.replayed ? 'That payment was already saved by an earlier press; nothing was paid twice.' : `Paid ${inr(line.netPay)} to ${line.employeeName}.`, 'success');
