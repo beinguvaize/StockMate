@@ -380,7 +380,7 @@ fn qr_svg(text: &str) -> Option<Vec<u8>> {
 }
 
 /// Every text of the data, for `can_show`.
-fn letters(v: &Value, out: &mut Vec<char>) {
+pub(crate) fn letters(v: &Value, out: &mut Vec<char>) {
     match v {
         Value::String(s) => out.extend(s.chars().filter(|c| !can_show(*c))),
         Value::Array(a) => a.iter().for_each(|v| letters(v, out)),
@@ -439,7 +439,7 @@ pub(crate) fn lay_out(inv: &Invoice, model: Model) -> Result<(PagedDocument, Vec
     }
 }
 
-fn text_of(f: &Frame) -> String {
+pub(crate) fn text_of(f: &Frame) -> String {
     let mut parts = Vec::new();
     for (_, item) in f.items() {
         match item {
