@@ -82,7 +82,7 @@ BEGIN
     ('public.auto_create_vehicle_inventory_location()', '0e4d912e7a0644d6980b602fd18b70ff', 'public'),
     ('public.complete_production_order(uuid,uuid)', '6f57bd910b4cdae15e6869403aaddf43', 'public'),
     ('public.create_staff_account(text,text,text[],text,uuid)', '4549b3c50d605f9104fd668b4cca422e', 'public, extensions'),
-    ('public.dispatch_sale(text,uuid)', 'dee204add80d7c86af068d26b76ba627', 'public'),
+    ('public.dispatch_sale(text,uuid)', 'f40a2fd1bbfa2837ff929ffa58dbc0c2', 'public'),  -- 20270237 adds the client lock
     ('public.dispatch_vehicle_route(text,text,text,numeric,jsonb,jsonb,uuid,text,numeric,text)', '2b1c781b7bad67627a08bb5187774a92', 'public'),
     ('public.edit_sale(text,jsonb,numeric,text,text,numeric,text,text,uuid,uuid,boolean,numeric)', NULL, 'public'),
     ('public.generate_due_recurring_invoices()', NULL, 'public'),
@@ -90,18 +90,19 @@ BEGIN
     ('public.get_gl_balances(uuid)', '6da2e17942e9b4dbe7eb896d849eed11', 'public'),
     ('public.get_pl_ranged(uuid,date,date)', '26524b8fd84f2de501e2a0e2f6dbfb28', 'public'),
     ('public.lock_van_opening_stock(text,text,uuid)', '31541b89cf46bfb6c0eed0f384c2db60', 'public'),
-    ('public.process_sales_return(text,uuid,text,text,text,text,jsonb,numeric,text,date,numeric,text)', '1857d19624c1cc7603fac873f79918d7', 'public'),
+    ('public.process_sales_return(text,uuid,text,text,text,text,jsonb,numeric,text,date,numeric,text)', '5157b5104fc6cea97bfb39d003a45f19', 'public'),  -- 20270237 adds the client lock
     ('public.recompute_client_outstanding(uuid,text)', NULL, 'public'),
     ('public.reconcile_vehicle_route(text,numeric,jsonb,numeric,uuid)', NULL, 'public'),
     ('public.record_platform_error(uuid,uuid,text,text,text,text,text,text,text,text)', '808170fb97101d96121ba43f89a8b079', 'public'),
     ('public.record_van_damage(text,text,numeric,text,text,text,uuid,text)', 'a005be41024a12ee058057084605738a', 'public'),
-    ('public.reverse_sales_return(text,uuid)', 'f810baeac8c50f1b6851215492699b53', 'public'),
+    ('public.reverse_sales_return(text,uuid)', '96b93b7de5171b51e86e564a593668f7', 'public'),  -- 20270237 adds the client lock
     ('public.seed_tenant_chart_of_accounts()', NULL, 'public'),
     ('public.set_invoice_delivery(text,boolean,uuid)', '56512e74371f9d7d283b180b8d416b5e', 'public'),
     ('public.soft_delete_row()', '7c79b90833e84ad81ee87a88ebdc184e', 'public'),
     ('public.submit_van_eod(text,text,uuid,jsonb)', 'c75cdff0f420f5b024ee90bb7241a6ec', 'public'),
     ('public.sync_product_stock_sum()', '1a73bf03177fb50a1bce4f0ba2320716', 'public'),
-    ('public.unvoid_sale(text,numeric,uuid)', 'bc595af2d54eba0b6845591b598b6389', 'public')) AS x(sig, md5, target) LOOP
+    -- 20270228 and 20270230 change unvoid_sale, 20270237 adds the client lock
+    ('public.unvoid_sale(text,numeric,uuid)', '09fcfa319c999008627cfe6acdefaca3', 'public')) AS x(sig, md5, target) LOOP
     IF to_regprocedure(r.sig) IS NULL THEN RAISE EXCEPTION 'FAIL d1: % missing', r.sig; END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_proc p, unnest(p.proconfig) c
                     WHERE p.oid = to_regprocedure(r.sig) AND c = 'search_path=' || r.target) THEN
