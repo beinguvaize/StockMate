@@ -88,13 +88,16 @@ export const accountSubline = (a) => {
 /**
  * Pay EMI preview, today's rule unchanged: interest = one month on the
  * outstanding, principal = the rest of the amount; foreclose = outstanding +
- * that interest. A preview only: useAccounts.payEMI does its own sums.
+ * that interest. `amount` is what the payment will take: whole rupees, and never
+ * more than foreclose, as useAccounts.payEMI does. A preview only: payEMI does
+ * its own sums.
  */
 export const emiPreview = (loan, stats, amount) => {
-  const amt = num(amount);
   const interest = monthInterest(stats?.outstanding, loan?.loan_rate);
-  const principal = Math.max(0, Math.round(amt) - interest);
-  return { amount: amt, interest, principal, foreclose: num(stats?.outstanding) + interest };
+  const foreclose = num(stats?.outstanding) + interest;
+  const amt = Math.min(Math.round(num(amount)), foreclose);
+  const principal = Math.max(0, amt - interest);
+  return { amount: amt, interest, principal, foreclose };
 };
 
 /** The account a loan payment comes from by default: the first bank, else the first account. */
