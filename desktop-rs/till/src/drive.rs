@@ -765,6 +765,15 @@ fn backup_shots(dir: &std::path::Path) {
     d.key(SK::Escape);
     let good = BackupView { copies: Some(Look { drive: Some(shop.clone()), copies: Ok(copies.clone()) }), ..view(23, None) };
     show(&d, good.clone(), "41-backup-good");
+    // another drive: the owner's PIN, or who can do it
+    d.size(1280, 720);
+    d.h.till.borrow_mut().cashier = Some(crate::store::Cashier { id: 1, name: "Meera".into(), role: crate::store::Role::Owner });
+    d.h.till.borrow_mut().bk_pin = Some("4829".into());
+    show(&d, good.clone(), "41e-backup-owners-pin-1280");
+    (d.h.till.borrow_mut().bk_pin, d.h.till.borrow_mut().msg) = (None, (crate::app::Msg::OwnersDrive, String::new()));
+    show(&d, good.clone(), "41f-backup-not-the-owner-1280");
+    (d.h.till.borrow_mut().cashier, d.h.till.borrow_mut().msg) = (None, (crate::app::Msg::None, String::new()));
+    d.size(1366, 768);
     show(&d, view(23, None), "41b-backup-reading-the-drive");
     show(&d, BackupView { running: true, ..good.clone() }, "41c-backup-running");
     copies[3].state = Err(BackupFail::Damaged("it was found damaged at its last full check".into()));
