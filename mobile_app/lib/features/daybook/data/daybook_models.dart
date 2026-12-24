@@ -1,3 +1,5 @@
+import 'day_book_rules.dart';
+
 enum MethodKind { cash, bank, credit, other }
 
 MethodKind methodKindFromString(String? s) {
@@ -33,8 +35,9 @@ class DayBookRecord {
     id: m['id'] as String,
     tenantId: (m['tenant_id'] ?? '') as String,
     date: (m['date'] ?? '') as String,
-    openingBalance: (m['opening_balance'] as num?)?.toDouble() ?? 0,
-    closingBalance: (m['closing_balance'] as num?)?.toDouble() ?? 0,
+    // A figure saved before sums were in whole paise reads as its paise value.
+    openingBalance: addUp([(m['opening_balance'] as num?)?.toDouble() ?? 0]),
+    closingBalance: addUp([(m['closing_balance'] as num?)?.toDouble() ?? 0]),
     totalSales: (m['total_sales'] as num?)?.toDouble() ?? 0,
     totalExpenses: (m['total_expenses'] as num?)?.toDouble() ?? 0,
     physicalCash: (m['physical_cash'] as num?)?.toDouble(),
