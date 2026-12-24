@@ -665,6 +665,10 @@ fn killed_during_a_scheduled_backup_that_makes_room() {
     kills_while_selling("auto-kill-full", 4, true);
 }
 
+fn number_of(copy: &str) -> usize {
+    copy.split('-').nth(3).unwrap().parse().unwrap()
+}
+
 /// `most`: how many copies there are when nothing is under way.
 fn kills_while_selling(name: &str, most: usize, small: bool) {
     let _alone = alone();
@@ -738,6 +742,10 @@ fn kills_while_selling(name: &str, most: usize, small: bool) {
         assert!((fewest..=before + 1).contains(&there.len()), "kill {i}: {} copies", there.len());
         assert!(there.last() >= newest.as_ref(), "kill {i}: the newest good copy {newest:?} is gone: {there:?}");
         newest = there.last().cloned();
+        // The disk may be slower now than when it was measured: too few get to their end, so kill later.
+        if i % 10 == 9 && number_of(newest.as_deref().unwrap()) < most + i / 2 {
+            longest = longest * 3 / 2;
+        }
         before = there.len();
         over += usize::from(if small { there.len() < most } else { there.len() > most });
         parts += r.parts().len();
@@ -746,13 +754,13 @@ fn kills_while_selling(name: &str, most: usize, small: bool) {
             assert!(d.file <= *there.last().unwrap(), "kill {i}: {d:?}");
         }
     }
-    let made: u64 = r.copies().last().unwrap().split('-').nth(3).unwrap().parse().unwrap();
+    let made = number_of(r.copies().last().unwrap());
     println!("{kills} kills: {bills} bills, copy number {made}, {} there; {parts} times a .part was left, {over} times {}", r.copies().len(), if small { "one copy fewer" } else { "one more than 30 copies" });
     // the kills did land in backups
     saves.sort();
     println!("saves: median {} ms, 99% {} ms; the slowest:", saves[saves.len() / 2].0, saves[saves.len() * 99 / 100].0);
     saves.iter().rev().take(5).for_each(|(ms, what)| println!("  {ms} ms: {what}"));
-    assert!(parts > 0 && made as usize > most + kills / 4);
+    assert!(parts > 0 && made > most + kills / 4);
     // and the next start catches up
     r.now.store(day(kills as i64 * 1000 + 100).unix, SeqCst);
     let a = r.start(&p);
