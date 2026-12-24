@@ -25,6 +25,9 @@ final calls = <String>[];
 /// The order the warehouse was asked for in.
 String? warehouseOrder;
 
+/// The kind of place that cannot be read.
+String? placeDown;
+
 /// What happens to the next move: 'ok', 'lost' (moved, no answer), 'short' (refused).
 List<String> next = [];
 
@@ -34,6 +37,7 @@ http.Response _json(Object? body, http.Request r, [int status = 200]) =>
 Future<http.Response> server(http.Request r) async {
   final path = r.url.path;
   if (path.endsWith('/inventory_locations')) {
+    if (r.url.queryParameters['type'] == 'eq.$placeDown') return _json({'code': 'XX000', 'message': 'down'}, r, 400);
     if (r.url.queryParameters['type'] == 'eq.WAREHOUSE') warehouseOrder = r.url.queryParameters['order'];
     return _json([{'id': r.url.queryParameters['type'] == 'eq.VEHICLE' ? 'VAN' : 'WH'}], r);
   }
@@ -82,6 +86,7 @@ void main() {
     seen.clear();
     calls.clear();
     next = [];
+    placeDown = null;
   });
 
   Future<void> pumps(WidgetTester t) async {
@@ -254,6 +259,26 @@ void main() {
     await load(t);
     await load(t);
     expect(find.textContaining('did not move'), findsOneWidget);
+    await load(t);
+    expect((warehouse, van), (8, 2));
+  });
+
+  testWidgets("the van's place cannot be read: nothing is sent, and an open try stays open", (t) async {
+    await open(t);
+    await pick(t, 2);
+    placeDown = 'VEHICLE';
+    await load(t);
+    expect(calls, isEmpty);
+    expect(find.textContaining('Nothing was loaded: the stock places could not be read.'), findsOneWidget);
+    placeDown = null;
+    next = ['lost'];
+    await load(t);
+    placeDown = 'VEHICLE';
+    await load(t);
+    expect(calls, hasLength(1));
+    expect(find.textContaining('Nothing was loaded'), findsNothing);
+    expect(find.textContaining('The earlier try of 1 product is still not confirmed.'), findsOneWidget);
+    placeDown = null;
     await load(t);
     expect((warehouse, van), (8, 2));
   });

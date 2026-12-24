@@ -152,6 +152,7 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
           toLocationId: vehicleLocId,
           quantity: qty,
           tenantId: tenantId,
+          vehicleId: widget.vehicleId,
         );
         results.add(r);
         if (r.line == VanLine.moved || r.line == VanLine.already) {
@@ -187,12 +188,22 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
       });
     } catch (e) {
       debugPrint('[load-van] failed before any product: $e');
+      // Only the van's own stock place is made before the products, and
+      // their errors do not come here. An earlier try may still have moved them.
+      final tenantId = ref.read(tenantContextProvider).value?.tenantId;
+      var open = 0;
+      for (final MapEntry(key: pid, value: qty) in Map.of(_qty).entries) {
+        if (tenantId != null &&
+            await OpenVanMoves.isOpenOn(widget.vehicleId, tenantId: tenantId, productId: pid, quantity: qty)) {
+          open++;
+        }
+      }
+      final why = refusedBusy(e) ? 'the server was busy. (SRV-02)' : 'the stock places could not be read. ($e)';
       if (mounted) {
-        // Only the van's own stock place is made before the products, and
-        // their errors do not come here.
-        setState(() => _notice = refusedBusy(e)
-            ? 'Nothing was loaded: the server was busy. Try again. (SRV-02)'
-            : 'Nothing was loaded. Try again. ($e)');
+        setState(() => _notice = open > 0
+            ? 'Nothing was sent this time: $why The earlier try of $open product${open == 1 ? '' : 's'} is still not '
+                'confirmed. Load the same number again: what already moved is not moved twice.'
+            : 'Nothing was loaded: $why Try again.');
       }
     } finally {
       if (mounted) setState(() => _submitting = false);

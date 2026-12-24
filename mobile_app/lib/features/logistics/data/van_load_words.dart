@@ -32,7 +32,7 @@ class OpenVanMoves {
   @visibleForTesting
   static DateTime Function() clock = DateTime.now;
 
-  static Map<String, ({String id, DateTime at})>? _moves;
+  static Map<String, ({String id, DateTime at, String van})>? _moves;
 
   /// As after the app was started again.
   @visibleForTesting
@@ -55,14 +55,14 @@ class OpenVanMoves {
   /// True while such a move is open: closing the app would lose its id.
   static ValueListenable<bool> get notKept => _notKept;
 
-  static Future<Map<String, ({String id, DateTime at})>> _read() async {
+  static Future<Map<String, ({String id, DateTime at, String van})>> _read() async {
     final had = _moves;
     if (had != null) return had;
-    final moves = <String, ({String id, DateTime at})>{};
+    final moves = <String, ({String id, DateTime at, String van})>{};
     try {
       final kept = (await SharedPreferences.getInstance()).getString(_disk);
       for (final MapEntry(:key, :value) in (jsonDecode(kept ?? '{}') as Map).entries) {
-        moves['$key'] = (id: value['id'] as String, at: DateTime.parse(value['at'] as String));
+        moves['$key'] = (id: value['id'] as String, at: DateTime.parse(value['at'] as String), van: '${value['van'] ?? ''}');
       }
     } catch (e) {
       debugPrint('[load-van] the kept moves could not be read: $e');
@@ -70,11 +70,11 @@ class OpenVanMoves {
     return _moves ??= moves;
   }
 
-  static Future<bool> _write(Map<String, ({String id, DateTime at})> moves) async {
+  static Future<bool> _write(Map<String, ({String id, DateTime at, String van})> moves) async {
     try {
       final text = jsonEncode({
         for (final MapEntry(:key, :value) in moves.entries)
-          key: {'id': value.id, 'at': value.at.toIso8601String()}
+          key: {'id': value.id, 'at': value.at.toIso8601String(), 'van': value.van}
       });
       if (await store(text)) return true;
       debugPrint('[load-van] the open moves were not kept on the phone');
@@ -86,11 +86,11 @@ class OpenVanMoves {
 
   /// The id to send [key] with: the one not answered yet, or a new one, kept
   /// before it is sent. Every try starts [keepFor] again: its answer can be lost too.
-  static Future<String> idFor(String key) async {
+  static Future<String> idFor(String key, {required String van}) async {
     final moves = await _read();
     moves.removeWhere((_, m) => clock().difference(m.at) >= keepFor);
     final id = moves[key]?.id ?? newAdjustOpId();
-    moves[key] = (id: id, at: clock());
+    moves[key] = (id: id, at: clock(), van: van);
     if (await _write(moves)) {
       _onlyHere.clear(); // every open move is written each time
     } else {
@@ -105,6 +105,15 @@ class OpenVanMoves {
     final m = (await _read())[key];
     return m != null && clock().difference(m.at) < keepFor;
   }
+
+  /// An earlier try of this load has no answer yet, for when the places could not
+  /// be read.
+  static Future<bool> isOpenOn(String van, {required String tenantId, required String productId, required int quantity}) async =>
+      (await _read()).entries.any((e) =>
+          e.value.van == van &&
+          e.key.startsWith('$tenantId|$productId|') &&
+          e.key.endsWith('|$quantity') &&
+          clock().difference(e.value.at) < keepFor);
 
   static Future<void> answered(String key) async {
     final moves = await _read();
@@ -124,6 +133,7 @@ Future<VanLineResult> moveOntoVan(
   required String toLocationId,
   required int quantity,
   required String tenantId,
+  required String vehicleId,
 }) async {
   final key = '$tenantId|$productId|$fromLocationId|$toLocationId|$quantity';
   final triedBefore = await OpenVanMoves.isOpen(key);
@@ -135,7 +145,7 @@ Future<VanLineResult> moveOntoVan(
       'p_qty': quantity,
       'p_tenant_id': tenantId,
       'p_note': 'Van load',
-      'p_op_id': await OpenVanMoves.idFor(key),
+      'p_op_id': await OpenVanMoves.idFor(key, van: vehicleId),
     });
     await OpenVanMoves.answered(key);
     return (line: movedNow == false ? VanLine.already : VanLine.moved, text: '');
