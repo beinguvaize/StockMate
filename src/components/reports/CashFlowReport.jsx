@@ -20,7 +20,7 @@ import { supplierCashOut, addSupplierOutByMonth } from './supplierCashOut';
  *   3. Financing activities (owner contributions, loans — placeholder)
  */
 const CashFlowReport = () => {
-  // Financial year to date by default. These queries were previously
+  // This calendar year (from 1 January) by default. These queries were previously
   // unfiltered and read the whole table on every load.
   const win = useDateWindow('YEAR');
   const { data: salesRaw, loading: l1, error: rdErr1, refetch: rdRe1 } = useReportData({ table: 'sales', select: 'totalAmount, paymentMethod, date, voided_at, status, paymentStatus', dateColumn: 'date', filters: win.filters });

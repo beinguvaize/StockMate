@@ -33,7 +33,7 @@ import { saleGlEntry, saleReceiptGlEntry, inferredSaleReceiptGlEntry, salesRetur
  *   CLIENT PAY    : DR Cash            CR Accounts Receivable (gl_post_client_payment_row)
  */
 const GeneralLedgerReport = () => {
-  // Financial year to date by default. These queries were previously
+  // This calendar year (from 1 January) by default. These queries were previously
   // unfiltered and read the whole table on every load.
   const win = useDateWindow('YEAR');
   // Sales, cash-ledger sale receipts and sales returns, read to the end
