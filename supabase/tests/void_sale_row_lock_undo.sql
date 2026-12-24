@@ -21,14 +21,14 @@ BEGIN
 
   v_def := pg_get_functiondef('public.till_void_sale'::regproc);
   v_def := pg_temp.sw_20270232(v_def,
-    E'  SELECT id, bill_no, voided_at INTO v_sale FROM public.sales WHERE id = p_sale_id AND tenant_id = v_tenant\n   FOR UPDATE;  -- void_sale_row_lock (20270232)\n',
+    E'  -- The bill''s customer before the bill (20270232), as void_sale takes them since 20270274.\n  PERFORM pg_advisory_xact_lock(hashtextextended(''client:'' || s.tenant_id || '':'' || s."shopId", 0))\n     FROM public.sales s WHERE s.id = p_sale_id AND s.tenant_id = v_tenant;\n  SELECT id, bill_no, voided_at INTO v_sale FROM public.sales WHERE id = p_sale_id AND tenant_id = v_tenant\n   FOR UPDATE;  -- void_sale_row_lock (20270232)\n',
     E'  SELECT id, bill_no, voided_at INTO v_sale FROM public.sales WHERE id = p_sale_id AND tenant_id = v_tenant;\n',
     'till_void_sale read');
   EXECUTE v_def;
 
   v_def := pg_get_functiondef('public.void_sale'::regproc);
   v_def := pg_temp.sw_20270232(v_def,
-    E'  SELECT * INTO v_sale FROM public.sales WHERE id = p_id FOR UPDATE;  -- void_sale_row_lock (20270232)\n',
+    E'  -- The bill''s customer before the bill (20270232), as void_sale takes them since 20270274.\n  PERFORM pg_advisory_xact_lock(hashtextextended(''client:'' || s.tenant_id || '':'' || s."shopId", 0))\n     FROM public.sales s WHERE s.id = p_id;\n  SELECT * INTO v_sale FROM public.sales WHERE id = p_id FOR UPDATE;  -- void_sale_row_lock (20270232)\n',
     E'  SELECT * INTO v_sale FROM public.sales WHERE id = p_id;\n',
     'void_sale read');
   EXECUTE v_def;
