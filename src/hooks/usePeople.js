@@ -514,7 +514,7 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
         queuedPayment = q.queued;
       }
       if (queuedPayment) {
-        clearPending(tenantId, clientId);
+        if (prior) clearPending(tenantId, clientId, prior.id);
         // Optimistic: reflect the collection on the client's balance locally —
         // BOTH React state and the IDB cache, otherwise an app reload/offline
         // read serves the stale cached balance and the number "jumps back".
@@ -553,7 +553,7 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
           ...billsParam,
         });
         if (rpcErr) throw Object.assign(new Error(rpcErr.message || 'Settlement failed'), { cause: rpcErr });
-        clearPending(tenantId, clientId);
+        clearPending(tenantId, clientId, payId);
         // Not held up by a slow read: the payment is in, the row follows.
         await withTimeLimit(refreshBalance(clientId, { first: true }), 2000).catch(() => {});
         // Then everyone else's, not waited for: another device may have taken

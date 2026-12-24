@@ -17,13 +17,20 @@ let pg; let M;
 const client = () => createClient('https://fake.supabase.co', 'anon', { global: { fetch: (...a) => pg.fetch(...a) }, auth: { persistSession: false, autoRefreshToken: false } });
 const open = async (lean = true) => {
   pg.requests.length = 0;
+  // Each list is read behind the device's copy, and its rows are stored before
+  // they are handed over: wait for all four, not for a time.
+  const reads = [];
+  const read = (table, query, onRefresh, opts) => {
+    let landed; reads.push(new Promise((r) => { landed = r; }));
+    return M.hook.readCacheThenRevalidate(table, query, (rows) => { onRefresh(rows); landed(); }, opts);
+  };
   const s = M.store.createSalesStore({
-    client: client(), tenantId: T, lean, electron: true, readCacheThenRevalidate: M.hook.readCacheThenRevalidate,
+    client: client(), tenantId: T, lean, electron: true, readCacheThenRevalidate: read,
     cache: { put: M.hook.upsertCachedRows, remove: M.hook.removeCachedRows }, billsHeld: M.cache.billsHeld, today: () => '2026-12-11',
   });
   s.subscribe(() => {});
   await s.loadAll();
-  await new Promise((r) => setTimeout(r, 60));
+  await Promise.all(reads);
   return s;
 };
 /** Bills whose lines were downloaded. */

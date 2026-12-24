@@ -14,7 +14,7 @@
  */
 import { withTimeLimit } from './writeOutcome';
 import { money } from './clientView';
-import { pendingPayment, keepPending, clearPending, mayStillArrive, unsurePayment } from './unsurePayments';
+import { pendingPayment, lastSeenPayment, keepPending, clearPending, mayStillArrive, unsurePayment } from './unsurePayments';
 
 export { pendingPayment, keepPending, clearPending, unsurePayment };
 
@@ -29,7 +29,7 @@ export { pendingPayment, keepPending, clearPending, unsurePayment };
  *   { state: 'failed',  error }                  not known: the block stays
  */
 export async function checkPayment(client, tenantId, clientId, again = null) {
-  const pending = again || pendingPayment(tenantId, clientId);
+  const pending = again || pendingPayment(tenantId, clientId) || lastSeenPayment(tenantId, clientId);
   try {
     const read = async (table, columns, id) => {
       const { data, error } = await client.from(table).select(columns).eq('tenant_id', tenantId).in('id', [id]);
@@ -43,7 +43,7 @@ export async function checkPayment(client, tenantId, clientId, again = null) {
     ])());
     const balance = row ? Number(row.outstanding_balance) || 0 : null;
     if (paid) {
-      clearPending(tenantId, clientId);
+      clearPending(tenantId, clientId, paid.id);
       return { state: paid.deleted_at ? 'deleted' : 'found', amount: Number(paid.amount), balance, row };
     }
     if (pending) {

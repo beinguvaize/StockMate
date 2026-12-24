@@ -15,6 +15,12 @@ const keyOf = (tenantId, clientId) => `${PREFIX}${tenantId}:${clientId}`;
 // Only for what the device refused to store (storage blocked or full): this
 // tab still knows it, and signing out still clears it.
 const unstored = new Map();
+// The payment a form on this tab was last told about. Its answer can come, and
+// clear the entry, while that form still shows the hold (sent from another tab,
+// or from the page this one left and came back to): "Check again" must then
+// still ask for THAT payment, not find nothing to ask for.
+const lastSeen = new Map();
+export const lastSeenPayment = (tenantId, clientId) => lastSeen.get(keyOf(tenantId, clientId)) || null;
 
 /**
  * { id, amount, method, date, ... } of the payment still in doubt, or null.
@@ -40,6 +46,7 @@ export function keepPending(tenantId, clientId, payment) {
     ...rest,
     error: error && { name: error.name, message: messageOf(error), status: error.status, code: error.code },
   };
+  lastSeen.set(key, kept);
   try {
     window.localStorage.setItem(key, JSON.stringify(kept));
     unstored.delete(key);
@@ -64,7 +71,7 @@ export function keepSending(tenantId, clientId, payment) {
     const now = pendingPayment(tenantId, clientId);
     if (now?.id !== payment.id || now.at !== at) return;
     if (before) keepPending(tenantId, clientId, before);
-    else clearPending(tenantId, clientId);
+    else clearPending(tenantId, clientId, payment.id);
   };
 }
 
@@ -75,8 +82,10 @@ export function mayStillArrive(payment) {
   return !!payment?.sending && age >= 0 && age < ARRIVING_MS;
 }
 
-export function clearPending(tenantId, clientId) {
+/** That one payment is settled. Another payment's entry is not its to clear. */
+export function clearPending(tenantId, clientId, paymentId) {
   const key = keyOf(tenantId, clientId);
+  if (pendingPayment(tenantId, clientId)?.id !== paymentId) return;
   unstored.delete(key);
   try { window.localStorage.removeItem(key); }
   catch (err) { console.error('[payments] could not clear a payment in doubt:', err); }
@@ -85,6 +94,7 @@ export function clearPending(tenantId, clientId) {
 /** Signing out: nothing of this login's payments stays on the device. */
 export function clearAllPending() {
   unstored.clear();
+  lastSeen.clear();
   try {
     const store = window.localStorage;
     const keys = Array.from({ length: store.length }, (_, i) => store.key(i));
@@ -96,6 +106,7 @@ export function clearAllPending() {
 export function unsurePayment(tenantId, clientId) {
   const p = clientId == null ? null : pendingPayment(tenantId, clientId);
   if (!p || p.checked) return null;
+  lastSeen.set(keyOf(tenantId, clientId), p);
   if (p.sending) {
     // 408: no answer in time, which every screen reads as "may have been saved".
     return Object.assign(new Error('A payment to this client was sent and has no answer yet.'), { status: 408 });

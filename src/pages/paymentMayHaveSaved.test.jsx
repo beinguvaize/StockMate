@@ -60,7 +60,7 @@ beforeEach(async () => {
     doubt.keepPending('t1', clientId, { id: 'p1', amount, method: 'CASH', date: '2026-12-01', error: GATEWAY });
     return answer(GATEWAY);
   });
-  doubt.clearPending('t1', 'c1');
+  doubt.clearAllPending();
   Object.assign(server, { paid: 1000, balance: 2000, down: false, gate: null });
   reread = vi.fn(async () => {});
   closed = vi.fn();
