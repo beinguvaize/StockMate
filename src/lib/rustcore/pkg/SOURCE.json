@@ -1,5 +1,5 @@
 {
-  "commit": "7139018198c2e499597d84146a310714d7cbf1be",
+  "commit": "524d2f2eb189ef8e69efd61406be61144036a7ac",
   "rule": {
     "desktop-rs/core/src/bill.rs": "3d36a8cdb6a3c19b59ca02f312111352107b392ef35efcc43317301e015782eb",
     "desktop-rs/core/src/wide.rs": "b8a5476e7eb791dc1c9c9eb71500aae221f48271a8df7bda99acf712223098f2",

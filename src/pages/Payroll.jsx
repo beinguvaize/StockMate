@@ -7,6 +7,7 @@ import { usePayroll } from '../hooks/usePayroll';
 import { usePeople } from '../hooks/usePeople';
 import { useAccounts, accountForMethod } from '../hooks/useAccounts';
 import { usePayRunPreview } from '../hooks/usePayRunPreview';
+import { usePayRunCheck } from '../hooks/usePayRunCheck';
 import { usePayrollAttendance } from '../hooks/usePayrollAttendance';
 import { useLinkedRange } from '../lib/linkedRange';
 import { todayISOInAppTZ } from '../lib/utils';
@@ -89,6 +90,8 @@ export default function Payroll() {
   // The month's figures, from the server.
   const monthRun = usePayRunPreview({ tenantId: currentTenantId, from: win.from, to: win.to, version, enabled: !!currentTenantId });
   const run = monthRun.data?.run || null;
+  const knownRecords = recordsMissing ? null : payrollRecords;
+  usePayRunCheck(currentTenantId, run, { employees, records: knownRecords });
   const figuresFailed = !!monthRun.error && !run;
   const lines = useMemo(() => {
     const m = new Map();
@@ -299,6 +302,7 @@ export default function Payroll() {
 
       <RunPayrollDialog open={!!runOpen} initial={runOpen} onClose={() => setRunOpen(null)} tenantId={currentTenantId} today={today}
         pendingAttendance={att.pendingCount} accountFor={accountFor} processPayroll={processPayroll}
+        employees={employees} records={knownRecords}
         onSaved={(res, data, method) => {
           bump();
           const paid = (data.run.items || []).filter((i) => Number(i.netPay) > 0).length;
