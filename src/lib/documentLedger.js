@@ -7,25 +7,23 @@
  *
  *  · a SALES INVOICE saved by process_sale with money paid is posted IN on
  *    insert, for the paid amount, on the account of its payment method.
- *  · a PAYMENT IN that raises a sale's paidAmount through settle_sale_payment
- *    is a "collection": the trigger posts only the delta, dated when it
- *    arrived, on the account of the SALE's own payment method.
+ *  · a PAYMENT IN goes through settle_client_payment, the server function
+ *    Collect Payment calls (usePeople.recordClientPayment), naming the party's
+ *    oldest open bill. It makes ONE receipt with the chosen method and date,
+ *    puts it on that bill first, then on their other open bills oldest first,
+ *    and keeps what is left as an advance. post_client_payment_to_ledger posts
+ *    the receipt.
  *
  * The builder used to post both again from the browser (addTxn), so every
- * paid invoice and every payment in sat in Cash & Bank twice.
+ * paid invoice and every payment in sat in Cash & Bank twice. A payment in on
+ * a cash, UPI or bank bill then went through settle_sale_payment with no
+ * method and no date: it was booked on the bill's own method, today, and cut
+ * off at the bill's balance while the page said the whole amount was recorded.
  *
- * The one thing the trigger does not post is money on a CREDIT sale: it
- * returns before writing anything when the sale's method is CREDIT, on insert
- * and on a collection alike. So:
- *
- *  · a sales invoice on Credit must not claim money received now (it would
- *    reach no account at all) -- creditInvoiceTakesMoney refuses it;
- *  · a payment in whose oldest open bill is a CREDIT sale goes through
- *    settle_client_payment, the server function Collect Payment calls
- *    (usePeople.recordClientPayment with no invoice ids). It spreads the
- *    amount over the client's open bills, oldest first, and its
- *    client_payments row is posted by post_client_payment_to_ledger. The
- *    browser writes no ledger or balance row for a payment in at all.
+ * The trigger posts no money on a CREDIT sale at insert, so a sales invoice on
+ * Credit must not claim money received now (it would reach no account at all):
+ * creditInvoiceTakesMoney refuses it. The browser writes no ledger or balance
+ * row for a payment in at all.
  */
 
 import { countsAsSale } from './daySales';
@@ -49,15 +47,6 @@ export const voidedMeanwhile = (sales, bill) => {
   return !!now && !countsAsSale(now);
 };
 
-export const isCreditSale = (sale) =>
-  String(sale?.paymentMethod ?? sale?.payment_method ?? '').toUpperCase() === 'CREDIT';
-
-/**
- * True when settle_sale_payment's trigger would post nothing (a CREDIT sale),
- * so the payment in must go through settle_client_payment instead.
- */
-export const collectionGoesToClientSettlement = (sale) => isCreditSale(sale);
-
 export const CREDIT_INVOICE_PAID_MSG =
   'A credit sale is not paid now. Untick Mark paid and leave Amount received empty, or choose Cash, Bank or UPI.';
 
@@ -68,8 +57,7 @@ export const creditInvoiceTakesMoney = ({ payMethod, paidNow }) =>
 /**
  * Why a payment in must NOT be sent to settle_client_payment, or null.
  *
- * settle_client_payment files the receipt under p_client_id, and the
- * allocators that later spread client_payments over credit sales match a
+ * settle_client_payment files the receipt under p_client_id, and matches a
  * sale by "shopId" (the column process_sale, the phone and van sales write
  * the client into). The builder finds the open sale with a looser test
  * (shopId ?? shop_id ?? clientId), under which a party with no id matches a
@@ -77,9 +65,9 @@ export const creditInvoiceTakesMoney = ({ payMethod, paidNow }) =>
  * party has a real id and the sale's own shopId is that same id.
  */
 export const CLIENT_SETTLEMENT_NO_CLIENT_MSG =
-  'Choose a saved client to record a payment against a credit bill. This party has no client record.';
+  'Choose a saved client to record a payment against a bill. This party has no client record.';
 export const CLIENT_SETTLEMENT_MISMATCH_MSG =
-  'This credit bill is not filed under this client, so the payment cannot be matched to it. Record it from the client\'s account page instead.';
+  'This bill is not filed under this client, so the payment cannot be matched to it. Record it from the client\'s account page instead.';
 
 export const clientSettlementBlocker = (party, sale) => {
   const pid = party?.id == null ? '' : String(party.id).trim();
@@ -87,4 +75,26 @@ export const clientSettlementBlocker = (party, sale) => {
   const sid = sale?.shopId ?? sale?.shop_id;
   if (sid == null || String(sid).trim() !== pid) return CLIENT_SETTLEMENT_MISMATCH_MSG;
   return null;
+};
+
+/**
+ * What to say once a payment in is saved. The server's answer names the bills
+ * the money went on; when it is not all on the oldest open bill, the message
+ * says where each part went, so no rupee is called recorded on a bill it is
+ * not on. `answer` is missing for an earlier try that had saved.
+ */
+export const paymentInSavedText = (amount, saleId, answer, money) => {
+  const said = `Payment of ${money(amount)} recorded`;
+  if (!Array.isArray(answer?.on_bills)) return said;
+  const on = answer.on_bills.map((b) => ({ id: b.sale_id, amount: Number(b.amount) || 0 }));
+  const others = on.filter((b) => b.id !== saleId);
+  const first = on.filter((b) => b.id === saleId).reduce((s, b) => s + b.amount, 0);
+  const rest = others.reduce((s, b) => s + b.amount, 0);
+  const advance = Number(answer.unallocated) || 0;
+  if (!others.length && !(advance > 0)) return said;
+  return `${said}: ${[
+    first > 0 && `${money(first)} on the oldest open bill`,
+    rest > 0 && `${money(rest)} on ${others.length} other ${others.length === 1 ? 'bill' : 'bills'}`,
+    advance > 0 && `${money(advance)} kept as an advance`,
+  ].filter(Boolean).join(', ')}`;
 };

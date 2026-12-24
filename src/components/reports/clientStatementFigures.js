@@ -1,6 +1,23 @@
 import { isCountableSale } from './reportUtils';
 import { liveInvoices, isSettledAtCounter, counterPaid } from '../../lib/clientStatement';
 
+/** A bill belongs to its invoice date; an invoice without one goes by the row's date. */
+export const invoiceDay = (inv) => String(inv.invoice_date || inv.date || '').slice(0, 10);
+
+/**
+ * What belongs to the dates: the invoices dated in them, and the sales read for
+ * them less any whose invoice is dated elsewhere (that bill is in that period).
+ * @param sales        those dated in the period, voided ones too
+ * @param allInvoices  the client's, of every date
+ */
+export function statementPeriod(sales, allInvoices, { start, end } = {}) {
+  const inside = (inv) => { const d = invoiceDay(inv); return (!start || d >= start) && (!end || d <= end); };
+  const invoices = allInvoices.filter(inside);
+  const here = new Set(liveInvoices(invoices, sales).map((i) => i.sale_id));
+  const elsewhere = new Set(liveInvoices(allInvoices, sales).filter((i) => !inside(i)).map((i) => i.sale_id).filter(Boolean));
+  return { sales: sales.filter((s) => !elsewhere.has(s.id) || here.has(s.id)), invoices };
+}
+
 /**
  * The rows and totals of the Client Statement report, from the rows it read for
  * the chosen dates.
@@ -53,7 +70,7 @@ export function clientStatementRows(clientId, allSales, allInvoices) {
   invoices.forEach(inv => {
     if (inv.client_id === clientId) {
       rows.push({
-        date:      dateOf(inv.date),
+        date:      invoiceDay(inv),
         type:      'INVOICE',
         ref:       refOf(inv.id, 'INV'),
         debit:     Number(inv.grand_total || 0),
@@ -62,7 +79,7 @@ export function clientStatementRows(clientId, allSales, allInvoices) {
       });
       // A counter bill's invoice carries no payment; the account page's rule.
       const atBill = isSettledAtCounter(inv) ? counterPaid(inv, saleById.get(inv.sale_id)) : Number(inv.paid_amount || 0);
-      if (atBill > 0) rows.push({ date: dateOf(inv.date), type: 'PAYMENT', ref: `Paid · ${refOf(inv.id, 'INV')}`, debit: 0, credit: atBill, raw: inv });
+      if (atBill > 0) rows.push({ date: invoiceDay(inv), type: 'PAYMENT', ref: `Paid · ${refOf(inv.id, 'INV')}`, debit: 0, credit: atBill, raw: inv });
     }
   });
 
