@@ -78,7 +78,7 @@ const BADGE_CLS = {
 
 const BudgetVsActualReport = () => {
   const { currentTenantId } = useTenant();
-  // Financial year to date by default. These queries were previously
+  // This calendar year (from 1 January) by default. These queries were previously
   // unfiltered and read the whole table on every load.
   const win = useDateWindow('YEAR');
   const periods = useMemo(() => recentPeriods(12), []);

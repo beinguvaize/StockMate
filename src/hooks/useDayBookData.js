@@ -13,7 +13,8 @@ import { fetchWithCache } from '../lib/offline/hookAdapter';
 import { supabase } from '../lib/supabase';
 import useRefetchOnFocus from './useRefetchOnFocus';
 import { usePageRead } from './usePageRead';
-import { carryAnchor } from '../lib/dayBook';
+import { addUp, carryAnchor } from '../lib/dayBook';
+import { sameClose } from '../lib/dayCloseSent';
 import { withStatus } from '../lib/serverReach';
 import { billIdsToCheck, readVoidedBillIds } from '../lib/voidedBills';
 
@@ -247,17 +248,53 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
       .find(d => d.date < date) || null;
   };
 
-  const updateDayBook = async (record) => {
+  // `opening` goes into a day that has no row yet: a day that has one keeps the
+  // opening the server holds.
+  const updateDayBook = async (record, { opening } = {}) => {
     const loc = record.location_id || ALL_STORES;
-    const existing = dayBook.find(d => d.date === record.date && (d.location_id || ALL_STORES) === loc);
-    const payload = {
-      id: existing?.id || `DB-${record.date}-${loc.slice(0, 8)}-${tenantId}`.slice(0, 60),
-      ...record,
-      location_id: loc,
-      tenant_id: tenantId,
-    };
-    const { error } = withStatus(await supabase
-      .from('day_book').upsert(payload, { onConflict: 'tenant_id,date,location_id' }));
+    // The row as the server has it now: this page's list can be old, and a day
+    // closed since then (another device, another tab) is never written again.
+    const notWritten = (message) => ({ error: Object.assign(new Error(message), { code: 'DAY_NOT_WRITTEN' }) });
+    const now = await supabase.from('day_book').select('id, is_closed, closed_at, variance, opening_balance, physical_cash')
+      .eq('tenant_id', tenantId).eq('date', record.date).eq('location_id', loc).is('deleted_at', null).limit(1);
+    if (now.error) return notWritten('Could not check whether this day is already closed, so nothing was saved. Try again.');
+    const existing = now.data?.[0];
+    if (existing?.is_closed) {
+      await fetchDayBookRecords();
+      // The very close being sent: saved before, its answer lost.
+      if (sameClose(existing.closed_at, record.closed_at)) return { error: null, closed: existing };
+      return notWritten('This day is already closed. Nothing was changed.');
+    }
+    // A close worked from a row that has changed since is refused. The row's
+    // opening as this page read it is compared, not the one on screen, which can
+    // be carried from the day before; with no row read, the one on screen is.
+    if (record.is_closed && existing) {
+      const read = getDayBookForDate(record.date, loc);
+      const had = read ? read.opening_balance : record.opening_balance;
+      if (Math.abs(addUp(existing.opening_balance, -(Number(had) || 0))) >= 0.01) {
+        await fetchDayBookRecords();
+        return notWritten('The opening balance changed since this page read it, so the day was not closed. Check the figures and close again.');
+      }
+    }
+    let answer;
+    if (existing && opening !== undefined) {
+      // A count: only the count. Its difference is from the opening held now,
+      // which another tab may have changed since this page read it.
+      const variance = addUp(record.variance, opening, -(Number(existing.opening_balance) || 0));
+      answer = await supabase.from('day_book').update({ physical_cash: record.physical_cash, variance })
+        .eq('tenant_id', tenantId).eq('id', existing.id).select('id');
+      if (!answer.error && !answer.data?.length) return notWritten('The count was not saved. Try again.');
+    } else {
+      const payload = {
+        id: existing?.id || `DB-${record.date}-${loc.slice(0, 8)}-${tenantId}`.slice(0, 60),
+        ...(opening === undefined ? {} : { opening_balance: opening }),
+        ...record,
+        location_id: loc,
+        tenant_id: tenantId,
+      };
+      answer = await supabase.from('day_book').upsert(payload, { onConflict: 'tenant_id,date,location_id' });
+    }
+    const { error } = withStatus(answer);
     if (!error) await fetchDayBookRecords();
     return { error };
   };

@@ -6,7 +6,7 @@ import { PRESETS } from './reportUtils';
 import { User, Briefcase, DollarSign, Calendar, Info, Tag, Hash } from 'lucide-react';
 
 const PayrollReport = () => {
-  // Financial year to date by default. These queries were previously
+  // This calendar year (from 1 January) by default. These queries were previously
   // unfiltered and read the whole table on every load.
   const win = useDateWindow('YEAR');
   const { data: rawData, loading } = useReportData({
