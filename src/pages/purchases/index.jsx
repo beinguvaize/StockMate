@@ -870,7 +870,7 @@ const PurchasesPage = () => {
             onSave={handleDuplicateSave}
             loading={addLoading}
             onCancel={() => setDupTarget(null)}
-            initialData={{ ...dupTarget, date: new Date().toISOString().slice(0, 10) }}
+            initialData={{ ...dupTarget, date: todayISOInAppTZ() }}
           />
         )}
       </Dialog>
