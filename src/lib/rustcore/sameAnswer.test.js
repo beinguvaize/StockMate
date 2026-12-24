@@ -127,10 +127,12 @@ const KNOWN = {
 };
 
 const N = 5000;
-// Stage 2's generated run, as it came out on 14 Dec 2026 (see the stage 2 describe).
+// Stage 2's generated run (see the stage 2 describe). 14 Dec 2026: 2871 / 129 / 102.
+// Two of those 129 were ours, not the web's: a price a hair off a short one was
+// rounded to 4 decimals on its way to the core (fixed in toCoreBill).
 const STAGE2_EXPECTED = {
-  counts: { same: 2871, different: 129, skipped: 0, 'core-error': 0 },
-  classes: { 'float-half-paisa': 102, 'none-subpaisa-discount': 27 },
+  counts: { same: 2873, different: 127, skipped: 0, 'core-error': 0 },
+  classes: { 'float-half-paisa': 100, 'none-subpaisa-discount': 27 },
 };
 
 describe('the Rust core and the web POS give the same bill totals', () => {
