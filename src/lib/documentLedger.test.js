@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, statSync, existsSync } from 'fs';
 import { join, relative, sep } from 'path';
 import { describe, it, expect } from 'vitest';
 import {
-  isCreditSale, collectionGoesToClientSettlement, creditInvoiceTakesMoney,
+  creditInvoiceTakesMoney, paymentInSavedText,
   clientSettlementBlocker, CLIENT_SETTLEMENT_NO_CLIENT_MSG, CLIENT_SETTLEMENT_MISMATCH_MSG,
 } from './documentLedger';
 
@@ -62,31 +62,33 @@ describe('no browser ledger write for a sale or a payment in', () => {
     expect(DOC).not.toMatch(/useAccounts/);
   });
 
-  it('a payment in on a credit sale reuses Collect Payment\'s server call', () => {
+  it('a payment in reuses Collect Payment\'s server call', () => {
     const DOC = readFileSync(join(SRC, 'pages', 'documents', 'CreateDocument.jsx'), 'utf8');
-    // The same hook call Collect Payment makes, with no invoice ids.
+    // The same hook call Collect Payment makes, naming the oldest open bill.
     expect(DOC).toMatch(/const \{ recordClientPayment \} = usePeople\(currentTenantId\)/);
-    expect(DOC).toMatch(/if \(collectionGoesToClientSettlement\(open\[0\]\)\) \{/);
-    expect(DOC).toMatch(/recordClientPayment\(party\.id, Number\(payAmount\), date, notes, \[\], payMethod\)/);
+    expect(DOC).not.toMatch(/settleSale/);
+    expect(DOC).toMatch(/recordClientPayment\(party\.id, Number\(payAmount\), date \|\| todayISO\(\), notes, \[open\[0\]\.id\], payMethod\)/);
     // No second copy of the RPC call in the builder.
     expect(DOC).not.toMatch(/settle_client_payment['"]/);
     expect(DOC).not.toMatch(/restRpc|supabase\.rpc/);
     // A failure goes to fail(), which classifies transport vs refusal.
     expect(DOC).toMatch(/r\.success === false\) return fail\(r\?\.error/);
     // The id check runs before the call, and refuses with fail().
-    expect(DOC).toMatch(/const blocked = clientSettlementBlocker\(party, open\[0\]\);\s*if \(blocked\) return fail\(blocked\);\s*const r = await recordClientPayment\(/);
+    expect(DOC).toMatch(/const blocked = clientSettlementBlocker\(party, open\[0\]\);\s*if \(blocked\) return fail\(blocked\);[\s\S]{0,140}?const r = await recordClientPayment\(/);
   });
 });
 
 describe('documentLedger rules', () => {
-  it('only a CREDIT sale sends its payment in to settle_client_payment', () => {
-    expect(collectionGoesToClientSettlement({ paymentMethod: 'CREDIT' })).toBe(true);
-    expect(collectionGoesToClientSettlement({ paymentMethod: 'credit' })).toBe(true);
-    for (const m of ['CASH', 'UPI', 'BANK', 'CARD', undefined]) {
-      expect(collectionGoesToClientSettlement({ paymentMethod: m })).toBe(false);
-    }
-    expect(isCreditSale({ payment_method: 'CREDIT' })).toBe(true);
-    expect(isCreditSale(null)).toBe(false);
+  it('a saved payment in says where the money went', () => {
+    const say = (amount, answer) => paymentInSavedText(amount, 'S1', answer, (n) => `Rs ${n}`);
+    expect(say(300, { on_bills: [{ sale_id: 'S1', amount: 300 }], unallocated: 0 })).toBe('Payment of Rs 300 recorded');
+    expect(say(300, undefined)).toBe('Payment of Rs 300 recorded');
+    expect(say(500, { on_bills: [{ sale_id: 'S1', amount: 300 }], unallocated: 200 }))
+      .toBe('Payment of Rs 500 recorded: Rs 300 on the oldest open bill, Rs 200 kept as an advance');
+    // The bill was paid meanwhile: nothing went on it, and it does not say so.
+    expect(say(500, { on_bills: [{ sale_id: 'S2', amount: 100 }, { sale_id: 'S3', amount: 400 }], unallocated: 0 }))
+      .toBe('Payment of Rs 500 recorded: Rs 500 on 2 other bills');
+    expect(say(500, { on_bills: [], unallocated: 500 })).toBe('Payment of Rs 500 recorded: Rs 500 kept as an advance');
   });
 
   it('a Credit invoice cannot claim money received now', () => {

@@ -571,7 +571,8 @@ export const usePeople = (tenantId, { suppliers: withSuppliers = true } = {}) =>
           };
         }
         // clients.outstanding_balance is recomputed by DB triggers, never here.
-        return { success: true };
+        // `answer`: which bills the server put the money on, and what is left.
+        return { success: true, answer };
       } catch (err) {
         console.error('recordClientPayment Error:', err);
         // `error` stays the words other screens print. `cause` is the error
