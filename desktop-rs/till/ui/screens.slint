@@ -387,7 +387,7 @@ component Banner inherits Rectangle {
                 : kind == 6 ? @tr("Offline for {} days: new bills are stopped until this till connects once. Waiting bills are safe.", S.banner-days)
                 : kind == 7 ? @tr("This PC's clock is behind the last bill time. Check the date and time.")
                 : kind == 9 ? @tr("Signed out of the shop on this PC — {} bills are waiting here, safe. The owner signs in again with F8 on the cashier screen.", S.sync-waiting)
-                : @tr("This PC's date and time are earlier than the last time it was used. Fix the date and time, then make the bill again.");
+                : @tr("This PC's clock is behind its last bill, so new bills are stopped. Fix the date and time. If they are right, connect to the internet once.");
         }
         if kind == 1: UiText { text: @tr("Last sent {}", S.last-sent); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
         if kind == 5: UiText { text: @tr("{} of {} days used", S.banner-days, S.banner-plan); font-size: 12.5px; color: root.fg; vertical-alignment: center; }
@@ -1212,9 +1212,9 @@ export component BlockedScreen inherits Rectangle {
                     HorizontalLayout {
                         spacing: 10px;
                         alignment: start;
-                        VerticalLayout { alignment: center; Icon { commands: Icons.lock; size: 20px; stroke: Tok.red-text; } }
+                        VerticalLayout { alignment: center; Icon { commands: S.block-kind == 13 ? Icons.clock : Icons.lock; size: 20px; stroke: S.block-kind == 13 ? Tok.ink2 : Tok.red-text; } }
                         TightText {
-                            text: S.block-kind == 5 ? @tr("The till is already open") : S.block-kind == 1 || S.block-kind == 2 ? @tr("The till's data is locked") : @tr("The till cannot open its data");
+                            text: S.block-kind == 13 ? @tr("Checking this till's data") : S.block-kind == 5 ? @tr("The till is already open") : S.block-kind == 14 ? @tr("The till is still closing") : S.block-kind == 6 ? @tr("This till is out of date") : S.block-kind == 11 ? @tr("Data is missing on this till") : S.block-kind == 12 ? @tr("Check the last printed bill") : S.block-kind == 1 || S.block-kind == 2 ? @tr("The till's data is locked") : @tr("The till cannot open its data");
                             font-weight: 600;
                             font-size: 22px;
                             color: Tok.ink;
@@ -1224,23 +1224,78 @@ export component BlockedScreen inherits Rectangle {
                         wrap: word-wrap;
                         font-size: 15px;
                         color: Tok.ink2;
-                        text: S.block-kind == 1 ? @tr("This till's data file is encrypted, and its key is missing from this PC's safe store (Windows Credential Manager). The till will not start a new, empty file over it, so no saved or waiting bill is lost.")
-                            : S.block-kind == 2 ? @tr("The key in this PC's safe store does not open this till's data file. Nothing was changed, and the till will not start a new, empty file over it.")
+                        text: S.block-kind == 13 ? @tr("The till checks its data before billing starts. After a power cut or a sudden stop this can take from a few seconds to a minute. Please wait, and do not switch off this PC.")
+                            : S.block-kind == 1 ? @tr("This till's data file is encrypted, and its key is missing from this PC's safe store (Windows Credential Manager). The till will not start a new, empty file over it, so no saved or waiting bill is lost.")
+                            : S.block-kind == 2 ? @tr("The key in this PC's safe store does not open this till's data file, or the data file is damaged. Nothing was changed, and the till will not start a new, empty file over it.")
+                            : S.block-kind == 14 ? @tr("The till was closed a moment ago and is still finishing with its data, for example a check after a power cut. Close this window, wait a moment, then start the till again. Nothing was changed.")
                             : S.block-kind == 5 ? @tr("The till is already open on this computer. Close the other window first, then start the till again. Nothing was changed.")
+                            : S.block-kind == 6 ? @tr("The data on this PC was last used by a newer version of the bookledger till, so this older version did not open it. No data was changed. Install the newer bookledger till on this PC, then start it. Do not delete the data file.")
+                            : S.block-kind == 7 ? @tr("The till could not tell which version of bookledger wrote its data file, so it did not open it. No data was changed.")
+                            : S.block-kind == 8 && S.block-unsure ? @tr("The data file is empty but this till may have been used before. Nothing was changed, and the till will not start as a new till.")
+                            : S.block-kind == 8 ? @tr("The data file is empty but this till has been used before. Nothing was changed, and the till will not start as a new till.")
+                            : S.block-kind == 9 && S.block-unsure ? @tr("The data file is missing but this till may have been used before. Nothing was changed, and the till will not start as a new till.")
+                            : S.block-kind == 9 ? @tr("The data file is missing but this till has been used before. Nothing was changed, and the till will not start as a new till.")
+                            : S.block-kind == 10 ? @tr("The till's data files do not belong together, or they are damaged. An older or another copy may have been put beside newer bills. Opening them could damage the data. Nothing was changed.")
+                            : S.block-kind == 11 ? @tr("Data is missing: this till has given out a number that is not in its data. Billing could give the same bill numbers again, so the till has stopped. Nothing was changed. The shop owner must decide what to do, with bookledger support.")
+                            : S.block-kind == 12 ? @tr("The till's record of its last bill was missing, and was made again from the data. If the data on this PC is an older copy, the till would give the same bill numbers again. Look at the last bill this till printed.")
                             : S.block-kind == 3 ? @tr("This PC's safe store (Windows Credential Manager) could not be used, so the till cannot unlock its data. Nothing was changed.")
                             : @tr("The till's data file could not be opened. Nothing was changed.");
                     }
-                    // not for "already open": nothing is wrong with the data
-                    if S.block-kind != 5: Rectangle {
+                    // not for "already open" or "out of date": nothing is wrong with the data
+                    if S.block-kind != 5 && S.block-kind != 6 && S.block-kind != 12 && S.block-kind != 13 && S.block-kind != 14: Rectangle {
                         background: Tok.red-soft;
                         border-radius: Tok.r-card;
                         VerticalLayout {
                             padding: 12px;
-                            UiText { text: @tr("Do not delete the data file. Call bookledger support before doing anything else on this PC."); wrap: word-wrap; font-size: 14px; font-weight: 600; color: Tok.red-text; }
+                            UiText { text: S.block-kind >= 8 ? @tr("Do not delete anything. Call bookledger support before doing anything else on this PC.") : @tr("Do not delete the data file. Call bookledger support before doing anything else on this PC."); wrap: word-wrap; font-size: 14px; font-weight: 600; color: Tok.red-text; }
                         }
                     }
-                    UiText {
-                        text: S.block-kind <= 2 ? @tr("File: {}", S.block-detail) : S.block-kind == 5 ? @tr("Data folder: {}", S.block-detail) : @tr("Reason: {}", S.block-detail);
+                    if S.block-kind != 13: UiText {
+                        text: S.block-kind == 5 || S.block-kind == 14 ? @tr("Data folder: {}", S.block-detail) : S.block-kind <= 2 || S.block-kind >= 8 ? @tr("File: {}", S.block-detail) : S.block-kind == 6 ? @tr("File: {0} (data version {1}; this till knows up to {2})", S.block-detail, S.block-file-version, S.block-known-version) : @tr("Reason: {}", S.block-detail);
+                        wrap: word-wrap;
+                        font-size: 12.5px;
+                        color: Tok.mute;
+                    }
+                    if S.block-kind == 12: UiText {
+                        text: @tr("Last number in this data: {}", S.block-has);
+                        wrap: word-wrap;
+                        font-size: 16px;
+                        font-weight: 600;
+                        color: Tok.ink;
+                    }
+                    if S.block-kind == 12: UiText {
+                        text: @tr("If the paper shows a higher number, do not go on. Close the till and call bookledger support.");
+                        wrap: word-wrap;
+                        font-size: 14px;
+                        font-weight: 600;
+                        color: Tok.red-text;
+                    }
+                    if S.block-kind == 12 && S.block-problem != "": UiText {
+                        text: @tr("Your answer was not saved on this PC: {}. Press F10 again. If this stays, call bookledger support.", S.block-problem);
+                        wrap: word-wrap;
+                        font-size: 14px;
+                        color: Tok.red-text;
+                    }
+                    if S.block-kind == 12: HorizontalLayout {
+                        alignment: end;
+                        Btn { text: @tr("The paper shows no higher number"); key: "F10"; size: 3; clicked => { S.press("F10"); } }
+                    }
+                    if S.block-kind == 11: UiText {
+                        text: S.block-has == "" ? @tr("The last number recorded is {}. There is none in this data.", S.block-printed)
+                            : S.block-has == "?" ? @tr("The last number recorded is {}. The last one in this data cannot be read.", S.block-printed)
+                            : @tr("The last number recorded is {0}. The data ends at {1}.", S.block-printed, S.block-has);
+                        wrap: word-wrap;
+                        font-size: 14px;
+                        color: Tok.ink;
+                    }
+                    if S.block-kind == 2: UiText {
+                        text: @tr("For support: first ask if this is a new or reset PC, or if the data file was copied here from another PC. Then its key is not on this PC and the file may be fine. If not, the file may be damaged.");
+                        wrap: word-wrap;
+                        font-size: 12.5px;
+                        color: Tok.mute;
+                    }
+                    if (S.block-kind == 8 || S.block-kind == 9) && S.block-unsure: UiText {
+                        text: @tr("For support: this PC holds the till's key, but no record that its first setup finished. Either the till was used and its data is gone, or an older version was stopped during its very first start and the till was never used.");
                         wrap: word-wrap;
                         font-size: 12.5px;
                         color: Tok.mute;

@@ -25,7 +25,7 @@ describe('phone and web carry the same catalogue', () => {
     code: m[1], title: m[3], outcome: outcomeOf[m[4]], advice: m[6],
   }));
 
-  it('parses all 25 phone codes', () => expect(phone).toHaveLength(25));
+  it('parses all 27 phone codes', () => expect(phone).toHaveLength(27));
 
   it('codes, titles, outcomes and advice match, in order', () => {
     expect(ERROR_CATALOGUE.map((c) => ({ ...c }))).toEqual(phone);
@@ -53,6 +53,8 @@ describe('mapper (built on writeOutcome)', () => {
     ['DB-04', pg('P0001', 'CREDIT_LIMIT_EXCEEDED: over'), {}],
     ['DB-05', pg('PGRST116'), {}],
     ['DB-06', pg('P0001', 'Bill date is in a closed period'), {}],
+    ['PLAN-01', pg('23514', 'PLAN_BILL_LIMIT: this shop has made 300 of its 300 bills for 2026-12 on the Growth plan.'), {}],
+    ['PLAN-02', pg('23514', 'PLAN_USER_LIMIT: the Growth plan allows 1 login, and this shop has 1.'), {}],
     ['VAL-01', { name: 'ValidationFailure', message: 'amount is 0' }, {}],
     ['VAL-02', pg('22P02'), {}],
     ['APP-01', new Error('bad state'), { sent: false }],

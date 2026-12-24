@@ -11,6 +11,8 @@ import { isElectron } from './lib/offline/mode'
 import { writesInFlight } from './lib/supabase'
 import { getSyncing } from './lib/offline/syncEngine'
 import { hasUnsavedWork } from './lib/unsavedWork'
+import { reloadForMissingFile } from './lib/chunkReload'
+import { isQuietLoadError } from './lib/rustcore/quietLoad'
 
 // Any modal on screen: the shared Dialog and the native <dialog>.
 const dialogOpen = () => {
@@ -18,7 +20,8 @@ const dialogOpen = () => {
 };
 
 // Chunk load failure = stale service worker after deploy. Reload forces SW to fetch fresh manifest.
-window.addEventListener('vite:preloadError', () => window.location.reload());
+// Not for the Rust core's own files: that check must never reload a page in use.
+window.addEventListener('vite:preloadError', (e) => { if (!isQuietLoadError(e)) reloadForMissingFile(); });
 
 // A deploy installs a new service worker, and skipWaiting/clientsClaim hand it
 // this page straight away -- but the JavaScript already running is still the

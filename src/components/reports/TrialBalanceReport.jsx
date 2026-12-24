@@ -4,6 +4,7 @@ import { Scale, CheckCircle2, AlertTriangle, Receipt, Landmark } from 'lucide-re
 import { formatINR, round2 } from '../../utils/financialCalculations';
 import { supabase } from '../../lib/supabase';
 import { useTenant } from '../../context/TenantContext';
+import { withStatus } from '../../lib/serverReach';
 
 /**
  * Trial Balance Report
@@ -25,7 +26,7 @@ const TrialBalanceReport = () => {
       setLoading(true);
       setFailure(null);
       
-      const { data, error } = await supabase.rpc('get_gl_balances', { p_tenant_id: currentTenantId });
+      const { data, error } = withStatus(await supabase.rpc('get_gl_balances', { p_tenant_id: currentTenantId }));
       
       if (!error && data) {
          const mappedRows = data.map(acc => {

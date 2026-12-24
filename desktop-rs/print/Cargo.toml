@@ -1,0 +1,37 @@
+[package]
+name = "bookledger-print"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "bookledger printing: bundled fonts, receipt raster, ESC/POS bytes, printer transports (Windows spooler RAW, TCP 9100, folder) and the print queue. No screens, no database"
+
+[lib]
+name = "bookledger_print"
+path = "src/lib.rs"
+
+[dependencies]
+# Receipt model and money (`core/src/receipt.rs`, `core/src/money.rs`).
+bookledger-core = { path = "../core" }
+# Moved from the till with printer.rs / raster.rs; same pins and features.
+# ESC/POS bytes: the proof's builder crate (b2-receipt), text commands only (no
+# USB/serial/image features). The drawer kick and raster image are sent as raw bytes
+# (escpos 0.20.2 cash_drawer() is two bytes short; see printer.rs).
+escpos = { version = "=0.20.2", default-features = false, features = ["std"] }
+# The raster receipt is drawn with the SAME text stack the till's screens use (Slint
+# 1.19.1's software renderer): parley 0.12 lays out and shapes (harfrust 0.12, bundled
+# fonts and script fallbacks from fonts.rs), swash rasterises the outlines. Both are
+# already in the build through Slint; these pins keep them the same versions.
+parley = { version = "=0.12.0", default-features = false, features = ["std", "complex-scripts"] }
+# "render" was only on because Slint turns it on; named here so this crate builds alone.
+swash = { version = "=0.2.10", default-features = false, features = ["std", "scale", "render"] }
+# The font collection type. Must stay the version Slint re-exports as `fontique_012`
+# (the till installs this collection into Slint). No extra features: Slint and parley
+# already turn on what is used.
+fontique = { version = "=0.12.0", default-features = false, features = ["std"] }
+png = "0.17"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Printing"] }
+
+[dev-dependencies]
+bookledger-core = { path = "../core", features = ["test-support"] }
