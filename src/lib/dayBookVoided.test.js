@@ -68,4 +68,18 @@ describe('a voided bill on the Day Book', () => {
       .toEqual({ 'SAL-1': true, T2: true, T3: true, 'SAL-2': false, E1: false });
     expect([l.cashIn, l.cashOut]).toEqual([300, 110]);
   });
+
+  it('a voided, part-paid bill says what was paid, and no due', () => {
+    const l = build([bill({ paymentMethod: 'CASH', paidAmount: 300, totalAmount: 800, items: [{ name: 'Flour' }] })], {
+      saleReceipts: [{ id: 'T1', ref_id: 'SAL-1', date: D, direction: 'IN', mode: 'CASH', amount: 300, note: 'POS sale' }],
+    });
+    expect(l.entries.map(e => e.note)).toEqual(['Flour · Paid 300 of 800']);
+  });
+  it('marks a later collection on a bill voided on an earlier day, and changes no figure', () => {
+    const rows = { saleReceipts: [{ id: 'T9', ref_id: 'SAL-OLD', date: D, direction: 'IN', mode: 'CASH', amount: 70, note: 'Collection on sale' }] };
+    const plain = build([], rows);
+    const l = build([], { ...rows, voidedBillIds: ['SAL-OLD'] });
+    expect(l.entries.map(e => [e.id, !!e.voided])).toEqual([['T9', true]]);
+    expect([l.cashSales, l.cashIn, l.closingBal, l.creditSales]).toEqual([plain.cashSales, plain.cashIn, plain.closingBal, plain.creditSales]);
+  });
 });
