@@ -8,10 +8,6 @@ const D: &str = "dddddddd-0000-4000-8000-000000000001";
 /// 24 Dec 2026, 10:00 UTC
 const NOW: i64 = 1_798_106_400;
 
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
 /// A key of this test only.
 fn key(n: u8) -> (Ed25519KeyPair, String) {
     let k = Ed25519KeyPair::from_seed_unchecked(&[n; 32]).unwrap();
@@ -230,6 +226,131 @@ fn an_old_copy_of_the_file_brings_no_old_time() {
     p.beside.save(&format!("{T} another-pc {}", Times::at_contact(NOW + 900 * DAY, NOW).write())).unwrap();
     p.off(0);
     assert_eq!(p.days(), 5);
+    assert_eq!(p.k.problem, None);
+}
+
+/// The note says: the last contact was today, by a clock that is 25 days back.
+#[test]
+fn an_edited_note_is_refused() {
+    let mut p = pc("edited");
+    p.contact(NOW, 30);
+    p.off(25 * DAY);
+    let ours = p.beside.load().unwrap().unwrap();
+    let words: Vec<&str> = ours.split(' ').collect();
+    let forged = Times::at_contact(NOW + 25 * DAY, NOW).write();
+    let another = hmac::Key::new(hmac::HMAC_SHA256, &[7; 32]);
+    let edited = [
+        format!("{T} {D} {forged}"),
+        format!("{T} {D} {forged} {}", words.last().unwrap()),
+        sealed(&another, &format!("{T} {D} {forged}")),
+        format!("{ours} {}", words.last().unwrap()),
+        ours[..ours.len() - 2].to_string(),
+        format!("{T} {D} "),
+    ];
+    for note in &edited {
+        p.beside.save(note).unwrap();
+        p.off(-25 * DAY);
+        assert_eq!(p.at(), Standing::ClockBehind { secs: 25 * DAY }, "{note}");
+        assert!(p.k.problem.as_deref().unwrap().contains("credential store"), "{note}");
+        p.off(25 * DAY);
+        assert_eq!(p.days(), 5, "{note}");
+    }
+    // the next time it is written it is ours again
+    p.run(600);
+    p.off(0);
+    assert_eq!(p.k.problem, None);
+    // the true note still brings the time back when the file is an old one
+    p.s.set_setting(TIMES, &Times::at_contact(NOW, NOW).write()).unwrap();
+    p.off(-25 * DAY);
+    assert!(matches!(p.at(), Standing::ClockBehind { .. }));
+    // and the key of the seal is not in the note
+    assert!(!p.beside.load().unwrap().unwrap().contains(&p.s.setting(SEAL).unwrap()));
+}
+
+// ---- killed while a pass is saved ----
+
+fn kill_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("TILL_PASS_KILL_DIR").map(Into::into)
+}
+
+fn kill_keeper(dir: &std::path::Path) -> (SqlStore, Keeper, Ed25519KeyPair) {
+    let s = crate::secure::open_till_store(dir, &crate::synccheck::key_source(dir), 0).unwrap();
+    let (key, public) = key(1);
+    let k = Keeper::open(&s, Box::new(crate::auth::FileSecret(dir.join("beside"))), &[("k1", &public)], T, D, Duration::ZERO);
+    (s, k, key)
+}
+
+/// Not a test by itself: the till that is killed. Takes one pass after the other, each an hour
+/// later than the last, on a clock that is wrong by another amount each time.
+#[test]
+fn child_of_the_pass_kill_test() {
+    let Some(dir) = kill_dir() else { return };
+    let (mut s, mut k, key) = kill_keeper(&dir);
+    let mut n = k.times.map_or(0, |t| (t.contact - NOW) / 3600);
+    loop {
+        n += 1;
+        let at = NOW + n * 3600;
+        k.take(&mut s, &signed(&key, at, 30, json!({})), at - n).unwrap();
+        println!("\nTOOK {n}");
+    }
+}
+
+/// A pass and its times are saved together or not at all, and one that the till said it took is
+/// there. `TILL_KILLS=400` for a long run.
+#[test]
+fn killed_while_a_pass_is_saved() {
+    use std::io::BufRead;
+    let _alone = crate::alone();
+    let kills = std::env::var("TILL_KILLS").ok().and_then(|n| n.parse().ok()).unwrap_or(25u64);
+    let dir = std::env::temp_dir().join(format!("till-pass-kill-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (mut last, mut unsaid, mut behind) = (0, 0, 0);
+    for i in 0..kills {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["pass::tests::child_of_the_pass_kill_test", "--exact", "--nocapture"])
+            .env("TILL_PASS_KILL_DIR", &dir)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok).filter_map(|l| l.strip_prefix("TOOK ")?.parse::<i64>().ok());
+        let mut said = lines.next().unwrap_or_else(|| panic!("kill {i}: the till did not start"));
+        std::thread::sleep(Duration::from_micros(i * 7919 % 40_000));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        said = lines.last().unwrap_or(said);
+
+        let (s, k, _) = kill_keeper(&dir);
+        assert_eq!(k.problem, None, "kill {i}");
+        let (pass, times) = (k.pass.as_ref().unwrap(), k.times.unwrap());
+        let n = (times.contact - NOW) / 3600;
+        assert_eq!((pass.issued, pass.ends, times.offset), (NOW + n * 3600, NOW + n * 3600 + 30 * DAY, n), "kill {i}: a pass with the times of another");
+        assert!(n >= said && n > last, "kill {i}: pass {n}, the till said {said}, before it was {last}");
+        assert_eq!(k.standing(pass.issued - n), Standing::Good { days_left: 30, ends: pass.ends, clock_behind: None }, "kill {i}");
+        // the note is written after the file: never ahead of it
+        let in_file = Times::parse(&s.setting(TIMES).unwrap()).unwrap();
+        assert_eq!(in_file, times, "kill {i}");
+        let note = std::fs::read_to_string(dir.join("beside")).unwrap();
+        let note = Times::parse(&unsealed(k.seal.as_ref().unwrap(), &note).unwrap()[T.len() + D.len() + 2..]).unwrap();
+        assert!(note.contact <= times.contact, "kill {i}");
+        unsaid += u32::from(n > said);
+        behind += u32::from(note.contact < times.contact);
+        last = n;
+    }
+    println!("{kills} kills: {last} passes; {unsaid} times one was saved that the till had not said, {behind} times the note was one behind");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What was saved is on the disk when the till says so, also if the power goes.
+#[test]
+fn the_store_waits_for_the_disk() {
+    let dir = std::env::temp_dir().join(format!("till-pass-full-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let s = crate::secure::open_till_store(&dir, &crate::synccheck::key_source(&dir), 0).unwrap();
+    let full: i64 = s.conn().query_row("PRAGMA synchronous", [], |r| r.get(0)).unwrap();
+    assert_eq!(full, 2, "2 is FULL");
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

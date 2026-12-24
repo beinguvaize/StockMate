@@ -410,6 +410,25 @@ describe('ITC ledger: Utilised is the credit used out of each head (server itc_u
     expect(rows.every((r) => r.closing >= 0)).toBe(true);
   });
 
+  it('more credit reversed than claimed: the excess is owed as tax, the closing is the server\'s 0, not below 0', () => {
+    // CGST credit claimed 100, returned 120, CGST tax 50. gst_setoff: owed 50 + 20 = 70, all cash, 0 carried.
+    const g = {
+      section4: [{ integratedTax: 0, centralTax: 100, stateTax: 0, cess: 0 }, { integratedTax: 0, centralTax: 120, stateTax: 0, cess: 0 }],
+      setoff: setoffFromServer({
+        liability: { igst: 0, cgst: 70, sgst: 0, cess: 0 },
+        paid_via_itc: { igst: 0, cgst: 0, sgst: 0, cess: 0 },
+        itc_used: { igst: 0, cgst: 0, sgst: 0, cess: 0 },
+        cash: { igst: 0, cgst: 70, sgst: 0, cess: 0 }, cash_total: 70,
+        leftover: { igst: 0, cgst: 0, sgst: 0, cess: 0 }, leftover_total: 0,
+        reversal_owed: { igst: 0, cgst: 20, sgst: 0, cess: 0 },
+      }),
+    };
+    const rows = buildItcLedger(g);
+    expect(byHead(rows, 'closing')).toEqual(g.setoff.itcClosing);
+    expect(byHead(rows, 'owed')).toEqual({ igst: 0, cgst: 20, sgst: 0, cess: 0 });
+    for (const r of rows) expect(r.opening + r.availed - r.reversed + r.owed - r.utilised).toBe(r.closing);
+  });
+
   it('before the server set-off loads (or when it failed): Utilised and Closing are null, no local figure', () => {
     const rows = buildItcLedger(buildGSTR3B(outward, inward, null));
     expect(rows.every((r) => r.utilised === null && r.closing === null)).toBe(true);

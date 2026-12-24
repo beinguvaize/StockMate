@@ -8,8 +8,8 @@
  * The same for the age bands and the overdue part of each balance on the Clients
  * list (lib/overdue), and for supplier ageing (reports/apAgingFigures) where bills
  * are listed; without any, that report goes by the suppliers' balances and there
- * is nothing to compare. Which bills are left out, and that suppliers are added up
- * by name, is taken from the page as given.
+ * is nothing to compare. Which bills are left out, and which supplier
+ * each is added up under, is taken from the page as given.
  *
  * Same promises and the same switch as shadow.js: the demo shop and the browser
  * flag only, fire and forget, never throws, shows nothing, changes nothing,
@@ -18,6 +18,8 @@
 import { shadowEnabled, runShadow, coreUsable, exactScaled } from './shadow';
 import { browserStorage } from './flag';
 import { billDaysOld } from '../overdue';
+import { supplierLabel } from '../../components/reports/apAgingFigures';
+import { supplierOf, sharedNames } from '../supplierMatch';
 import { daysBetween } from '../../utils/financialCalculations';
 import { parseLocalDate } from '../utils';
 
@@ -140,20 +142,20 @@ export function toCoreClientAgeing(sales, rows, now) {
 
 /** Supplier ageing: the purchase and supplier rows as read, or { skip: reason }. */
 export function toCoreSupplierAgeing(purchases, suppliers, now) {
-  const nameById = new Map((suppliers || []).map((s) => [s.id, s.name]));
-  const who = new Map();
+  const shared = sharedNames(suppliers);
+  const who = new Map(); const names = [];
   const bills = (purchases || [])
     .filter((p) => ['credit', 'on_credit', 'unpaid', 'due'].includes(String(p.payment_type || '').trim().toLowerCase()))
-    .map((p) => ({ id: p.id, date: p.date, name: nameById.get(p.supplier_id) || p.supplier_name || 'Unknown Supplier', unpaid: less(e4(p.total_amount), e4(p.paid_amount)) }))
+    .map((p) => ({ id: p.id, date: p.date, ...supplierLabel(p, supplierOf(p, suppliers, shared), shared), unpaid: less(e4(p.total_amount), e4(p.paid_amount)) }))
     // A bill with one paisa or less left on it is settled.
     .filter((b) => b.unpaid == null || b.unpaid >= 100);
   const bad = badRows(bills);
   if (bad) return { skip: bad };
-  for (const b of bills) { if (!who.has(b.name)) who.set(b.name, who.size); b.who = who.get(b.name); }
+  for (const b of bills) { if (!who.has(b.supplier_key)) { who.set(b.supplier_key, who.size); names.push(b.supplier_name); } b.who = who.get(b.supplier_key); }
   const { rows, pageRows, today } = rowsOf(bills, now, (d) => daysBetween(new Date(parseLocalDate(d).getTime() + TERMS * DAY), new Date(now)) + TERMS);
   const real = (list) => list.filter((b) => b[2] > 100);
   if (!rows.length) return { skip: 'no-bills' };
-  return { input: { today, customers: who.size, bills: real(rows) }, pageRows, who: [...who.keys()], ids: bills.map((b) => b.id) };
+  return { input: { today, customers: who.size, bills: real(rows) }, pageRows, who: names, keys: [...who.keys()], ids: bills.map((b) => b.id) };
 }
 
 function outcome(web, rust, cls) {
@@ -177,8 +179,10 @@ export function compareClientAgeing(core, mapped, rows) {
       return [...BANDS.map((k) => [k, paise(a?.[k])]), ['bills', a?.unpaidBills || 0], ['oldest', a?.oldestDays || 0], ['overdue', paise(c._overdue)]]
         .map(([k, v]) => [`customer:${n}:${k}`, v]);
     }));
-    const answer = (bills) => {
-      const { customers } = ask(core, { ...mapped.input, bills });
+    // `parts` 1: the core's own figures. 100: every bill a hundred times over, so its bands come
+    // back in 1/10,000 rupee, added up with nothing rounded, which is how the page adds them.
+    const answer = (bills, parts = 1) => {
+      const { customers } = ask(core, { ...mapped.input, bills: parts === 1 ? bills : bills.map((b) => b.with(2, b[2] * parts)) });
       const rust = Object.fromEntries(customers.flatMap((c, n) => {
         const over90 = c[4] + c[5] + c[6];
         return Object.entries({ d0to30: c[1], d31to60: c[2], d60plus: c[3] + over90, d90plus: over90, bills: c[7], oldest: c[8], overdue: c[9] })
@@ -187,6 +191,8 @@ export function compareClientAgeing(core, mapped, rows) {
       // The overdue part is a division: on exactly half a paisa a binary number can fall a hair below.
       const half = (k) => {
         const [, n, what] = k.split(':'); const [total, notLate] = customers[n];
+        // Rounded once, to the nearest paisa; exactly half can fall either way.
+        if (parts > 1 && BANDS.includes(what)) return Math.abs(web[k] * parts - rust[k]) <= parts / 2;
         return what === 'overdue' && web[k] === rust[k] - 1 && (2n * BigInt(mapped.input.owed[n]) * BigInt(total - notLate)) % BigInt(2 * total) === BigInt(total);
       };
       const off = differ(web, rust);
@@ -195,7 +201,8 @@ export function compareClientAgeing(core, mapped, rows) {
     const own = answer(mapped.input.bills);
     if (!own.off.length) return { status: 'same', fields: [] };
     if (own.half) return outcome(web, own.rust, 'ageing-half-paisa');
-    return outcome(web, own.rust, answer(mapped.pageRows).half ? 'ageing-part-day' : 'unexplained');
+    if (answer(mapped.input.bills, 100).half) return outcome(web, own.rust, 'ageing-half-paisa-total');
+    return outcome(web, own.rust, answer(mapped.pageRows).half || answer(mapped.pageRows, 100).half ? 'ageing-part-day' : 'unexplained');
   });
 }
 
@@ -204,14 +211,14 @@ const DUE = ['CURRENT', '1-30', '31-60', '61-90', '91-120', '120+'];
 /** @param aging  ageCreditBills' answer  @param table  the report's rows, one a supplier */
 export function compareSupplierAgeing(core, mapped, aging, table) {
   return guarded(mapped, () => {
-    const byName = new Map(aging.rows.length ? table.map((t) => [t.supplier_name, t]) : []);
+    const byKey = new Map(aging.rows.length ? table.map((t) => [t.supplier_key, t]) : []);
     const listed = new Map(aging.rows.map((r) => [r.id, r]));
     const bills = new Map(); const late = new Map();
-    for (const r of aging.rows) { bills.set(r.supplier_name, (bills.get(r.supplier_name) || 0) + 1); late.set(r.supplier_name, Math.max(late.get(r.supplier_name) || 0, r.days_overdue)); }
+    for (const r of aging.rows) { bills.set(r.supplier_key, (bills.get(r.supplier_key) || 0) + 1); late.set(r.supplier_key, Math.max(late.get(r.supplier_key) || 0, r.days_overdue)); }
     const web = Object.fromEntries([
-      ...mapped.who.flatMap((name, n) => [
-        ...['total', ...DUE].map((k) => [`supplier:${n}:${k}`, paise(byName.get(name)?.[k])]),
-        [`supplier:${n}:bills`, bills.get(name) || 0], [`supplier:${n}:late`, late.get(name) || 0],
+      ...mapped.keys.flatMap((key, n) => [
+        ...['total', ...DUE].map((k) => [`supplier:${n}:${k}`, paise(byKey.get(key)?.[k])]),
+        [`supplier:${n}:bills`, bills.get(key) || 0], [`supplier:${n}:late`, late.get(key) || 0],
       ]),
       ['total', paise(aging.total)], ...DUE.map((k) => [k, paise(aging.bucketTotals[k])]),
     ]);
