@@ -725,10 +725,8 @@ impl Till {
         let oc = self.store.offline_clock();
         let now = self.clock.now().unix;
         let behind = oc.high_water_unix - now;
-        // Moving the clock back never adds days: count from the latest time seen.
-        let eff = now.max(oc.high_water_unix);
         let since_unix = oc.last_sync_unix.unwrap_or(oc.install_unix);
-        let secs = (eff - since_unix).max(0);
+        let secs = oc.secs_without_contact(now);
         let days = secs / 86_400;
         let w = self.store.waiting();
         let net = self.net.as_ref();
@@ -3771,6 +3769,71 @@ mod tests {
         assert!(matches!(t.bill_stop(), Some((Msg::ClockBehind, _))));
         drop(t);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What this PC's clock said at the contact does not matter: the days without a contact count
+    /// from the server's time, whether the clock is left wrong or put right afterwards.
+    #[test]
+    fn a_clock_that_was_wrong_at_the_contact_gives_no_days_and_takes_none() {
+        use crate::clock::SystemClock;
+        use crate::synccheck::{fast_knobs, key_source, test_spec, wait};
+        use std::time::Duration;
+        const DAY: i64 = 86_400;
+        // by how much this PC is ahead of the server at the contact
+        for (n, ahead) in [0, 365 * DAY, -365 * DAY, 3 * DAY, -3 * DAY].into_iter().enumerate() {
+            let dir = std::env::temp_dir().join(format!("till-contact-{n}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let m = crate::mock::Mock::start(9);
+            m.seed_catalogue(5);
+            m.with(|s| s.clock_offset = -ahead);
+            let pc = SystemClock { offset_minutes: 330 }.now().unix;
+            let s = crate::secure::open_till_store(&dir, &key_source(&dir), pc).unwrap();
+            let h = crate::sync::start(test_spec(&dir, &m.url, fast_knobs()).unwrap()).unwrap();
+            h.sign_in(crate::mock::EMAIL.into(), crate::mock::PASSWORD.into());
+            assert!(wait(&h, Duration::from_secs(10), |st| st.phase == crate::sync::Phase::Linked && st.pulls >= 1), "{:?}", h.status());
+            h.stop();
+
+            let server = pc - ahead;
+            let oc = s.offline_clock();
+            let last = oc.last_sync_unix.unwrap();
+            assert!((last - server).abs() < 60, "ahead {ahead}: the last contact is {} s from the server's time", last - server);
+
+            let clock = Rc::new(FixedClock::at(Stamp::from_unix(pc, 330)));
+            let mut t = Till::new(Box::new(s), clock.clone(), INR, GST);
+            let limit = oc.plan_days;
+            // an hour more than whole days, so that the seconds of the test do not matter
+            for (days, left) in [(0, true), (limit - 2, true), (limit, false), (60, false)] {
+                let real = server + days * DAY + 3600;
+                for (how, at) in [("left as it was", real + ahead), ("put right", real)] {
+                    clock.set(Stamp::from_unix(at, 330));
+                    let v = t.offline_view();
+                    if days > 0 && matches!((how, ahead / DAY), ("put right", 3) | ("left as it was", -3)) {
+                        // Without a bill since, the two cannot be told apart. The three days the
+                        // clock was off are the most there is to win, and once.
+                        assert_eq!(v.days, days - 3);
+                    } else {
+                        assert_eq!(v.days, days, "ahead {ahead}, {how}");
+                        assert_eq!(t.bill_stop().is_none(), left, "ahead {ahead}, {how}, day {days}: {:?}", t.bill_stop());
+                    }
+                }
+            }
+
+            // put right, and bills are made: a year later the old difference counts for nothing
+            if ahead > 0 {
+                let day = |d: i64| Stamp::from_unix(server + d * DAY + 3600, 330);
+                clock.set(day(1));
+                t.store.open_shift(crate::store::Shift { id: String::new(), cashier_id: 1, opened_at: clock.now(), opening_cash: 0, count_skipped: false }).unwrap();
+                let p = t.store.search_products("item", 1).0.remove(0);
+                let line = Line { product_id: p.id, name: p.name, code: p.code, qty: MILLI, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
+                let bill = Bill { lines: vec![line], discount: 0, customer_id: None, mode: t.store.tax_mode() };
+                let total = bill.totals().total;
+                t.store.save_bill(clock.now(), bill, vec![(Method::Cash, total)], 0).unwrap();
+                clock.set(day(ahead / DAY + 2));
+                assert_eq!(t.offline_view().days, ahead / DAY + 2);
+            }
+            drop(t);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]

@@ -171,13 +171,40 @@ pub struct RefusedItem {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OfflineClock {
     pub install_unix: i64,
-    /// None until the sender exists and reaches the server once.
+    /// The last contact, in the server's time. None until the server was reached once.
     pub last_sync_unix: Option<i64>,
+    /// The server's clock minus this PC's, at that contact.
+    pub server_offset_secs: i64,
     /// 7 or 30, by plan. Local setting for now; default 30.
     pub plan_days: i64,
     /// Latest bill time this PC has seen. Goes down only to the server's time, at a contact
     /// (`SqlStore::server_time_is`).
     pub high_water_unix: i64,
+}
+
+impl OfflineClock {
+    /// How long ago the last contact was, when this PC's clock says `now`.
+    ///
+    /// The contact is in the server's time, the clock may be wrong. If it still is as it was at
+    /// the contact, the difference of then puts it right; if someone has put it right since, it
+    /// counts as it is. The smaller of the two that is possible is taken: a wrong clock alone
+    /// does not stop a shop. (At most the days it was off can be won that way, once.) A bill made
+    /// since with an earlier time than the clock had at the contact proves that it was put right.
+    pub fn secs_without_contact(&self, now: i64) -> i64 {
+        // Moving the clock back never adds days: count from the latest time seen.
+        let seen = now.max(self.high_water_unix);
+        let Some(contact) = self.last_sync_unix else { return (seen - self.install_unix).max(0) };
+        let as_it_is = seen - contact;
+        let as_it_was = as_it_is + self.server_offset_secs;
+        let put_right = self.high_water_unix > contact && self.high_water_unix < contact - self.server_offset_secs;
+        if as_it_was < 0 || put_right {
+            as_it_is.max(0)
+        } else if as_it_is < 0 {
+            as_it_was
+        } else {
+            as_it_is.min(as_it_was)
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1036,17 +1063,16 @@ impl SqlStore {
         Ok(())
     }
 
-    /// The server has just said what time it is. No bill was made after that, so a "latest bill
-    /// time" from a clock that ran ahead ends here. Only ever lowers it, and never below the
-    /// server's time: a clock that is behind that still stops new bills.
-    pub fn server_time_is(&mut self, unix: i64) -> Result<(), StoreError> {
-        // looked at first: nearly always there is nothing to write
-        if self.setting_i64("clock_high_water_unix").is_some_and(|high| high > unix) {
-            self.conn
-                .execute("UPDATE settings SET value = ?1 WHERE key = 'clock_high_water_unix' AND CAST(value AS INTEGER) > ?2", params![unix.to_string(), unix])
-                .map_err(db_err)?;
-        }
-        Ok(())
+    /// A contact: the server has just said what time it is, and this PC's clock said `pc`.
+    /// The contact is kept in the server's time, never in this PC's.
+    ///
+    /// No bill was made after that, so a "latest bill time" from a clock that ran ahead ends
+    /// here. It is only ever lowered, and never below the server's time: a clock that is behind
+    /// that still stops new bills.
+    pub fn server_time_is(&mut self, unix: i64, pc: i64) -> Result<(), StoreError> {
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_err)?;
+        note_contact(&tx, unix, pc).map_err(db_err)?;
+        tx.commit().map_err(db_err)
     }
 
     fn setting_i64(&self, key: &str) -> Option<i64> {
@@ -1230,6 +1256,15 @@ fn next_number(tx: &rusqlite::Transaction, series: &str, fy: &str) -> rusqlite::
         params![series, fy],
         |r| r.get(0),
     )
+}
+
+/// `SqlStore::server_time_is`, inside a write that is already open.
+pub fn note_contact(tx: &rusqlite::Transaction, unix: i64, pc: i64) -> rusqlite::Result<()> {
+    let mut put = tx.prepare_cached("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)")?;
+    put.execute(["last_sync_unix", &unix.to_string()])?;
+    put.execute(["server_offset_secs", &(unix - pc).to_string()])?;
+    tx.prepare_cached("UPDATE settings SET value = ?1 WHERE key = 'clock_high_water_unix' AND CAST(value AS INTEGER) > ?2")?.execute(params![unix.to_string(), unix])?;
+    Ok(())
 }
 
 fn raise_high_water(tx: &rusqlite::Transaction, unix: i64) -> rusqlite::Result<()> {
@@ -1636,6 +1671,7 @@ impl TillStore for SqlStore {
         OfflineClock {
             install_unix: install,
             last_sync_unix: self.setting_i64("last_sync_unix"),
+            server_offset_secs: self.setting_i64("server_offset_secs").unwrap_or(0),
             plan_days: self.setting_i64("plan_offline_days").unwrap_or(30),
             high_water_unix: self.setting_i64("clock_high_water_unix").unwrap_or(install),
         }
