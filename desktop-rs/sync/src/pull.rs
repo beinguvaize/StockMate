@@ -374,6 +374,7 @@ mod tests {
             .map(|i| serde_json::json!({"id": format!("p{i}"), "name": format!("Item {i}"), "sku": format!("S{i}"), "unit": "pcs", "sellingPrice": 10, "costPrice": 5, "taxRate": 5, "updated_at": "2026-12-01T00:00:00Z"}))
             .collect();
         let stop = AtomicBool::new(false);
+        let short = std::sync::atomic::AtomicU64::new(0);
         let (mut times, mut refused, mut writes, mut longest) = (vec![], vec![], 0u64, Duration::ZERO);
         std::thread::scope(|t| {
             let w = t.spawn(|| {
@@ -392,12 +393,15 @@ mod tests {
                         link.set_setting("last_sync_unix", &n.to_string()).unwrap();
                         n += 1;
                     }
+                    short.store(n, Relaxed);
                     link.fold_in_when_long();
                 }
                 (n, longest)
             });
-            let end = Instant::now() + Duration::from_secs(secs);
-            while Instant::now() < end {
+            // on a slow PC with other tests beside it one round of the link can take all of the time:
+            // then longer, until there was something to wait for
+            let began = Instant::now();
+            while began.elapsed().as_secs() < secs || (short.load(Relaxed) <= 200 && began.elapsed().as_secs() < 60) {
                 let line = crate::bill::Line { product_id: p.id, name: p.name.clone(), code: p.code.clone(), qty: crate::bill::MILLI, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
                 let b = crate::bill::Bill { lines: vec![line], discount: 0, customer_id: None, mode: TaxMode::Inclusive };
                 let total = b.totals().total;
