@@ -560,6 +560,7 @@ pub fn selftest() -> i32 {
     c.check("F10 answers it and the till starts", s.get_screen() == 0 && left.is_none(), format!("screen={} left={left:?}", s.get_screen()));
 
     busy_data_flow(None, &mut |name, ok, detail| c.check(name, ok, detail));
+    crate::fitcheck::run(None, &mut |name, ok, detail| c.check(name, ok, detail));
 
     let ms = t0.elapsed().as_millis();
     let _ = std::fs::remove_dir_all(selftest_dir());
@@ -1056,6 +1057,12 @@ pub fn shots(dir: PathBuf) -> i32 {
 
     pay_shots(&dir);
     return_refused_shots(&dir);
+    crate::fitcheck::run(Some(&dir), &mut |name, ok, why| {
+        if !ok {
+            println!("FAIL {name}  {why}");
+            bad = 1;
+        }
+    });
 
     println!("shots: done ({})", headless::mem_line());
     bad
