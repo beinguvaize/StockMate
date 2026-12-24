@@ -8,6 +8,7 @@ import {
 import { refundFailure, refundIdForReturn, refundToastText, owingBillNames } from '../../../lib/clientRefund';
 import { knownBalance } from '../../../components/clients/paymentActions';
 import { returnClientOf } from '../../../lib/returnClient';
+import { shadowEnabled } from '../../../lib/rustcore/flag';
 import useOnline from '../../../hooks/useOnline';
 import RefundRefusalDialog from '../../../components/refunds/RefundRefusalDialog';
 import DeleteRefundDialog from '../../../components/refunds/DeleteRefundDialog';
@@ -104,6 +105,13 @@ export default function useReturnRefunds({
   const submit = useCallback(async (payload) => {
     if (session.busy) return;
     setLoading(true); setFailure(null);
+    // Rust core second opinion on the refund (lib/rustcore/returnShadow): the demo
+    // shop with its browser switch only; not waited for, changes and shows nothing.
+    if (shadowEnabled(tenantId)) {
+      import('../../../lib/rustcore/returnShadow')
+        .then((m) => m.shadowReturn(tenantId, returnSale, payload.items, business?.tax_mode))
+        .catch(() => {});
+    }
     const out = await session.submit((id) => processSalesReturn({ ...payload, id }), refundFailure);
     setLoading(false);
     if (out.kind === 'done') { await finished(payload, out.id); return; }
@@ -111,7 +119,7 @@ export default function useReturnRefunds({
       console.error('[returns] process return failed:', out.error);
       setFailure(out.error); // the form stays open with the same id
     }
-  }, [session, processSalesReturn, finished]);
+  }, [session, processSalesReturn, finished, tenantId, returnSale, business]);
 
   // After an unconfirmed save: is the return there?
   const reread = useCallback(async () => {
