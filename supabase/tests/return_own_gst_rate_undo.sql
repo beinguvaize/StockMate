@@ -61,8 +61,8 @@ $b$;
      OR (SELECT md5(prosrc) FROM pg_proc WHERE oid = 'public.till_process_return(jsonb)'::regprocedure) <> 'e0fe3d4e4e89b6171981b7536204f63d'
      -- the body before: with or without 20270237 and 20270240
      OR (SELECT md5(prosrc) FROM pg_proc WHERE oid = v_proc::regprocedure) NOT IN (
-          '1857d19624c1cc7603fac873f79918d7', '5157b5104fc6cea97bfb39d003a45f19',
-          '077d73af89ff9e206e295770c1e7f4c4', 'deea62832506c3b15210522a66f0953a') THEN
+          '973226504d91c48160ced9aa29885a2f', 'd7da9d036744dbec88bf2bb9c4b379b1',
+          '98448836bfd57b2d4ea4e6fadd861c97', '24d2bca49757be78a3f67a3ffbac1bc7') THEN
     RAISE EXCEPTION 'undo did not give back the bodies before 20270253 exactly';
   END IF;
 END $undo$;

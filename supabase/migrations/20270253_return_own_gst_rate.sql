@@ -54,6 +54,8 @@
 -- Unchanged: a return with no bill; stock, batches and cost; the profit rule;
 -- rows already stored. No table, column or trigger. Signatures kept.
 --
+-- Goes in after 20270262, 20270265, 20270272 and 20270274 (stock rows in one
+-- order, the same document waits); refused before them.
 -- Patched by anchor (each found exactly once) with an md5 guard. It can go in
 -- before or after 20270237 and 20270240, which patch other places of
 -- process_sales_return by anchor too: the four bodies those two can leave are
@@ -247,10 +249,10 @@ BEGIN
     RAISE EXCEPTION 'write_sales_return_lines is not the body 20270253 was written for';
   END IF;
   IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = v_proc::regprocedure) NOT IN (
-       '1857d19624c1cc7603fac873f79918d7',   -- neither 20270237 nor 20270240 (prod, 24 Dec 2026)
-       '5157b5104fc6cea97bfb39d003a45f19',   -- 20270237 (DEV)
-       '077d73af89ff9e206e295770c1e7f4c4',   -- 20270240
-       'deea62832506c3b15210522a66f0953a')   -- both
+       '973226504d91c48160ced9aa29885a2f',   -- 20270274, neither 20270237 nor 20270240
+       'd7da9d036744dbec88bf2bb9c4b379b1',   -- 20270237
+       '98448836bfd57b2d4ea4e6fadd861c97',   -- 20270240
+       '24d2bca49757be78a3f67a3ffbac1bc7')   -- both
   THEN
     RAISE EXCEPTION 'process_sales_return is not the body 20270253 was written for';
   END IF;
