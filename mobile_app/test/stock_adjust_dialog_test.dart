@@ -198,6 +198,9 @@ void main() {
     expect((await db.select(db.syncMutations).get()), hasLength(1));
     expect(await onPhone(), 8);
     expect(find.textContaining('not sent'), findsOneWidget);
+    // It says where to go and what to do there.
+    expect(find.textContaining('Open the sync sheet'), findsOneWidget);
+    expect(find.textContaining('retry or discard it'), findsOneWidget);
     await close(t);
   });
 }

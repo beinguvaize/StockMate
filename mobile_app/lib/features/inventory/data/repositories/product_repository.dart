@@ -190,8 +190,10 @@ class ProductRepository {
     }
     if (await _hasUnsent(productId)) {
       throw const StockCountRefused(
-          'This phone still has bills or changes for this product that are '
-          'not sent. Send them first (Sync), then set the count.');
+          'This phone has a bill or change for this product that is not sent. '
+          'Open the sync sheet (tap the sync status) and tap Sync now or Send '
+          'now. If it was refused, retry or discard it under Sync '
+          'diagnostics. Then set the count.');
     }
     final double server;
     try {
