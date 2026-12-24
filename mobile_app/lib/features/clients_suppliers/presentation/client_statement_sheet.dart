@@ -218,7 +218,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
     final picked = await showDateRangePicker(
       context: context,
       firstDate: DateTime(2020),
-      lastDate: DateTime(now.year, now.month, now.day),
+      lastDate: pickerCap(_to),
       initialDateRange: DateTimeRange(start: _from, end: _to),
       currentDate: now,
       builder: (ctx, child) => Theme(

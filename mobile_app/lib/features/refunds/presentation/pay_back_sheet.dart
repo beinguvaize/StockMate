@@ -150,7 +150,7 @@ class _PayBackSheetState extends ConsumerState<PayBackSheet> {
       context: context,
       initialDate: _date,
       firstDate: DateTime(now.year - 2),
-      lastDate: now,
+      lastDate: pickerCap(_date),
       currentDate: now,
       builder: (ctx, child) => Theme(
         data: Theme.of(ctx).copyWith(
