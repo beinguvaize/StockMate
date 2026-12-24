@@ -74,6 +74,10 @@ component Device inherits Rectangle {
     in property <bool> off;      // nothing set up: grey, not green
     in property <string> problem;
     in property <int> which;     // 0 printer, 1 drawer
+    in property <bool> no-room;  // the red icon without its words (the bill's rail has them)
+    // what the words take, drawn or not
+    out property <length> words-w: bad ? words.preferred-width + 5px : 0px;
+    words := TightText { x: 0; visible: false; text: root.problem; font-weight: 600; font-size: 12px; }
     height: 30px;
     border-radius: Tok.r-pill;
     // a problem arrives in colour (words: width instant); Rust then steps S.device-pulse
@@ -87,7 +91,7 @@ component Device inherits Rectangle {
         padding-right: 9px;
         spacing: 5px;
         VerticalLayout { alignment: center; Icon { commands: root.icon; size: 15px; stroke: root.bad ? Tok.red-text : root.off ? Tok.mute : Tok.green-text; } }
-        if root.bad: TightText {
+        if root.bad && !root.no-room: TightText {
             text: root.problem;
             font-weight: 600;
             font-size: 12px;
@@ -102,10 +106,24 @@ export component TopBar inherits Rectangle {
     in property <int> active: 0;
     in property <bool> tabs: true;
     height: Tok.topbar-h;
+    // Everything here must fit, or the end of the bar is pushed out of the window. The words beside
+    // the printer and the drawer stand there if there is room (else only their red icons); the
+    // shift's figures if there is room beside those (Close shift has them too).
+    // 82 = the two icons and the space around them; 28 + 3 * 16 = the bar's own
+    property <length> room: self.width - 28px - 48px - left.preferred-width - 82px - tail.preferred-width;
+    property <length> words: printer.words-w + drawer.words-w;
+    property <bool> with-words: self.words <= self.room;
+    property <bool> with-shift: S.shift-open && shift.preferred-width + (self.with-words ? self.words : 0px) <= self.room;
     HorizontalLayout {
+        // the x takes the row out of the bar's own size
+        x: 0;
+        width: parent.width;
         padding-left: 16px;
         padding-right: 12px;
         spacing: 16px;
+        left := HorizontalLayout {
+        spacing: 16px;
+        horizontal-stretch: 0;
         VerticalLayout { alignment: center; Wordmark { } }
         if root.tabs: VerticalLayout {
           alignment: center;
@@ -124,7 +142,12 @@ export component TopBar inherits Rectangle {
             }
           }
         }
-        if S.shift-open: HorizontalLayout {
+        }
+        Rectangle {
+          width: root.with-shift ? shift.preferred-width : 0px;
+          clip: true;
+          shift := HorizontalLayout {
+            width: self.preferred-width;
             spacing: 12px;
             horizontal-stretch: 0;
             alignment: start;
@@ -141,13 +164,16 @@ export component TopBar inherits Rectangle {
                 NumText { text: S.shift-bills; font-size: 13px; font-weight: 600; color: Tok.ink; vertical-alignment: center; }
                 UiText { text: @tr("bills"); font-size: Tok.fs-sm; color: Tok.body; vertical-alignment: center; }
             }
+          }
         }
         Rectangle { horizontal-stretch: 1; }
         HorizontalLayout {
             spacing: 8px;
             alignment: end;
-            VerticalLayout { alignment: center; Device { icon: Icons.printer; which: 0; bad: S.printer-bad; off: !S.printer-set; problem: Words.print-fault(S.printer-fault); } }
-            VerticalLayout { alignment: center; Device { icon: Icons.drawer; which: 1; bad: S.drawer-bad; off: !S.printer-set; problem: @tr("Drawer did not open"); } }
+            VerticalLayout { alignment: center; printer := Device { no-room: !root.with-words; icon: Icons.printer; which: 0; bad: S.printer-bad; off: !S.printer-set; problem: Words.print-fault(S.printer-fault); } }
+            VerticalLayout { alignment: center; drawer := Device { no-room: !root.with-words; icon: Icons.drawer; which: 1; bad: S.drawer-bad; off: !S.printer-set; problem: @tr("Drawer did not open"); } }
+            tail := HorizontalLayout {
+            spacing: 8px;
             // not on the blocked screen: its figures would come from a stand-in store
             if S.screen != 4: VerticalLayout {
                 alignment: center;
@@ -217,15 +243,18 @@ export component TopBar inherits Rectangle {
                     height: 30px;
                     border-radius: Tok.r-pill;
                     background: Tok.ink;
+                    // the menu: switch person, lock, PINs
+                    TouchArea { enabled: S.screen == 2; clicked => { S.pick("user", 0); } mouse-cursor: S.screen == 2 ? MouseCursor.pointer : MouseCursor.default; }
                     HorizontalLayout {
                         padding-left: 12px;
                         padding-right: 12px;
                         spacing: 6px;
-                        TightText { text: S.till-name; color: #fff; font-weight: 600; font-size: 12.5px; vertical-alignment: center; }
-                        TightText { text: "· " + S.cashier-name; color: #fff; font-weight: 500; font-size: 12.5px; vertical-alignment: center; }
+                        TightText { max-width: 130px; overflow: elide; text: S.till-name; color: #fff; font-weight: 600; font-size: 12.5px; vertical-alignment: center; }
+                        TightText { max-width: 130px; overflow: elide; text: "· " + S.cashier-name; color: #fff; font-weight: 500; font-size: 12.5px; vertical-alignment: center; }
                         VerticalLayout { alignment: center; Icon { commands: Icons.lock; size: 13px; stroke: #FFFFFF99; } }
                     }
                 }
+            }
             }
         }
     }

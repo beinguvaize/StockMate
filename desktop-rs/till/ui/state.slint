@@ -4,6 +4,8 @@
 // screen file (English source text).
 
 export struct CashierRow { name: string, initial: string, owner: bool }
+// one of the shop's people in the list of PINs; least = digits a PIN of theirs needs
+export struct PersonRow { name: string, initial: string, owner: bool, has-pin: bool, least: int }
 export struct CountRow { label: string, value: string, amount: string, coins: bool }
 // below-zero: this line takes this till's stock figure below zero (marked, never blocked)
 export struct CartRow { n: int, name: string, code: string, qty: string, rate: string, tax: string, amount: string, below-zero: bool }
@@ -23,10 +25,11 @@ export struct RetRow { n: int, name: string, code: string, tax: string, rate: st
 
 export global S {
     // ---- shell
-    in property <int> screen;              // 0 sign in, 1 open shift, 2 billing, 3 close shift, 4 blocked, 5 shop sign-in
+    in property <int> screen;              // 0 sign in, 1 open shift, 2 billing, 3 close shift, 4 blocked, 5 shop sign-in, 7 PINs
     // 0 none, 1 qty, 2 pay (the panel in the rail, not a dialog), 3 held, 4 customer,
     // 5 discount, 6 about, 7 bills, 8 void, 9 return mode (not a dialog: the screen),
-    // 10 printer, 11 no sale, 12 return confirm (over return mode), 13 return done (screen)
+    // 10 printer, 11 no sale, 12 return confirm (over return mode), 13 return done (screen),
+    // 14 switch person, 15 user menu, 16 change my PIN
     in property <int> dialog;
     // blocked: 1 key missing, 2 key does not open the file, 3 safe store unusable, 4 file unusable,
     // 5 another till on this computer has the data folder open, 6 a newer till wrote the file,
@@ -76,6 +79,7 @@ export global S {
     in property <bool> si-busy;
     in property <string> si-error;     // the server's or the OS's words
     in property <bool> si-relink;      // signed out of a linked till: Esc goes back
+    in property <bool> si-confirm;     // only for a PIN: the till stays signed in
     in property <bool> si-refused;     // linking refused (another shop, series ...)
     in property <bool> printer-bad;
     in property <bool> drawer-bad;
@@ -105,6 +109,35 @@ export global S {
     in property <int> cashier-sel;
     in property <bool> pin-step;
     in property <int> pin-len;
+    in property <int> pin-boxes: 4;
+    in property <int> pin-wait: 15;        // minutes after too many wrong PINs
+    in property <string> pin-name;         // whose PIN is typed
+    // the rows are one page of the people: `cashier-first` before it, `cashier-count` in all
+    in property <int> cashier-first;
+    in property <int> cashier-count;
+    in property <int> cashier-cols: 1;
+    in property <bool> staff-real;         // the shop's people, not the sample cashiers
+    in property <bool> can-shop-sign-in;
+
+    // ---- user menu (0 switch, 1 lock, 2 change my PIN, 3 people and PINs), PINs
+    in property <string> cashier-initial;
+    in property <bool> cashier-owner;
+    in property <[int]> menu-items;
+    in property <int> menu-cur;
+    in property <[PersonRow]> people;
+    in property <int> people-first;
+    in property <int> people-count;
+    in property <int> people-cur;
+    in property <int> people-others;       // of the shop, but may not make sales
+    in property <bool> people-alone;       // only the owner so far
+    in property <bool> people-sure;        // Del once more takes the PIN away
+    in property <bool> pf-open;            // a new PIN is typed: lengths of the old, new, same again
+    in property <int> pf0-len;
+    in property <int> pf1-len;
+    in property <int> pf2-len;
+    in property <int> pin-field;
+    in property <bool> ask-open;           // the owner's PIN opens the list
+    in property <int> ask-len;
 
     // ---- open shift
     in property <[CountRow]> counts;
@@ -297,7 +330,7 @@ export global S {
 
     // ---- toast
     in property <bool> toast;
-    in property <int> toast-kind;          // 0 bill saved, 1 message
+    in property <int> toast-kind;          // 0 bill saved, 1 message, 2 good news
     in property <string> toast-bill;
     in property <string> toast-total;
     in property <string> toast-change;
@@ -345,6 +378,7 @@ export global Words {
         if (id == "Del") { return @tr("Del"); }
         if (id == "Ctrl+P") { return @tr("Ctrl P"); }
         if (id == "Ctrl+W") { return @tr("Ctrl W"); }
+        if (id == "Ctrl+L") { return @tr("Ctrl L"); }
         if (id == "Ctrl+A") { return @tr("Ctrl A"); }
         return id;
     }
@@ -447,6 +481,28 @@ export global Words {
         if (code == 59) { return @tr("Return not saved on this PC: {}. Nothing was paid out. The quantities are still on screen.", arg); }
         if (code == 61) { return @tr("Billing works, but {}. Tell bookledger support.", arg); }
         if (code == 60) { return @tr("The file \"{}\" could not be removed from the till's folder. Billing works. Tell bookledger support.", arg); }
+        if (code == 70) { return @tr("That is not {}’s PIN. {}", S.pin-name, tries(arg.to-float())); }
+        if (code == 71) { return @tr("Too many wrong PINs for {}. {}", S.pin-name, wait(arg.to-float())); }
+        if (code == 72) { return @tr("{} has no PIN on this PC any more.", S.pin-name); }
+        if (code == 73) { return @tr("This person may not bill on this PC. The owner changes that in bookledger."); }
+        if (code == 74) { return @tr("Type at least {} digits.", arg); }
+        if (code == 75) { return @tr("That PIN is too easy. Choose another one."); }
+        if (code == 76) { return @tr("This PIN was changed too often today. Try again tomorrow."); }
+        if (code == 77) { return @tr("The two PINs are not the same. Type the second one again."); }
+        if (code == 78) { return @tr("At least one owner needs a PIN on this PC."); }
+        if (code == 79) { return @tr("PIN for {} saved on this PC.", arg); }
+        if (code == 80) { return @tr("{} has no PIN on this PC any more.", arg); }
+        if (code == 81) { return @tr("The password is right, but this person is not in this shop."); }
+        if (code == 82) { return @tr("That is not an owner’s PIN. {}", tries(arg.to-float())); }
+        if (code == 83) { return @tr("Too many wrong PINs. {} An owner can sign in (Ctrl L) and do it.", wait(arg.to-float())); }
+        if (code == 84) { return @tr("Closed: nothing was typed for some minutes."); }
+        if (code == 85) { return @tr("No owner has a PIN on this PC yet."); }
         return "";
+    }
+    pure function tries(left: int) -> string {
+        return @tr("{n} try left, then wait {} min." | "{n} tries left, then wait {} min." % left, S.pin-wait);
+    }
+    pure function wait(minutes: int) -> string {
+        return @tr("Wait {n} minute." | "Wait {n} minutes." % minutes);
     }
 }

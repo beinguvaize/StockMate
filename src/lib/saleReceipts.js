@@ -1,18 +1,35 @@
 /**
  * The cash-book rows of these bills: every one, or a throw. Ids go in groups so
- * the request address stays short, and each group is read a page at a time (the
+ * the request address stays under 6,000 characters (as many ids as fit, so a big
+ * client costs a handful of requests), and each group is read a page at a time (the
  * server answers 1,000 rows a request). Part of the receipts is never returned:
  * a bill with only some of its receipts would show less paid than it was.
  */
 import { fetchAllPages } from './fetchAllPages';
 import { inPageOrder } from './pageOrder';
 
-const GROUP = 100;
+// What the ids may take of the address; the rest of it is about 300.
+const ID_ROOM = 5500;
+
+// An id's length in the address: itself, a comma (%2C), and quotes (%22 twice)
+// when it holds a character the filter would read as its own.
+const inAddress = (id) => encodeURIComponent(id).length + 3 + (/[,()]/.test(id) ? 6 : 0);
+
+function groupsThatFit(ids) {
+  const groups = [];
+  let used = Infinity;
+  for (const id of ids) {
+    const size = inAddress(String(id));
+    if (used + size > ID_ROOM) { groups.push([]); used = 0; }
+    groups[groups.length - 1].push(id);
+    used += size;
+  }
+  return groups;
+}
 
 export async function readSaleReceipts(client, tenantId, saleIds) {
   const out = [];
-  for (let i = 0; i < saleIds.length; i += GROUP) {
-    const ids = saleIds.slice(i, i + GROUP);
+  for (const ids of groupsThatFit(saleIds)) {
     const { data, error, complete } = await fetchAllPages(() => inPageOrder(client.from('account_transactions')
       .select('id, tenant_id, date, amount, mode, ref_type, ref_id, note')
       .eq('tenant_id', tenantId).eq('ref_type', 'SALE').in('ref_id', ids), 'account_transactions'), { label: 'sale receipts' });
