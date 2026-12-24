@@ -25,7 +25,7 @@ export function billShortfall(answer, amount, bill) {
     const got = Math.max(0, num(answer.recorded));
     if (got >= amount - LEAST) return null;
     if (got > LEAST) {
-      return `Only ${formatCurrency(got)} more was recorded: that was all this bill still owed. If the customer gave you ${formatCurrency(amount)} now, give ${formatCurrency(amount - got)} back.`;
+      return `Only ${formatCurrency(got)} more was recorded: that was all this bill still owed. If the customer gave you ${formatCurrency(amount)} on top of what was already recorded, give ${formatCurrency(amount - got)} back.`;
     }
     return num(answer.outstanding) > LEAST
       ? `Nothing was recorded on this bill, and it still owes ${formatCurrency(answer.outstanding)}. Look at its payments before recording this again.`
@@ -56,7 +56,13 @@ export function clientShortfall(answer, amount, saleId, name) {
     others.length > 0 && `${formatCurrency(sum(others))} on ${others.length} other ${others.length === 1 ? 'bill' : 'bills'}`,
     advance > LEAST && `${formatCurrency(advance)} as an advance`,
   ].filter(Boolean).join(', ');
-  return `${here > LEAST ? `Only ${formatCurrency(here)} was still due on ${name}.` : `${name} was already paid.`} `
-    + `${formatCurrency(amount - here)} was recorded for the customer instead${where ? `: ${where}` : ''}. `
-    + 'If the customer paid you only once, delete that receipt. If they paid twice and want it back, give it back and delete that receipt.';
+  const part = here > LEAST;
+  const said = `${part ? `Only ${formatCurrency(here)} was still due on ${name}.` : `${name} was already paid.`} `
+    + `${formatCurrency(amount - here)} was recorded for the customer instead${where ? `: ${where}` : ''}. `;
+  // One receipt holds both parts: deleting it would take this bill's part off too.
+  if (part) {
+    return `${said}If the customer did not give ${formatCurrency(amount - here)} extra, or wants it back, `
+      + `change this receipt to ${formatCurrency(here)}. Do not delete it.`;
+  }
+  return `${said}If the customer paid you only once, delete that receipt. If they paid twice and want it back, give it back and delete that receipt.`;
 }

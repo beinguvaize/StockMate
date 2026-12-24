@@ -75,7 +75,7 @@ describe('Sales, Record payment on a bill', () => {
   });
   it('part of it: what was recorded, and what was not', async () => {
     expect(await settle(BILL, 300, answered({ recorded: 100, payment_id: 'CP' })))
-      .toEqual(['Only ₹100.00 more was recorded: that was all this bill still owed. If the customer gave you ₹300.00 now, give ₹200.00 back.']);
+      .toEqual(['Only ₹100.00 more was recorded: that was all this bill still owed. If the customer gave you ₹300.00 on top of what was already recorded, give ₹200.00 back.']);
   });
   it('all of it: no message, as before', async () => {
     expect(await settle(BILL, 300, answered({ recorded: 300, payment_id: 'CP' }))).toEqual([]);
@@ -115,7 +115,7 @@ describe('Invoices, Record payment', () => {
   });
   it('part on this bill', async () => {
     const [[said]] = await record(BILL, 300, receipt([{ sale_id: 'SAL-1', amount: 100 }], 200));
-    expect(said).toMatch(/^Only ₹100\.00 was still due on INV\/7\. ₹200\.00 was recorded for the customer instead: ₹200\.00 as an advance\./);
+    expect(said).toBe('Only ₹100.00 was still due on INV/7. ₹200.00 was recorded for the customer instead: ₹200.00 as an advance. If the customer did not give ₹200.00 extra, or wants it back, change this receipt to ₹100.00. Do not delete it.');
   });
   it('a resend whose receipt is gone: nothing was recorded now', async () => {
     const [[said, type]] = await record(BILL, 300, { duplicate: true, allocated: 0, unallocated: 0, payment_row_amount: 0 });
