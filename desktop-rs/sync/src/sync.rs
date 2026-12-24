@@ -390,6 +390,10 @@ impl Worker {
             }
             w.progress = false;
             let outcome = w.round().await;
+            if matches!(outcome, Burst::Offline(_)) {
+                // not written: the next try does it
+                let _ = w.store.clock_says(now_unix());
+            }
             if w.progress {
                 backoff.reset();
             }

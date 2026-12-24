@@ -3836,6 +3836,59 @@ mod tests {
         }
     }
 
+    /// A bill every day until the till stops: exactly the days of the plan, however wrong the
+    /// clock was at the contact, and whether it was put right that day or left as it was.
+    #[test]
+    fn a_bill_every_day_gives_exactly_the_days_of_the_plan() {
+        const DAY: i64 = 86_400;
+        let dir = std::env::temp_dir().join(format!("till-daily-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut real = Stamp::civil(2026, 12, 12, 9, 0, 330).unix;
+        let src = crate::synccheck::key_source(&dir);
+        let clock = Rc::new(FixedClock::at(Stamp::from_unix(real, 330)));
+        let mut t = Till::new(Box::new(crate::secure::open_till_store(&dir, &src, real).unwrap()), clock.clone(), INR, GST);
+        // the worker's own view of the same file
+        let mut link = crate::secure::open_till_store(&dir, &src, real).unwrap();
+        t.store.open_shift(crate::store::Shift { id: String::new(), cashier_id: 1, opened_at: clock.now(), opening_cash: 0, count_skipped: false }).unwrap();
+        let p = t.store.search_products("sugar", 1).0.remove(0);
+        let mut wrong = Vec::new();
+        // every offset with the 7 days of the small plan, some with the 30 of the others
+        let few = [1, 10, 29, 30, 31, 60].into_iter().flat_map(|d| [(30, d), (30, -d)]);
+        for (limit, off) in (1..=60).flat_map(|d| [(7, d), (7, -d)]).chain(few) {
+            link.set_setting("plan_offline_days", &limit.to_string()).unwrap();
+            // put right on this day; 99 = left as it was
+            for put_right in [0, 99, 5] {
+                real += 300 * DAY;
+                link.server_time_is(real, real + off * DAY).unwrap();
+                let (mut bills, mut last) = (0, -1);
+                for day in 0..limit + off.abs() + 3 {
+                    let now = real + day * DAY + 3600 + if day < put_right { off * DAY } else { 0 };
+                    clock.set(Stamp::from_unix(now, 330));
+                    if put_right == 5 {
+                        // the app is open while the clock is put right, an hour before the bill
+                        link.clock_says(now - 3600).unwrap();
+                    }
+                    if t.bill_stop().is_some() {
+                        continue;
+                    }
+                    let line = Line { product_id: p.id, name: p.name.clone(), code: p.code.clone(), qty: MILLI, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
+                    let bill = Bill { lines: vec![line], discount: 0, customer_id: None, mode: t.store.tax_mode() };
+                    let total = bill.totals().total;
+                    t.store.save_bill(clock.now(), bill, vec![(Method::Cash, total)], 0).unwrap();
+                    (bills, last) = (bills + 1, day);
+                }
+                // put right only after bills were made: the till may stop earlier, never later
+                let good = if put_right == 5 { last < limit } else { (bills, last) == (limit, limit - 1) };
+                if !good {
+                    wrong.push(format!("plan {limit}, {off} days ahead, put right on day {put_right}: {bills} days with bills, the last on day {last}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} are wrong:\n{}", wrong.len(), wrong.join("\n"));
+        drop((t, link));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn demo_keys_are_off_unless_asked() {
         let mut t = till();
