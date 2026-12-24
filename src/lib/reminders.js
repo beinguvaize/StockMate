@@ -4,6 +4,7 @@
 // Supabase, else the function returns a clear "not configured" error.
 import { supabase } from './supabase';
 import { formatINR } from './gstEngine';
+import { clientPhone } from './clientPhone';
 
 export function buildReminderMessage(invoice, client, businessProfile) {
   const due = invoice.balance_due ?? (Number(invoice.grand_total || 0) - Number(invoice.paid_amount || 0));
@@ -19,7 +20,7 @@ export function buildReminderMessage(invoice, client, businessProfile) {
 
 // Returns { ok, error }. `error` is human-readable (e.g. Twilio not configured).
 export async function sendPaymentReminder(invoice, client, businessProfile) {
-  const to = client?.contact || invoice.client_phone;
+  const to = clientPhone(client) || invoice.client_phone;
   if (!to) return { ok: false, error: 'Client has no phone number' };
   const message = buildReminderMessage(invoice, client, businessProfile);
   try {

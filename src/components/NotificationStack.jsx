@@ -10,15 +10,17 @@ const Toast = ({ n, depth, leaving, onClose }) => {
   const [entered, setEntered] = useState(false);
   const [dx, setDx] = useState(0);
   const drag = useRef(null);
+  const [dragging, setDragging] = useState(false);
   useEffect(() => { const r = requestAnimationFrame(() => setEntered(true)); return () => cancelAnimationFrame(r); }, []);
 
-  const down = (e) => { drag.current = { x: e.clientX, t: performance.now() }; e.currentTarget.setPointerCapture?.(e.pointerId); };
+  const down = (e) => { drag.current = { x: e.clientX, t: performance.now() }; setDragging(true); e.currentTarget.setPointerCapture?.(e.pointerId); };
   const move = (e) => { if (drag.current) setDx(Math.max(0, e.clientX - drag.current.x)); };
   const up = () => {
     if (!drag.current) return;
     const dt = performance.now() - drag.current.t;
     const dismiss = shouldDismiss(dx, dt);
     drag.current = null;
+    setDragging(false);
     if (dismiss) onClose(); else setDx(0);
   };
 
@@ -35,7 +37,7 @@ const Toast = ({ n, depth, leaving, onClose }) => {
       data-enter={!entered}
       data-leave={leaving}
       onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
-      style={{ '--toast-i': depth, '--toast-dx': `${dx}px`, transition: drag.current ? 'none' : undefined, touchAction: 'pan-y' }}
+      style={{ '--toast-i': depth, '--toast-dx': `${dx}px`, transition: dragging ? 'none' : undefined, touchAction: 'pan-y' }}
       className="toast-card group pointer-events-auto absolute bottom-0 right-0 w-[340px] max-w-[calc(100vw-2rem)] bg-white rounded-lg shadow-2xl border border-black/5 p-4 flex items-start gap-3"
     >
       <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${tone}`}><Icon size={18} /></div>

@@ -1,6 +1,6 @@
 # Conventions of the shared core
 
-The core repeats rules that already exist. It never makes one up. Where the server has a rule, the server is right; where it has none (estimates), the web's own code is, and the module says so at the top.
+The core repeats rules that already exist. It never makes one up. Where the server has a rule, the server is right; where it has none (estimates, loans), the web's own code is, and the module says so at the top.
 
 ## Units: integers only, no floats
 | What | Type | Unit |
@@ -28,6 +28,7 @@ One rule, as Postgres `ROUND(numeric)`: nearest, a half away from zero. Use `mon
 | Refund, prices before GST | `ROUND(goods) + ROUND(GST)`: two roundings, unlike the bill |
 | Refund, prices with GST or no GST | `ROUND(goods)` |
 | Purchase bill | GST rounded once per line; the bill is the sum of its lines; round-off up to Rs 1 on one line |
+| Loan instalment, interest, principal | to the rupee, each once; the next interest is on the balance after that rounding |
 | Quotation, proforma, challan | to the rupee, then charges and bill discount; CGST and SGST each rounded on their own |
 
 A sum of saved figures (balance, day book, P&L) adds figures that are already rounded. Do not work them out again from the lines unless the server function does.

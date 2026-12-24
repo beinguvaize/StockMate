@@ -68,10 +68,16 @@ bool isLaterCollection(Map<String, dynamic> r) =>
   return (cash: cash, bank: bank, cashReversed: cashRev, bankReversed: bankRev);
 }
 
+/// A voided bill. void_sale leaves the row (deleted_at empty) with its
+/// statuses VOIDED, so a read that filters only deleted_at still returns it.
+bool isVoidedBill(Map<String, dynamic> s) =>
+    (s['paymentStatus'] ?? '').toString().toUpperCase() == 'VOIDED';
+
 /// When the cash book could not be read (offline): what a non-credit bill
 /// put in the drawer, from the bill alone. The old rule (its whole total),
 /// less whatever receipts put on it, which the receipts' own day counts.
 double offlineSaleTakings(Map<String, dynamic> s) {
+  if (isVoidedBill(s)) return 0;
   final total = _num(s['totalAmount']);
   final receipt = _num(s['receipt_paid']);
   if (receipt <= 0) return total;
@@ -84,6 +90,7 @@ double offlineSaleTakings(Map<String, dynamic> s) {
 /// unless the bill was written to on a later day (a settlement, counted on its
 /// own day). 0 for a client's bill (its counter money is a client payment).
 double walkInCreditCounterMoney(Map<String, dynamic> s) {
+  if (isVoidedBill(s)) return 0;
   if ((s['paymentMethod'] ?? '').toString().toUpperCase() != 'CREDIT') return 0;
   final shop = (s['shopId'] ?? (s['customerInfo'] is Map ? (s['customerInfo'] as Map)['id'] : null))
       ?.toString();

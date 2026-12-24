@@ -375,7 +375,7 @@ const Expenses = () => {
         onClose={() => setForm(null)} onSaved={() => setForm(null)} refetch={refetch}
         categories={expenseCategories} posStores={posStores} sym={sym}
         addExpense={addExpense} updateExpense={updateExpense}
-        addRecurringTemplate={addRecurringTemplate} addExpenseCategory={addExpenseCategory} />
+        addRecurringTemplate={addRecurringTemplate} addExpenseCategory={addExpenseCategory} tenantId={currentTenantId} />
     </div>
   );
 };
