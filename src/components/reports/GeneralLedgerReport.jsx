@@ -6,6 +6,7 @@ import PremiumReportView from './PremiumReportView';
 import { BookOpen, TrendingUp, TrendingDown, Calendar, Receipt, Tag, Landmark } from 'lucide-react';
 import { formatINR, round2 } from '../../utils/financialCalculations';
 import { formatDate } from '../../lib/utils';
+import { payrollWithMoney } from './salaryLines';
 import { purchaseGlLines } from '../../lib/glPurchaseLines';
 import { supplierPaymentGlEntry, clientPaymentGlEntry, clientRefundGlEntry } from '../../lib/glPaymentLines';
 import useGlPayments from './useGlPayments';
@@ -119,7 +120,7 @@ const GeneralLedgerReport = () => {
     });
 
     // Payroll
-    payroll.forEach((p) => {
+    payrollWithMoney(payroll).forEach((p) => {
       const refId = (p.id || '').slice(0, 8).toUpperCase();
       const amount = Number(p.amount) || 0;
       const date = p.processed_at || p.date;
@@ -308,7 +309,7 @@ const GeneralLedgerReport = () => {
           { value: 'SALE_RETURN', label: 'Sales return' },
           { value: 'COGS', label: 'COGS' },
           { value: 'EXPENSE', label: 'Expense' },
-          { value: 'PAYROLL', label: 'Payroll' },
+          ...(ledgerEntries.some((e) => e.type === 'PAYROLL') ? [{ value: 'PAYROLL', label: 'Payroll' }] : []),
           { value: 'PURCHASE', label: 'Purchase' },
           { value: 'SUPPLIER_PAYMENT', label: 'Supplier payment' },
           { value: 'CLIENT_PAYMENT', label: 'Client payment' },
