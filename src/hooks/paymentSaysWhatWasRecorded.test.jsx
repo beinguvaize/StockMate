@@ -69,13 +69,13 @@ const settle = async (bill, amount, answer) => {
 const answered = (o) => ({ sale_id: 'SAL-1', paid_amount: 300, outstanding: 0, status: 'PAID', ...o });
 
 describe('Sales, Record payment on a bill', () => {
-  it('already paid: nothing was recorded, give the money back', async () => {
+  it('already paid: nothing more was recorded, money back only if it was paid twice', async () => {
     expect(await settle(BILL, 300, answered({ recorded: 0, payment_id: null })))
-      .toEqual(['This bill was already paid. Nothing was recorded: give the ₹300.00 back.']);
+      .toEqual(['This bill was already paid, so nothing more was recorded. If the customer paid you twice, give ₹300.00 back.']);
   });
   it('part of it: what was recorded, and what was not', async () => {
     expect(await settle(BILL, 300, answered({ recorded: 100, payment_id: 'CP' })))
-      .toEqual(['Only ₹100.00 was recorded: that was all this bill still owed. ₹200.00 was NOT recorded: give it back.']);
+      .toEqual(['Only ₹100.00 more was recorded: that was all this bill still owed. If the customer gave you ₹300.00 now, give ₹200.00 back.']);
   });
   it('all of it: no message, as before', async () => {
     expect(await settle(BILL, 300, answered({ recorded: 300, payment_id: 'CP' }))).toEqual([]);
@@ -110,7 +110,7 @@ describe('Invoices, Record payment', () => {
   });
   it('already paid: recorded for the customer, and where it really went; the message stays up', async () => {
     const [[said, type, stays]] = await record(BILL, 300, receipt([{ sale_id: 'SAL-9', amount: 120 }], 180));
-    expect(said).toBe("INV/7 was already paid. ₹300.00 was recorded for the customer instead: ₹120.00 on 1 other bill, ₹180.00 as an advance. If they did not mean that, give it back and delete the receipt.");
+    expect(said).toBe("INV/7 was already paid. ₹300.00 was recorded for the customer instead: ₹120.00 on 1 other bill, ₹180.00 as an advance. If the customer paid you only once, delete that receipt. If they paid twice and want it back, give it back and delete that receipt.");
     expect([type, stays]).toEqual(['error', 0]);
   });
   it('part on this bill', async () => {

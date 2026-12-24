@@ -6,6 +6,10 @@ import { formatCurrency } from './utils';
  * The bill on screen can be behind the server. The server caps a payment at
  * what the bill still owes and answers success, so an answer has to be read
  * before the page may say "recorded". Null: all of it went on this bill.
+ *
+ * The page cannot tell a second payment from a second press for the same one
+ * (the first was recorded, the row still showed Due). So money is only ever
+ * given back IF the customer paid twice, never flatly.
  */
 const LEAST = 0.005;
 const num = (v) => Number(v) || 0;
@@ -21,11 +25,11 @@ export function billShortfall(answer, amount, bill) {
     const got = Math.max(0, num(answer.recorded));
     if (got >= amount - LEAST) return null;
     if (got > LEAST) {
-      return `Only ${formatCurrency(got)} was recorded: that was all this bill still owed. ${formatCurrency(amount - got)} was NOT recorded: give it back.`;
+      return `Only ${formatCurrency(got)} more was recorded: that was all this bill still owed. If the customer gave you ${formatCurrency(amount)} now, give ${formatCurrency(amount - got)} back.`;
     }
     return num(answer.outstanding) > LEAST
       ? `Nothing was recorded on this bill, and it still owes ${formatCurrency(answer.outstanding)}. Look at its payments before recording this again.`
-      : `This bill was already paid. Nothing was recorded: give the ${formatCurrency(amount)} back.`;
+      : `This bill was already paid, so nothing more was recorded. If the customer paid you twice, give ${formatCurrency(amount)} back.`;
   }
   const left = num(bill?.total) - num(bill?.paid) - amount;
   if (answer.duplicate || answer.outstanding == null || num(answer.outstanding) > LEAST || left <= LEAST) return null;
@@ -54,5 +58,5 @@ export function clientShortfall(answer, amount, saleId, name) {
   ].filter(Boolean).join(', ');
   return `${here > LEAST ? `Only ${formatCurrency(here)} was still due on ${name}.` : `${name} was already paid.`} `
     + `${formatCurrency(amount - here)} was recorded for the customer instead${where ? `: ${where}` : ''}. `
-    + 'If they did not mean that, give it back and delete the receipt.';
+    + 'If the customer paid you only once, delete that receipt. If they paid twice and want it back, give it back and delete that receipt.';
 }
