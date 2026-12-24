@@ -59,10 +59,29 @@ fn is_running(pid: u32) -> bool {
     unsafe { kill(pid, 0) == 0 || std::io::Error::last_os_error().raw_os_error() != Some(3) }
 }
 
-/// Not asked here: open files cannot be removed on Windows anyway.
-#[cfg(not(unix))]
-fn is_running(_: u32) -> bool {
-    false
+#[cfg(windows)]
+fn is_running(pid: u32) -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+        fn GetExitCodeProcess(process: *mut std::ffi::c_void, code: *mut u32) -> i32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+    const QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+    const INVALID_PARAMETER: i32 = 87;
+    // SAFETY: the handle is checked, used only here and closed once; `code` lives across the call.
+    unsafe {
+        let process = OpenProcess(QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            // "invalid parameter" is how Windows says that there is no such process
+            return std::io::Error::last_os_error().raw_os_error() != Some(INVALID_PARAMETER);
+        }
+        let mut code = 0;
+        let known = GetExitCodeProcess(process, &mut code) != 0;
+        CloseHandle(process);
+        !known || code == STILL_ACTIVE
+    }
 }
 
 #[cfg(test)]
@@ -79,7 +98,13 @@ mod tests {
         let mut left: Vec<_> = std::fs::read_dir(&t).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
         left.sort();
         assert_eq!(left, ["till-other-2", "till-test-1", "till-test-x"]);
-        assert!(is_running(std::process::id()) || cfg!(not(unix)));
+        // A test that starts the program again must not lose its own folder to it.
+        assert!(is_running(std::process::id()));
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--list").stdout(std::process::Stdio::null()).spawn().unwrap();
+        child.wait().unwrap();
+        let ended = child.id();
+        drop(child);
+        assert!(!is_running(ended));
         std::fs::remove_dir_all(&t).unwrap();
     }
 
