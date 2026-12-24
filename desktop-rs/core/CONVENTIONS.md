@@ -10,6 +10,7 @@ The core repeats rules that already exist. It never makes one up. Where the serv
 | Quantity on a return | `i64`, `_micro` | millionths |
 | Unit price | `i64`, `_e4` | 1/10,000 rupee |
 | Longer price, percent, fee | `wide::Dec` | exact decimal, up to 18 places |
+| Price out of a pack, on an estimate | `Dec` and `price_per` | the pack's price and its size, never the divided digits |
 | GST rate | `u32`, `_bp` | basis points (5% = 500) |
 
 Products over many lines: `i128`, or `BigInt` when a `Dec` is involved. Across the WASM boundary results go as decimal strings.
