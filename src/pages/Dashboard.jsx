@@ -60,6 +60,7 @@ import { DashboardQuickActions } from '../components/AppLayout';
 import { formatShortDateTime, getAppTimezone, getAppLocale } from '../lib/utils';
 import { realtimeEnabled } from '../lib/realtime';
 import useGoneSupplierBills from '../hooks/useGoneSupplierBills';
+import useSupplierBillsAnswer from '../hooks/useSupplierBillsAnswer';
 import { decoratedSupplierBills, goneSupplierBills } from '../lib/supplierView';
 import { GoneNote, WarnBox } from '../components/suppliers/parts';
 import {
@@ -314,7 +315,7 @@ const Dashboard = () => {
 
   // Desktop: returns and supplier payments are read for "You owe": it is the
   // supplier ledger's closing balance (lib/supplierOwed), which needs both.
-  const { purchases: deskPurchases, purchaseReturns, supplierPayments, suppliers, refetch: refetchDeskPurchases, error: deskPurError, loading: deskPurLoading } = usePurchases(deskTenant);
+  const { purchases: deskPurchases, purchaseReturns, supplierPayments, suppliers, refetch: refetchDeskPurchases, error: deskPurError, loading: deskPurLoading, freshness: deskPurFresh } = usePurchases(deskTenant);
   // Desktop: only the two lists this page reads.
   const { expenses: deskExpenses, refetch: refetchDeskFinance, loading: deskFinLoading, error: deskFinError } = useFinance(deskTenant, { only: FINANCE_LISTS });
   const { accounts, balances: accountBalances, error: accountsError, ledgerError, ledgerLoading, refetch: refetchAccounts } = useAccounts(deskTenant);
@@ -575,9 +576,14 @@ const Dashboard = () => {
 
  // Unpaid bills of a supplier no longer listed are not in "You owe": said on
  // its card, by the Suppliers page's rule (lib/supplierView).
- const deskGone = useMemo(() => (!desk || deskPurLoading || deskPurError ? []
+ // The Suppliers page's rule for both lists. The web figures come from their
+ // own server reads (useGoneSupplierBills), which show nothing until read.
+ const deskBuys = { purchases: deskPurchases, suppliers, loading: deskPurLoading, freshness: deskPurFresh };
+ const deskAnswer = useSupplierBillsAnswer(deskTenant, deskBuys, deskBuys);
+ const deskReady = desk && deskAnswer === 'answered' && !deskPurLoading && !deskPurError;
+ const deskGone = useMemo(() => (!deskReady ? []
    : goneSupplierBills(decoratedSupplierBills({ suppliers, purchases: deskPurchases, today: todayStr }), suppliers)),
- [desk, deskPurLoading, deskPurError, suppliers, deskPurchases, todayStr]);
+ [deskReady, suppliers, deskPurchases, todayStr]);
  const gone = desk ? deskGone : webGone.gone;
 
  // null until attendance and pay runs have been read: the tile shows a dash

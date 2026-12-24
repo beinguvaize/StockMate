@@ -476,7 +476,7 @@ describe('Dashboard renders', () => {
 describe('unpaid bills of a supplier no longer listed', () => {
   beforeEach(running);
   const said = () => text(render().replace(/<!-- -->/g, ''));
-  const NOTE = /2 unpaid bills of Old Name \(₹630\.00\) are from a supplier no longer on the suppliers list/;
+  const NOTE = /2 unpaid bills of Old Name \(₹630\.00\) are from a supplier who is not on the suppliers list/;
 
   it('web: said on the You owe card', () => {
     state.gone = [{ name: 'Old Name', count: 2, unpaid: 630 }];
@@ -490,10 +490,14 @@ describe('unpaid bills of a supplier no longer listed', () => {
     state.purchases = ok({ purchases, suppliers: [{ id: 'v1', name: 'Supplier One' }] });
     expect(said()).toMatch(NOTE);
     state.purchases = ok({ purchases, suppliers: [], loading: true });
-    expect(said()).not.toContain('no longer on the suppliers list');
+    expect(said()).not.toContain('not on the suppliers list');
+    // Nor before the supplier list is answered, though nothing says "loading".
+    state.purchases = ok({ purchases, suppliers: [] });
+    state.answers = { suppliers: 'waiting' };
+    expect(said()).not.toContain('not on the suppliers list');
   });
 
   it('nothing to say when there are none', () => {
-    expect(said()).not.toContain('no longer on the suppliers list');
+    expect(said()).not.toContain('not on the suppliers list');
   });
 });
