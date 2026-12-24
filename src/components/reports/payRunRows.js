@@ -15,10 +15,10 @@ export function payLines(runs) {
     const shared = { processed_at: run.processed_at, processed_by: run.processed_by };
     const items = Array.isArray(run.items) ? run.items : [];
     if (!items.length) {
-      return [{ ...shared, id: run.id, employeeId: run.employeeId, employeeName: '', period: run.period || run.month || '', amount: runTotal(run) }];
+      return [{ ...shared, id: run.id, employeeId: run.employeeId, employeeName: run.employeeId || '', period: run.period || run.month || '', amount: runTotal(run) }];
     }
     return items.filter((i) => num(i.netPay) > 0).map((i) => ({
-      ...shared, id: `${run.id}-${i.employeeId}`, employeeId: i.employeeId, employeeName: i.employeeName || '', period: run.period || '', amount: num(i.netPay),
+      ...shared, id: `${run.id}-${i.employeeId}`, employeeId: i.employeeId, employeeName: i.employeeName || i.employeeId || '', period: run.period || '', amount: num(i.netPay),
     }));
   });
 }

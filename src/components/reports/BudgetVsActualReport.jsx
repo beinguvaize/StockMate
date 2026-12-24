@@ -5,6 +5,7 @@ import { loadError } from '../../lib/reportsView';
 import { useTenant } from '../../context/TenantContext';
 import useDateWindow from './useDateWindow';
 import PremiumReportView from './PremiumReportView';
+import { shopDayOf } from '../../lib/gstPeriod';
 import { payrollWithMoney } from './salaryLines';
 import { ReportButton } from './frame';
 import { Eyebrow } from '../ui/FigureStrip';
@@ -36,11 +37,9 @@ import { migrateLocalBudgetsOnce } from '../../lib/budgetMigration';
  * entries into the Supabase table, then clear them.
  */
 
-const monthKey = (date) => {
-  const d = new Date(date);
-  if (isNaN(d.getTime())) return null;
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-};
+// The month of the row's shop day: a plain date is that day wherever the
+// browser is.
+const monthKey = (date) => shopDayOf(date).slice(0, 7) || null;
 
 const classifyVariance = (budget, actual, type) => {
   if (!budget || budget <= 0) return { status: 'NO_BUDGET', color: 'gray' };

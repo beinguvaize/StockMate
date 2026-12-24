@@ -12,7 +12,7 @@ const BILL_OF = {
   settle_sale_payment: (p) => p.p_sale_id,
   settle_client_payment: (p) => p.p_bills?.[0],
 };
-/** The server answered no. Any other code (busy, signed out, no answer) is still being tried, and says nothing. */
+/** The server answered no. Any other code (busy, signed out, no answer) is still being tried, and warns of nothing by itself. */
 const SAID_NO = /^(DB|VAL|PLAN)-|^SRV-03$/;
 /**
  * A no that does not say whether an earlier try, whose answer was lost, was
@@ -26,20 +26,23 @@ const NO_ANSWER = /network|fetch|load failed|offline|connection|time(d )?out|abo
 /**
  * Bill id -> its payments that were refused, or that failed too many times.
  * `refused` only when nothing of the call can have been kept; else not confirmed.
+ * `noted`: ids warned about before (lib/refusalNotes). They stay, not confirmed,
+ * while the server gives no clear answer.
  */
-export function refusedPayments(ops) {
+export function refusedPayments(ops, noted) {
   const byBill = new Map();
   for (const op of ops || []) {
     const p = op?.payload || {};
     const bill = op?.type === 'rpc' && BILL_OF[op.table]?.(p);
     const saidNo = SAID_NO.test(op?.lastCode || '');
-    if (!bill || !(saidNo || op.status === 'FAILED')) continue;
-    const noAnswer = NO_ANSWER.test(op.lastError || '');
+    const now = saidNo || op?.status === 'FAILED';
+    if (!bill || !(now || noted?.has(op.opId))) continue;
+    const noAnswer = !now || NO_ANSWER.test(op.lastError || '');
     const key = String(bill);
     byBill.set(key, [...(byBill.get(key) || []), {
       opId: op.opId, amount: Number(p.p_amount) || 0, takenAt: op.createdAt || null,
       refused: saidNo && !noAnswer && !SAYS_NOTHING_OF_BEFORE.test(op.lastCode),
-      // A lost connection writes over the server's words.
+      // No answer writes over the server's words.
       reason: noAnswer ? null : op.lastError || null,
     }]);
   }
