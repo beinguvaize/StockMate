@@ -874,6 +874,11 @@ fn a_real_drive_moves_fills_up_is_pulled_out_and_is_write_protected() {
     if cfg!(windows) {
         println!("C: is inside the PC: {}; the test drive: {}", usb::inside_the_pc(system), usb::inside_the_pc(&d.at));
     }
+    if cfg!(windows) {
+        let about = usb::about(&d.at);
+        assert_eq!(about.name, "TILLTEST", "the name in Windows, as the screen gets it");
+        assert!(about.free.is_some_and(|n| n > 1_000_000 && n < 60 << 20), "{about:?}");
+    }
     let id = usb::choose(&d.at, &roots(&d.at)).unwrap();
     let to = Place::Usb(id);
     let host = |at: &Path, sale: Box<dyn Fn() -> bool + Send>| {
