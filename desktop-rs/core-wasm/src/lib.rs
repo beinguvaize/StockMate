@@ -226,23 +226,12 @@ struct AgeingIn {
     owed: Vec<i64>,
 }
 
-/// What each row holds is on `gst_return::gstr3b`.
+/// Lists of rows of plain numbers, in the order `gst_return::gstr3b` or `gst_return::gstr1`
+/// takes them, which also say what each row holds.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Gstr3bIn {
-    outward: Vec<Vec<i64>>,
-    inter: Vec<Vec<i64>>,
-    credit: Vec<Vec<i64>>,
-    gstr1: Vec<Vec<i64>>,
-}
-
-/// What each row holds is on `gst_return::gstr1`.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Gstr1In {
-    bills: Vec<Vec<i64>>,
-    rates: Vec<Vec<i64>>,
-    hsn: Vec<Vec<i64>>,
+struct ListsIn {
+    lists: Vec<Vec<Vec<i64>>>,
 }
 
 #[derive(Serialize)]
@@ -747,15 +736,20 @@ fn small_enough(rows: &[Vec<i64>]) -> Result<(), Reply> {
     Ok(())
 }
 
-/// Lists of plain numbers in bounds: each list's rows and, if set, how many of them.
-fn lists_ok(lists: &[(&[Vec<i64>], usize, Option<usize>)]) -> Result<(), Reply> {
-    for (rows, len, count) in lists {
+/// The lists of `input` if they are as asked: for each, how long its rows are and, if set,
+/// how many there are.
+fn read_lists(input: &str, asked: &[(usize, Option<usize>)]) -> Result<Vec<Vec<Vec<i64>>>, Reply> {
+    let ListsIn { lists } = serde_json::from_str(input).map_err(|e| err("BAD_JSON", e.to_string()))?;
+    if lists.len() != asked.len() {
+        return Err(bad_row());
+    }
+    for (rows, (len, count)) in lists.iter().zip(asked) {
         if rows.iter().any(|r| r.len() != *len) || count.is_some_and(|n| n != rows.len()) {
             return Err(bad_row());
         }
         small_enough(rows)?;
     }
-    Ok(())
+    Ok(lists)
 }
 
 fn lines_reply(lines: Vec<Vec<i64>>) -> Reply {
@@ -763,18 +757,16 @@ fn lines_reply(lines: Vec<Vec<i64>>) -> Reply {
 }
 
 fn convert_gstr3b(input: &str) -> Result<Reply, Reply> {
-    let g: Gstr3bIn = serde_json::from_str(input).map_err(|e| err("BAD_JSON", e.to_string()))?;
-    lists_ok(&[(&g.outward, 5, Some(5)), (&g.inter, 2, None), (&g.credit, 4, Some(3)), (&g.gstr1, 4, Some(2))])?;
-    Ok(lines_reply(gst_return::gstr3b(&g.outward, &g.inter, &g.credit, &g.gstr1)))
+    let l = read_lists(input, &[(5, Some(5)), (2, None), (4, Some(3)), (4, Some(2))])?;
+    Ok(lines_reply(gst_return::gstr3b(&l[0], &l[1], &l[2], &l[3])))
 }
 
 fn convert_gstr1(input: &str) -> Result<Reply, Reply> {
-    let g: Gstr1In = serde_json::from_str(input).map_err(|e| err("BAD_JSON", e.to_string()))?;
-    lists_ok(&[(&g.bills, 7, None), (&g.rates, 7, None), (&g.hsn, 4, None)])?;
-    if g.rates.iter().any(|r| !(0..g.bills.len() as i64).contains(&r[0])) {
+    let l = read_lists(input, &[(7, None), (7, None), (4, None)])?;
+    if l[1].iter().any(|r| !(0..l[0].len() as i64).contains(&r[0])) {
         return Err(err("BAD_INPUT", "a rate is on no bill"));
     }
-    Ok(lines_reply(gst_return::gstr1(&g.bills, &g.rates, &g.hsn)))
+    Ok(lines_reply(gst_return::gstr1(&l[0], &l[1], &l[2])))
 }
 
 fn dated(rows: &[Vec<i64>]) -> Result<Vec<Dated>, Reply> {
@@ -869,13 +861,13 @@ pub fn receivable_ageing_json(input: &str) -> String {
     write(&convert_ageing(input).unwrap_or_else(|e| e))
 }
 
-/// The figures of a GSTR-3B (`bookledger_core::gst_return`). In: see [`Gstr3bIn`]. Out, as
+/// The figures of a GSTR-3B (`bookledger_core::gst_return`). In: see [`ListsIn`]. Out, as
 /// strings: `{ "ok": true, "lines": [[..], ..] }`, the lines `gst_return::gstr3b` lists.
 pub fn gstr3b_json(input: &str) -> String {
     write(&convert_gstr3b(input).unwrap_or_else(|e| e))
 }
 
-/// The figures of a GSTR-1. In: see [`Gstr1In`]. Out: as [`gstr3b_json`], from `gst_return::gstr1`.
+/// The figures of a GSTR-1. In and out as [`gstr3b_json`], for `gst_return::gstr1`.
 pub fn gstr1_json(input: &str) -> String {
     write(&convert_gstr1(input).unwrap_or_else(|e| e))
 }
@@ -1146,13 +1138,14 @@ mod tests {
 
     #[test]
     fn gst_returns() {
-        let month = |inter: &str| gstr3b_json(&format!(r#"{{"outward":[[1000,0,90,90,0],[0,0,0,0,0],[0,0,0,0,0],[0,0,0,0,0],[0,0,0,0,0]],"inter":[{inter}],"credit":[[50,0,0,0],[50,0,0,0],[0,0,0,0]],"gstr1":[[1000,0,90,90],[0,0,0,0]]}}"#));
+        let month = |inter: &str| gstr3b_json(&format!(r#"{{"lists":[[[1000,0,90,90,0],[0,0,0,0,0],[0,0,0,0,0],[0,0,0,0,0],[0,0,0,0,0]],[{inter}],[[50,0,0,0],[50,0,0,0],[0,0,0,0]],[[1000,0,90,90],[0,0,0,0]]]}}"#));
         assert!(month("").starts_with(r#"{"ok":true,"lines":[["1000","0","90","90","0"],["0","0"],["0","90","90","0"],["0","50","0","0"],["50","0","0","0"],["0","40","90","0"],["0","0","0","0"]"#));
         for bad in ["[1]", "[1,2,3]", "[1,10000000000001]", "[1,-9223372036854775808]", "[1,1.5]"] {
             assert!(month(bad).contains(r#""ok":false"#), "{bad}");
         }
-        let bill = |on: i64| gstr1_json(&format!(r#"{{"bills":[[0,0,118,100,0,9,9]],"rates":[[{on},0,1800,100,0,9,9]],"hsn":[]}}"#));
+        let bill = |on: i64| gstr1_json(&format!(r#"{{"lists":[[[0,0,118,100,0,9,9]],[[{on},0,1800,100,0,9,9]],[]]}}"#));
         assert_eq!(bill(0), r#"{"ok":true,"lines":[["1","118","100","0","9","9"],["0","0","0","0","0","0"],["0","0","0","0","0","0"],["1","100","0","9","9","118"],["0","0","0","0","0","0"],["2"],[],["0","0","1800","1","100","0","9","9"]]}"#);
+        assert!(gstr1_json(r#"{"lists":[[],[]]}"#).contains("BAD_INPUT"));
         assert!(bill(1).contains("BAD_INPUT") && bill(-1).contains("BAD_INPUT"));
     }
 }
