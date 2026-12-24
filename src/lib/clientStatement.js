@@ -87,6 +87,15 @@ export function liveInvoices(invoices = [], sales = []) {
   return (invoices || []).filter((inv) => !inv.deleted_at && upper(inv.status) !== 'CANCELLED' && !gone.has(String(inv.sale_id)));
 }
 
+/**
+ * A bill settled at the counter: its invoice says PAID with nothing paid on it,
+ * and the money is on the sale row.
+ */
+export const isSettledAtCounter = (inv) => upper(inv.payment_status) === 'PAID' && !(Number(inv.paid_amount) || 0);
+
+/** What was taken for such a bill: what the sale holds, or the whole total when the sale is not loaded. */
+export const counterPaid = (inv, sale) => Number(sale ? sale.paidAmount : inv.grand_total) || 0;
+
 /** A client's own bills. Saved bills carry the client on `shopId`; `clientId` is what the till calls it. */
 const billsOf = (sales, cid) => (sales || []).filter((s) => (String(s.shopId) === cid || String(s.clientId) === cid) && isLiveBill(s));
 
@@ -239,7 +248,7 @@ export function buildClientStatement({
     // debt. It is still a bill the customer received, so with includeSettled it
     // is shown and credited from the sale's paidAmount instead.
     .filter((inv) => includeSettled
-      || !(inv.payment_status === 'PAID' && num(inv.paid_amount) === 0))
+      || !isSettledAtCounter(inv))
     .forEach((inv) => {
       const n = String(inv.invoice_number || '').replace(/^#+/, '');
       const invDate = inv.invoice_date || inv.created_at?.slice(0, 10);
@@ -284,10 +293,7 @@ export function buildClientStatement({
       // sale row. A CREDIT sale is never that -- settle_client_payment writes
       // paid_amount on it -- so this cannot double-credit a receipt that also
       // appears in client_payments.
-      const settledAtCounter =
-        saleMethod === ''
-        && String(inv.payment_status || '').toUpperCase() === 'PAID'
-        && num(inv.paid_amount) === 0;
+      const settledAtCounter = saleMethod === '' && isSettledAtCounter(inv);
 
       if (settledAtCounter) {
         rows.push({
@@ -296,7 +302,7 @@ export function buildClientStatement({
           created_at: inv.created_at,
           description: `Payment — Invoice #${n}`,
           debit: 0,
-          credit: num(inv.grand_total),
+          credit: counterPaid(inv),
           type: 'PAYMENT',
         });
       } else if (orphanPaid > 0 && saleMethod !== 'CREDIT' && saleMethod !== '') {

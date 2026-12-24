@@ -19,6 +19,8 @@ class Invoice {
   /// anything rung from a phone older than v1.5.73.
   final double? amountReceived;
   final String paymentStatus; // 'PAID' | 'PARTIAL' | 'UNPAID'
+  /// invoices.status: 'CANCELLED' once its bill is voided.
+  final String? status;
   final double? taxableAmount;
   final double? cgstAmount;
   final double? sgstAmount;
@@ -63,6 +65,7 @@ class Invoice {
     this.gstAfterDiscount = false,
     this.amountReceived,
     this.paymentStatus = 'UNPAID',
+    this.status,
     this.taxableAmount,
     this.cgstAmount,
     this.sgstAmount,
@@ -162,6 +165,7 @@ class Invoice {
       paidAmount:    toNum(j['paid_amount']),
       amountReceived: j['amount_received'] != null ? toNum(j['amount_received']) : null,
       paymentStatus: (j['payment_status'] as String? ?? 'UNPAID').toUpperCase(),
+      status:        j['status'] as String?,
       taxableAmount: j['taxable_amount'] != null ? toNum(j['taxable_amount']) : null,
       cgstAmount:    j['cgst_amount']    != null ? toNum(j['cgst_amount'])    : null,
       sgstAmount:    j['sgst_amount']    != null ? toNum(j['sgst_amount'])    : null,
