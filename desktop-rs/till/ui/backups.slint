@@ -24,7 +24,7 @@ component RoundIcon inherits Rectangle {
     Icon { commands: root.icon; size: root.size * 0.42; stroke: kind == 0 ? Tok.green-text : kind == 1 ? Tok.amber-deep : Tok.ink2; }
 }
 
-global BackupWords {
+export global BackupWords {
     public pure function drive(d: DriveRow) -> string {
         if (d.name != "" && d.letter != "") { return @tr("USB drive “{0}” ({1})", d.name, d.letter); }
         if (d.name != "") { return @tr("USB drive “{}”", d.name); }

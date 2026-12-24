@@ -9,7 +9,7 @@ use crate::bill::{format_qty, MILLI};
 use crate::clock::Stamp;
 use crate::secure::OpenFail;
 use crate::store::{Method, SendState};
-use crate::{BillRow, CopyRow, DriveRow, CartRow, CashierRow, CountRow, CustRow, DropRow, HeldRow, MethodRow, PersonRow, RcptWords, RetRow, SplitRow, TillWindow, S};
+use crate::{BillRow, CopyRow, DriveRow, CartRow, CashierRow, CountRow, CustRow, DropRow, HeldRow, MethodRow, MomentRow, PersonRow, RcptWords, RetRow, SendRow, SplitRow, TillWindow, S};
 use slint::platform::Key as SK;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
@@ -72,6 +72,7 @@ pub fn named_press(name: &str) -> Option<(Key, Mods)> {
         "Ctrl+N" => (Key::Char("n".into()), ctrl),
         "Ctrl+A" => (Key::Char("a".into()), ctrl),
         "Ctrl+L" => (Key::Char("l".into()), ctrl),
+        "Ctrl+Shift+B" => (Key::Char("b".into()), Mods { shift: true, ..ctrl }),
         "Ctrl+R" => (Key::Char("r".into()), ctrl),
         f if f.starts_with('F') => (Key::F(f[1..].parse().ok()?), none),
         _ => return None,
@@ -232,7 +233,13 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
     s.set_till_name(t.store.till_name().into());
     s.set_cashier_name(t.cashier.as_ref().map(|c| c.name.clone()).unwrap_or_default().into());
     let shift = t.store.shift();
-    let on = if t.screen == Screen::Backups { t.bk_back } else { t.screen };
+    let mut on = t.screen;
+    if on == Screen::Backups {
+        on = t.bk_back;
+    }
+    if on == Screen::SyncCentre {
+        on = t.sy_back;
+    }
     s.set_shift_open(shift.is_some() && on as i32 >= Screen::Billing as i32);
     let (shift_total, shift_bills) = t.shift_figures();
     s.set_shift_total(f(shift_total));
@@ -283,6 +290,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
         }
     }
     render_backup(t, &s, &now);
+    render_centre(t, &s, &now);
     s.set_shop_linked(t.net.as_ref().is_some_and(|n| n.linked));
     // shop sign-in (screen 5): the password is shown as dots only
     let net = t.net.clone().unwrap_or_default();
@@ -922,6 +930,91 @@ fn render_backup(t: &Till, s: &S, now: &Stamp) {
     s.set_bk_error_detail(t.bk_error.as_ref().map(|e| e.to_string()).unwrap_or_default().into());
 }
 
+/// The sync centre, only while it is on the screen.
+fn render_centre(t: &Till, s: &S, now: &Stamp) {
+    use crate::app::synccentre::Line;
+    s.set_sync_to(t.net.is_some() && matches!(t.screen, Screen::OpenShift | Screen::Billing));
+    if t.screen != Screen::SyncCentre {
+        return;
+    }
+    let net = t.net.clone().unwrap_or_default();
+    let line = net.line();
+    s.set_sy_line(line as i32);
+    s.set_sy_line_detail(match line {
+        Line::Stopped if !net.stopped.is_empty() => net.stopped.clone(),
+        Line::Stopped if !net.link_error.is_empty() => net.link_error.clone(),
+        Line::Stopped | Line::Busy => net.error.clone(),
+        _ => String::new(),
+    }.into());
+    s.set_sy_busy(net.sending.is_some());
+    let when = |unix: Option<i64>| {
+        unix.filter(|u| *u > 0).map_or(MomentRow { when: -1, ..Default::default() }, |u| {
+            let (when, day, mon, min) = moment(&Stamp::from_unix(u, t.clock.offset_minutes()), now);
+            MomentRow { when, day, mon, min }
+        })
+    };
+    s.set_sy_next(when(Some(net.next_try_unix)));
+    s.set_sy_tab(t.sy_tab as i32);
+    s.set_sy_cur(t.sy_cur as i32);
+    let page = t.centre();
+    s.set_sy_unread(page.as_ref().err().map(crate::app::not_saved_reason).unwrap_or_default().into());
+    let Ok(page) = page else { return };
+    let f = page.figures;
+    let count = |n: i64| t.cur.format_number(n * t.cur.unit()).split('.').next().unwrap_or_default().to_string();
+    s.set_sy_waiting(f.waiting as i32);
+    s.set_sy_refused(f.refused as i32);
+    s.set_sy_sent(f.sent as i32);
+    s.set_sy_last_sent(when(f.last_sent_unix));
+    s.set_sy_last_read(when(f.last_read_unix));
+    s.set_sy_products(count(f.products).into());
+    s.set_sy_customers(count(f.customers).into());
+    let rows = page.rows.into_iter().map(|r| {
+        let (when, day, mon, min) = moment(&r.made, now);
+        SendRow {
+            seq: r.seq as i32,
+            kind: r.kind as i32,
+            number: r.number.into(),
+            of_bill: r.of_bill.into(),
+            customer: r.customer.into(),
+            by: r.by.into(),
+            made: MomentRow { when, day, mon, min },
+            amount: r.amount.map(|a| t.cur.format(a)).unwrap_or_default().into(),
+            state: if r.held { 9 } else { send_code(r.state) },
+            holds: r.holds as i32,
+            why: refusal(&r.code),
+            detail: if r.message.starts_with(&r.code) || r.code.is_empty() { r.message } else { format!("{}: {}", r.code, r.message) }.into(),
+        }
+    });
+    s.set_sy_rows(model(rows.collect()));
+}
+
+/// As the bills' list has them.
+fn send_code(s: SendState) -> i32 {
+    match s {
+        SendState::Waiting => 0,
+        SendState::Unconfirmed => 1,
+        SendState::Sent => 2,
+        SendState::Refused => 3,
+        SendState::Cancelled => 4,
+    }
+}
+
+/// The words for a refusal are in `sync.slint`; 0 = only the server's own.
+fn refusal(code: &str) -> i32 {
+    match code {
+        "BILL_NO_TAKEN" => 1,
+        "TILL_DEVICE_UNKNOWN" => 2,
+        "TILL_CUSTOMER_UNKNOWN" => 3,
+        "TILL_PRODUCT_UNKNOWN" => 4,
+        "TILL_BILL_SERIES_MISMATCH" | "BILL_NO_INVALID" => 5,
+        "TILL_SALE_UNKNOWN" => 6,
+        "TILL_RETURN_TOO_MANY" => 7,
+        "TILL_RETURN_ON_VOID" => 8,
+        "TILL_LOCATION_UNKNOWN" => 9,
+        _ => 0,
+    }
+}
+
 /// 0 no place chosen, 1 good, 2 a copy is being made, 3 the first copy is still to come,
 /// 4 the last try failed, 5 none for days, 6 the scheduler does not run
 fn backup_state(v: &BackupView) -> i32 {
@@ -1090,6 +1183,8 @@ impl Ui {
             signed_in: st.signed_in,
             confirming: st.confirming,
             pulls: st.pulls,
+            stopped: st.stopped,
+            next_try_unix: st.next_try_unix,
             read_problem: if st.pull_problem.is_empty() { st.people_problem } else { st.pull_problem },
         });
         self.after();
@@ -1138,7 +1233,7 @@ impl Ui {
             if from_key {
                 // the daily backup waits for the gap between two bills
                 // (on the backup screen nobody is billing, and "Back up now" is pressed there)
-                crate::autobackup::note_sale(!matches!(t.screen, Screen::Backups | Screen::Setup) && (!t.bill.lines.is_empty() || t.dialog != Dialog::None));
+                crate::autobackup::note_sale(!matches!(t.screen, Screen::Backups | Screen::Setup | Screen::SyncCentre) && (!t.bill.lines.is_empty() || t.dialog != Dialog::None));
             }
             let asks = std::mem::take(&mut t.bk_ask);
             if let Some(b) = &self.backups {
@@ -1173,8 +1268,10 @@ impl Ui {
                     h.read_now();
                 }
                 if std::mem::take(&mut t.retry_refused) {
-                    h.retry_refused();
-                    h.wake();
+                    h.retry_refused(None);
+                }
+                if let Some(seq) = t.retry_one.take() {
+                    h.retry_refused(Some(seq));
                 }
             }
             // the motion switch first, so this redraw already obeys it

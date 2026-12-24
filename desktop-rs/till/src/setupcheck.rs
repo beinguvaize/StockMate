@@ -43,8 +43,8 @@ fn at_the_footer(d: &Driver) -> Option<String> {
 }
 
 /// One run of the till on `dir`.
-struct Run {
-    d: Driver,
+pub(crate) struct Run {
+    pub(crate) d: Driver,
     backups: Rc<Backups>,
 }
 
@@ -64,7 +64,7 @@ impl Run {
         (self.d.s().get_setup(), self.d.s().get_screen())
     }
 
-    fn until(&self, ok: impl Fn(&Run) -> bool) -> bool {
+    pub(crate) fn until(&self, ok: impl Fn(&Run) -> bool) -> bool {
         let t = Instant::now();
         while !ok(self) && t.elapsed() < Duration::from_secs(60) {
             std::thread::sleep(Duration::from_millis(20));
@@ -183,6 +183,7 @@ fn flow(check: Check) {
     check("the first bill is saved", bills == 1, format!("{bills} {:?}", r.at()));
     check("its receipt and the drawer", r.until(|_| printed() >= 3), format!("{}", printed()));
     check("and it reaches the server", r.until(|_| m.with(|s| s.sales.len()) == 1), String::new());
+    crate::synclook::live(&r, &m, check);
     r.close();
 
     let r = open();

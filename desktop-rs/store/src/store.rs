@@ -20,6 +20,7 @@
 //!
 //! Nothing here talks to a network. Outbox rows simply wait for the sender.
 
+use crate::sending::{self, SendFigures, SendRow, SendTab};
 use crate::staff::{self, By, Staff, StaffFail};
 use crate::bill::{refund_share, Bill, Line, TaxMode, Totals};
 use crate::clock::Stamp;
@@ -93,7 +94,7 @@ pub enum SendState {
 }
 
 impl SendState {
-    fn parse(s: &str) -> SendState {
+    pub(crate) fn parse(s: &str) -> SendState {
         match s {
             "unconfirmed" => SendState::Unconfirmed,
             "sent" => SendState::Sent,
@@ -338,6 +339,9 @@ pub trait TillStore {
     fn tax_mode(&self) -> TaxMode;
     /// What the server refused, oldest first ("Needs the owner").
     fn refused(&self) -> Vec<RefusedItem>;
+    /// For the sync centre. `midnight`: when today began on the shop's clock.
+    fn send_figures(&self, midnight: i64) -> Result<SendFigures, StoreError>;
+    fn send_list(&self, tab: SendTab, midnight: i64, offset_min: i64, limit: usize) -> Result<Vec<SendRow>, StoreError>;
     /// Highest waiting-list row number: changes whenever something new is to be sent.
     fn outbox_mark(&self) -> i64;
 
@@ -1758,6 +1762,12 @@ impl TillStore for SqlStore {
             .map(|it| it.filter_map(Result::ok).collect())
             .unwrap_or_default()
     }
+    fn send_figures(&self, midnight: i64) -> Result<SendFigures, StoreError> {
+        sending::figures(&self.conn, midnight).map_err(db_err)
+    }
+    fn send_list(&self, tab: SendTab, midnight: i64, offset_min: i64, limit: usize) -> Result<Vec<SendRow>, StoreError> {
+        sending::list(self, tab, midnight, offset_min, limit).map_err(db_err)
+    }
     fn offline_clock(&self) -> OfflineClock {
         let install = self.setting_i64("install_unix").unwrap_or(0);
         OfflineClock {
@@ -1937,7 +1947,7 @@ impl TillStore for SqlStore {
 }
 
 impl SqlStore {
-    fn cashier_name(&self, id: i64) -> String {
+    pub(crate) fn cashier_name(&self, id: i64) -> String {
         let sample = self.cashiers.iter().find(|c| c.0.id as i64 == id).map(|c| c.0.name.clone());
         sample.or_else(|| self.conn.query_row("SELECT name FROM staff WHERE id = ?1", [id], |r| r.get(0)).ok()).unwrap_or_default()
     }

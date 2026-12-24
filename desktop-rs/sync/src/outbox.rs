@@ -8,7 +8,7 @@
 //! * A row the server REFUSED is set aside (`refused`, payload kept, reason kept) and the
 //!   rest carry on (contract s2). What belongs to it waits with it and is NOT sent:
 //!     - a void or a return of a refused bill,
-//!     - a bill naming a customer whose creation was refused.
+//!     - a bill naming a customer whose creation was refused, and its void or return.
 //!   They stay `waiting` (counted as waiting) until the owner has the refused row sent
 //!   again ([`requeue_refused`]). Later, unrelated bills are never blocked by a refusal.
 //!   A bill that is merely UNCONFIRMED does hold everything behind it (it is the oldest
@@ -18,6 +18,7 @@
 //!   provisional (the server will never have that bill) until the owner has the refused
 //!   bill sent again; it is not re-sent in a loop meanwhile.
 
+use bookledger_store::sending::HELD;
 use rusqlite::{params, Connection, OptionalExtension};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,13 +35,6 @@ pub struct OutRow {
 fn row(r: &rusqlite::Row) -> rusqlite::Result<OutRow> {
     Ok(OutRow { seq: r.get(0)?, op_id: r.get(1)?, kind: r.get(2)?, ref_id: r.get(3)?, payload: r.get(4)?, state: r.get(5)?, attempts: r.get(6)? })
 }
-
-/// Rows that wait with a refused row (see the module notes).
-const HELD: &str = "(
-    (o.kind IN ('void','return') AND EXISTS (SELECT 1 FROM outbox s WHERE s.op_id = o.ref_id AND s.kind = 'sale' AND s.state = 'refused'))
- OR (o.kind = 'sale' AND EXISTS (SELECT 1 FROM bills b JOIN customers c ON c.id = b.customer_id
-                                  JOIN outbox k ON k.op_id = c.uid AND k.kind = 'customer'
-                                 WHERE b.id = o.op_id AND k.state = 'refused')))";
 
 /// The oldest row still owed to the server, skipping rows held by a refusal.
 pub fn next(c: &Connection) -> rusqlite::Result<Option<OutRow>> {
@@ -181,6 +175,39 @@ mod tests {
         let c = s.conn();
         assert_eq!(requeue_refused(c, None).unwrap(), 1);
         assert_eq!(next(c).unwrap().unwrap().op_id, a.id);
+    }
+
+    /// The bill of a refused customer waits; a return on it must not go ahead of it, or the
+    /// server refuses the return too.
+    #[test]
+    fn a_return_waits_with_the_bill_of_a_refused_customer() {
+        let mut s = MemoryStore::sample();
+        s.open_shift(Shift { id: String::new(), cashier_id: 1, opened_at: at(), opening_cash: 0, count_skipped: false }).unwrap();
+        let who = s.add_customer("Rahim", "9800000000", "", at()).unwrap();
+        let p = s.search_products("sugar 1", 1).0.remove(0);
+        let l = Line { product_id: p.id, name: p.name, code: p.code, qty: MILLI, loose: false, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
+        let b = Bill { lines: vec![l], discount: 0, customer_id: Some(who.id), mode: TaxMode::Inclusive };
+        let b = s.save_bill(at(), b, vec![(Method::Cash, 4_600)], 0).unwrap();
+        s.save_return(at(), &b.id, &[MILLI], Method::Cash).unwrap();
+        let c = s.conn();
+        for kind in ["shift_open", "customer"] {
+            let r = next(c).unwrap().unwrap();
+            assert_eq!(r.kind, kind);
+            mark_sending(c, r.seq).unwrap();
+            if kind == "customer" {
+                mark_refused(c, r.seq, "SERVER_REFUSED", "no", "{}", 2).unwrap();
+            } else {
+                mark_confirmed(c, r.seq, "{}", 1, false).unwrap();
+            }
+        }
+        assert_eq!(next(c).unwrap(), None);
+        assert_eq!(held_count(c).unwrap(), 2);
+        requeue_refused(c, None).unwrap();
+        for kind in ["customer", "sale", "return"] {
+            let r = next(c).unwrap().unwrap();
+            assert_eq!(r.kind, kind);
+            mark_confirmed(c, r.seq, "{}", 3, false).unwrap();
+        }
     }
 
     #[test]

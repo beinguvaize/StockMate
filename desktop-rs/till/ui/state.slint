@@ -28,9 +28,16 @@ export struct DriveRow { name: string, letter: string, free: string }
 // one backup copy; min = minutes after midnight
 export struct CopyRow { day: int, mon: int, min: int, bill: string, size: string, good: bool }
 
+// a moment: when = 0 today, 1 yesterday, 2 before, -1 never; min = minutes after midnight
+export struct MomentRow { when: int, day: int, mon: int, min: int }
+// one entry of the waiting list. kind: 0 bill, 1 void, 2 return, 3 shift opened, 4 shift closed,
+// 5 customer; state as in BillRow, 9 held back by a refused one; holds: how many a refused one
+// holds back; why: ui.rs refusal
+export struct SendRow { seq: int, kind: int, number: string, of-bill: string, customer: string, by: string, made: MomentRow, amount: string, state: int, holds: int, why: int, detail: string }
+
 export global S {
     // ---- shell
-    in property <int> screen;              // 0 sign in, 1 open shift, 2 billing, 3 close shift, 4 blocked, 5 shop sign-in, 6 backups, 7 PINs
+    in property <int> screen;              // 0 sign in, 1 open shift, 2 billing, 3 close shift, 4 blocked, 5 shop sign-in, 6 backups, 7 PINs, 8 setup, 9 sync centre
     // 0 none, 1 qty, 2 pay (the panel in the rail, not a dialog), 3 held, 4 customer,
     // 5 discount, 6 about, 7 bills, 8 void, 9 return mode (not a dialog: the screen),
     // 10 printer, 11 no sale, 12 return confirm (over return mode), 13 return done (screen),
@@ -64,6 +71,7 @@ export global S {
     in property <bool> sync-ever;          // the till has reached the server at least once
     in property <bool> shop-linked;        // linked to a shop (About says where products come from)
     in property <int> sync-waiting;
+    in property <bool> sync-to;            // a click on it opens the sync centre
     // strip under the search box: 0 none, 1-4 sending states (demo), 5 offline 24 h+,
     // 6 offline limit reached, 7 clock behind (warning), 8 clock behind 6 h+ (stop),
     // 9 signed out, 10 no daily backup
@@ -382,6 +390,23 @@ export global S {
     in property <string> ns-reason;
     in property <int> ns-field;
 
+    // ---- sync centre (screen 9)
+    in property <int> sy-line;             // 0 good, 1 no contact, 2 busy, 3 stopped, 4 signed out
+    in property <string> sy-line-detail;
+    in property <MomentRow> sy-next;       // tries again by itself
+    in property <bool> sy-busy;            // sending now
+    in property <int> sy-tab;              // 0 waiting, 1 need the owner, 2 sent today
+    in property <int> sy-cur;
+    in property <string> sy-unread;        // why the list could not be read
+    in property <int> sy-waiting;
+    in property <int> sy-refused;
+    in property <int> sy-sent;
+    in property <MomentRow> sy-last-sent;
+    in property <MomentRow> sy-last-read;
+    in property <string> sy-products;
+    in property <string> sy-customers;
+    in property <[SendRow]> sy-rows;
+
     // ---- toast
     in property <bool> toast;
     in property <int> toast-kind;          // 0 bill saved, 1 message, 2 good news
@@ -580,6 +605,7 @@ export global Words {
         if (code == 93) { return @tr("The test receipt is still on its way to the printer. Wait a moment."); }
         if (code == 94) { return @tr("A PIN has 8 digits at most. Type it again; do not scan a barcode here."); }
         if (code == 92) { return @tr("Only the owner changes the backup drive. The owner signs in on this PC and opens this page."); }
+        if (code == 91) { return @tr("It is sent to the server again."); }
         return "";
     }
     pure function tries(left: int) -> string {

@@ -1,0 +1,393 @@
+// The sync centre (screen 9): what waits on this PC, what the server refused and why, what went
+// today, and how the line to the server is. Mockups sync-01 to sync-07, without their side menu.
+import { Tok } from "tokens.slint";
+import { Icon, Icons, Pill, Btn, Th, UiText, TightText, NumText, UiNumText } from "components.slint";
+import { S, Words, MomentRow, SendRow } from "state.slint";
+import { Pane } from "screens.slint";
+import { BackupWords } from "backups.slint";
+
+component Box inherits Rectangle {
+    background: Tok.surface;
+    border-radius: Tok.r-big;
+    border-width: 1px;
+    border-color: Tok.line;
+}
+
+global SyncWords {
+    // "10:51 am" today, else with its day
+    public pure function at(m: MomentRow) -> string {
+        if (m.when == -1) { return "—"; }
+        if (m.when == 0) { return Words.time12(m.min); }
+        return Words.day-time(m.day, m.mon, Words.time12(m.min));
+    }
+    public pure function what(r: SendRow) -> string {
+        if (r.kind == 0) { return @tr("Bill {}", r.number); }
+        if (r.kind == 1) { return @tr("Void of {}", r.number); }
+        if (r.kind == 2) { return @tr("Return {}", r.number); }
+        if (r.kind == 3) { return @tr("Shift opened"); }
+        if (r.kind == 4) { return @tr("Shift closed"); }
+        return @tr("New customer");
+    }
+    public pure function details(r: SendRow) -> string {
+        if (r.kind == 2) { return r.customer == "" ? @tr("For bill {}", r.of-bill) : @tr("{0} · for bill {1}", r.customer, r.of-bill); }
+        if (r.kind == 3 || r.kind == 4) { return ""; }
+        return r.customer == "" ? @tr("Walk-in customer") : r.customer;
+    }
+    public pure function made(r: SendRow) -> string {
+        return r.by == "" ? @tr("made {}", at(r.made)) : @tr("made by {0}, {1}", r.by, at(r.made));
+    }
+    public pure function state(r: SendRow, first: bool) -> string {
+        if (r.state == 9) { return @tr("Held back"); }
+        if (r.state == 2) { return @tr("Sent"); }
+        if (r.state == 1 && first && S.sy-busy) { return @tr("Sending"); }
+        if (r.state == 1) { return @tr("Checking"); }
+        return @tr("Waiting");
+    }
+    public pure function why(r: SendRow) -> string {
+        if (r.why == 1) { return @tr("This bill number is already used."); }
+        if (r.why == 2) { return @tr("The server does not know this PC."); }
+        if (r.why == 3) { return @tr("The shop does not have this customer any more."); }
+        if (r.why == 4) { return @tr("The shop does not have one of these products any more."); }
+        if (r.why == 5) { return @tr("This number does not belong to this PC."); }
+        if (r.why == 6) { return @tr("The server does not have the bill that this belongs to."); }
+        if (r.why == 7) { return @tr("More is coming back than was sold on the bill."); }
+        if (r.why == 8) { return @tr("The bill was already void on the server."); }
+        if (r.why == 9) { return @tr("The shop has no place to take the stock from."); }
+        return @tr("The server did not accept this entry.");
+    }
+    public pure function safe(r: SendRow) -> string {
+        if (r.holds == 0) { return @tr("It is safe on this PC."); }
+        return @tr("It is safe on this PC. {n} other entry waits for it." | "It is safe on this PC. {n} other entries wait for it." % r.holds);
+    }
+    public pure function trouble() -> string {
+        if (S.sy-line == 1) { return @tr("There is no contact with the server."); }
+        if (S.sy-line == 2) { return @tr("The server is busy and did not take the entries."); }
+        if (S.sy-line == 3) { return @tr("The server does not take entries from this PC now."); }
+        return @tr("The server ended this PC’s sign-in, so nothing can be sent.");
+    }
+    public pure function calm() -> string {
+        if (S.sy-line == 4) { return @tr("The entries are safe here and go after you sign in. Billing carries on."); }
+        if (S.sy-next.when != -1) { return @tr("It tries again by itself at {}. Nothing is lost.", at(S.sy-next)); }
+        return @tr("It tries again by itself. Nothing is lost.");
+    }
+}
+
+component Tile inherits Box {
+    in property <string> label;
+    in property <string> value;
+    in property <color> tint: Tok.ink;
+    height: 74px;
+    horizontal-stretch: 1;
+    preferred-width: 0;
+    VerticalLayout {
+        padding-left: 16px;
+        padding-right: 12px;
+        alignment: center;
+        spacing: 5px;
+        UiText { text: root.label; font-size: 13px; color: Tok.body; }
+        NumText { text: root.value; font-size: 20px; font-weight: 600; color: root.tint; overflow: elide; }
+    }
+}
+
+component Tab inherits Rectangle {
+    in property <string> text;
+    in property <string> key;
+    in property <int> n;
+    property <bool> on: S.sy-tab == root.n;
+    height: 32px;
+    border-radius: Tok.r-pill;
+    background: root.on ? Tok.surface : transparent;
+    TouchArea { clicked => { S.press(root.key); } mouse-cursor: pointer; }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 8px;
+        NumText { text: root.text; font-size: 13px; font-weight: 600; color: root.on ? Tok.ink : Tok.body; vertical-alignment: center; }
+        UiText { text: root.key; font-size: 11px; color: Tok.mute; vertical-alignment: center; }
+    }
+}
+
+global SendCol {
+    out property <length> what: 190px;
+    out property <length> by: 120px;
+    out property <length> made: 130px;
+    out property <length> amount: 120px;
+    out property <length> state: 110px;
+}
+
+component SendList inherits Box {
+    clip: true;
+    VerticalLayout {
+        HorizontalLayout {
+            height: 32px;
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 10px;
+            Th { text: @tr("What"); width: SendCol.what; }
+            Th { text: @tr("Details"); horizontal-stretch: 1; min-width: 0; preferred-width: 0; }
+            Th { text: @tr("Made by"); width: SendCol.by; }
+            Th { text: @tr("Made"); width: SendCol.made; }
+            Th { text: @tr("Amount"); width: SendCol.amount; horizontal-alignment: right; }
+            Th { text: @tr("State"); width: SendCol.state; horizontal-alignment: right; }
+        }
+        Rectangle { height: 1px; background: Tok.line; }
+        Flickable {
+            vertical-stretch: 1;
+            min-height: 38px;
+            VerticalLayout {
+            alignment: start;
+            for r[i] in S.sy-rows: Rectangle {
+                height: 38px;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 10px;
+                    NumText { width: SendCol.what; text: SyncWords.what(r); font-weight: 600; color: Tok.ink; overflow: elide; vertical-alignment: center; }
+                    UiText { horizontal-stretch: 1; min-width: 0; preferred-width: 0; text: SyncWords.details(r); color: Tok.ink; overflow: elide; vertical-alignment: center; }
+                    UiText { width: SendCol.by; text: r.by; color: Tok.ink; overflow: elide; vertical-alignment: center; }
+                    UiNumText { width: SendCol.made; text: SyncWords.at(r.made); color: Tok.ink; overflow: elide; vertical-alignment: center; }
+                    UiNumText { width: SendCol.amount; text: r.amount; color: Tok.ink; horizontal-alignment: right; vertical-alignment: center; }
+                    HorizontalLayout {
+                        width: SendCol.state;
+                        alignment: end;
+                        VerticalLayout { alignment: center; Pill { kind: r.state == 2 ? 0 : r.state == 1 ? 3 : r.state == 9 ? 2 : 1; text: SyncWords.state(r, i == 0); } }
+                    }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Tok.sep; }
+            }
+            }
+        }
+        Rectangle { height: 1px; background: Tok.line; }
+        UiNumText {
+            height: 36px;
+            x: 16px;
+            color: Tok.body;
+            font-size: 13px;
+            vertical-alignment: center;
+            text: S.sy-tab == 2 ? @tr("{0} of {1} shown, newest first.", S.sy-rows.length, S.sy-sent)
+                : @tr("{0} of {1} shown, oldest first. They are sent in this order.", S.sy-rows.length, S.sy-waiting);
+        }
+    }
+}
+
+// One refused entry. The chosen one (Up, Down) has the key on its button.
+component RefusedCard inherits Box {
+    in property <SendRow> r;
+    in property <int> i;
+    property <bool> cur: S.sy-cur == root.i;
+    border-width: root.cur ? 2px : 1px;
+    border-color: root.cur ? Tok.red : Tok.line;
+    height: all.preferred-height;
+    TouchArea { clicked => { S.pick("sync-row", root.i); } }
+    all := VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+                NumText { text: root.r.amount == "" ? SyncWords.what(root.r) : SyncWords.what(root.r) + " · " + root.r.amount; font-size: 14.5px; font-weight: 600; color: Tok.ink; overflow: elide; }
+                UiText { text: SyncWords.details(root.r) == "" ? SyncWords.made(root.r) : SyncWords.details(root.r) + " · " + SyncWords.made(root.r); font-size: 12.5px; color: Tok.body; overflow: elide; }
+            }
+            VerticalLayout { alignment: center; Pill { kind: 2; text: @tr("Not accepted"); } }
+        }
+        Rectangle {
+            background: Tok.red-soft;
+            border-radius: Tok.r-card;
+            VerticalLayout {
+                padding: 10px;
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 3px;
+                TightText { text: SyncWords.why(root.r); font-size: 13.5px; font-weight: 600; color: Tok.red-text; wrap: word-wrap; }
+                UiText { text: SyncWords.safe(root.r); font-size: 13px; color: Tok.red-text; wrap: word-wrap; }
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            Btn { text: @tr("Try again"); key: root.cur ? "F10" : ""; kind: root.cur ? 2 : 1; size: 1; clicked => { S.pick("sync-again", root.i); } }
+            // the server's own words, not translated
+            UiText {
+                horizontal-stretch: 1;
+                text: root.r.detail == "" ? @tr("Ref {}", root.r.seq) : @tr("For support: {0} · Ref {1}", root.r.detail, root.r.seq);
+                font-size: 12px;
+                color: Tok.body;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                horizontal-alignment: right;
+            }
+        }
+    }
+}
+
+component Refused inherits Flickable {
+    // the chosen card stays in sight
+    property <int> cur: S.sy-cur;
+    property <length> each: S.sy-rows.length == 0 ? 0px : self.content-height / S.sy-rows.length;
+    changed cur => {
+        self.content-y = -max(0px, min(self.each * self.cur, self.content-height - self.height));
+    }
+    VerticalLayout {
+        alignment: start;
+        spacing: 10px;
+        for r[i] in S.sy-rows: RefusedCard { r: r; i: i; }
+        UiText { text: @tr("Bills, returns and voids cannot be removed here: they happened. If “Try again” does not help, call bookledger support and give the Ref number."); font-size: 13px; color: Tok.body; wrap: word-wrap; }
+    }
+}
+
+component Nothing inherits Box {
+    in property <string> title;
+    in property <string> text;
+    in property <bool> good: true;
+    VerticalLayout {
+        alignment: center;
+        spacing: 10px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 48px;
+                height: 48px;
+                border-radius: 24px;
+                background: root.good ? Tok.green-soft : Tok.amber-soft;
+                Icon { commands: root.good ? Icons.check : Icons.alert; size: 22px; stroke: root.good ? Tok.green-text : Tok.amber-deep; }
+            }
+        }
+        TightText { text: root.title; font-size: 18px; font-weight: 600; color: Tok.ink; horizontal-alignment: center; }
+        UiText { text: root.text; color: Tok.body; horizontal-alignment: center; wrap: word-wrap; }
+    }
+}
+
+component Fact inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    Rectangle { height: 1px; background: Tok.sep; }
+    HorizontalLayout {
+        height: 33px;
+        spacing: 10px;
+        UiText { text: root.label; color: Tok.body; vertical-alignment: center; }
+        NumText { horizontal-stretch: 1; min-width: 0; preferred-width: 0; text: root.value; font-weight: 600; color: Tok.ink; horizontal-alignment: right; overflow: elide; vertical-alignment: center; }
+    }
+}
+
+export component SyncScreen inherits Rectangle {
+    HorizontalLayout {
+        padding-left: Tok.gap;
+        padding-right: Tok.gap;
+        padding-bottom: Tok.gap;
+        Pane {
+            VerticalLayout {
+                HorizontalLayout {
+                    height: 52px;
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    TightText { text: @tr("Sync centre"); font-size: 18px; font-weight: 600; color: Tok.ink; vertical-alignment: center; horizontal-stretch: 1; }
+                    VerticalLayout { alignment: center; Btn { text: @tr("Back"); key: @tr("Esc"); kind: 1; size: 1; clicked => { S.press("Esc"); } } }
+                }
+                Rectangle { height: 1px; background: Tok.line; }
+                VerticalLayout {
+                    vertical-stretch: 1;
+                    padding: 20px;
+                    padding-top: 12px;
+                    spacing: 12px;
+                    HorizontalLayout {
+                        UiText { horizontal-stretch: 1; text: @tr("Everything is saved on this PC first, then sent to the bookledger server."); color: Tok.body; vertical-alignment: center; }
+                        if S.sy-line == 4: Btn { text: @tr("Sign in again"); key: "F8"; kind: 2; clicked => { S.press("F8"); } }
+                        if S.sy-line != 4: Btn {
+                            text: S.sy-busy ? @tr("Sending…") : S.sy-waiting == 0 ? @tr("Check now") : @tr("Send now");
+                            key: "F5";
+                            kind: S.sy-waiting == 0 ? 1 : 2;
+                            disabled: S.sy-busy;
+                            clicked => { S.press("F5"); }
+                        }
+                    }
+                    if S.sy-unread != "": Nothing {
+                        vertical-stretch: 1;
+                        good: false;
+                        title: @tr("The waiting list could not be read");
+                        text: @tr("Bills still save. Close the app and start it again. If this stays, call bookledger support: {}", S.sy-unread);
+                    }
+                    if S.sy-unread == "": HorizontalLayout {
+                        spacing: 12px;
+                        Tile { label: @tr("Waiting on this PC"); value: S.sy-waiting; }
+                        Tile { label: @tr("Need the owner"); value: S.sy-refused; tint: S.sy-refused > 0 ? Tok.red-text : Tok.ink; }
+                        Tile { label: @tr("Last sent"); value: SyncWords.at(S.sy-last-sent); }
+                        Tile { label: @tr("Server"); value: S.sy-line == 1 ? @tr("No contact") : S.sy-line == 4 ? @tr("Signed out") : S.sy-line == 0 ? @tr("Connected") : @tr("Not taking entries"); tint: S.sy-line == 0 ? Tok.green-text : Tok.amber-deep; }
+                    }
+                    if S.sy-unread == "": HorizontalLayout {
+                        vertical-stretch: 1;
+                        spacing: 16px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 10px;
+                            if S.sy-line != 0: Rectangle {
+                                background: Tok.amber-soft;
+                                border-radius: Tok.r-card;
+                                VerticalLayout {
+                                    padding: 10px;
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    spacing: 3px;
+                                    TightText { text: SyncWords.trouble(); font-size: 13.5px; font-weight: 600; color: Tok.amber-deep; wrap: word-wrap; }
+                                    UiText { text: SyncWords.calm(); font-size: 13px; color: Tok.amber-deep; wrap: word-wrap; }
+                                    // the server's own words, not translated
+                                    if S.sy-line-detail != "": UiText { text: @tr("For support: {}", S.sy-line-detail); font-size: 12px; color: Tok.amber-deep; wrap: word-wrap; }
+                                }
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                Rectangle {
+                                    background: Tok.well;
+                                    border-radius: Tok.r-pill;
+                                    HorizontalLayout {
+                                        padding: 3px;
+                                        spacing: 4px;
+                                        Tab { n: 0; key: "F2"; text: @tr("Waiting ({})", S.sy-waiting); }
+                                        Tab { n: 1; key: "F3"; text: @tr("Need the owner ({})", S.sy-refused); }
+                                        Tab { n: 2; key: "F4"; text: @tr("Sent today ({})", S.sy-sent); }
+                                    }
+                                }
+                            }
+                            if S.sy-tab == 0 && S.sy-waiting == 0: Nothing {
+                                vertical-stretch: 1;
+                                good: S.sy-refused == 0;
+                                title: S.sy-refused == 0 ? @tr("Everything is sent") : @tr("Nothing waits, but not everything is sent");
+                                text: S.sy-refused == 0 ? @tr("Nothing waits on this PC. {n} entry went to the server today." | "Nothing waits on this PC. {n} entries went to the server today." % S.sy-sent)
+                                    : @tr("{n} entry was not accepted and needs the owner (F3)." | "{n} entries were not accepted and need the owner (F3)." % S.sy-refused);
+                            }
+                            if S.sy-tab == 1 && S.sy-refused == 0: Nothing { vertical-stretch: 1; title: @tr("Nothing needs the owner"); text: @tr("The server has accepted every entry it was sent."); }
+                            if S.sy-tab == 2 && S.sy-sent == 0: Nothing { vertical-stretch: 1; good: false; title: @tr("Nothing was sent today"); text: @tr("What went before today is not listed here."); }
+                            if S.sy-tab == 1 && S.sy-refused > 0: Refused { vertical-stretch: 1; min-height: 60px; }
+                            if (S.sy-tab == 0 && S.sy-waiting > 0) || (S.sy-tab == 2 && S.sy-sent > 0): SendList { vertical-stretch: 1; }
+                        }
+                        VerticalLayout {
+                            width: 286px;
+                            spacing: 12px;
+                            alignment: start;
+                            if S.bk-on: Box {
+                                VerticalLayout {
+                                    padding: 16px;
+                                    spacing: 8px;
+                                    TightText { text: BackupWords.title(); font-size: 14px; font-weight: 600; color: S.bk-alarm || !S.bk-chosen ? Tok.red-text : Tok.ink; wrap: word-wrap; }
+                                    if S.bk-has-good: UiText { text: BackupWords.good-copy(); font-size: 12.5px; color: Tok.body; wrap: word-wrap; }
+                                    HorizontalLayout { alignment: start; Btn { text: @tr("Open backups"); key: @tr("Ctrl Shift B"); kind: 1; size: 1; clicked => { S.press("Ctrl+Shift+B"); } } }
+                                }
+                            }
+                            Box {
+                                VerticalLayout {
+                                    padding: 16px;
+                                    padding-bottom: 8px;
+                                    TightText { height: 26px; text: @tr("From the server to this PC"); font-size: 14px; font-weight: 600; color: Tok.ink; }
+                                    Fact { label: @tr("Latest data"); value: SyncWords.at(S.sy-last-read); }
+                                    Fact { label: @tr("Products"); value: S.sy-products; }
+                                    Fact { label: @tr("Customers"); value: S.sy-customers; }
+                                    Fact { label: @tr("This PC is"); value: S.till-name; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

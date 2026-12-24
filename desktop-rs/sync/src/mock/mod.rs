@@ -455,6 +455,11 @@ impl State {
         self.bill_nos.insert(no.to_string(), format!("other-{no}"));
     }
 
+    /// The other till's bill is gone again.
+    pub fn free_bill_no(&mut self, no: &str) {
+        self.bill_nos.remove(no);
+    }
+
     fn refuse(&mut self, kind: &str, id: &str, code: &str, msg: &str) -> (u16, Value) {
         self.refusals.push((kind.into(), id.into(), code.into()));
         (200, json!({"ok": false, "refused": true, "code": code, "message": format!("{code}: {msg}"), "exception_id": self.refusals.len(), "server_time": self.server_time()}))
