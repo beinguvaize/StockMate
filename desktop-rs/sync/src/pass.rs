@@ -5,6 +5,13 @@
 //! first: the server works that out). The app has public keys only, so a pass can be read and
 //! checked without the internet and cannot be made or changed on the PC.
 //!
+//! **Asked for each time.** The app sends a new random number with each request ([`Keeper::ask`])
+//! and the server signs it into the pass as `request`. Only the answer with the number that the app
+//! is waiting for is believed, once, and only within [`ANSWER_WITHIN`]. So an answer that was kept,
+//! or held back, does not win days, whatever was done to the file and the credential store. The
+//! number is in memory only: one that was saved would come back with an old copy of the file, and the
+//! kept answer to it would be good again. If the app is stopped while it waits, it asks anew.
+//!
 //! **Off until there is a key**: `KEYS` is empty and nothing calls this yet. The till goes on
 //! with its own rule (`Till::offline_view`).
 //!
@@ -12,7 +19,7 @@
 //! ```json
 //! {"kid": "k1", "sig": "<128 hex digits>", "payload":
 //!   "{\"v\":2,\"kid\":\"k1\",\"tenant\":\"..\",\"device\":\"..\",\"plan\":\"PRO\",\"status\":\"ACTIVE\",
-//!     \"modules\":[\"payroll\"],\"server_now\":\"2026-12-24T10:00:00Z\",\"expires_at\":\"2027-01-23T10:00:00Z\"}"}
+//!     \"modules\":[\"payroll\"],\"request\":\"<32 hex digits>\",\"server_now\":\"2026-12-24T10:00:00Z\",\"expires_at\":\"2027-01-23T10:00:00Z\"}"}
 //! ```
 //!
 //! **What time it is.** The clock of a PC can be set by anyone, so three things are kept, all in
@@ -27,7 +34,8 @@
 //!
 //! **What it cannot see**
 //! - a clock set back while the app is closed, together with an old copy of the file and a
-//!   credential store that was emptied, or given an old note of our own again;
+//!   credential store that was emptied or given an old note of our own again. A damaged note, or one
+//!   of another till or file, counts for no more than none;
 //! - a clock set back by a little each night on a PC that is shut down for the night: only the time
 //!   since it was started counts then (on a PC that sleeps, the night counts);
 //! - anything done by someone who can read the encrypted file: the key of the seal is in it.
@@ -65,6 +73,8 @@ pub const CLOCK_WARN: i64 = 10 * 60;
 const DAY: i64 = 86_400;
 /// No pass is longer, whatever it says.
 const LONGEST: i64 = 366 * DAY;
+/// An answer that takes longer is too old to set the time by.
+pub const ANSWER_WITHIN: Duration = Duration::from_secs(120);
 /// How often the time is written down.
 const WRITE_EVERY: i64 = 300;
 /// See [`Times::is_put_right`].
@@ -81,6 +91,8 @@ pub struct Pass {
     pub device: String,
     pub plan: String,
     pub modules: Vec<String>,
+    /// The number of the request that it answers.
+    request: String,
     /// Server time.
     pub issued: i64,
     pub ends: i64,
@@ -99,6 +111,8 @@ pub enum PassError {
     ShopNotActive(String),
     /// Not newer than what this PC has.
     Old,
+    /// Not the answer to the request that the app is waiting for, or it came too late.
+    NotAsked,
     Store(StoreError),
 }
 
@@ -112,6 +126,7 @@ impl std::fmt::Display for PassError {
             PassError::OtherPc => write!(f, "the pass is for another PC"),
             PassError::ShopNotActive(s) => write!(f, "the shop is {s}"),
             PassError::Old => write!(f, "the pass is not newer than the last one"),
+            PassError::NotAsked => write!(f, "the pass does not answer the request that was sent, or came too late"),
             PassError::Store(e) => write!(f, "the pass could not be kept: {e:?}"),
         }
     }
@@ -181,6 +196,7 @@ pub fn verify(answer: &Value, keys: &[(&str, &str)], tenant: &str, device: &str)
         tenant: tenant.into(),
         device: device.into(),
         plan: text("plan")?.into(),
+        request: text("request")?.into(),
         modules: modules.iter().map(|m| m.as_str().map(String::from)).collect::<Option<_>>().ok_or(Unreadable("modules"))?,
         issued,
         ends,
@@ -334,6 +350,8 @@ pub struct Keeper {
     pass: Option<Pass>,
     times: Option<Times>,
     written: Option<Times>,
+    /// The number of the request that is under way, and when it was sent (the PC's counter).
+    asked: Option<(String, Duration)>,
     /// Something that went wrong beside the work, for the log. The pass goes on.
     pub problem: Option<String>,
 }
@@ -377,15 +395,33 @@ impl Keeper {
             pass,
             times,
             written: None,
+            asked: None,
             problem,
         }
     }
 
-    /// The server's answer. A pass that is not newer than the last contact changes nothing: one
-    /// that was kept aside cannot turn the time back.
+    /// Just before a request is sent: the number to send with it. An answer to an earlier one is
+    /// not believed any more.
+    pub fn ask(&mut self, up: Duration) -> Result<String, PassError> {
+        self.asked = None;
+        let mut n = [0u8; 16];
+        getrandom::fill(&mut n).map_err(|e| PassError::Store(StoreError::Db(e.to_string())))?;
+        let n = hex(&n);
+        self.asked = Some((n.clone(), up));
+        Ok(n)
+    }
+
+    /// The server's answer to the last [`ask`](Keeper::ask). Each request has one: after a wrong
+    /// one the app asks anew. A pass that is not newer than the last contact changes nothing.
     pub fn take(&mut self, store: &mut SqlStore, answer: &Value, pc: i64, up: Duration) -> Result<(), PassError> {
+        let asked = self.asked.take();
         let keys: Vec<(&str, &str)> = self.keys.iter().map(|k| (k.0.as_str(), k.1.as_str())).collect();
         let pass = verify(answer, &keys, &self.tenant, &self.device)?;
+        // a counter that is lower than at the request: nothing can be said about how long it took
+        let in_time = |sent: Duration| up.checked_sub(sent).is_some_and(|took| took <= ANSWER_WITHIN);
+        if !asked.is_some_and(|(n, sent)| n == pass.request && in_time(sent)) {
+            return Err(PassError::NotAsked);
+        }
         if self.times.is_some_and(|t| pass.issued <= t.contact) {
             return Err(PassError::Old);
         }
