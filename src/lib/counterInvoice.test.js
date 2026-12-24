@@ -37,6 +37,19 @@ describe('counter GST invoice carries the sale\'s own taxable value and GST', ()
     expect(g.igst).toBe(103.5);
     expect(g.cgst).toBe(0);
   });
+  it('no-GST shop: no GST whatever the rate, and 1,000 bills equal the till\'s total', () => {
+    const g = counterInvoiceGst(saleOf('NONE').saleData, { taxMode: 'none' });
+    expect([g.taxable, g.totalTax, g.grandTotal, g.roundOff]).toEqual([900, 0, 900, 0]);
+    let seed = 7;
+    const rnd = (n) => { seed = (seed * 48271) % 2147483647; return seed % n; };
+    for (let i = 0; i < 1000; i += 1) {
+      const lines = Array.from({ length: 1 + rnd(5) }, () => ({ name: 'x', price: (1 + rnd(99999)) / 100, quantity: 1 + rnd(9), taxRate: [0, 5, 18][rnd(3)] }));
+      const t = computePosTotals(lines, { taxMode: 'NONE', discount: String(rnd(60000) / 100) });
+      const inv = counterInvoiceGst({ items: lines, discount: t.discountAmt, gstAfterDiscount: t.gstAfterDiscount }, { taxMode: 'NONE' });
+      expect(inv.totalTax).toBe(0);
+      expect(inv.grandTotal).toBe(r2(t.total));
+    }
+  });
   it('a bill not made by the rule: as before (price read as GST-inclusive, rupee-rounded)', () => {
     const g = counterInvoiceGst({ items, discount: 0, gstAfterDiscount: false }, { taxMode: 'EXCLUSIVE' });
     expect(g.grandTotal).toBe(1000);
