@@ -10,7 +10,7 @@ The core repeats rules that already exist. It never makes one up. Where the serv
 | Quantity on a return | `i64`, `_micro` | millionths |
 | Unit price | `i64`, `_e4` | 1/10,000 rupee |
 | Longer price, percent, fee | `wide::Dec` | exact decimal, up to 18 places |
-| Price out of a pack of whole pieces, on an estimate | `Dec` and `price_per` | the pack's price and its size, not the divided digits (see Pack prices: open) |
+| Price made by dividing (a pack, a part pack, GST taken out), on an estimate | `Dec` and `price_per` | the fraction it was made from, not the divided digits (see Pack prices) |
 | GST rate | `u32`, `_bp` | basis points (5% = 500) |
 
 Products over many lines: `i128`, or `BigInt` when a `Dec` is involved. Across the WASM boundary results go as decimal strings.
@@ -34,12 +34,17 @@ One rule, as Postgres `ROUND(numeric)`: nearest, a half away from zero. Use `mon
 
 A sum of saved figures (balance, day book, P&L) adds figures that are already rounded. Do not work them out again from the lines unless the server function does.
 
-## Pack prices: open
-Settle these before stage 3b shows the core's figure on a quotation, proforma, challan or Invoice only. Until then nothing is worse than before: a pack that is not found goes as its digits. Counts are the Tester's, on 20,000 made-up documents each (24 Dec 2026).
+## Pack prices
+A quotation, proforma, challan or Invoice only keeps the price of one piece: 926.50 for 3 as 308.8333333333333. `packPriceOf` (`src/lib/rustcore/estimateShadow.js`) finds the fraction with the smallest `price_per` those digits can have come from, and the core works on that. It covers packs of 2 to 1,000 pieces, part packs to the gram (0.15 kg), a price with GST taken out (divided by 1.18), and both together: `price_per` up to 140,000. A pack may cost over Rs 10 crore; one piece must be under it. In `packPrice.test.js`, 20,000 documents of each kind, the core's total and GST are right on all of them.
 
-- **Packs of a part (0.15 to 0.9 kg).** Only whole-number pack sizes are looked for, so about 60% of these prices are recognised. The core's total is still a rupee off on 58 (9 in the run where 18% GST is taken out of the price). The web is right on all of them.
-- **A price saved in Add item is first cut to 4 decimals** (308.8333), so no pack can be found. Web and core agree with each other, and both miss what the shop means by a rupee on 374. That is today's web behaviour. Proposal, not built: keep the pack's price and size on the product.
-- **A pack dearer than Rs 10 crore** is refused by the core and counted as a core error.
+A number has 15 to 17 digits, so for very dear goods two packs can fit the same digits:
+
+- **Always found:** the price of one piece x `price_per` is under Rs 5.3 crore. `price_per` is after cancelling: 118 for 18% is 59.
+- **Above that, and `price_per` over 1,000** (GST taken out and then a pack, or a pack of 1.001 kg and more to the gram): another fraction may fit. The document is not compared (skip reason `pack-price`); nothing is guessed. A price of one piece under Rs 380 is never in this group.
+- **`price_per` up to 1,000** is taken when no other pack of up to 1,000 fits. Under Rs 53,000 for one piece nothing else can fit. Above it, a price that really had GST taken out and then a pack can be read as a simpler one that gives the same digits. In a made-up run this began above Rs 1 lakh for one piece. The two are within 1 part in 10^15, so a total could differ only when it sits on exactly 50 paise.
+- **Digits that stop by chance:** a divided price whose text has 12 digits or fewer is taken as typed (2 of 1,080,000 made-up prices).
+
+Open, for the owner: **a price saved in Add item is first cut to 4 decimals** (308.8333), so no pack can be found. Web and core agree with each other, and both miss what the shop means by a rupee on 374 of the Tester's 20,000 documents (24 Dec 2026). That is today's web behaviour. Proposal, not built: keep the pack's price and size on the product.
 
 Bills are not part of this. Their digits stay, because the server multiplies quantity by price for the bill's GST, for refunds and for till bills; the total of a web or phone bill it stores as it is sent.
 

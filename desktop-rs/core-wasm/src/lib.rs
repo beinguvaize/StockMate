@@ -52,11 +52,14 @@ use wasm_bindgen::prelude::wasm_bindgen;
 const MAX_LINES: usize = 2_000;
 const MAX_QTY_MILLI: i64 = 100_000_000; // 100,000 units
 const MAX_PRICE_E4: i64 = 100_000_000_000; // ₹1 crore a unit
-const MAX_PACK: u32 = 1_000;
+/// 1,000 pieces, or a pack to the gram, with GST of up to 40% taken out of the price.
+const MAX_PACK: u32 = 140_000;
 const MAX_MONTHS: u32 = 600;
 const MAX_PAISE: i64 = 10_000_000_000_000; // ₹1,000 crore
 /// Digits before the point in a `price` (₹1 crore a unit, as MAX_PRICE_E4) and a fee.
 const MAX_PRICE_INT_DIGITS: usize = 8;
+/// The same for the price of a whole pack; one piece of it is held to MAX_PRICE_INT_DIGITS.
+const MAX_PACK_PRICE_INT_DIGITS: usize = 14;
 const MAX_FEE_INT_DIGITS: usize = 11;
 
 #[derive(Deserialize)]
@@ -278,7 +281,7 @@ fn micro(i: usize, l: &LineIn) -> Result<i64, Reply> {
 }
 
 /// The price and GST rate every kind of line has, checked.
-fn price_of(i: usize, price_e4: Option<i64>, price: &Option<String>, gst_bp: u32) -> Result<Dec, Reply> {
+fn price_of(i: usize, price_e4: Option<i64>, price: &Option<String>, gst_bp: u32, max_int_digits: usize) -> Result<Dec, Reply> {
     if gst_bp > 10_000 {
         return Err(err("BAD_INPUT", format!("line {i}: gst_bp above 10000")));
     }
@@ -286,7 +289,7 @@ fn price_of(i: usize, price_e4: Option<i64>, price: &Option<String>, gst_bp: u32
         (Some(p), None) if (0..=MAX_PRICE_E4).contains(&p) => Ok(Dec::from_e4(p)),
         (Some(_), None) => Err(err("BAD_INPUT", format!("line {i}: price_e4 out of range"))),
         (None, Some(s)) => {
-            Dec::parse(s, MAX_PRICE_INT_DIGITS).ok_or_else(|| err("BAD_INPUT", format!("line {i}: price is not a plain decimal of at most 18 decimals")))
+            Dec::parse(s, max_int_digits).ok_or_else(|| err("BAD_INPUT", format!("line {i}: price is not a plain decimal of at most 18 decimals")))
         }
         _ => Err(err("BAD_INPUT", format!("line {i}: give price_e4 or price, not both or neither"))),
     }
@@ -315,7 +318,7 @@ fn convert(input: &str) -> Result<(Vec<WideLine>, i64, TaxMode, Charges), Reply>
     let delivery_fee = amount(&bill.delivery_fee, MAX_FEE_INT_DIGITS, "delivery_fee")?;
     let mut lines = Vec::with_capacity(bill.lines.len());
     for (i, l) in bill.lines.iter().enumerate() {
-        let price = price_of(i, l.price_e4, &l.price, l.gst_bp)?;
+        let price = price_of(i, l.price_e4, &l.price, l.gst_bp, MAX_PRICE_INT_DIGITS)?;
         if l.price.is_some() && l.line_discount_paise != 0 {
             return Err(err("BAD_INPUT", format!("line {i}: a `price` line takes no line_discount_paise")));
         }
@@ -373,7 +376,7 @@ fn return_lines(lines: &[LineIn]) -> Result<Vec<ReturnLine>, Reply> {
         .enumerate()
         .map(|(i, l)| match l.product {
             Some(product) if l.line_discount_paise == 0 && l.discount_pct.is_none() && l.price_per.is_none() => {
-                Ok(ReturnLine { product, qty_micro: micro(i, l)?, price: price_of(i, l.price_e4, &l.price, l.gst_bp)?, gst_bp: l.gst_bp })
+                Ok(ReturnLine { product, qty_micro: micro(i, l)?, price: price_of(i, l.price_e4, &l.price, l.gst_bp, MAX_PRICE_INT_DIGITS)?, gst_bp: l.gst_bp })
             }
             _ => Err(err("BAD_INPUT", format!("line {i}: a return's line needs a product and takes no line_discount_paise"))),
         })
@@ -423,13 +426,17 @@ fn convert_estimate(input: &str) -> Result<Reply, Reply> {
     }
     let mut lines = Vec::with_capacity(e.lines.len());
     for (i, l) in e.lines.iter().enumerate() {
-        let price = price_of(i, l.price_e4, &l.price, l.gst_bp)?;
+        let digits = if l.price_per.is_some() { MAX_PACK_PRICE_INT_DIGITS } else { MAX_PRICE_INT_DIGITS };
+        let price = price_of(i, l.price_e4, &l.price, l.gst_bp, digits)?;
         let discount_pct = amount(&l.discount_pct, 3, "discount_pct")?;
         if l.product.is_some() || l.line_discount_paise != 0 || discount_pct.rounded_e4() > 1_000_000 {
             return Err(err("BAD_INPUT", format!("line {i}: an estimate's line takes a discount_pct up to 100, no product, no line_discount_paise")));
         }
         if l.price_per.is_some_and(|n| l.price.is_none() || !(1..=MAX_PACK).contains(&n)) {
             return Err(err("BAD_INPUT", format!("line {i}: price_per goes with price and is 1 to {MAX_PACK}")));
+        }
+        if l.price_per.is_some_and(|n| !price.under(MAX_PRICE_INT_DIGITS as u32, n)) {
+            return Err(err("BAD_INPUT", format!("line {i}: one piece of the pack costs more than {MAX_PRICE_INT_DIGITS} digits")));
         }
         lines.push(EstimateLine { qty_milli: milli(i, l)?, price, price_per: l.price_per.unwrap_or(1), discount_pct, gst_bp: l.gst_bp });
     }
@@ -631,13 +638,15 @@ mod tests {
         // A price out of a pack: 926.50 for 3, and 3 of them. Estimates only, and only with `price`.
         let pack = |price: &str| format!(r#"{{"tax_mode":"NONE","lines":[{{"qty_milli":3000,{price},"gst_bp":0}}]}}"#);
         assert!(estimate_totals_json(&pack(r#""price":"926.50","price_per":3"#)).contains(r#""subtotal":"92650""#));
-        for bad in [r#""price":"1","price_per":0"#, r#""price":"1","price_per":1001"#, r#""price":"1","price_per":1.5"#, r#""price_e4":1,"price_per":3"#] {
+        for bad in [r#""price":"1","price_per":0"#, r#""price":"1","price_per":140001"#, r#""price":"300000000","price_per":3"#, r#""price":"1","price_per":1.5"#, r#""price_e4":1,"price_per":3"#] {
             assert!(estimate_totals_json(&pack(bad)).starts_with(r#"{"ok":false"#), "{bad}");
         }
+        // A pack can cost more than one piece may: 299,999,999.99 for 3 (Rs 30 crore).
+        assert!(estimate_totals_json(&pack(r#""price":"299999999.99","price_per":3"#)).contains(r#""subtotal":"29999999999""#));
         assert!(bill_totals_json(&pack(r#""price":"926.50","price_per":3"#)).starts_with(r#"{"ok":false"#));
         assert!(return_totals_json(r#"{"tax_mode":"NONE","after_discount":true,"bill":[],"back":[{"product":1,"qty_micro":1000,"price":"1","price_per":3,"gst_bp":0}]}"#).starts_with(r#"{"ok":false"#));
         // The largest estimate allowed does not overflow, whatever the packs.
-        let packs: Vec<String> = (0..MAX_LINES).map(|i| format!(r#"{{"qty_milli":100000000,"price":"99999999.999999999999999999","price_per":{},"gst_bp":10000}}"#, i % 1000 + 1)).collect();
+        let packs: Vec<String> = (0..MAX_LINES).map(|i| format!(r#"{{"qty_milli":100000000,"price":"99999999.999999999999999999","price_per":{},"gst_bp":10000}}"#, 140_000 - i)).collect();
         let out = estimate_totals_json(&format!(r#"{{"tax_mode":"INCLUSIVE","lines":[{}]}}"#, packs.join(",")));
         assert!(out.starts_with(r#"{"ok":true"#) && !out.contains("9223372036854775807"));
         let big = vec![r#"{"qty_milli":100000000,"price":"99999999.999999999999999999","discount_pct":"0.000000000000000001","gst_bp":10000}"#; MAX_LINES].join(",");
