@@ -81,32 +81,44 @@ export async function supportedFormats(win = typeof window !== 'undefined' ? win
 }
 
 /**
- * Accept a code only when the same value is read twice in a row.
+ * Accept a code only when the same value is read twice in a row, and take it
+ * once for as long as it is in view.
  *
  * A camera frame is not a scanner trigger: it decodes continuously, and a
  * partially-lit or angled barcode can decode to something plausible for one
  * frame. Two agreeing reads costs about 100ms and is the difference between
  * scanning an item and billing a different one.
  *
+ * A code that was taken is not taken again until the camera has looked for
+ * `awayMs` without seeing it. A cashier holds the pack up for longer than two
+ * looks, and each extra pair would be one more unit on the bill. Only looks
+ * count: a pause between two of them (a hidden tab) is not the pack going away.
+ *
  * Stateful by design, one per open scanner.
  */
-export function createScanGate({ confirmations = 2 } = {}) {
+export function createScanGate({ confirmations = 2, awayMs = 1000, now = Date.now } = {}) {
   let last = null;
   let count = 0;
+  const taken = new Map(); // code -> when it was first missing, null while in view
+  const read = (v) => {
+    if (v === last) count += 1;
+    else { last = v; count = 1; }
+    if (count < confirmations || taken.has(v)) return null;
+    taken.set(v, null);
+    return v;
+  };
   return {
-    /** Returns the code once it is confirmed, else null. */
-    offer(code) {
-      const v = String(code ?? '').trim();
-      if (!v) return null;
-      if (v === last) count += 1;
-      else { last = v; count = 1; }
-      if (count >= confirmations) {
-        last = null;
-        count = 0;
-        return v;
+    /** One look of the camera, with every code in it: the code to take, else null. */
+    look(codes) {
+      const seen = codes.map((c) => String(c ?? '').trim()).filter(Boolean);
+      const at = now();
+      for (const [code, since] of taken) {
+        if (seen.includes(code)) taken.set(code, null);
+        else if (since === null) taken.set(code, at);
+        else if (at - since >= awayMs) { taken.delete(code); if (last === code) last = null; }
       }
+      for (const v of seen) { const hit = read(v); if (hit) return hit; }
       return null;
     },
-    reset() { last = null; count = 0; },
   };
 }
