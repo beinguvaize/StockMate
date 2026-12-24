@@ -29,19 +29,36 @@
 --          what is left of the bill.
 --        - a marked bill, over by more: refused, nothing is written.
 --            HINT REFUND_ABOVE_BILL, ERRCODE 23514
+--          Not when a returned product is on more than one line of the bill:
+--          its discount is shared per unit over those lines, and an old app
+--          can send them as one line, so an honest return can come out above.
+--          That one is cut.
 --        - an unmarked bill, over by more: cut to what is left, NOT refused.
 --          Its refund is the client's units x price, which never took off the
 --          bill's discount (all old bills, and shops with no GST today), so a
 --          refusal would block ordinary returns of discounted bills.
---      "The bill" is its total, not the money received: a return of a credit
---      bill lowers what the customer owes.
+--      "The bill" is its total, not the money received: a return of a
+--      customer's credit bill lowers what they owe.
+--
+--   3. A return with no customer pays its value out in cash at once. On a bill
+--      not fully paid it paid out the whole value (Rs 90 back on Rs 50 paid).
+--      It is now cut to what was paid and not yet paid back. A bill marked PAID
+--      counts as paid in full. For a customer nothing changes: money back was
+--      already held to the credit they hold.
+--   4. A till return names a product and a quantity, nothing else. It took the
+--      price and rate of the product's FIRST bill line for every unit. It now
+--      takes the bill's lines in order, by what each has left
+--      (till_return_split), so returning both lines of a two-rate product
+--      gives back both. A product on one line: exactly as before.
 --
 -- Unchanged: a return with no bill; stock, batches and cost; the profit rule;
 -- rows already stored. No table, column or trigger. Signatures kept.
 --
--- Patched by anchor (each found exactly once) with an md5 guard on both
--- bodies as read on DEV on 24 Dec 2026. Undo:
--- supabase/tests/return_own_gst_rate_undo.sql
+-- Patched by anchor (each found exactly once) with an md5 guard. It can go in
+-- before or after 20270237 and 20270240, which patch other places of
+-- process_sales_return by anchor too: the four bodies those two can leave are
+-- all accepted, and the undo gives back the same one.
+-- Undo: supabase/tests/return_own_gst_rate_undo.sql
 -- ============================================================================
 
 SET LOCAL lock_timeout = '10s';
@@ -109,7 +126,7 @@ END;
 $function$;
 
 CREATE OR REPLACE FUNCTION public.sales_return_refund_capped(
-  p_return_id text, p_tenant_id uuid, p_sale_id text, p_client_total numeric)
+  p_return_id text, p_tenant_id uuid, p_sale_id text, p_client_id text, p_client_total numeric)
 RETURNS numeric
 LANGUAGE plpgsql STABLE
 SET search_path TO 'public'
@@ -120,10 +137,14 @@ DECLARE
   v_bill   numeric;
   v_marked boolean;
   v_left   numeric;
+  v_split  boolean;
+  v_status text;
+  v_paid   numeric;
 BEGIN
   IF p_sale_id IS NULL OR v_refund IS NULL THEN RETURN v_refund; END IF;
-  SELECT ROUND(COALESCE(s."totalAmount", 0), 2), COALESCE(s.gst_after_discount, false)
-    INTO v_bill, v_marked
+  SELECT ROUND(COALESCE(s."totalAmount", 0), 2), COALESCE(s.gst_after_discount, false),
+         upper(COALESCE(s."paymentStatus", '')), COALESCE(s."paidAmount", 0)
+    INTO v_bill, v_marked, v_status, v_paid
     FROM public.sales s WHERE s.id = p_sale_id AND s.tenant_id = p_tenant_id;
   IF NOT FOUND THEN RETURN v_refund; END IF;
   SELECT GREATEST(v_bill - COALESCE(sum(r.total_amount), 0), 0) INTO v_left
@@ -131,8 +152,14 @@ BEGIN
    WHERE r.sale_id = p_sale_id AND r.tenant_id = p_tenant_id
      AND r.deleted_at IS NULL AND r.id <> p_return_id;
 
-  IF v_refund <= v_left THEN RETURN v_refund; END IF;
-  IF v_marked AND v_refund - v_left > 1 THEN
+  -- A returned product on more than one line of the bill (see the header).
+  SELECT EXISTS (
+    SELECT 1 FROM public.sale_items si
+     WHERE si.sale_id = p_sale_id AND si.tenant_id = p_tenant_id AND si.deleted_at IS NULL
+       AND si.product_id IN (SELECT ri.product_id FROM public.sales_return_items ri
+                              WHERE ri.return_id = p_return_id AND ri.tenant_id = p_tenant_id AND ri.deleted_at IS NULL)
+     GROUP BY si.product_id HAVING count(*) > 1) INTO v_split;
+  IF v_marked AND NOT v_split AND v_refund - v_left > 1 THEN
     RAISE EXCEPTION USING
       MESSAGE = format('This return comes to Rs %s, but only Rs %s of this bill is left to give back.',
                        to_char(v_refund, 'FM999999999990.00'), to_char(v_left, 'FM999999999990.00')),
@@ -140,18 +167,77 @@ BEGIN
                        to_char(v_bill, 'FM999999999990.00'), to_char(v_bill - v_left, 'FM999999999990.00')),
       HINT    = 'REFUND_ABOVE_BILL', ERRCODE = '23514';
   END IF;
-  RETURN v_left;
+  v_refund := LEAST(v_refund, v_left);
+
+  -- No customer: this is cash out, now. Never more than came in.
+  IF NULLIF(btrim(COALESCE(p_client_id, '')), '') IS NULL AND v_status IN ('UNPAID', 'PARTIAL', 'PENDING') THEN
+    SELECT GREATEST(v_paid - COALESCE(sum(f.amount), 0), 0) INTO v_paid
+      FROM public.client_refunds f
+      JOIN public.sales_returns r ON r.id = f.return_id AND r.tenant_id = f.tenant_id
+     WHERE r.sale_id = p_sale_id AND r.tenant_id = p_tenant_id
+       AND r.deleted_at IS NULL AND f.deleted_at IS NULL AND r.id <> p_return_id;
+    v_refund := LEAST(v_refund, ROUND(v_paid, 2));
+  END IF;
+  RETURN v_refund;
 END;
+$function$;
+
+-- Which of the bill's lines a till's "product, quantity" takes: price and rate
+-- groups in bill order, by the units each has left after the standing returns
+-- and what this return already took (p_taken, its items so far). The first group
+-- with enough left; if none has, the units are spread in order.
+CREATE OR REPLACE FUNCTION public.till_return_split(
+  p_tenant_id uuid, p_sale_id text, p_product_id text, p_qty numeric, p_taken jsonb)
+RETURNS TABLE (product_name text, hsn_code text, rate numeric, tax_rate numeric, qty numeric)
+LANGUAGE sql STABLE
+SET search_path TO 'public'
+AS $function$
+-- return_own_gst_rate (20270253)
+  WITH g AS (
+    SELECT si.rate AS price, si.tax_rate AS tax, min(si.line_no) AS ln, sum(COALESCE(si.quantity, 0)) AS sold,
+           (array_agg(si.product_name ORDER BY si.line_no))[1] AS nm, (array_agg(si.hsn_code ORDER BY si.line_no))[1] AS hs
+      FROM public.sale_items si
+     WHERE si.sale_id = p_sale_id AND si.tenant_id = p_tenant_id AND si.deleted_at IS NULL AND si.product_id = p_product_id
+     GROUP BY 1, 2
+  ), back AS (
+    SELECT ri.rate AS price, COALESCE(ri.tax_rate, 0) AS tax, ri.quantity AS q
+      FROM public.sales_return_items ri JOIN public.sales_returns r ON r.id = ri.return_id
+     WHERE r.sale_id = p_sale_id AND r.tenant_id = p_tenant_id AND r.deleted_at IS NULL AND ri.deleted_at IS NULL
+       AND ri.product_id = p_product_id
+    UNION ALL
+    SELECT (x->>'rate')::numeric, COALESCE((x->>'taxRate')::numeric, 0), (x->>'quantity')::numeric
+      FROM jsonb_array_elements(p_taken) x WHERE x->>'id' = p_product_id
+  ), own AS (
+    SELECT g.*, LEAST(g.sold, COALESCE((SELECT sum(b.q) FROM back b WHERE b.price = g.price AND b.tax = COALESCE(g.tax, 0)), 0)) AS used FROM g
+  ), spill AS ( -- returned units that match no line (an older return): taken off in order
+    SELECT o.*, o.sold - o.used AS free,
+           COALESCE((SELECT sum(b.q) FROM back b), 0) - sum(o.used) OVER () AS loose,
+           COALESCE(sum(o.sold - o.used) OVER (ORDER BY o.ln ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS before
+      FROM own o
+  ), l AS (
+    SELECT s.*, GREATEST(s.free - GREATEST(s.loose - s.before, 0), 0) AS lft FROM spill s
+  ), one AS (
+    SELECT min(l.ln) AS ln FROM l WHERE l.lft >= p_qty
+  ), w AS (
+    SELECT l.*, COALESCE(sum(l.lft) OVER (ORDER BY l.ln ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS gone FROM l
+  )
+  SELECT w.nm, w.hs, w.price, w.tax,
+         CASE WHEN one.ln IS NOT NULL THEN p_qty ELSE LEAST(w.lft, p_qty - w.gone) END
+    FROM w, one
+   WHERE CASE WHEN one.ln IS NOT NULL THEN w.ln = one.ln ELSE w.lft > 0 AND p_qty > w.gone END
+   ORDER BY w.ln
 $function$;
 
 -- Internal: called by the return writers only (SECURITY DEFINER, as their owner).
 REVOKE ALL ON FUNCTION public.sales_return_line_terms(text, uuid, text, jsonb) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.sales_return_refund_capped(text, uuid, text, numeric) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.sales_return_refund_capped(text, uuid, text, text, numeric) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.till_return_split(uuid, text, text, numeric, jsonb) FROM PUBLIC, anon, authenticated;
 
 DO $patch$
 DECLARE
   v_lines text := 'public.write_sales_return_lines(text,uuid,text,jsonb)';
   v_proc  text := 'public.process_sales_return(text,uuid,text,text,text,text,jsonb,numeric,text,date,numeric,text)';
+  v_till  text := 'public.till_process_return(jsonb)';
   v_def   text;
   v_a     text;
   v_b     text;
@@ -160,8 +246,17 @@ BEGIN
   IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = v_lines::regprocedure) <> '3fa691a1cdc30df6b5c97d218bcf2c75' THEN
     RAISE EXCEPTION 'write_sales_return_lines is not the body 20270253 was written for';
   END IF;
-  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = v_proc::regprocedure) <> '5157b5104fc6cea97bfb39d003a45f19' THEN
+  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = v_proc::regprocedure) NOT IN (
+       '1857d19624c1cc7603fac873f79918d7',   -- neither 20270237 nor 20270240 (prod, 24 Dec 2026)
+       '5157b5104fc6cea97bfb39d003a45f19',   -- 20270237 (DEV)
+       '077d73af89ff9e206e295770c1e7f4c4',   -- 20270240
+       'deea62832506c3b15210522a66f0953a')   -- both
+  THEN
     RAISE EXCEPTION 'process_sales_return is not the body 20270253 was written for';
+  END IF;
+
+  IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = v_till::regprocedure) <> 'e0fe3d4e4e89b6171981b7536204f63d' THEN
+    RAISE EXCEPTION 'till_process_return is not the body 20270253 was written for';
   END IF;
 
   -- 1. the line's own terms instead of the product's
@@ -193,7 +288,7 @@ $b$;
   SELECT proacl, proowner, provolatile, prosecdef, proconfig INTO v_was FROM pg_proc WHERE oid = v_proc::regprocedure;
   v_def := pg_get_functiondef(v_proc::regprocedure);
   v_a := 'p_items, public.sales_return_refund_total(p_id, p_tenant_id, p_sale_id, p_total_amount), p_reason, p_date';
-  v_b := 'p_items, public.sales_return_refund_capped(p_id, p_tenant_id, p_sale_id, p_total_amount), p_reason, p_date';
+  v_b := 'p_items, public.sales_return_refund_capped(p_id, p_tenant_id, p_sale_id, p_client_id, p_total_amount), p_reason, p_date';
   IF (length(v_def) - length(replace(v_def, v_a, ''))) / length(v_a) <> 1 THEN
     RAISE EXCEPTION 'process_sales_return anchor not found exactly once';
   END IF;
@@ -202,6 +297,24 @@ $b$;
      IS DISTINCT FROM ROW(v_was.proacl, v_was.proowner, v_was.provolatile, v_was.prosecdef, v_was.proconfig) THEN
     RAISE EXCEPTION 'process_sales_return: grants, owner or settings changed';
   END IF;
+
+  -- 3. a till return takes the bill's lines, not the product's first one
+  v_def := pg_get_functiondef(v_till::regprocedure);
+  v_a := $a$      v_items := v_items || jsonb_build_object('id', v_line.product_id, 'name', v_line.product_name,
+        'quantity', v_q, 'rate', v_line.rate, 'taxRate', v_line.tax_rate, 'cess', 0, 'hsn', v_line.hsn_code);
+      v_value := v_value + v_q * v_line.rate;
+$a$;
+  v_b := $b$      -- return_own_gst_rate (20270253): the bill's lines in order, by what each has left.
+      SELECT v_items || jsonb_agg(jsonb_build_object('id', v_line.product_id, 'name', t.product_name,
+               'quantity', t.qty, 'rate', t.rate, 'taxRate', t.tax_rate, 'cess', 0, 'hsn', t.hsn_code)),
+             v_value + sum(t.qty * t.rate)
+        INTO v_items, v_value
+        FROM public.till_return_split(v_tenant, v_sale_id, v_line.product_id, v_q, v_items) t;
+$b$;
+  IF (length(v_def) - length(replace(v_def, v_a, ''))) / length(v_a) <> 1 THEN
+    RAISE EXCEPTION 'till_process_return anchor not found exactly once';
+  END IF;
+  EXECUTE replace(v_def, v_a, v_b);
 END $patch$;
 
 NOTIFY pgrst, 'reload schema';

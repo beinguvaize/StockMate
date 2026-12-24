@@ -1,8 +1,8 @@
 -- ==============================================================
 -- Undo 20270253_return_own_gst_rate
 -- ==============================================================
--- Puts back both bodies byte for byte (md5 checked) and drops the two new
--- functions. Writes no data: returns recorded meanwhile keep their figures.
+-- Puts back the three bodies byte for byte (md5 checked) and drops the three
+-- new functions. Writes no data: returns recorded meanwhile keep their figures.
 -- Run only with the owner's yes.
 SET LOCAL lock_timeout = '10s';
 DO $undo$
@@ -39,13 +39,34 @@ $b$;
   IF position('sales_return_refund_capped(' IN v_def) = 0 THEN
     RAISE EXCEPTION 'process_sales_return is not the 20270253 body; nothing undone';
   END IF;
-  EXECUTE replace(v_def, 'sales_return_refund_capped(', 'sales_return_refund_total(');
+  EXECUTE replace(v_def, 'sales_return_refund_capped(p_id, p_tenant_id, p_sale_id, p_client_id, p_total_amount)',
+                         'sales_return_refund_total(p_id, p_tenant_id, p_sale_id, p_total_amount)');
+
+  v_def := pg_get_functiondef('public.till_process_return(jsonb)'::regprocedure);
+  v_a := $a$      v_items := v_items || jsonb_build_object('id', v_line.product_id, 'name', v_line.product_name,
+        'quantity', v_q, 'rate', v_line.rate, 'taxRate', v_line.tax_rate, 'cess', 0, 'hsn', v_line.hsn_code);
+      v_value := v_value + v_q * v_line.rate;
+$a$;
+  v_b := $b$      -- return_own_gst_rate (20270253): the bill's lines in order, by what each has left.
+      SELECT v_items || jsonb_agg(jsonb_build_object('id', v_line.product_id, 'name', t.product_name,
+               'quantity', t.qty, 'rate', t.rate, 'taxRate', t.tax_rate, 'cess', 0, 'hsn', t.hsn_code)),
+             v_value + sum(t.qty * t.rate)
+        INTO v_items, v_value
+        FROM public.till_return_split(v_tenant, v_sale_id, v_line.product_id, v_q, v_items) t;
+$b$;
+  IF position(v_b IN v_def) = 0 THEN RAISE EXCEPTION 'till_process_return is not the 20270253 body; nothing undone'; END IF;
+  EXECUTE replace(v_def, v_b, v_a);
 
   IF (SELECT md5(prosrc) FROM pg_proc WHERE oid = v_lines::regprocedure) <> '3fa691a1cdc30df6b5c97d218bcf2c75'
-     OR (SELECT md5(prosrc) FROM pg_proc WHERE oid = v_proc::regprocedure) <> '5157b5104fc6cea97bfb39d003a45f19' THEN
+     OR (SELECT md5(prosrc) FROM pg_proc WHERE oid = 'public.till_process_return(jsonb)'::regprocedure) <> 'e0fe3d4e4e89b6171981b7536204f63d'
+     -- the body before: with or without 20270237 and 20270240
+     OR (SELECT md5(prosrc) FROM pg_proc WHERE oid = v_proc::regprocedure) NOT IN (
+          '1857d19624c1cc7603fac873f79918d7', '5157b5104fc6cea97bfb39d003a45f19',
+          '077d73af89ff9e206e295770c1e7f4c4', 'deea62832506c3b15210522a66f0953a') THEN
     RAISE EXCEPTION 'undo did not give back the bodies before 20270253 exactly';
   END IF;
 END $undo$;
-DROP FUNCTION public.sales_return_refund_capped(text, uuid, text, numeric);
+DROP FUNCTION public.sales_return_refund_capped(text, uuid, text, text, numeric);
+DROP FUNCTION public.till_return_split(uuid, text, text, numeric, jsonb);
 DROP FUNCTION public.sales_return_line_terms(text, uuid, text, jsonb);
 NOTIFY pgrst, 'reload schema';

@@ -24,17 +24,27 @@ LANGUAGE plpgsql AS $$ BEGIN
     p_paid_amount => p_total, p_discount => p_disc, p_gst_after_discount => p_mark);
 END $$;
 -- 'refund / gst taken back / cash paid', or the HINT of a refusal
-CREATE OR REPLACE FUNCTION pg_temp.ret(p_id text, p_sale text, p_lines jsonb, p_client_total numeric DEFAULT 0) RETURNS text
+CREATE OR REPLACE FUNCTION pg_temp.ret(p_id text, p_sale text, p_lines jsonb, p_client_total numeric DEFAULT 0, p_client text DEFAULT NULL, p_pay numeric DEFAULT NULL) RETURNS text
 LANGUAGE plpgsql AS $$ DECLARE k text := current_setting('rr.k'); t uuid := current_setting('rr.t')::uuid; h text; m text; BEGIN
   PERFORM public.process_sales_return(p_id => k || p_id, p_tenant_id => t, p_sale_id => k || p_sale, p_invoice_id => NULL,
-    p_client_id => NULL, p_client_name => NULL, p_items => pg_temp.its(p_lines), p_total_amount => p_client_total,
-    p_reason => 'rr', p_date => DATE '2026-12-05');
+    p_client_id => k || p_client, p_client_name => NULL, p_items => pg_temp.its(p_lines), p_total_amount => p_client_total,
+    p_reason => 'rr', p_date => DATE '2026-12-05', p_refund_amount => p_pay, p_refund_method => CASE WHEN p_pay > 0 THEN 'CASH' END);
   RETURN (SELECT format('%s/%s/%s', r.total_amount,
             public.sales_return_gst_amount(r.id, t, current_setting('rr.m'), r.total_amount),
             (SELECT f.amount FROM public.client_refunds f WHERE f.id = 'RFD-' || r.id)) FROM public.sales_returns r WHERE r.id = k || p_id);
 EXCEPTION WHEN OTHERS THEN
   GET STACKED DIAGNOSTICS h = PG_EXCEPTION_HINT, m = MESSAGE_TEXT;
   RETURN COALESCE(NULLIF(h, ''), m);
+END $$;
+-- the Rust till's call: [[product no, qty], ...] -> '<refund> ok' (or 'differs'), or 'refused <code>'
+CREATE OR REPLACE FUNCTION pg_temp.till(p_id text, p_sale text, p_lines jsonb, p_client_total numeric) RETURNS text
+LANGUAGE plpgsql AS $$ DECLARE k text := current_setting('rr.k'); o jsonb; BEGIN
+  o := public.till_process_return(jsonb_build_object('return_id', k || p_id, 'sale_id', k || p_sale, 'returned_at', '2026-12-05T10:00:00+05:30',
+    'client_total', p_client_total::text, 'lines', (SELECT jsonb_agg(jsonb_build_object('product_id', k || 'P' || (l->>0), 'qty', l->>1) ORDER BY n)
+                                                      FROM jsonb_array_elements(p_lines) WITH ORDINALITY e(l, n))));
+  IF NOT (o->>'ok')::boolean THEN RETURN 'refused ' || (o->>'code'); END IF;
+  RETURN (o->>'total_amount') || CASE WHEN EXISTS (SELECT 1 FROM public.till_bill_exceptions x WHERE x.ref_id = k || p_id AND x.code = 'TOTAL_DIFFERS')
+                                     THEN ' differs' ELSE ' ok' END;
 END $$;
 
 DO $t$
@@ -57,6 +67,8 @@ BEGIN
     IF NOT FOUND THEN INSERT INTO public.business_profile (id, tenant_id, tax_mode) VALUES (current_setting('rr.k') || 'BP', t, m); END IF;
     INSERT INTO public.products (id, tenant_id, name, "sellingPrice", "costPrice", stock)
     SELECT current_setting('rr.k') || 'P' || n, t, 'rr item ' || n, 10, 0, 0 FROM generate_series(1, 3) n;
+
+    INSERT INTO public.clients (id, tenant_id, name) VALUES (current_setting('rr.k') || 'C1', t, 'rr customer');
 
     IF m = 'EXCLUSIVE' THEN
       -- 1. one product at two rates, all back, either order of the lines
@@ -81,14 +93,16 @@ BEGIN
       PERFORM pg_temp.sell('S7', '[[1,4,100,18],[2,1,50,5]]', 477.30, 0);
       PERFORM pg_temp.eqt('7', pg_temp.ret('R7', 'S7', '[[1,2,100,18]]'), '236.00/36.00/236.00');
       -- 8. one return line covering units of two rates: the old terms (5% on both),
-      --    and with the 18% line first that is more than the bill: refused, nothing written
+      --    and with the 18% line first that is more than the bill: cut, not refused
       PERFORM pg_temp.sell('S8', '[[1,1,100,5],[1,1,100,18]]', 223);
       PERFORM pg_temp.eqt('8a', pg_temp.ret('R8', 'S8', '[[1,2,100,5]]'), '210.00/10.00/210.00');
       PERFORM pg_temp.sell('S9', '[[1,1,100,18],[1,1,100,5]]', 223);
-      PERFORM pg_temp.eqt('9', pg_temp.ret('R9', 'S9', '[[1,2,100,18]]'), 'REFUND_ABOVE_BILL');
-      PERFORM pg_temp.eq('9 nothing written', (SELECT count(*) FROM public.sales_returns WHERE id = current_setting('rr.k') || 'R9')
-        + (SELECT count(*) FROM public.sales_return_items WHERE return_id = current_setting('rr.k') || 'R9')
-        + (SELECT count(*) FROM public.client_refunds WHERE id = 'RFD-' || current_setting('rr.k') || 'R9'), 0);
+      PERFORM pg_temp.eqt('9', split_part(pg_temp.ret('R9', 'S9', '[[1,2,100,18]]'), '/', 1), '223.00');
+      -- 9b. one product at two prices, discount 500: the share is per unit, so the
+      --     two part returns come to more than the bill; the last one is cut
+      PERFORM pg_temp.sell('S9b', '[[1,1,1000,0],[1,1,10,0]]', 510, 500);
+      PERFORM pg_temp.eqt('9b1', pg_temp.ret('R9b1', 'S9b', '[[1,1,10,0]]'), '0.00/0.00/');
+      PERFORM pg_temp.eqt('9b2', pg_temp.ret('R9b2', 'S9b', '[[1,1,1000,0]]'), '510.00/0.00/510.00');
       -- 10. rounding: the bill says 5.38, the lines 5.39: the refund is the bill
       PERFORM pg_temp.sell('S10', '[[1,0.125,41,5]]', 5.38);
       PERFORM pg_temp.eqt('10', pg_temp.ret('R10', 'S10', '[[1,0.125,41,5]]'), '5.38/0.26/5.38');
@@ -96,6 +110,9 @@ BEGIN
       PERFORM pg_temp.sell('S11', '[[1,2,100,18]]', 236);
       PERFORM pg_temp.eqt('11a', pg_temp.ret('R11a', 'S11', '[[1,1,100,18]]'), '118.00/18.00/118.00');
       PERFORM pg_temp.eqt('11b', pg_temp.ret('R11b', 'S11', '[[1,1,150,18]]'), 'REFUND_ABOVE_BILL');
+      PERFORM pg_temp.eq('11 nothing written', (SELECT count(*) FROM public.sales_returns WHERE id = current_setting('rr.k') || 'R11b')
+        + (SELECT count(*) FROM public.sales_return_items WHERE return_id = current_setting('rr.k') || 'R11b')
+        + (SELECT count(*) FROM public.client_refunds WHERE id = 'RFD-' || current_setting('rr.k') || 'R11b'), 0);
       -- 12. an undone return gives its room back
       PERFORM public.delete_client_refund(p_tenant_id => t, p_refund_id => 'RFD-' || current_setting('rr.k') || 'R11a');
       PERFORM public.reverse_sales_return(current_setting('rr.k') || 'R11a', t);
@@ -103,7 +120,23 @@ BEGIN
       -- 13. an unmarked bill keeps the client's figure, up to the bill
       PERFORM pg_temp.sell('S13', '[[1,1,100,18]]', 118, 0, false);
       PERFORM pg_temp.eqt('13', split_part(pg_temp.ret('R13', 'S13', '[[1,1,100,18]]', 100), '/', 1), '100.00');
-      ok := ok || 'EXCLUSIVE 1-13; ';
+      -- 14. the till: product and quantity only
+      PERFORM pg_temp.sell('T1', '[[1,1,200,18],[1,1,100,5]]', 341);
+      PERFORM pg_temp.eqt('14 both lines', pg_temp.till('Q1', 'T1', '[[1,1],[1,1]]', 341), '341.00 ok');
+      PERFORM pg_temp.sell('T2', '[[1,1,200,18],[1,1,100,5]]', 341);
+      PERFORM pg_temp.eqt('14 one line of 2', pg_temp.till('Q2', 'T2', '[[1,2]]', 341), '341.00 ok');
+      PERFORM pg_temp.sell('T3', '[[1,1,200,18],[1,1,100,5]]', 341);
+      PERFORM pg_temp.eqt('14 first', pg_temp.till('Q3a', 'T3', '[[1,1]]', 236), '236.00 ok');
+      PERFORM pg_temp.eqt('14 then the other', pg_temp.till('Q3b', 'T3', '[[1,1]]', 105), '105.00 ok');
+      PERFORM pg_temp.eqt('14 nothing left', pg_temp.till('Q3c', 'T3', '[[1,1]]', 105), 'refused TILL_RETURN_TOO_MANY');
+      -- the web took the 5% line back first: the till gets the 18% one
+      PERFORM pg_temp.sell('T4', '[[1,1,100,5],[1,1,200,18]]', 341);
+      PERFORM pg_temp.eqt('14 web', pg_temp.ret('Q4a', 'T4', '[[1,1,100,5]]'), '105.00/5.00/105.00');
+      PERFORM pg_temp.eqt('14 web then till', pg_temp.till('Q4b', 'T4', '[[1,1]]', 236), '236.00 ok');
+      -- one line, part of it: as before
+      PERFORM pg_temp.sell('T5', '[[1,4,100,18],[2,1,50,5]]', 524.50);
+      PERFORM pg_temp.eqt('14 plain', pg_temp.till('Q5', 'T5', '[[1,1.5]]', 177), '177.00 ok');
+      ok := ok || 'EXCLUSIVE 1-14; ';
     ELSIF m = 'INCLUSIVE' THEN
       -- the refund was right; the GST taken back is now the bill's too
       PERFORM pg_temp.sell('S1', '[[1,1,100,5],[1,1,100,18]]', 200);
@@ -114,13 +147,36 @@ BEGIN
       -- no GST, not marked, discount 10 on 100: was 100 back on 90 paid
       PERFORM pg_temp.sell('S1', '[[1,1,100,0]]', 90, 10, false);
       PERFORM pg_temp.eqt('n1', pg_temp.ret('R1', 'S1', '[[1,1,100,0]]', 100), '90.00/0.00/90.00');
+      -- in parts, the client's figure too high each time: never above the 90 paid
+      PERFORM pg_temp.sell('S2', '[[1,4,25,0]]', 90, 10, false);
+      PERFORM pg_temp.eqt('n2a', split_part(pg_temp.ret('R2a', 'S2', '[[1,3,25,0]]', 75), '/', 1), '75.00');
+      PERFORM pg_temp.eqt('n2b', split_part(pg_temp.ret('R2b', 'S2', '[[1,1,25,0]]', 25), '/', 1), '15.00');
+      -- a customer's bill of 90, 50 paid: the return is worth 90, money back at most 50
+      PERFORM public.process_sale(p_id => current_setting('rr.k') || 'S3', p_shop_id => current_setting('rr.k') || 'C1', p_items => pg_temp.its('[[1,1,100,0]]'),
+        p_total_amount => 90, p_payment_method => 'CREDIT', p_payment_status => 'PARTIAL', p_date => '2026-12-01', p_user_id => u, p_tenant_id => t, p_paid_amount => 50, p_discount => 10);
+      PERFORM pg_temp.eqt('n3 above paid', pg_temp.ret('R3', 'S3', '[[1,1,100,0]]', 100, 'C1', 50.01), 'REFUND_OVER_CREDIT');
+      PERFORM pg_temp.eqt('n3 paid', pg_temp.ret('R3', 'S3', '[[1,1,100,0]]', 100, 'C1', 50), '90.00/0.00/50.00');
+      -- a walk-in bill of 90, 50 paid
+      PERFORM public.process_sale(p_id => current_setting('rr.k') || 'S4', p_shop_id => NULL, p_items => pg_temp.its('[[1,1,100,0]]'),
+        p_total_amount => 90, p_payment_method => 'CASH', p_payment_status => 'PARTIAL', p_date => '2026-12-01', p_user_id => u, p_tenant_id => t, p_paid_amount => 50, p_discount => 10);
+      PERFORM pg_temp.eqt('n4 walk-in part paid', pg_temp.ret('R4', 'S4', '[[1,1,100,0]]', 100), '50.00/0.00/50.00');
+      -- the same in two parts: 45 back, then the 5 left of the 50
+      PERFORM public.process_sale(p_id => current_setting('rr.k') || 'S5', p_shop_id => NULL, p_items => pg_temp.its('[[1,2,50,0]]'),
+        p_total_amount => 90, p_payment_method => 'CASH', p_payment_status => 'PARTIAL', p_date => '2026-12-01', p_user_id => u, p_tenant_id => t, p_paid_amount => 50, p_discount => 10);
+      PERFORM pg_temp.eqt('n5a', pg_temp.ret('R5a', 'S5', '[[1,1,50,0]]', 45), '45.00/0.00/45.00');
+      PERFORM pg_temp.eqt('n5b', pg_temp.ret('R5b', 'S5', '[[1,1,50,0]]', 45), '5.00/0.00/5.00');
+      -- every walk-in bill here: money back never above money in
+      PERFORM pg_temp.eq('n6 above paid', (SELECT count(*) FROM (
+        SELECT s.id FROM public.sales s JOIN public.sales_returns r ON r.sale_id = s.id JOIN public.client_refunds f ON f.return_id = r.id
+         WHERE s.tenant_id = t GROUP BY s.id, s."paidAmount" HAVING sum(f.amount) > s."paidAmount") z), 0);
       ok := ok || 'NONE; ';
     END IF;
   END LOOP;
 
   -- not callable by a signed-in user
   PERFORM pg_temp.eqt('grants', (has_function_privilege('authenticated', 'public.sales_return_line_terms(text,uuid,text,jsonb)', 'EXECUTE')
-    OR has_function_privilege('anon', 'public.sales_return_refund_capped(text,uuid,text,numeric)', 'EXECUTE'))::text, 'false');
+    OR has_function_privilege('authenticated', 'public.till_return_split(uuid,text,text,numeric,jsonb)', 'EXECUTE')
+    OR has_function_privilege('anon', 'public.sales_return_refund_capped(text,uuid,text,text,numeric)', 'EXECUTE'))::text, 'false');
   RAISE EXCEPTION 'ALL OK (rolled back): %grants', ok;
 END
 $t$;

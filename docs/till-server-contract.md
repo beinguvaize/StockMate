@@ -286,7 +286,10 @@ bill first), plus anything `void_sale` raises.
 ```
 
 The till sends product and quantity only. Name, rate, GST rate and HSN come
-from the ORIGINAL bill's line. The refund is worked out by the server
+from the ORIGINAL bill's lines: a product on several lines is taken in bill
+order, by what each line has left (20270253). The till does not say which
+line came back, so returning only a later line of such a product is booked at
+an earlier line's price and flagged `TOTAL_DIFFERS`. The refund is worked out by the server
 (`process_sales_return`'s own rule for EXCLUSIVE/INCLUSIVE bills: the lines'
 value less their share of the bill discount, plus GST; for NONE bills the
 lines' value less their share of the bill discount). Wraps
