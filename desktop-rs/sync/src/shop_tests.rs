@@ -103,8 +103,7 @@ fn every_column_of_the_server_is_kept() {
             }
         }
     }
-    let dir = std::env::temp_dir().join(format!("shop-columns-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = bookledger_store::scratch::folder("shop-columns");
     let store = crate::secure::open_till_store(&dir, &crate::synccheck::key_source(&dir), 0).unwrap();
     let missing: Vec<_> = server.iter().filter(|(t, c)| !NOT_KEPT.contains(&("*", c)) && !NOT_KEPT.contains(&(t, c)) && !columns(&store, t).unwrap().contains(c)).collect();
     assert!(server.len() > 400 && missing.is_empty(), "{} columns, not in shop.sql: {missing:?}", server.len());

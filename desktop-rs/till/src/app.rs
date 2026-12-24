@@ -3747,8 +3747,7 @@ mod tests {
         use crate::clock::SystemClock;
         use crate::synccheck::{fast_knobs, key_source, test_spec, wait};
         use std::time::Duration;
-        let dir = std::env::temp_dir().join(format!("till-clock-ahead-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = bookledger_store::scratch::folder("clock-ahead");
         let m = crate::mock::Mock::start(9);
         m.seed_catalogue(5);
         let now = SystemClock { offset_minutes: 330 }.now();
@@ -3795,8 +3794,7 @@ mod tests {
         const DAY: i64 = 86_400;
         // by how much this PC is ahead of the server at the contact
         for (n, ahead) in [0, 365 * DAY, -365 * DAY, 3 * DAY, -3 * DAY].into_iter().enumerate() {
-            let dir = std::env::temp_dir().join(format!("till-contact-{n}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
+            let dir = bookledger_store::scratch::folder(&format!("contact-{n}"));
             let m = crate::mock::Mock::start(9);
             m.seed_catalogue(5);
             m.with(|s| s.clock_offset = -ahead);
@@ -3855,8 +3853,7 @@ mod tests {
     #[test]
     fn a_bill_every_day_gives_exactly_the_days_of_the_plan() {
         const DAY: i64 = 86_400;
-        let dir = std::env::temp_dir().join(format!("till-daily-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = bookledger_store::scratch::folder("daily");
         let mut real = Stamp::civil(2026, 12, 12, 9, 0, 330).unix;
         let src = crate::synccheck::key_source(&dir);
         let clock = Rc::new(FixedClock::at(Stamp::from_unix(real, 330)));
@@ -3933,8 +3930,7 @@ mod tests {
     #[test]
     fn a_jump_of_the_clock_counts_once_and_only_if_it_fits() {
         const DAY: i64 = 86_400;
-        let dir = std::env::temp_dir().join(format!("till-jump-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = bookledger_store::scratch::folder("jump");
         let real = Stamp::civil(2026, 12, 12, 9, 0, 330).unix;
         let src = crate::synccheck::key_source(&dir);
         let clock = Rc::new(FixedClock::at(Stamp::from_unix(real, 330)));

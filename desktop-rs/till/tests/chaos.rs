@@ -2,7 +2,7 @@
 
 #[test]
 fn killed_mid_save_leaves_no_half_bill() {
-    let dir = std::env::temp_dir().join(format!("bookledger-till-chaos-test-{}", std::process::id()));
+    let dir = bookledger_store::scratch::folder("chaos-test");
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_bookledger-till"))
         .args(["--chaos", "40"])
         .arg(&dir)

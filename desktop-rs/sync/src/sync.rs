@@ -964,8 +964,7 @@ mod tests {
     /// the first download and at every later round.
     #[test]
     fn the_wal_stays_short_while_only_the_server_link_writes() {
-        let dir = std::env::temp_dir().join(format!("till-sync-wal-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = bookledger_store::scratch::folder("sync-wal");
         let m = Mock::start(5);
         m.seed_catalogue(4_000);
         let s = open_till_store(&dir, &key_source(&dir), 1_800_000_000).unwrap();
@@ -1001,8 +1000,7 @@ mod tests {
     /// stays unconfirmed and goes again, same id, at the next start.
     #[test]
     fn closing_mid_send_stops_the_thread_and_loses_nothing() {
-        let dir = std::env::temp_dir().join(format!("till-sync-close-mid-send-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = bookledger_store::scratch::folder("sync-close-mid-send");
         let m = Mock::start(5);
         m.seed_catalogue(20);
         let now = SystemClock { offset_minutes: 330 }.now();

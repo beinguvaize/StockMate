@@ -133,7 +133,7 @@ mod tests {
 
     #[test]
     fn reads_the_config_file() {
-        let d = std::env::temp_dir().join(format!("till-config-{}", std::process::id()));
+        let d = bookledger_store::scratch::folder("config");
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join(FILE), "# test\nBOOKLEDGER_SUPABASE_URL=http://127.0.0.1:9\nBOOKLEDGER_SUPABASE_ANON_KEY=\"anon\"\n").unwrap();
         if std::env::var(ENV_URL).is_err() && std::env::var(ENV_KEY).is_err() {

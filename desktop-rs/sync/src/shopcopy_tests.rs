@@ -31,8 +31,7 @@ impl Drop for Shop {
 
 fn shop(name: &str) -> Shop {
     let _alone = crate::alone();
-    let dir = std::env::temp_dir().join(format!("till-shopcopy-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = bookledger_store::scratch::folder(&format!("shopcopy-{name}"));
     let s = crate::secure::open_till_store(&dir, &crate::synccheck::key_source(&dir), 0).unwrap();
     let m = Mock::start(11);
     // Not this PC's day. What the mock began with is from before.
@@ -438,7 +437,7 @@ fn bills_go_first_while_the_copy_is_written() {
             (docs, lines, (0..1000).map(|i| full("movement_log", format!("M{}", k * 1000 + i))).collect())
         })
         .collect();
-    let (stop, quiet) = (AtomicBool::new(false), AtomicBool::new(false));
+    let [stop, quiet, idle] = [const { AtomicBool::new(false) }; 3];
     let (mut times, mut refused, mut writes) = (Vec::new(), 0, Vec::new());
     // the longest bill of each turn: with the copy, without
     let (mut beside, mut alone) = (Vec::new(), Vec::new());
@@ -449,8 +448,10 @@ fn bills_go_first_while_the_copy_is_written() {
             'all: loop {
                 for (docs, lines, log) in &pages {
                     while quiet.load(Relaxed) && !stop.load(Relaxed) {
+                        idle.store(true, Relaxed);
                         std::thread::sleep(Duration::from_millis(1));
                     }
+                    idle.store(false, Relaxed);
                     if stop.load(Relaxed) {
                         break 'all;
                     }
@@ -474,6 +475,10 @@ fn bills_go_first_while_the_copy_is_written() {
                 let without = quiet.load(Relaxed);
                 if without { &mut alone } else { &mut beside }.push(std::mem::take(&mut longest));
                 quiet.store(!without, Relaxed);
+                // the page that is still being written is not of the quiet turn
+                while !without && !idle.load(Relaxed) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 n = (start.elapsed().as_millis() / turn.as_millis()) as u32;
             }
             let b = crate::bill::Bill { lines: vec![crate::synccheck::line(&p[0], crate::bill::MILLI)], discount: 0, customer_id: None, mode: crate::bill::TaxMode::Inclusive };

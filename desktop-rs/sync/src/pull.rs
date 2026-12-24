@@ -357,12 +357,14 @@ mod tests {
     /// The guarantee of `turn` (store): however fast the server link writes, a bill waits for
     /// the one write that is running, and is never refused. The link's own functions, without
     /// the network in between. `TILL_RACE_SECS=60` for a long run.
+    ///
+    /// In turns the link writes and does not, so that how long a bill takes on this machine, as
+    /// busy as it is now, is known. Beside the link it may wait for one long write more.
     #[test]
     fn bills_are_never_refused_while_the_server_link_writes_at_full_speed() {
         let _alone = crate::alone();
         let secs = std::env::var("TILL_RACE_SECS").ok().and_then(|n| n.parse().ok()).unwrap_or(6u64);
-        let dir = std::env::temp_dir().join(format!("till-pull-race-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = bookledger_store::scratch::folder("pull-race");
         let src = crate::synccheck::key_source(&dir);
         let mut s = crate::secure::open_till_store(&dir, &src, 0).unwrap();
         let mut link = crate::secure::open_till_store(&dir, &src, 0).unwrap();
@@ -373,35 +375,59 @@ mod tests {
         let rows: Vec<Value> = (0..3_000)
             .map(|i| serde_json::json!({"id": format!("p{i}"), "name": format!("Item {i}"), "sku": format!("S{i}"), "unit": "pcs", "sellingPrice": 10, "costPrice": 5, "taxRate": 5, "updated_at": "2026-12-01T00:00:00Z"}))
             .collect();
-        let stop = AtomicBool::new(false);
+        let [stop, quiet, idle] = [const { AtomicBool::new(false) }; 3];
         let short = std::sync::atomic::AtomicU64::new(0);
-        let (mut times, mut refused, mut writes, mut longest) = (vec![], vec![], 0u64, Duration::ZERO);
+        let (mut times, mut refused, mut writes, mut long) = (vec![], vec![], 0u64, vec![]);
+        // the longest bill of each turn: beside the link, alone
+        let (mut beside, mut alone) = (vec![], vec![]);
         std::thread::scope(|t| {
             let w = t.spawn(|| {
-                let (mut n, mut longest) = (0u64, Duration::ZERO);
+                let (mut n, mut long) = (0u64, vec![]);
+                let wait = || {
+                    while quiet.load(Relaxed) && !stop.load(Relaxed) {
+                        idle.store(true, Relaxed);
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    idle.store(false, Relaxed);
+                };
                 while !stop.load(Relaxed) {
                     for page in rows.chunks(1000) {
+                        wait();
                         let t = Instant::now();
                         save_page(&mut link, "products", page, (EPOCH, None)).unwrap();
-                        longest = longest.max(t.elapsed());
+                        long.push(t.elapsed());
                     }
+                    wait();
                     let t = Instant::now();
                     recompute_stock(&link).unwrap();
-                    longest = longest.max(t.elapsed());
+                    long.push(t.elapsed());
                     // and many short ones, as when bills are sent
                     for _ in 0..200 {
+                        wait();
                         link.set_setting("last_sync_unix", &n.to_string()).unwrap();
                         n += 1;
                     }
                     short.store(n, Relaxed);
                     link.fold_in_when_long();
                 }
-                (n, longest)
+                (n, long)
             });
             // on a slow PC one round of the link can take all of the time: then longer, until
             // there was something to wait for, but not for ever
             let began = Instant::now();
-            while began.elapsed().as_secs() < secs || ((short.load(Relaxed) <= 200 || times.len() <= 20) && began.elapsed().as_secs() < 60) {
+            let turn = Duration::from_millis(250);
+            let (mut turns, mut longest) = (0, Duration::ZERO);
+            while began.elapsed().as_secs() < secs || ((short.load(Relaxed) <= 200 || times.len() <= 20 || alone.len() < 8) && began.elapsed().as_secs() < 60) {
+                if began.elapsed() > turn * (turns + 1) && longest > Duration::ZERO {
+                    let without = quiet.load(Relaxed);
+                    if without { &mut alone } else { &mut beside }.push(std::mem::take(&mut longest));
+                    quiet.store(!without, Relaxed);
+                    // the write that still goes on is not of the quiet turn
+                    while !without && !idle.load(Relaxed) {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    turns = (began.elapsed().as_millis() / turn.as_millis()) as u32;
+                }
                 let line = crate::bill::Line { product_id: p.id, name: p.name.clone(), code: p.code.clone(), qty: crate::bill::MILLI, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
                 let b = crate::bill::Bill { lines: vec![line], discount: 0, customer_id: None, mode: TaxMode::Inclusive };
                 let total = b.totals().total;
@@ -410,20 +436,22 @@ mod tests {
                     refused.push(format!("{e:?}"));
                 }
                 times.push(t.elapsed());
+                longest = longest.max(t.elapsed());
                 std::thread::sleep(Duration::from_millis(times.len() as u64 % 7));
             }
             stop.store(true, Relaxed);
-            (writes, longest) = w.join().unwrap();
+            (writes, long) = w.join().unwrap();
         });
-        times.sort();
+        [&mut times, &mut long, &mut beside, &mut alone].into_iter().for_each(|v| v.sort());
+        // one slow bill is the machine's; one in every fourth turn is the link's
+        let most = |v: &[Duration]| v[v.len() * 3 / 4];
         let wal = std::fs::metadata(dir.join("till.db-wal")).unwrap().len() >> 10;
         println!(
-            "{} bills beside {writes} short and many long writes: {} refused, median {:?}, 99% {:?}, longest {:?}; longest write of the link {longest:?}; -wal {wal} KB",
-            times.len(), refused.len(), times[times.len() / 2], times[times.len() * 99 / 100], times[times.len() - 1]
+            "{} bills beside {writes} short and many long writes: {} refused, median {:?}, 99% {:?}, longest {:?}; the longest of a turn beside the link {:?}, alone {:?}; a long write {:?}; -wal {wal} KB",
+            times.len(), refused.len(), times[times.len() / 2], times[times.len() * 99 / 100], times[times.len() - 1], most(&beside), most(&alone), most(&long)
         );
         assert_eq!(refused, Vec::<String>::new());
-        // on Windows runners the longest was 0.5 s
-        assert!(times[times.len() - 1] < Duration::from_secs(3), "a bill took {:?}", times[times.len() - 1]);
+        assert!(most(&beside) <= 3 * (most(&alone) + most(&long)) + Duration::from_millis(100), "a bill waits {:?} beside the link, {:?} without; a long write takes {:?}", most(&beside), most(&alone), most(&long));
         assert!(writes > 200 && times.len() > 20, "{writes} writes, {} bills", times.len());
         // The cashier's search, on the connection that was open all the time, finds what a new
         // one finds.

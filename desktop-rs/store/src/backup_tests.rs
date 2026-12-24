@@ -21,8 +21,7 @@ impl Drop for Place {
 }
 
 pub(crate) fn place(name: &str) -> (Place, SqlStore) {
-    let root = std::env::temp_dir().join(format!("till-backup-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = crate::scratch::folder(&format!("backup-{name}"));
     let (dir, to) = (root.join("data"), root.join("copies"));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::create_dir_all(&to).unwrap();

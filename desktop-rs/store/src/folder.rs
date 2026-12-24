@@ -170,8 +170,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("till-folder-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = crate::scratch::folder(&format!("folder-{name}"));
         std::fs::create_dir_all(&d).unwrap();
         d
     }

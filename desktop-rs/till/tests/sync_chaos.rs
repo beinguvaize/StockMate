@@ -3,7 +3,7 @@
 
 #[test]
 fn killed_mid_send_loses_nothing_and_sends_once() {
-    let dir = std::env::temp_dir().join(format!("bookledger-till-sync-chaos-test-{}", std::process::id()));
+    let dir = bookledger_store::scratch::folder("sync-chaos-test");
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_bookledger-till"))
         .args(["--sync-chaos", "12"])
         .arg(&dir)
