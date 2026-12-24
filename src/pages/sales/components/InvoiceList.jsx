@@ -22,6 +22,7 @@ import { Card } from '../../../components/ui/card';
 import { rankTopSelling } from '../../../lib/topSelling';
 import { countsAsSale } from '../../../lib/daySales';
 import { ymdOf } from '../../../lib/dashboardFigures';
+import { voidedMeanwhile } from '../../../lib/documentLedger';
 import { notCountedReason } from '../../../lib/dashboardCharts';
 import { minutesOfDay, revenueComparison, inComparison, revenueChange } from '../../../lib/salesComparison';
 
@@ -304,6 +305,7 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
     if (!detailSale || !onSettle) return;
     const amt = parseFloat(settleInput);
     if (!amt || amt <= 0) return alert('Enter positive amount');
+    if (voidedMeanwhile(sales, detailSale)) return alert('This bill was voided or deleted, so a payment cannot be recorded on it.');
     const out = outstandingOf(detailSale);
     if (amt > out) return alert(`Max payable: ${formatCurrency(out)}`);
     const { error } = await onSettle(detailSale.id, amt);
