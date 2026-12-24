@@ -6,7 +6,7 @@ const one = (o, p) => refusedPayments([op(o, p)]).get('S1')?.[0];
 
 describe('refusedPayments', () => {
   it('a walk-in payment, and a client receipt by the bill it names first', () => {
-    expect(one()).toEqual({ opId: 'o1', amount: 300, takenAt: '2026-12-20T10:00:00Z', refused: true, stopped: false, reason: 'No.' });
+    expect(one()).toEqual({ opId: 'o1', amount: 300, takenAt: '2026-12-20T10:00:00Z', refused: true, reason: 'No.' });
     expect(one({ table: 'settle_client_payment' }, { p_sale_id: undefined, p_bills: ['S1', 'S2'] })).toMatchObject({ amount: 300, refused: true });
     expect(refusedPayments([op({ table: 'settle_client_payment' }, { p_sale_id: undefined })]).size).toBe(0);   // no bill named
   });
@@ -16,10 +16,17 @@ describe('refusedPayments', () => {
     expect(refusedPayments(undefined).size).toBe(0);
   });
   it('given up without a refusal: not confirmed', () => {
-    expect(one({ status: 'FAILED', lastCode: 'SRV-01', lastError: 'Busy' })).toMatchObject({ refused: false, stopped: true, reason: 'Busy' });
+    expect(one({ status: 'FAILED', lastCode: 'SRV-01', lastError: 'Busy' })).toMatchObject({ refused: false, reason: 'Busy' });
   });
-  it('a later dropped line does not pass for the server\'s words', () => {
-    expect(one({ lastError: 'Failed to fetch' })).toMatchObject({ refused: true, reason: null });
+  it('a no that says nothing of an earlier try whose answer was lost: not confirmed', () => {
+    for (const [lastCode, lastError] of [['DB-02', 'Access denied'], ['DB-01', 'duplicate key value violates unique constraint'], ['SRV-03', 'Could not find the function']]) {
+      expect(one({ lastCode, lastError })).toMatchObject({ refused: false, reason: lastError });
+    }
+  });
+  it('a refusal, then a lost connection: not confirmed, and the old words are not repeated', () => {
+    for (const lastError of ['Failed to fetch', 'Load failed', 'NetworkError when attempting to fetch resource.', 'rpc settle_sale_payment timed out after 15000ms', 'Request timed out. Check your connection.']) {
+      expect(one({ lastCode: 'DB-06', lastError })).toMatchObject({ refused: false, reason: null });
+    }
   });
 });
 

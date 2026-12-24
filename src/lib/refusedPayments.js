@@ -6,33 +6,41 @@
  * is stored with the queued entry (lastError, lastCode) and was shown only in
  * Sync Diagnostics. This reads that; it sends, changes and removes nothing.
  */
-import { isTransportFailure } from './writeOutcome';
 
 /** The bill a queued payment names first. */
 const BILL_OF = {
   settle_sale_payment: (p) => p.p_sale_id,
   settle_client_payment: (p) => p.p_bills?.[0],
 };
-/**
- * The server answered no, so nothing of the call was kept. Any other code
- * (busy, signed out, no answer) is still being tried, and says nothing.
- */
+/** The server answered no. Any other code (busy, signed out, no answer) is still being tried, and says nothing. */
 const SAID_NO = /^(DB|VAL|PLAN)-|^SRV-03$/;
+/**
+ * A no that does not say whether an earlier try, whose answer was lost, was
+ * kept: "already saved" (DB-01); no access now (DB-02), which the server checks
+ * before it looks for a resend; and an app or server out of step (SRV-03).
+ */
+const SAYS_NOTHING_OF_BEFORE = /^(DB-01|DB-02|SRV-03)$/;
+/** The last try ended without the server's answer. The queue then keeps the code of the try before. */
+const NO_ANSWER = /network|fetch|load failed|offline|connection|time(d )?out|abort|session has expired/i;
 
-/** Bill id -> its payments that were refused, or that the sync gave up on. */
+/**
+ * Bill id -> its payments that were refused, or that failed too many times.
+ * `refused` only when nothing of the call can have been kept; else not confirmed.
+ */
 export function refusedPayments(ops) {
   const byBill = new Map();
   for (const op of ops || []) {
     const p = op?.payload || {};
     const bill = op?.type === 'rpc' && BILL_OF[op.table]?.(p);
-    const refused = SAID_NO.test(op?.lastCode || '');
-    const stopped = op?.status === 'FAILED';
-    if (!bill || !(refused || stopped)) continue;
+    const saidNo = SAID_NO.test(op?.lastCode || '');
+    if (!bill || !(saidNo || op.status === 'FAILED')) continue;
+    const noAnswer = NO_ANSWER.test(op.lastError || '');
     const key = String(bill);
     byBill.set(key, [...(byBill.get(key) || []), {
-      opId: op.opId, amount: Number(p.p_amount) || 0, takenAt: op.createdAt || null, refused, stopped,
-      // A later try that lost the connection writes over the server's words.
-      reason: op.lastError && !(refused && isTransportFailure({ message: op.lastError })) ? op.lastError : null,
+      opId: op.opId, amount: Number(p.p_amount) || 0, takenAt: op.createdAt || null,
+      refused: saidNo && !noAnswer && !SAYS_NOTHING_OF_BEFORE.test(op.lastCode),
+      // A lost connection writes over the server's words.
+      reason: noAnswer ? null : op.lastError || null,
     }]);
   }
   return byBill;

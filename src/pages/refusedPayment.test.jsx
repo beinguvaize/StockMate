@@ -113,6 +113,40 @@ describe('a payment the server refuses', () => {
     expect(page()).not.toContain('not recorded');
   });
 
+  it.each([
+    ['access switched off', { code: 'P0001', message: 'Access denied' }],
+    ['no permission', { code: '42501', message: 'permission denied for function settle_sale_payment' }],
+    ['already saved', { code: '23505', message: 'duplicate key value violates unique constraint "processed_ops_pkey"' }],
+  ])('the answer was lost, then a no about something else (%s): not confirmed', async (_, body) => {
+    answer = () => { throw new TypeError('Failed to fetch'); };   // it can have landed
+    await pay('S1', 300); await syncNow();
+    answer = refusal(body); await syncNow();
+    await open('/invoices/INV-S1');
+    expect(page()).toContain('Payment of ₹300.00 not confirmed');
+    expect(page()).toContain('It may already be recorded: check before taking the money again.');
+    expect(page()).not.toContain('not recorded');
+  });
+
+  it('a refusal, then a lost connection: not confirmed', async () => {
+    await pay('S1', 300); await syncNow();
+    answer = () => { throw new TypeError('Failed to fetch'); };
+    await syncNow();
+    await open('/invoices/INV-S1');
+    expect(page()).toContain('not confirmed');
+    expect(page()).not.toMatch(/not recorded|already paid in full/);
+  });
+
+  it('after many refusals it is still sent at each sync, and the band says so', async () => {
+    await pay('S1', 300);
+    for (let i = 0; i < 12; i += 1) await syncNow();
+    expect((await outbox.allOps())[0].status).toBe('FAILED');
+    await syncNow();
+    expect(sent).toBe(13);
+    await open('/invoices/INV-S1');
+    expect(page()).toContain('tried again at each sync');
+    expect(page()).not.toContain('no longer');
+  });
+
   it('Sync Diagnostics names the invoice and the customer', async () => {
     const { putRecords } = await import('../lib/offline/cache.js');
     await putRecords('invoices', INVOICES); await putRecords('clients', [{ id: 'C1', name: 'Client One', tenant_id: T }]);

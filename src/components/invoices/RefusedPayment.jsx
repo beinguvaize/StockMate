@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Badge } from '../ui/badge';
 import { formatCurrency, formatShortDateTime } from '../../lib/utils';
 
-/** A payment kept on this device that the server did not record (lib/refusedPayments). */
+/** A payment kept on this device that the server did not record, or did not confirm (lib/refusedPayments). */
 const word = (p) => (p.refused ? 'not recorded' : 'not confirmed');
 
 export const RefusedPaymentBadge = ({ payments }) => (payments?.length
@@ -21,8 +21,8 @@ export const RefusedPaymentBand = ({ payments, number, customer }) => (payments 
       {[number && `Invoice ${number}`, customer, p.takenAt && `taken on this device ${formatShortDateTime(p.takenAt)}`].filter(Boolean).join(' · ')}
     </p>
     <p className="mt-0.5 text-body">
-      {p.stopped ? 'It is kept on this device, but the sync no longer tries it by itself.' : 'It is kept on this device and tried again at each sync.'}
-      {' '}Until it is recorded, the paid amount shown here can still include it.
+      It is kept on this device and tried again at each sync.
+      {p.refused ? ' Until it is recorded, the paid amount shown here can still include it.' : ' It may already be recorded: check before taking the money again.'}
       {' '}<Link to="/sync-diagnostics" className="font-tight font-semibold text-amber-text underline-offset-4 hover:underline">Sync Diagnostics</Link>
     </p>
   </div>
