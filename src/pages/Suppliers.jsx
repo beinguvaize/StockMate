@@ -10,6 +10,7 @@ import { RefreshFailedStrip } from '../components/UpdatingState';
 import { todayISOInAppTZ } from '../lib/utils';
 import { classifyWrite } from '../lib/serverReach';
 import { decoratedSupplierBills, supplierRows, supplierKpis } from '../lib/supplierView';
+import { unplacedRows } from '../lib/supplierMatch';
 import SupplierWorkspace from '../components/suppliers/SupplierWorkspace';
 import SupplierPanel from '../components/suppliers/SupplierPanel';
 import SupplierForm from '../components/suppliers/SupplierForm';
@@ -46,6 +47,8 @@ export default function Suppliers() {
   const kpis = useMemo(() => supplierKpis({ rows, suppliers, purchases, supplierPayments }),
     [rows, suppliers, purchases, supplierPayments]);
 
+  const unplaced = useMemo(() => unplacedRows(purchases, suppliers), [purchases, suppliers]);
+
   const [panelId, setPanelId] = useState(null);
   const [form, setForm] = useState(null);          // { supplier|null }
   const [deleting, setDeleting] = useState(null);  // row
@@ -59,7 +62,7 @@ export default function Suppliers() {
   return (
     <>
       <RefreshFailedStrip f={freshness} what="the latest balances" />
-      <SupplierWorkspace rows={rows} kpis={kpis} decorated={decorated} cur={cur}
+      <SupplierWorkspace rows={rows} kpis={kpis} decorated={decorated} unplaced={unplaced} cur={cur}
         loading={peopleLoading || purLoading}
         canPay={canPay} canEdit={canEdit} canDelete={canDelete}
         onOpen={(r) => setPanelId(r.id)}
