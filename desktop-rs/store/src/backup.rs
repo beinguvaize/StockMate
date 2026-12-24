@@ -14,6 +14,10 @@
 //! * The `.made` file lists the names of the copies made there. Only a file whose name is in it
 //!   is ever removed, and a `.part` that starts like the till's own file or is still empty. A list that is lost or damaged is mended: a file with a copy's exact name
 //!   that passes the full check with this till's key is a copy of this till, and is listed again.
+//! * The list also has a digest of each finished copy, made with a key that comes from the
+//!   till's key. A file that still has its digest is, byte for byte, the one that passed the full
+//!   check when it was made. An older till ignores these lines. A copy without one (the list was
+//!   lost) gets the full check, and no new digest: nobody knows what it was when it was made.
 
 use crate::clock::Stamp;
 use crate::secret::{wipe_string, SecretBytes};
@@ -199,10 +203,62 @@ pub fn keep(copies: &[CopyName]) -> Vec<bool> {
 /// Is `file` a whole copy of the till that `key` belongs to? Changes nothing: it does not
 /// even look at a `-wal` beside it (a copy has none).
 ///
-/// It sees any changed byte, also in pages that no table uses, and any byte too few or too
-/// many: SQLCipher keeps a keyed checksum in every page. It does not see a whole page of an OLDER
-/// copy of this till in the place of the same page, if the tables still fit together.
+/// If the list beside it has the copy's digest, that decides: every byte is as it was written, or
+/// it is damaged. Without one it sees any changed byte, also in pages that no table uses, and any
+/// byte too few or too many: SQLCipher keeps a keyed checksum in every page. It then does not see
+/// a whole page of an OLDER copy of this till in the place of the same page, if the tables still
+/// fit together.
 pub fn check(file: &Path, key: &SecretBytes) -> Result<Moment, BackupFail> {
+    // <folder>/bookledger-till-<till>-...: whose list to look into
+    let name = file.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let till = name.strip_prefix(PREFIX).and_then(|r| r.get(..8));
+    let list = till.zip(file.parent()).and_then(|(till, to)| read_list(to, till).ok());
+    check_with(file, key, list.as_ref().and_then(|l| l.digests.get(name)).map(String::as_str))
+}
+
+/// Does the list beside `file` have its digest (see [`check`])? No also if the list cannot be read
+/// now: on Windows while a backup runs.
+pub fn has_digest(file: &Path) -> bool {
+    let name = text_name(file);
+    let till = name.strip_prefix(PREFIX).and_then(|r| r.get(..8));
+    till.zip(file.parent()).and_then(|(till, to)| read_list(to, till).ok()).is_some_and(|l| l.digests.contains_key(name))
+}
+
+fn check_with(file: &Path, key: &SecretBytes, digest: Option<&str>) -> Result<Moment, BackupFail> {
+    let Some(want) = digest else { return full_check(file, key) };
+    let c = open_copy(file, key)?;
+    let m = moment(&c)?;
+    drop(c);
+    if digest_of(file, file, key)? != want {
+        // what is wrong with it, if that can be told
+        full_check(file, key)?;
+        return Err(BackupFail::Damaged("it is not as it was written".into()));
+    }
+    Ok(m)
+}
+
+/// Of every byte of `file`, for the copy that is (or will be) called `name`. In hex. The till's
+/// key is in it, so nobody without the key can make one; the name too, so that a copy put in the
+/// place of another is seen.
+fn digest_of(file: &Path, name: &Path, key: &SecretBytes) -> Result<String, BackupFail> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut f = File::open(file).map_err(|e| io(file, e))?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0; 1 << 20];
+    loop {
+        match f.read(&mut buf).map_err(|e| io(file, e))? {
+            0 => break,
+            n => h.update(&buf[..n]),
+        }
+    }
+    let whole = h.finalize();
+    // all parts but the last have a fixed length
+    let sealed = Sha256::new().chain_update(b"bookledger backup digest 1").chain_update(key.bytes()).chain_update(whole).chain_update(name.file_name().unwrap_or_default().as_encoded_bytes()).finalize();
+    Ok(sealed.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn full_check(file: &Path, key: &SecretBytes) -> Result<Moment, BackupFail> {
     let c = open_copy(file, key)?;
     let m = moment(&c)?;
     not_cut_off(&c, std::fs::metadata(file).map_err(|e| io(file, e))?.len())?;
@@ -405,7 +461,7 @@ pub fn last_good(dir: &Path, src: &KeySource, to: &Path) -> Result<Option<(PathB
     moment(&source)?;
     let (till, _) = salt(&source)?;
     drop(source);
-    let found = list(&to, &till, &read_list(&to, &till)?)?;
+    let found = list(&to, &till, &read_list(&to, &till)?.names)?;
     // the check below is the full one, so it does not matter whether a file is in the list
     let mut copies = found.copies;
     copies.extend(found.unlisted);
@@ -422,6 +478,11 @@ pub struct Copy {
     /// The till's date and time in its name, "2026-12-22 21:30".
     pub made: String,
     pub bytes: u64,
+    /// The list has its digest, so [`check`] can see any change. Without: see there.
+    pub digest: bool,
+    /// When every byte of it was last read and found right, as `made`. The first time is right
+    /// after it was made. The till reads older copies only in turn, so this can be days ago.
+    pub checked: String,
     /// What it holds, last bill number included; or why it does not count.
     pub state: Result<Moment, BackupFail>,
 }
@@ -439,13 +500,18 @@ pub fn copies(dir: &Path, src: &KeySource, to: &Path, whole: bool) -> Result<Vec
     moment(&source)?;
     let (till, _) = salt(&source)?;
     drop(source);
-    let found = list(&to, &till, &read_list(&to, &till)?)?;
+    let made_there = read_list(&to, &till)?;
+    let found = list(&to, &till, &made_there.names)?;
     let one = |name: CopyName, file: PathBuf, listed: bool| {
         let bytes = std::fs::metadata(&file).map_or(0, |m| m.len());
         let state = if whole || !listed { check(&file, &key) } else { open_copy(&file, &key).and_then(|c| not_cut_off(&c, bytes).and_then(|()| moment(&c))) };
         let text = file.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        // the quick look does not see what a full one has seen before
+        let state = if !whole && made_there.bad.contains(text) { state.and(Err(BackupFail::Damaged("it was found damaged at its last full check".into()))) } else { state };
         let made = made_text(text).unwrap_or_default();
-        Copy { file, number: name.number, made, bytes, state }
+        let checked = made_there.checked.get(text).unwrap_or(&made).clone();
+        let digest = made_there.digests.contains_key(text);
+        Copy { file, number: name.number, made, bytes, digest, checked, state }
     };
     let mut all: Vec<Copy> = found.copies.into_iter().map(|(n, f)| one(n, f, true)).collect();
     all.extend(found.unlisted.into_iter().map(|(n, f)| one(n, f, false)).filter(|c| c.state.is_ok()));
@@ -461,11 +527,11 @@ pub(crate) fn made_text(name: &str) -> Option<String> {
 }
 
 /// The list file, only read. Not there = empty.
-fn read_list(to: &Path, till: &str) -> Result<HashSet<String>, BackupFail> {
+fn read_list(to: &Path, till: &str) -> Result<Made, BackupFail> {
     let file = made_file(to, till);
     match std::fs::read(&file) {
-        Ok(text) => Ok(names(&text)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(HashSet::new()),
+        Ok(text) => Ok(Made::parse(&text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Made::default()),
         Err(e) => Err(io(&file, e)),
     }
 }
@@ -475,8 +541,47 @@ fn not_cut_off(c: &Connection, bytes: u64) -> Result<(), BackupFail> {
     if want as u64 == bytes { Ok(()) } else { Err(BackupFail::Damaged(format!("it has {bytes} of {want} bytes"))) }
 }
 
-fn names(made: &[u8]) -> HashSet<String> {
-    String::from_utf8_lossy(made).lines().map(str::to_owned).collect()
+/// A digest (or "ok" and when) as the list has it: with a check of its own.
+fn sealed(name: &str, digest: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let own = Sha256::digest(format!("{name} {digest}"));
+    format!("{digest}{:02x}{:02x}{:02x}{:02x}", own[0], own[1], own[2], own[3])
+}
+
+/// What the list file says. Its lines: `<name>`; `<name> <digest>` once that copy is finished;
+/// `<name> bad` when it was found damaged later; `<name> ok <date and time>` when it was read again
+/// and was right. The last line about a copy counts.
+#[derive(Default)]
+struct Made {
+    names: HashSet<String>,
+    digests: HashMap<String, String>,
+    bad: HashSet<String>,
+    checked: HashMap<String, String>,
+}
+
+impl Made {
+    fn parse(text: &[u8]) -> Made {
+        let mut m = Made::default();
+        for l in String::from_utf8_lossy(text).lines() {
+            match l.split_once(' ') {
+                None => drop(m.names.insert(l.to_owned())),
+                Some((name, "bad")) => drop(m.bad.insert(name.to_owned())),
+                // A line that is cut off or damaged is none: it must not speak against a good copy.
+                Some((name, ok)) if ok.starts_with("ok ") => {
+                    if let Some(when) = ok.get(3..19).filter(|when| *ok == sealed(name, &format!("ok {when}"))) {
+                        m.checked.insert(name.to_owned(), when.to_owned());
+                        m.bad.remove(name);
+                    }
+                }
+                Some((name, d)) => {
+                    if let Some(digest) = d.get(..64).filter(|digest| *d == sealed(name, digest)) {
+                        m.digests.insert(name.to_owned(), digest.to_owned());
+                    }
+                }
+            }
+        }
+        m
+    }
 }
 
 /// While it is there, the till does not try to fold its `-wal` in.
@@ -496,15 +601,30 @@ impl Drop for Reading {
 }
 
 /// What a run knows of each copy it has read in full. An error = it does not count.
-type Known = HashMap<PathBuf, Result<Moment, BackupFail>>;
+struct Known {
+    seen: HashMap<PathBuf, Result<Moment, BackupFail>>,
+    /// From the list, which this run holds locked: Windows lets nobody read it now.
+    digests: HashMap<String, String>,
+}
+
+impl Known {
+    fn new(made_here: &MadeHere) -> Known {
+        Known { seen: HashMap::new(), digests: made_here.made.digests.clone() }
+    }
+}
 
 fn is_good(file: &Path, key: &SecretBytes, known: &mut Known) -> bool {
-    known.entry(file.to_path_buf()).or_insert_with(|| check(file, key)).is_ok()
+    let digest = known.digests.get(text_name(file)).map(String::as_str);
+    known.seen.entry(file.to_path_buf()).or_insert_with(|| check_with(file, key, digest)).is_ok()
+}
+
+fn text_name(file: &Path) -> &str {
+    file.file_name().and_then(|n| n.to_str()).unwrap_or_default()
 }
 
 /// Damaged for good. Not one that only could not be read now, or that a newer till made.
 fn is_damaged(file: &Path, known: &Known) -> bool {
-    matches!(known.get(file), Some(Err(BackupFail::Damaged(_) | BackupFail::WrongKey)))
+    matches!(known.seen.get(file), Some(Err(BackupFail::Damaged(_) | BackupFail::WrongKey)))
 }
 
 /// Is a `.part` that no list names one of ours? It has our exact name already. Its start tells:
@@ -522,7 +642,7 @@ fn is_our_part(part: &Path, salt: &str) -> bool {
 /// Our copies in the folder, newest first, and the list mended (see the top). What a backup
 /// that was cut off has left is removed.
 fn ours(to: &Path, (till, salt): (&str, &str), made_here: &mut MadeHere, key: &SecretBytes, known: &mut Known, knobs: &Knobs) -> Result<Found, BackupFail> {
-    let mut found = list(to, till, &made_here.names)?;
+    let mut found = list(to, till, &made_here.made.names)?;
     let strange = found.strange_parts.iter().filter(|p| is_our_part(p, salt));
     for part in found.parts.iter().chain(strange) {
         let _ = std::fs::remove_file(part);
@@ -554,7 +674,7 @@ pub(crate) fn run(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Kno
 
     // locked until the end: one backup of this till per target folder at a time
     let mut made_here = MadeHere::open(made_file(&to, &till))?;
-    let mut known = Known::new();
+    let mut known = Known::new(&made_here);
     let found = ours(&to, (&till, &whole_salt), &mut made_here, &key, &mut known, knobs)?;
 
     // the fixed moment to copy; from here on the -wal grows
@@ -566,9 +686,10 @@ pub(crate) fn run(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Kno
     };
     let (source, reading, mut now) = open()?;
     let newest = found.copies.iter().map(|c| &c.1).find(|f| is_good(f, &key, &mut known)).cloned();
-    (knobs.newest_good)(newest.as_ref().and_then(|f| Some((f.as_path(), known[f].as_ref().ok()?))));
+    (knobs.newest_good)(newest.as_ref().and_then(|f| Some((f.as_path(), known.seen[f].as_ref().ok()?))));
     if let Some(copy) = &newest {
-        if known[copy].as_ref() == Ok(&now) && same_data(&source, &open_copy(copy, &key)?)? {
+        if known.seen[copy].as_ref() == Ok(&now) && same_data(&source, &open_copy(copy, &key)?)? {
+            made_here.were_right(&known, None, at);
             return Ok(Outcome::Unchanged { file: copy.clone(), moment: now });
         }
     }
@@ -599,7 +720,8 @@ pub(crate) fn run(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Kno
             // Windows flushes only through a handle that may write
             File::options().write(true).open(&part).and_then(|f| f.sync_all()).map_err(|e| io(&part, e))?;
             (knobs.at)(Step::Flushed);
-            let copy = check(&part, &key)?;
+            let digest = digest_of(&part, &file, &key)?;
+            let copy = full_check(&part, &key)?;
             if copy != now {
                 return Err(BackupFail::Damaged(format!("the copy holds {copy:?}, the till held {now:?}")));
             }
@@ -608,6 +730,9 @@ pub(crate) fn run(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Kno
             if file.symlink_metadata().is_ok() {
                 return Err(BackupFail::Io(format!("{} is already there", file.display())));
             }
+            // first: a copy with a real name has its digest. Its place in the list is there already,
+            // so a drive with no room for one more line loses the digest, not the copy.
+            let _ = made_here.add(&format!("{name} {}", sealed(&name, &digest)));
             std::fs::rename(&part, &file).map_err(|e| io(&file, e))
         })();
         let Err(e) = made else { break };
@@ -625,7 +750,7 @@ pub(crate) fn run(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Kno
         // One that is known to be damaged goes, or else the oldest; never the newest good one, and
         // none at all if even all of them would not make enough room.
         let size = |f: &Path| std::fs::metadata(f).map_or(0, |m| m.len());
-        let may_go: Vec<PathBuf> = copies.iter().rev().map(|c| c.1.clone()).filter(|f| newest.as_ref() != Some(f) && (!known.get(f).is_some_and(|r| r.is_err()) || is_damaged(f, &known))).collect();
+        let may_go: Vec<PathBuf> = copies.iter().rev().map(|c| c.1.clone()).filter(|f| newest.as_ref() != Some(f) && (!known.seen.get(f).is_some_and(|r| r.is_err()) || is_damaged(f, &known))).collect();
         if fitted + may_go.iter().map(|f| size(f)).sum::<u64>() < need {
             return Err(full);
         }
@@ -646,9 +771,9 @@ pub(crate) fn run(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Kno
     #[cfg(unix)]
     File::open(&to).and_then(|f| f.sync_all()).map_err(|e| io(&to, e))?;
 
-    known.insert(file.clone(), Ok(now.clone()));
+    known.seen.insert(file.clone(), Ok(now.clone()));
     copies.push((CopyName { number: found.highest + 1, day: parse_name(&name, &till).map_or(0, |n| n.day) }, file.clone()));
-    let Cleaned { removed, not_removed, bad } = clean(&copies, &key, &mut known, knobs);
+    let Cleaned { removed, not_removed, bad } = clean(&copies, &key, &mut known, &mut made_here, Some(&file), at, knobs);
     Ok(Outcome::Made { file, moment: now, removed, made_room, bad_removed, not_removed, bad })
 }
 
@@ -660,27 +785,44 @@ pub struct Cleaned {
     pub bad: Vec<PathBuf>,
 }
 
-/// Before anything is removed, every copy that is to stay is checked. A bad one counts for
-/// nothing, so an older one stays in its place.
-fn clean(all: &[(CopyName, PathBuf)], key: &SecretBytes, known: &mut Known, knobs: &Knobs) -> Cleaned {
+/// In how many days (with one copy a day) each of the older copies is read once.
+const TURNS: u64 = 9;
+
+/// Before anything is removed, copies that are to stay are checked. A bad one counts for nothing,
+/// so an older one stays in its place. Reading all of them every evening would take minutes from
+/// a slow drive, so: the newest ones, those that were bad before, and of the others those whose
+/// turn it is, by their number. `new`: a copy was made just now, so its turn is read even if nothing
+/// has to go; without that, a turn could be passed over.
+fn clean(all: &[(CopyName, PathBuf)], key: &SecretBytes, known: &mut Known, made_here: &mut MadeHere, new: Option<&Path>, at: Stamp, knobs: &Knobs) -> Cleaned {
+    let newest = all.iter().map(|c| c.0.number).max().unwrap_or(0);
     let due = loop {
         if (knobs.stop)() {
             // `tidy` goes on with it at the next start
             break Vec::new();
         }
-        let live: Vec<&(CopyName, PathBuf)> = all.iter().filter(|c| !known.get(&c.1).is_some_and(|r| r.is_err())).collect();
+        let live: Vec<&(CopyName, PathBuf)> = all.iter().filter(|c| !known.seen.get(&c.1).is_some_and(|r| r.is_err())).collect();
         let stay = keep(&live.iter().map(|c| c.0).collect::<Vec<_>>());
         let due: Vec<PathBuf> = live.iter().zip(&stay).filter(|(_, stay)| !**stay).map(|(c, _)| c.1.clone()).collect();
-        let unchecked = live.iter().zip(&stay).find(|(c, stay)| **stay && !known.contains_key(&c.1));
+        let mut order: Vec<u64> = live.iter().map(|c| c.0.number).collect();
+        order.sort_unstable_by_key(|n| std::cmp::Reverse(*n));
+        let last = order.get(LAST - 1).copied().unwrap_or(0);
+        let turn = |c: &(CopyName, PathBuf)| c.0.number >= last || c.0.number % TURNS == newest % TURNS || made_here.made.bad.contains(text_name(&c.1));
+        let unchecked = live.iter().zip(&stay).find(|(c, stay)| **stay && !known.seen.contains_key(&c.1) && turn(c));
         match unchecked {
-            Some((c, _)) if !due.is_empty() => {
+            Some((c, _)) if new.is_some() || !due.is_empty() => {
                 (knobs.at)(Step::Looking);
-                is_good(&c.1, key, known);
+                let file = c.1.clone();
+                if !is_good(&file, key, known) && is_damaged(&file, known) && !made_here.made.bad.contains(text_name(&file)) {
+                    // not written: it is found again when its turn comes
+                    let _ = made_here.add(&format!("{} bad", text_name(&file)));
+                    made_here.made.bad.insert(text_name(&file).to_owned());
+                }
             }
             _ => break due,
         }
     };
-    let mut done = Cleaned { bad: all.iter().filter(|c| known.get(&c.1).is_some_and(|r| r.is_err())).map(|c| c.1.clone()).collect(), ..Cleaned::default() };
+    made_here.were_right(known, new, at);
+    let mut done = Cleaned { bad: all.iter().filter(|c| known.seen.get(&c.1).is_some_and(|r| r.is_err())).map(|c| c.1.clone()).collect(), ..Cleaned::default() };
     for old in &due {
         (knobs.at)(Step::Removing);
         match std::fs::remove_file(old) {
@@ -694,7 +836,7 @@ fn clean(all: &[(CopyName, PathBuf)], key: &SecretBytes, known: &mut Known, knob
 /// Only the cleaning, for the start of the till: a till that is closed right after its evening
 /// copy never gets to the end of it, and one that lost its drive has left a `.part`.
 /// Reads no copy if there are not too many.
-pub(crate) fn tidy(dir: &Path, src: &KeySource, to: &Path, knobs: &Knobs) -> Result<Cleaned, BackupFail> {
+pub(crate) fn tidy(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Knobs) -> Result<Cleaned, BackupFail> {
     let to = usable_target(dir, to)?;
     let key = database_key(dir, src).map_err(BackupFail::Key)?;
     let (till, whole_salt) = {
@@ -703,14 +845,31 @@ pub(crate) fn tidy(dir: &Path, src: &KeySource, to: &Path, knobs: &Knobs) -> Res
         salt(&c)?
     };
     let mut made_here = MadeHere::open(made_file(&to, &till))?;
-    let mut known = Known::new();
+    let mut known = Known::new(&made_here);
     let found = ours(&to, (&till, &whole_salt), &mut made_here, &key, &mut known, knobs)?;
-    Ok(clean(&found.copies, &key, &mut known, knobs))
+    Ok(clean(&found.copies, &key, &mut known, &mut made_here, None, at, knobs))
 }
 
 fn write_part(source: &Connection, part: &Path, key: &SecretBytes, salt: &str, knobs: &Knobs) -> Result<(), BackupFail> {
     // new, so that nothing else is ever written over
     File::create_new(part).map_err(|e| io(part, e))?;
+    let r = fill_part(source, part, key, salt, knobs);
+    match r {
+        // SQLite does not always say why it could not write. On a Mac it first puts one byte into
+        // a new file on a FAT or exFAT drive, and if there is no room it says "disk I/O error".
+        Err(BackupFail::Io(_)) if no_room(part) => Err(BackupFail::Full),
+        r => r,
+    }
+}
+
+/// Does the system itself say that the drive is full? `part` is thrown away after this.
+fn no_room(part: &Path) -> bool {
+    use std::io::Write;
+    let try_it = || File::options().append(true).open(part).and_then(|mut f| f.write_all(&[0; 4096]).and_then(|()| f.sync_all()));
+    try_it().is_err_and(|e| io(part, e) == BackupFail::Full)
+}
+
+fn fill_part(source: &Connection, part: &Path, key: &SecretBytes, salt: &str, knobs: &Knobs) -> Result<(), BackupFail> {
     let mut c = Connection::open_with_flags(part, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     with_key(&c, key, salt)?;
     // No undo file beside it and no flush at every step: a .part that is cut off is thrown
@@ -744,7 +903,7 @@ fn write_part(source: &Connection, part: &Path, key: &SecretBytes, salt: &str, k
 struct MadeHere {
     path: PathBuf,
     file: File,
-    names: HashSet<String>,
+    made: Made,
 }
 
 impl MadeHere {
@@ -762,7 +921,7 @@ impl MadeHere {
         }
         let mut text = Vec::new();
         file.read_to_end(&mut text).map_err(|e| io(&path, e))?;
-        Ok(MadeHere { path, file, names: names(&text) })
+        Ok(MadeHere { path, file, made: Made::parse(&text) })
     }
 
     /// On the disk before the copy is begun, so that a copy or .part of ours is always listed.
@@ -770,6 +929,16 @@ impl MadeHere {
         use std::io::Write;
         // the file is read to its end. A line cut off before must not run into this one.
         self.file.write_all(format!("\n{name}\n").as_bytes()).and_then(|()| self.file.sync_all()).map_err(|e| io(&self.path, e))
+    }
+
+    /// Writes down which copies this run has read in full and found right; not the `new` one, whose
+    /// name says when. If it cannot be written, the older date stays, which is true too.
+    fn were_right(&mut self, known: &Known, new: Option<&Path>, at: Stamp) {
+        let right = known.seen.iter().filter(|(file, state)| state.is_ok() && Some(file.as_path()) != new);
+        let lines: Vec<String> = right.map(|(file, _)| format!("{} {}", text_name(file), sealed(text_name(file), &format!("ok {}", at.local_text())))).collect();
+        if !lines.is_empty() {
+            let _ = self.add(&lines.join("\n"));
+        }
     }
 }
 

@@ -703,6 +703,7 @@ dependencies = [
  "keyring",
  "libc",
  "rusqlite",
+ "sha2",
  "uuid",
  "windows-sys 0.61.2",
 ]
