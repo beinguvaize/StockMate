@@ -112,7 +112,7 @@ const SharedCode = ({ hits, onChoose }) => (
     <p role="status" className="px-1.5 pb-1 text-[12px] font-semibold text-ink-2">{sharedCodeText(hits.length)}</p>
     {hits.map((p) => (
       <button key={p.id} type="button" data-choice={p.id} onClick={() => onChoose(p.id)}
-        className="flex w-full items-baseline justify-between gap-2 rounded-[7px] px-1.5 py-1 text-left text-[12.5px] hover:bg-white">
+        className="flex w-full items-baseline justify-between gap-2 rounded-pill px-1.5 py-1 text-left text-[12.5px] hover:bg-white">
         <span className="min-w-0 truncate font-medium">{p.name}</span>
         <span className="shrink-0 text-[11.5px] text-mute">₹{p.sellingPrice ?? 0} · Stock {p.stock ?? 0}</span>
       </button>
