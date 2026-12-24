@@ -22,6 +22,9 @@ double warehouse = 10, van = 0;
 final seen = <String>{};
 final calls = <String>[];
 
+/// The order the warehouse was asked for in.
+String? warehouseOrder;
+
 /// What happens to the next move: 'ok', 'lost' (moved, no answer), 'short' (refused).
 List<String> next = [];
 
@@ -31,6 +34,7 @@ http.Response _json(Object? body, http.Request r, [int status = 200]) =>
 Future<http.Response> server(http.Request r) async {
   final path = r.url.path;
   if (path.endsWith('/inventory_locations')) {
+    if (r.url.queryParameters['type'] == 'eq.WAREHOUSE') warehouseOrder = r.url.queryParameters['order'];
     return _json([{'id': r.url.queryParameters['type'] == 'eq.VEHICLE' ? 'VAN' : 'WH'}], r);
   }
   if (path.endsWith('/inventory_balances')) return _json([{'product_id': 'P1', 'quantity': warehouse}], r);
@@ -127,6 +131,11 @@ void main() {
     await t.tap(find.text('Load vehicle'));
     await pumps(t);
   }
+
+  testWidgets('with several warehouses it is always the oldest, as on the web', (t) async {
+    await open(t);
+    expect(warehouseOrder, startsWith('created_at.asc'));
+  });
 
   testWidgets('one call per product; the screen closes', (t) async {
     await open(t);

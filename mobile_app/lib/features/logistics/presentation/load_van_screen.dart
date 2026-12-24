@@ -60,6 +60,8 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
           .select('id').isFilter('deleted_at', null)
           .eq('tenant_id', tenantId)
           .eq('type', 'WAREHOUSE')
+          // The oldest one, as on the web: without an order it could change.
+          .order('created_at', ascending: true)
           .limit(1);
       if (whRows.isEmpty) throw 'No warehouse location found';
       _warehouseLocId = whRows[0]['id'].toString();
