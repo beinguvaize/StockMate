@@ -613,6 +613,7 @@ CREATE TABLE drawer_opens (
 );
 "#,
     ),
+    (4, include_str!("staff.sql")),
 ];
 
 /// The newest data version this build knows (its last migration).
