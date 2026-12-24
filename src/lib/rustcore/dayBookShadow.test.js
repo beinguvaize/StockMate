@@ -135,7 +135,7 @@ function run(seed, count, o) {
     const c = compareDay(core, mapped, buildDayLedger(given));
     const k = c.cls || c.status;
     n[k] = (n[k] || 0) + 1;
-    if (!['same', 'day-deficit-of-nothing'].includes(k)) { odd.push({ c, given }); continue; }
+    if (k !== 'same') { odd.push({ c, given }); continue; }
     if (core.day_book(JSON.stringify(mapped.input)) !== judged) coreWrong += 1;
   }
   expect(odd.slice(0, 1)).toEqual([]);
@@ -144,12 +144,7 @@ function run(seed, count, o) {
 
 describe('a day of the Day Book: the Rust core against the page', () => {
   it('20,000 made-up days', () => { expect(run(20270401, 20000)).toEqual({ same: 20000, coreWrong: 0 }); }, 120000);
-  it('5,000 that end on exactly 0: the page can call that a cash deficit', () => {
-    const n = run(20270402, 5000, { level: true });
-    expect(n.coreWrong).toBe(0);
-    // None once the page adds in paise (#628).
-    expect(n.same + (n['day-deficit-of-nothing'] || 0)).toBe(5000);
-  }, 120000);
+  it('5,000 that end on exactly 0: none is called a cash deficit', () => { expect(run(20270402, 5000, { level: true })).toEqual({ same: 5000, coreWrong: 0 }); }, 120000);
   it('a wrong figure, a paisa or a line, is not explained away', () => {
     const { given } = shop(rng(3)); const mapped = toCoreDay(given); const ledger = buildDayLedger(given);
     expect(compareDay(core, mapped, ledger).status).toBe('same');
@@ -170,7 +165,7 @@ describe('a day of the Day Book: the Rust core against the page', () => {
     expect(toCoreDay(given).input.lists.slice(0, 2)).toEqual([[[20261120, 1, 30]], [[20261103, 1, 0, 0, 30], [20261119, 1, 0, 0, 0]]]);
     for (const record of [given.record, undefined]) {
       const one = { ...given, record };
-      expect(['same', 'day-deficit-of-nothing']).toContain((({ cls, status }) => cls || status)(compareDay(core, toCoreDay(one), buildDayLedger(one))));
+      expect(compareDay(core, toCoreDay(one), buildDayLedger(one)).status).toBe('same');
     }
   });
   it('what it cannot take is skipped with a reason', () => {
