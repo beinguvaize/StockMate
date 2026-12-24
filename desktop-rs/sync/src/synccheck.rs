@@ -526,6 +526,100 @@ pub fn copy_differences(m: &Mock, s: &SqlStore, today: &crate::clock::Stamp) -> 
     out
 }
 
+pub(crate) type Rows = Vec<String>;
+pub(crate) type Columns = std::collections::BTreeMap<&'static str, Vec<crate::shop::Column>>;
+
+pub(crate) fn all_columns(s: &SqlStore) -> Columns {
+    crate::shop::TABLES.iter().flat_map(|x| std::iter::once(x.name).chain(x.lines.as_ref().map(|l| l.name))).map(|n| (n, crate::shop::columns_of(s.conn(), n).expect("columns of the copy"))).collect()
+}
+
+/// All of a table and its lines in the copy, to be compared with [`on_server`].
+pub(crate) fn here(s: &SqlStore, x: &crate::shop::Table, cols: &Columns) -> Rows {
+    let mut all = Vec::new();
+    for name in std::iter::once(x.name).chain(x.lines.as_ref().map(|l| l.name)) {
+        let names: Vec<String> = cols[name].iter().map(|c| format!("\"{}\"", c.0)).collect();
+        let mut q = s.conn().prepare(&format!("SELECT {} FROM shop_{name}", names.join(","))).expect("a table of the copy");
+        let rows = q.query_map([], |r| (0..names.len()).map(|i| r.get::<_, rusqlite::types::Value>(i)).collect::<Result<Vec<_>, _>>()).expect("its rows");
+        all.extend(rows.map(|r| format!("{name} {:?}", r.expect("a row"))));
+    }
+    all.sort();
+    all
+}
+
+/// The same of the mock, as it is now.
+pub(crate) fn on_server(s: &mut mock::State, x: &crate::shop::Table, cols: &Columns) -> Rows {
+    use serde_json::Value;
+    let first = crate::shop::first_day(&crate::clock::Stamp::from_unix(s.time(), 330));
+    let rows: Vec<Value> = s.table_mut(x.name).iter().filter(|r| x.day.and_then(|d| r[d].as_str()).is_none_or(|d| d >= first.as_str())).cloned().collect();
+    let mut all = Vec::new();
+    let mut add = |name: &str, rows: &[Value]| {
+        for r in rows {
+            all.push(format!("{name} {:?}", cols[name].iter().map(|c| crate::shop::to_sql(c, Some(r.get(&c.0).unwrap_or(&Value::Null))).expect("a value that can be kept")).collect::<Vec<_>>()));
+        }
+    };
+    if let Some(l) = &x.lines {
+        let lines: Vec<Value> = s.table_mut(l.name).iter().filter(|y| rows.iter().any(|r| r["id"] == y[l.of])).cloned().collect();
+        add(l.name, &lines);
+    }
+    add(x.name, &rows);
+    all.sort();
+    all
+}
+
+/// The tables that others change at any time while the till is killed again and again, and all that
+/// they ever were on the server.
+struct Moments {
+    cols: Columns,
+    past: std::collections::HashMap<&'static str, std::collections::HashSet<Rows>>,
+    changes: u64,
+    requests: u64,
+    here: u64,
+}
+
+impl Moments {
+    const TABLES: [&'static str; 3] = ["account_transactions", "purchases", "client_payments"];
+
+    fn remember(&mut self, s: &mut mock::State) {
+        for name in Self::TABLES {
+            let rows = on_server(s, crate::shop::table(name).expect("a table"), &self.cols);
+            self.past.entry(name).or_default().insert(rows);
+        }
+    }
+
+    /// Before every tenth request: a line is deleted and written anew, in one step, or a new one comes.
+    fn others(&mut self, s: &mut mock::State) {
+        self.requests += 1;
+        if self.requests % 10 != 0 {
+            return;
+        }
+        self.changes += 1;
+        let (n, name) = (self.changes, Self::TABLES[self.changes as usize % 3]);
+        let at = (n * 7919) as usize % s.table_mut(name).len().max(1);
+        let old = s.table_mut(name).get(at).and_then(|r| r["id"].as_str()).map(str::to_string);
+        if let Some(old) = old.filter(|_| name != "purchases") {
+            s.delete_row(name, &old);
+        }
+        s.upsert(name, serde_json::json!({"id": format!("new-{n:05}"), "tenant_id": mock::TENANT, "date": "2026-12-02", "amount": n}));
+        self.remember(s);
+    }
+
+    /// A table that says it is all here must be as the server had it at one moment.
+    fn check(&mut self, s: &SqlStore) -> Vec<String> {
+        let mut wrong = Vec::new();
+        for name in Self::TABLES {
+            let t = crate::shop::table(name).expect("a table");
+            if matches!(crate::shop::arrival(s, t), Ok(crate::shop::Arrival::Here { .. })) {
+                self.here += 1;
+                let rows = here(s, t, &self.cols);
+                if !self.past[name].contains(&rows) {
+                    wrong.push(format!("the shop's copy: {name} says it is here and never was so on the server ({} rows)", rows.len()));
+                }
+            }
+        }
+        wrong
+    }
+}
+
 fn count(c: &rusqlite::Connection, sql: &str) -> i64 {
     c.query_row(sql, [], |r| r.get(0)).unwrap_or(-1)
 }
@@ -553,6 +647,20 @@ pub fn chaos_run(n: usize, dir: &Path) -> ChaosReport {
         for k in [17, 230, 731, 1999] {
             s.take_bill_no(&format!("C1/{fy}/{k}"));
         }
+    });
+    // Other PCs and phones change things between any two requests of the till.
+    let moments = open_till_store(dir, &key_source(dir), SystemClock { offset_minutes: 330 }.now().unix).map(|s| all_columns(&s));
+    let moments = match moments {
+        Ok(cols) => std::sync::Arc::new(std::sync::Mutex::new(Moments { cols, past: Default::default(), changes: 0, requests: 0, here: 0 })),
+        Err(e) => {
+            rep.problems.push(format!("the file does not open before the run: {e:?}"));
+            return rep;
+        }
+    };
+    let others = moments.clone();
+    m.with(|s| {
+        others.lock().expect("moments").remember(s);
+        s.before = Some(Box::new(move |s, _| others.lock().expect("moments").others(s)));
     });
     let exe = std::env::current_exe().expect("own exe");
     let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -587,7 +695,12 @@ pub fn chaos_run(n: usize, dir: &Path) -> ChaosReport {
             s.put_bill(&format!("S{k:04}"), (seed >> 20) as usize % 6, i as u64 + 2);
             s.delete_row("account_transactions", &format!("account_transactions-{:04}", (seed >> 25) % 120));
             s.upsert("purchases", serde_json::json!({"id": format!("PUR-{i}"), "tenant_id": mock::TENANT, "date": "2026-12-02"}));
+            moments.lock().expect("moments").remember(s);
         });
+        match open_till_store(dir, &key_source(dir), SystemClock { offset_minutes: 330 }.now().unix) {
+            Ok(s) => rep.problems.extend(moments.lock().expect("moments").check(&s).into_iter().map(|p| format!("run {i}: {p}"))),
+            Err(e) => rep.problems.push(format!("run {i}: the file does not open: {e:?}")),
+        }
         if exited {
             rep.problems.push(format!("run {i}: the child stopped by itself (see its error output)"));
             break;
@@ -600,7 +713,17 @@ pub fn chaos_run(n: usize, dir: &Path) -> ChaosReport {
         }
     }
     // drain: no kills, no new work, the same faults: everything must still get through.
-    m.with(|s| s.faults = Faults::heavy(1200));
+    m.with(|s| {
+        s.faults = Faults::heavy(1200);
+        s.before = None;
+    });
+    {
+        let w = moments.lock().expect("moments");
+        println!("sync-chaos: the shop's copy beside {} changes: {} times a table said after a kill that it is here", w.changes, w.here);
+        if w.changes < n as u64 || w.here < n as u64 / 2 {
+            rep.problems.push(format!("the check of the shop's copy saw too little: {} changes, {} times here", w.changes, w.here));
+        }
+    }
     let backlog = match open_till_store(dir, &key_source(dir), SystemClock { offset_minutes: 330 }.now().unix) {
         Ok(s) => count(s.conn(), "SELECT COUNT(*) FROM outbox WHERE state IN ('waiting','unconfirmed')"),
         Err(_) => -1,
