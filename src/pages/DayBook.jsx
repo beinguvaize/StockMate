@@ -6,7 +6,6 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useTenant } from '../context/TenantContext';
 import { useDayBookData } from '../hooks/useDayBookData';
-import { useAccounts, accountForMethod } from '../hooks/useAccounts';
 import { useNotifications } from '../context/NotificationContext';
 import { useInventory } from '../hooks/useInventory';
 import { SkeletonCards, SkeletonRows } from '../components/ui/States';
@@ -34,11 +33,9 @@ import { todayISOInAppTZ, cn } from '../lib/utils';
  * Day Book (web redesign, approved mockups daybook-01 to 12).
  *
  * The ledger is lib/dayBookView.buildDayLedger, moved out of this page
- * unchanged. Every write below is the one the page made before: day_book
- * through useDayBookData.updateDayBook, and on closing with a variance one
- * DAY_CLOSE_VARIANCE row through useAccounts.addTxn. Failures that used to
- * be dropped are now shown (WriteFailure); the writes themselves are as
- * they were.
+ * unchanged. The opening, the count and the close go through
+ * useDayBookData.saveDayBook: the server refuses a closed day and posts the
+ * cash difference with the close.
  */
 const DayBook = () => {
   const { hasPermission, currentUser } = useAuth();
@@ -48,7 +45,7 @@ const DayBook = () => {
   const [storeFilter,    setStoreFilter]   = useState(ALL_STORES);
   const {
     sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook, gap, voidedBillIds,
-    loading: dbLoading, unread, updateDayBook, getDayBookForDate, getPrevDayBook, refetch,
+    loading: dbLoading, unread, saveDayBook, getDayBookForDate, getPrevDayBook, refetch,
   } = useDayBookData(currentTenantId, selectedDate, storeFilter);
   const { addNotification } = useNotifications();
   const { inventoryLocations } = useInventory(currentTenantId);
@@ -57,7 +54,6 @@ const DayBook = () => {
 
   const cy = businessProfile?.currencySymbol || '₹';
   const today = todayISOInAppTZ();
-  const { accounts, addTxn } = useAccounts(currentTenantId);
 
   const [openingInput,   setOpeningInput]  = useState('');
   const [physicalCash,   setPhysicalCash]  = useState('');
@@ -96,11 +92,7 @@ const DayBook = () => {
     if (!canEdit || isSaving || !openingInput) return;
     setIsSaving(true);
     setFailure(null);
-    const { error } = await updateDayBook({
-      date: selectedDate,
-      location_id: storeFilter,
-      opening_balance: parseFloat(openingInput),
-    });
+    const { error } = await saveDayBook('OPENING', { date: selectedDate, locationId: storeFilter, opening: parseFloat(openingInput) });
     setIsSaving(false);
     if (error) {
       fail('opening balance', error);
@@ -117,11 +109,7 @@ const DayBook = () => {
     if (!canEdit || !ledger.prevClosing) return;
     setIsSaving(true);
     setFailure(null);
-    const { error } = await updateDayBook({
-      date: selectedDate,
-      location_id: storeFilter,
-      opening_balance: ledger.prevClosing,
-    });
+    const { error } = await saveDayBook('OPENING', { date: selectedDate, locationId: storeFilter, opening: ledger.prevClosing });
     if (error) fail('opening balance', error);
     setIsSaving(false);
   };
@@ -130,14 +118,7 @@ const DayBook = () => {
     const pc = parseFloat(physicalCash);
     if (!canEdit || isNaN(pc)) return;
     setFailure(null);
-    const v = Math.round((pc - ledger.closingBal) * 100) / 100;
-    const res = await updateDayBook({
-      date:            selectedDate,
-      location_id:     storeFilter,
-      opening_balance: ledger.openingBal,
-      physical_cash:   pc,
-      variance:        v,
-    });
+    const res = await saveDayBook('COUNT', { date: selectedDate, locationId: storeFilter, opening: ledger.openingBal, closing: ledger.closingBal, physical: pc });
     if (res?.error) fail('cash count', res.error);
   };
 
@@ -146,41 +127,21 @@ const DayBook = () => {
     setIsClosing(true);
     setFailure(null);
     const pc  = typeof physicalCount === 'number' ? physicalCount : parseFloat(physicalCash);
-    const v   = isNaN(pc) ? null : Math.round((pc - ledger.closingBal) * 100) / 100;
-    const { error } = await updateDayBook({
-      date:             selectedDate,
-      location_id:      storeFilter,
-      opening_balance:  ledger.openingBal,
-      closing_balance:  ledger.closingBal,
-      total_sales:      addUp(ledger.cashSales, ledger.bankSales, ledger.creditSales),
-      total_expenses:   addUp(ledger.totalExpenses, ledger.totalPurchPaid),
-      is_closed:        true,
-      closed_at:        new Date().toISOString(),
-      closed_by:        currentUserId,
-      ...(v != null ? { physical_cash: pc, variance: v } : {}),
+    const { error } = await saveDayBook('CLOSE', {
+      date:          selectedDate,
+      locationId:    storeFilter,
+      opening:       ledger.openingBal,
+      closing:       ledger.closingBal,
+      physical:      isNaN(pc) ? null : pc,
+      totalSales:    addUp(ledger.cashSales, ledger.bankSales, ledger.creditSales),
+      totalExpenses: addUp(ledger.totalExpenses, ledger.totalPurchPaid),
+      note,
     });
-    if (!error && v != null && Math.abs(v) >= 0.01) {
-      const cashAccId = accountForMethod(accounts, 'CASH');
-      if (cashAccId) {
-        let res;
-        try {
-          res = await addTxn({
-            account_id: cashAccId,
-            date:       selectedDate,
-            direction:  v > 0 ? 'IN' : 'OUT',
-            amount:     Math.abs(v),
-            mode:       'CASH',
-            ref_type:   'DAY_CLOSE_VARIANCE',
-            note:       note ? `Day close variance · ${note}` : `Day close variance ${selectedDate}`,
-          });
-        } catch (err) { res = { error: err }; }
-        // The day is closed either way; a failed adjustment is now said.
-        if (res?.error) fail('cash variance entry', res.error);
-      }
-    }
     if (error) {
       fail('day close', error);
-      addNotification?.(`Close failed: ${error.message || 'error'}`, 'error');
+      addNotification?.(mayHaveCommitted(error)
+        ? `Couldn't confirm the close: ${error.message || 'no answer'}. Close it again to check: it is closed only once.`
+        : `Close failed: ${error.message || 'error'}`, 'error');
     } else {
       addNotification?.('Day closed & locked', 'success');
     }

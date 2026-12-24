@@ -15,6 +15,7 @@ import useRefetchOnFocus from './useRefetchOnFocus';
 import { usePageRead } from './usePageRead';
 import { carryAnchor } from '../lib/dayBook';
 import { withStatus } from '../lib/serverReach';
+import { generateUUID } from '../lib/utils';
 import { billIdsToCheck, readVoidedBillIds } from '../lib/voidedBills';
 
 const ALL_STORES = '00000000-0000-0000-0000-000000000000';
@@ -247,29 +248,29 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
       .find(d => d.date < date) || null;
   };
 
-  const updateDayBook = async (record) => {
-    const loc = record.location_id || ALL_STORES;
-    // The row as the server has it now: this page's list can be old, and a day
-    // closed since then (another device, another tab) is never written again.
-    const notWritten = (message) => ({ error: Object.assign(new Error(message), { code: 'DAY_NOT_WRITTEN' }) });
-    const now = await supabase.from('day_book').select('id, is_closed')
-      .eq('tenant_id', tenantId).eq('date', record.date).eq('location_id', loc).is('deleted_at', null).limit(1);
-    if (now.error) return notWritten('Could not check whether this day is already closed, so nothing was saved. Try again.');
-    const existing = now.data?.[0];
-    if (existing?.is_closed) {
-      await fetchDayBookRecords();
-      return notWritten('This day is already closed. Nothing was changed.');
-    }
-    const payload = {
-      id: existing?.id || `DB-${record.date}-${loc.slice(0, 8)}-${tenantId}`.slice(0, 60),
-      ...record,
-      location_id: loc,
-      tenant_id: tenantId,
+  // One id per thing pressed: pressed again unchanged while the first try is
+  // unconfirmed, it is the same request, and the server writes it once.
+  const lastTry = useRef(null);
+
+  /**
+   * Save the opening, the cash count or the close through save_day_book: the
+   * server refuses a closed day, and posts a close's cash difference in the
+   * same transaction (20270269).
+   *   action  'OPENING' | 'COUNT' | 'CLOSE'
+   */
+  const saveDayBook = async (action, { date, locationId: loc = ALL_STORES, opening, closing, physical, totalSales, totalExpenses, note }) => {
+    const params = {
+      p_tenant_id: tenantId, p_action: action, p_date: date, p_location_id: loc || ALL_STORES,
+      p_opening: opening ?? null, p_closing: closing ?? null, p_physical: physical ?? null,
+      p_total_sales: totalSales ?? null, p_total_expenses: totalExpenses ?? null, p_note: note || null,
     };
-    const { error } = withStatus(await supabase
-      .from('day_book').upsert(payload, { onConflict: 'tenant_id,date,location_id' }));
-    if (!error) await fetchDayBookRecords();
-    return { error };
+    const key = JSON.stringify(params);
+    if (lastTry.current?.key !== key) lastTry.current = { key, id: generateUUID() };
+    const { data, error } = withStatus(await supabase.rpc('save_day_book', { ...params, p_op_id: lastTry.current.id }));
+    if (!error) lastTry.current = null;
+    // Refused as closed: another device closed it, so the page must show that.
+    if (!error || error.hint === 'DAY_CLOSED') await fetchDayBookRecords();
+    return { error, differencePosted: Number(data?.difference_posted) || 0 };
   };
 
   return {
@@ -282,6 +283,6 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
     error,
     unread,
     refetch: fetchDay,
-    updateDayBook, getDayBookForDate, getPrevDayBook,
+    saveDayBook, getDayBookForDate, getPrevDayBook,
   };
 }
