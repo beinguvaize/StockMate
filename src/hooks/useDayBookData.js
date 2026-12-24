@@ -51,7 +51,9 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
   const [clientRefunds, setClientRefunds]     = useState([]);
   const [dayBook, setDayBook]                 = useState([]); // day_book records (for lookups)
   // Voided bills of OTHER days that today's cash rows belong to: a label only.
-  const [voided, setVoided]                   = useState({ date: null, ids: [] });
+  // Kept per shop and day, so an answer only ever lands on the day it was asked
+  // for: a late one cannot wipe the labels of the day now on screen.
+  const [voided, setVoided]                   = useState({});
   // Money rows of the days between the drawer's last count and selectedDate,
   // so a carried opening adds every one of them (not only days with a row).
   const [gap, setGap]                         = useState({});
@@ -154,8 +156,13 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
       setClientRefunds(day.clientRefunds);
       setGap(between);
       // Not awaited: the page does not wait for a label.
-      readVoidedBillIds(supabase, tenantId, billIdsToCheck(day.saleReceipts, day.sales))
-        .then((ids) => setVoided({ date: selectedDate, ids }));
+      // A failed one (null) leaves what is already known for the day.
+      const asked = billIdsToCheck(day.saleReceipts, day.sales);
+      if (asked.length) {
+        readVoidedBillIds(supabase, tenantId, asked).then((ids) => {
+          if (ids) setVoided((v) => ({ ...v, [`${tenantId}|${selectedDate}`]: ids }));
+        });
+      }
       const readErr = bookError.current || day.error || between.error || null;
       setError(readErr ? (readErr.message || String(readErr)) : null);
     } catch (err) {
@@ -201,7 +208,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
 
   return {
     sales, expenses, purchases, clientPayments, supplierPayments, saleReceipts, clientRefunds, dayBook, gap,
-    voidedBillIds: voided.date === selectedDate ? voided.ids : undefined,
+    voidedBillIds: voided[`${tenantId}|${selectedDate}`],
     loading,
     error,
     refetch: fetchDay,

@@ -656,6 +656,7 @@ dependencies = [
  "num-bigint",
  "num-integer",
  "num-traits",
+ "serde_json",
 ]
 
 [[package]]
@@ -721,6 +722,7 @@ dependencies = [
  "num-rational",
  "num-traits",
  "reqwest",
+ "ring",
  "rusqlite",
  "rustls",
  "serde_json",
