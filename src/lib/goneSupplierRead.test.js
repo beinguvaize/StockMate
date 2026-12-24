@@ -35,4 +35,30 @@ describe('the Dashboard reads only the bills no listed supplier holds, and uses 
     const client = { from: () => { const b = { select: () => b, eq: () => b, order: () => b, range: () => b, is: () => b, or: () => b, then: (r, j) => Promise.resolve({ data: null, error: { message: 'down' } }).then(r, j) }; return b; } };
     await expect(readGoneSupplierBills(client, T, TODAY)).rejects.toThrow('down');
   });
+
+  describe('400 removed suppliers', () => {
+    const uuid = (i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+    const many = Array.from({ length: 400 }, (_, i) => sup(uuid(i), `Gone ${i}`, '2026-11-01'));
+    const owed = [...many.map((s, i) => bill(`p${String(i).padStart(4, '0')}`, s.id, s.name, 10, 0)), bill('z', null, 'Typed Name', 30, 0)];
+
+    it('asks in groups with short addresses and counts every bill once', async () => {
+      const { run, pg } = read(many, owed);
+      const gone = await run();
+      expect(gone).toHaveLength(401);
+      expect(gone.reduce((t, g) => t + g.unpaid, 0)).toBe(4030);
+      const asked = pg.requests.filter((r) => r.table === 'purchases');
+      expect(asked).toHaveLength(4);
+      for (const r of asked) expect(r.url.length).toBeLessThan(6000);
+    });
+
+    it('a group that fails throws: no part of the note', async () => {
+      const pg = fakePostgrest({ suppliers: many, purchases: owed }, {});
+      // The last group is refused; the ones before it answer.
+      const fetch = (url, init) => (decodeURIComponent(String(url)).includes(uuid(399)) && String(url).includes('/purchases')
+        ? Promise.resolve(new Response('{"message":"down"}', { status: 500, headers: { 'content-type': 'application/json' } }))
+        : pg.fetch(url, init));
+      const run = () => readGoneSupplierBills(createClient('https://fake.supabase.co', 'anon', { global: { fetch } }), T, TODAY);
+      await expect(run()).rejects.toThrow('down');
+    });
+  });
 });

@@ -45,7 +45,7 @@ const statusBadge = (status) => {
    SalesReport
    ════════════════════════════════════════════════════════════════════════════ */
 const SalesReport = () => {
-  // Financial year to date by default; the query was previously unfiltered.
+  // This calendar year (from 1 January) by default; the query was previously unfiltered.
   const win = useDateWindow('YEAR');
   const { data: salesRaw, loading } = useReportData({
     table: 'sales',

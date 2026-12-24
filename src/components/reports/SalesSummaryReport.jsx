@@ -6,7 +6,7 @@ import { PRESETS } from './reportUtils';
 import { TrendingUp, DollarSign, Package, ShoppingBag, User, CreditCard, Tag, FileText, Calendar, Hash } from 'lucide-react';
 
 const SalesSummaryReport = () => {
-  // Financial year to date by default; the query was previously unfiltered.
+  // This calendar year (from 1 January) by default; the query was previously unfiltered.
   const win = useDateWindow('YEAR');
 
   // 1. Fetch Sales Data

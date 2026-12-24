@@ -17,7 +17,7 @@ const InventoryReport = () => {
   // ?sub=DEAD_STOCK opens the Dead Stock Index directly (Ask links here).
   const [params] = useSearchParams();
   const sub = params.get('sub');
-  // Financial year to date by default. These queries were previously
+  // This calendar year (from 1 January) by default. These queries were previously
   // unfiltered and read the whole table on every load.
   const win = useDateWindow('YEAR');
   // 1. Fetch Master Data (Products & Sales for context)
