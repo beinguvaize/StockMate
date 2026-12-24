@@ -30,7 +30,7 @@ import { shareToWhatsApp } from '../../lib/gstEngine';
 import { shadowEstimate } from '../../lib/rustcore/estimateShadow';
 import { documentGst, estimateDiscountTotal, documentFinalTotal, documentPaidNow, estimateGrandTotal, blankDocLine } from '../../lib/documentTotals';
 import { tierPrice } from '../../lib/priceResolver';
-import { collectionGoesToClientSettlement, clientSettlementBlocker, creditInvoiceTakesMoney, CREDIT_INVOICE_PAID_MSG } from '../../lib/documentLedger';
+import { openBillsOf, collectionGoesToClientSettlement, clientSettlementBlocker, creditInvoiceTakesMoney, CREDIT_INVOICE_PAID_MSG } from '../../lib/documentLedger';
 import { PartyPicker, DocItemGrid, TotalsPanel, Field, SaveToast, inr } from '../../components/documents/DocParts';
 
 // Was `${p}-${time}` with no random part: two documents in one millisecond
@@ -373,10 +373,7 @@ const CreateDocument = () => {
 
       if (cfg.save === 'payment') {
         // Payment In — settle the party's oldest open sale by the amount.
-        const open = sales
-          .filter((s) => (s.shopId ?? s.shop_id ?? s.clientId) === party.id
-            && Math.max(0, (Number(s.totalAmount) || 0) - (Number(s.paidAmount) || 0)) > 0.5)
-          .sort((a, b) => new Date(a.date) - new Date(b.date));
+        const open = openBillsOf(sales, party.id);
         if (!open.length) return fail('No open invoice for this party to settle.');
         if (collectionGoesToClientSettlement(open[0])) {
           // Oldest open bill is on Credit: settle_sale_payment's trigger would

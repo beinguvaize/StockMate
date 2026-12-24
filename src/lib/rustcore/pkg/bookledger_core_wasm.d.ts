@@ -7,6 +7,11 @@
 export function bill_totals(input: string): string;
 
 /**
+ * `customer_statement(json) -> json`. See [`customer_statement_json`].
+ */
+export function customer_statement(input: string): string;
+
+/**
  * `estimate_totals(json) -> json`. See [`estimate_totals_json`].
  */
 export function estimate_totals(input: string): string;
@@ -27,20 +32,33 @@ export function pay_run(input: string): string;
 export function purchase_totals(input: string): string;
 
 /**
+ * `receivable_ageing(json) -> json`. See [`receivable_ageing_json`].
+ */
+export function receivable_ageing(input: string): string;
+
+/**
  * `return_totals(json) -> json`. See [`return_totals_json`].
  */
 export function return_totals(input: string): string;
+
+/**
+ * `supplier_statement(json) -> json`. See [`supplier_statement_json`].
+ */
+export function supplier_statement(input: string): string;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly bill_totals: (a: number, b: number, c: number) => void;
+    readonly customer_statement: (a: number, b: number, c: number) => void;
     readonly estimate_totals: (a: number, b: number, c: number) => void;
     readonly loan_figures: (a: number, b: number, c: number) => void;
     readonly pay_run: (a: number, b: number, c: number) => void;
     readonly purchase_totals: (a: number, b: number, c: number) => void;
+    readonly receivable_ageing: (a: number, b: number, c: number) => void;
     readonly return_totals: (a: number, b: number, c: number) => void;
+    readonly supplier_statement: (a: number, b: number, c: number) => void;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_add_to_stack_pointer: (a: number) => number;
     readonly __wbindgen_export: (a: number, b: number) => number;
