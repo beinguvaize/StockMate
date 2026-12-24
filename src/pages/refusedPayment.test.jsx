@@ -167,6 +167,20 @@ describe('a payment the server refuses', () => {
     expect(page()).not.toMatch(/not recorded|not confirmed/);
   });
 
+  it.each([['the shop is known at once', false], ['the shop is known a moment later, as when the app opens', true]])(
+    'refused and closed before it was noted, then a busy server first (%s): still said', async (_, later) => {
+      await pay('S1', 300); await syncNow();   // nothing is watching: as if closed right then
+      const mode = await import('../lib/offline/mode.js');
+      if (later) mode.configureLocalFirst(null);
+      const stop = (await import('../lib/refusalNotes.js')).watchRefusals();
+      if (later) { await wait(); mode.configureLocalFirst(T); }
+      await wait();
+      answer = refusal({ message: 'Service unavailable' }, 503); await syncNow(); await wait();
+      stop();
+      await open('/invoices/INV-S1');
+      expect(page()).toContain('Payment of ₹300.00 not confirmed');
+    });
+
   it('given up on a busy server, then a lost connection: the warning stays', async () => {
     answer = refusal({ message: 'Service unavailable' }, 503);
     await pay('S1', 300);

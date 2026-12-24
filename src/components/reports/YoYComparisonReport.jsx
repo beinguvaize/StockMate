@@ -3,6 +3,7 @@ import { isCountableSale } from './reportUtils';
 import useReportData from './useReportData';
 import { loadError } from '../../lib/reportsView';
 import PremiumReportView from './PremiumReportView';
+import { payrollWithMoney } from './salaryLines';
 import {
   TrendingUp, TrendingDown, Calendar, BarChart3,
   ArrowUpRight, ArrowDownRight, Minus, Layers,
@@ -101,7 +102,7 @@ const YoYComparisonReport = () => {
 
     sales.forEach((s) => add(s.date, 'rev', s.totalAmount));
     expenses.forEach((e) => add(e.date, 'exp', e.amount, e.category));
-    payroll.forEach((p) => {
+    payrollWithMoney(payroll).forEach((p) => {
       add(p.processed_at, 'pay', p.amount);
       // Treat payroll as a pseudo-category so Category YoY sees it
       const d = new Date(p.processed_at);

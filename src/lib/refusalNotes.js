@@ -1,6 +1,6 @@
 import { allOps } from './offline/outbox';
 import { onSyncCycle } from './offline/syncEngine';
-import { localFirstEnabled } from './offline/mode';
+import { localFirstEnabled, onLocalFirstChange } from './offline/mode';
 import { refusedPayments } from './refusedPayments';
 
 /**
@@ -28,7 +28,16 @@ export function noteRefusals(ops) {
   return noted;
 }
 
-/** Note after every sync, whichever page is open. Returns the stop. */
+/**
+ * Note after every sync, whichever page is open; and once at the start, for a
+ * refusal the app was closed on before it was noted: the first try after opening
+ * can meet a busy server. The shop is known a moment after the page opens, and
+ * only then is the queue in use, so that moment counts as a start too.
+ * Returns the stop.
+ */
 export function watchRefusals() {
-  return onSyncCycle(async () => { if (localFirstEnabled()) noteRefusals(await allOps()); });
+  const note = async () => { if (localFirstEnabled()) noteRefusals(await allOps()); };
+  const stops = [onSyncCycle(note), onLocalFirstChange(note)];
+  note();
+  return () => stops.forEach((stop) => stop());
 }

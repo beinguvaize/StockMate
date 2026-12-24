@@ -42,9 +42,8 @@ const ClientStatementReport = () => {
   const { data: clients,  loading: cLoading, error: rdErr1, refetch: rdRe1 } = useReportData({ table: 'clients',         select: 'id, name, phone, outstanding_balance' });
   const { data: salesRaw,    loading: sLoading, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'sales',            select: 'id, date, totalAmount, paidAmount, paymentMethod, customerInfo, shopId, status, paymentStatus, voided_at', dateColumn: 'date', filters: dateFilters });
   const { data: invoicesRaw, loading: iLoading, error: rdErr3, refetch: rdRe3 } = useReportData({ table: 'invoices',      select: 'id, client_id, client_name, grand_total, paid_amount, payment_status, status, date, invoice_date, sale_id', filters: invoiceFilters });
-  const { data: payments, loading: pLoading, error: rdErr4, refetch: rdRe4 } = useReportData({ table: 'client_payments',  select: 'id, client_id, amount, date, payment_method', dateColumn: 'date', filters: dateFilters });
 
-  const loading = cLoading || sLoading || iLoading || pLoading;
+  const loading = cLoading || sLoading || iLoading;
 
   const applyPreset = (id) => {
     setPreset(id);
@@ -95,7 +94,7 @@ const ClientStatementReport = () => {
 
   return (
     <div className="space-y-4 pb-16">
-      <ReportHeader error={loadError(rdErr1, rdErr2, rdErr3, rdErr4)} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); rdRe4(); }}
+      <ReportHeader error={loadError(rdErr1, rdErr2, rdErr3)} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); }}
         title="Client Statement"
         subtitle={range.start === range.end ? range.start : `${range.start} → ${range.end}`}
         preset={preset}

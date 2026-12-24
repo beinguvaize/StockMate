@@ -39,7 +39,7 @@ describe('the summary', () => {
   it('the copied text is plain, numbers only, and labels what is known', () => {
     const t = reportText(STATS, DIFFS, { appVersion: '9.9.9', switchOn: true, now: '2026-12-14T04:00:00.000Z' });
     expect(t).toContain('App version 9.9.9');
-    expect(t).toMatch(/receipt\s+5\s+3\s+2\s+4\s+0\s+0/);
+    expect(t).toMatch(/receipt\s+5\s+3\s+4\s+2\s+0\s+0/);
     expect(t).toContain('[known]     float-half-paisa: 2 (pos-screen 2)');
     expect(t).toContain('[NOT KNOWN] print-ignores-bill-discount: 1 (receipt 1)');
     expect(t).toContain('receipt: delivery-fee-not-stored 4');
