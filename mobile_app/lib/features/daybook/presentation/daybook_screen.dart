@@ -691,7 +691,9 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
             ),
             if (saved)
               Text('saved', style: Bl.inter(12, w: FontWeight.w500, c: tone))
-            else if (counted != null && !ledger.isLocked)
+            // Not on a day that is not completely read: the difference saved
+            // would be against a short or long closing.
+            else if (counted != null && !ledger.isLocked && !ledger.fromCache)
               BlTap(
                 onTap: _busy
                     ? null

@@ -38,6 +38,23 @@ Future<DayBookLedger> day({String? failing, String code = 'XX000'}) async {
   );
 }
 
+/// The day when a main read (supplier payments among them) failed: the saved copy.
+Future<DayBookLedger> cachedDay() async => computeDayBookLedger(
+      date: today,
+      openingBal: 1000,
+      isLocked: false,
+      rec: null,
+      hasOpening: true,
+      prevClosing: null,
+      sales: const [],
+      expenses: const [],
+      collections: const [],
+      purchases: const [],
+      saleLedger: const [],
+      refunds: const [],
+      servedFromCache: true,
+    );
+
 void main() {
   test('a day read in full is complete', () async {
     expect((await day()).fromCache, false);
@@ -75,6 +92,34 @@ void main() {
       expect(find.byType(BlSlide), failing == null ? findsOneWidget : findsNothing);
       expect(find.textContaining('Reconnect to close this day'),
           failing == null ? findsNothing : findsOneWidget);
+    });
+  }
+
+  // The saved count stores a difference against the closing, so it needs the
+  // complete day too.
+  for (final failing in [null, 'supplier_payments', 'client_refunds', 'account_transactions']) {
+    testWidgets('Save count, ${failing ?? 'all'} unread', (tester) async {
+      tester.view.physicalSize = const Size(1200, 6000);
+      tester.view.devicePixelRatio = 3;
+      addTearDown(tester.view.reset);
+      // A main read that fails needs a saved copy to fall back on; without one
+      // the flag is set by hand, as the cached day has it.
+      final ledger = (await tester.runAsync(() => failing == 'supplier_payments'
+          ? cachedDay()
+          : day(failing: failing)))!;
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          dayBookListProvider.overrideWith((ref) async => const <DayBookRecord>[]),
+          dayLedgerProvider.overrideWith((ref, date) async => ledger),
+        ],
+        child: const MaterialApp(home: DayBookScreen()),
+      ));
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await tester.enterText(find.byType(TextField).last, '750');
+      await tester.pump();
+      expect(find.text('Save count'), failing == null ? findsOneWidget : findsNothing);
     });
   }
 }
