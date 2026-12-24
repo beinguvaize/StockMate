@@ -130,6 +130,7 @@ const VanLoadBuilder = ({ vehicle, warehouseItems = [], onSubmit, onClose, mode 
     // Units an earlier try had moved: nothing was moved for them this time.
     const before = o.lines.reduce((n, l) => n + (l.already ? l.quantity : 0), 0);
     const repeated = before > 0 && before === o.movedUnits;
+    const movedNow = o.lines.filter((l) => l.status === 'moved' && !l.already).length;
     const retry = unload ? [] : retryItems(o.failed, fromNow);
     const retryLabel = retry.length === 1
       ? (retry[0].quantity < retry[0].asked ? `Load ${retry[0].quantity} ${retry[0].name} instead` : `Try ${retry[0].name} again`)
@@ -151,7 +152,7 @@ const VanLoadBuilder = ({ vehicle, warehouseItems = [], onSubmit, onClose, mode 
               {full && repeated
                 ? 'Nothing was moved this time.'
                 : full
-                ? `${plural(all, 'product')} moved ${unload ? `from ${vanPlate || vanName} back to the warehouse` : `from the warehouse to ${vanPlate || vanName}`}`
+                ? `${plural(movedNow, 'product')} moved ${before > 0 ? 'this time ' : ''}${unload ? `from ${vanPlate || vanName} back to the warehouse` : `from the warehouse to ${vanPlate || vanName}`}`
                 : [o.failed.length > 0 && `${o.failed.map((l) => l.name).join(', ')} did not move.`,
                   o.unconfirmed.length > 0 && `${o.unconfirmed.map((l) => l.name).join(', ')} could not be confirmed. Send it again: what already moved is not moved twice.`].filter(Boolean).join(' ')}
             </p>

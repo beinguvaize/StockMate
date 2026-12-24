@@ -1,6 +1,6 @@
 import { mayHaveCommitted } from './serverReach';
 import { stockMoveKey } from './resendKeys';
-import { BUSY_MOVE, BUSY_RESEND, isBusyRefusal, plainReason } from './transferRefusal';
+import { BUSY_MOVE, BUSY_RESEND, STOPPED_MOVE, STOPPED_RESEND, isBusyRefusal, plainReason } from './transferRefusal';
 
 // Moves not yet confirmed, kept for the life of the tab: a reload or leaving
 // the page must not give the same move a new id, or it is made twice.
@@ -18,6 +18,22 @@ const writeMoves = (all) => {
 };
 const moveName = (tenantId, move) => `${tenantId}|${stockMoveKey(move)}`;
 
+/**
+ * A load or unload that stopped before anything was sent (a stock place could
+ * not be read). A line whose earlier try got no answer is still not confirmed;
+ * of the others nothing moved. `way` is what moveVanStock kept: 'load:<vehicle>'.
+ */
+export function stoppedVanMove(tenantId, way, items, message) {
+  const kept = Object.entries(readMoves());
+  const unconfirmed = (items || []).filter(({ productId, quantity }) => kept.some(([name, m]) => m?.lost && m.way === way
+    && name.startsWith(`${tenantId}|${productId}|`) && name.endsWith(`|${Number(quantity)}`))).map((i) => i.productId);
+  if (!unconfirmed.length) return { success: false, transferred: 0, errors: [message] };
+  return {
+    success: false, transferred: 0, unconfirmed,
+    errors: items.map(({ productId }) => `Deduct error (${productId}): ${unconfirmed.includes(productId) ? STOPPED_RESEND : STOPPED_MOVE}`),
+  };
+}
+
 /** A try of exactly this move got no answer, so sending it again cannot move it twice. */
 export const isUnconfirmedMove = (tenantId, move) => !!readMoves()[moveName(tenantId, move)]?.lost;
 
@@ -32,12 +48,12 @@ export const isUnconfirmedMove = (tenantId, move) => !!readMoves()[moveName(tena
  *   failed(e) this try failed with `e`
  *   done()    confirmed
  */
-export function openMove(keys, tenantId, move) {
+export function openMove(keys, tenantId, move, way) {
   const name = moveName(tenantId, move);
   const all = readMoves();
   const wasLost = !!all[name]?.lost;
   const id = all[name]?.id || keys.take(name);
-  all[name] = { id, lost: true };   // until the server answers: a reload may come first
+  all[name] = { id, lost: true, ...(way && { way }) };   // until the server answers: a reload may come first
   writeMoves(all);
   return {
     id,
@@ -72,6 +88,7 @@ export function openMove(keys, tenantId, move) {
  *
  * rpc:  (name, params) => Promise<{ data, error }>, error with its HTTP status
  * keys: createResendKeys(), living as long as the screen
+ * way:  'load:<vehicle>' or 'unload:<vehicle>', for stoppedVanMove
  *
  * Returns { transferred, errors, unconfirmed, already }. Errors are
  * 'Deduct error (<id>): ...', which vehiclesView.transferOutcome reads per line;
@@ -83,14 +100,14 @@ const why = (error, wasLost) => (isBusyRefusal(error)
   ? (wasLost ? BUSY_RESEND : BUSY_MOVE)
   : plainReason(error) || 'The server did not answer.');
 
-export async function moveVanStock(rpc, keys, { items, fromLocId, toLocId, tenantId, userId = null, note }) {
+export async function moveVanStock(rpc, keys, { items, fromLocId, toLocId, tenantId, userId = null, note, way }) {
   let transferred = 0;
   const errors = [];
   const unconfirmed = [];
   const already = [];
   for (const { productId, quantity } of items || []) {
     if (!quantity || quantity <= 0) continue;
-    const move = openMove(keys, tenantId, { productId, fromLocId, toLocId, quantity });
+    const move = openMove(keys, tenantId, { productId, fromLocId, toLocId, quantity }, way);
     const { data, error } = await rpc('transfer_inventory_atomic', {
       p_product_id:       productId,
       p_from_location_id: fromLocId,

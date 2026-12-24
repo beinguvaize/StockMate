@@ -9,7 +9,13 @@ import { installMiniDom } from '../test/miniDom.js';
  */
 const sent = [];
 let answer;
-const chain = new Proxy(() => chain, { get: (_t, k) => (k === 'then' ? (ok) => Promise.resolve({ data: [{ id: 'LOC' }], error: null }).then(ok) : chain) });
+let down = null; let asked = null;   // the kind of place that cannot be read; the kind asked for
+const chain = new Proxy(() => chain, { get: (_t, k) => {
+  if (k === 'eq') return (col, v) => { if (col === 'type') asked = v; return chain; };
+  if (k !== 'then') return chain;
+  const failed = down && asked === down; asked = null;
+  return (ok) => Promise.resolve(failed ? { data: null, error: { message: 'Failed to fetch' } } : { data: [{ id: 'LOC' }], error: null }).then(ok);
+} });
 vi.mock('../lib/supabase', () => ({
   supabase: { from: () => chain, rpc: async (fn, p) => { sent.push([fn, p]); return answer; } },
   restRpc: vi.fn(), restInsert: vi.fn(), restUpdate: vi.fn(),
@@ -26,6 +32,7 @@ vi.mock('./useRefetchOnFocus', () => ({ default: () => {} }));
 globalThis.React = React;
 const { useOperations } = await import('./useOperations.js');
 const { useInventory } = await import('./useInventory.js');
+const { transferOutcome } = await import('../lib/vehiclesView');
 const { default: TransferStockModal } = await import('../pages/inventory/components/TransferStockModal.jsx');
 
 const LOST = { data: null, status: 504, error: { message: '' } };
@@ -34,7 +41,7 @@ const ALREADY = { data: false, status: 200, error: null };
 
 let dom; let root; let act;
 beforeEach(async () => {
-  sent.length = 0;
+  sent.length = 0; down = null;
   vi.spyOn(console, 'error').mockImplementation(() => {});
   dom = installMiniDom();
   ({ act } = await import('react'));
@@ -127,6 +134,40 @@ describe('the id outlives the screen', () => {
     await go(ALREADY, ten);
     const [a, b] = ids();
     expect(b).toBe(a);
+  });
+});
+
+describe.each(['loadVan', 'unloadVan'])('%s after a try without an answer, when a stock place cannot be read', (what) => {
+  const one = [{ productId: 'p1', quantity: 2 }];
+  const two = [...one, { productId: 'p2', quantity: 1 }];
+  const status = (items, res) => transferOutcome(items, res).lines.map((l) => l.status);
+  let go;
+  beforeEach(async () => {
+    go = await mount(useOperations);
+    expect(status(one, await go(LOST, (o) => o[what]('V1', one)))).toEqual(['unconfirmed']);
+  });
+  const stopped = async (van, items, kind = 'VEHICLE') => {
+    down = kind;
+    const res = await go(MOVED, (o) => o[what](van, items));
+    down = null;
+    return res;
+  };
+
+  it.each(['VEHICLE', 'WAREHOUSE'])('the %s place: that line is still not confirmed, the other did not move', async (kind) => {
+    const res = await stopped('V1', two, kind);
+    expect(sent).toHaveLength(1);
+    expect(status(two, res)).toEqual(['unconfirmed', 'failed']);
+    expect(res.errors[0]).toMatch(/nothing was sent this time. The first try is still not confirmed/);
+    expect(res.errors.join()).not.toMatch(/nothing was moved/);
+  });
+
+  it('another van, another amount, or a confirmed move is not that try', async () => {
+    const more = [{ productId: 'p1', quantity: 12 }];
+    expect(status(one, await stopped('V2', one))).toEqual(['failed']);
+    expect(status(more, await stopped('V1', more))).toEqual(['failed']);
+    expect(status(one, await stopped('V1', one))).toEqual(['unconfirmed']);
+    await go(ALREADY, (o) => o[what]('V1', one));
+    expect(status(one, await stopped('V1', one))).toEqual(['failed']);
   });
 });
 

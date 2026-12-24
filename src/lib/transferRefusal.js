@@ -22,6 +22,10 @@ import { classifyError } from './errorCodes';
 export const BUSY_MOVE = 'The server was busy, so this did not move. Try again. (SRV-02)';
 /** The same, when an earlier try of this move was never confirmed. */
 export const BUSY_RESEND = 'The server was busy. The first try is still not confirmed. (SRV-02)';
+/** Nothing was sent this time, and an earlier try was never confirmed. */
+export const STOPPED_RESEND = 'A stock place could not be read, so nothing was sent this time. The first try is still not confirmed.';
+/** The same stop, for a line with no open try. */
+export const STOPPED_MOVE = 'A stock place could not be read, so this did not move. Try again.';
 export const isBusyRefusal = (error) => classifyError(error).code === 'SRV-02' && !mayHaveCommitted(error);
 
 /** The server's own words, or '' for a gateway's HTML page (it stays in the console log). */

@@ -41,4 +41,20 @@ describe.each(['load', 'unload'])('van %s', (mode) => {
     expect(text()).toContain('Nothing was moved this time.');
     expect(text()).not.toContain(`Van 1 ${mode}ed`);
   });
+
+  it('one moved now, one had moved before: the line under the headline counts the one', async () => {
+    const { default: VanLoadBuilder } = await import('./VanLoadBuilder.jsx');
+    const { createRoot } = await import('react-dom/client');
+    root = createRoot(dom.container);
+    const onSubmit = async () => ({ success: true, transferred: 2, errors: [], already: ['p1'] });
+    await act(async () => {
+      root.render(<VanLoadBuilder mode={mode} vehicle={{ name: 'Van 1' }} onSubmit={onSubmit} onClose={() => {}}
+        warehouseItems={[{ productId: 'p1', productName: 'Rice', available: 5 }, { productId: 'p2', productName: 'Dal', available: 5 }]} />);
+    });
+    await press('Rice'); await press('Dal');
+    await press(mode === 'load' ? 'Load vehicle' : 'Unload vehicle');
+    expect(text()).toContain(`2 units (1 already ${mode}ed before)`);
+    expect(text()).toContain('1 product moved this time from');
+    expect(text()).not.toContain('2 products moved');
+  });
 });
