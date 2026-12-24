@@ -996,7 +996,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
                   child: Padding(
                     padding: const EdgeInsets.all(24),
                     child: Text(
-                        'Could not load this day. Check your internet and try again. ($e)',
+                        'Could not load this day. Check your internet. The day loads by itself when the connection is back. ($e)',
                         textAlign: TextAlign.center,
                         style: Bl.inter(13.5, c: Bl.redDeep, h: 1.5)),
                   ),

@@ -61,7 +61,9 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
           .eq('tenant_id', tenantId)
           .eq('type', 'WAREHOUSE')
           // The oldest one, as on the web: without an order it could change.
+          // By id as well, for two made in the same moment.
           .order('created_at', ascending: true)
+          .order('id', ascending: true)
           .limit(1);
       if (whRows.isEmpty) throw 'No warehouse location found';
       _warehouseLocId = whRows[0]['id'].toString();
@@ -421,6 +423,19 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
                               style: Bl.inter(13, c: Bl.redDeep, h: 1.4)),
                         ),
                       ),
+                    ValueListenableBuilder(
+                      valueListenable: OpenVanMoves.notKept,
+                      builder: (context, notKept, _) => !notKept
+                          ? const SizedBox.shrink()
+                          : Padding(
+                              padding: const EdgeInsets.fromLTRB(2, 0, 2, 10),
+                              child: Semantics(
+                                liveRegion: true,
+                                child: Text(vanLoadNotKept,
+                                    style: Bl.inter(13, c: Bl.redDeep, h: 1.4)),
+                              ),
+                            ),
+                    ),
                     BlButton('Load vehicle',
                         loading: _submitting,
                         onTap: _totalUnits > 0 && !_submitting

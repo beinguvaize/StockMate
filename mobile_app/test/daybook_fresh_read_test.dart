@@ -34,7 +34,7 @@ const a = '2026-12-17', b = '2026-12-16';
 class Srv {
   final rows = <String, Map<String, dynamic>>{};
   final saves = <Map<String, dynamic>>[];
-  bool rowDown = false, beforeDown = false;
+  bool rowDown = false, beforeDown = false, listDown = false;
   void put(String d, {num? count, num opening = 500, bool closed = false}) => rows[d] = {
         'id': 'D$d', 'tenant_id': 'T1', 'date': d, 'opening_balance': opening, 'closing_balance': opening,
         'total_sales': 0, 'total_expenses': 0, 'physical_cash': count, 'is_closed': closed,
@@ -51,7 +51,7 @@ class Srv {
     }
     if (what == 'day_book') {
       final d = p['date'];
-      if (d == null) return say(200, rows.values.toList());
+      if (d == null) return listDown ? say(400, {'message': 'down', 'code': 'XX000'}) : say(200, rows.values.toList());
       if (d.startsWith('eq.')) {
         if (rowDown) return say(400, {'message': 'down', 'code': 'XX000'});
         final r = rows[d.substring(3)];
@@ -159,6 +159,17 @@ void main() {
     await settle(t);
     expect(field(t), '495');
     expect(find.textContaining('Reconnect to close this day'), findsNothing);
+  });
+
+  testWidgets('no connection at all: it says the day loads by itself, and it does', (t) async {
+    final s = Srv()..put(a, count: 510)..listDown = true;
+    await open(t, s);
+    expect(find.textContaining('The day loads by itself when the connection is back.'), findsOneWidget);
+    s.listDown = false;
+    await t.pump(dayReadAgainAfter);
+    await settle(t);
+    expect(find.textContaining('Could not load this day'), findsNothing);
+    expect(field(t), '510');
   });
 
   testWidgets('what was typed while the row was unread stays', (t) async {

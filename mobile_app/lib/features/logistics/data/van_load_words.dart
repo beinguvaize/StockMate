@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier, debugPrint, visibleForTesting;
 import 'package:mobile_app/core/errors/error_codes.dart';
 import 'package:mobile_app/core/sync/money_actions.dart' show isUnclearFailure, serverReason;
 import 'package:mobile_app/features/inventory/data/repositories/product_repository.dart' show newAdjustOpId;
@@ -23,7 +23,7 @@ typedef VanLineResult = ({VanLine line, String text});
 /// The ids of moves the server has not answered yet, by shop, product, places and
 /// quantity. They are kept on the phone too, so a load sent again after a lost answer
 /// is made once even when the screen was left or the app was started again (p_op_id,
-/// 20270276). After [keepFor] the same numbers are a new load, not the old one again.
+/// 20270276). [keepFor] after the last try the same numbers are a new load, not the old one again.
 class OpenVanMoves {
   static const keepFor = Duration(hours: 12);
   static const _disk = 'open_van_moves_v1';
@@ -36,7 +36,24 @@ class OpenVanMoves {
 
   /// As after the app was started again.
   @visibleForTesting
-  static void restart() => _moves = null;
+  static void restart() {
+    _moves = null;
+    _onlyHere.clear();
+    _notKept.value = false;
+  }
+
+  /// Replaced only by tests.
+  @visibleForTesting
+  static Future<bool> Function(String text) store = _store;
+  static Future<bool> _store(String text) async =>
+      (await SharedPreferences.getInstance()).setString(_disk, text);
+
+  /// The open moves whose id is only in memory: the phone could not write them down.
+  static final _onlyHere = <String>{};
+  static final _notKept = ValueNotifier(false);
+
+  /// True while such a move is open: closing the app would lose its id.
+  static ValueListenable<bool> get notKept => _notKept;
 
   static Future<Map<String, ({String id, DateTime at})>> _read() async {
     final had = _moves;
@@ -53,36 +70,47 @@ class OpenVanMoves {
     return _moves ??= moves;
   }
 
-  static Future<void> _write(Map<String, ({String id, DateTime at})> moves) async {
+  static Future<bool> _write(Map<String, ({String id, DateTime at})> moves) async {
     try {
       final text = jsonEncode({
         for (final MapEntry(:key, :value) in moves.entries)
           key: {'id': value.id, 'at': value.at.toIso8601String()}
       });
-      if (!await (await SharedPreferences.getInstance()).setString(_disk, text)) {
-        debugPrint('[load-van] the open moves were not kept on the phone');
-      }
+      if (await store(text)) return true;
+      debugPrint('[load-van] the open moves were not kept on the phone');
     } catch (e) {
       debugPrint('[load-van] the open moves could not be kept on the phone: $e');
     }
+    return false;
   }
 
   /// The id to send [key] with: the one not answered yet, or a new one, kept
-  /// before it is sent.
+  /// before it is sent. Every try starts [keepFor] again: its answer can be lost too.
   static Future<String> idFor(String key) async {
     final moves = await _read();
     moves.removeWhere((_, m) => clock().difference(m.at) >= keepFor);
-    final open = moves[key];
-    if (open != null) return open.id;
-    final id = newAdjustOpId();
+    final id = moves[key]?.id ?? newAdjustOpId();
     moves[key] = (id: id, at: clock());
-    await _write(moves);
+    if (await _write(moves)) {
+      _onlyHere.clear(); // every open move is written each time
+    } else {
+      _onlyHere.add(key);
+    }
+    _notKept.value = _onlyHere.isNotEmpty;
     return id;
+  }
+
+  /// An earlier try of [key] has no answer yet.
+  static Future<bool> isOpen(String key) async {
+    final m = (await _read())[key];
+    return m != null && clock().difference(m.at) < keepFor;
   }
 
   static Future<void> answered(String key) async {
     final moves = await _read();
-    if (moves.remove(key) != null) await _write(moves);
+    _onlyHere.remove(key);
+    if (moves.remove(key) != null && await _write(moves)) _onlyHere.clear();
+    _notKept.value = _onlyHere.isNotEmpty;
   }
 }
 
@@ -98,6 +126,7 @@ Future<VanLineResult> moveOntoVan(
   required String tenantId,
 }) async {
   final key = '$tenantId|$productId|$fromLocationId|$toLocationId|$quantity';
+  final triedBefore = await OpenVanMoves.isOpen(key);
   try {
     final movedNow = await rpc('transfer_inventory_atomic', {
       'p_product_id': productId,
@@ -111,15 +140,21 @@ Future<VanLineResult> moveOntoVan(
     await OpenVanMoves.answered(key);
     return (line: movedNow == false ? VanLine.already : VanLine.moved, text: '');
   } catch (e) {
-    // Refused: the server kept no trace of the id, so it can be used again.
     final line = refusedBusy(e)
         ? VanLine.busy
         : isUnclearFailure(e)
             ? VanLine.unsure
             : VanLine.refused;
+    // Refused on its first try: nothing moved, so nothing is open. After an earlier
+    // try without an answer the id stays: that one may have moved the goods.
+    if (line != VanLine.unsure && !triedBefore) await OpenVanMoves.answered(key);
     return (line: line, text: serverReason(e));
   }
 }
+
+/// Shown while [OpenVanMoves.notKept].
+const vanLoadNotKept = 'This phone could not save a note of this load. Keep the app open until the load is '
+    'confirmed: if the app closes first, loading again could move the goods twice.';
 
 /// What Load Van says after a load, one result per product. [units]: how many
 /// units are on the van now that were not known to be before.

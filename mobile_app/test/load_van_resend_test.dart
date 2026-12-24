@@ -134,7 +134,7 @@ void main() {
 
   testWidgets('with several warehouses it is always the oldest, as on the web', (t) async {
     await open(t);
-    expect(warehouseOrder, startsWith('created_at.asc'));
+    expect(warehouseOrder, matches(r'^created_at\.asc[^,]*,id\.asc'));
   });
 
   testWidgets('one call per product; the screen closes', (t) async {
@@ -199,6 +199,61 @@ void main() {
     addTearDown(() => OpenVanMoves.clock = DateTime.now);
     await open(t);
     await pick(t, 1);
+    await load(t);
+    expect((warehouse, van), (8, 2));
+  });
+
+  testWidgets('the time counts from the last try, also after the app was started again', (t) async {
+    final start = DateTime.now();
+    addTearDown(() => OpenVanMoves.clock = DateTime.now);
+    Future<void> at(Duration after) async {
+      OpenVanMoves.clock = () => start.add(after);
+      OpenVanMoves.restart();
+      await open(t);
+      await pick(t, 3);
+      await load(t);
+    }
+
+    next = ['lost', 'lost'];
+    await at(Duration.zero);
+    await at(const Duration(hours: 11, minutes: 59));
+    await at(const Duration(hours: 12, minutes: 1));
+    expect((warehouse, van), (7, 3));
+    expect(find.textContaining('had already moved on the first try'), findsOneWidget);
+  });
+
+  testWidgets('the phone cannot keep the load: said until the load is confirmed', (t) async {
+    final store = OpenVanMoves.store;
+    addTearDown(() => OpenVanMoves.store = store);
+    for (final broken in <Future<bool> Function(String)>[(_) async => false, (_) async => throw 'disk full']) {
+      OpenVanMoves.store = broken;
+      next = ['lost'];
+      await open(t);
+      expect(find.text(vanLoadNotKept), findsNothing);
+      await pick(t, 1);
+      await load(t);
+      expect(find.textContaining('could not be confirmed'), findsOneWidget);
+      expect(find.text(vanLoadNotKept), findsOneWidget);
+      await load(t);
+      expect(OpenVanMoves.notKept.value, isFalse);
+    }
+    expect((warehouse, van), (8, 2));
+    // Refused at once: nothing moved, nothing to keep.
+    next = ['short'];
+    await open(t);
+    await pick(t, 1);
+    await load(t);
+    expect(find.textContaining('did not move'), findsOneWidget);
+    expect(find.text(vanLoadNotKept), findsNothing);
+  });
+
+  testWidgets('a lost answer, then refused, then sent again: still the first load', (t) async {
+    next = ['lost', 'short'];
+    await open(t);
+    await pick(t, 2);
+    await load(t);
+    await load(t);
+    expect(find.textContaining('did not move'), findsOneWidget);
     await load(t);
     expect((warehouse, van), (8, 2));
   });
