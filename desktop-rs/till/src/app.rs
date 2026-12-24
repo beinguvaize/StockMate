@@ -799,6 +799,12 @@ impl Till {
                 self.bk_drop = self.bk_busy;
             }
             Key::Esc => self.screen = self.bk_back,
+            Key::F(3) if !self.bk_pick && !broken => {
+                self.bk_pick = true;
+                self.bk_cur = 0;
+                self.bk_error = None;
+                self.bk_ask.push(BackupAsk::Drives);
+            }
             _ if broken || self.bk_busy => {}
             Key::Up if self.bk_pick => self.bk_cur = self.bk_cur.saturating_sub(1),
             Key::Down if self.bk_pick => self.bk_cur = (self.bk_cur + 1).min(self.bk_drives().saturating_sub(1)),
@@ -812,12 +818,6 @@ impl Till {
                     self.bk_busy = true;
                     self.bk_error = None;
                 }
-            }
-            Key::F(3) if !self.bk_pick => {
-                self.bk_pick = true;
-                self.bk_cur = 0;
-                self.bk_error = None;
-                self.bk_ask.push(BackupAsk::Drives);
             }
             Key::F(5) if chosen && !running => self.bk_ask.push(BackupAsk::Now),
             _ => {}
