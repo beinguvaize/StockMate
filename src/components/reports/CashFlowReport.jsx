@@ -10,6 +10,7 @@ import {
   Building2, Droplets, TrendingUp, Calendar
 } from 'lucide-react';
 import { formatINR, round2 } from '../../utils/financialCalculations';
+import { isSalaryExpense } from './salaryLines';
 import { supplierCashOut, addSupplierOutByMonth } from './supplierCashOut';
 
 /**
@@ -27,7 +28,7 @@ const CashFlowReport = () => {
   const { data: salesRaw, loading: l1, error: rdErr1, refetch: rdRe1 } = useReportData({ table: 'sales', select: 'totalAmount, paymentMethod, date, voided_at, status, paymentStatus', dateColumn: 'date', filters: win.filters });
   // Voided and cancelled sales are not revenue and were being counted here.
   const sales = useMemo(() => (salesRaw || []).filter(isCountableSale), [salesRaw]);
-  const { data: expenses, loading: l2, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'expenses', select: 'amount, category, date', dateColumn: 'date', filters: win.filters });
+  const { data: expenses, loading: l2, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'expenses', select: 'amount, category, date, payroll_id', dateColumn: 'date', filters: win.filters });
   const { data: payroll, loading: l3, error: rdErr3, refetch: rdRe3 } = useReportData({ table: 'payroll', select: 'amount, processed_at', dateColumn: 'processed_at', filters: win.filters });
   // Money handed to suppliers, from the cash/bank ledger (supplierCashOut.js):
   // bills paid at the counter and later supplier payments, as posted.
@@ -57,8 +58,11 @@ const CashFlowReport = () => {
       .reduce((a, s) => a + (Number(s.totalAmount) || 0), 0);
 
     // --- Operating outflows ---
-    const totalExpenses = expenses.reduce((a, e) => a + (Number(e.amount) || 0), 0);
-    const totalPayroll = payroll.reduce((a, p) => a + (Number(p.amount) || 0), 0);
+    // Salaries sit in the expenses (a pay run writes them there): they are
+    // taken out of operating expenses and shown as paid to employees.
+    const sumOf = (rows) => rows.reduce((a, r) => a + (Number(r.amount) || 0), 0);
+    const totalExpenses = sumOf(expenses.filter((e) => !isSalaryExpense(e)));
+    const totalPayroll = sumOf(expenses.filter(isSalaryExpense)) + sumOf(payroll);
 
     const supplierTxns = [...(billOut || []), ...(payOut || [])];
     const paidPurchases = supplierCashOut(supplierTxns);

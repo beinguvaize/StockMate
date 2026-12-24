@@ -27,6 +27,8 @@ import SegmentedTabs from '../components/motion/SegmentedTabs';
 import { RowMenu, MenuItem, MenuRule } from '../components/ui/RowMenu';
 import RecordPaymentDialog from '../components/invoices/RecordPaymentDialog';
 import InvoiceStatusPills from '../components/invoices/InvoiceStatusPills';
+import { RefusedPaymentBadge } from '../components/invoices/RefusedPayment';
+import { useRefusedPayments } from '../hooks/useRefusedPayments';
 import { useInvoiceActions } from '../components/invoices/useInvoiceActions';
 import { Badge } from '../components/ui/badge';
 import { isWaitingInvoice, WAITING_NUMBER, WAITING_REASON } from '../lib/waitingInvoice';
@@ -61,6 +63,7 @@ const Invoices = () => {
   const { estimates = [] } = useEstimates(currentTenantId);
   const onlyRows = useMemo(() => estimates.filter(isInvoiceOnlyEstimate).map(invoiceOnlyRow), [estimates]);
   const allRows = useMemo(() => [...(invoices || []), ...onlyRows], [invoices, onlyRows]);
+  const refused = useRefusedPayments(currentTenantId);
   const [showRecurring, setShowRecurring] = useState(false);
   const [ewayInv, setEwayInv] = useState(null);
   const { addNotification } = useNotifications();
@@ -174,6 +177,7 @@ const Invoices = () => {
                 <Badge tone={STATUS_TONE[status]}>{STATUS_LABEL[status]}</Badge>
               </span>
             : <InvoiceStatusPills inv={inv} status={status} />}
+          <span className="mt-1 block empty:hidden"><RefusedPaymentBadge payments={refused.get(String(inv.sale_id))} /></span>
         </TableCell>
         <TableCell numeric className="w-12" onClick={e => e.stopPropagation()}>
           <RowMenu label={`Invoice ${inv.invoice_number || ''}`}>

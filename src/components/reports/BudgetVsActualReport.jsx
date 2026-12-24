@@ -6,6 +6,7 @@ import { useTenant } from '../../context/TenantContext';
 import useDateWindow from './useDateWindow';
 import PremiumReportView from './PremiumReportView';
 import { shopDayOf } from '../../lib/gstPeriod';
+import { payrollWithMoney } from './salaryLines';
 import { ReportButton } from './frame';
 import { Eyebrow } from '../ui/FigureStrip';
 import { Badge } from '../ui/badge';
@@ -140,7 +141,7 @@ const BudgetVsActualReport = () => {
       const b = touch(m);
       b.expense[cat] = (b.expense[cat] || 0) + (Number(e.amount) || 0);
     });
-    payroll.forEach((p) => {
+    payrollWithMoney(payroll).forEach((p) => {
       const m = monthKey(p.processed_at); if (!m) return;
       const b = touch(m);
       b.expense['PAYROLL'] = (b.expense['PAYROLL'] || 0) + (Number(p.amount) || 0);
