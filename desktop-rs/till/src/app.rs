@@ -3728,6 +3728,51 @@ mod tests {
         assert_eq!(t.offline_view().banner, Banner::Offline24);
     }
 
+    /// The clock was a year ahead for one bill, then it was put right. Without the internet
+    /// that cannot be told from a clock that was set back. The server knows: one contact is enough.
+    #[test]
+    fn a_bill_from_a_clock_far_ahead_blocks_no_bills_after_the_next_contact() {
+        use crate::clock::SystemClock;
+        use crate::synccheck::{fast_knobs, key_source, test_spec, wait};
+        use std::time::Duration;
+        let dir = std::env::temp_dir().join(format!("till-clock-ahead-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = crate::mock::Mock::start(9);
+        m.seed_catalogue(5);
+        let now = SystemClock { offset_minutes: 330 }.now();
+        let ahead = Stamp::from_unix(now.unix + 365 * 86_400, 330);
+        let mut s = crate::secure::open_till_store(&dir, &key_source(&dir), now.unix).unwrap();
+        let contact = || {
+            let h = crate::sync::start(test_spec(&dir, &m.url, fast_knobs()).unwrap()).unwrap();
+            h.sign_in(crate::mock::EMAIL.into(), crate::mock::PASSWORD.into());
+            assert!(wait(&h, Duration::from_secs(10), |st| st.phase == crate::sync::Phase::Linked && st.pulls >= 1), "{:?}", h.status());
+            h.stop();
+        };
+        contact();
+
+        s.open_shift(crate::store::Shift { id: String::new(), cashier_id: 1, opened_at: ahead, opening_cash: 0, count_skipped: false }).unwrap();
+        let p = s.search_products("item", 1).0.remove(0);
+        let line = Line { product_id: p.id, name: p.name, code: p.code, qty: MILLI, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
+        let bill = Bill { lines: vec![line], discount: 0, customer_id: None, mode: s.tax_mode() };
+        let total = bill.totals().total;
+        s.save_bill(ahead, bill, vec![(Method::Cash, total)], 0).unwrap();
+
+        // put right, and no internet: it says so and makes no bill
+        let t = Till::new(Box::new(s), Rc::new(FixedClock::at(now)), INR, GST);
+        assert_eq!(t.offline_view().banner, Banner::ClockStop);
+        assert!(matches!(t.bill_stop(), Some((Msg::ClockBehind, _))));
+
+        contact();
+        assert_eq!(t.bill_stop(), None, "the server has confirmed the time");
+        assert!(!matches!(t.offline_view().banner, Banner::ClockStop | Banner::ClockWarn | Banner::HardStop));
+
+        // set back now, it is behind what the server said: stopped as before, connected or not
+        let t = Till::new(t.store, Rc::new(FixedClock::at(Stamp::from_unix(now.unix - 7 * 3600, 330))), INR, GST);
+        assert!(matches!(t.bill_stop(), Some((Msg::ClockBehind, _))));
+        drop(t);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn demo_keys_are_off_unless_asked() {
         let mut t = till();
