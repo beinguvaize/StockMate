@@ -1,4 +1,5 @@
 import React from 'react';
+import { clientPhone } from '../../lib/clientPhone';
 import { resolveColumns, SIMPLE_INVOICE_COLUMNS } from '../../lib/invoiceColumns';
 import { noNegZero } from '../../lib/utils';
 
@@ -210,7 +211,7 @@ const ModernLayout = ({ d, texts, editable, onEdit, opts = DEFAULT_INV_OPTS, acc
         <div className="text-[9px] font-bold uppercase tracking-widest text-slate-400 mb-0.5">Billed To</div>
         <div className="font-bold text-[11px]">{d.client.name}</div>
         {opts.clientAddr && <div className="text-slate-500">{d.client.address}</div>}
-        {opts.phone && <div className="text-slate-500">{d.client.contact}</div>}
+        {opts.phone && <div className="text-slate-500">{clientPhone(d.client)}</div>}
       </div>
       <div className="text-right text-slate-500">
         <div>Place of Supply: {d.client.state || '—'}</div>
