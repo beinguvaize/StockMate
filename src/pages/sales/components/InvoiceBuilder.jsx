@@ -396,7 +396,7 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
    * and a keystroke come to resolve to different products -- the scale-label
    * branch in particular is easy to leave out of a second copy.
    */
-  const commitCode = (raw) => {
+  const commitCode = (raw, fromCamera = false) => {
     const q = String(raw ?? '').trim();
     if (!q) return;
 
@@ -432,8 +432,9 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
       return;
     }
 
-    // Single fuzzy result — add it
-    if (filteredProducts.length === 1) {
+    // Single fuzzy result — add it. Only for text in the search box: the list is
+    // not filtered by a camera's code, so its one row says nothing about it.
+    if (!fromCamera && filteredProducts.length === 1) {
       addToCart(filteredProducts[0]);
       setSearchTerm('');
       return;
@@ -443,7 +444,7 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
     // filtered), but a SCAN that resolves to nothing has to say so -- the
     // camera gives no other feedback, and silence reads as "it did not see it"
     // when the truth is "this code is not in the catalogue".
-    if (scanOpen) addNotification(`No product with code ${q}`, 'error');
+    if (fromCamera) addNotification(`No product with code ${q}`, 'error');
   };
 
   // Enter in the search box. The row the ARROWS moved to is added; otherwise
@@ -1363,7 +1364,7 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
 
     {/* The camera scanner. Commits through commitCode, exactly as a typed
         code does, and stays open so a basket can be scanned in one go. */}
-    <ScanSheet open={scanOpen} onClose={() => { setScanOpen(false); focusSearch(); }} onCode={commitCode} />
+    <ScanSheet open={scanOpen} onClose={() => { setScanOpen(false); focusSearch(); }} onCode={(code) => commitCode(code, true)} />
     </>
   );
 };

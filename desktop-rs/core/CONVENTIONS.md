@@ -27,12 +27,14 @@ One rule, as Postgres `ROUND(numeric)`: nearest, a half away from zero. Use `mon
 | CGST / SGST on a bill | `money::halves`: the first takes the odd paisa |
 | Refund, prices before GST | `ROUND(goods) + ROUND(GST)`: two roundings, unlike the bill |
 | Refund, prices with GST or no GST | `ROUND(goods)` |
+| Purchase bill | GST rounded once per line; the bill is the sum of its lines; round-off up to Rs 1 on one line |
 | Quotation, proforma, challan | to the rupee, then charges and bill discount; CGST and SGST each rounded on their own |
 
 A sum of saved figures (balance, day book, P&L) adds figures that are already rounded. Do not work them out again from the lines unless the server function does.
 
 ## Inputs
 The core reads no database, network, clock or settings. The caller settles first, and passes plain values:
+- plain dates: the PC's copy stores a bill's, expense's or purchase's day as `YYYY-MM-DD`, never with a time or zone. The server's P&L and Dashboard read a date with a zone as different days (every saved date was plain on 24 Dec 2026);
 - which shop, which rows (deleted and voided ones handled as the server function does), which dates; the day already in the shop's time zone (`clock::Clock` for "now");
 - the tax mode as an exact code, and whether a bill carries the `gst_after_discount` mark;
 - numbers already in the units above. A value that does not fit exactly is refused or skipped with a reason, never rounded on the way in.

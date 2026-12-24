@@ -15,6 +15,7 @@ import { priceCheck } from '../lib/priceCheck';
 import PriceCheckDialog from './PriceCheckDialog';
 import { useFocusAfterDialog } from '../lib/useFocusAfterDialog';
 import { computePurchaseLineTax, purchaseTaxParams, productRate } from '../../../lib/purchaseLineTax';
+import { shadowPurchase } from '../../../lib/rustcore/purchaseShadow';
 import {
   gstFieldsShown, defaultPricesIncludeGst, buildPurchaseBill, roundOffError, lineCaption,
   previewStockLine, billTotalLabel,
@@ -449,6 +450,7 @@ const MultiPurchaseForm = ({ products, suppliers, warehouses = [], purchases = [
     saveState.start();
     let res;
     const built = billFor(valid);
+    shadowPurchase(business?.tenant_id, { lines: valid, gstOn, pricesIncludeGst, roundOff, serverReady }, built);
     try { res = await onSave({
       priceUpdates,
       header,

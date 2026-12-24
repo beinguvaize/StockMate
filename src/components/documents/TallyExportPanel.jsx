@@ -4,10 +4,8 @@ import { Button } from '../ui/button';
 import {
   buildSaleVoucher, buildPurchaseVoucher, buildTallyXml, tallyFileName, voucherImbalance,
 } from '../../lib/tallyExport';
-import { readTallyBills, saleForTally } from '../../lib/tallyBills';
-import { fetchAllPages } from '../../lib/fetchAllPages';
+import { readTallyBills, saleForTally, tallyReads } from '../../lib/tallyBills';
 import { supabase } from '../../lib/supabase';
-import { readGstr1Outward } from '../reports/useGstr3bOutward';
 
 /**
  * The year, in a file the accountant's Tally will import.
@@ -64,16 +62,6 @@ export function tallyVouchers({ sales = [], purchases = [], clients = [], suppli
   return out;
 }
 
-/** The export's own reads, for one shop. */
-const readsFor = (tenantId) => ({
-  invoices: () => fetchAllPages(() => supabase.from('invoices')
-    .select('id, sale_id, invoice_number, created_at, cgst_amount, sgst_amount, igst_amount')
-    .eq('tenant_id', tenantId).is('deleted_at', null).not('sale_id', 'is', null).order('id'), { label: 'tally invoices' }),
-  sales: () => fetchAllPages(() => supabase.from('sales')
-    .select('id, bill_no').eq('tenant_id', tenantId).not('bill_no', 'is', null).order('id'), { label: 'tally bills' }),
-  gstr1: (a, b) => readGstr1Outward((fn, args) => supabase.rpc(fn, args), tenantId, a, b),
-});
-
 const TallyExportPanel = ({ sales = [], purchases = [], clients = [], suppliers = [], shopName = 'shop', tenantId, reads }) => {
   const fy = financialYear();
   const [from, setFrom] = useState(fy.from);
@@ -96,7 +84,7 @@ const TallyExportPanel = ({ sales = [], purchases = [], clients = [], suppliers 
     setError('');
     setBusy(true);
     try {
-      const bills = await readTallyBills(reads || readsFor(tenantId), from, to);
+      const bills = await readTallyBills(reads || tallyReads(supabase, tenantId), from, to);
       const full = tallyVouchers({ sales, purchases, clients, suppliers, from, to }, bills);
       const parties = [
         ...clients.map((c) => ({ ...c, group: 'Sundry Debtors' })),
