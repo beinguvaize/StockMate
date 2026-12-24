@@ -722,6 +722,7 @@ dependencies = [
  "num-rational",
  "num-traits",
  "reqwest",
+ "ring",
  "rusqlite",
  "rustls",
  "serde_json",

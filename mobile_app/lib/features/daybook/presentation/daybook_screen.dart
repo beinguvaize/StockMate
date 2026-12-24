@@ -548,6 +548,12 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
             _kv('Bank purchases · not from the drawer',
                 Money.inr(ledger.bankPurchPaid),
                 muted: true),
+            if (ledger.cashSupPay > 0)
+              _kv('Paid to suppliers in cash', Money.inr(ledger.cashSupPay)),
+            if (ledger.bankSupPay > 0)
+              _kv('UPI / bank to suppliers · not from the drawer',
+                  Money.inr(ledger.bankSupPay),
+                  muted: true),
             _kv('Refunds paid in cash', Money.inr(ledger.cashRefunds)),
             _kv('UPI / bank refunds · not from the drawer',
                 Money.inr(ledger.bankRefunds),
