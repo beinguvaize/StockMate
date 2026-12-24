@@ -342,6 +342,9 @@ fn thirty_good_copies_stay_and_damaged_ones_do_not_count() {
         assert_eq!((c.number, &m.last_bill), (33 - n as u64, &Some(bills[32 - n].clone())));
         assert_eq!(c.made, day(32 - n as i64).local_text());
         assert_eq!(c.bytes, std::fs::metadata(&c.file).unwrap().len());
+        // read in full while it was one of the newest three, and on the evening of its turn
+        let last = (34 - n as i64).min(32).max(32 - n as i64 % 9);
+        assert_eq!(c.checked, day(last).local_text(), "copy {}", c.number);
     }
     let good = |n: &String| check(&r.folder().join(n), &p.key()).is_ok();
     // three go bad: they stay, are named, and older good ones are kept in their place
@@ -361,6 +364,12 @@ fn thirty_good_copies_stay_and_damaged_ones_do_not_count() {
     for n in 33..45 {
         let Outcome::Made { bad, .. } = go(n).0 else { panic!() };
         found.push(bad.len());
+        // the quick list knows what the evenings have found
+        let shown = copies(&p.dir, &p.src, &r.folder(), false).unwrap();
+        assert!(shown.iter().filter(|c| c.state.is_err()).count() >= bad.len(), "day {n}");
+        for c in shown.iter().filter(|c| c.state.is_ok() && c.number != 14) {
+            assert!(c.checked >= day(n - 8).local_text(), "day {n}: copy {} was last checked {}", c.number, c.checked);
+        }
         assert!(r.copies().iter().filter(|n| good(n)).count() as i64 >= (n - 5).min(30) - 1, "day {n}: 27 good ones and the new, one less while 14 is not found");
     }
     // 7 goes when 30 good ones are newer, 14 too: a bad one goes no later than a good one

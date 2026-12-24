@@ -1263,7 +1263,7 @@ fn a_part_that_is_in_no_list_is_removed_if_it_can_be_told_as_ours() {
         let list = std::fs::read_dir(&p.to).unwrap().map(|e| e.unwrap().path()).find(|f| f.extension().is_some_and(|x| x == "made")).unwrap();
         std::fs::remove_file(list).unwrap();
         if go == "tidy" {
-            tidy(&p.dir, &p.src, &p.to, &Knobs { at: &|_| {}, stop: &|| false, max_pages: &|| None, ..Knobs::NONE }).unwrap();
+            tidy(&p.dir, &p.src, &p.to, day(0), &Knobs { at: &|_| {}, stop: &|| false, max_pages: &|| None, ..Knobs::NONE }).unwrap();
         } else {
             sell(&mut s);
             made(p.back_up(day(1)));
