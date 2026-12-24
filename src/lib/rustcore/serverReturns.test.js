@@ -7,17 +7,21 @@ import answers from './__fixtures__/serverReturnAnswers.json';
 import * as core from './pkg/bookledger_core_wasm.js';
 
 /**
- * A return through the Rust core against the SERVER's own answers, recorded on
- * DEV: the lines write_sales_return_lines writes, the refund
- * (sales_return_refund_total), the GST taken back (sales_return_gst_amount) and
- * the most that may be paid back (client_refund_limit). No difference allowed.
+ * A return through the Rust core against the SERVER's own answers: the lines
+ * write_sales_return_lines writes, the refund (sales_return_refund_total, and
+ * sales_return_refund_capped for the cases held to their bill), the GST taken
+ * back (sales_return_gst_amount) and the most that may be paid back
+ * (client_refund_limit). No difference allowed. Where the answers come from:
+ * `recorded` in the fixture.
  */
-const cases = serverReturns();
+const every = serverReturns();
+const cases = every.filter((c) => !c.held);
+const held = every.filter((c) => c.held);
 const rows = (s) => s.split(';').map((r) => r.split(',').map(Number));
 const refund = rows(answers.refund);
 const shares = rows(answers.shares);
 
-if (process.env.RUST_RETURNS_SQL) writeFileSync(process.env.RUST_RETURNS_SQL, serverReturnsSql(cases));
+if (process.env.RUST_RETURNS_SQL) writeFileSync(process.env.RUST_RETURNS_SQL, serverReturnsSql(every));
 
 beforeAll(() => {
   core.initSync({ module: readFileSync(fileURLToPath(new URL('./pkg/bookledger_core_wasm_bg.wasm', import.meta.url))) });
@@ -36,6 +40,42 @@ describe('a return: the Rust core gives the server\'s answer', () => {
       if (got !== want) off.push({ i, case: c, core: got, server: want });
     });
     expect(off.slice(0, 3)).toEqual([]);
+  }, 60000);
+
+  it(`${held.length} returns held to their bill, many after an earlier return of the same product`, () => {
+    const want = answers.held.split(';');
+    expect(want.length).toBe(held.length);
+    const off = [];
+    const seen = { earlier: 0, refused: 0 };
+    held.forEach((c, i) => {
+      // Both returns, as the server does them: what the first took and gave back counts for the second.
+      const state = { back: 0, paidBack: 0, lines: [] };
+      const one = (lines) => {
+        if (!lines.length) return '';
+        const { ret, skip } = toCoreReturn(c.sale, lines, c.taxMode, state.lines);
+        expect(skip).toBeUndefined();
+        const walkIn = c.balance == null;
+        const cash = walkIn && c.held.status !== 'PAID' ? { cash_left_paise: Math.round(c.held.paid * 100) - state.paidBack } : {};
+        const a = JSON.parse(core.return_totals(JSON.stringify({
+          ...ret, ...(walkIn ? {} : { balance_paise: c.balance }),
+          left: { bill_total_paise: Math.round(c.held.total * 100), given_back_paise: state.back, ...cash },
+        })));
+        if (!a.ok) { expect(a.error.code).toBe('REFUND_ABOVE_BILL'); seen.refused += 1; return 'X'; }
+        const { total, gst, limit, shares: s, rates } = a.refund;
+        state.back += Number(total);
+        if (walkIn) state.paidBack += Number(total);
+        // The server stores the rate a line took, and counts by it next time.
+        state.lines = lines.map((l, k) => ({ id: l.id, quantity: l.quantity, taxRate: rates[k] / 100 }));
+        return [total, gst, limit, ...s].map(Number).join();
+      };
+      const first = one(c.first);
+      if (first && first !== 'X') seen.earlier += 1;
+      const got = `${first}/${one(c.lines)}`;
+      if (got !== want[i]) off.push({ i, case: c, core: got, server: want[i] });
+    });
+    expect({ off: off.length, first: off.slice(0, 3) }).toEqual({ off: 0, first: [] });
+    expect(seen.earlier).toBeGreaterThan(300);
+    expect(seen.refused).toBeGreaterThan(20);
   }, 60000);
 
   it('the web\'s own refund: the same, or one paisa from a price on half a paisa', () => {
