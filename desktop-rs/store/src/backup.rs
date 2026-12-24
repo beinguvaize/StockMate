@@ -12,7 +12,7 @@
 //!   `bookledger-till-<till>.made`. `<till>` is the start of the file's salt, which is public
 //!   and stays the same in the copies.
 //! * The `.made` file lists the names of the copies made there. Only a file whose name is in it
-//!   is ever removed. A list that is lost or damaged is mended: a file with a copy's exact name
+//!   is ever removed, and a `.part` that starts like the till's own file or is still empty. A list that is lost or damaged is mended: a file with a copy's exact name
 //!   that passes the full check with this till's key is a copy of this till, and is listed again.
 
 use crate::clock::Stamp;
@@ -43,10 +43,11 @@ pub struct Moment {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// `bad`: copies that fail their check. They count for nothing and are left as they are.
-    /// `made_room`: good copies, the oldest ones, that had to go first because the disk was full:
-    /// it is too small for all that should stay.
-    Made { file: PathBuf, moment: Moment, removed: usize, made_room: usize, not_removed: Vec<String>, bad: Vec<PathBuf> },
+    /// `bad`: copies that fail their check. They count for nothing and are left as they are,
+    /// unless the disk is full. `made_room`: good copies, the oldest ones, that had to go first
+    /// because the disk was full: it is too small for all that should stay. `bad_removed`:
+    /// damaged ones that went for the same reason.
+    Made { file: PathBuf, moment: Moment, removed: usize, made_room: usize, bad_removed: usize, not_removed: Vec<String>, bad: Vec<PathBuf> },
     /// The newest good copy and holds the same data: nothing was written.
     Unchanged { file: PathBuf, moment: Moment },
 }
@@ -197,9 +198,18 @@ pub fn keep(copies: &[CopyName]) -> Vec<bool> {
 
 /// Is `file` a whole copy of the till that `key` belongs to? Changes nothing: it does not
 /// even look at a `-wal` beside it (a copy has none).
+///
+/// It sees any changed byte, also in pages that no table uses, and any byte too few or too
+/// many: SQLCipher keeps a keyed checksum in every page. It does not see a whole page of an OLDER
+/// copy of this till in the place of the same page, if the tables still fit together.
 pub fn check(file: &Path, key: &SecretBytes) -> Result<Moment, BackupFail> {
     let c = open_copy(file, key)?;
     let m = moment(&c)?;
+    not_cut_off(&c, std::fs::metadata(file).map_err(|e| io(file, e))?.len())?;
+    // one row for each page that is not as it was written
+    if let Some(problem) = c.prepare("PRAGMA cipher_integrity_check")?.query([])?.next()? {
+        return Err(BackupFail::Damaged(problem.get(0)?));
+    }
     let problem: String = c.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
     if problem != "ok" {
         return Err(BackupFail::Damaged(problem));
@@ -310,17 +320,25 @@ pub(crate) enum Step {
 
 /// `at` is called at every step: `autobackup` waits there while a bill is being made, the
 /// tests break things there. `stop`: give up now. `max_pages`, asked before
-/// every try, makes the target "full" (tests).
+/// every try, makes the target "full" (tests). `may_give_up`: asked once, before the first old
+/// copy goes to make room; false = none goes, and it stays "full". `newest_good`: told which copy
+/// that is, or that there is none, when it is known; a run that fails later leaves that one there.
 pub(crate) struct Knobs<'a> {
     pub at: &'a dyn Fn(Step),
     pub stop: &'a dyn Fn() -> bool,
     pub max_pages: &'a dyn Fn() -> Option<u32>,
+    pub may_give_up: &'a dyn Fn() -> bool,
+    pub newest_good: &'a dyn Fn(Option<(&Path, &Moment)>),
+}
+
+impl Knobs<'_> {
+    pub const NONE: Knobs<'static> = Knobs { at: &|_| {}, stop: &|| false, max_pages: &|| None, may_give_up: &|| true, newest_good: &|_| {} };
 }
 
 /// Makes a copy of the till in `dir` in the folder `to`, then removes the copies that the
 /// keep rule lets go. Slow (it reads the whole file): call it through [`start`].
 pub fn back_up(dir: &Path, src: &KeySource, to: &Path, at: Stamp) -> Result<Outcome, BackupFail> {
-    run(dir, src, to, at, &Knobs { at: &|_| {}, stop: &|| false, max_pages: &|| None })
+    run(dir, src, to, at, &Knobs::NONE)
 }
 
 /// [`back_up`] on its own thread.
@@ -426,15 +444,20 @@ pub fn copies(dir: &Path, src: &KeySource, to: &Path, whole: bool) -> Result<Vec
         let bytes = std::fs::metadata(&file).map_or(0, |m| m.len());
         let state = if whole || !listed { check(&file, &key) } else { open_copy(&file, &key).and_then(|c| not_cut_off(&c, bytes).and_then(|()| moment(&c))) };
         let text = file.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        // parse_name has seen that it ends in -yyyymmdd-hhmmss.db
-        let t = &text[text.len() - 18..];
-        let made = format!("{}-{}-{} {}:{}", &t[..4], &t[4..6], &t[6..8], &t[9..11], &t[11..13]);
+        let made = made_text(text).unwrap_or_default();
         Copy { file, number: name.number, made, bytes, state }
     };
     let mut all: Vec<Copy> = found.copies.into_iter().map(|(n, f)| one(n, f, true)).collect();
     all.extend(found.unlisted.into_iter().map(|(n, f)| one(n, f, false)).filter(|c| c.state.is_ok()));
     all.sort_by_key(|c| std::cmp::Reverse(c.number));
     Ok(all)
+}
+
+/// The date and time in a copy's name, "2026-12-22 21:30".
+pub(crate) fn made_text(name: &str) -> Option<String> {
+    let t = name.get(name.len().checked_sub(18)?..)?;
+    let whole = t.bytes().zip(*b"00000000-000000.db").all(|(b, want)| if want == b'0' { b.is_ascii_digit() } else { b == want });
+    whole.then(|| format!("{}-{}-{} {}:{}", &t[..4], &t[4..6], &t[6..8], &t[9..11], &t[11..13]))
 }
 
 /// The list file, only read. Not there = empty.
@@ -472,16 +495,38 @@ impl Drop for Reading {
     }
 }
 
-/// What a run knows of each copy it has read in full. None = it does not pass its check.
-type Known = HashMap<PathBuf, Option<Moment>>;
+/// What a run knows of each copy it has read in full. An error = it does not count.
+type Known = HashMap<PathBuf, Result<Moment, BackupFail>>;
 
 fn is_good(file: &Path, key: &SecretBytes, known: &mut Known) -> bool {
-    known.entry(file.to_path_buf()).or_insert_with(|| check(file, key).ok()).is_some()
+    known.entry(file.to_path_buf()).or_insert_with(|| check(file, key)).is_ok()
 }
 
-/// Our copies in the folder, newest first, and the list mended (see the top).
-fn ours(to: &Path, till: &str, made_here: &mut MadeHere, key: &SecretBytes, known: &mut Known, knobs: &Knobs) -> Result<Found, BackupFail> {
+/// Damaged for good. Not one that only could not be read now, or that a newer till made.
+fn is_damaged(file: &Path, known: &Known) -> bool {
+    matches!(known.get(file), Some(Err(BackupFail::Damaged(_) | BackupFail::WrongKey)))
+}
+
+/// Is a `.part` that no list names one of ours? It has our exact name already. Its start tells:
+/// the till's salt, or nothing yet. Anything else is not touched.
+fn is_our_part(part: &Path, salt: &str) -> bool {
+    use std::io::Read;
+    let mut head = Vec::new();
+    if File::open(part).and_then(|f| f.take(16).read_to_end(&mut head)).is_err() {
+        return false;
+    }
+    let hex: String = head.iter().map(|b| format!("{b:02x}")).collect();
+    head.iter().all(|b| *b == 0) || salt.starts_with(&hex)
+}
+
+/// Our copies in the folder, newest first, and the list mended (see the top). What a backup
+/// that was cut off has left is removed.
+fn ours(to: &Path, (till, salt): (&str, &str), made_here: &mut MadeHere, key: &SecretBytes, known: &mut Known, knobs: &Knobs) -> Result<Found, BackupFail> {
     let mut found = list(to, till, &made_here.names)?;
+    let strange = found.strange_parts.iter().filter(|p| is_our_part(p, salt));
+    for part in found.parts.iter().chain(strange) {
+        let _ = std::fs::remove_file(part);
+    }
     for (name, file) in std::mem::take(&mut found.unlisted) {
         if (knobs.stop)() {
             return Err(BackupFail::Stopped);
@@ -510,10 +555,7 @@ pub(crate) fn run(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Kno
     // locked until the end: one backup of this till per target folder at a time
     let mut made_here = MadeHere::open(made_file(&to, &till))?;
     let mut known = Known::new();
-    let found = ours(&to, &till, &mut made_here, &key, &mut known, knobs)?;
-    for part in &found.parts {
-        let _ = std::fs::remove_file(part); // left by a backup that was cut off
-    }
+    let found = ours(&to, (&till, &whole_salt), &mut made_here, &key, &mut known, knobs)?;
 
     // the fixed moment to copy; from here on the -wal grows
     let open = || -> Result<_, BackupFail> {
@@ -524,8 +566,9 @@ pub(crate) fn run(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Kno
     };
     let (source, reading, mut now) = open()?;
     let newest = found.copies.iter().map(|c| &c.1).find(|f| is_good(f, &key, &mut known)).cloned();
+    (knobs.newest_good)(newest.as_ref().and_then(|f| Some((f.as_path(), known[f].as_ref().ok()?))));
     if let Some(copy) = &newest {
-        if known[copy].as_ref() == Some(&now) && same_data(&source, &open_copy(copy, &key)?)? {
+        if known[copy].as_ref() == Ok(&now) && same_data(&source, &open_copy(copy, &key)?)? {
             return Ok(Outcome::Unchanged { file: copy.clone(), moment: now });
         }
     }
@@ -535,7 +578,7 @@ pub(crate) fn run(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Kno
     let need = source.query_row("SELECT page_count * page_size FROM pragma_page_count, pragma_page_size", [], |r| r.get::<_, i64>(0))? as u64;
     let mut held = Some((source, reading));
     let mut copies = found.copies;
-    let (mut made_room, mut listed) = (0, false);
+    let (mut made_room, mut bad_removed, mut listed) = (0, 0, false);
     // how much of the last try fitted, and what was removed after it
     let mut last_try: Option<(u64, u64)> = None;
     loop {
@@ -573,35 +616,40 @@ pub(crate) fn run(dir: &Path, src: &KeySource, to: &Path, at: Stamp, knobs: &Kno
         if e != BackupFail::Full {
             return Err(e);
         }
-        let full = if made_room == 0 { BackupFail::Full } else { BackupFail::StillFull { removed: made_room } };
+        let gone = made_room + bad_removed;
+        let full = if gone == 0 { BackupFail::Full } else { BackupFail::StillFull { removed: gone } };
         // the room that the last one left did not come to us
         if last_try.is_some_and(|(before, freed)| fitted < before + freed / 2) {
             return Err(full);
         }
-        // The oldest good copy goes, never the newest good one; and none at all if even all of
-        // them would not make enough room.
+        // One that is known to be damaged goes, or else the oldest; never the newest good one, and
+        // none at all if even all of them would not make enough room.
         let size = |f: &Path| std::fs::metadata(f).map_or(0, |m| m.len());
-        let may_go: Vec<PathBuf> = copies.iter().rev().map(|c| c.1.clone()).filter(|f| newest.as_ref().is_some_and(|n| n != f) && known.get(f) != Some(&None)).collect();
+        let may_go: Vec<PathBuf> = copies.iter().rev().map(|c| c.1.clone()).filter(|f| newest.as_ref() != Some(f) && (!known.get(f).is_some_and(|r| r.is_err()) || is_damaged(f, &known))).collect();
         if fitted + may_go.iter().map(|f| size(f)).sum::<u64>() < need {
             return Err(full);
         }
-        let Some(oldest) = may_go.into_iter().find(|f| is_good(f, &key, &mut known)) else { return Err(full) };
+        let one = may_go.iter().find(|f| is_damaged(f, &known)).or_else(|| may_go.iter().find(|f| is_good(f, &key, &mut known) || is_damaged(f, &known)));
+        let Some(oldest) = one.cloned() else { return Err(full) };
+        if gone == 0 && !(knobs.may_give_up)() {
+            return Err(full);
+        }
         last_try = Some((fitted, size(&oldest)));
         (knobs.at)(Step::Removing);
         if std::fs::remove_file(&oldest).is_err() {
             return Err(full);
         }
         copies.retain(|c| c.1 != oldest);
-        made_room += 1;
+        *(if is_damaged(&oldest, &known) { &mut bad_removed } else { &mut made_room }) += 1;
     }
     (knobs.at)(Step::Renamed);
     #[cfg(unix)]
     File::open(&to).and_then(|f| f.sync_all()).map_err(|e| io(&to, e))?;
 
-    known.insert(file.clone(), Some(now.clone()));
+    known.insert(file.clone(), Ok(now.clone()));
     copies.push((CopyName { number: found.highest + 1, day: parse_name(&name, &till).map_or(0, |n| n.day) }, file.clone()));
     let Cleaned { removed, not_removed, bad } = clean(&copies, &key, &mut known, knobs);
-    Ok(Outcome::Made { file, moment: now, removed, made_room, not_removed, bad })
+    Ok(Outcome::Made { file, moment: now, removed, made_room, bad_removed, not_removed, bad })
 }
 
 /// What the keep rule did in a folder.
@@ -620,7 +668,7 @@ fn clean(all: &[(CopyName, PathBuf)], key: &SecretBytes, known: &mut Known, knob
             // `tidy` goes on with it at the next start
             break Vec::new();
         }
-        let live: Vec<&(CopyName, PathBuf)> = all.iter().filter(|c| known.get(&c.1) != Some(&None)).collect();
+        let live: Vec<&(CopyName, PathBuf)> = all.iter().filter(|c| !known.get(&c.1).is_some_and(|r| r.is_err())).collect();
         let stay = keep(&live.iter().map(|c| c.0).collect::<Vec<_>>());
         let due: Vec<PathBuf> = live.iter().zip(&stay).filter(|(_, stay)| !**stay).map(|(c, _)| c.1.clone()).collect();
         let unchecked = live.iter().zip(&stay).find(|(c, stay)| **stay && !known.contains_key(&c.1));
@@ -632,7 +680,7 @@ fn clean(all: &[(CopyName, PathBuf)], key: &SecretBytes, known: &mut Known, knob
             _ => break due,
         }
     };
-    let mut done = Cleaned { bad: all.iter().filter(|c| known.get(&c.1) == Some(&None)).map(|c| c.1.clone()).collect(), ..Cleaned::default() };
+    let mut done = Cleaned { bad: all.iter().filter(|c| known.get(&c.1).is_some_and(|r| r.is_err())).map(|c| c.1.clone()).collect(), ..Cleaned::default() };
     for old in &due {
         (knobs.at)(Step::Removing);
         match std::fs::remove_file(old) {
@@ -643,19 +691,20 @@ fn clean(all: &[(CopyName, PathBuf)], key: &SecretBytes, known: &mut Known, knob
     done
 }
 
-/// Only the keep rule, for the start of the till: a till that is closed right after its
-/// evening copy never gets to the end of it. Reads no copy if there are not too many.
+/// Only the cleaning, for the start of the till: a till that is closed right after its evening
+/// copy never gets to the end of it, and one that lost its drive has left a `.part`.
+/// Reads no copy if there are not too many.
 pub(crate) fn tidy(dir: &Path, src: &KeySource, to: &Path, knobs: &Knobs) -> Result<Cleaned, BackupFail> {
     let to = usable_target(dir, to)?;
     let key = database_key(dir, src).map_err(BackupFail::Key)?;
-    let (till, _) = {
+    let (till, whole_salt) = {
         let c = open_source(&dir.join(DB_FILE), &key)?;
         moment(&c)?;
         salt(&c)?
     };
     let mut made_here = MadeHere::open(made_file(&to, &till))?;
     let mut known = Known::new();
-    let found = ours(&to, &till, &mut made_here, &key, &mut known, knobs)?;
+    let found = ours(&to, (&till, &whole_salt), &mut made_here, &key, &mut known, knobs)?;
     Ok(clean(&found.copies, &key, &mut known, knobs))
 }
 
@@ -729,6 +778,8 @@ struct Found {
     /// A copy's exact name, but not in the list: not ours unless it passes the full check.
     unlisted: Vec<(CopyName, PathBuf)>,
     parts: Vec<PathBuf>,
+    /// The same, but not in the list.
+    strange_parts: Vec<PathBuf>,
     highest: u64,
 }
 
@@ -738,7 +789,7 @@ struct Found {
 fn list(to: &Path, till: &str, made_here: &HashSet<String>) -> Result<Found, BackupFail> {
     const LIKELY: u64 = 10_000_000;
     let highest = made_here.iter().filter_map(|n| parse_name(n, till)).map(|n| n.number).filter(|n| *n <= LIKELY).max().unwrap_or(0);
-    let mut f = Found { copies: Vec::new(), unlisted: Vec::new(), parts: Vec::new(), highest };
+    let mut f = Found { copies: Vec::new(), unlisted: Vec::new(), parts: Vec::new(), strange_parts: Vec::new(), highest };
     for e in std::fs::read_dir(to).map_err(|e| io(to, e))? {
         let e = e.map_err(|e| io(to, e))?;
         let name = e.file_name();
@@ -752,8 +803,8 @@ fn list(to: &Path, till: &str, made_here: &HashSet<String>) -> Result<Found, Bac
             if is_file {
                 (if made_here.contains(name) { &mut f.copies } else { &mut f.unlisted }).push((n, e.path()));
             }
-        } else if is_file && name.strip_suffix(".part").is_some_and(|n| parse_name(n, till).is_some() && made_here.contains(n)) {
-            f.parts.push(e.path());
+        } else if let Some(n) = name.strip_suffix(".part").filter(|n| is_file && parse_name(n, till).is_some()) {
+            (if made_here.contains(n) { &mut f.parts } else { &mut f.strange_parts }).push(e.path());
         }
     }
     Ok(f)
