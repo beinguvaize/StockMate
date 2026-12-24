@@ -1,6 +1,6 @@
 # Conventions of the shared core
 
-The core repeats rules that already exist. It never makes one up. Where the server has a rule, the server is right; where it has none (estimates, loans, statement rows, ageing) or runs the web's code (pay runs), the web's own code is, and the module says so at the top.
+The core repeats rules that already exist. It never makes one up. Where the server has a rule, the server is right; where it has none (estimates, loans, statement rows, ageing, the totals of a GST return) or runs the web's code (pay runs), the web's own code is, and the module says so at the top.
 
 ## Units: integers only, no floats
 | What | Type | Unit |
@@ -33,6 +33,7 @@ One rule, as Postgres `ROUND(numeric)`: nearest, a half away from zero. Use `mon
 | Pay for a period, PF, professional tax, TDS, net pay | to the rupee, each once; the deductions are worked out on the rounded pay |
 | ESI | up to the next rupee |
 | Statement balance, age groups | sums of saved figures; only an unpaid amount is rounded, to the paisa |
+| GST return: totals, credit set-off, GSTR-1 beside 3B | sums and differences of the server's rounded figures; nothing is rounded again. "Matched" is under Rs 1 apart |
 | Overdue part of a balance | the balance x the bills over 30 days / all unpaid bills, once, to the paisa |
 | Quotation, proforma, challan | to the rupee, then charges and bill discount; CGST and SGST each rounded on their own |
 

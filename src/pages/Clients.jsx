@@ -26,6 +26,7 @@ import CollectPaymentDialog from '../components/clients/CollectPaymentDialog';
 import { RefreshBar, RefreshFailedStrip } from '../components/UpdatingState';
 import ReminderDialog from '../components/clients/ReminderDialog';
 import DeleteClientDialog from '../components/clients/DeleteClientDialog';
+import { fetchAllPages } from '../lib/fetchAllPages';
 
 /**
  * Clients (web redesign, approved mockups clients-01 … 09, 14, 16, 17).
@@ -48,18 +49,18 @@ export default function Clients() {
   const cur = businessProfile?.currencySymbol || '₹';
   const today = todayISOInAppTZ();
 
-  // Receipts, as today: the newest 500 for the shop.
+  // Every receipt of the shop, newest first, a page at a time.
   const [clientPayments, setClientPayments] = useState([]);
   const [paymentsError, setPaymentsError] = useState(null);
   const loadPayments = useCallback(async () => {
     if (!currentTenantId) return;
-    const { data, error } = await supabase
+    const { data, error } = await fetchAllPages(() => supabase
       .from('client_payments')
       .select('*')
       .is('deleted_at', null)
       .eq('tenant_id', currentTenantId)
       .order('created_at', { ascending: false })
-      .limit(500);
+      .order('id'), { label: 'client_payments' });
     if (error) { console.error('clientPayments fetch error:', error); setPaymentsError(error); return; }
     setPaymentsError(null);
     if (data) setClientPayments(data);
