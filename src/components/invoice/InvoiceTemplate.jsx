@@ -224,7 +224,8 @@ const InvoiceTemplate = ({ invoice, businessProfile, client, onPrint, onShare, o
     client: safeClient,
     invoice: {
       invoice_no: invoice.invoice_no || invoice.invoiceNo || invoice.id || '—',
-      dateStr: formatDay(invoice.date || new Date(), 'en-IN', {}),
+      // The bill's own date; `date` is when the row was made.
+      dateStr: formatDay(invoice.invoice_date || invoice.date || new Date(), 'en-IN', {}),
       due_date: invoice.due_date ? formatDay(invoice.due_date, 'en-IN', {}) : null,
       vehicle_no: invoice.vehicle_no || null,
       eway_no: invoice.eway_no || invoice.eway_bill_no || null,
