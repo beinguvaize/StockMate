@@ -55,9 +55,22 @@
 --     not_owner, reauth_required, has_entries, not_a_till, device_unknown
 --     (the last with registered = false: not a device of this shop).
 --
--- NOT CLOSED: a bill of the same till that is being saved in the very same
--- moment. The till makes no bill from the moment it asks for its removal, and
--- asks only if it never made one.
+-- IN THE SAME MOMENT
+--   A bill, a shift or a key of the same till that is being saved while it is
+--   taken out: whichever comes first holds the till's row, the other one waits.
+--   The removal then finds the entry (has_entries; a key it revokes), or the
+--   entry finds no till and is refused with TILL_DEVICE_UNKNOWN. That is the
+--   trigger trg_till_still_in_shop on till_sales, till_shift_sessions and
+--   _till_key_escrow. (till_key_deposit then ends in an error instead of its
+--   answer device_unknown.) A shop restore writes none of the three tables, so
+--   the trigger needs no exception for it; checked below.
+--
+-- FOR WHOEVER OPERATES THIS
+--   Once a till was removed, the undo refuses, and that is right. To switch the
+--   feature off then: leave this migration in and
+--     REVOKE EXECUTE ON FUNCTION public.till_unregister(uuid) FROM authenticated;
+--   Never delete a row with kind = 'REMOVED': its prefix would be given out
+--   again and two PCs would print the same bill numbers.
 --
 -- Undo: supabase/tests/till_unregister_undo.sql (refuses once a till was removed).
 
@@ -92,6 +105,9 @@ BEGIN
                                    ('tg_entry_device_id()', '2d41293f16a6e7a0fb4800dc449b7eb8')) AS v(f, body)
        WHERE md5((SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('public.' || v.f))) = v.body) <> 2 THEN
     RAISE EXCEPTION 'request_device_id or tg_entry_device_id is not the body this was written against: re-read it before applying';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.shop_backup_tables() WHERE table_name IN ('till_sales', 'till_shift_sessions', '_till_key_escrow')) THEN
+    RAISE EXCEPTION 'a shop restore writes a table of the till: the trigger below would need an exception for it';
   END IF;
 END
 $chk$;
@@ -168,6 +184,30 @@ END
 $function$;
 REVOKE ALL ON FUNCTION public.till_unregister(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.till_unregister(uuid) TO authenticated, service_role;
+
+-- What a removal (FOR UPDATE) and an entry of the same till wait on: its row.
+CREATE FUNCTION public.tg_till_still_in_shop()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+BEGIN
+  PERFORM 1 FROM public._shop_devices
+   WHERE tenant_id = NEW.tenant_id AND device_id = NEW.device_id AND kind = 'DESKTOP' FOR KEY SHARE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'TILL_DEVICE_UNKNOWN: this till is not registered to this shop' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  RETURN NEW;
+END
+$function$;
+REVOKE ALL ON FUNCTION public.tg_till_still_in_shop() FROM PUBLIC, anon, authenticated;
+CREATE TRIGGER trg_till_still_in_shop BEFORE INSERT ON public.till_sales
+  FOR EACH ROW EXECUTE FUNCTION public.tg_till_still_in_shop();
+CREATE TRIGGER trg_till_still_in_shop BEFORE INSERT ON public.till_shift_sessions
+  FOR EACH ROW EXECUTE FUNCTION public.tg_till_still_in_shop();
+CREATE TRIGGER trg_till_still_in_shop BEFORE INSERT ON public._till_key_escrow
+  FOR EACH ROW EXECUTE FUNCTION public.tg_till_still_in_shop();
 
 -- The bodies of 20270121 with one condition more each. CREATE OR REPLACE keeps
 -- the grants (nobody may call them) and the triggers.

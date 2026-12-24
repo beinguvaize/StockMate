@@ -68,6 +68,48 @@ echo "$OUT" | grep -q 'ALL OK' || { FAIL=1; echo "$OUT" | tail -5; }
 # The undo, on a database where nothing was removed, and then the migration again
 # (which stops unless the undo put back the two bodies it replaced).
 $PSQL -f "$HERE/till_unregister_undo.sql" && $PSQL -1 -f "$MIG/20270268_till_unregister.sql" && echo "undone and applied again"
-$PSQL -c "INSERT INTO public._shop_devices (tenant_id, device_id, kind, prefix, removed_at) VALUES (gen_random_uuid(), gen_random_uuid(), 'REMOVED', 'C1', now())"
+
+# In the same moment: two connections, the first one stays open until the second
+# one waits for it. The bill goes straight into till_sales (process_sale and the
+# shop's products are not on this database).
+$PSQL <<'SQL'
+INSERT INTO tenants (id, name, plan, status) VALUES ('00000000-0000-4000-8000-0000000000b1', 'A', 'PRO', 'ACTIVE');
+INSERT INTO users (id, name, tenant_id, roles) VALUES ('00000000-0000-4000-8000-0000000000a1', 'owner', '00000000-0000-4000-8000-0000000000b1', '{OWNER}');
+CREATE FUNCTION t_me() RETURNS void LANGUAGE sql AS $$ SELECT set_config('request.jwt.claims', jsonb_build_object('sub', '00000000-0000-4000-8000-0000000000a1',
+  'role', 'authenticated', 'aal', 'aal2')::text, false) $$;
+CREATE FUNCTION t_do(p_what text, d uuid) RETURNS text LANGUAGE plpgsql AS $$
+DECLARE r jsonb;
+BEGIN
+  PERFORM t_me();
+  CASE p_what
+    WHEN 'removal' THEN r := till_unregister(d);
+    WHEN 'shift' THEN r := till_shift_open(jsonb_build_object('shift_id', gen_random_uuid(), 'device_id', d, 'opened_at', '2026-12-24T10:00:00+05:30', 'opening_cash', 0));
+    WHEN 'key' THEN r := till_key_deposit(d, repeat('B', 43), 1, 'tkw1.0a1b2c3d.' || repeat('n', 16) || '.' || repeat('c', 64));
+    WHEN 'bill' THEN
+      INSERT INTO till_sales (sale_id, tenant_id, device_id, bill_no, offline, billed_at, booked_by, payload, payload_hash, server_total, server_tax, discount, booked_method)
+      VALUES ('S' || d, '00000000-0000-4000-8000-0000000000b1', d, 'C1/26-27/1', false, now(), 'x', '{}', 'x', 1, 0, 0, 'CASH');
+      r := '{"ok": true}';
+  END CASE;
+  RETURN CASE WHEN (r ->> 'ok')::boolean THEN 'ok' ELSE COALESCE(r ->> 'reason', r ->> 'code') END;
+EXCEPTION WHEN invalid_parameter_value THEN RETURN split_part(SQLERRM, ':', 1);
+END $$;
+SQL
+race() {  # first, second, what the second one must answer
+  D=$($PSQL -At -c "SELECT gen_random_uuid()")
+  $PSQL -c "SELECT t_me()" -c "SELECT till_register('$D')" >/dev/null
+  printf "BEGIN;\nSELECT 'first ' || t_do('$1', '$D');\nDO \$w\$ BEGIN FOR i IN 1..200 LOOP PERFORM pg_sleep(0.05); PERFORM pg_stat_clear_snapshot(); EXIT WHEN EXISTS (SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() = ANY (pg_blocking_pids(pid))); END LOOP; END \$w\$;\nCOMMIT;\n" > "$DIR/first.sql"
+  $PSQL -At -f "$DIR/first.sql" > "$DIR/first.out" 2>&1 & P=$!
+  until [ "$($PSQL -At -c "SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'PgSleep'")" = 1 ]; do kill -0 $P 2>/dev/null || break; sleep 0.05; done
+  GOT=$($PSQL -At -c "SELECT t_do('$2', '$D')" 2>&1); wait $P || true
+  # a removed till has no bill, no shift and no living key
+  LEFT=$($PSQL -At -c "SELECT count(*) FROM _shop_devices d WHERE d.kind = 'REMOVED' AND d.device_id = '$D' AND (EXISTS (SELECT 1 FROM till_sales s WHERE s.device_id = d.device_id)
+    OR EXISTS (SELECT 1 FROM till_shift_sessions s WHERE s.device_id = d.device_id) OR EXISTS (SELECT 1 FROM _till_key_escrow k WHERE k.device_id = d.device_id AND k.revoked_at IS NULL))")
+  if [ "$(cat "$DIR/first.out")" = "first ok" ] && [ "$GOT" = "$3" ] && [ "$LEFT" = 0 ]; then echo "same moment, $1 then $2: $GOT"
+  else FAIL=1; echo "FAIL same moment, $1 then $2: $(cat "$DIR/first.out"), then $GOT (want $3), left behind: $LEFT"; fi
+}
+race bill removal has_entries;  race removal bill TILL_DEVICE_UNKNOWN
+race shift removal has_entries; race removal shift TILL_DEVICE_UNKNOWN
+race key removal ok;            race removal key TILL_DEVICE_UNKNOWN
+
 if $PSQL -f "$HERE/till_unregister_undo.sql" >/dev/null 2>&1; then FAIL=1; echo "the undo ran over a removed till"; else echo "the undo refuses once a till was removed"; fi
 exit $FAIL

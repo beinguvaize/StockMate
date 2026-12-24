@@ -116,6 +116,10 @@ factor.
 - `{ "ok": false, "reason": "device_unknown", "registered": false }`: not a
   device of this shop.
 
+An entry that comes in the same moment either keeps the till in
+(`has_entries`) or is refused with `TILL_DEVICE_UNKNOWN`; `till_key_deposit`
+then ends in an error with that text.
+
 Afterwards its bills, shifts and key are refused as from an unknown till,
 `till_key_fetch` answers `not_found`, an entry sent with its device header is
 saved with `device_id` empty,

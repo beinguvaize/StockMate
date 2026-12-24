@@ -1,5 +1,8 @@
 -- Undo of 20270268_till_unregister.sql. Refuses once a till was removed: its
--- mark is what keeps its bill numbers from being given out again.
+-- mark is what keeps its bill numbers from being given out again. To switch it
+-- off then, leave the migration in and
+--   REVOKE EXECUTE ON FUNCTION public.till_unregister(uuid) FROM authenticated;
+-- Never delete a row with kind = 'REMOVED'.
 BEGIN;
 DO $chk$
 BEGIN
@@ -9,6 +12,10 @@ BEGIN
 END
 $chk$;
 DROP FUNCTION public.till_unregister(uuid);
+DROP TRIGGER trg_till_still_in_shop ON public.till_sales;
+DROP TRIGGER trg_till_still_in_shop ON public.till_shift_sessions;
+DROP TRIGGER trg_till_still_in_shop ON public._till_key_escrow;
+DROP FUNCTION public.tg_till_still_in_shop();
 -- the two bodies of 20270121
 CREATE OR REPLACE FUNCTION public.request_device_id(p_tenant_id uuid)
  RETURNS uuid
