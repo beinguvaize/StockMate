@@ -310,6 +310,8 @@ SELECT count(*) FROM (VALUES
 ) a(fn, txt) JOIN pg_proc p ON p.proname = a.fn WHERE length(p.prosrc) - length(replace(p.prosrc, a.txt, '')) = length(a.txt);
 SQL
 )" = 7 ] || die "3. a text that a waiting migration looks for is gone"
+# they also ask by their own number whether they are in already: no body may name one of them
+[ "$($PSQL -c "SELECT count(*) FROM pg_proc WHERE proname IN ($TEN) AND prosrc ~ '202702(2[0-9]|3[0-57-9]|4[0-9]|5[0-9])'")" = 0 ] || die "3. a body names a waiting migration by its number"
 echo "ok 3  eleven functions, one place each; wants 20270272 first and its bodies; run twice; grants kept"
 
 # ---- 4. nothing else changed

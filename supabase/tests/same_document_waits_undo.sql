@@ -174,11 +174,11 @@ $new$  -- same_document_waits (20270274): the item's stock row, then the item, b
 
   SELECT product_id, qty_remaining, unit_cost, warehouse_id
 $new$),
-    (11, 'edit_sale', '27b7f87c18b2e572f47e43004303ccc8', 'd7eb3b4d1ff68b982113e0a23859e984',
+    (11, 'edit_sale', '27b7f87c18b2e572f47e43004303ccc8', '2ff6377c91c2b1418f82a4c5c08f9530',
 $was$  IF EXISTS (SELECT 1 FROM public.sales_returns WHERE sale_id = p_id AND tenant_id = v_tenant_id) THEN
 $was$,
 $new$  -- same_document_waits (20270274): a void that was running has finished. A voided bill has given its
-  -- goods back; an edit would take them again and post its money again. (20270234 has the same rule.)
+  -- goods back; an edit would take them again and post its money again. (The voided-bill rule.)
   IF v_sale.voided_at IS NOT NULL THEN
     RAISE EXCEPTION USING
       MESSAGE = 'This bill is cancelled. Restore it first, then edit.',
