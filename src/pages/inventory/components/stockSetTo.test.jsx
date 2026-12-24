@@ -49,11 +49,11 @@ const props = (el) => el[Object.keys(el).find((k) => k.startsWith('__reactProps$
 const button = (t) => find((n) => n.nodeName === 'BUTTON' && n.textContent.trim() === t);
 
 /** The dialog with the screen showing 50; `count` typed under "Set to", then saved. */
-async function setTo(count, onConfirm) {
+async function setTo(count, onConfirm, onReread) {
   const { default: StockAdjustModal } = await import('./StockAdjustModal');
   const { createRoot } = await import('react-dom/client');
   root = createRoot(dom.container);
-  await act(async () => { root.render(<StockAdjustModal product={{ id: 'p1', name: 'Rice', unit: 'kg' }} tenantId="t1" currentStock={50} onConfirm={onConfirm} onClose={() => {}} />); });
+  await act(async () => { root.render(<StockAdjustModal product={{ id: 'p1', name: 'Rice', unit: 'kg' }} tenantId="t1" currentStock={50} onConfirm={onConfirm} onClose={() => {}} onReread={onReread} />); });
   await act(async () => { props(find((n) => n.nodeName === 'INPUT' && n.getAttribute('id') === 'adj-qty')).onChange({ target: { value: String(count) } }); });
   await act(async () => { props(find((n) => n.nodeName === 'SELECT')).onChange({ target: { value: 'Physical stock count' } }); });
   await act(async () => { await props(button('Save adjustment')).onClick(); });
@@ -75,6 +75,16 @@ describe('Adjust stock, Set to', () => {
     const save = vi.fn(async () => ({ error: null }));
     await setTo(80, save);
     expect(save.mock.calls[0][1]).toBe(10);
+  });
+
+  it('no difference: saves nothing and has the list read again', async () => {
+    server.balances = [70];
+    const save = vi.fn();
+    const reread = vi.fn();
+    await setTo(70, save, reread);
+    expect(save).not.toHaveBeenCalled();
+    expect(text()).toContain('nothing was changed');
+    expect(reread).toHaveBeenCalledTimes(1);
   });
 
   it('saves nothing when the stock cannot be read, and says why', async () => {
