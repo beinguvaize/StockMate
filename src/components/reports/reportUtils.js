@@ -59,10 +59,11 @@ export function pctChange(current, prior) {
 }
 
 export function presetRange(id) {
-  const now = new Date();
+  // Counted from the shop's today, whatever day it is on the browser's clock.
+  const today = todayISOInAppTZ();
+  const now = new Date(`${today}T00:00:00`);
   const pad = (n) => String(n).padStart(2, '0');
   const fmt = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  const today = todayISOInAppTZ();
   switch (id) {
     case 'TODAY': return { start: today, end: today };
     case 'WEEK': {

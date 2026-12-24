@@ -25,6 +25,7 @@ import ResetPassword from './pages/ResetPassword';
 import NoAccess from './pages/NoAccess';
 import { swUpdater } from './lib/swUpdateInstance';
 import { whenIdle } from './lib/idle';
+import { watchRefusals } from './lib/refusalNotes';
 
 // ── Lazy (loaded only when route is visited) ─────────────────────────────────
 const Dashboard        = lazy(() => import('./pages/Dashboard'));
@@ -470,6 +471,7 @@ function TroubleshootListener() {
 }
 
 function App() {
+  React.useEffect(() => watchRefusals(), []);
   return (
     <Router>
       <ErrorBoundary>

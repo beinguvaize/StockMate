@@ -105,8 +105,23 @@ fn signs_that_no_xml_may_have() {
     let mut d = sale("A\u{0}\u{b}s\u{1f}ha & <Co> \u{ffff}", [5, 0, 0, 0, 0]);
     d.note = "line 1\nline 2 \u{7}".into();
     let f = xml(&[d], &[], true).unwrap().xml;
-    assert!(f.contains("<LEDGERNAME>Asha &amp; &lt;Co&gt; </LEDGERNAME>") && f.contains("line 1\nline 2 <"), "{f}");
+    assert!(f.contains("<LEDGERNAME>Asha &amp; &lt;Co&gt;</LEDGERNAME>") && f.contains("line 1\nline 2 <"), "{f}");
     assert!(!f.chars().any(|c| c.is_control() && c != '\n'));
+}
+
+#[test]
+fn a_name_that_tally_cannot_read_gets_one() {
+    let docs = [sale("\u{7}\u{0}", [5, 0, 0, 0, 0]), doc(Kind::Purchase, "9", day(2026, 12, 24), " \u{ffff} ", [5, 0, 0, 0, 0]), sale("\u{200b}", [5, 0, 0, 0, 0])];
+    let f = xml(&docs, &[party("\u{1}"), party("Line\nbreak")], true).unwrap();
+    let ledgers: Vec<String> = booked(&f.xml).into_iter().map(|v| v[0].0.clone()).collect();
+    assert_eq!(ledgers, ["Customer without a name", "Supplier without a name", "Customer without a name"]);
+    for n in ["Customer without a name", "Supplier without a name", "Line break"] {
+        assert_eq!(f.xml.matches(&format!("<LEDGER NAME=\"{n}\"")).count(), 1, "{n}");
+    }
+    assert!(!f.xml.contains("NAME=\"\"") && !f.xml.contains("NAME></"), "{}", f.xml);
+    assert_eq!(f.notes.len(), 2, "{:?}", f.notes);
+    // nobody is still cash
+    assert_eq!(booked(&xml(&[sale("  ", [5, 0, 0, 0, 0])], &[], true).unwrap().xml)[0][0].0, "Cash");
 }
 
 #[test]

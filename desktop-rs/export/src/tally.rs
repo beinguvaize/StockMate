@@ -14,6 +14,7 @@
 //! * Every ledger that a voucher names is in the file, also one for a name that was only typed on a
 //!   bill. Tally refuses a voucher whose ledger it does not have.
 //! * Returns can be exported too, as credit and debit notes.
+//! * A name of nothing but signs that no XML may have gets a ledger with a name of its own.
 
 use crate::{decimal, Day};
 use std::collections::{BTreeMap, HashMap};
@@ -122,6 +123,23 @@ fn key(name: &str) -> String {
     name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
+/// The name as it goes into the file. "" = nobody. Tally does not take a ledger without a name.
+fn ledger_name(name: &str, supplier: bool) -> String {
+    let clean: String = name.chars().filter(|c| allowed(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let nothing = |s: &str| s.chars().all(|c| c.is_whitespace() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}'));
+    if !nothing(&clean) {
+        clean.trim().to_string()
+    } else if name.trim().is_empty() {
+        String::new()
+    } else {
+        nameless(supplier).to_string()
+    }
+}
+
+fn nameless(supplier: bool) -> &'static str {
+    if supplier { "Supplier without a name" } else { "Customer without a name" }
+}
+
 /// The whole file, or why there is none. `own_ledgers`: also Sales, CGST and so on; not needed if the
 /// accountant's company has ledgers with these names.
 pub fn xml(docs: &[Doc], parties: &[Party], own_ledgers: bool) -> Result<File, String> {
@@ -142,6 +160,14 @@ pub fn xml(docs: &[Doc], parties: &[Party], own_ledgers: bool) -> Result<File, S
     }
 
     let mut notes = Vec::new();
+    let parties: Vec<Party> = parties.iter().map(|p| Party { name: ledger_name(&p.name, p.supplier), ..p.clone() }).collect();
+    let names: Vec<String> = docs.iter().map(|d| ledger_name(&d.party, !d.kind.selling())).collect();
+    for supplier in [false, true] {
+        let n = nameless(supplier);
+        if parties.iter().map(|p| &p.name).chain(&names).any(|x| x == n) {
+            notes.push(format!("{n}: a name has no letter that Tally can read. Its bills are booked there."));
+        }
+    }
     let mut known: HashMap<String, (String, bool)> = HashMap::new();
     let mut masters = String::new();
     let own: HashMap<String, &str> = OWN.iter().map(|o| (key(o), *o)).collect();
@@ -168,18 +194,19 @@ pub fn xml(docs: &[Doc], parties: &[Party], own_ledgers: bool) -> Result<File, S
     let mut typed: BTreeMap<String, Party> = BTreeMap::new();
     let on_list: Vec<String> = parties.iter().map(|p| key(&p.name)).collect();
     let on_list: std::collections::HashSet<&String> = on_list.iter().collect();
-    for d in docs {
-        let k = key(&d.party);
+    for (d, name) in docs.iter().zip(&names) {
+        let k = key(name);
         if !k.is_empty() && !on_list.contains(&k) {
-            typed.entry(k).or_insert_with(|| Party { name: d.party.trim().into(), supplier: !d.kind.selling(), ..Party::default() });
+            typed.entry(k).or_insert_with(|| Party { name: name.clone(), supplier: !d.kind.selling(), ..Party::default() });
         }
     }
     typed.values().for_each(|p| add(p, &mut masters, &mut notes));
 
     let mut body = String::new();
     let mut used = Vec::new();
-    for (d, entries) in &vouchers {
-        let k = key(&d.party);
+    // no document was left out above, so the names are in the same order
+    for ((d, entries), name) in vouchers.iter().zip(&names) {
+        let k = key(name);
         let party = if k.is_empty() { CASH } else { own.get(&k).copied().or_else(|| known.get(&k).map(|p| p.0.as_str())).unwrap_or(CASH) };
         used.extend(entries.iter().map(|e| e.0).chain(own.get(&key(party)).copied()));
         message(&mut body, |x| voucher(x, d, party, entries));
@@ -241,7 +268,12 @@ fn voucher(x: &mut String, d: &Doc, party: &str, entries: &[Entry]) {
     x.push_str("  </VOUCHER>");
 }
 
-/// Also leaves out signs that no XML may have; one of them makes the whole file unreadable.
+/// One sign that no XML may have makes the whole file unreadable.
+fn allowed(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r') || !(c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}'))
+}
+
+/// Also leaves out signs that are not [`allowed`].
 fn esc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -251,9 +283,8 @@ fn esc(s: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
-            '\t' | '\n' | '\r' => out.push(c),
-            c if c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}') => {}
-            c => out.push(c),
+            c if allowed(c) => out.push(c),
+            _ => {}
         }
     }
     out
