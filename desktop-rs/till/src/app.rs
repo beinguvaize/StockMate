@@ -660,6 +660,8 @@ pub struct Till {
     pub bk_cur: usize,
     /// The chosen drive is being made ready.
     pub bk_busy: bool,
+    /// Esc while it was made ready: it is not kept when it is.
+    bk_drop: bool,
     /// Why the last drive could not be used.
     pub bk_error: Option<BackupFail>,
     /// What the UI hands to `Backups` (each taken once).
@@ -784,6 +786,7 @@ impl Till {
             bk_pick: false,
             bk_cur: 0,
             bk_busy: false,
+            bk_drop: false,
             bk_error: None,
             bk_ask: Vec::new(),
         };
@@ -834,6 +837,9 @@ impl Till {
     /// plan if it is kept.
     pub fn backup_chosen(&mut self, r: Result<Plan, BackupFail>) -> Option<Plan> {
         self.bk_busy = false;
+        if std::mem::take(&mut self.bk_drop) {
+            return None;
+        }
         let saved = r.and_then(|plan| match plan.save(&mut *self.store) {
             Ok(()) => Ok(plan),
             Err(e) => {
@@ -874,6 +880,7 @@ impl Till {
             Key::Esc if self.bk_pick => {
                 self.bk_pick = false;
                 self.bk_error = None;
+                self.bk_drop = self.bk_busy;
             }
             Key::Esc => self.screen = self.bk_back,
             _ if broken || self.bk_busy => {}
@@ -3356,6 +3363,16 @@ mod tests {
         press(&mut t, Key::F(10));
         t.bk_ask.clear();
         let id = "0f".repeat(16);
+        // Esc while the drive is made ready: it is not kept, and the next choice is
+        press(&mut t, Key::Esc);
+        assert!(!t.bk_pick);
+        press(&mut t, Key::F(3));
+        press(&mut t, Key::F(10));
+        assert!(!t.bk_ask.iter().any(|a| matches!(a, BackupAsk::Choose(_))), "the first one is not done yet");
+        assert_eq!(t.backup_chosen(Ok(plan(&id))), None);
+        assert!(t.bk_pick && Plan::load(&*t.store).places.is_empty());
+        press(&mut t, Key::F(10));
+        t.bk_ask.clear();
         assert_eq!(t.backup_chosen(Ok(plan(&id))), Some(plan(&id)));
         assert!(!t.bk_pick && t.bk_error.is_none());
         assert_eq!(Plan::load(&*t.store), plan(&id));

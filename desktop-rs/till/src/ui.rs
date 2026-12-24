@@ -850,7 +850,13 @@ fn fail_code(e: &BackupFail) -> i32 {
 fn drive_row(d: &crate::usb::Drive) -> DriveRow {
     let letter = d.root.display().to_string();
     let letter = letter.strip_suffix(":\\").map(|l| format!("{l}:")).unwrap_or_default();
-    DriveRow { name: d.name.clone().into(), letter: letter.into(), free: d.free.map(size_text).unwrap_or_default().into() }
+    // Windows has a name only for a whole drive. Without a name the screen says "USB drive (E:)";
+    // a folder (the self-test's) has no letter either, and is shown by its own name.
+    let name = match d.root.file_name() {
+        Some(folder) if d.name.is_empty() => folder.to_string_lossy().into_owned(),
+        _ => d.name.clone(),
+    };
+    DriveRow { name: name.into(), letter: letter.into(), free: d.free.map(size_text).unwrap_or_default().into() }
 }
 
 fn render_backup(t: &Till, s: &S, now: &Stamp) {
