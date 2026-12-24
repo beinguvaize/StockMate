@@ -11,52 +11,12 @@
  *   2. The screen takes no second payment until the server has been ASKED. A
  *      list read is not that: in an offline-first shop it answers at once from
  *      the device's copy and only logs a failed read.
- *
- * Kept for the browser session, so leaving the page or reloading the tab does
- * not forget it. Holds ids, the amount and the error's words; no names.
  */
 import { withTimeLimit } from './writeOutcome';
-import { messageOf } from './serverReach';
 import { money } from './clientView';
+import { pendingPayment, keepPending, clearPending, unsurePayment } from './unsurePayments';
 
-const memory = new Map();
-const keyOf = (tenantId, clientId) => `sm:unsure-payment:${tenantId}:${clientId}`;
-
-/** { id, amount, method, date, error, checked } of the payment still in doubt, or null. */
-export function pendingPayment(tenantId, clientId) {
-  const key = keyOf(tenantId, clientId);
-  if (memory.has(key)) return memory.get(key);
-  try {
-    const raw = window.sessionStorage.getItem(key);
-    const kept = raw ? JSON.parse(raw) : null;
-    if (kept) memory.set(key, kept);
-    return kept;
-  } catch { return null; }   // storage blocked: this page's memory still has it
-}
-
-export function keepPending(tenantId, clientId, payment) {
-  const { error, ...rest } = payment;
-  const kept = {
-    ...rest,
-    error: error && { name: error.name, message: messageOf(error), status: error.status, code: error.code },
-  };
-  memory.set(keyOf(tenantId, clientId), kept);
-  try { window.sessionStorage.setItem(keyOf(tenantId, clientId), JSON.stringify(kept)); } catch { /* memory has it */ }
-}
-
-export function clearPending(tenantId, clientId) {
-  memory.delete(keyOf(tenantId, clientId));
-  try { window.sessionStorage.removeItem(keyOf(tenantId, clientId)); } catch { /* nothing kept there */ }
-}
-
-/** The error to show while a payment to this client is in doubt and not yet checked; else null. */
-export function unsurePayment(tenantId, clientId) {
-  const p = clientId == null ? null : pendingPayment(tenantId, clientId);
-  if (!p || p.checked) return null;
-  return Object.assign(new Error(p.error?.message || 'The server did not answer.'), {
-    name: p.error?.name || 'Error', status: p.error?.status, code: p.error?.code,
-  });
-}
+export { pendingPayment, keepPending, clearPending, unsurePayment };
 
 /**
  * Ask the server, and wait for its answer: the payment by its id, then the
