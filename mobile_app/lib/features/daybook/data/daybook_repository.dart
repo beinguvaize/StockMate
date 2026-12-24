@@ -528,7 +528,9 @@ DayBookLedger computeDayBookLedger({
   }
 
   return DayBookLedger(
-    fromCache: servedFromCache,
+    // A day whose sale cash book or refunds could not be read is not complete
+    // either: the same state, so it cannot be closed.
+    fromCache: servedFromCache || saleLedger == null || refunds == null,
     unsyncedEntries: unsynced,
     date: date,
     openingBal: openingBal,
