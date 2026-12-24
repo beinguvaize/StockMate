@@ -352,18 +352,27 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
       items, fromLocId, toLocId, tenantId, userId: currentUser?.id || null, note, reasons,
     });
 
+  // Said without the server's own words: they can read as "may have moved"
+  // (transferOutcome), and here nothing was sent.
+  const placeNotRead = (whose, err) => {
+    console.error(`[van stock] the ${whose} stock place could not be read`, err);
+    return { success: false, transferred: 0, errors: [`The ${whose} stock place could not be read, so nothing was moved. Try again.`] };
+  };
+
   // ── Load Van (Warehouse → Vehicle inventory transfer) ─────────────────
   // items: [{ productId, quantity }]
   // Returns { success, transferred, errors }
   const loadVan = async (vehicleId, items) => {
     // 1. Ensure vehicle has an inventory_locations row (create if missing)
-    let { data: locRows } = await supabase
+    let { data: locRows, error: locReadErr } = await supabase
       .from('inventory_locations')
       .select('id').is('deleted_at', null)
       .eq('tenant_id', tenantId)
       .eq('type', 'VEHICLE')
       .eq('reference_id', vehicleId);
 
+    // Not read is not "has none": a second place would split the van's stock in two.
+    if (locReadErr) return placeNotRead("van's", locReadErr);
     let vehicleLocId = locRows?.[0]?.id;
 
     if (!vehicleLocId) {
@@ -377,7 +386,7 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
     }
 
     // 2. Find warehouse location (MAIN-WH or first WAREHOUSE type)
-    let { data: whRows } = await supabase
+    let { data: whRows, error: whReadErr } = await supabase
       .from('inventory_locations')
       .select('id').is('deleted_at', null)
       .eq('tenant_id', tenantId)
@@ -385,6 +394,7 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
       .order('created_at', { ascending: true })
       .limit(1);
 
+    if (whReadErr) return placeNotRead("warehouse's", whReadErr);
     const warehouseLocId = whRows?.[0]?.id;
     if (!warehouseLocId) return { success: false, transferred: 0, errors: ['No warehouse location found'] };
 
@@ -406,23 +416,25 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
   // Reverse of loadVan. items: [{ productId, quantity }]
   const unloadVan = async (vehicleId, items) => {
     // 1. Vehicle location
-    const { data: locRows } = await supabase
+    const { data: locRows, error: locReadErr } = await supabase
       .from('inventory_locations')
       .select('id').is('deleted_at', null)
       .eq('tenant_id', tenantId)
       .eq('type', 'VEHICLE')
       .eq('reference_id', vehicleId);
+    if (locReadErr) return placeNotRead("van's", locReadErr);
     const vehicleLocId = locRows?.[0]?.id;
     if (!vehicleLocId) return { success: false, transferred: 0, errors: ['Vehicle has no stock location'] };
 
     // 2. Warehouse location
-    const { data: whRows } = await supabase
+    const { data: whRows, error: whReadErr } = await supabase
       .from('inventory_locations')
       .select('id').is('deleted_at', null)
       .eq('tenant_id', tenantId)
       .eq('type', 'WAREHOUSE')
       .order('created_at', { ascending: true })
       .limit(1);
+    if (whReadErr) return placeNotRead("warehouse's", whReadErr);
     const warehouseLocId = whRows?.[0]?.id;
     if (!warehouseLocId) return { success: false, transferred: 0, errors: ['No warehouse location found'] };
 
