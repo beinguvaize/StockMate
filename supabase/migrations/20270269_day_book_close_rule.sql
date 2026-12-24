@@ -23,7 +23,9 @@
 --      - a close from an old page is refused and nothing is written: the opening is no
 --        longer the one the page had (hint OPENING_CHANGED), or a sale, payment,
 --        expense, purchase or refund of the day came, went or changed since the page
---        read them (hint DAY_CHANGED). The page reads the day again and says so;
+--        read them, or another cash count was saved (hint DAY_CHANGED). The page reads
+--        the day again and says so, and the next press closes it. A shop that is still
+--        billing while it closes is refused each time a bill lands in between;
 --      - a close that sends no count uses the count saved on the day and posts its
 --        difference. A count the person cleared is sent as cleared
 --        (p_count_cleared): the day closes with no count and posts nothing.
@@ -60,8 +62,8 @@
 SET LOCAL lock_timeout = '10s';
 
 -- What a day's cash figures are made of, as one short text: it is another one as soon as
--- a row is added, removed or changed. The opening the page read is in it, or that there was
--- none: the page then shows one carried from the last closed day over every day since, so
+-- a row is added, removed or changed. The opening and the cash count the page read are in
+-- it, so an older count never silently replaces a newer one, or that there was no opening: the page then shows one carried from the last closed day over every day since, so
 -- that closing and those days are in it too. 20 and 20.00 are the same amount.
 CREATE OR REPLACE FUNCTION public.day_book_stamp(
   p_tenant_id   uuid,
@@ -93,7 +95,7 @@ BEGIN
   END IF;
   RETURN (SELECT md5(string_agg(x, E'\n' ORDER BY x COLLATE "C")) FROM (
     SELECT CASE WHEN v_open
-             THEN (SELECT jsonb_build_array('opened', trim_scale(opening_balance))::text FROM public.day_book
+             THEN (SELECT jsonb_build_array('opened', trim_scale(opening_balance), trim_scale(physical_cash))::text FROM public.day_book
                     WHERE tenant_id = p_tenant_id AND date = v_to AND location_id = v_loc)
              ELSE jsonb_build_array('not opened', v_last.date, trim_scale(v_last.closing_balance), trim_scale(v_last.physical_cash))::text END
     UNION ALL
@@ -222,7 +224,7 @@ BEGIN
         USING HINT = 'OPENING_CHANGED';
     END IF;
     IF p_seen <> public.day_book_stamp(p_tenant_id, p_date, v_loc, NOT v_new) THEN
-      RAISE EXCEPTION 'The entries of this day changed since this page read them, so the day was not closed. Check the figures and close again.'
+      RAISE EXCEPTION 'A bill, a payment, an expense or a cash count was saved while you were closing, so the day was not closed. Check the figures and press Close again.'
         USING HINT = 'DAY_CHANGED';
     END IF;
     IF p_physical IS NULL AND NOT v_new AND NOT COALESCE(p_count_cleared, false) THEN
