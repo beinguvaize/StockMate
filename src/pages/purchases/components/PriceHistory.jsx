@@ -1,12 +1,10 @@
+import { formatDay } from '../../../lib/formatDay';
 import React, { useMemo } from 'react';
 import { TrendingUp, TrendingDown } from 'lucide-react';
 import { priceHistory } from '../lib/priceHistory';
 
 const inr = (n) => `₹${Number(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const day = (d) => {
-  const x = new Date(d);
-  return isNaN(x) ? d : x.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: '2-digit' });
-};
+const day = (d) => formatDay(d, 'en-IN', { day: '2-digit', month: 'short', year: '2-digit' }) || d;
 
 /**
  * Cost per unit over time, as steps: a purchase price holds until the next
