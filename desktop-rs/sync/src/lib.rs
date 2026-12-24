@@ -12,12 +12,14 @@ pub mod pass;
 pub mod shop;
 pub mod sync;
 pub mod synccheck;
+pub mod uptime;
 
 mod api;
 mod auth;
 mod keycopy;
 mod link;
 mod outbox;
+mod people;
 mod pull;
 mod shopcopy;
 mod wire;

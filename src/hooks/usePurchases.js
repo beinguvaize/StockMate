@@ -81,7 +81,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
         withReturns
           ? readCacheThenRevalidate(
               'purchase_returns',
-              () => supabase.from('purchase_returns').select('*').eq('tenant_id', tenantId).is('deleted_at', null).order('created_at', { ascending: false }).limit(200),
+              () => fetchAllPages(() => supabase.from('purchase_returns').select('*').eq('tenant_id', tenantId).is('deleted_at', null).order('created_at', { ascending: false }).order('id'), { label: 'purchase_returns' }),
               mine(load.server('purchase_returns', (rows) => setPurchaseReturns(normalizeNumericRows(rows, RETURN_NUMERIC)))),
               shared('purchase_returns'),
             )
@@ -108,7 +108,8 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
           // replaced it — HASSAN's consumed Rs 2,390 was counted twice, showing
           // a closing balance of Rs 3,420 against a real Rs 5,810.
           // Every sibling fetch above already filters it; this one did not.
-          () => supabase.from('supplier_payments').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('date', { ascending: false }).limit(500),
+          // Every payment, a page at a time: what is owed is worked out from them.
+          () => fetchAllPages(() => supabase.from('supplier_payments').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('date', { ascending: false }).order('id'), { label: 'supplier_payments' }),
           mine(load.server('supplier_payments', (rows) => setSupplierPayments(rows))),
           shared('supplier_payments'),
         ).then(mine(load.copy('supplier_payments', setSupplierPayments)));
