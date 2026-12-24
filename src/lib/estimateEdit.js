@@ -56,11 +56,16 @@ export function estimateEditBasis(estimate, shopTaxMode) {
 /** The figures of the lines as they are now, on that basis. */
 export function estimateEditTotals(lines, basis, businessState, partyState) {
   const gst = calculateGST(lines, businessState, partyState || '', { taxMode: basis.taxMode });
+  // Stopped at 0: save only the discount the charges do not cancel, or the
+  // charges are gone on the next edit (documentTotals.estimateDiscountTotal).
+  const stopped = r2(gst.grandTotal + basis.adjust) <= 0;
   return {
     gst,
     adjust: basis.adjust,
     total: Math.max(0, r2(gst.grandTotal + basis.adjust)),
-    discountTotal: Math.max(0, r2(basis.discountTotal + gst.discount - basis.lineDiscount)),
+    discountTotal: stopped
+      ? r2(gst.discount + Math.max(0, -basis.adjust))
+      : Math.max(0, r2(basis.discountTotal + gst.discount - basis.lineDiscount)),
   };
 }
 
@@ -82,6 +87,10 @@ export const repriceLines = (lines, products, priceLists, tier) => lines.map((l)
   return p ? { ...l, rate: tierRate(p, priceLists, tier, l.qty) || l.rate } : l;
 });
 
+/** The client picker's "Walk-in" when the estimate has a typed customer. */
+export const WALK_IN = 'walk-in';
+const NOBODY = { client_id: null, client_name: 'Walk-in', client_gstin: null, client_phone: null, client_address: null, place_of_supply: null };
+
 /**
  * Who the estimate is for, as it is saved. A customer typed by hand on New
  * document has no client_id, and one deleted since is not in the list: both
@@ -90,6 +99,7 @@ export const repriceLines = (lines, products, priceLists, tier) => lines.map((l)
  * @returns {{ party, keptName, state }} keptName: set when the kept details are used
  */
 export function estimateParty(estimate, clientId, clients) {
+  if (clientId === WALK_IN) return { party: { ...NOBODY }, keptName: null, state: '' };
   const c = clientId && (clients || []).find((x) => x.id === clientId);
   if (c) {
     return {
@@ -110,10 +120,7 @@ export function estimateParty(estimate, clientId, clients) {
       state: estimate.place_of_supply || '',
     };
   }
-  return {
-    party: { client_id: clientId || null, client_name: 'Walk-in', client_gstin: null, client_phone: null, place_of_supply: null },
-    keptName: null, state: '',
-  };
+  return { party: { ...NOBODY, client_id: clientId || null }, keptName: null, state: '' };
 }
 
 /**
