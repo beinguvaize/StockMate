@@ -15,7 +15,7 @@ import { presetRange } from './reportUtils';
 import { formatCurrency } from '../../lib/utils';
 import { useTenant } from '../../context/TenantContext';
 import { shadowStatementReport } from '../../lib/rustcore/statementShadow';
-import { clientStatementRows } from './clientStatementFigures';
+import { clientStatementRows, statementPeriod } from './clientStatementFigures';
 
 const TYPE_STYLE = {
   SALE:    { bg: 'bg-good-soft', text: 'text-good-text', label: 'Sale' },
@@ -34,10 +34,14 @@ const ClientStatementReport = () => {
 
   const dateFilters = useMemo(() => ({ dateRange: range }), [range]);
 
+  // Every invoice of the client, of any date: the period goes by invoice date
+  // (statementPeriod), and a sale invoiced for another period is left to it.
+  const invoiceFilters = useMemo(() => ({ client_id: clientId || 'none' }), [clientId]);
+
   // Data fetching
   const { data: clients,  loading: cLoading, error: rdErr1, refetch: rdRe1 } = useReportData({ table: 'clients',         select: 'id, name, phone, outstanding_balance' });
   const { data: salesRaw,    loading: sLoading, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'sales',            select: 'id, date, totalAmount, paidAmount, paymentMethod, customerInfo, shopId, status, paymentStatus, voided_at', dateColumn: 'date', filters: dateFilters });
-  const { data: invoices, loading: iLoading, error: rdErr3, refetch: rdRe3 } = useReportData({ table: 'invoices',         select: 'id, client_id, client_name, grand_total, paid_amount, payment_status, status, date, sale_id', dateColumn: 'date', filters: dateFilters });
+  const { data: invoicesRaw, loading: iLoading, error: rdErr3, refetch: rdRe3 } = useReportData({ table: 'invoices',      select: 'id, client_id, client_name, grand_total, paid_amount, payment_status, status, date, invoice_date, sale_id', filters: invoiceFilters, allPages: true });
   const { data: payments, loading: pLoading, error: rdErr4, refetch: rdRe4 } = useReportData({ table: 'client_payments',  select: 'id, client_id, amount, date, payment_method', dateColumn: 'date', filters: dateFilters });
 
   const loading = cLoading || sLoading || iLoading || pLoading;
@@ -64,13 +68,14 @@ const ClientStatementReport = () => {
   );
 
   // Build ledger rows for selected client
-  const { ledgerRows, kpis } = useMemo(() => clientStatementRows(clientId, salesRaw, invoices), [clientId, salesRaw, invoices]);
+  const { sales, invoices } = useMemo(() => statementPeriod(salesRaw, invoicesRaw, range), [salesRaw, invoicesRaw, range]);
+  const { ledgerRows, kpis } = useMemo(() => clientStatementRows(clientId, sales, invoices), [clientId, sales, invoices]);
 
   // The Rust core's second opinion (lib/rustcore/statementShadow): shows and changes nothing.
   const { currentTenantId } = useTenant();
   const statementRead = !!clientId && !loading && !rdErr2 && !rdErr3;
   useEffect(() => {
-    if (statementRead) shadowStatementReport(currentTenantId, clientId, salesRaw, invoices, ledgerRows, kpis);
+    if (statementRead) shadowStatementReport(currentTenantId, clientId, sales, invoices, ledgerRows, kpis);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [statementRead, ledgerRows]);
 
