@@ -3,6 +3,7 @@ import { supabase, restRpc, restUpdate, restInsert } from '../lib/supabase';
 import { normalizeNumericRows } from '../lib/numeric';
 import { fetchWithCache, queueFirst, queueAfterTransportFailure, upsertCachedRow, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
 import { fetchAllPages } from '../lib/fetchAllPages';
+import { createLateCopyGuard } from '../lib/lateCopy';
 import { newSupplierPaymentId } from '../lib/bills';
 import { editSupplierPaymentKeepingDetails } from '../lib/editSupplierPayment';
 import { realtimeEnabled } from '../lib/realtime';
@@ -16,6 +17,8 @@ const EMPTY = Object.freeze([]);
 const alive = (r) => !r.deleted_at;
 import { taxColumnsFromProbe, purchaseTaxColumns, gatedPurchaseTaxParams, gatedLineTaxKeys } from '../lib/purchaseLineTax';
 import { serverHasBillGst } from '../lib/purchaseGstBill';
+import { withStatus } from '../lib/serverReach';
+import { todayISOInAppTZ } from '../lib/utils';
 
 const PURCHASE_NUMERIC = ['quantity', 'total_amount', 'paid_amount', 'unit_price', 'tax'];
 const RETURN_NUMERIC   = ['quantity', 'total_amount', 'unit_price'];
@@ -39,6 +42,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   const tenantRef = useRef(tenantId);
   tenantRef.current = tenantId;
   const owner = useReadOwner();
+  const [lateCopy] = useState(() => createLateCopyGuard());
   // purchase_returns (capped at 200) and supplier_payments (not covered by the
   // change check) are re-read whole; purchases and suppliers are patched.
   const purchaseKeys = ['purchases', 'suppliers', ...(withReturns ? ['purchase_returns'] : []), ...(withPayments ? ['supplier_payments'] : [])];
@@ -51,6 +55,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     }
     const reuse = opts?.reuse === true;
     const mine = (fn) => (rows) => { if (tenantRef.current === tenantId) fn(rows); };
+    const load = lateCopy.begin();
     const shared = (key, delta) => ({ key, tenantId, reuse, owner, delta: delta ? { client: supabase, keep: alive, ...delta } : null });
     setError(null);
     try {
@@ -61,7 +66,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
           // Purchases list could not show every bill it had and the page's own
           // totals covered the newest 200.
           () => fetchAllPages(() => supabase.from('purchases').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('created_at', { ascending: false, nullsFirst: false }), { label: 'purchases' }),
-          mine((rows) => setData(normalizeNumericRows(rows, PURCHASE_NUMERIC))),
+          mine(load.server('purchases', (rows) => setData(normalizeNumericRows(rows, PURCHASE_NUMERIC)))),
           shared('purchases', { compare: byCreatedDesc }),
         ),
         readCacheThenRevalidate(
@@ -70,14 +75,14 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
           // two share one request (lib/requestShare.js). It was a bare select,
           // so past 1000 suppliers the list stopped silently.
           () => fetchAllPages(() => supabase.from('suppliers').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'suppliers' }),
-          mine((rows) => setSuppliers(normalizeNumericRows(rows, SUPPLIER_NUMERIC))),
+          mine(load.server('suppliers', (rows) => setSuppliers(normalizeNumericRows(rows, SUPPLIER_NUMERIC)))),
           shared('suppliers', { compare: byName }),
         ),
         withReturns
           ? readCacheThenRevalidate(
               'purchase_returns',
               () => supabase.from('purchase_returns').select('*').eq('tenant_id', tenantId).is('deleted_at', null).order('created_at', { ascending: false }).limit(200),
-              mine((rows) => setPurchaseReturns(normalizeNumericRows(rows, RETURN_NUMERIC))),
+              mine(load.server('purchase_returns', (rows) => setPurchaseReturns(normalizeNumericRows(rows, RETURN_NUMERIC)))),
               shared('purchase_returns'),
             )
           : Promise.resolve([]),
@@ -85,9 +90,9 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
 
       if (tenantRef.current !== tenantId) return;   // the shop changed meanwhile
       setLoadedFor(tenantId);
-      setData(normalizeNumericRows(purCached, PURCHASE_NUMERIC));
-      setSuppliers(normalizeNumericRows(supCached, SUPPLIER_NUMERIC));
-      if (withReturns) setPurchaseReturns(normalizeNumericRows(retCached, RETURN_NUMERIC));
+      load.copy('purchases', (rows) => setData(normalizeNumericRows(rows, PURCHASE_NUMERIC)))(purCached);
+      load.copy('suppliers', (rows) => setSuppliers(normalizeNumericRows(rows, SUPPLIER_NUMERIC)))(supCached);
+      if (withReturns) load.copy('purchase_returns', (rows) => setPurchaseReturns(normalizeNumericRows(rows, RETURN_NUMERIC)))(retCached);
 
       // Render immediately from cache; supplier_payments revalidates in background.
       setLoading(false);
@@ -104,9 +109,9 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
           // a closing balance of Rs 3,420 against a real Rs 5,810.
           // Every sibling fetch above already filters it; this one did not.
           () => supabase.from('supplier_payments').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('date', { ascending: false }).limit(500),
-          mine((rows) => setSupplierPayments(rows)),
+          mine(load.server('supplier_payments', (rows) => setSupplierPayments(rows))),
           shared('supplier_payments'),
-        ).then(mine((cached) => setSupplierPayments(cached)));
+        ).then(mine(load.copy('supplier_payments', setSupplierPayments)));
       }
     } catch (err) {
       console.error("usePurchases Fetch Error:", err);
@@ -114,7 +119,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
       setLoading(false);
       initialLoadDone.current = true;
     }
-  }, [tenantId, withReturns, withPayments, owner]);
+  }, [tenantId, withReturns, withPayments, owner, lateCopy]);
 
   fetchRef.current = fetchPurchases;
 
@@ -462,7 +467,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
       p_supplier_id:  supplierId,
       p_amount:       Number(amount),
       p_method:       method,
-      p_date:         date || new Date().toISOString().slice(0, 10),
+      p_date:         date || todayISOInAppTZ(),
       p_reference_no: referenceNo || null,
       p_note:         note || null,
     };
@@ -493,7 +498,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     const params = {
       p_id: id, p_tenant_id: tenantId, p_supplier_id: supplierId, p_purchase_id: purchaseId,
       p_amount: Number(amount), p_method: method,
-      p_date: date || new Date().toISOString().slice(0, 10),
+      p_date: date || todayISOInAppTZ(),
       p_reference_no: referenceNo || null, p_note: note || null,
     };
     // Desktop offline-first: queue the RPC.
@@ -532,10 +537,10 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   const deleteSupplierPayment = async (paymentId) => {
     if (moneyGate.held) return heldResult(moneyGate);
     if (!paymentId) return { success: false, error: new Error('No payment id to delete') };
-    const { data, error } = await supabase.rpc('delete_supplier_payment', {
+    const { data, error } = withStatus(await supabase.rpc('delete_supplier_payment', {
       p_tenant_id: tenantId,
       p_payment_id: paymentId,
-    });
+    }));
     if (error) {
       console.error('deleteSupplierPayment error:', error);
       return { success: false, error };

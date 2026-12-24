@@ -1,8 +1,17 @@
+import 'package:mobile_app/core/utils/shop_time.dart';
 import 'package:flutter/material.dart';
 
 const agingBuckets = ['CURRENT', '1-30', '31-60', '61-90', '91-120', '120+'];
 
-int daysBetween(DateTime dueDate) => DateTime.now().difference(dueDate).inDays;
+/// Whole days from [dueDate] to now on the shop's clock.
+int daysBetween(DateTime dueDate) {
+  // A value with a time zone is an instant already.
+  if (dueDate.isUtc) return phoneNow().difference(dueDate).inDays;
+  // Both as plain wall-clock times, so the phone's clock changes do not count.
+  DateTime wall(DateTime d) =>
+      DateTime.utc(d.year, d.month, d.day, d.hour, d.minute, d.second);
+  return wall(shopNow()).difference(wall(dueDate)).inDays;
+}
 
 String getAgingBucket(int daysOverdue) {
   if (daysOverdue <= 0) return 'CURRENT';

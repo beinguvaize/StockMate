@@ -60,6 +60,9 @@ class Tenant {
   final String plan;
   final String status;
   final DateTime? trialEndDate;
+  /// End of the paid period (tenants.plan_paid_until), for the payroll
+  /// grandfather rule. Null when never paid.
+  final DateTime? planPaidUntil;
 
   const Tenant({
     required this.id,
@@ -68,6 +71,7 @@ class Tenant {
     required this.plan,
     required this.status,
     this.trialEndDate,
+    this.planPaidUntil,
   });
 
   factory Tenant.fromMap(Map<String, dynamic> map) {
@@ -79,6 +83,9 @@ class Tenant {
       status: map['status'] as String? ?? 'ACTIVE',
       trialEndDate: map['trial_end_date'] != null
           ? DateTime.tryParse(map['trial_end_date'] as String)
+          : null,
+      planPaidUntil: map['plan_paid_until'] is String
+          ? DateTime.tryParse(map['plan_paid_until'] as String)
           : null,
     );
   }
@@ -133,6 +140,18 @@ class Tenant {
     return (planOrder[kTrialPlan] ?? 0) > (planOrder[known] ?? 0) ? kTrialPlan : known;
   }
 
+  /// Could this shop still keep Payroll on Growth? Mirrors mayKeepPayroll in
+  /// src/lib/tenancy.js: plan in effect GROWTH, paid period running, before
+  /// the sunset. Whether it used payroll before the cut-over only the server
+  /// knows (payroll_grandfathered, see payrollKeptProvider).
+  bool mayKeepPayroll([DateTime? now]) {
+    final t = (now ?? DateTime.now()).toUtc();
+    if (effectivePlan != 'GROWTH') return false;
+    final paid = planPaidUntil;
+    if (paid == null || !paid.toUtc().isAfter(t)) return false;
+    return t.isBefore(kPayrollGrandfatherUntil);
+  }
+
   int get trialDaysLeft {
     if (trialEndDate == null) return 0;
     final diff = trialEndDate!.difference(DateTime.now()).inDays;
@@ -174,6 +193,12 @@ class TenantContext {
 typedef TenantModel = Tenant;
 
 // Provider
+/// Why the last tenant-context load came back empty, when it was a failure
+/// (the server did not answer) and not the server saying "no shop". Read by
+/// the "No Business Account" screen so a stall says "Couldn't reach the
+/// server" instead of reading like lost access. Null after an answer.
+Object? lastTenantContextFailure;
+
 final tenantContextProvider = FutureProvider<TenantContext?>((ref) async {
   // Watch only the user ID (stable string) — not the full User object.
   // This prevents re-running the Supabase fetch on every token-refresh
@@ -247,6 +272,7 @@ final tenantContextProvider = FutureProvider<TenantContext?>((ref) async {
     }
   }
 
+  lastTenantContextFailure = null;
   try {
     for (var i = 0; i < 3; i++) {
       try {
@@ -274,6 +300,34 @@ final tenantContextProvider = FutureProvider<TenantContext?>((ref) async {
     // Log so the cause is visible in the device's debug console / Crashlytics.
     // ignore: avoid_print
     print('[tenantContextProvider] failed: $e\n$st');
+    lastTenantContextFailure = e;
     return null;
   }
 });
+
+
+/// No Growth shop keeps payroll past this (PAYROLL_GRANDFATHER_UNTIL in
+/// src/lib/tenancy.js and 20270180).
+final kPayrollGrandfatherUntil = DateTime.utc(2027, 12, 15);
+
+/// The server's payroll_grandfathered() answer for this shop: true, false,
+/// or null when it could not be read (offline, error). Asked only for a shop
+/// that could keep payroll.
+final payrollKeptProvider = FutureProvider<bool?>((ref) async {
+  final ctx = await ref.watch(tenantContextProvider.future);
+  if (ctx == null || !ctx.tenant.mayKeepPayroll()) return false;
+  try {
+    final r = await supabase.rpc('payroll_grandfathered').timeout(const Duration(seconds: 10));
+    return r == true;
+  } catch (e) {
+    // ignore: avoid_print
+    print('[plan] payroll_grandfathered not read: $e');
+    return null;
+  }
+});
+
+/// Payroll on Growth for this shop, as the web's tenantHasModule decides it:
+/// only a shop that could keep it, and an unknown answer counts as yes (the
+/// server still refuses every payroll write it should not take).
+bool payrollKeptFor(TenantContext? ctx, bool? serverAnswer) =>
+    ctx != null && ctx.tenant.mayKeepPayroll() && serverAnswer != false;

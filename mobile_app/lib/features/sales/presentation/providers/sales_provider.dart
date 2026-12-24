@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:drift/drift.dart' show OrderingTerm, OrderingMode, Expression, ComparableExpr, BooleanExpressionOperators;
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/core/utils/shop_time.dart';
 import 'package:mobile_app/core/database/database.dart' show AppDatabase;
 import 'package:mobile_app/core/database/delta_sync.dart';
 import 'package:mobile_app/core/database/unsynced_sales.dart';
@@ -135,6 +136,124 @@ const salesPageSize = 100;
 /// (from, to, limit). from/to are yyyy-MM-dd, inclusive; null = unbounded.
 typedef SalesHistoryQuery = ({String? from, String? to, int limit});
 
+/// Is the yyyy-MM-dd day of [date] within [from]..[to]? One that cannot be read
+/// is kept.
+bool _inPeriod(String? date, String? from, String? to) {
+  final d = date == null ? null : DateTime.tryParse(date);
+  if (d == null) return true;
+  final day = _ymd(d);
+  return (from == null || day.compareTo(from) >= 0) &&
+      (to == null || day.compareTo(to) <= 0);
+}
+
+String _ymd(DateTime d) =>
+    '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+/// The bill's day from the local table, which keeps it as an instant: midnight
+/// where the phone was when it saved the row. Midnight here: that day. Else the
+/// phone's time zone was changed since, and it is the shop's day.
+String _storedDay(DateTime d) =>
+    _ymd(d.hour == 0 && d.minute == 0 ? d : shopNow(d));
+
+/// This phone's saved bills in a period, whole (no page limit, so they can be
+/// totalled), newest first. The table has no void columns; the synced copy, when
+/// the phone holds one, has them and the day as the server gave them.
+Future<List<Map<String, dynamic>>> _localSales(
+    Ref ref, AppDatabase db, String tenantId, String? fromYmd, String? toYmd) async {
+  final held = {
+    for (final r in await ref
+            .read(deltaSyncProvider)
+            .heldOrNull(tenantId, DeltaSpec.sales) ??
+        const <Map<String, dynamic>>[])
+      r['id']: r
+  };
+  final from = fromYmd == null ? null : DateTime.tryParse(fromYmd);
+  final to = toYmd == null ? null : DateTime.tryParse(toYmd);
+  final rows = await (db.select(db.sales)
+        ..where((t) {
+          // A day more on each side: see _storedDay.
+          Expression<bool> p = t.tenantId.equals(tenantId);
+          if (from != null) {
+            p = p & t.date.isBiggerOrEqualValue(DateTime(from.year, from.month, from.day - 1));
+          }
+          if (to != null) {
+            p = p & t.date.isSmallerThanValue(DateTime(to.year, to.month, to.day + 2));
+          }
+          return p;
+        })
+        ..orderBy([
+          (t) => OrderingTerm(expression: t.date, mode: OrderingMode.desc),
+          (t) => OrderingTerm(expression: t.id, mode: OrderingMode.desc),
+        ]))
+      .get();
+  return [
+    for (final r in rows)
+      if (_inPeriod('${held[r.id]?['date'] ?? _storedDay(r.date)}', fromYmd, toYmd))
+        {
+          'id': r.id,
+          'tenant_id': r.tenantId,
+          'shopId': r.clientId,
+          'paymentMethod': r.paymentMethod,
+          'paymentStatus': r.paymentStatus,
+          'subtotal': r.subtotal,
+          'tax': r.tax,
+          'totalAmount': r.totalAmount,
+          'paidAmount': r.paidAmount,
+          'receipt_paid': r.receiptPaid,
+          'date': held[r.id]?['date'] ?? _storedDay(r.date),
+          'status': held[r.id]?['status'],
+          'voided_at': held[r.id]?['voided_at'],
+          'items': jsonDecode(r.itemsJson),
+          if (r.createdAt != null) 'created_at': r.createdAt!.toIso8601String(),
+          if (r.customerInfoJson != null) 'customerInfo': jsonDecode(r.customerInfoJson!),
+        }
+  ];
+}
+
+/// [base] with the bills still queued on this phone that fall in the period.
+Future<List<Sale>> _withWaiting(AppDatabase db, String tenantId,
+    List<Map<String, dynamic>> base, String? from, String? to,
+    {required bool offline}) async {
+  try {
+    final ops = await unsyncedOps(db, tenantId, includeSynced: offline);
+    if (ops.isNotEmpty) {
+      final clients = await (db.select(db.clients)
+            ..where((t) => t.tenantId.equals(tenantId)))
+          .get();
+      base = overlayUnsyncedSales(base, ops,
+          clientNames: {for (final c in clients) c.id: c.name});
+    }
+    // A bill whose void is queued behind it (a UPI bill that was not paid).
+    final voids = {
+      for (final o in await unsyncedOps(db, tenantId,
+          rpcName: 'void_sale', includeSynced: offline))
+        if (o.state != UnsyncedState.refused) o.opId
+    };
+    if (voids.isNotEmpty) {
+      base = [
+        for (final r in base)
+          voids.contains(r['id']) && (offline || r['_sync'] == 'pending')
+              ? {...r, 'paymentStatus': 'VOIDED'}
+              : r
+      ];
+    }
+  } catch (e) {
+    debugPrint('[sales] outbox overlay failed: $e');
+  }
+  // Queued sales outside the chosen period do not belong in this view.
+  return [
+    for (final s in base.map(Sale.fromJson))
+      if ((s.syncState == null && !offline) || _inPeriod(s.date, from, to)) s
+  ];
+}
+
+/// The bills this phone knows of in a period, waiting ones included, without
+/// asking the server.
+Future<List<Sale>> salesOnThisPhone(
+        Ref ref, AppDatabase db, String tenantId, String from, String to) async =>
+    _withWaiting(db, tenantId, await _localSales(ref, db, tenantId, from, to), from, to,
+        offline: true);
+
 final salesHistoryProvider =
     FutureProvider.family<List<Sale>, SalesHistoryQuery>((ref, q) async {
   // Follow every existing invalidation of the recent list (realtime, add sale,
@@ -173,68 +292,10 @@ final salesHistoryProvider =
   } catch (e) {
     debugPrint('[salesHistoryProvider] online failed, using Drift cache: $e');
     offline = true;
-    final from = q.from == null ? null : DateTime.tryParse(q.from!);
-    final to = q.to == null ? null : DateTime.tryParse(q.to!);
-    final rows = await (db.select(db.sales)
-          ..where((t) {
-            Expression<bool> p = t.tenantId.equals(ctx.tenantId);
-            if (from != null) p = p & t.date.isBiggerOrEqualValue(from);
-            if (to != null) {
-              p = p & t.date.isSmallerThanValue(DateTime(to.year, to.month, to.day + 1));
-            }
-            return p;
-          })
-          ..orderBy([
-            (t) => OrderingTerm(expression: t.date, mode: OrderingMode.desc),
-            (t) => OrderingTerm(expression: t.id, mode: OrderingMode.desc),
-          ])
-          ..limit(q.limit))
-        .get();
-    base = rows
-        .map((r) => <String, dynamic>{
-              'id': r.id,
-              'tenant_id': r.tenantId,
-              'shopId': r.clientId,
-              'paymentMethod': r.paymentMethod,
-              'paymentStatus': r.paymentStatus,
-              'subtotal': r.subtotal,
-              'tax': r.tax,
-              'totalAmount': r.totalAmount,
-              'paidAmount': r.paidAmount,
-              'receipt_paid': r.receiptPaid,
-              'date': r.date.toIso8601String().split('T').first,
-              'items': jsonDecode(r.itemsJson),
-              if (r.createdAt != null) 'created_at': r.createdAt!.toIso8601String(),
-              if (r.customerInfoJson != null) 'customerInfo': jsonDecode(r.customerInfoJson!),
-            })
-        .toList();
+    base = await _localSales(ref, db, ctx.tenantId, q.from, q.to);
   }
 
-  try {
-    final ops = await unsyncedOps(db, ctx.tenantId, includeSynced: offline);
-    if (ops.isNotEmpty) {
-      final clients = await (db.select(db.clients)
-            ..where((t) => t.tenantId.equals(ctx.tenantId)))
-          .get();
-      base = overlayUnsyncedSales(base, ops,
-          clientNames: {for (final c in clients) c.id: c.name});
-    }
-  } catch (e) {
-    debugPrint('[salesHistoryProvider] outbox overlay failed: $e');
-  }
-  var sales = base.map(Sale.fromJson).toList();
-  // Queued sales outside the chosen period do not belong in this view.
-  if (q.from != null || q.to != null) {
-    sales = sales.where((s) {
-      if (s.syncState == null) return true;
-      final d = s.date == null ? null : DateTime.tryParse(s.date!);
-      if (d == null) return true;
-      final day = '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
-      return (q.from == null || day.compareTo(q.from!) >= 0) &&
-          (q.to == null || day.compareTo(q.to!) <= 0);
-    }).toList();
-  }
-  return sales;
+  return _withWaiting(db, ctx.tenantId, base, q.from, q.to, offline: offline);
 });
 
 /// The bill's sales.fulfillment_status, read from the server when the screen

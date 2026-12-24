@@ -7,6 +7,7 @@ import { todayISOInAppTZ } from '../../lib/utils';
 import { presentLoans, LOAN_REPAYMENTS_LABEL, LOAN_REPAYMENTS_NOTE } from '../../lib/balanceSheetLoans';
 import ReportFrame from './ReportFrame';
 import { ReportTitle, ErrorBlock, Banner, Figures, FigureTile, ReportBox, LoadingRows } from './frame';
+import { withStatus } from '../../lib/serverReach';
 
 /**
  * Balance Sheet — classical vertical statement (Assets = Liabilities + Equity),
@@ -31,7 +32,7 @@ const BalanceSheetReport = () => {
       if (!currentTenantId) return;
       setLoading(true);
       setFailure(null);
-      const { data, error } = await supabase.rpc('get_gl_balances', { p_tenant_id: currentTenantId });
+      const { data, error } = withStatus(await supabase.rpc('get_gl_balances', { p_tenant_id: currentTenantId }));
       if (!error && data) {
         const t = { cash: 0, accountsReceivable: 0, inventory: 0, inputGst: 0, fixedAssets: 0, accountsPayable: 0, accruedPayroll: 0, taxPayable: 0, loansPayable: 0, ownerEquity: 0, retainedEarnings: 0, totalAssets: 0, totalLiabilities: 0, totalEquity: 0 };
         let netIncome = 0;

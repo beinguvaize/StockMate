@@ -1,3 +1,4 @@
+import 'package:mobile_app/core/utils/shop_time.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:mobile_app/core/utils/ids.dart';
@@ -10,6 +11,7 @@ import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException,
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:mobile_app/core/auth/feature_gate.dart';
+import 'package:mobile_app/core/utils/barcode.dart';
 import 'package:mobile_app/core/widgets/barcode_scanner_screen.dart';
 import 'package:uuid/uuid.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
@@ -31,6 +33,7 @@ import 'package:mobile_app/features/purchases/data/purchase_bill.dart';
 import 'package:mobile_app/features/purchases/data/purchase_gst_server.dart';
 import 'package:mobile_app/features/purchases/presentation/bill_read_check_screen.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_gst_widgets.dart';
+import 'package:mobile_app/core/sync/money_actions.dart';
 
 // ─── Model ────────────────────────────────────────────────────────────────────
 
@@ -733,7 +736,7 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
   // Header
   String? _supplierId;
   String _paymentType = 'CASH';
-  DateTime _date = DateTime.now();
+  DateTime _date = shopNow();
   final _notesCtrl = TextEditingController();
   final _billNoCtrl = TextEditingController(); // supplier bill no — GSTR-2B match
   // Money down on a credit bill. The web form has had this since the start
@@ -1021,7 +1024,10 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Create failed: $e'), backgroundColor: AppColors.danger));
+          // A new product id on every tap: after one that may have saved,
+          // check the list before tapping again.
+          content: Text((isUnclearFailure(e) ? writeFailureText(e, where: 'the product list') : 'Could not create the product: ${writeFailureText(e)}')),
+          backgroundColor: AppColors.danger));
       }
     }
   }
@@ -1418,9 +1424,10 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
         final gst = e is PostgrestException ? purchaseGstRefusal(e.message) : null;
         final msg = gst != null
             ? '${gst.title}. ${gst.whatToDo}'
-            : e is PostgrestException
-                ? 'Could not save: ${e.message}'
-                : 'Could not save. Check your internet and try again.';
+            // A bare gateway 504/502 or a dropped reply may have saved:
+            // never "Could not save" then. Each line keeps its id (opId), so
+            // a second Save cannot book a line twice.
+            : (isUnclearFailure(e) ? writeFailureText(e, where: 'the purchase list') : 'Could not save: ${writeFailureText(e)}');
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(msg),
           backgroundColor: AppColors.danger,
@@ -2464,19 +2471,32 @@ class _ProductSearchSheet extends StatefulWidget {
 class _ProductSearchSheetState extends State<_ProductSearchSheet> {
   final _search = TextEditingController();
   late List<Map<String, dynamic>> _filtered = widget.products;
+  // Built the first time a code is looked up, and again only for a new list.
+  CodeLookup<Map<String, dynamic>>? _lookup;
+  CodeLookup<Map<String, dynamic>> get _codes => _lookup ??= CodeLookup(widget.products,
+      barcodeOf: (p) => p['barcode']?.toString(), skuOf: (p) => p['sku']?.toString());
+
+  @override
+  void didUpdateWidget(_ProductSearchSheet old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.products, widget.products)) _lookup = null;
+  }
 
   @override
   void initState() {
     super.initState();
     _search.addListener(() {
       final q = _search.text.toLowerCase();
+      // A whole code lists every product on it, by the scan's rules.
+      final onCode = q.isEmpty ? const <Map<String, dynamic>>{} : _codes.find(q).toSet();
       setState(() {
         _filtered = q.isEmpty
             ? widget.products
             : widget.products.where((p) =>
                 ('${p['name']}').toLowerCase().contains(q) ||
                 ('${p['sku'] ?? ''}').toLowerCase().contains(q) ||
-                ('${p['barcode'] ?? ''}').contains(q)).toList();
+                ('${p['barcode'] ?? ''}').contains(q) ||
+                onCode.contains(p)).toList();
       });
     });
   }
@@ -2487,8 +2507,8 @@ class _ProductSearchSheetState extends State<_ProductSearchSheet> {
     super.dispose();
   }
 
-  // Scan a physical product barcode -> match products.barcode (or SKU) ->
-  // select instantly. The in-aisle way to pick from a large catalog.
+  // Scan a physical product barcode -> match products.barcode, then SKU, as
+  // New sale does (core/utils/barcode.dart) -> select instantly. The in-aisle way to pick from a large catalog.
   Future<void> _scanToPick() async {
     final code = await Navigator.push<String>(
       context,
@@ -2496,12 +2516,16 @@ class _ProductSearchSheetState extends State<_ProductSearchSheet> {
           builder: (_) => const BarcodeScannerScreen(title: 'Scan product barcode')),
     );
     if (code == null || code.isEmpty || !mounted) return;
-    final match = widget.products.firstWhere(
-      (p) => ('${p['barcode'] ?? ''}' == code) || ('${p['sku'] ?? ''}' == code),
-      orElse: () => <String, dynamic>{},
-    );
-    if (match.isNotEmpty) {
-      widget.onSelected(match['id'] as String?);
+    final hits = _codes.find(code);
+    if (hits.length == 1) {
+      widget.onSelected(hits.single['id'] as String?);
+    } else if (hits.length > 1) {
+      // Never pick: the list shows every product on the code.
+      _search.text = code;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('${hits.length} products have this code. Choose one.'),
+        behavior: SnackBarBehavior.floating,
+      ));
     } else {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text('No product with barcode "$code"'),

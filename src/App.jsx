@@ -11,6 +11,8 @@ import { useTenant } from './context/TenantContext';
 import { useNotifications } from './context/NotificationContext';
 import AppLayout from './components/AppLayout';
 import AccountNotProvisioned from './components/AccountNotProvisioned';
+import ServerUnreachable from './components/ServerUnreachable';
+import { accessFailure } from './lib/serverReach';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import ErrorBoundary from './components/ErrorBoundary';
 import GlobalLoading from './components/GlobalLoading';
@@ -112,8 +114,8 @@ const AuthRoute = ({ children }) => {
   // Only a REMOVED account is turned away here. This route exists for users who
   // have no profile yet — turning them away for the very condition the route is
   // meant to resolve is what broke signup.
-  if (currentUser.accountRemoved) {
-    return <AccountNotProvisioned email={currentUser.email} onSignOut={logout} removed />;
+  if (currentUser.accountRemoved || currentUser.accountOff) {
+    return <AccountNotProvisioned email={currentUser.email} onSignOut={logout} removed={!!currentUser.accountRemoved} off={!!currentUser.accountOff} />;
   }
   // Already has workspace → skip setup
   if (currentTenant) return <Navigate to="/dashboard" replace />;
@@ -199,8 +201,9 @@ function ShopSwitchNotice() {
 }
 
 function AppRoutes() {
-  const { isOwner, hasRole, currentUser, logout, loading: authLoading } = useAuth();
-  const { loading: tenantLoading } = useTenant();
+  const { isOwner, hasRole, currentUser, logout, loading: authLoading, profileReadFailure, sessionStalled, session, retrySignInCheck } = useAuth();
+  const { loading: tenantLoading, tenantReadFailure, currentTenant, retryTenantLoad } = useTenant();
+  const [retrying, setRetrying] = React.useState(false);
   const location = useLocation();
   const isWorkspaceSetup = location.pathname === '/welcome';
 
@@ -222,6 +225,33 @@ function AppRoutes() {
 
   if (authLoading || tenantLoading) return <GlobalLoading />;
 
+  // Signed in, but who you are, or your shop, could not be READ. The server
+  // did not answer (a gateway 504 while the database stalled, a stored
+  // sign-in whose token could not refresh): "Couldn't reach the server". Or
+  // it refused (401/403/42501): "Couldn't check your sign-in". Neither is
+  // "not set up", the setup page or an empty shop. Checked before the
+  // profileMissing guard below.
+  const failure = accessFailure({ session, sessionStalled, currentUser, profileReadFailure, tenantReadFailure, currentTenant });
+  if (failure) {
+    // Try again re-runs the reads in place; a reload only if that cannot be done.
+    const retry = failure.part === 'tenant' ? retryTenantLoad : retrySignInCheck;
+    const onRetry = async () => {
+      if (typeof retry !== 'function') { window.location.reload(); return; }
+      setRetrying(true);
+      try { await retry(); } finally { setRetrying(false); }
+    };
+    return (
+      <ServerUnreachable
+        kind={failure.kind}
+        part={failure.part}
+        detail={failure.kind === 'unchecked' ? String(failure.error?.message || '').trim() || null : null}
+        retrying={retrying}
+        onRetry={onRetry}
+        onSignOut={logout}
+      />
+    );
+  }
+
   // Signed in, but the database has no profile for this account, so RLS denies
   // every write while cached reads still look normal. Caught at the top of the
   // app so no route can render a workspace that cannot save anything.
@@ -232,8 +262,8 @@ function AppRoutes() {
   // one page that would have provisioned them. Signup could not complete at
   // all. A removed account is still blocked here — that one has a profile and
   // lost it, which is not the same thing as never having had one.
-  if (currentUser?.profileMissing && !(isWorkspaceSetup && !currentUser.accountRemoved)) {
-    return <AccountNotProvisioned email={currentUser.email} onSignOut={logout} removed={!!currentUser.accountRemoved} />;
+  if (currentUser?.profileMissing && !(isWorkspaceSetup && !currentUser.accountRemoved && !currentUser.accountOff)) {
+    return <AccountNotProvisioned email={currentUser.email} onSignOut={logout} removed={!!currentUser.accountRemoved} off={!!currentUser.accountOff} />;
   }
 
   return (

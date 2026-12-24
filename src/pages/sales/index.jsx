@@ -8,7 +8,9 @@ import { useInventory } from '../../hooks/useInventory';
 import { usePeople } from '../../hooks/usePeople';
 import { useNotifications } from '../../context/NotificationContext';
 import { ChevronLeft } from 'lucide-react';
-import { generateRef, formatCurrency, todayISOInAppTZ } from '../../lib/utils';
+import { generateRef, formatCurrency } from '../../lib/utils';
+import { daySales } from '../../lib/daySales';
+import { useBusinessToday } from '../../hooks/useDashboardReads';
 import { Button } from '../../components/ui/button';
 import { Tabs } from '../../components/ui/Tabs';
 import Dialog from '../../components/ui/Dialog';
@@ -27,12 +29,13 @@ import { useKOT } from '../../hooks/useKOT';
 import { printKOT, kotNotice } from '../../lib/kotPrint';
 import { deductRecipeIngredients } from '../../lib/recipeDeduct';
 import { counterInvoiceGst } from '../../lib/counterInvoice';
+import { shadowCounterInvoice } from '../../lib/rustcore/savedShadow';
 import { serverWroteInvoice } from '../../lib/serverInvoice';
 import { deliveryFieldsOf, heldDeliveryStore, sendDeliveryDetails } from '../../lib/deliveryDetails';
 import { editMetaOf } from './lib/editMeta';
 import { supabase } from '../../lib/supabase';
 import { readHandoff, saleIsConversion, markFailedWords } from '../../lib/convertHandoff';
-import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { classifyWrite, withStatus } from '../../lib/serverReach';
 import { useEstimates } from '../../hooks/useEstimates';
 import { useOrders } from '../../hooks/useOrders';
 import { markUnsaved } from '../../lib/unsavedWork';
@@ -200,6 +203,7 @@ const SalesPage = () => {
         clientState: client?.state || '',
         taxMode: businessProfile?.tax_mode || 'EXCLUSIVE',
       });
+      shadowCounterInvoice(currentTenantId, saleData, businessProfile?.tax_mode, gst);
 
       await createInvoice({
         sale_id:         result.id,
@@ -255,7 +259,7 @@ const SalesPage = () => {
         : await advanceOrderStatus(src.id, 'INVOICED', { saleId });
     } catch (e) { res = { error: e }; }
     if (res?.error) {
-      const f = classifyWriteFailure(res.error, { noun: 'status' });
+      const f = classifyWrite(res.error, { noun: 'status' });
       const why = f.maySaved ? `${f.title}. It may have been saved; check before trying again. ${f.detail}` : f.detail;
       console.error('[convert] marking billed failed', res.error);
       addNotification(markFailedWords(src, why), 'error', 10000);
@@ -265,7 +269,7 @@ const SalesPage = () => {
   const { products, inventoryBalances, inventoryLocations, loading: productsLoading, refetch: refetchInventory, refreshStock } = useInventory(currentTenantId);
   // Stores where POS sales are rung (warehouses/branches, not vehicles).
   const posStores = (inventoryLocations || []).filter(l => (l.type || 'WAREHOUSE') !== 'VEHICLE' && !l.deleted_at);
-  const { users: staff = [], recordClientPayment } = usePeople(currentTenantId);
+  const { users: staff = [], recordClientPayment, unsurePayment, checkClientPayment } = usePeople(currentTenantId);
 
   const [activeTab, setActiveTab] = useState('pos'); // 'tables' | 'pos' | 'history' | 'returns'
   // The register's payment step is open. The tabs and banners stay (the
@@ -419,14 +423,8 @@ const SalesPage = () => {
   const isLoading = salesLoading || productsLoading;
 
   // Today's stats
-  const todayStats = React.useMemo(() => {
-    const today = todayISOInAppTZ();
-    const todaySales = (sales || []).filter(s => (s.created_at || '').startsWith(today));
-    const revenue = todaySales.reduce((sum, s) => sum + (s.totalAmount || 0), 0);
-    const count = todaySales.length;
-    const avg = count > 0 ? revenue / count : 0;
-    return { revenue, count, avg };
-  }, [sales]);
+  const today = useBusinessToday();
+  const todayStats = React.useMemo(() => daySales(sales, today), [sales, today]);
 
   // Timeout guard: if loading for >10s, break out and render with whatever data is available
   const [loadTimeout, setLoadTimeout] = React.useState(false);
@@ -557,6 +555,12 @@ const SalesPage = () => {
               editMeta={editMeta}
               onEditDone={() => { if (handBack) goBack(); else { setEditingSale(null); setActiveTab('history'); } }}
               onRecordPayment={recordClientPayment}
+              unsurePayment={unsurePayment}
+              onCheckPayment={async (clientId) => {
+                const result = await checkClientPayment(clientId);
+                refetchSales();   // the register's own client list, behind the answer
+                return result;
+              }}
               onCheckoutChange={setCheckoutOpen}
               onOpenSale={(id) => { setOpenSaleId(id); setActiveTab('history'); }}
               onMakeInvoice={(id) => {
@@ -617,7 +621,7 @@ const SalesPage = () => {
                 if (!clientId && form.name && form.gstin) {
                   try {
                     const newId = generateRef('CLI');
-                    const { data: ins, error: insErr } = await supabase
+                    const { data: ins, error: insErr } = withStatus(await supabase
                       .from('clients')
                       .insert({
                         id:                  newId,
@@ -631,7 +635,7 @@ const SalesPage = () => {
                         outstanding_balance: 0,
                       })
                       .select('id')
-                      .maybeSingle();
+                      .maybeSingle());
                     if (insErr) {
                       // eslint-disable-next-line no-console
                       console.warn('[convert] client auto-create failed (non-fatal)', insErr);

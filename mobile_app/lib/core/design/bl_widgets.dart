@@ -9,6 +9,7 @@ import 'bl_icons.dart';
 import 'bl_tokens.dart';
 import 'package:mobile_app/core/utils/shop_text_style.dart';
 
+export 'bl_balance.dart';
 export 'bl_icons.dart';
 export 'bl_tokens.dart';
 

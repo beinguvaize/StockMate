@@ -2,7 +2,8 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { readFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { classifyWriteFailure, isTransportFailure } from './writeOutcome';
+import { classifyWriteFailure, isTransportFailure, stripPlanTag } from './writeOutcome';
+import { stripPlanTag as fromErrorCodes } from './errorCodes';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -102,7 +103,7 @@ describe('one definition of the rule', () => {
   });
 
   it('the attendance screen classifies instead of assuming', () => {
-    expect(ATT_HOOK).toContain('classifyWriteFailure(error');
+    expect(ATT_HOOK).toContain('classifyWrite(error');
     // The old line asserted the write was lost whatever had happened.
     expect(ATT_HOOK).not.toMatch(/Could not save attendance/);
   });
@@ -121,5 +122,19 @@ describe('one definition of the rule', () => {
     const failBranch = save.slice(0, save.indexOf('setSaved('));
     expect(failBranch).toContain('if (!success)');
     expect(failBranch).not.toMatch(/setPending\(\{\}\)/);
+  });
+});
+
+describe('plan-limit refusals on screen', () => {
+  it('shows the sentence, not the PLAN_..._LIMIT tag', () => {
+    const f = classifyWriteFailure({ code: '23514', message: 'PLAN_USER_LIMIT: The Growth plan allows 1 login, and this shop has 1. Upgrade the plan, or switch off a login first.' }, { noun: 'new login' });
+    expect(f.kind).toBe('REJECTED');
+    expect(f.detail).toBe('The Growth plan allows 1 login, and this shop has 1. Upgrade the plan, or switch off a login first.');
+  });
+
+  it('leaves other text alone; errorCodes re-exports the same helper', () => {
+    expect(stripPlanTag('Bill date is in a closed period')).toBe('Bill date is in a closed period');
+    expect(stripPlanTag('PLAN_BILL_LIMIT: This shop has made 300 of its 300 bills')).toBe('This shop has made 300 of its 300 bills');
+    expect(fromErrorCodes).toBe(stripPlanTag);
   });
 });

@@ -19,6 +19,7 @@
  */
 
 import { supabase } from './supabase';
+import { withStatus } from './serverReach';
 
 // Canonical action codes. Keep this list in sync with any audit viewer UI.
 export const AUDIT_ACTIONS = Object.freeze({
@@ -48,13 +49,13 @@ export async function logAuditEvent({ action, entityType, entityId = null, summa
     return;
   }
   try {
-    const { error } = await supabase.rpc('log_audit_event', {
+    const { error } = withStatus(await supabase.rpc('log_audit_event', {
       p_action: action,
       p_entity_type: entityType,
       p_entity_id: entityId,
       p_summary: summary,
       p_metadata: metadata,
-    });
+    }));
     if (error) {
       // Don't surface to the user — audit failure must not break the flow.
       console.warn('[audit] log_audit_event failed:', error.message);
