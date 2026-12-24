@@ -77,6 +77,9 @@ struct LineIn {
     #[serde(default)]
     line_discount_paise: i64,
     gst_bp: u32,
+    /// A return's lines only.
+    #[serde(default)]
+    product: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -116,23 +119,11 @@ struct ReturnIn {
     after_discount: bool,
     #[serde(default)]
     bill_discount_paise: i64,
-    bill: Vec<ReturnLineIn>,
-    back: Vec<ReturnLineIn>,
+    bill: Vec<LineIn>,
+    back: Vec<LineIn>,
     /// What the customer owes (negative: credit held); left out for a walk-in.
     #[serde(default)]
     balance_paise: Option<i64>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReturnLineIn {
-    product: u32,
-    qty_milli: i64,
-    #[serde(default)]
-    price_e4: Option<i64>,
-    #[serde(default)]
-    price: Option<String>,
-    gst_bp: u32,
 }
 
 #[derive(Serialize)]
@@ -209,6 +200,9 @@ fn convert(input: &str) -> Result<(Vec<WideLine>, i64, TaxMode, Charges), Reply>
         if !(0..=MAX_PAISE).contains(&l.line_discount_paise) {
             return Err(err("BAD_INPUT", format!("line {i}: line_discount_paise out of range")));
         }
+        if l.product.is_some() {
+            return Err(err("BAD_INPUT", format!("line {i}: a bill's line takes no product")));
+        }
         lines.push(WideLine { qty_milli: l.qty_milli, price, line_discount: l.line_discount_paise, gst_bp: l.gst_bp });
     }
     Ok((lines, bill.bill_discount_paise, mode, Charges { delivery_fee, service_charge_bp: bill.service_charge_bp }))
@@ -248,14 +242,19 @@ fn write(reply: &Reply) -> String {
     serde_json::to_string(reply).unwrap_or_else(|_| r#"{"ok":false,"error":{"code":"INTERNAL","message":"could not write the reply"}}"#.to_string())
 }
 
-fn return_lines(lines: &[ReturnLineIn]) -> Result<Vec<ReturnLine>, Reply> {
+fn return_lines(lines: &[LineIn]) -> Result<Vec<ReturnLine>, Reply> {
     if lines.len() > MAX_LINES {
         return Err(err("BAD_INPUT", format!("more than {MAX_LINES} lines")));
     }
     lines
         .iter()
         .enumerate()
-        .map(|(i, l)| Ok(ReturnLine { product: l.product, qty_milli: l.qty_milli, price: price_of(i, l.qty_milli, l.price_e4, &l.price, l.gst_bp)?, gst_bp: l.gst_bp }))
+        .map(|(i, l)| match l.product {
+            Some(product) if l.line_discount_paise == 0 => {
+                Ok(ReturnLine { product, qty_milli: l.qty_milli, price: price_of(i, l.qty_milli, l.price_e4, &l.price, l.gst_bp)?, gst_bp: l.gst_bp })
+            }
+            _ => Err(err("BAD_INPUT", format!("line {i}: a return's line needs a product and takes no line_discount_paise"))),
+        })
         .collect()
 }
 
@@ -321,6 +320,7 @@ mod tests {
             r#"{"tax_mode":"NONE","bill":[],"back":[]}"#.to_string(),
             r#"{"tax_mode":"none","after_discount":true,"bill":[],"back":[]}"#.to_string(),
             r#"{"tax_mode":"NONE","after_discount":true,"bill":[],"back":[{"product":1,"qty_milli":0,"price_e4":1,"gst_bp":0}]}"#.to_string(),
+            r#"{"tax_mode":"NONE","after_discount":true,"bill":[],"back":[{"qty_milli":1,"price_e4":1,"gst_bp":0}]}"#.to_string(),
             r#"{"tax_mode":"NONE","after_discount":true,"bill":[],"back":[{"product":-1,"qty_milli":1,"price_e4":1,"gst_bp":0}]}"#.to_string(),
         ] {
             assert!(return_totals_json(&bad).starts_with(r#"{"ok":false"#), "{bad}");
