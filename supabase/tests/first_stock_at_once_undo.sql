@@ -1,4 +1,5 @@
--- Undo 20270262: the six parts back as they were, exactly. Undo this one before 20270261.
+-- Undo 20270262: the seven parts back as they were, exactly. Undo 20270265 before this
+-- one, and this one before 20270261.
 DO $patch$
 DECLARE
   -- the cost part: from the units still to cost, to the bill's cost
@@ -113,7 +114,10 @@ $new$  -- stock_locks_in_order (20270262): take this bill's stock rows, then the
     END LOOP;
   END;
   FOR item IN SELECT * FROM jsonb_to_recordset(v_sale.items) AS x(id TEXT, quantity NUMERIC, name TEXT) LOOP
-$new$)
+$new$),
+    (7, 'tg_product_batches_log_movement',
+$was$'LOG-' || floor(extract(epoch from now())) || '-' || substr(md5(random()::text), 1, 5),$was$,
+$new$'LOG-' || floor(extract(epoch from now())) || '-' || gen_random_uuid()::text,$new$)
   ) f(n, fn, was, becomes) ORDER BY n LOOP
     SELECT count(*), min(oid::bigint)::oid INTO v_n, v_oid FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = r.fn;
     IF v_n <> 1 THEN

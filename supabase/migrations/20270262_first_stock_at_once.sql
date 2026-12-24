@@ -2,6 +2,12 @@
 -- Stock moved at the same moment: no refused bill, no deadlock, no id twice
 -- ============================================================================
 --
+-- APPLY THIS TOGETHER WITH 20270265, that one right after it; never this one alone.
+-- Here sales and dispatches start to take their stock rows in the order of the
+-- product id; returns, edits, moves between places and trip ends do so only in
+-- 20270265. With this file alone a sale and a return of the same two products at
+-- the same instant lock each other out MORE often than before (measured).
+--
 -- Follows 20270261 (process_sale, dispatch_sale) and goes on AFTER it. Three
 -- faults in which a sale, return, edit or count fails for a reason nobody at
 -- the counter can see. In each the failed call writes nothing and can be sent
@@ -29,8 +35,10 @@
 --    5 hex digits: 1,048,576 ids a second, for all shops together, and one
 --    transaction has one second. Adding 500 products in one go
 --    (bulk_add_products) met the same id twice in about 1 of 9 tries, and all
---    500 were refused. It now ends in a uuid, as the other functions' ids do.
---    Nothing reads the parts of this id.
+--    500 were refused. tg_product_batches_log_movement, the trigger that writes a
+--    movement for stock added as a batch, made its ids the same way, so a return
+--    or a count could still fail through it. Both now end in a uuid, as the other
+--    functions' ids do. Nothing reads the parts of this id.
 --
 -- Not changed: quantities, movements, batches taken, cost, totalCogs, profit.
 -- Same signatures, CREATE OR REPLACE: owner, grants, SECURITY DEFINER,
@@ -168,7 +176,10 @@ $new$  -- stock_locks_in_order (20270262): take this bill's stock rows, then the
     END LOOP;
   END;
   FOR item IN SELECT * FROM jsonb_to_recordset(v_sale.items) AS x(id TEXT, quantity NUMERIC, name TEXT) LOOP
-$new$)
+$new$),
+    (7, 'tg_product_batches_log_movement',
+$was$'LOG-' || floor(extract(epoch from now())) || '-' || substr(md5(random()::text), 1, 5),$was$,
+$new$'LOG-' || floor(extract(epoch from now())) || '-' || gen_random_uuid()::text,$new$)
   ) f(n, fn, was, becomes) ORDER BY n LOOP
     SELECT count(*), min(oid::bigint)::oid INTO v_n, v_oid FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = r.fn;
     IF v_n <> 1 THEN

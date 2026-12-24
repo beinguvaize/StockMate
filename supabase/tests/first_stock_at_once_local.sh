@@ -1,6 +1,6 @@
 #!/bin/sh
 # 20270262 on a throwaway local Postgres 17, never on Supabase: stock moved at the
-# same moment. The seven functions are production's bodies, built the way the
+# same moment. The eight functions are production's bodies, built the way the
 # migrations built them and compared with the md5 list in 20270205; the tables are
 # supabase/reference/prod-tables.json with their keys.
 #
@@ -130,6 +130,7 @@ CREATE TRIGGER trg_skip_service_balance BEFORE INSERT ON inventory_balances FOR 
 CREATE TRIGGER trg_sync_product_stock AFTER INSERT OR DELETE OR UPDATE ON inventory_balances FOR EACH ROW EXECUTE FUNCTION sync_product_stock_sum();
 CREATE TRIGGER trg_skip_service_movement BEFORE INSERT ON movement_log FOR EACH ROW EXECUTE FUNCTION skip_stock_rows_for_services();
 CREATE TRIGGER trg_product_batches_classify BEFORE INSERT ON product_batches FOR EACH ROW EXECUTE FUNCTION tg_product_batches_classify();
+CREATE TRIGGER trg_product_batches_log_movement AFTER INSERT ON product_batches FOR EACH ROW EXECUTE FUNCTION tg_product_batches_log_movement();
 CREATE FUNCTION t() RETURNS uuid LANGUAGE sql IMMUTABLE AS $$ SELECT '00000000-0000-0000-0000-0000000000b1'::uuid $$;
 CREATE FUNCTION u() RETURNS uuid LANGUAGE sql IMMUTABLE AS $$ SELECT '00000000-0000-0000-0000-0000000000aa'::uuid $$;
 CREATE FUNCTION w() RETURNS uuid LANGUAGE sql IMMUTABLE AS $$ SELECT '00000000-0000-0000-0000-0000000000c1'::uuid $$;
@@ -148,6 +149,7 @@ CREATE FUNCTION ret(p_id text, p_sale text, p_items jsonb) RETURNS void LANGUAGE
 CREATE FUNCTION wipe() RETURNS void LANGUAGE sql AS $$
   TRUNCATE sales, sale_items, sale_item_serials, sale_batch_consumption, movement_log, product_batches, inventory_balances, products, invoices, sales_returns, sales_return_items, processed_ops, vehicle_stock_movements, routes $$;
 
+-- (batches are put in as purchases: the trigger that logs a movement stands aside for those)
 -- the races: 8 clients; product R<n/8> gets its first row at the place from 8 calls in a row
 CREATE INDEX ON sale_items (sale_id);  CREATE INDEX ON sale_batch_consumption (sale_id);  CREATE INDEX ON invoices (sale_id);  CREATE INDEX ON sales_returns (sale_id);
 CREATE INDEX ON sales_return_items (return_id);  CREATE INDEX ON product_batches (product_id);  CREATE INDEX ON movement_log (product_id);
@@ -169,7 +171,7 @@ CREATE PROCEDURE set_race(p_what text) LANGUAGE plpgsql AS $$ BEGIN
   INSERT INTO products (id, tenant_id, name, "costPrice", stock) SELECT 'R' || i, t(), 'R' || i, 10, 0 FROM generate_series(0, 500) i;
   INSERT INTO products (id, tenant_id, name, "costPrice", stock) SELECT 'Z' || i, t(), 'Z', 10, 0 FROM generate_series(0, 7) i;
   INSERT INTO routes VALUES ('RO', t(), 'RECONCILED', NULL);
-  INSERT INTO product_batches (product_id, tenant_id, unit_cost, qty_received, qty_remaining, received_date) SELECT 'R' || i, t(), 8, 1, 1, '2026-11-01' FROM generate_series(0, 500) i, generate_series(1, 8);   -- each bill takes its own batch
+  INSERT INTO product_batches (product_id, tenant_id, unit_cost, qty_received, qty_remaining, received_date, origin) SELECT 'R' || i, t(), 8, 1, 1, '2026-11-01', 'PURCHASE' FROM generate_series(0, 500) i, generate_series(1, 8);   -- each bill takes its own batch
   IF p_what = 'edit_sale' THEN   -- 8 bills of 8 other products, edited to a product with no row yet
     PERFORM sale('B' || n, jsonb_build_array(li('Z' || n % 8))) FROM generate_series(8, 4007) n;
   ELSIF p_what = 'unvoid_sale' THEN
@@ -192,7 +194,7 @@ race() {
 
 # ---- 1. what fails on production's bodies
 FNS="'adjust_inventory_atomic', 'edit_sale', 'process_sales_return', 'process_sale', 'dispatch_sale'"
-DEFS="SELECT string_agg(pg_get_functiondef(oid) || proacl::text, E'\n' ORDER BY proname) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ($FNS, 'transfer_inventory_atomic', 'unvoid_sale')"
+DEFS="SELECT string_agg(pg_get_functiondef(oid) || proacl::text, E'\n' ORDER BY proname) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname IN ($FNS, 'transfer_inventory_atomic', 'unvoid_sale', 'tg_product_batches_log_movement')"
 $PSQL -c "$DEFS" > "$DIR/defs0"
 for f in adjust_inventory_atomic edit_sale process_sales_return; do
   F=0; i=0; while [ "$F" = 0 ] && [ $i -lt 6 ]; do F=$(race $f); i=$((i + 1)); done
@@ -208,7 +210,7 @@ done
 opposite() { # shelf stocked?
   $PSQL -c "SELECT wipe()" -c "TRUNCATE failed" -c "ALTER SEQUENCE turn RESTART 8" -c "
     INSERT INTO products (id, tenant_id, name, \"costPrice\", stock) SELECT 'R' || i, t(), 'x', 10, 0 FROM generate_series(0, 501) i;
-    INSERT INTO product_batches (product_id, tenant_id, unit_cost, qty_received, qty_remaining, received_date) SELECT 'R' || i, t(), 8, 100, 100, '2026-11-01' FROM generate_series(0, 501) i;
+    INSERT INTO product_batches (product_id, tenant_id, unit_cost, qty_received, qty_remaining, received_date, origin) SELECT 'R' || i, t(), 8, 100, 100, '2026-11-01', 'PURCHASE' FROM generate_series(0, 501) i;
     INSERT INTO inventory_balances (location_id, product_id, tenant_id, quantity) SELECT l, 'R' || i, t(), 100 FROM generate_series(0, 501) i, unnest(ARRAY[w(), van()]) l WHERE $1;
     SELECT sale('S' || n, two(n), 'DELIVERY') FROM generate_series(8, 4007) n WHERE n % 4 = 3" > /dev/null
   echo "SELECT opposite_turn();" > "$DIR/turn.sql"; bench 500
@@ -230,12 +232,22 @@ DECLARE f int := 0; BEGIN
     BEGIN PERFORM adjust_inventory_atomic('M' || k || '-' || i, w(), 1, 'Opening', 'x', t()) FROM generate_series(1, 500) i;
     EXCEPTION WHEN unique_violation THEN f := f + 1; END;
   END LOOP; RETURN f; END $$;
+CREATE FUNCTION many_batches() RETURNS int LANGUAGE plpgsql AS $$   -- the trigger's ids: 500 products get stock as a batch in one go
+DECLARE f int := 0; BEGIN
+  FOR k IN 1..60 LOOP
+    DELETE FROM movement_log;
+    BEGIN INSERT INTO product_batches (product_id, tenant_id, unit_cost, qty_received, qty_remaining, received_date) SELECT 'M' || k || '-' || i, t(), 8, 1, 1, '2026-11-01' FROM generate_series(1, 500) i;
+      IF (SELECT count(*) FROM movement_log) <> 500 THEN RAISE EXCEPTION 'not one movement for each batch'; END IF;
+    EXCEPTION WHEN unique_violation THEN f := f + 1; END;
+  END LOOP; RETURN f; END $$;
 SQL
 D1=$(opposite true); D2=$(opposite false)
 [ "$D1" != 0 ] && [ "$D2" != 0 ] || die "1. no deadlock showed ($D1, $D2)"
 echo "ok 1  before: 4,000 bills naming two products in either order: $D1 fail with a deadlock on a stocked shelf, $D2 on an empty one"
 M=$($PSQL -c "SELECT many()"); [ "$M" != 0 ] || die "1. no movement id clash in 60 x 500"
 echo "ok 1  before: 500 products counted in one transaction, 60 times: $M times two movements got one id and all 500 failed"
+M=$($PSQL -c "SELECT many_batches()"); [ "$M" != 0 ] || die "1. no movement id clash in 60 x 500 batches"
+echo "ok 1  before: the same for 500 batches and the trigger that logs them: $M of 60 failed"
 
 # ---- 3a. one fixed list of 3,000 sales, dispatches, edits, returns, voids, moves and counts
 cat > "$DIR/run.sql" <<'SQL'
@@ -244,8 +256,9 @@ SELECT wipe();
 SELECT setseed(0.262);
 CREATE TEMP TABLE said (n int, what text, answer text);
 INSERT INTO products (id, tenant_id, name, "costPrice", stock, product_type) SELECT 'P' || i, t(), 'P' || i, round((random() * 90 + 1)::numeric, 2), 0, CASE WHEN i > 58 THEN 'SERVICE' ELSE 'GOODS' END FROM generate_series(1, 60) i;
-INSERT INTO product_batches (product_id, tenant_id, unit_cost, qty_received, qty_remaining, received_date, expiry_date, created_at)
-  SELECT 'P' || (1 + i % 45), t(), round((random() * 90)::numeric, 4), 60, round((random() * 60)::numeric, 3), date '2026-10-01' + (random() * 30)::int, CASE WHEN i % 3 = 0 THEN date '2027-01-01' + i END, timestamptz '2026-10-01' + i * interval '1 minute' FROM generate_series(1, 200) i;
+INSERT INTO product_batches (product_id, tenant_id, unit_cost, qty_received, qty_remaining, received_date, expiry_date, created_at, origin)
+  SELECT 'P' || (1 + i % 45), t(), round((random() * 90)::numeric, 4), 60, round((random() * 60)::numeric, 3), date '2026-10-01' + (random() * 30)::int, CASE WHEN i % 3 = 0 THEN date '2027-01-01' + i END, timestamptz '2026-10-01' + i * interval '1 minute', 'PURCHASE' FROM generate_series(1, 200) i;
+SELECT setseed(0.263);   -- the trigger's old id drew from random() for each batch
 INSERT INTO inventory_balances (location_id, product_id, tenant_id, quantity) SELECT w(), 'P' || i, t(), round((random() * 800)::numeric, 2) FROM generate_series(1, 40) i;
 -- the list is drawn first: the old movement id draws from random() too
 CREATE TEMP TABLE todo AS SELECT n, 1 + floor(random() * 12)::int AS k, 'N' || (1 + floor(random() * n)) AS b, round((random() * 9)::numeric, 3) + 0.001 AS q,
@@ -291,11 +304,11 @@ $PSQL -c "$DEFS" | cmp -s - "$DIR/defs0" || die "2. a refused run changed someth
 $PSQL -1 -f "$M1" 2> "$DIR/notes"
 $PSQL -c "$DEFS" > "$DIR/defs1"
 $PSQL -1 -f "$M" 2> "$DIR/notes"
-[ "$(grep -c 'part . done' "$DIR/notes")" = 6 ] || die "2. $(cat "$DIR/notes")"
+[ "$(grep -c 'part . done' "$DIR/notes")" = 7 ] || die "2. $(cat "$DIR/notes")"
 $PSQL -c "$DEFS" > "$DIR/defs2"
 $PSQL -1 -f "$M" 2>/dev/null;  $PSQL -1 -f "$M1" 2>/dev/null
 $PSQL -c "$DEFS" | cmp -s - "$DIR/defs2" || die "2. a second run changed something"
-echo "ok 2  six parts in five functions, the cost part's md5 and the grants the same; wants 20270261 first; run twice"
+echo "ok 2  seven parts in six functions, the cost part's md5 and the grants the same; wants 20270261 first; run twice"
 
 $PSQL -f "$DIR/run.sql" > "$DIR/after" 2> "$DIR/err" || die "3. $(cat "$DIR/err")"
 cmp "$DIR/before" "$DIR/after" || die "3. $(diff "$DIR/before" "$DIR/after" | head)"
@@ -315,8 +328,8 @@ for shelf in true false; do for i in 1 2; do
   [ "$($PSQL -c "SELECT count(*) FROM products p WHERE stock <> (SELECT CASE WHEN $shelf THEN 200 - count(*) ELSE 0 END FROM movement_log m WHERE m.product_id = p.id)")" = 0 ] || die "4. stock is off"
 done; done
 echo "ok 4  after: 4 x 4,000 bills naming two products in either order: no deadlock; movements, batches and cost all there once, stock = start - movements"
-[ "$($PSQL -c "SELECT wipe()" -c "SELECT many()" | tail -1)" = 0 ] || die "4. movement ids still clash"
-echo "ok 4  after: 500 products in one transaction, 60 times: no two movements with one id"
+[ "$($PSQL -c "SELECT wipe()" -c "SELECT many() + many_batches()" | tail -1)" = 0 ] || die "4. movement ids still clash"
+echo "ok 4  after: 500 products, then 500 batches, in one transaction, 60 times each: no two movements with one id"
 
 # ---- 5. an edited bill never saves without taking its stock
 $PSQL -f "$DIR/run.sql" > /dev/null 2>&1
