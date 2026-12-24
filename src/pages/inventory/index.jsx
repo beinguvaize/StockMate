@@ -454,6 +454,7 @@ const Inventory = () => {
       {adjustingProduct && (
         <StockAdjustModal
           product={adjustingProduct}
+          tenantId={currentTenantId}
           currentStock={getStock(adjustingProduct)}
           onConfirm={handleAdjust}
           onClose={() => setAdjustingProduct(null)}
