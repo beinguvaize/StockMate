@@ -7,6 +7,7 @@ import { invoiceOnlySaveResult } from '../lib/invoiceOnly';
 import { normalizeNumericRows } from '../lib/numeric';
 import { generateRef } from '../lib/utils';
 import { isElectron, queueFirst, upsertCachedRow, readCacheThenRevalidate } from '../lib/offline/hookAdapter';
+import { withStatus } from '../lib/serverReach';
 
 const NUMERIC = ['taxable_amount','tax_total','cgst_amount','sgst_amount','igst_amount','discount_total','round_off','grand_total'];
 
@@ -40,7 +41,9 @@ export function useEstimates(tenantId) {
   const create = async (est) => {
     // Was EST-<time> with no random part: two estimates in one millisecond
     // (or on two tills) shared an id.
-    const id = generateRef('EST');
+    // The caller's id when it gives one (New document keeps one per form, so
+    // a second press after an unclear answer is the same estimate).
+    const id = est.id || generateRef('EST');
     const row = {
       id, tenant_id: tenantId,
       doc_type: est.doc_type || 'QUOTATION',
@@ -112,9 +115,9 @@ export function useEstimates(tenantId) {
           return { error: null, queued: true };
         }
       }
-      const { error } = await supabase.from('estimates')
+      const { error } = withStatus(await supabase.from('estimates')
         .update({ ...patch, updated_at: new Date().toISOString() })
-        .eq('id', id).eq('tenant_id', tenantId);
+        .eq('id', id).eq('tenant_id', tenantId));
       if (!error) await fetchAll();
       return { error };
     } catch (e) { return { error: e }; }
@@ -129,9 +132,9 @@ export function useEstimates(tenantId) {
         return { error: null, queued: true };
       }
     }
-    const { error } = await supabase.from('estimates')
+    const { error } = withStatus(await supabase.from('estimates')
       .update({ status, updated_at: new Date().toISOString(), ...extra })
-      .eq('id', id).eq('tenant_id', tenantId);
+      .eq('id', id).eq('tenant_id', tenantId));
     if (!error) await fetchAll();
     return { error };
   };
@@ -145,9 +148,9 @@ export function useEstimates(tenantId) {
         return { error: null, queued: true };
       }
     }
-    const { error } = await supabase.from('estimates')
+    const { error } = withStatus(await supabase.from('estimates')
       .update({ deleted_at: new Date().toISOString() })
-      .eq('id', id).eq('tenant_id', tenantId);
+      .eq('id', id).eq('tenant_id', tenantId));
     if (!error) await fetchAll();
     return { error };
   };

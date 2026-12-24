@@ -106,6 +106,13 @@ fn highlight(name: &str, q: &str) -> (String, String, String) {
     }
 }
 
+/// The data is being opened and checked (`opening`): there is no `Till` yet.
+pub fn show_checking(ui: &TillWindow) {
+    let s = ui.global::<S>();
+    s.set_block_kind(13);
+    s.set_screen(crate::app::Screen::Blocked as i32);
+}
+
 /// Copies the whole till state into the window.
 pub fn render(t: &mut Till, ui: &TillWindow) {
     let s = ui.global::<S>();
@@ -120,9 +127,33 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             OpenFail::KeyStore(why) => (3, why.clone()),
             OpenFail::Io(why) => (4, why.clone()),
             OpenFail::AlreadyOpen(dir) => (5, dir.display().to_string()),
+            OpenFail::StillClosing(dir) => (14, dir.display().to_string()),
+            OpenFail::NewerFile { db, file, known } => {
+                s.set_block_file_version(file.to_string().into());
+                s.set_block_known_version(known.to_string().into());
+                (6, db.display().to_string())
+            }
+            OpenFail::VersionUnreadable { why, .. } => (7, why.clone()),
+            OpenFail::WalNotOurs(db) => (10, db.display().to_string()),
+            OpenFail::Behind { db, printed, has } => {
+                s.set_block_printed(printed.into());
+                s.set_block_has(if has == "none" { "".into() } else { has.into() });
+                (11, db.display().to_string())
+            }
+            OpenFail::EmptyFile { db, finished } | OpenFail::MissingFile { db, finished } => {
+                s.set_block_unsure(!finished);
+                (if matches!(b, OpenFail::EmptyFile { .. }) { 8 } else { 9 }, db.display().to_string())
+            }
         };
         s.set_block_kind(kind);
         s.set_block_detail(detail.into());
+    }
+
+    if let Some(last) = &t.last_bill_remade {
+        s.set_block_kind(12);
+        s.set_block_has(last.into());
+        s.set_block_problem(t.last_bill_error.clone().unwrap_or_default().into());
+        s.set_block_detail(bookledger_store::lastbill::LAST_BILL_FILE.into());
     }
 
     // shell
@@ -181,6 +212,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             s.set_last_sent(last.map(|u| crate::clock::Stamp::from_unix(u, t.clock.offset_minutes()).hhmm()).unwrap_or_else(|| "—".into()).into());
         }
     }
+    s.set_shop_linked(t.net.as_ref().is_some_and(|n| n.linked));
     // shop sign-in (screen 5): the password is shown as dots only
     let net = t.net.clone().unwrap_or_default();
     s.set_si_email(t.si_email.clone().into());
@@ -491,51 +523,47 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
         s.set_d_gross(f(tot.gross));
     }
 
-    // close shift
+    // close shift: every figure from Till::shift_summary (the printed summary uses the same)
     if t.screen == Screen::CloseShift {
-        let by = t.by_method();
-        let refunds = t.refunds_by_method();
-        let expected = t.expected_cash();
-        let counted = t.cur.parse(&t.cs_counted);
-        let signed = |d: i64| -> SharedString {
-            if d > 0 {
-                format!("+{}", t.cur.format(d)).into()
-            } else {
-                t.cur.format(d).into()
-            }
-        };
-        let (diff_s, diff_kind) = match counted {
-            Some(c) => (signed(c - expected), if c == expected { 1 } else if c < expected { 2 } else { 3 }),
-            None => (SharedString::from("—"), 0),
-        };
-        s.set_cs_rows(model(vec![
-            MethodRow { method: 0, expected: f(expected), counted: SharedString::new(), diff: diff_s.clone(), diff_kind },
-            MethodRow { method: 1, expected: f(by[1] - refunds[1]), counted: f(by[1] - refunds[1]), diff: f(0), diff_kind: 1 },
-            MethodRow { method: 2, expected: f(by[2] - refunds[2]), counted: f(by[2] - refunds[2]), diff: f(0), diff_kind: 1 },
-            MethodRow { method: 3, expected: f(by[3] - refunds[3]), counted: "—".into(), diff: "—".into(), diff_kind: 0 },
-        ]));
-        s.set_cs_counted(t.cs_counted.clone().into());
-        s.set_cs_counted_placeholder(f(expected));
-        s.set_cs_field(t.cs_field as i32);
-        s.set_cs_note(t.cs_note.clone().into());
-        s.set_cs_opening(f(shift.as_ref().map(|s| s.opening_cash).unwrap_or(0)));
-        s.set_cs_cash_sales(f(by[0]));
-        s.set_cs_refunds(f(-refunds[0]));
-        s.set_cs_expected(f(expected));
-        s.set_cs_diff(diff_s);
-        s.set_cs_diff_abs(f(counted.map(|c| (c - expected).abs()).unwrap_or(0)));
-        s.set_cs_diff_kind(diff_kind);
-        let bills: Vec<_> = t.store.shift_bills().into_iter().filter(|b| !b.voided).collect();
-        let sales: i64 = bills.iter().map(|b| b.totals.total).sum();
-        let returns: i64 = refunds.iter().sum();
-        s.set_cs_sales(f(sales));
-        s.set_cs_returns(f(-returns));
-        s.set_cs_discounts(f(bills.iter().map(|b| b.totals.discount).sum()));
-        s.set_cs_held(held.len() as i32);
-        s.set_cs_net(f(sales - returns));
-        s.set_cs_waiting(waiting.bills as i32);
-        s.set_cs_bills(bills.len() as i32);
-        s.set_cs_from(shift.map(|s| s.opened_at.hhmm()).unwrap_or_default().into());
+        if let Some(sum) = t.shift_summary() {
+            let expected = sum.expected[0];
+            let signed = |d: i64| -> SharedString {
+                if d > 0 {
+                    format!("+{}", t.cur.format(d)).into()
+                } else {
+                    t.cur.format(d).into()
+                }
+            };
+            let (diff_s, diff_kind) = match sum.difference() {
+                Some(d) => (signed(d), if d == 0 { 1 } else if d < 0 { 2 } else { 3 }),
+                None => (SharedString::from("—"), 0),
+            };
+            s.set_cs_rows(model(vec![
+                MethodRow { method: 0, expected: f(expected), counted: SharedString::new(), diff: diff_s.clone(), diff_kind },
+                MethodRow { method: 1, expected: f(sum.expected[1]), counted: f(sum.expected[1]), diff: f(0), diff_kind: 1 },
+                MethodRow { method: 2, expected: f(sum.expected[2]), counted: f(sum.expected[2]), diff: f(0), diff_kind: 1 },
+                MethodRow { method: 3, expected: f(sum.expected[3]), counted: "—".into(), diff: "—".into(), diff_kind: 0 },
+            ]));
+            s.set_cs_counted(t.cs_counted.clone().into());
+            s.set_cs_counted_placeholder(f(expected));
+            s.set_cs_field(t.cs_field as i32);
+            s.set_cs_note(t.cs_note.clone().into());
+            s.set_cs_opening(f(sum.opening_cash));
+            s.set_cs_cash_sales(f(sum.cash_sales));
+            s.set_cs_refunds(f(-sum.cash_refunds));
+            s.set_cs_expected(f(expected));
+            s.set_cs_diff(diff_s);
+            s.set_cs_diff_abs(f(sum.difference().map(i64::abs).unwrap_or(0)));
+            s.set_cs_diff_kind(diff_kind);
+            s.set_cs_sales(f(sum.sales));
+            s.set_cs_returns(f(-sum.refunds));
+            s.set_cs_discounts(f(sum.discounts));
+            s.set_cs_held(sum.held as i32);
+            s.set_cs_net(f(sum.net()));
+            s.set_cs_waiting(sum.waiting as i32);
+            s.set_cs_bills(sum.bills as i32);
+            s.set_cs_from(sum.opened_at.hhmm().into());
+        }
     }
 
     // bills on this PC (F9)
@@ -804,6 +832,30 @@ pub fn receipt_words(win: &TillWindow) -> crate::receipt::Words {
         test_title: g.get_test_title().into(),
         test_paper: g.get_test_paper().into(),
         test_ok: g.get_test_ok().into(),
+        shift_title: g.get_shift_title().into(),
+        shift_opened: g.get_shift_opened().into(),
+        shift_printed: g.get_shift_printed().into(),
+        shift_still_open: g.get_shift_still_open().into(),
+        paid_by: g.get_paid_by().into(),
+        expected: g.get_expected().into(),
+        opening_cash: g.get_opening_cash().into(),
+        cash_sales: g.get_cash_sales().into(),
+        cash_refunds: g.get_cash_refunds().into(),
+        expected_drawer: g.get_expected_drawer().into(),
+        counted: g.get_counted().into(),
+        not_counted: g.get_not_counted().into(),
+        difference: g.get_difference().into(),
+        cash_matches: g.get_cash_matches().into(),
+        short_by: g.get_short_by().into(),
+        over_by: g.get_over_by().into(),
+        note: g.get_note().into(),
+        bills_returns: g.get_bills_returns().into(),
+        sales: g.get_sales().into(),
+        returns: g.get_returns().into(),
+        discounts_given: g.get_discounts_given().into(),
+        net: g.get_net().into(),
+        waiting_send: g.get_waiting_send().into(),
+        held_left: g.get_held_left().into(),
         methods: pick4(&methods, &en.methods),
         months: pick12(&months, &en.months),
         am: g.get_am().into(),
@@ -841,6 +893,10 @@ impl Ui {
         let Some(win) = self.win.upgrade() else { return };
         let seq = {
             let mut t = self.till.borrow_mut();
+            if from_key {
+                // the daily backup waits for the gap between two bills
+                crate::autobackup::note_sale(!t.bill.lines.is_empty() || t.dialog != Dialog::None);
+            }
             if let Some(h) = &self.sync {
                 // hand over what the screens asked for; never block on the network
                 if let Some((email, password)) = t.si_submit.take() {
@@ -894,6 +950,7 @@ pub fn wire_with_sync(win: &TillWindow, mut till: Till, sync: Option<crate::sync
     if sync.is_some() {
         till.net = Some(NetView::default());
         till.note_outbox();
+        till.note_store_problem();
     }
     let ui = Rc::new(Ui {
         till: Rc::new(RefCell::new(till)),

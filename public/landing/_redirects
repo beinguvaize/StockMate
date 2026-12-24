@@ -1,0 +1,9 @@
+# bookledger.in (Cloudflare Pages project bookledger-landing). Pages the
+# redesign folded into others keep working through these.
+/changelog        /download                 301
+/changelog.html   /download                 301
+/integrations     /features#integrations    301
+/integrations.html /features#integrations   301
+/v3               /                         301
+/v3.html          /                         301
+/guides           /blog                     301

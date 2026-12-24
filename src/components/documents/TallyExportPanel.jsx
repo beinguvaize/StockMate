@@ -4,6 +4,10 @@ import { Button } from '../ui/button';
 import {
   buildSaleVoucher, buildPurchaseVoucher, buildTallyXml, tallyFileName, voucherImbalance,
 } from '../../lib/tallyExport';
+import { readTallyBills, saleForTally } from '../../lib/tallyBills';
+import { fetchAllPages } from '../../lib/fetchAllPages';
+import { supabase } from '../../lib/supabase';
+import { readGstr1Outward } from '../reports/useGstr3bOutward';
 
 /**
  * The year, in a file the accountant's Tally will import.
@@ -33,66 +37,73 @@ const inWindow = (date, from, to) => {
   return !!d && d >= from && d <= to;
 };
 
-const TallyExportPanel = ({ sales = [], purchases = [], clients = [], suppliers = [], shopName = 'shop' }) => {
+/** The period's vouchers. `bills`: readTallyBills' answer (lib/tallyBills), once read. */
+export function tallyVouchers({ sales = [], purchases = [], clients = [], suppliers = [], from, to }, bills = null) {
+  const partyName = (id, list) => list.find((c) => c.id === id)?.name || '';
+  const out = [];
+  for (const s of sales) {
+    if (s?.deleted_at || s?.voided_at) continue;      // a voided bill is not a voucher
+    if (!inWindow(s.date, from, to)) continue;
+    out.push(buildSaleVoucher(saleForTally(s, s.customerInfo?.name || partyName(s.shopId, clients), bills)));
+  }
+  for (const p of purchases) {
+    if (p?.deleted_at) continue;
+    if (!inWindow(p.date, from, to)) continue;
+    const tax = Number(p.tax_amount || p.tax || 0);
+    out.push(buildPurchaseVoucher({
+      id: p.bill_no || p.id,
+      number: p.bill_no || p.id,
+      date: p.date,
+      partyName: p.supplier_name || partyName(p.supplier_id, suppliers),
+      taxable: Number(p.taxable_amount ?? ((Number(p.total_amount || 0)) - tax)),
+      cgst: Number(p.cgst_amount ?? (tax / 2)) || 0,
+      sgst: Number(p.sgst_amount ?? (tax / 2)) || 0,
+      igst: Number(p.igst_amount || 0),
+    }));
+  }
+  return out;
+}
+
+/** The export's own reads, for one shop. */
+const readsFor = (tenantId) => ({
+  invoices: () => fetchAllPages(() => supabase.from('invoices')
+    .select('id, sale_id, invoice_number, created_at, cgst_amount, sgst_amount, igst_amount')
+    .eq('tenant_id', tenantId).is('deleted_at', null).not('sale_id', 'is', null).order('id'), { label: 'tally invoices' }),
+  sales: () => fetchAllPages(() => supabase.from('sales')
+    .select('id, bill_no').eq('tenant_id', tenantId).not('bill_no', 'is', null).order('id'), { label: 'tally bills' }),
+  gstr1: (a, b) => readGstr1Outward((fn, args) => supabase.rpc(fn, args), tenantId, a, b),
+});
+
+const TallyExportPanel = ({ sales = [], purchases = [], clients = [], suppliers = [], shopName = 'shop', tenantId, reads }) => {
   const fy = financialYear();
   const [from, setFrom] = useState(fy.from);
   const [to, setTo] = useState(fy.to);
   const [error, setError] = useState('');
 
-  const partyName = (id, list) => list.find((c) => c.id === id)?.name || '';
-
-  const vouchers = useMemo(() => {
-    const out = [];
-    for (const s of sales) {
-      if (s?.deleted_at || s?.voided_at) continue;      // a voided bill is not a voucher
-      if (!inWindow(s.date, from, to)) continue;
-      out.push(buildSaleVoucher({
-        id: s.invoice_number || s.id,
-        number: s.invoice_number || s.id,
-        date: s.date,
-        partyName: s.customerInfo?.name || partyName(s.shopId, clients),
-        // The figures the bill was raised with, never recomputed here: the
-        // file has to agree with the invoice the customer holds.
-        taxable: Number(s.subtotal ?? 0) || (Number(s.totalAmount || 0) - Number(s.tax || 0)),
-        cgst: Number(s.cgst_amount ?? (s.place_of_supply_interstate ? 0 : (Number(s.tax || 0) / 2))) || 0,
-        sgst: Number(s.sgst_amount ?? (s.place_of_supply_interstate ? 0 : (Number(s.tax || 0) / 2))) || 0,
-        igst: Number(s.igst_amount ?? (s.place_of_supply_interstate ? Number(s.tax || 0) : 0)) || 0,
-        roundOff: Number(s.round_off || 0),
-        narration: s.note || '',
-      }));
-    }
-    for (const p of purchases) {
-      if (p?.deleted_at) continue;
-      if (!inWindow(p.date, from, to)) continue;
-      const tax = Number(p.tax_amount || p.tax || 0);
-      out.push(buildPurchaseVoucher({
-        id: p.bill_no || p.id,
-        number: p.bill_no || p.id,
-        date: p.date,
-        partyName: p.supplier_name || partyName(p.supplier_id, suppliers),
-        taxable: Number(p.taxable_amount ?? ((Number(p.total_amount || 0)) - tax)),
-        cgst: Number(p.cgst_amount ?? (tax / 2)) || 0,
-        sgst: Number(p.sgst_amount ?? (tax / 2)) || 0,
-        igst: Number(p.igst_amount || 0),
-      }));
-    }
-    return out;
-  }, [sales, purchases, clients, suppliers, from, to]);
+  const [busy, setBusy] = useState(false);
+  const vouchers = useMemo(
+    () => tallyVouchers({ sales, purchases, clients, suppliers, from, to }),
+    [sales, purchases, clients, suppliers, from, to],
+  );
 
   const unbalanced = useMemo(
     () => vouchers.map((v) => ({ v, off: voucherImbalance(v) })).filter(({ off }) => off !== 0),
     [vouchers],
   );
 
-  const download = () => {
+  const download = async () => {
+    if (busy) return;
     setError('');
+    setBusy(true);
     try {
+      const bills = await readTallyBills(reads || readsFor(tenantId), from, to);
+      const full = tallyVouchers({ sales, purchases, clients, suppliers, from, to }, bills);
       const parties = [
         ...clients.map((c) => ({ ...c, group: 'Sundry Debtors' })),
         ...suppliers.map((s) => ({ ...s, group: 'Sundry Creditors' })),
       ].filter((p) => p?.name);
 
-      const xml = buildTallyXml({ vouchers, parties });
+      const xml = buildTallyXml({ vouchers: full, parties });
       const blob = new Blob([xml], { type: 'application/xml' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -101,7 +112,10 @@ const TallyExportPanel = ({ sales = [], purchases = [], clients = [], suppliers 
       a.click();
       URL.revokeObjectURL(url);
     } catch (err) {
+      console.error('[tally] export failed:', err);
       setError(err.message || String(err));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -167,8 +181,8 @@ const TallyExportPanel = ({ sales = [], purchases = [], clients = [], suppliers 
 
       <div className="mt-4 flex flex-wrap items-center gap-2.5">
         <span className="min-w-0 flex-1 text-[12px] text-mute">Voided bills are left out. Figures are the ones each bill was raised with.</span>
-        <Button onClick={download} disabled={vouchers.length === 0 || unbalanced.length > 0}>
-          <Download aria-hidden="true" /> Download Tally XML
+        <Button onClick={download} disabled={busy || vouchers.length === 0 || unbalanced.length > 0}>
+          <Download aria-hidden="true" /> {busy ? 'Preparing…' : 'Download Tally XML'}
         </Button>
       </div>
     </section>

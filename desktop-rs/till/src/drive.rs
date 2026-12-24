@@ -518,6 +518,49 @@ pub fn selftest() -> i32 {
     crate::motioncheck::checks(&mut |name, ok, detail| c.check(name, ok, detail));
     crate::motioncheck::timing();
 
+    // ---- last: a data file from a newer till shows the blocking screen, and keys do nothing
+    *d.h.till.borrow_mut() = Till::blocked(OpenFail::NewerFile { db: PathBuf::from("till.db"), file: 9, known: 3 }, Box::new(MemoryStore::sample()), d.clock.clone(), INR, GST);
+    d.h.after();
+    d.key(SK::Return);
+    d.key(SK::Escape);
+    c.check("a newer till's file: the out-of-date screen with both versions, and it stays", s.get_screen() == 4 && s.get_block_kind() == 6 && s.get_block_file_version() == "9" && s.get_block_known_version() == "3", format!("screen={} kind={}", s.get_screen(), s.get_block_kind()));
+
+    // the first-setup marker would not go away: said, and the till is not blocked
+    *d.h.till.borrow_mut() = Till::new(Box::new(MemoryStore::sample()), d.clock.clone(), INR, GST);
+    d.h.till.borrow_mut().note_setup_file("first-setup stays");
+    d.h.after();
+    c.check("a first-setup file that stays: said, and the till still starts", s.get_toast() && s.get_toast_kind() == 1 && s.get_toast_msg() == 60 && s.get_screen() != 4, format!("screen={} msg={}", s.get_screen(), s.get_toast_msg()));
+
+    // an emptied or missing data file of a used till: its own screen, and it stays
+    for (fail, kind, name) in [
+        (OpenFail::EmptyFile { db: PathBuf::from("till.db"), finished: true }, 8, "an empty data file of a used till: refused, and it stays"),
+        (OpenFail::MissingFile { db: PathBuf::from("till.db"), finished: false }, 9, "a missing data file of a used till: refused, and it stays"),
+        (OpenFail::StillClosing(PathBuf::from("till.db")), 14, "the last till is still closing: said, and it stays"),
+        (OpenFail::WalNotOurs(PathBuf::from("till.db")), 10, "a -wal that is not the data file's: refused, and it stays"),
+        (OpenFail::Behind { db: PathBuf::from("till.db"), printed: "C1/26-27/4".into(), has: "C1/26-27/1".into() }, 11, "data older than the last printed bill: refused, and it stays"),
+    ] {
+        *d.h.till.borrow_mut() = Till::blocked(fail, Box::new(MemoryStore::sample()), d.clock.clone(), INR, GST);
+        d.h.after();
+        d.key(SK::Return);
+        d.key(SK::Escape);
+        c.check(name, s.get_screen() == 4 && s.get_block_kind() == kind && (kind > 9 || s.get_block_unsure() == (kind == 9)) && s.get_block_detail() == "till.db", format!("screen={} kind={}", s.get_screen(), s.get_block_kind()));
+    }
+
+    // last-bill was made again: asked until F10; a scanner's Enter does not answer it
+    let mut m = MemoryStore::sample();
+    m.set_setting("last_bill_remade", "C1/26-27/3").expect("setting");
+    *d.h.till.borrow_mut() = Till::new(Box::new(m), d.clock.clone(), INR, GST);
+    d.h.till.borrow_mut().ask_last_bill();
+    d.h.after();
+    d.key(SK::Return);
+    d.key(SK::Escape);
+    c.check("a last-bill that was made again: asked, with the last number", s.get_screen() == 4 && s.get_block_kind() == 12 && s.get_block_has() == "C1/26-27/3", format!("screen={} kind={}", s.get_screen(), s.get_block_kind()));
+    d.key(SK::F10);
+    let left = d.h.till.borrow().store.last_bill_remade();
+    c.check("F10 answers it and the till starts", s.get_screen() == 0 && left.is_none(), format!("screen={} left={left:?}", s.get_screen()));
+
+    busy_data_flow(None, &mut |name, ok, detail| c.check(name, ok, detail));
+
     let ms = t0.elapsed().as_millis();
     let _ = std::fs::remove_dir_all(selftest_dir());
     println!("selftest: {} passed, {} failed ({} ms, {})", c.pass, c.fail, ms, headless::mem_line());
@@ -526,6 +569,83 @@ pub fn selftest() -> i32 {
     } else {
         1
     }
+}
+
+/// A real file, opened beside the window as after a crash; then something else holds its write
+/// lock while the last-bill question is answered and while a bill is saved. `shots`: also
+/// PNGs of the three screens.
+fn busy_data_flow(shots: Option<&std::path::Path>, check: &mut dyn FnMut(&str, bool, String)) {
+    use crate::opening::Opening;
+    let shot = |d: &Driver, name: &str| shots.iter().for_each(|dir| d.shot(dir, name));
+    let clock = sample_clock();
+    let base = std::env::temp_dir().join(format!("bookledger-till-busy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (used, dir) = (base.join("used"), base.join("till"));
+    let unix = clock.now().unix;
+    // a till that was stopped suddenly: its files as they are while it is open
+    {
+        let mut s = open_till_store(&used, &KeySource::TestFile(used.join("test.key")), unix).expect("open");
+        s.set_setting("last_bill_remade", "C1/26-27/987").expect("setting");
+        std::fs::create_dir_all(&dir).expect("folder");
+        for f in ["till.db", "till.db-wal", "test.key", "setup-done", "last-bill"] {
+            std::fs::copy(used.join(f), dir.join(f)).expect("copy");
+        }
+    }
+    let d = start(Box::new(MemoryStore::sample()), clock.clone());
+    let src = || KeySource::TestFile(dir.join("test.key"));
+    let opened = Rc::new(std::cell::RefCell::new(None));
+    let to = opened.clone();
+    let timer = match Opening::start(dir.clone(), src(), unix) {
+        Ok(o) => crate::opening::checking(&d.ui, Rc::new(o), move |_, r| *to.borrow_mut() = Some(r)),
+        Err(e) => return check("the data opens beside the window", false, format!("{e:?}")),
+    };
+    let s = d.s();
+    check("while the data is opened: the checking screen", s.get_screen() == 4 && s.get_block_kind() == 13, format!("screen={} kind={}", s.get_screen(), s.get_block_kind()));
+    shot(&d, "24o-checking-the-data");
+    let t = std::time::Instant::now();
+    while opened.borrow().is_none() && t.elapsed().as_secs() < 60 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        headless::install().advance(40);
+    }
+    let store = match opened.take() {
+        Some(Ok(s)) => s,
+        other => return check("the data opens beside the window", false, format!("{:?}", other.map(|r| r.err()))),
+    };
+    check("the data opens beside the window, and the waiting ends", !timer.running(), String::new());
+    let other = open_till_store(&dir, &src(), unix).expect("second connection");
+    *d.h.till.borrow_mut() = Till::new(Box::new(store), clock, INR, GST);
+    d.h.till.borrow_mut().ask_last_bill();
+    d.h.after();
+    check("then what it has to ask", s.get_block_kind() == 12 && s.get_block_problem().is_empty(), format!("kind={}", s.get_block_kind()));
+    let hold = |on: bool| other.conn().execute_batch(if on { "BEGIN IMMEDIATE" } else { "COMMIT" }).expect("lock");
+    hold(true);
+    d.key(SK::F10);
+    let why = s.get_block_problem();
+    check("the answer cannot be saved: the reason is on the screen, and it stays", s.get_screen() == 4 && why.contains("database is locked"), format!("screen={} why={why}", s.get_screen()));
+    shot(&d, "24p-answer-not-saved");
+    hold(false);
+    d.key(SK::F10);
+    check("F10 again: saved, and the till starts", s.get_screen() == 0, format!("screen={}", s.get_screen()));
+    d.text("1");
+    d.typ("1111");
+    d.key(SK::Return);
+    d.key(SK::Escape); // skip the count: billing
+    d.add("sugar 1");
+    d.key(SK::F10);
+    hold(true);
+    d.key(SK::Return);
+    let bills = || other.conn().query_row("SELECT COUNT(*) FROM bills", [], |r| r.get::<_, i64>(0)).unwrap_or(-1);
+    check(
+        "the data is in use for 5 s: the bill is not saved, is still on screen, and the till says both",
+        s.get_dialog() == 2 && s.get_msg() == 23 && s.get_msg_arg().contains("database is locked") && s.get_lines().row_count() == 1 && bills() == 0,
+        format!("dialog={} msg={} arg={} lines={} bills={}", s.get_dialog(), s.get_msg(), s.get_msg_arg(), s.get_lines().row_count(), bills()),
+    );
+    shot(&d, "36-bill-not-saved-data-in-use");
+    hold(false);
+    d.key(SK::Return);
+    check("Enter again saves it, once", s.get_dialog() == 0 && s.get_lines().row_count() == 0 && bills() == 1, format!("dialog={} lines={} bills={}", s.get_dialog(), s.get_lines().row_count(), bills()));
+    drop((other, d));
+    let _ = std::fs::remove_dir_all(&base);
 }
 
 /// Waits for the print queue, then lets the UI read it (as its 300 ms timer does).
@@ -539,6 +659,7 @@ fn print_flow(d: &Driver, c: &mut Checks) {
     use crate::fakeprinter::{Behaviour, FakePrinter};
     let s = d.s();
     c.check("receipt words from the screens' translations match the English source", ui::receipt_words(&d.ui) == crate::receipt::Words::english(), "");
+    c.check("About: a till with no shop link says its products are sample data", !s.get_shop_linked(), "");
     // a new shift (the last one was closed above)
     d.text("1");
     d.typ("1111");
@@ -639,6 +760,31 @@ fn print_flow(d: &Driver, c: &mut Checks) {
     settle_print(d);
     d.key(SK::Escape);
     c.check("print: F9 + Ctrl+P reprints the chosen bill", fake.wait_jobs(4).len() == 4 && s.get_toast_msg() == 48, format!("jobs={} toast={}", fake.jobs().len(), s.get_toast_msg()));
+
+    // close shift, Ctrl+P: the shift summary with the screen's own figures; nothing closes
+    d.key(SK::F12);
+    let expected = s.get_cs_expected().to_string();
+    d.typ("1");
+    d.key(SK::Tab);
+    d.typ("drawer check");
+    let net = s.get_cs_net().to_string();
+    d.ctrl("p");
+    settle_print(d);
+    let jobs = fake.wait_jobs(5);
+    // the printer is in picture mode: the job is a picture; its rows are checked as text
+    let rows = {
+        let t = d.h.till.borrow();
+        t.shift_summary().map(|sum| crate::receipt::shift_rows(&sum, &t.spool.words(), &t.cur)).unwrap_or_default()
+    };
+    let has = |label: &str, value: &str| rows.iter().any(|r| matches!(r, crate::receipt::Row::Pair { left, right, .. } if left == label && right == value));
+    let note = rows.iter().any(|r| matches!(r, crate::receipt::Row::Center { text, .. } if text == "Note: drawer check"));
+    c.check(
+        "print: close shift Ctrl+P prints the summary with the screen's own figures",
+        s.get_toast_msg() == 50 && jobs.len() == 5 && jobs[4].starts_with(&[0x1B, 0x40, 0x1D, 0x76, 0x30]) && has("Expected in drawer", &expected) && has("NET", &net) && has("Counted", "₹1.00") && note,
+        format!("toast={} jobs={} expected={expected} net={net} rows={}", s.get_toast_msg(), jobs.len(), rows.len()),
+    );
+    c.check("print: printing the summary leaves the shift open", s.get_screen() == 3 && d.h.till.borrow().store.shift().is_some(), format!("screen={}", s.get_screen()));
+    d.key(SK::Escape);
 }
 
 // ---------------------------------------------------------------------------- shots
@@ -863,12 +1009,56 @@ pub fn shots(dir: PathBuf) -> i32 {
     }
     d.h.after();
     d.shot(&dir, "24b-blocked-already-open");
+    *d.h.till.borrow_mut() = Till::blocked(OpenFail::StillClosing(PathBuf::from("%LOCALAPPDATA%\\bookledger\\till")), Box::new(MemoryStore::sample()), d.clock.clone(), INR, GST);
+    d.h.after();
+    d.shot(&dir, "24q-still-closing");
+
+    // the data file was last used by a newer till; then one whose version is unreadable
+    let db = PathBuf::from("%LOCALAPPDATA%\\bookledger\\till\\till.db");
+    for (fail, name) in [
+        (OpenFail::NewerFile { db: db.clone(), file: 4, known: 3 }, "24c-blocked-newer-file"),
+        (OpenFail::VersionUnreadable { db: db.clone(), why: "the version record is damaged".into() }, "24d-blocked-version-unreadable"),
+        (OpenFail::KeyWrong(db.clone()), "24e-blocked-wrong-key-or-damaged"),
+        (OpenFail::EmptyFile { db: db.clone(), finished: true }, "24f-blocked-empty-file"),
+        (OpenFail::MissingFile { db: db.clone(), finished: true }, "24g-blocked-missing-file"),
+        (OpenFail::MissingFile { db: db.clone(), finished: false }, "24h-blocked-missing-file-unsure"),
+        (OpenFail::WalNotOurs(db.clone()), "24j-blocked-files-do-not-belong"),
+        (OpenFail::Behind { db: db.clone(), printed: "C1/26-27/1042".into(), has: "C1/26-27/987".into() }, "24k-blocked-older-than-last-bill"),
+        (OpenFail::Behind { db: db.clone(), printed: "C1/26-27/1042".into(), has: "none".into() }, "24l-blocked-older-than-last-bill-none"),
+        (OpenFail::Behind { db, printed: "C1/26-27/1042".into(), has: crate::secure::UNREADABLE.into() }, "24m-blocked-numbers-unreadable"),
+    ] {
+        *d.h.till.borrow_mut() = Till::blocked(fail, Box::new(MemoryStore::sample()), d.clock.clone(), INR, GST);
+        d.h.after();
+        d.shot(&dir, name);
+    }
+
+    // a good start, but the first-setup marker would not go away
+    *d.h.till.borrow_mut() = Till::new(Box::new(MemoryStore::sample()), d.clock.clone(), INR, GST);
+    d.h.till.borrow_mut().note_setup_file("first-setup stays");
+    d.h.after();
+    d.shot(&dir, "24i-setup-file-stays");
+
+    // last-bill was gone and was made again
+    let mut m = MemoryStore::sample();
+    m.set_setting("last_bill_remade", "C1/26-27/987, C1/26-27/R12").expect("setting");
+    *d.h.till.borrow_mut() = Till::new(Box::new(m), d.clock.clone(), INR, GST);
+    d.h.till.borrow_mut().ask_last_bill();
+    d.h.after();
+    d.shot(&dir, "24n-check-the-last-bill");
+
+    let mut bad = 0;
+    busy_data_flow(Some(&dir), &mut |name, ok, detail| {
+        if !ok {
+            println!("FAIL {name}  {detail}");
+            bad = 1;
+        }
+    });
 
     pay_shots(&dir);
     return_refused_shots(&dir);
 
     println!("shots: done ({})", headless::mem_line());
-    0
+    bad
 }
 
 /// Return mode (mockups/till-return-refund.html, option 2B) on the 9-line bill saved

@@ -1,0 +1,35 @@
+[package]
+name = "bookledger-sync"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "bookledger sync: shop sign-in, device link, the waiting list (outbox) and its sender, the changed-rows download, the spare key copy, plus the loopback test server and the sync checks. No screens"
+
+[lib]
+name = "bookledger_sync"
+path = "src/lib.rs"
+
+[dependencies]
+# Money, bill maths, clock.
+bookledger-core = { path = "../core" }
+# The encrypted local file the sender reads and the download writes.
+bookledger-store = { path = "../store" }
+# Moved from the till with sync.rs / api.rs / auth.rs; same pins and features.
+# Talking to the server (Supabase): HTTPS with rustls. The crypto provider is `ring`
+# (builds with a C compiler only; aws-lc-rs would need CMake/NASM on the shop build).
+# Certificates are checked against the OS trust store (rustls-platform-verifier).
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
+# Reading server answers (requests are still built by hand, as the waiting list is).
+serde_json = "1"
+rusqlite = { version = "0.44", default-features = false, features = ["bundled-sqlcipher-vendored-openssl", "cache"] }
+# The sign-in's refresh token lives in the OS credential store.
+keyring = "4.2.0"
+uuid = { version = "1", features = ["v4", "v7"] }
+getrandom = "0.3"
+# The mock server's independent reference of the server's bill maths (mock/reference.rs):
+# big rationals, no floats.
+num-bigint = "0.4"
+num-traits = "0.2"
+num-rational = { version = "0.4", default-features = false, features = ["num-bigint", "std"] }

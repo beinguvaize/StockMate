@@ -8,6 +8,7 @@ import { useSync } from './SyncContext';
 import { useNotifications } from './NotificationContext';
 import { useAuth } from './AuthContext';
 import { caseName } from '../lib/shopTextStyle';
+import { withStatus } from '../lib/serverReach';
 
 const HRContext = createContext();
 
@@ -49,7 +50,7 @@ export const HRProvider = ({ children }) => {
       tenant_id: currentTenantId,
     };
     if (isSupabaseConfigured) {
-      const { error } = await supabase.from('employees').upsert(newEmp);
+      const { error } = withStatus(await supabase.from('employees').upsert(newEmp));
       if (error) {
         console.error('Error adding employee to Supabase:', error);
         addNotification('Failed to save employee to cloud:' + error.message, 'error');
@@ -83,7 +84,7 @@ export const HRProvider = ({ children }) => {
 
     if (isSupabaseConfigured) {
       setSyncStatus('SYNCING');
-      const { error } = await supabase.from('employees').upsert(dbData);
+      const { error } = withStatus(await supabase.from('employees').upsert(dbData));
       if (error) {
         console.error('Error updating employee in Supabase:', error);
         logError({
@@ -115,11 +116,11 @@ export const HRProvider = ({ children }) => {
 
   const deleteEmployee = async (empId) => {
     if (isSupabaseConfigured) {
-      const { error } = await supabase
+      const { error } = withStatus(await supabase
         .from('employees')
         .update({ deleted_at: new Date().toISOString() })
         .eq('id', empId)
-        .eq('tenant_id', currentTenantId);
+        .eq('tenant_id', currentTenantId));
 
       if (error) {
         console.error('Error deleting employee from Supabase:', error);
@@ -145,11 +146,11 @@ export const HRProvider = ({ children }) => {
     }
 
     setSyncStatus('SYNCING');
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('employees')
       .update({ days_worked: 0 })
       .eq('status', 'ACTIVE')
-      .eq('tenant_id', currentTenantId);
+      .eq('tenant_id', currentTenantId));
 
     if (error) {
       console.error('Error resetting employee data:', error);
@@ -191,7 +192,7 @@ export const HRProvider = ({ children }) => {
         tenant_id: currentTenantId,
       }));
 
-      const { error } = await supabase.from('payroll').insert(payrollInserts);
+      const { error } = withStatus(await supabase.from('payroll').insert(payrollInserts));
       if (error) {
         console.error('Error processing payroll in Supabase:', error);
         logError({
@@ -230,11 +231,11 @@ export const HRProvider = ({ children }) => {
     const target = payrollRecords.find((r) => r.id === recordId) || null;
 
     if (isSupabaseConfigured) {
-      const { error } = await supabase
+      const { error } = withStatus(await supabase
         .from('payroll')
         .update({ deleted_at: new Date().toISOString() })
         .eq('id', recordId)
-        .eq('tenant_id', currentTenantId);
+        .eq('tenant_id', currentTenantId));
 
       if (error) {
         console.error('Error deleting payroll record from Supabase:', error);

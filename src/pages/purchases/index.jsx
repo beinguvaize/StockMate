@@ -19,7 +19,7 @@ import { useGstr3bInward } from '../../components/reports/useGstr3bOutward';
 import GstReminderBills from './components/GstReminderBills';
 import { gstFieldsShown } from '../../lib/purchaseGstBill';
 import { withTimeLimit } from '../../lib/writeOutcome';
-import { classifyWrite, mayHaveCommitted } from '../../lib/serverReach';
+import { classifyWrite, mayHaveCommitted, withStatus } from '../../lib/serverReach';
 import { billEditPaymentSlices, billPaymentFailure } from './lib/billEditPayment';
 import { voucherHtml } from './lib/voucherHtml';
 import PurchaseForm from './components/PurchaseForm';
@@ -623,9 +623,9 @@ const PurchasesPage = () => {
               // just under its own heading, which is recoverable in a way
               // that losing it would not be.
               const { supabase } = await import('../../lib/supabase');
-              const { error: joinErr } = await supabase.from('purchases')
+              const { error: joinErr } = withStatus(await supabase.from('purchases')
                 .update({ bill_id: billId })
-                .eq('id', newId).eq('tenant_id', currentTenantId);
+                .eq('id', newId).eq('tenant_id', currentTenantId));
               if (joinErr) {
                 addNotification(
                   `The line saved but did not join this bill (${joinErr.message}). It is on the Purchases list as its own bill.`,

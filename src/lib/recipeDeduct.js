@@ -5,6 +5,7 @@
 // `output_qty` dishes. Selling N dishes deducts (quantity/output_qty)*N of each
 // ingredient via the same atomic stock RPC normal inventory moves use.
 import { supabase } from './supabase';
+import { withStatus } from './serverReach';
 
 export async function deductRecipeIngredients(tenantId, saleItems) {
   const dishIds = [...new Set((saleItems || []).map(i => i.productId).filter(Boolean))];
@@ -49,14 +50,14 @@ export async function deductRecipeIngredients(tenantId, saleItems) {
   // Apply atomic deductions (negative amount).
   let deducted = 0;
   for (const [pid, qty] of Object.entries(deltas)) {
-    const { error } = await supabase.rpc('adjust_inventory_atomic', {
+    const { error } = withStatus(await supabase.rpc('adjust_inventory_atomic', {
       p_product_id: pid,
       p_location_id: null,
       p_amount: -qty,
       p_reason: 'Recipe consumption',
       p_user_id: null,
       p_tenant_id: tenantId,
-    });
+    }));
     if (!error) deducted += 1;
     else console.error('[recipeDeduct] ingredient', pid, error);
   }

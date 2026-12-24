@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { readPosStore, writePosStore, onPosStoreChange } from '../../../lib/posStore';
-import { parseScaleBarcode, quantityFrom } from '../../../lib/scaleBarcode';
+import { scaleLabelOf, quantityFrom } from '../../../lib/scaleBarcode';
 import { buildCatalogIndex, resolveScan, resolvePlu } from '../../../lib/pos/catalog';
 import { cameraScanSupported } from '../../../lib/pos/cameraScan';
 import ScanSheet from '../../../components/pos/ScanSheet';
@@ -61,7 +61,7 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
   // this component keeps taking its vertical context from its caller rather
   // than reaching for the tenant itself.
   scaleOn = false,
-  editId = null, editMeta = null, onEditDone = null, onRecordPayment = null,
+  editId = null, editMeta = null, onEditDone = null, onRecordPayment = null, unsurePayment = null, onCheckPayment = null,
   // Layout only: tells the page when the payment step opens and closes.
   onCheckoutChange = null,
   // Saved step: open the bill in History, or make the GST invoice from it.
@@ -368,7 +368,7 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
     // products.barcode would never hit and the cashier would be left keying
     // the quantity in by hand -- the step the scale exists to remove.
     if (scaleOn) {
-      const weighed = parseScaleBarcode(q);
+      const weighed = scaleLabelOf(q, catalogIndex.byBarcode);
       if (weighed) {
         // The PLU is matched against barcode OR sku, because shops put it in
         // whichever field they already use.
@@ -677,6 +677,11 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
   const paidNow = resolvePaid(amountReceived, total, paymentMethod === 'CREDIT').paid;
   const owedAfter = owedAfterBill(clientOwes, total, paidNow);
   const onAccountNow = toAccount(total, paidNow);
+  // Editing a saved bill: what it was, for the balance figures only (the
+  // client's balance already holds what it left unpaid). Display only.
+  const editBill = editId && editMeta
+    ? { clientId: editMeta.clientId ?? null, total: editMeta.totalAmount, paid: editMeta.paidAmount }
+    : null;
 
   // Park the current cart (hold sale) and start fresh.
   const holdSale = () => {
@@ -1148,6 +1153,9 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
       onAdded={(row) => setAddedClients(prev => [...prev, row])}
       onClosed={focusSearch}
       locked={stage === 'payment'}
+      billTotal={total}
+      editBill={editBill}
+      cur={currency}
     />
   );
 
@@ -1158,6 +1166,8 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
         {...outstandingPrompt}
         currency={currency}
         onRecordPayment={onRecordPayment}
+        unsurePayment={unsurePayment}
+        onCheck={onCheckPayment}
         onClose={() => { setOutstandingPrompt(null); setLastSaved(s => (s ? { ...s, prompt: null } : s)); }}
       />
     )}
@@ -1218,7 +1228,9 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
             money={money}
             owes={clientOwes}
             owedAfter={owedAfter}
-            showOwes={!!selectedClient && (clientOwes > 0.004 || onAccountNow > 0)}
+            showOwes={!!selectedClient}
+            paidNow={paidNow}
+            editBill={editBill}
             tiles={tiles}
             method={paymentMethod}
             onMethod={chooseTile}
