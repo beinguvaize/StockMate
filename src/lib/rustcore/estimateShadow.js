@@ -22,26 +22,72 @@ function typed(v, maxIntDigits) {
   return m && m[1].length <= maxIntDigits ? t : null;
 }
 
+/** Pack sizes to look for: whole numbers to 1,000 and parts to the gram; with a GST rate taken out as well, 1,000 x 140 (40%). */
+const PACK_SIZES = 1000;
+const MAX_PER = 140000;
+
+/** The simplest fraction n/d (smallest d) from lowN/lowD to highN/highD, all BigInt. */
+function simplest(lowN, lowD, highN, highD) {
+  const zero = BigInt(0); const one = BigInt(1);
+  let [n0, d0, n, d] = [zero, one, one, zero];
+  let [ln, ld, hn, hd] = [lowN, lowD, highN, highD];
+  for (;;) {
+    const whole = ln / ld;
+    const rest = ln - whole * ld;
+    if (rest === zero || whole < hn / hd) {
+      const last = rest === zero ? whole : whole + one;
+      return [last * n + n0, last * d + d0];
+    }
+    [n0, d0, n, d] = [n, d, whole * n + n0, whole * d + d0];
+    [ln, ld, hn, hd] = [hd, hn - whole * hd, ld, rest];
+  }
+}
+
+/** Dividing (by a pack, by 1 + GST) moves a number by at most this share of it: 6 half steps of a double. */
+const STEP = 6;
+
 /**
  * The price of one piece out of a pack is made by dividing: 926.50 for 3 is kept
  * as 308.8333333333333. The web multiplies that back to what the shop means; the
- * core, on exact digits, falls a hair short. So it is given the pack:
- * { paise, per }, the smallest pack that divides back to this very number, or
- * null: use the digits. Documents only. A bill's digits go as they are, because
- * the server multiplies quantity by that price for the bill's GST, for refunds
- * and for till bills. (The total of a web or phone bill it stores as sent.)
+ * core, on exact digits, falls a hair short. So it is given the fraction the
+ * number was made from: { paise, per }, here 92650 paise for 3. A pack of a part
+ * is one too (100 for 0.15 kg is 2,000 for 3 kg), and so is a price with GST taken
+ * out (100 / 1.18 is 5,000 for 59).
  *
- * What it does not cover (desktop-rs/core/CONVENTIONS.md, "Pack prices: open"):
- * packs of a part (0.15 to 0.9 kg), and a pack price that Add item has already
- * cut to 4 decimals. Those go as digits, as before.
+ * It is the fraction with the smallest `per` that the number can have come from:
+ * - null: use the digits. The price was typed, or no pack gives it.
+ * - { unsure: true }: another pack fits these digits as well. Not guessed: the
+ *   document is not compared (skip reason 'pack-price').
+ * Which prices those are: desktop-rs/core/CONVENTIONS.md, "Pack prices".
+ *
+ * Documents only. A bill's digits go as they are, because the server multiplies
+ * quantity by that price for the bill's GST, for refunds and for till bills. (The
+ * total of a web or phone bill it stores as sent.)
  */
 export function packPriceOf(price) {
-  if (!/\.\d{5,}$/.test(String(price))) return null; // typed, or a pack that divides evenly
-  for (let per = 2; per <= 1000; per += 1) {
-    const paise = Math.round(price * per * 100);
-    if (Number.isSafeInteger(paise) && paise / 100 / per === Number(price)) return { paise, per };
-  }
-  return null;
+  const v = Number(price);
+  const text = String(v);
+  if (!(v < 1e8) || !/^\d+\.\d{5,}$/.test(text)) return null;
+  if (text.replace('.', '').replace(/^0+/, '').length <= 12) return null; // typed: a division fills 15 to 17 digits
+  // v exactly, as top / 2^shift.
+  let shift = 0; let top = v;
+  while (!Number.isInteger(top)) { top *= 2; shift += 1; }
+  const n = BigInt(top) * BigInt(100); // in paise
+  const half = BigInt(2) ** BigInt(53);
+  const den = (BigInt(1) << BigInt(shift)) * half;
+  const [paise, per] = simplest(n * (half - BigInt(STEP)), den, n * (half + BigInt(STEP)), den).map(Number);
+  if (per > MAX_PER || !Number.isSafeInteger(paise)) return null;
+  // Two fractions differ by at least 1 / (per x other per): no other fits when the reach is less.
+  const reach = (2 * STEP * v * 100) / 2 ** 53;
+  const alone = (others) => reach * per * others < 1;
+  return (per <= PACK_SIZES && alone(PACK_SIZES)) || alone(MAX_PER) ? { paise, per } : { unsure: true };
+}
+
+/** corePrice, but a price of Rs 1 crore to 10 crore for one piece goes as text: the core takes `price_e4` only to Rs 1 crore. */
+function documentPrice(rate) {
+  const p = corePrice(rate);
+  if (!(p?.price_e4 > 1e11)) return p;
+  return Number(rate) < 1e8 ? { price: String(Number(rate)) } : null;
 }
 
 /** The builder's lines as the core's JSON, or { skip: reason }. */
@@ -56,7 +102,8 @@ export function toCoreEstimate(lines, { gstOn = true, taxMode = 'EXCLUSIVE', cha
     const bp = mode === 'NONE' ? 0 : exactScaled(l?.taxRate || 0, 100);
     if (bp == null || bp < 0 || bp > 10000) return { skip: 'gst-rate' };
     const pack = packPriceOf(l?.rate || 0);
-    const price = pack ? { price: (pack.paise / 100).toFixed(2), price_per: pack.per } : corePrice(l?.rate || 0);
+    if (pack?.unsure) return { skip: 'pack-price' };
+    const price = pack ? { price: (pack.paise / 100).toFixed(2), price_per: pack.per } : documentPrice(l?.rate || 0);
     if (!price) return { skip: 'price' };
     const pct = typed(l?.disc, 3);
     if (pct === null || Number(pct) > 100) return { skip: 'line-discount' };
