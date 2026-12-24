@@ -216,6 +216,14 @@ pub fn check(file: &Path, key: &SecretBytes) -> Result<Moment, BackupFail> {
     check_with(file, key, list.as_ref().and_then(|l| l.digests.get(name)).map(String::as_str))
 }
 
+/// Does the list beside `file` have its digest (see [`check`])? No also if the list cannot be read
+/// now: on Windows while a backup runs.
+pub fn has_digest(file: &Path) -> bool {
+    let name = text_name(file);
+    let till = name.strip_prefix(PREFIX).and_then(|r| r.get(..8));
+    till.zip(file.parent()).and_then(|(till, to)| read_list(to, till).ok()).is_some_and(|l| l.digests.contains_key(name))
+}
+
 fn check_with(file: &Path, key: &SecretBytes, digest: Option<&str>) -> Result<Moment, BackupFail> {
     let Some(want) = digest else { return full_check(file, key) };
     let c = open_copy(file, key)?;

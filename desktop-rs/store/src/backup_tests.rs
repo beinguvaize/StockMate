@@ -1181,6 +1181,22 @@ fn a_digest_that_is_missing_or_damaged_never_speaks_against_a_good_copy() {
     assert_eq!(copies(&p.dir, &p.src, &p.to, false).unwrap().iter().map(|c| c.digest).collect::<Vec<_>>(), [true, false]);
 }
 
+#[test]
+#[ignore = "a measurement, about 2.5 GB"]
+fn an_evening_with_thirty_big_copies() {
+    let (p, mut s) = place("evening");
+    fatten(&p, 70);
+    for n in 0..34 {
+        sell(&mut s);
+        let t = Instant::now();
+        let at = Cell::new(Duration::ZERO);
+        made(run(&p.dir, &p.src, &p.to, day(n), &Knobs { at: &|step| if step == Step::Renamed { at.set(t.elapsed()) }, ..Knobs::NONE }));
+        if n > 29 {
+            println!("day {n}: {:?}, of it the old copies after the new one {:?}", t.elapsed(), t.elapsed() - at.get());
+        }
+    }
+}
+
 /// With 30 copies there, how many old ones an evening reads.
 #[test]
 fn an_evening_reads_few_of_the_old_copies_and_nine_evenings_read_all() {
