@@ -127,7 +127,7 @@ const LabelPrinting = () => {
   const setCount = (id, n) => setQty(prev => ({ ...prev, [id]: Math.max(0, Math.min(999, n)) }));
 
   // Fill products.barcode for every product that lacks one. Internal numeric
-  // codes in the GS1 in-store range (prefix 21) with EAN-13 check digit.
+  // codes in the GS1 in-store range (prefix 29) with EAN-13 check digit.
   const openGenerate = () => {
     const taken = new Set(products.map(p => p.barcode).filter(Boolean));
     const plan = products.filter(p => !p.barcode).map(p => {

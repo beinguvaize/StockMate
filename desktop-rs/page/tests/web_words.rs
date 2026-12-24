@@ -36,7 +36,7 @@ fn invoice(d: &Value) -> Invoice {
         shop: Shop { name: s(&b["name"]), address: s(&b["address"]), phone: s(&b["phone"]), email: s(&b["email"]), gstin: s(&b["gstin"]), state: s(&b["state"]), upi: s(&b["upi"]), bank_name: s(&b["bank"]["name"]), account_no: s(&b["bank"]["account"]), ifsc: s(&b["bank"]["ifsc"]), logo: Some(PIXEL.to_vec()), signature: None },
         buyer: Buyer { name: s(&c["name"]), address: s(&c["address"]), ship_address: s(&c["shipAddress"]), gstin: s(&c["gstin"]), state: s(&c["state"]), phone: s(&c["phone"]) },
         number: s(&m["number"]), date: s(&m["date"]), due: s(&m["due"]), place_of_supply: s(&m["placeOfSupply"]), reverse_charge: m["reverseCharge"] == "Yes", eway: s(&m["eway"]), vehicle: s(&m["vehicle"]),
-        lines: d["lines"].as_array().unwrap().iter().map(|l| Line { name: s(&l["name"]), note: s(&l["note"]), hsn: s(&l["hsn"]), unit: s(&l["unit"]), qty: scaled(&l["qty"], 6), rate: scaled(&l["rate"], 6), discount: paise(&l["discount"]), discount_pct: scaled(&l["discountPct"], 6), taxable: paise(&l["taxable"]), tax_pct: scaled(&l["taxRate"], 6), total: paise(&l["total"]) }).collect(),
+        lines: d["lines"].as_array().unwrap().iter().map(|l| Line { name: s(&l["name"]), note: s(&l["note"]), hsn: s(&l["hsn"]), unit: s(&l["unit"]), qty: Qty::from(scaled(&l["qty"], 6)), rate: scaled(&l["rate"], 6), discount: paise(&l["discount"]), discount_pct: scaled(&l["discountPct"], 6), taxable: paise(&l["taxable"]), tax_pct: scaled(&l["taxRate"], 6), total: paise(&l["total"]) }).collect(),
         rates: d["rateSummary"].as_array().unwrap().iter().map(|r| Rate { pct: scaled(&r["rate"], 6), taxable: paise(&r["taxable"]), tax: split(r), total: paise(&Value::from(["cgst", "sgst", "igst"].iter().map(|k| r[k].as_f64().unwrap()).sum::<f64>())) }).collect(),
         rows: d["discountRows"].as_array().map(|a| a.iter().map(|r| Row { label: s(&r["label"]), amount: if r["sign"] == "-" { -paise(&r["amount"]) } else { paise(&r["amount"]) } }).collect()),
         totals: Totals { taxable: paise(&t["taxable"]), tax: split(t), total_tax: paise(&t["totalTax"]), round_off: paise(&t["roundOff"]), payable: paise(&t["payable"]), paid: paise(&t["paid"]), balance: paise(&t["balance"]), previous: paise(&t["previous"]) },
@@ -197,5 +197,58 @@ fn how_long_one_takes() {
         let t = std::time::Instant::now();
         let made = pdf(&inv, Model::Classic).unwrap();
         println!("{what}: {:?}, {} bytes", t.elapsed(), made.bytes.len());
+    }
+}
+
+/// Figures of up to thousands of crores, in the design where they have the least room, and
+/// words, notes and terms no one thought of: all of it is on the paper, and nothing over another.
+#[test]
+fn very_large_figures_and_very_long_texts_stay_on_the_paper() {
+    let base = invoice(&cases()[0]["data"]);
+    let big = 9_999_999_999_999_999;
+    let mut figures = base.clone();
+    figures.totals = Totals { taxable: big, tax: By::CentralState { central: big, state: big }, total_tax: big, round_off: 0, payable: big, paid: big, balance: big, previous: big };
+    figures.rates = vec![Rate { pct: 18_000_000, taxable: big, tax: By::CentralState { central: big, state: big }, total: big }];
+    let mut long = base.clone();
+    let word = "W".repeat(180);
+    (long.shop.name, long.shop.address, long.shop.email, long.shop.upi) = (word.clone(), word.clone(), word.clone(), word.clone());
+    (long.buyer.name, long.buyer.address, long.buyer.ship_address, long.buyer.phone) = (word.clone(), word.clone(), word.clone(), word.clone());
+    (long.number, long.vehicle, long.eway, long.footer, long.sign_label) = (word.clone(), word.clone(), word.clone(), word.clone(), word.clone());
+    long.place_of_supply = word.clone();
+    long.custom = vec![(word.clone(), word.clone())];
+    long.terms = vec![word.clone()];
+    long.parts.note = true;
+    (long.lines[0].name, long.lines[0].note, long.lines[0].hsn, long.lines[0].unit) = (word.clone(), word.clone(), word.clone(), word.clone());
+    let mut note = base.clone();
+    note.parts.note = true;
+    note.lines[1].note = (0..3_000).map(|i| format!("n{i} ")).collect();
+    let mut terms = base.clone();
+    terms.terms = (0..60).map(|t| (0..40).map(|i| format!("t{t}x{i} ")).collect()).collect();
+    for model in Model::ALL {
+        for (what, inv) in [("figures", &figures), ("long", &long), ("note", &note), ("terms", &terms)] {
+            let made = pdf(inv, model).unwrap();
+            write(&format!("odd-{what}-{}.pdf", model.id()), &made.bytes);
+            assert_eq!(made.problems, Vec::<String>::new(), "{what} {}", model.id());
+        }
+        let words = count(pdf(&note, model).unwrap().text.iter().map(String::as_str));
+        assert!((0..3_000).all(|i| words.get(&format!("N{i}")) == Some(&1)), "{}", model.id());
+        let words = count(pdf(&terms, model).unwrap().text.iter().map(String::as_str));
+        assert!((0..60).all(|t| (0..40).all(|i| words.get(&format!("T{t}X{i}")) == Some(&1))), "{}", model.id());
+    }
+}
+
+#[test]
+fn a_quantity_is_printed_in_full() {
+    for (from, to) in [("0.0000001", "0.0000001"), ("1e-7", "0.0000001"), ("1.250", "1.25"), ("-3", "\u{2212}3"), ("0.000", "0"), ("-0", "0"), ("1.5E3", "1500"), ("007", "7"), (".5", "0.5"), ("33.333333333333336", "33.333333333333336")] {
+        assert_eq!(Qty::parse(from).unwrap().to_string(), to, "{from}");
+    }
+    for bad in ["", "-", ".", "1.2.3", "NaN", "1e", "1e99", "\u{0d67}"] {
+        assert_eq!(Qty::parse(bad), None, "{bad}");
+    }
+    assert_eq!((Qty::from(1_250_000).to_string(), Qty::from(-500_000).to_string(), Qty::from(0).to_string()), ("1.25".into(), "\u{2212}0.5".into(), "0".into()));
+    let mut inv = invoice(&cases()[0]["data"]);
+    inv.lines[0].qty = Qty::parse("0.0000001").unwrap();
+    for model in Model::ALL {
+        assert!(pdf(&inv, model).unwrap().text[0].contains(" 0.0000001 "), "{}", model.id());
     }
 }

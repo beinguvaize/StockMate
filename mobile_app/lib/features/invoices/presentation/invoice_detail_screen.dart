@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:mobile_app/core/utils/amount_words.dart';
 import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/sync/bill_guard.dart';
 import 'package:mobile_app/core/sync/bill_sender.dart';
@@ -1599,7 +1600,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
                             text: pw.TextSpan(children: [
                               pw.TextSpan(text: 'AMOUNT IN WORDS: ',
                                   style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold, color: ink)),
-                              pw.TextSpan(text: _amountInWords(grandTotal),
+                              pw.TextSpan(text: amountInWords(grandTotal),
                                   style: const pw.TextStyle(fontSize: 9, color: ink)),
                             ]),
                           ),
@@ -1842,53 +1843,6 @@ class InvoiceDetailScreen extends ConsumerWidget {
           ]),
         ),
       );
-
-  // Indian-format amount-in-words
-  static String _amountInWords(double n) {
-    final i = n.floor();
-    final p = ((n - i) * 100).round();
-    if (i == 0 && p == 0) return 'Zero Rupees Only';
-    final main = _intToWords(i);
-    final paise = p > 0 ? ' and ${_intToWords(p)} Paise' : '';
-    return 'Rupees $main$paise Only';
-  }
-
-  static String _intToWords(int n) {
-    if (n == 0) return 'Zero';
-    const ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine',
-        'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen',
-        'Seventeen', 'Eighteen', 'Nineteen'];
-    const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
-
-    String twoDigits(int x) {
-      if (x < 20) return ones[x];
-      final t = x ~/ 10;
-      final o = x % 10;
-      return o == 0 ? tens[t] : '${tens[t]} ${ones[o]}';
-    }
-
-    String threeDigits(int x) {
-      final h = x ~/ 100;
-      final r = x % 100;
-      String s = '';
-      if (h > 0) s = '${ones[h]} Hundred';
-      if (r > 0) s = s.isEmpty ? twoDigits(r) : '$s ${twoDigits(r)}';
-      return s;
-    }
-
-    final crore = n ~/ 10000000;
-    final lakh = (n % 10000000) ~/ 100000;
-    final thousand = (n % 100000) ~/ 1000;
-    final rest = n % 1000;
-
-    final parts = <String>[];
-    if (crore > 0) parts.add('${threeDigits(crore)} Crore');
-    if (lakh > 0) parts.add('${threeDigits(lakh)} Lakh');
-    if (thousand > 0) parts.add('${threeDigits(thousand)} Thousand');
-    if (rest > 0) parts.add(threeDigits(rest));
-    return parts.join(' ');
-  }
-
 }
 
 // ─── Flutter Invoice Card (simple on-screen view) ────────────────────────────
