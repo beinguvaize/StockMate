@@ -17,7 +17,8 @@ export function fakePostgrest(tables = {}, { rpc = {}, other = {}, latencyMs = 0
   for (const [t, rows] of Object.entries(tables)) db[t] = rows.map((r) => ({ ...r }));
   const requests = [];
   const holds = [];
-  const opts = { ignoreTenantFilter: false };
+  // maxRows: the server's own cap on one answer (1,000 on the real one).
+  const opts = { ignoreTenantFilter: false, maxRows: Infinity, failRead: null };
 
   const unq = (v) => v.replace(/^"(.*)"$/, '$1').replace(/\\"/g, '"');
   // Each filter text is taken apart once, not once per row: 1,500 rows against
@@ -132,7 +133,8 @@ export function fakePostgrest(tables = {}, { rpc = {}, other = {}, latencyMs = 0
       });
     }
     const offset = Number(params.offset || 0);
-    const limit = params.limit != null ? Number(params.limit) : rows.length;
+    if (opts.failRead?.(req)) return json({ message: 'read failed' }, 500);
+    const limit = Math.min(params.limit != null ? Number(params.limit) : rows.length, opts.maxRows);
     const total = rows.length;
     rows = rows.slice(offset, offset + limit);
     const body = JSON.stringify(rows);

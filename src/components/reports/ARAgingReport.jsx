@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import useReportData from './useReportData';
+import { fetchAllPages } from '../../lib/fetchAllPages';
+import { useShortRead, shortMessage, countRows, REPORT_CEILING } from './reportReads';
 import PremiumReportView from './PremiumReportView';
 import { ReportTitle, ErrorBlock } from './frame';
 import { AlertTriangle, UserCircle, Phone, Calendar, FileWarning } from 'lucide-react';
@@ -24,22 +26,32 @@ const ARAgingReport = () => {
   const [unpaid, setUnpaid] = useState([]);
   const [unpaidLoading, setUnpaidLoading] = useState(true);
   const [failure, setFailure] = useState('');
+  const [short, setShort] = useState(null);
 
   const load = useCallback(async () => {
     if (!currentTenantId) return;
     setUnpaidLoading(true);
     setFailure('');
-    const { data, error } = withStatus(await supabase.rpc('get_unpaid_sales', { p_tenant_id: currentTenantId }));
+    // One row a bill, and the server answers 1,000 rows a request: page it.
+    const ask = () => supabase.rpc('get_unpaid_sales', { p_tenant_id: currentTenantId });
+    const { data, error, complete } = await fetchAllPages(() => {
+      const q = ask().order('sale_id');
+      return { range: async (from, to) => withStatus(await q.range(from, to)) };
+    }, { label: 'unpaid bills', ceiling: REPORT_CEILING, part: true });
+    if (!complete && data.length) {
+      setShort(shortMessage('sales', data.length, await countRows((o) => supabase.rpc('get_unpaid_sales', { p_tenant_id: currentTenantId }, o))));
+    } else setShort(null);
     if (error) {
       console.error('[aging] get_unpaid_sales failed', error);
       setFailure(error.message || 'Could not load what customers owe');
       setUnpaid([]);
     } else {
-      setUnpaid(data || []);
+      setUnpaid(complete ? data : []);
     }
     setUnpaidLoading(false);
   }, [currentTenantId]);
   useEffect(() => { load(); }, [load]);
+  useShortRead(short, load);
 
   const { data: clients, loading: cliLoading, error: clientsError, refetch: refetchClients } = useReportData({
     table: 'clients',
