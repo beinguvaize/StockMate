@@ -43,17 +43,22 @@ impl NetView {
 }
 
 impl Till {
+    /// Refused entries are sent again only while somebody is signed in, and not over a payment, a
+    /// return or a quantity.
+    pub(super) fn may_send_again(&self) -> bool {
+        let here = matches!(self.screen, Screen::OpenShift | Screen::Billing | Screen::SyncCentre);
+        self.net.is_some() && self.cashier.is_some() && here && self.dialog == Dialog::None && self.qty_edit.is_none()
+    }
+
     /// Not from the sign-in screen: the list names customers and amounts, so somebody has to be
     /// signed in.
     pub(super) fn open_centre(&mut self) {
-        let here = matches!(self.screen, Screen::OpenShift | Screen::Billing) && self.dialog == Dialog::None && self.qty_edit.is_none();
-        if self.net.is_none() || !here {
+        if self.screen == Screen::SyncCentre || !self.may_send_again() {
             return;
         }
         self.sy_back = self.screen;
         self.screen = Screen::SyncCentre;
-        self.sy_tab = if self.store.waiting().refused > 0 { SendTab::Refused } else { SendTab::Waiting };
-        self.sy_cur = 0;
+        self.centre_tab(if self.store.waiting().refused > 0 { SendTab::Refused } else { SendTab::Waiting });
         self.clear_msg();
     }
 
@@ -66,7 +71,19 @@ impl Till {
 
     pub(super) fn centre_tab(&mut self, tab: SendTab) {
         self.sy_tab = tab;
-        self.sy_cur = 0;
+        self.sy_seq = self.centre().ok().and_then(|c| c.rows.first().map(|r| r.seq));
+    }
+
+    /// The row of the chosen entry. None: it is not in this list any more. Nothing is chosen in its
+    /// place, or a second F10 would send another one.
+    pub fn centre_row(&self, rows: &[SendRow]) -> Option<usize> {
+        rows.iter().position(|r| Some(r.seq) == self.sy_seq)
+    }
+
+    fn centre_move(&mut self, by: isize) {
+        let Ok(c) = self.centre() else { return };
+        let to = self.centre_row(&c.rows).map_or(0, |i| i.saturating_add_signed(by).min(c.rows.len() - 1));
+        self.sy_seq = c.rows.get(to).map(|r| r.seq);
     }
 
     // F10, not Enter: a barcode scanner sends Enter
@@ -86,11 +103,11 @@ impl Till {
                 self.lock();
                 self.open_shop_sign_in();
             }
-            Key::Up => self.sy_cur = self.sy_cur.saturating_sub(1),
-            Key::Down => self.sy_cur = (self.sy_cur + 1).min(self.centre().map_or(0, |c| c.rows.len()).saturating_sub(1)),
+            Key::Up => self.centre_move(-1),
+            Key::Down => self.centre_move(1),
             Key::F(10) if self.sy_tab == SendTab::Refused => {
-                if let Some(seq) = self.centre().ok().and_then(|c| c.rows.get(self.sy_cur).map(|r| r.seq)) {
-                    self.retry_one = Some(seq);
+                if self.centre().is_ok_and(|c| self.centre_row(&c.rows).is_some()) {
+                    self.retry_one = self.sy_seq;
                     self.show_toast(Toast::Msg(Msg::RetryOne, String::new()));
                 }
             }
@@ -98,14 +115,15 @@ impl Till {
         }
     }
 
-    pub(super) fn pick_centre(&mut self, what: &str, i: usize) {
+    /// `n`: the entry, not its place: the list may have changed since it was drawn.
+    pub(super) fn pick_centre(&mut self, what: &str, n: usize) {
         match what {
             "sync" => self.open_centre(),
             _ if self.screen != Screen::SyncCentre => {}
-            "sync-row" => self.sy_cur = i,
+            "sync-row" => self.sy_seq = Some(n as i64),
             // "Try again" on a card
             _ => {
-                self.sy_cur = i;
+                self.sy_seq = Some(n as i64);
                 self.key_centre(Key::F(10));
             }
         }

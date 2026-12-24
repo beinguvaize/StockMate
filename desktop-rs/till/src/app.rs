@@ -663,7 +663,7 @@ pub struct Till {
     /// The sync centre: where Esc goes back to, which list, which row.
     pub sy_back: Screen,
     pub sy_tab: bookledger_store::sending::SendTab,
-    pub sy_cur: usize,
+    pub sy_seq: Option<i64>,
     /// The first start: at which step (None: it is behind us).
     pub setup: Option<setup::Step>,
     /// The end was seen, and one thing that was left is done now.
@@ -808,7 +808,7 @@ impl Till {
             retry_one: None,
             sy_back: Screen::Billing,
             sy_tab: Default::default(),
-            sy_cur: 0,
+            sy_seq: None,
             setup: None,
             setup_left: false,
             setup_tested: None,
@@ -1237,10 +1237,12 @@ impl Till {
             }
             return true;
         }
-        if m.ctrl && m.shift && is_char(&k, "r") && self.net.is_some() && self.store.waiting().refused > 0 {
+        if m.ctrl && m.shift && is_char(&k, "r") {
             // the owner has the refused items sent again (contract: only when asked)
-            self.retry_refused = true;
-            self.show_toast(Toast::Msg(Msg::RetryRefused, String::new()));
+            if self.may_send_again() && self.store.waiting().refused > 0 {
+                self.retry_refused = true;
+                self.show_toast(Toast::Msg(Msg::RetryRefused, String::new()));
+            }
             return true;
         }
         if m.ctrl && m.shift && is_char(&k, "p") && self.screen == Screen::Billing && self.dialog == Dialog::None && self.qty_edit.is_none() {
@@ -1269,6 +1271,13 @@ impl Till {
                 self.open_menu();
                 return true;
             }
+        }
+        // it lies over every screen, so no screen gets a key under it
+        if self.dialog == Dialog::About {
+            if matches!(k, Key::Esc | Key::Enter) {
+                self.dialog = Dialog::None;
+            }
+            return true;
         }
         match self.screen {
             Screen::SignIn => {
@@ -1347,12 +1356,7 @@ impl Till {
                     self.key_discount(k, m);
                     true
                 }
-                Dialog::About => {
-                    if matches!(k, Key::Esc | Key::Enter) {
-                        self.dialog = Dialog::None;
-                    }
-                    true
-                }
+                Dialog::About => true, // has had its keys above
                 Dialog::Bills => {
                     self.key_bills(k, m);
                     true

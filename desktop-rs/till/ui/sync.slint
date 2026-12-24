@@ -180,7 +180,7 @@ component RefusedCard inherits Box {
     border-width: root.cur ? 2px : 1px;
     border-color: root.cur ? Tok.red : Tok.line;
     height: all.preferred-height;
-    TouchArea { clicked => { S.pick("sync-row", root.i); } }
+    TouchArea { clicked => { S.pick("sync-row", root.r.seq); } }
     all := VerticalLayout {
         padding: 14px;
         spacing: 10px;
@@ -208,7 +208,7 @@ component RefusedCard inherits Box {
         }
         HorizontalLayout {
             spacing: 12px;
-            Btn { text: @tr("Try again"); key: root.cur ? "F10" : ""; kind: root.cur ? 2 : 1; size: 1; clicked => { S.pick("sync-again", root.i); } }
+            Btn { text: @tr("Try again"); key: root.cur ? "F10" : ""; kind: root.cur ? 2 : 1; size: 1; clicked => { S.pick("sync-again", root.r.seq); } }
             // the server's own words, not translated
             UiText {
                 horizontal-stretch: 1;
@@ -228,12 +228,15 @@ component Refused inherits Flickable {
     property <int> cur: S.sy-cur;
     property <length> each: S.sy-rows.length == 0 ? 0px : self.content-height / S.sy-rows.length;
     changed cur => {
-        self.content-y = -max(0px, min(self.each * self.cur, self.content-height - self.height));
+        if (self.cur >= 0) {
+            self.content-y = -max(0px, min(self.each * self.cur, self.content-height - self.height));
+        }
     }
     VerticalLayout {
         alignment: start;
         spacing: 10px;
         for r[i] in S.sy-rows: RefusedCard { r: r; i: i; }
+        if S.sy-rows.length < S.sy-refused: UiNumText { text: @tr("{0} of {1} shown, oldest first.", S.sy-rows.length, S.sy-refused); font-size: 13px; color: Tok.body; }
         UiText { text: @tr("Bills, returns and voids cannot be removed here: they happened. If “Try again” does not help, call bookledger support and give the Ref number."); font-size: 13px; color: Tok.body; wrap: word-wrap; }
     }
 }

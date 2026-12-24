@@ -955,10 +955,10 @@ fn render_centre(t: &Till, s: &S, now: &Stamp) {
     };
     s.set_sy_next(when(Some(net.next_try_unix)));
     s.set_sy_tab(t.sy_tab as i32);
-    s.set_sy_cur(t.sy_cur as i32);
     let page = t.centre();
     s.set_sy_unread(page.as_ref().err().map(crate::app::not_saved_reason).unwrap_or_default().into());
     let Ok(page) = page else { return };
+    s.set_sy_cur(t.centre_row(&page.rows).map_or(-1, |i| i as i32));
     let f = page.figures;
     let count = |n: i64| t.cur.format_number(n * t.cur.unit()).split('.').next().unwrap_or_default().to_string();
     s.set_sy_waiting(f.waiting as i32);

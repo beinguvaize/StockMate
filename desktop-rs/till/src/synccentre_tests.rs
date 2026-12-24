@@ -70,7 +70,7 @@ fn one_refused_entry_is_sent_again_and_no_other() {
     press(&mut t, Key::Down);
     press(&mut t, Key::F(10));
     assert_eq!((t.retry_one.take(), t.retry_refused), (Some(refused[1]), false));
-    t.pick("sync-again", 0);
+    t.pick("sync-again", refused[0] as usize);
     assert_eq!(t.retry_one.take(), Some(refused[0]));
     // not on a list where nothing was refused
     press(&mut t, Key::F(2));
@@ -78,6 +78,89 @@ fn one_refused_entry_is_sent_again_and_no_other() {
     press(&mut t, Key::F(4));
     press(&mut t, Key::F(10));
     assert_eq!(t.retry_one, None);
+}
+
+/// The chosen entry goes to the waiting ones while the page is open. F10 pressed twice then sent the
+/// next one, which nobody had chosen.
+#[test]
+fn a_second_f10_never_sends_the_next_entry() {
+    for (gone, n) in [(0, "the first"), (1, "the last")] {
+        let mut t = till();
+        open_page(&mut t);
+        let seqs: Vec<i64> = t.centre().unwrap().rows.iter().map(|r| r.seq).collect();
+        if gone == 1 {
+            press(&mut t, Key::Down);
+        }
+        press(&mut t, Key::F(10));
+        assert_eq!(t.retry_one.take(), Some(seqs[gone]), "{n}");
+        let taken = |seq: i64| {
+            let s = shop(true);
+            let n = s.conn().execute("UPDATE outbox SET state = 'waiting', code = NULL WHERE seq = ?1", [seq]).unwrap();
+            assert_eq!(n, 1);
+            Box::new(s)
+        };
+        t.store = taken(seqs[gone]);
+        press(&mut t, Key::F(10));
+        t.pick("sync-again", seqs[gone] as usize);
+        assert_eq!(t.retry_one, None, "{n}");
+        press(&mut t, Key::Down);
+        press(&mut t, Key::F(10));
+        assert_eq!(t.retry_one.take(), Some(seqs[1 - gone]), "{n}: chosen by hand");
+        // another one left: the chosen one stays chosen, wherever it is in the list now
+        let mut t = till();
+        open_page(&mut t);
+        if gone == 0 {
+            press(&mut t, Key::Down);
+        }
+        t.store = taken(seqs[gone]);
+        press(&mut t, Key::F(10));
+        assert_eq!(t.retry_one.take(), Some(seqs[1 - gone]), "{n} left");
+    }
+}
+
+/// The box lies over the page: the page under it gets no key.
+#[test]
+fn the_about_box_has_the_keys_first() {
+    let mut t = till();
+    open_page(&mut t);
+    t.key(Key::Char("A".into()), Mods { ctrl: true, shift: true, ..Default::default() });
+    assert_eq!((t.screen, t.dialog), (Screen::SyncCentre, Dialog::About));
+    for k in [Key::F(10), Key::F(2), Key::Down] {
+        press(&mut t, k);
+    }
+    assert_eq!((t.retry_one, t.sy_tab), (None, SendTab::Refused));
+    press(&mut t, Key::Esc);
+    assert_eq!((t.screen, t.dialog), (Screen::SyncCentre, Dialog::None));
+    press(&mut t, Key::Esc);
+    assert_eq!(t.screen, Screen::Billing);
+}
+
+/// Ctrl Shift R sends all of them, by the same rule as F10 sends one.
+#[test]
+fn all_are_sent_again_only_when_somebody_is_signed_in() {
+    let all = |t: &mut Till| {
+        t.toast = None;
+        t.key(Key::Char("R".into()), Mods { ctrl: true, shift: true, ..Default::default() });
+        (std::mem::take(&mut t.retry_refused), t.toast.is_some())
+    };
+    let mut t = till();
+    assert_eq!(all(&mut t), (true, true));
+    open_page(&mut t);
+    assert_eq!(all(&mut t), (true, true));
+    press(&mut t, Key::Esc);
+    for d in [Dialog::Pay, Dialog::Return, Dialog::About] {
+        t.dialog = d;
+        assert_eq!(all(&mut t), (false, false), "{d:?}");
+    }
+    t.dialog = Dialog::None;
+    t.search_edited("sugar 1");
+    press(&mut t, Key::Enter);
+    t.start_qty_edit(0);
+    assert!(t.qty_edit.is_some());
+    assert_eq!(all(&mut t), (false, false), "a quantity is being typed");
+    t.qty_edit = None;
+    t.lock();
+    assert_eq!((t.screen, all(&mut t)), (Screen::SignIn, (false, false)));
 }
 
 #[test]
