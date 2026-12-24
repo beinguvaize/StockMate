@@ -41,7 +41,7 @@ const rows = (extra, n = MANY) => Array.from({ length: n }, (_, i) => ({
 let dom; let root; let pg;
 const serve = (tables, opts) => {
   pg = fakePostgrest(tables, opts);
-  pg.opts.maxRows = 1000;
+  Object.assign(pg.opts, { maxRows: 1000 }, opts);
   server.client = createClient('https://fake.supabase.co', 'anon', { global: { fetch: pg.fetch } });
 };
 beforeEach(() => { dom = installMiniDom(); seen.statement = null; seen.sales = []; });
@@ -87,6 +87,37 @@ describe('every row, past one answer', () => {
     await settle();
     expect(page()).toContain('1100');
     expect(page()).toContain('1,10,000');
+  });
+
+  const openByClient = async () => {
+    const { default: ItemDetailView } = await import('./pages/inventory/components/ItemDetailView.jsx');
+    await show(<MemoryRouter><ItemDetailView product={{ id: 'p1', name: 'Rice' }} tenantId="t1" items={[]} /></MemoryRouter>);
+    const tab = (n) => (n.nodeName === 'BUTTON' && n.textContent === 'Clients' ? n : [...(n.childNodes || [])].map(tab).find(Boolean));
+    const button = tab(globalThis.document.body);
+    await act(async () => { button[Object.keys(button).find((k) => k.startsWith('__reactProps$'))].onClick({}); });
+    await settle();
+    return globalThis.document.body.textContent;
+  };
+  const clientRows = (extra) => Array.from({ length: MANY }, (_, i) => ({ id: `c${i}`, tenant_id: 't1', name: `Name ${String(i).padStart(4, '0')}`, deleted_at: null, ...extra }));
+  const billOf = (shopId) => rows({ totalAmount: 100, shopId, items: [{ id: 'p1', quantity: 1, rate: 100 }] }, 1);
+
+  it('Item history: a client past the first 1,000 keeps their name', async () => {
+    serve({ sales: billOf('c1099'), clients: clientRows() });
+    expect(await openByClient()).toContain('Name 1099');
+  });
+
+  it('Item history: no by-client table when the names cannot be read', async () => {
+    serve({ sales: billOf('c1'), clients: clientRows() }, { failRead: (req) => req.table === 'clients' });
+    expect(await openByClient()).toContain('could not read all bills and client names');
+  });
+
+  it('Clients: no figure, not zero, when the receipts cannot be read', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    serve({ client_payments: rows({ amount: 100, client_id: 'c1' }, 3) }, { failRead: (req) => req.table === 'client_payments' });
+    const { default: Clients } = await import('./pages/Clients.jsx');
+    await show(<MemoryRouter><Clients /></MemoryRouter>);
+    expect(text()).toContain('Collected this month—payments not loaded');
+    expect(text()).not.toContain('0 receipts');
   });
 
   it('Profit and loss: the expense breakdown', async () => {
