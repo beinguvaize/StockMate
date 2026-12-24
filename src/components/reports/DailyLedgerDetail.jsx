@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { formatTime } from '../../lib/utils';
 import { methodLabel } from '../../lib/dayBookView';
 import { Button } from '../ui/button';
+import { Badge } from '../ui/badge';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '../ui/table';
 import { Tile, Tiles } from '../daybook/parts';
 
@@ -133,6 +134,7 @@ const DailyLedgerDetail = ({
                     <TableCell className="whitespace-nowrap text-ink-2">{timeOf(tx.createdAt)}</TableCell>
                     <TableCell>
                       <b className="font-tight font-semibold">{tx.title}</b>
+                      {tx.voided && <Badge tone="warn" className="ml-1.5">Voided</Badge>}
                       {!tx.movesCash && <small className="block text-[11.5px]">{credit ? 'Credit · not received' : 'Not cash · balance unchanged'}</small>}
                     </TableCell>
                     <TableCell className="text-body">{credit ? 'Credit' : methodLabel(tx.method)}</TableCell>
