@@ -172,7 +172,8 @@ export const calculateGST = (items = [], businessState = '', clientState = '', o
 
   const totalTax = cgstTotal + sgstTotal + igstTotal;
   const rawGrandTotal = taxableAmount + totalTax;
-  const grandTotal = Math.round(rawGrandTotal);
+  // To a millionth first: 1424.4999999999998 is 1,424.50 and goes up.
+  const grandTotal = Math.round(Number(rawGrandTotal.toFixed(6)));
   const roundOff = grandTotal - rawGrandTotal;
 
   return {

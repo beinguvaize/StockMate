@@ -33,14 +33,21 @@
  * bill the core cannot take is visible instead of silent. A difference is
  * labelled with its cause (CLASSES); the three paisa classes found in stage 1
  * are labelled known. Read it all on /sync-diagnostics/rust-core (demo shop).
+ *
+ * Real shops (flag.js SHOP_CHECK_ON, off): the POS screen only, COUNTS only
+ * (SHOP_STATS_KEY). No ring, no console line about a bill, nothing sent. The
+ * core is fetched when the browser is idle and not on a data-saving line.
  */
 
-import { DEMO_TENANT_ID, FLAG_KEY, shadowEnabled, browserStorage } from './flag';
+import { DEMO_TENANT_ID, FLAG_KEY, shadowEnabled, shopCheckEnabled, SHOP_CHECK_ON, browserStorage } from './flag';
+import { quietImport } from './quietLoad';
 
 export { DEMO_TENANT_ID, FLAG_KEY, shadowEnabled };
 export const RING_KEY = 'bl.rustShadow.diffs';
 export const RING_MAX = 50;
 export const STATS_KEY = 'bl.rustShadow.stats';
+/** The counts from real shops (flag.js SHOP_CHECK_ON), apart from the demo shop's. */
+export const SHOP_STATS_KEY = 'bl.rustShadow.shopStats';
 
 /**
  * Where a bill was compared.
@@ -48,6 +55,9 @@ export const STATS_KEY = 'bl.rustShadow.stats';
  *   pos         the slip printed right after a POS sale (CashBillPrint)
  *   receipt     a saved sale's receipt (POSReceipt: sales list, phone print)
  *   invoice     an invoice that follows a saved sale (InvoiceTemplate)
+ * A saved return is counted as 'return' (returnShadow.js), a quotation, proforma,
+ * challan or Invoice only as 'estimate' (estimateShadow.js); the report adds the
+ * row once there is one.
  */
 export const WHERE = ['pos-screen', 'pos', 'receipt', 'invoice'];
 
@@ -59,6 +69,7 @@ export const WHERE = ['pos-screen', 'pos', 'receipt', 'invoice'];
  */
 export const CLASSES = {
   'float-half-paisa': { known: true, label: 'Half a paisa rounded on a binary number (web shows x.xx5 one paisa down)' },
+  'float-half-rupee': { known: false, label: 'A quotation, proforma or challan whose sum is exactly 50 paise: the web rounded a binary number down, one rupee less' },
   'none-subpaisa-discount': { known: true, label: 'No-GST shop: a discount typed with 3 decimals comes off unrounded' },
   'whole-bill-discount-half-paisa': { known: true, label: 'A discount of the whole bill on goods ending in half a paisa (core: -0.01)' },
   'print-gst-halves': { known: false, label: 'The print halves the GST into CGST and SGST and rounds each half on its own' },
@@ -73,16 +84,18 @@ const APP_VERSION = (typeof import.meta !== 'undefined' && import.meta.env?.VITE
 
 // ── Mapping the web's bill to the core's integers ───────────────────────────
 
-/** `v` × `scale` as an exact integer, or null if `v` has more decimals than that. */
-function exactScaled(v, scale) {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return null;
-  const s = Math.round(n * scale);
-  if (!Number.isSafeInteger(s)) return null;
-  // A typed 0.335 is 0.33500000000000002 as a double: within a millionth of a
-  // step is the same number; further away it has more decimals than the core takes.
-  if (Math.abs(n * scale - s) > 1e-6) return null;
-  return s;
+/**
+ * `v` × `scale` (a power of ten) as an exact integer, or null if `v` has more
+ * decimals than that. Read off the number's own text, which is what the server
+ * is sent and keeps: a typed 0.335 is "0.335", but a worked-out
+ * 0.30000000000000004 is not 0.3 there either, so it is refused, not rounded.
+ */
+export function exactScaled(v, scale) {
+  const m = /^(-?\d+)(?:\.(\d+))?$/.exec(String(Number(v)));
+  const places = Math.round(Math.log10(scale));
+  if (!m || (m[2] || '').length > places) return null;
+  const s = Number(m[1] + (m[2] || '').padEnd(places, '0'));
+  return Number.isSafeInteger(s) ? s || 0 : null;
 }
 
 /**
@@ -90,7 +103,7 @@ function exactScaled(v, scale) {
  * (sale_order_discount_shares, till_bill_totals); the core takes that, in paise.
  * Half away from zero on the typed decimal text, so 0.005 is 1 paisa.
  */
-function discountPaise(raw) {
+export function discountPaise(raw) {
   const n = parseFloat(raw);
   if (!Number.isFinite(n) || n <= 0) return 0;
   const p = Math.round(Number((n * 100).toPrecision(15)));
@@ -111,6 +124,19 @@ function plainDecimal(v, maxIntDigits) {
   const m = /^(\d+)(?:\.(\d{1,18}))?$/.exec(t);
   if (!m || m[1].replace(/^0+/, '').length > maxIntDigits) return null;
   return t;
+}
+
+/**
+ * A price for the core: { price_e4 }, { price } or null when it cannot take it.
+ * Up to 4 decimals go as an integer. Anything longer goes as text, even a hair
+ * off a short price (67.94500000000001): the server keeps the price as sent,
+ * and that hair decides which way an exact half paisa rounds.
+ */
+export function corePrice(v) {
+  const e4 = /\.\d{5,}|e/.test(String(Number(v ?? 0))) ? null : exactScaled(v ?? 0, 10000);
+  if (e4 != null) return e4 < 0 ? null : { price_e4: e4 };
+  const text = plainDecimal(v ?? 0, 8);
+  return text == null ? null : { price: text };
 }
 
 /**
@@ -144,15 +170,9 @@ export function toCoreBill(cart, { taxMode = 'EXCLUSIVE', deliveryFee = 0, servi
     const bp = exactScaled(item?.taxRate ?? 0, 100);
     if (qty == null || qty <= 0) return { skip: 'quantity' };
     if (bp == null || bp < 0 || bp > 10000) return { skip: 'gst-rate' };
-    const priceE4 = exactScaled(item?.price ?? 0, 10000);
-    if (priceE4 != null) {
-      if (priceE4 < 0) return { skip: 'price' };
-      out.push({ qty_milli: qty, price_e4: priceE4, line_discount_paise: 0, gst_bp: bp });
-    } else {
-      const text = plainDecimal(item?.price ?? 0, 8);
-      if (text == null) return { skip: 'price' };
-      out.push({ qty_milli: qty, price: text, line_discount_paise: 0, gst_bp: bp });
-    }
+    const price = corePrice(item?.price);
+    if (!price) return { skip: 'price' };
+    out.push({ qty_milli: qty, ...price, line_discount_paise: 0, gst_bp: bp });
   }
   const d = discountPaise(discount);
   if (d == null) return { skip: 'discount' };
@@ -350,9 +370,9 @@ export function shadowDifferences(storage = browserStorage()) {
 const emptyCounts = () => ({ compared: 0, same: 0, different: 0, coreError: 0, failed: 0, skipped: {}, classes: {} });
 
 /** { since, where: { [where]: counts } } from storage (never throws). */
-export function shadowStats(storage = browserStorage()) {
+export function shadowStats(storage = browserStorage(), statsKey = STATS_KEY) {
   try {
-    const v = JSON.parse(storage?.getItem(STATS_KEY) || 'null');
+    const v = JSON.parse(storage?.getItem(statsKey) || 'null');
     if (v && typeof v === 'object' && v.where && typeof v.where === 'object') return v;
   } catch {
     // unreadable: start again
@@ -361,9 +381,9 @@ export function shadowStats(storage = browserStorage()) {
 }
 
 /** Counts one outcome. `extra` = { reason } for a skip, { cls } for a difference. */
-export function countOutcome(where, status, extra = {}, storage = browserStorage()) {
+export function countOutcome(where, status, extra = {}, storage = browserStorage(), statsKey = STATS_KEY) {
   try {
-    const st = shadowStats(storage);
+    const st = shadowStats(storage, statsKey);
     if (!st.since) st.since = new Date().toISOString();
     const c = { ...emptyCounts(), ...(st.where[where] || {}) };
     if (status === 'same' || status === 'different') c.compared += 1;
@@ -380,7 +400,7 @@ export function countOutcome(where, status, extra = {}, storage = browserStorage
     if (status === 'core-error') c.coreError += 1;
     if (status === 'failed') c.failed += 1;
     st.where[where] = c;
-    storage?.setItem(STATS_KEY, JSON.stringify(st));
+    storage?.setItem(statsKey, JSON.stringify(st));
   } catch {
     // storage blocked or full: counting is best effort
   }
@@ -391,6 +411,7 @@ export function clearShadowRecord(storage = browserStorage()) {
   ring = [];
   try {
     storage?.removeItem(STATS_KEY);
+    storage?.removeItem(SHOP_STATS_KEY);
     storage?.removeItem(RING_KEY);
   } catch {
     // nothing else to do
@@ -413,17 +434,45 @@ function logOnce(kind, err) {
   }
 }
 
+/** False once the core failed to load on this page. */
+export const coreUsable = () => !broken;
+
+/** The service worker's cache of the .wasm (pwaCaching.js). */
+export const CORE_CACHE = 'rust-core';
+
+/** Starts the core. A kept .wasm that does not start is thrown away, so the next page fetches it again. */
+export async function startCore(m) {
+  try {
+    await m.default();
+  } catch (e) {
+    // Best effort, not waited for: the failure must be told at once.
+    Promise.resolve().then(() => globalThis.caches?.delete(CORE_CACHE)).catch(() => {});
+    throw e;
+  }
+  return m;
+}
+
 /** Loads the core once (a separate chunk + .wasm); shared with drive.js. */
 export function loadCore() {
   if (!corePromise) {
     // A separate chunk and a separate .wasm asset: nothing of the core is in the
     // main bundle, and nothing is fetched until the switch is on.
-    corePromise = import('./pkg/bookledger_core_wasm.js').then(async (m) => {
-      await m.default();
-      return m;
-    });
+    corePromise = quietImport('bookledger_core_wasm', () => import('./pkg/bookledger_core_wasm.js')).then(startCore);
   }
   return corePromise;
+}
+
+/** Loads the core for a real shop: when the browser is idle, never on a data-saving line. */
+function loadCoreWhenIdle() {
+  if (corePromise) return corePromise;
+  return new Promise((resolve) => {
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(resolve, { timeout: 30000 });
+    else setTimeout(resolve, 5000);
+  }).then(loadCore);
+}
+
+function savesData() {
+  return typeof navigator !== 'undefined' && navigator.connection?.saveData === true;
 }
 
 const lastKeys = new Map(); // where -> the last bill compared there
@@ -436,7 +485,10 @@ const lastKeys = new Map(); // where -> the last bill compared there
 export function shadowBillTotals(tenantId, cart, opts, webTotals, deps = {}) {
   try {
     const storage = 'storage' in deps ? deps.storage : browserStorage();
-    if (broken || !shadowEnabled(tenantId, storage)) return Promise.resolve({ status: 'off' });
+    if (broken) return Promise.resolve({ status: 'off' });
+    const countsOnly = shopCheckEnabled(tenantId, 'shopCheckOn' in deps ? deps.shopCheckOn : SHOP_CHECK_ON);
+    if (countsOnly ? savesData() : !shadowEnabled(tenantId, storage)) return Promise.resolve({ status: 'off' });
+    if (countsOnly && !(Array.isArray(cart) && cart.length)) return Promise.resolve({ status: 'empty' });
     // Only the numbers: no names, codes or customer details leave the cart.
     const input = {
       taxMode: opts?.taxMode || 'EXCLUSIVE',
@@ -457,7 +509,7 @@ export function shadowBillTotals(tenantId, cart, opts, webTotals, deps = {}) {
       const r = compareBill(core, input.lines, input, snapshot);
       if (r.status === 'different') r.cls = classify(core, 'pos-screen', r.bill, input.discount, r);
       return r;
-    });
+    }, countsOnly);
   } catch (err) {
     logOnce('the shadow check failed', err);
     return Promise.resolve({ status: 'failed' });
@@ -466,17 +518,20 @@ export function shadowBillTotals(tenantId, cart, opts, webTotals, deps = {}) {
 
 /**
  * Loads the core (once), runs `compare(core)`, counts the outcome under `where`
- * and records a difference. Never throws, never rejects.
+ * and records a difference. Never throws, never rejects. `countsOnly` (a real
+ * shop): the count is all that is kept; no bill reaches the ring or the console.
  */
-function runShadow(where, storage, deps, input, compare) {
-  const load = deps.loadCore || loadCore;
+export function runShadow(where, storage, deps, input, compare, countsOnly = false) {
+  const load = deps.loadCore || (countsOnly ? loadCoreWhenIdle : loadCore);
+  const statsKey = countsOnly ? SHOP_STATS_KEY : STATS_KEY;
   return Promise.resolve()
     .then(load)
     .then(
       (core) => {
         try {
           const r = compare(core);
-          countOutcome(where, r.status, { reason: r.reason, cls: r.cls }, storage);
+          countOutcome(where, r.status, { reason: r.reason, cls: r.cls }, storage, statsKey);
+          if (countsOnly) return { status: r.status, reason: r.reason, cls: r.cls };
           if (r.status === 'different') {
             recordDifference({
               at: new Date().toISOString(),
@@ -494,13 +549,14 @@ function runShadow(where, storage, deps, input, compare) {
           }
           return r;
         } catch (err) {
-          countOutcome(where, 'failed', {}, storage);
-          logOnce('a bill could not be compared', err);
+          countOutcome(where, 'failed', {}, storage, statsKey);
+          logOnce('a bill could not be compared', countsOnly ? undefined : err);
           return { status: 'failed' };
         }
       },
       (err) => {
-        broken = true;
+        broken = true; // off until the page is opened again, so this counts once
+        countOutcome(where, 'failed', {}, storage, statsKey);
         logOnce('the Rust core did not load', err);
         return { status: 'failed' };
       },

@@ -2,6 +2,7 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
+import { precacheFiles, rustCoreFile } from './pwaCaching.js'
 
 // Electron builds run under npm scripts prefixed "electron:" (electron:build,
 // electron:preview, etc.) and always pass --base=./ for file:// compatibility.
@@ -24,7 +25,7 @@ export default defineConfig({
       workbox: {
         skipWaiting: true,
         clientsClaim: true,
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+        ...precacheFiles,
         // Only cache Supabase REST API reads — never auth or realtime.
         // Auth token refresh must always hit the network; realtime is a
         // WebSocket and won't match this rule anyway.
@@ -37,7 +38,7 @@ export default defineConfig({
             networkTimeoutSeconds: 4,
             cacheableResponse: { statuses: [0, 200] },
           },
-        }],
+        }, rustCoreFile],
       },
       manifest: {
         name: 'StockMate — Smart Business Manager',
