@@ -100,11 +100,31 @@ fn closing_the_program_and_setting_the_clock_back_end_no_wait() {
     let mut s = open_till_store(&dir, &key, at(2).unix).unwrap();
     assert_eq!(check(&mut s, anil, "4071", at(2)), Err(StaffFail::Wait { seconds: 14 * 60 }));
     let year = 60 * 24 * 365;
-    assert_eq!(check(&mut s, anil, "4071", at(-year)), Err(StaffFail::Wait { seconds: WAIT_SECONDS }));
+    assert_eq!(check(&mut s, anil, "4071", at(-year)), Err(StaffFail::Wait { seconds: WAIT_MINUTES * 60 }));
     assert_eq!(check(&mut s, anil, "4071", at(5 - year)), Err(StaffFail::Wait { seconds: 10 * 60 }), "and it does not last a year");
     assert!(check(&mut s, anil, "4071", at(15 - year)).is_ok());
     drop(s);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_owner_chooses_how_long_the_wait_is() {
+    let (mut s, meera, anil) = store();
+    assert_eq!(wait(&s), 15);
+    assert_eq!(set_wait(&mut s, 1, By::Owner { id: anil, pin: "4071" }, at(1)), Err(StaffFail::NotAllowed));
+    assert_eq!(set_wait(&mut s, 1, By::Own { pin: "4071" }, at(1)), Err(StaffFail::NotAllowed));
+    for minutes in [0, -1, 61, i64::MAX] {
+        assert_eq!(set_wait(&mut s, minutes, By::SignedIn { id: meera }, at(1)), Err(StaffFail::Minutes));
+    }
+    set_wait(&mut s, 1, By::Owner { id: meera, pin: OWNER }, at(1)).unwrap();
+    for _ in 0..TRIES {
+        check(&mut s, anil, "9999", at(1)).unwrap_err();
+    }
+    assert_eq!(check(&mut s, anil, "4071", at(1)), Err(StaffFail::Wait { seconds: 60 }));
+    assert!(check(&mut s, anil, "4071", at(2)).is_ok());
+    // a value nobody could have chosen
+    s.set_setting(WAIT_KEY, "0").unwrap();
+    assert_eq!(wait(&s), 15);
 }
 
 #[test]

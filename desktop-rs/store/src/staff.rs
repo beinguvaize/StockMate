@@ -5,8 +5,8 @@
 //!   loses the PIN here at the next list, and nothing else: their name stays for old bills.
 //! * A PIN is kept scrambled and cannot be shown to anybody. An owner can only have a new one set.
 //! * The rules are the ones of the server's design for till PINs (`set_till_pin`): 4 to 8 digits,
-//!   6 to 8 for a person who approves; 5 wrong ones in a row = 15 minutes of waiting, and
-//!   after that every wrong one again.
+//!   6 to 8 for a person who approves; 5 wrong ones in a row = a wait of 15 minutes, and after
+//!   that every wrong one again. An owner can choose another wait ([`set_wait`]).
 //! * A try is counted BEFORE the PIN is looked at, so closing the program at the right moment
 //!   gives no free tries.
 //!
@@ -27,7 +27,10 @@ pub const DIGITS: std::ops::RangeInclusive<usize> = 4..=8;
 pub const APPROVER_DIGITS: usize = 6;
 /// Wrong ones in a row, then a wait.
 pub const TRIES: i64 = 5;
-pub const WAIT_SECONDS: i64 = 15 * 60;
+/// The wait, if the owner chose no other.
+pub const WAIT_MINUTES: i64 = 15;
+pub const WAITS: std::ops::RangeInclusive<i64> = 1..=60;
+const WAIT_KEY: &str = "staff_wait_minutes";
 /// Numbers below are the sample cashiers'.
 const FIRST_ID: i64 = 101;
 
@@ -68,6 +71,8 @@ pub enum StaffFail {
     Digits { least: usize, most: usize },
     /// Like 1234, 0000 or 1212. Also if another approver has it (nobody is told that).
     TooEasy,
+    /// Not one of [`WAITS`].
+    Minutes,
     /// It would leave no owner with a PIN.
     LastOwner,
     /// The list is empty or has no owner: nothing was changed.
@@ -290,10 +295,7 @@ pub fn clear_pin(s: &mut SqlStore, id: u32, by: By, at: Stamp) -> Res<()> {
 /// Lets a person approve, or not any more. One who may from now on needs a new, longer PIN.
 pub fn set_approver(s: &mut SqlStore, id: u32, yes: bool, by: By, at: Stamp) -> Res<()> {
     let who = get(s.conn(), id)?.s;
-    let by = allowed(s, id, by, at)?;
-    if !get(s.conn(), by)?.s.rights.owner() {
-        return Err(StaffFail::NotAllowed);
-    }
+    let by = owner(s, by, at)?;
     if who.rights.owner() || who.approves == yes {
         return Ok(());
     }
@@ -307,13 +309,23 @@ pub fn set_approver(s: &mut SqlStore, id: u32, yes: bool, by: By, at: Stamp) -> 
     Ok(())
 }
 
+fn who_asks(s: &mut SqlStore, own: Option<u32>, by: By, at: Stamp) -> Res<Staff> {
+    match by {
+        By::Own { pin } => check(s, own.ok_or(StaffFail::NotAllowed)?, pin, at),
+        By::Owner { id, pin } => check(s, id, pin, at),
+        By::SignedIn { id } => Ok(get(s.conn(), id)?.s),
+    }
+}
+
+/// Only an owner. Who it was.
+fn owner(s: &mut SqlStore, by: By, at: Stamp) -> Res<u32> {
+    let who = who_asks(s, None, by, at)?;
+    if who.rights.owner() { Ok(who.id) } else { Err(StaffFail::NotAllowed) }
+}
+
 /// Who it was. An owner for anybody, everybody else for themselves.
 fn allowed(s: &mut SqlStore, id: u32, by: By, at: Stamp) -> Res<u32> {
-    let who = match by {
-        By::Own { pin } => check(s, id, pin, at)?,
-        By::Owner { id, pin } => check(s, id, pin, at)?,
-        By::SignedIn { id } => get(s.conn(), id)?.s,
-    };
+    let who = who_asks(s, Some(id), by, at)?;
     if who.id == id || who.rights.owner() { Ok(who.id) } else { Err(StaffFail::NotAllowed) }
 }
 
@@ -330,6 +342,24 @@ fn easy(pin: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------- wrong tries
+
+/// Minutes to wait after too many wrong ones.
+pub fn wait(s: &SqlStore) -> i64 {
+    s.setting(WAIT_KEY).and_then(|v| v.parse().ok()).filter(|m| WAITS.contains(m)).unwrap_or(WAIT_MINUTES)
+}
+
+/// From the next wrong one on; a wait that has begun stays as it is.
+pub fn set_wait(s: &mut SqlStore, minutes: i64, by: By, at: Stamp) -> Res<()> {
+    let by = owner(s, by, at)?;
+    if !WAITS.contains(&minutes) {
+        return Err(StaffFail::Minutes);
+    }
+    let tx = s.conn_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", params![WAIT_KEY, minutes.to_string()])?;
+    log(&tx, at, "WAIT", None, Some(by))?;
+    tx.commit()?;
+    Ok(())
+}
 
 #[derive(Clone, Copy)]
 enum Counter {
@@ -354,15 +384,16 @@ impl Counter {
 /// Counts one more, on the disk before this returns. How many are left if this one is wrong.
 fn count_try(s: &mut SqlStore, of: Counter, at: Stamp) -> Res<u32> {
     let now = at.unix;
+    let wait = wait(s) * 60;
     let tx = s.conn_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (place, id) = of.place();
     let (fails, from, until): (i64, Option<i64>, Option<i64>) = tx.query_row(&format!("SELECT fails, wait_from, wait_until FROM {place}"), [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     if let (Some(from), Some(until)) = (from, until) {
         if now < from {
             // the clock was set back: the wait begins again, or it could last for years
-            of.update(&tx, &format!("wait_from = {now}, wait_until = {}", now + WAIT_SECONDS))?;
+            of.update(&tx, &format!("wait_from = {now}, wait_until = {}", now + wait))?;
             tx.commit()?;
-            return Err(StaffFail::Wait { seconds: WAIT_SECONDS });
+            return Err(StaffFail::Wait { seconds: wait });
         }
         if now < until {
             return Err(StaffFail::Wait { seconds: until - now });
@@ -370,7 +401,7 @@ fn count_try(s: &mut SqlStore, of: Counter, at: Stamp) -> Res<u32> {
     }
     let fails = fails + 1;
     if fails >= TRIES {
-        of.update(&tx, &format!("fails = {fails}, wait_from = {now}, wait_until = {}", now + WAIT_SECONDS))?;
+        of.update(&tx, &format!("fails = {fails}, wait_from = {now}, wait_until = {}", now + wait))?;
         log(&tx, at, "LAST_TRY", if let Counter::Of(id) = of { Some(id) } else { None }, None)?;
     } else {
         of.update(&tx, &format!("fails = {fails}, wait_from = NULL, wait_until = NULL"))?;
