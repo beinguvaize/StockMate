@@ -1315,3 +1315,82 @@ fn on_a_full_drive_damaged_copies_go_too() {
     made(p.small(&|| one * 9 / 2, 12));
     assert_eq!(good(), 1);
 }
+
+#[test]
+fn the_list_does_not_grow_for_ever() {
+    let _alone = alone();
+    let (p, mut s) = place("list-short");
+    let mut longest = 0;
+    let mut last = String::new();
+    for n in 0..80 {
+        sell(&mut s);
+        last = text_name(&made(p.back_up(day(n))).0).to_owned();
+        longest = longest.max(std::fs::metadata(list_file(&p)).unwrap().len());
+    }
+    let till = last.split('-').nth(2).unwrap().to_owned();
+    let list = read_list(&p.to, &till).unwrap();
+    let there = p.names();
+    assert!(longest < 16_000, "the list was {longest} bytes long, for {} copies", there.len());
+    assert!(list.names.len() < there.len() + 20, "{} names for {} copies", list.names.len(), there.len());
+    for name in &there {
+        assert!(list.names.contains(name) && list.digests.contains_key(name), "{name} is not in the list with its digest");
+    }
+
+    // all copies are taken away by hand: the numbers still go on
+    let number = parse_name(&last, &till).unwrap().number;
+    for name in &there {
+        std::fs::remove_file(p.to.join(name)).unwrap();
+    }
+    for _ in 0..60 {
+        p.list_as_made(&file_name(&till, 1, &day(0)));
+    }
+    let _ = tidy(&p.dir, &p.src, &p.to, day(80), &Knobs::NONE).unwrap();
+    let list = read_list(&p.to, &till).unwrap();
+    assert_eq!(list.names.iter().collect::<Vec<_>>(), [&last]);
+    let next = made(p.back_up(day(81))).0;
+    assert_eq!(parse_name(text_name(&next), &till).unwrap().number, number + 1);
+}
+
+/// What the list says about a copy that is there is the same before, after, and at every byte
+/// at which the power can go.
+#[test]
+fn a_list_that_is_cut_off_while_it_is_made_short_forgets_no_copy() {
+    let (p, _s) = place("list-cut");
+    let name = |n: u64| file_name("ab12", n, &day(n as i64));
+    let digest = |n: u64| format!("{n:064x}");
+    let mut long = String::new();
+    for n in 1..=40 {
+        long += &format!("\n{0}\n\n{0} {1}\n", name(n), sealed(&name(n), &digest(n)));
+        // 8 was bad and is right again, 16 was right and is bad now
+        let (ok, bad) = (format!("\n{} {}\n", name(n), sealed(&name(n), "ok 2026-12-20 12:00")), format!("\n{} bad\n", name(n)));
+        long += &match n { 8 => bad + &ok, 16 => ok + &bad, _ => String::new() };
+    }
+    for n in [8, 16, 24] {
+        std::fs::write(p.to.join(name(n)), b"x").unwrap();
+    }
+    std::fs::write(p.to.join(format!("{}.part", name(30))), b"x").unwrap();
+    let says = |text: &[u8]| {
+        let m = Made::parse(text);
+        [8, 16, 24, 30, 40].map(|n| (m.names.contains(&name(n)), m.digests.get(&name(n)).cloned(), m.bad.contains(&name(n)), m.checked.get(&name(n)).filter(|_| !m.bad.contains(&name(n))).cloned()))
+    };
+    let before = says(long.as_bytes());
+    let path = made_file(&p.to, "ab12");
+    std::fs::write(&path, &long).unwrap();
+    let mut open = MadeHere::open(path.clone()).unwrap();
+    open.shorten(&p.to, "ab12").unwrap();
+    open.add("one more").unwrap();
+    drop(open);
+    let after = std::fs::read(&path).unwrap();
+    let short = after.strip_suffix(b"\none more\n").expect("what comes next goes to the end");
+    assert!(short.len() < 1500, "{} bytes", short.len());
+    let known = says(short);
+    assert_eq!(known[..4], before[..4]);
+    assert!(known[4].0, "the highest number stays");
+    assert_eq!(Made::parse(short).names.len(), 5);
+
+    let long = long.as_bytes();
+    for cut in 0..=short.len() {
+        assert_eq!(says(&[long, b"\n", &short[..cut]].concat())[..4], before[..4], "added to {cut}");
+        assert_eq!(says(&[&short[..cut], &long[cut..], b"\n", short].concat())[..4], before[..4], "written over to {cut}");
+    }
+}

@@ -20,6 +20,8 @@ import { surplusLabel } from '../lib/checkoutMoney';
 import { canDispatch, isPendingDispatch, returnHeldReason } from '../lib/billDispatch';
 import { Card } from '../../../components/ui/card';
 import { rankTopSelling } from '../../../lib/topSelling';
+import { countsAsSale } from '../../../lib/daySales';
+import { ymdOf } from '../../../lib/dashboardFigures';
 import { minutesOfDay, revenueComparison, inComparison, revenueChange } from '../../../lib/salesComparison';
 
 // Payment method -> how it reads under the client name.
@@ -34,6 +36,13 @@ const isPaidStatus = (s) => s === 'PAID' || s === 'COMPLETED';
 // inflate the Due total and Pending count) — they get their own red
 // "Failed" badge, matching how the mobile app labels them.
 const isVoidStatus = (s) => s === 'VOIDED' || s === 'FAILED' || s === 'CANCELLED';
+// Which bills count is lib/daySales countsAsSale, the rule of the "Today" line
+// above the list and of the Dashboard. One that does not count reads as voided
+// here, whichever of its fields says so.
+const statusOf = (sale) => {
+  const status = (sale.paymentStatus ?? sale.status ?? 'PENDING').toUpperCase();
+  return isVoidStatus(status) || countsAsSale(sale) ? status : 'VOIDED';
+};
 
 const shortRef = (id) => {
   if (!id) return '';
@@ -87,7 +96,7 @@ const DELIVERY_BADGE = {
 // Date from the sale's own date (a back-dated or edited sale keeps it), time
 // from when it was rung up: "22 Nov, 4:10 pm".
 const whenOf = (sale) => {
-  const day = formatShortDateTime(String(sale.date || '').slice(0, 10));
+  const day = formatShortDateTime(ymdOf(sale.date));
   if (!day) return formatShortDateTime(sale.created_at) || '—';
   const t = timeOf(sale.created_at);
   return t ? `${day}, ${t}` : day;
@@ -128,7 +137,7 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
     if (!cid) return 'Walk-in';
     return clients.find(c => c.id === cid)?.name || 'Walk-in';
   }, [clients]);
-  const getStatus = (sale) => (sale.paymentStatus ?? sale.status ?? 'PENDING').toUpperCase();
+  const getStatus = statusOf;
   const getProductName = useCallback((pid) => {
     return products.find(p => p.id === pid)?.name || 'Unknown';
   }, [products]);
@@ -146,7 +155,7 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
   // ---------- Date range window (in IST) ----------
   const inDateRange = useCallback((sale) => {
     if (dateFilter === 'ALL') return true;
-    const saleDate = (sale.date || '').slice(0, 10);
+    const saleDate = ymdOf(sale.date);
     if (!saleDate) return false;
     const today = todayISOInAppTZ();
     if (dateFilter === 'TODAY') return saleDate === today;
@@ -824,7 +833,7 @@ const SaleDetail = ({
   clientName2, clientOutstanding = 0, clientBills = 0,
 }) => {
   const items = Array.isArray(sale.items) ? sale.items : [];
-  const status = (sale.paymentStatus ?? sale.status ?? 'PENDING').toUpperCase();
+  const status = statusOf(sale);
   const paid = isPaidStatus(status);
   const voided = isVoidStatus(status);
 
