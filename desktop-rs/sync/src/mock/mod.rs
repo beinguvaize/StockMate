@@ -189,6 +189,23 @@ pub struct State {
     pub clients: HashMap<String, Value>,
     tables: HashMap<String, Vec<Value>>,
     deleted_balances: Vec<(String, String)>,
+    /// (table, id, when) of rows deleted for good, as `_sync_tombstones`.
+    tombstones: Vec<(String, String, String)>,
+    /// `sync_deletions` gives at most this many (0 = 2000).
+    pub most_deletions: usize,
+    pub restored_at: Option<String>,
+    /// This login reads nothing any more, as one that was switched off.
+    pub switched_off: bool,
+    /// Tables whose rows this login may not see. As with row level security: no error, no rows.
+    pub hidden: HashSet<String>,
+    /// Every read of this table fails.
+    pub broken: Option<&'static str>,
+    /// The server's own limit on rows in an answer (0 = none), whatever is asked for.
+    pub row_limit: usize,
+    /// Rows the last read would have given without its limit.
+    last_total: usize,
+    /// Requests for rows, by table.
+    pub reads: HashMap<String, u64>,
     tick: u64,
     rng: u64,
     pub faults: Faults,
@@ -237,6 +254,9 @@ pub struct State {
     /// Seconds added to the real clock for `server_time` / `now`.
     pub clock_offset: i64,
 }
+
+/// Tables of the shop's copy whose `id` is a uuid on the server, not a text.
+const UUID_IDS: &[&str] = &["inventory_locations", "inventory_balances", "product_batches", "price_lists", "orders"];
 
 pub struct Mock {
     pub url: String,
@@ -296,6 +316,15 @@ impl State {
         self.tick += 1;
         let s = now_unix() + self.clock_offset;
         format!("{}.{:06}+00:00", &crate::wire::iso(s, 0)[..19], self.tick % 1_000_000)
+    }
+
+    /// The server's clock, from now on.
+    pub fn set_time(&mut self, unix: i64) {
+        self.clock_offset = unix - now_unix();
+    }
+
+    pub fn time(&self) -> i64 {
+        now_unix() + self.clock_offset
     }
 
     fn server_time(&self) -> String {
@@ -380,6 +409,41 @@ impl State {
         }
         let at = self.stamp();
         self.deleted_balances.push((id.to_string(), at));
+    }
+
+    /// Deleted for good. The rows of `lines` that belong to it go without a trace.
+    pub fn delete_row(&mut self, table: &str, id: &str) {
+        if let Some(t) = self.tables.get_mut(table) {
+            t.retain(|r| r["id"] != id);
+        }
+        let at = self.stamp();
+        self.tombstones.push((table.into(), id.into(), at));
+    }
+
+    /// A bill with `n` lines, as other clients make them. Writing it again throws the old lines
+    /// away without a trace, as the server does.
+    pub fn put_bill(&mut self, id: &str, n: usize, version: u64) {
+        self.table_mut("sale_items").retain(|l| l["sale_id"] != id);
+        for k in 0..n {
+            let l = json!({"id": format!("{id}-v{version}-{k}"), "tenant_id": TENANT, "sale_id": id, "product_id": "PRD-00001", "quantity": 1.5, "updated_at": "2026-01-01T00:00:00+00:00"});
+            self.table_mut("sale_items").push(l);
+        }
+        self.upsert("sales", json!({"id": id, "tenant_id": TENANT, "date": "2026-12-01", "totalAmount": format!("{version}.05"), "bill_no": id}));
+    }
+
+    pub fn table_mut(&mut self, table: &str) -> &mut Vec<Value> {
+        self.tables.entry(table.to_string()).or_default()
+    }
+
+    fn deletions(&self, user: &str, b: &Value) -> (u16, Value) {
+        if self.switched_off || self.tenant_of(user).is_empty() {
+            return (403, json!({"code": "42501", "message": "Access denied"}));
+        }
+        let since = us(b["p_since"].as_str().unwrap_or(""));
+        let asked: Vec<&str> = b["p_tables"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        let most = if self.most_deletions == 0 { 2000 } else { self.most_deletions };
+        let all: Vec<Value> = self.tombstones.iter().filter(|t| asked.contains(&t.0.as_str()) && us(&t.2) > since).map(|t| json!([t.0, t.1, t.2])).collect();
+        (200, json!({"now": self.server_time(), "more": all.len() > most, "rows": all.into_iter().take(most).collect::<Vec<_>>()}))
     }
 
     /// A bill number some other till already used (for BILL_NO_TAKEN).
@@ -694,7 +758,7 @@ impl State {
 
     fn probe(&mut self, user: &str, b: &Value) -> (u16, Value) {
         let tenant = self.tenant_of(user);
-        if b["p_tenant_id"].as_str() != Some(tenant.as_str()) {
+        if self.switched_off || b["p_tenant_id"].as_str() != Some(tenant.as_str()) {
             return (403, json!({"code": "42501", "message": "Access denied"}));
         }
         let mut t = serde_json::Map::new();
@@ -709,19 +773,33 @@ impl State {
             }
             t.insert(key, a);
         }
-        (200, json!({"v": 2, "now": self.server_time(), "restored_at": null, "t": t}))
+        (200, json!({"v": 2, "now": self.server_time(), "restored_at": self.restored_at, "t": t}))
     }
 
-    fn read(&self, user: &str, table: &str, q: &HashMap<String, String>) -> (u16, Value) {
+    fn read(&mut self, user: &str, table: &str, q: &HashMap<String, String>) -> (u16, Value) {
         let tenant = self.tenant_of(user);
         if q.get("tenant_id").map(String::as_str) != Some(&format!("eq.{tenant}")) {
             return (400, json!({"code": "PGRST100", "message": "tenant filter missing"}));
         }
+        *self.reads.entry(table.to_string()).or_default() += 1;
+        if self.broken == Some(table) {
+            return (400, json!({"code": "42703", "message": "a column is not there"}));
+        }
+        // PostgREST turns every value of a filter into the column's type first
+        let empty = |v: &str| ["gt.\"\"", "eq.\"\"", "gt.,", "gt.)"].iter().any(|e| v.contains(e)) || v == "gt.";
+        if UUID_IDS.contains(&table) && (q.get("and").is_some_and(|v| empty(v)) || q.get("or").is_some_and(|v| empty(v)) || q.get("id").is_some_and(|v| empty(v) || v.contains("\"\""))) {
+            return (400, json!({"code": "22P02", "message": "invalid input syntax for type uuid: \"\""}));
+        }
+        if self.switched_off || self.hidden.contains(table) {
+            self.last_total = 0;
+            return (200, json!([]));
+        }
         let rows = match table {
-            "price_lists" | "party_price_lists" | "item_units" | "product_categories" => Vec::new(),
+            "party_price_lists" | "item_units" | "product_categories" => Vec::new(),
             t => match self.tables.get(t) {
                 Some(v) => v.clone(),
                 None if matches!(t, "products" | "clients" | "inventory_balances" | "inventory_locations" | "business_profile") => Vec::new(),
+                None if crate::shop::TABLES.iter().any(|x| x.name == t || x.lines.as_ref().is_some_and(|l| l.name == t)) => Vec::new(),
                 None => return (404, json!({"code": "PGRST205", "message": format!("Could not find the table 'public.{t}'")})),
             },
         };
@@ -742,11 +820,125 @@ impl State {
                 ru > u || (ru == u && r["id"].as_str().unwrap_or("") > i.as_str())
             });
         }
-        rows.sort_by(|a, b| (us(a["updated_at"].as_str().unwrap_or("")), a["id"].as_str().unwrap_or("").to_string()).cmp(&(us(b["updated_at"].as_str().unwrap_or("")), b["id"].as_str().unwrap_or("").to_string())));
-        if let Some(l) = q.get("limit").and_then(|l| l.parse::<usize>().ok()) {
-            rows.truncate(l);
+        if let Some(all) = q.get("and") {
+            let Some(f) = logic(&format!("and{all}")) else { return (400, json!({"code": "PGRST100", "message": format!("failed to parse logic tree ({all})")})) };
+            rows.retain(|r| f.holds(r));
+        }
+        for (k, v) in q {
+            if let Some(list) = v.strip_prefix("in.") {
+                let Some(ids) = in_ids(list) else { return (400, json!({"code": "PGRST100", "message": "in list"})) };
+                rows.retain(|r| ids.iter().any(|i| Some(i.as_str()) == r[k].as_str()));
+            }
+        }
+        if q.get("order").is_some_and(|o| o == "id.asc") {
+            let after = q.get("id").and_then(|v| v.strip_prefix("gt.")).unwrap_or("");
+            rows.retain(|r| r["id"].as_str().unwrap_or("") > after);
+            rows.sort_by_key(|r| r["id"].as_str().unwrap_or("").to_string());
+        } else {
+            rows.sort_by(|a, b| (us(a["updated_at"].as_str().unwrap_or("")), a["id"].as_str().unwrap_or("").to_string()).cmp(&(us(b["updated_at"].as_str().unwrap_or("")), b["id"].as_str().unwrap_or("").to_string())));
+        }
+        self.last_total = rows.len();
+        let most = if self.row_limit == 0 { usize::MAX } else { self.row_limit };
+        rows.truncate(q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(usize::MAX).min(most));
+        if let Some(cols) = q.get("select").filter(|c| *c != "*") {
+            // a test row need not have every column
+            rows = rows.iter().map(|r| Value::Object(cols.split(',').map(|c| (c.to_string(), r.get(c).cloned().unwrap_or(Value::Null))).collect())).collect();
         }
         (200, Value::Array(rows))
+    }
+}
+
+/// PostgREST's `and=(...)`: what the shop's copy asks with. Anything else does not parse.
+enum Logic {
+    And(Vec<Logic>),
+    Or(Vec<Logic>),
+    /// column, operator, value
+    Is(String, String, String),
+}
+
+fn logic(s: &str) -> Option<Logic> {
+    for (name, make) in [("and(", Logic::And as fn(Vec<Logic>) -> Logic), ("or(", Logic::Or)] {
+        if let Some(inner) = s.strip_prefix(name).and_then(|r| r.strip_suffix(')')) {
+            let (mut parts, mut depth, mut quoted, mut from) = (Vec::new(), 0, false, 0);
+            let mut escaped = false;
+            for (i, c) in inner.char_indices() {
+                if escaped || c == '\\' {
+                    escaped = !escaped;
+                    continue;
+                }
+                match c {
+                    '"' => quoted = !quoted,
+                    '(' if !quoted => depth += 1,
+                    ')' if !quoted => depth -= 1,
+                    ',' if !quoted && depth == 0 => {
+                        parts.push(logic(&inner[from..i])?);
+                        from = i + 1;
+                    }
+                    _ => {}
+                }
+            }
+            parts.push(logic(&inner[from..])?);
+            return (depth == 0 && !quoted).then(|| make(parts));
+        }
+    }
+    let mut w = s.splitn(3, '.');
+    let (col, op, val) = (w.next()?, w.next()?, w.next()?);
+    let known = !col.is_empty() && col.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && ["gt", "gte", "eq", "is"].contains(&op);
+    if !known {
+        return None;
+    }
+    Some(Logic::Is(col.into(), op.into(), unquoted(val)?))
+}
+
+/// `"a\"b"` -> `a"b`; a value without quotes as it is.
+fn unquoted(s: &str) -> Option<String> {
+    let Some(inner) = s.strip_prefix('"') else { return Some(s.into()) };
+    let mut out = String::new();
+    let mut c = inner.strip_suffix('"')?.chars();
+    while let Some(x) = c.next() {
+        out.push(if x == '\\' { c.next()? } else { x });
+    }
+    Some(out)
+}
+
+/// `("a","b")`
+fn in_ids(list: &str) -> Option<Vec<String>> {
+    let inner = list.strip_prefix('(')?.strip_suffix(')')?;
+    let (mut out, mut from, mut quoted, mut escaped) = (Vec::new(), 0, false, false);
+    for (i, c) in inner.char_indices() {
+        if escaped || c == '\\' {
+            escaped = !escaped;
+            continue;
+        }
+        match c {
+            '"' => quoted = !quoted,
+            ',' if !quoted => {
+                out.push(unquoted(&inner[from..i])?);
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(unquoted(&inner[from..])?);
+    Some(out)
+}
+
+impl Logic {
+    fn holds(&self, r: &Value) -> bool {
+        match self {
+            Logic::And(all) => all.iter().all(|l| l.holds(r)),
+            Logic::Or(any) => any.iter().any(|l| l.holds(r)),
+            Logic::Is(col, op, val) => {
+                let Some(have) = r.get(col).and_then(Value::as_str) else { return op == "is" && val == "null" };
+                let order = if col == "updated_at" { us(have).cmp(&us(val)) } else { have.cmp(val.as_str()) };
+                match op.as_str() {
+                    "gt" => order.is_gt(),
+                    "gte" => order.is_ge(),
+                    "eq" => order.is_eq(),
+                    _ => false,
+                }
+            }
+        }
     }
 }
 
@@ -828,6 +1020,11 @@ fn read_req(s: &mut TcpStream) -> Option<Req> {
 }
 
 fn write_resp(s: &mut TcpStream, code: u16, body: &Value, cut: bool) {
+    write_page(s, code, body, cut, None)
+}
+
+/// `total`: the count that `Prefer: count=exact` asked for.
+fn write_page(s: &mut TcpStream, code: u16, body: &Value, cut: bool, total: Option<usize>) {
     let text = if body.is_null() { String::new() } else { body.to_string() };
     let reason = match code {
         200 => "OK",
@@ -840,7 +1037,8 @@ fn write_resp(s: &mut TcpStream, code: u16, body: &Value, cut: bool) {
         503 => "Service Unavailable",
         _ => "Status",
     };
-    let head = format!("HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", text.len());
+    let range = total.map(|t| format!("Content-Range: 0-{}/{t}\r\n", body.as_array().map_or(0, Vec::len).saturating_sub(1))).unwrap_or_default();
+    let head = format!("HTTP/1.1 {code} {reason}\r\n{range}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", text.len());
     let _ = s.write_all(head.as_bytes());
     if cut {
         let _ = s.write_all(&text.as_bytes()[..text.len() / 2]);
@@ -1002,6 +1200,7 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
                 "till_register" => st.register(&user, &body),
                 "till_status" => st.status(&user, &body),
                 "phone_sync_probe" => st.probe(&user, &body),
+                "sync_deletions" => st.deletions(&user, &body),
                 "till_key_deposit" | "till_key_fetch" => {
                     st.key_rpc_direct += 1;
                     (403, json!({"code": "42501", "message": "Access denied"}))
@@ -1042,16 +1241,20 @@ fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
         }
     }
     let slow = st.faults.slow_ms;
+    let total = req.headers.get("prefer").filter(|p| p.contains("count=exact") && code == 200).map(|_| st.last_total);
+    if total.is_some_and(|t| t > out.as_array().map_or(0, Vec::len)) {
+        code = 206; // as PostgREST: this is a part of it
+    }
     drop(st);
     match fault {
         Fault::DropAfter => {}
         Fault::Fail502After => write_resp(&mut s, 502, &json!({"message": "Bad Gateway"}), false),
-        Fault::CutAfter => write_resp(&mut s, code, &out, true),
+        Fault::CutAfter => write_page(&mut s, code, &out, true, total),
         Fault::SlowAfter => {
             std::thread::sleep(Duration::from_millis(slow));
-            write_resp(&mut s, code, &out, false)
+            write_page(&mut s, code, &out, false, total)
         }
-        _ => write_resp(&mut s, code, &out, false),
+        _ => write_page(&mut s, code, &out, false, total),
     }
 }
 
@@ -1087,6 +1290,24 @@ impl Mock {
 
     pub fn with<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
         f(&mut self.state.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    /// `n` rows in every table of the shop's copy that `seed_catalogue` does not fill.
+    pub fn seed_shop(&self, n: usize) {
+        self.with(|s| {
+            for t in crate::shop::TABLES.iter().filter(|t| !["products", "inventory_balances", "business_profile", "sales"].contains(&t.name)) {
+                for i in 0..n {
+                    let mut r = json!({"id": format!("{}-{i:04}", t.name), "tenant_id": TENANT});
+                    if let Some(d) = t.day {
+                        r[d] = json!("2026-11-02");
+                    }
+                    s.upsert(t.name, r);
+                }
+            }
+            for i in 0..n {
+                s.put_bill(&format!("S{i:04}"), 1 + i % 4, 1);
+            }
+        });
     }
 
     /// A small catalogue: whole packets and one loose item, 0/5/12/18% GST.
