@@ -92,7 +92,9 @@ export function buildSaleVoucher(sale, { salesLedger = 'Sales', cashLedger = 'Ca
   const roundOff = money(sale.roundOff || 0);
   const total = money(taxable + cgst + sgst + igst + roundOff);
 
-  const entries = [debit(party, total), credit(salesLedger, taxable)];
+  // Below zero only on a damaged bill (its GST and round off are more than its
+  // total): Sales is then a debit, so one such bill does not stop the whole file.
+  const entries = [debit(party, total), taxable < 0 ? debit(salesLedger, taxable) : credit(salesLedger, taxable)];
   if (cgst) entries.push(credit('CGST', cgst));
   if (sgst) entries.push(credit('SGST', sgst));
   if (igst) entries.push(credit('IGST', igst));

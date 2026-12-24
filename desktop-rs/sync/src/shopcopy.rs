@@ -6,6 +6,19 @@
 //! on from, so a stop, a kill or a lost connection costs one page. One table that cannot be read
 //! does not keep the others from being read.
 //!
+//! The shop goes on while it is read. A table is called complete only when its rows are all of one
+//! moment of the server:
+//! - One answer is of one moment. Of a whole read that took more than one, the changes since it
+//!   began are read after it.
+//! - The last page of changes makes the rows those of the moment of that answer: what changed before
+//!   it and was read too early comes again, as it is newer now.
+//! - Deleted rows are asked for after that page (`deleted`). If one of ours is among them, or if lines
+//!   were read, the page is asked for once more: it must be the same, so nothing changed in between.
+//! - Then it is asked whether the shop was restored meanwhile: a restore leaves no trace in the rows.
+//!
+//! The page, the deletions and "complete" go into the file in one step. Until then the table is as it
+//! was. Two tables may be of two moments: see [`crate::shop::Seen`].
+//!
 //! All times are the server's, also the day that says which financial years stay. This PC's clock is
 //! not asked: one that ran ahead for a moment would throw the bills away.
 
@@ -58,6 +71,23 @@ struct Round {
     first_day: String,
     queue: VecDeque<&'static Table>,
     problems: Vec<String>,
+    /// Tables that could not be read in this round.
+    failed: Vec<&'static str>,
+    /// Tables that were read once more because of deleted rows.
+    again: Vec<&'static str>,
+}
+
+/// How often a table is read again in one round because more of its rows were deleted.
+const AGAIN: usize = 5;
+
+/// What a step of one table came to.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    More,
+    /// Enough of this table for this round.
+    Done,
+    /// The shop was restored since the round began: what was read is of two times. A new round.
+    Restored,
 }
 
 fn db(e: crate::store::StoreError) -> PullError {
@@ -89,7 +119,10 @@ fn in_list(ids: &[&str]) -> String {
 /// asks for those too: a bill may have been moved to an old day (`too_old`).
 fn page_filter(t: &Table, m: &Mark, first_day: &str) -> String {
     let quoted = |i: &str| i.replace('\\', "\\\\").replace('"', "\\\"");
-    let from = m.since.as_deref().unwrap_or(EPOCH);
+    let from = match m.whole {
+        Whole::Changes => began(m),
+        _ => m.since.clone().unwrap_or_else(|| EPOCH.into()),
+    };
     let place = match (&m.cursor, m.whole == Whole::Reading) {
         // No id to go on from: not `gt.""`, a uuid cannot be compared with that.
         (None, true) => None,
@@ -100,6 +133,11 @@ fn page_filter(t: &Table, m: &Mark, first_day: &str) -> String {
     let day = t.day.filter(|_| m.whole == Whole::Reading).map(|day| format!("or({day}.gte.{first_day},{day}.is.null)"));
     let all: Vec<String> = place.into_iter().chain(day).collect();
     if all.is_empty() { String::new() } else { format!("&and={}", enc(&format!("({})", all.join(",")))) }
+}
+
+/// Changes since then are read after a whole read.
+fn began(m: &Mark) -> String {
+    iso(m.whole_unix.unwrap_or(0) - OVERLAP_SECS, 0)
 }
 
 /// Is this document from before the first day that is kept?
@@ -127,16 +165,13 @@ impl ShopCopy {
         };
         if let Some(t) = round.queue.front().copied() {
             let page = if t.lines.is_some() { page.min(WITH_LINES) } else { page };
-            let mut r = read_page(api, token, store, tenant, t, page, &round).await;
-            // At once and not at the end of the round, which can be long: until then it is not complete.
-            if r == Ok(true) && shop::mark(store, t.name).map_err(db)?.mixed == Mixed::Deletions {
-                r = deletions(api, token, store, tenant, &round, &[t]).await.map(|()| true);
-            }
-            match r {
-                Ok(true) => drop(round.queue.pop_front()),
-                Ok(false) => {}
+            match read_page(api, token, store, tenant, t, page, &round).await {
+                Ok(Step::Done) => drop(round.queue.pop_front()),
+                Ok(Step::More) => {}
+                Ok(Step::Restored) => return Ok(Slice::More), // without this round
                 Err(PullError::Other(why)) => {
                     round.problems.push(format!("{}: {why}", t.name));
+                    round.failed.push(t.name);
                     round.queue.pop_front();
                 }
                 // no answer: the round goes on from here when there is one
@@ -148,8 +183,12 @@ impl ShopCopy {
             self.round = Some(round);
             return Ok(Slice::More);
         }
-        match everything_deleted(api, token, store, tenant, &round).await {
-            Ok(()) => {}
+        match everything_deleted(api, token, store, tenant, &mut round).await {
+            Ok(()) if round.queue.is_empty() => {}
+            Ok(()) => {
+                self.round = Some(round);
+                return Ok(Slice::More);
+            }
             Err(PullError::Other(why)) => round.problems.push(format!("deleted rows: {why}")),
             Err(e) => {
                 self.round = Some(round);
@@ -200,7 +239,7 @@ async fn begin(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, offse
     // so that a right that is given later brings the old rows too.
     let mut empty = Vec::new();
     for (t, m) in &marks {
-        if m.since.is_some() && m.layout != shop::layout(store, t).map_err(db)? {
+        if (m.since.is_some() || m.whole != Whole::No) && m.layout != shop::layout(store, t).map_err(db)? {
             other_columns.push(t.name);
         }
         if !t.probed && m.whole == Whole::No && !shop::any(store, t).map_err(db)? {
@@ -228,37 +267,50 @@ async fn begin(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, offse
     let mut queue = VecDeque::new();
     for (t, m) in &marks {
         let unchanged = t.probed && probe.pointer(&format!("/t/{}/c", t.name)).and_then(Value::as_i64) == Some(0);
-        if unchanged && !again.contains(t) && m.whole == Whole::No && m.cursor.is_none() {
+        if !again.contains(t) && m.whole != Whole::Reading && m.cursor.is_some() {
+            // Changes that an earlier round did not read to the end: from their beginning. One that was
+            // saved late, with an earlier time than the last page, would be passed by.
+            shop::save_mark(store, t.name, &Mark { cursor: None, mixed: Mixed::Reading, ..m.clone() }).map_err(db)?;
+        }
+        if unchanged && !again.contains(t) && m.whole == Whole::No && m.cursor.is_none() && m.mixed == Mixed::No {
             shop::save_mark(store, t.name, &Mark { since: Some(next.clone()), ..m.clone() }).map_err(db)?;
         } else {
             queue.push_back(*t);
         }
     }
-    Ok(Round { now, next, first_day, queue, problems: Vec::new() })
+    Ok(Round { now, next, first_day, queue, problems: Vec::new(), failed: Vec::new(), again: Vec::new() })
 }
 
-/// One page. true = the table is read to its end.
-async fn read_page(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, t: &'static Table, page: usize, round: &Round) -> Result<bool, PullError> {
+/// Asks once more whether the shop was restored since the round began.
+async fn restored(api: &Api, token: &str, store: &SqlStore, tenant: &str) -> Result<bool, PullError> {
+    let probe = answer(api.rpc(token, "phone_sync_probe", &format!("{{\"p_tenant_id\":{},\"p_since\":{{}}}}", js(tenant))).await)?;
+    Ok(store.setting(RESTORED).as_deref() != Some(text(&probe, "restored_at")))
+}
+
+/// One page, or what comes after the last one.
+async fn read_page(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, t: &'static Table, page: usize, round: &Round) -> Result<Step, PullError> {
     let m = shop::mark(store, t.name).map_err(db)?;
     if m.whole == Whole::Sweeping {
         return sweep(api, token, store, tenant, t, m, round).await;
     }
+    let whole = m.whole == Whole::Reading;
+    // A handful of rows, and an edit of one without an `updated_at` leaves no trace: in one answer.
+    let page = if t.whole_every == Some(0) { MOST_ROWS } else { page };
     let select = enc(&shop::columns(store, t.name).map_err(db)?.join(","));
     let filter = page_filter(t, &m, &round.first_day);
-    let order = if m.whole == Whole::Reading { "id.asc" } else { "updated_at.asc,id.asc" };
-    let q = format!("{}?select={select}&tenant_id=eq.{}{filter}&order={order}&limit={page}", t.name, enc(tenant));
+    let order = if whole { "id.asc" } else { "updated_at.asc,id.asc" };
+    let ask = |select: &str| format!("{}?select={select}&tenant_id=eq.{}{filter}&order={order}&limit={page}", t.name, enc(tenant));
+    let q = ask(&select);
     // Counting is work for the server. A whole read is counted once, with its first page; changes
     // are few, and what is still to come is counted with each page.
-    let whole = m.whole == Whole::Reading;
     let (reply, counted) = if !whole || m.cursor.is_none() { api.get_counted(token, &q).await } else { (api.get(token, &q).await, None) };
     let rows = rows_of(answer(reply)?)?;
     let n = rows.len() as i64;
-    let seen = m.seen + n;
-    let total = if whole { counted.or(m.total) } else { m.total };
     if rows.is_empty() && taken_away(api, token, store, tenant, t, &m).await? {
-        return Ok(true);
+        return Ok(Step::Done);
     }
     let (old, keep): (Vec<Value>, Vec<Value>) = rows.iter().cloned().partition(|r| too_old(t, r, &round.first_day));
+    let old: Vec<String> = old.iter().map(|r| text(r, "id").to_string()).collect();
     let lines = match &t.lines {
         Some(l) => read_lines(api, token, store, tenant, l, &keep).await?,
         None => Vec::new(),
@@ -267,66 +319,87 @@ async fn read_page(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, t
     // end only if the count that came with it agrees; else an empty one is. Not the count of the
     // first page: rows that were added since would make up for old ones that were not read yet.
     let end = rows.is_empty() || (rows.len() < page && counted.is_some_and(|left| n >= left));
-    // One page that is all there is goes in in one step. Else rows of two times are side by side.
-    let mixed = if rows.is_empty() { m.mixed } else { Mixed::Reading };
-    let next = if end {
-        Mark {
-            // a whole read may have begun many rounds ago
-            since: Some(if m.whole == Whole::Reading { iso(m.whole_unix.unwrap_or(0) - OVERLAP_SECS, 0) } else { round.next.clone() }),
-            cursor: None,
-            gen: m.gen,
-            whole: if m.whole == Whole::Reading { Whole::Sweeping } else { Whole::No },
-            whole_unix: m.whole_unix,
-            seen,
-            total,
-            denied: false,
-            mixed: if whole { mixed } else { read_to_its_end(t, mixed) },
-            layout: m.layout,
+    let last = rows.last().map(|r| (text(r, "updated_at").to_string(), text(r, "id").to_string()));
+    let place = |m: Mark| Mark { cursor: last.clone(), denied: false, mixed: if rows.is_empty() { m.mixed } else { Mixed::Reading }, ..m };
+    if whole {
+        let ids: Vec<&str> = rows.iter().map(|r| text(r, "id")).collect();
+        // All there is in one answer, and nothing else here: of one moment as it is.
+        let at_once = end && m.cursor.is_none() && (t.lines.is_none() || keep.is_empty()) && !shop::any_but(store, t, &ids).map_err(db)?;
+        let next = Mark { seen: m.seen + n, total: counted.or(m.total), ..place(m.clone()) };
+        let next = match end {
+            true if at_once => Mark { since: Some(began(&m)), cursor: None, whole: Whole::No, mixed: Mixed::No, ..next },
+            true => Mark { cursor: None, whole: Whole::Sweeping, ..next },
+            false => next,
+        };
+        shop::save_page(store, t, &keep, &lines, &old, &next).map_err(db)?;
+        if at_once {
+            shop::forget_left_out(store, t, m.gen).map_err(db)?;
         }
-    } else {
-        let last = &rows[rows.len() - 1];
-        Mark { cursor: Some((text(last, "updated_at").into(), text(last, "id").into())), seen, total, denied: false, mixed, ..m }
+        store.fold_in_when_long();
+        return Ok(if at_once { Step::Done } else { Step::More });
+    }
+    if !end {
+        shop::save_page(store, t, &keep, &lines, &old, &place(m)).map_err(db)?;
+        store.fold_in_when_long();
+        return Ok(Step::More);
+    }
+    // The last page of the changes. Before it is saved: are the rows of one moment with it?
+    let told = if t.deletions { deleted(api, token, &[t], &deleted_since(store, &m, round)?).await? } else { Some(Vec::new()) };
+    let Some(told) = told else {
+        // Too many to be told one by one. If all was read just now, they are of these minutes: later.
+        shop::read_whole(store, &[t], round.now, false).map_err(db)?;
+        return Ok(if m.whole == Whole::Changes { Step::Done } else { Step::More });
     };
-    let sweeping = next.whole == Whole::Sweeping;
-    let old: Vec<String> = old.iter().map(|r| text(r, "id").to_string()).collect();
+    let gone = gone(api, token, store, tenant, t, &told).await?;
+    let touched = !gone.is_empty() || told.iter().any(|(_, id)| rows.iter().any(|r| text(r, "id") == id)) || !held(store, t, &told)?.is_empty();
+    if touched || !keep.is_empty() && t.lines.is_some() {
+        let (reply, counted) = api.get_counted(token, &ask("id,updated_at")).await;
+        let now = rows_of(answer(reply)?)?;
+        let place_of = |r: &Value| (text(r, "id").to_string(), text(r, "updated_at").to_string());
+        if !now.iter().map(place_of).eq(rows.iter().map(place_of)) || counted.is_some_and(|all| all != n) {
+            // Not the last page any more. What came since is few and comes next.
+            if !rows.is_empty() {
+                shop::save_page(store, t, &keep, &lines, &old, &place(m)).map_err(db)?;
+            }
+            return Ok(Step::More);
+        }
+    }
+    if (!rows.is_empty() || !gone.is_empty() || m.mixed != Mixed::No) && restored(api, token, store, tenant).await? {
+        return Ok(Step::Restored);
+    }
+    let old: Vec<String> = old.into_iter().chain(gone).collect();
+    let next = Mark { since: Some(round.next.clone()), cursor: None, whole: Whole::No, denied: false, mixed: Mixed::No, ..m };
     shop::save_page(store, t, &keep, &lines, &old, &next).map_err(db)?;
     store.fold_in_when_long();
-    Ok(end && !sweeping)
-}
-
-/// All changes of a table are here. Of some tables, rows that were deleted have to go too, and that
-/// is asked at the end of the round.
-fn read_to_its_end(t: &Table, mixed: Mixed) -> Mixed {
-    if t.deletions && mixed != Mixed::No { Mixed::Deletions } else { Mixed::No }
+    Ok(Step::Done)
 }
 
 /// Some of the rows that a whole read did not see: gone from the server, or from before the first
 /// day. The server is asked for each of them, and then whether this login may still read at all:
-/// one that was switched off gets empty lists. true = the table is done.
-async fn sweep(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, t: &'static Table, m: Mark, round: &Round) -> Result<bool, PullError> {
+/// one that was switched off gets empty lists. After the last of them come the changes.
+async fn sweep(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, t: &'static Table, m: Mark, round: &Round) -> Result<Step, PullError> {
     let ids = shop::unseen(store, t, m.gen, DOCS).map_err(db)?;
     if ids.is_empty() {
         shop::forget_left_out(store, t, m.gen).map_err(db)?;
-        // Begun in an earlier round: what changed since then is still to be read, now.
-        let read = m.whole_unix.is_some_and(|began| began >= round.now);
-        // what was deleted was not in the answers either
-        let mixed = if read { Mixed::No } else { m.mixed };
-        shop::save_mark(store, t.name, &Mark { whole: Whole::No, mixed, ..m }).map_err(db)?;
-        return Ok(read);
+        // Its pages were of many moments: what changed since the first is still to be read.
+        shop::save_mark(store, t.name, &Mark { whole: Whole::Changes, cursor: None, mixed: Mixed::Reading, ..m }).map_err(db)?;
+        return Ok(Step::More);
     }
     let day = t.day.map(|d| format!("&and={}", enc(&format!("(or({d}.gte.{},{d}.is.null))", round.first_day)))).unwrap_or_default();
     let there = there(api, token, tenant, t, &ids, &day).await?;
-    answer(api.rpc(token, "phone_sync_probe", &format!("{{\"p_tenant_id\":{},\"p_since\":{{}}}}", js(tenant))).await)?;
+    if restored(api, token, store, tenant).await? {
+        return Ok(Step::Restored);
+    }
     if !there.is_empty() {
         // The whole read was not whole. Again, in the next round.
         shop::read_whole(store, &[t], round.now, true).map_err(db)?;
         return Err(PullError::Other(format!("{} rows were missing in the answers", there.len())));
     }
     if taken_away(api, token, store, tenant, t, &m).await? {
-        return Ok(true);
+        return Ok(Step::Done);
     }
     shop::remove(store, t, &ids, &Mark { mixed: Mixed::Reading, ..m }).map_err(db)?;
-    Ok(false)
+    Ok(Step::More)
 }
 
 /// Which of these rows (at most `DOCS`) the server has.
@@ -398,39 +471,91 @@ async fn read_lines(api: &Api, token: &str, store: &SqlStore, tenant: &str, l: &
     Ok(all)
 }
 
-/// The deleted rows of all tables; the next round asks from here on.
-async fn everything_deleted(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, round: &Round) -> Result<(), PullError> {
-    let tables: Vec<&'static Table> = TABLES.iter().filter(|t| t.deletions).collect();
-    deletions(api, token, store, tenant, round, &tables).await?;
-    shop::save_mark(store, DELETIONS, &Mark { since: Some(round.next.clone()), ..Mark::default() }).map_err(db)
+/// Which deletions still have to be asked for: of a table that was read whole, those since then.
+fn deleted_since(store: &SqlStore, m: &Mark, round: &Round) -> Result<String, PullError> {
+    let since = shop::mark(store, DELETIONS).map_err(db)?.since.unwrap_or_else(|| round.next.clone());
+    let read = began(m);
+    Ok(if parse_ts(&read) > parse_ts(&since) { read } else { since })
 }
 
-/// Rows of these tables that were deleted for good since the last round. A row can be deleted and
-/// written again under the same id, so the server is asked which of them are really gone.
-async fn deletions(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, round: &Round, tables: &[&'static Table]) -> Result<(), PullError> {
-    let since = shop::mark(store, DELETIONS).map_err(db)?.since.unwrap_or_else(|| round.next.clone());
+/// The rows of these tables that were deleted for good since then: (table, id). None = too many to
+/// be told one by one.
+async fn deleted(api: &Api, token: &str, tables: &[&Table], since: &str) -> Result<Option<Vec<(String, String)>>, PullError> {
     let names: Vec<String> = tables.iter().map(|t| js(t.name)).collect();
-    let v = answer(api.rpc(token, "sync_deletions", &format!("{{\"p_since\":{},\"p_tables\":[{}]}}", js(&since), names.join(","))).await)?;
-    let rows = v.get("rows").and_then(Value::as_array).cloned().ok_or_else(|| PullError::Other("no list of deleted rows".into()))?;
+    let v = answer(api.rpc(token, "sync_deletions", &format!("{{\"p_since\":{},\"p_tables\":[{}]}}", js(since), names.join(","))).await)?;
+    let rows = v.get("rows").and_then(Value::as_array).ok_or_else(|| PullError::Other("no list of deleted rows".into()))?;
     if v.get("more").and_then(Value::as_bool).unwrap_or(false) {
-        // too many to be told one by one
-        return shop::read_whole(store, tables, round.now, true).map_err(db);
+        return Ok(None);
     }
+    Ok(Some(rows.iter().filter_map(|r| Some((r[0].as_str()?.to_string(), r[1].as_str()?.to_string()))).collect()))
+}
+
+/// Those of them that are here.
+fn held(store: &SqlStore, t: &Table, told: &[(String, String)]) -> Result<Vec<String>, PullError> {
+    let ids: Vec<&str> = told.iter().filter(|d| d.0 == t.name).map(|d| d.1.as_str()).collect();
+    shop::held(store, t, &ids).map_err(db)
+}
+
+/// Those that are here and gone from the server. A row can be deleted and written again under the
+/// same id, so the server is asked which of them are really gone.
+async fn gone(api: &Api, token: &str, store: &SqlStore, tenant: &str, t: &Table, told: &[(String, String)]) -> Result<Vec<String>, PullError> {
+    let mut gone = Vec::new();
+    for some in held(store, t, told)?.chunks(DOCS) {
+        let there = there(api, token, tenant, t, some, "").await?;
+        gone.extend(some.iter().filter(|id| !there.contains(id)).cloned());
+    }
+    Ok(gone)
+}
+
+/// The end of a round: rows that were deleted after their table was read. Others may have been
+/// written in their place, so a table that is complete is read again (`round.queue`) and stays as it
+/// was until then. When there is nothing more, the next round asks from here on.
+async fn everything_deleted(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, round: &mut Round) -> Result<(), PullError> {
+    let tables: Vec<&'static Table> = TABLES.iter().filter(|t| t.deletions).collect();
+    let since = shop::mark(store, DELETIONS).map_err(db)?.since.unwrap_or_else(|| round.next.clone());
+    let all = deleted(api, token, &tables, &since).await?;
+    let mut all_done = true;
     for t in tables {
-        let ids: Vec<&str> = rows.iter().filter(|r| r[0].as_str() == Some(t.name)).filter_map(|r| r[1].as_str()).collect();
-        let held = shop::held(store, t, &ids).map_err(db)?;
-        for some in held.chunks(DOCS) {
-            let there = there(api, token, tenant, t, some, "").await?;
-            let gone: Vec<String> = some.iter().filter(|id| !there.contains(id)).cloned().collect();
-            if !gone.is_empty() {
-                let m = shop::mark(store, t.name).map_err(db)?;
-                shop::remove(store, t, &gone, &Mark { mixed: m.mixed.max(Mixed::Deletions), ..m }).map_err(db)?;
-            }
-        }
         let m = shop::mark(store, t.name).map_err(db)?;
-        if m.mixed == Mixed::Deletions {
-            shop::save_mark(store, t.name, &Mark { mixed: Mixed::No, ..m }).map_err(db)?;
+        if m.denied {
+            continue; // read whole again when it is allowed
         }
+        let complete = m.whole == Whole::No && m.cursor.is_none() && m.mixed == Mixed::No;
+        let told = match &all {
+            Some(all) => Some(all.clone()),
+            None => deleted(api, token, &[t], &deleted_since(store, &m, round)?).await?,
+        };
+        let gone = match told {
+            Some(told) => gone(api, token, store, tenant, t, &told).await?,
+            // It was read whole in this round, after most of them: all of one moment, and asked again
+            // in the next round.
+            None if complete && m.whole_unix == Some(round.now) => {
+                all_done = false;
+                continue;
+            }
+            None => {
+                shop::read_whole(store, &[t], round.now, false).map_err(db)?;
+                if complete {
+                    round.queue.push_back(t);
+                }
+                continue;
+            }
+        };
+        if gone.is_empty() {
+            continue;
+        }
+        if !complete {
+            // Its changes are still to be read anyhow.
+            shop::remove(store, t, &gone, &Mark { mixed: Mixed::Reading, ..m }).map_err(db)?;
+        } else if round.failed.contains(&t.name) || round.again.iter().filter(|a| **a == t.name).count() >= AGAIN {
+            all_done = false; // as it was, and the next round is told of them again
+        } else {
+            round.again.push(t.name);
+            round.queue.push_back(t);
+        }
+    }
+    if round.queue.is_empty() && all_done {
+        shop::save_mark(store, DELETIONS, &Mark { since: Some(round.next.clone()), ..Mark::default() }).map_err(db)?;
     }
     Ok(())
 }
