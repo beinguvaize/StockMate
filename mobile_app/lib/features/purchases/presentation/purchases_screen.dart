@@ -1,3 +1,4 @@
+import 'package:mobile_app/core/utils/shop_time.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:mobile_app/core/utils/ids.dart';
@@ -734,7 +735,7 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
   // Header
   String? _supplierId;
   String _paymentType = 'CASH';
-  DateTime _date = DateTime.now();
+  DateTime _date = shopNow();
   final _notesCtrl = TextEditingController();
   final _billNoCtrl = TextEditingController(); // supplier bill no — GSTR-2B match
   // Money down on a credit bill. The web form has had this since the start

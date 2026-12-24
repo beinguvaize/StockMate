@@ -36,6 +36,7 @@ import 'package:printing/printing.dart';
 import 'package:mobile_app/core/print/web_print_service.dart';
 import 'package:mobile_app/core/print/pos_receipt_pdf.dart' as pos_pdf;
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:mobile_app/features/finance/data/recurring.dart' show todayIst;
 
 // ─── Line item ────────────────────────────────────────────────────────────────
 // Shared with add_sale_screen.dart's checkout fallback — see core/print/pos_receipt_pdf.dart.
@@ -1070,7 +1071,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
         clientId: clientId!,
         saleId: saleId!,
         amount: amt,
-        date: DateTime.now().toIso8601String().substring(0, 10),
+        date: todayIst(),
         method: method,
         recordedBy: supabase.auth.currentUser?.id,
         onAnswer: (a) => onBill = amountOnBill(a, saleId),
@@ -1097,7 +1098,7 @@ class InvoiceDetailScreen extends ConsumerWidget {
                 saleId: saleId!,
                 paidBefore: (saleRow['paidAmount'] as num?)?.toDouble() ?? 0,
                 amount: amt,
-                date: DateTime.now().toIso8601String().substring(0, 10),
+                date: todayIst(),
                 method: method,
                 sheet: sheet,
                 readPaid: () async {
