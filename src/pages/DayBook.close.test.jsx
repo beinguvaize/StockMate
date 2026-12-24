@@ -26,13 +26,13 @@ globalThis.React = React;
 const ALL = '00000000-0000-0000-0000-000000000000';
 const CLOSED = 'This day is already closed. Nothing was changed.';
 const OLD_OPENING = 'The opening balance changed since this page read it, so the day was not closed. Check the figures and close again.';
-const OLD_ENTRIES = 'The entries of this day changed since this page read them, so the day was not closed. Check the figures and close again.';
+const OLD_ENTRIES = 'A bill, a payment, an expense or a cash count was saved while you were closing, so the day was not closed. Check the figures and press Close again.';
 const today = todayISOInAppTZ();
 const said = [];
 let dom; let root; let act; let pg; let posted; let answer;
 
-// Also the day's own opening, so saving one makes the page's last answer old.
-const stamp = (_, db) => JSON.stringify([db.day_book[0]?.opening_balance ?? 'none', db.sales, db.expenses, db.account_transactions]);
+// Also the day's own opening and count, so saving one makes the page's last answer old.
+const stamp = (_, db) => JSON.stringify([db.day_book[0]?.opening_balance ?? 'none', db.day_book[0]?.physical_cash ?? null, db.sales, db.expenses, db.account_transactions]);
 const refusal = (p, db) => {
   const day = db.day_book[0] || {};
   if (posted.has(p.p_op_id)) return null;
@@ -175,6 +175,19 @@ describe('closing from an old page', () => {
   });
 });
 
+describe('a shop still billing while it closes', () => {
+  it('each bill that lands is refused once, and the press after it closes with that bill in', async () => {
+    for (const n of [1, 2]) {
+      pg.db.expenses.push({ id: `B${n}`, tenant_id: 't1', date: today, amount: 10, payment_method: 'CASH', location_id: ALL, deleted_at: null });
+      await close('80');
+      expect([said.at(-1), day().is_closed]).toEqual([`Close failed: ${OLD_ENTRIES}`, false]);
+    }
+    await close('80');   // nobody pressed anything else: the page read the day by itself
+    expect(calls().at(-1)).toMatchObject({ p_closing: 80, p_physical: 80 });
+    expect([day().is_closed, ...posted.values()]).toEqual([true, 0]);
+  });
+});
+
 describe('a day nobody opened', () => {
   it('its own count makes the row; the page reads the day again, so its own close goes through', async () => {
     pg.db.day_book.length = 0;
@@ -210,11 +223,23 @@ describe('a saved count and the close', () => {
     expect(calls().at(-1)).toMatchObject({ p_physical: null, p_count_cleared: true });
   });
 
-  it('saved on another device and not seen here: not cleared, the server uses it', async () => {
+  it('saved on another device and not seen here: refused and shown, and the next close uses it', async () => {
     Object.assign(day(), { physical_cash: 90, variance: -10 });
     await close();
-    expect(calls().at(-1)).toMatchObject({ p_physical: null, p_count_cleared: false });
+    expect(said).toEqual([`Close failed: ${OLD_ENTRIES}`]);
+    expect([day().is_closed, field(FIELD)]).toEqual([false, '90']);
+    await close();
+    expect(calls().at(-1)).toMatchObject({ p_physical: 90, p_count_cleared: false });
     expect([...posted.values()]).toEqual([-10]);
+  });
+
+  it('changed on another device: the older one on this page does not win', async () => {
+    await saveCount();
+    Object.assign(day(), { physical_cash: 80, variance: -20 });
+    await close();
+    expect([day().is_closed, day().physical_cash, field(FIELD), posted.size]).toEqual([false, 80, '80', 0]);
+    await close();
+    expect([...posted.values()]).toEqual([-20]);
   });
 
   it('saved on another device, it fills the field once the day is read again, but never over typing', async () => {

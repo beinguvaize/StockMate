@@ -277,8 +277,9 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
    * same transaction (20270269).
    *   action  'OPENING' | 'COUNT' | 'CLOSE'
    * A close with physical null uses the count saved on the day, unless
-   * countCleared says the person took it out. It is refused when the opening or
-   * an entry changed since this page read the day.
+   * countCleared says the person took it out. It is refused when the opening,
+   * the count or an entry changed since this page read the day; the day is then
+   * read again here, so the next press goes through.
    */
   const saveDayBook = async (action, { date, locationId: loc = ALL_STORES, opening, closing, physical, totalSales, totalExpenses, note, countCleared }) => {
     if (action === 'CLOSE' && !mineNow.seen) {
