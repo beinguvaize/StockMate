@@ -56,6 +56,7 @@ HTTP errors where sending again at once does not help:
 |---|---|---|
 | `DESKTOP_DEVICE_UNKNOWN` | refused | The PC is not registered to this shop |
 | `DESKTOP_STAFF_UNKNOWN` | refused | `staff_id` was never in this shop |
+| `OP_ID_OTHER_PC` | refused | Another PC of the shop already did work with this id, the same content or not. Ids must be random, so this is a fault in the app or a copied data folder. The owner checks; if it was not done, enter it again as new work |
 | `RESTORED_SINCE` | refused | It was done, but the shop was restored from a backup before the PC got the answer. The owner checks whether it is still there. If it is gone, enter it again as new work |
 | `SERVER_REFUSED` | refused | A database rule without a code of its own; the reason is in `message` |
 | `STAFF_REMOVED` | flag | The person's login was switched off or removed later (the owner still has to confirm this rule) |

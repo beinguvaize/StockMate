@@ -94,6 +94,7 @@ DECLARE
   v_offline boolean;
   v_do     regprocedure;
   v_hash   text;
+  v_ref    text;   -- this work's name on the owner's list
   v_prev   public.desktop_ops;
   v_ctx    jsonb;
   v_res    jsonb;
@@ -155,11 +156,25 @@ BEGIN
   -- Two copies arriving together: the second waits here, then finds the first.
   PERFORM pg_advisory_xact_lock(hashtextextended('desktop_op:' || v_tenant || ':' || v_id, 0));
 
+  -- The list has one row per id: another PC's row with this id is not touched.
+  v_ref := v_id || CASE WHEN EXISTS (
+    SELECT 1 FROM public.till_bill_exceptions
+     WHERE tenant_id = v_tenant AND op = v_kind AND ref_id = v_id AND device_id IS DISTINCT FROM v_device)
+    THEN '@' || v_device ELSE '' END;
+
   -- ── a repeat ──
   SELECT * INTO v_prev FROM public.desktop_ops WHERE tenant_id = v_tenant AND op_id = v_id;
   IF FOUND THEN
+    IF v_prev.device_id <> v_device THEN
+      -- Another PC's work. This PC is never given its answer, whatever the content.
+      v_err := 'OP_ID_OTHER_PC: another PC of this shop already used this id; this work was not done';
+      v_exc := public._till_flag(v_tenant, v_kind, v_ref, NULL, v_device, NULL, 'REFUSED', 'OP_ID_OTHER_PC', v_err,
+        v_about || jsonb_build_object('other_device', v_prev.device_id, 'other_ref_id', v_prev.ref_id, 'other_kind', v_prev.kind), p_op);
+      RETURN jsonb_build_object('ok', false, 'refused', true, 'op_id', v_id, 'kind', v_kind, 'code', 'OP_ID_OTHER_PC',
+        'message', v_err, 'exception_id', v_exc, 'server_time', now());
+    END IF;
     IF v_prev.request_hash <> v_hash THEN
-      PERFORM public._till_flag(v_tenant, v_kind, v_id, NULL, v_device, v_prev.reply ->> 'number',
+      PERFORM public._till_flag(v_tenant, v_kind, v_ref, NULL, v_device, v_prev.reply ->> 'number',
         'DUPLICATE_DIFFERS', 'DUPLICATE_DIFFERS',
         'Work with this id was already done; this copy differs and was not applied',
         v_about || jsonb_build_object('ref_id', v_prev.ref_id, 'done_kind', v_prev.kind), p_op);
@@ -168,7 +183,7 @@ BEGIN
       -- The shop was put back to a backup after this was done, and the PC never
       -- got the answer. It may or may not be in that backup: not done twice, not
       -- called done. The owner looks.
-      v_exc := public._till_flag(v_tenant, v_kind, v_id, NULL, v_device, v_prev.reply ->> 'number',
+      v_exc := public._till_flag(v_tenant, v_kind, v_ref, NULL, v_device, v_prev.reply ->> 'number',
         'REFUSED', 'RESTORED_SINCE',
         'RESTORED_SINCE: this was done, then the shop was restored from a backup; check that it is still there',
         v_about || jsonb_build_object('ref_id', v_prev.ref_id, 'done_at', v_prev.done_at), p_op);
@@ -217,14 +232,14 @@ BEGIN
     v_flags := v_flags || COALESCE(v_res -> 'flags', '[]'::jsonb);
 
     FOR f IN SELECT x FROM jsonb_array_elements(v_flags) x LOOP
-      PERFORM public._till_flag(v_tenant, v_kind, v_id, NULL, v_device, v_res ->> 'number',
+      PERFORM public._till_flag(v_tenant, v_kind, v_ref, NULL, v_device, v_res ->> 'number',
         f ->> 'kind', f ->> 'kind', f ->> 'message',
         v_about || jsonb_build_object('ref_id', v_res ->> 'ref_id') || COALESCE(f -> 'detail', '{}'::jsonb), NULL);
     END LOOP;
     -- It was refused before and is done now.
     UPDATE public.till_bill_exceptions
        SET status = 'RESOLVED', resolved_at = now(), resolved_by = v_uid, resolution_note = 'Accepted when sent again'
-     WHERE tenant_id = v_tenant AND op = v_kind AND ref_id = v_id AND kind = 'REFUSED' AND status = 'OPEN';
+     WHERE tenant_id = v_tenant AND op = v_kind AND ref_id = v_ref AND kind = 'REFUSED' AND status = 'OPEN';
 
     v_out := jsonb_build_object('ok', true, 'duplicate', false, 'op_id', v_id, 'kind', v_kind,
       'ref_id', v_res -> 'ref_id', 'number', v_res -> 'number', 'data', v_res -> 'data',
@@ -237,7 +252,7 @@ BEGIN
     GET STACKED DIAGNOSTICS v_state = RETURNED_SQLSTATE, v_err = MESSAGE_TEXT;
     IF public._till_retryable(v_state) THEN RAISE; END IF;   -- busy or cut off: the PC sends it again
     v_code := public._till_code(v_err, v_state, 'SERVER_REFUSED');
-    v_exc := public._till_flag(v_tenant, v_kind, v_id, NULL, v_device, NULL, 'REFUSED', v_code, v_err,
+    v_exc := public._till_flag(v_tenant, v_kind, v_ref, NULL, v_device, NULL, 'REFUSED', v_code, v_err,
       v_about || jsonb_build_object('sqlstate', v_state), p_op);
     RETURN jsonb_build_object('ok', false, 'refused', true, 'op_id', v_id, 'kind', v_kind, 'code', v_code,
                               'message', v_err, 'exception_id', v_exc, 'server_time', now());

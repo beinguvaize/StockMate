@@ -31,14 +31,14 @@ DECLARE
   tag text := substr(md5(gen_random_uuid()::text), 1, 6);
   ta uuid := gen_random_uuid(); tb uuid := gen_random_uuid();
   ua uuid := gen_random_uuid(); ub uuid := gen_random_uuid(); uo uuid := gen_random_uuid(); us uuid := gen_random_uuid();
-  da uuid := gen_random_uuid(); db uuid := gen_random_uuid();
+  da uuid := gen_random_uuid(); db uuid := gen_random_uuid(); d2 uuid := gen_random_uuid();
   w jsonb; r jsonb; r2 jsonb; n int; v text;
 BEGIN
   INSERT INTO public.tenants (id, name, slug) VALUES (ta, 'Desk A ' || tag, 'dk-a-' || tag), (tb, 'Desk B ' || tag, 'dk-b-' || tag);
   INSERT INTO public.users (id, name, tenant_id, roles, status) VALUES
     (ua::text, 'dk a', ta, ARRAY['OWNER'], 'ACTIVE'), (ub::text, 'dk b', tb, ARRAY['OWNER'], 'ACTIVE'),
     (uo::text, 'dk off', ta, ARRAY['STAFF'], 'INACTIVE'), (us::text, 'dk staff', ta, ARRAY['STAFF'], 'ACTIVE');
-  INSERT INTO public._shop_devices (tenant_id, device_id, kind, prefix) VALUES (ta, da, 'DESKTOP', 'C1'), (tb, db, 'DESKTOP', 'C1');
+  INSERT INTO public._shop_devices (tenant_id, device_id, kind, prefix) VALUES (ta, da, 'DESKTOP', 'C1'), (ta, d2, 'DESKTOP', 'C2'), (tb, db, 'DESKTOP', 'C1');
   w := jsonb_build_object('op_id', 'op-' || tag || '-0001', 'kind', 'ZZ_TEST', 'device_id', da, 'staff_id', us,
     'client_at', now() - interval '3 days', 'offline', true, 'body', jsonb_build_object('id', 'c1-' || tag, 'name', 'One'));
 
@@ -64,6 +64,28 @@ BEGIN
   PERFORM pg_temp.eqt('3', concat_ws(' ', r ->> 'duplicate', r ->> 'payload_differs', (SELECT name FROM public.clients WHERE id = 'c1-' || tag)), 'true true One');
   SELECT concat_ws(' ', kind, op_, nm) INTO v FROM (SELECT kind, e.op AS op_, payload -> 'body' ->> 'name' AS nm FROM public.till_bill_exceptions e WHERE tenant_id = ta) z;
   PERFORM pg_temp.eqt('3 list', v, 'DUPLICATE_DIFFERS ZZ_TEST Two');
+  DELETE FROM public.till_bill_exceptions WHERE tenant_id = ta;
+
+  -- 3b. the same id from another PC of the shop, even with the same content: never its success
+  FOREACH v IN ARRAY ARRAY['One', 'Other'] LOOP
+    r := public.desktop_send(jsonb_set(w, '{body,name}', to_jsonb(v)) || jsonb_build_object('device_id', d2));
+    PERFORM pg_temp.eqt('3b ' || v, concat_ws(' ', r ->> 'ok', r ->> 'refused', r ->> 'code', r ? 'duplicate', r ? 'number', r ? 'ref_id'), 'false true OP_ID_OTHER_PC f f f');
+  END LOOP;
+  SELECT concat_ws(' ', count(*), min(kind), min(code), min(attempts), bool_and(device_id = d2), min(payload -> 'body' ->> 'name')) INTO v FROM public.till_bill_exceptions WHERE tenant_id = ta;
+  PERFORM pg_temp.eqt('3b list', v, '1 REFUSED OP_ID_OTHER_PC 2 t Other');
+  PERFORM pg_temp.eqt('3b first PC', public.desktop_send(w) ->> 'payload_differs', 'false');
+  PERFORM pg_temp.eqt('3b still one customer', (SELECT count(*) FROM public.clients WHERE tenant_id = ta)::text, '1');
+  DELETE FROM public.till_bill_exceptions WHERE tenant_id = ta;
+  -- refused on one PC, then the id comes from another: the first one's work stays on the list, open
+  r2 := w || jsonb_build_object('op_id', 'op-' || tag || '-003b', 'body', jsonb_build_object('id', 'c3b-' || tag, 'name', 'Mine', 'refuse', 1));
+  PERFORM public.desktop_send(r2);
+  r2 := r2 || jsonb_build_object('device_id', d2);
+  PERFORM public.desktop_send(jsonb_set(r2, '{body,name}', '"Theirs"'));
+  SELECT string_agg(concat_ws('/', payload -> 'body' ->> 'name', device_id = da, status, attempts), ' ' ORDER BY first_at, device_id = d2) INTO v FROM public.till_bill_exceptions WHERE tenant_id = ta;
+  PERFORM pg_temp.eqt('3b both kept', v, 'Mine/t/OPEN/1 Theirs/f/OPEN/1');
+  PERFORM pg_temp.eqt('3b theirs done', public.desktop_send(r2 #- '{body,refuse}') ->> 'duplicate', 'false');
+  SELECT string_agg(concat_ws('/', device_id = da, status), ' ' ORDER BY device_id = d2) INTO v FROM public.till_bill_exceptions WHERE tenant_id = ta;
+  PERFORM pg_temp.eqt('3b mine still open', v, 't/OPEN f/RESOLVED');
   DELETE FROM public.till_bill_exceptions WHERE tenant_id = ta;
 
   -- 4. refused: all of it undone, kept whole on the list; sent again and accepted
