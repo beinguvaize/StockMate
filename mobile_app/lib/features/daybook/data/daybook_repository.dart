@@ -252,6 +252,8 @@ DayBookLedger computeDayBookLedger({
   }
   for (final s in sales) {
     final method = ((s['paymentMethod'] as String?) ?? '').toUpperCase();
+    // A voided bill is owed by nobody and was not a sale.
+    if (method == 'CREDIT' && isVoidedBill(s)) continue;
     if (method == 'CREDIT') {
       creditSales += (s['totalAmount'] as num?)?.toDouble() ?? 0;
       continue;
@@ -313,6 +315,9 @@ DayBookLedger computeDayBookLedger({
   void add(DayBookEntry e, double cash) { entries.add(e); effect[e] = cash; }
 
   for (final s in sales) {
+    // A voided bill has no line, unless the cash book still holds money for
+    // it: that money is in the totals, so its line stays.
+    if (isVoidedBill(s) && !ledgerBySale.containsKey(s['id'])) continue;
     final method = ((s['paymentMethod'] as String?) ?? 'CASH').toUpperCase();
     final isCredit = method == 'CREDIT';
     final amt = (s['totalAmount'] as num?)?.toDouble() ?? 0;
