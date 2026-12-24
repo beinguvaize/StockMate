@@ -21,8 +21,11 @@ rm src/lib/rustcore/pkg/.gitignore   # wasm-pack writes one that ignores everyth
 The exact build command the workflow runs:
 
 ```sh
-cd desktop-rs && wasm-pack build core-wasm --target web --release
+cd desktop-rs && CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 wasm-pack build core-wasm --target web --release
 ```
+
+The three settings build it for size. They are for this command only: the release profile in
+`desktop-rs/Cargo.toml` is also the desktop till's, and stays as it is.
 
 Then update the commit and run above, and re-run `npx vitest run src/lib/rustcore`.
 `../wasmPackage.test.js` fails until `SOURCE.json` holds the new commit and the hashes it prints; it also fails if the Rust bill rule
