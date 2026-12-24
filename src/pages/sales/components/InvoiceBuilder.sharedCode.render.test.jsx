@@ -4,7 +4,7 @@ import { installMiniDom } from '../../../test/miniDom.js';
 import { ean13CheckDigit } from '../../../lib/labelPrint';
 
 /** Two products on one barcode: the real register asks which, and never picks. */
-const seen = vi.hoisted(() => ({ notes: [], camera: false, onCode: null, scanOpen: false }));
+const seen = vi.hoisted(() => ({ notes: [], camera: false, onCode: null, onClose: null, scanOpen: false }));
 vi.mock('../../../hooks/useAccounts', () => ({ useAccounts: () => ({ accounts: [] }) }));
 vi.mock('../../../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification: (m) => seen.notes.push(m) }) }));
 vi.mock('../../../context/AuthContext', () => ({ useAuth: () => ({ isOwner: true }) }));
@@ -18,7 +18,7 @@ vi.mock('../../../lib/supabase', () => {
 vi.mock('../../../lib/errorLogger', () => ({ logCodedError: async () => {} }));
 vi.mock('../../../hooks/useFillHeight', () => ({ useFillHeight: () => [{ current: null }, null] }));
 vi.mock('../../../lib/pos/cameraScan', () => ({ cameraScanSupported: () => true }));
-vi.mock('../../../components/pos/ScanSheet', () => ({ default: ({ open, onCode }) => { seen.scanOpen = open; seen.onCode = onCode; return null; } }));
+vi.mock('../../../components/pos/ScanSheet', () => ({ default: ({ open, onCode, onClose }) => { seen.scanOpen = open; seen.onClose = onClose; seen.onCode = onCode; return null; } }));
 vi.mock('./CashBillPrint', () => ({ default: () => null }));
 globalThis.React = React;
 globalThis.CSS ??= { escape: String };
@@ -93,6 +93,30 @@ describe('a code two products carry', () => {
     expect(seen.notes).toEqual(['2 products have this code. Choose one.']);
     await run(() => rows().find((r) => r.name === 'Onion').click());
     expect(await bill()).toEqual([['Onion', 0.38]]);
+  });
+
+  it('an unknown code from the camera adds nothing and says so, even with one product in the list', async () => {
+    const camera = () => run(() => props(all(dom.container, (p) => /camera/i.test(p['aria-label'] || ''))[0]).onClick());
+    await open(SOAPS);
+    const linen = all(dom.container, (p) => 'aria-pressed' in p).find((b) => b.textContent === 'Linen');
+    await run(() => props(linen).onClick());
+    expect(rows().map((r) => r.name)).toEqual(['Towel']);
+    await camera();
+    await run(() => seen.onCode('999999'));
+    expect(seen.notes).toEqual(['No product with code 999999']);
+    expect(seen.scanOpen).toBe(true); // ready for the next one
+    await run(() => seen.onCode('8901234')); // part of nothing, though a barcode begins like it
+    await run(() => seen.onCode('770')); // part of the towel's barcode
+    expect(seen.notes).toHaveLength(3);
+    await run(() => seen.onCode('7702'));
+    await run(() => seen.onClose());
+    expect(await bill()).toEqual([['Towel', 1]]);
+  });
+
+  it('typing part of a name and Enter still adds the only match', async () => {
+    await open(SOAPS);
+    await scan('towe');
+    expect(await bill()).toEqual([['Towel', 1]]);
   });
 
   it('a code of one product is added at once, as before', async () => {
