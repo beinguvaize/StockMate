@@ -73,6 +73,8 @@ pub enum OpenFail {
     /// Another till on this computer has this data folder open (see `instance.rs`).
     /// The database was not opened.
     AlreadyOpen(PathBuf),
+    /// Another till has this folder, but its window is closed already: it is finishing.
+    StillClosing(PathBuf),
     /// A newer till wrote this file (its data version, and the newest this till knows).
     /// Nothing was written to it.
     NewerFile { db: PathBuf, file: i64, known: i64 },

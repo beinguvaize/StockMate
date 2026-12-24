@@ -168,10 +168,12 @@ fn main() {
     // One till per data folder: take the folder's lock BEFORE the database is touched.
     // Held until this process ends (the OS lets go of it on a crash too). Another till
     // already on this folder: say so on the blocking screen, never open the file.
-    let instance = till::secure::folder_problem(&dir).map_or_else(|| till::instance::acquire(&dir), Err);
-    let already_open = matches!(instance, Err(OpenFail::AlreadyOpen(_)));
-    if already_open {
-        eprintln!("The till is already open on this computer ({}). Close the other window first.", dir.display());
+    let mut instance = till::secure::folder_problem(&dir).map_or_else(|| till::instance::acquire(&dir), Err);
+    let already_open = matches!(instance, Err(OpenFail::AlreadyOpen(_) | OpenFail::StillClosing(_)));
+    match &instance {
+        Err(OpenFail::AlreadyOpen(_)) => eprintln!("The till is already open on this computer ({}). Close the other window first.", dir.display()),
+        Err(OpenFail::StillClosing(_)) => eprintln!("The till is still closing ({}). Wait a moment and start it again.", dir.display()),
+        _ => {}
     }
     till::secure::remove_stale_undo_folders();
     // From the data, once it is open, to a working till.
@@ -209,6 +211,10 @@ fn main() {
     win.show().expect("show window");
     win.invoke_refocus();
     win.run().expect("event loop");
+    // what follows can take a while, and there is no window any more
+    if let Ok(i) = &mut instance {
+        i.closing(&dir);
+    }
     drop(looking);
     let ui = ui.borrow_mut().take();
     match (&ui, opening) {
