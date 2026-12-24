@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { CheckCircle2, AlertCircle } from 'lucide-react';
 import { supabase } from '../../../lib/supabase';
 import { formatCurrency, formatDate, cn } from '../../../lib/utils';
@@ -6,16 +6,20 @@ import Dialog from '../../../components/ui/Dialog';
 import { Button } from '../../../components/ui/button';
 import WriteFailure from '../../../components/invoices/WriteFailure';
 import { mayHaveCommitted } from '../../../lib/serverReach';
+import { readStock } from '../../../lib/stockCount';
 import { Label, Hint, Select, Notice, BigQty, BeforeAfter, BASide } from './parts';
 
 /**
  * Adjust stock (approved inventory-12).
  *
- * Only the look is new. The change still goes to `onConfirm` as the same
- * delta, reason and optional unit cost as before, which the page hands to
- * adjust_inventory_atomic: the database moves the balance, consumes FIFO
+ * The change goes to `onConfirm` as a difference, with the reason and optional
+ * unit cost, which the page hands to adjust_inventory_atomic: the database moves the balance, consumes FIFO
  * batches on a reduction, and makes a cost batch on an addition with a price.
  * No location is passed, as before.
+ *
+ * "Set to" reads the stock from the server just before working out its
+ * difference, saves nothing when that read fails, and then shows the figure the
+ * server has, not the one typed.
  */
 const TYPES = [
   { key: 'set',      label: 'Set to', desc: 'Exact count after a physical count' },
@@ -35,7 +39,7 @@ const REASONS = [
   'Other',
 ];
 
-export default function StockAdjustModal({ product, currentStock, onConfirm, onClose, onReread, saving }) {
+export default function StockAdjustModal({ product, tenantId, currentStock, onConfirm, onClose, onReread, saving }) {
   const [type, setType]           = useState('set');
   const [qty, setQty]             = useState('');
   const [reason, setReason]       = useState('');
@@ -43,6 +47,11 @@ export default function StockAdjustModal({ product, currentStock, onConfirm, onC
   const [unitCost, setUnitCost]   = useState('');
   const [done, setDone]           = useState(false);
   const [failure, setFailure]     = useState(null);
+  // "Set to": the read before the save, and what the server has after it.
+  const [checking, setChecking]   = useState(false);
+  const [unchecked, setUnchecked] = useState('');
+  const [result, setResult]       = useState(null); // { queued } | { stock: number | null }
+  const busy = useRef(false);
   // Last price actually PAID for this product — the newest batch that traces to
   // a purchase. Defaulting to the real last price makes the cost of added stock
   // answerable: "₹150, bought 10 Jul on PUR-…".
@@ -92,20 +101,45 @@ export default function StockAdjustModal({ product, currentStock, onConfirm, onC
 
   const isAddition = (type === 'add') || (type === 'set' && qtyNum > currentStock);
 
-  const handleSubmit = async () => {
-    if (!canSubmit || saving || mayHaveCommitted(failure)) return;
+  const stockNow = () => readStock(supabase, tenantId, product.id);
+
+  const save = async () => {
     setFailure(null);
-    const delta = type === 'set' ? qtyNum - currentStock : type === 'add' ? qtyNum : -qtyNum;
+    setUnchecked('');
+    setResult(null);
+    let delta = type === 'add' ? qtyNum : -qtyNum;
+    if (type === 'set') {
+      try {
+        // To 4 places: a difference of two decimals is not left with a long tail.
+        delta = Math.round((qtyNum - await stockNow()) * 1e4) / 1e4;
+      } catch (err) {
+        setUnchecked(err?.message || String(err));
+        return;
+      }
+    }
     const cost = parseFloat(unitCost);
-    const priceArg = isAddition && Number.isFinite(cost) && cost > 0 ? cost : undefined;
+    const addition = type === 'set' ? delta > 0 : isAddition;
+    const priceArg = addition && Number.isFinite(cost) && cost > 0 ? cost : undefined;
     try {
-      const { error } = await onConfirm(product.id, delta, finalReason, undefined, priceArg);
+      const { error, queued } = await onConfirm(product.id, delta, finalReason, undefined, priceArg);
       // A refusal used to leave the dialog sitting there with no word of why.
       if (error) { setFailure(error); return; }
+      if (type === 'set') {
+        let stock = null;
+        if (!queued) { try { stock = await stockNow(); } catch { /* said below */ } }
+        setResult({ queued: !!queued, stock });
+      }
       setDone(true);
     } catch (err) {
       setFailure(err);
     }
+  };
+
+  const handleSubmit = async () => {
+    if (!canSubmit || saving || busy.current || mayHaveCommitted(failure)) return;
+    busy.current = true;
+    setChecking(true);
+    try { await save(); } finally { busy.current = false; setChecking(false); }
   };
 
   const stepQty = (dir) => {
@@ -119,7 +153,13 @@ export default function StockAdjustModal({ product, currentStock, onConfirm, onC
         footer={<Button onClick={onClose}>Done</Button>}>
         <div className="flex items-center gap-3 rounded-xl bg-good-soft px-3.5 py-3 text-[13px] text-good-text">
           <CheckCircle2 size={20} className="shrink-0" />
-          <span><b className="font-tight font-semibold">{product.name}</b> is now <b className="font-tight font-semibold tabular-nums">{p?.after ?? '—'} {unit}</b></span>
+          {result && (result.queued || result.stock === null) ? (
+            <span>{result.queued
+              ? <><b className="font-tight font-semibold">{product.name}</b>: saved on this device and sent when the connection returns.</>
+              : <>Saved. The new figure could not be read; check <b className="font-tight font-semibold">{product.name}</b> in the list.</>}</span>
+          ) : (
+            <span><b className="font-tight font-semibold">{product.name}</b> is now <b className="font-tight font-semibold tabular-nums">{(result ? result.stock : p?.after) ?? '—'} {unit}</b></span>
+          )}
         </div>
       </Dialog>
     );
@@ -135,7 +175,7 @@ export default function StockAdjustModal({ product, currentStock, onConfirm, onC
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
           {/* An adjustment is a change by a quantity, not to one: after one that
               may have gone through, saving again could apply it twice. */}
-          <Button onClick={handleSubmit} disabled={!canSubmit || saving || mayHaveCommitted(failure)}>{saving ? 'Saving…' : 'Save adjustment'}</Button>
+          <Button onClick={handleSubmit} disabled={!canSubmit || saving || checking || mayHaveCommitted(failure)}>{saving || checking ? 'Saving…' : 'Save adjustment'}</Button>
         </>
       )}>
       <div role="radiogroup" aria-label="Kind of adjustment" className="grid grid-cols-3 gap-2">
@@ -217,6 +257,12 @@ export default function StockAdjustModal({ product, currentStock, onConfirm, onC
         )
       )}
 
+      {unchecked && (
+        <div role="alert" className="mt-3 rounded-[10px] bg-bad-soft px-3 py-2.5 text-[12.5px] text-bad-text">
+          <b className="block font-tight font-semibold">Could not check the current stock, nothing was changed</b>
+          <span className="block break-words">{unchecked}</span>
+        </div>
+      )}
       <WriteFailure error={failure} noun="adjustment" onReread={onReread} className="mt-3" />
     </Dialog>
   );

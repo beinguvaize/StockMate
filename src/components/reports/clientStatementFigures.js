@@ -1,5 +1,5 @@
 import { isCountableSale } from './reportUtils';
-import { liveInvoices } from '../../lib/clientStatement';
+import { liveInvoices, isSettledAtCounter, counterPaid } from '../../lib/clientStatement';
 
 /**
  * The rows and totals of the Client Statement report, from the rows it read for
@@ -21,6 +21,8 @@ export function clientStatementRows(clientId, allSales, allInvoices) {
   const invoicedSaleIds = new Set(
     invoices.map(inv => inv.sale_id).filter(Boolean)
   );
+
+  const saleById = new Map(sales.map(s => [s.id, s]));
 
   // Display helpers — IDs already carry a type prefix (e.g. "INV-XXXX",
   // "SAL-XXXX"), so the table just shows them verbatim. Dates are stored
@@ -58,7 +60,8 @@ export function clientStatementRows(clientId, allSales, allInvoices) {
         credit:    0,
         raw:       inv,
       });
-      const atBill = Number(inv.paid_amount || 0);
+      // A counter bill's invoice carries no payment; the account page's rule.
+      const atBill = isSettledAtCounter(inv) ? counterPaid(inv, saleById.get(inv.sale_id)) : Number(inv.paid_amount || 0);
       if (atBill > 0) rows.push({ date: dateOf(inv.date), type: 'PAYMENT', ref: `Paid · ${refOf(inv.id, 'INV')}`, debit: 0, credit: atBill, raw: inv });
     }
   });
