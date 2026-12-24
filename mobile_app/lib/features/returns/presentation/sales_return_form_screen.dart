@@ -1,3 +1,5 @@
+import 'package:mobile_app/core/utils/shop_time.dart';
+import 'package:mobile_app/features/finance/data/recurring.dart' show todayIst;
 import 'dart:async';
 
 import 'package:mobile_app/core/sync/bill_guard.dart';
@@ -178,9 +180,7 @@ class _SalesReturnFormScreenState
   @override
   void initState() {
     super.initState();
-    final now = DateTime.now();
-    _date =
-        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    _date = todayIst();
     _parsedItems = _parseItems(widget.invoice);
     _loadBill();
     if (!_walkIn) unawaited(_checkCanRefund());
@@ -366,12 +366,13 @@ class _SalesReturnFormScreenState
   // ── Date picker ───────────────────────────────────────────────────────────
 
   Future<void> _pickDate() async {
-    final now = DateTime.now();
+    final now = shopNow();
     final picked = await showDatePicker(
       context: context,
       initialDate: DateTime.tryParse(_date) ?? now,
       firstDate: DateTime(now.year - 2),
       lastDate: now,
+      currentDate: now,
       builder: (ctx, child) => Theme(
         data: Theme.of(ctx).copyWith(
           colorScheme: ColorScheme.light(
@@ -597,7 +598,7 @@ class _SalesReturnFormScreenState
     Navigator.of(context).pushReplacement(MaterialPageRoute(
       builder: (_) => RefundDoneScreen(
         title: 'Return done, ${rupees(paid!.amount)} paid back',
-        subtitle: '$who · ${method.label} · ${dayAndTime(_date, DateTime.now())}',
+        subtitle: '$who · ${method.label} · ${dayAndTime(_date, shopNow())}',
         rows: [
           (
             label: 'Back in stock',

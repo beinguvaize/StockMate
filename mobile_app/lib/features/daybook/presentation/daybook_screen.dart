@@ -1,3 +1,5 @@
+import 'package:mobile_app/core/utils/shop_time.dart';
+import 'package:mobile_app/features/finance/data/recurring.dart' show todayIst;
 import 'package:mobile_app/core/sync/sync_ui.dart' show confirmBillsSentBeforeLeaving, LeaveReason;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -96,7 +98,8 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
       context: context,
       initialDate: _parse(current),
       firstDate: DateTime(2020),
-      lastDate: DateTime.now(),
+      lastDate: shopNow(),
+      currentDate: shopNow(),
       builder: (ctx, child) => Theme(
         data: Theme.of(ctx).copyWith(
           colorScheme: const ColorScheme.light(
@@ -809,7 +812,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
   Widget build(BuildContext context) {
     final selectedDate = ref.watch(selectedDayBookDateProvider);
     final ledgerAsync = ref.watch(dayLedgerProvider(selectedDate));
-    final today = _iso(DateTime.now());
+    final today = todayIst();
     final isFuture = selectedDate.compareTo(today) > 0;
     final ledger = ledgerAsync.valueOrNull;
 

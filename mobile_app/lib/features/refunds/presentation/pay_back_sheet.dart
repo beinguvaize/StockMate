@@ -7,6 +7,7 @@
 // and whether this login may pay money back (can_refund) when it opens;
 // offline it says so and sends nothing. Never queued.
 
+import 'package:mobile_app/core/utils/shop_time.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -64,7 +65,7 @@ class _PayBackSheetState extends ConsumerState<PayBackSheet> {
   final _amount = TextEditingController();
   final _note = TextEditingController();
   RefundMethod _method = RefundMethod.cash;
-  DateTime _date = DateTime.now();
+  DateTime _date = shopNow();
 
   double? _limit;
   String? _blocked; // a plain reason the slide is off before anything is typed
@@ -144,12 +145,13 @@ class _PayBackSheetState extends ConsumerState<PayBackSheet> {
   AmountCheck get _check => checkRefundAmount(_typed, _limit ?? 0);
 
   Future<void> _pickDate() async {
-    final now = DateTime.now();
+    final now = shopNow();
     final picked = await showDatePicker(
       context: context,
       initialDate: _date,
       firstDate: DateTime(now.year - 2),
       lastDate: now,
+      currentDate: now,
       builder: (ctx, child) => Theme(
         data: Theme.of(ctx).copyWith(
           colorScheme: const ColorScheme.light(
@@ -237,7 +239,7 @@ class _PayBackSheetState extends ConsumerState<PayBackSheet> {
     final date = isoDay(_date);
     Navigator.of(context).pop<DoneArgs>((
       title: '${rupees(amount)} paid back to $_name',
-      subtitle: '${method.label} · ${dayAndTime(date, DateTime.now())}',
+      subtitle: '${method.label} · ${dayAndTime(date, shopNow())}',
       rows: [
         (label: 'Paid back ${method.phrase}', small: null, value: rupees(amount), out: true),
         if (left != null)
