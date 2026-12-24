@@ -259,6 +259,8 @@ fn begin(win: &TillWindow, dir: &std::path::Path, clock: Rc<SystemClock>, opened
         // Never a fresh empty file over one whose key is missing: a blocking message.
         Err(fail) => Till::blocked(fail, Box::new(MemoryStore::sample()), clock, INR, GST),
     };
+    let from = std::time::Instant::now();
+    till.key_time = Some(Box::new(move || from.elapsed()));
     till.demo_keys = cfg!(debug_assertions) || std::env::args().any(|a| a == "--demo-keys");
     if let Some(why) = ok.then(|| till::secure::setup_problem(dir)).flatten() {
         till.note_setup_file(&why);
@@ -283,18 +285,24 @@ fn begin(win: &TillWindow, dir: &std::path::Path, clock: Rc<SystemClock>, opened
                 match till::sync::start(spec) {
                     Ok(h) => Some(h),
                     Err(e) => {
-                        till.note_problem(&e);
+                        no_network(&mut till, e);
                         None
                     }
                 }
             }
             Err(e) => {
-                till.note_problem(&e);
+                no_network(&mut till, e);
                 None
             }
         }
     };
     till::ui::wire_with(win, till, sync, backups)
+}
+
+/// The network part did not start: the screens show it as they do when it stops at its start.
+fn no_network(till: &mut Till, why: String) {
+    eprintln!("bookledger till: {why}");
+    till.net = Some(till::app::NetView { phase: till::sync::Phase::Failed, error: why, ..Default::default() });
 }
 
 /// `--status`: what an owner or support needs to see, without secrets.
