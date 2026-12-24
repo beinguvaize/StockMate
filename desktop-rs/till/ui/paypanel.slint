@@ -233,7 +233,7 @@ export component PayPanel inherits Rectangle {
                 }
                 VerticalLayout {
                     alignment: end;
-                    NumText { text: S.total; font-weight: 700; font-size: 30px; color: Tok.ink; }
+                    NumText { text: S.total; font-weight: 700; font-size: Words.big(S.total, 30px); color: Tok.ink; }
                 }
             }
             Rectangle { height: 1px; background: Tok.sep; }
