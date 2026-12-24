@@ -30,6 +30,13 @@
 --     till_status                          device.kind = 'REMOVED'
 --   So process_sale and the others stay byte for byte as they are.
 --
+-- WHAT IT DOES NOT END
+--   The sign-in on that PC belongs to a person, not to the PC. It keeps that
+--   person's own rights in this shop (reading the lists, adding a customer,
+--   a void or a return, which are never asked from which till they come)
+--   until the PC signs out. The till does that as part of its removal; if the
+--   PC is not trusted, the person's password is changed as well.
+--
 -- ANSWERS
 --   {ok: true, removed: true, duplicate, device_id, prefix, removed_at}
 --     Asked again it gives the same answer with duplicate = true, to anybody
@@ -56,8 +63,8 @@ BEGIN
     RAISE EXCEPTION 'till_unregister already exists: this migration has run';
   END IF;
   IF (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND column_name = 'device_id'
-         AND table_name IN ('sales', 'client_payments')) <> 2 THEN
-    RAISE EXCEPTION '20270121 (device_id on sales and client_payments) must be applied first';
+         AND table_name IN ('sales', 'client_payments', 'client_refunds')) <> 3 THEN
+    RAISE EXCEPTION '20270121 and 20270186 (device_id on sales, payments and refunds) must be applied first';
   END IF;
   -- the mark only works while each of these asks for the kind
   IF EXISTS (SELECT 1 FROM unnest(ARRAY['till_process_sale(jsonb)', 'till_shift_open(jsonb)',
@@ -122,6 +129,7 @@ BEGIN
                   WHERE tenant_id = v_tenant AND series = 'BILL:' || v_row.prefix AND last_number > 0)
       OR EXISTS (SELECT 1 FROM public.sales WHERE tenant_id = v_tenant AND device_id = p_device_id)
       OR EXISTS (SELECT 1 FROM public.client_payments WHERE tenant_id = v_tenant AND device_id = p_device_id)
+      OR EXISTS (SELECT 1 FROM public.client_refunds WHERE tenant_id = v_tenant AND device_id = p_device_id)
       THEN 'has_entries'
   END;
   IF v_no IS NOT NULL THEN

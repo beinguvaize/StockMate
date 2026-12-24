@@ -68,7 +68,7 @@ BEGIN
 
   -- each trace of work alone keeps it in
   PERFORM pg_temp.as_user(u, 1);
-  FOREACH w IN ARRAY ARRAY['bill', 'shift', 'refused bill', 'refused shift', 'settled refusal', 'number', 'sale', 'payment'] LOOP
+  FOREACH w IN ARRAY ARRAY['bill', 'shift', 'refused bill', 'refused shift', 'settled refusal', 'number', 'sale', 'payment', 'refund'] LOOP
     BEGIN
       CASE w
         WHEN 'bill' THEN INSERT INTO public.till_sales (sale_id, tenant_id, device_id, bill_no, offline, billed_at, booked_by, payload, payload_hash, server_total, server_tax, discount, booked_method)
@@ -83,6 +83,7 @@ BEGIN
         WHEN 'number' THEN INSERT INTO public.invoice_counters (tenant_id, series, fy, last_number) VALUES (t, 'BILL:C2', '2026-27', 3);
         WHEN 'sale' THEN INSERT INTO public.sales (id, tenant_id, device_id) VALUES ('S' || tag, t, d2);
         WHEN 'payment' THEN INSERT INTO public.client_payments (id, tenant_id, device_id) VALUES (gen_random_uuid(), t, d2);
+        WHEN 'refund' THEN INSERT INTO public.client_refunds (id, tenant_id, device_id) VALUES (gen_random_uuid(), t, d2);
       END CASE;
       r := public.till_unregister(d2);
       IF r ->> 'reason' IS DISTINCT FROM 'has_entries' OR r ->> 'registered' <> 'true' THEN RAISE EXCEPTION 'FAIL %: %', w, r; END IF;
@@ -90,7 +91,7 @@ BEGIN
       RAISE EXCEPTION USING ERRCODE = 'P0099', MESSAGE = 'undo';
     EXCEPTION WHEN SQLSTATE 'P0099' THEN NULL; END;
   END LOOP;
-  PERFORM pg_temp.eq('kinds of work', n, 8);
+  PERFORM pg_temp.eq('kinds of work', n, 9);
   -- the other till's work does not count
   INSERT INTO public.till_shift_sessions (id, tenant_id, device_id, opened_by, opened_at, opening_cash, open_payload)
   VALUES (gen_random_uuid(), t, d1, 'x', now(), 0, '{}');

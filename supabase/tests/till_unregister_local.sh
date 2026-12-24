@@ -37,6 +37,7 @@ CREATE TABLE public.business_profile (tenant_id uuid, tax_mode text, block_negat
 CREATE TABLE public.invoice_counters (tenant_id uuid, series text, fy text, last_number int, PRIMARY KEY (tenant_id, series, fy));
 CREATE TABLE public.sales (id text PRIMARY KEY, tenant_id uuid, bill_no text, voided_at timestamptz, deleted_at timestamptz, device_id uuid, "totalAmount" numeric, "paidAmount" numeric, "paymentStatus" text, "paymentMethod" text);
 CREATE TABLE public.client_payments (id uuid PRIMARY KEY, tenant_id uuid, device_id uuid);
+CREATE TABLE public.client_refunds (id uuid PRIMARY KEY, tenant_id uuid, device_id uuid);
 CREATE FUNCTION public.current_tenant_id() RETURNS uuid LANGUAGE sql STABLE SECURITY DEFINER SET search_path TO 'public' AS $$
   SELECT tenant_id FROM public.users WHERE id = (auth.uid())::text LIMIT 1 $$;
 CREATE FUNCTION public.get_my_effective_plan() RETURNS text LANGUAGE sql STABLE AS $$ SELECT 'PRO'::text $$;
