@@ -2471,19 +2471,32 @@ class _ProductSearchSheet extends StatefulWidget {
 class _ProductSearchSheetState extends State<_ProductSearchSheet> {
   final _search = TextEditingController();
   late List<Map<String, dynamic>> _filtered = widget.products;
+  // Built the first time a code is looked up, and again only for a new list.
+  CodeLookup<Map<String, dynamic>>? _lookup;
+  CodeLookup<Map<String, dynamic>> get _codes => _lookup ??= CodeLookup(widget.products,
+      barcodeOf: (p) => p['barcode']?.toString(), skuOf: (p) => p['sku']?.toString());
+
+  @override
+  void didUpdateWidget(_ProductSearchSheet old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.products, widget.products)) _lookup = null;
+  }
 
   @override
   void initState() {
     super.initState();
     _search.addListener(() {
       final q = _search.text.toLowerCase();
+      // A whole code lists every product on it, by the scan's rules.
+      final onCode = q.isEmpty ? const <Map<String, dynamic>>{} : _codes.find(q).toSet();
       setState(() {
         _filtered = q.isEmpty
             ? widget.products
             : widget.products.where((p) =>
                 ('${p['name']}').toLowerCase().contains(q) ||
                 ('${p['sku'] ?? ''}').toLowerCase().contains(q) ||
-                ('${p['barcode'] ?? ''}').contains(q)).toList();
+                ('${p['barcode'] ?? ''}').contains(q) ||
+                onCode.contains(p)).toList();
       });
     });
   }
@@ -2503,10 +2516,16 @@ class _ProductSearchSheetState extends State<_ProductSearchSheet> {
           builder: (_) => const BarcodeScannerScreen(title: 'Scan product barcode')),
     );
     if (code == null || code.isEmpty || !mounted) return;
-    final match = findByCodeIn<Map<String, dynamic>>(widget.products, code,
-        barcodeOf: (p) => p['barcode']?.toString(), skuOf: (p) => p['sku']?.toString());
-    if (match != null) {
-      widget.onSelected(match['id'] as String?);
+    final hits = _codes.find(code);
+    if (hits.length == 1) {
+      widget.onSelected(hits.single['id'] as String?);
+    } else if (hits.length > 1) {
+      // Never pick: the list shows every product on the code.
+      _search.text = code;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('${hits.length} products have this code. Choose one.'),
+        behavior: SnackBarBehavior.floating,
+      ));
     } else {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text('No product with barcode "$code"'),

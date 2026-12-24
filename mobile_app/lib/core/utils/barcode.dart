@@ -60,41 +60,47 @@ List<String> _barcodeKeys(String? raw) {
   return keys.toList()..sort();
 }
 
-/// The product a scanned (or typed) [code] means, or null. Barcode first, then
-/// SKU; the first product wins when two share a code.
-Product? findByCode(List<Product> products, String code) =>
-    findByCodeIn(products, code, barcodeOf: (p) => p.barcode, skuOf: (p) => p.sku);
-
-/// [findByCode] for a list that is not the local products table (the purchase
-/// form holds server rows).
-T? findByCodeIn<T>(
-  Iterable<T> products,
-  String code, {
-  required String? Function(T) barcodeOf,
-  required String? Function(T) skuOf,
-}) {
-  final byBarcode = <String, T>{};
-  final bySku = <String, T>{};
-  for (final p in products) {
-    for (final key in _barcodeKeys(barcodeOf(p))) {
-      byBarcode.putIfAbsent(key, () => p);
+/// Which products a scanned (or typed) code means. Barcode first, then SKU,
+/// the web till's order. EVERY product on the code is returned: nothing stops
+/// two carrying one, and the list's order changes with each sync, so "the
+/// first" would be a different product from one customer to the next.
+///
+/// Built once for a product list; [find] is then a lookup.
+class CodeLookup<T> {
+  CodeLookup(Iterable<T> products,
+      {required String? Function(T) barcodeOf, required String? Function(T) skuOf})
+      : _barcodeOf = barcodeOf {
+    for (final p in products) {
+      for (final key in _barcodeKeys(barcodeOf(p))) {
+        (_byBarcode[key] ??= []).add(p);
+      }
+      final sku = _norm(skuOf(p));
+      if (sku.isNotEmpty) (_bySku[sku] ??= []).add(p);
     }
-    final sku = _norm(skuOf(p));
-    if (sku.isNotEmpty) bySku.putIfAbsent(sku, () => p);
   }
-  for (final key in _barcodeKeys(code)) {
-    final hit = byBarcode[key];
-    if (hit != null) return hit;
-  }
-  final bySkuHit = bySku[_norm(code)];
-  if (bySkuHit != null) return bySkuHit;
-  // Labels printed from 12 digits carry a 13th, the check digit. Last, so a
-  // product carrying the scanned code itself always comes first.
-  final text = code.trim();
-  if (isValidEan13(text)) {
+
+  final String? Function(T) _barcodeOf;
+  final _byBarcode = <String, List<T>>{};
+  final _bySku = <String, List<T>>{};
+
+  List<T> find(String code) {
+    final byBarcode = <T>{for (final key in _barcodeKeys(code)) ...?_byBarcode[key]};
+    if (byBarcode.isNotEmpty) return byBarcode.toList();
+    final bySku = _bySku[_norm(code)];
+    if (bySku != null) return bySku;
+    // Labels printed from 12 digits carry a 13th, the check digit. Last, so a
+    // product carrying the scanned code itself always comes first.
+    final text = code.trim();
+    if (!isValidEan13(text)) return const [];
     final head = text.substring(0, 12);
-    final hit = byBarcode[head];
-    if (hit != null && _norm(barcodeOf(hit)) == head) return hit;
+    return [
+      for (final p in _byBarcode[head] ?? <T>[])
+        if (_norm(_barcodeOf(p)) == head) p,
+    ];
   }
-  return null;
+}
+
+/// The lookup over the local products table.
+class ProductCodes extends CodeLookup<Product> {
+  ProductCodes(super.products) : super(barcodeOf: (p) => p.barcode, skuOf: (p) => p.sku);
 }

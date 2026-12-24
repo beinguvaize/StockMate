@@ -69,6 +69,11 @@ final productsRealtimeSubscriberProvider = Provider<void>((ref) {
   ref.watch(_productsRealtimeProvider);
 });
 
+/// The product list by code. Rebuilt only when the list itself changes, and
+/// only once something asks for it.
+final productCodesProvider = Provider<ProductCodes>((ref) =>
+    ProductCodes(ref.watch(productsProvider.select((a) => a.valueOrNull)) ?? const []));
+
 // Holds the current search query
 final searchQueryProvider = StateProvider<String>((ref) => '');
 
@@ -77,14 +82,18 @@ final filteredProductsProvider = Provider<AsyncValue<List<Product>>>((ref) {
   final productsAsync = ref.watch(productsProvider);
   final searchQuery = ref.watch(searchQueryProvider).toLowerCase();
 
+  // The scan button puts the code in this box, so a barcode finds here too:
+  // every product on it.
+  final onCode = searchQuery.isEmpty
+      ? const <String>{}
+      : {for (final p in ref.watch(productCodesProvider).find(searchQuery)) p.id};
+
   return productsAsync.whenData((products) {
     if (searchQuery.isEmpty) return products;
-    // The scan button puts the code in this box, so a barcode finds here too.
-    final byCode = findByCode(products, searchQuery);
     return products.where((p) {
       final matchName = p.name.toLowerCase().contains(searchQuery);
       final matchSku = p.sku?.toLowerCase().contains(searchQuery) ?? false;
-      return matchName || matchSku || p.id == byCode?.id;
+      return matchName || matchSku || onCode.contains(p.id);
     }).toList();
   });
 });

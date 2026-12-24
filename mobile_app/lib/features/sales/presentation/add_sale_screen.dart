@@ -21,7 +21,6 @@ import 'package:mobile_app/features/logistics/presentation/providers/driver_prov
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
 import 'package:mobile_app/features/sales/presentation/sales_view.dart' show methodLabel;
 import 'package:mobile_app/core/database/database.dart' hide Client, Sale, Invoice;
-import 'package:mobile_app/core/utils/barcode.dart';
 import 'package:mobile_app/core/widgets/barcode_scanner_screen.dart';
 import 'package:drift/drift.dart' show OrderingTerm;
 import 'package:mobile_app/features/clients_suppliers/data/models/client.dart';
@@ -334,10 +333,16 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
       MaterialPageRoute(builder: (_) => const BarcodeScannerScreen()),
     );
     if (result != null && mounted) {
-      final products = ref.read(productsProvider).asData?.value ?? [];
-      final p = findByCode(products, result);
-      if (p != null) {
-        _showProductDetail(p);
+      final hits = ref.read(productCodesProvider).find(result);
+      if (hits.length == 1) {
+        _showProductDetail(hits.single);
+      } else if (hits.length > 1) {
+        // Never pick: the search box lists every product on the code.
+        _searchController.text = result;
+        setState(() => _selectedCategory = null);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('${hits.length} products have this code. Choose one.')),
+        );
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('No product with barcode or SKU "$result"'), backgroundColor: AppColors.danger),
@@ -836,14 +841,16 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
             for (final p in displayProducts) if (p.category != null && p.category!.isNotEmpty) p.category!
           }];
 
-          // A whole code typed here finds its product as a scan would.
-          final byCode = findByCode(displayProducts, _searchQuery);
+          // A whole code typed here finds its products as a scan would.
+          final onCode = _searchQuery.isEmpty
+              ? const <String>{}
+              : {for (final p in ref.watch(productCodesProvider).find(_searchQuery)) p.id};
           final filtered = displayProducts.where((p) {
             final matchCat = _selectedCategory == null || p.category == _selectedCategory;
             final matchQ = _searchQuery.isEmpty ||
                 p.name.toLowerCase().contains(_searchQuery) ||
                 (p.sku?.toLowerCase().contains(_searchQuery) ?? false) ||
-                p.id == byCode?.id;
+                onCode.contains(p.id);
             return matchCat && matchQ;
           }).toList();
 

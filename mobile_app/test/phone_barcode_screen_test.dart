@@ -54,7 +54,12 @@ final shop = [
   row('P2', 'Rice', sku: 'RICE-5', barcode: '123456789013'),
 ];
 
+/// What the purchase form's product list answers with.
+List<Map<String, dynamic>> productRows = shop;
+
 void main() {
+  setUp(() => productRows = shop);
+
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
     GoogleFonts.config.allowRuntimeFetching = false;
@@ -64,7 +69,7 @@ void main() {
       anonKey: 'anon',
       // Only the purchase form's two lists answer; all else is down.
       httpClient: MockClient((r) async => r.url.path.endsWith('/products')
-          ? http.Response(jsonEncode(shop), 200, request: r, headers: {'content-type': 'application/json'})
+          ? http.Response(jsonEncode(productRows), 200, request: r, headers: {'content-type': 'application/json'})
           : r.url.path.endsWith('/suppliers')
           ? http.Response(jsonEncode([{'id': 'S1', 'name': 'Acme'}]), 200, request: r, headers: {'content-type': 'application/json'})
           : http.Response('{"message":"down"}', 500, request: r, headers: {'content-type': 'application/json'})),
@@ -153,6 +158,20 @@ void main() {
     expect(codes, ['291111111111${ean13CheckDigit('291111111111')}']);
   });
 
+  Future<void> openProductPicker(WidgetTester t) async {
+    await t.tap(find.text('Add purchase').last);
+    await pumps(t);
+    await t.tap(find.text('Select a supplier'));
+    await pumps(t);
+    await t.tap(find.text('Acme'));
+    await pumps(t);
+    await t.tap(find.text('Next: items'));
+    await pumps(t);
+    await t.ensureVisible(find.text('Select product').first);
+    await t.tap(find.text('Select product').first);
+    await pumps(t);
+  }
+
   Future<void> scan(WidgetTester t, String code) async {
     await t.tap(find.bySemanticsLabel('Scan barcode'));
     await t.pump();
@@ -199,17 +218,7 @@ void main() {
   ]) {
     testWidgets('a purchase scan of $what picks that product', (t) async {
       await open(t, const PurchasesScreen(), shop);
-      await t.tap(find.text('Add purchase').last);
-      await pumps(t);
-      await t.tap(find.text('Select a supplier'));
-      await pumps(t);
-      await t.tap(find.text('Acme'));
-      await pumps(t);
-      await t.tap(find.text('Next: items'));
-      await pumps(t);
-      await t.ensureVisible(find.text('Select product').first);
-      await t.tap(find.text('Select product').first);
-      await pumps(t);
+      await openProductPicker(t);
       await scan(t, code);
       expect(find.textContaining('No product with barcode'), findsNothing);
       // The picker has closed with the product on the line.
@@ -231,6 +240,83 @@ void main() {
       expect(find.text(name == 'Soap' ? 'Rice' : 'Soap'), findsNothing);
     });
   }
+  // Nothing stops two products carrying one barcode (the same soap at two
+  // prices). The phone must never choose between them.
+  final twins = [
+    row('P1', 'Soap 40', sku: 'S40', barcode: '8901234567894'),
+    row('P2', 'Soap 55', sku: 'S55', barcode: '8901234567894'),
+    row('P3', 'Rice', sku: 'RICE-5', barcode: '123456789013'),
+  ];
+
+  void expectBothToChooseFrom() {
+    expect(find.text('Soap 40'), findsOneWidget);
+    expect(find.text('Soap 55'), findsOneWidget);
+    expect(find.text('Rice'), findsNothing);
+    // Neither was opened for them.
+    expect(find.textContaining('SKU: '), findsNothing);
+  }
+
+  testWidgets('New sale search: a code two products carry shows both', (t) async {
+    await open(t, const AddSaleScreen(), twins);
+    await t.enterText(find.byType(TextField).first, '8901234567894');
+    await pumps(t);
+    expectBothToChooseFrom();
+  });
+
+  testWidgets('New sale scan: a code two products carry lets the person choose', (t) async {
+    await open(t, const AddSaleScreen(), twins);
+    await scan(t, '8901234567894');
+    expectBothToChooseFrom();
+  });
+
+  test('the code lookup is kept until the product list changes', () async {
+    var list = [const Product(id: 'P1', tenantId: tenant, name: 'Soap', barcode: '1', costPrice: 0, sellingPrice: 1, stock: 1, taxRate: 0, cessRate: 0)];
+    final c = ProviderContainer(overrides: [productsProvider.overrideWith((ref) async => list)]);
+    addTearDown(c.dispose);
+    final sub = c.listen(productCodesProvider, (_, _) {});
+    await c.read(productsProvider.future);
+    final first = c.read(productCodesProvider);
+    c.read(searchQueryProvider.notifier).state = 'so';
+    expect(identical(c.read(productCodesProvider), first), isTrue);
+    list = [...list];
+    c.invalidate(productsProvider);
+    await c.read(productsProvider.future);
+    expect(identical(c.read(productCodesProvider), first), isFalse);
+    sub.close();
+  });
+
+  testWidgets('an Inventory scan of a code two products carry shows both', (t) async {
+    await open(t, const Scaffold(body: InventoryScreen()), twins);
+    t.takeException(); // the test font overflows the stock card by 4 px
+    await scan(t, '8901234567894');
+    expectBothToChooseFrom();
+  });
+
+  testWidgets('a purchase scan of a code two products carry lets the person choose', (t) async {
+    productRows = twins;
+    await open(t, const PurchasesScreen(), twins);
+    await openProductPicker(t);
+    await scan(t, '8901234567894');
+    // The picker stays open with both; nothing is on the line yet.
+    expect(find.text('Soap 40'), findsOneWidget);
+    expect(find.text('Soap 55'), findsOneWidget);
+    expect(find.text('Rice'), findsNothing);
+    await t.tap(find.text('Soap 55'));
+    await pumps(t);
+    expect(find.text('Soap 55'), findsOneWidget);
+    expect(find.text('Soap 40'), findsNothing);
+  });
+
+  testWidgets('the purchase search shows every product on a typed code', (t) async {
+    productRows = twins;
+    await open(t, const PurchasesScreen(), twins);
+    await openProductPicker(t);
+    await t.enterText(find.byType(TextField).last, '08901234567894');
+    await pumps(t);
+    expect(find.text('Soap 40'), findsOneWidget);
+    expect(find.text('Soap 55'), findsOneWidget);
+    expect(find.text('Rice'), findsNothing);
+  });
 }
 
 /// A Random that hands out [digits] in turn.
