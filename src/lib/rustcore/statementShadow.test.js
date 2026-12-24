@@ -192,6 +192,18 @@ describe('the Client Statement report: the Rust core against the report', () => 
   });
 });
 
+it('the report and the core date an invoice the same way, by its invoice date', () => {
+  const sales = [];
+  const invoices = [
+    { id: 'I1', client_id: 'C1', sale_id: 'S1', date: '2026-11-01', invoice_date: '2026-11-09', grand_total: 10, paid_amount: 0 },
+    { id: 'I2', client_id: 'C1', sale_id: 'S2', date: '2026-11-05', invoice_date: null, grand_total: 20, paid_amount: 0 },
+  ];
+  const [rows, kpis] = reportPage({ sales, invoices });
+  const mapped = toCoreReport('C1', sales, invoices);
+  expect(mapped.input.sales.map((r) => r[0])).toEqual([20261109, 20261105]);
+  expect(compareReport(core, mapped, rows, kpis).status).toBe('same');
+});
+
 it('a balance a hair below 0 is written with a minus sign', () => { expect([money(-1e-12), money(0)]).toEqual(['−₹0', '₹0']); });
 
 describe('what the core is given', () => {
