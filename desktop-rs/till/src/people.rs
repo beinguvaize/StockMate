@@ -23,6 +23,8 @@ pub struct PinForm {
     pub again: String,
     /// 0 old, 1 new, 2 again
     pub field: usize,
+    /// More digits came than a PIN may have.
+    over: bool,
 }
 
 impl PinForm {
@@ -190,11 +192,13 @@ impl Till {
     /// shop's bills, and whoever takes the drive away unseen takes the backup away. False = the PIN
     /// is asked for now, or it is said that the owner has to come. The first drive is free.
     pub(super) fn may_change_drive(&mut self, chosen: bool) -> bool {
-        if !chosen || !self.staff.real || self.bk_opened.is_some_and(|at| at.elapsed() < OPEN_FOR) {
+        // in the setup there is none yet; the owner's word was the sign-in, if it was in this run
+        let free = if self.setup.is_some() { self.setup_fresh || !self.cashiers.iter().any(|c| c.role == Role::Owner) } else { !chosen };
+        if free || !self.staff.real || self.bk_opened.is_some_and(|at| at.elapsed() < OPEN_FOR) {
             return true;
         }
         self.clear_msg();
-        if self.cashier.as_ref().is_some_and(|c| c.role == Role::Owner) {
+        if self.setup.is_some() || self.cashier.as_ref().is_some_and(|c| c.role == Role::Owner) {
             self.bk_pin = Some(String::new());
         } else {
             self.set_msg(Msg::OwnersDrive, String::new());
@@ -205,6 +209,7 @@ impl Till {
     pub(super) fn key_drive_pin(&mut self, k: Key, m: Mods) {
         let Some(pin) = &mut self.bk_pin else { return };
         match k {
+            Key::Esc if self.setup.is_some() => {}
             Key::Esc => {
                 self.bk_pin = None;
                 self.clear_msg();
@@ -216,8 +221,19 @@ impl Till {
             }
             Key::Enter => {
                 let (pin, now) = (std::mem::take(pin), self.clock.now());
-                let Some(id) = self.cashier.as_ref().map(|c| c.id) else { return };
-                match self.store.check_owner(id, &pin, now) {
+                // in the setup nobody is at the till: any owner
+                let owners: Vec<u32> = match &self.cashier {
+                    Some(me) => vec![me.id],
+                    None => self.cashiers.iter().filter(|c| c.role == Role::Owner).map(|c| c.id).collect(),
+                };
+                let mut said = Err(StaffFail::NotAllowed);
+                for id in owners {
+                    said = self.store.check_owner(id, &pin, now);
+                    if said.is_ok() {
+                        break;
+                    }
+                }
+                match said {
                     Ok(()) => {
                         self.bk_pin = None;
                         self.bk_opened = Some(Instant::now());
@@ -385,6 +401,14 @@ impl Till {
     /// Keys of the boxes of a new PIN. true: Enter on the last one.
     fn key_form(&mut self, k: &Key, m: Mods) -> bool {
         let Some(f) = &mut self.staff.form else { return false };
+        // Never the first 8 digits of something longer: they would be a PIN that nobody knows. A
+        // scanned barcode would even set one, with its Enter.
+        if f.over && !matches!(k, Key::Char(_)) {
+            f.over = false;
+            f.typed().clear();
+            self.set_msg(Msg::PinTooLong, "");
+            return false;
+        }
         match k {
             Key::Tab | Key::Down => f.field = (f.field + 1).min(2),
             Key::BackTab | Key::Up => f.field = f.field.saturating_sub(1).max(f.first()),
@@ -394,6 +418,8 @@ impl Till {
             Key::Char(c) if !m.ctrl && !m.alt && digit(c).is_some() => {
                 if f.typed().len() < 8 {
                     f.typed().push_str(c);
+                } else {
+                    f.over = true;
                 }
                 self.clear_msg();
             }
@@ -688,7 +714,7 @@ impl Till {
     pub(super) fn open_shop_sign_in(&mut self) {
         use crate::sync::Phase;
         let Some(phase) = self.net.as_ref().map(|n| n.phase) else { return };
-        if !matches!(phase, Phase::SignedOut | Phase::NeedSignIn | Phase::Linked) {
+        if !phase.needs_sign_in() && phase != Phase::Linked {
             return;
         }
         self.si_confirm = phase == Phase::Linked;

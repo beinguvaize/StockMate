@@ -241,6 +241,10 @@ pub enum Msg {
     DrawerTest = 89,
     /// Setup: the printer was not tried.
     TestFirst = 90,
+    /// Setup: the test receipt is not printed yet.
+    TestRuns = 93,
+    /// More digits than a PIN may have: a barcode, or a slip.
+    PinTooLong = 94,
     /// Only an owner puts another backup drive in the place of the one there is.
     OwnersDrive = 92,
 }
@@ -649,7 +653,9 @@ pub struct Till {
     /// The end was seen, and one thing that was left is done now.
     setup_left: bool,
     /// Where a test slip was sent on the printer step.
-    pub setup_tested: Option<Target>,
+    pub setup_tested: Option<(Target, u64)>,
+    /// Setup: the PINs were set in this run, after a sign-in with the password.
+    setup_fresh: bool,
     /// The shop's lists are wanted now (taken once by the UI).
     pub read_now: bool,
 
@@ -786,6 +792,7 @@ impl Till {
             setup: None,
             setup_left: false,
             setup_tested: None,
+            setup_fresh: false,
             read_now: false,
             backup: None,
             bk_back: Screen::SignIn,
@@ -881,7 +888,7 @@ impl Till {
 
     // F10 and F5, not Enter: a barcode scanner sends Enter
     fn key_backups(&mut self, k: Key, m: Mods) {
-        if self.bk_pin.is_some() {
+        if self.bk_pin.is_some() && !(self.setup.is_some() && k == Key::F(4)) {
             return self.key_drive_pin(k, m);
         }
         self.clear_msg();
@@ -975,7 +982,7 @@ impl Till {
         let days = secs / 86_400;
         let w = self.store.waiting();
         let net = self.net.as_ref();
-        let signed_out = net.map(|n| n.phase == crate::sync::Phase::SignedOut).unwrap_or(false);
+        let signed_out = net.is_some_and(|n| n.linked && n.phase.needs_sign_in());
         let sending = net.and_then(|n| n.sending).is_some();
         let offline = net.map(|n| !n.online).unwrap_or(false);
         let banner = if behind > CLOCK_STOP_SECS {
@@ -1092,7 +1099,11 @@ impl Till {
         use crate::sync::Phase;
         // Not linked yet: nothing may be billed before the link (the sample shop's bills
         // would block it), so the shop sign-in screen stays until linked.
-        let first_link = v.ready && !v.linked && v.phase != Phase::Failed;
+        // The network thread that cannot start does not know either way; the till's own data does.
+        // Without a link its bills would be the sample shop's: never sent, and then in the way of
+        // the link. A till that is linked goes on billing.
+        let failed = v.phase == Phase::Failed;
+        let first_link = !v.linked && if failed { !self.store.has_shop() } else { v.ready };
         if first_link && matches!(self.screen, Screen::SignIn | Screen::OpenShift | Screen::Backups) {
             self.screen = Screen::ShopSignIn;
             self.pin_step = false;
@@ -1101,7 +1112,7 @@ impl Till {
         if first_link && self.screen == Screen::ShopSignIn {
             self.begin_setup();
         }
-        if self.screen == Screen::ShopSignIn && !self.si_confirm && v.linked && v.phase != Phase::SignedOut {
+        if self.screen == Screen::ShopSignIn && !self.si_confirm && v.linked && !v.phase.needs_sign_in() {
             self.leave_shop_sign_in();
         }
         if self.net.as_ref().is_none_or(|n| n.people != v.people || n.linked != v.linked) {
@@ -1109,8 +1120,9 @@ impl Till {
             self.leave_if_gone();
         }
         let was_failed = self.net.as_ref().map(|n| n.phase == Phase::Failed).unwrap_or(false);
-        if v.phase == Phase::Failed && !was_failed {
-            // the network thread could not start: say why (bills still save on this PC)
+        if v.phase == Phase::Failed && !was_failed && self.setup != Some(setup::Step::Link) {
+            // the network thread could not start: say why (bills still save on this PC). On the first
+            // page of the setup the page itself says it
             self.show_toast(Toast::Msg(Msg::ServerSetup, v.error.clone()));
         }
         let seen = v.signed_in.clone();
@@ -1119,10 +1131,15 @@ impl Till {
         self.follow_setup();
     }
 
+    /// The first page, and nobody there to sign in with: the network thread did not start.
+    pub fn never_linked_and_dead(&self) -> bool {
+        self.setup == Some(setup::Step::Link) && self.net.as_ref().is_some_and(|n| n.phase == crate::sync::Phase::Failed)
+    }
+
     fn key_shop_sign_in(&mut self, k: Key, m: Mods) {
         use crate::sync::Phase;
         let busy = self.net.as_ref().map(|n| n.phase == Phase::SigningIn || n.confirming).unwrap_or(false);
-        if busy {
+        if busy || self.never_linked_and_dead() {
             return;
         }
         match k {
@@ -1154,7 +1171,7 @@ impl Till {
             }
             // Linked before: back to billing (bills keep waiting).
             Key::Esc if self.setup.is_some() => {}
-            Key::Esc if self.si_confirm || self.net.as_ref().map(|n| n.phase == Phase::SignedOut).unwrap_or(false) => {
+            Key::Esc if self.si_confirm || self.net.as_ref().is_some_and(|n| n.linked && n.phase.needs_sign_in()) => {
                 self.leave_shop_sign_in();
             }
             _ => {}

@@ -111,7 +111,10 @@ fn flow(check: Check) {
     let r = open();
     check("closed there: the sign-in again", r.until(|r| r.at() == (1, 5)), format!("{:?}", r.at()));
     r.sign_in();
-    check("signed in, linked, and the shop's data is here: the PINs, with no second password", r.until(|r| r.at() == (3, 7)), format!("{:?} {:?}", r.at(), r.d.h.till.borrow().net));
+    let here = |r: &Run| r.at() == (2, 8) && r.d.s().get_su_items() && r.d.s().get_su_people();
+    check("signed in, linked, and the shop's data is here, with its name", r.until(here) && !r.d.s().get_shop_name().is_empty(), format!("{:?} {:?} {:?}", r.at(), r.d.s().get_shop_name(), r.d.h.till.borrow().net));
+    r.d.key(SK::F10);
+    check("F10: the PINs, with no second password", r.until(|r| r.at() == (3, 7)), format!("{:?}", r.at()));
     r.close();
 
     let r = open();
@@ -142,12 +145,20 @@ fn flow(check: Check) {
     check("F5 prints a test", r.until(|_| printed() == 1), format!("{} msg={}", printed(), r.d.s().get_msg()));
     r.d.key(SK::F6);
     check("F6 opens the drawer", r.until(|_| printed() == 2), format!("{}", printed()));
-    r.d.key(SK::F10);
-    check("then the backup", r.at() == (5, 6), format!("{:?} msg={}", r.at(), r.d.s().get_msg()));
+    let on = r.until(|r| {
+        if r.at().0 == 4 {
+            r.d.key(SK::F10);
+        }
+        r.at() == (5, 6)
+    });
+    check("then the backup", on, format!("{:?} msg={}", r.at(), r.d.s().get_msg()));
     r.close();
 
     let r = open();
-    check("closed there: the backup, and it looks for drives", r.until(|r| r.at() == (5, 6) && r.d.s().get_bk_drives().row_count() == 1), format!("{:?}", r.at()));
+    check("closed there: the backup, for an owner's PIN", r.until(|r| r.at() == (5, 6)) && r.d.s().get_bk_pin() == 0 && !r.d.s().get_bk_pick(), format!("{:?} {}", r.at(), r.d.s().get_bk_pin()));
+    r.d.typ("482913");
+    r.d.key(SK::Return);
+    check("and it looks for drives", r.until(|r| r.d.s().get_bk_pick() && r.d.s().get_bk_drives().row_count() == 1), format!("{:?} msg={}", r.at(), r.d.s().get_msg()));
     r.d.key(SK::F10);
     // the copy is made after the clock of this run stood still
     let now = r.d.clock.now().unix;
@@ -215,11 +226,17 @@ fn looks(shots: Option<&Path>, check: Check) {
     look(&mut d, "01-sign-in");
     net(&d, NetView { phase: Phase::NeedSignIn, ready: true, sign_in_error: "sign-in refused: HTTP 400: Invalid login credentials".into(), ..Default::default() });
     look(&mut d, "02-sign-in-refused");
+    net(&d, NetView { phase: Phase::Failed, error: "the credential store failed: Windows ERROR_NO_SUCH_LOGON_SESSION".into(), ..Default::default() });
+    look(&mut d, "02-no-network-part");
+    net(&d, NetView { phase: Phase::NeedSignIn, ready: true, ..Default::default() });
     net(&d, NetView { people: 1, signed_in: Some(OnlineSignIn::just_now("u1")), ..linked.clone() });
     look(&mut d, "03-data");
     net(&d, NetView { people: 1, online: false, error: "reading the shop's data: connection refused".into(), ..linked.clone() });
     look(&mut d, "04-data-no-answer");
     net(&d, NetView { people: 2, pulls: 1, ..linked.clone() });
+    d.h.till.borrow_mut().store.save_local_setting("shop_name", "Sample Provision Store & Coffee Works, Market Road, Perinthalmanna").expect("setting");
+    look(&mut d, "05-data-here");
+    d.key(SK::F10);
     look(&mut d, "05-pins");
     d.key(SK::F10);
     look(&mut d, "06-pins-owner-first");
@@ -253,7 +270,15 @@ fn looks(shots: Option<&Path>, check: Check) {
     (d.h.till.borrow_mut().printer_bad, d.h.till.borrow_mut().drawer_bad) = (true, false);
     look(&mut d, "11-printer-fault");
     d.h.till.borrow_mut().printer_bad = false;
-    d.key(SK::F4);
+    // held a moment too long
+    let f4 = || slint::SharedString::from(SK::F4);
+    d.ev(f4(), true);
+    for _ in 0..5 {
+        d.win.dispatch_event(slint::platform::WindowEvent::KeyPressRepeated { text: f4() });
+    }
+    d.ev(f4(), false);
+    let step = d.h.till.borrow().setup;
+    check("a held F4 goes one page on, not two", step == Some(Step::Backup), format!("{step:?}"));
     look(&mut d, "12-backup-looking");
     d.h.till.borrow_mut().set_backup(BackupView { drives: Some(vec![]), ..none.clone() });
     look(&mut d, "13-backup-no-drive");
@@ -261,6 +286,8 @@ fn looks(shots: Option<&Path>, check: Check) {
     d.h.till.borrow_mut().set_backup(BackupView { drives: Some(vec![drive("SHOP BACKUP", "E:\\"), drive("", "F:\\")]), ..none.clone() });
     d.h.till.borrow_mut().bk_error = Some(crate::backup::BackupFail::ReadOnly);
     look(&mut d, "14-backup-refused");
+    (d.h.till.borrow_mut().bk_pick, d.h.till.borrow_mut().bk_pin) = (false, Some("48".into()));
+    look(&mut d, "14-backup-owners-pin");
     d.key(SK::F4);
     look(&mut d, "15-ready-two-left");
     let end = d.h.till.borrow().setup;

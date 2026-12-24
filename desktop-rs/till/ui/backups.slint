@@ -285,15 +285,18 @@ export component BackupScreen inherits Rectangle {
                         ask := VerticalLayout {
                             padding: 16px;
                             spacing: 8px;
-                            TightText { text: @tr("Your PIN, {}", S.cashier-name); font-size: 14px; font-weight: 600; color: Tok.ink; }
+                            TightText { text: S.setup != 0 ? @tr("The owner’s PIN") : @tr("Your PIN, {}", S.cashier-name); font-size: 14px; font-weight: 600; color: Tok.ink; }
                             HorizontalLayout {
                                 spacing: 8px;
                                 alignment: start;
                                 PinBox { width: 300px; len: S.bk-pin; least: 6; focused: true; }
                                 VerticalLayout { alignment: center; Btn { text: @tr("Go on"); key: @tr("Enter"); clicked => { S.press("Enter"); } } }
-                                VerticalLayout { alignment: center; Btn { text: @tr("Cancel"); key: @tr("Esc"); kind: 1; clicked => { S.press("Esc"); } } }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Btn { text: S.setup != 0 ? @tr("Do this later") : @tr("Cancel"); key: S.setup != 0 ? "F4" : @tr("Esc"); kind: 1; clicked => { S.press(S.setup != 0 ? "F4" : "Esc"); } }
+                                }
                             }
-                            UiText { text: @tr("Another drive takes the place of this one. Only an owner can do that."); font-size: 12.5px; color: Tok.body; }
+                            UiText { text: S.setup != 0 ? @tr("The till was closed since the owner signed in. Where the backup goes is for an owner to say.") : @tr("Another drive takes the place of this one. Only an owner can do that."); font-size: 12.5px; color: Tok.body; }
                             ErrorLine { code: S.msg; }
                         }
                     }

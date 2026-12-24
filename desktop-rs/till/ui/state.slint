@@ -86,6 +86,7 @@ export global S {
     in property <string> si-error;     // the server's or the OS's words
     in property <bool> si-relink;      // signed out of a linked till: Esc goes back
     in property <bool> si-confirm;     // only for a PIN: the till stays signed in
+    in property <bool> si-dead;            // the network part did not start, and the till was never linked
     in property <bool> si-refused;     // linking refused (another shop, series ...)
     in property <bool> printer-bad;
     in property <bool> drawer-bad;
@@ -152,6 +153,7 @@ export global S {
     in property <bool> su-items;
     in property <bool> su-online;
     in property <string> su-problem;   // the server's or the OS's words
+    in property <bool> su-dead;            // the network part did not start
     in property <bool> su-tested;
     in property <int> su-products;
     in property <string> su-names;
@@ -575,6 +577,8 @@ export global Words {
         if (code == 88) { return @tr("Choose a printer, or press F4 to do this later."); }
         if (code == 89) { return @tr("The drawer was told to open. If it stayed closed, try the other pin of its cable."); }
         if (code == 90) { return @tr("Print a test first (F5), so you know that receipts will come out. Or press F4 to do this later."); }
+        if (code == 93) { return @tr("The test receipt is still on its way to the printer. Wait a moment."); }
+        if (code == 94) { return @tr("A PIN has 8 digits at most. Type it again; do not scan a barcode here."); }
         if (code == 92) { return @tr("Only the owner changes the backup drive. The owner signs in on this PC and opens this page."); }
         return "";
     }

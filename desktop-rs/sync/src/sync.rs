@@ -127,6 +127,13 @@ pub enum Phase {
     Failed,
 }
 
+impl Phase {
+    /// Nothing goes on by itself: somebody of the shop has to sign in.
+    pub fn needs_sign_in(self) -> bool {
+        matches!(self, Phase::NeedSignIn | Phase::SignedOut | Phase::LinkRefused)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SyncStatus {
     /// Bumped on every change.

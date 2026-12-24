@@ -85,7 +85,10 @@ impl Till {
                 Some(b) if b.chosen => self.go_step(Step::Ready),
                 Some(b) if b.broken.is_none() => {
                     self.bk_back = Screen::SignIn;
-                    self.pick_drive();
+                    (self.bk_pick, self.bk_pin) = (false, None);
+                    if self.may_change_drive(false) {
+                        self.pick_drive();
+                    }
                     self.screen = Screen::Backups;
                 }
                 _ => self.go_step(Step::Ready),
@@ -102,18 +105,14 @@ impl Till {
         if !v.ready && v.phase != Phase::Failed {
             return;
         }
-        let ended = matches!(v.phase, Phase::SignedOut | Phase::NeedSignIn);
+        let ended = v.phase.needs_sign_in();
         match step {
             Step::Link if v.linked => {
                 self.go_step(Step::Data);
                 self.follow_setup();
             }
-            // the network thread cannot start: as a till without a server
-            Step::Link if v.phase == Phase::Failed => {
-                self.setup = None;
-                self.screen = Screen::SignIn;
-            }
-            Step::Data if v.pulls > 0 && v.people > 0 => self.go_step(Step::Pins),
+            // it stays until somebody has read whose shop it is
+            Step::Data if self.data_is_here() => self.screen = Screen::Setup,
             Step::Data if ended => {
                 if self.screen != Screen::ShopSignIn {
                     self.screen = Screen::ShopSignIn;
@@ -123,6 +122,11 @@ impl Till {
             Step::Pins if self.screen == Screen::SignIn => self.show_step(),
             _ => {}
         }
+    }
+
+    /// The shop's people and products are on this PC.
+    pub fn data_is_here(&self) -> bool {
+        self.net.as_ref().is_some_and(|v| v.pulls > 0 && v.people > 0)
     }
 
     /// The PINs that must be there before it goes on: somebody's, and the owner's if an owner signed in.
@@ -139,6 +143,7 @@ impl Till {
             Some(why) => self.set_msg(why, ""),
             None => {
                 self.forget_open_list();
+                self.setup_fresh = true;
                 self.go_step(Step::Printer);
             }
         }
@@ -151,7 +156,7 @@ impl Till {
     }
 
     pub(super) fn drive_done(&mut self) {
-        self.bk_pick = false;
+        (self.bk_pick, self.bk_pin) = (false, None);
         self.bk_drop = self.bk_busy;
         self.go_step(Step::Ready);
     }
@@ -188,9 +193,24 @@ impl Till {
         }
     }
 
+    /// The printer on the screen took the test receipt. None: it is not known yet.
+    fn test_printed(&self) -> Option<bool> {
+        let now = self.pform.settings().ok().map(|s| s.target);
+        let Some((_, before)) = self.setup_tested.as_ref().filter(|t| Some(&t.0) == now.as_ref()) else { return Some(false) };
+        let st = self.spool.status();
+        if st.printer.is_some() {
+            Some(false)
+        } else if st.printed > *before {
+            Some(true)
+        } else {
+            (st.pending == 0).then_some(false)
+        }
+    }
+
     pub(super) fn key_setup(&mut self, k: Key, m: Mods) {
         match (self.setup, k) {
             (Some(Step::Data), Key::F(5)) => self.read_now = true,
+            (Some(Step::Data), Key::F(10)) if self.data_is_here() => self.go_step(Step::Pins),
             (Some(Step::Printer), Key::F(4)) => {
                 // what was tried and not saved is undone
                 self.spool.set_settings(self.store.print_settings());
@@ -206,8 +226,8 @@ impl Till {
             (Some(Step::Printer), Key::F(10)) => {
                 if self.pform.kind == 0 {
                     self.set_msg(Msg::ChooseOrLater, "");
-                } else if self.pform.settings().is_ok_and(|s| self.setup_tested.as_ref() != Some(&s.target)) {
-                    self.set_msg(Msg::TestFirst, "");
+                } else if self.pform.settings().is_ok() && self.test_printed() != Some(true) {
+                    self.set_msg(if self.test_printed().is_none() { Msg::TestRuns } else { Msg::TestFirst }, "");
                 } else if self.save_printer_form() {
                     self.after_printer();
                 }
@@ -215,12 +235,15 @@ impl Till {
             // a scanner sends Enter, and Esc has nowhere to go
             (Some(Step::Printer), Key::Enter | Key::Esc) => {}
             (Some(Step::Printer), k) => {
+                // one that is still on its way counts for the test before it
+                let st = self.spool.status();
+                let before = st.printed + st.pending as u64;
                 self.key_printer(k.clone(), m);
                 if self.pform.field == pf::MOTION {
                     self.key_printer(k.clone(), m); // not asked here
                 }
                 if k == Key::F(5) && self.msg.0 == Msg::TestSent {
-                    self.setup_tested = self.pform.settings().ok().map(|s| s.target);
+                    self.setup_tested = self.pform.settings().ok().map(|s| (s.target, before));
                 }
             }
             (Some(Step::Ready), Key::F(6)) if !self.printer_set() => {

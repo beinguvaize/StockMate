@@ -57,7 +57,7 @@ component Head inherits VerticalLayout {
     in property <string> title;
     in property <string> text;
     spacing: 6px;
-    TightText { text: root.title; font-size: 26px; font-weight: 600; color: Tok.ink; }
+    TightText { text: root.title; font-size: 26px; font-weight: 600; color: Tok.ink; overflow: elide; }
     UiText { text: root.text; font-size: 14px; color: Tok.body; wrap: word-wrap; }
 }
 
@@ -94,19 +94,24 @@ component Line inherits Rectangle {
 component DataStep inherits VerticalLayout {
     alignment: start;
     spacing: 20px;
-    Head { title: @tr("Bringing in your shop"); text: @tr("This takes a moment. After it, this PC can bill without the internet."); }
+    property <bool> here: S.su-people && S.su-items;
+    Head {
+        title: !root.here ? @tr("Bringing in your shop") : S.shop-name != "" ? S.shop-name : @tr("Your shop is here");
+        text: root.here ? @tr("This PC now belongs to this shop, and every bill made on it goes there.") : @tr("This takes a moment. After it, this PC can bill without the internet.");
+    }
     Lines {
         Line { label: @tr("Staff and permissions"); state: S.su-people ? 1 : 0; value: S.su-people ? @tr("Done") : @tr("Coming"); }
         Line { label: @tr("Products and customers"); state: S.su-items ? 1 : 0; value: S.su-items ? @tr("Done") : @tr("Coming"); last: true; }
     }
-    if S.su-problem != "": Rectangle {
+    if root.here: UiText { text: @tr("Not the right shop? Then do not go on. This cannot be undone on this PC, also not by deleting its files: call bookledger support."); font-size: 13.5px; color: Tok.ink; wrap: word-wrap; }
+    if S.su-problem != "" && !root.here: Rectangle {
         background: Tok.amber-soft;
         border-radius: Tok.r-big;
         VerticalLayout {
             padding: 16px;
             spacing: 4px;
             TightText { text: S.su-online ? @tr("The shop’s data did not come") : @tr("No answer from the server"); font-size: 14px; font-weight: 600; color: Tok.ink; }
-            UiText { text: S.su-online ? @tr("It is tried again by itself.") : @tr("Check the Wi-Fi or the cable. It is tried again by itself."); font-size: 13.5px; color: Tok.ink; wrap: word-wrap; }
+            UiText { text: S.su-dead ? @tr("Close the till and start it again.") : S.su-online ? @tr("It is tried again by itself.") : @tr("Check the Wi-Fi or the cable. It is tried again by itself."); font-size: 13.5px; color: Tok.ink; wrap: word-wrap; }
             // the system's own words, not translated
             UiText { text: @tr("For support: {}", S.su-problem); font-size: 12.5px; color: Tok.body; wrap: word-wrap; }
         }
@@ -184,7 +189,8 @@ export component SetupScreen inherits Rectangle {
                     padding-right: 24px;
                     spacing: 8px;
                     alignment: end;
-                    if S.setup == 2: Btn { text: @tr("Try now"); key: "F5"; kind: 1; clicked => { S.press("F5"); } }
+                    if S.setup == 2 && !(S.su-people && S.su-items): Btn { text: @tr("Try now"); key: "F5"; kind: 1; clicked => { S.press("F5"); } }
+                    if S.setup == 2 && S.su-people && S.su-items: Btn { text: @tr("Continue"); key: "F10"; clicked => { S.press("F10"); } }
                     if S.setup == 4: Btn { text: @tr("Do this later"); key: "F4"; kind: 1; clicked => { S.press("F4"); } }
                     if S.setup == 4: Btn { text: @tr("Look again"); key: "F3"; kind: 1; clicked => { S.press("F3"); } }
                     if S.setup == 4 && S.pf-kind != 0: Btn { text: S.su-tested ? @tr("Print test again") : @tr("Print test"); key: "F5"; kind: 1; clicked => { S.press("F5"); } }

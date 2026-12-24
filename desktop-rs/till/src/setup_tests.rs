@@ -99,8 +99,14 @@ fn from_a_clean_folder_to_the_first_bill_closed_at_every_step() {
     t.set_net(NetView { people: 1, ..linked(0) });
     assert_eq!(at(&t), (Some(Step::Data), Screen::Setup), "the people are here, the products are not");
 
-    // the sign-in was in the run before: the password once more
+    // it is here: whose shop it is stays on the screen until somebody goes on
     t.set_net(linked(1));
+    for k in [Key::Enter, Key::Esc, Key::F(4)] {
+        press(&mut t, k);
+        assert_eq!(at(&t), (Some(Step::Data), Screen::Setup));
+    }
+    press(&mut t, Key::F(10));
+    // the sign-in was in the run before: the password once more
     assert_eq!(at(&t), (Some(Step::Pins), Screen::ShopSignIn));
     assert!(t.si_confirm);
     press(&mut t, Key::Esc);
@@ -129,6 +135,17 @@ fn from_a_clean_folder_to_the_first_bill_closed_at_every_step() {
     assert_eq!(at(&t), (Some(Step::Backup), Screen::Backups));
     let mut t = again(t);
     t.set_net(linked(1));
+    // closed since the owner signed in, and an owner has a PIN now: only with it
+    assert_eq!((at(&t), t.bk_pick, t.bk_pin.clone()), ((Some(Step::Backup), Screen::Backups), false, Some(String::new())));
+    for k in [Key::F(3), Key::F(5), Key::F(10), Key::Esc] {
+        press(&mut t, k);
+        assert_eq!((t.bk_pick, t.bk_ask.len()), (false, 0));
+    }
+    typ(&mut t, "4071"); // Anil's
+    press(&mut t, Key::Enter);
+    assert_eq!((t.bk_pick, t.msg.0), (false, Msg::NotTheirPin));
+    typ(&mut t, "482913");
+    press(&mut t, Key::Enter);
     assert_eq!((at(&t), t.bk_pick), ((Some(Step::Backup), Screen::Backups), true));
     assert_eq!(std::mem::take(&mut t.bk_ask), [BackupAsk::Drives]);
     press(&mut t, Key::Esc);
@@ -185,6 +202,7 @@ fn the_password_is_asked_again_and_it_goes_on() {
     assert_eq!(at(&t), (Some(Step::Data), Screen::Setup));
     // Ravi may not make sales and is no owner
     t.set_net(NetView { pulls: 1, signed_in: t.net.as_ref().unwrap().signed_in.clone(), ..linked(1) });
+    press(&mut t, Key::F(10));
     assert_eq!((at(&t), t.msg.0), ((Some(Step::Pins), Screen::ShopSignIn), Msg::NotOnThisPc));
     // Anil sets his own; without an owner here that is enough to bill
     t.set_net(signed_in("u2"));
@@ -194,6 +212,150 @@ fn the_password_is_asked_again_and_it_goes_on() {
     set_pin(&mut t, "4071");
     press(&mut t, Key::F(10));
     assert_eq!(at(&t), (Some(Step::Printer), Screen::Setup));
+}
+
+/// The till was closed on the page with the data; then somebody of another shop signs in.
+#[test]
+fn another_shops_sign_in_is_no_dead_end() {
+    let refused = || NetView { phase: Phase::LinkRefused, ready: true, linked: true, online: true, link_error: "This PC belongs to another shop.".into(), ..Default::default() };
+    let mut t = open(Box::new(store()));
+    t.set_net(new_pc());
+    t.set_net(linked(0));
+    let mut t = again(t);
+    t.set_net(NetView { phase: Phase::SigningIn, ..linked(0) });
+    t.set_net(refused());
+    assert_eq!(at(&t), (Some(Step::Data), Screen::ShopSignIn));
+    // what is typed stays while the network thread goes on talking
+    typ(&mut t, "asha@example.com");
+    t.set_net(refused());
+    assert_eq!((t.si_email.as_str(), t.si_confirm), ("asha@example.com", false));
+    press(&mut t, Key::Enter);
+    typ(&mut t, "secret");
+    press(&mut t, Key::Enter);
+    assert!(t.si_submit.is_some());
+    t.set_net(linked(1));
+    assert_eq!(at(&t), (Some(Step::Data), Screen::Setup));
+
+    // a till that is in use: the strip says so, F8 works, and Esc goes back
+    let mut t = open(Box::new(store()));
+    t.set_net(linked(1));
+    t.set_net(refused());
+    assert_eq!(at(&t), (None, Screen::SignIn));
+    assert_eq!(t.offline_view().banner, Banner::SignedOut);
+    press(&mut t, Key::F(8));
+    assert_eq!((t.screen, t.si_confirm), (Screen::ShopSignIn, false));
+    t.set_net(refused());
+    assert_eq!(t.screen, Screen::ShopSignIn);
+    press(&mut t, Key::Esc);
+    assert_eq!(t.screen, Screen::SignIn);
+}
+
+/// The network thread cannot start (its file, the credential store).
+#[test]
+fn never_linked_and_no_network_part_makes_no_bills() {
+    let failed = || NetView { phase: Phase::Failed, error: "the credential store failed: no".into(), ..Default::default() };
+    let mut never = MemoryStore::sample();
+    never.save_local_setting("shop_name", "Sample").unwrap();
+    // the first start, and the next one
+    let mut t = open(Box::new(never));
+    for _ in 0..2 {
+        t.set_net(failed());
+        assert_eq!(at(&t), (Some(Step::Link), Screen::ShopSignIn));
+        assert!(t.toast.is_none(), "the page says it already");
+        for k in KEYS {
+            press(&mut t, k);
+        }
+        typ(&mut t, "1111");
+        press(&mut t, Key::Enter);
+        assert_eq!((at(&t), t.never_linked_and_dead()), ((Some(Step::Link), Screen::ShopSignIn), true));
+        assert!(t.si_submit.is_none() && t.cashier.is_none() && t.store.shift().is_none());
+        t = again(t);
+    }
+    // it starts again: as if nothing had been
+    t.set_net(new_pc());
+    assert_eq!((at(&t), t.never_linked_and_dead()), ((Some(Step::Link), Screen::ShopSignIn), false));
+
+    // a till that is linked goes on billing
+    let mut t = open(Box::new(store()));
+    t.set_net(failed());
+    assert_eq!((at(&t), t.never_linked_and_dead()), ((None, Screen::SignIn), false));
+    assert!(t.toast.is_some());
+}
+
+/// A barcode is longer than a PIN, and the scanner sends Enter after it.
+#[test]
+fn a_scanned_barcode_is_no_pin() {
+    let mut t = open(Box::new(store()));
+    t.set_net(new_pc());
+    t.set_net(signed_in("u1"));
+    press(&mut t, Key::F(10));
+    assert_eq!(at(&t), (Some(Step::Pins), Screen::People));
+    press(&mut t, Key::Enter);
+    for _ in 0..3 {
+        typ(&mut t, "8901030865275");
+        press(&mut t, Key::Enter);
+        assert_eq!(t.msg.0, Msg::PinTooLong);
+    }
+    let f = t.staff.form.as_ref().unwrap();
+    assert_eq!((f.new.as_str(), f.again.as_str(), t.cashiers.len()), ("", "", 0));
+    // nine digits by hand; Backspace does not make eight of them either
+    typ(&mut t, "123456789");
+    press(&mut t, Key::Backspace);
+    assert_eq!(t.staff.form.as_ref().unwrap().new, "");
+    set_pin(&mut t, "40715826");
+    assert_eq!(t.cashiers.len(), 1);
+}
+
+/// Closed after both PINs were set, before F10: it goes on with F10, nobody types a PIN again.
+#[test]
+fn all_pins_set_and_then_closed() {
+    let mut t = open(Box::new(store()));
+    t.set_net(new_pc());
+    t.set_net(signed_in("u1"));
+    press(&mut t, Key::F(10));
+    set_pin(&mut t, "4071");
+    set_pin(&mut t, "482913");
+    let mut t = again(t);
+    t.set_net(linked(1));
+    t.set_net(signed_in("u1"));
+    assert_eq!(at(&t), (Some(Step::Pins), Screen::People));
+    press(&mut t, Key::F(10));
+    assert_eq!(at(&t), (Some(Step::Printer), Screen::Setup));
+    // the same run as the owner's sign-in: no PIN for the drive
+    press(&mut t, Key::F(4));
+    assert_eq!((at(&t), t.bk_pick, t.bk_pin.is_some()), ((Some(Step::Backup), Screen::Backups), true, false));
+}
+
+/// The printer has said something: the test receipt is out, or it is not.
+fn printer_done(t: &mut Till) {
+    let from = std::time::Instant::now();
+    while t.spool.status().pending > 0 && from.elapsed().as_secs() < 60 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    t.poll_print();
+}
+
+/// Nobody listens at this address: the till knows that nothing was printed.
+#[test]
+fn a_printer_that_failed_is_not_kept() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut s = store();
+    s.save_local_setting(KEY, "printer").unwrap();
+    let mut t = open(Box::new(s));
+    t.pform.kind = 2;
+    (t.pform.host, t.pform.port) = ("127.0.0.1".into(), port.to_string());
+    press(&mut t, Key::F(5));
+    press(&mut t, Key::F(10));
+    assert_eq!(at(&t), (Some(Step::Printer), Screen::Setup), "at once: nothing is known yet");
+    printer_done(&mut t);
+    assert!(t.printer_bad);
+    for _ in 0..2 {
+        press(&mut t, Key::F(10));
+        assert_eq!((at(&t), t.msg.0), ((Some(Step::Printer), Screen::Setup), Msg::TestFirst));
+    }
+    assert!(!t.store.print_settings().is_set());
+    press(&mut t, Key::F(4));
+    assert!(!t.store.print_settings().is_set() && !t.printer_set());
 }
 
 #[test]
@@ -218,6 +380,7 @@ fn a_printer_is_kept_only_after_a_test_and_what_was_left_can_be_chosen_at_the_en
     assert_eq!((t.msg.0, t.printer_set()), (Msg::TestFirst, false));
     press(&mut t, Key::F(5));
     assert_eq!(t.msg.0, Msg::TestSent);
+    printer_done(&mut t);
     press(&mut t, Key::F(6));
     assert_eq!(t.msg.0, Msg::DrawerTest);
     // another place than the one that was tried

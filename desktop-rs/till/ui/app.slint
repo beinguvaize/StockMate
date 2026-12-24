@@ -92,6 +92,8 @@ export component TillWindow inherits Window {
         // Runs BEFORE the focused child (the search box). The till decides; a key it does
         // not use goes on to the search box to be typed.
         capture-key-pressed(e) => {
+            // first start: a key held a moment too long must not go past the next page as well
+            if (S.setup != 0 && e.repeat && e.text != Key.Backspace && e.text != Key.UpArrow && e.text != Key.DownArrow) { return accept; }
             // paying: PgUp / PgDn scroll the locked bill (the view only)
             if (S.screen == 2 && S.dialog == 2 && !e.modifiers.alt && !e.modifiers.control) {
                 if (e.text == Key.PageUp) { billing.page(-1); return accept; }

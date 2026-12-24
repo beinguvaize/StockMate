@@ -125,6 +125,7 @@ fn render_setup(t: &Till, s: &S) {
     let net = t.net.clone().unwrap_or_default();
     s.set_su_people(net.people > 0);
     s.set_su_items(net.pulls > 0);
+    s.set_su_dead(net.phase == crate::sync::Phase::Failed);
     s.set_su_online(net.online);
     s.set_su_problem(if net.read_problem.is_empty() { net.error } else { net.read_problem }.into());
     s.set_su_tested(t.setup_tested.is_some());
@@ -152,7 +153,7 @@ fn render_people(t: &Till, s: &S) {
     s.set_pin_name(t.pin_name().into());
     s.set_pin_wait(t.staff.wait as i32);
     s.set_staff_real(t.staff.real);
-    s.set_can_shop_sign_in(t.net.as_ref().is_some_and(|n| matches!(n.phase, crate::sync::Phase::SignedOut | crate::sync::Phase::NeedSignIn | crate::sync::Phase::Linked)));
+    s.set_can_shop_sign_in(t.net.as_ref().is_some_and(|n| n.phase.needs_sign_in() || n.phase == crate::sync::Phase::Linked));
     s.set_cashier_initial(t.cashier.as_ref().map(|c| initials(&c.name)).unwrap_or_default().into());
     s.set_cashier_owner(t.cashier.as_ref().is_some_and(|c| c.role == owner));
     s.set_menu_items(model(t.menu().into_iter().map(|i| i as i32).collect()));
@@ -294,15 +295,16 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
             net.link_error.clone()
         } else if !net.sign_in_error.is_empty() {
             net.sign_in_error.clone()
-        } else if net.phase == crate::sync::Phase::SigningIn {
+        } else if net.phase == crate::sync::Phase::SigningIn || t.never_linked_and_dead() {
             net.error.clone() // signed in, still reaching the server to link
         } else {
             String::new()
         }
         .into(),
     );
-    s.set_si_relink(net.phase == crate::sync::Phase::SignedOut);
+    s.set_si_relink(net.linked && net.phase.needs_sign_in());
     s.set_si_confirm(t.si_confirm);
+    s.set_si_dead(t.never_linked_and_dead());
     s.set_si_refused(net.phase == crate::sync::Phase::LinkRefused);
     s.set_banner_days(view.days as i32);
     s.set_banner_plan(view.plan_days as i32);

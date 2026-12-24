@@ -200,7 +200,27 @@ export component SignInScreen inherits Rectangle {
 // credential store.
 
 export component ShopSignInScreen inherits Rectangle {
-    VerticalLayout {
+    // never linked, and the network part did not start: nothing can be typed here, and no bill is made
+    if S.si-dead: VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            Card {
+                width: 480px;
+                VerticalLayout {
+                    padding: 32px;
+                    spacing: 12px;
+                    HorizontalLayout { alignment: start; Wordmark { big: true; } }
+                    TightText { text: @tr("This PC cannot be linked now"); font-weight: 600; font-size: 28px; color: Tok.ink; wrap: word-wrap; }
+                    UiText { text: @tr("The part of the till that talks to bookledger did not start. Without your shop on this PC no bill can be made."); font-size: 14px; color: Tok.body; wrap: word-wrap; }
+                    UiText { text: @tr("Close the till and start it again. If this page comes back, call bookledger support."); font-size: 14px; font-weight: 600; color: Tok.ink; wrap: word-wrap; }
+                    // the system's own words, not translated
+                    UiText { text: @tr("For support: {}", S.si-error); font-size: 12.5px; color: Tok.body; wrap: word-wrap; }
+                }
+            }
+        }
+    }
+    if !S.si-dead: VerticalLayout {
         alignment: center;
         HorizontalLayout {
             alignment: center;

@@ -294,6 +294,7 @@ export component PeopleScreen inherits Rectangle {
                                 color: Tok.body;
                                 wrap: word-wrap;
                             }
+                            if S.setup != 0: UiText { text: @tr("PINs can be changed later: click your name at the top right, then “Change my PIN”, or “People and PINs” for an owner."); font-size: 13.5px; color: Tok.body; wrap: word-wrap; }
                             if S.people-others > 0: VerticalLayout {
                                 padding-top: 8px;
                                 UiText { text: @tr("{n} more person of the shop may not make sales, so they get no PIN here." | "{n} more people of the shop may not make sales, so they get no PIN here." % S.people-others); font-size: 12.5px; color: Tok.mute; wrap: word-wrap; }
