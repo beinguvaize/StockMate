@@ -27,6 +27,7 @@ import { useInventory } from '../../hooks/useInventory';
 import { useEstimates } from '../../hooks/useEstimates';
 import { usePeople } from '../../hooks/usePeople';
 import { shareToWhatsApp } from '../../lib/gstEngine';
+import { shadowEstimate } from '../../lib/rustcore/estimateShadow';
 import { documentGst, documentSale, documentFinalTotal, documentPaidNow, estimateGrandTotal, blankDocLine } from '../../lib/documentTotals';
 import { tierPrice } from '../../lib/priceResolver';
 import { collectionGoesToClientSettlement, clientSettlementBlocker, creditInvoiceTakesMoney, CREDIT_INVOICE_PAID_MSG } from '../../lib/documentLedger';
@@ -285,6 +286,10 @@ const CreateDocument = () => {
         }
         addNotification('Sales invoice saved', 'success');
         return navigate('/invoices');
+      }
+
+      if (cfg.save === 'estimate' || cfg.save === 'manual') {
+        shadowEstimate(currentTenantId, { lines, gstOn: cfg.gst, taxMode: docTaxMode, charges, billDiscount }, { gst, total: finalTotal });
       }
 
       if (cfg.save === 'estimate') {
