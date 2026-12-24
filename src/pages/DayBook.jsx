@@ -26,6 +26,7 @@ import {
   ALL_STORES, buildDayLedger, closedDayVerdict, varianceOf, varianceLook, dayPills, methodLabel, entryPill,
   dayLabel, timeLabel, closedAtLabel, shiftDay,
 } from '../lib/dayBookView';
+import { shadowDayBook } from '../lib/rustcore/dayBookShadow';
 import { addUp } from '../lib/dayBook';
 import { todayISOInAppTZ, cn } from '../lib/utils';
 
@@ -74,6 +75,16 @@ const DayBook = () => {
     sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook,
     selectedDate, storeFilter, record, prevRecord, gap, voidedBillIds,
   }), [sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook, selectedDate, storeFilter, record, prevRecord, gap, voidedBillIds]);
+
+  // The Rust core's second opinion (lib/rustcore/dayBookShadow): shows and changes nothing.
+  const dayRead = !dbLoading && !unread;
+  React.useEffect(() => {
+    if (dayRead) shadowDayBook(currentTenantId, {
+      sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook,
+      selectedDate, storeFilter, record, gap,
+    }, ledger);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dayRead, ledger]);
 
   const isDeficit  = ledger.closingBal < 0;
   const variance   = varianceOf(physicalCash, ledger.closingBal);
