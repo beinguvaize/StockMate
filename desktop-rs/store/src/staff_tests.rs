@@ -32,8 +32,12 @@ fn store() -> (SqlStore, u32, u32) {
 fn ready(s: &mut SqlStore) {
     take_list(s, &shop(), at(0)).unwrap();
     let (meera, anil) = (id(s, "meera"), id(s, "anil"));
-    set_pin(s, meera, OWNER, By::SignedIn { id: meera }, at(0)).unwrap();
+    set_pin(s, meera, OWNER, By::SignedIn(&online("meera")), at(0)).unwrap();
     set_pin(s, anil, "4071", By::Owner { id: meera, pin: OWNER }, at(0)).unwrap();
+}
+
+fn online(user_id: &str) -> OnlineSignIn {
+    OnlineSignIn::just_now(user_id)
 }
 
 fn wrong(left: u32) -> Res<Staff> {
@@ -80,7 +84,7 @@ fn a_try_counts_before_the_pin_is_looked_at() {
     let (mut s, _, anil) = store();
     // the program is closed after this
     for left in [4, 3, 2, 1, 0] {
-        assert_eq!(count_try(&mut s, Counter::Of(anil), at(1)), Ok(left));
+        assert_eq!(count_try(&mut s, Counter::Of(anil), at(1)).map(|t| t.left), Ok(left));
     }
     assert!(matches!(check(&mut s, anil, "4071", at(1)), Err(StaffFail::Wait { .. })));
 }
@@ -114,7 +118,7 @@ fn the_owner_chooses_how_long_the_wait_is() {
     assert_eq!(set_wait(&mut s, 1, By::Owner { id: anil, pin: "4071" }, at(1)), Err(StaffFail::NotAllowed));
     assert_eq!(set_wait(&mut s, 1, By::Own { pin: "4071" }, at(1)), Err(StaffFail::NotAllowed));
     for minutes in [0, -1, 61, i64::MAX] {
-        assert_eq!(set_wait(&mut s, minutes, By::SignedIn { id: meera }, at(1)), Err(StaffFail::Minutes));
+        assert_eq!(set_wait(&mut s, minutes, By::SignedIn(&online("meera")), at(1)), Err(StaffFail::Minutes));
     }
     set_wait(&mut s, 1, By::Owner { id: meera, pin: OWNER }, at(1)).unwrap();
     for _ in 0..TRIES {
@@ -131,26 +135,32 @@ fn the_owner_chooses_how_long_the_wait_is() {
 fn an_approval_by_pin_alone() {
     let (mut s, meera, anil) = store();
     let fathima = id(&s, "fathima");
-    assert_eq!(approver(&mut s, OWNER, at(1)).unwrap().id, meera);
-    assert_eq!(approver(&mut s, "4071", at(1)), wrong(4), "a cashier does not approve");
+    assert_eq!(approver(&mut s, anil, OWNER, at(1)).unwrap().id, meera);
+    assert_eq!(approver(&mut s, anil, "4071", at(1)), wrong(4), "a cashier does not approve");
     set_approver(&mut s, fathima, true, By::Owner { id: meera, pin: OWNER }, at(1)).unwrap();
     set_pin(&mut s, fathima, "905318", By::Owner { id: meera, pin: OWNER }, at(1)).unwrap();
-    assert_eq!(approver(&mut s, "905318", at(1)).unwrap().id, fathima);
-    // a counter of its own
+    assert_eq!(approver(&mut s, anil, "905318", at(1)).unwrap().id, fathima);
+    // a counter of its own, for the one who asks
+    let joseph = id(&s, "joseph");
     for left in [4, 3, 2, 1, 0] {
-        assert_eq!(approver(&mut s, "111111", at(1)), wrong(left));
+        assert_eq!(approver(&mut s, anil, "111111", at(1)), wrong(left));
     }
-    assert!(matches!(approver(&mut s, OWNER, at(2)), Err(StaffFail::Wait { .. })));
+    assert!(matches!(approver(&mut s, anil, OWNER, at(2)), Err(StaffFail::Wait { .. })));
+    assert_eq!(approver(&mut s, joseph, OWNER, at(2)).unwrap().id, meera, "at another cashier's screen it goes on");
+    assert_eq!(approver(&mut s, meera, OWNER, at(2)).unwrap().id, meera, "and for the owner, signed in");
+    assert!(matches!(approver(&mut s, anil, OWNER, at(2)), Err(StaffFail::Wait { .. })), "which does not end the wait of the first");
+    assert_eq!(approver(&mut s, 1, OWNER, at(2)), Err(StaffFail::NotHere), "somebody must be signed in");
     assert!(check(&mut s, meera, OWNER, at(2)).is_ok() && check(&mut s, anil, "4071", at(2)).is_ok());
-    set_approver(&mut s, fathima, false, By::SignedIn { id: meera }, at(20)).unwrap();
-    assert_eq!(approver(&mut s, "905318", at(20)), wrong(0));
+    set_approver(&mut s, fathima, false, By::SignedIn(&online("meera")), at(20)).unwrap();
+    assert_eq!(approver(&mut s, anil, "905318", at(20)), wrong(0));
     assert!(check(&mut s, fathima, "905318", at(20)).is_ok(), "the PIN itself stays");
 }
 
 #[test]
 fn which_pins_are_taken() {
     let (mut s, meera, anil) = store();
-    let by = || By::SignedIn { id: meera };
+    let now = online("meera");
+    let by = || By::SignedIn(&now);
     for pin in ["", "123", "123456789", "12a4", "12 4", "४०७१", "-471"] {
         assert_eq!(set_pin(&mut s, anil, pin, by(), at(1)), Err(StaffFail::Digits { least: 4, most: 8 }), "{pin}");
     }
@@ -173,7 +183,7 @@ fn who_may_set_a_pin() {
     let (mut s, meera, anil) = store();
     let joseph = id(&s, "joseph");
     assert_eq!(set_pin(&mut s, joseph, "5083", By::Owner { id: anil, pin: "4071" }, at(1)), Err(StaffFail::NotAllowed), "a cashier is no owner");
-    assert_eq!(set_pin(&mut s, joseph, "5083", By::SignedIn { id: anil }, at(1)), Err(StaffFail::NotAllowed));
+    assert_eq!(set_pin(&mut s, joseph, "5083", By::SignedIn(&online("anil")), at(1)), Err(StaffFail::NotAllowed));
     assert_eq!(set_pin(&mut s, joseph, "5083", By::Own { pin: "" }, at(1)), Err(StaffFail::NoPin), "nobody gives themselves the first one");
     assert_eq!(set_pin(&mut s, anil, "5083", By::Own { pin: "4072" }, at(1)), Err(StaffFail::WrongPin { left: 4 }));
     set_pin(&mut s, anil, "5083", By::Own { pin: "4071" }, at(1)).unwrap();
@@ -217,7 +227,7 @@ fn the_shops_list_changes() {
         assert!(old.name == "Anil K." && !old.on && !old.has_pin, "the name stays for old bills");
         take_list(&mut s, &list, at(3)).unwrap();
         assert_eq!((id(&s, "anil"), check(&mut s, anil, "4071", at(3))), (anil, Err(StaffFail::NoPin)), "back on: the same number, a new PIN");
-        set_pin(&mut s, anil, "4071", By::SignedIn { id: meera }, at(3)).unwrap();
+        set_pin(&mut s, anil, "4071", By::SignedIn(&online("meera")), at(3)).unwrap();
     }
     // a new person gets a new number
     list.push(person("ravi", &["DRIVER"]));
@@ -235,10 +245,77 @@ fn the_log_says_who_did_what_and_no_pin() {
     for _ in 0..TRIES {
         check(&mut s, anil, "9999", at(1)).unwrap_err();
     }
-    clear_pin(&mut s, anil, By::SignedIn { id: meera }, at(1)).unwrap();
+    clear_pin(&mut s, anil, By::SignedIn(&online("meera")), at(1)).unwrap();
     let rows: Vec<(String, Option<u32>, Option<u32>)> = s.conn().prepare("SELECT what, staff_id, by_id FROM staff_log ORDER BY id").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect();
     let line = |w: &str, a, b| (w.to_string(), Some(a), b);
-    assert_eq!(rows, [line("PIN_SET", meera, Some(meera)), line("PIN_SET", anil, Some(meera)), line("LAST_TRY", anil, None), line("PIN_GONE", anil, Some(meera))]);
+    assert_eq!(rows, [line("PIN_TRY", meera, Some(meera)), line("PIN_SET", meera, Some(meera)), line("PIN_SET", anil, Some(meera)), line("LAST_TRY", anil, None), line("PIN_GONE", anil, Some(meera))]);
+}
+
+#[test]
+fn the_last_try_is_in_the_log_only_if_it_was_wrong() {
+    let (mut s, _, anil) = store();
+    let last = |s: &SqlStore| s.conn().query_row("SELECT COUNT(*) FROM staff_log WHERE what = 'LAST_TRY'", [], |r| r.get::<_, i64>(0)).unwrap();
+    for _ in 1..TRIES {
+        check(&mut s, anil, "9999", at(1)).unwrap_err();
+        approver(&mut s, anil, "999999", at(1)).unwrap_err();
+    }
+    assert!(check(&mut s, anil, "4071", at(1)).is_ok() && approver(&mut s, anil, OWNER, at(1)).is_ok());
+    assert_eq!(last(&s), 0, "the fifth was right");
+    for _ in 0..TRIES {
+        check(&mut s, anil, "9999", at(1)).unwrap_err();
+    }
+    assert_eq!(last(&s), 1);
+    // killed before the PIN was looked at: it stays in the log
+    count_try(&mut s, Counter::Of(anil), at(20)).unwrap();
+    assert_eq!(last(&s), 2);
+    assert!(check(&mut s, anil, "4071", at(40)).is_ok());
+    assert_eq!(last(&s), 2, "a right one takes away its own line only");
+}
+
+/// An approver who tries PINs for themselves learns which one another approver has.
+#[test]
+fn an_approver_cannot_look_for_the_others_pin() {
+    let (mut s, meera, anil) = store();
+    let fathima = id(&s, "fathima");
+    let owner = || By::Owner { id: meera, pin: OWNER };
+    set_approver(&mut s, fathima, true, owner(), at(1)).unwrap();
+    set_pin(&mut s, fathima, "905318", owner(), at(1)).unwrap();
+    let mut pin = "905318".to_string();
+    // easy ones and typing mistakes tell nothing and do not count
+    for bad in ["123456", "0000", "12"] {
+        assert!(!matches!(set_pin(&mut s, fathima, bad, By::Own { pin: &pin }, at(1)), Ok(()) | Err(StaffFail::TooOften)));
+    }
+    for next in ["482911", "482912", OWNER, "482914"] {
+        let r = set_pin(&mut s, fathima, next, By::Own { pin: &pin }, at(1));
+        assert_eq!(r, if next == OWNER { Err(StaffFail::TooEasy) } else { Ok(()) });
+        if r.is_ok() {
+            pin = next.into();
+        }
+    }
+    // the same answer now, whatever the PIN; also after a new start and from the owner
+    for next in [OWNER, "482915"] {
+        assert_eq!(set_pin(&mut s, fathima, next, By::Own { pin: &pin }, at(2)), Err(StaffFail::TooOften));
+    }
+    assert_eq!(set_pin(&mut s, fathima, "482915", owner(), at(2)), Err(StaffFail::TooOften));
+    assert!(check(&mut s, fathima, &pin, at(2)).is_ok(), "the last one stays");
+    // nobody else is held up
+    set_pin(&mut s, meera, "731946", By::Own { pin: OWNER }, at(2)).unwrap();
+    for next in ["5083", "6194", "5083", "6194", "5083", "6194"] {
+        set_pin(&mut s, anil, next, By::SignedIn(&online("anil")), at(2)).unwrap();
+    }
+    set_pin(&mut s, fathima, "482915", By::Own { pin: &pin }, at(1 + 24 * 60)).unwrap();
+}
+
+#[test]
+fn an_online_sign_in_counts_for_that_person_and_not_for_long() {
+    let (mut s, _, anil) = store();
+    let old = |minutes: u64| OnlineSignIn { user_id: "anil".into(), at: Instant::now().checked_sub(Duration::from_secs(minutes * 60)).expect("the PC runs for longer") };
+    set_pin(&mut s, anil, "5083", By::SignedIn(&old(4)), at(1)).unwrap();
+    assert_eq!(set_pin(&mut s, anil, "6194", By::SignedIn(&old(5)), at(1)), Err(StaffFail::NotAllowed));
+    let joseph = id(&s, "joseph");
+    assert_eq!(set_pin(&mut s, anil, "6194", By::SignedIn(&online("joseph")), at(1)), Err(StaffFail::NotAllowed), "somebody else");
+    assert_eq!(set_pin(&mut s, joseph, "6194", By::SignedIn(&online("nobody")), at(1)), Err(StaffFail::NotHere), "a login of another shop");
+    set_pin(&mut s, joseph, "6194", By::SignedIn(&online("joseph")), at(1)).unwrap();
 }
 
 /// `hasPermission` of the web, src/context/AuthContext.jsx, case by case.

@@ -648,6 +648,7 @@ CREATE TABLE drawer_opens (
     (4, "-- nothing"),
     (5, include_str!("shop.sql")),
     (6, include_str!("staff.sql")),
+    (7, include_str!("staff2.sql")),
 ];
 
 /// The newest data version this build knows (its last migration).
