@@ -1,5 +1,10 @@
 -- Undo 20270262: the seven parts back as they were, exactly. Undo 20270265 before this
 -- one, and this one before 20270261.
+-- THE ONE ORDER to undo the set of 20270262, 20270265, 20270272 and 20270274:
+--   1. same_document_waits_undo.sql        (20270274 and 20270272 together)
+--   2. stock_rows_in_one_order_undo.sql    (20270265)
+--   3. first_stock_at_once_undo.sql        (20270262)
+-- Refuses while one of the other three is in. Undo 20270261 after it.
 DO $patch$
 DECLARE
   -- the cost part: from the units still to cost, to the bill's cost
@@ -11,6 +16,12 @@ DECLARE
   v_now  text;
   v_meta text;
 BEGIN
+  IF EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+              AND (position('same_document_waits (20270274)' IN prosrc) > 0
+                OR position('stock_rows_in_one_order (20270272)' IN prosrc) > 0
+                OR position('stock_rows_in_one_order (20270265)' IN prosrc) > 0)) THEN
+    RAISE EXCEPTION '20270274, 20270272 or 20270265 is still in: undo them first, in the order at the top of this file; nothing changed';
+  END IF;
   FOR r IN SELECT * FROM (VALUES
     (1, 'adjust_inventory_atomic',
 $was$    INSERT INTO public.inventory_balances (product_id, location_id, quantity, tenant_id)
