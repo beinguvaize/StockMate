@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
 } from 'recharts';
@@ -10,6 +10,9 @@ import { supabase } from '../../lib/supabase';
 import { useTenant } from '../../context/TenantContext';
 import { iso, compareRange, shortDate, COMPARE } from '../../lib/reportPeriods';
 import { useLinkedRange } from '../../lib/linkedRange';
+import { fetchAllPages } from '../../lib/fetchAllPages';
+import { inPageOrder } from '../../lib/pageOrder';
+import { useShortRead, shortMessage, countRows, REPORT_CEILING } from './reportReads';
 
 
 // Date-range presets. Indian financial year runs Apr 1 → Mar 31.
@@ -57,6 +60,9 @@ const FinancialReport = () => {
   const [failure, setFailure] = useState(null);
   const [trendFailed, setTrendFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [short, setShort] = useState(null);
+  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+  useShortRead(short, retry);
 
   const applyPreset = (id) => {
     const p = presets.find(x => x.id === id);
@@ -66,6 +72,10 @@ const FinancialReport = () => {
 
   useEffect(() => {
     let cancelled = false;
+    const expenseQuery = (options) => supabase.from('expenses').select('amount, category, date', options)
+      .eq('tenant_id', currentTenantId).is('deleted_at', null)
+      .gte('date', range.from).lte('date', range.to);
+    const readExpenses = () => fetchAllPages(() => inPageOrder(expenseQuery(), 'expenses'), { label: 'expenses', ceiling: REPORT_CEILING });
     const run = async () => {
       if (!currentTenantId) return;
       setLoading(true);
@@ -74,11 +84,14 @@ const FinancialReport = () => {
       const [curRes, priorRes, expRes] = await Promise.all([
         supabase.rpc('get_pl_ranged', { p_tenant_id: currentTenantId, p_from: range.from, p_to: range.to }),
         supabase.rpc('get_pl_ranged', { p_tenant_id: currentTenantId, p_from: pr.from, p_to: pr.to }),
-        supabase.from('expenses').select('amount, category, date')
-          .eq('tenant_id', currentTenantId).is('deleted_at', null)
-          .gte('date', range.from).lte('date', range.to),
+        readExpenses(),
       ]);
       if (cancelled) return;
+      // Part of the expenses is not an answer: say so, show no total.
+      if (!expRes.complete && expRes.data.length) {
+        setShort(shortMessage('expenses', expRes.data.length, await countRows((o) => expenseQuery(o))));
+        expRes.data = [];
+      } else setShort(null);
       const readErr = curRes.error || priorRes.error || expRes.error;
       if (readErr) console.error('[pl] read failed', readErr);
       setFailure(readErr ? (readErr.message || 'Could not load the profit and loss') : null);
