@@ -21,6 +21,7 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import WriteFailure from '../components/invoices/WriteFailure';
 import { Toggle, Pill, Label, Hint } from '../components/expenses/parts';
+import { syncLoginAccess, allowSignIn, pendingUnbans, markUnban, syncAllLogins } from '../lib/loginAccess';
 
 /**
  * Users & roles (web redesign, approved mockups users-01 to 08).
@@ -77,6 +78,24 @@ const Users = () => {
   const [confirmError, setConfirmError] = useState(null);
   const [busy, setBusy] = useState(false);
   const [rowFailure, setRowFailure] = useState(null);
+  // Logins switched on whose sign-in could not be allowed yet (this device).
+  const [unbanPending, setUnbanPending] = useState(() => pendingUnbans(currentTenantId));
+  const [retrying, setRetrying] = useState(null);
+  // Opening Users with a failed switch-on left over: ask the server to put
+  // every login in step once (idempotent); clear the list when it is done.
+  React.useEffect(() => {
+    if (!currentTenantId || !canChange) return undefined;
+    const left = pendingUnbans(currentTenantId);
+    setUnbanPending(left);
+    if (!left.length) return undefined;
+    let live = true;
+    syncAllLogins().then((done) => {
+      if (!live || !done) return;
+      left.forEach((id) => markUnban(currentTenantId, id, false));
+      setUnbanPending(pendingUnbans(currentTenantId));
+    });
+    return () => { live = false; };
+  }, [currentTenantId, canChange]);
   const [seatBlock, setSeatBlock] = useState(null);   // refused before any write: every seat is in use
   // One id per opened "New login" form: a second press after an unclear
   // answer writes the same staff row again instead of a second one.
@@ -148,22 +167,45 @@ const Users = () => {
     if (!canChange) return;
     if (full) { setSeatBlock(seatsFullMessage()); return; }
     const err = await setStatus(user, 'ACTIVE');
-    if (err) setRowFailure(err);
+    if (err) { setRowFailure(err); return; }
+    // Allow signing in again (login-access). The switch-on already stands;
+    // a failure is remembered so the row offers a retry.
+    const later = await allowSignIn(currentTenantId, user.id);
+    setUnbanPending(pendingUnbans(currentTenantId));
+    if (later) addNotification(later, 'warning', 9000);
+  };
+
+  const retrySignIn = async (user) => {
+    if (!canChange || retrying) return;
+    setRetrying(user.id);
+    const later = await allowSignIn(currentTenantId, user.id);
+    setRetrying(null);
+    setUnbanPending(pendingUnbans(currentTenantId));
+    addNotification(later || `${user.name || 'This login'} can sign in again.`, later ? 'warning' : 'success', 9000);
   };
 
   const runConfirm = async () => {
     if (!confirm || busy || !canChange) return;
     setBusy(true); setConfirmError(null);
     let err = null;
+    let queued = false;
     try {
       if (confirm.kind === 'deactivate') err = await setStatus(confirm.user, 'INACTIVE');
       else {
         const res = await deleteUser(confirm.user.id);
         if (!res?.success) err = res?.error || new Error('The server refused the removal.');
+        // Desktop offline: the removal is queued, not on the server yet, so
+        // there is no session to end now (see login-access for replays).
+        else if (res.queued) queued = true;
       }
     } catch (ex) { err = ex; }
+    if (err) { setBusy(false); setConfirmError(err); return; }
+    // The switch-off stands. End its sessions too; if that fails, say so.
+    const later = queued ? null : await syncLoginAccess(confirm.user.id, false);
+    markUnban(currentTenantId, confirm.user.id, false);
+    setUnbanPending(pendingUnbans(currentTenantId));
     setBusy(false);
-    if (err) { setConfirmError(err); return; }
+    if (later) addNotification(later, 'warning', 9000);
     setConfirm(null);
   };
   const closeConfirm = () => { if (!busy) { setConfirm(null); setConfirmError(null); } };
@@ -252,6 +294,10 @@ const Users = () => {
                         <div className="flex items-center justify-end gap-0.5 whitespace-nowrap">
                           {acts.canEdit && (
                             <Button variant="ghost" size="icon-sm" aria-label={`Edit ${user.name}`} title="Edit permissions" onClick={() => openEdit(user)}><Pencil /></Button>
+                          )}
+                          {acts.canToggle && acts.active && unbanPending.includes(user.id) && (
+                            <Button variant="ghost" size="xs" disabled={retrying === user.id} onClick={() => retrySignIn(user)}
+                              title="Switched on, but signing in was not allowed yet">Let them sign in again</Button>
                           )}
                           {acts.canToggle && (acts.active
                             ? <Button variant="ghost" size="xs" onClick={() => { setConfirmError(null); setConfirm({ kind: 'deactivate', user }); }}>Deactivate</Button>

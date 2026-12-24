@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:mobile_app/core/design/launch_logo.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:mobile_app/core/auth/login_off_screen.dart';
+import 'package:mobile_app/core/auth/login_state.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/auth/shop_load_failure.dart';
 import 'package:mobile_app/core/database/database.dart';
@@ -454,6 +456,11 @@ class _ContactAdminScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // No shop came back. Since 20270212 a switched-off login reads nothing,
+    // so ask the server which it is (my_login_state, caller only).
+    final state = ref.watch(loginStateProvider).value;
+    if (state == LoginState.off) return const LoginOffScreen();
+    if (state == LoginState.removed) return const LoginOffScreen(removed: true);
     // The load failed because the server did not answer (a stall), not
     // because the server said there is no shop: say that, not "No account".
     final failure = lastTenantContextFailure ?? ref.read(tenantContextProvider).error;
@@ -488,7 +495,10 @@ class _ContactAdminScreen extends ConsumerWidget {
               const SizedBox(height: 32),
               ElevatedButton.icon(
                 icon: const Icon(LucideIcons.refreshCw, size: 16),
-                onPressed: () => ref.invalidate(tenantContextProvider),
+                onPressed: () {
+                  ref.invalidate(loginStateProvider);
+                  ref.invalidate(tenantContextProvider);
+                },
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppColors.brandFill,
                   foregroundColor: AppColors.onBrandFill,
