@@ -292,6 +292,7 @@ const CreateDocument = () => {
         res = await createEstimate({
           id: triedId.current,
           doc_type: docType,
+          estimate_date: date || todayISO(),
           client_id: party.id, client_name: party.name, client_gstin: party.gstin || null,
           client_address: party.address || null, place_of_supply: party.state || businessState || null,
           is_interstate: interstate, items: gst.items,
