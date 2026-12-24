@@ -30,7 +30,7 @@ import { shareToWhatsApp } from '../../lib/gstEngine';
 import { shadowEstimate } from '../../lib/rustcore/estimateShadow';
 import { documentGst, estimateDiscountTotal, documentFinalTotal, documentPaidNow, estimateGrandTotal, blankDocLine } from '../../lib/documentTotals';
 import { tierPrice } from '../../lib/priceResolver';
-import { clientSettlementBlocker, creditInvoiceTakesMoney, paymentInSavedText, CREDIT_INVOICE_PAID_MSG } from '../../lib/documentLedger';
+import { openBillsOf, clientSettlementBlocker, creditInvoiceTakesMoney, paymentInSavedText, CREDIT_INVOICE_PAID_MSG } from '../../lib/documentLedger';
 import { billSentFirst } from '../../lib/billSentFirst';
 import { PartyPicker, DocItemGrid, TotalsPanel, Field, SaveToast, inr } from '../../components/documents/DocParts';
 
@@ -91,8 +91,8 @@ const CreateDocument = () => {
   const { clients = [], sales = [], invoices = [], placeSale, addWaitingInvoice, processSalesReturn } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
   const { products = [] } = useInventory(currentTenantId);
   const { create: createEstimate, createInvoiceOnly } = useEstimates(currentTenantId);
-  // Collect Payment's own call (settle_client_payment), reused for a payment
-  // in against a credit sale. No second copy of that write lives here.
+  // Collect Payment's own call (settle_client_payment), reused for every
+  // payment in. No second copy of that write lives here.
   const { recordClientPayment } = usePeople(currentTenantId);
 
   // An old Manual bill link (?type=MANUAL_INVOICE, or MANUAL_BILL) opens
@@ -374,10 +374,7 @@ const CreateDocument = () => {
 
       if (cfg.save === 'payment') {
         // Payment In — settle the party's oldest open sale by the amount.
-        const open = sales
-          .filter((s) => (s.shopId ?? s.shop_id ?? s.clientId) === party.id
-            && Math.max(0, (Number(s.totalAmount) || 0) - (Number(s.paidAmount) || 0)) > 0.5)
-          .sort((a, b) => new Date(a.date) - new Date(b.date));
+        const open = openBillsOf(sales, party.id);
         if (!open.length) return fail('No open invoice for this party to settle.');
         // Every payment in goes through Collect Payment's server call, naming
         // the oldest open bill: one receipt, with the method and date chosen

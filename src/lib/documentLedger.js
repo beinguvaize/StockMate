@@ -26,6 +26,27 @@
  * row for a payment in at all.
  */
 
+import { countsAsSale } from './daySales';
+
+/**
+ * A party's bills a payment in can go on, oldest first. A voided or deleted
+ * bill owes nothing: money put on it would be in Cash & Bank and off the
+ * client's account.
+ */
+export const openBillsOf = (sales, partyId) => (sales || [])
+  .filter((s) => (s.shopId ?? s.shop_id ?? s.clientId) === partyId && countsAsSale(s)
+    && Math.max(0, (Number(s.totalAmount) || 0) - (Number(s.paidAmount) || 0)) > 0.5)
+  .sort((a, b) => new Date(a.date) - new Date(b.date));
+
+/**
+ * Was the bill open on screen voided or deleted since, on another device? A
+ * bill no longer loaded is not known here; the server has the last word.
+ */
+export const voidedMeanwhile = (sales, bill) => {
+  const now = (sales || []).find((s) => s.id === bill?.id);
+  return !!now && !countsAsSale(now);
+};
+
 export const CREDIT_INVOICE_PAID_MSG =
   'A credit sale is not paid now. Untick Mark paid and leave Amount received empty, or choose Cash, Bank or UPI.';
 
