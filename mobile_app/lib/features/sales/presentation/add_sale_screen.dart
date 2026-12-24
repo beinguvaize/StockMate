@@ -351,7 +351,13 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
         } else {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text(stock == null ? "Your van's stock has not loaded" : 'Not on your van'),
+              content: Text(stock == null
+                  ? "Your van's stock has not loaded"
+                  : identical(stock, noVanSaved)
+                      ? 'No van is set for you'
+                      : onVan.isEmpty
+                          ? 'No stock on your van'
+                          : 'Not on your van'),
               backgroundColor: AppColors.danger,
             ),
           );
