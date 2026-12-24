@@ -406,6 +406,10 @@ impl Worker {
             }
             w.progress = false;
             let outcome = w.round().await;
+            if matches!(outcome, Burst::Offline(_)) {
+                // not written: the next try does it
+                let _ = w.store.clock_says(now_unix());
+            }
             if w.progress {
                 backoff.reset();
             }
@@ -510,16 +514,11 @@ impl Worker {
 
     fn touch(&mut self, server_time: Option<i64>) {
         let now = now_unix();
-        let _ = self.store.set_setting("last_sync_unix", &now.to_string());
+        // an answer without the server's time is no contact that counts: the next one has it
         if let Some(t) = server_time {
-            if let Err(e) = self.store.server_time_is(t) {
+            if let Err(e) = self.store.server_time_is(t, now) {
                 // the next contact does it; until then new bills may stay stopped
                 set(&self.st, |s| s.error = format!("the server's time could not be written down: {e}"));
-            }
-            let off = t - now;
-            let old: i64 = self.store.setting("server_offset_secs").and_then(|v| v.parse().ok()).unwrap_or(i64::MIN);
-            if (off - old).abs() > 30 {
-                let _ = self.store.set_setting("server_offset_secs", &off.to_string());
             }
         }
         set(&self.st, |s| {
@@ -576,7 +575,7 @@ impl Worker {
             let body = format!("{{\"p_device_id\":{},\"p_label\":{}}}", wire::js(&self.link.device_id), label.as_deref().map(wire::js).unwrap_or_else(|| "null".into()));
             let r = self.rpc_json(token, "till_register", &body).await.map_err(Ok)?;
             let reg = link::parse_register(&r).map_err(Err)?;
-            link::apply_register(&mut self.store, &reg, now_unix()).map_err(Err)?;
+            link::apply_register(&mut self.store, &reg).map_err(Err)?;
             self.link.tenant_id = reg.tenant_id.clone();
             self.last_pull = None; // first link: read everything now
             self.last_shop = None;
