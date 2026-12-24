@@ -56,7 +56,8 @@ function twoRates(r, least = 2) {
       items.push({ id: `p${p}`, quantity: int(r, 1, 6 * step) / step, rate: r() < 0.8 ? rate : int(r, 100, 99999) / 100, taxRate: taxMode === 'NONE' ? 0 : pick(r, RATES) });
     }
   }
-  items.sort(() => r() - 0.5);
+  // Not sort() with r(): each Node version calls that a different number of times.
+  for (let i = items.length - 1; i > 0; i -= 1) { const j = int(r, 0, i); [items[i], items[j]] = [items[j], items[i]]; }
   const sub = items.reduce((a, i) => a + i.quantity * i.rate, 0);
   const discount = r() < 0.5 ? Math.min(int(r, 1, 20000) / 100, Math.round(sub * 100) / 100) : 0;
   const cut = sub > 0 ? 1 - discount / sub : 0;
