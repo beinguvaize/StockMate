@@ -56,6 +56,7 @@ vi.mock('../hooks/useDashboardReads', () => ({
   useDashboardBalances: () => state.balances,
   useAfterFirstFigures: (...args) => { state.waits?.push(args); return true; },
 }));
+vi.mock('../hooks/useGoneSupplierBills', () => ({ default: (tenantId) => ({ gone: (tenantId && state.gone) || [], refetch: () => {} }) }));
 vi.mock('../hooks/useTopSellingItems', () => ({ useTopSellingItems: () => state.top }));
 vi.mock('../components/reports/usePLRanged', () => ({ default: (from, to) => (from ? { forKey: `${from}|${to}`, ...state.pl, ...state.plBy?.(from, to) } : { pl: null, loading: true, error: null, refetch: () => {} }) }));
 vi.mock('../components/AppLayout', () => ({ DashboardQuickActions: () => null }));
@@ -99,6 +100,7 @@ const running = () => {
     top: ok({ rows: [{ key: 'p1', name: 'Item A', qty: 2, value: 1200, rank: 1, share: 100 }], itemCount: 1 }),
     pl: { pl: { gross_profit: 300 }, loading: false, error: null, refetch: () => {} },
     desk: false,
+    gone: [],
     shell: false,
     localFirst: false,
     onSyncNowDone: () => () => {},
@@ -468,5 +470,30 @@ describe('Dashboard renders', () => {
         await m.done();
       }
     });
+  });
+});
+
+describe('unpaid bills of a supplier no longer listed', () => {
+  beforeEach(running);
+  const said = () => text(render().replace(/<!-- -->/g, ''));
+  const NOTE = /2 unpaid bills of Old Name \(₹630\.00\) are from a supplier no longer on the suppliers list/;
+
+  it('web: said on the You owe card', () => {
+    state.gone = [{ name: 'Old Name', count: 2, unpaid: 630 }];
+    expect(said()).toMatch(NOTE);
+  });
+
+  it('desktop: worked out from the lists it has, not while they load', () => {
+    state.desk = true;
+    const purchases = [{ id: 'g1', supplier_id: 'gone', supplier_name: 'Old Name', total_amount: 600, paid_amount: 0, date: '2026-11-03' },
+      { id: 'g2', supplier_id: 'gone', supplier_name: 'Old Name', total_amount: 30, paid_amount: 0, date: '2026-11-04' }];
+    state.purchases = ok({ purchases, suppliers: [{ id: 'v1', name: 'Supplier One' }] });
+    expect(said()).toMatch(NOTE);
+    state.purchases = ok({ purchases, suppliers: [], loading: true });
+    expect(said()).not.toContain('no longer on the suppliers list');
+  });
+
+  it('nothing to say when there are none', () => {
+    expect(said()).not.toContain('no longer on the suppliers list');
   });
 });
