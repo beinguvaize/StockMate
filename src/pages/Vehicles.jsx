@@ -57,7 +57,7 @@ const Vehicles = () => {
   } = useOperations(currentTenantId);
   const { products, inventoryLocations, inventoryBalances, refetch: refetchInventory } = useInventory(currentTenantId);
   const { clients } = usePeople(currentTenantId);
-  const { staff: employees, error: staffError } = useStaffNames(currentTenantId);
+  const { staff: employees, error: staffError, refetch: retryStaff } = useStaffNames(currentTenantId);
 
   // ── State ──────────────────────────────────────────────────────────────────
   const [activeTab, setActiveTab] = useState('DELIVERIES');
@@ -150,7 +150,7 @@ const Vehicles = () => {
   // ── Full-page flows (dispatch, load, unload) ───────────────────────────────
   if (screen?.kind === 'dispatch') {
     return (
-      <DispatchScreen vehicles={vehicles} employees={employees} staffError={staffError} pending={pending} deliveryInvoices={deliveryInvoices}
+      <DispatchScreen vehicles={vehicles} employees={employees} staffError={staffError} onRetryStaff={retryStaff} pending={pending} deliveryInvoices={deliveryInvoices}
         vanStockFor={(id) => vanCurrentStock(id, inventoryLocations, inventoryBalances, products)} today={today} sym={sym}
         onDispatch={dispatchRoute} onReread={reread} onClose={() => setScreen(null)}
         onDone={() => { setScreen(null); setActiveTab('DELIVERIES'); setDeliverySub('ACTIVE'); }} />

@@ -5,6 +5,7 @@ import { useTenant } from '../context/TenantContext';
 import { useAppointments } from '../hooks/useAppointments';
 import { usePeople } from '../hooks/usePeople';
 import { useStaffNames } from '../hooks/useStaffNames';
+import StaffNamesNote from '../components/StaffNamesNote';
 import { useInventory } from '../hooks/useInventory';
 import { useNotifications } from '../context/NotificationContext';
 import { Button } from '../components/ui/button';
@@ -38,7 +39,7 @@ const Appointments = () => {
   // Staff are EMPLOYEES, not app logins, so a barber or tutor without an
   // account can still be assigned the work.
   const { clients = [], addClient } = usePeople(currentTenantId);
-  const { staff: employees } = useStaffNames(currentTenantId);
+  const { staff: employees, error: staffError, refetch: retryStaff } = useStaffNames(currentTenantId);
   const { products = [] } = useInventory(currentTenantId);
   const { addNotification } = useNotifications();
 
@@ -129,6 +130,8 @@ const Appointments = () => {
         </div>
       )}
 
+      {staffError && !employees.length && appointments.some((a) => a.staff_id) && <StaffNamesNote onRetry={retryStaff} className="m-rise mb-4" />}
+
       {view === 'month' ? (
         <div className="m-rise grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.12fr)]" style={{ '--i': 1 }}>
           <div className="rounded-[14px] border border-line bg-surface px-5 py-[18px]">
@@ -214,7 +217,7 @@ const Appointments = () => {
         <BookDialog
           appointment={editing === 'new' ? null : editing}
           defaultDay={selectedDay || today}
-          clients={clients} staff={employees} services={services} onAddClient={addClient}
+          clients={clients} staff={employees} staffError={staffError} onRetryStaff={retryStaff} services={services} onAddClient={addClient}
           existing={appointments}
           onOpenCatalog={() => { setEditing(null); navigate(`${base}/inventory`); }}
           onReread={refresh}

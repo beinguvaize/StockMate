@@ -3,6 +3,7 @@ import { Check, X, Trash2, AlertTriangle } from 'lucide-react';
 import Dialog from '../ui/Dialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
+import StaffNamesNote from '../StaffNamesNote';
 import WriteFailure from '../invoices/WriteFailure';
 import { DialogIcon, InfoBox, rupees } from '../estimates/parts';
 import { findConflicts } from '../../lib/appointmentCalendar';
@@ -39,7 +40,7 @@ const NEW_CLIENT = '__new__';
  * A first-time client is created first (addClient), as before. Clashes warn,
  * never block. The time typed is the shop's clock.
  */
-export function BookDialog({ appointment, defaultDay, clients, staff, services, existing, onAddClient, onSave, onClose, onOpenCatalog, onReread }) {
+export function BookDialog({ appointment, defaultDay, clients, staff, staffError, onRetryStaff, services, existing, onAddClient, onSave, onClose, onOpenCatalog, onReread }) {
   const isEdit = !!appointment;
   const [serviceId, setServiceId] = useState(appointment?.service_id || '');
   const [clientId, setClientId] = useState(appointment?.client_id || '');
@@ -149,6 +150,7 @@ export function BookDialog({ appointment, defaultDay, clients, staff, services, 
           <Field label="Time" htmlFor="ap-time"><Input id="ap-time" type="time" className={fieldCls} value={time} onChange={(e) => setTime(e.target.value)} /></Field>
         </div>
 
+        {staffError && !staff.length && <StaffNamesNote onRetry={onRetryStaff} />}
         {staff.length > 0 && (
           <Field label="Staff (optional)" htmlFor="ap-staff">
             <select id="ap-staff" className={selCls} value={staffId} onChange={(e) => setStaffId(e.target.value)}>

@@ -127,6 +127,14 @@ describe('Vehicles parts', () => {
     expect(out).toContain('54 units on van');
     expect(out).toContain('Send Van 1 out');
   });
+  it('dispatch screen: staff names that could not be read are said, with a retry; names that are there stay', () => {
+    const screen = (employees) => render(<DispatchScreen vehicles={vehicles} employees={employees} staffError="Failed to fetch" onRetryStaff={() => {}} pending={[]} deliveryInvoices={invoices}
+      vanStockFor={() => []} today="2026-11-28" sym="₹" onDispatch={noop} onClose={() => {}} onDone={() => {}} />);
+    expect(screen([])).toContain('Staff names could not be read');
+    expect(screen([])).toContain('Try again');
+    expect(screen([])).not.toContain('Any staff member from Payroll');
+    expect(screen([{ id: 'd1', name: 'Driver A' }])).not.toContain('could not be read');
+  });
   it('load and unload pick screens', () => {
     const load = render(<VanLoadBuilder vehicle={vehicles[1]} warehouseItems={[{ productId: 'p1', productName: 'Item One', available: 118 }]} onSubmit={noop} onClose={() => {}} />);
     expect(load).toContain('Load Van 2');
