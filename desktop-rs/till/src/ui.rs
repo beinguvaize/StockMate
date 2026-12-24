@@ -6,7 +6,7 @@ use crate::app::{Banner, Dialog, Key, Mods, NetView, PayResult, Screen, SyncDemo
 use crate::bill::{format_qty, MILLI};
 use crate::secure::OpenFail;
 use crate::store::{Method, SendState};
-use crate::{BillRow, CartRow, CashierRow, CountRow, CustRow, DropRow, HeldRow, MethodRow, RcptWords, RetRow, SplitRow, TillWindow, S};
+use crate::{BillRow, CartRow, CashierRow, CountRow, CustRow, DropRow, HeldRow, MethodRow, PersonRow, RcptWords, RetRow, SplitRow, TillWindow, S};
 use slint::platform::Key as SK;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
@@ -68,6 +68,7 @@ pub fn named_press(name: &str) -> Option<(Key, Mods)> {
         "Ctrl+W" => (Key::Char("w".into()), ctrl),
         "Ctrl+N" => (Key::Char("n".into()), ctrl),
         "Ctrl+A" => (Key::Char("a".into()), ctrl),
+        "Ctrl+L" => (Key::Char("l".into()), ctrl),
         "Ctrl+R" => (Key::Char("r".into()), ctrl),
         f if f.starts_with('F') => (Key::F(f[1..].parse().ok()?), none),
         _ => return None,
@@ -111,6 +112,51 @@ pub fn show_checking(ui: &TillWindow) {
     let s = ui.global::<S>();
     s.set_block_kind(13);
     s.set_screen(crate::app::Screen::Blocked as i32);
+}
+
+/// Who is at the till: the sign-in screen, the changeover, the menu, the PINs.
+fn render_people(t: &Till, s: &S) {
+    use crate::app::people::{LIST_PAGE, SIGN_IN_PAGE, SWITCH_PAGE};
+    use crate::app::Dialog;
+    let page = if t.dialog == Dialog::SwitchPerson { SWITCH_PAGE } else { SIGN_IN_PAGE };
+    let first = t.cashier_sel / page * page;
+    let owner = crate::store::Role::Owner;
+    s.set_cashiers(model(t.cashiers.iter().skip(first).take(page).map(|c| CashierRow { name: c.name.clone().into(), initial: initials(&c.name).into(), owner: c.role == owner }).collect()));
+    s.set_cashier_first(first as i32);
+    s.set_cashier_count(t.cashiers.len() as i32);
+    s.set_cashier_cols(t.columns() as i32);
+    s.set_cashier_sel((t.cashier_sel - first) as i32);
+    s.set_pin_boxes(t.pin_boxes() as i32);
+    s.set_pin_name(t.pin_name().into());
+    s.set_pin_wait(t.staff.wait as i32);
+    s.set_staff_real(t.staff.real);
+    s.set_can_shop_sign_in(t.net.as_ref().is_some_and(|n| matches!(n.phase, crate::sync::Phase::SignedOut | crate::sync::Phase::NeedSignIn | crate::sync::Phase::Linked)));
+    s.set_cashier_initial(t.cashier.as_ref().map(|c| initials(&c.name)).unwrap_or_default().into());
+    s.set_cashier_owner(t.cashier.as_ref().is_some_and(|c| c.role == owner));
+    s.set_menu_items(model(t.menu().into_iter().map(|i| i as i32).collect()));
+    s.set_menu_cur(t.staff.menu_cur as i32);
+    let f = t.staff.form.as_ref();
+    s.set_pf_open(f.is_some());
+    s.set_pf0_len(f.and_then(|f| f.old.as_ref()).map_or(0, String::len) as i32);
+    s.set_pf1_len(f.map_or(0, |f| f.new.len()) as i32);
+    s.set_pf2_len(f.map_or(0, |f| f.again.len()) as i32);
+    s.set_pin_field(f.map_or(0, |f| f.field) as i32);
+    if t.screen == Screen::People {
+        // the open form takes the room of two rows
+        let page = if f.is_some() { LIST_PAGE - 2 } else { LIST_PAGE };
+        let first = t.staff.cur / page * page;
+        s.set_people(model(
+            t.staff.rows.iter().skip(first).take(page).map(|p| PersonRow { name: p.name.clone().into(), initial: initials(&p.name).into(), owner: p.rights.owner(), has_pin: p.has_pin, least: if p.approves { 6 } else { 4 } }).collect(),
+        ));
+        s.set_people_first(first as i32);
+        s.set_people_count(t.staff.rows.len() as i32);
+        s.set_people_cur((t.staff.cur - first) as i32);
+        s.set_people_others(t.staff.others as i32);
+        s.set_people_alone(t.staff.alone());
+        s.set_people_sure(t.staff.sure);
+    }
+    s.set_ask_open(t.staff.ask.is_some());
+    s.set_ask_len(t.staff.ask.as_ref().map_or(0, String::len) as i32);
 }
 
 /// Copies the whole till state into the window.
@@ -218,7 +264,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
     s.set_si_email(t.si_email.clone().into());
     s.set_si_pass_len(t.si_password.chars().count() as i32);
     s.set_si_field(t.si_field as i32);
-    s.set_si_busy(net.phase == crate::sync::Phase::SigningIn || t.si_submit.is_some());
+    s.set_si_busy(net.phase == crate::sync::Phase::SigningIn || net.confirming || t.si_submit.is_some());
     s.set_si_error(
         if !net.link_error.is_empty() {
             net.link_error.clone()
@@ -232,6 +278,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
         .into(),
     );
     s.set_si_relink(net.phase == crate::sync::Phase::SignedOut);
+    s.set_si_confirm(t.si_confirm);
     s.set_si_refused(net.phase == crate::sync::Phase::LinkRefused);
     s.set_banner_days(view.days as i32);
     s.set_banner_plan(view.plan_days as i32);
@@ -264,13 +311,7 @@ pub fn render(t: &mut Till, ui: &TillWindow) {
     s.set_time(now.hhmm().into());
 
     // sign in
-    s.set_cashiers(model(
-        t.cashiers
-            .iter()
-            .map(|c| CashierRow { name: c.name.clone().into(), initial: initials(&c.name).into(), owner: c.role == crate::store::Role::Owner })
-            .collect(),
-    ));
-    s.set_cashier_sel(t.cashier_sel as i32);
+    render_people(t, &s);
     s.set_pin_step(t.pin_step);
     s.set_pin_len(t.pin.len() as i32);
 
@@ -901,7 +942,13 @@ impl Ui {
                 // hand over what the screens asked for; never block on the network
                 if let Some((email, password)) = t.si_submit.take() {
                     h.sign_in(email, password);
-                    let v = NetView { phase: crate::sync::Phase::SigningIn, ..t.net.clone().unwrap_or_default() };
+                    let mut v = t.net.clone().unwrap_or_default();
+                    v.sign_in_error.clear();
+                    if t.si_confirm {
+                        v.confirming = true;
+                    } else {
+                        v.phase = crate::sync::Phase::SigningIn;
+                    }
                     t.set_net(v);
                 }
                 if std::mem::take(&mut t.wake) {
@@ -988,6 +1035,9 @@ pub fn wire_with_sync(win: &TillWindow, mut till: Till, sync: Option<crate::sync
                     error: st.error,
                     ready: st.ready,
                     linked: st.linked,
+                    people: st.people,
+                    signed_in: st.signed_in,
+                    confirming: st.confirming,
                 });
                 me.after();
             }

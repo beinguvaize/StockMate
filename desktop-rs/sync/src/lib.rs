@@ -18,6 +18,7 @@ mod auth;
 mod keycopy;
 mod link;
 mod outbox;
+mod people;
 mod pull;
 mod shopcopy;
 mod wire;

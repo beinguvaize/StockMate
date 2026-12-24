@@ -1,6 +1,7 @@
 // bookledger till: main window (see src/app.rs for behaviour).
 import { Tok, Motion, Ease } from "tokens.slint";
 import { Toast } from "components.slint";
+import { PeopleScreen, SwitchDialog, UserMenu, ChangePinDialog } from "people.slint";
 import { S, Words } from "state.slint";
 import { TopBar } from "topbar.slint";
 import { SignInScreen, OpenShiftScreen, BillingScreen, CloseShiftScreen, BlockedScreen, ShopSignInScreen } from "screens.slint";
@@ -123,6 +124,7 @@ export component TillWindow inherits Window {
                     if S.screen == 3: CloseShiftScreen { }
                     if S.screen == 4: BlockedScreen { }
                     if S.screen == 5: ShopSignInScreen { }
+                    if S.screen == 7: PeopleScreen { }
                 }
             }
         }
@@ -152,6 +154,9 @@ export component TillWindow inherits Window {
             if S.screen == 2 && S.dialog == 10: PrinterDialog { }
             if S.screen == 2 && S.dialog == 11: NoSaleDialog { }
             if S.screen == 2 && S.dialog == 12: ReturnConfirmDialog { }
+            if S.screen == 2 && S.dialog == 14: SwitchDialog { }
+            if S.screen == 2 && S.dialog == 15: UserMenu { }
+            if S.screen == 2 && S.dialog == 16: ChangePinDialog { }
         }
 
         // NotificationStack: bottom right, 24px from the edges. Lives all the time so it

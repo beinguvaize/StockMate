@@ -1,3 +1,4 @@
+use crate::store::TillStore;
 use super::*;
 use crate::secure::{open_till_store, KeySource};
 use crate::store::MemoryStore;
@@ -316,6 +317,48 @@ fn an_online_sign_in_counts_for_that_person_and_not_for_long() {
     assert_eq!(set_pin(&mut s, anil, "6194", By::SignedIn(&online("joseph")), at(1)), Err(StaffFail::NotAllowed), "somebody else");
     assert_eq!(set_pin(&mut s, joseph, "6194", By::SignedIn(&online("nobody")), at(1)), Err(StaffFail::NotHere), "a login of another shop");
     set_pin(&mut s, joseph, "6194", By::SignedIn(&online("joseph")), at(1)).unwrap();
+}
+
+/// What the screens ask: through the till's own store.
+#[test]
+fn of_a_shop_only_its_own_people_use_the_till() {
+    use crate::store::{Method, Role, Shift};
+    let mut s = MemoryStore::sample();
+    assert_eq!(s.check_person(1, "1111", at(0)).unwrap().name, "Anil");
+    assert_eq!(s.check_approval(1, "1111", at(0)), Err(StaffFail::WrongPin { left: 0 }));
+    assert_eq!(s.check_approval(1, "9999", at(0)).unwrap().role, Role::Owner);
+    ready(&mut s);
+    s.set_setting("link_tenant", "t1").unwrap();
+    let (meera, anil) = (id(&s, "meera"), id(&s, "anil"));
+    assert_eq!(s.cashiers().iter().map(|c| (c.id, c.role)).collect::<Vec<_>>(), [(anil, Role::Cashier), (meera, Role::Owner)]);
+    assert_eq!(s.check_person(1, "1111", at(0)), Err(StaffFail::NotHere));
+    assert_eq!(s.check_approval(anil, "9999", at(0)), Err(StaffFail::WrongPin { left: 4 }));
+    assert_eq!(s.check_approval(anil, OWNER, at(0)).unwrap().id, meera);
+
+    // the owner opened the shift; Anil takes over, bills and takes a return
+    s.open_shift(Shift { id: String::new(), cashier_id: meera, opened_at: at(1), opening_cash: 0, count_skipped: true }).unwrap();
+    let sell = |s: &mut SqlStore| {
+        let p = s.product(1).unwrap();
+        let mut b = crate::bill::Bill::default();
+        b.add(crate::bill::Line { product_id: p.id, name: p.name, code: p.code, qty: 1000, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost });
+        let total = b.totals().total;
+        s.save_bill(at(2), b, vec![(Method::Cash, total)], 0).unwrap()
+    };
+    let name = |s: &SqlStore, id: &str| s.bill_receipt(id).unwrap().cashier;
+    let first = sell(&mut s);
+    assert_eq!(name(&s, &first.id), "MEERA");
+    s.set_biller(Some(anil));
+    let second = sell(&mut s);
+    assert_eq!((name(&s, &first.id), name(&s, &second.id)), ("MEERA".into(), "ANIL".into()));
+    let back = s.save_return(at(3), &first.id, &[1000], Method::Cash).unwrap();
+    assert_eq!(s.return_receipt(&back.id).unwrap().cashier, "ANIL");
+
+    // no longer allowed to make sales
+    let mut list = shop();
+    list.iter_mut().find(|p| p.user_id == "anil").unwrap().roles = vec!["INVENTORY".into()];
+    take_list(&mut s, &list, at(4)).unwrap();
+    assert_eq!(s.check_person(anil, "4071", at(4)), Err(StaffFail::NotAllowed));
+    assert_eq!(s.cashiers().len(), 1);
 }
 
 /// `hasPermission` of the web, src/context/AuthContext.jsx, case by case.

@@ -64,6 +64,13 @@ pub struct Staff {
     pub has_pin: bool,
 }
 
+impl Staff {
+    /// Sales is what a till does.
+    pub fn may_bill(&self) -> bool {
+        self.rights.may("sales", "create")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StaffFail {
     /// Not a person of this shop, or switched off.
@@ -191,6 +198,10 @@ pub fn take_list(s: &mut SqlStore, list: &[Person], at: Stamp) -> Res<()> {
     }
     let tx = s.conn_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
     let before = all(&tx)?;
+    let same = |p: &Person| before.iter().any(|b| b.s.user_id == p.user_id && b.s.name == p.name && b.s.on == p.on && b.s.rights == Rights::new(p.roles.clone(), p.permissions.clone()));
+    if list.iter().all(same) && before.iter().all(|b| !b.s.on || list.iter().any(|p| p.user_id == b.s.user_id)) {
+        return Ok(());
+    }
     for p in list {
         let roles = Value::from(p.roles.clone()).to_string();
         let permissions = p.permissions.as_ref().map(Value::to_string);
@@ -238,7 +249,7 @@ pub enum By<'a> {
 /// The server has just said that this login and password are right. Only the server link makes
 /// one, from that answer. It counts for the person who signed in and for nobody else, and not
 /// for long: the PC may be left alone.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OnlineSignIn {
     user_id: String,
     at: Instant,
@@ -271,6 +282,11 @@ pub fn check(s: &mut SqlStore, id: u32, pin: &str, at: Stamp) -> Res<Staff> {
     }
     right(s, Counter::Of(id), &tried)?;
     Ok(who.s)
+}
+
+/// Is this an owner's own PIN?
+pub fn check_owner(s: &mut SqlStore, id: u32, pin: &str, at: Stamp) -> Res<()> {
+    owner(s, By::Owner { id, pin }, at).map(drop)
 }
 
 /// Whose PIN is it, of those who approve? For a void or "No sale", where only a PIN is typed.
