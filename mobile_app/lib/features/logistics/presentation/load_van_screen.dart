@@ -222,6 +222,7 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
       }
       Navigator.pop(context, errors.isEmpty);
     } catch (e) {
+      debugPrint('[load-van] failed before any product: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
