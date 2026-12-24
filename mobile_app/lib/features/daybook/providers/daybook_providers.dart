@@ -6,10 +6,10 @@ import 'package:mobile_app/features/daybook/data/daybook_models.dart';
 import 'package:mobile_app/features/daybook/data/daybook_repository.dart';
 import 'package:mobile_app/main.dart' show databaseProvider;
 
-final selectedDayBookDateProvider = StateProvider<String>((ref) {
-  final now = DateTime.now();
-  return '${now.year}-${now.month.toString().padLeft(2,'0')}-${now.day.toString().padLeft(2,'0')}';
-});
+/// The day on screen; opens on the shop's day, which bills are dated by.
+/// The day picked in the Day Book. Null is "today", so that a Day Book opened
+/// again the next morning is on the new day.
+final selectedDayBookDateProvider = StateProvider<String?>((ref) => null);
 
 final physicalCashInputProvider = StateProvider.family<String, String>((ref, date) => '');
 

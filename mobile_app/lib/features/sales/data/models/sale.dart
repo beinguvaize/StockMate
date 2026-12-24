@@ -24,6 +24,8 @@ class Sale {
   final double receiptPaid;
   final String? date;
   final String? status;
+  /// sales.voided_at, set when the bill was voided. Null on a live bill.
+  final String? voidedAt;
   final DateTime? createdAt;
   final String? invoiceId; // back-link if this sale has been converted to a GST invoice
   /// sales.fulfillment_status: 'FULFILLED' (a counter bill), or for a
@@ -55,6 +57,7 @@ class Sale {
     this.receiptPaid = 0,
     this.date,
     this.status,
+    this.voidedAt,
     this.createdAt,
     this.invoiceId,
     this.fulfillmentStatus,
@@ -91,6 +94,7 @@ class Sale {
       receiptPaid: (json['receipt_paid'] as num?)?.toDouble() ?? 0,
       date: json['date'] as String?,
       status: json['status'] as String?,
+      voidedAt: json['voided_at'] as String?,
       // The time shown for a sale: when it was billed (sold_at) if the phone
       // sent it, else when it reached the server. A sale billed offline
       // otherwise shows the next morning's upload time.

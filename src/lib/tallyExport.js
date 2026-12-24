@@ -92,7 +92,9 @@ export function buildSaleVoucher(sale, { salesLedger = 'Sales', cashLedger = 'Ca
   const roundOff = money(sale.roundOff || 0);
   const total = money(taxable + cgst + sgst + igst + roundOff);
 
-  const entries = [debit(party, total), credit(salesLedger, taxable)];
+  // Below zero only on a damaged bill (its GST and round off are more than its
+  // total): Sales is then a debit, so one such bill does not stop the whole file.
+  const entries = [debit(party, total), taxable < 0 ? debit(salesLedger, taxable) : credit(salesLedger, taxable)];
   if (cgst) entries.push(credit('CGST', cgst));
   if (sgst) entries.push(credit('SGST', sgst));
   if (igst) entries.push(credit('IGST', igst));
@@ -194,7 +196,8 @@ const envelope = (reportName, inner) => [
 ].join('\n');
 
 /**
- * The whole file.
+ * The whole file. A party's `group` says which Tally group its ledger goes
+ * under: Sundry Debtors (the default) or Sundry Creditors.
  *
  * Throws rather than returns on an unbalanced voucher. Tally would reject that
  * voucher at the end of a long import, after everything before it had already
@@ -214,7 +217,7 @@ export function buildTallyXml({ vouchers = [], parties = [] } = {}) {
   }
 
   const messages = [
-    ...parties.map((p) => `  <TALLYMESSAGE xmlns:UDF="TallyUDF">\n${ledgerXml(p)}\n  </TALLYMESSAGE>`),
+    ...parties.map((p) => `  <TALLYMESSAGE xmlns:UDF="TallyUDF">\n${ledgerXml(p, { group: p.group })}\n  </TALLYMESSAGE>`),
     ...vouchers.map((v) => `  <TALLYMESSAGE xmlns:UDF="TallyUDF">\n${voucherXml(v)}\n  </TALLYMESSAGE>`),
   ].join('\n');
 
