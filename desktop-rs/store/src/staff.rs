@@ -1,5 +1,4 @@
 //! Staff on one PC: who they are, what they may see, and their PINs. Works without internet.
-//! No screen uses it yet; the till still has its sample cashiers.
 //!
 //! * The people come from the shop's users ([`take_list`]). Who is switched off or removed there
 //!   loses the PIN here at the next list, and nothing else: their name stays for old bills.
@@ -9,6 +8,9 @@
 //!   that every wrong one again. An owner can choose another wait ([`set_wait`]).
 //! * A try is counted BEFORE the PIN is looked at, so closing the program at the right moment
 //!   gives no free tries.
+//! * A wrong PIN for an approval counts for the person who is signed in, not for the PC: one cashier
+//!   cannot stop the approvals of the others.
+//! * The PIN of a person who approves can be changed 5 times a day: see [`CHANGES_A_DAY`].
 //!
 //! What it does not do: hold up someone who has the decrypted data file. There are so few PINs
 //! that all can be tried, whatever the scrambling. The file is encrypted for that. And who may set
@@ -20,6 +22,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::Value;
 use sha2::Sha256;
+use std::time::{Duration, Instant};
 
 /// Digits of a PIN.
 pub const DIGITS: std::ops::RangeInclusive<usize> = 4..=8;
@@ -30,6 +33,10 @@ pub const TRIES: i64 = 5;
 /// The wait, if the owner chose no other.
 pub const WAIT_MINUTES: i64 = 15;
 pub const WAITS: std::ops::RangeInclusive<i64> = 1..=60;
+/// How often a day the PIN of a person who approves can be changed, or tried to be: a PIN that
+/// another approver has is refused, so each try tells whether somebody has it.
+pub const CHANGES_A_DAY: i64 = 5;
+const DAY: i64 = 24 * 3600;
 const WAIT_KEY: &str = "staff_wait_minutes";
 /// Numbers below are the sample cashiers'.
 const FIRST_ID: i64 = 101;
@@ -57,6 +64,13 @@ pub struct Staff {
     pub has_pin: bool,
 }
 
+impl Staff {
+    /// Sales is what a till does.
+    pub fn may_bill(&self) -> bool {
+        self.rights.may("sales", "create")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StaffFail {
     /// Not a person of this shop, or switched off.
@@ -71,6 +85,8 @@ pub enum StaffFail {
     Digits { least: usize, most: usize },
     /// Like 1234, 0000 or 1212. Also if another approver has it (nobody is told that).
     TooEasy,
+    /// [`CHANGES_A_DAY`] are used up.
+    TooOften,
     /// Not one of [`WAITS`].
     Minutes,
     /// It would leave no owner with a PIN.
@@ -182,6 +198,10 @@ pub fn take_list(s: &mut SqlStore, list: &[Person], at: Stamp) -> Res<()> {
     }
     let tx = s.conn_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
     let before = all(&tx)?;
+    let same = |p: &Person| before.iter().any(|b| b.s.user_id == p.user_id && b.s.name == p.name && b.s.on == p.on && b.s.rights == Rights::new(p.roles.clone(), p.permissions.clone()));
+    if list.iter().all(same) && before.iter().all(|b| !b.s.on || list.iter().any(|p| p.user_id == b.s.user_id)) {
+        return Ok(());
+    }
     for p in list {
         let roles = Value::from(p.roles.clone()).to_string();
         let permissions = p.permissions.as_ref().map(Value::to_string);
@@ -222,39 +242,72 @@ pub enum By<'a> {
     Own { pin: &'a str },
     /// An owner, with their PIN.
     Owner { id: u32, pin: &'a str },
-    /// This login has just signed in ONLINE on this PC (setting up; a forgotten PIN). The caller
-    /// answers for that.
-    SignedIn { id: u32 },
+    /// The person who has just signed in ONLINE on this PC (setting up; a forgotten PIN).
+    SignedIn(&'a OnlineSignIn),
+}
+
+/// The server has just said that this login and password are right. Only the server link makes
+/// one, from that answer. It counts for the person who signed in and for nobody else, and not
+/// for long: the PC may be left alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OnlineSignIn {
+    user_id: String,
+    at: Instant,
+}
+
+impl OnlineSignIn {
+    /// How long it counts.
+    pub const LASTS: Duration = Duration::from_secs(5 * 60);
+
+    pub fn just_now(user_id: &str) -> OnlineSignIn {
+        OnlineSignIn { user_id: user_id.to_owned(), at: Instant::now() }
+    }
+
+    pub fn user_id(&self) -> &str {
+        &self.user_id
+    }
+
+    pub fn counts(&self) -> bool {
+        self.at.elapsed() < OnlineSignIn::LASTS
+    }
 }
 
 /// Is this the person's PIN?
 pub fn check(s: &mut SqlStore, id: u32, pin: &str, at: Stamp) -> Res<Staff> {
     let who = get(s.conn(), id)?;
     let Some(kept) = &who.pin else { return Err(StaffFail::NoPin) };
-    let left = count_try(s, Counter::Of(id), at)?;
+    let tried = count_try(s, Counter::Of(id), at)?;
     if !matches(kept, pin) {
-        return Err(StaffFail::WrongPin { left });
+        return Err(StaffFail::WrongPin { left: tried.left });
     }
-    right(s, Counter::Of(id))?;
+    right(s, Counter::Of(id), &tried)?;
     Ok(who.s)
 }
 
+/// Is this an owner's own PIN?
+pub fn check_owner(s: &mut SqlStore, id: u32, pin: &str, at: Stamp) -> Res<()> {
+    owner(s, By::Owner { id, pin }, at).map(drop)
+}
+
 /// Whose PIN is it, of those who approve? For a void or "No sale", where only a PIN is typed.
-pub fn approver(s: &mut SqlStore, pin: &str, at: Stamp) -> Res<Staff> {
+/// `asker`: who is signed in. The wrong ones count for them, so a cashier who types wrong ones on
+/// purpose stops only their own approvals. An approver can then sign in and do it themselves.
+pub fn approver(s: &mut SqlStore, asker: u32, pin: &str, at: Stamp) -> Res<Staff> {
+    get(s.conn(), asker)?;
     let may: Vec<Row> = all(s.conn())?.into_iter().filter(|r| r.s.on && r.s.approves && r.pin.is_some()).collect();
     if may.is_empty() {
         return Err(StaffFail::NoPin);
     }
-    let left = count_try(s, Counter::Approvals, at)?;
+    let tried = count_try(s, Counter::AskedBy(asker), at)?;
     // all of them are looked at, so the time does not say who it was
     let mut found: Vec<Row> = may.into_iter().filter(|r| r.pin.as_ref().is_some_and(|k| matches(k, pin))).collect();
     // two = nobody: `set_pin` does not let it come to that
     match (found.pop(), found.is_empty()) {
         (Some(one), true) => {
-            right(s, Counter::Approvals)?;
+            right(s, Counter::AskedBy(asker), &tried)?;
             Ok(one.s)
         }
-        _ => Err(StaffFail::WrongPin { left }),
+        _ => Err(StaffFail::WrongPin { left: tried.left }),
     }
 }
 
@@ -265,9 +318,14 @@ pub fn set_pin(s: &mut SqlStore, id: u32, pin: &str, by: By, at: Stamp) -> Res<(
     if !pin.bytes().all(|b| b.is_ascii_digit()) || !(least..=most).contains(&pin.len()) {
         return Err(StaffFail::Digits { least, most });
     }
-    let taken = || Ok::<_, StaffFail>(all(s.conn())?.iter().any(|r| r.s.id != id && r.s.on && r.s.approves && r.pin.as_ref().is_some_and(|k| matches(k, pin))));
-    if easy(pin) || (who.approves && taken()?) {
+    if easy(pin) {
         return Err(StaffFail::TooEasy);
+    }
+    if who.approves {
+        count_change(s, id, by, at)?;
+        if all(s.conn())?.iter().any(|r| r.s.id != id && r.s.on && r.s.approves && r.pin.as_ref().is_some_and(|k| matches(k, pin))) {
+            return Err(StaffFail::TooEasy);
+        }
     }
     let kept = scramble(pin)?;
     let tx = s.conn_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -313,7 +371,11 @@ fn who_asks(s: &mut SqlStore, own: Option<u32>, by: By, at: Stamp) -> Res<Staff>
     match by {
         By::Own { pin } => check(s, own.ok_or(StaffFail::NotAllowed)?, pin, at),
         By::Owner { id, pin } => check(s, id, pin, at),
-        By::SignedIn { id } => Ok(get(s.conn(), id)?.s),
+        By::SignedIn(who) if who.counts() => {
+            let one = all(s.conn())?.into_iter().find(|r| r.s.on && r.s.user_id == who.user_id);
+            Ok(one.ok_or(StaffFail::NotHere)?.s)
+        }
+        By::SignedIn(_) => Err(StaffFail::NotAllowed),
     }
 }
 
@@ -327,6 +389,20 @@ fn owner(s: &mut SqlStore, by: By, at: Stamp) -> Res<u32> {
 fn allowed(s: &mut SqlStore, id: u32, by: By, at: Stamp) -> Res<u32> {
     let who = who_asks(s, Some(id), by, at)?;
     if who.id == id || who.rights.owner() { Ok(who.id) } else { Err(StaffFail::NotAllowed) }
+}
+
+/// Counts one more change of this PIN, on the disk before the new one is looked at.
+fn count_change(s: &mut SqlStore, id: u32, by: u32, at: Stamp) -> Res<()> {
+    let tx = s.conn_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // also those "from the next day": the clock was set back
+    let near = "SELECT COUNT(*) FROM staff_log WHERE what = 'PIN_TRY' AND staff_id = ?1 AND at_unix > ?2 AND at_unix < ?3";
+    let made: i64 = tx.query_row(near, params![id, at.unix - DAY, at.unix + DAY], |r| r.get(0))?;
+    if made >= CHANGES_A_DAY {
+        return Err(StaffFail::TooOften);
+    }
+    log(&tx, at, "PIN_TRY", Some(id), Some(by))?;
+    tx.commit()?;
+    Ok(())
 }
 
 fn forget_pin(c: &Connection, id: u32) -> rusqlite::Result<()> {
@@ -363,35 +439,50 @@ pub fn set_wait(s: &mut SqlStore, minutes: i64, by: By, at: Stamp) -> Res<()> {
 
 #[derive(Clone, Copy)]
 enum Counter {
+    /// Of the person's own PIN.
     Of(u32),
-    Approvals,
+    /// Of the approvals that this person asked for.
+    AskedBy(u32),
 }
 
 impl Counter {
-    fn place(self) -> (&'static str, u32) {
+    fn id(self) -> u32 {
         match self {
-            Counter::Of(id) => ("staff WHERE id = ?1", id),
-            Counter::Approvals => ("staff_approvals WHERE one = ?1", 1),
+            Counter::Of(id) | Counter::AskedBy(id) => id,
         }
     }
-    fn update(self, c: &Connection, set: &str) -> rusqlite::Result<()> {
-        let (place, id) = self.place();
-        let (table, which) = place.split_once(' ').unwrap_or_default();
-        c.execute(&format!("UPDATE {table} SET {set} {which}"), [id]).map(drop)
+    /// The columns: tries, the wait from and until.
+    fn columns(self) -> [&'static str; 3] {
+        match self {
+            Counter::Of(_) => ["fails", "wait_from", "wait_until"],
+            Counter::AskedBy(_) => ["ask_fails", "ask_from", "ask_until"],
+        }
+    }
+    fn set(self, c: &Connection, fails: i64, wait: Option<(i64, i64)>) -> rusqlite::Result<()> {
+        let [f, from, until] = self.columns();
+        c.execute(&format!("UPDATE staff SET {f} = ?2, {from} = ?3, {until} = ?4 WHERE id = ?1"), params![self.id(), fails, wait.map(|w| w.0), wait.map(|w| w.1)]).map(drop)
     }
 }
 
-/// Counts one more, on the disk before this returns. How many are left if this one is wrong.
-fn count_try(s: &mut SqlStore, of: Counter, at: Stamp) -> Res<u32> {
+/// A try that is counted already.
+struct Tried {
+    /// More of them before a wait, if this one is wrong.
+    left: u32,
+    /// Its row in the log, if it was the last one.
+    last: Option<i64>,
+}
+
+/// Counts one more, on the disk before this returns.
+fn count_try(s: &mut SqlStore, of: Counter, at: Stamp) -> Res<Tried> {
     let now = at.unix;
     let wait = wait(s) * 60;
     let tx = s.conn_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let (place, id) = of.place();
-    let (fails, from, until): (i64, Option<i64>, Option<i64>) = tx.query_row(&format!("SELECT fails, wait_from, wait_until FROM {place}"), [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let [f, from, until] = of.columns();
+    let (fails, from, until): (i64, Option<i64>, Option<i64>) = tx.query_row(&format!("SELECT {f}, {from}, {until} FROM staff WHERE id = ?1"), [of.id()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     if let (Some(from), Some(until)) = (from, until) {
         if now < from {
             // the clock was set back: the wait begins again, or it could last for years
-            of.update(&tx, &format!("wait_from = {now}, wait_until = {}", now + wait))?;
+            of.set(&tx, fails, Some((now, now + wait)))?;
             tx.commit()?;
             return Err(StaffFail::Wait { seconds: wait });
         }
@@ -400,18 +491,30 @@ fn count_try(s: &mut SqlStore, of: Counter, at: Stamp) -> Res<u32> {
         }
     }
     let fails = fails + 1;
+    let mut last = None;
     if fails >= TRIES {
-        of.update(&tx, &format!("fails = {fails}, wait_from = {now}, wait_until = {}", now + wait))?;
-        log(&tx, at, "LAST_TRY", if let Counter::Of(id) = of { Some(id) } else { None }, None)?;
+        of.set(&tx, fails, Some((now, now + wait)))?;
+        match of {
+            Counter::Of(id) => log(&tx, at, "LAST_TRY", Some(id), None)?,
+            Counter::AskedBy(id) => log(&tx, at, "LAST_TRY", None, Some(id))?,
+        }
+        last = Some(tx.last_insert_rowid());
     } else {
-        of.update(&tx, &format!("fails = {fails}, wait_from = NULL, wait_until = NULL"))?;
+        of.set(&tx, fails, None)?;
     }
     tx.commit()?;
-    Ok((TRIES - fails).max(0) as u32)
+    Ok(Tried { left: (TRIES - fails).max(0) as u32, last })
 }
 
-fn right(s: &mut SqlStore, of: Counter) -> Res<()> {
-    Ok(of.update(s.conn(), "fails = 0, wait_from = NULL, wait_until = NULL")?)
+/// It was the right PIN after all. The log had to say so before, or a kill would hide a wrong one.
+fn right(s: &mut SqlStore, of: Counter, tried: &Tried) -> Res<()> {
+    let tx = s.conn_mut().transaction_with_behavior(TransactionBehavior::Immediate)?;
+    of.set(&tx, 0, None)?;
+    if let Some(row) = tried.last {
+        tx.execute("DELETE FROM staff_log WHERE id = ?1", [row])?;
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------- scrambling
