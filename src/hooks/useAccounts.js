@@ -5,6 +5,7 @@ import { useOnReconnect } from './useNeedsInternet';
 import { generateRef, todayISOInAppTZ } from '../lib/utils';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
+import { monthInterest, monthInterestBefore } from '../lib/loanInterest';
 import { usePageRead } from './usePageRead';
 import { readStore } from '../lib/readStore';
 import { shadowLoan } from '../lib/rustcore/loanShadow';
@@ -50,9 +51,6 @@ export const emiOf = (principal, annualRatePct, months) => {
   return Math.round((P * r * f) / (f - 1));
 };
 
-// Replay actual repayments (each with its own amount, supports custom/prepay)
-// to get outstanding + interest/principal split. `payments` = [{amount,...}]
-// oldest-first. Returns per-payment interest/principal too (for history).
 /** pay_loan_emi's replay order: date, then created_at, then id. */
 export const byEmiOrder = (a, b) =>
   String(a.date).localeCompare(String(b.date))
@@ -66,14 +64,27 @@ export const undoableEmi = (payments = []) => {
   return last && String(last.id).startsWith('ATX-EMI-') ? last : null;
 };
 
+// Replay actual repayments (each with its own amount, supports custom/prepay)
+// to get outstanding + interest/principal split. `payments` = [{amount,...}]
+// oldest-first. Returns per-payment interest/principal too (for history).
+//
+// A loan paid off while interest was still worked out the old way (a rupee low
+// at times, lib/loanInterest) stays paid off, with the figures it was paid off
+// by. Without this it would open again for the odd rupee.
 export const loanStats = (acc, payments = []) => {
+  const now = replayLoan(acc, payments, monthInterest);
+  if (now.outstanding === 0 || !payments.length) return now;
+  const before = replayLoan(acc, payments, monthInterestBefore);
+  return before.outstanding === 0 ? before : now;
+};
+
+const replayLoan = (acc, payments, monthInterestOf) => {
   const P = Number(acc.loan_principal) || 0;
-  const r = (Number(acc.loan_rate) || 0) / 12 / 100;
   const n = Number(acc.loan_tenure_months) || 0;
   const emi = Number(acc.loan_emi) || emiOf(P, acc.loan_rate, n);
   let bal = P, interestPaid = 0, principalPaid = 0;
   const rows = payments.map((p) => {
-    const interest = Math.round(bal * r);
+    const interest = monthInterestOf(bal, acc.loan_rate);
     const principal = Math.min(Math.round(Number(p.amount) || 0) - interest, Math.round(bal));
     bal -= principal; interestPaid += interest; principalPaid += principal;
     return { ...p, interest, principal: Math.max(0, principal), balanceAfter: Math.max(0, Math.round(bal)) };

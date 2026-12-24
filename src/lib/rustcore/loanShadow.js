@@ -1,9 +1,10 @@
 /**
  * The Rust core as a silent second opinion on a loan (Accounts): the monthly
  * instalment saved with a new loan, and how a repayment splits into interest
- * and principal (hooks/useAccounts: emiOf, loanStats, payEMI). The interest is
+ * and principal (hooks/useAccounts: emiOf, loanStats; pay_loan_emi on the
+ * server since 20270220, whose answer is what is compared). The interest is
  * saved as an expense, so it is in the P&L. The core has the same rule on exact
- * numbers (desktop-rs/core/src/loan.rs); the server has none.
+ * numbers (desktop-rs/core/src/loan.rs).
  *
  * Same promises and the same switch as shadow.js: the demo shop and the browser
  * flag only, fire and forget, never throws, shows nothing, changes nothing,

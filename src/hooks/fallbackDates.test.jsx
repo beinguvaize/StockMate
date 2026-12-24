@@ -10,7 +10,8 @@ import { installMiniDom } from '../test/miniDom.js';
 const sent = [];
 const chain = new Proxy(() => chain, { get: (_t, k) => (k === 'then' ? (ok) => Promise.resolve({ data: [], error: null }).then(ok) : chain) });
 vi.mock('../lib/supabase', () => ({
-  supabase: chain, restUpdate: vi.fn(),
+  supabase: { ...Object.fromEntries(['from', 'channel', 'removeChannel'].map((k) => [k, () => chain])), rpc: async (fn, params) => { sent.push([fn, params]); return { data: null, error: null }; } },
+  restUpdate: vi.fn(),
   restRpc: async (fn, params) => { sent.push([fn, params]); return { data: null, error: null }; },
   restInsert: async (table, row) => { sent.push([table, row]); return { error: null }; },
 }));
@@ -68,9 +69,9 @@ describe('02:00 in India, no date given: that day, not the day before', () => {
     const [[, rows]] = await run(useAccounts, (h) => h.transfer({ from: 'C', to: 'B', amount: 5, date: '' }));
     expect(rows.map((r) => r.date)).toEqual([DAY, DAY]);
   });
-  it('a loan payment and its interest expense', async () => {
-    const all = await run(useAccounts, (h) => h.payEMI({ loan: LOAN, fromAccountId: 'B', amount: 5000 }));
-    expect(all.map(([table, row]) => [table, row.date])).toEqual([['account_transactions', DAY], ['expenses', DAY]]);
+  it('a loan payment (the server dates its interest expense the same)', async () => {
+    const all = await run(useAccounts, (h) => h.payEMI({ loan: LOAN, fromAccountId: 'B', amount: 5000, key: 'k1' }));
+    expect(all.map(([fn, p]) => [fn, p.p_date])).toEqual([['pay_loan_emi', DAY]]);
   });
   it('a supplier payment', async () => {
     const all = await run(usePurchases, (h) => h.paySupplier({ supplierId: 'S', amount: 5, date: '' }));
