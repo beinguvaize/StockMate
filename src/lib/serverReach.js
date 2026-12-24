@@ -130,7 +130,8 @@ export function mayHaveCommitted(err) {
   if (!err) return false;
   const code = String((typeof err === 'object' && err.code) || '').toUpperCase();
   const status = Number(typeof err === 'object' ? err.status : NaN);
-  if (NOT_RUN_CODES.has(code) || status === 429) return false;
+  // DAY_NOT_WRITTEN: the Day Book write was held back and never sent.
+  if (code === 'DAY_NOT_WRITTEN' || NOT_RUN_CODES.has(code) || status === 429) return false;
   if (BROKE_DURING(code)) return true;
   if (isTransportFailure(err)) return true;
   if (!code && (status >= 500 || status === 408)) return true;
