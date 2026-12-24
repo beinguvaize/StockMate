@@ -445,17 +445,17 @@ const Dashboard = () => {
     if (!desk) { refetchBalances(); refetchRecent(); } else refetchAccounts();
   }, [desk, refetchInventory, refetchSales, refetchPurchases, refetchFinance, refetchPeople, refetchOps, refetchStaffDue, fetchKpis, refetchPl, refetchPriorPl, refetchTop, refetchBalances, refetchRecent, refetchAccounts]);
 
-  // Back to the tab: inventory, sales, purchases, finance, operations and
-  // staff dues each refresh themselves on focus (sales only what changed). This
+  // Back to the tab: inventory, sales, purchases, finance, people, operations
+  // and staff dues each refresh themselves on focus (sales only what changed). This
   // used to re-run ALL of them as well, every time, which doubled every focus
   // refresh and turned the sales one back into a full download. Only the
   // figures with no focus refresh of their own are re-read here.
   // The web's narrow reads have no focus refresh of their own either: the
   // period rows and the server balances are read again here.
   const refetchUnwatched = useCallback(() => {
-    refetchPeople(); fetchKpis(); refetchPl(); refetchPriorPl(); refetchTop();
+    fetchKpis(); refetchPl(); refetchPriorPl(); refetchTop();
     if (!desk) { refetchWinExpenses(); refetchWinPurchases(); refetchBalances(); refetchRecent(); }
-  }, [desk, refetchPeople, fetchKpis, refetchPl, refetchPriorPl, refetchTop, refetchWinExpenses, refetchWinPurchases, refetchBalances, refetchRecent]);
+  }, [desk, fetchKpis, refetchPl, refetchPriorPl, refetchTop, refetchWinExpenses, refetchWinPurchases, refetchBalances, refetchRecent]);
   useRefetchOnFocus(refetchUnwatched, 15_000);
 
   // The internet came back: what the server has not answered is asked again by

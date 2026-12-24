@@ -28,16 +28,18 @@ const row = (ts) => {
   return o;
 };
 
-function clientShop(r, { times = false } = {}) {
+function clientShop(r, { times = false, fine = false } = {}) {
   const now = clock(r); const people = int(r, 1, 10); const truth = []; const sales = [];
   for (let i = int(r, 0, 30); i > 0; i -= 1) {
     const age = ageOf(r); const who = int(r, 0, people - 1); const total = int(r, 1, 999999); const owes = pick(r, [total, 0, int(r, 0, total)]);
     const dead = r() < 0.1; const at = iso(now, age);
-    if (owes && !dead) truth.push({ who, age, e4: owes * 100 });
-    sales.push({ id: `S${i}`, shopId: `C${who}`, customer: 'secret', date: times && r() < 0.3 ? `${at}T${String(int(r, 0, 23)).padStart(2, '0')}:30:00` : at, totalAmount: total / 100, paidAmount: (total - owes) / 100, paymentStatus: dead ? 'VOIDED' : owes ? 'PARTIAL' : 'PAID', ...(dead && { voided_at: 'x', status: 'VOIDED' }) });
+    // half a paisa more to pay, and so still owed
+    const half = fine && owes && r() < 0.3 ? 50 : 0;
+    if (owes && !dead) truth.push({ who, age, e4: owes * 100 + half });
+    sales.push({ id: `S${i}`, shopId: `C${who}`, customer: 'secret', date: times && r() < 0.3 ? `${at}T${String(int(r, 0, 23)).padStart(2, '0')}:30:00` : at, totalAmount: (total * 100 + half) / 10000, paidAmount: (total - owes) / 100, paymentStatus: dead ? 'VOIDED' : owes ? 'PARTIAL' : 'PAID', ...(dead && { voided_at: 'x', status: 'VOIDED' }) });
   }
   sales.push({ id: 'walk-in', shopId: null, date: iso(now, 50), totalAmount: 5, paidAmount: 0 });
-  const billed = (w) => truth.filter((t) => t.who === w).reduce((s, t) => s + t.e4 / 100, 0);
+  const billed = (w) => Math.round(truth.filter((t) => t.who === w).reduce((s, t) => s + t.e4 / 100, 0));
   // Mostly the bills' own sum; else less (an advance), more (an old balance), or nothing much.
   const owed = Array.from({ length: people }, (_, w) => pick(r, [billed(w), billed(w), int(r, -99999, 9999999), int(r, 0, 120)]));
   return { now: +now, truth, sales, owed, clients: owed.map((o, w) => ({ id: `C${w}`, name: `secret ${w}`, outstanding_balance: o / 100 })) };
@@ -93,6 +95,16 @@ describe('the Clients list: the Rust core against the page', () => {
     const now = +new Date(2026, 11, 24, 9); const bill = (date, p) => ({ shopId: 'C1', date, totalAmount: p / 100, paidAmount: 0 });
     const s = { now, sales: [bill('2026-12-20', 2685), bill('2026-11-10', 2463)], clients: [{ id: 'C1', outstanding_balance: 77.22 }] }; const rows = clientPage(s);
     expect(compareClientAgeing(core, toCoreClientAgeing(s.sales, rows, now), rows)).toEqual({ status: 'different', fields: ['customer:0:overdue'], web: { 'customer:0:overdue': 3694 }, core: { 'customer:0:overdue': 3695 }, cls: 'ageing-half-paisa' });
+  });
+});
+describe('the Clients list with half a paisa unpaid on a bill', () => {
+  it('3,000 made-up shops: the page adds first and rounds once, the core rounds each bill', () => { expect(clients(20270306, 3000, { fine: true })).toEqual({ same: 1413, 'ageing-half-paisa-total': 1587 }); }, 120000);
+  it('one bill is a paisa low on the page; a wrong band beside it is not explained away', () => {
+    const now = +new Date(2026, 11, 24, 9); const s = { sales: [{ shopId: 'C1', date: '2026-12-20', totalAmount: 1.005, paidAmount: 0 }], clients: [{ id: 'C1', outstanding_balance: 1 }] };
+    const rows = clientRows(s.clients, clientFacts(s.clients, s.sales, [], now), now); const mapped = toCoreClientAgeing(s.sales, rows, now);
+    expect(compareClientAgeing(core, mapped, rows)).toEqual({ status: 'different', fields: ['customer:0:d0to30'], web: { 'customer:0:d0to30': 100 }, core: { 'customer:0:d0to30': 101 }, cls: 'ageing-half-paisa-total' });
+    const wrong = [{ ...rows[0], _facts: { ...rows[0]._facts, aging: { ...rows[0]._facts.aging, d0to30: 0.99 } } }];
+    expect(compareClientAgeing(core, mapped, wrong).cls).toBe('unexplained');
   });
 });
 describe('supplier ageing: the Rust core against the report', () => {

@@ -57,12 +57,14 @@ class DayBookEntry {
   final double amount;
   final DateTime createdAt;
   double runningBalance;
+  /// The line belongs to a voided bill: shown as "Voided". A label only.
+  final bool voided;
 
   DayBookEntry({
     required this.id, required this.type, required this.category,
     required this.title, this.note, required this.method,
     required this.methodLabel, required this.amount,
-    required this.createdAt, this.runningBalance = 0,
+    required this.createdAt, this.runningBalance = 0, this.voided = false,
   });
 }
 
@@ -79,6 +81,9 @@ class DayBookLedger {
   final double totalExpenses;
   final double cashPurchPaid;
   final double bankPurchPaid;
+  /// Money paid to suppliers, part of [totalPurchPaid].
+  final double cashSupPay;
+  final double bankSupPay;
   final double totalPurchPaid;
   final double cashOut;
 
@@ -121,6 +126,7 @@ class DayBookLedger {
     this.cashCollect = 0, this.bankCollect = 0,
     this.cashIn = 0, this.bankIn = 0,
     this.totalExpenses = 0, this.cashPurchPaid = 0, this.bankPurchPaid = 0,
+    this.cashSupPay = 0, this.bankSupPay = 0,
     this.totalPurchPaid = 0, this.cashOut = 0,
     this.cashRefunds = 0, this.bankRefunds = 0, this.refundsRead = true,
     this.cashReversed = 0, this.bankReversed = 0,

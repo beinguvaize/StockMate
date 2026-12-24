@@ -18,9 +18,16 @@ const ID_GROUPS = /^\D*\d{4}[\s.-]+\d{4}[\s.-]+\d{4}\D*$/;
  * mobile. Day, month and year in that place only, so "+91-98-2012-3456" is not one.
  */
 const DATE = /^\D*(?:0?[1-9]|[12]\d|3[01])\s*[-./ ]\s*(?:0?[1-9]|1[0-2])\s*[-./ ]\s*(?:(?:19|20)\d\d|\d\d(?!\d))/;
-/** The same with no marks in the date, and a time after it: "06122026 930". */
-const PACKED_DATE = /^\D*(?:0[1-9]|[12]\d|3[01])(?:0[1-9]|1[0-2])20\d\d[\s.-]+\d{3,4}\D*$/;
-export const startsWithDate = (text) => DATE.test(text) || PACKED_DATE.test(text);
+/** The same with no marks in the date, and a time after it: "06122026 930", "08122026 9.30". */
+const PACKED_DATE = /^\D*(?:0[1-9]|[12]\d|3[01])(?:0[1-9]|1[0-2])20\d\d[\s.-]+(?:\d{3,4}|\d{1,2}\.\d\d)\D*$/;
+/**
+ * A short year and a round amount: "081226 45000". Only round ones, because
+ * 0 and two groups of five is also how a mobile is typed.
+ */
+const PACKED_AMOUNT = /^\D*(?:0[1-9]|[12]\d|3[01])(?:0[1-9]|1[0-2])2\d[\s.-]+\d{3}00\D*$/;
+/** Day and month run together or apart, then the year by itself: "0 912 2026 930". */
+const SPLIT_DATE = /^\D*(?:0[\s.-]?[1-9]|[12]\d|3[01])[\s.-]?(?:0[1-9]|1[0-2])[\s.-]+20\d\d[\s.-]+\d/;
+export const startsWithDate = (text) => [DATE, PACKED_DATE, PACKED_AMOUNT, SPLIT_DATE].some((r) => r.test(text));
 
 /**
  * The one mobile number written in a free-text field ("Mob: 9000000001",

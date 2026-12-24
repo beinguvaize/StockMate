@@ -179,8 +179,10 @@ export function compareClientAgeing(core, mapped, rows) {
       return [...BANDS.map((k) => [k, paise(a?.[k])]), ['bills', a?.unpaidBills || 0], ['oldest', a?.oldestDays || 0], ['overdue', paise(c._overdue)]]
         .map(([k, v]) => [`customer:${n}:${k}`, v]);
     }));
-    const answer = (bills) => {
-      const { customers } = ask(core, { ...mapped.input, bills });
+    // `parts` 1: the core's own figures. 100: every bill a hundred times over, so its bands come
+    // back in 1/10,000 rupee, added up with nothing rounded, which is how the page adds them.
+    const answer = (bills, parts = 1) => {
+      const { customers } = ask(core, { ...mapped.input, bills: parts === 1 ? bills : bills.map((b) => b.with(2, b[2] * parts)) });
       const rust = Object.fromEntries(customers.flatMap((c, n) => {
         const over90 = c[4] + c[5] + c[6];
         return Object.entries({ d0to30: c[1], d31to60: c[2], d60plus: c[3] + over90, d90plus: over90, bills: c[7], oldest: c[8], overdue: c[9] })
@@ -189,6 +191,8 @@ export function compareClientAgeing(core, mapped, rows) {
       // The overdue part is a division: on exactly half a paisa a binary number can fall a hair below.
       const half = (k) => {
         const [, n, what] = k.split(':'); const [total, notLate] = customers[n];
+        // Rounded once, to the nearest paisa; exactly half can fall either way.
+        if (parts > 1 && BANDS.includes(what)) return Math.abs(web[k] * parts - rust[k]) <= parts / 2;
         return what === 'overdue' && web[k] === rust[k] - 1 && (2n * BigInt(mapped.input.owed[n]) * BigInt(total - notLate)) % BigInt(2 * total) === BigInt(total);
       };
       const off = differ(web, rust);
@@ -197,7 +201,8 @@ export function compareClientAgeing(core, mapped, rows) {
     const own = answer(mapped.input.bills);
     if (!own.off.length) return { status: 'same', fields: [] };
     if (own.half) return outcome(web, own.rust, 'ageing-half-paisa');
-    return outcome(web, own.rust, answer(mapped.pageRows).half ? 'ageing-part-day' : 'unexplained');
+    if (answer(mapped.input.bills, 100).half) return outcome(web, own.rust, 'ageing-half-paisa-total');
+    return outcome(web, own.rust, answer(mapped.pageRows).half || answer(mapped.pageRows, 100).half ? 'ageing-part-day' : 'unexplained');
   });
 }
 
