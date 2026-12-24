@@ -62,7 +62,7 @@ Run the written file on DEV. It returns one row, `answers`: that is the fixture.
 ## The WASM package
 `src/lib/rustcore/pkg` is built in CI and checked in. After changing a rule the browser uses: push, run `gh workflow run rust-core-wasm.yml --ref <branch>`, copy the files in, update `BUILD_INFO.txt`, `README.md` and `SOURCE.json` (steps in `pkg/README.md`). `wasmPackage.test.js` fails if:
 - the rule files listed in `SOURCE.json` no longer match their hashes (add a new rule file to that list);
-- the file passes its size limit (250,000 bytes, 103,000 gzipped). Raise it only on purpose, and say so in the PR. Code the browser does not call costs nothing: export only what the web uses;
+- the file passes its size budget (310,000 bytes, 120,000 gzipped). Over it, split the file; do not raise the number. Code the browser does not call costs nothing: export only what the web uses;
 - anything but `shadow.js` loads it.
 
 ## Frozen
