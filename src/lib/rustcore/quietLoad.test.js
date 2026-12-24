@@ -68,6 +68,7 @@ describe('a core that does not load', () => {
     expect(await startCore(good)).toBe(good);
     expect(del).not.toHaveBeenCalled();
     await expect(startCore({ default: async () => { throw new Error('expected magic word'); } })).rejects.toThrow('magic');
+    await Promise.resolve();
     expect(del).toHaveBeenCalledWith(CORE_CACHE);
     expect(CORE_CACHE).toBe(rustCoreFile.options.cacheName);
   });

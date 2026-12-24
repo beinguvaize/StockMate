@@ -443,7 +443,8 @@ export async function startCore(m) {
   try {
     await m.default();
   } catch (e) {
-    try { await globalThis.caches?.delete(CORE_CACHE); } catch { /* best effort */ }
+    // Best effort, not waited for: the failure must be told at once.
+    Promise.resolve().then(() => globalThis.caches?.delete(CORE_CACHE)).catch(() => {});
     throw e;
   }
   return m;
