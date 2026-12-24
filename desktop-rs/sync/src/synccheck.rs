@@ -280,6 +280,9 @@ pub fn linked_flow(check: &mut dyn FnMut(&str, bool, String)) {
     );
     // ---- another shop's login is refused for this file
     let other = test_spec(&dir, &m.url, fast_knobs());
+    // two more rounds of the shop's copy: the second began after the last change
+    let rounds = h.status().shop_rounds;
+    let round = wait(&h, Duration::from_secs(20), |s| s.shop_rounds >= rounds + 2);
     drop(h);
     std::thread::sleep(Duration::from_millis(100));
     let _ = std::fs::remove_file(dir.join("session.test"));
@@ -293,7 +296,7 @@ pub fn linked_flow(check: &mut dyn FnMut(&str, bool, String)) {
         }
     }
     let differ = copy_differences(&m, &s, &now);
-    check("the shop's copy holds the server's rows", differ.is_empty() && count(s.conn(), "SELECT COUNT(*) FROM shop_products") == 120, format!("{differ:?}"));
+    check("the shop's copy holds the server's rows", round && differ.is_empty() && count(s.conn(), "SELECT COUNT(*) FROM shop_products") == 120, format!("{differ:?}"));
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }
