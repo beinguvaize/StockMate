@@ -1,0 +1,50 @@
+name: rust-page
+
+# Builds and tests the A4 invoice PDF (desktop-rs/page) on Windows. Apart from the till's own
+# workflow, which is long already; the till does not use this crate yet.
+on:
+  push:
+    branches: ['main', 'rust/invoice-pdf']
+    paths:
+      - 'desktop-rs/page/**'
+      - 'desktop-rs/core/src/money.rs'
+      - 'desktop-rs/print/fonts/**'
+      - 'desktop-rs/Cargo.lock'
+      - 'src/lib/printSettings.js'
+      - '.github/workflows/rust-page.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  page:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: desktop-rs
+    env:
+      CARGO_TERM_COLOR: never
+      PAGE_OUT: ${{ github.workspace }}/pdfs
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-rs -> target
+
+      - name: The four designs against the words of the web, long and odd invoices
+        run: |
+          New-Item -ItemType Directory -Force $env:PAGE_OUT | Out-Null
+          cargo test --release --locked -p bookledger-page -- --nocapture
+
+      # Made-up sample data only.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: invoice-pdfs
+          path: pdfs
+          retention-days: 7

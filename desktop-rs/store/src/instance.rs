@@ -16,11 +16,29 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::path::Path;
 
 pub const LOCK_FILE: &str = "till.lock";
+/// Locked as well from the moment the till's window is closed until the till has ended (it
+/// may still check its data or end a request), so that a new start does not ask for a window
+/// to be closed that is not there.
+pub const CLOSING_FILE: &str = "till.closing";
 
 /// Held for as long as this till runs. Dropping it lets another copy start.
 #[derive(Debug)]
 pub struct InstanceLock {
     _file: File,
+    closing: Option<File>,
+}
+
+/// Never truncated or written: only its lock matters.
+fn open(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)
+}
+
+impl InstanceLock {
+    /// The window is closed; the till ends soon. A failure only means that a new start
+    /// meanwhile says "already open".
+    pub fn closing(&mut self, dir: &Path) {
+        self.closing = open(&dir.join(CLOSING_FILE)).ok().filter(|f| f.try_lock().is_ok());
+    }
 }
 
 /// Takes the data folder's lock, or says why not. `OpenFail::AlreadyOpen` = another
@@ -28,17 +46,14 @@ pub struct InstanceLock {
 pub fn acquire(dir: &Path) -> Result<InstanceLock, OpenFail> {
     std::fs::create_dir_all(dir).map_err(|e| OpenFail::Io(format!("{}: {e}", dir.display())))?;
     let path = dir.join(LOCK_FILE);
-    // never truncated or written: only its lock matters
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&path)
-        .map_err(|e| OpenFail::Io(format!("{}: {e}", path.display())))?;
+    let file = open(&path).map_err(|e| OpenFail::Io(format!("{}: {e}", path.display())))?;
     match file.try_lock() {
-        Ok(()) => Ok(InstanceLock { _file: file }),
-        Err(TryLockError::WouldBlock) => Err(OpenFail::AlreadyOpen(dir.to_path_buf())),
+        Ok(()) => Ok(InstanceLock { _file: file, closing: None }),
+        Err(TryLockError::WouldBlock) => {
+            let closing = dir.join(CLOSING_FILE);
+            let taken = closing.exists() && open(&closing).is_ok_and(|f| matches!(f.try_lock(), Err(TryLockError::WouldBlock)));
+            Err(if taken { OpenFail::StillClosing(dir.into()) } else { OpenFail::AlreadyOpen(dir.into()) })
+        }
         Err(TryLockError::Error(e)) => Err(OpenFail::Io(format!("{}: {e}", path.display()))),
     }
 }
@@ -69,6 +84,23 @@ mod tests {
         drop(first);
         let again = acquire(&d).expect("free again once the first till closed");
         drop(again);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_till_whose_window_is_closed_is_told_from_an_open_one() {
+        let d = tmp("closing");
+        let mut first = acquire(&d).unwrap();
+        assert_eq!(acquire(&d).err(), Some(OpenFail::AlreadyOpen(d.clone())));
+        first.closing(&d);
+        for _ in 0..2 {
+            assert_eq!(acquire(&d).err(), Some(OpenFail::StillClosing(d.clone())));
+        }
+        drop(first);
+        // the file stays and means nothing
+        assert!(d.join(CLOSING_FILE).exists());
+        let _again = acquire(&d).unwrap();
+        assert_eq!(acquire(&d).err(), Some(OpenFail::AlreadyOpen(d.clone())));
         let _ = std::fs::remove_dir_all(&d);
     }
 

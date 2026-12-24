@@ -5,13 +5,15 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
  * Every hook that shows this device's copy first, with one copy that arrives
  * after the server's answer: the server's rows stay.
  */
-const state = { localFirst: true, onRefresh: true };
+const state = { localFirst: true, onRefresh: true, reading: 0 };
 const ID = (id) => [{ id, name: id }];
 vi.mock('../lib/offline/mode.js', async (orig) => ({ ...(await orig()), localFirstEnabled: () => state.localFirst }));
 vi.mock('../lib/offline/hookAdapter', () => ({
   readCacheThenRevalidate: async (_t, _q, onRefresh) => {
+    state.reading += 1;
     if (state.onRefresh) onRefresh(ID('server'));
     await new Promise((r) => setTimeout(r, 20));
+    state.reading -= 1;
     return ID('returned');
   },
   isElectron: () => false, fetchWithCache: async () => ({ data: [] }),
@@ -47,7 +49,11 @@ const shown = async (hook, lists) => {
   const Probe = () => { out = hook('A'); return null; };
   root = createRoot(dom.container);
   await act(async () => { root.render(<Probe />); });
-  await act(async () => { await new Promise((r) => setTimeout(r, 80)); });
+  // Until every read has returned, however busy the machine is, and a moment more.
+  await act(async () => {
+    do { await new Promise((r) => setTimeout(r, 30)); } while (state.reading);
+    await new Promise((r) => setTimeout(r, 30));
+  });
   return Object.fromEntries(lists.map((l) => [l, out[l]?.map((r) => r.id).join()]));
 };
 const all = (lists, id) => Object.fromEntries(lists.map((l) => [l, id]));

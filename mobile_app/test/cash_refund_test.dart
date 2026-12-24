@@ -25,6 +25,7 @@ import 'package:mobile_app/features/clients_suppliers/presentation/client_detail
 import 'package:mobile_app/features/clients_suppliers/presentation/client_statement_sheet.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart';
 import 'package:mobile_app/features/inventory/presentation/providers/inventory_provider.dart';
+import 'package:mobile_app/features/finance/data/recurring.dart' show todayIst;
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
 import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart'
@@ -187,12 +188,8 @@ TenantContext _ctx(List<String> roles) => TenantContext(
           id: 'T1', name: 'Shop', slug: 'shop', plan: 'PRO', status: 'ACTIVE'),
     );
 
-String _today() {
-  final d = DateTime.now();
-  return '${d.year.toString().padLeft(4, '0')}-'
-      '${d.month.toString().padLeft(2, '0')}-'
-      '${d.day.toString().padLeft(2, '0')}';
-}
+// The shop's day, which the forms date their records by.
+String _today() => todayIst();
 
 PostgrestException _refused(String msg, String hint) =>
     PostgrestException(message: msg, code: 'P0001', hint: hint);

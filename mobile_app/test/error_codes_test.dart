@@ -30,12 +30,13 @@ final airplane = AuthRetryableFetchException(
 
 void main() {
   group('catalogue', () {
-    test('has the 25 codes, unique, in the published order', () {
+    test('has the 27 codes, unique, in the published order', () {
       expect(kErrorCatalogue.map((c) => c.code).toList(), [
         'NET-01', 'NET-02', 'NET-03', 'NET-04',
         'AUTH-01', 'AUTH-02', 'AUTH-03',
         'SRV-01', 'SRV-02', 'SRV-03',
         'DB-01', 'DB-02', 'DB-03', 'DB-04', 'DB-05', 'DB-06',
+        'PLAN-01', 'PLAN-02',
         'VAL-01', 'VAL-02',
         'SYNC-01', 'SYNC-02', 'SYNC-03', 'SYNC-04',
         'APP-01', 'APP-02', 'APP-03',
@@ -141,6 +142,8 @@ void main() {
         pg('23514', 'stock check failed'),
       ],
       'DB-04': [pg('P0001', 'CREDIT_LIMIT_EXCEEDED: over the limit')],
+      'PLAN-01': [pg('23514', 'PLAN_BILL_LIMIT: 300 of 300 bills on the Growth plan')],
+      'PLAN-02': [pg('23514', 'PLAN_USER_LIMIT: the Growth plan allows 1 login')],
       'DB-05': [pg('23503'), pg('PGRST116')],
       'DB-06': [
         pg('P0001', 'Bill date is in a closed period'),
@@ -250,6 +253,22 @@ void main() {
       final m = plainMessage(r, noun: 'payment');
       expect(m, contains('Bill date is in a closed period.'));
       expect(m, isNot(contains('PostgrestException')));
+    });
+
+    test('a plan limit shows the sentence, never the PLAN_..._LIMIT tag', () {
+      final bill = classifyError(pg('23514',
+          'PLAN_BILL_LIMIT: This shop has made 300 of its 300 bills for December 2026 on the Growth plan.'));
+      expect(bill.code, 'PLAN-01');
+      final m = plainMessage(bill, noun: 'sale');
+      expect(m, contains('This shop has made 300 of its 300 bills'));
+      expect(m, isNot(contains('PLAN_BILL_LIMIT')));
+      final user = classifyError(pg('23514',
+          'PLAN_USER_LIMIT: The Growth plan allows 1 login, and this shop has 1.'));
+      expect(plainMessage(user, noun: 'login'), isNot(contains('PLAN_USER_LIMIT')));
+      final refusal = describeRefusal(
+          'PostgrestException(message: PLAN_BILL_LIMIT: This shop has made 300 of its 300 bills, code: 23514, details: x)');
+      expect(refusal.title, 'Monthly bill limit reached');
+      expect(refusal.reason, startsWith('This shop has made 300'));
     });
   });
 }

@@ -19,11 +19,12 @@ Work on the copy. Never delete, rename or "repair" the original.
 | `till.db` | All bills, encrypted. Also the list of bills waiting to be sent. |
 | `till.db-wal` | Newest bills after a crash. It belongs to `till.db`: always copy both. |
 | `last-bill` | The last bill and return number given out, kept outside `till.db`. No amounts, no names. Never delete it, and never copy it from another folder. |
-| `till.db-shm`, `till.lock` | Hold no data. |
+| `till.db-shm`, `till.lock`, `till.closing` | Hold no data. |
 | `till.db-journal` | SQLite's undo file. Normally not there. |
 | `first-setup` | A first setup has started and not finished. |
 | `setup-done` | The till has opened well at least once. The word `last-bill` in it means that file was there too. |
 | `till.db.torn-<time>`, `till.db-journal.torn-<time>` | Put aside by the till: a first setup that a power cut damaged. There may be several. No bills in them. Leave them there. |
+| `backup-state` | When each backup place last got a copy, and until when (`pause`) no more old copies are given up to make room there. No shop data. If it is lost, the till makes one backup more. |
 | `till-config.txt` | Server settings, if set. |
 
 ## "The key ... does not open this till's data file, or the data file is damaged"
@@ -146,10 +147,41 @@ The till cannot stop at these:
 
 Not an error. After a power cut or a sudden stop the whole data file is checked before it is opened:
 under a second for 100 MB on a fast disk, longer on a slow one. Wait, and do not switch off the PC.
-Closing the window is safe, but the next start checks again.
+Closing the window is safe, but the check then goes on without a window until it ends, and the next
+start may check again.
 
 ## "Not saved on this PC: the data was in use for too long"
 
 The bill is still on screen and nothing was saved. Press Enter again. The till's own download and
 sending let a bill go first, so this points to another program: a virus scanner, a sync or backup
 tool on the data folder, or a second program that opened `till.db`.
+
+## "The till is still closing"
+
+The till's window was closed, but the program is still finishing: a check of the data that was running,
+or a request to the server (up to 5 seconds). Close this message, wait a moment and start the till again.
+If it stays for more than a few minutes, look in the Task Manager for `bookledger-till`, and restart the
+PC rather than end it by hand. Do not delete anything in the data folder.
+
+## The backup folder on a USB drive
+
+(The daily backup has no screen yet, so no shop uses it.) The folder is `bookledger-backup` at the
+top of the drive. Several tills can share one drive.
+
+| File | Meaning |
+|---|---|
+| `drive-<id>.id` | Empty. The till knows the drive by this name, not by its letter. Without it the till says that the drive is not plugged in: choose the drive again. |
+| `bookledger-till-<till>-<number>-<date>-<time>.db` | One copy, encrypted with that till's key. Up to 30 for each till, and any damaged ones, which do not count. |
+| the same with `.part` | A copy that was cut off. It is not a backup. The next start of the till, or the next backup, removes it. |
+| `bookledger-till-<till>.made` | The names of the copies made here. The till removes only files that are in it, and its own `.part` files. If it is lost or damaged, the next backup makes it again from the copies that pass the full check. |
+
+- A drive that is too small for 30 copies keeps fewer: the oldest goes to make room for the new one, but
+  never the newest good one. A copy that is known to be damaged goes before a good one. If the old copies together would not make enough room, none is removed and
+  the till says that the disk is full: other files on the drive take the room. If something else
+  takes the room that an old copy left, no other copy goes for a day, also if the till is started
+  again. It still tries every half hour, so a copy is made as soon as there is room.
+- More than 30 copies: the till was closed during the clean-up. It goes on with it at the next start.
+- "Two drives look like the backup USB drive": one was copied from the other. Take one out, or choose
+  the drive again.
+- A copy opens only with the key of the till that made it. If that PC is gone, the key is gone from it
+  too: see `docs/till-key-escrow.md`.

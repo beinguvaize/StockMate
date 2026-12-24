@@ -33,7 +33,8 @@ export global S {
     // 7 the file's version cannot be read, 8 the file is empty but its key is stored,
     // 9 the file is missing but its key is stored, 10 till.db and its -wal do not belong together,
     // 11 the data ends before the last number given out, 12 the record of that number was made
-    // again (not an error: F10 goes on), 13 the data is being opened and checked (no error)
+    // again (not an error: F10 goes on), 13 the data is being opened and checked (no error),
+    // 14 the last till on this folder has no window any more but is still finishing
     in property <int> block-kind;
     in property <string> block-detail;
     // kind 11: the last number given out, and the last one in the data ("" = none, "?" = unreadable)
@@ -414,7 +415,7 @@ export global Words {
         if (code == 24) { return @tr("Not saved on this PC: the disk is full. The bill is still on screen."); }
         if (code == 25) { return @tr("{} is sold in whole units.", arg); }
         if (code == 26) { return @tr("This till has not reached the server for {} days. New bills are stopped until it connects once. Waiting bills are safe.", arg); }
-        if (code == 27) { return @tr("This PC's date and time are earlier than the last time it was used. Fix the date and time, then make the bill again."); }
+        if (code == 27) { return @tr("This PC's clock is behind its last bill, so new bills are stopped. Fix the date and time. If they are right, connect to the internet once."); }
         if (code == 28) { return @tr("Voiding a sent bill needs the internet."); }
         if (code == 29) { return @tr("This bill is already void."); }
         if (code == 30) { return @tr("That is not a supervisor's PIN."); }

@@ -175,7 +175,8 @@ pub struct OfflineClock {
     pub last_sync_unix: Option<i64>,
     /// 7 or 30, by plan. Local setting for now; default 30.
     pub plan_days: i64,
-    /// Latest bill time this PC has seen (never goes down).
+    /// Latest bill time this PC has seen. Goes down only to the server's time, at a contact
+    /// (`SqlStore::server_time_is`).
     pub high_water_unix: i64,
 }
 
@@ -613,6 +614,7 @@ CREATE TABLE drawer_opens (
 );
 "#,
     ),
+    (4, include_str!("shop.sql")),
 ];
 
 /// The newest data version this build knows (its last migration).
@@ -970,11 +972,14 @@ impl SqlStore {
             return;
         }
         let pages = |c: &Connection| c.query_row("PRAGMA wal_checkpoint(NOOP)", [], |r| r.get::<_, i64>(1)).unwrap_or(0);
-        if pages(&self.conn) >= self.fold_at {
+        // The link writes much at a time: half the folds, and the -wal of a big download gets no
+        // longer by it (its last step, the stock of all products, is longer than this).
+        let from = fold_pages() * if self.bills_first { 2 } else { 1 };
+        if pages(&self.conn) >= self.fold_at.max(from) {
             // a failure loses nothing: the -wal stays
             let _ = self.new_generation();
             // Still long if someone reads (a backup by another process): not at every save.
-            self.fold_at = fold_pages().max(pages(&self.conn) + fold_pages() / 5);
+            self.fold_at = from.max(pages(&self.conn) + from / 5);
         }
     }
 
@@ -1029,6 +1034,19 @@ impl SqlStore {
 
     pub fn set_setting(&mut self, key: &str, value: &str) -> Result<(), StoreError> {
         self.conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", params![key, value]).map_err(db_err)?;
+        Ok(())
+    }
+
+    /// The server has just said what time it is. No bill was made after that, so a "latest bill
+    /// time" from a clock that ran ahead ends here. Only ever lowers it, and never below the
+    /// server's time: a clock that is behind that still stops new bills.
+    pub fn server_time_is(&mut self, unix: i64) -> Result<(), StoreError> {
+        // looked at first: nearly always there is nothing to write
+        if self.setting_i64("clock_high_water_unix").is_some_and(|high| high > unix) {
+            self.conn
+                .execute("UPDATE settings SET value = ?1 WHERE key = 'clock_high_water_unix' AND CAST(value AS INTEGER) > ?2", params![unix.to_string(), unix])
+                .map_err(db_err)?;
+        }
         Ok(())
     }
 

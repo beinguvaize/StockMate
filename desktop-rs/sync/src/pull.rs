@@ -44,6 +44,8 @@ pub enum PullError {
     Auth(String),
     /// No answer, or a server error: try again next round.
     Transport(String),
+    /// This PC's disk is full: nothing was written.
+    DiskFull,
     /// Anything else, with the reason.
     Other(String),
 }
@@ -52,6 +54,7 @@ impl std::fmt::Display for PullError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             PullError::Auth(m) | PullError::Transport(m) | PullError::Other(m) => write!(f, "{m}"),
+            PullError::DiskFull => write!(f, "the disk of this PC is full"),
         }
     }
 }
@@ -65,9 +68,10 @@ pub struct PullReport {
     pub server_now: Option<i64>,
 }
 
-fn answer(reply: Reply) -> Result<Value, PullError> {
+pub(crate) fn answer(reply: Reply) -> Result<Value, PullError> {
     match reply {
-        Reply::Http(200, b) => serde_json::from_str(&b).map_err(|e| PullError::Transport(format!("unreadable answer: {e}"))),
+        // 206: PostgREST's word for a page of a counted list
+        Reply::Http(200 | 206, b) => serde_json::from_str(&b).map_err(|e| PullError::Transport(format!("unreadable answer: {e}"))),
         Reply::Http(401, b) => Err(PullError::Auth(reason(&b))),
         Reply::Http(s, b) if s == 408 || s == 429 || s >= 500 => Err(PullError::Transport(format!("HTTP {s}: {}", reason(&b)))),
         Reply::Http(s, b) => {
@@ -331,6 +335,7 @@ pub async fn pull(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, pa
             Ok(n) => rep.rows.push((tbl.to_string(), n)),
             Err(PullError::Auth(m)) => return Err(PullError::Auth(m)),
             Err(PullError::Transport(m)) => return Err(PullError::Transport(m)),
+            Err(PullError::DiskFull) => return Err(PullError::DiskFull),
             // A table this server does not have (or cannot be read by updated_at): skip it.
             Err(PullError::Other(m)) => rep.skipped.push(format!("{tbl}: {m}")),
         }
@@ -354,6 +359,7 @@ mod tests {
     /// the network in between. `TILL_RACE_SECS=60` for a long run.
     #[test]
     fn bills_are_never_refused_while_the_server_link_writes_at_full_speed() {
+        let _alone = crate::alone();
         let secs = std::env::var("TILL_RACE_SECS").ok().and_then(|n| n.parse().ok()).unwrap_or(6u64);
         let dir = std::env::temp_dir().join(format!("till-pull-race-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -368,6 +374,7 @@ mod tests {
             .map(|i| serde_json::json!({"id": format!("p{i}"), "name": format!("Item {i}"), "sku": format!("S{i}"), "unit": "pcs", "sellingPrice": 10, "costPrice": 5, "taxRate": 5, "updated_at": "2026-12-01T00:00:00Z"}))
             .collect();
         let stop = AtomicBool::new(false);
+        let short = std::sync::atomic::AtomicU64::new(0);
         let (mut times, mut refused, mut writes, mut longest) = (vec![], vec![], 0u64, Duration::ZERO);
         std::thread::scope(|t| {
             let w = t.spawn(|| {
@@ -386,12 +393,15 @@ mod tests {
                         link.set_setting("last_sync_unix", &n.to_string()).unwrap();
                         n += 1;
                     }
+                    short.store(n, Relaxed);
                     link.fold_in_when_long();
                 }
                 (n, longest)
             });
-            let end = Instant::now() + Duration::from_secs(secs);
-            while Instant::now() < end {
+            // on a slow PC one round of the link can take all of the time: then longer, until
+            // there was something to wait for, but not for ever
+            let began = Instant::now();
+            while began.elapsed().as_secs() < secs || ((short.load(Relaxed) <= 200 || times.len() <= 20) && began.elapsed().as_secs() < 60) {
                 let line = crate::bill::Line { product_id: p.id, name: p.name.clone(), code: p.code.clone(), qty: crate::bill::MILLI, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
                 let b = crate::bill::Bill { lines: vec![line], discount: 0, customer_id: None, mode: TaxMode::Inclusive };
                 let total = b.totals().total;
@@ -412,8 +422,22 @@ mod tests {
             times.len(), refused.len(), times[times.len() / 2], times[times.len() * 99 / 100], times[times.len() - 1]
         );
         assert_eq!(refused, Vec::<String>::new());
+        // on Windows runners the longest was 0.5 s
+        assert!(times[times.len() - 1] < Duration::from_secs(3), "a bill took {:?}", times[times.len() - 1]);
         assert!(writes > 200 && times.len() > 20, "{writes} writes, {} bills", times.len());
-        drop((s, link));
+        // The cashier's search, on the connection that was open all the time, finds what a new
+        // one finds.
+        let s2 = crate::secure::open_till_store(&dir, &src, 0).unwrap();
+        for q in ["sugar 1", "Item", "Item 29", "Item 2999", "S17", "tem 5", "rice", "zzz"] {
+            let find = |s: &SqlStore| {
+                let (found, all) = s.search_products(q, 5_000);
+                (all, found.into_iter().map(|p| format!("{p:?}")).collect::<Vec<_>>())
+            };
+            let (old, new) = (find(&s), find(&s2));
+            assert!(old == new, "{q}: {} and {} found", old.0, new.0);
+            assert!((new.0 > 0) == (q != "zzz"), "{q}: {} found", new.0);
+        }
+        drop((s, s2, link));
         // a new connection: SQLite's check of the search index gives a false alarm in one that
         // read the index before others wrote it
         let s = crate::secure::open_till_store(&dir, &src, 0).unwrap();

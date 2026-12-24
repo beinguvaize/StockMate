@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ChevronLeft, AlertCircle, FileText, FileCheck, Wallet,
@@ -14,6 +14,7 @@ import { classifyWrite } from '../../lib/serverReach';
 import { supabase } from '../../lib/supabase';
 import { duplicateInvoiceDraft } from '../../lib/duplicateInvoice';
 import { sameIdOutcome } from '../../lib/sameIdResend';
+import { checkPayment, checkedText, unsurePayment } from '../../lib/clientPaymentCheck';
 import { formatShortDateTime, todayISOInAppTZ, generateRef } from '../../lib/utils';
 import { saleFailureMessage } from '../sales/lib/saleSaveOutcome';
 import InvoiceTemplate from '../../components/invoice/InvoiceTemplate';
@@ -26,7 +27,8 @@ import { useInventory } from '../../hooks/useInventory';
 import { useEstimates } from '../../hooks/useEstimates';
 import { usePeople } from '../../hooks/usePeople';
 import { shareToWhatsApp } from '../../lib/gstEngine';
-import { documentGst, documentFinalTotal, documentPaidNow, estimateGrandTotal, blankDocLine } from '../../lib/documentTotals';
+import { shadowEstimate } from '../../lib/rustcore/estimateShadow';
+import { documentGst, documentDiscountTotal, documentFinalTotal, documentPaidNow, estimateGrandTotal, blankDocLine } from '../../lib/documentTotals';
 import { tierPrice } from '../../lib/priceResolver';
 import { collectionGoesToClientSettlement, clientSettlementBlocker, creditInvoiceTakesMoney, CREDIT_INVOICE_PAID_MSG } from '../../lib/documentLedger';
 import { PartyPicker, DocItemGrid, TotalsPanel, Field, SaveToast, inr } from '../../components/documents/DocParts';
@@ -284,6 +286,10 @@ const CreateDocument = () => {
         return navigate('/invoices');
       }
 
+      if (cfg.save === 'estimate' || cfg.save === 'manual') {
+        shadowEstimate(currentTenantId, { lines, gstOn: cfg.gst, taxMode: docTaxMode, charges, billDiscount }, { gst, total: finalTotal });
+      }
+
       if (cfg.save === 'estimate') {
         // Quotation / Proforma / Delivery Challan — non-posting documents
         // stored in the estimates table, tagged by doc_type.
@@ -296,7 +302,7 @@ const CreateDocument = () => {
           is_interstate: interstate, items: gst.items,
           taxable_amount: gst.taxable, tax_total: gst.totalTax, cgst_amount: gst.cgst,
           sgst_amount: gst.sgst, igst_amount: gst.igst,
-          discount_total: (gst.totalDiscount || 0) + (Number(billDiscount) || 0),
+          discount_total: documentDiscountTotal(gst, billDiscount),
           round_off: gst.roundOff, grand_total: estimateGrandTotal(cfg.gst, gst, finalTotal, charges, billDiscount),
           notes: notes || null, status: 'DRAFT',
         });
@@ -375,9 +381,14 @@ const CreateDocument = () => {
           // settle_client_payment spreads the amount over the client's open
           // bills, oldest first, and its client_payments row is posted to the
           // ledger by the database.
+          // One recorded elsewhere that may have saved: checked first.
+          const inDoubt = unsurePayment(currentTenantId, party.id);
+          if (inDoubt) return fail(inDoubt);
           const blocked = clientSettlementBlocker(party, open[0]);
           if (blocked) return fail(blocked);
           const r = await recordClientPayment(party.id, Number(payAmount), date, notes, [], payMethod);
+          // The error itself, with its status: a bare 504 may have saved.
+          if (r?.cause) return fail(r.cause);
           if (!r || r.success === false) return fail(r?.error || 'The server gave no reason.');
           addNotification(r.queued
             ? `Payment of ${inr(payAmount)} saved on this device; it will sync when online`
@@ -399,11 +410,31 @@ const CreateDocument = () => {
   // so say so and open the list. Not there: it did not, so the typed
   // document stays and Save is offered again (same id: never a second one).
   // Could not look: nothing changes.
-  const canCheck = !!(triedId.current && TABLE_FOR_SAVE[cfg.save]);
+  const checksPayment = cfg.save === 'payment' && !!party && !!unsurePayment(currentTenantId, party.id);
+  const canCheck = checksPayment || !!(triedId.current && TABLE_FOR_SAVE[cfg.save]);
+  // The hold is about one client's payment: another party is not held by it,
+  // and one left in doubt on any screen is held here from the start.
+  const holdForPayment = useCallback(
+    () => setUnsure(!!party && !!unsurePayment(currentTenantId, party.id)), [party, currentTenantId]);
+  useEffect(() => { if (cfg.save === 'payment') holdForPayment(); }, [cfg.save, holdForPayment]);
+
   const checkSaved = async () => {
     if (!canCheck || checking) return;
     setChecking(true);
     try {
+      if (checksPayment) {
+        const result = await checkPayment(supabase, currentTenantId, party.id);
+        if (result.state === 'failed') {
+          return setFailure({ title: "Couldn't check yet", detail: 'It is still not known whether this payment saved. Try Check if it saved in a moment.', maySaved: true });
+        }
+        if (result.state !== 'missing') {
+          addNotification(checkedText(result), 'success');
+          return navigate('/clients');
+        }
+        setFailure(null);
+        holdForPayment();   // checked now: Save comes back
+        return setCheckNote(checkedText(result));
+      }
       const { data, error } = await supabase.from(TABLE_FOR_SAVE[cfg.save]).select('id')
         .eq('id', triedId.current).maybeSingle();
       if (error) throw error;
