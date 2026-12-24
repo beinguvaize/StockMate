@@ -3,6 +3,7 @@ import { allOps, getActiveOwner, opBelongsTo } from '../lib/offline/outbox';
 import { onSyncCycle } from '../lib/offline/syncEngine';
 import { localFirstEnabled } from '../lib/offline/mode';
 import { refusedPayments } from '../lib/refusedPayments';
+import { noteRefusals } from '../lib/refusalNotes';
 
 const NONE = new Map();
 
@@ -19,7 +20,8 @@ export function useRefusedPayments(tenantId) {
     const read = async () => {
       const ops = await allOps();
       const owner = getActiveOwner();
-      if (on) setFound(refusedPayments(ops.filter((op) => opBelongsTo(op, owner))));
+      const noted = noteRefusals(ops);
+      if (on) setFound(refusedPayments(ops.filter((op) => opBelongsTo(op, owner)), noted));
     };
     read();
     const stop = onSyncCycle(read);

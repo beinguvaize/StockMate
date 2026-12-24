@@ -136,6 +136,49 @@ describe('a payment the server refuses', () => {
     expect(page()).not.toMatch(/not recorded|already paid in full/);
   });
 
+  const LATER = [
+    ['502', refusal('Bad gateway', 502)], ['503', refusal({ message: 'Service unavailable' }, 503)], ['504', refusal({ message: 'upstream request timeout' }, 504)],
+    ['a database timeout', refusal({ code: '57014', message: 'canceling statement due to statement timeout' }, 500)],
+    ['an expired session', refusal({ code: 'PGRST301', message: 'JWT expired' }, 401)],
+    ["Safari's lost connection", () => { throw new TypeError('Load failed'); }],
+  ];
+  it.each(LATER)('a refusal, then %s: the warning stays, as not confirmed', async (_, next) => {
+    await pay('S1', 300); await syncNow();
+    await open('/invoices/INV-S1');
+    expect(page()).toContain('not recorded');
+    answer = next; await syncNow(); await wait();
+    expect(page()).toContain('Payment of ₹300.00 not confirmed');
+    expect(page()).toContain('It may already be recorded: check before taking the money again.');
+    expect(page()).not.toMatch(/not recorded|already paid in full/);
+    answer = refusal({ code: '23514', message: NO }); await syncNow(); await wait();
+    expect(page()).toContain('not recorded');
+    answer = refusal(null, 200); await syncNow(); await wait();
+    expect(page()).not.toMatch(/not recorded|not confirmed/);
+  });
+
+  it('refused, then a busy server, with no invoice open: the invoice still says it, after a reload too', async () => {
+    const stop = (await import('../lib/refusalNotes.js')).watchRefusals();
+    await pay('S1', 300); await pay('S2', 200); await syncNow(); await wait();
+    answer = refusal({ message: 'Service unavailable' }, 503); await syncNow(); await wait();
+    stop();
+    await open('/invoices');
+    expect(count('Payment not confirmed')).toBe(2);
+    answer = refusal(null, 200); await syncNow(); await wait();
+    expect(page()).not.toMatch(/not recorded|not confirmed/);
+  });
+
+  it('given up on a busy server, then a lost connection: the warning stays', async () => {
+    answer = refusal({ message: 'Service unavailable' }, 503);
+    await pay('S1', 300);
+    for (let i = 0; i < 12; i += 1) await syncNow();
+    await open('/invoices/INV-S1');
+    expect(page()).toContain('not confirmed');
+    answer = () => { throw new TypeError('Failed to fetch'); };
+    await syncNow(); await wait();
+    expect((await outbox.allOps())[0].status).toBe('PENDING');
+    expect(page()).toContain('not confirmed');
+  });
+
   it('after many refusals it is still sent at each sync, and the band says so', async () => {
     await pay('S1', 300);
     for (let i = 0; i < 12; i += 1) await syncNow();
