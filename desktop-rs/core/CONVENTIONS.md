@@ -1,6 +1,6 @@
 # Conventions of the shared core
 
-The core repeats rules that already exist. It never makes one up. Where the server has a rule, the server is right; where it has none (estimates, loans, statement rows, ageing), the web's own code is, and the module says so at the top.
+The core repeats rules that already exist. It never makes one up. Where the server has a rule, the server is right; where it has none (estimates, loans, statement rows, ageing) or runs the web's code (pay runs), the web's own code is, and the module says so at the top.
 
 ## Units: integers only, no floats
 | What | Type | Unit |
@@ -30,7 +30,10 @@ One rule, as Postgres `ROUND(numeric)`: nearest, a half away from zero. Use `mon
 | Refund, prices with GST or no GST | `ROUND(goods)` |
 | Purchase bill | GST rounded once per line; the bill is the sum of its lines; round-off up to Rs 1 on one line |
 | Loan instalment, interest, principal | to the rupee, each once; the next interest is on the balance after that rounding |
+| Pay for a period, PF, professional tax, TDS, net pay | to the rupee, each once; the deductions are worked out on the rounded pay |
+| ESI | up to the next rupee |
 | Statement balance, age groups | sums of saved figures; only an unpaid amount is rounded, to the paisa |
+| Overdue part of a balance | the balance x the bills over 30 days / all unpaid bills, once, to the paisa |
 | Quotation, proforma, challan | to the rupee, then charges and bill discount; CGST and SGST each rounded on their own |
 
 A sum of saved figures (balance, day book, P&L) adds figures that are already rounded. Do not work them out again from the lines unless the server function does.
@@ -54,6 +57,7 @@ The core reads no database, network, clock or settings. The caller settles first
 - plain dates: the PC's copy stores a bill's, expense's or purchase's day as `YYYY-MM-DD`, never with a time or zone. The server's P&L and Dashboard read a date with a zone as different days (every saved date was plain on 24 Dec 2026);
 - which shop, which rows (deleted and voided ones handled as the server function does), which dates; the day already in the shop's time zone (`clock::Clock` for "now");
 - the tax mode as an exact code, and whether a bill carries the `gst_after_discount` mark;
+- PF, ESI and professional tax rates, limits and slabs: from `src/lib/statutory.js`, never copied into the core;
 - numbers already in the units above. A value that does not fit exactly is refused or skipped with a reason, never rounded on the way in.
 
 **Quantities.** The server keeps a quantity exactly as sent, on a bill and on a return: any number of decimals through the web's functions, up to 6 through the till's (`_till_num`; more is `TILL_BILL_INVALID`). It rounds only the money worked out from it. (Seen on DEV, 24 Dec 2026: 0.3335 sold and 0.1235 returned are stored as such.) So:

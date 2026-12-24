@@ -72,6 +72,7 @@ export const CLASSES = {
   'float-half-paisa': { known: true, label: 'Half a paisa rounded on a binary number (web shows x.xx5 one paisa down)' },
   'float-half-rupee': { known: false, label: 'A quotation, proforma or challan whose sum is exactly 50 paise: the web rounded a binary number down, one rupee less' },
   'loan-half-rupee': { known: false, label: 'Loan interest or instalment of exactly 50 paise: the web rounded a binary number down, one rupee less' },
+  'pay-half-rupee': { known: false, label: 'Pay of exactly 50 paise: the web and the payroll-run function rounded a binary number down, one rupee less' },
   'statement-minus-zero': { known: false, label: 'Statement: a balance of 0 is a hair below 0 on the web, which writes it with a minus sign' },
   'statement-zero-row': { known: false, label: 'Statement: an extra payment row of 0, from a binary number a hair above 0' },
   'statement-voided-bill': { known: false, label: 'Statement: the page counts a voided bill or a cancelled invoice; the customer\'s balance does not' },

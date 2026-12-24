@@ -24,3 +24,22 @@ describe('the Pay button on a loan payment', () => {
     expect(text(50000)).toContain('Interest ₹500.00 · Principal ₹4,500.00');
   });
 });
+
+// Below the month's interest the loan grows by what is left unpaid, and the page says so.
+describe('a payment smaller than the interest', () => {
+  // 75,000 at 13% is 813 of interest a month. The dialog opens with `emi` as the amount.
+  const typed = (emi) => renderToStaticMarkup(
+    <PayEmiDialog loan={{ id: 'L', name: 'Van loan', loan_rate: 13 }} accounts={[{ id: 'B', type: 'BANK', name: 'Bank' }]}
+      stats={{ emi, outstanding: 75000, paid: 0, total: 12, interestPaid: 0 }} onClose={() => {}} onSave={() => {}} />,
+  ).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+
+  it('says by how much the balance goes up', () => {
+    expect(typed(500)).toContain('Interest ₹813.00 · Principal ₹0.00');
+    expect(typed(500)).toContain('the balance will go up by ₹313.00');
+    expect(typed(812)).toContain('the balance will go up by ₹1.00');
+  });
+
+  it('says nothing at exactly the interest, above it, at 0 or with nothing typed', () => {
+    for (const amount of [813, 814, 6699, 0, '']) expect(typed(amount)).not.toContain('go up');
+  });
+});

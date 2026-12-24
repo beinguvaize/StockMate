@@ -39,9 +39,11 @@ changes and this folder is not rebuilt, or if the file grows past its limit.
 
 `loan_figures(json) -> json`: a loan's instalment, what is still owed, and how the next payment splits into interest and principal (same place). Used only by `../loanShadow.js`.
 
+`pay_run(json) -> json`: what each person on a pay run earns, loses, has taken off and is paid. The PF, ESI and professional tax rates come in with the request, from `src/lib/statutory.js`; the core holds none (same place). Used only by `../payrollShadow.js`.
+
 `customer_statement(json) -> json`, `supplier_statement(json) -> json`: every row of a statement with the balance after it, and the totals of the days on screen (same place). Used only by `../statementShadow.js`.
 
-`receivable_ageing(json) -> json`: how old unpaid bills are, by customer and age group (same place). Used only by `../ageingShadow.js`.
+`receivable_ageing(json) -> json`: how old unpaid bills are, by customer or supplier and age group, and the overdue part of each customer's balance (same place). Used only by `../ageingShadow.js`.
 
 `estimate_totals(json) -> json`: the totals of a quotation, proforma or challan (same place). Used only by `../estimateShadow.js`. A price divided out of a pack goes as the pack's `price` and its size, `price_per` (this function only).
 

@@ -102,7 +102,7 @@ export function esiEmployee({ gross, inContributionPeriod = false } = {}) {
  */
 export const PT_ANNUAL_CAP = 2500;
 
-const PT_TABLES = {
+export const PT_TABLES = {
   // [ceiling, amount] — first row whose ceiling the income does not exceed.
   KERALA:           { basis: 'HALF_YEARLY', slabs: [
     [11999, 0], [17999, 120], [29999, 180], [44999, 300],

@@ -1,9 +1,9 @@
 //! Browser binding for `bookledger-core`. JSON in and JSON out:
 //! `bill_totals` (a bill's totals, below), `return_totals` (what a return gives back,
 //! see [`return_totals_json`]) `estimate_totals` (see [`estimate_totals_json`]), `purchase_totals`
-//! (see [`purchase_totals_json`]) `loan_figures` (see [`loan_figures_json`]),
-//! `customer_statement`, `supplier_statement` and `receivable_ageing` (see [`customer_statement_json`]
-//! and the two after it). It only converts and calls the core; there is no
+//! (see [`purchase_totals_json`]), `loan_figures` (see [`loan_figures_json`]), `pay_run` (see
+//! [`pay_run_json`]), `customer_statement`, `supplier_statement` and `receivable_ageing` (see
+//! [`customer_statement_json`] and the two after it). It only converts and calls the core; there is no
 //! arithmetic here. It never panics across the boundary: bad input comes back as
 //! `{"ok":false,"error":{"code":..,"message":..}}`, and the bounds below keep every
 //! figure inside the core's integer types.
@@ -45,6 +45,7 @@ use bookledger_core::bill::TaxMode;
 use bookledger_core::estimate::{estimate_totals as estimate, EstimateLine};
 use bookledger_core::loan::{loan_figures as loan, next_payment, Loan};
 use bookledger_core::money::halves;
+use bookledger_core::payroll::{pay_line, Pay, Person, Pf, Rates, Slabs};
 use bookledger_core::purchase::{purchase_bill, PurchaseFigures, PurchaseLine, PurchaseTerms, ROUND_OFF_MAX};
 use bookledger_core::returns::{refund, refund_limit, ReturnLine};
 use bookledger_core::statement::{customer, supplier, window, Dated, Invoice, Linked, Row, Sale, SupplierBill};
@@ -61,6 +62,9 @@ const MAX_PRICE_E4: i64 = 100_000_000_000; // ₹1 crore a unit
 /// 1,000 pieces, or a pack to the gram, with GST of up to 40% taken out of the price.
 const MAX_PACK: u32 = 140_000;
 const MAX_MONTHS: u32 = 600;
+/// Days in a pay run, or a salary's own days. A wage is at most MAX_WAGE, so sums stay in range.
+const MAX_DAYS: u32 = 3_660;
+const MAX_WAGE: i64 = 100_000_000_000; // ₹100 crore in paise, ₹1 crore a day in e4
 const MAX_PAISE: i64 = 10_000_000_000_000; // ₹1,000 crore
 /// Digits before the point in a `price` (₹1 crore a unit, as MAX_PRICE_E4) and a fee.
 const MAX_PRICE_INT_DIGITS: usize = 8;
@@ -232,6 +236,31 @@ struct LoanOut {
     principal: String,
 }
 
+/// Plain numbers and lists of numbers only: each other type here costs the browser bytes.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PayRunIn {
+    /// PF share, PF ceiling, ESI share, ESI limit, professional tax a year.
+    rates: Vec<i64>,
+    lines: Vec<PersonIn>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PersonIn {
+    /// Salary in paise, the days it covers, the run's days, half days lost; or empty.
+    salary: Vec<i64>,
+    /// A day-rate person's days, when `salary` is empty.
+    wages_e4: Vec<i64>,
+    /// PF (0 none, 1 up to the ceiling, 2 on all of the pay), ESI (0 or 1), TDS.
+    takes: Vec<i64>,
+    /// Professional tax: the months it goes by, then pay up to and tax, in turn; or empty.
+    slabs: Vec<i64>,
+    /// Pay from earlier runs, then what they took: the four deductions and a sum without parts.
+    before: Vec<i64>,
+    extras: i64,
+}
+
 #[derive(Serialize)]
 struct TotalsOut {
     subtotal: String,
@@ -294,6 +323,7 @@ enum Reply {
     Loan { ok: bool, loan: LoanOut },
     Statement { ok: bool, rows: Vec<Vec<String>>, window: Vec<String> },
     Ageing { ok: bool, customers: Vec<Vec<String>>, all: Vec<String> },
+    PayRun { ok: bool, lines: Vec<Vec<String>> },
     Err { ok: bool, error: ErrorOut },
 }
 
@@ -596,6 +626,71 @@ pub fn loan_figures_json(input: &str) -> String {
     write(&convert_loan(input).unwrap_or_else(|e| e))
 }
 
+fn convert_pay_run(input: &str) -> Result<Reply, Reply> {
+    let run: PayRunIn = serde_json::from_str(input).map_err(|e| err("BAD_JSON", e.to_string()))?;
+    let bad = |what: &str| err("BAD_INPUT", what);
+    let money = |v: &[i64]| v.iter().all(|v| (0..=MAX_WAGE).contains(v));
+    let days = |v: i64| u32::try_from(v).ok().filter(|v| *v <= MAX_DAYS);
+    let rates = match run.rates[..] {
+        [pf_e6, pf_ceiling, esi_e6, esi_limit, tax_year_cap] if money(&run.rates) && pf_e6.max(esi_e6) <= 1_000_000 => Rates { pf_e6, pf_ceiling, esi_e6, esi_limit, tax_year_cap },
+        _ => return Err(bad("rates")),
+    };
+    if run.lines.len() > MAX_LINES {
+        return Err(bad("lines"));
+    }
+    let mut lines = Vec::with_capacity(run.lines.len());
+    for l in run.lines {
+        if !money(&l.salary) || !money(&l.wages_e4) || l.wages_e4.len() > MAX_DAYS as usize || !money(&l.takes) || !money(&l.before) || !money(&l.slabs) || l.extras.abs() > MAX_WAGE {
+            return Err(bad("a number is out of range"));
+        }
+        let pay = match l.salary[..] {
+            [] => Pay::Days(l.wages_e4),
+            [salary, cycle, period, lost] if l.wages_e4.is_empty() && cycle > 0 => match (days(cycle), days(period), days(lost / 2)) {
+                (Some(cycle_days), Some(period_days), Some(_)) => Pay::Salary { salary, cycle_days, period_days, lost_halves: lost as u32 },
+                _ => return Err(bad("days")),
+            },
+            _ => return Err(bad("salary")),
+        };
+        let (pf, esi, tds) = match l.takes[..] {
+            [pf @ 0..=2, esi @ 0..=1, tds] => ([Pf::No, Pf::Capped, Pf::FullPay][pf as usize], esi == 1, tds),
+            _ => return Err(bad("takes")),
+        };
+        let tax = match l.slabs[..] {
+            [] => None,
+            [months @ 1..=12, ref rows @ ..] if rows.len() % 2 == 0 => Some(Slabs { months: months as u32, rows: rows.chunks(2).map(|r| (r[0], r[1])).collect() }),
+            _ => return Err(bad("slabs")),
+        };
+        let (paid_before, taken_before, taken_before_other) = match l.before[..] {
+            [paid, a, b, c, d, other] if [a, b, c, d, other].iter().all(|v| v % 100 == 0) => (paid, [a, b, c, d], other),
+            _ => return Err(bad("before")),
+        };
+        let p = pay_line(&Person { pay, pf, esi, tax, tds, paid_before, taken_before, taken_before_other, extras: l.extras }, &rates);
+        let [pf, esi, tax, tds] = p.deductions;
+        lines.push([p.base, p.lost, pf, esi, tax, tds, p.net].iter().map(|v| v.to_string()).collect());
+    }
+    Ok(Reply::PayRun { ok: true, lines })
+}
+
+/// A pay run (`bookledger_core::payroll`). Money in paise; shares in millionths. In:
+/// ```json
+/// { "rates": [120000, 1500000, 7500, 2100000, 250000],
+///   "lines": [ { "salary": [1500000, 30, 30, 1], "wages_e4": [], "takes": [1, 1, 0],
+///     "slabs": [6, 1199900, 0, 100000000000, 12000], "before": [0, 0, 0, 0, 0, 0],
+///     "extras": 0 } ] }
+/// ```
+/// What each list holds, in order, is on [`PayRunIn`] and [`PersonIn`]. Pay above the last
+/// slab has no tax: the caller gives the open top slab the largest number. Out, one row a
+/// person, paise as strings: `{ "ok": true, "lines": [[base, lost, pf, esi, tax, tds, net]] }`.
+pub fn pay_run_json(input: &str) -> String {
+    write(&convert_pay_run(input).unwrap_or_else(|e| e))
+}
+
+/// `pay_run(json) -> json`. See [`pay_run_json`].
+#[wasm_bindgen]
+pub fn pay_run(input: &str) -> String {
+    pay_run_json(input)
+}
+
 /// `loan_figures(json) -> json`. See [`loan_figures_json`].
 #[wasm_bindgen]
 pub fn loan_figures(input: &str) -> String {
@@ -831,6 +926,29 @@ mod tests {
             let out = estimate_totals_json(&format!(r#"{{"tax_mode":"{mode}","lines":[{big}],"charges":"99999999999.99"}}"#));
             assert!(out.starts_with(r#"{"ok":true"#) && !out.contains("9223372036854775807"), "{mode}");
         }
+    }
+
+    #[test]
+    fn a_pay_run() {
+        let ask = |rates: &str, salary: &str, wages: &str, takes: &str, slabs: &str, before: &str| {
+            pay_run_json(&format!(r#"{{"rates":[{rates}],"lines":[{{"salary":[{salary}],"wages_e4":[{wages}],"takes":[{takes}],"slabs":[{slabs}],"before":[{before}],"extras":0}}]}}"#))
+        };
+        let (made_up, none) = ("100000,1000000,10000,2000000,120000", "0,0,0,0,0,0");
+        assert_eq!(ask(made_up, "1500000,30,30,1", "", "1,1,0", "6,1000,0,100000000000,12000", none), r#"{"ok":true,"lines":[["1475000","25000","100000","14800","2000","0","1358200"]]}"#);
+        assert_eq!(ask(made_up, "", "4000000,2000000", "1,1,0", "", none), r#"{"ok":true,"lines":[["60000","0","6000","600","0","0","53400"]]}"#);
+        for (salary, wages, takes, slabs, before) in [
+            ("1,0,1,0", "", "0,0,0", "", none), ("-1,1,1,0", "", "0,0,0", "", none), ("1,1,1", "", "0,0,0", "", none), ("1,1,1,0", "1", "0,0,0", "", none),
+            ("1,1,3661,0", "", "0,0,0", "", none), ("", "-1", "0,0,0", "", none), ("", "1.5", "0,0,0", "", none), ("", "1", "3,0,0", "", none),
+            ("", "1", "0,2,0", "", none), ("", "1", "0,0", "", none), ("", "1", "0,0,0", "0,1,1", none), ("", "1", "0,0,0", "1,1", none), ("", "1", "0,0,0", "", "0,50,0,0,0,0"), ("", "1", "0,0,0", "", "0"),
+        ] {
+            assert!(ask(made_up, salary, wages, takes, slabs, before).starts_with(r#"{"ok":false"#), "{salary} {wages} {takes} {slabs} {before}");
+        }
+        for rates in ["1000001,1,1,1,1", "1,1,1,1", "1,1,1,1,-1"] {
+            assert!(ask(rates, "", "1", "0,0,0", "", none).starts_with(r#"{"ok":false"#), "{rates}");
+        }
+        // The largest allowed: no panic.
+        let big = MAX_WAGE;
+        assert!(ask(&format!("1000000,{big},1000000,{big},{big}"), &format!("{big},1,3660,0"), "", &format!("2,1,{big}"), &format!("12,{big},{big}"), none).starts_with(r#"{"ok":true"#));
     }
 
     #[test]
