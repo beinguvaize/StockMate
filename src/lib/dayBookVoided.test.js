@@ -52,4 +52,20 @@ describe('a voided bill on the Day Book', () => {
     });
     expect(l.sales.map(s => s.id)).toEqual(['SAL-1']);
   });
+
+  it('marks every log line of a voided bill whose money the cash book holds, and no other', () => {
+    const row = (id, over) => ({ id, ref_id: 'SAL-1', date: D, direction: 'IN', mode: 'CASH', amount: 100, note: 'POS sale', created_at: `${D}T09:00:00Z`, ...over });
+    const rows = [
+      row('T1'), row('T2', { note: 'Collection on sale' }),
+      row('T3', { note: 'Collection reversed', direction: 'OUT' }),
+      row('T4', { ref_id: 'SAL-2' }),
+    ];
+    const l = build([bill({ paymentMethod: 'CASH', paidAmount: 100 }), bill({ id: 'SAL-2', paymentMethod: 'CASH', paidAmount: 100, paymentStatus: 'PAID' })], {
+      saleReceipts: rows,
+      expenses: [{ id: 'E1', date: D, amount: 10, payment_method: 'CASH', created_at: `${D}T12:00:00Z` }],
+    });
+    expect(Object.fromEntries(l.entries.map(e => [e.id, !!e.voided])))
+      .toEqual({ 'SAL-1': true, T2: true, T3: true, 'SAL-2': false, E1: false });
+    expect([l.cashIn, l.cashOut]).toEqual([300, 110]);
+  });
 });
