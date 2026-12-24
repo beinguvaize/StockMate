@@ -61,15 +61,20 @@ export const barcodeFormat = (value) => {
   return 'CODE128';
 };
 
+export const IN_STORE_PREFIX = '29';
+
 // Generate an internal numeric barcode (Code-128 friendly, EAN-length).
-// Prefix 21 = GS1 "restricted circulation" range used for in-store codes.
+// Prefix 29 is in the GS1 in-store range (20-29) and is not one a scale label
+// uses (scaleBarcode.js: 20, 21, 22). Codes made before this begin with 21 and
+// stay valid: the till looks for a product with the whole code first.
 export const genInternalBarcode = (existingSet) => {
   for (let i = 0; i < 50; i++) {
-    const body = '21' + String(Math.floor(Math.random() * 1e10)).padStart(10, '0');
+    const body = IN_STORE_PREFIX + String(Math.floor(Math.random() * 1e10)).padStart(10, '0');
     const code = body + ean13CheckDigit(body);
     if (!existingSet.has(code)) return code;
   }
-  return '21' + String(Date.now()).slice(-11);
+  const body = IN_STORE_PREFIX + String(Date.now()).slice(-10);
+  return body + ean13CheckDigit(body);
 };
 
 // ── Print ────────────────────────────────────────────────────────────────────
