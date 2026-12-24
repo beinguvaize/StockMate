@@ -164,12 +164,16 @@ export const tripCounts = (stops) => {
 };
 
 // ── Stock on vehicles ────────────────────────────────────────────────────────
-export const vehicleLocOf = (locations, vehicleId) =>
-  (locations || []).find((l) => l.type === 'VEHICLE' && l.reference_id === vehicleId) || null;
+/** A van's stock place. Of two (made before 20270281) always the oldest, then by id: the one a load goes on. */
+export const vehicleLocOf = (locations, vehicleId) => {
+  const age = (l) => `${l.created_at || ''} ${l.id}`;
+  return (locations || []).filter((l) => l.type === 'VEHICLE' && l.reference_id === vehicleId)
+    .reduce((first, l) => (first && age(first) <= age(l) ? first : l), null);
+};
 
 /** The Fleet card's "Stock on board": every balance at the vehicle's location (as before). */
 export const stockOnBoard = (vehicleId, locations, balances) => {
-  const loc = (locations || []).find((l) => l.reference_id === vehicleId);
+  const loc = vehicleLocOf(locations, vehicleId);
   return loc ? (balances || []).filter((b) => b.location_id === loc.id).reduce((s, i) => s + (i.quantity || 0), 0) : 0;
 };
 
@@ -356,7 +360,9 @@ export const returnedStockOf = (loaded, returnedMap) => loaded
  *
  * A line named in an error did not move. An error that names no product
  * (no warehouse, no van location) stopped every line. A dropped connection
- * proves nothing either way, so such a line is 'unconfirmed', never 'failed'.
+ * proves nothing either way, so such a line is 'unconfirmed', never 'failed':
+ * named in result.unconfirmed, or known by its words. A line in result.already
+ * had moved on an earlier try whose answer was lost; nothing moved this time.
  *
  *   status: 'moved' | 'failed' | 'unconfirmed'
  */
@@ -372,9 +378,9 @@ export const transferOutcome = (items, result) => {
   const stopped = result?.success === false && general.length > 0 && Object.keys(byProduct).length === 0;
   const lines = items.map((it) => {
     const reasons = byProduct[it.productId] || (stopped ? general : null);
-    if (!reasons) return { ...it, status: 'moved', reason: '' };
+    if (!reasons) return { ...it, status: 'moved', reason: '', ...(result?.already?.includes(it.productId) && { already: true }) };
     const reason = reasons.join(' · ');
-    return { ...it, status: reasons.some((r) => mayHaveCommitted(r)) ? 'unconfirmed' : 'failed', reason };
+    return { ...it, status: result?.unconfirmed?.includes(it.productId) || reasons.some((r) => mayHaveCommitted(r)) ? 'unconfirmed' : 'failed', reason };
   });
   const moved = lines.filter((l) => l.status === 'moved');
   return {

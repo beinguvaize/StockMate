@@ -59,6 +59,7 @@ const Inventory = () => {
     refreshProducts,
     adjustStock,
     transferStock,
+    moveUnconfirmed,
     freshness = NO_FRESHNESS,
     stockHold = NO_HOLD,
   } = useInventory(currentTenantId);
@@ -469,6 +470,7 @@ const Inventory = () => {
           locations={inventoryLocations}
           balances={balances}
           onTransfer={transferStock}
+          isUnconfirmed={moveUnconfirmed}
           onClose={() => setShowTransfer(false)}
           userId={currentUser?.id || currentUser?.email || null}
         />

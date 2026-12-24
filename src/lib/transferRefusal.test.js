@@ -54,7 +54,6 @@ describe('a refused transfer', () => {
 
 describe('a transfer that failed for another reason', () => {
   it.each([
-    ['TypeError: Failed to fetch'],
     ['Could not find the function public.transfer_inventory_atomic(...) in the schema cache'],
     ['new row violates row-level security policy for table "inventory_balances"'],
   ])('is not reported as a stock problem: %s', (message) => {
@@ -64,6 +63,13 @@ describe('a transfer that failed for another reason', () => {
     // The real reason survives. This is the whole point: a bare "transfer
     // failed" is how a days-long outage goes unnoticed.
     expect(r.detail).toBe(message);
+  });
+
+  it('no answer: could not confirm, never "failed"', () => {
+    for (const error of [{ message: 'TypeError: Failed to fetch' }, { message: 'Bad Gateway', status: 502 }]) {
+      expect(describeTransferError(error)).toEqual({ title: "Couldn't confirm this move", detail: error.message, refused: false, unconfirmed: true });
+    }
+    expect(describeTransferError({ message: '', status: 504 })).toMatchObject({ detail: 'The server did not answer.', unconfirmed: true });
   });
 
   it('says something even with nothing to go on', () => {

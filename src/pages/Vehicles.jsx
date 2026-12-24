@@ -16,7 +16,7 @@ import { PageSkeleton } from '../components/ui/States';
 import { failWords } from '../components/estimates/parts';
 import {
   activeRoutesOf, pastRoutesOf, pendingOf, sumGrand, serviceBanner, serviceSummary, statusSummary, onRoadSummary,
-  stockOnBoard, vanCurrentStock, vanStockData, warehouseItems, vanUnloadItems, vanQtyMap, warehouseQtyMap, vanWarehouseName,
+  stockOnBoard, vehicleLocOf, vanCurrentStock, vanStockData, warehouseItems, vanUnloadItems, vanQtyMap, warehouseQtyMap, vanWarehouseName,
   stopsOf, vehicleIdOf, driverIdOf, deleteBlock, recentTripsFor, serviceStatus,
 } from '../lib/vehiclesView';
 import { Strip } from '../components/vehicles/parts';
@@ -104,7 +104,7 @@ const Vehicles = () => {
   // Van sale: same lookup and hand-off as before (VanSalePage records it).
   const openVanSale = async (route) => {
     const vehicleId = vehicleIdOf(route);
-    let vehicleLoc = inventoryLocations.find((l) => l.reference_id === vehicleId && l.type === 'VEHICLE');
+    let vehicleLoc = vehicleLocOf(inventoryLocations, vehicleId);
     let balances = vehicleLoc ? inventoryBalances.filter((b) => b.location_id === vehicleLoc.id && b.quantity > 0) : [];
     if (!vehicleLoc || balances.length === 0) {
       const { data: locData, error: locError } = await supabase
@@ -112,6 +112,9 @@ const Vehicles = () => {
         .select('*').is('deleted_at', null)
         .eq('type', 'VEHICLE')
         .eq('reference_id', vehicleId)
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .limit(1)
         .maybeSingle();
       if (locError) return saleNotOpened(locError);
       if (locData) {

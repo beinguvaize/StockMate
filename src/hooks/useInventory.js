@@ -4,6 +4,7 @@ import useRefetchOnFocus from './useRefetchOnFocus';
 import { fetchWithCache, readCacheThenRevalidate, queueFirst, queueAfterTransportFailure, upsertCachedRow, upsertCachedRows, isOfflineError, isElectron } from '../lib/offline/hookAdapter';
 import { generateRef } from '../lib/utils';
 import { createResendKeys, stockAdjustKey } from '../lib/resendKeys';
+import { openMove, isUnconfirmedMove } from '../lib/vanStockMove';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { createLateCopyGuard } from '../lib/lateCopy';
 import { realtimeEnabled } from '../lib/realtime';
@@ -366,9 +367,15 @@ export const useInventory = (tenantId) => {
   //
   // `note` is what the user typed and becomes the reason on both movement_log
   // rows, which is the only record of WHY stock moved; `userId` is who did it.
+  // Each move carries an id kept until the server answers (20270276), so pressing
+  // Move stock again after a lost answer moves it once. `already: true` says the
+  // first try had moved it and nothing moved this time.
+  const moveKeysRef = useRef(null);
+  if (!moveKeysRef.current) moveKeysRef.current = createResendKeys();
   const transferStock = async (productId, fromLocId, toLocId, quantity, { note, userId } = {}) => {
     if (stockGate.held) return { error: stockGate.error, held: true };
-    const { error } = withStatus(await supabase.rpc('transfer_inventory_atomic', {
+    const move = openMove(moveKeysRef.current, tenantId, { productId, fromLocId, toLocId, quantity });
+    const { data, error } = withStatus(await supabase.rpc('transfer_inventory_atomic', {
       p_product_id: productId,
       p_from_location_id: fromLocId,
       p_to_location_id: toLocId,
@@ -376,15 +383,19 @@ export const useInventory = (tenantId) => {
       p_tenant_id: tenantId,
       p_user_id: userId ?? null,
       p_note: note?.trim() ? note.trim() : null,
+      p_op_id: move.id,
     }));
     if (error) {
       // Surfaced AND logged. A transfer that failed silently leaves the shop
       // believing stock is in a place it never reached.
       console.error('[useInventory] transfer_inventory_atomic failed:', error);
+      move.failed(error);
+      if (move.wasLost) error.lostBefore = true;
       return { error };
     }
+    move.done();
     await fetchInventory();
-    return { error: null };
+    return data === false ? { error: null, already: true } : { error: null };
   };
 
   // ── Location (Branch) CRUD ────────────────────────────────────────────────
@@ -472,6 +483,8 @@ export const useInventory = (tenantId) => {
     refreshStock,
     adjustStock,
     transferStock,
+    moveUnconfirmed: (productId, fromLocId, toLocId, quantity) =>
+      isUnconfirmedMove(tenantId, { productId, fromLocId, toLocId, quantity }),
     addProductCategory,
     updateProductCategory,
     deleteProductCategory,

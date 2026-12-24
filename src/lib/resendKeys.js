@@ -39,6 +39,14 @@ export function createResendKeys(makeId = generateUUID) {
 export const stockAdjustKey = ({ productId, locationId, delta, reason, unitCost }) =>
   [productId, locationId ?? '', Number(delta), reason ?? '', unitCost ?? ''].join('|');
 
+/**
+ * The key for "move this much of this product from here to there" (Transfer
+ * Stock, van load and unload; p_op_id of transfer_inventory_atomic, 20270276).
+ * The note is not part of it: rewording the note does not make it another move.
+ */
+export const stockMoveKey = ({ productId, fromLocId, toLocId, quantity }) =>
+  [productId, fromLocId, toLocId, Number(quantity)].join('|');
+
 /** The key for "record this amount on this bill". */
 export const salePaymentKey = (saleId, amount) => `${saleId}|${Number(amount)}`;
 

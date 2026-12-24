@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   serviceStatus, serviceLine, serviceBanner, serviceSummary, statusSummary, onRoadSummary, ymdOf, dayMon,
   activeRoutesOf, pastRoutesOf, pendingOf, zonePills, filterByZone, invoiceNo, selectedTotal, itemLines,
-  tripCounts, stockOnBoard, vanCurrentStock, vanStockData, fleetStockFigures, warehouseItems, vanUnloadItems,
+  tripCounts, stockOnBoard, vanCurrentStock, vanStockData, fleetStockFigures, warehouseItems, vanUnloadItems, vehicleLocOf,
   deleteBlock, dispatchProblem, dispatchPayload, returnedStockOf, transferOutcome, retryItems, vehiclePayload,
   vehicleFormOf, recentTripsFor,
 } from './vehiclesView';
@@ -101,6 +101,18 @@ describe('stock on vehicles', () => {
     { location_id: 'W', product_id: 'p1', quantity: 118 },
     { location_id: 'W', product_id: 'p2', quantity: 0 },
   ];
+  it('a van with two places: always the oldest, then by id, in whatever order they come', () => {
+    const two = [
+      { id: 'b', type: 'VEHICLE', reference_id: 'v1', created_at: '2026-05-02T10:00:00+00:00' },
+      { id: 'c', type: 'VEHICLE', reference_id: 'v1', created_at: '2026-05-01T10:00:00+00:00' },
+      { id: 'a', type: 'VEHICLE', reference_id: 'v1', created_at: '2026-05-02T10:00:00+00:00' },
+    ];
+    for (const list of [two, [...two].reverse()]) {
+      expect(vehicleLocOf(list, 'v1').id).toBe('c');
+      expect(vehicleLocOf(list.filter((l) => l.id !== 'c'), 'v1').id).toBe('a');
+    }
+    expect(vehicleLocOf(two, 'v2')).toBe(null);
+  });
   it('stock on board, current stock, unload and warehouse lists', () => {
     expect(stockOnBoard('v1', locations, balances)).toBe(54);
     expect(stockOnBoard('v9', locations, balances)).toBe(0);

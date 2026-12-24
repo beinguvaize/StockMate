@@ -6,7 +6,8 @@ import { isElectron, fetchWithCache, readFromServer } from '../lib/offline/hookA
 import { useOnReconnect } from './useNeedsInternet';
 import { restRpc } from '../lib/supabase';
 import { vanSaleParams } from '../lib/vanSale';
-import { moveVanStock } from '../lib/vanStockMove';
+import { moveVanStock, stoppedVanMove } from '../lib/vanStockMove';
+import { createResendKeys } from '../lib/resendKeys';
 import { useAuth } from '../context/AuthContext';
 import { realtimeEnabled } from '../lib/realtime';
 import useRefetchOnFocus from './useRefetchOnFocus';
@@ -345,35 +346,41 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
     return { success: true, error: null };
   };
 
-  // Moves each line with transfer_inventory_atomic, or, on a database that
-  // does not have it yet, the old adjust_inventory_atomic pair (vanStockMove).
-  const moveStock = (items, fromLocId, toLocId, note, reasons) =>
-    moveVanStock((name, params) => supabase.rpc(name, params), {
-      items, fromLocId, toLocId, tenantId, userId: currentUser?.id || null, note, reasons,
+  // Moves each line with transfer_inventory_atomic. The ids outlive a failed
+  // try, so a line sent again after a lost answer moves once (vanStockMove).
+  const moveKeysRef = useRef(null);
+  if (!moveKeysRef.current) moveKeysRef.current = createResendKeys();
+  const moveStock = (way, items, fromLocId, toLocId, note) =>
+    moveVanStock(async (name, params) => withStatus(await supabase.rpc(name, params)), moveKeysRef.current, {
+      items, fromLocId, toLocId, tenantId, userId: currentUser?.id || null, note, way,
     });
 
   // Said without the server's own words: they can read as "may have moved"
   // (transferOutcome), and here nothing was sent.
-  const placeNotRead = (whose, err) => {
+  const placeNotRead = (whose, err, way, items) => {
     console.error(`[van stock] the ${whose} stock place could not be read`, err);
-    return { success: false, transferred: 0, errors: [`The ${whose} stock place could not be read, so nothing was moved. Try again.`] };
+    return stoppedVanMove(tenantId, way, items, `The ${whose} stock place could not be read, so nothing was moved. Try again.`);
   };
 
   // ── Load Van (Warehouse → Vehicle inventory transfer) ─────────────────
   // items: [{ productId, quantity }]
-  // Returns { success, transferred, errors }
+  // Returns { success, transferred, errors, unconfirmed?, already? }
   const loadVan = async (vehicleId, items) => {
+    const way = `load:${vehicleId}`;
     // 1. Ensure vehicle has an inventory_locations row (create if missing)
     const readVanPlace = () => supabase
       .from('inventory_locations')
       .select('id').is('deleted_at', null)
       .eq('tenant_id', tenantId)
       .eq('type', 'VEHICLE')
-      .eq('reference_id', vehicleId);
+      .eq('reference_id', vehicleId)
+      .order('created_at', { ascending: true })   // as vehicleLocOf picks it
+      .order('id', { ascending: true })
+      .limit(1);
     const { data: locRows, error: locReadErr } = await readVanPlace();
 
     // Not read is not "has none": a second place would split the van's stock in two.
-    if (locReadErr) return placeNotRead("van's", locReadErr);
+    if (locReadErr) return placeNotRead("van's", locReadErr, way, items);
     let vehicleLocId = locRows?.[0]?.id;
 
     if (!vehicleLocId) {
@@ -384,7 +391,7 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
         .single());
       if (locErr?.hint === 'VAN_PLACE_EXISTS') {   // made elsewhere since the read above (20270281): use that one
         const { data: madeRows, error: madeErr } = await readVanPlace();
-        if (madeErr || !madeRows?.[0]) return placeNotRead("van's", madeErr);
+        if (madeErr || !madeRows?.[0]) return placeNotRead("van's", madeErr, way, items);
         vehicleLocId = madeRows[0].id;
       } else if (locErr) {
         return { success: false, transferred: 0, errors: [locErr.message] };
@@ -403,7 +410,7 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
       .order('id', { ascending: true })   // two made in the same moment: always the same one
       .limit(1);
 
-    if (whReadErr) return placeNotRead("warehouse's", whReadErr);
+    if (whReadErr) return placeNotRead("warehouse's", whReadErr, way, items);
     const warehouseLocId = whRows?.[0]?.id;
     if (!warehouseLocId) return { success: false, transferred: 0, errors: ['No warehouse location found'] };
 
@@ -414,24 +421,26 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
     //    adjust_inventory_atomic calls whose "rollback" was itself an
     //    unchecked third write. Errors keep the 'Deduct error (<id>): …'
     //    shape that vehiclesView.transferOutcome reads per line.
-    const { transferred, errors } = await moveStock(items, warehouseLocId, vehicleLocId, `Van load to vehicle ${vehicleId}`, {
-      out: `Van load to vehicle ${vehicleId}`, in: 'Van load from warehouse', rollback: 'Rollback failed van load',
-    });
+    const moved = await moveStock(way, items, warehouseLocId, vehicleLocId, `Van load to vehicle ${vehicleId}`);
     await fetchOperationsData();
-    return { success: errors.length === 0, transferred, errors };
+    return { success: moved.errors.length === 0, ...moved };
   };
 
   // ── Unload Van (Vehicle → Warehouse inventory transfer) ───────────────
   // Reverse of loadVan. items: [{ productId, quantity }]
   const unloadVan = async (vehicleId, items) => {
+    const way = `unload:${vehicleId}`;
     // 1. Vehicle location
     const { data: locRows, error: locReadErr } = await supabase
       .from('inventory_locations')
       .select('id').is('deleted_at', null)
       .eq('tenant_id', tenantId)
       .eq('type', 'VEHICLE')
-      .eq('reference_id', vehicleId);
-    if (locReadErr) return placeNotRead("van's", locReadErr);
+      .eq('reference_id', vehicleId)
+      .order('created_at', { ascending: true })   // as vehicleLocOf picks it
+      .order('id', { ascending: true })
+      .limit(1);
+    if (locReadErr) return placeNotRead("van's", locReadErr, way, items);
     const vehicleLocId = locRows?.[0]?.id;
     if (!vehicleLocId) return { success: false, transferred: 0, errors: ['Vehicle has no stock location'] };
 
@@ -444,16 +453,14 @@ export const useOperations = (tenantId, { deliveries = true } = {}) => {
       .order('created_at', { ascending: true })
       .order('id', { ascending: true })   // two made in the same moment: always the same one
       .limit(1);
-    if (whReadErr) return placeNotRead("warehouse's", whReadErr);
+    if (whReadErr) return placeNotRead("warehouse's", whReadErr, way, items);
     const warehouseLocId = whRows?.[0]?.id;
     if (!warehouseLocId) return { success: false, transferred: 0, errors: ['No warehouse location found'] };
 
     // 3. One atomic server transfer per product (see loadVan).
-    const { transferred, errors } = await moveStock(items, vehicleLocId, warehouseLocId, `Van unload from vehicle ${vehicleId}`, {
-      out: 'Van unload to warehouse', in: `Van unload from vehicle ${vehicleId}`, rollback: 'Rollback failed van unload',
-    });
+    const moved = await moveStock(way, items, vehicleLocId, warehouseLocId, `Van unload from vehicle ${vehicleId}`);
     await fetchOperationsData();
-    return { success: errors.length === 0, transferred, errors };
+    return { success: moved.errors.length === 0, ...moved };
   };
 
   // ── Failed Delivery ────────────────────────────────────────────────────
