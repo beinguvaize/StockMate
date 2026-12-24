@@ -180,7 +180,12 @@ class _SalesReturnFormScreenState
   @override
   void initState() {
     super.initState();
+    // A return is never dated before its bill.
+    final billed = billDay(widget.invoice.invoiceDate);
     _date = todayIst();
+    if (billed != null && _date.compareTo(isoDay(billed)) < 0) {
+      _date = isoDay(billed);
+    }
     _parsedItems = _parseItems(widget.invoice);
     _loadBill();
     if (!_walkIn) unawaited(_checkCanRefund());
@@ -367,11 +372,12 @@ class _SalesReturnFormScreenState
 
   Future<void> _pickDate() async {
     final now = shopNow();
+    final shown = DateTime.tryParse(_date) ?? now;
     final picked = await showDatePicker(
       context: context,
-      initialDate: DateTime.tryParse(_date) ?? now,
-      firstDate: DateTime(now.year - 2),
-      lastDate: now,
+      initialDate: shown,
+      firstDate: billDay(widget.invoice.invoiceDate) ?? DateTime(now.year - 2),
+      lastDate: pickerCap(shown),
       currentDate: now,
       builder: (ctx, child) => Theme(
         data: Theme.of(ctx).copyWith(

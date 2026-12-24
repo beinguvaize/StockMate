@@ -66,7 +66,7 @@ class ReportRangeBar extends StatelessWidget {
     final picked = await showDateRangePicker(
       context: context,
       firstDate: DateTime(2020),
-      lastDate: shopNow(),
+      lastDate: pickerCap(range.end),
       currentDate: shopNow(),
       initialDateRange: range,
       builder: (ctx, child) => Theme(
