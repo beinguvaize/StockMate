@@ -3,7 +3,10 @@
 -- sale's order
 -- ============================================================================
 --
--- APPLY 20270262, 20270265 AND THIS FILE TOGETHER, in that order.
+-- APPLY 20270262, 20270265, THIS FILE AND 20270274 TOGETHER, in that order, NEVER FEWER.
+-- This one must not go live, or stay live, without 20270274: two voids of one bill at the
+-- same instant would then put the units on the shelf twice but on the batches once.
+--
 -- 20270262 gave sales and dispatches one order for the rows they lock; 20270265
 -- gave it to moves, trip ends, edits and returns. These six still took theirs in
 -- their own order, so one of them and any other at the same instant, on the same
@@ -33,8 +36,9 @@
 --
 -- Needs 20270265 (and so 20270262, 20270261, 20270260).
 --
--- Undo: supabase/tests/stock_rows_in_one_order_2_undo.sql (exact; undo this one
---       first, then 20270265, then 20270262)
+-- Undo: supabase/tests/same_document_waits_undo.sql, which takes 20270274 and this one out
+--       together; then 20270265, then 20270262. This one's own undo
+--       (stock_rows_in_one_order_2_undo.sql, exact) refuses while 20270274 is in.
 -- Test: supabase/tests/stock_rows_in_one_order_2_local.sh
 -- ============================================================================
 
