@@ -279,8 +279,8 @@ class _CRMScreenState extends ConsumerState<CRMScreen> {
     final q = _query.trim().toLowerCase();
 
     // ── Clients ──────────────────────────────────────────────────────────
-    final cAging = clientAging(
-        ref.watch(recentSalesProvider).valueOrNull ?? const [], now);
+    final openBills = ref.watch(openBillsProvider);
+    final cAging = clientAging(openBills.valueOrNull ?? const [], now);
     double cOwed(Client c) => c.outstandingBalance ?? 0;
     final cOwing = clients.where((c) => cOwed(c) > 0.5).toList();
     // Advances held (approved mockup client-balance 1): shown, not hidden as "Settled".
@@ -425,6 +425,11 @@ class _CRMScreenState extends ConsumerState<CRMScreen> {
     }
 
     final noun = isClient ? 'client' : 'supplier';
+    // Why the ages, or what is owed, may not be right.
+    final shortNote = isClient
+        ? billsShortNote(openBills.valueOrNull) ??
+            (openBills.hasError ? 'Bill ages could not be read.' : null)
+        : supplierOwedNote(derivedOut);
 
     return Scaffold(
       backgroundColor: Bl.white,
@@ -456,6 +461,12 @@ class _CRMScreenState extends ConsumerState<CRMScreen> {
                   physics: const AlwaysScrollableScrollPhysics(),
                   padding: const EdgeInsets.only(bottom: 16),
                   children: [
+                    if (shortNote != null)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
+                        child: Text(shortNote,
+                            style: Bl.inter(12.5, c: Bl.redDeep)),
+                      ),
                     _summary(
                       total: known ? total : null,
                       caption: known

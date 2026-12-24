@@ -1131,12 +1131,18 @@ class _AdjustStockDialogState extends State<_AdjustStockDialog> {
     super.dispose();
   }
 
-  /// The number in the field.
-  double get _count => _to4((_cur + _adjustment).clamp(0, 999999).toDouble());
+  /// The number in the field. Below zero only when the stock already is, or
+  /// minus is pressed on stock that is.
+  double get _count => _to4(_cur + _adjustment);
 
   void _step(int by) => setState(() {
-        _adjustment = _to4(_adjustment + by);
-        if (_cur + _adjustment < 0) _adjustment = -_cur;
+        final next = _to4(_adjustment + by);
+        // Each press sends exactly one. A minus that would take stock from
+        // zero or more to below zero does nothing: it is not cut to a part.
+        final count = _cur + _adjustment;
+        // Taking back a plus is always allowed, even from negative stock.
+        if (by < 0 && next < 0 && count >= 0 && _cur + next < 0) return;
+        _adjustment = next;
         _unreadable = false;
         _stockCtrl.text = _exact(_count);
       });

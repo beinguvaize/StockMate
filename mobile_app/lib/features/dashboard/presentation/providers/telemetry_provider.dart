@@ -1,3 +1,4 @@
+import 'package:mobile_app/features/reports/data/read_all_rows.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:drift/drift.dart' as drift;
@@ -64,6 +65,10 @@ class DashboardMetrics {
   /// False when today's sales could not be read from the server.
   final bool salesRead;
 
+  /// False when that total could not be read: shown as a dash, not 0.
+  final bool expensesRead;
+  final bool purchasesRead;
+
   DashboardMetrics({
     this.todaySales = 0,
     this.todayExpenses = 0,
@@ -78,6 +83,8 @@ class DashboardMetrics {
     this.purchaseCount = 0,
     this.fromCache = false,
     this.salesRead = true,
+    this.expensesRead = true,
+    this.purchasesRead = true,
   });
 
   /// Yesterday against today, as a percentage. Null when there is nothing to
@@ -150,17 +157,18 @@ Future<List<Map<String, dynamic>>> _countableSales(
   String? before,
   String? through,
 }) async {
-  Future<List<Map<String, dynamic>>> run(String select) async {
-    var q = client
-        .from('sales')
-        .select(select)
-        .isFilter('deleted_at', null)
-        .eq('tenant_id', tenantId)
-        .gte('date', from);
-    if (before != null) q = q.lt('date', before);
-    if (through != null) q = q.lte('date', through);
-    return (await q as List).cast<Map<String, dynamic>>();
-  }
+  Future<List<Map<String, dynamic>>> run(String select) =>
+      readAllRows('sales', (first, last) {
+        var q = client
+            .from('sales')
+            .select(select)
+            .isFilter('deleted_at', null)
+            .eq('tenant_id', tenantId)
+            .gte('date', from);
+        if (before != null) q = q.lt('date', before);
+        if (through != null) q = q.lte('date', through);
+        return q.order('id').range(first, last);
+      });
 
   try {
     final rows = await run('$cols, status, voided_at, paymentStatus');
@@ -225,6 +233,7 @@ Future<DashboardMetrics> fetchOnlineMetrics(
   double salesSum = 0, expensesSum = 0, purchasesSum = 0, cashBal = 0;
   int billCount = 0, expenseCount = 0, purchaseCount = 0;
   bool hasDayBook = false, salesRead = false;
+  bool expensesRead = false, purchasesRead = false;
   double yesterdaySoFar = 0;
   List<double> hourly = const [];
   final List<DayTotals> weekly = [];
@@ -293,30 +302,39 @@ Future<DashboardMetrics> fetchOnlineMetrics(
       );
     }),
     guarded('expenses', () async {
-      final expData = await client
-          .from('expenses').select('amount').isFilter('deleted_at', null)
-          .eq('tenant_id', tenantId).gte('date', todayStr).lt('date', tomorrowStr);
+      final expData = await readAllRows(
+          'expenses',
+          (first, last) => client
+              .from('expenses').select('amount').isFilter('deleted_at', null)
+              .eq('tenant_id', tenantId).gte('date', todayStr).lt('date', tomorrowStr)
+              .order('id').range(first, last));
       var sum = 0.0;
       for (var e in expData) {
         sum += double.tryParse(e['amount']?.toString() ?? '0') ?? 0;
       }
       expensesSum = sum;
       expenseCount = expData.length;
+      expensesRead = true;
     }),
     guarded('purchases', () async {
-      final pchData = await client
-          .from('purchases').select('total_amount').isFilter('deleted_at', null)
-          .eq('tenant_id', tenantId).gte('date', todayStr).lt('date', tomorrowStr);
+      final pchData = await readAllRows(
+          'purchases',
+          (first, last) => client
+              .from('purchases').select('total_amount').isFilter('deleted_at', null)
+              .eq('tenant_id', tenantId).gte('date', todayStr).lt('date', tomorrowStr)
+              .order('id').range(first, last));
       var sum = 0.0;
       for (var p in pchData) {
         sum += double.tryParse(p['total_amount']?.toString() ?? '0') ?? 0;
       }
       purchasesSum = sum;
       purchaseCount = pchData.length;
+      purchasesRead = true;
     }),
     guarded('day book', () async {
       final dbData = await client.from('day_book').select('closing_balance')
-          .eq('tenant_id', tenantId).eq('date', todayStr).limit(1);
+          .eq('tenant_id', tenantId).eq('date', todayStr)
+          .isFilter('deleted_at', null).limit(1);
       if (dbData.isNotEmpty) {
         hasDayBook = true;
         cashBal = double.tryParse(dbData[0]['closing_balance']?.toString() ?? '0') ?? 0;
@@ -338,6 +356,8 @@ Future<DashboardMetrics> fetchOnlineMetrics(
     purchaseCount: purchaseCount,
     fromCache: false,
     salesRead: salesRead,
+    expensesRead: expensesRead,
+    purchasesRead: purchasesRead,
   );
 }
 
@@ -414,6 +434,8 @@ final telemetryProvider = FutureProvider<DashboardMetrics>((ref) async {
         hasDayBook: m.hasDayBook,
         expenseCount: m.expenseCount,
         purchaseCount: m.purchaseCount,
+        expensesRead: m.expensesRead,
+        purchasesRead: m.purchasesRead,
         fromCache: true,
       );
     } catch (e) {
