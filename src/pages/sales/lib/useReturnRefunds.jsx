@@ -9,6 +9,7 @@ import { refundFailure, refundIdForReturn, refundToastText, owingBillNames } fro
 import { knownBalance } from '../../../components/clients/paymentActions';
 import { returnClientOf } from '../../../lib/returnClient';
 import { shadowEnabled } from '../../../lib/rustcore/flag';
+import { quietImport } from '../../../lib/rustcore/quietLoad';
 import useOnline from '../../../hooks/useOnline';
 import RefundRefusalDialog from '../../../components/refunds/RefundRefusalDialog';
 import DeleteRefundDialog from '../../../components/refunds/DeleteRefundDialog';
@@ -108,7 +109,7 @@ export default function useReturnRefunds({
     // Rust core second opinion on the refund (lib/rustcore/returnShadow): the demo
     // shop with its browser switch only; not waited for, changes and shows nothing.
     if (shadowEnabled(tenantId)) {
-      import('../../../lib/rustcore/returnShadow')
+      quietImport('returnShadow', () => import('../../../lib/rustcore/returnShadow'))
         .then((m) => m.shadowReturn(tenantId, returnSale, payload.items, business?.tax_mode))
         .catch(() => {});
     }
