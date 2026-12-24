@@ -35,11 +35,13 @@
  * are labelled known. Read it all on /sync-diagnostics/rust-core (demo shop).
  *
  * Real shops (flag.js SHOP_CHECK_ON, off): the POS screen only, COUNTS only
- * (SHOP_STATS_KEY). No ring, no console line about a bill, nothing sent. The
- * core is fetched when the browser is idle and not on a data-saving line.
+ * (SHOP_STATS_KEY). No ring, no console line about a bill. The core is fetched
+ * when the browser is idle and not on a data-saving line. Only the day's
+ * counts are sent, once a day (shopCounts.js).
  */
 
 import { DEMO_TENANT_ID, FLAG_KEY, shadowEnabled, shopCheckEnabled, SHOP_CHECK_ON, browserStorage } from './flag';
+import { countShopDay, sendShopDays } from './shopCounts';
 
 export { DEMO_TENANT_ID, FLAG_KEY, shadowEnabled };
 export const RING_KEY = 'bl.rustShadow.diffs';
@@ -51,6 +53,8 @@ export const SHOP_STATS_KEY = 'bl.rustShadow.shopStats';
 /**
  * Where a bill was compared.
  *   pos-screen  the POS screen while the bill is rung up (stage 1)
+ *   pos-edit    the POS screen with a saved bill opened for editing (not in
+ *               WHERE: the report adds a place once it has counts)
  *   pos         the slip printed right after a POS sale (CashBillPrint)
  *   receipt     a saved sale's receipt (POSReceipt: sales list, phone print)
  *   invoice     an invoice that follows a saved sale (InvoiceTemplate)
@@ -468,19 +472,28 @@ export function shadowBillTotals(tenantId, cart, opts, webTotals, deps = {}) {
       serviceChargePct: Number(opts?.serviceChargePct) || 0,
       lines: (Array.isArray(cart) ? cart : []).map((i) => ({ quantity: i?.quantity, price: i?.price, taxRate: i?.taxRate })),
     };
+    // An edited bill is compared the same way and counted on its own.
+    const where = opts?.editing ? 'pos-edit' : 'pos-screen';
     const key = JSON.stringify(input);
-    if (lastKeys.get('pos-screen') === key) return Promise.resolve({ status: 'unchanged' });
-    lastKeys.set('pos-screen', key);
+    if (lastKeys.get(where) === key) return Promise.resolve({ status: 'unchanged' });
+    lastKeys.set(where, key);
     const snapshot = {
       subtotal: webTotals?.subtotal, discountAmt: webTotals?.discountAmt, taxableAmount: webTotals?.taxableAmount,
       tax: webTotals?.tax, total: webTotals?.total,
       deliveryFeeAmt: webTotals?.deliveryFeeAmt, serviceChargeAmt: webTotals?.serviceChargeAmt,
     };
-    return runShadow('pos-screen', storage, deps, input, (core) => {
+    const shop = runShadow(where, storage, deps, input, (core) => {
       const r = compareBill(core, input.lines, input, snapshot);
       if (r.status === 'different') r.cls = classify(core, 'pos-screen', r.bill, input.discount, r);
       return r;
     }, countsOnly);
+    if (!countsOnly) return shop;
+    return shop.then((r) => {
+      countShopDay(tenantId, { status: r.status, known: !!CLASSES[r.cls]?.known, edited: where === 'pos-edit' }, { storage, ...deps.days });
+      // The core has loaded by now, so the browser was idle; not waited for.
+      sendShopDays(tenantId, { storage, ...deps.days });
+      return r;
+    });
   } catch (err) {
     logOnce('the shadow check failed', err);
     return Promise.resolve({ status: 'failed' });

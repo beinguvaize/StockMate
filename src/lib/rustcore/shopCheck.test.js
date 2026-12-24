@@ -39,7 +39,10 @@ describe('the check in real shops', () => {
     const storage = memoryStorage();
     expect(await run(SAME, { storage })).toEqual({ status: 'same' });
     expect(await run(DIFFERENT, { storage })).toEqual({ status: 'different', cls: 'float-half-paisa' });
-    expect([...storage._map.keys()]).toEqual([shadow.SHOP_STATS_KEY]);
+    expect([...storage._map.keys()]).toEqual([shadow.SHOP_STATS_KEY, 'bl.rustCheck.days']);
+    // The day's counts: whole numbers under a shop, a day and a random id.
+    const day = Object.values(JSON.parse(storage.getItem('bl.rustCheck.days'))[SHOP].days)[0];
+    expect(day).toEqual({ key: expect.stringMatching(/^[0-9a-f-]{36}$/), bills: { same: 1, known_diff: 1, unknown_diff: 0, skipped: 0, failed: 0 }, edited: { same: 0, known_diff: 0, unknown_diff: 0, skipped: 0, failed: 0 } });
     const kept = JSON.parse(storage.getItem(shadow.SHOP_STATS_KEY));
     expect(Object.keys(kept).sort()).toEqual(['since', 'where']);
     expect(kept.where).toEqual({
