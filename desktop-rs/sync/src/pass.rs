@@ -21,12 +21,21 @@
 //! be before any of them. They are kept in the encrypted file and in the credential store of the
 //! PC, so an old copy of the file does not bring an old time back.
 //!
-//! **What it cannot see**: a clock set back while the app is closed, together with an old copy of
-//! the file and an emptied credential store. The server marks bills made after a pass ran out.
+//! The note in the credential store is sealed with a random key that is only in the encrypted
+//! file: one that was edited there is not believed.
+//!
+//! **What it cannot see**
+//! - a clock set back while the app is closed, together with an old copy of the file and a
+//!   credential store that was emptied, or given an old note of our own again;
+//! - a clock set back by a little each night: only the time the app runs counts then;
+//! - anything done by someone who can read the encrypted file: the key of the seal is in it.
+//!
+//! The server marks bills made after a pass ran out.
 
 pub use crate::auth::SecretStore;
 use crate::store::{SqlStore, StoreError};
 use crate::wire::parse_ts;
+use ring::hmac;
 use ring::signature::{UnparsedPublicKey, ED25519};
 use serde_json::Value;
 use std::time::Duration;
@@ -61,6 +70,8 @@ const LONG_CLOSED: i64 = 7 * DAY;
 
 const PASS: &str = "pass";
 const TIMES: &str = "pass_times";
+/// The key of the seal, in hex. Made with the first pass and never changed.
+const SEAL: &str = "pass_seal";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pass {
@@ -113,6 +124,21 @@ fn unhex<const N: usize>(s: &str) -> Option<[u8; N]> {
         *o = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
     }
     Some(out)
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn sealed(key: &hmac::Key, note: &str) -> String {
+    format!("{note} {}", hex(hmac::sign(key, note.as_bytes()).as_ref()))
+}
+
+/// The note without its seal, if the seal is right.
+fn unsealed<'a>(key: &hmac::Key, sealed: &'a str) -> Option<&'a str> {
+    let (note, seal) = sealed.rsplit_once(' ')?;
+    hmac::verify(key, note.as_bytes(), &unhex::<32>(seal)?).ok()?;
+    Some(note)
 }
 
 /// Is this a pass from the server for this shop and this PC? Says nothing about the time.
@@ -287,6 +313,7 @@ pub struct Keeper {
     tenant: String,
     device: String,
     secret: Box<dyn SecretStore>,
+    seal: Option<hmac::Key>,
     pass: Option<Pass>,
     times: Option<Times>,
     up: Duration,
@@ -307,8 +334,15 @@ impl Keeper {
             problem = Some(format!("the credential store could not be read: {e}"));
             None
         });
-        // "<shop> <pc> <times>": of another file on this PC it says nothing
-        let beside = beside.as_deref().and_then(|s| s.strip_prefix(&format!("{tenant} {device} "))).and_then(Times::parse);
+        let seal = store.setting(SEAL).as_deref().and_then(unhex::<32>).map(|k| hmac::Key::new(hmac::HMAC_SHA256, &k));
+        // "<shop> <pc> <times> <seal>": of another file on this PC it says nothing
+        let beside = beside.filter(|s| s.starts_with(&format!("{tenant} {device} "))).and_then(|note| {
+            let times = seal.as_ref().and_then(|k| unsealed(k, &note)).and_then(|n| Times::parse(&n[tenant.len() + device.len() + 2..]));
+            if times.is_none() {
+                problem = Some("the note in the credential store is not one of this file: it was not used".into());
+            }
+            times
+        });
         let in_file = store.setting(TIMES).as_deref().and_then(Times::parse);
         let mut times = match (in_file, beside) {
             (Some(a), Some(b)) => Some(a.newer(b)),
@@ -323,6 +357,7 @@ impl Keeper {
             tenant: tenant.into(),
             device: device.into(),
             secret,
+            seal,
             pass,
             times,
             up,
@@ -341,11 +376,25 @@ impl Keeper {
         }
         // the server knows the time: a wrong later time that was seen here ends with this
         let times = Times::at_contact(pass.issued, pc);
+        let new_seal = match self.seal {
+            Some(_) => None,
+            None => {
+                let mut k = [0u8; 32];
+                getrandom::fill(&mut k).map_err(|e| PassError::Store(StoreError::Db(e.to_string())))?;
+                Some(k)
+            }
+        };
         let tx = store.conn_mut().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db)?;
         for (k, v) in [(PASS, answer.to_string()), (TIMES, times.write())] {
             tx.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", [k, &v]).map_err(db)?;
         }
+        if let Some(k) = &new_seal {
+            tx.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", [SEAL, &hex(k)]).map_err(db)?;
+        }
         tx.commit().map_err(db)?;
+        if let Some(k) = new_seal {
+            self.seal = Some(hmac::Key::new(hmac::HMAC_SHA256, &k));
+        }
         (self.pass, self.times, self.written) = (Some(pass), Some(times), Some(times));
         self.write_beside(&times);
         Ok(())
@@ -369,7 +418,9 @@ impl Keeper {
     }
 
     fn write_beside(&mut self, t: &Times) {
-        if let Err(e) = self.secret.save(&format!("{} {} {}", self.tenant, self.device, t.write())) {
+        // no seal: there never was a pass, or somebody took it out of the file
+        let Some(k) = &self.seal else { return };
+        if let Err(e) = self.secret.save(&sealed(k, &format!("{} {} {}", self.tenant, self.device, t.write()))) {
             self.problem = Some(format!("the credential store could not be written: {e}"));
         }
     }
