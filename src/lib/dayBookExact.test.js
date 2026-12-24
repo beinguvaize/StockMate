@@ -19,6 +19,21 @@ describe('a Day Book day is exact to the paisa', () => {
     expect(l.closingBal).toBe(0);
     expect(l.entries.at(-1).runningBalance).toBe(0);
   });
+  it('opened with 100.10, sold 200.20, spent 300.30: 0 today, 0 saved, 0 tomorrow', () => {
+    const sale = { id: 's', date: D, totalAmount: 200.2, paidAmount: 200.2, paymentStatus: 'PAID', paymentMethod: 'CASH' };
+    const l = day({
+      record: { id: 'DB', opening_balance: 100.1 }, expenses: spent(300.3), sales: [sale],
+      saleReceipts: [{ id: 'r', date: D, amount: 200.2, mode: 'CASH', direction: 'IN', ref_type: 'SALE', ref_id: 's' }],
+    });
+    const noise = 100.1 + 200.2 - 300.3;
+    expect(noise).toBeLessThan(0);
+    expect([l.cashIn, l.cashOut, l.closingBal]).toEqual([200.2, 300.3, 0]);
+    // The next day, after a day already saved with the noise in it.
+    const saved = { id: 'a', date: '2026-11-25', is_closed: true, closing_balance: noise };
+    const next = day({ dayBook: [saved], gap: {} });
+    expect([next.openingBal, next.closingBal]).toEqual([0, 0]);
+    expect(Object.is(next.openingBal, -0)).toBe(false);
+  });
   it('every total is the figure shown', () => {
     const l = day({
       record: { id: 'DB', opening_balance: 0 },
