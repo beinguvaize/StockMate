@@ -4,6 +4,7 @@
 //! the till.
 
 pub mod bill;
+pub mod books;
 pub mod clock;
 pub mod estimate;
 pub mod method;
