@@ -8,13 +8,25 @@
  *
  * Switching a login off also ends its sign-in sessions (edge function
  * login-access: a ban through the Supabase admin API). Signing in again is
- * then refused with Supabase's "banned" error, shown in the same words.
+ * then refused with Supabase's "banned" error (BANNED_WORDS).
  */
 
 import { withStatus } from './serverReach.js';
 
-/** The words for a switched-off login (sign-in screen and the blocked screen). */
+/** The words for a switched-off login (the blocked screen). */
 export const OFF_WORDS = 'This login is switched off. Ask the shop owner to switch it back on.';
+
+/**
+ * What a removed login can really do. The address keeps its sign-in login, so
+ * dynamic-service refuses to create it again ("already registered"), and a
+ * removed login is not in the owner's list to switch on: another address works.
+ */
+export const REMOVED_WORDS =
+  'If this was not intended, ask the owner to add you with another email address in Settings, Users & roles. The removed address cannot be added again.';
+
+/** A refused (banned) sign-in: Supabase does not say whether it was switched off or removed. */
+export const BANNED_WORDS =
+  'This login was switched off or removed by the shop. Ask the shop owner to switch it back on, or, if it was removed, to add you with another email address.';
 
 /** After a switch-off whose session could not be ended right away. */
 export const SESSION_LATER_WORDS = 'The login is switched off. Its session on other devices will end within the hour.';
@@ -75,6 +87,6 @@ export function isBannedError(err) {
 
 /** The words for a refused sign-in. */
 export function signInErrorWords(err) {
-  if (isBannedError(err)) return OFF_WORDS;
+  if (isBannedError(err)) return BANNED_WORDS;
   return err?.message || String(err || 'Could not sign in.');
 }

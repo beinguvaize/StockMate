@@ -7,7 +7,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { handleLoginAccess, applyLoginState, isNoLoginError, BAN_OFF, BAN_ON, OFF_LATER, BANNED_BY_SHOP } from '../../supabase/functions/_shared/loginAccessHandler.ts';
 import {
-  OFF_WORDS, SESSION_LATER_WORDS, readLoginState, missingRowUser, isBannedError, signInErrorWords,
+  OFF_WORDS, REMOVED_WORDS, BANNED_WORDS, SESSION_LATER_WORDS, readLoginState, missingRowUser, isBannedError, signInErrorWords,
 } from './loginState';
 import { syncLoginAccess, SIGN_IN_LATER_WORDS, pendingUnbans, markUnban, allowSignIn, syncAllLogins } from './loginAccess';
 import { describeOtpError } from './phoneAuth';
@@ -195,15 +195,19 @@ describe('switched-off login on the web', () => {
     expect(off).toContain(OFF_WORDS);
     expect(off).toContain('Sign out');
     expect(renderToStaticMarkup(<AccountNotProvisioned email="a@b.c" onSignOut={() => {}} removed />)).toContain('This account no longer has access');
+    // The address still has a sign-in login, so it cannot be added again.
+    expect(REMOVED_WORDS).toMatch(/another email address/);
+    expect(BANNED_WORDS).toMatch(/switched off or removed/);
+    expect(renderToStaticMarkup(<AccountNotProvisioned email="a@b.c" onSignOut={() => {}} removed />)).not.toMatch(/add this address again/);
     expect(renderToStaticMarkup(<AccountNotProvisioned email="a@b.c" onSignOut={() => {}} />)).toContain('This account is not set up yet');
   });
   it("Supabase's banned error at sign-in reads as the off words (password and WhatsApp code)", () => {
     expect(isBannedError({ code: 'user_banned', message: 'User is banned' })).toBe(true);
     expect(isBannedError({ message: 'User is banned' })).toBe(true);
     expect(isBannedError({ message: 'Invalid login credentials' })).toBe(false);
-    expect(signInErrorWords({ code: 'user_banned', message: 'User is banned' })).toBe(OFF_WORDS);
+    expect(signInErrorWords({ code: 'user_banned', message: 'User is banned' })).toBe(BANNED_WORDS);
     expect(signInErrorWords({ message: 'Invalid login credentials' })).toBe('Invalid login credentials');
-    expect(describeOtpError({ message: 'User is banned', status: 400 })).toMatchObject({ code: 'LOGIN_OFF', message: OFF_WORDS });
+    expect(describeOtpError({ message: 'User is banned', status: 400 })).toMatchObject({ code: 'LOGIN_OFF', message: BANNED_WORDS });
   });
   it('syncLoginAccess: null when done; the later words when it fails, logged', async () => {
     expect(await syncLoginAccess(U2, false, async () => ({ data: { ok: true }, error: null }))).toBeNull();
