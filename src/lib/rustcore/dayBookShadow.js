@@ -20,6 +20,8 @@ import { isBankMethod, isCollectionReversal, isVoidedBill, settledLater } from '
 const MOST = 20000; // rows the core takes
 const paise = (n) => Math.round((Number(n) || 0) * 100) || 0;
 const money = (v) => exactScaled(v || 0, 100);
+// A figure Close Day saved before the page added in paise can hold binary noise (0.30000000000000004).
+const saved = (v) => money(paise(v) / 100);
 const flag = Number;
 const upper = (v) => String(v || '').toUpperCase();
 const dayOf = (d) => { const m = /^(\d{4})-(\d\d)-(\d\d)/.exec(String(d ?? '')); return m ? Number(m[1] + m[2] + m[3]) : null; };
@@ -35,9 +37,9 @@ export function toCoreDay({ selectedDate, storeFilter = ALL_STORES, record, dayB
   const row = (kind, how, amount = 'amount') => (r) => [dayOf(r.date), kind(r), mode(r[how]), money(r[amount])];
   const saleMoney = (r) => (isCollectionReversal(r) ? 2 : flag(isOut(r, 'IN')));
   const lists = [
-    [[day, flag(!!record?.id), record?.id ? money(record.opening_balance) : 0]],
+    [[day, flag(!!record?.id), record?.id ? saved(record.opening_balance) : 0]],
     (dayBook || []).filter((b) => store(b) === storeFilter)
-      .map((b) => [dayOf(b.date), flag(!!b.is_closed), flag(b.physical_cash != null), money(b.physical_cash), money(b.closing_balance)]),
+      .map((b) => [dayOf(b.date), flag(!!b.is_closed), flag(b.physical_cash != null), saved(b.physical_cash), saved(b.closing_balance)]),
     (read.sales || []).filter((s) => here(s) && dayOf(s.date) === day).map((s) => [
       money(s.totalAmount), money(s.paidAmount), flag(s.paidAmount != null),
       flag(['PAID', 'COMPLETED'].includes(upper(s.paymentStatus))), flag(upper(s.paymentMethod) === 'CREDIT'),

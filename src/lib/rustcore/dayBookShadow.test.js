@@ -86,7 +86,9 @@ function shop(r, { level = false } = {}) {
   const book = (day, over, store = storeFilter) => given.dayBook.push({ id: `secret-D${given.dayBook.length}`, date: date(day), location_id: store === ALL_STORES ? pick(r, [null, ALL_STORES]) : store, is_closed: true, opening_balance: 1, closing_balance: rs(int(r, 0, 99999)), physical_cash: null, ...over });
   if (has === 'saved') book(TODAY, { is_closed: r() < 0.5, opening_balance: rs(start) });
   if (has !== 'nothing') {
-    const by = r() < 0.5 ? { physical_cash: rs(start) } : { closing_balance: rs(start) };
+    // A saved closing is a sum, with a sum's binary noise in it.
+    const part = int(r, 0, 99999);
+    const by = r() < 0.5 ? { physical_cash: rs(start) } : { closing_balance: rs(start - part) + rs(part) };
     book(counted, by);
     if (r() < 0.5) book(int(r, 1, counted - 1), { physical_cash: 77 });
   }
@@ -145,8 +147,8 @@ describe('a day of the Day Book: the Rust core against the page', () => {
   it('5,000 that end on exactly 0: the page can call that a cash deficit', () => {
     const n = run(20270402, 5000, { level: true });
     expect(n.coreWrong).toBe(0);
-    expect(n['day-deficit-of-nothing']).toBeGreaterThan(300);
-    expect(n.same + n['day-deficit-of-nothing']).toBe(5000);
+    // None once the page adds in paise (#628).
+    expect(n.same + (n['day-deficit-of-nothing'] || 0)).toBe(5000);
   }, 120000);
   it('a wrong figure, a paisa or a line, is not explained away', () => {
     const { given } = shop(rng(3)); const mapped = toCoreDay(given); const ledger = buildDayLedger(given);
@@ -156,9 +158,20 @@ describe('a day of the Day Book: the Rust core against the page', () => {
     }
     const last = ledger.entries[ledger.entries.length - 1];
     expect(compareDay(core, mapped, { ...ledger, entries: [{ ...last, runningBalance: last.runningBalance - 1 }] })).toMatchObject({ cls: 'unexplained', fields: ['logEnds'] });
-    // A deficit that is one is not the hair below 0.
+    // A closing a hair below 0 has its own name; a deficit that is one does not get it.
+    const nil = shop(rng(6), { level: true }).given; const flat = buildDayLedger(nil);
+    expect(compareDay(core, toCoreDay(nil), { ...flat, closingBal: -1e-16 })).toMatchObject({ cls: 'day-deficit-of-nothing', fields: ['deficit'] });
     const [now] = ledger.closingBal < 0 ? [1] : [-1];
     expect(compareDay(core, mapped, { ...ledger, closingBal: now }).cls).toBe('unexplained');
+  });
+  it('an old day saved with binary noise is compared, not skipped', () => {
+    const book = [{ date: date(3), is_closed: true, closing_balance: 0.1 + 0.2 }, { date: date(19), is_closed: true, closing_balance: 100.1 + 200.2 - 300.3 }];
+    const given = { ...lists(), selectedDate: date(TODAY), storeFilter: ALL_STORES, gap: lists(), dayBook: book, record: { id: 'x', opening_balance: 0.1 + 0.2 } };
+    expect(toCoreDay(given).input.lists.slice(0, 2)).toEqual([[[20261120, 1, 30]], [[20261103, 1, 0, 0, 30], [20261119, 1, 0, 0, 0]]]);
+    for (const record of [given.record, undefined]) {
+      const one = { ...given, record };
+      expect(['same', 'day-deficit-of-nothing']).toContain((({ cls, status }) => cls || status)(compareDay(core, toCoreDay(one), buildDayLedger(one))));
+    }
   });
   it('what it cannot take is skipped with a reason', () => {
     const { given } = shop(rng(4));
