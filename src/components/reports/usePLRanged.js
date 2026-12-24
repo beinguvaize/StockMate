@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { usePageRead } from '../../hooks/usePageRead';
 import { supabase } from '../../lib/supabase';
 import { useTenant } from '../../context/TenantContext';
 
@@ -11,19 +12,27 @@ import { useTenant } from '../../context/TenantContext';
  * Reimplementing that here would be a second, drifting definition of profit —
  * which is how a report can quietly disagree with the books.
  *
- * Returns { pl, loading, error, refetch }; pl is null until loaded, then:
+ * Returns { pl, forKey, fetchedAt, loading, error, refetch }; `forKey` is the
+ * `from|to` that `pl` and `error` answer (the last period's stay while the next
+ * is read), `fetchedAt` when (ms).
+ * pl is null until loaded, then:
  * { revenue_net, output_gst, cogs, returns_total, expenses, gross_profit, net_profit }
  */
 export default function usePLRanged(from, to) {
   const { currentTenantId } = useTenant();
   const [pl, setPl] = useState(null);
+  const [forKey, setForKey] = useState(null);
+  const [fetchedAt, setFetchedAt] = useState(null);
   const [loading, setLoading] = useState(true);
   // Kept so a caller can say "could not load" instead of showing a zero.
   const [error, setError] = useState(null);
   const [nonce, setNonce] = useState(0);
+  // refetch() resolves when the read it asked for has answered.
+  const waiters = useRef([]);
+  const settle = () => { const w = waiters.current; waiters.current = []; for (const fn of w) fn(); };
 
   useEffect(() => {
-    if (!currentTenantId || !from || !to) return undefined;
+    if (!currentTenantId || !from || !to) { settle(); return undefined; }
     let dead = false;
     setLoading(true);
     supabase
@@ -34,18 +43,25 @@ export default function usePLRanged(from, to) {
         // strip that looks like "no trade this period" rather than a failure.
         if (error) console.error('[usePLRanged] get_pl_ranged failed:', error.message, error);
         setPl(error ? null : (Array.isArray(data) ? data[0] : data));
+        setForKey(`${from}|${to}`);
+        setFetchedAt(Date.now());
         setError(error ? (error.message || 'Read failed') : null);
         setLoading(false);
+        settle();
       }, (err) => {
         if (dead) return;
         console.error('[usePLRanged] get_pl_ranged threw:', err?.message || err, err);
         setPl(null);
+        setForKey(`${from}|${to}`);
         setError(err?.message || 'Read failed');
         setLoading(false);
+        settle();
       });
     return () => { dead = true; };
   }, [currentTenantId, from, to, nonce]);
 
-  const refetch = useCallback(() => setNonce(n => n + 1), []);
-  return { pl, loading, error, refetch };
+  const refetch = useCallback(() => new Promise((res) => { waiters.current.push(res); setNonce(n => n + 1); }), []);
+  // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).
+  usePageRead(refetch, { loading, error, enabled: !!currentTenantId && !!from && !!to });
+  return { pl, forKey, fetchedAt, loading, error, refetch };
 }

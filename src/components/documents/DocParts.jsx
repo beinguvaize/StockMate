@@ -38,7 +38,7 @@ export const Row = ({ label, value, muted, tone }) => (
 
 const initials = (name = '') => String(name).trim().split(/\s+/).slice(0, 2).map(w => w[0] || '').join('').toUpperCase() || '?';
 
-export const PartyPicker = ({ label, party, clients = [], onChange, manual = false, invalid = false }) => {
+export const PartyPicker = ({ label, party, clients = [], onChange, manual = false, invalid = false, hint }) => {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
   const list = useMemo(() => {
@@ -47,7 +47,10 @@ export const PartyPicker = ({ label, party, clients = [], onChange, manual = fal
   }, [clients, q]);
   return (
     <div className="rounded-[14px] border border-line bg-surface px-5 py-[18px]">
-      <Eyebrow>{label}</Eyebrow>
+      <div className="flex items-baseline justify-between gap-2">
+        <Eyebrow>{label}</Eyebrow>
+        {hint && <small className={cn('text-[11.5px] font-medium', invalid ? 'text-bad-text' : 'text-mute')}>{hint}</small>}
+      </div>
       {manual && (
         <div className="mt-2.5 grid grid-cols-2 gap-2">
           <input onBlur={nameBlur} value={party?.name || ''} placeholder="Customer name" aria-label="Customer name"
@@ -278,7 +281,7 @@ export const TotalsPanel = ({
   charges = '', setCharges, billDiscount = '', setBillDiscount,
   received = '', setReceived,
   taxMode, setTaxMode, taxModeLocked = false, taxModeHint,
-  note,
+  note, footer = null,
 }) => {
   // (lib/documentTotals: the same expressions, moved there unchanged.)
   const total = panelTotal(gst, gstOn, charges, billDiscount);
@@ -337,6 +340,7 @@ export const TotalsPanel = ({
           )}
         </>
       )}
+      {footer}
     </div>
   );
 };

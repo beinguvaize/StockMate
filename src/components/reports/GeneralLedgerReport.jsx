@@ -7,7 +7,7 @@ import { BookOpen, TrendingUp, TrendingDown, Calendar, Receipt, Tag, Landmark } 
 import { formatINR, round2 } from '../../utils/financialCalculations';
 import { formatDate } from '../../lib/utils';
 import { purchaseGlLines } from '../../lib/glPurchaseLines';
-import { supplierPaymentGlEntry, clientPaymentGlEntry } from '../../lib/glPaymentLines';
+import { supplierPaymentGlEntry, clientPaymentGlEntry, clientRefundGlEntry } from '../../lib/glPaymentLines';
 import useGlPayments from './useGlPayments';
 import useGlSales from './useGlSales';
 import { saleGlEntry, saleReceiptGlEntry, inferredSaleReceiptGlEntry, salesReturnGlEntry } from '../../lib/glSaleLines';
@@ -44,13 +44,13 @@ const GeneralLedgerReport = () => {
   } = useGlSales(win.filters?.dateRange);
   const { data: expenses, loading: l2, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'expenses', select: '*', dateColumn: 'date', filters: win.filters });
   const { data: payroll, loading: l3, error: rdErr3, refetch: rdRe3 } = useReportData({ table: 'payroll', select: '*', dateColumn: 'processed_at', filters: win.filters });
-  const { data: purchases, loading: l4, error: rdErr4, refetch: rdRe4 } = useReportData({ table: 'purchases', select: 'id, date, total_amount, paid_amount, supplier_name, payment_type', dateColumn: 'date', filters: win.filters });
+  const { data: purchases, loading: l4, error: rdErr4, refetch: rdRe4 } = useReportData({ table: 'purchases', select: 'id, date, total_amount, paid_amount, supplier_name, payment_type, itc_eligible, prices_include_gst, cgst_amount, sgst_amount, igst_amount', dateColumn: 'date', filters: win.filters });
 
   // Money paid to suppliers and received from clients, as the server's GL
   // posts it (lib/glPaymentLines). Without these Payables only ever grew and
   // Receivables never came down. A failed read shows its error, never a
   // ledger quietly missing payments.
-  const { supplierPayments, clientPayments, loading: l5, error: rdErr5, refetch: rdRe5 } = useGlPayments(win.filters?.dateRange);
+  const { supplierPayments, clientPayments, clientRefunds = [], loading: l5, error: rdErr5, refetch: rdRe5 } = useGlPayments(win.filters?.dateRange);
 
   const loading = l1 || l2 || l3 || l4 || l5;
 
@@ -183,9 +183,23 @@ const GeneralLedgerReport = () => {
       }));
     });
 
+    // Refunds to named clients: Dr Receivables / Cr Cash, one journal per
+    // live row (walk-in refunds post none).
+    clientRefunds.forEach((rf) => {
+      const entry = clientRefundGlEntry(rf);
+      if (!entry) return;
+      const refId = String(rf.id || '').slice(-8).toUpperCase();
+      entry.lines.forEach((line) => addEntry({
+        date: entry.date,
+        reference: `RFD-${refId}`,
+        type: 'CLIENT_REFUND',
+        ...line,
+      }));
+    });
+
     // Sort newest first
     return entries.sort((a, b) => (b.date > a.date ? 1 : b.date < a.date ? -1 : 0));
-  }, [glSales, saleReceipts, salesReturns, ledgerSaleIds, taxMode, expenses, payroll, purchases, supplierPayments, clientPayments]);
+  }, [glSales, saleReceipts, salesReturns, ledgerSaleIds, taxMode, expenses, payroll, purchases, supplierPayments, clientPayments, clientRefunds]);
 
   // Account summary
   const accountSummary = useMemo(() => {
@@ -229,10 +243,11 @@ const GeneralLedgerReport = () => {
       PURCHASE: 'bg-info-soft text-info-text',
       SUPPLIER_PAYMENT: 'bg-info-soft text-info-text',
       CLIENT_PAYMENT: 'bg-good-soft text-good-text',
+      CLIENT_REFUND: 'bg-out-soft text-out',
     };
     return (
       <span className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-[12px] font-semibold uppercase ${colors[val] || 'bg-muted text-ink-2'}`}>
-        {String(val || '').replace(/_/g, ' ')}
+        {val === 'CLIENT_REFUND' ? 'Refund' : String(val || '').replace(/_/g, ' ')}
       </span>
     );
   };
@@ -297,6 +312,7 @@ const GeneralLedgerReport = () => {
           { value: 'PURCHASE', label: 'Purchase' },
           { value: 'SUPPLIER_PAYMENT', label: 'Supplier payment' },
           { value: 'CLIENT_PAYMENT', label: 'Client payment' },
+          { value: 'CLIENT_REFUND', label: 'Refund to client' },
         ],
       },
     ],

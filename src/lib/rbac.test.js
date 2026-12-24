@@ -83,6 +83,19 @@ describe('permits — the role matrix', () => {
 });
 
 describe('RBAC_MODULE_MAP — the bridge the router uses', () => {
+  // The nav lived in AppLayout.jsx until the shell was split out; the floor in
+  // navLinks() is what caught the move, so keep both here.
+  const NAV_FILE = 'components/shell/navGroups.jsx';
+  const navLinks = () => {
+    const found = {};
+    for (const m of read(NAV_FILE).matchAll(/navItem\([^)]*?'\/([a-z-]+(?:\/[a-z-]+)*)'.*?\/>\s*,\s*'([a-z-]+)'/g)) {
+      found[m[1]] = m[2];
+    }
+    // The regex has to keep finding links, or every test using it silently
+    // passes on nothing.
+    expect(Object.keys(found).length, `no nav links parsed from ${NAV_FILE}`).toBeGreaterThan(10);
+    return found;
+  };
   it('maps every page to a module the matrix actually knows', () => {
     for (const [path, mod] of Object.entries(RBAC_MODULE_MAP)) {
       expect(EVERY_MODULE, `${path} -> ${mod}`).toContain(mod);
@@ -95,14 +108,8 @@ describe('RBAC_MODULE_MAP — the bridge the router uses', () => {
     }
   });
 
-  it('agrees with the module AppLayout gates each nav link on', () => {
-    const nav = read('components/AppLayout.jsx');
-    const found = {};
-    for (const m of nav.matchAll(/navItem\([^)]*?'\/([a-z-]+)'.*?\/>\s*,\s*'([a-z-]+)'/g)) {
-      found[m[1]] = m[2];
-    }
-    // The regex has to keep finding links, or this test silently passes on nothing.
-    expect(Object.keys(found).length).toBeGreaterThan(10);
+  it('agrees with the module the nav gates each link on', () => {
+    const found = navLinks();
     for (const [path, mod] of Object.entries(RBAC_MODULE_MAP)) {
       if (!(path in found)) continue;   // not in the nav: reachable by URL only
       expect(found[path], `nav gates /${path} on '${found[path]}', map says '${mod}'`).toBe(mod);
@@ -110,10 +117,8 @@ describe('RBAC_MODULE_MAP — the bridge the router uses', () => {
   });
 
   it('bridges every nav link whose module the matrix would not recognise', () => {
-    const nav = read('components/AppLayout.jsx');
     const router = read('components/ProtectedRoute.jsx');
-    for (const m of nav.matchAll(/navItem\([^)]*?'\/([a-z-]+)'.*?\/>\s*,\s*'([a-z-]+)'/g)) {
-      const [, path, navModule] = m;
+    for (const [path, navModule] of Object.entries(navLinks())) {
       // Only paths the router plan-gates can reach the RBAC guard with a key.
       if (!new RegExp(`'${path}':\\s*'`).test(router)) continue;
       if (navModule === path) continue;             // nav and router already agree

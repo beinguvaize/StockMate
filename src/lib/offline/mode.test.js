@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { decideLocalFirst } from './mode.js';
+import { decideLocalFirst, allowlist, BUILT_IN_TENANTS } from './mode.js';
 
 /**
  * Who bills from the local database, and who still reads the server.
@@ -121,5 +121,100 @@ describe('the cross-tab sync lock', () => {
       .rejects.toThrow('push failed');
 
     expect(await withSyncLock(async () => 'second', locks)).toBe('second');
+  });
+});
+
+describe('web shops switched on in the code', () => {
+  it('lists the demo shop and nothing else', () => {
+    expect(BUILT_IN_TENANTS).toEqual(['3d666d92-f5b4-44c3-a811-270557ad2fc6']);
+  });
+
+  it('the demo shop is on in a browser; any other shop is not', () => {
+    const allow = allowlist();
+    expect(decideLocalFirst({ tenantId: BUILT_IN_TENANTS[0], electron: false, override: null, allow })).toBe(true);
+    expect(decideLocalFirst({ tenantId: 'some-other-shop', electron: false, override: null, allow })).toBe(false);
+  });
+
+  it("one machine's 'off' still takes the demo shop out", () => {
+    expect(decideLocalFirst({ tenantId: BUILT_IN_TENANTS[0], electron: false, override: 'off', allow: allowlist() })).toBe(false);
+  });
+});
+
+describe('the tenant resolving after the screens below have mounted', () => {
+  beforeEach(() => { vi.stubEnv('VITE_LOCAL_FIRST_ALL', 'off'); });
+  afterEach(() => { vi.unstubAllEnvs(); });
+  // ensureLocalFirstFor runs in TenantProvider's RENDER, so the answer is
+  // right before any child renders or runs an effect; listeners (the sync
+  // engine's starter) are told when it flips, on a microtask.
+  const DEMO = BUILT_IN_TENANTS[0];
+  let mode;
+  beforeEach(async () => {
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { userAgent: 'Mozilla/5.0 Chrome/131', onLine: true }, configurable: true, writable: true,
+    });
+    mode = await import('./mode.js');
+    mode.resetLocalFirst();
+  });
+  afterEach(() => mode.resetLocalFirst());
+
+  it('is off on the web until the shop is known, then on for the demo shop', () => {
+    expect(mode.localFirstEnabled()).toBe(false);
+    expect(mode.ensureLocalFirstFor(null)).toBe(false);
+    expect(mode.ensureLocalFirstFor(DEMO)).toBe(true);
+    expect(mode.localFirstEnabled()).toBe(true);
+    expect(mode.ensureLocalFirstFor('other-shop')).toBe(false);
+  });
+
+  it('tells listeners when the answer flips, after the current task, not when it stays', async () => {
+    const fn = vi.fn();
+    const off = mode.onLocalFirstChange(fn);
+    mode.ensureLocalFirstFor(DEMO);
+    expect(fn).not.toHaveBeenCalled();              // not during the caller's render
+    await Promise.resolve();
+    expect(fn).toHaveBeenCalledTimes(1);
+    mode.ensureLocalFirstFor(DEMO);                 // same answer: nothing
+    mode.configureLocalFirst(DEMO);
+    await Promise.resolve();
+    expect(fn).toHaveBeenCalledTimes(1);
+    mode.ensureLocalFirstFor('other-shop');         // flips off
+    await Promise.resolve();
+    expect(fn).toHaveBeenCalledTimes(2);
+    off();
+    mode.ensureLocalFirstFor(DEMO);
+    await Promise.resolve();
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it('localFirstFor answers for a shop without changing the configured state', () => {
+    expect(mode.localFirstFor(DEMO)).toBe(true);
+    expect(mode.localFirstFor('other-shop')).toBe(false);
+    expect(mode.localFirstState().tenantId).toBe(null);
+    expect(mode.localFirstEnabled()).toBe(false);
+  });
+});
+
+describe('every web shop', () => {
+  afterEach(() => { vi.unstubAllEnvs(); vi.resetModules(); });
+
+  it('the rule: any signed-in shop is on, no shop is not, one machine can opt out', () => {
+    expect(decideLocalFirst({ tenantId: 'any-shop', electron: false, override: null, allow: new Set(), all: true })).toBe(true);
+    expect(decideLocalFirst({ tenantId: null, electron: false, override: null, allow: new Set(), all: true })).toBe(false);
+    expect(decideLocalFirst({ tenantId: 'any-shop', electron: false, override: 'off', allow: new Set(), all: true })).toBe(false);
+  });
+
+  it('is the default in a browser', async () => {
+    vi.resetModules();
+    const mode = await import('./mode.js');
+    expect(mode.webForAll()).toBe(true);
+    if (!mode.isElectron()) expect(mode.localFirstFor('a-shop-not-on-any-list')).toBe(true);
+    expect(mode.localFirstFor(null)).toBe(mode.isElectron());
+  });
+
+  it('VITE_LOCAL_FIRST_ALL=off hands the decision back to the list', async () => {
+    vi.stubEnv('VITE_LOCAL_FIRST_ALL', 'off');
+    vi.resetModules();
+    const mode = await import('./mode.js');
+    expect(mode.webForAll()).toBe(false);
+    if (!mode.isElectron()) expect(mode.localFirstFor('a-shop-not-on-any-list')).toBe(false);
   });
 });

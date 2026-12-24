@@ -19,14 +19,29 @@ import {
   documentRules, lineFigures, taxSummaryByRate, taxLabels, stateWithCode, reverseChargeText,
 } from './gstDocument';
 import { amountToWords } from './gstEngine';
-import { formatDate } from './utils';
+import { formatDate, noNegZero } from './utils';
 import { lockedOptsFor, DOC_TYPE_KEYS } from './printSettings';
+import { invoiceDiscountTotals } from './invoiceBillDiscount';
+import { splitGst } from '../pages/sales/lib/posTotals';
+import { roundPaisa } from './orderDiscount';
 
 const num = (v) => {
   const n = parseFloat(v);
   return Number.isFinite(n) ? n : 0;
 };
 const present = (v) => v !== undefined && v !== null && v !== '' && Number.isFinite(parseFloat(v));
+
+/**
+ * A printed line's name. Lines are saved by several screens under different
+ * keys (name; productName / product_name on older or imported rows), so read
+ * each before falling back. Lines with no name stored at all (Invoice only /
+ * Manual bill and quotations saved before Dec 2026 kept neither the name nor
+ * the product id) still print the fallback: there is nothing to look up.
+ */
+export const lineName = (item) => {
+  const n = item && (item.name || item.productName || item.product_name || item.item_name);
+  return (typeof n === 'string' ? n.trim() : n) || 'Unnamed Product';
+};
 
 const DEFAULT_TERMS = (state) => [
   'Goods once sold will not be taken back.',
@@ -52,7 +67,7 @@ export function buildInvoicePrintData({ invoice = {}, business = {}, client = nu
     const f = lineFigures(item, { taxMode, interstate: isInterstate });
     const discPct = num(item.discountPercent ?? item.discount_percent);
     return {
-      name: item.name || 'Unnamed Product',
+      name: lineName(item),
       note: item.description || item.desc || item.note || (item.sku && item.sku !== item.hsn_code ? `SKU ${item.sku}` : ''),
       hsn: item.hsn_code || item.hsn || '',
       unit: item.unit || 'PCS',
@@ -79,11 +94,40 @@ export function buildInvoicePrintData({ invoice = {}, business = {}, client = nu
   const storedSgst = num(inv.sgst_amount ?? inv.sgst);
   const storedIgst = num(inv.igst_amount ?? inv.igst);
   const grandTotal = num(inv.grand_total ?? inv.grandTotal);
-  const taxable = storedTaxable > 0 ? storedTaxable : derivedTaxable;
-  const totalTax = storedTax > 0 ? storedTax : derivedTax;
-  const cgst = storedCgst > 0 ? storedCgst : (isInterstate ? 0 : derivedTax / 2);
-  const sgst = storedSgst > 0 ? storedSgst : (isInterstate ? 0 : derivedTax / 2);
-  const igst = storedIgst > 0 ? storedIgst : (isInterstate ? derivedTax : 0);
+  // An invoice raised from a discounted bill (lib/invoiceBillDiscount): the
+  // taxable value, GST and tax by rate after the discount by the bill's rule,
+  // and the rows the totals print (Subtotal, Discount, GST), adding up to the
+  // stored total. null: as before.
+  const billTotals = invoiceDiscountTotals(inv, {
+    items: lines.map((l) => ({ qty: l.qty, rate: l.rate, taxRate: l.taxRate })),
+    taxMode, interstate: isInterstate, showTax,
+  });
+  // GST after the discount: each line prints its taxable value and GST after
+  // its share of the bill discount (and the share in the Discount column,
+  // where the model has one), so the line columns and the tax by rate add up
+  // to the totals to the paisa. The rate stays the list price. The old rule:
+  // the lines as before.
+  if (billTotals?.lines) {
+    billTotals.lines.forEach((b, i) => {
+      const l = lines[i];
+      Object.assign(l, {
+        taxable: b.taxable, cgst: b.cgst, sgst: b.sgst, igst: b.igst, tax: b.gst, total: b.amount,
+        discount: b.discount > 0 ? roundPaisa((l.discount ?? 0) + b.discount) : l.discount,
+      });
+    });
+  }
+  let taxable = storedTaxable > 0 ? storedTaxable : derivedTaxable;
+  let totalTax = storedTax > 0 ? storedTax : derivedTax;
+  // A derived GST is rounded once and split with the odd paisa on CGST
+  // (posTotals splitGst), so the halves add up to the GST printed.
+  const halves = splitGst(totalTax);
+  let cgst = storedCgst > 0 ? storedCgst : (isInterstate ? 0 : halves.cgst);
+  let sgst = storedSgst > 0 ? storedSgst : (isInterstate ? 0 : halves.sgst);
+  let igst = storedIgst > 0 ? storedIgst : (isInterstate ? derivedTax : 0);
+  if (billTotals) {
+    ({ taxable, cgst, sgst, igst } = billTotals);
+    totalTax = billTotals.gst;
+  }
   const payable = grandTotal > 0 ? grandTotal : taxable + totalTax;
   const roundOff = num(inv.round_off ?? inv.roundOff);
   const paid = num(inv.paid_amount);
@@ -145,7 +189,8 @@ export function buildInvoicePrintData({ invoice = {}, business = {}, client = nu
       isInterstate,
     },
     lines,
-    rateSummary: taxSummaryByRate(lines),
+    rateSummary: billTotals ? billTotals.rateSummary : taxSummaryByRate(lines),
+    discountRows: billTotals ? billTotals.rows : null,
     totals: { taxable, cgst, sgst, igst, totalTax, roundOff, payable, paid, balance, previous },
     amountWords: amountToWords(payable),
     upiUri, due,
@@ -158,6 +203,6 @@ export function buildInvoicePrintData({ invoice = {}, business = {}, client = nu
 }
 
 /** Rupee figures as the models print them: 12,345.60 (no symbol). */
-export const amt = (n) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+export const amt = (n) => noNegZero(Number(n || 0)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 /** With the rupee sign, for totals: ₹12,345.60. */
 export const rupees = (n) => `₹${amt(n)}`;

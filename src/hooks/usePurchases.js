@@ -3,6 +3,7 @@ import { supabase, restRpc, restUpdate, restInsert } from '../lib/supabase';
 import { normalizeNumericRows } from '../lib/numeric';
 import { fetchWithCache, queueFirst, queueAfterTransportFailure, upsertCachedRow, isOfflineError, readCacheThenRevalidate, isElectron } from '../lib/offline/hookAdapter';
 import { fetchAllPages } from '../lib/fetchAllPages';
+import { createLateCopyGuard } from '../lib/lateCopy';
 import { newSupplierPaymentId } from '../lib/bills';
 import { editSupplierPaymentKeepingDetails } from '../lib/editSupplierPayment';
 import { realtimeEnabled } from '../lib/realtime';
@@ -10,11 +11,13 @@ import useRefetchOnFocus from './useRefetchOnFocus';
 import { useFreshness, useReadOwner, focusRefresh } from './useFreshness';
 import { holdGate, heldResult } from '../lib/moneyGate';
 import { byCreatedDesc, byName } from '../lib/recordMerge';
-import { withTimeLimit } from '../lib/writeOutcome';
+import { withTimeLimit, WRITE_TIME_LIMIT_MS } from '../lib/writeOutcome';
 
 const EMPTY = Object.freeze([]);
 const alive = (r) => !r.deleted_at;
 import { taxColumnsFromProbe, purchaseTaxColumns, gatedPurchaseTaxParams, gatedLineTaxKeys } from '../lib/purchaseLineTax';
+import { serverHasBillGst } from '../lib/purchaseGstBill';
+import { withStatus } from '../lib/serverReach';
 
 const PURCHASE_NUMERIC = ['quantity', 'total_amount', 'paid_amount', 'unit_price', 'tax'];
 const RETURN_NUMERIC   = ['quantity', 'total_amount', 'unit_price'];
@@ -38,6 +41,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   const tenantRef = useRef(tenantId);
   tenantRef.current = tenantId;
   const owner = useReadOwner();
+  const [lateCopy] = useState(() => createLateCopyGuard());
   // purchase_returns (capped at 200) and supplier_payments (not covered by the
   // change check) are re-read whole; purchases and suppliers are patched.
   const purchaseKeys = ['purchases', 'suppliers', ...(withReturns ? ['purchase_returns'] : []), ...(withPayments ? ['supplier_payments'] : [])];
@@ -50,6 +54,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     }
     const reuse = opts?.reuse === true;
     const mine = (fn) => (rows) => { if (tenantRef.current === tenantId) fn(rows); };
+    const load = lateCopy.begin();
     const shared = (key, delta) => ({ key, tenantId, reuse, owner, delta: delta ? { client: supabase, keep: alive, ...delta } : null });
     setError(null);
     try {
@@ -60,7 +65,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
           // Purchases list could not show every bill it had and the page's own
           // totals covered the newest 200.
           () => fetchAllPages(() => supabase.from('purchases').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('created_at', { ascending: false, nullsFirst: false }), { label: 'purchases' }),
-          mine((rows) => setData(normalizeNumericRows(rows, PURCHASE_NUMERIC))),
+          mine(load.server('purchases', (rows) => setData(normalizeNumericRows(rows, PURCHASE_NUMERIC)))),
           shared('purchases', { compare: byCreatedDesc }),
         ),
         readCacheThenRevalidate(
@@ -69,14 +74,14 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
           // two share one request (lib/requestShare.js). It was a bare select,
           // so past 1000 suppliers the list stopped silently.
           () => fetchAllPages(() => supabase.from('suppliers').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('name'), { label: 'suppliers' }),
-          mine((rows) => setSuppliers(normalizeNumericRows(rows, SUPPLIER_NUMERIC))),
+          mine(load.server('suppliers', (rows) => setSuppliers(normalizeNumericRows(rows, SUPPLIER_NUMERIC)))),
           shared('suppliers', { compare: byName }),
         ),
         withReturns
           ? readCacheThenRevalidate(
               'purchase_returns',
               () => supabase.from('purchase_returns').select('*').eq('tenant_id', tenantId).is('deleted_at', null).order('created_at', { ascending: false }).limit(200),
-              mine((rows) => setPurchaseReturns(normalizeNumericRows(rows, RETURN_NUMERIC))),
+              mine(load.server('purchase_returns', (rows) => setPurchaseReturns(normalizeNumericRows(rows, RETURN_NUMERIC)))),
               shared('purchase_returns'),
             )
           : Promise.resolve([]),
@@ -84,9 +89,9 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
 
       if (tenantRef.current !== tenantId) return;   // the shop changed meanwhile
       setLoadedFor(tenantId);
-      setData(normalizeNumericRows(purCached, PURCHASE_NUMERIC));
-      setSuppliers(normalizeNumericRows(supCached, SUPPLIER_NUMERIC));
-      if (withReturns) setPurchaseReturns(normalizeNumericRows(retCached, RETURN_NUMERIC));
+      load.copy('purchases', (rows) => setData(normalizeNumericRows(rows, PURCHASE_NUMERIC)))(purCached);
+      load.copy('suppliers', (rows) => setSuppliers(normalizeNumericRows(rows, SUPPLIER_NUMERIC)))(supCached);
+      if (withReturns) load.copy('purchase_returns', (rows) => setPurchaseReturns(normalizeNumericRows(rows, RETURN_NUMERIC)))(retCached);
 
       // Render immediately from cache; supplier_payments revalidates in background.
       setLoading(false);
@@ -103,9 +108,9 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
           // a closing balance of Rs 3,420 against a real Rs 5,810.
           // Every sibling fetch above already filters it; this one did not.
           () => supabase.from('supplier_payments').select('*').is('deleted_at', null).eq('tenant_id', tenantId).order('date', { ascending: false }).limit(500),
-          mine((rows) => setSupplierPayments(rows)),
+          mine(load.server('supplier_payments', (rows) => setSupplierPayments(rows))),
           shared('supplier_payments'),
-        ).then(mine((cached) => setSupplierPayments(cached)));
+        ).then(mine(load.copy('supplier_payments', setSupplierPayments)));
       }
     } catch (err) {
       console.error("usePurchases Fetch Error:", err);
@@ -113,7 +118,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
       setLoading(false);
       initialLoadDone.current = true;
     }
-  }, [tenantId, withReturns, withPayments, owner]);
+  }, [tenantId, withReturns, withPayments, owner, lateCopy]);
 
   fetchRef.current = fetchPurchases;
 
@@ -172,8 +177,36 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     return () => { live = false; };
   }, [tenantId]);
 
+  // Does the server keep bill totals with GST (20270163)? Until a definite
+  // yes the form builds the old call (typed amount, no round off, no basis):
+  // an older server would cost stock at the with-GST total.
+  const [billGst, setBillGst] = useState(null);
+  useEffect(() => {
+    if (!tenantId) return undefined;
+    let live = true;
+    (async () => {
+      try {
+        const { error: probeErr } = await supabase.from('purchases').select('prices_include_gst', { head: true }).limit(1);
+        if (live) setBillGst(serverHasBillGst(probeErr));
+      } catch {
+        if (live) setBillGst(null);
+      }
+    })();
+    return () => { live = false; };
+  }, [tenantId]);
+
+  // The bill keys 20270163 reads, only once the server has them.
+  const gatedBillGst = (g = {}) => {
+    if (billGst !== true || !g) return {};
+    const out = {};
+    if (typeof g.p_prices_include_gst === 'boolean') out.p_prices_include_gst = g.p_prices_include_gst;
+    if (Number(g.p_round_off)) out.p_round_off = Number(g.p_round_off);
+    return out;
+  };
+
   const add = async (purchase) => {
     const taxParams = gatedPurchaseTaxParams(taxColumns, purchase.taxParams);
+    const billParams = gatedBillGst(purchase.billGst);
     const rpcParams = {
       p_id: purchase.id,
       p_product_id: purchase.linked_product_id,
@@ -196,6 +229,9 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
       // database has the columns and the line has a rate; ITC eligibility is
       // decided again by the server.
       ...taxParams,
+      // With GST bills (20270163): how the prices were typed, and the round
+      // off on the one line that carries it. Its total_amount includes it.
+      ...billParams,
     };
     // The row shown in lists while the purchase waits in the queue.
     const showQueued = async () => {
@@ -212,6 +248,8 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
         date: purchase.date,
         notes: purchase.notes || null,
         ...purchaseTaxColumns(taxParams),
+        ...(billParams.p_prices_include_gst !== undefined ? { prices_include_gst: billParams.p_prices_include_gst } : {}),
+        ...(billParams.p_round_off ? { round_off: billParams.p_round_off } : {}),
         status: 'PENDING',
         created_at: new Date().toISOString(),
       };
@@ -231,7 +269,20 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
 
     const { error: rpcError } = await restRpc('process_purchase', rpcParams);
 
-    if (!rpcError) { await fetchPurchases(); return { success: true }; }
+    // The server said yes: the save is done. The list re-read that follows is
+    // NOT waited on. On 7 Dec (DEV click-through) the re-read after a
+    // committed process_purchase never left the browser (edge logs: no GET
+    // until the page was reloaded 55 s later), and the dialog sat on
+    // "Saving..." because this line awaited it with no limit. supabase-js
+    // reads wait for the auth session before their fetch starts, so the 30 s
+    // fetch abort does not cover that wait. Bounded and logged; the store's
+    // own retry and realtime bring the row in when the read does land.
+    if (!rpcError) {
+      withTimeLimit(fetchPurchases(), WRITE_TIME_LIMIT_MS).catch((err) => {
+        console.warn('[purchases] list re-read after a saved purchase did not finish:', err?.message || err);
+      });
+      return { success: true };
+    }
 
     // Server unreachable: queue for replay when possible; if not, the
     // transport error goes back as is (the server may have committed it).
@@ -239,6 +290,17 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
       return showQueued();
     }
     return { error: rpcError };
+  };
+
+  // "Add GSTIN" on the purchase form (board 02). Saved on the supplier for
+  // every later bill; bills already saved keep what they were saved with.
+  // expectRow: a PATCH that matched nothing (RLS, wrong shop) is an error.
+  const setSupplierGstin = async (supplierId, gstin) => {
+    if (!supplierId) return { error: new Error('No supplier to save the GSTIN on') };
+    const { error } = await restUpdate('suppliers', { gstin }, { id: supplierId, tenant_id: tenantId }, { expectRow: true });
+    if (error) return { error };
+    setSuppliers((prev) => prev.map((x) => (x.id === supplierId ? { ...x, gstin } : x)));
+    return { error: null };
   };
 
   const update = async (id, updates) => {
@@ -313,6 +375,10 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
         // only when the database stores it and the line has a rate; a line
         // without one keeps whatever tax it was saved with.
         ...gatedLineTaxKeys(taxColumns, l.taxParams),
+        // 20270163: the bill's price choice on every line (a line saved with
+        // one is refused without it), and the round off on one line.
+        ...(billGst === true && typeof l.prices_include_gst === 'boolean' ? { prices_include_gst: l.prices_include_gst } : {}),
+        ...(billGst === true && l.round_off != null && l.round_off !== '' ? { round_off: Number(l.round_off) } : {}),
       })),
       p_user_id:      userId || null,
       p_account_id:   accountId || null,
@@ -470,10 +536,10 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
   const deleteSupplierPayment = async (paymentId) => {
     if (moneyGate.held) return heldResult(moneyGate);
     if (!paymentId) return { success: false, error: new Error('No payment id to delete') };
-    const { data, error } = await supabase.rpc('delete_supplier_payment', {
+    const { data, error } = withStatus(await supabase.rpc('delete_supplier_payment', {
       p_tenant_id: tenantId,
       p_payment_id: paymentId,
-    });
+    }));
     if (error) {
       console.error('deleteSupplierPayment error:', error);
       return { success: false, error };
@@ -528,5 +594,7 @@ export const usePurchases = (tenantId, { withReturns = true, withPayments = true
     payPurchase,
     offsetCreditNote, deleteSupplierPayment, editSupplierPayment,
     // true only when the database stores purchase tax (see the probe above)
-    taxColumns };
+    taxColumns,
+    billGst,
+    setSupplierGstin };
 };

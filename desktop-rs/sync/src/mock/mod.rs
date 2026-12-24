@@ -1,0 +1,1212 @@
+//! A local stand-in for the server, for tests only. It listens on 127.0.0.1 and speaks
+//! just enough HTTP/1.1 for the till's client, and implements the till server contract
+//! (feat/till-server-groundwork, docs/till-server-contract.md) as the till sees it:
+//!
+//! * GoTrue-style `POST /auth/v1/token?grant_type=password|refresh_token`, with refresh
+//!   rotation, a reuse window, "the parent of the active token returns the active pair",
+//!   and any other reuse revoking the whole family (proof b5-auth rules).
+//! * PostgREST-style `POST /rest/v1/rpc/<fn>` for till_register, till_status,
+//!   till_process_sale, till_void_sale, till_process_return, till_shift_open,
+//!   till_shift_close, phone_sync_probe; `POST /rest/v1/clients`
+//!   (insert, ignore duplicates) and `GET /rest/v1/<table>` changed-row reads with the
+//!   filters the till uses (tenant_id=eq, updated_at=gt, the keyset `or=`, order, limit).
+//! * The `till-key` edge function (`POST /functions/v1/till-key`, action `deposit`,
+//!   contract s9): checks the key is well formed (standard base64, 16 to 256 bytes),
+//!   keeps only a fingerprint of it per till and version, never echoes it. It can be
+//!   "not ready" (TILL_KEY_WRAP_KEY_MISSING), down, or drop scripted answers.
+//! * Fault injection on every write: no answer before doing it, 503 before, 401 before,
+//!   answer dropped AFTER commit, 502 after commit, answer cut off mid-body after commit,
+//!   answer slower than the client's timeout after commit, and duplicate delivery.
+//! * It records what a real server would make visible: first-application order, refusals,
+//!   and contract-order violations (a void before its bill, a bill before its shift ...).
+//!
+//! It is compiled into `bookledger-sync` and re-exported by the till (`till::mock`) so `--selftest` and `--sync-chaos` can run
+//! it; it only ever binds to the loopback address. The credentials in here are test
+//! values made up for this file.
+
+#![allow(dead_code)]
+
+/// The server's bill maths, independently (big rationals). The mock books by it.
+pub mod reference;
+
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// The spare-key edge function's path.
+pub const KEY_FN: &str = "/functions/v1/till-key";
+
+/// Test value: the "publishable key" of the mock.
+pub const ANON: &str = "mock-anon-key-for-tests";
+/// Test login of the mock (typed by tests, never a real account).
+pub const EMAIL: &str = "owner@mock.test";
+pub const PASSWORD: &str = "mock-password-1";
+pub const TENANT: &str = "11111111-2222-4333-8444-555555555555";
+pub const OTHER_TENANT: &str = "99999999-2222-4333-8444-555555555555";
+pub const OTHER_EMAIL: &str = "other@mock.test";
+
+/// Percent chances, per write request. Their sum is the fault rate.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Faults {
+    pub drop_before: u32,
+    pub fail_503: u32,
+    pub expire_401: u32,
+    pub drop_after: u32,
+    pub fail_502_after: u32,
+    pub cut_after: u32,
+    pub slow_after: u32,
+    pub duplicate: u32,
+    /// How long a slow answer takes (longer than the client's timeout).
+    pub slow_ms: u64,
+}
+
+impl Faults {
+    pub fn none() -> Faults {
+        Faults::default()
+    }
+    pub fn total(&self) -> u32 {
+        self.drop_before + self.fail_503 + self.expire_401 + self.drop_after + self.fail_502_after + self.cut_after + self.slow_after + self.duplicate
+    }
+    /// About 40% of writes go wrong, more than half of those AFTER the server committed.
+    pub fn heavy(slow_ms: u64) -> Faults {
+        Faults { drop_before: 6, fail_503: 6, expire_401: 3, drop_after: 10, fail_502_after: 6, cut_after: 4, slow_after: 2, duplicate: 3, slow_ms }
+    }
+}
+
+/// Scripted faults for the till-key function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyFault {
+    /// No answer, nothing done.
+    DropBefore,
+    /// Stored, then the answer is lost.
+    DropAfter,
+    /// 502 before doing anything.
+    BadGateway,
+}
+
+/// What the mock keeps instead of a key: a keyed hash (test only; the real function
+/// uses HMAC-SHA256 with a subkey of its wrap key).
+pub fn key_fingerprint(device: &str, key: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    "mock-till-key-fp-v1".hash(&mut h);
+    device.hash(&mut h);
+    key.hash(&mut h);
+    h.finish()
+}
+
+/// Standard base64 with padding (what the function's b64decode accepts) -> bytes.
+fn b64_strict(s: &str) -> Option<Vec<u8>> {
+    let b = s.as_bytes();
+    if b.is_empty() || b.len() % 4 != 0 {
+        return None;
+    }
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => (c - b'A') as u32,
+            b'a'..=b'z' => (c - b'a' + 26) as u32,
+            b'0'..=b'9' => (c - b'0' + 52) as u32,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        })
+    };
+    let pad = b.iter().rev().take_while(|c| **c == b'=').count();
+    if pad > 2 || b[..b.len() - pad].contains(&b'=') {
+        return None;
+    }
+    let mut out = Vec::with_capacity(b.len() / 4 * 3);
+    for chunk in b.chunks(4) {
+        let mut n = 0u32;
+        let mut k = 0;
+        for &c in chunk {
+            n <<= 6;
+            if c != b'=' {
+                n |= val(c)?;
+                k += 1;
+            }
+        }
+        let bytes = [(n >> 16) as u8, (n >> 8) as u8, n as u8];
+        out.extend_from_slice(&bytes[..k - 1]);
+    }
+    Some(out)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fault {
+    None,
+    DropBefore,
+    Fail503,
+    Expire401,
+    DropAfter,
+    Fail502After,
+    CutAfter,
+    SlowAfter,
+    Duplicate,
+}
+
+#[derive(Clone, Debug)]
+struct Rt {
+    user: String,
+    family: u64,
+    parent: Option<String>,
+    child: Option<String>,
+    revoked: bool,
+    rotated_at: Option<Instant>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Sale {
+    pub bill_no: String,
+    pub shift_id: String,
+    pub voided: bool,
+    pub sold: HashMap<String, i64>,
+    pub returned: HashMap<String, i64>,
+    pub body: Value,
+    pub flags: Vec<String>,
+}
+
+#[derive(Default)]
+pub struct State {
+    users: Vec<(String, String, String, String)>, // email, password, user id, tenant
+    access: HashMap<String, (String, Instant)>,
+    refresh: HashMap<String, Rt>,
+    pub access_ttl: Duration,
+    pub reuse_window: Duration,
+    next_token: u64,
+    next_family: u64,
+    pub tax_mode: String,
+    pub offline_days: i64,
+    devices: HashMap<String, (String, String, String)>, // id -> prefix, label, tenant
+    pub sales: HashMap<String, Sale>,
+    bill_nos: HashMap<String, String>,
+    pub returns: HashMap<String, String>,
+    pub shifts: HashMap<String, (bool, Option<i64>)>, // open, close bills_on_till
+    pub clients: HashMap<String, Value>,
+    tables: HashMap<String, Vec<Value>>,
+    deleted_balances: Vec<(String, String)>,
+    tick: u64,
+    rng: u64,
+    pub faults: Faults,
+    /// (kind, id) in the order the server first did them.
+    pub log: Vec<(String, String)>,
+    /// (kind, id, code) for every refusal answered.
+    pub refusals: Vec<(String, String, String)>,
+    pub violations: Vec<String>,
+    pub writes: u64,
+    pub faults_hit: u64,
+    pub faults_after_commit: u64,
+    /// Faults on waiting-list writes only (the rate the crash test reports).
+    pub write_faults: u64,
+    pub requests: u64,
+    pub password_logins: u64,
+    pub refreshes: u64,
+    pub revocations: u64,
+    pub total_differs: u64,
+    /// "bill: till X server Y" for each TOTAL_DIFFERS (for the report).
+    pub total_differs_seen: Vec<String>,
+    pub refuse_products: HashSet<String>,
+    /// Key versions stored by the till-key function (all tills).
+    pub key_deposits: u64,
+    /// Calls to the till-key function (any answer).
+    pub key_calls: u64,
+    /// Keys received that were not well formed.
+    pub key_bad: u64,
+    /// The RPC behind the function called directly (the till must never do that).
+    pub key_rpc_direct: u64,
+    /// device -> fingerprints of the keys held, version = index + 1. Never the key.
+    pub key_store: HashMap<String, Vec<u64>>,
+    /// The function answers 503 TILL_KEY_WRAP_KEY_MISSING (the secret is not set).
+    pub wrap_key_missing: bool,
+    /// Generation of the server's wrapping key (raise it to "rotate" the secret).
+    pub wrap_gen: u32,
+    /// device -> generation of the wrapping key its held key is wrapped under.
+    pub key_wrap_gen: HashMap<String, u32>,
+    /// Held keys re-wrapped under a newer wrapping key by a repeat deposit.
+    pub key_rewraps: u64,
+    /// The function does not answer at all.
+    pub key_fn_down: bool,
+    /// Faults for the next till-key calls, in order (then the usual random ones).
+    pub key_script: std::collections::VecDeque<KeyFault>,
+    /// An answer of the function contained the key (must stay 0).
+    pub key_echoed: u64,
+    /// Seconds added to the real clock for `server_time` / `now`.
+    pub clock_offset: i64,
+}
+
+pub struct Mock {
+    pub url: String,
+    pub state: Arc<Mutex<State>>,
+    stop: Arc<AtomicBool>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Mock {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+impl State {
+    fn roll(&mut self) -> u32 {
+        // xorshift64*
+        let mut x = self.rng;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.rng = x;
+        (x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) as u32 % 100
+    }
+
+    fn pick_fault(&mut self) -> Fault {
+        let f = self.faults;
+        let r = self.roll();
+        let mut edge = 0;
+        for (n, k) in [
+            (f.drop_before, Fault::DropBefore),
+            (f.fail_503, Fault::Fail503),
+            (f.expire_401, Fault::Expire401),
+            (f.drop_after, Fault::DropAfter),
+            (f.fail_502_after, Fault::Fail502After),
+            (f.cut_after, Fault::CutAfter),
+            (f.slow_after, Fault::SlowAfter),
+            (f.duplicate, Fault::Duplicate),
+        ] {
+            edge += n;
+            if r < edge {
+                return k;
+            }
+        }
+        Fault::None
+    }
+
+    /// A server timestamp with microseconds, strictly increasing.
+    fn stamp(&mut self) -> String {
+        self.tick += 1;
+        let s = now_unix() + self.clock_offset;
+        format!("{}.{:06}+00:00", &crate::wire::iso(s, 0)[..19], self.tick % 1_000_000)
+    }
+
+    fn server_time(&self) -> String {
+        crate::wire::iso(now_unix() + self.clock_offset, 0)
+    }
+
+    fn token(&mut self, p: &str) -> String {
+        self.next_token += 1;
+        let mut b = [0u8; 8];
+        let _ = getrandom::fill(&mut b);
+        format!("{p}-{}-{:x}", self.next_token, u64::from_le_bytes(b))
+    }
+
+    fn issue(&mut self, user: &str, family: u64, parent: Option<String>) -> Value {
+        let access = self.token("at");
+        let refresh = self.token("rt");
+        self.access.insert(access.clone(), (user.to_string(), Instant::now() + self.access_ttl));
+        self.refresh.insert(refresh.clone(), Rt { user: user.into(), family, parent: parent.clone(), child: None, revoked: false, rotated_at: None });
+        if let Some(p) = parent {
+            if let Some(rt) = self.refresh.get_mut(&p) {
+                rt.child = Some(refresh.clone());
+                rt.rotated_at = Some(Instant::now());
+            }
+        }
+        json!({"access_token": access, "token_type": "bearer", "expires_in": self.access_ttl.as_secs().max(1), "refresh_token": refresh, "user": {"id": user}})
+    }
+
+    fn pair_for(&mut self, rt: &str) -> Value {
+        // re-issue an access token for an existing (active) refresh token
+        let user = self.refresh[rt].user.clone();
+        let access = self.token("at");
+        self.access.insert(access.clone(), (user.clone(), Instant::now() + self.access_ttl));
+        json!({"access_token": access, "token_type": "bearer", "expires_in": self.access_ttl.as_secs().max(1), "refresh_token": rt, "user": {"id": user}})
+    }
+
+    fn active_of(&self, rt: &str) -> String {
+        let mut cur = rt.to_string();
+        while let Some(c) = self.refresh.get(&cur).and_then(|r| r.child.clone()) {
+            cur = c;
+        }
+        cur
+    }
+
+    fn tenant_of(&self, user: &str) -> String {
+        self.users.iter().find(|u| u.2 == user).map(|u| u.3.clone()).unwrap_or_default()
+    }
+
+    pub fn add_product(&mut self, id: &str, name: &str, price: &str, gst: &str, barcode: Option<&str>, unit: &str, stock: &str) {
+        let at = self.stamp();
+        let row = json!({"id": id, "tenant_id": TENANT, "name": name, "sku": id, "category": "General", "unit": unit,
+            "costPrice": "0", "sellingPrice": price, "stock": stock, "taxRate": gst, "cess_rate": 0, "hsn_code": "1006",
+            "barcode": barcode, "price_inclusive": false, "tax_status": "TAXABLE", "deleted_at": null, "updated_at": at});
+        self.upsert("products", row);
+        let bal = json!({"id": format!("bal-{id}"), "tenant_id": TENANT, "product_id": id, "location_id": "loc-1", "quantity": stock, "updated_at": self.stamp()});
+        self.upsert("inventory_balances", bal);
+    }
+
+    pub fn upsert(&mut self, table: &str, mut row: Value) {
+        if row.get("updated_at").map(Value::is_null).unwrap_or(true) {
+            row["updated_at"] = Value::String(self.stamp());
+        }
+        let t = self.tables.entry(table.to_string()).or_default();
+        let id = row["id"].clone();
+        if let Some(r) = t.iter_mut().find(|r| r["id"] == id) {
+            *r = row;
+        } else {
+            t.push(row);
+        }
+    }
+
+    pub fn touch_product(&mut self, id: &str, field: &str, value: Value) {
+        let at = self.stamp();
+        if let Some(r) = self.tables.get_mut("products").and_then(|t| t.iter_mut().find(|r| r["id"] == id)) {
+            r[field] = value;
+            r["updated_at"] = Value::String(at);
+        }
+    }
+
+    pub fn delete_balance(&mut self, id: &str) {
+        if let Some(t) = self.tables.get_mut("inventory_balances") {
+            t.retain(|r| r["id"] != id);
+        }
+        let at = self.stamp();
+        self.deleted_balances.push((id.to_string(), at));
+    }
+
+    /// A bill number some other till already used (for BILL_NO_TAKEN).
+    pub fn take_bill_no(&mut self, no: &str) {
+        self.bill_nos.insert(no.to_string(), format!("other-{no}"));
+    }
+
+    fn refuse(&mut self, kind: &str, id: &str, code: &str, msg: &str) -> (u16, Value) {
+        self.refusals.push((kind.into(), id.into(), code.into()));
+        (200, json!({"ok": false, "refused": true, "code": code, "message": format!("{code}: {msg}"), "exception_id": self.refusals.len(), "server_time": self.server_time()}))
+    }
+
+    fn ever_refused(&self, id: &str) -> bool {
+        self.refusals.iter().any(|r| r.1 == id)
+    }
+
+    fn applied(&mut self, kind: &str, id: &str) {
+        self.log.push((kind.into(), id.into()));
+    }
+}
+
+fn raise(code: &str, msg: &str) -> (u16, Value) {
+    (400, json!({"code": "P0001", "message": format!("{code}: {msg}"), "details": null, "hint": null}))
+}
+
+fn us(s: &str) -> i128 {
+    // timestamp -> microseconds (for comparisons; formats differ in fraction digits)
+    let secs = crate::wire::parse_ts(s).unwrap_or(i64::MIN / 2) as i128;
+    let frac = s.get(19..).and_then(|r| r.strip_prefix('.')).map(|r| r.chars().take_while(char::is_ascii_digit).collect::<String>()).unwrap_or_default();
+    let f: i128 = format!("{:0<6}", &frac[..frac.len().min(6)]).parse().unwrap_or(0);
+    secs * 1_000_000 + f
+}
+
+fn qmilli(v: &Value) -> i64 {
+    crate::wire::scaled(v, 3).unwrap_or(0)
+}
+
+impl State {
+    fn sale(&mut self, user: &str, b: &Value) -> (u16, Value) {
+        let Some(b) = b.get("p_bill").filter(|v| v.is_object()) else { return raise("TILL_BILL_INVALID", "p_bill must be an object") };
+        let sid = b["sale_id"].as_str().unwrap_or("");
+        if sid.len() < 8 || sid.len() > 64 {
+            return raise("TILL_BILL_INVALID", "sale_id must be 8 to 64 letters");
+        }
+        if let Some(s) = self.sales.get(sid) {
+            let differs = s.bill_no != b["bill_no"].as_str().unwrap_or("") || s.body["lines"] != b["lines"];
+            let flags = if differs { vec!["DUPLICATE_DIFFERS".to_string()] } else { vec![] };
+            return (200, json!({"ok": true, "duplicate": true, "payload_differs": differs, "sale_id": sid, "bill_no": s.bill_no, "flags": flags, "server_time": self.server_time()}));
+        }
+        let tenant = self.tenant_of(user);
+        let dev = b["device_id"].as_str().unwrap_or("");
+        let Some((prefix, _, dt)) = self.devices.get(dev).cloned() else { return self.refuse("sale", sid, "TILL_DEVICE_UNKNOWN", "this till is not registered") };
+        if dt != tenant {
+            return self.refuse("sale", sid, "TILL_DEVICE_UNKNOWN", "this till belongs to another shop");
+        }
+        let no = b["bill_no"].as_str().unwrap_or("").to_string();
+        let parts: Vec<&str> = no.split('/').collect();
+        if parts.len() != 3 || no.len() > 16 || parts[2].parse::<i64>().is_err() {
+            return self.refuse("sale", sid, "BILL_NO_INVALID", "not PREFIX/YY-YY/N");
+        }
+        if parts[0] != prefix {
+            return self.refuse("sale", sid, "TILL_BILL_SERIES_MISMATCH", "not this till's series");
+        }
+        if self.bill_nos.contains_key(&no) {
+            return self.refuse("sale", sid, "BILL_NO_TAKEN", &format!("{no} is on another bill"));
+        }
+        let cust = b["customer_id"].as_str();
+        if let Some(c) = cust {
+            if !self.clients.contains_key(c) {
+                if !self.ever_refused(c) {
+                    self.violations.push(format!("bill {no} names customer {c} before the customer was sent"));
+                }
+                return self.refuse("sale", sid, "TILL_CUSTOMER_UNKNOWN", "customer not found");
+            }
+        }
+        let shift = b["shift_id"].as_str().unwrap_or("").to_string();
+        match self.shifts.get(&shift) {
+            None => self.violations.push(format!("bill {no} before its shift was opened")),
+            Some((_, Some(_))) if !self.ever_refused(sid) => self.violations.push(format!("bill {no} after its shift was closed")),
+            _ => {}
+        }
+        let products: HashSet<String> = self.tables.get("products").map(|t| t.iter().filter_map(|r| r["id"].as_str().map(str::to_string)).collect()).unwrap_or_default();
+        let mut sold: HashMap<String, i64> = HashMap::new();
+        let lines = b["lines"].as_array().cloned().unwrap_or_default();
+        for l in &lines {
+            let pid = l["product_id"].as_str().unwrap_or("").to_string();
+            if !products.contains(&pid) || self.refuse_products.contains(&pid) {
+                return self.refuse("sale", sid, "TILL_PRODUCT_UNKNOWN", &format!("product {pid} not found"));
+            }
+            *sold.entry(pid).or_default() += qmilli(&l["qty"]);
+        }
+        let pays = b["payments"].as_array().cloned().unwrap_or_default();
+        if pays.iter().any(|p| p["method"] == "CREDIT") && cust.is_none() {
+            return self.refuse("sale", sid, "TILL_UNPAID_NEEDS_CUSTOMER", "credit needs a customer");
+        }
+        // The server works the bill out itself, from the prices ON THE BILL, by
+        // till_bill_totals (contract s6 step 2): here the independent reference.
+        let disc = reference::till_num(&b["bill_discount"]);
+        let tot = match reference::till_bill_totals(&Value::Array(lines), disc.as_ref(), &self.tax_mode) {
+            Ok(t) => t,
+            Err(m) => return self.refuse("sale", sid, "TILL_BILL_INVALID", m.trim_start_matches("TILL_BILL_INVALID: ")),
+        };
+        let total = reference::paise(&tot.total).unwrap_or(i64::MIN);
+        let gst = reference::paise(&tot.gst).unwrap_or(i64::MIN);
+        let mut flags = Vec::new();
+        if reference::till_num(&b["client_total"]) != Some(tot.total.clone()) {
+            self.total_differs += 1;
+            self.total_differs_seen.push(format!("{no}: till {} server {}", b["client_total"], crate::wire::money(total)));
+            flags.push("TOTAL_DIFFERS".to_string());
+        }
+        self.bill_nos.insert(no.clone(), sid.to_string());
+        self.sales.insert(sid.to_string(), Sale { bill_no: no.clone(), shift_id: shift, voided: false, sold, returned: HashMap::new(), body: b.clone(), flags: flags.clone() });
+        self.applied("sale", sid);
+        (200, json!({"ok": true, "duplicate": false, "sale_id": sid, "bill_no": no, "total": crate::wire::money(total), "gst": crate::wire::money(gst), "flags": flags, "server_time": self.server_time()}))
+    }
+
+    fn void(&mut self, b: &Value) -> (u16, Value) {
+        let sid = b["p_sale_id"].as_str().unwrap_or("").to_string();
+        match self.sales.get_mut(&sid) {
+            None => {
+                if !self.ever_refused(&sid) {
+                    self.violations.push(format!("void of {sid} before its bill"));
+                }
+                self.refuse("void", &sid, "TILL_SALE_UNKNOWN", "bill not found")
+            }
+            Some(s) if s.voided => (200, json!({"ok": true, "duplicate": true, "sale_id": sid, "bill_no": s.bill_no})),
+            Some(s) => {
+                s.voided = true;
+                let no = s.bill_no.clone();
+                self.applied("void", &sid);
+                (200, json!({"ok": true, "duplicate": false, "sale_id": sid, "bill_no": no, "voided_at": self.server_time()}))
+            }
+        }
+    }
+
+    fn ret(&mut self, b: &Value) -> (u16, Value) {
+        let Some(r) = b.get("p_return").filter(|v| v.is_object()) else { return raise("TILL_BILL_INVALID", "p_return must be an object") };
+        let rid = r["return_id"].as_str().unwrap_or("").to_string();
+        let sid = r["sale_id"].as_str().unwrap_or("").to_string();
+        if rid.len() < 8 {
+            return raise("TILL_BILL_INVALID", "return_id must be 8 to 64 letters");
+        }
+        if let Some(s) = self.returns.get(&rid) {
+            return (200, json!({"ok": true, "duplicate": true, "return_id": rid, "sale_id": s}));
+        }
+        let Some(s) = self.sales.get(&sid).cloned() else {
+            if !self.ever_refused(&sid) {
+                self.violations.push(format!("return {rid} before its bill {sid}"));
+            }
+            return self.refuse("return", &rid, "TILL_SALE_UNKNOWN", "bill not found");
+        };
+        if s.voided {
+            return self.refuse("return", &rid, "TILL_RETURN_ON_VOID", "the bill is void");
+        }
+        let mut add: HashMap<String, i64> = HashMap::new();
+        for l in r["lines"].as_array().cloned().unwrap_or_default() {
+            let pid = l["product_id"].as_str().unwrap_or("").to_string();
+            let Some(&sold) = s.sold.get(&pid) else { return self.refuse("return", &rid, "TILL_RETURN_NOT_ON_BILL", "not on the bill") };
+            let q = qmilli(&l["qty"]);
+            let before = s.returned.get(&pid).copied().unwrap_or(0) + add.get(&pid).copied().unwrap_or(0);
+            if before + q > sold {
+                return self.refuse("return", &rid, "TILL_RETURN_TOO_MANY", "more than sold");
+            }
+            *add.entry(pid).or_default() += q;
+        }
+        let s = self.sales.get_mut(&sid).expect("sale");
+        for (k, v) in add {
+            *s.returned.entry(k).or_default() += v;
+        }
+        self.returns.insert(rid.clone(), sid.clone());
+        self.applied("return", &rid);
+        (200, json!({"ok": true, "duplicate": false, "return_id": rid, "sale_id": sid, "total_amount": r["client_total"]}))
+    }
+
+    fn shift_open(&mut self, b: &Value) -> (u16, Value) {
+        let id = b["p_shift"]["shift_id"].as_str().unwrap_or("").to_string();
+        if id.len() < 8 {
+            return raise("TILL_BILL_INVALID", "shift_id must be 8 to 64 letters");
+        }
+        if self.shifts.contains_key(&id) {
+            return (200, json!({"ok": true, "duplicate": true, "shift_id": id}));
+        }
+        self.shifts.insert(id.clone(), (true, None));
+        self.applied("shift_open", &id);
+        (200, json!({"ok": true, "duplicate": false, "shift_id": id, "server_time": self.server_time()}))
+    }
+
+    fn shift_close(&mut self, b: &Value) -> (u16, Value) {
+        let p = &b["p_shift"];
+        let id = p["shift_id"].as_str().unwrap_or("").to_string();
+        let on_till = p["bills_on_till"].as_i64().unwrap_or(0);
+        let on_server = self.sales.values().filter(|s| s.shift_id == id).count() as i64;
+        let provisional = on_server < on_till;
+        match self.shifts.get(&id).cloned() {
+            None => {
+                self.violations.push(format!("close of shift {id} before it was opened"));
+                self.refuse("shift_close", &id, "SERVER_REFUSED", "shift not found")
+            }
+            Some((_, Some(_))) => (200, json!({"ok": true, "duplicate": true, "shift_id": id, "provisional": provisional, "bills_on_server": on_server})),
+            Some((o, None)) => {
+                self.shifts.insert(id.clone(), (o, Some(on_till)));
+                self.applied("shift_close", &id);
+                (200, json!({"ok": true, "duplicate": false, "shift_id": id, "provisional": provisional, "bills_on_server": on_server, "flags": []}))
+            }
+        }
+    }
+
+    fn client_insert(&mut self, user: &str, b: &Value) -> (u16, Value) {
+        let tenant = self.tenant_of(user);
+        let id = b["id"].as_str().unwrap_or("").to_string();
+        if b["tenant_id"].as_str() != Some(tenant.as_str()) {
+            return (403, json!({"code": "42501", "message": "new row violates row-level security policy for table \"clients\""}));
+        }
+        if !self.clients.contains_key(&id) {
+            let mut row = b.clone();
+            row["updated_at"] = Value::String(self.stamp());
+            self.clients.insert(id.clone(), row.clone());
+            self.upsert("clients", row);
+            self.applied("customer", &id);
+        }
+        (201, Value::Null)
+    }
+
+    fn register(&mut self, user: &str, b: &Value) -> (u16, Value) {
+        let tenant = self.tenant_of(user);
+        let dev = b["p_device_id"].as_str().unwrap_or("").to_string();
+        if dev.len() != 36 {
+            return raise("DEVICE_INVALID", "device_id must be a uuid");
+        }
+        let (prefix, label) = match self.devices.get(&dev) {
+            Some((p, l, t)) if *t == tenant => (p.clone(), l.clone()),
+            Some(_) => return (403, json!({"code": "42501", "message": "Access denied"})),
+            None => {
+                let n = self.devices.values().filter(|d| d.2 == tenant).count() + 1;
+                let p = format!("C{n}");
+                let l = b["p_label"].as_str().map(str::to_string).unwrap_or(format!("Till {n}"));
+                self.devices.insert(dev.clone(), (p.clone(), l.clone(), tenant.clone()));
+                (p, l)
+            }
+        };
+        let mut hi: HashMap<String, i64> = HashMap::new();
+        for (no, owner) in &self.bill_nos {
+            if owner.starts_with("other-") {
+                continue; // numbers used elsewhere (fault injection): not this till's
+            }
+            let parts: Vec<&str> = no.split('/').collect();
+            if parts.len() == 3 && parts[0] == prefix {
+                let e = hi.entry(parts[1].to_string()).or_default();
+                *e = (*e).max(parts[2].parse().unwrap_or(0));
+            }
+        }
+        let series: Vec<Value> = hi.into_iter().map(|(fy, h)| json!({"fy": fy, "highest": h})).collect();
+        (200, json!({"device_id": dev, "kind": "DESKTOP", "prefix": prefix, "label": label, "series": series, "tenant_id": tenant, "key_versions": [], "server_time": self.server_time()}))
+    }
+
+    /// `till-key` function, action deposit (contract s9).
+    fn till_key(&mut self, user: &str, b: &Value) -> (u16, Value) {
+        self.key_calls += 1;
+        let fail = |status: u16, code: &str| (status, json!({"ok": false, "code": code}));
+        let dev = b["device_id"].as_str().unwrap_or("").to_string();
+        let uuid_ok = dev.len() == 36 && dev.chars().enumerate().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { c == '-' } else { c.is_ascii_hexdigit() });
+        if b["action"] != "deposit" || !uuid_ok {
+            return fail(400, "TILL_KEY_BAD_REQUEST");
+        }
+        if self.wrap_key_missing {
+            return fail(503, "TILL_KEY_WRAP_KEY_MISSING");
+        }
+        let key = match b["key"].as_str().and_then(b64_strict) {
+            Some(k) if (16..=256).contains(&k.len()) => k,
+            _ => {
+                self.key_bad += 1;
+                return fail(400, "TILL_KEY_BAD_KEY");
+            }
+        };
+        let tenant = self.tenant_of(user);
+        match self.devices.get(&dev) {
+            Some((_, _, t)) if *t == tenant => {}
+            _ => return fail(404, "TILL_KEY_DEVICE_UNKNOWN"),
+        }
+        let fp = key_fingerprint(&dev, &key);
+        let gen = self.wrap_gen.max(1);
+        let held = self.key_store.entry(dev.clone()).or_default();
+        if let Some(i) = held.iter().position(|f| *f == fp) {
+            // a repeat deposit of a held key: re-wrapped if the wrapping key was rotated
+            let g = self.key_wrap_gen.entry(dev).or_insert(gen);
+            if *g < gen {
+                *g = gen;
+                self.key_rewraps += 1;
+            }
+            return (200, json!({"ok": true, "duplicate": true, "version": i + 1}));
+        }
+        held.push(fp);
+        self.key_wrap_gen.insert(dev, gen);
+        let version = held.len();
+        self.key_deposits += 1;
+        (200, json!({"ok": true, "duplicate": false, "version": version, "kid": "0badc0de"}))
+    }
+
+    fn status(&mut self, user: &str, b: &Value) -> (u16, Value) {
+        let tenant = self.tenant_of(user);
+        let dev = b["p_device_id"].as_str().unwrap_or("");
+        let device = match self.devices.get(dev) {
+            Some((p, l, t)) if *t == tenant => json!({"prefix": p, "label": l, "refused_open": self.refusals.len()}),
+            _ => Value::Null,
+        };
+        (200, json!({"server_time": self.server_time(), "tenant_id": tenant, "user": {"id": user, "name": "Owner"}, "plan": "PRO",
+            "offline_days": self.offline_days, "offline_banner_after_hours": 24, "clock_back_limit_hours": 6, "clock_warn_minutes": 10,
+            "sale_time_window": {"back_hours": 72, "ahead_minutes": 10},
+            "shop": {"tax_mode": self.tax_mode, "block_negative_stock": false, "gst_registration_type": "REGULAR", "state_code": "32"},
+            "device": device}))
+    }
+
+    fn probe(&mut self, user: &str, b: &Value) -> (u16, Value) {
+        let tenant = self.tenant_of(user);
+        if b["p_tenant_id"].as_str() != Some(tenant.as_str()) {
+            return (403, json!({"code": "42501", "message": "Access denied"}));
+        }
+        let mut t = serde_json::Map::new();
+        for (key, since) in b["p_since"].as_object().cloned().unwrap_or_default() {
+            let since = us(since.as_str().unwrap_or(""));
+            let rows: Vec<&Value> = self.tables.get(&key).map(|v| v.iter().filter(|r| us(r["updated_at"].as_str().unwrap_or("")) > since).collect()).unwrap_or_default();
+            let m = rows.iter().filter_map(|r| r["updated_at"].as_str()).max_by_key(|s| us(s)).map(str::to_string);
+            let mut a = json!({"c": rows.len().min(1000), "m": m});
+            if key == "inventory_balances" {
+                let d: Vec<Value> = self.deleted_balances.iter().filter(|(_, at)| us(at) > since).map(|(id, at)| json!([id, at])).collect();
+                a["d"] = Value::Array(d);
+            }
+            t.insert(key, a);
+        }
+        (200, json!({"v": 2, "now": self.server_time(), "restored_at": null, "t": t}))
+    }
+
+    fn read(&self, user: &str, table: &str, q: &HashMap<String, String>) -> (u16, Value) {
+        let tenant = self.tenant_of(user);
+        if q.get("tenant_id").map(String::as_str) != Some(&format!("eq.{tenant}")) {
+            return (400, json!({"code": "PGRST100", "message": "tenant filter missing"}));
+        }
+        let rows = match table {
+            "price_lists" | "party_price_lists" | "item_units" | "product_categories" => Vec::new(),
+            t => match self.tables.get(t) {
+                Some(v) => v.clone(),
+                None if matches!(t, "products" | "clients" | "inventory_balances" | "inventory_locations" | "business_profile") => Vec::new(),
+                None => return (404, json!({"code": "PGRST205", "message": format!("Could not find the table 'public.{t}'")})),
+            },
+        };
+        let mut rows: Vec<Value> = rows.into_iter().filter(|r| r.get("tenant_id").and_then(Value::as_str).map(|t| t == tenant).unwrap_or(true)).collect();
+        if let Some(g) = q.get("updated_at").and_then(|v| v.strip_prefix("gt.")) {
+            let g = us(g);
+            rows.retain(|r| us(r["updated_at"].as_str().unwrap_or("")) > g);
+        }
+        if let Some(or) = q.get("or") {
+            // (updated_at.gt."U",and(updated_at.eq."U",id.gt."I"))
+            let parts: Vec<&str> = or.split('"').collect();
+            if parts.len() < 6 {
+                return (400, json!({"code": "PGRST100", "message": "bad or= filter"}));
+            }
+            let (u, i) = (us(parts[1]), parts[5].to_string());
+            rows.retain(|r| {
+                let ru = us(r["updated_at"].as_str().unwrap_or(""));
+                ru > u || (ru == u && r["id"].as_str().unwrap_or("") > i.as_str())
+            });
+        }
+        rows.sort_by(|a, b| (us(a["updated_at"].as_str().unwrap_or("")), a["id"].as_str().unwrap_or("").to_string()).cmp(&(us(b["updated_at"].as_str().unwrap_or("")), b["id"].as_str().unwrap_or("").to_string())));
+        if let Some(l) = q.get("limit").and_then(|l| l.parse::<usize>().ok()) {
+            rows.truncate(l);
+        }
+        (200, Value::Array(rows))
+    }
+}
+
+// ---------------------------------------------------------------------------- HTTP
+
+struct Req {
+    method: String,
+    path: String,
+    query: HashMap<String, String>,
+    headers: HashMap<String, String>,
+    body: String,
+}
+
+fn pct_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut o = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                o.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        o.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&o).into_owned()
+}
+
+fn read_req(s: &mut TcpStream) -> Option<Req> {
+    s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 8192];
+    let head_end;
+    loop {
+        let n = s.read(&mut tmp).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            head_end = p + 4;
+            break;
+        }
+        if buf.len() > 1 << 20 {
+            return None;
+        }
+    }
+    let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
+    let mut lines = head.split("\r\n");
+    let first = lines.next()?;
+    let mut it = first.split(' ');
+    let method = it.next()?.to_string();
+    let target = it.next()?.to_string();
+    let mut headers = HashMap::new();
+    for l in lines {
+        if let Some((k, v)) = l.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+    let len: usize = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let mut body = buf[head_end..].to_vec();
+    while body.len() < len {
+        let n = s.read(&mut tmp).ok()?;
+        if n == 0 {
+            return None;
+        }
+        body.extend_from_slice(&tmp[..n]);
+    }
+    let (path, qs) = target.split_once('?').unwrap_or((&target, ""));
+    let mut query = HashMap::new();
+    for kv in qs.split('&').filter(|x| !x.is_empty()) {
+        let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+        query.insert(pct_decode(k), pct_decode(v));
+    }
+    Some(Req { method, path: path.to_string(), query, headers, body: String::from_utf8_lossy(&body).into_owned() })
+}
+
+fn write_resp(s: &mut TcpStream, code: u16, body: &Value, cut: bool) {
+    let text = if body.is_null() { String::new() } else { body.to_string() };
+    let reason = match code {
+        200 => "OK",
+        201 => "Created",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        _ => "Status",
+    };
+    let head = format!("HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", text.len());
+    let _ = s.write_all(head.as_bytes());
+    if cut {
+        let _ = s.write_all(&text.as_bytes()[..text.len() / 2]);
+        let _ = s.flush();
+        let _ = s.shutdown(std::net::Shutdown::Both);
+        return;
+    }
+    let _ = s.write_all(text.as_bytes());
+    let _ = s.flush();
+}
+
+fn handle(state: &Arc<Mutex<State>>, mut s: TcpStream) {
+    let Some(req) = read_req(&mut s) else { return };
+    let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+    st.requests += 1;
+    if req.headers.get("apikey").map(String::as_str) != Some(ANON) {
+        drop(st);
+        return write_resp(&mut s, 401, &json!({"message": "Invalid API key"}), false);
+    }
+    // ---- auth
+    if req.path == "/auth/v1/token" {
+        let b: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+        let grant = req.query.get("grant_type").cloned().unwrap_or_default();
+        let (code, out, fault) = if grant == "password" {
+            let email = b["email"].as_str().unwrap_or("");
+            let pw = b["password"].as_str().unwrap_or("");
+            match st.users.iter().find(|u| u.0 == email && u.1 == pw).cloned() {
+                Some(u) => {
+                    st.password_logins += 1;
+                    st.next_family += 1;
+                    let fam = st.next_family;
+                    (200, st.issue(&u.2, fam, None), Fault::None)
+                }
+                None => (400, json!({"error": "invalid_grant", "error_description": "Invalid login credentials", "error_code": "invalid_credentials"}), Fault::None),
+            }
+        } else if grant == "refresh_token" {
+            let rt = b["refresh_token"].as_str().unwrap_or("").to_string();
+            let f = st.pick_fault();
+            let f = if matches!(f, Fault::DropBefore | Fault::Fail503 | Fault::DropAfter) { f } else { Fault::None };
+            if matches!(f, Fault::DropBefore | Fault::Fail503) {
+                st.faults_hit += 1;
+                drop(st);
+                if f == Fault::Fail503 {
+                    write_resp(&mut s, 503, &json!({"message": "upstream"}), false);
+                }
+                return;
+            }
+            st.refreshes += 1;
+            let ans = match st.refresh.get(&rt).cloned() {
+                None => (400, json!({"error": "invalid_grant", "error_code": "refresh_token_not_found", "error_description": "Invalid Refresh Token: Refresh Token Not Found"})),
+                Some(r) if r.revoked => (400, json!({"error": "invalid_grant", "error_code": "refresh_token_already_used", "error_description": "Invalid Refresh Token: Already Used"})),
+                Some(r) if r.child.is_none() => {
+                    let p = Some(rt.clone());
+                    (200, st.issue(&r.user, r.family, p))
+                }
+                Some(r) => {
+                    let active = st.active_of(&rt);
+                    let in_window = r.rotated_at.map(|t| t.elapsed() <= st.reuse_window).unwrap_or(false);
+                    let parent_of_active = st.refresh.get(&active).and_then(|a| a.parent.clone()) == Some(rt.clone());
+                    if in_window || parent_of_active {
+                        (200, st.pair_for(&active))
+                    } else {
+                        st.revocations += 1;
+                        let fam = r.family;
+                        for v in st.refresh.values_mut() {
+                            if v.family == fam {
+                                v.revoked = true;
+                            }
+                        }
+                        (400, json!({"error": "invalid_grant", "error_code": "refresh_token_already_used", "error_description": "Invalid Refresh Token: Already Used"}))
+                    }
+                }
+            };
+            (ans.0, ans.1, f)
+        } else {
+            (400, json!({"error": "unsupported_grant_type"}), Fault::None)
+        };
+        if fault == Fault::DropAfter {
+            st.faults_hit += 1;
+            st.faults_after_commit += 1;
+            return;
+        }
+        drop(st);
+        return write_resp(&mut s, code, &out, false);
+    }
+    if req.path == "/auth/v1/logout" {
+        drop(st);
+        return write_resp(&mut s, 204, &Value::Null, false);
+    }
+    // ---- PostgREST: the access token
+    let bearer = req.headers.get("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("").to_string();
+    let user = match st.access.get(&bearer) {
+        Some((u, until)) if Instant::now() < *until => u.clone(),
+        _ => {
+            drop(st);
+            return write_resp(&mut s, 401, &json!({"code": "PGRST301", "message": "JWT expired"}), false);
+        }
+    };
+    let body: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+    let write_fn = req.path.strip_prefix("/rest/v1/rpc/").filter(|f| f.starts_with("till_") && *f != "till_status" && *f != "till_register");
+    let key_fn = req.path == KEY_FN;
+    let is_write = write_fn.is_some() || (req.method == "POST" && req.path == "/rest/v1/clients") || key_fn;
+    let scripted = if key_fn { st.key_script.pop_front() } else { None };
+    let fault = if key_fn && st.key_fn_down {
+        st.key_calls += 1;
+        Fault::DropBefore
+    } else if let Some(k) = scripted {
+        match k {
+            KeyFault::DropBefore => {
+                st.key_calls += 1;
+                Fault::DropBefore
+            }
+            KeyFault::DropAfter => Fault::DropAfter,
+            KeyFault::BadGateway => {
+                st.key_calls += 1;
+                drop(st);
+                return write_resp(&mut s, 502, &json!({"message": "Bad Gateway"}), false);
+            }
+        }
+    } else if is_write {
+        st.writes += 1;
+        st.pick_fault()
+    } else {
+        // reads: only "no answer" and 503
+        match st.pick_fault() {
+            f @ (Fault::DropBefore | Fault::Fail503) => f,
+            _ => Fault::None,
+        }
+    };
+    if is_write && fault != Fault::None {
+        st.write_faults += 1;
+    }
+    match fault {
+        Fault::DropBefore => {
+            st.faults_hit += 1;
+            return;
+        }
+        Fault::Fail503 => {
+            st.faults_hit += 1;
+            drop(st);
+            return write_resp(&mut s, 503, &json!({"code": "PGRST003", "message": "Timed out acquiring connection from connection pool."}), false);
+        }
+        Fault::Expire401 => {
+            st.faults_hit += 1;
+            st.access.remove(&bearer);
+            drop(st);
+            return write_resp(&mut s, 401, &json!({"code": "PGRST301", "message": "JWT expired"}), false);
+        }
+        _ => {}
+    }
+    let run = |st: &mut State| -> (u16, Value) {
+        if let Some(f) = req.path.strip_prefix("/rest/v1/rpc/") {
+            match f {
+                "till_process_sale" => st.sale(&user, &body),
+                "till_void_sale" => st.void(&body),
+                "till_process_return" => st.ret(&body),
+                "till_shift_open" => st.shift_open(&body),
+                "till_shift_close" => st.shift_close(&body),
+                "till_register" => st.register(&user, &body),
+                "till_status" => st.status(&user, &body),
+                "phone_sync_probe" => st.probe(&user, &body),
+                "till_key_deposit" | "till_key_fetch" => {
+                    st.key_rpc_direct += 1;
+                    (403, json!({"code": "42501", "message": "Access denied"}))
+                }
+                _ => (404, json!({"code": "PGRST202", "message": format!("Could not find the function public.{f}")})),
+            }
+        } else if req.method == "POST" && req.path == "/rest/v1/clients" {
+            st.client_insert(&user, &body)
+        } else if req.method == "POST" && req.path == KEY_FN {
+            st.till_key(&user, &body)
+        } else if req.method == "GET" {
+            let t = req.path.strip_prefix("/rest/v1/").unwrap_or("");
+            st.read(&user, t, &req.query)
+        } else {
+            (404, json!({"message": "not found"}))
+        }
+    };
+    let (mut code, mut out) = run(&mut st);
+    if fault == Fault::Duplicate {
+        // delivered twice (a proxy retried): the second answer is the one that arrives
+        st.faults_hit += 1;
+        let again = run(&mut st);
+        code = again.0;
+        out = again.1;
+    }
+    if !matches!(fault, Fault::None | Fault::Duplicate) {
+        st.faults_hit += 1;
+        st.faults_after_commit += 1;
+    }
+    if key_fn {
+        // never echo the key, in any answer
+        if let Some(k) = body["key"].as_str().filter(|k| !k.is_empty()) {
+            if out.to_string().contains(k) {
+                st.key_echoed += 1;
+                out = json!({"ok": false, "code": "TILL_KEY_SERVER_ERROR"});
+                code = 500;
+            }
+        }
+    }
+    let slow = st.faults.slow_ms;
+    drop(st);
+    match fault {
+        Fault::DropAfter => {}
+        Fault::Fail502After => write_resp(&mut s, 502, &json!({"message": "Bad Gateway"}), false),
+        Fault::CutAfter => write_resp(&mut s, code, &out, true),
+        Fault::SlowAfter => {
+            std::thread::sleep(Duration::from_millis(slow));
+            write_resp(&mut s, code, &out, false)
+        }
+        _ => write_resp(&mut s, code, &out, false),
+    }
+}
+
+impl Mock {
+    /// Starts the mock on a free loopback port.
+    pub fn start(seed: u64) -> Mock {
+        let l = TcpListener::bind("127.0.0.1:0").expect("bind 127.0.0.1");
+        l.set_nonblocking(true).expect("nonblocking");
+        let url = format!("http://{}", l.local_addr().expect("addr"));
+        let mut st = State { access_ttl: Duration::from_secs(3600), reuse_window: Duration::from_secs(10), tax_mode: "EXCLUSIVE".into(), offline_days: 30, rng: seed | 1, ..Default::default() };
+        st.users.push((EMAIL.into(), PASSWORD.into(), "aaaaaaaa-0000-4000-8000-000000000001".into(), TENANT.into()));
+        st.users.push((OTHER_EMAIL.into(), PASSWORD.into(), "aaaaaaaa-0000-4000-8000-000000000002".into(), OTHER_TENANT.into()));
+        st.upsert("inventory_locations", json!({"id": "loc-1", "tenant_id": TENANT, "type": "WAREHOUSE", "created_at": "2026-01-01T00:00:00+00:00"}));
+        st.upsert("business_profile", json!({"id": TENANT, "tenant_id": TENANT, "name": "Mock Kirana", "tax_mode": "EXCLUSIVE"}));
+        let state = Arc::new(Mutex::new(st));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (s2, stop2) = (state.clone(), stop.clone());
+        let join = std::thread::spawn(move || {
+            while !stop2.load(Ordering::SeqCst) {
+                match l.accept() {
+                    Ok((sock, _)) => {
+                        let _ = sock.set_nonblocking(false);
+                        let s3 = s2.clone();
+                        std::thread::spawn(move || handle(&s3, sock));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(2)),
+                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                }
+            }
+        });
+        Mock { url, state, stop, join: Some(join) }
+    }
+
+    pub fn with<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
+        f(&mut self.state.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    /// A small catalogue: whole packets and one loose item, 0/5/12/18% GST.
+    pub fn seed_catalogue(&self, n: usize) {
+        self.with(|s| {
+            let rates = ["0", "5", "12", "18"];
+            for i in 0..n {
+                let (unit, price) = if i % 7 == 3 { ("kg", format!("{}.{:02}", 40 + i % 60, (i * 37) % 100)) } else { ("pcs", format!("{}.{:02}", 10 + i % 90, (i * 13) % 100)) };
+                s.add_product(&format!("PRD-{i:05}"), &format!("Item {i}"), &price, rates[i % 4], Some(&format!("890{i:010}")), unit, "100");
+            }
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------- checks
+
+#[derive(Debug, Default)]
+pub struct Verdict {
+    pub problems: Vec<String>,
+    pub sent: usize,
+    pub refused: usize,
+    pub held: usize,
+}
+
+/// Compares the till's file with what the mock recorded. Called when the till says
+/// nothing is owed any more.
+pub fn verify(mock: &Mock, c: &rusqlite::Connection) -> Verdict {
+    let mut v = Verdict::default();
+    let st = mock.state.lock().unwrap_or_else(|p| p.into_inner());
+    let mut rows: Vec<(i64, String, String, String, String, Option<String>)> = Vec::new();
+    {
+        let mut q = c.prepare("SELECT seq, op_id, kind, ref_id, state, code FROM outbox ORDER BY seq").expect("outbox");
+        let it = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).expect("rows");
+        for r in it {
+            rows.push(r.expect("row"));
+        }
+    }
+    let key = |kind: &str, op: &str, rf: &str| -> String {
+        match kind {
+            "void" | "shift_open" | "shift_close" => rf.to_string(),
+            _ => op.to_string(),
+        }
+    };
+    let mut seq_of: HashMap<(String, String), i64> = HashMap::new();
+    for (seq, op, kind, rf, state, code) in &rows {
+        let k = key(kind, op, rf);
+        seq_of.insert((kind.clone(), k.clone()), *seq);
+        let on_server = match kind.as_str() {
+            "sale" => st.sales.contains_key(&k),
+            "void" => st.sales.get(&k).map(|s| s.voided).unwrap_or(false),
+            "return" => st.returns.contains_key(&k),
+            "shift_open" => st.shifts.contains_key(&k),
+            "shift_close" => st.shifts.get(&k).map(|s| s.1.is_some()).unwrap_or(false),
+            "customer" => st.clients.contains_key(&k),
+            _ => false,
+        };
+        match state.as_str() {
+            "sent" => {
+                v.sent += 1;
+                if !on_server {
+                    v.problems.push(format!("{kind} {k} is marked sent but the server does not have it"));
+                }
+            }
+            "refused" => {
+                v.refused += 1;
+                if on_server {
+                    v.problems.push(format!("{kind} {k} is marked refused but the server has it"));
+                }
+                if code.as_deref().unwrap_or("").is_empty() {
+                    v.problems.push(format!("{kind} {k} is refused without a code"));
+                }
+                if !st.refusals.iter().any(|r| r.1 == k) {
+                    v.problems.push(format!("{kind} {k} is refused on the till but the server never refused it"));
+                }
+            }
+            "waiting" | "unconfirmed" => v.held += 1,
+            other => v.problems.push(format!("{kind} {k} is in state {other}")),
+        }
+    }
+    // Everything the server did came from this till, once, under the same bill number.
+    let local_bills: HashMap<String, String> = {
+        let mut q = c.prepare("SELECT id, number FROM bills").expect("bills");
+        q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).expect("rows").map(|r| r.expect("row")).collect()
+    };
+    for (id, s) in &st.sales {
+        match local_bills.get(id) {
+            None => v.problems.push(format!("the server has a sale {id} this till never made")),
+            Some(n) if *n != s.bill_no => v.problems.push(format!("sale {id}: till number {n}, server number {}", s.bill_no)),
+            _ => {}
+        }
+    }
+    let mut seen = HashSet::new();
+    for e in &st.log {
+        if !seen.insert(e.clone()) {
+            v.problems.push(format!("the server did {} {} twice", e.0, e.1));
+        }
+    }
+    // Strict FIFO: first applications in waiting-list order (a refused row sent again
+    // later by the owner is the only exception).
+    let mut last = 0i64;
+    for (kind, id) in &st.log {
+        let Some(&seq) = seq_of.get(&(kind.clone(), id.clone())) else { continue };
+        // what this row waited behind: its own refusal, its bill's, its customer's
+        let mut roots = vec![id.clone()];
+        if let Some(sale) = st.returns.get(id) {
+            roots.push(sale.clone());
+        }
+        if let Some(cu) = st.sales.get(id).and_then(|s| s.body["customer_id"].as_str().map(str::to_string)) {
+            roots.push(cu);
+        }
+        if st.refusals.iter().any(|r| roots.contains(&r.1)) {
+            continue;
+        }
+        if seq < last {
+            v.problems.push(format!("{kind} {id} (#{seq}) reached the server after #{last}"));
+        }
+        last = last.max(seq);
+    }
+    for x in &st.violations {
+        v.problems.push(format!("contract order: {x}"));
+    }
+    v
+}

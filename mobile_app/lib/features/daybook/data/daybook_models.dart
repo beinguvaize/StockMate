@@ -44,7 +44,7 @@ class DayBookRecord {
   );
 }
 
-enum EntryType { income, expense, creditSale }
+enum EntryType { income, expense, creditSale, refund }
 
 class DayBookEntry {
   final String id;
@@ -81,6 +81,18 @@ class DayBookLedger {
   final double bankPurchPaid;
   final double totalPurchPaid;
   final double cashOut;
+
+  /// Money paid back to clients that day (client_refunds): cash ones are in
+  /// [cashOut]; UPI and bank ones are shown but not counted against the
+  /// drawer. [refundsRead] is false when they could not be read (offline).
+  final double cashRefunds;
+  final double bankRefunds;
+  final bool refundsRead;
+
+  /// Later collections taken back off a bill that day (20270230): cash ones
+  /// are in [cashOut]; UPI and bank ones are shown but not from the drawer.
+  final double cashReversed;
+  final double bankReversed;
   final double closingBal;
   final bool isLocked;
   final DateTime? closedAt;
@@ -110,6 +122,8 @@ class DayBookLedger {
     this.cashIn = 0, this.bankIn = 0,
     this.totalExpenses = 0, this.cashPurchPaid = 0, this.bankPurchPaid = 0,
     this.totalPurchPaid = 0, this.cashOut = 0,
+    this.cashRefunds = 0, this.bankRefunds = 0, this.refundsRead = true,
+    this.cashReversed = 0, this.bankReversed = 0,
     required this.closingBal,
     required this.isLocked,
     this.closedAt,

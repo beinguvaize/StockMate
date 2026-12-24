@@ -13,6 +13,8 @@ import { Button } from '../../components/ui/button';
 import { Tabs } from '../../components/ui/Tabs';
 import Dialog from '../../components/ui/Dialog';
 import TopBarSlot from '../../components/TopBarSlot';
+import TillRefusedBanner from '../../components/sales/TillRefusedBanner';
+import HeldDeliveryBanner from '../../components/sales/HeldDeliveryBanner';
 import InvoiceBuilder from './components/InvoiceBuilder';
 import InvoiceList from './components/InvoiceList';
 import SalePrintDispatcher from './components/SalePrintDispatcher';
@@ -22,12 +24,15 @@ import ConvertToInvoiceSheet from './components/ConvertToInvoiceSheet';
 import TablesFloor from './components/TablesFloor';
 import { useTables } from '../../hooks/useTables';
 import { useKOT } from '../../hooks/useKOT';
-import { printKOT } from '../../lib/kotPrint';
+import { printKOT, kotNotice } from '../../lib/kotPrint';
 import { deductRecipeIngredients } from '../../lib/recipeDeduct';
-import { calculateGST } from '../../lib/gstEngine';
+import { counterInvoiceGst } from '../../lib/counterInvoice';
+import { serverWroteInvoice } from '../../lib/serverInvoice';
+import { deliveryFieldsOf, heldDeliveryStore, sendDeliveryDetails } from '../../lib/deliveryDetails';
+import { editMetaOf } from './lib/editMeta';
 import { supabase } from '../../lib/supabase';
 import { readHandoff, saleIsConversion, markFailedWords } from '../../lib/convertHandoff';
-import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { classifyWrite, withStatus } from '../../lib/serverReach';
 import { useEstimates } from '../../hooks/useEstimates';
 import { useOrders } from '../../hooks/useOrders';
 import { markUnsaved } from '../../lib/unsavedWork';
@@ -36,6 +41,9 @@ import { billBlocks, billRef } from '../../lib/billDelete';
 import { knownBalance } from '../../components/clients/paymentActions';
 import { isElectron } from '../../lib/offline/hookAdapter';
 import { NO_HOLD } from '../../lib/moneyGate';
+import { editFailureMessage } from './lib/saleSaveOutcome';
+import useReturnRefunds from './lib/useReturnRefunds';
+import { runDispatch } from './lib/billDispatch';
 
 const SalesPage = () => {
   // Maximize window to full-screen in Electron (POS kiosk mode).
@@ -52,7 +60,7 @@ const SalesPage = () => {
   const [convertSale, setConvertSale] = useState(null);
   const [convertSubmitting, setConvertSubmitting] = useState(false);
   const { addNotification } = useNotifications();
-  const { hasPermission } = useAuth();
+  const { hasPermission, currentUser, isOwner } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
   const { currentTenantId, businessProfile, currentTenant, businessType, isModuleOn } = useTenant();
@@ -89,16 +97,42 @@ const SalesPage = () => {
       items,
     });
     if (error) { addNotification('KOT failed: ' + error.message, 'error'); return false; }
-    printKOT(data);
-    addNotification(`KOT #${data.ticket_no} sent to kitchen`, 'success');
+    let printed = false;
+    try {
+      printed = printKOT(data) !== false;
+    } catch (err) {
+      console.error('[KOT] print failed:', err);
+    }
+    const notice = kotNotice(data.ticket_no, printed);
+    addNotification(notice.text, notice.type, printed ? undefined : 15000);
+    // The ticket exists either way: mark the lines fired so a retry does not
+    // create a second ticket for the same dishes.
     return true;
   };
   const { sales, clients, invoices, salesReturns, placeSale, editSale, dispatchSale, createInvoice, updateInvoiceDelivery, deleteSale: removeSale, settleSale, processSalesReturn, reverseSalesReturn, convertSaleToInvoice, loading: salesLoading, stale: salesStale, refetch: refetchSales, moneyHold: salesHold = NO_HOLD } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
 
-  const handleReverseReturn = async (returnId) => {
-    const { error } = await reverseSalesReturn(returnId);
-    if (error) { addNotification('Undo failed: ' + error.message, 'error'); return; }
-    addNotification('Return undone. Stock re-deducted, the sale can be edited again.', 'success');
+  // Delivery details that could not reach their bill's invoice yet (the bill
+  // still uploading, offline, no invoice row): kept on this device, shown
+  // with Try again (lib/deliveryDetails). Never dropped on their own.
+  const heldStore = React.useMemo(
+    () => heldDeliveryStore(typeof localStorage !== 'undefined' ? localStorage : null, currentTenantId),
+    [currentTenantId],
+  );
+  const [heldDelivery, setHeldDelivery] = useState(() => heldStore.list());
+  const [heldBusy, setHeldBusy] = useState(null);
+  useEffect(() => { setHeldDelivery(heldStore.list()); }, [heldStore]);
+  const sendDelivery = async (entry) => {
+    setHeldBusy(entry.invoiceId);
+    try {
+      return await sendDeliveryDetails({
+        update: updateInvoiceDelivery,
+        held: heldStore,
+        notify: (words) => addNotification(words, 'error', 12000),
+      }, entry);
+    } finally {
+      setHeldBusy(null);
+      setHeldDelivery(heldStore.list());
+    }
   };
 
   // Wrap placeSale: auto-create invoice for credit sales (settlement) and
@@ -126,46 +160,46 @@ const SalesPage = () => {
     // Six sales carried duplicates before this was caught, and a client
     // statement billed both.
     //
-    // So only create when the server did not: a delivery that was paid in full
-    // leaves nothing outstanding and therefore has no server invoice. When the
-    // server did create one, add the delivery details to THAT row instead of
-    // writing a second document.
+    // So only create when the server did not. Since 20270176 the server also
+    // writes it, PAID, for a named client's bill paid in full; before that a
+    // paid delivery had no server invoice. A paid bill of a named client asks
+    // the server (lib/serverInvoice), so the page is right before and after
+    // the migration. When the server did create one, add the delivery details
+    // to THAT row instead of writing a second document.
     const totalAmount   = Number(saleData.totalAmount ?? result?.totalAmount ?? 0);
     const paidAmount    = Number(saleData.paidAmount ?? (isCredit ? 0 : totalAmount));
-    const serverInvoiced = Boolean(hasClient) && (totalAmount - paidAmount) > 0.005;
+    const mayCreate     = (isCredit && hasClient) || isDelivery;
+    const serverInvoiced = mayCreate && await serverWroteInvoice({
+      hasClient: Boolean(hasClient),
+      owes: (totalAmount - paidAmount) > 0.005,
+      queued: Boolean(result?.queued),
+      probe: async () => {
+        const { data, error } = await supabase.from('invoices').select('id')
+          .eq('tenant_id', currentTenantId).eq('id', `INV-${result.id}`).maybeSingle();
+        if (error) throw error;
+        return !!data;
+      },
+    });
 
-    const needsInvoice = ((isCredit && hasClient) || isDelivery) && !serverInvoiced;
+    const needsInvoice = mayCreate && !serverInvoiced;
 
     if (serverInvoiced && isDelivery) {
-      await updateInvoiceDelivery(`INV-${result.id}`, {
-        delivery_required: true,
-        delivery_status:   'PENDING',
-        delivery_address:  saleData.deliveryAddress || null,
-        delivery_zone:     saleData.deliveryZone    || null,
-        delivery_date:     saleData.deliveryDate    || null,
-        delivery_notes:    saleData.deliveryNotes   || null,
-        delivery_fee:      saleData.deliveryFee     || 0,
-      });
+      // Not awaited: a bill still uploading makes this wait (bounded) for the
+      // sync, and the sale itself is already saved. A failure is said and the
+      // details are kept with Try again (HeldDeliveryBanner).
+      sendDelivery({ invoiceId: `INV-${result.id}`, saleId: result.id, fields: deliveryFieldsOf(saleData) })
+        .catch((err) => console.error('[delivery] sending delivery details failed:', err));
     }
 
     if (needsInvoice) {
       const client = clients.find(c => c.id === saleData.clientId);
-      const draftItems = (saleData.items || []).map(i => ({
-        name:     i.name,
-        qty:      i.quantity,
-        // POS prices INCLUDE GST -- the same convention process_sale and the ITC
-        // back-out use. computeLineTax treats rate as exclusive and adds tax on
-        // top, which is how the duplicate invoices came out at exactly 1.18x the
-        // sale. Hand it the exclusive rate so the invoice total matches the sale.
-        rate:     (Number(i.price) || 0) / (1 + ((Number(i.taxRate) || 0) / 100)),
-        taxRate:  i.taxRate || 0,
-        cess:     Number(i.cess ?? i.cess_rate ?? 0),
-        sku:      i.sku || '',
-        hsn_code: i.hsn_code || '',
-        unit:     i.unit || 'PCS',
-      }));
-      // Single source of GST truth — keeps taxable/tax/grand consistent.
-      const gst = calculateGST(draftItems, businessProfile?.state || '', client?.state || '');
+      // The same taxable value and GST the sale was saved with (a bill is a
+      // sales row AND an invoices row; GSTR-3B reads this invoice first).
+      const gst = counterInvoiceGst(saleData, {
+        businessState: businessProfile?.state || '',
+        clientState: client?.state || '',
+        taxMode: businessProfile?.tax_mode || 'EXCLUSIVE',
+      });
 
       await createInvoice({
         sale_id:         result.id,
@@ -221,7 +255,7 @@ const SalesPage = () => {
         : await advanceOrderStatus(src.id, 'INVOICED', { saleId });
     } catch (e) { res = { error: e }; }
     if (res?.error) {
-      const f = classifyWriteFailure(res.error, { noun: 'status' });
+      const f = classifyWrite(res.error, { noun: 'status' });
       const why = f.maySaved ? `${f.title}. It may have been saved; check before trying again. ${f.detail}` : f.detail;
       console.error('[convert] marking billed failed', res.error);
       addNotification(markFailedWords(src, why), 'error', 10000);
@@ -231,17 +265,17 @@ const SalesPage = () => {
   const { products, inventoryBalances, inventoryLocations, loading: productsLoading, refetch: refetchInventory, refreshStock } = useInventory(currentTenantId);
   // Stores where POS sales are rung (warehouses/branches, not vehicles).
   const posStores = (inventoryLocations || []).filter(l => (l.type || 'WAREHOUSE') !== 'VEHICLE' && !l.deleted_at);
-  const { users: staff = [], recordClientPayment } = usePeople(currentTenantId);
+  const { users: staff = [], recordClientPayment, unsurePayment, checkClientPayment } = usePeople(currentTenantId);
 
   const [activeTab, setActiveTab] = useState('pos'); // 'tables' | 'pos' | 'history' | 'returns'
-  // The builder's full-page checkout is open (the tabs step aside for it).
+  // The register's payment step is open. The tabs and banners stay (the
+  // redesigned register keeps the bill in view, no full-page checkout); this
+  // only holds back an update reload while a payment is being taken.
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   // The payment step is open: no update reload under it (lib/swUpdate.js).
   useEffect(() => { markUnsaved('pos-checkout', checkoutOpen); }, [checkoutOpen]);
   useEffect(() => () => markUnsaved('pos-checkout', false), []);
   const [printingSale, setPrintingSale] = useState(null);
-  const [returnSale, setReturnSale] = useState(null);
-  const [returnLoading, setReturnLoading] = useState(false);
 
   // Sale being edited → opens the POS builder prefilled. editCart maps the
   // stored sale.items shape onto InvoiceBuilder cart lines.
@@ -258,17 +292,7 @@ const SalesPage = () => {
       };
     });
   }, [editingSale]);
-  const editMeta = React.useMemo(() => editingSale ? {
-    clientId: editingSale.shopId || editingSale.clientId || editingSale.client_id || 'WALKIN',
-    paymentMethod: editingSale.paymentMethod || editingSale.payment_method || 'CASH',
-    // Preserve original sale date so editing doesn't silently move the sale
-    // to today (the builder defaults to todayISOInAppTZ() when date is absent).
-    date: editingSale.date || null,
-    // Original amount actually paid — prefilled so the edit keeps the real
-    // payment state. Lower it to turn a Paid sale into Pending/Partial.
-    paidAmount: Number(editingSale.paidAmount ?? editingSale.paid_amount ?? 0),
-    totalAmount: Number(editingSale.totalAmount ?? editingSale.total_amount ?? 0),
-  } : null, [editingSale]);
+  const editMeta = React.useMemo(() => editMetaOf(editingSale), [editingSale]);
 
   const returnedSaleIds = React.useMemo(
     () => new Set((salesReturns || []).map(r => r.sale_id).filter(Boolean)),
@@ -282,7 +306,7 @@ const SalesPage = () => {
   // back to the account, where the bill's row comes into view. Read once,
   // then cleared so a reload or Back does not reopen it.
   const [handBack, setHandBack] = useState(() => location.state?.back || null);
-  const [openSaleId] = useState(() => location.state?.openSaleId || null);
+  const [openSaleId, setOpenSaleId] = useState(() => location.state?.openSaleId || null);
   const [pendingEditId, setPendingEditId] = useState(() => location.state?.editSaleId || null);
   useEffect(() => {
     if (location.state?.openSaleId || location.state?.editSaleId) {
@@ -318,7 +342,7 @@ const SalesPage = () => {
   }, [inventoryLocations]);
   const handleEditSale = async (saleData) => {
     const result = await editSale(editingSale.id, saleData);
-    if (result?.error) { addNotification('Update failed: ' + result.error.message, 'error'); return result; }
+    if (result?.error) { addNotification(editFailureMessage(result), 'error'); return result; }
     return result;
   };
 
@@ -360,14 +384,15 @@ const SalesPage = () => {
     return result;
   };
 
-  const handleSalesReturn = async (payload) => {
-    setReturnLoading(true);
-    const { error } = await processSalesReturn({ ...payload, id: generateRef('CRN') });
-    setReturnLoading(false);
-    if (error) { addNotification('Return failed: ' + error.message, 'error'); return; }
-    setReturnSale(null);
-    addNotification('Return processed, stock restored.', 'success');
-  };
+  // Cash return and refund: the Return items form, Undo return's refusal,
+  // the refund slip (lib/useReturnRefunds). One return id per opened form.
+  const refundFlow = useReturnRefunds({
+    tenantId: currentTenantId, userId: currentUser?.id, isOwner: !!isOwner,
+    sales, clients, invoices, salesReturns, processSalesReturn, reverseSalesReturn,
+    refetchSales, addNotification, navigate, business: businessProfile || {},
+    cur: businessProfile?.currencySymbol || '₹',
+  });
+  const returnSale = refundFlow.returnSale;
 
   // Fast-moving products — rank by total quantity sold over the recent
   // sales window so the POS "Quick add" tiles surface what actually moves.
@@ -438,21 +463,26 @@ const SalesPage = () => {
       <TopBarSlot>{todayFigures}</TopBarSlot>
       <div className="hidden sm:flex md:hidden mb-3">{todayFigures}</div>
 
-      {/* Checkout takes the page over, as in the approved design: the tabs
-          step aside while it is open and come back with "Back to cart". */}
-      {!checkoutOpen && (
-        <Tabs
-          ariaLabel="Sales"
-          className="m-rise mb-[18px] -mt-1 overflow-x-auto no-scrollbar"
-          items={tabItems}
-          value={activeTab}
-          onChange={(k) => { if (k === 'tables') setActiveTable(null); setActiveTab(k); }}
-        />
-      )}
+      {/* The register keeps its tabs on screen in every step. */}
+      <Tabs
+        ariaLabel="Sales"
+        className="m-rise mb-[18px] -mt-1 overflow-x-auto no-scrollbar"
+        items={tabItems}
+        value={activeTab}
+        onChange={(k) => { if (k === 'tables') setActiveTable(null); setActiveTab(k); }}
+      />
+
+      {/* Desktop till bills refused by the server (owner only; none for a shop without a till). */}
+      <TillRefusedBanner />
+
+      {/* Delivery details not on their invoice yet: kept here, Try again. */}
+      <HeldDeliveryBanner held={heldDelivery} busy={heldBusy}
+        onRetry={(h) => { sendDelivery(h).catch((err) => console.error('[delivery] retry failed:', err)); }}
+        onDiscard={(h) => setHeldDelivery(heldStore.release(h.invoiceId))} />
 
       {/* The save went through; reading it back did not. Say so, and offer
           the full re-read, rather than leaving the list quietly behind. */}
-      {salesStale && !checkoutOpen && (
+      {salesStale && (
         <div role="status" className="mb-3 flex items-center justify-between gap-3 rounded-xl border border-sep px-3.5 py-2.5 text-[12.5px] text-body">
           <span>{salesStale}</span>
           <button type="button" onClick={() => refetchSales()} className="shrink-0 font-semibold text-ink underline underline-offset-2">
@@ -477,7 +507,7 @@ const SalesPage = () => {
           />
         ) : activeTab === 'pos' ? (
           <>
-            {isResto && activeTable && !checkoutOpen && (
+            {isResto && activeTable && (
               <div className="m-rise flex items-center justify-between gap-3 mb-3 px-4 py-2.5 rounded-xl bg-amber-soft">
                 <span className="font-tight text-[13.5px] font-semibold text-ink">Table {activeTable.table.label}</span>
                 <Button variant="link" size="xs" className="px-0"
@@ -486,7 +516,7 @@ const SalesPage = () => {
                 </Button>
               </div>
             )}
-            {editingSale && !checkoutOpen && (
+            {editingSale && (
               <div className="m-rise flex items-center justify-between gap-3 mb-3 px-4 py-2.5 rounded-xl bg-amber-soft">
                 <span className="text-[13px] text-ink-2">
                   <b className="font-tight font-semibold text-ink">Editing sale #{String(editingSale.id).split('-').pop()}</b>
@@ -527,7 +557,21 @@ const SalesPage = () => {
               editMeta={editMeta}
               onEditDone={() => { if (handBack) goBack(); else { setEditingSale(null); setActiveTab('history'); } }}
               onRecordPayment={recordClientPayment}
+              unsurePayment={unsurePayment}
+              onCheckPayment={async (clientId) => {
+                const result = await checkClientPayment(clientId);
+                refetchSales();   // the register's own client list, behind the answer
+                return result;
+              }}
               onCheckoutChange={setCheckoutOpen}
+              onOpenSale={(id) => { setOpenSaleId(id); setActiveTab('history'); }}
+              onMakeInvoice={(id) => {
+                // The sale row is in the list once it is read back; until then
+                // (just queued, offline) open it in History instead.
+                const sale = (sales || []).find(x => x.id === id);
+                if (sale) setConvertSale(sale);
+                else { setOpenSaleId(id); setActiveTab('history'); }
+              }}
             />
           </>
         ) : activeTab === 'history' ? (
@@ -543,13 +587,13 @@ const SalesPage = () => {
             initialDetailId={openSaleId}
             onSettle={settleSale}
             onPrint={printSale}
-            onReturn={setReturnSale}
+            onReturn={refundFlow.openReturn}
             onEdit={startEdit}
-            onDispatch={dispatchSale}
+            onDispatch={(saleId) => runDispatch(saleId, { dispatchSale, notify: addNotification, reread: refetchSales })}
             onConvertToInvoice={(sale) => setConvertSale(sale)}
           />
         ) : (
-          <SalesReturnsList returns={salesReturns} onReverse={handleReverseReturn} />
+          <SalesReturnsList returns={salesReturns} onReverse={refundFlow.undo} paidBack={refundFlow.paidBack} />
         )}
       </div>
 
@@ -579,7 +623,7 @@ const SalesPage = () => {
                 if (!clientId && form.name && form.gstin) {
                   try {
                     const newId = generateRef('CLI');
-                    const { data: ins, error: insErr } = await supabase
+                    const { data: ins, error: insErr } = withStatus(await supabase
                       .from('clients')
                       .insert({
                         id:                  newId,
@@ -593,7 +637,7 @@ const SalesPage = () => {
                         outstanding_balance: 0,
                       })
                       .select('id')
-                      .maybeSingle();
+                      .maybeSingle());
                     if (insErr) {
                       // eslint-disable-next-line no-console
                       console.warn('[convert] client auto-create failed (non-fatal)', insErr);
@@ -637,7 +681,8 @@ const SalesPage = () => {
       {/* Sales Return Modal */}
       <Dialog
         open={!!returnSale}
-        onClose={() => setReturnSale(null)}
+        onClose={refundFlow.closeReturn}
+        width={600}
         title="Return items"
         subtitle="Credit note. Returned items go back into stock."
       >
@@ -646,12 +691,15 @@ const SalesPage = () => {
             sale={returnSale}
             clients={clients}
             products={products}
-            onSave={handleSalesReturn}
-            loading={returnLoading}
-            onCancel={() => setReturnSale(null)}
+            onSave={refundFlow.submit}
+            loading={refundFlow.loading}
+            taxMode={businessProfile?.tax_mode || 'EXCLUSIVE'}
+            onCancel={refundFlow.closeReturn}
+            {...refundFlow.formProps}
           />
         )}
       </Dialog>
+      {refundFlow.overlays}
 
       <DeleteBillDialog sale={deletingSale}
         clientName={(clients || []).find(c => c.id === (deletingSale?.shopId ?? deletingSale?.clientId))?.name || ''}

@@ -3,6 +3,7 @@ import { supabase } from '../lib/supabase';
 import { fetchIdsThenRows } from '../lib/fetchIdsThenRows';
 import { hydrateSales } from '../lib/saleLines';
 import { rankTopSelling } from '../lib/topSelling';
+import { usePageRead } from './usePageRead';
 
 // Only what the ranking reads: the void flags and the lines (from the
 // sale_items table, with the blob as the fallback hydrateSale already uses).
@@ -76,6 +77,8 @@ export default function useTopSellingSales(tenantId, range) {
   }, [tenantId, start, end]);
 
   useEffect(() => { load(); }, [load]);
+  // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).
+  usePageRead(load, { loading, error, enabled: !!tenantId });
   return { sales, loading, error, refetch: load };
 }
 

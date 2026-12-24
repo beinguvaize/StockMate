@@ -5,6 +5,7 @@ import { useOnReconnect } from './useNeedsInternet';
 import { generateRef } from '../lib/utils';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
+import { usePageRead } from './usePageRead';
 
 // Resolve which account a payment lands in.
 // Pass an account ID directly (from dynamic POS buttons) → returns it as-is
@@ -316,5 +317,7 @@ export function useAccounts(tenantId) {
     return { error: null };
   };
 
+  // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).
+  usePageRead(fetchAll, { loading: loading || ledgerLoading, error: error || ledgerError, enabled: !!tenantId });
   return { accounts, txns, balances, loading, error, ledgerError, ledgerLoading, refetch: fetchAll, createAccount, updateAccount, removeAccount, setDefaultAccount, addTxn, transfer, loanPayments, payEMI };
 }

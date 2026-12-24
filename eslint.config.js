@@ -6,7 +6,8 @@ import react from 'eslint-plugin-react'
 import { defineConfig, globalIgnores } from 'eslint/config'
 
 export default defineConfig([
-  globalIgnores(['dist']),
+  // src/lib/rustcore/pkg is wasm-pack output, checked in as generated (see its README).
+  globalIgnores(['dist', 'src/lib/rustcore/pkg']),
   {
     files: ['**/*.{js,jsx}'],
     plugins: { react },

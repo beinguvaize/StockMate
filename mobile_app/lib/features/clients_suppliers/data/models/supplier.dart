@@ -7,6 +7,7 @@ class Supplier {
   final String? address;
   final double? balance;
   final String? notes;
+  final String? gstin;
   final DateTime? createdAt;
 
   Supplier({
@@ -18,6 +19,7 @@ class Supplier {
     this.address,
     this.balance,
     this.notes,
+    this.gstin,
     this.createdAt,
   });
 
@@ -31,6 +33,7 @@ class Supplier {
       address: json['address'] as String?,
       balance: (json['balance'] as num?)?.toDouble(),
       notes: json['notes'] as String?,
+      gstin: json['gstin'] as String?,
       createdAt: json['created_at'] != null ? DateTime.parse(json['created_at'] as String) : null,
     );
   }
@@ -45,6 +48,7 @@ class Supplier {
       'address': address,
       'balance': balance,
       'notes': notes,
+      'gstin': gstin,
     };
   }
 }

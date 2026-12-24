@@ -2,7 +2,8 @@
  * StockMate — Electron preload.
  * Exposes a minimal, safe API to the renderer:
  *  - isElectron flag (used to pick HashRouter over BrowserRouter)
- *  - updates: manual check, install, and status subscription
+ *  - updates: manual check, install, status subscription; on a Mac the
+ *    last notice and opening the installer (macUpdate.cjs)
  */
 const { contextBridge, ipcRenderer } = require('electron');
 
@@ -12,6 +13,9 @@ contextBridge.exposeInMainWorld('electron', {
   updates: {
     check:   () => ipcRenderer.invoke('update:check'),
     install: () => ipcRenderer.invoke('update:install'),
+    // Mac only: the last notice, and open the installer in the browser.
+    last:     () => ipcRenderer.invoke('update:last'),
+    download: () => ipcRenderer.invoke('update:download'),
     onStatus: (callback) => {
       const handler = (_event, payload) => callback(payload);
       ipcRenderer.on('update:status', handler);

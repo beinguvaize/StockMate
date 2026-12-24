@@ -5,6 +5,8 @@
  * Ensures consistent rounding, currency formatting, and date math.
  */
 
+import { getAppLocale } from '../lib/utils';
+
 // Standard 2-decimal rounding for currency (avoids floating point drift)
 export const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -18,7 +20,7 @@ export const formatINR = (val) =>
   }).format(val || 0);
 
 // Generic currency formatter with symbol support
-export const formatCurrency = (val, symbol = '₹') => `${symbol}${round2(val).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+export const formatCurrency = (val, symbol = '₹') => `${symbol}${round2(val).toLocaleString(getAppLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 // Days between two dates
 export const daysBetween = (dateStr, reference = new Date()) => {
@@ -77,6 +79,7 @@ export const DEFAULT_CHART_OF_ACCOUNTS = [
   { code: '1000', name: 'Cash & Bank', type: ACCOUNT_TYPES.ASSET, category: 'Current Assets' },
   { code: '1100', name: 'Accounts Receivable', type: ACCOUNT_TYPES.ASSET, category: 'Current Assets' },
   { code: '1200', name: 'Inventory', type: ACCOUNT_TYPES.ASSET, category: 'Current Assets' },
+  { code: '1250', name: 'Input GST Receivable', type: ACCOUNT_TYPES.ASSET, category: 'Current Assets' },
   { code: '1500', name: 'Fixed Assets (Vehicles)', type: ACCOUNT_TYPES.ASSET, category: 'Non-Current Assets' },
   // Liabilities
   { code: '2000', name: 'Accounts Payable', type: ACCOUNT_TYPES.LIABILITY, category: 'Current Liabilities' },

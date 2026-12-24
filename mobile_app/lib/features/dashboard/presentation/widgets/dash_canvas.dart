@@ -1,18 +1,13 @@
 import 'dart:math' as math;
 
-import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
-import 'package:mobile_app/core/database/sync_status_pill.dart'
-    show connectivityProvider, pendingSyncCountProvider;
-import 'package:mobile_app/core/database/sync_service.dart' show BillNotSentException;
 import 'package:mobile_app/core/design/bl_widgets.dart';
-import 'package:mobile_app/core/sync/bill_sender.dart';
-import 'package:mobile_app/core/sync/shop_sync_settings.dart';
+import 'package:mobile_app/core/sync/sync_control.dart';
 import 'package:mobile_app/core/sync/sync_strings.dart';
-import 'package:mobile_app/core/sync/sync_ui.dart';
+import 'package:mobile_app/features/settings/presentation/sync_sheet.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/core/widgets/logo_mark.dart';
 import 'package:mobile_app/widgets/motion/motion_curves.dart';
@@ -25,13 +20,17 @@ import '../providers/telemetry_provider.dart';
 
 // ── Header ──────────────────────────────────────────────────────────────────
 
-/// Logo mark, shop name, "Owner · Synced", then the bell and the menu.
+/// Logo mark, shop name, the sync line, then the bell and the menu.
+///
+/// The sync line (board phsync-01) is one control: the whole line, with a
+/// small arrow, opens the sync sheet, where Refresh (Sync now) and Send now
+/// live. Pull down on the Dashboard still refreshes.
 class DashHeader extends ConsumerWidget {
   final VoidCallback onMenu;
   final VoidCallback onBell;
   final bool showingSavedFigures;
 
-  /// "Refresh" on the line (sync-04): the screen's own pull-to-refresh.
+  /// Kept for callers; Refresh is now Sync now in the sheet, and pull down.
   final VoidCallback? onRefresh;
   const DashHeader(
       {super.key,
@@ -40,91 +39,13 @@ class DashHeader extends ConsumerWidget {
       this.onRefresh,
       this.showingSavedFigures = false});
 
-  static const _actionColor = Color(0xFFB45309);
-
-  Future<void> _sendNow(BuildContext context, BillSender sender) async {
-    try {
-      final r = await sender.flushNow();
-      if (!r.allSent && context.mounted) {
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
-          content: Text(r.refused > 0
-              ? 'The server refused ${r.refused == 1 ? 'a bill' : '${r.refused} bills'}. Open Sync diagnostics to see why.'
-              : SyncStrings.notSentReason),
-          behavior: SnackBarBehavior.floating,
-        ));
-      }
-    } on BillNotSentException catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.maybeOf(context)
-            ?.showSnackBar(SnackBar(content: Text(e.reason)));
-      }
-    }
-  }
-
-  static String _role(List<String> roles) {
-    if (roles.contains('OWNER')) return 'Owner';
-    if (roles.contains('GLOBAL_ADMIN')) return 'Admin';
-    if (roles.contains('DRIVER')) return 'Driver';
-    if (roles.contains('SALES')) return 'Sales';
-    if (roles.contains('STAFF')) return 'Staff';
-    return '';
-  }
-
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final ctx = ref.watch(tenantContextProvider).value;
-    final sender = ref.watch(billSenderProvider);
-    final waitingBills = sender.pendingBillCount;
-    // Owed to the network, not held on purpose (send_bills_mode).
-    final pending = ((ref.watch(pendingSyncCountProvider).asData?.value ?? 0) -
-            waitingBills)
-        .clamp(0, 1 << 30);
-    final offline = ref.watch(connectivityProvider).asData?.value ==
-        ConnectivityResult.none;
-    final mode = ref.watch(currentShopSyncSettingsProvider).syncMode;
-    final now = ref.watch(minuteTickProvider).valueOrNull ?? DateTime.now();
-    final last = ref.watch(lastRefreshProvider).valueOrNull;
-
-    // What is true now: bills waiting first (never "Synced" while they
-    // wait), then the network queue, then how fresh the lists are.
-    String sync;
-    Color dot;
-    String? action;
-    VoidCallback? onAction;
-    var showRole = true;
-    if (waitingBills > 0) {
-      showRole = false;
-      dot = Bl.amber;
-      if (offline) {
-        sync = '${SyncStrings.billsWaiting(waitingBills)} · ${SyncStrings.noInternet}';
-      } else {
-        final at = sender.nextSendAt;
-        sync = at == null
-            ? '${SyncStrings.billsWaiting(waitingBills)} · '
-            : '${SyncStrings.billsWaiting(waitingBills)} · ${SyncStrings.sendsIn(minutesUntil(at, now))} · ';
-        action = SyncStrings.sendNow;
-        onAction = sender.isSending ? null : () => _sendNow(context, sender);
-      }
-    } else if (offline) {
-      sync = pending > 0 ? 'Offline · $pending waiting' : 'Offline';
-      dot = Bl.amber;
-    } else if (pending > 0) {
-      sync = '$pending waiting to sync';
-      dot = Bl.amber;
-    } else if (showingSavedFigures) {
-      sync = 'Showing saved figures';
-      dot = Bl.amber;
-    } else if ((mode == SyncMode.tenMinutes || mode == SyncMode.hour) && last != null) {
-      sync = '${SyncStrings.updatedAgo(minutesSince(last, now))} · ';
-      dot = const Color(0xFFB8BCC2);
-      action = SyncStrings.refresh;
-      onAction = onRefresh;
-    } else {
-      sync = 'Synced';
-      dot = Bl.green;
-    }
-    final role = _role(ctx?.roles ?? const []);
+    final s = watchSyncControl(ref, showingSavedFigures: showingSavedFigures);
     final name = ctx?.tenant.name ?? '';
+    final tone = s.tone;
+    final strong = tone == SyncTone.amber || tone == SyncTone.red;
 
     Widget icon(String shape, String label, VoidCallback onTap) => BlTap(
           label: label,
@@ -147,36 +68,44 @@ class DashHeader extends ConsumerWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Bl.tight(16, w: FontWeight.w700, ls: -0.02, h: 1.15)),
-                const SizedBox(height: 2),
-                Row(
-                  children: [
-                    Container(
-                        width: 6,
-                        height: 6,
-                        decoration:
-                            BoxDecoration(color: dot, shape: BoxShape.circle)),
-                    const SizedBox(width: 5),
-                    Flexible(
-                      child: Text(
-                          role.isEmpty || !showRole ? sync : '$role · $sync',
-                          key: const Key('dash-sync-line'),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: Bl.inter(10.5, w: FontWeight.w500, c: Bl.mute)),
-                    ),
-                    if (action != null)
-                      BlTap(
-                        label: action,
-                        onTap: onAction,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 4),
-                          child: Text(action,
-                              key: Key('dash-sync-action-$action'),
-                              style: Bl.inter(11.5,
-                                  w: FontWeight.w600, c: _actionColor)),
+                Semantics(
+                  button: true,
+                  label: s.semanticsLabel,
+                  excludeSemantics: true,
+                  child: BlTap(
+                    onTap: () => SyncSheet.show(context),
+                    child: ConstrainedBox(
+                      key: const Key('dash-sync-control'),
+                      // A 48dp target around a 13px line: the space above
+                      // and below the words is part of the button.
+                      constraints: const BoxConstraints(minHeight: 30),
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 2, bottom: 2, right: 8),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SyncDot(s),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(s.lineText,
+                                  key: const Key('dash-sync-line'),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Bl.inter(10.5,
+                                      w: strong ? FontWeight.w600 : FontWeight.w500,
+                                      c: tone.lineText)),
+                            ),
+                            const SizedBox(width: 3),
+                            Opacity(
+                              opacity: 0.75,
+                              child: BlIcon(BlIcons.chevronDown,
+                                  size: 11, color: tone.lineText, stroke: 2.4),
+                            ),
+                          ],
                         ),
                       ),
-                  ],
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -184,6 +113,70 @@ class DashHeader extends ConsumerWidget {
           icon(BlIcons.bell, 'Notifications', onBell),
           icon(BlIcons.menu, 'Menu', onMenu),
         ],
+      ),
+    );
+  }
+}
+
+/// The offline warning card (phoff-02, phoff-04): from 7 days left, under
+/// the header on the Dashboard only. It cannot be closed; a tap opens the
+/// sync sheet. The last day fills amber and gives the time. Never red.
+class DashOfflineCard extends ConsumerWidget {
+  const DashOfflineCard({super.key});
+
+  static const _noWifi =
+      '<path d="M2 8.5a15 15 0 0120 0M5 12a10 10 0 0114 0M8.5 15.5a5 5 0 017 0"/><path d="M12 19h.01"/><path d="M3 3l18 18"/>';
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final s = watchSyncControl(ref);
+    final g = s.grace;
+    final until = s.expiresAt;
+    if (s.kind != SyncControlKind.offline || g == null || !g.warn || until == null) {
+      return const SizedBox.shrink();
+    }
+    final last = g.lastDay;
+    final waiting = s.totalWaiting;
+    final title = last ? SyncStrings.lastDayTitle : SyncStrings.cardTitle(g.daysLeft);
+    final body = last
+        ? SyncStrings.lastDayBody(SyncStrings.clockTime(until), waiting)
+        : SyncStrings.cardBody(waiting);
+    final fg = last ? Bl.white : const Color(0xFF8A4B06);
+    final bodyFg = last ? Bl.white : const Color(0xFF6B3F06);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+      child: Semantics(
+        button: true,
+        label: '$title. $body ${SyncStrings.openSync}',
+        excludeSemantics: true,
+        child: BlTap(
+          onTap: () => SyncSheet.show(context),
+          child: Container(
+            key: Key(last ? 'dash-offline-card-last' : 'dash-offline-card'),
+            constraints: const BoxConstraints(minHeight: 48),
+            padding: const EdgeInsets.fromLTRB(14, 13, 12, 13),
+            decoration: BoxDecoration(
+              color: last ? Bl.amber : const Color(0xFFFDF1DF),
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 1),
+                child: BlIcon(_noWifi, size: 18, color: fg),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(title, style: Bl.tight(15, w: FontWeight.w700, c: fg)),
+                  const SizedBox(height: 2),
+                  Text(body, style: Bl.inter(13, w: FontWeight.w500, c: bodyFg, h: 1.4)),
+                ]),
+              ),
+              const SizedBox(width: 6),
+              BlIcon(BlIcons.chevronRight, size: 16, color: fg),
+            ]),
+          ),
+        ),
       ),
     );
   }

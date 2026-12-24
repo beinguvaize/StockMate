@@ -27,8 +27,12 @@ window.addEventListener('vite:preloadError', () => window.location.reload());
 // next screen change or when the tab goes to the background -- never under a
 // cart, an open dialog, a half-typed form or a save in flight. This is a
 // billing app; reloading a bill to pick up a CSS change costs more than the
-// stale build does. The handler above only catches the harder failure, where
-// a lazy chunk has stopped existing.
+// stale build does. It also asks for a new build every 30 minutes and when
+// the tab comes back (a single-page app never reloads, so the browser alone
+// would never look), and shows "A new version is ready" with a Reload button
+// that asks first over unsaved work (components/UpdateNotice.jsx). The handler
+// above only catches the harder failure, where a lazy chunk has stopped
+// existing.
 if ('serviceWorker' in navigator) {
   swUpdater.configure({
     container: navigator.serviceWorker,

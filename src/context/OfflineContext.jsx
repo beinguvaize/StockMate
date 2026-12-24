@@ -14,6 +14,7 @@ import React, {
   useState,
   useCallback,
   useRef,
+  useSyncExternalStore,
 } from 'react';
 import {
   startSync,
@@ -27,7 +28,7 @@ import { createConnectivityMonitor } from '../lib/connectivityMonitor.js';
 import { pendingCount as outboxPendingCount, outboxSummary } from '../lib/offline/outbox.js';
 import { persistStorage } from '../lib/offline/db.js';
 import { isElectron } from '../lib/offline/hookAdapter.js';
-import { localFirstEnabled } from '../lib/offline/mode.js';
+import { localFirstEnabled, onLocalFirstChange } from '../lib/offline/mode.js';
 
 const AUTO_SYNC_LS_KEY = 'ledgr.autoSync';
 
@@ -40,6 +41,7 @@ const OfflineContext = createContext({
   pendingCount: 0,
   failedCount: 0,
   failedBills: 0,
+  pendingBills: 0,
   keptOtherShop: 0,
   storagePersisted: null,
   syncNow: async () => {},
@@ -67,23 +69,35 @@ export function OfflineProvider({ children }) {
   // button shows them until they are dealt with in Sync Diagnostics.
   const [failedCount, setFailedCount] = useState(0);
   const [failedBills, setFailedBills] = useState(0);
+  // This shop's bills still waiting to go (refused ones left out).
+  const [pendingBills, setPendingBills] = useState(0);
   const [keptOtherShop, setKeptOtherShop] = useState(0);
   // navigator.storage.persist() result: true / false, null = not asked.
   const [storagePersisted, setStoragePersisted] = useState(null);
 
-  // Auto-sync preference persisted in localStorage. Desktop is offline-first
-  // so auto-sync defaults ON there (every 10 min); web default stays OFF.
-  // A saved user choice always wins.
-  const [autoSync, setAutoSyncState] = useState(() => {
+  // Does this install, for the shop signed in NOW, keep bills on the device?
+  // Read from mode.js and re-read when it flips. It flips when the tenant
+  // resolves (TenantProvider), which on the web happens after this provider
+  // has mounted: asking once at mount got the "no tenant" answer, so a web
+  // shop in the rollout never started the sync engine and a bill saved
+  // offline was never sent. Desktop: true from the first render, never flips.
+  const localFirstOn = useSyncExternalStore(onLocalFirstChange, localFirstEnabled, localFirstEnabled);
+
+  // Auto-sync preference persisted in localStorage. An install that keeps
+  // bills on the device (desktop, or a web shop in the rollout) defaults ON
+  // (every 10 min); an ordinary web shop defaults OFF. A saved user choice
+  // always wins. null = no saved choice.
+  const [savedAutoSync, setSavedAutoSync] = useState(() => {
     try {
       const saved = localStorage.getItem(AUTO_SYNC_LS_KEY);
       if (saved === '1') return true;
       if (saved === '0') return false;
-      return isElectron();
+      return null;
     } catch (_) { return false; }
   });
+  const autoSync = savedAutoSync ?? (isElectron() || localFirstOn);
   const setAutoSync = useCallback((v) => {
-    setAutoSyncState(!!v);
+    setSavedAutoSync(!!v);
     try { localStorage.setItem(AUTO_SYNC_LS_KEY, v ? '1' : '0'); } catch (_) {}
   }, []);
 
@@ -120,6 +134,7 @@ export function OfflineProvider({ children }) {
       setPendingCount(sum.mine);
       setFailedCount(sum.mineFailed);
       setFailedBills(sum.mineFailedBills);
+      setPendingBills(Math.max(0, (sum.mineBills || 0) - (sum.mineFailedBills || 0)));
       setKeptOtherShop(sum.otherShop);
     } catch (err) {
       // Summary needs the database; fall back to the plain count.
@@ -169,17 +184,22 @@ export function OfflineProvider({ children }) {
   // holds bills that exist nowhere else yet. The answer is shown on Sync
   // Diagnostics. Counts are refreshed on a timer so a bill queued (or failed)
   // between syncs shows on the button without waiting for the next sync.
+  //
+  // Both effects key on localFirstOn, so they start when the tenant resolves
+  // into the rollout, stop when a shop switch takes it out, and start again
+  // when one brings it back. On desktop it is true throughout: they start once
+  // at mount, exactly as before.
   useEffect(() => {
-    if (!localFirstEnabled()) return undefined;
+    if (!localFirstOn) return undefined;
     let cancelled = false;
     persistStorage().then((ok) => { if (!cancelled) setStoragePersisted(!!ok); });
     refreshPendingCount();
     const iv = setInterval(refreshPendingCount, 10000);
     return () => { cancelled = true; clearInterval(iv); };
-  }, [refreshPendingCount]);
+  }, [refreshPendingCount, localFirstOn]);
 
   useEffect(() => {
-    if (!localFirstEnabled()) return;
+    if (!localFirstOn) return undefined;
 
     try {
       startSync(onSyncComplete, { intervalMs: autoSync ? AUTO_SYNC_INTERVAL_MS : 0 });
@@ -190,7 +210,7 @@ export function OfflineProvider({ children }) {
       try { stopSync(); }
       catch (err) { console.error('[OfflineContext] stopSync error:', err); }
     };
-  }, [onSyncComplete, autoSync]);
+  }, [onSyncComplete, autoSync, localFirstOn]);
 
   // ── "Sync now" finished: screens that show figures re-read them ──
   // Only a manual Sync now that completed tells anyone; the auto-sync timer
@@ -234,6 +254,7 @@ export function OfflineProvider({ children }) {
     pendingCount,
     failedCount,
     failedBills,
+    pendingBills,
     keptOtherShop,
     storagePersisted,
     refreshPendingCount,

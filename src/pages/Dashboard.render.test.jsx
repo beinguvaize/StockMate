@@ -16,15 +16,26 @@ const ok = (extra = {}) => ({ loading: false, error: null, refetch: () => {}, ..
 vi.mock('../lib/supabase', () => ({ supabase: { channel: () => ({ on() { return this; }, subscribe() { return this; } }), removeChannel: () => {} }, invalidateRequestShare: () => {} }));
 vi.mock('../lib/realtime', () => ({ realtimeEnabled: () => false }));
 vi.mock('../lib/offline/hookAdapter', () => ({ isElectron: () => !!state.desk }));
-// The desktop shell (Electron or Tauri): no Refresh button, re-read on Sync now.
-vi.mock('../lib/offline/mode', async () => ({ ...(await vi.importActual('../lib/offline/mode.js')), isDesktopShell: () => !!state.shell }));
+// The desktop shell (Electron or Tauri), or a local-first web shop: re-read
+// on Sync now. Any other browser: re-read on the top bar's Refresh now.
+vi.mock('../lib/offline/mode', async () => ({
+  ...(await vi.importActual('../lib/offline/mode.js')),
+  isDesktopShell: () => !!state.shell,
+  showsSyncControl: () => !!state.shell || !!state.localFirst,
+}));
+const refreshNowPages = new Set();
+vi.mock('../lib/refreshNow', () => ({
+  onRefreshNow: (fn) => { refreshNowPages.add(fn); return () => refreshNowPages.delete(fn); },
+  refreshNow: async () => ({ ok: true, error: null }),
+}));
 vi.mock('../context/OfflineContext', async () => ({
   ...(await vi.importActual('../context/OfflineContext.jsx')),
   useOffline: () => ({ online: true, onSyncNowDone: state.onSyncNowDone }),
 }));
 vi.mock('../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', businessProfile: state.profile }) }));
+vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ currentUser: { id: 'u1' } }) }));
 vi.mock('../hooks/useRefetchOnFocus', () => ({ default: () => {} }));
-vi.mock('../hooks/useDashboardKpis', () => ({ useDashboardKpis: () => state.kpis }));
+vi.mock('../hooks/useDashboardKpis', () => ({ useDashboardKpis: () => state.kpis, kpisJustRead: () => false }));
 vi.mock('../hooks/useInventory', () => ({ useInventory: () => state.inventory }));
 vi.mock('../hooks/useSales', () => ({ useSales: () => state.sales }));
 vi.mock('../hooks/usePurchases', () => ({ usePurchases: () => state.purchases }));
@@ -35,13 +46,18 @@ vi.mock('../hooks/useOperations', () => ({ useOperations: () => state.ops }));
 vi.mock('../hooks/useAccounts', () => ({ useAccounts: () => state.accounts }));
 // The web's narrow reads: the period's rows and the two server balances.
 vi.mock('../hooks/useDashboardReads', () => ({
+  useHoldListReads: () => {}, useReleaseListReads: () => {},
+  useListsUpdating: () => !!state.listsUpdating,
+  useBusinessToday: () => todayISOInAppTZ(),
+  useListAnswer: (table) => state.answers?.[table] || 'answered',
+  useSavedFigure: (_u, _t, part, _k, fresh, _at, failed) => (fresh || failed ? null : state.saved?.[part] || null),
   useWindowRows: (tenantId, table) => state.window[table],
   useRecentRows: () => state.recent,
   useDashboardBalances: () => state.balances,
   useAfterFirstFigures: () => true,
 }));
 vi.mock('../hooks/useTopSellingItems', () => ({ useTopSellingItems: () => state.top }));
-vi.mock('../components/reports/usePLRanged', () => ({ default: (from) => (from ? state.pl : { pl: null, loading: true, error: null, refetch: () => {} }) }));
+vi.mock('../components/reports/usePLRanged', () => ({ default: (from, to) => (from ? { forKey: `${from}|${to}`, ...state.pl, ...state.plBy?.(from, to) } : { pl: null, loading: true, error: null, refetch: () => {} }) }));
 vi.mock('../components/AppLayout', () => ({ DashboardQuickActions: () => null }));
 vi.mock('../components/BannerCarousel', () => ({ default: () => null }));
 vi.mock('../components/ExpiryAlertCard', () => ({ default: () => null }));
@@ -61,7 +77,7 @@ const running = () => {
   const today = todayISOInAppTZ();
   Object.assign(state, {
     profile: { currencySymbol: '₹', gst_no: 'X' },
-    kpis: { data: { today_sales: 1200, today_expenses: 90, today_purchases: 500, outstanding_collections: 700, total_products: 3, low_stock_items: 0 }, error: null, refetch: () => {} },
+    kpis: { data: { today_sales: 1200, today_expenses: 90, today_purchases: 500, outstanding_collections: 700, total_products: 3, low_stock_items: 0 }, forDate: today, error: null, refetch: () => {} },
     inventory: ok({ products: [{ id: 'p1', name: 'Item A', stock: 5 }], inventoryBalances: [] }),
     sales: ok({ sales: [{ id: 's1', date: today, totalAmount: 1200 }, { id: 's0', date: '2025-01-01', totalAmount: 1000 }] }),
     // Desktop-only hooks: on the web they are handed no tenant and read nothing.
@@ -84,6 +100,7 @@ const running = () => {
     pl: { pl: { gross_profit: 300 }, loading: false, error: null, refetch: () => {} },
     desk: false,
     shell: false,
+    localFirst: false,
     onSyncNowDone: () => () => {},
     ops: ok({ routes: [], movementLog: [], movementError: null, movementLoading: false, refetchMovements: () => {} }),
     accounts: ok({ accounts: [], balances: {}, ledgerError: null, ledgerLoading: false }),
@@ -184,6 +201,111 @@ describe('Dashboard renders', () => {
     }
   });
 
+  it('until the server answers, saved figures show as saved, and cash never does', () => {
+    state.balances = { cash: null, cashError: null, owed: null, owedError: null, settled: false, refetch: () => {} };
+    state.kpis = { data: null, error: null, refetch: () => {} };
+    state.pl = { pl: null, loading: true, error: null, refetch: () => {} };
+    const at = Date.now();
+    state.saved = {
+      kpis: { value: { today_sales: 7111, today_expenses: 72, today_purchases: 73 }, at }, collections: { value: { total: 7444 }, at },
+      owed: { value: { total: 7555, count: 1, owing: [] }, at: at - 3 * 86400000 }, pl: { value: { gross_profit: 7666 }, at },
+    };
+    state.listsUpdating = true;
+    try {
+      const t = text(render());
+      for (const [from, to, fig] of [['Sales today', 'Profit today', '₹7,111'], ['Profit today', 'Expenses today', '₹7,666'],
+        ['Owed to you', 'You owe', '₹7,444'], ['You owe', 'Salary pending', '₹7,555']]) {
+        const tile = t.slice(t.indexOf(from), t.indexOf(to));
+        expect(tile).toContain(fig);
+        expect(tile).toMatch(/Saved .* · updating/);
+      }
+      expect(t.slice(t.indexOf('Cash balance'), t.indexOf('Owed to you'))).toContain('—');
+    } finally { state.saved = null; state.listsUpdating = false; }
+  });
+
+  const tile = (t, from, to) => t.slice(t.indexOf(from), t.indexOf(to));
+
+  it('an empty list says "Loading" until the server has answered, and what it means after', () => {
+    state.sales = ok({ sales: [] });
+    state.people = ok({ clients: [], employees: [], users: [] });
+    state.inventory = ok({ products: [], inventoryBalances: [] });
+    state.kpis = { ...state.kpis, data: { ...state.kpis.data, outstanding_collections: 0 } };
+    const claims = ['No sales', 'your first sale', 'after your first sale', 'obody owes you', 'no credit sales yet', 'no staff added', 'No staff yet', 'Nothing to reorder', 'All stocked', 'Set up your shop'];
+    state.answers = { sales: 'waiting', clients: 'waiting', employees: 'waiting', products: 'waiting', users: 'waiting' };
+    try {
+      let t = text(render());
+      for (const c of claims) expect(t).not.toContain(c);
+      expect(t).toContain('Loading');
+      state.answers = { sales: 'failed', clients: 'failed', employees: 'failed', products: 'failed', users: 'failed' };
+      t = text(render());
+      for (const c of claims) expect(t).not.toContain(c);
+      expect(t).toContain('Clients could not be updated');
+    } finally { state.answers = null; }
+    const t = text(render());
+    for (const c of ['No sales yet this month', 'Nobody owes you money', 'no staff added', 'Nothing to reorder']) expect(t).toContain(c);
+  });
+
+  it("yesterday's figures are not shown as today's", () => {
+    state.kpis = { ...state.kpis, forDate: '2020-01-01', data: { ...state.kpis.data, today_sales: 98765 } };
+    state.window = { expenses: { rows: null, loading: true }, purchases: { rows: null, loading: true } };
+    const t = text(render());
+    expect(t).not.toContain('98,765');
+    expect(tile(t, 'Sales today', 'Profit today')).toContain('—');
+    expect(tile(t, 'Owed to you', 'You owe')).toContain('₹700');   // a balance, not a day's figure
+  });
+
+  it("when the server's figures fail, the ones added up here say so", () => {
+    state.kpis = { data: null, error: 'boom', refetch: () => {} };
+    const t = text(render());
+    for (const [from, to, fig] of [['Sales today', 'Profit today', '₹1,200'], ['Expenses today', 'Purchases today', '₹90'], ['Purchases today', 'Right now', '₹500']]) {
+      expect(tile(t, from, to)).toContain(fig);
+      expect(tile(t, from, to)).toContain('Worked out on this device · could not update');
+    }
+  });
+
+  it('no profit comparison until this period has its own profit and the previous period its own', async () => {
+    const { installMiniDom } = await import('../test/miniDom.js');
+    const dom = installMiniDom();
+    const { act } = await import('react');
+    const { createRoot } = await import('react-dom/client');
+    const root = createRoot(dom.container);
+    const today = todayISOInAppTZ();
+    const show = async (plBy) => {
+      state.plBy = plBy;
+      await act(async () => { root.render(<MemoryRouter key={Math.random()}><Dashboard /></MemoryRouter>); });
+      const all = (n) => [n, ...(n.childNodes || []).flatMap(all)];
+      const tab = all(dom.container).find((n) => n.getAttribute?.('role') === 'tab' && n.textContent === 'Last month');
+      await act(async () => { tab[Object.keys(tab).find((k) => k.startsWith('__reactProps$'))].onClick(); });
+      return tile(dom.container.textContent, 'Profit last month', 'Expenses last month');
+    };
+    // The month before last ends more than a month ago; last month does not.
+    const prior = (to) => (new Date(today) - new Date(to)) > 31 * 86400000 || to.slice(0, 7) < new Date(new Date(`${today.slice(0, 7)}-01`) - 86400000).toISOString().slice(0, 7);
+    try {
+      let t = await show((_f, to) => (prior(to) ? {} : { pl: null, forKey: null }));
+      expect(t).toContain('—');
+      expect(t).not.toMatch(/%/);
+      t = await show((_f, to) => (prior(to) ? { forKey: 'another|period' } : {}));
+      expect(t).toContain('₹300');
+      expect(t).not.toMatch(/%/);
+      t = await show(() => ({}));
+      expect(t).toMatch(/%/);
+    } finally {
+      state.plBy = null;
+      await act(async () => root.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('an old answer being read again, or whose re-read failed, is marked', () => {
+    const fetchedAt = new Date(Date.now() - 5 * 60_000);
+    state.kpis = { ...state.kpis, fetchedAt, loading: true };
+    expect(tile(text(render()), 'Sales today', 'Profit today')).toMatch(/Saved .* · updating/);
+    state.kpis = { ...state.kpis, loading: false, error: 'boom' };
+    expect(tile(text(render()), 'Sales today', 'Profit today')).toMatch(/Saved .* · may be out of date/);
+    state.kpis = { ...state.kpis, fetchedAt: new Date(), loading: true, error: null };
+    expect(tile(text(render()), 'Sales today', 'Profit today')).not.toContain('Saved');
+  });
+
   // Approved offline-message board B: the desktop app with no internet.
   describe('desktop, no internet', () => {
     const today = () => todayISOInAppTZ();
@@ -247,8 +369,9 @@ describe('Dashboard renders', () => {
   describe('Refresh button and Sync now (approved one-sync board D)', () => {
     const REFRESH = 'aria-label="Refresh all figures"';
 
-    it('the web keeps its Refresh button', () => {
-      expect(render()).toContain(REFRESH);
+    it('the web has no Refresh button any more: Refresh now is in the top bar menu', () => {
+      expect(render()).not.toContain(REFRESH);
+      expect(render()).not.toContain('Refresh all figures');
     });
 
     it('the desktop app has none: Sync now in the top bar does that job', () => {
@@ -294,11 +417,44 @@ describe('Dashboard renders', () => {
       expect(listeners.size).toBe(0);
     });
 
-    it('web: does not listen, so no page reads more than before', async () => {
+    it('web: does not listen to Sync now, so no page reads more than before', async () => {
       listen();
       const m = await mount();
       try {
         expect(state.onSyncNowDone).not.toHaveBeenCalled();
+      } finally {
+        await m.done();
+      }
+    });
+
+    it('web: no page-wide listener; each read outside the shared store joins Refresh now itself (hooks/usePageRead)', async () => {
+      const m = await mount();
+      try {
+        expect(refreshNowPages.size).toBe(0);
+      } finally {
+        await m.done();
+      }
+    });
+
+    it('desktop does not listen to Refresh now (Sync now does that job)', async () => {
+      state.desk = true; state.shell = true;
+      listen();
+      const m = await mount();
+      try {
+        expect(refreshNowPages.size).toBe(0);
+      } finally {
+        await m.done();
+      }
+    });
+
+    it('a local-first web shop listens to Sync now, like the desktop, and not to Refresh now', async () => {
+      state.localFirst = true;
+      const listeners = listen();
+      const m = await mount();
+      try {
+        expect(listeners.size).toBe(1);
+        expect(refreshNowPages.size).toBe(0);
+        expect(render()).not.toContain(REFRESH);
       } finally {
         await m.done();
       }

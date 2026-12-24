@@ -25,6 +25,7 @@ import { localFirstEnabled, outboxEnabled, isElectron as detectElectron } from '
 import { isTransportFailure } from '../writeOutcome.js';
 import { readStore } from '../readStore.js';
 import { neverStored } from './tiers.js';
+import { readList, noteLocalEdit } from './listSeal.js';
 import { ONLINE_READ_TIMEOUT_MS, offlineError, timeoutError } from '../needsInternet.js';
 
 /**
@@ -104,9 +105,9 @@ export async function readCacheThenRevalidate(table, queryFn, onRefresh, opts = 
    * Matching on the outbox rather than merging the whole cache is deliberate:
    * a row genuinely deleted on the server must still disappear.
    */
-  const pendingIds = async () => {
+  const pendingIds = async (pick = (ops) => ops) => {
     try {
-      const ops = await allOps();
+      const ops = pick(await allOps());
       const ids = new Set();
       for (const op of ops) {
         if (op?.table === table && op?.payload?.id) ids.add(op.payload.id);
@@ -114,6 +115,13 @@ export async function readCacheThenRevalidate(table, queryFn, onRefresh, opts = 
         // name, not `id` — process_sale writes a sales row as p_id.
         if (table === 'sales' && op?.table === 'process_sale' && op?.payload?.p_id) {
           ids.add(op.payload.p_id);
+        }
+        // ...and the invoice the server will write for a client's bill
+        // ('INV-' + p_id, lib/waitingInvoice). Only a row this device cached
+        // itself is put back (see `unsynced` below), so a bill with no
+        // waiting invoice adds nothing.
+        if (table === 'invoices' && op?.table === 'process_sale' && op?.payload?.p_id && op?.payload?.p_shop_id) {
+          ids.add(`INV-${op.payload.p_id}`);
         }
       }
       return ids;
@@ -123,25 +131,43 @@ export async function readCacheThenRevalidate(table, queryFn, onRefresh, opts = 
     }
   };
 
+  // Rows MADE here that were waiting when this read began. One sent while the
+  // server was working out its answer has left the outbox, but is not in that
+  // answer. Only new rows: a row the server already had and no longer gives was
+  // deleted, and one this device was deleting must not come back either.
+  const newBefore = pendingIds((ops) => {
+    const going = new Set(ops.filter((op) => op?.type === 'delete' || op?.payload?.deleted_at).map((op) => op.payload?.id));
+    return ops.filter((op) => (op?.type === 'insert' || op?.table === 'process_sale') && !going.has(op.payload?.id ?? op.payload?.p_id));
+  });
+
   // Fire-and-forget revalidation. If offline or the query fails we keep
   // the cached snapshot — never blank the UI.
   (async () => {
     try {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-      const res = await queryFn();
+      // The whole list, or proof that the copy already is it (listSeal.js).
+      const res = await readList({ table, query: queryFn, opts, scope: readStore.scope });
       if (res?.error) throw res.error;
       const rows = Array.isArray(res?.data) ? res.data : [];
-      if (rows.length) {
-        try { await putRecords(table, rows); } catch (_) {}
+      if (res.store.length) {
+        try { await putRecords(table, res.store); } catch (_) {}
       }
+      res.seal().catch((err) => console.warn(`[hookAdapter] ${table}: not sealed:`, err?.message || err));
       if (typeof onRefresh === 'function') {
         // Put back anything still waiting in the outbox, so a local sale is not
         // erased from the screen by a refresh that happened before it synced.
         let merged = rows;
         const pending = await pendingIds();
-        if (pending.size) {
+        const sentMeanwhile = await newBefore;
+        if (pending.size || sentMeanwhile.size) {
           const onServer = new Set(rows.map((r) => r?.id));
-          const unsynced = cached.filter((r) => pending.has(r?.id) && !onServer.has(r?.id));
+          // Read again: a bill saved since this read began is not in `cached`.
+          const copyNow = new Map((await getRecords(table)).map((r) => [r?.id, r]));
+          const known = new Map([...cached.map((r) => [r?.id, r]), ...copyNow]);
+          // Already sent: only if this device still has it. A bill voided since
+          // was taken out of the copy.
+          const unsynced = [...known.values()].filter((r) => !onServer.has(r?.id)
+            && (pending.has(r?.id) || (sentMeanwhile.has(r?.id) && copyNow.has(r?.id))));
           if (unsynced.length) merged = [...unsynced, ...rows];
         }
         try { onRefresh(merged); } catch (_) {}
@@ -421,6 +447,7 @@ export async function localFirstWrite({ table, type = 'insert', payload, cacheRo
   if (q.stop) return q.stop;
   if (!q.queued) return onlineWrite();
   if (cacheRow) {
+    await noteLocalEdit(table);
     try { await putRecords(table, [cacheRow]); } catch (err) {
       console.warn(`[hookAdapter] optimistic cache write for ${table} failed (op is queued):`, err);
     }
@@ -448,6 +475,7 @@ export const isOfflineError = isTransportFailure;
  */
 export async function upsertCachedRow(table, row) {
   if (!localFirstEnabled() || !row || !row.id) return;
+  await noteLocalEdit(table);
   try { await putRecords(table, [row]); } catch (_) {}
 }
 
@@ -490,6 +518,8 @@ export async function decrementCachedStock(items = []) {
     const updated = cached
       .filter(p => decBy.has(p.id))
       .map(p => ({ ...p, stock: Math.max(0, Number(p.stock || 0) - decBy.get(p.id)) }));
-    if (updated.length) await putRecords('products', updated);
+    if (!updated.length) return;
+    await noteLocalEdit('products');
+    await putRecords('products', updated);
   } catch (_) {/* ignore — cache is best-effort */}
 }

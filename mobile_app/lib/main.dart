@@ -5,7 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:mobile_app/core/design/launch_logo.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:mobile_app/core/auth/login_off_screen.dart';
+import 'package:mobile_app/core/auth/login_state.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/core/auth/shop_load_failure.dart';
 import 'package:mobile_app/core/database/database.dart';
 import 'package:mobile_app/core/database/realtime_sync.dart';
 import 'package:mobile_app/core/update/auto_updater.dart';
@@ -24,6 +27,8 @@ import 'package:mobile_app/core/sync/bill_sender.dart';
 import 'package:mobile_app/core/errors/error_reporter.dart';
 import 'package:mobile_app/core/print/web_print_service.dart' show appNavigatorKey;
 import 'package:mobile_app/core/utils/shop_text_style.dart';
+import 'package:mobile_app/core/auth/offline_guard.dart';
+import 'package:mobile_app/core/auth/shop_gate_screens.dart';
 
 // Providers
 final databaseProvider = Provider<AppDatabase>((ref) {
@@ -127,6 +132,9 @@ class _LedgrAppState extends ConsumerState<LedgrApp> with WidgetsBindingObserver
       debugShowCheckedModeBanner: false,
       // WebPrintService mounts offscreen WebView via this navigator's overlay.
       navigatorKey: appNavigatorKey,
+      // The offline limit and shop-status screens wait for a moment with no
+      // dialog or sheet open (lib/core/auth/offline_guard.dart).
+      navigatorObservers: [SafeMomentObserver()],
       theme: ThemeData(
         colorScheme: const ColorScheme(
           brightness: Brightness.light,
@@ -362,6 +370,20 @@ class _TenantGateState extends ConsumerState<_TenantGate> {
     // Only treat null ctx as "no business" when we KNOW userId is confirmed.
     final userId = ref.watch(userIdProvider);
 
+    // A stall left the shop unread (a stored sign-in whose token could not
+    // refresh, or a gateway 504): when auth refreshes the token later, read
+    // the shop again by itself. Auth's storage, lock and refresh untouched.
+    ref.listen(sessionProvider, (prev, next) {
+      if (reloadShopAfterRefresh(
+        failure: lastTenantContextFailure,
+        shopLoaded: ref.read(tenantContextProvider).value != null,
+        session: next.value,
+        before: prev?.value,
+      )) {
+        ref.invalidate(tenantContextProvider);
+      }
+    });
+
     // Resolved — cancel timer, show appropriate screen
     if (tenantAsync.hasValue) {
       final ctx = tenantAsync.value;
@@ -375,7 +397,15 @@ class _TenantGateState extends ConsumerState<_TenantGate> {
       // Grace, not the bare end date: the web app keeps working through the
       // warning window, and locking the till seven days earlier than the
       // browser reads as an outage rather than a billing event.
-      if (ctx.isTrialLapsed) return const _TrialExpiredScreen();
+      if (ctx.isTrialLapsed) return const TrialLapsedScreen();
+
+      // Offline limit and shop status (phoff-05 … 07). Both wait for a safe
+      // moment (no bill or dialog open) before they replace the app.
+      final limit = ref.watch(offlineLimitProvider);
+      if (limit.blocked != null && !limit.exempt) {
+        return ShopStatusScreen(status: limit.blocked!);
+      }
+      if (limit.lockShown) return const OfflineLockScreen();
 
       // One-time-per-tenant: spin up realtime channel + pull-sync local cache.
       if (_startedTenantId != ctx.tenantId) {
@@ -426,6 +456,15 @@ class _ContactAdminScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    // No shop came back. Since 20270212 a switched-off login reads nothing,
+    // so ask the server which it is (my_login_state, caller only).
+    final state = ref.watch(loginStateProvider).value;
+    if (state == LoginState.off) return const LoginOffScreen();
+    if (state == LoginState.removed) return const LoginOffScreen(removed: true);
+    // The load failed because the server did not answer (a stall), not
+    // because the server said there is no shop: say that, not "No account".
+    final failure = lastTenantContextFailure ?? ref.read(tenantContextProvider).error;
+    final look = contactAdminWording(failure);
     return Scaffold(
       backgroundColor: AppColors.canvas,
       body: Center(
@@ -443,20 +482,23 @@ class _ContactAdminScreen extends ConsumerWidget {
                 child: const Icon(LucideIcons.alertCircle, color: AppColors.info, size: 40),
               ),
               const SizedBox(height: 20),
-              const Text(
-                'No Business Account',
-                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, letterSpacing: -0.5),
+              Text(
+                look.title,
+                style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w900, letterSpacing: -0.5),
               ),
               const SizedBox(height: 8),
-              const Text(
-                "We couldn't load your workspace. This usually clears up with a retry — sometimes the session needs a moment to settle.",
+              Text(
+                look.body,
                 textAlign: TextAlign.center,
-                style: TextStyle(color: AppColors.inkSecondary, fontSize: 14),
+                style: const TextStyle(color: AppColors.inkSecondary, fontSize: 14),
               ),
               const SizedBox(height: 32),
               ElevatedButton.icon(
                 icon: const Icon(LucideIcons.refreshCw, size: 16),
-                onPressed: () => ref.invalidate(tenantContextProvider),
+                onPressed: () {
+                  ref.invalidate(loginStateProvider);
+                  ref.invalidate(tenantContextProvider);
+                },
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppColors.brandFill,
                   foregroundColor: AppColors.onBrandFill,
@@ -468,78 +510,6 @@ class _ContactAdminScreen extends ConsumerWidget {
               TextButton(
                 onPressed: () async => supabase.auth.signOut(),
                 child: const Text('Sign Out'),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _TrialExpiredScreen extends StatelessWidget {
-  const _TrialExpiredScreen();
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.canvas,
-      body: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(32),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(24),
-                decoration: BoxDecoration(
-                  color: AppColors.warning.withValues(alpha: 0.1),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(LucideIcons.clock, color: AppColors.warning, size: 40),
-              ),
-              const SizedBox(height: 20),
-              const Text(
-                'Trial Expired',
-                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900, letterSpacing: -0.5),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Your free trial has ended. Please upgrade your plan to continue using bookledger.',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: AppColors.inkSecondary, fontSize: 14),
-              ),
-              const SizedBox(height: 32),
-              ElevatedButton(
-                onPressed: () {
-                  showDialog(
-                    context: context,
-                    builder: (context) => AlertDialog(
-                      title: const Text('Upgrade Your Plan'),
-                      content: const Text(
-                        'Please contact support at support@stockmate.app to upgrade your plan.',
-                      ),
-                      actions: [
-                        TextButton(
-                          onPressed: () => Navigator.of(context).pop(),
-                          child: const Text('OK'),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.accentSignature,
-                  foregroundColor: Colors.black,
-                ),
-                child: const Text('Upgrade Now'),
-              ),
-              const SizedBox(height: 12),
-              TextButton(
-                onPressed: () async {
-                  await supabase.auth.signOut();
-                },
-                child: const Text('Sign Out', style: TextStyle(color: AppColors.inkSecondary)),
               ),
             ],
           ),

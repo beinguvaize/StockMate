@@ -11,6 +11,8 @@ import { useTenant } from './context/TenantContext';
 import { useNotifications } from './context/NotificationContext';
 import AppLayout from './components/AppLayout';
 import AccountNotProvisioned from './components/AccountNotProvisioned';
+import ServerUnreachable from './components/ServerUnreachable';
+import { accessFailure } from './lib/serverReach';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import ErrorBoundary from './components/ErrorBoundary';
 import GlobalLoading from './components/GlobalLoading';
@@ -30,9 +32,12 @@ const CreateDocument   = lazy(() => import('./pages/documents/CreateDocument.jsx
 const Accounts         = lazy(() => import('./pages/Accounts.jsx'));
 const Inventory        = lazy(() => import('./pages/inventory/index.jsx'));
 const Sales            = lazy(() => import('./pages/sales/index.jsx'));
+const TillBills        = lazy(() => import('./pages/sales/TillBills.jsx'));
 const Expenses         = lazy(() => import('./pages/Expenses'));
 const SettingsHub      = lazy(() => import('./pages/settings/SettingsHub'));
 const SyncDiagnostics  = lazy(() => import('./pages/SyncDiagnostics'));
+// Rust core shadow counts: demo shop only, no menu item (lib/rustcore).
+const RustCoreDiagnostics = lazy(() => import('./pages/RustCoreDiagnostics'));
 const SaaSLogin        = lazy(() => import('./pages/SaaSLogin'));
 // Bare-shell print routes consumed by the mobile WebView → printToPdf
 // pipeline so phone-printed receipts/invoices match the web pixel-for-
@@ -40,6 +45,7 @@ const SaaSLogin        = lazy(() => import('./pages/SaaSLogin'));
 // the mobile WebView injects into localStorage before navigation.
 const ReceiptEmbed     = lazy(() => import('./pages/embed/ReceiptEmbed'));
 const InvoiceEmbed     = lazy(() => import('./pages/embed/InvoiceEmbed'));
+const RefundEmbed      = lazy(() => import('./pages/embed/RefundEmbed'));
 // Customer-facing UPI QR for dual-monitor POS. Param-only, no auth.
 const PayQrScreen      = lazy(() => import('./pages/embed/PayQrScreen'));
 const Vehicles         = lazy(() => import('./pages/Vehicles'));
@@ -108,8 +114,8 @@ const AuthRoute = ({ children }) => {
   // Only a REMOVED account is turned away here. This route exists for users who
   // have no profile yet — turning them away for the very condition the route is
   // meant to resolve is what broke signup.
-  if (currentUser.accountRemoved) {
-    return <AccountNotProvisioned email={currentUser.email} onSignOut={logout} removed />;
+  if (currentUser.accountRemoved || currentUser.accountOff) {
+    return <AccountNotProvisioned email={currentUser.email} onSignOut={logout} removed={!!currentUser.accountRemoved} off={!!currentUser.accountOff} />;
   }
   // Already has workspace → skip setup
   if (currentTenant) return <Navigate to="/dashboard" replace />;
@@ -195,8 +201,9 @@ function ShopSwitchNotice() {
 }
 
 function AppRoutes() {
-  const { isOwner, hasRole, currentUser, logout, loading: authLoading } = useAuth();
-  const { loading: tenantLoading } = useTenant();
+  const { isOwner, hasRole, currentUser, logout, loading: authLoading, profileReadFailure, sessionStalled, session, retrySignInCheck } = useAuth();
+  const { loading: tenantLoading, tenantReadFailure, currentTenant, retryTenantLoad } = useTenant();
+  const [retrying, setRetrying] = React.useState(false);
   const location = useLocation();
   const isWorkspaceSetup = location.pathname === '/welcome';
 
@@ -218,6 +225,33 @@ function AppRoutes() {
 
   if (authLoading || tenantLoading) return <GlobalLoading />;
 
+  // Signed in, but who you are, or your shop, could not be READ. The server
+  // did not answer (a gateway 504 while the database stalled, a stored
+  // sign-in whose token could not refresh): "Couldn't reach the server". Or
+  // it refused (401/403/42501): "Couldn't check your sign-in". Neither is
+  // "not set up", the setup page or an empty shop. Checked before the
+  // profileMissing guard below.
+  const failure = accessFailure({ session, sessionStalled, currentUser, profileReadFailure, tenantReadFailure, currentTenant });
+  if (failure) {
+    // Try again re-runs the reads in place; a reload only if that cannot be done.
+    const retry = failure.part === 'tenant' ? retryTenantLoad : retrySignInCheck;
+    const onRetry = async () => {
+      if (typeof retry !== 'function') { window.location.reload(); return; }
+      setRetrying(true);
+      try { await retry(); } finally { setRetrying(false); }
+    };
+    return (
+      <ServerUnreachable
+        kind={failure.kind}
+        part={failure.part}
+        detail={failure.kind === 'unchecked' ? String(failure.error?.message || '').trim() || null : null}
+        retrying={retrying}
+        onRetry={onRetry}
+        onSignOut={logout}
+      />
+    );
+  }
+
   // Signed in, but the database has no profile for this account, so RLS denies
   // every write while cached reads still look normal. Caught at the top of the
   // app so no route can render a workspace that cannot save anything.
@@ -228,8 +262,8 @@ function AppRoutes() {
   // one page that would have provisioned them. Signup could not complete at
   // all. A removed account is still blocked here — that one has a profile and
   // lost it, which is not the same thing as never having had one.
-  if (currentUser?.profileMissing && !(isWorkspaceSetup && !currentUser.accountRemoved)) {
-    return <AccountNotProvisioned email={currentUser.email} onSignOut={logout} removed={!!currentUser.accountRemoved} />;
+  if (currentUser?.profileMissing && !(isWorkspaceSetup && !currentUser.accountRemoved && !currentUser.accountOff)) {
+    return <AccountNotProvisioned email={currentUser.email} onSignOut={logout} removed={!!currentUser.accountRemoved} off={!!currentUser.accountOff} />;
   }
 
   return (
@@ -237,6 +271,7 @@ function AppRoutes() {
     <Routes>
       <Route path="/" element={<RootRedirect />} />
       <Route path="/embed/receipt/:saleId"    element={<ReceiptEmbed />} />
+      <Route path="/embed/refund/:refundId"   element={<RefundEmbed />} />
       <Route path="/embed/invoice/:invoiceId" element={<InvoiceEmbed />} />
       <Route path="/embed/payqr"              element={<PayQrScreen />} />
       <Route path="/login" element={<GuestRoute><Login /></GuestRoute>} />
@@ -261,11 +296,13 @@ function AppRoutes() {
         <Route path="kds" element={<ProtectedRoute><KDS /></ProtectedRoute>} />
         <Route path="appointments" element={<ProtectedRoute><Appointments /></ProtectedRoute>} />
         <Route path="sales" element={<ProtectedRoute><Sales /></ProtectedRoute>} />
+        <Route path="sales/till-bills" element={<ProtectedRoute><TillBills /></ProtectedRoute>} />
         <Route path="expenses" element={<ProtectedRoute><Expenses /></ProtectedRoute>} />
         <Route path="settings" element={<ProtectedRoute><SettingsHub /></ProtectedRoute>} />
         <Route path="settings/invoice" element={<ProtectedRoute><CustomiseInvoice /></ProtectedRoute>} />
         {/* /settings-classic retired — the hub embeds Settings sections directly. */}
         <Route path="sync-diagnostics" element={<ProtectedRoute><SyncDiagnostics /></ProtectedRoute>} />
+        <Route path="sync-diagnostics/rust-core" element={<ProtectedRoute><RustCoreDiagnostics /></ProtectedRoute>} />
         <Route path="audit-log" element={<ProtectedRoute><AuditLog /></ProtectedRoute>} />
         <Route path="users" element={<ProtectedRoute><SettingsHub initialTab="users" /></ProtectedRoute>} />
         <Route path="clients" element={<ProtectedRoute><Clients /></ProtectedRoute>} />

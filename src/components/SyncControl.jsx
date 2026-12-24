@@ -7,8 +7,10 @@
  * Sync now, Sync Diagnostics). It replaces the green pill (the old SyncStatusButton)
  * and the round refresh button that sat beside the dot.
  *
- * Desktop shell only (Electron or Tauri, lib/offline/mode isDesktopShell);
- * renders nothing in a browser, where the web top bar is unchanged.
+ * Desktop shell (Electron or Tauri), and a web shop with local-first saving
+ * switched on, which has a send queue too (lib/offline/mode
+ * showsSyncControl). Renders nothing in any other browser, where the top bar
+ * shows WebSyncControl.
  *
  * Words and colours come from lib/offline/syncLabels syncControlView. A failed
  * Sync now is not hidden: the engine logs it, refused changes turn the control
@@ -20,7 +22,7 @@ import { Activity, ChevronDown, RefreshCw } from 'lucide-react';
 import { useOffline } from '../context/OfflineContext';
 import { useOfflineGrace, graceNearlyUp } from '../lib/offline/useOfflineGrace';
 import { syncControlView, syncedAgo } from '../lib/offline/syncLabels';
-import { isDesktopShell } from '../lib/offline/mode';
+import { showsSyncControl } from '../lib/offline/mode';
 import { formatTime, formatShortDateTime } from '../lib/utils';
 import { Button } from './ui/button';
 
@@ -47,7 +49,7 @@ function lastSyncedWords(iso) {
 
 export default function SyncControl({ defaultOpen = false }) {
   const {
-    online, syncing, lastSyncAt, pendingCount, failedCount = 0, failedBills = 0,
+    online, syncing, lastSyncAt, pendingCount, failedCount = 0, failedBills = 0, pendingBills = 0,
     syncNow, autoSync, setAutoSync, autoSyncIntervalMs,
   } = useOffline();
   const grace = useOfflineGrace();
@@ -77,9 +79,9 @@ export default function SyncControl({ defaultOpen = false }) {
   }, [open]);
 
   // After the hooks: hooks run in the same order on every render.
-  if (!isDesktopShell()) return null;
+  if (!showsSyncControl()) return null;
 
-  const view = syncControlView({ online, syncing, pendingCount, failedCount, failedBills, grace, graceNear: graceNearlyUp(grace) });
+  const view = syncControlView({ online, syncing, pendingCount, failedCount, failedBills, grace, graceNear: graceNearlyUp(grace), pendingBills });
   const t = TONE[view.tone];
   const ago = syncedAgo(lastSyncAt);
   const everyMin = Math.round((autoSyncIntervalMs || 0) / 60000);

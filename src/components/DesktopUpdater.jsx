@@ -4,10 +4,14 @@
  *
  * Flow: launch (or Help → Check for Updates…) triggers a check; this
  * card surfaces progress and, when an update is downloaded, offers a
- * one-click "Restart & Update".
+ * one-click "Restart & Update" (Windows). On a Mac the app is unsigned and
+ * cannot replace itself: a newer published release shows "Version X is
+ * available" with a button that opens the .dmg for this Mac's chip
+ * (electron/macUpdate.cjs). Nothing shows when the check could not run.
  */
 import React, { useEffect, useState, useCallback } from 'react';
 import { RefreshCw, Download, CheckCircle2, AlertTriangle, X } from 'lucide-react';
+import { macNoticeTitle } from '../lib/macUpdateNotice';
 
 const isElectron = typeof window !== 'undefined' && window.electron?.isElectron;
 
@@ -16,7 +20,12 @@ const DesktopUpdater = () => {
 
   useEffect(() => {
     if (!isElectron || !window.electron.updates) return;
-    return window.electron.updates.onStatus(setStatus);
+    const off = window.electron.updates.onStatus(setStatus);
+    // Mac: the check on open may have finished before this listened.
+    window.electron.updates.last?.().then((last) => {
+      if (last) setStatus((cur) => cur || last);
+    }).catch(() => {});
+    return off;
   }, []);
 
   // Auto-dismiss transient "up to date" / dev states.
@@ -31,12 +40,16 @@ const DesktopUpdater = () => {
     window.electron?.updates?.install();
   }, []);
 
+  const download = useCallback(() => {
+    window.electron?.updates?.download?.();
+  }, []);
+
   if (!isElectron || !status) return null;
 
   const { state, version, percent, message } = status;
   if (state === 'available') return null; // download starts immediately
 
-  const dismissable = state === 'none' || state === 'error' || state === 'dev';
+  const dismissable = state === 'none' || state === 'error' || state === 'dev' || state === 'mac-available';
 
   let icon, title, body, accent;
   switch (state) {
@@ -55,6 +68,16 @@ const DesktopUpdater = () => {
       title = `Update ${version || ''} ready`.trim();
       body = 'Restart to apply the update.';
       accent = 'text-emerald-600';
+      break;
+    case 'mac-available':
+      // Mac (unsigned): the app cannot replace itself, so it says a newer
+      // version is out and opens the installer for this Mac's chip.
+      icon = <Download size={16} />;
+      title = macNoticeTitle(version);
+      body = status.file
+        ? 'Download it, open it, and drag StockMate into Applications to replace this one.'
+        : 'Open the download page and pick the Mac installer.';
+      accent = 'text-accent-signature';
       break;
     case 'none':
       icon = <CheckCircle2 size={16} />;
@@ -100,6 +123,23 @@ const DesktopUpdater = () => {
             className="h-full bg-accent-signature transition-all duration-300"
             style={{ width: `${percent ?? 0}%` }}
           />
+        </div>
+      )}
+
+      {state === 'mac-available' && (
+        <div className="flex gap-2 px-4 pb-4">
+          <button
+            onClick={download}
+            className="flex-1 h-10 rounded-pill bg-ink-primary text-white text-xs font-black hover:bg-ink-primary/90 transition-all"
+          >
+            {status.file ? 'Download' : 'Open download page'}
+          </button>
+          <button
+            onClick={() => setStatus(null)}
+            className="h-10 px-4 rounded-pill border border-black/10 text-xs font-bold text-muted-foreground hover:bg-canvas transition-all"
+          >
+            Later
+          </button>
         </div>
       )}
 

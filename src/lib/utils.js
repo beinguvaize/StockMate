@@ -75,8 +75,23 @@ export const generateUUID = () => {
   });
 };
 
+/**
+ * A money figure that prints as 0.00 is zero: never "-0.00". Float maths
+ * leaves -0 or a tiny negative (e.g. -0.0000001) on a fully discounted bill,
+ * and toLocaleString / toFixed print those with a minus sign. Anything that
+ * rounds to 0.00 at two decimals becomes a plain 0; every other value is
+ * returned untouched. Text only: never use the result as a saved figure.
+ */
+export const noNegZero = (n) => (Math.abs(n) < 0.005 ? 0 : n);
+
+/**
+ * A money figure for the screen. Digit grouping follows the SHOP's locale
+ * (setAppTZ, from its country; en-IN by default), not the browser's: an Indian
+ * shop on an en-US browser showed ₹1,234,567.00 at the till while its client
+ * pages showed ₹12,34,567.00. A UAE shop gets en-AE (1,234,567.00).
+ */
 export const formatCurrency = (amount, currencySymbol = '₹') => {
-  return `${currencySymbol}${parseFloat(amount || 0).toLocaleString(undefined, {
+  return `${currencySymbol}${noNegZero(parseFloat(amount || 0)).toLocaleString(_appLocale, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2
   })}`;
@@ -85,8 +100,10 @@ export const formatCurrency = (amount, currencySymbol = '₹') => {
 // Tenant-configurable timezone/locale. TenantContext calls setAppTZ() after
 // loading business_profile. Defaults to IST for India-first launch; any tenant
 // in another country gets their own TZ applied automatically.
-let _appTimezone = 'Asia/Kolkata';
-let _appLocale = 'en-IN';
+const DEFAULT_TZ = 'Asia/Kolkata';
+const DEFAULT_LOCALE = 'en-IN';
+let _appTimezone = DEFAULT_TZ;
+let _appLocale = DEFAULT_LOCALE;
 
 // ISO country code -> { tz, locale } mapping for common markets. Extend as
 // tenants onboard new countries. Fallback: browser-resolved options.
@@ -132,10 +149,13 @@ export const resolveCountryTZ = (country) => {
   return COUNTRY_TZ[key] || null;
 };
 
+// Each call describes ONE shop completely: what it does not say falls back to
+// the India default, never to the shop opened before it (a shop with no
+// country opened after a UAE shop used to keep en-AE / Asia/Dubai).
 export const setAppTZ = ({ timezone, locale, country } = {}) => {
   const fromCountry = resolveCountryTZ(country);
-  _appTimezone = timezone || fromCountry?.tz || _appTimezone;
-  _appLocale = locale || fromCountry?.locale || _appLocale;
+  _appTimezone = timezone || fromCountry?.tz || DEFAULT_TZ;
+  _appLocale = locale || fromCountry?.locale || DEFAULT_LOCALE;
 };
 
 export const getAppTimezone = () => _appTimezone;

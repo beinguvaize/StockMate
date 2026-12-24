@@ -1,5 +1,6 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/core/auth/login_state.dart';
 
 /// Phone (WhatsApp OTP) sign-in.
 ///
@@ -81,6 +82,9 @@ PhoneAuthFailure describeOtpError(Object error) {
       ? error.message.toLowerCase()
       : error.toString().toLowerCase();
   final status = error is AuthException ? int.tryParse(error.statusCode ?? '') : null;
+
+  // A login the shop switched off (login-access bans it): plain words.
+  if (isBannedError(error)) return PhoneAuthFailure('LOGIN_OFF', loginOffWords, error);
 
   if (msg.contains('signups not allowed') || msg.contains('user not found') || status == 422) {
     return PhoneAuthFailure('NOT_REGISTERED',

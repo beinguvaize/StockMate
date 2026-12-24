@@ -1,0 +1,228 @@
+{
+  "id": "sale-14-invoice-number-is-a-count",
+  "rule": "process_sale",
+  "rule_md5": "2f272c8e20b22a4e0797f979a0b726cb",
+  "description": "An unpaid bill for a client gets invoice INV-<count+1>: deleted invoices are counted and an existing number can be reused.",
+  "verified_against_sql": true,
+  "environment": {
+    "current_tenant_id": "11111111-1111-4111-8111-111111111111",
+    "is_global_admin": false,
+    "now": "2026-12-05T10:00:00+05:30"
+  },
+  "given": {
+    "users": [
+      {
+        "id": "22222222-2222-4222-8222-222222222222",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "roles": [
+          "OWNER"
+        ]
+      }
+    ],
+    "business_profile": [
+      {
+        "id": "BP-1",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "block_negative_stock": false,
+        "tax_mode": "EXCLUSIVE"
+      }
+    ],
+    "inventory_locations": [
+      {
+        "id": "33333333-3333-4333-8333-333333333333",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Main Warehouse",
+        "type": "WAREHOUSE",
+        "created_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "accounts": [
+      {
+        "id": "ACC-CASH",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Cash",
+        "type": "CASH",
+        "opening_balance": 0,
+        "is_default": true,
+        "created_at": "2026-01-01T00:00:00Z"
+      }
+    ],
+    "products": [
+      {
+        "id": "P-SALT",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Salt",
+        "costPrice": 10,
+        "stock": 10,
+        "product_type": "STANDARD"
+      }
+    ],
+    "inventory_balances": [
+      {
+        "location_id": "33333333-3333-4333-8333-333333333333",
+        "product_id": "P-SALT",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "quantity": 10
+      }
+    ],
+    "product_batches": [],
+    "gl_accounts": [
+      {
+        "id": "55555555-0000-4000-8000-000000001000",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "1000",
+        "name": "Cash",
+        "type": "ASSET",
+        "category": "ASSET",
+        "normal_balance": "DEBIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000001100",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "1100",
+        "name": "Receivables",
+        "type": "ASSET",
+        "category": "ASSET",
+        "normal_balance": "DEBIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000001200",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "1200",
+        "name": "Inventory",
+        "type": "ASSET",
+        "category": "ASSET",
+        "normal_balance": "DEBIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000002200",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "2200",
+        "name": "GST payable",
+        "type": "LIABILITY",
+        "category": "LIABILITY",
+        "normal_balance": "CREDIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000004000",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "4000",
+        "name": "Sales",
+        "type": "INCOME",
+        "category": "INCOME",
+        "normal_balance": "CREDIT"
+      },
+      {
+        "id": "55555555-0000-4000-8000-000000005000",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "code": "5000",
+        "name": "Cost of goods sold",
+        "type": "EXPENSE",
+        "category": "EXPENSE",
+        "normal_balance": "DEBIT"
+      }
+    ],
+    "clients": [
+      {
+        "id": "C-1",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "name": "Client One",
+        "credit_limit": 0,
+        "outstanding_balance": 0
+      }
+    ],
+    "invoices": [
+      {
+        "id": "INV-OLD-1",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "invoice_number": "INV-0001",
+        "client_id": "C-1",
+        "grand_total": 10
+      },
+      {
+        "id": "INV-OLD-3",
+        "tenant_id": "11111111-1111-4111-8111-111111111111",
+        "invoice_number": "INV-0003",
+        "client_id": "C-1",
+        "grand_total": 10,
+        "deleted_at": "2026-12-01T00:00:00Z"
+      }
+    ]
+  },
+  "when": {
+    "function": "process_sale",
+    "args": {
+      "p_id": "S-14",
+      "p_shop_id": "C-1",
+      "p_items": [
+        {
+          "id": "P-SALT",
+          "name": "Salt",
+          "quantity": 2,
+          "rate": 20
+        }
+      ],
+      "p_total_amount": 50,
+      "p_payment_method": "CASH",
+      "p_payment_status": "PAID",
+      "p_date": "2026-12-05",
+      "p_user_id": "22222222-2222-4222-8222-222222222222",
+      "p_location_id": "33333333-3333-4333-8333-333333333333",
+      "p_tenant_id": "11111111-1111-4111-8111-111111111111",
+      "p_paid_amount": 0
+    }
+  },
+  "then": {
+    "error": null,
+    "returns": null,
+    "rows": {
+      "invoices": {
+        "count": 1,
+        "rows": [
+          {
+            "match": {
+              "id": "INV-S-14"
+            },
+            "expect": {
+              "invoice_number": "INV-0003",
+              "grand_total": 50,
+              "paid_amount": 0,
+              "payment_status": "UNPAID",
+              "client_name": "Client One",
+              "sale_id": "S-14"
+            }
+          }
+        ]
+      },
+      "sales": {
+        "count": 1,
+        "rows": [
+          {
+            "match": {
+              "id": "S-14"
+            },
+            "expect": {
+              "paymentStatus": "UNPAID",
+              "paidAmount": 0,
+              "totalCogs": 20
+            }
+          }
+        ]
+      },
+      "clients": [
+        {
+          "match": {
+            "id": "C-1"
+          },
+          "expect": {
+            "outstanding_balance": 50
+          }
+        }
+      ],
+      "account_transactions": {
+        "count": 0
+      }
+    }
+  },
+  "derivation": "199-220: count(*) of the tenant's invoices = 2 (the soft-deleted one included) -> 'INV-' || lpad('3',4,'0') = INV-0003, the same number as the deleted invoice. _trg_sales_recalc_outstanding -> _client_balance: unpaid 50. Paid 0 -> post_sale_to_ledger posts nothing."
+}

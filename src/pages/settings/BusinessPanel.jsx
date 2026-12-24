@@ -6,13 +6,14 @@ import OptionCard, { OptionGroup } from '../../components/ui/OptionCard';
 import { Switch } from '../../components/documents/DocParts';
 import { PanelHead, Stack, SCard, FormRow, MaskedInput, fieldCls, useSaveState, SaveMsg } from './parts';
 import { businessFormFrom, withCountry } from './lib/settingsLib';
+import { resolveRegistrationType } from '../../lib/gstDocument';
 import { rereadSaved } from './lib/reread';
 import BusinessDetailsCard from './BusinessAddress';
 import { hasAddressParts } from '../../lib/setupFlow';
 import { cn } from '../../lib/utils';
 import { TEXT_STYLES } from '../../lib/textCase';
 import { nameBlur, saveShopTextStyle, shopTextStyleSaved, useShopTextStyle } from '../../lib/shopTextStyle';
-import { isTransportFailure } from '../../lib/writeOutcome';
+import { mayHaveCommitted } from '../../lib/serverReach';
 
 /**
  * Business (approved settings-03): details, tax and compliance, banking and
@@ -30,6 +31,13 @@ const TAX_MODES = [
   { value: 'EXCLUSIVE', label: 'Tax exclusive', desc: 'Price shown before GST, tax added on top' },
   { value: 'INCLUSIVE', label: 'Tax inclusive', desc: 'Price already includes GST, tax taken out of the total' },
   { value: 'NONE',      label: 'No GST',        desc: 'Not filing GST. Profit counts full amounts' },
+];
+
+// Who can claim GST on purchases, and what a bill prints (20270162).
+const REG_TYPE_CARDS = [
+  { value: 'REGULAR', label: 'Regular', desc: 'Charges GST and claims credit on purchases' },
+  { value: 'COMPOSITION', label: 'Composition', desc: 'Pays a flat rate. Bills of supply, no credit on purchases' },
+  { value: 'UNREGISTERED', label: 'Not registered', desc: 'No GSTIN. Purchase bills do not ask for GST' },
 ];
 
 const COUNTRIES = [
@@ -100,7 +108,7 @@ export default function BusinessPanel() {
         if (error) {
           const why = error.message || String(error);
           // A dropped connection may have saved it: never say it did not.
-          const e = isTransportFailure(error)
+          const e = mayHaveCommitted(error)
             ? Object.assign(new Error(`Business details saved. The text style could not be confirmed: ${why}`), { cause: error })
             : Object.assign(new Error(`Business details saved, but the text style was not: ${why}`), { cause: error, reason: error.reason });
           return { success: false, error: e };
@@ -159,6 +167,22 @@ export default function BusinessPanel() {
             </OptionGroup>
             <span className="mt-1.5 block text-[12.5px] text-mute">Applies to all invoices and counter sales. Save to update.</span>
           </FormRow>
+          {'gst_registration_type' in form && (
+            <FormRow label="GST registration">
+              <OptionGroup cols={3} aria-label="GST registration" className="max-w-[560px]">
+                {REG_TYPE_CARDS.map((o) => (
+                  <OptionCard key={o.value} title={o.label} hint={o.desc}
+                    selected={(form.gst_registration_type || resolveRegistrationType({ ...form, gst_registration_type: null })) === o.value}
+                    onClick={() => set({ gst_registration_type: o.value })} />
+                ))}
+              </OptionGroup>
+              <span className="mt-1.5 block text-[12.5px] text-mute">
+                {form.gst_registration_type
+                  ? 'Decides whether purchase bills ask for GST and whether credit is counted. Saved bills keep what they were saved with.'
+                  : 'Worked out from the GSTIN and tax mode until you choose one.'}
+              </span>
+            </FormRow>
+          )}
           <FormRow label="E-invoice (IRN)">
             <SwitchLine checked={form.auto_irn_enabled} onChange={(v) => set({ auto_irn_enabled: v })} label="Auto-generate IRN for every invoice">
               Auto-generate an IRN for every invoice. Needed once yearly turnover passes ₹5 crore. Each invoice queues a request to the GST portal, fetched later by the worker.

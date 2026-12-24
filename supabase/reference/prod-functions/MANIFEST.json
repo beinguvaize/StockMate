@@ -1,0 +1,758 @@
+{
+  "note": "Read-only reference copy of production function definitions. NOT migrations. Never apply.",
+  "project": "production",
+  "captured_at": "2026-12-05",
+  "md5_of": "the exact text of pg_get_functiondef(oid), which is the whole file",
+  "functions": [
+    {
+      "name": "_client_balance",
+      "args": "p_tenant_id uuid, p_client_id text",
+      "md5": "3bb2e8ee08550bec8a0aa021dbabffd7",
+      "file": "prod-functions/_client_balance.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true
+    },
+    {
+      "name": "_fifo_replay_client_payments",
+      "args": "p_tenant_id uuid, p_client_id text",
+      "md5": "5e51015a29b6bb9bdd5fc9aba0e3deee",
+      "file": "prod-functions/_fifo_replay_client_payments.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by process_sale (credit bills) and the sales/payments triggers; decides sales.paidAmount/paymentStatus of credit bills and calls the balance recompute"
+    },
+    {
+      "name": "_recalc_outstanding_for_client",
+      "args": "p_tenant_id uuid, p_client_id text",
+      "md5": "1040a93db0f8bc0667f0bf6dc78ab3ff",
+      "file": "prod-functions/_recalc_outstanding_for_client.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "writes clients.outstanding_balance from _client_balance"
+    },
+    {
+      "name": "_trg_payments_recalc_outstanding",
+      "args": "",
+      "md5": "8e36a5c5626985b83d9d8f5fc65d13df",
+      "file": "prod-functions/_trg_payments_recalc_outstanding.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "trigger on client_payments; runs the credit replay"
+    },
+    {
+      "name": "_trg_sales_recalc_outstanding",
+      "args": "",
+      "md5": "3e0d902e3a47176ee97c2140a30ef128",
+      "file": "prod-functions/_trg_sales_recalc_outstanding.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "trigger on sales; decides when the credit replay or balance recompute runs"
+    },
+    {
+      "name": "_trg_sales_returns_recalc_outstanding",
+      "args": "",
+      "md5": "3407c18f83f7758f50d17eed5949b8c1",
+      "file": "prod-functions/_trg_sales_returns_recalc_outstanding.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "trigger on sales_returns; recomputes the client balance"
+    },
+    {
+      "name": "adjust_inventory_atomic",
+      "args": "p_product_id text, p_location_id uuid, p_amount numeric, p_reason text, p_user_id text, p_tenant_id uuid, p_movement_type text, p_reference_id text, p_reference_type text, p_consume_batches boolean, p_unit_cost numeric, p_op_id text",
+      "md5": "3930c53dda1f1718301d4958346a9fd1",
+      "file": "prod-functions/adjust_inventory_atomic.sql",
+      "captured_at": "2026-12-05",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after applying supabase/migrations/20270105_adjust_inventory_resend_guard.sql to the captured text; that migration is on production (applied by the Director, prosrc md5 528a1eb59483d13aa3d4566d6e9bf608 confirmed to match production). Re-capture from production when next possible.",
+      "requested": true,
+      "md5_confirmed_by_director": true,
+      "previous_md5": "3a5338105fda0b611e47ad363474020b",
+      "prosrc_md5": "528a1eb59483d13aa3d4566d6e9bf608"
+    },
+    {
+      "name": "apply_supplier_advances",
+      "args": "p_tenant_id uuid, p_supplier_id text",
+      "args_note": "full signature with defaults (captured in step 4)",
+      "md5": "56de89017774649d94b0c7cbcb59bb08",
+      "file": "prod-functions/apply_supplier_advances.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true,
+      "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)"
+    },
+    {
+      "name": "consume_fifo",
+      "args": "p_tenant_id uuid, p_sale_id text, p_product_id text, p_qty numeric",
+      "md5": "c1970b647a6b8eb9d9a0c89745e2f05c",
+      "file": "prod-functions/consume_fifo.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true,
+      "md5_confirmed_by_director": true
+    },
+    {
+      "name": "current_indian_fy",
+      "args": "p_date date DEFAULT CURRENT_DATE",
+      "args_note": "full signature with defaults (captured in step 1b)",
+      "md5": "f412ca0f554329b9fff86e1cd6a1146f",
+      "file": "prod-functions/current_indian_fy.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+    },
+    {
+      "name": "current_tenant_id",
+      "args": "",
+      "args_note": "full signature with defaults (captured in step 1b)",
+      "md5": "f06293805e697dfe41652f980047b313",
+      "file": "prod-functions/current_tenant_id.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+    },
+    {
+      "name": "delete_supplier_payment",
+      "args": "p_tenant_id uuid, p_payment_id text",
+      "md5": "03a1e8fdb2ebed9f98f2cd685b8e22b4",
+      "file": "prod-functions/delete_supplier_payment.sql",
+      "captured_at": "2026-12-06",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true
+    },
+    {
+      "name": "edit_purchase",
+      "args": "p_purchase_id text, p_tenant_id uuid, p_product_id text, p_supplier_id text, p_quantity numeric, p_total_amount numeric, p_unit_cost numeric, p_payment_type text, p_date text, p_notes text, p_user_id text, p_account_id text, p_taxable_amount numeric, p_tax_rate numeric, p_cgst_amount numeric, p_sgst_amount numeric, p_igst_amount numeric, p_itc_eligible boolean, p_supplier_gstin text, p_place_of_supply text",
+      "md5": "eec340953243d2b510c93b496d7e429c",
+      "file": "prod-functions/edit_purchase.sql",
+      "captured_at": "2026-12-06",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true
+    },
+    {
+      "name": "edit_purchase_bill",
+      "args": "p_tenant_id uuid, p_bill_id text, p_supplier_id text, p_payment_type text, p_date text, p_bill_no text, p_lines jsonb, p_user_id text, p_account_id text",
+      "md5": "e5dd2105a8c9507385fd8dedfabf7d72",
+      "file": "prod-functions/edit_purchase_bill.sql",
+      "captured_at": "2026-12-06",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true
+    },
+    {
+      "name": "edit_sale",
+      "args": "p_id text, p_items jsonb, p_total_amount numeric, p_payment_method text, p_payment_status text, p_paid_amount numeric, p_date text, p_shop_id text, p_user_id uuid, p_tenant_id uuid",
+      "md5": "80c008227069e392cf19671b1fc3bb6f",
+      "file": "prod-functions/edit_sale.sql",
+      "captured_at": "2026-12-05",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after applying supabase/migrations/20270107_edit_sale_costs_like_process_sale.sql to the captured text; that migration is on production (applied by the Director, prosrc md5 bb53ec509e09ff44723888772b0064be confirmed to match production). Re-capture from production when next possible.",
+      "requested": true,
+      "previous_md5": "0a6e24fb2135e69282fb5d0ba2d778a5",
+      "prosrc_md5": "bb53ec509e09ff44723888772b0064be"
+    },
+    {
+      "name": "edit_supplier_payment",
+      "args": "p_tenant_id uuid, p_payment_id text, p_amount numeric, p_method text, p_date date, p_reference_no text, p_note text",
+      "md5": "674535a5bc4e24594c24e34d7cad7e02",
+      "file": "prod-functions/edit_supplier_payment.sql",
+      "captured_at": "2026-12-06",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true
+    },
+    {
+      "name": "get_account_balances",
+      "args": "p_tenant_id uuid, p_today text",
+      "md5": "0a7fe9ebdf6217b1ffb7b7d5a5206cd2",
+      "file": "prod-functions/get_account_balances.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true
+    },
+    {
+      "name": "get_pl_ranged",
+      "args": "p_tenant_id uuid, p_from date, p_to date",
+      "md5": "fdf1eb73dbbf2592f0f55717a2329afe",
+      "file": "prod-functions/get_pl_ranged.sql",
+      "captured_at": "2026-12-06",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "the P&L's COGS reads sales.totalCogs and sales_return_items.cost_price (fault 5 analysis)"
+    },
+    {
+      "name": "get_supplier_owed",
+      "args": "p_tenant_id uuid",
+      "md5": "ec965425d85d02e53f60981f32bf6424",
+      "file": "prod-functions/get_supplier_owed.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true
+    },
+    {
+      "name": "gl_account_id",
+      "args": "p_tenant_id uuid, p_code text",
+      "args_note": "full signature with defaults (captured in step 1b)",
+      "md5": "ecc11dc4c28da0f97287e8435986835b",
+      "file": "prod-functions/gl_account_id.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+    },
+    {
+      "name": "gl_assert_journal_balanced",
+      "args": "",
+      "args_note": "full signature with defaults (captured in step 1b)",
+      "md5": "a3f38655bdd9203267702efa3634fc72",
+      "file": "prod-functions/gl_assert_journal_balanced.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+    },
+    {
+      "name": "gl_drop_source_journal",
+      "args": "p_tenant_id uuid, p_ref_type text, p_ref_id text",
+      "args_note": "full signature with defaults (captured in step 1b)",
+      "md5": "babc418d823c477200bd092e58504fd9",
+      "file": "prod-functions/gl_drop_source_journal.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+    },
+    {
+      "name": "gl_is_credit_purchase",
+      "args": "p_type text",
+      "args_note": "full signature with defaults (captured in step 4)",
+      "md5": "2cb42ada6e7f7d112b40dc1c12bffa48",
+      "file": "prod-functions/gl_is_credit_purchase.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true,
+      "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)"
+    },
+    {
+      "name": "gl_post_client_payment_row",
+      "args": "p client_payments",
+      "args_note": "full signature with defaults (captured in step 1b)",
+      "md5": "320be101efb8809b2216a5feb2c71d8c",
+      "file": "prod-functions/gl_post_client_payment_row.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+    },
+    {
+      "name": "gl_post_client_payments",
+      "args": "",
+      "args_note": "full signature with defaults (captured in step 1b)",
+      "md5": "ef5fabbc990c04d75e1fd1583e7326d9",
+      "file": "prod-functions/gl_post_client_payments.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+    },
+    {
+      "name": "gl_post_purchase_row",
+      "args": "p purchases",
+      "args_note": "full signature with defaults (captured in step 4)",
+      "md5": "e0506d6b5b1f45fa71a62aad597401aa",
+      "file": "prod-functions/gl_post_purchase_row.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true,
+      "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)"
+    },
+    {
+      "name": "gl_post_purchases",
+      "args": "",
+      "args_note": "full signature with defaults (captured in step 4)",
+      "md5": "6c57ea120871375d6a41db73c38690ad",
+      "file": "prod-functions/gl_post_purchases.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true,
+      "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)"
+    },
+    {
+      "name": "gl_post_sale_receipt_row",
+      "args": "a account_transactions",
+      "args_note": "full signature with defaults (captured in step 1b)",
+      "md5": "8af538df5fb701c4ffe188e2fd797045",
+      "file": "prod-functions/gl_post_sale_receipt_row.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+    },
+    {
+      "name": "gl_post_sale_receipts",
+      "args": "",
+      "args_note": "full signature with defaults (captured in step 1b)",
+      "md5": "67c70bcc843f9eef7a8c9a7f96cfe40e",
+      "file": "prod-functions/gl_post_sale_receipts.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+    },
+    {
+      "name": "gl_post_sale_row",
+      "args": "s sales",
+      "args_note": "full signature with defaults (captured in step 1b)",
+      "md5": "3b7543d541ad2f29e47ae1b11fc04beb",
+      "file": "prod-functions/gl_post_sale_row.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+    },
+    {
+      "name": "gl_post_sales",
+      "args": "",
+      "args_note": "full signature with defaults (captured in step 1b)",
+      "md5": "e0a17b3a1c331149bbda5edc6d024d96",
+      "file": "prod-functions/gl_post_sales.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+    },
+    {
+      "name": "gl_post_sales_returns",
+      "args": "",
+      "args_note": "full signature with defaults (captured in step 4)",
+      "md5": "3b25842677d9be483fb4e5b8c9fe9fa9",
+      "file": "prod-functions/gl_post_sales_returns.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true,
+      "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)"
+    },
+    {
+      "name": "gl_post_supplier_payment_row",
+      "args": "p supplier_payments",
+      "args_note": "full signature with defaults (captured in step 4)",
+      "md5": "69e4b015216f86553172c73d0dd7b583",
+      "file": "prod-functions/gl_post_supplier_payment_row.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true,
+      "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)"
+    },
+    {
+      "name": "gl_post_supplier_payments",
+      "args": "",
+      "args_note": "full signature with defaults (captured in step 4)",
+      "md5": "361e3aec778f2265b46363139e8fb571",
+      "file": "prod-functions/gl_post_supplier_payments.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true,
+      "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)"
+    },
+    {
+      "name": "gl_txn_date",
+      "args": "p_value text, p_fallback date DEFAULT CURRENT_DATE",
+      "args_note": "full signature with defaults (captured in step 1b)",
+      "md5": "87b2c426040dd974f0583d522ef870da",
+      "file": "prod-functions/gl_txn_date.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+    },
+    {
+      "name": "is_global_admin",
+      "args": "",
+      "args_note": "full signature with defaults (captured in step 1b)",
+      "md5": "3acbb6646628ad8e7aca71123f756615",
+      "file": "prod-functions/is_global_admin.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+    },
+    {
+      "name": "is_restoring",
+      "args": "",
+      "args_note": "full signature with defaults (captured in step 1b)",
+      "md5": "3f9de2eeb72c30a9cd1e013c65703ad8",
+      "file": "prod-functions/is_restoring.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+    },
+    {
+      "name": "next_invoice_number",
+      "args": "p_tenant_id uuid, p_series text, p_fy text",
+      "md5": "3633a0b434920eeb7c6f6d4adf5b42fd",
+      "file": "prod-functions/next_invoice_number.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true
+    },
+    {
+      "name": "offset_supplier_credit_note",
+      "args": "p_tenant_id uuid, p_return_id text",
+      "md5": "82ce669b2dd033ebba5776bc453f6d6b",
+      "file": "prod-functions/offset_supplier_credit_note.sql",
+      "captured_at": "2026-12-06",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true
+    },
+    {
+      "name": "post_client_payment_to_ledger",
+      "args": "",
+      "md5": "8faa15b7aa2ba6b377baeca3c2921e2e",
+      "file": "prod-functions/post_client_payment_to_ledger.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "trigger on client_payments; posts the cash/bank entry for payments process_sale writes on credit bills"
+    },
+    {
+      "name": "post_purchase_to_ledger",
+      "args": "",
+      "args_note": "full signature with defaults (captured in step 4)",
+      "md5": "7b6f947e9ae10865892594a60a46e715",
+      "file": "prod-functions/post_purchase_to_ledger.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true,
+      "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)"
+    },
+    {
+      "name": "post_sale_to_ledger",
+      "args": "",
+      "md5": "ac0680581abb8c946171ea48e5daff62",
+      "file": "prod-functions/post_sale_to_ledger.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true
+    },
+    {
+      "name": "post_supplier_payment_to_ledger",
+      "args": "",
+      "args_note": "full signature with defaults (captured in step 4)",
+      "md5": "f075d0c28443342c474ea5b9b8a382c9",
+      "file": "prod-functions/post_supplier_payment_to_ledger.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true,
+      "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)"
+    },
+    {
+      "name": "process_purchase",
+      "args": "p_id text, p_product_id text, p_quantity numeric, p_total_amount numeric, p_supplier_id text, p_payment_type text, p_date text, p_notes text, p_user_id text, p_location_id uuid, p_tenant_id uuid, p_bill_no text, p_paid_amount numeric, p_taxable_amount numeric, p_tax_rate numeric, p_cgst_amount numeric, p_sgst_amount numeric, p_igst_amount numeric, p_itc_eligible boolean, p_supplier_gstin text, p_place_of_supply text",
+      "md5": "7dea85a342cf8fb7db327bda28499176",
+      "file": "prod-functions/process_purchase.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true
+    },
+    {
+      "name": "process_purchase_return",
+      "args": "p_id text, p_tenant_id uuid, p_purchase_id text, p_supplier_id uuid, p_supplier_name text, p_product_id text, p_product_name text, p_quantity numeric, p_unit_price numeric, p_total_amount numeric, p_reason text, p_date date, p_location_id uuid",
+      "md5": "9b58b0ad7acd27319f4b6ac9f43cb716",
+      "file": "prod-functions/process_purchase_return.sql",
+      "captured_at": "2026-12-06",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true
+    },
+    {
+      "name": "process_sale",
+      "args": "p_id text, p_shop_id text, p_items jsonb, p_total_amount numeric, p_payment_method text, p_payment_status text, p_date text, p_user_id uuid, p_location_id uuid, p_route_id text, p_tenant_id uuid, p_delivery_method text, p_source_app text, p_paid_amount numeric, p_discount numeric, p_sold_at timestamp with time zone",
+      "md5": "2f272c8e20b22a4e0797f979a0b726cb",
+      "file": "prod-functions/process_sale.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true,
+      "md5_confirmed_by_director": true
+    },
+    {
+      "name": "process_sales_return",
+      "args": "p_id text, p_tenant_id uuid, p_sale_id text, p_invoice_id text, p_client_id text, p_client_name text, p_items jsonb, p_total_amount numeric, p_reason text, p_date date",
+      "md5": "5e2cf756e80d27535ac2cb95dde442e3",
+      "file": "prod-functions/process_sales_return.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true
+    },
+    {
+      "name": "purchases_assign_bill_id",
+      "args": "",
+      "args_note": "full signature with defaults (captured in step 4)",
+      "md5": "9700bf64626aeb0cbb9b476dbc0cdeb3",
+      "file": "prod-functions/purchases_assign_bill_id.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true,
+      "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)"
+    },
+    {
+      "name": "recompute_product_cost",
+      "args": "p_tenant_id uuid, p_product_id text",
+      "md5": "53abaabb5019d66ba24ef528b704c147",
+      "file": "prod-functions/recompute_product_cost.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true,
+      "md5_confirmed_by_director": true
+    },
+    {
+      "name": "reconcile_purchase_money",
+      "args": "p_purchase_id text, p_tenant_id uuid, p_old_total numeric, p_old_payment_type text, p_old_supplier_id text, p_account_id text",
+      "md5": "e95f2b373c115c714645db0c1b0faded",
+      "file": "prod-functions/reconcile_purchase_money.sql",
+      "captured_at": "2026-12-06",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by edit_purchase; writes purchases.paid_amount on a CASH/CREDIT switch (found by a catalog search of function bodies)"
+    },
+    {
+      "name": "resolve_adjustment_cost",
+      "args": "p_tenant_id uuid, p_product_id text, p_on_date date",
+      "md5": "3b1aadcb98ea20fdee822e7fa8c2514c",
+      "file": "prod-functions/resolve_adjustment_cost.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by adjust_inventory_atomic; decides the cost of a stock-add batch"
+    },
+    {
+      "name": "restore_fifo",
+      "args": "p_tenant_id uuid, p_sale_id text",
+      "md5": "0de68f93ea2a9d91f60c26d32c09c32c",
+      "file": "prod-functions/restore_fifo.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true
+    },
+    {
+      "name": "reverse_sales_return",
+      "args": "p_return_id text, p_tenant_id uuid",
+      "md5": "2cb4f12100381699dbc1cb7cd32140ab",
+      "file": "prod-functions/reverse_sales_return.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true
+    },
+    {
+      "name": "sale_gst_amount",
+      "args": "p_sale_id text, p_tax_mode text, p_total numeric",
+      "args_note": "full signature with defaults (captured in step 1b)",
+      "md5": "4c8dd294691f43de04ceab459c09e036",
+      "file": "prod-functions/sale_gst_amount.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+    },
+    {
+      "name": "sales_return_gst_amount",
+      "args": "p_return_id text, p_tenant_id uuid, p_tax_mode text, p_total numeric",
+      "args_note": "full signature with defaults (captured in step 4)",
+      "md5": "32016cffb7d297e949f10d3b30c6bf28",
+      "file": "prod-functions/sales_return_gst_amount.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true,
+      "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)"
+    },
+    {
+      "name": "set_updated_at",
+      "args": "",
+      "args_note": "full signature with defaults (captured in step 1b)",
+      "md5": "1bf17ec634322caf57a53f691695eab6",
+      "file": "prod-functions/set_updated_at.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+    },
+    {
+      "name": "settle_client_payment",
+      "args": "p_id text, p_tenant_id uuid, p_client_id text, p_amount numeric, p_date date, p_method text, p_notes text, p_recorded_by text",
+      "md5": "1177efbf6644a3fb85ac90ecbe5d3ef0",
+      "file": "prod-functions/settle_client_payment.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true
+    },
+    {
+      "name": "settle_purchase_payment",
+      "args": "p_id text, p_tenant_id uuid, p_supplier_id text, p_purchase_id text, p_amount numeric, p_method text, p_date date, p_reference_no text, p_note text",
+      "md5": "22a96c9ffb8d9697f6ed7f8feefd0e42",
+      "file": "prod-functions/settle_purchase_payment.sql",
+      "captured_at": "2026-12-06",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true
+    },
+    {
+      "name": "settle_sale_payment",
+      "args": "p_sale_id text, p_amount numeric, p_tenant_id uuid, p_method text, p_date date, p_op_id text",
+      "md5": "e5235f32201c3624ae076e0393e16ba3",
+      "file": "prod-functions/settle_sale_payment.sql",
+      "captured_at": "2026-12-05",
+      "source": "derived, not read: pg_get_functiondef on a local Postgres 17 copy after applying supabase/migrations/20270104_settle_sale_payment_resend_guard.sql to the captured text; that migration is on production (applied by the Director, prosrc md5 c4142946ab34a87319ecab44b0b65e21 confirmed to match production). Re-capture from production when next possible.",
+      "requested": true,
+      "previous_md5": "8f70aed05569e114e8bd0fa16b738015",
+      "prosrc_md5": "c4142946ab34a87319ecab44b0b65e21"
+    },
+    {
+      "name": "settle_supplier_payment",
+      "args": "p_id text, p_tenant_id uuid, p_supplier_id text, p_amount numeric, p_method text DEFAULT 'CASH'::text, p_date date DEFAULT CURRENT_DATE, p_reference_no text DEFAULT NULL::text, p_note text DEFAULT NULL::text",
+      "args_note": "full signature with defaults (captured in step 4)",
+      "md5": "442d80bd03cabdb256a2bbf94e7dc0a5",
+      "file": "prod-functions/settle_supplier_payment.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true,
+      "added_because": "step 4: purchases, supplier payments, returns (with the GL triggers they fire, for the local SQL harness)",
+      "md5_of_this_file": "f682ad2c17b7d32babd4451d401a5cbb",
+      "redacted": "Two comments in production name a supplier and an amount; they are replaced in this copy by '[... redacted in this copy]'. 'md5' is production's (checked: restoring the two phrases in memory gives it); 'md5_of_this_file' is the redacted file's."
+    },
+    {
+      "name": "shop_address_tidy",
+      "args": "p text",
+      "args_note": "full signature with defaults (captured in step 1b)",
+      "md5": "e6dbb9d6ac912337a7cbf8e16cd108af",
+      "file": "prod-functions/shop_address_tidy.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+    },
+    {
+      "name": "skip_stock_rows_for_services",
+      "args": "",
+      "md5": "02d404fff36f68299de9aa845eda61bd",
+      "file": "prod-functions/skip_stock_rows_for_services.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "trigger on inventory_balances and movement_log; drops stock rows for SERVICE products"
+    },
+    {
+      "name": "soft_delete_row",
+      "args": "",
+      "args_note": "full signature with defaults (captured in step 1b)",
+      "md5": "181233cab42306902b351b682a288c9e",
+      "file": "prod-functions/soft_delete_row.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+    },
+    {
+      "name": "sync_product_stock_sum",
+      "args": "",
+      "md5": "479767eb4fb0b5e53f8be410a049f072",
+      "file": "prod-functions/sync_product_stock_sum.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true
+    },
+    {
+      "name": "sync_record_delete",
+      "args": "",
+      "args_note": "full signature with defaults (captured in step 1b)",
+      "md5": "7fceca6b461e8234e7d913de594b8b1d",
+      "file": "prod-functions/sync_record_delete.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+    },
+    {
+      "name": "tg_auto_enqueue_irn",
+      "args": "",
+      "args_note": "full signature with defaults (captured in step 1b)",
+      "md5": "9f7a1977f81693a6a8a391bc1b00995d",
+      "file": "prod-functions/tg_auto_enqueue_irn.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+    },
+    {
+      "name": "tg_product_batches_classify",
+      "args": "",
+      "md5": "ccf0d4b1e59018d68b226f6a9ee88621",
+      "file": "prod-functions/tg_product_batches_classify.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "trigger on product_batches; sets origin and cost_basis of every new batch"
+    },
+    {
+      "name": "tg_product_batches_log_movement",
+      "args": "",
+      "args_note": "full signature with defaults (captured in step 1b)",
+      "md5": "de476eb5464c27a09c98b0362c9db91f",
+      "file": "prod-functions/tg_product_batches_log_movement.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+    },
+    {
+      "name": "tg_sales_snapshot_customer_info",
+      "args": "",
+      "args_note": "full signature with defaults (captured in step 1b)",
+      "md5": "e1673dce7ac998d81624569a676d1fd9",
+      "file": "prod-functions/tg_sales_snapshot_customer_info.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by a trigger on a table the sale path writes, or by such a function (step 1b, for the local SQL harness)"
+    },
+    {
+      "name": "unvoid_sale",
+      "args": "p_id text, p_paid_amount numeric, p_user_id uuid",
+      "md5": "ac6be41bad9707bdc75eafb83439ef20",
+      "file": "prod-functions/unvoid_sale.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true
+    },
+    {
+      "name": "void_sale",
+      "args": "p_id text, p_reason text, p_user_id uuid",
+      "md5": "2e3b2a2ee717e0f33d3db62120848fbe",
+      "file": "prod-functions/void_sale.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": true
+    },
+    {
+      "name": "write_sale_lines",
+      "args": "p_sale_id text, p_tenant_id uuid, p_items jsonb",
+      "md5": "8ba4b2f70c115f2aa58582fffa41f3c5",
+      "file": "prod-functions/write_sale_lines.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by process_sale/edit_sale; writes sale_items that void_sale/unvoid_sale read back for stock"
+    },
+    {
+      "name": "write_sales_return_lines",
+      "args": "p_return_id text, p_tenant_id uuid, p_sale_id text, p_items jsonb",
+      "md5": "7b646ee0fd0b790edf67f1e5f8c5b8de",
+      "file": "prod-functions/write_sales_return_lines.sql",
+      "captured_at": "2026-12-05",
+      "source": "pg_get_functiondef on production, read-only",
+      "requested": false,
+      "added_because": "called by process_sales_return; records each returned line's cost_price"
+    }
+  ]
+}

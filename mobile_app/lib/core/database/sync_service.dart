@@ -241,6 +241,16 @@ class SyncService {
   static const String kWaitingSaleTable = 'wait:process_sale';
   static const String kSaleTable = 'rpc:process_sale';
 
+  /// Refuses a NEW bill or payment before anything is saved or sent (the
+  /// phone's date is behind the latest time seen: offline_guard.dart). It
+  /// throws; jobs already queued are never looked at.
+  void Function()? newMoneyGuard;
+  static const Set<String> kNewMoneyRpcs = {
+    'process_sale',
+    'settle_client_payment',
+    'settle_purchase_payment',
+  };
+
   /// The shop's send_bills_mode (set by BillSender from the settings).
   /// at_once is 1.7.41's behaviour exactly.
   SendBillsMode sendBillsMode = kDefaultSendBillsMode;
@@ -298,6 +308,7 @@ class SyncService {
   /// A batch mode: kept on this phone as a waiting bill (durable, same id)
   /// and sent by the next flush. Returns true when it was not sent now.
   Future<bool> sendSale(Map<String, dynamic> params) async {
+    newMoneyGuard?.call();
     if (sendBillsMode == SendBillsMode.atOnce) {
       return rpcOnlineOrQueue('process_sale', params);
     }
@@ -404,6 +415,61 @@ class SyncService {
     if (job == null) return;
     await flushWaitingBills(upToJobId: job.id);
     await _checkSent([job.id]);
+  }
+
+  /// See sync_errors.dart.
+  static const kBillStillSaving = kBillStillSavingText;
+
+  /// How long a return waits for its queued bill to be sent.
+  static const kBillSendWait = Duration(seconds: 8);
+
+  /// A return of bill [saleId]: the bill must be on the server first, or
+  /// process_sales_return is refused (sales_returns_sale_id_fkey). Covers a
+  /// waiting bill ([ensureBillSent]) AND, in the default at-once mode, a sale
+  /// queued as 'rpc:process_sale' because it could not be sent when made.
+  /// A queued sale is sent through the ordinary queue (FIFO, so whatever was
+  /// queued before it goes first) for at most [wait]. Throws
+  /// [BillNotSentException] when it is still not on the server: offline,
+  /// still queued ([kBillStillSaving]) or refused (the server's reason).
+  Future<void> ensureSaleOnServer(String saleId, {Duration wait = kBillSendWait}) async {
+    await ensureBillSent(saleId);
+    final job = await _saleJob(saleId, JobStatus.owed);
+    if (job == null) {
+      // A sale the server refused never arrives: say why, not "wait".
+      final refused = await _saleJob(saleId, [JobStatus.failed]);
+      if (refused != null) await _checkSent([refused.id]);
+      return;
+    }
+    if (!await transport.isOnline()) {
+      debugPrint('[sync] bill $saleId still queued (offline)');
+      throw const BillNotSentException(kBillStillSaving);
+    }
+    try {
+      await sync(force: true).timeout(wait);
+    } on TimeoutException {
+      debugPrint('[sync] bill $saleId not sent within ${wait.inSeconds}s');
+    }
+    final now = await (db.select(db.syncMutations)..where((t) => t.id.equals(job.id)))
+        .getSingleOrNull();
+    if (now == null || now.status == JobStatus.success) return;
+    if (now.status == JobStatus.failed || now.status == JobStatus.discarded) {
+      await _checkSent([now.id]);
+    }
+    debugPrint('[sync] bill $saleId still ${now.status}: ${now.lastError}');
+    throw const BillNotSentException(kBillStillSaving);
+  }
+
+  /// The newest process_sale job (sent at once, not a waiting bill) for
+  /// [saleId] in one of [statuses].
+  Future<SyncMutation?> _saleJob(String saleId, List<String> statuses) async {
+    final rows = await (db.select(db.syncMutations)
+          ..where((t) =>
+              t.targetTable.equals(kSaleTable) &
+              t.rpcName.equals('process_sale') &
+              t.status.isIn(statuses))
+          ..orderBy([(t) => OrderingTerm(expression: t.id, mode: OrderingMode.desc)]))
+        .get();
+    return rows.where((r) => _opIdOf(r) == saleId).firstOrNull;
   }
 
   /// The same for every waiting bill of client [clientId] (a collection or a
@@ -514,6 +580,7 @@ class SyncService {
   /// when this phone really sent that id before.
   Future<bool> rpcOnlineOrQueue(String name, Map<String, dynamic> params,
       {void Function(dynamic result)? onResult}) {
+    if (kNewMoneyRpcs.contains(name)) newMoneyGuard?.call();
     Future<int> queue() => queueMutation(
         targetTable: 'rpc:$name', action: 'rpc', rpcName: name, payload: params);
     if (unsafeToResend(name, params)) {

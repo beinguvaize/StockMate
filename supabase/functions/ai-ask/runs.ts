@@ -117,13 +117,13 @@ export async function runQuestion(id: string, db: any, ctx: RunCtx): Promise<Run
       const last = lastMonth(today);
       const cur = await pl(db, tenantId, from, today);
       const prev = await pl(db, tenantId, last.from, last.to);
-      // The two measured gaps with the GSTR-3B screen, for the card's footnote.
+      // The measured gap with the GSTR-3B screen, for the card's footnote.
       const check = await rpc(db, "ai_gst_screen_check", { p_from: from, p_to: today });
       const figures = {
         period_from: from, period_to: today, as_of: asOf,
         output_gst: Number(cur.output_gst), taxable_sales: Number(cur.revenue_net),
         last_month_output_gst: Number(prev.output_gst), last_month_from: last.from, last_month_to: last.to, tax_mode: ctx.taxMode,
-        gstr3b_gst: Number(check.screen_gst), bill_rounding: Number(check.bill_rounding),
+        gstr3b_gst: Number(check.screen_gst),
         gstr3b_books_gst: Number(check.books_gst), gstr3b_bill_count: Number(check.bill_count),
       };
       const failed = gstScreenChecks(figures);
@@ -328,7 +328,7 @@ export async function runQuestion(id: string, db: any, ctx: RunCtx): Promise<Run
     // ── end of the second sales and stock set ──────────────────────────────
     // ── GST: purchases, rough net, sales by rate ───────────────────────────
     case "gst_itc_month": {
-      // Ties to the Purchase Register's Tax (ITC candidate) for the same dates.
+      // GST as each purchase bill saved it; GSTR-3B section 4 for the same dates.
       const from = monthStart(today);
       const f = await rpc(db, "ai_gst_input", { p_from: from, p_to: today });
       return { figures: f, params: { from, to: today }, empty: Number(f.bill_count) === 0 };
@@ -344,9 +344,11 @@ export async function runQuestion(id: string, db: any, ctx: RunCtx): Promise<Run
       const figures = {
         period_from: from, period_to: today, as_of: asOf, tax_mode: ctx.taxMode,
         output_gst: output, input_gst: input, net_estimate: Math.round((output - input) * 100) / 100,
-        assumed_rate: Number(inp.assumed_rate), purchase_bill_count: Number(inp.bill_count),
-        no_gstin_gst: Number(inp.no_gstin_gst), gstr3b_itc: Number(inp.gstr3b_itc),
-        gstr3b_gst: Number(check.screen_gst), bill_rounding: Number(check.bill_rounding),
+        purchase_bill_count: Number(inp.bill_count),
+        not_recorded_bills: Number(inp.not_recorded_bills), not_recorded_value: Number(inp.not_recorded_value),
+        not_claimable_gst: Number(inp.not_claimable_gst), returns_gst: Number(inp.returns_gst),
+        gstr3b_itc: Number(inp.gstr3b_itc),
+        gstr3b_gst: Number(check.screen_gst),
         gstr3b_books_gst: Number(check.books_gst), gstr3b_bill_count: Number(check.bill_count),
       };
       return {

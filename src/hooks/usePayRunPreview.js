@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchPayRun } from '../lib/payRunClient';
+import { usePageRead } from './usePageRead';
 
 /**
  * The server's pay figures for a window, kept current.
  *
- *   const { data, loading, error, reload } = usePayRunPreview({ tenantId, from, to, ... })
+ *   const { data, loading, error, reload, retry } = usePayRunPreview({ tenantId, from, to, ... })
  *
  * `data` is what lib/payRunClient returns. It is kept while a newer request is
  * in flight (so typing a bonus does not blank the table) and dropped when the
@@ -20,7 +21,9 @@ export function usePayRunPreview({ tenantId, from, to, includeOnLeave = [], adju
   const windowKey = `${tenantId}|${from}|${to}`;
   const inputsKey = JSON.stringify([includeOnLeave, adjustments]);
 
-  const run = useCallback(async () => {
+  const flying = useRef(null);      // { ask, promise } of the newest request still out
+
+  const ask = useCallback(async () => {
     if (!enabled || !tenantId || !from || !to || to < from) {
       setState((s) => ({ ...s, loading: false }));
       return null;
@@ -39,14 +42,26 @@ export function usePayRunPreview({ tenantId, from, to, includeOnLeave = [], adju
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, windowKey, inputsKey]);
 
+  /** Ask now, whatever is out: the inputs on the server may just have changed. */
+  const run = useCallback(() => {
+    const mine = { ask, promise: ask() };
+    flying.current = mine;
+    return mine.promise.finally(() => { if (flying.current === mine) flying.current = null; });
+  }, [ask]);
+
+  /** "Try again": joins the same question if it is already out, so clicks never pile up. */
+  const retry = useCallback(() => (flying.current?.ask === ask ? flying.current.promise : run()), [ask, run]);
+
   useEffect(() => {
     if (!debounceMs) { run(); return undefined; }
     const t = setTimeout(run, debounceMs);
     return () => clearTimeout(t);
   }, [run, version, debounceMs]);
 
+  // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).
+  usePageRead(run, { loading: state.loading, error: state.error, enabled: !!enabled && !!tenantId });
   const current = state.key === windowKey ? state.data : null;
-  return { data: current, loading: state.loading, error: state.error, reload: run };
+  return { data: current, loading: state.loading, error: state.error, reload: run, retry };
 }
 
 export default usePayRunPreview;

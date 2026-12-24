@@ -141,7 +141,13 @@ const Totals = ({ d, cls = '' }) => {
   const inter = d.meta.isInterstate;
   return (
     <div className={`tots2 ${cls}`}>
-      {d.showTax ? (
+      {d.discountRows ? (
+        // A discounted bill (lib/invoiceBillDiscount): Subtotal, Discount and
+        // the GST by the bill's rule, adding up to the stored total.
+        d.discountRows.map((r) => (
+          <div key={r.key}><span>{r.label}</span><span className="n">{r.sign === '-' ? `−${amt(r.amount)}` : amt(r.amount)}</span></div>
+        ))
+      ) : d.showTax ? (
         <>
           <div><span>Taxable value</span><span className="n">{amt(t.taxable)}</span></div>
           {inter
@@ -154,7 +160,7 @@ const Totals = ({ d, cls = '' }) => {
       ) : (
         <div><span>Value of goods</span><span className="n">{amt(t.taxable + t.totalTax)}</span></div>
       )}
-      {Math.abs(t.roundOff) > 0.004 && <div><span>Round off</span><span className="n">{t.roundOff < 0 ? `−${amt(-t.roundOff)}` : amt(t.roundOff)}</span></div>}
+      {!d.discountRows && Math.abs(t.roundOff) > 0.004 && <div><span>Round off</span><span className="n">{t.roundOff < 0 ? `−${amt(-t.roundOff)}` : amt(t.roundOff)}</span></div>}
       <div className="gt"><span>Total</span><span className="n">{rupees(t.payable)}</span></div>
       {t.paid > 0 && <div><span>Amount paid</span><span className="n">−{amt(t.paid)}</span></div>}
       {t.paid > 0 && <div className="bd"><span>Balance due</span><span className="n">{rupees(t.balance)}</span></div>}

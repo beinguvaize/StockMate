@@ -1,5 +1,5 @@
 /**
- * SyncDiagnostics — desktop-only screen.
+ * SyncDiagnostics — desktop, and web shops with local-first saving on.
  *
  * Lists every job currently in the IndexedDB outbox with its last error,
  * lets the operator manually retry, replay one-by-one, or export the queue
@@ -10,8 +10,9 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { RefreshCw, Download, ArrowLeft, AlertTriangle, CheckCircle2, Loader2, Play } from 'lucide-react';
 import { allOps, removeOp, resetFailed, getActiveOwner, opBelongsTo, summariseOps } from '../lib/offline/outbox.js';
-import { syncNow } from '../lib/offline/syncEngine.js';
+import { syncNow, mustMatchRow, rowsToCome } from '../lib/offline/syncEngine.js';
 import { supabase } from '../lib/supabase';
+import { localFirstEnabled } from '../lib/offline/mode.js';
 
 const isElectron = () => {
   if (typeof navigator === 'undefined') return false;
@@ -65,10 +66,12 @@ const SyncDiagnostics = () => {
   const failedJobs = mineJobs.filter((j) => j.status === 'FAILED');
   const failedBills = failedJobs.filter((j) => j.table === 'process_sale').length;
 
-  if (!isElectron()) {
+  // A web shop with local-first saving on has an outbox too, and this page is
+  // the one place that shows why the server refused a waiting bill.
+  if (!(isElectron() || localFirstEnabled())) {
     return (
       <div className="p-10">
-        <p className="text-sm text-ink-secondary">Sync Diagnostics is desktop-only.</p>
+        <p className="text-sm text-ink-secondary">Sync Diagnostics is for the desktop app and shops that save bills on the device.</p>
       </div>
     );
   }
@@ -121,7 +124,8 @@ const SyncDiagnostics = () => {
       } else if (op.type === 'insert') {
         res = await supabase.from(op.table).insert(op.payload);
       } else if (op.type === 'update') {
-        res = await supabase.from(op.table).update(op.payload).eq('id', op.payload.id);
+        res = await supabase.from(op.table).update(op.payload).eq('id', op.payload.id).select('id');
+        if (!res.error && !res.data?.length && mustMatchRow(op, rowsToCome(await allOps()))) throw new Error('There is no matching record on the server yet. The job is kept.');
       } else if (op.type === 'delete') {
         res = await supabase.from(op.table).update({ deleted_at: new Date().toISOString() }).eq('id', op.payload.id);
       }

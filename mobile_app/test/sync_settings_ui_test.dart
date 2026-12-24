@@ -17,12 +17,18 @@ import 'package:mobile_app/core/database/sync_service.dart';
 import 'package:mobile_app/core/database/sync_status_pill.dart'
     show connectivityProvider, pendingSyncCountProvider;
 import 'package:mobile_app/core/sync/bill_sender.dart';
+import 'package:mobile_app/core/sync/sync_control.dart' show refusedBillCountProvider;
 import 'package:mobile_app/core/sync/shop_sync_settings.dart';
 import 'package:mobile_app/core/sync/sync_strings.dart';
 import 'package:mobile_app/core/sync/sync_ui.dart';
 import 'package:mobile_app/features/dashboard/presentation/widgets/dash_canvas.dart';
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/invoices/presentation/invoice_detail_screen.dart';
+import 'package:mobile_app/features/refunds/data/refund_rules.dart'
+    show kReturnBeforeDispatchText;
+import 'package:mobile_app/features/returns/presentation/sales_return_form_screen.dart';
+import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart'
+    show billFulfillmentProvider;
 import 'package:mobile_app/features/settings/presentation/providers/settings_provider.dart';
 import 'package:mobile_app/features/settings/presentation/settings_screen.dart';
 import 'package:mobile_app/features/settings/presentation/sync_settings_sheets.dart';
@@ -126,6 +132,7 @@ void main() {
         connectivityProvider.overrideWith((ref) =>
             Stream.value(offline ? ConnectivityResult.none : ConnectivityResult.wifi)),
         pendingSyncCountProvider.overrideWith((ref) => Stream.value(pending)),
+        refusedBillCountProvider.overrideWith((ref) => Stream.value(0)),
         minuteTickProvider.overrideWith((ref) => Stream.value(t0)),
         lastRefreshProvider.overrideWith((ref) => Stream.value(lastRefresh)),
         waitingBillIdsProvider.overrideWith((ref) => Stream.value(waitingIds)),
@@ -264,19 +271,17 @@ void main() {
     });
   });
 
-  group('Home line (sync-04, sync-10)', () {
+  group('Home line (sync-04, sync-10; one control since phsync-01)', () {
     Widget header({VoidCallback? onRefresh}) =>
         DashHeader(onMenu: () {}, onBell: () {}, onRefresh: onRefresh);
 
     String line(WidgetTester t) => t.widget<Text>(find.byKey(const Key('dash-sync-line'))).data!;
 
-    testUi('timed mode: Owner · Updated 6 min ago · Refresh', (tester) async {
-      var refreshed = 0;
-      await pump(tester, header(onRefresh: () => refreshed++),
+    testUi('timed mode: Owner · Updated 6 min ago (Refresh is in the sheet)', (tester) async {
+      await pump(tester, header(onRefresh: () {}),
           base(owner, lastRefresh: t0.subtract(const Duration(minutes: 6))));
-      expect(line(tester), 'Owner · Updated 6 min ago · ');
-      await tester.tap(find.byKey(const Key('dash-sync-action-Refresh')));
-      expect(refreshed, 1);
+      expect(line(tester), 'Owner · Updated 6 min ago');
+      expect(find.byKey(const Key('dash-sync-action-Refresh')), findsNothing);
     });
 
     testUi('manual: the line stays Owner · Synced', (tester) async {
@@ -287,23 +292,23 @@ void main() {
       expect(line(tester), 'Owner · Synced');
     });
 
-    testUi('bills waiting: N bills waiting · sends in M min · Send now', (tester) async {
+    testUi('bills waiting: N bills waiting · sends in M min (Send now is in the sheet)',
+        (tester) async {
       sender
         ..count = 7
         ..next = t0.add(const Duration(minutes: 4));
       await pump(tester, header(), base(owner, pending: 7, lastRefresh: t0));
-      expect(line(tester), '7 bills waiting · sends in 4 min · ');
+      expect(line(tester), '7 bills waiting · sends in 4 min');
       expect(find.textContaining('Synced'), findsNothing);
-      await tester.tap(find.byKey(const Key('dash-sync-action-Send now')));
-      await tester.pump();
-      expect(sender.sends, 1);
+      expect(find.byKey(const Key('dash-sync-action-Send now')), findsNothing);
     });
 
-    testUi('bills waiting, offline: N bills waiting · no internet', (tester) async {
+    // phoff-01: offline, the line says how long the phone can stay offline;
+    // the waiting count moves to the pill and the sheet.
+    testUi('bills waiting, offline: the days left lead', (tester) async {
       sender.count = 7;
       await pump(tester, header(), base(owner, offline: true, pending: 7));
-      expect(line(tester), '7 bills waiting · no internet');
-      expect(find.byKey(const Key('dash-sync-action-Send now')), findsNothing);
+      expect(line(tester), 'Offline · 30 days left');
     });
   });
 
@@ -357,6 +362,80 @@ void main() {
       await pump(tester, InvoiceDetailScreen(invoice: bill()), base(owner));
       expect(find.text(SyncStrings.notSentYet), findsNothing);
       expect(find.text('Issue a tax invoice for this sale'), findsOneWidget);
+    });
+  });
+
+  group('Return on a Delivery bill not dispatched yet (20270193)', () {
+    Invoice bill({String? status, String id = 'SAL-D1', String? saleId}) =>
+        Invoice(
+          id: id,
+          saleId: saleId,
+          grandTotal: 920,
+          paymentStatus: 'UNPAID',
+          paymentMethod: 'CREDIT',
+          clientName: 'Ravi Kumar',
+          fulfillmentStatus: status,
+          items: const [
+            {'name': 'Sugar 1 kg', 'quantity': 20, 'rate': 46},
+          ],
+        );
+
+    testUi('pending dispatch: Process return closed, the reason shown',
+        (tester) async {
+      await pump(tester,
+          InvoiceDetailScreen(invoice: bill(status: 'PENDING_DISPATCH')),
+          base(owner));
+      expect(find.byKey(const Key('bill-return-held')), findsOneWidget);
+      expect(find.text(kReturnBeforeDispatchText), findsOneWidget);
+      // Tapping the closed button opens nothing.
+      await tester.tap(find.text('Process return'), warnIfMissed: false);
+      await tester.pump();
+      expect(find.byType(SalesReturnFormScreen), findsNothing);
+      // Payment is unaffected.
+      expect(find.text('Record payment'), findsOneWidget);
+    });
+
+    testUi('a normal bill: Process return offered, no reason', (tester) async {
+      for (final status in ['FULFILLED', 'DISPATCHED']) {
+        await pump(tester, InvoiceDetailScreen(invoice: bill(status: status)),
+            base(owner));
+        expect(find.text('Process return'), findsOneWidget);
+        expect(find.byKey(const Key('bill-return-held')), findsNothing);
+        expect(find.text(kReturnBeforeDispatchText), findsNothing);
+      }
+    });
+
+    testUi('an invoices row: the status is read from its bill', (tester) async {
+      final asked = <String>[];
+      await pump(
+          tester,
+          InvoiceDetailScreen(
+              invoice: bill(id: 'INV-D1', saleId: 'SAL-D9')),
+          [
+            ...base(owner),
+            billFulfillmentProvider.overrideWith((ref, id) async {
+              asked.add(id);
+              return 'PENDING_DISPATCH';
+            }),
+          ]);
+      expect(asked, ['SAL-D9']);
+      expect(find.byKey(const Key('bill-return-held')), findsOneWidget);
+      expect(find.text(kReturnBeforeDispatchText), findsOneWidget);
+    });
+
+    testUi('status unknown (cannot be read): offered as before',
+        (tester) async {
+      await pump(
+          tester,
+          InvoiceDetailScreen(
+              invoice: bill(id: 'INV-D2', saleId: 'SAL-D8')),
+          [
+            ...base(owner),
+            billFulfillmentProvider.overrideWith((ref, id) async => null),
+          ]);
+      expect(find.text('Process return'), findsOneWidget);
+      expect(find.byKey(const Key('bill-return-held')), findsNothing);
+      expect(find.text(kReturnBeforeDispatchText), findsNothing);
     });
   });
 

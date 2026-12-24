@@ -2,10 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
+import 'package:mobile_app/features/reports/data/gstr1_outward.dart';
 import 'package:mobile_app/features/reports/data/report_providers.dart';
 import 'package:mobile_app/features/reports/presentation/widgets/report_widgets.dart';
 
 /// "GSTR-1" (canvas): a month's outward supplies, split B2B / B2CL / B2CS.
+/// Every figure is the server's (get_gstr1_outward): one entry per bill with
+/// the GST it charged, the same rule as GSTR-3B 3.1 and the same figures as
+/// the web. The automatic `INV-<sale>` invoice copies are never read.
 class Gstr1Screen extends ConsumerStatefulWidget {
   const Gstr1Screen({super.key});
 
@@ -21,85 +25,6 @@ class _Gstr1ScreenState extends ConsumerState<Gstr1Screen> {
   DateTime get _from => DateTime(_year, _month, 1);
   DateTime get _to   => DateTime(_year, _month + 1, 0);
 
-  // ---- computations --------------------------------------------------------
-  Map<String, dynamic> _compute(List<Map<String, dynamic>> invoices) {
-    double totalTaxable = 0, totalCgst = 0, totalSgst = 0, totalIgst = 0;
-    int b2bCount = 0, totalCount = 0;
-    final b2bRows = <Map<String, dynamic>>[];
-    final b2clRows = <Map<String, dynamic>>[];
-    final b2csRows = <Map<String, dynamic>>[];
-
-    for (final inv in invoices) {
-      final clientGstin = inv['client_gstin'] as String?;
-      final isInterstate = (inv['is_interstate'] as bool?) ?? false;
-      final taxable = (inv['taxable_amount'] as num?)?.toDouble() ?? 0;
-      final cgst    = (inv['cgst_amount']    as num?)?.toDouble() ?? 0;
-      final sgst    = (inv['sgst_amount']    as num?)?.toDouble() ?? 0;
-      final igst    = (inv['igst_amount']    as num?)?.toDouble() ?? 0;
-      final total   = (inv['grand_total']    as num?)?.toDouble() ?? 0;
-
-      totalTaxable += taxable;
-      totalCgst    += cgst;
-      totalSgst    += sgst;
-      totalIgst    += igst;
-      totalCount++;
-
-      final hasGstin = clientGstin != null && clientGstin.length >= 15;
-      if (hasGstin) {
-        b2bCount++;
-        b2bRows.add({
-          'invoiceNo':   inv['invoice_number'],
-          'clientName':  inv['client_name'],
-          'gstin':       clientGstin,
-          'taxable':     taxable,
-          'cgst':        cgst,
-          'sgst':        sgst,
-          'igst':        igst,
-          'total':       total,
-          'isInterstate': isInterstate,
-        });
-      } else if (isInterstate && total >= 250000) {
-        b2clRows.add({
-          'invoiceNo':  inv['invoice_number'],
-          'clientName': inv['client_name'],
-          'taxable':    taxable,
-          'igst':       igst,
-          'total':      total,
-        });
-      } else {
-        b2csRows.add({
-          'taxable': taxable,
-          'cgst':    cgst,
-          'sgst':    sgst,
-          'igst':    igst,
-        });
-      }
-    }
-
-    double b2csTaxable = 0, b2csCgst = 0, b2csSgst = 0, b2csIgst = 0;
-    for (final r in b2csRows) {
-      b2csTaxable += r['taxable'] as double;
-      b2csCgst    += r['cgst']    as double;
-      b2csSgst    += r['sgst']    as double;
-      b2csIgst    += r['igst']    as double;
-    }
-
-    return {
-      'totalTaxable': totalTaxable,
-      'totalCgst':    totalCgst,
-      'totalSgst':    totalSgst,
-      'totalIgst':    totalIgst,
-      'totalCount':   totalCount,
-      'b2bCount':     b2bCount,
-      'b2bRows':      b2bRows,
-      'b2clRows':     b2clRows,
-      'b2csTaxable':  b2csTaxable,
-      'b2csCgst':     b2csCgst,
-      'b2csSgst':     b2csSgst,
-      'b2csIgst':     b2csIgst,
-    };
-  }
-
   Widget _cell(String label, double value) => Expanded(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -113,9 +38,9 @@ class _Gstr1ScreenState extends ConsumerState<Gstr1Screen> {
         ),
       );
 
-  Widget _invoiceCard(Map<String, dynamic> r, {required bool b2b}) {
-    final interstate = !b2b || (r['isInterstate'] as bool? ?? false);
-    final igst = (r['igst'] as double?) ?? 0;
+  Widget _invoiceCard(Gstr1Bill r, {required bool b2b}) {
+    final interstate = !b2b || r.inter;
+    final igst = r.igst;
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 10, 16, 0),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
@@ -129,7 +54,7 @@ class _Gstr1ScreenState extends ConsumerState<Gstr1Screen> {
           Row(
             children: [
               Flexible(
-                child: Text((r['invoiceNo'] as String?) ?? 'Invoice',
+                child: Text(r.invoiceNo.isEmpty ? 'Invoice' : r.invoiceNo,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: Bl.tight(14.5, w: FontWeight.w600)),
@@ -150,15 +75,15 @@ class _Gstr1ScreenState extends ConsumerState<Gstr1Screen> {
                 ),
               ],
               const Spacer(),
-              Text(Money.inr((r['total'] as double?) ?? 0),
+              Text(Money.inr(r.value),
                   style: Bl.tight(15, w: FontWeight.w700)),
             ],
           ),
           const SizedBox(height: 2),
           Text(
               [
-                (r['clientName'] as String?) ?? 'Unknown',
-                if (b2b) (r['gstin'] as String?) ?? '',
+                r.partyName.isEmpty ? 'Unknown' : r.partyName,
+                if (b2b) r.gstin ?? '',
               ].where((s) => s.isNotEmpty).join(' · '),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
@@ -170,12 +95,12 @@ class _Gstr1ScreenState extends ConsumerState<Gstr1Screen> {
                 border: Border(top: BorderSide(color: Bl.sep))),
             child: Row(
               children: [
-                _cell('Taxable', (r['taxable'] as double?) ?? 0),
+                _cell('Taxable', r.taxable),
                 if (interstate || igst > 0)
                   _cell('IGST', igst)
                 else ...[
-                  _cell('CGST', (r['cgst'] as double?) ?? 0),
-                  _cell('SGST', (r['sgst'] as double?) ?? 0),
+                  _cell('CGST', r.cgst),
+                  _cell('SGST', r.sgst),
                 ],
               ],
             ),
@@ -191,29 +116,32 @@ class _Gstr1ScreenState extends ConsumerState<Gstr1Screen> {
       title: 'GSTR-1',
       range: DateTimeRange(start: _from, end: _to),
       builder: (context, params) {
-        final invoicesAsync = ref.watch(reportInvoicesProvider(params));
-        final body = invoicesAsync.when(
+        final gstr1Async = ref.watch(reportGstr1OutwardProvider(params));
+        final body = gstr1Async.when(
           loading: () => const SizedBox(height: 240, child: ReportLoading()),
           error: (e, _) => SizedBox(height: 240, child: ReportError(e)),
-          data: (invoices) {
-            final d = _compute(invoices);
-            final b2b = d['b2bRows'] as List<Map<String, dynamic>>;
-            final b2cl = d['b2clRows'] as List<Map<String, dynamic>>;
-            final tax = (d['totalCgst'] as double) +
-                (d['totalSgst'] as double) +
-                (d['totalIgst'] as double);
+          data: (d) {
+            final b2b = d.b2b;
+            final b2cl = d.b2cl;
+            final tax = d.totalTax;
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 ReportHero(
                   label: 'Taxable turnover',
-                  value: Money.inr(d['totalTaxable'] as double),
+                  value: Money.inr(d.taxable),
                   stats: [
                     ReportStat(Money.inr(tax), 'Tax'),
-                    ReportStat('${d['totalCount']}', 'Invoices'),
-                    ReportStat('${d['b2bCount']}', 'B2B invoices'),
+                    ReportStat('${d.bills}', 'Invoices'),
+                    ReportStat('${b2b.length}', 'B2B invoices'),
                   ],
                 ),
+                if (d.note.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
+                    child: Text(d.note,
+                        style: Bl.inter(12, c: reportGrey, h: 1.4)),
+                  ),
                 if (_tab == 0) ...[
                   BlGroupHeader('B2B invoices', trailing: '${b2b.length}'),
                   if (b2b.isEmpty)
@@ -232,7 +160,7 @@ class _Gstr1ScreenState extends ConsumerState<Gstr1Screen> {
                       icon: BlIcons.doc,
                       title: 'No B2C large invoices this month',
                       message:
-                          'Interstate invoices of ₹2,50,000 or more to clients without a GSTIN appear here.',
+                          'Interstate invoices over ₹2,50,000 to clients without a GSTIN appear here.',
                     ),
                   for (final r in b2cl) _invoiceCard(r, b2b: false),
                 ] else ...[
@@ -246,16 +174,13 @@ class _Gstr1ScreenState extends ConsumerState<Gstr1Screen> {
                         border: Border.all(color: const Color(0xFFE6E5E3))),
                     child: Column(
                       children: [
-                        ReportLine('Taxable value',
-                            Money.inr(d['b2csTaxable'] as double)),
-                        ReportLine('CGST', Money.inr(d['b2csCgst'] as double)),
-                        ReportLine('SGST', Money.inr(d['b2csSgst'] as double)),
-                        ReportLine('IGST', Money.inr(d['b2csIgst'] as double)),
+                        ReportLine('Taxable value', Money.inr(d.b2csTaxable)),
+                        ReportLine('CGST', Money.inr(d.b2csCgst)),
+                        ReportLine('SGST', Money.inr(d.b2csSgst)),
+                        ReportLine('IGST', Money.inr(d.b2csIgst)),
                         ReportLine(
                             'Total tax',
-                            Money.inr((d['b2csCgst'] as double) +
-                                (d['b2csSgst'] as double) +
-                                (d['b2csIgst'] as double)),
+                            Money.inr(d.b2csCgst + d.b2csSgst + d.b2csIgst),
                             total: true),
                       ],
                     ),

@@ -45,3 +45,93 @@ fn:void_sale(*                            PR-258  20270105_b_delete_sale_refusal
 fn:_trg_client_delete_needs_settled(*     PR-258  20270105_c_client_delete_needs_settled_account.sql
 trg:clients.trg_clients_delete_needs_settled  PR-258  20270105_c_client_delete_needs_settled_account.sql
 fn:delete_purchase(*                      PR-258  20270105_d_delete_purchase.sql
+
+# PR 353 -- cash return and refund, server (20270186-20270189); on dev, not yet on prod
+rel:client_refunds*                         PR-353  20270186_client_refunds_table.sql
+col:client_refunds.*                        PR-353  20270186_client_refunds_table.sql
+con:client_refunds*                         PR-353  20270186_client_refunds_table.sql
+idx:client_refunds.*                        PR-353  20270186_client_refunds_table.sql
+pol:client_refunds.*                        PR-353  20270186_client_refunds_table.sql
+trg:client_refunds.*                        PR-353  20270187_client_refund_postings.sql
+fn:_restore_optional_tables(*               PR-353  20270186_client_refunds_table.sql
+fn:_restore_table_has_rows(*                PR-353  20270186_client_refunds_table.sql
+fn:_restore_from(*                          PR-353  20270186_client_refunds_table.sql
+fn:backup_status(*                          PR-353  20270186_client_refunds_table.sql
+fn:post_client_refund_to_ledger(*           PR-353  20270187_client_refund_postings.sql
+fn:gl_post_client_refund*                   PR-353  20270187_client_refund_postings.sql
+fn:_trg_client_refunds_recalc_outstanding(* PR-353  20270187_client_refund_postings.sql
+fn:_client_balance(*                        PR-353  20270187_client_refund_postings.sql
+fn:can_refund(*                             PR-353  20270188_refund_client_credit.sql
+fn:_refund_money(*                          PR-353  20270188_refund_client_credit.sql
+fn:_client_refund_insert(*                  PR-353  20270188_refund_client_credit.sql
+fn:refund_client_credit(*                   PR-353  20270188_refund_client_credit.sql
+fn:delete_client_refund(*                   PR-353  20270188_refund_client_credit.sql
+fn:client_refund_limit(*                    PR-353  20270188_refund_client_credit.sql
+fn:process_sales_return(*                   PR-353  20270189_return_with_refund.sql
+fn:reverse_sales_return(*                   PR-353  20270189_return_with_refund.sql
+fn:void_sale(*                              PR-353  20270189_return_with_refund.sql
+fn:_trg_sales_refund_guard(*                PR-353  20270190_sales_refund_guard.sql
+trg:sales.trg_sales_refund_guard            PR-353  20270190_sales_refund_guard.sql
+
+# PR 360 -- a bill line can be returned only as many times as it was sold (20270191); on dev, not yet on prod
+fn:process_sales_return(*                   PR-360  20270191_return_qty_limit.sql
+
+# PR 369 -- returns restock the bill's warehouse, dispatch blocks negative stock, undo retires minted batch (20270194-96); on dev, not yet on prod
+col:sales_returns.restock_location_id       PR-369  20270194_return_restocks_bill_location.sql
+fn:process_sales_return(*                   PR-369  20270194_return_restocks_bill_location.sql
+fn:reverse_sales_return(*                   PR-369  20270194_return_restocks_bill_location.sql
+fn:dispatch_sale(*                          PR-369  20270195_dispatch_blocks_negative_stock.sql
+col:sales_returns.added_batches             PR-369  20270196_return_undo_retires_batch.sql
+fn:process_sales_return(*                   PR-369  20270196_return_undo_retires_batch.sql
+fn:reverse_sales_return(*                   PR-369  20270196_return_undo_retires_batch.sql
+
+# PR 374 -- server security pass (20270203-20270206); on dev, not yet on prod
+pol:products.tenant_insert                  PR-374  20270204_helpers_need_sign_in.sql
+pol:products.tenant_update                  PR-374  20270204_helpers_need_sign_in.sql
+fn:current_indian_fy(*                      PR-374  20270204_helpers_need_sign_in.sql
+fn:can_write_inventory(*                    PR-374  20270204_helpers_need_sign_in.sql
+fn:_billing_plan_key(*                      PR-374  20270204_helpers_need_sign_in.sql
+fn:_billing_refund_lease(*                  PR-374  20270204_helpers_need_sign_in.sql
+fn:_ist_date(*                              PR-374  20270204_helpers_need_sign_in.sql
+fn:billing_grace_days(*                     PR-374  20270204_helpers_need_sign_in.sql
+fn:plan_rank(*                              PR-374  20270204_helpers_need_sign_in.sql
+fn:plan_modules(*                           PR-374  20270204_helpers_need_sign_in.sql
+fn:gl_account_id(*                          PR-374  20270204_helpers_need_sign_in.sql
+fn:gl_drop_source_journal(*                 PR-374  20270204_helpers_need_sign_in.sql
+fn:gl_is_credit_purchase(*                  PR-374  20270204_helpers_need_sign_in.sql
+fn:gl_txn_date(*                            PR-374  20270204_helpers_need_sign_in.sql
+fn:sale_gst_amount(*                        PR-374  20270204_helpers_need_sign_in.sql
+fn:sales_return_gst_amount(*                PR-374  20270204_helpers_need_sign_in.sql
+fn:shop_backup_excluded(*                   PR-374  20270204_helpers_need_sign_in.sql
+fn:products_tax_rate_follows(*              PR-374  20270204_helpers_need_sign_in.sql
+fn:_fifo_replay_client_payments(*           PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:_recalc_outstanding_for_client(*         PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:_trg_payments_recalc_outstanding(*       PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:adjust_inventory_atomic(*                PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:apply_client_balance_delta(*             PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:apply_product_stock_delta(*              PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:audit_outstanding_drift(*                PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:auto_create_vehicle_inventory_location(* PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:complete_production_order(*              PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:create_staff_account(*                   PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:dispatch_sale(*                          PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:dispatch_vehicle_route(*                 PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:edit_sale(*                              PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:generate_due_recurring_invoices(*        PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:get_dashboard_kpis(*                     PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:get_gl_balances(*                        PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:get_pl_ranged(*                          PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:lock_van_opening_stock(*                 PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:process_sales_return(*                   PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:recompute_client_outstanding(*           PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:reconcile_vehicle_route(*                PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:record_platform_error(*                  PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:record_van_damage(*                      PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:reverse_sales_return(*                   PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:seed_tenant_chart_of_accounts(*          PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:set_invoice_delivery(*                   PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:soft_delete_row(*                        PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:submit_van_eod(*                         PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:sync_product_stock_sum(*                 PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:unvoid_sale(*                            PR-374  20270205_definer_functions_fixed_search_path.sql
+fn:get_cashier_names(*                      PR-374  20270206_cashier_names_follow_sales_rep.sql

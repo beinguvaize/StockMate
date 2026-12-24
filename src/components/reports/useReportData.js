@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { supabase } from '../../lib/supabase';
 import { useTenant } from '../../context/TenantContext';
 import { realtimeEnabled } from '../../lib/realtime';
+import { usePageRead } from '../../hooks/usePageRead';
 
 /**
  * useReportData - Custom hook for premium report data fetching with Database Sync (Realtime)
@@ -174,6 +175,8 @@ const useReportData = ({
     return () => { supabase.removeChannel(channel); };
   }, [table, currentTenantId, skipTenantFilter]);
 
+  // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).
+  usePageRead(fetchData, { loading, error, enabled: skipTenantFilter || !!currentTenantId });
   return {
     data,
     loading,

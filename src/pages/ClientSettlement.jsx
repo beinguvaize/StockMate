@@ -8,20 +8,21 @@ import { usePeople } from '../hooks/usePeople';
 import { useSales } from '../hooks/useSales';
 import { supabase } from '../lib/supabase';
 import { PageSkeleton } from '../components/ui/States';
-import { ChevronLeft, ChevronRight, Search, Pencil, MessageCircle, FileText, AlertCircle, MoreHorizontal, Trash2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Search, Pencil, MessageCircle, FileText, AlertCircle, MoreHorizontal, Trash2, ArrowUpRight } from 'lucide-react';
 import { RowMenu, MenuItem } from '../components/ui/RowMenu';
 import DeleteBillDialog from '../components/sales/DeleteBillDialog';
 import DeleteClientDialog from '../components/clients/DeleteClientDialog';
 import { billTargetFor, billBlocks, billRef } from '../lib/billDelete';
 import { todayISOInAppTZ, formatDate, cn } from '../lib/utils';
-import { classifyWriteFailure } from '../lib/writeOutcome';
+import { classifyWrite } from '../lib/serverReach';
 import {
   money, clientFacts, clientSummary, daysSince, ageWords, creditWords, rangeStartFor, ledgerWindow,
 } from '../lib/clientView';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Seg } from '../components/documents/DocParts';
-import WriteFailure from '../components/invoices/WriteFailure';
+import PaymentFailure from '../components/clients/PaymentFailure';
+import { checkedText } from '../lib/clientPaymentCheck';
 import { Pill, Eyebrow } from '../components/payroll/parts';
 import { SummaryStrip } from '../components/clients/parts';
 import { METHODS } from '../components/clients/CollectPaymentDialog';
@@ -38,6 +39,15 @@ import { isElectron } from '../lib/offline/hookAdapter';
 import { allOps } from '../lib/offline/outbox';
 import { onSyncCycle } from '../lib/offline/syncEngine';
 import StatementViewer, { RANGES } from '../components/clients/StatementViewer';
+import PayBackCreditDialog from '../components/refunds/PayBackCreditDialog';
+import DeleteRefundDialog from '../components/refunds/DeleteRefundDialog';
+import RefundSlip from '../components/refunds/RefundSlip';
+import { RefundRowMenu, RefundDoneToast, shareRefundSlip } from '../components/refunds/RefundParts';
+import {
+  readClientRefunds, readCanRefund, readRefundLimit, refundClientCredit, deleteClientRefund,
+} from '../lib/clientRefundApi';
+import { refundToastText } from '../lib/clientRefund';
+import useOnline from '../hooks/useOnline';
 
 /**
  * Client Account (web redesign, approved mockups clients-10, 11, 12, 18):
@@ -54,10 +64,10 @@ const ClientSettlement = () => {
   const { id } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const { hasPermission } = useAuth();
+  const { hasPermission, currentUser, isOwner } = useAuth();
   const { currentTenantId, businessProfile } = useTenant();
   const { addNotification } = useNotifications();
-  const { clients, recordClientPayment, deleteClientPayment, editClientPayment, updateClient, addClient, deleteClient, refetch, loading: peoLoading, freshness: peopleFresh = NO_FRESHNESS, paymentFreshness: peoplePayFresh = NO_FRESHNESS } = usePeople(currentTenantId);
+  const { clients, recordClientPayment, unsurePayment, checkClientPayment, deleteClientPayment, editClientPayment, updateClient, addClient, deleteClient, refetch, loading: peoLoading, freshness: peopleFresh = NO_FRESHNESS, paymentFreshness: peoplePayFresh = NO_FRESHNESS } = usePeople(currentTenantId);
   const { invoices, sales, salesReturns, deleteSale, loading: salesLoading, refetch: refetchSales, freshness: salesFresh = NO_FRESHNESS, paymentFreshness: salesPayFresh = NO_FRESHNESS } = useSales(currentTenantId);
   // The balance and the bills on screen: while either is a saved copy,
   // recording, editing and deleting payments wait (lib/moneyGate). Only the
@@ -82,7 +92,10 @@ const ClientSettlement = () => {
     paymentMethod: 'CASH'
   });
   const [paymentError, setPaymentError] = useState('');
-  const [paymentFailure, setPaymentFailure] = useState(null);
+  const [failedPayment, setPaymentFailure] = useState(null);
+  // One that may have saved is remembered when the page is left and opened again.
+  const paymentFailure = failedPayment || unsurePayment?.(id) || null;
+  const [checkedNote, setCheckedNote] = useState(''); // what "Check again" found
   const [confirming, setConfirming] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -117,6 +130,17 @@ const ClientSettlement = () => {
   const [deleteBill, setDeleteBill] = useState(null);       // sale being deleted (W3)
   const [deletingClient, setDeletingClient] = useState(false); // More -> Delete client (W5/W6)
   const amountRef = useRef(null);
+  // Cash return and refund (mockup Web 2-4): this client's refunds, who may
+  // pay back, and the dialogs.
+  const [refunds, setRefunds] = useState([]);
+  const [refundsLoaded, setRefundsLoaded] = useState(false);
+  const [refundsError, setRefundsError] = useState(null);
+  const [canRefund, setCanRefund] = useState(null);
+  const [payingBack, setPayingBack] = useState(false);
+  const [deletingRefund, setDeletingRefund] = useState(null);
+  const [slipRefund, setSlipRefund] = useState(null);
+  const [refundToast, setRefundToast] = useState(null);
+  const online = useOnline();
 
   // Every receipt for this client (paged, not the newest 50) + collector
   // names. Returns the rows, or null when they could not be read.
@@ -138,6 +162,42 @@ const ClientSettlement = () => {
   }, [id, currentTenantId]);
   useEffect(() => { setHistoryLoaded(false); setHistoryError(null); setPaymentHistory([]); }, [id, currentTenantId]);
   useEffect(() => { loadHistory(); }, [loadHistory, success]); // refetch after successful payment
+
+  // Live refunds of this client. Until they are read (or when they cannot
+  // be) the statement waits, as it does for receipts: a balance drawn
+  // without them would be wrong.
+  const loadRefunds = useCallback(async () => {
+    if (!id || !currentTenantId) return null;
+    const { rows, error } = await readClientRefunds(supabase, { tenantId: currentTenantId, clientId: id });
+    if (error) {
+      console.error('client_refunds fetch error:', error);
+      setRefundsError(error);
+      setRefundsLoaded(false);
+      return null;
+    }
+    setRefunds(rows);
+    setRefundsLoaded(true);
+    setRefundsError(null);
+    return rows;
+  }, [id, currentTenantId]);
+  useEffect(() => { setRefundsLoaded(false); setRefundsError(null); setRefunds([]); }, [id, currentTenantId]);
+  useEffect(() => { loadRefunds(); }, [loadRefunds]);
+  useEffect(() => {
+    let alive = true;
+    if (!currentUser?.id) return undefined;
+    readCanRefund(currentUser.id).then((v) => { if (alive) setCanRefund(v); });
+    return () => { alive = false; };
+  }, [currentUser?.id]);
+  // From a refused Undo / Void (Web 5): "Delete the refund first" opens
+  // Web 4 here for that refund, for the owner.
+  const askedDelete = location.state?.deleteRefundId || null;
+  const openedAsked = useRef(null);
+  useEffect(() => {
+    if (!askedDelete || !refundsLoaded || openedAsked.current === askedDelete || !isOwner) return;
+    const r = refunds.find((x) => x.id === askedDelete);
+    openedAsked.current = askedDelete;
+    if (r) setDeletingRefund(r);
+  }, [askedDelete, refundsLoaded, refunds, isOwner]);
 
   // Desktop: read the outbox for this shop's queued receipt deletes. A delete
   // that left the queue was sent: re-read the receipts and the balance, and
@@ -204,8 +264,8 @@ const ClientSettlement = () => {
   // Full statement ledger (src/lib/clientStatement.js). includeSettled: a paid
   // bill enters as a debit AND its payment, so the closing balance is unchanged.
   const statementRows = useMemo(
-    () => buildClientStatement({ client, sales, invoices, paymentHistory, saleReceipts, salesReturns, includeSettled: true }),
-    [client, sales, invoices, paymentHistory, saleReceipts, salesReturns]);
+    () => buildClientStatement({ client, sales, invoices, paymentHistory, saleReceipts, salesReturns, refunds, includeSettled: true }),
+    [client, sales, invoices, paymentHistory, saleReceipts, salesReturns, refunds]);
 
   // ── Period window, as before: a window plus a brought-forward row ──
   const rangeStart = useMemo(() => rangeStartFor(range, today), [range, today]);
@@ -217,8 +277,10 @@ const ClientSettlement = () => {
   const ledgerFiltered = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return ledgerInRange.filter(r => {
-      if (rowKind === 'SALE'    && r.type === 'PAYMENT') return false;
-      if (rowKind === 'PAYMENT' && r.type !== 'PAYMENT') return false;
+      // Payments shows payments and refunds together (mockup Web 3).
+      const money_ = r.type === 'PAYMENT' || r.type === 'REFUND';
+      if (rowKind === 'SALE'    && money_) return false;
+      if (rowKind === 'PAYMENT' && !money_) return false;
       if (!q) return true;
       return `${r.description} ${r.id}`.toLowerCase().includes(q);
     });
@@ -236,7 +298,7 @@ const ClientSettlement = () => {
 
   // Closing is always across all history.
   const ledgerClosing = win.closing;
-  const ledgerTotals = { debit: win.debit, credit: win.credit };
+  const ledgerTotals = { debit: win.debit, credit: win.credit, paidBack: win.paidBack || 0 };
 
   // Bills not fully paid, as today's "Unpaid" count.
   const clientInvoices = useMemo(() => {
@@ -277,8 +339,11 @@ const ClientSettlement = () => {
   const startSubmit = (e) => {
     e?.preventDefault();
     if (!client) return;
+    // The last payment may have saved: no second one until it is checked.
+    if (paymentFailure && classifyWrite(paymentFailure).maySaved) return;
     setPaymentError('');
     setPaymentFailure(null);
+    setCheckedNote('');
     const amt = parseFloat(paymentData.amount);
     if (isNaN(amt) || amt <= 0) { setPaymentError('Enter a valid payment amount.'); return; }
     // Explicit confirmation before money is recorded (was window.confirm).
@@ -296,7 +361,7 @@ const ClientSettlement = () => {
       // unpaid bills server-side.
       const res = await recordClientPayment(client.id, amt, paymentData.date, paymentData.notes, [], paymentData.paymentMethod);
       if (res?.success === false) {
-        setPaymentFailure(res.error || 'The server gave no reason.');
+        setPaymentFailure(res.cause || res.error || 'The server gave no reason.');
       } else {
         // Money-received posting to Cash & Bank happens in the DB
         // (trg_client_payments_post_ledger on client_payments).
@@ -339,7 +404,7 @@ const ClientSettlement = () => {
   const oldestAge = outstanding > 0 ? daysSince(facts?.oldestUnpaid) : null;
   const reminderRow = { ...client, _out: outstanding, _facts: facts };
   const amt = parseFloat(paymentData.amount);
-  const unconfirmed = paymentFailure && classifyWriteFailure(paymentFailure).maySaved;
+  const unconfirmed = paymentFailure && classifyWrite(paymentFailure).maySaved;
   const th = 'px-3 py-2.5 text-left font-tight text-[12px] font-semibold text-mute border-b border-line whitespace-nowrap';
   const td = 'px-3 py-2.5 border-b border-sep align-middle';
   const balance = knownBalance(client);
@@ -359,7 +424,7 @@ const ClientSettlement = () => {
     addNotification(noun === 'delete' ? 'Payment deleted. The balance was worked out again.' : 'Payment changed. The balance was worked out again.', 'success');
   };
   const refusedDeletes = [...queuedDeletes.refused.entries()];
-  const receiptsMissing = !historyLoaded;
+  const receiptsMissing = !historyLoaded || !refundsLoaded;
 
   // ── Bills: Open / Edit (on Sales) / Delete (W1-W4, W7) ──
   // Deleting a bill needs the server (delete_sale): held offline on desktop.
@@ -395,7 +460,7 @@ const ClientSettlement = () => {
   const clientDeleted = async (c) => {
     const res = await deleteClient(c.id);
     if (res && res.success === false) {
-      const f = classifyWriteFailure(res.error, { noun: 'delete' });
+      const f = classifyWrite(res.error, { noun: 'delete' });
       return f.maySaved ? `Couldn't confirm the delete. It may have gone through; open Clients to check. (${f.detail})` : f.detail;
     }
     addNotification(res?.queued
@@ -421,6 +486,13 @@ const ClientSettlement = () => {
         </div>
         <div className="ml-auto flex flex-wrap gap-2">
           {outstanding > 0 && <Button variant="secondary" onClick={() => setReminding(true)}><MessageCircle /> Remind</Button>}
+          {/* Web 2: only while the client is in advance, as Remind only while they owe. */}
+          {outstanding < 0 && canRefund === true && (
+            <Button variant="secondary" onClick={() => setPayingBack(true)} disabled={!online || hold.held}
+              title={!online ? 'Paying back needs a connection.' : hold.held ? hold.reason : undefined}>
+              <ArrowUpRight /> Pay back credit
+            </Button>
+          )}
           <Button variant="secondary" onClick={() => setViewing(true)} disabled={receiptsMissing}
             title={receiptsMissing ? 'Waits for this client’s payments to load' : undefined}><FileText /> Statement</Button>
           {canEdit && <Button variant="secondary" onClick={() => setEditing(true)}><Pencil /> Edit</Button>}
@@ -448,6 +520,8 @@ const ClientSettlement = () => {
       <RefreshFailedStrip f={freshView} what="the latest" />
       <RefreshFailedStrip what="this client’s payments"
         f={{ error: historyError, savedCopy: historyLoaded, savedAt: null, updating: false, retry: loadHistory }} />
+      <RefreshFailedStrip what="this client’s refunds"
+        f={{ error: refundsError, savedCopy: refundsLoaded, savedAt: null, updating: false, retry: loadRefunds }} />
       {refusedDeletes.map(([pid, r]) => {
         const h = paymentHistory.find(x => x.id === pid);
         return (
@@ -490,6 +564,7 @@ const ClientSettlement = () => {
                 <tr>
                   <th className={th}>Date</th><th className={th}>Type</th><th className={th}>Reference</th>
                   <th className={cn(th, 'text-right')}>Billed</th><th className={cn(th, 'text-right')}>Received</th>
+                  <th className={cn(th, 'text-right')}>Paid back</th>
                   <th className={cn(th, 'text-right')}>{rowKind === 'ALL' ? 'Balance' : rowKind === 'PAYMENT' ? 'Paid so far' : 'Billed so far'}</th>
                   <th className={cn(th, 'w-11 py-1.5 pl-0 pr-2', STICKY_ACTIONS)}><span className="sr-only">Actions</span></th>
                 </tr>
@@ -500,14 +575,14 @@ const ClientSettlement = () => {
                 )}
 
                 {receiptsMissing ? (
-                  <tr><td colSpan="7" className="py-16 text-center" data-testid="receipts-missing">
-                    <div className="font-tight text-[14px] font-semibold">{historyError ? 'Payments could not be loaded' : 'Loading payments…'}</div>
+                  <tr><td colSpan="8" className="py-16 text-center" data-testid="receipts-missing">
+                    <div className="font-tight text-[14px] font-semibold">{historyError || refundsError ? 'Payments could not be loaded' : 'Loading payments…'}</div>
                     <div className="mt-1 text-[12.5px] text-mute">
-                      {historyError ? 'The statement and its balances need every payment, so they are not shown. Use Try again above.' : 'The statement shows once every payment is in.'}
+                      {historyError || refundsError ? 'The statement and its balances need every payment and refund, so they are not shown. Use Try again above.' : 'The statement shows once every payment is in.'}
                     </div>
                   </td></tr>
                 ) : ledgerRowsView.length === 0 ? (
-                  <tr><td colSpan="7" className="py-16 text-center">
+                  <tr><td colSpan="8" className="py-16 text-center">
                     <div className="font-tight text-[14px] font-semibold">Nothing to show</div>
                     <div className="mt-1 text-[12.5px] text-mute">
                       {statementRows.length === 0 ? 'No bills or payments recorded yet.' : 'Try a wider period or another filter.'}
@@ -515,8 +590,9 @@ const ClientSettlement = () => {
                   </td></tr>
                 ) : ledgerRowsView.map(r => {
                   const isPay = r.type === 'PAYMENT';
+                  const isRefund = r.type === 'REFUND';
                   const items = r.items || [];
-                  const canOpen = !isPay && items.length > 0;
+                  const canOpen = !isPay && !isRefund && items.length > 0;
                   const open = expandedRow === r.id;
                   // Same gate the pencil had: a payment recorded against this client, and clients/edit.
                   const payTarget = paymentTargetFor(r, paymentHistory, canEdit);
@@ -525,7 +601,9 @@ const ClientSettlement = () => {
                       <tr data-row-id={r.id} className={cn(canOpen && 'cursor-pointer', '[&>td]:transition-colors hover:[&>td]:bg-tile', (open || focusRow === r.id) && '[&>td]:bg-tile')}
                         onClick={() => canOpen && setExpandedRow(open ? null : r.id)}>
                         <td className={cn(td, 'whitespace-nowrap tabular-nums')}>{formatDate(r.date)}</td>
-                        <td className={td}>{isPay ? <Pill tone="good">Payment</Pill> : <Pill>{r.type === 'INVOICE' ? 'Invoice' : 'Sale'}</Pill>}</td>
+                        <td className={td}>{isPay ? <Pill tone="good">Payment</Pill>
+                          : isRefund ? <Pill className="bg-out-soft text-out">Refund</Pill>
+                          : <Pill>{r.type === 'INVOICE' ? 'Invoice' : r.type === 'RETURN' ? 'Return' : 'Sale'}</Pill>}</td>
                         <td className={td}>
                           <div className="flex min-w-0 items-center gap-2">
                             {canOpen && <ChevronRight size={13} className={cn('shrink-0 text-mute transition-transform', open && 'rotate-90')} />}
@@ -535,17 +613,27 @@ const ClientSettlement = () => {
                         </td>
                         <td className={cn(td, 'text-right tabular-nums')}>{r.debit > 0 ? money(r.debit, cur) : <span className="text-faint">none</span>}</td>
                         <td className={cn(td, 'text-right tabular-nums text-good-text')}>{r.credit > 0 ? money(r.credit, cur) : <span className="text-faint">none</span>}</td>
+                        <td className={cn(td, 'text-right tabular-nums', r.paidBack > 0 && 'font-semibold text-out')}>{r.paidBack > 0 ? money(r.paidBack, cur) : <span className="text-faint">none</span>}</td>
                         <td className={cn(td, 'text-right font-tight font-semibold tabular-nums', rowKind !== 'ALL' && 'text-mute')}>
                           {rowKind === 'ALL' ? money(r.balance, cur) : money(runningShown.get(r.id) || 0, cur)}
                         </td>
-                        <PaymentActionsCell className={cn(td, 'w-11 py-1.5 pl-0 pr-2 text-right')}
-                          target={payTarget} deleting={isPay && queuedDeletes.pending.has(r.id)}
-                          cur={cur} hold={hold} onEdit={setEditTarget} onDelete={setDeleteTarget}
-                          bill={isPay ? null : billMenuFor(r)} />
+                        {isRefund ? (
+                          <td className={cn(td, 'w-11 py-1.5 pl-0 pr-2 text-right', STICKY_ACTIONS)}>
+                            <RefundRowMenu refund={r.refund} cur={cur} isOwner={!!isOwner}
+                              onPrint={setSlipRefund}
+                              onShare={(f) => shareRefundSlip({ refund: f, clientName: client.name, phone: client.phone, shopName: businessProfile?.businessName || businessProfile?.name || '', cur })}
+                              onDelete={setDeletingRefund} />
+                          </td>
+                        ) : (
+                          <PaymentActionsCell className={cn(td, 'w-11 py-1.5 pl-0 pr-2 text-right')}
+                            target={payTarget} deleting={isPay && queuedDeletes.pending.has(r.id)}
+                            cur={cur} hold={hold} onEdit={setEditTarget} onDelete={setDeleteTarget}
+                            bill={isPay ? null : billMenuFor(r)} />
+                        )}
                       </tr>
                       {open && (
                         <tr>
-                          <td colSpan="7" className="border-b border-sep bg-tile px-5 py-3">
+                          <td colSpan="8" className="border-b border-sep bg-tile px-5 py-3">
                             <Eyebrow className="mb-2">Products on this bill</Eyebrow>
                             {items.map((it, i) => {
                               const qty = Number(it.quantity) || 0;
@@ -581,6 +669,7 @@ const ClientSettlement = () => {
                     </td>
                     <td className="border-t border-line px-3 py-3 text-right">{rowKind === 'SALE' ? money(shownTotal, cur) : ''}</td>
                     <td className="border-t border-line px-3 py-3 text-right text-good-text">{rowKind === 'PAYMENT' ? money(shownTotal, cur) : ''}</td>
+                    <td className="border-t border-line px-3 py-3 text-right text-out">{rowKind === 'PAYMENT' && ledgerTotals.paidBack > 0 ? money(ledgerFiltered.reduce((t, x) => t + (x.paidBack || 0), 0), cur) : ''}</td>
                     <td className="border-t border-line px-3 py-3 text-right">{money(shownTotal, cur)}</td>
                     <td className="border-t border-line" />
                   </tr>
@@ -595,6 +684,7 @@ const ClientSettlement = () => {
                     </td>
                     <td className="border-t border-line px-3 py-3 text-right text-body">{money(ledgerTotals.debit, cur)}</td>
                     <td className="border-t border-line px-3 py-3 text-right text-body">{money(ledgerTotals.credit, cur)}</td>
+                    <td className="border-t border-line px-3 py-3 text-right text-body">{money(ledgerTotals.paidBack, cur)}</td>
                     <td className={cn('border-t border-line px-3 py-3 text-right', ledgerClosing > 0.01 ? 'text-bad-text' : 'text-good-text')}>{money(ledgerClosing, cur)}</td>
                     <td className="border-t border-line" />
                   </tr>
@@ -664,8 +754,15 @@ const ClientSettlement = () => {
             </div>
             <p className="mt-2.5 text-[12px] text-mute">Goes to the oldest bills first, as today.</p>
             {paymentError && <p role="alert" className="mt-3 rounded-[10px] bg-bad-soft px-3 py-2 text-[12.5px] text-bad-text">{paymentError}</p>}
-            <WriteFailure error={paymentFailure} noun="payment" className="mt-3"
-              onReread={async () => { await Promise.all([refetch(), refetchSales?.(), loadHistory()]); setPaymentFailure(null); }} />
+            <PaymentFailure error={paymentFailure} className="mt-3" onCheck={() => checkClientPayment(client.id)}
+              onChecked={(result) => {
+                setPaymentFailure(null);
+                setCheckedNote(checkedText(result, cur));
+                if (result.state === 'missing') return;
+                setPaymentData((d) => ({ ...d, amount: '' }));
+                refetchSales?.(); loadHistory();
+              }} />
+            {checkedNote && <p role="status" className="mt-3 rounded-[10px] bg-tile px-3 py-2 text-[12.5px] text-ink">{checkedNote}</p>}
             {success && <p role="status" className="mt-3 rounded-[10px] bg-good-soft px-3 py-2 text-[12.5px] font-semibold text-good-text">Payment recorded.</p>}
             {confirming ? (
               <div className="mt-3 rounded-xl bg-amber-soft px-3.5 py-3">
@@ -720,6 +817,31 @@ const ClientSettlement = () => {
         onClose={() => setDeleteBill(null)}
         onReread={async () => { await Promise.all([refetch(), refetchSales?.(), loadHistory()]); }}
         onDone={billDeleted} />
+      {/* Cash return and refund (Web 2, Web 4, slip, toast). */}
+      <PayBackCreditDialog open={payingBack} client={client} cur={cur}
+        readLimit={() => readRefundLimit({ tenantId: currentTenantId, clientId: client.id })}
+        payBack={(f) => refundClientCredit({ ...f, tenantId: currentTenantId, clientId: client.id })}
+        findRefund={async (rid) => { const rows = await loadRefunds(); return (rows || []).find((x) => x.id === rid) || null; }}
+        onClose={() => setPayingBack(false)}
+        onDone={(r) => {
+          setPayingBack(false);
+          loadRefunds();
+          refetch?.();
+          setRefundToast({ title: 'Refund paid.', text: refundToastText({ amount: r.amount, method: r.method, name: client.name }, cur), refund: r });
+        }} />
+      <DeleteRefundDialog refund={deletingRefund} clientName={client.name} cur={cur}
+        deleteRefund={(rid) => deleteClientRefund({ tenantId: currentTenantId, refundId: rid })}
+        onClose={() => setDeletingRefund(null)}
+        onReread={async () => { await Promise.all([refetch(), loadRefunds()]); }}
+        onDone={() => {
+          setDeletingRefund(null);
+          loadRefunds();
+          refetch?.();
+          addNotification(`Refund deleted. ${client.name} has the credit again and the cash book entry is off.`, 'success');
+        }} />
+      <RefundDoneToast toast={refundToast} onClose={() => setRefundToast(null)}
+        onPrint={refundToast ? () => { setSlipRefund(refundToast.refund); setRefundToast(null); } : null} />
+      {slipRefund && <RefundSlip refund={slipRefund} clientName={client.name} business={businessProfile || {}} onClose={() => setSlipRefund(null)} />}
       {deletingClient && (
         <DeleteClientDialog client={{ ...client, _out: outstanding }} cur={cur} onDelete={clientDeleted}
           onClose={() => setDeletingClient(false)}
@@ -732,7 +854,7 @@ const ClientSettlement = () => {
 const BroughtForward = ({ date, hidden, amount, cur, td }) => (
   <tr className="bg-tile">
     <td className={cn(td, 'whitespace-nowrap tabular-nums text-body')}>{formatDate(date)}</td>
-    <td colSpan="4" className={cn(td, 'text-body')}>
+    <td colSpan="5" className={cn(td, 'text-body')}>
       Balance brought forward
       <small className="ml-2 text-[12px] text-mute">{hidden} earlier {hidden === 1 ? 'entry' : 'entries'} not shown</small>
     </td>

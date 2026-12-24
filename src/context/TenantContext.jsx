@@ -1,15 +1,16 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from './AuthContext';
-import { isModuleAvailable, effectivePlan, trialNotice } from '../lib/tenancy';
+import { effectivePlan, trialNotice, tenantHasModule, mayKeepPayroll } from '../lib/tenancy';
 import { normalizeType, resolveModules, isModuleEnabled, term } from '../lib/verticals';
 import { cacheClear as libCacheClear } from '../lib/cache';
 import { setAppTZ } from '../lib/utils';
 import { goHref } from '../lib/nav';
-import { configureLocalFirst } from '../lib/offline/mode';
+import { ensureLocalFirstFor } from '../lib/offline/mode';
 import { loadShopTextStyle, caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
 import { syncReadScope } from '../lib/readStore';
 import { readShell, saveShell, dropShell } from '../lib/shellCache';
+import { withStatus } from '../lib/serverReach';
 
 // Reject a pending request after `ms` so a hung network call can never
 // freeze the app on the loading screen.
@@ -22,7 +23,8 @@ const withTimeout = (promise, ms = 15000, label = 'request') =>
   ]);
 
 const applyTZFromProfile = (profile) => {
-  if (!profile) return;
+  // No profile (none loaded for this shop): the defaults, not the last shop's.
+  if (!profile) { setAppTZ({}); return; }
   setAppTZ({
     timezone: profile.timezone,
     locale: profile.locale,
@@ -39,6 +41,12 @@ export const TenantProvider = ({ children }) => {
   const [currentTenant, setCurrentTenant] = useState(null);
   const [businessProfile, setBusinessProfile] = useState(null);
   const [loading, setLoading] = useState(true);
+  // The shop could not be READ and this device holds no copy of it. Not "no
+  // shop": App.jsx shows "Couldn't reach the server" (no answer) or "Couldn't
+  // check your shop" (a refusal) instead of the setup page or an empty
+  // workspace. Try again bumps tenantRetry, which re-runs initTenant in place.
+  const [tenantReadFailure, setTenantReadFailure] = useState(null);
+  const [tenantRetry, setTenantRetry] = useState(0);
   const [isMaintenance, setIsMaintenance] = useState(false);
   // Track which user ID we last completed a load for.
   // isSyncComplete is false until resolvedForUserId === currentUser?.id
@@ -63,10 +71,15 @@ export const TenantProvider = ({ children }) => {
   // cached boolean rather than recomputing per call, because they sit in
   // render paths and on every write -- so something has to tell them, and the
   // moment the tenant is known is that something.
+  //
+  // Set during render (idempotent, recomputed only when the tenant changes),
+  // like syncReadScope above: an effect here ran AFTER the children's effects
+  // on the commit the tenant resolved, so the sync engine and the sales list
+  // below still saw the "no tenant" answer (mode.js ensureLocalFirstFor).
+  const localFirstOn = ensureLocalFirstFor(currentTenantId);
   useEffect(() => {
-    const on = configureLocalFirst(currentTenantId);
-    if (on) console.info('[offline] local-first billing is ON for this tenant');
-  }, [currentTenantId]);
+    if (localFirstOn) console.info('[offline] local-first billing is ON for this tenant');
+  }, [currentTenantId, localFirstOn]);
 
   // The shop's Text style (Proper Case by default) for name-like fields.
   // loadShopTextStyle logs its own read failure and never throws a refusal.
@@ -83,6 +96,7 @@ export const TenantProvider = ({ children }) => {
     const cu = currentUserRef.current;
     const initTenant = async () => {
       setLoading(true);
+      setTenantReadFailure(null);
       try {
         // 1. Priority: Impersonation — gated to verified GLOBAL_ADMIN only.
         // Without this check, anyone who set sessionStorage manually
@@ -103,7 +117,7 @@ export const TenantProvider = ({ children }) => {
             15000, 'business profile'
           );
           if (profile) { setBusinessProfile(profile); applyTZFromProfile(profile); }
-          else setBusinessProfile({ currencySymbol: '$' });
+          else { setBusinessProfile({ currencySymbol: '$' }); applyTZFromProfile(null); }
           return;
         }
 
@@ -138,7 +152,7 @@ export const TenantProvider = ({ children }) => {
                 // The server answered and this user can no longer see the shop:
                 // access removed. Drop the saved shell and leave the shop.
                 dropShell(cu?.id);
-                if (shell?.tenant) { setCurrentTenant(null); setBusinessProfile(null); }
+                if (shell?.tenant) { setCurrentTenant(null); setBusinessProfile(null); applyTZFromProfile(null); }
               }
             }
             if (isDesktop) {
@@ -149,6 +163,10 @@ export const TenantProvider = ({ children }) => {
               } catch (_) {/* ignore cache write fail */}
             }
           } catch (netErr) {
+            console.error('[tenant] shop could not be read:', netErr);
+            // Nothing to show this shop from: say the server did not answer.
+            // (The web keeps going on its saved shell; desktop on its copy.)
+            if (!isDesktop && !shell?.tenant) setTenantReadFailure(netErr);
             if (isDesktop) {
               try {
                 const { getMeta } = await import('../lib/offline/cache.js');
@@ -162,9 +180,16 @@ export const TenantProvider = ({ children }) => {
           if (profile) { setBusinessProfile(profile); applyTZFromProfile(profile); }
         } else {
           // tenant_id missing from profile — use tenant_member_read RLS policy
-          const { data: tenants } = await withTimeout(
+          const { data: tenants, error: lookupErr } = await withTimeout(
             supabase.from('tenants').select('*').limit(1), 15000, 'tenant lookup'
           );
+          // Could not look: not "this user has no shop". Without this a stall
+          // (or a refusal) here landed on the shop-setup page.
+          if (lookupErr && !tenants?.length) {
+            console.error('[tenant] shop lookup could not be read:', lookupErr);
+            setTenantReadFailure(lookupErr);
+            return;
+          }
           const tenant = tenants?.[0] || null;
           if (tenant) {
             setCurrentTenant(tenant);
@@ -173,13 +198,14 @@ export const TenantProvider = ({ children }) => {
               15000, 'business profile'
             );
             if (profile) { setBusinessProfile(profile); applyTZFromProfile(profile); }
-            else setBusinessProfile({ currencySymbol: '$' });
+            else { setBusinessProfile({ currencySymbol: '$' }); applyTZFromProfile(null); }
           }
         }
       } catch (err) {
         // Network/transient failure — log and proceed so the app never
         // hangs on the loading screen.
         console.error('[tenant] initTenant failed:', err);
+        setTenantReadFailure((prev) => prev || err);
       } finally {
         setResolvedForUserId(cu?.id ?? null);
         setLoading(false);
@@ -194,7 +220,18 @@ export const TenantProvider = ({ children }) => {
       setLoading(false);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentUserId]);
+  }, [currentUserId, tenantRetry]);
+
+  // Re-read the open shop's row (plan, status, paid-until) after something
+  // server-side changed it, e.g. a confirmed plan payment.
+  const reloadTenant = async () => {
+    if (!currentTenantId) return null;
+    const { data: tenant, error } = await supabase
+      .from('tenants').select('*').eq('id', currentTenantId).maybeSingle();
+    if (error) throw error;
+    if (tenant) setCurrentTenant(tenant);
+    return tenant;
+  };
 
   const resolveTenantBySlug = async (slug) => {
     if (!slug) return null;
@@ -207,7 +244,7 @@ export const TenantProvider = ({ children }) => {
       setCurrentTenant(tenant);
       const { data: profile } = await supabase.from('business_profile').select('*').eq('tenant_id', tenant.id).maybeSingle();
       if (profile) { setBusinessProfile(profile); applyTZFromProfile(profile); }
-      else setBusinessProfile({ currencySymbol: '$' });
+      else { setBusinessProfile({ currencySymbol: '$' }); applyTZFromProfile(null); }
       return tenant;
     }
     return null;
@@ -243,12 +280,35 @@ export const TenantProvider = ({ children }) => {
   const trial = currentTenant ? trialNotice(currentTenant) : null;
   const planInEffect = currentTenant ? effectivePlan(currentTenant) : null;
 
+  // Payroll moved to Pro. A Growth shop that used it before the cut-over keeps
+  // it to the end of its paid period; only the server can see its rows, so ask
+  // it, and only for the shops that could qualify. null = not known yet.
+  const [payrollKept, setPayrollKept] = useState(null);
+  const askPayroll = currentTenant ? mayKeepPayroll(currentTenant) : false;
+  useEffect(() => {
+    setPayrollKept(null);
+    if (!askPayroll) return undefined;
+    let live = true;
+    supabase.rpc('payroll_grandfathered').then(({ data, error }) => {
+      if (!live) return;
+      if (error) {
+        // Unknown stays unknown (treated as yes): the server still refuses the
+        // writes it should. Logged, not swallowed.
+        console.warn('[plan] payroll_grandfathered failed:', error.message || error);
+        return;
+      }
+      setPayrollKept(data === true);
+    }, (err) => console.warn('[plan] payroll_grandfathered threw:', err?.message || err));
+    return () => { live = false; };
+  }, [currentTenant?.id, askPayroll]);
+
 const isModuleAllowed = (moduleKey) => {
     if (currentUser?.roles?.includes('GLOBAL_ADMIN')) return true;
     if (!currentTenant) return true;
     // The EFFECTIVE plan, not the stored one: a running trial grants more than
     // the row says, and a lapsed one grants less. See tenancy.effectivePlan.
-    return isModuleAvailable(effectivePlan(currentTenant), moduleKey);
+    // Payroll also follows the Growth grandfather rule (tenancy.mayKeepPayroll).
+    return tenantHasModule(currentTenant, moduleKey, { payrollKept });
   };
 
   // ── Vertical layer (Stage A) ──────────────────────────────────────────────
@@ -267,10 +327,10 @@ const isModuleAllowed = (moduleKey) => {
       // Reuse existing row id if known, otherwise generate a stable UUID.
       const id = businessProfile?.id || crypto.randomUUID();
       // Use upsert so it works even if no row exists yet (e.g. fresh tenant setup)
-      const { data: rows, error } = await supabase
+      const { data: rows, error } = withStatus(await supabase
         .from('business_profile')
         .upsert({ ...data, id, tenant_id: currentTenantId }, { onConflict: 'tenant_id' })
-        .select();
+        .select());
       if (error) return { success: false, error };
       const saved = rows?.[0] || data;
       setBusinessProfile(prev => {
@@ -297,10 +357,10 @@ const isModuleAllowed = (moduleKey) => {
       return { success: false, error: new Error('The address cannot be changed while viewing another shop. Sign in as its owner.') };
     }
     try {
-      const { data, error } = await supabase.rpc('set_shop_address', {
+      const { data, error } = withStatus(await supabase.rpc('set_shop_address', {
         p_line1: parts.line1, p_area: parts.area, p_landmark: parts.landmark,
         p_city: parts.city, p_pin: parts.pin, p_state: state || '', p_state_code: stateCode || null,
-      });
+      }));
       if (error) return { success: false, error };
       if (data) setBusinessProfile((prev) => ({ ...prev, ...data }));
       return { success: true, data };
@@ -321,7 +381,7 @@ const isModuleAllowed = (moduleKey) => {
 
   const updateTenant = async (data) => {
     if (!currentTenantId) return { success: false };
-    const { error } = await supabase.from('tenants').update(data).eq('id', currentTenantId);
+    const { error } = withStatus(await supabase.from('tenants').update(data).eq('id', currentTenantId));
     if (!error) setCurrentTenant(prev => ({ ...prev, ...data }));
     return { success: !error, error };
   };
@@ -336,9 +396,12 @@ const isModuleAllowed = (moduleKey) => {
   const value = {
     currentTenant,
     currentTenantId,
+    tenantReadFailure,
+    retryTenantLoad: () => setTenantRetry((n) => n + 1),
     businessProfile,
     loading,
     resolveTenantBySlug,
+    reloadTenant,
     impersonateTenant,
     stopImpersonating,
     isModuleAllowed,

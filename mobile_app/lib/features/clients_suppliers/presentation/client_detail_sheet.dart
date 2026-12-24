@@ -9,6 +9,10 @@ import 'package:mobile_app/features/clients_suppliers/presentation/client_settle
 import 'package:mobile_app/features/clients_suppliers/presentation/client_statement_sheet.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/payment_reminder_sheet.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart';
+import 'package:mobile_app/features/refunds/data/refund_rules.dart' show rupees;
+import 'package:mobile_app/features/refunds/presentation/pay_back_sheet.dart';
+import 'package:mobile_app/features/refunds/presentation/refund_widgets.dart'
+    show kOut, kOutSoft, kOutIcon;
 import 'package:mobile_app/features/sales/data/models/sale.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
 import 'package:mobile_app/features/sales/presentation/sales_view.dart'
@@ -126,29 +130,34 @@ class ClientDetailSheet extends ConsumerWidget {
                 ],
               ),
             ),
-            const SizedBox(width: 8),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Text(Money.inr(owed.abs()),
-                    style: Bl.tight(20,
-                        w: FontWeight.w700,
-                        ls: -0.02,
-                        c: owes
-                            ? Bl.redDeep
-                            : owed < -0.5
-                                ? const Color(0xFF17663A)
-                                : Bl.ink)),
-                Text(
-                    owes
-                        ? 'owes you'
-                        : owed < -0.5
-                            ? 'paid in advance'
-                            : 'settled',
-                    style: Bl.inter(11.5, c: const Color(0xFF7A8088))),
-              ],
-            ),
+            if (owes && bills.isNotEmpty) ...[
+              const SizedBox(width: 8),
+              () {
+                final days = bills.map((b) => b.days).reduce((a, b) => a > b ? a : b);
+                return days > 60
+                    ? BlStatusPill.red('$days days')
+                    : days > 30
+                        ? BlStatusPill.yellow('$days days')
+                        : BlStatusPill.green('$days days');
+              }(),
+            ],
           ],
+        ),
+        // The balance is the first thing under the name (approved mockup
+        // client-balance 2): red owes you, green advance, grey settled.
+        const SizedBox(height: 12),
+        BlBalanceCard(
+          owed,
+          caption: owes
+              ? [
+                  if (bills.isNotEmpty)
+                    '${bills.length} unpaid bill${bills.length == 1 ? '' : 's'}',
+                  if ((client.creditLimit ?? 0) > 0) ...[
+                    'limit ${Money.inr(client.creditLimit!)}',
+                    '${Money.inr((client.creditLimit! - owed).clamp(0, double.infinity))} left',
+                  ],
+                ].join(' · ')
+              : null,
         ),
         if (bills.isNotEmpty) ...[
           Padding(
@@ -262,6 +271,61 @@ class ClientDetailSheet extends ConsumerWidget {
                     ),
                     const BlIcon(BlIcons.chevronRight,
                         size: 16, color: Color(0xFF128C4A)),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        // Phone 4: when the shop holds the client's money, the reminder's slot
+        // becomes "Pay back credit". The figure here is the synced balance;
+        // the sheet reads the server's own limit before anything is paid.
+        if (owed < -0.5)
+          Semantics(
+            button: true,
+            label: 'Pay back credit',
+            excludeSemantics: true,
+            child: BlTap(
+              key: const ValueKey('pay-back-credit'),
+              onTap: () async {
+                final paid = await showPayBackSheet(context, client);
+                refresh();
+                // The figures on this sheet are from before: close it.
+                if (paid && context.mounted) Navigator.of(context).pop();
+              },
+              child: Container(
+                margin: const EdgeInsets.only(top: 16),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                decoration: BoxDecoration(
+                    color: Bl.tile, borderRadius: BorderRadius.circular(16)),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 38,
+                      height: 38,
+                      alignment: Alignment.center,
+                      decoration: const BoxDecoration(
+                          color: kOutSoft, shape: BoxShape.circle),
+                      child: const BlIcon(kOutIcon, size: 18, color: kOut),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Pay back credit',
+                              style: Bl.tight(14.5, w: FontWeight.w600)),
+                          const SizedBox(height: 1),
+                          Text('Cash, UPI or bank · up to ${rupees(-owed)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Bl.inter(12,
+                                  c: const Color(0xFF7A8088))),
+                        ],
+                      ),
+                    ),
+                    const BlIcon(BlIcons.chevronRight,
+                        size: 16, color: Bl.mute),
                   ],
                 ),
               ),

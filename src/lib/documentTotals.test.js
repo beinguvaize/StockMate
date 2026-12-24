@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import {
   documentGst, documentFinalTotal, documentPaidNow, estimateGrandTotal, panelTotal, panelBalance, lineAmount,
 } from './documentTotals';
+import { invoiceOnlyRow, invoiceOnlyPrintBill } from './invoiceOnly';
+import { buildInvoicePrintData, lineName } from './invoicePrintData';
 
 /**
  * The figures below were taken from the builder BEFORE the redesign moved its
@@ -98,5 +100,43 @@ describe('document totals stay what the builder computed before the redesign', (
     expect(panelBalance(100, '250')).toBe(0);
     expect(lineAmount({ qty: 2, rate: 76, disc: 10 })).toBeCloseTo(136.8, 10);
     expect(lineAmount({ qty: '', rate: 76, disc: '' })).toBe(0);
+  });
+});
+
+// Owner report, Dec 2026: an invoice made with "Invoice only" printed
+// "Unnamed Product" for a product picked from the list. gst.items is what
+// Invoice only (and quotation, proforma, challan) saves as its lines; it
+// dropped the name and product id, so the saved row had none to print.
+
+describe('saved document lines keep the picked product', () => {
+  const picked = [
+    { uid: 'p1-1', productId: 'p1', name: 'Basmati Rice 5kg', hsn: '1006', qty: 2, rate: 450, disc: 0, taxRate: 5 },
+    { uid: 'MB-1-1', productId: null, name: 'Typed line', hsn: '', qty: 1, rate: 100, disc: 0, taxRate: 0 },
+  ];
+
+  it('gst.items carries each line\'s name and product id', () => {
+    const g = documentGst(picked, true, 'Kerala', 'Kerala', 'EXCLUSIVE');
+    expect(g.items.map((i) => i.name)).toEqual(['Basmati Rice 5kg', 'Typed line']);
+    expect(g.items.map((i) => i.productId)).toEqual(['p1', null]);
+  });
+
+  it('an Invoice only row saved from gst.items prints the product name, not Unnamed Product', () => {
+    const g = documentGst(picked, true, 'Kerala', 'Kerala', 'EXCLUSIVE');
+    const saved = { id: 'E1', doc_type: 'MANUAL_INVOICE', status: 'ACCEPTED', estimate_number: 'MB-0001', items: g.items, grand_total: g.grandTotal };
+    const data = buildInvoicePrintData({ invoice: invoiceOnlyPrintBill(invoiceOnlyRow(saved)), business: { state: 'Kerala' } });
+    expect(data.lines.map((l) => l.name)).toEqual(['Basmati Rice 5kg', 'Typed line']);
+  });
+
+  it('the figures are unchanged by carrying the name', () => {
+    const withName = documentGst(picked, true, 'Kerala', 'Kerala', 'EXCLUSIVE');
+    const without = documentGst(picked.map(({ name: _name, productId: _productId, ...l }) => l), true, 'Kerala', 'Kerala', 'EXCLUSIVE');
+    expect({ ...withName, items: undefined }).toEqual({ ...without, items: undefined });
+  });
+
+  it('reads older name keys; a line saved with no name still prints the fallback', () => {
+    expect(lineName({ productName: 'Sugar' })).toBe('Sugar');
+    expect(lineName({ product_name: 'Salt' })).toBe('Salt');
+    expect(lineName({ name: '  ' })).toBe('Unnamed Product');
+    expect(lineName({ qty: 1, rate: 10 })).toBe('Unnamed Product');
   });
 });

@@ -23,13 +23,18 @@ import 'package:mobile_app/core/widgets/barcode_scanner_screen.dart';
 import 'package:drift/drift.dart' show OrderingTerm;
 import 'package:mobile_app/features/clients_suppliers/data/models/client.dart';
 import 'package:mobile_app/features/clients_suppliers/presentation/add_client_screen.dart';
+import 'package:mobile_app/features/clients_suppliers/presentation/duplicate_client_sheet.dart'
+    show DupChoice;
 import 'package:mobile_app/core/database/offline_reads.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:mobile_app/core/auth/offline_guard.dart' show billingScreensOpen;
 import 'package:mobile_app/core/auth/tenant_provider.dart';
+import 'package:mobile_app/features/settings/presentation/sync_sheet.dart' show refusedForPhoneDate;
 import 'package:mobile_app/core/widgets/upi_qr_sheet.dart';
 import 'package:mobile_app/features/dashboard/presentation/providers/telemetry_provider.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider, databaseProvider;
 import 'package:mobile_app/features/accounts/presentation/providers/accounts_provider.dart';
+import 'package:mobile_app/core/utils/order_discount.dart';
 import 'package:mobile_app/core/print/web_print_service.dart';
 import 'package:mobile_app/core/print/pos_receipt_pdf.dart' as pos_pdf;
 import 'package:mobile_app/features/invoices/data/models/invoice.dart';
@@ -111,13 +116,54 @@ double saleGrossTotal(Iterable<CartItem> cart, String? taxMode) {
   return lines + tax;
 }
 
-/// The amounts _submit records: gross (see [saleGrossTotal]), the discount
-/// capped at it, and the net that goes to process_sale as p_total_amount.
-({double gross, double discount, double net}) saleTotals(
+/// The amounts _submit records.
+///   EXCLUSIVE  the order discount comes off the taxable value and GST is
+///              worked out on what is left (order_discount.dart, the server's
+///              rule from 20270170): net = lines - discount + GST. The
+///              discount is never more than the lines.
+///   INCLUSIVE  the order discount (which holds GST too) comes off each line
+///              in the same split, and GST is taken out of what is left
+///              (20270171): net = lines - discount, exactly.
+///   NONE       unchanged: the discount comes off [saleGrossTotal].
+/// gross is what the bill would be with no discount (display only).
+({double gross, double discount, double net, double tax, bool gstAfterDiscount}) saleTotals(
     Iterable<CartItem> cart, String? taxMode, double discount) {
+  final mode = (taxMode ?? 'EXCLUSIVE').toUpperCase();
   final gross = saleGrossTotal(cart, taxMode);
+  if (mode != 'NONE' && mode != 'INCLUSIVE') {
+    final values = [for (final c in cart) c.lineTotal];
+    final rates = [for (final c in cart) c.product.taxRate.toDouble()];
+    final lines = values.fold(0.0, (a, b) => a + b);
+    final d = orderDiscountShares(values, discount).discount;
+    final tax = gstAfterOrderDiscount(values, rates, d);
+    return (gross: gross, discount: d, net: (lines - d + tax).clamp(0, double.infinity).toDouble(),
+        tax: tax, gstAfterDiscount: true);
+  }
+  if (mode == 'INCLUSIVE') {
+    final values = [for (final c in cart) c.lineTotal];
+    final rates = [for (final c in cart) c.product.taxRate.toDouble()];
+    final lines = values.fold(0.0, (a, b) => a + b);
+    final d = orderDiscountShares(values, discount).discount;
+    final tax = gstInsideAfterOrderDiscount(values, rates, d);
+    return (gross: gross, discount: d, net: (lines - d).clamp(0, double.infinity).toDouble(),
+        tax: tax, gstAfterDiscount: true);
+  }
   final d = discount.clamp(0, gross).toDouble();
-  return (gross: gross, discount: d, net: (gross - d).clamp(0, double.infinity).toDouble());
+  return (gross: gross, discount: d, net: (gross - d).clamp(0, double.infinity).toDouble(),
+      tax: 0.0, gstAfterDiscount: false);
+}
+
+/// What the client will owe once this bill is saved, as the checkout's
+/// "With this bill" says it: what they already owe, plus the part of this
+/// bill that is not paid now. [typedPaid] is the amount typed in "Amount
+/// paid" (null when left empty: a credit bill then pays nothing now, any
+/// other method pays the bill in full, as _submit records it). Paying more
+/// than the bill does not lower the old dues here. Same figure as the web's
+/// owedAfterBill + resolvePaid (src/pages/sales/lib/posPayment.js).
+double owedWithThisBill(double owes, double billTotal, double? typedPaid, {required bool credit}) {
+  final paidNow = typedPaid == null ? (credit ? 0.0 : billTotal) : (typedPaid < 0 ? 0.0 : typedPaid);
+  final onAccount = (billTotal - paidNow).clamp(0.0, double.infinity);
+  return ((owes + onAccount) * 100).round() / 100;
 }
 
 // ─── Cart model ───────────────────────────────────────────────────────────────
@@ -163,6 +209,9 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
   @override
   void initState() {
     super.initState();
+    // A bill may be in progress: the offline lock and shop-status screens
+    // wait until this screen closes (offline_guard.dart).
+    billingScreensOpen.value++;
     // Opening the till is a good moment to push anything still owed.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) nudgeSync(ref);
@@ -175,6 +224,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
   @override
   void dispose() {
     _searchController.dispose();
+    if (billingScreensOpen.value > 0) billingScreensOpen.value--;
     super.dispose();
   }
 
@@ -240,6 +290,15 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
   }
 
   double get _subtotal => _cart.fold(0, (s, c) => s + c.lineTotal);
+
+  /// The bill as checkout charges it (saleTotals: GST on top for an EXCLUSIVE
+  /// shop), before any discount: the discount is only typed at checkout. The
+  /// New-sale strip uses this so it agrees with checkout's "after" figure.
+  /// Read only from build: watched, so the strip follows the shop's tax mode
+  /// once the profile loads.
+  double get _billTotal => saleTotals(
+          _cart, ref.watch(tenantProfileProvider).valueOrNull?['tax_mode'] as String?, 0)
+      .net;
 
   // ── Product detail sheet ──────────────────────────────────────────────────
 
@@ -372,6 +431,10 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
   String? _lastErr;
 
   Future<void> _submit(String paymentMethod, double? paidAmountOverride, [double discount = 0]) async {
+    // The phone's date is behind the latest time seen: no new bill (the
+    // cart stays as it is).
+    if (await refusedForPhoneDate(context, ref)) return;
+    if (!mounted) return;
     _lastOk = false;
     _lastErr = null;
     _saveState.value = (SaveStatus.saving, null);
@@ -516,6 +579,11 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
         'p_items':           payloadItems,
         'p_total_amount':    netTotal,
         'p_discount':        discountAmt,
+        // GST worked out after the order discount (EXCLUSIVE and INCLUSIVE,
+        // 20270170 / 20270171). Sent on every GST bill, as the web does, so a
+        // return of it is worked out by the same rule (with or without a
+        // discount). A NONE shop's bill never carries it.
+        if (totals.gstAfterDiscount) 'p_gst_after_discount': true,
         'p_payment_method':  pm,
         'p_payment_status':  ps,
         'p_date':            dateStr,
@@ -679,6 +747,7 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
           'paymentStatus': paymentMethod == 'UPI' && upiConfirmed == true ? 'PAID' : ps,
           'totalAmount': netTotal,
           'discount': discountAmt,
+          'gst_after_discount': totals.gstAfterDiscount,
           'paidAmount': paymentMethod == 'CREDIT_SALE'
               ? (paidAmt ?? 0.0).clamp(0.0, netTotal)
               : (paymentMethod == 'UPI' && upiConfirmed != true ? 0.0 : netTotal),
@@ -875,6 +944,16 @@ class _AddSaleScreenState extends ConsumerState<AddSaleScreen> {
                     ],
                   ),
                 ),
+                // What the client owes now and with this bill (approved
+                // mockup client-balance 3). Walk-in: no strip.
+                if (_selectedClient != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 6, 14, 0),
+                    child: BlBalanceStrip(
+                      balance: _selectedClient!.outstandingBalance ?? 0,
+                      billTotal: _billTotal,
+                    ),
+                  ),
                 const OfflineSalesBanner(
                   padding: EdgeInsets.fromLTRB(14, 8, 14, 0),
                 ),
@@ -1757,32 +1836,34 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
   }
 
   double get _tax {
-    // NONE (not filing GST) = no tax computed at all.
+    // NONE (not filing GST) = no tax computed at all. EXCLUSIVE: GST after
+    // the order discount (saleTotals). INCLUSIVE: taken out of the price
+    // less its share of the order discount.
     if (_taxMode == 'NONE') return 0;
-    final inclusive = _taxMode == 'INCLUSIVE';
-    return _localCart.fold(0.0, (s, c) {
-      final r = (c.product.taxRate).toDouble();
-      final line = c.lineTotal;
-      return s + (inclusive ? line - (line / (1 + r / 100)) : line * r / 100);
-    });
+    return saleTotals(_localCart, _taxMode, _discountAmount).tax;
   }
+
+  double get _lines => _localCart.fold(0.0, (s, c) => s + c.lineTotal);
 
   double get _total {
     // NONE / INCLUSIVE: grand total = sum of line totals (no tax added on top).
-    // EXCLUSIVE: grand total = subtotal + tax.
+    // EXCLUSIVE: grand total = subtotal + tax, before any discount.
     return saleGrossTotal(_localCart, _taxMode);
   }
 
-  // Bill-level discount in ₹ (flat amount or computed from %), capped at total.
+  // Bill-level discount in ₹ (flat amount or computed from %). A GST shop:
+  // off the items before GST is worked out, so never more than the items;
+  // NONE: off the total.
   double get _discountAmount {
     final v = double.tryParse(_discountCtrl.text.trim()) ?? 0;
     if (v <= 0) return 0;
-    final amt = _discountMode == 'PERCENT' ? _total * v / 100 : v;
-    return amt.clamp(0, _total).toDouble();
+    final base = _taxMode != 'NONE' ? _lines : _total;
+    final amt = _discountMode == 'PERCENT' ? base * v / 100 : v;
+    return amt.clamp(0, base).toDouble();
   }
 
-  // Grand total the customer actually pays.
-  double get _netTotal => (_total - _discountAmount).clamp(0, double.infinity).toDouble();
+  // Grand total the customer actually pays: the figure _submit records.
+  double get _netTotal => saleTotals(_localCart, _taxMode, _discountAmount).net;
 
   // Average effective tax rate (for display label) — weighted by line total.
   double get _avgTaxRate {
@@ -2018,18 +2099,6 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
             ],
           ),
         ),
-        if (client != null && owes > 0.01)
-          Container(
-            margin: const EdgeInsets.only(top: 10),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            decoration: BoxDecoration(
-                color: const Color(0xFFFFF8E1),
-                borderRadius: BorderRadius.circular(12)),
-            child: Text(
-                '${client.name ?? 'Customer'} already owes ${Money.inr(owes)} · With this bill ${Money.inr(owes + _netTotal)}',
-                style: Bl.inter(11.5,
-                    w: FontWeight.w500, c: const Color(0xFF6B4E00))),
-          ),
         _label('Basket summary'),
         for (final item in _localCart) _basketRow(item),
         _label('Payment method'),
@@ -2142,7 +2211,9 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
             ),
           ],
         ),
-        if (_effectivePaid != null && diff != 0)
+        // For a named client the Client account block below says where the
+        // rest goes; "Balance to credit" stays only for a walk-in.
+        if (_effectivePaid != null && diff != 0 && !(client != null && diff < 0))
           Container(
             margin: const EdgeInsets.only(top: 8),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -2172,13 +2243,18 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
         // plain bill goes straight to the total, as on the canvas.
         if (_tax > 0 || _discountAmount > 0) ...[
           const SizedBox(height: 6),
-          _kv(_taxMode == 'INCLUSIVE' ? 'Taxable' : 'Subtotal',
-              Money.inrExact(_subtotal)),
+          // INCLUSIVE with a discount: the items, less the discount, is the
+          // total; the GST inside it is shown after (incl).
+          _kv(_taxMode == 'INCLUSIVE' && _discountAmount <= 0 ? 'Taxable' : 'Subtotal',
+              Money.inrExact(_taxMode == 'INCLUSIVE' && _discountAmount > 0 ? _lines : _subtotal)),
+          // A GST shop: the discount comes off before GST, so it is shown first.
+          if (_taxMode != 'NONE' && _discountAmount > 0)
+            _kv('Discount', '- ${Money.inrExact(_discountAmount)}'),
           if (_tax > 0)
             _kv(
                 'Tax (${_avgTaxRate.toStringAsFixed(_avgTaxRate % 1 == 0 ? 0 : 1)}%${_taxMode == 'INCLUSIVE' ? ' incl' : ''})',
                 Money.inrExact(_tax)),
-          if (_discountAmount > 0)
+          if (_taxMode == 'NONE' && _discountAmount > 0)
             _kv('Discount', '- ${Money.inrExact(_discountAmount)}'),
         ],
         Container(
@@ -2200,6 +2276,23 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
             ],
           ),
         ),
+        // Client account (approved mockup client-balance 5): owes now,
+        // + this bill, - paying now, = after. "After" is owedWithThisBill,
+        // the figure this sheet already showed; paying now is what it
+        // counts as paid, at most the bill. Any named client; none for walk-in.
+        if (client != null) ...[
+          const SizedBox(height: 10),
+          BlClientAccount(
+            owes: owes,
+            bill: _netTotal,
+            paying: (_effectivePaid == null
+                    ? (credit ? 0.0 : _netTotal)
+                    : _effectivePaid!.clamp(0.0, double.infinity))
+                .clamp(0.0, _netTotal < 0 ? 0.0 : _netTotal)
+                .toDouble(),
+            after: owedWithThisBill(owes, _netTotal, _effectivePaid, credit: credit),
+          ),
+        ],
         const SizedBox(height: 12),
         ValueListenableBuilder<(SaveStatus, String?)>(
           valueListenable: widget.saveState,
@@ -2394,10 +2487,17 @@ class _ClientPickerSheetState extends State<_ClientPickerSheet> {
 
   Future<void> _openAddClient() async {
     final before = _clients.map((c) => c.id).toSet();
-    await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const AddClientScreen()),
+    final result = await Navigator.of(context).push<Object?>(
+      MaterialPageRoute(
+          builder: (_) => const AddClientScreen(fromSale: true)),
     );
     if (!mounted) return;
+    // The duplicate client warning's "Use <name> on this bill": that client,
+    // even one still waiting to send (the bill queues behind it).
+    if (result is DupChoice && result.client != null) {
+      widget.onSelected(result.client);
+      return;
+    }
     await _loadClients();
     // Auto-select the newly created client + close picker.
     final added = _clients.where((c) => !before.contains(c.id)).toList();
@@ -2920,6 +3020,8 @@ class _SaleSuccessSheetState extends State<_SaleSuccessSheet> {
 
   Future<bool> _recordPayment(double amount) async {
     if (widget.client == null || amount <= 0) return false;
+    if (await refusedForPhoneDate(context)) return false;
+    if (!mounted) return false;
     setState(() => _collecting = true);
     try {
       final container = ProviderScope.containerOf(context);

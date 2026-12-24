@@ -107,6 +107,7 @@ function rowActions(b, h) {
 export default function BillRegister({
   bills, today, productById = {}, voucherNoOf = () => '', suppliers = [], month = null,
   onNew, onPay, onBulkPay, onOpenBill, onPayments, onEdit, onHistory, onDuplicate, onReturn, onDelete, onDeleteBill, onSetStatus,
+  onNoGst = null,
 }) {
   const presets = useMemo(() => datePresets(today), [today]);
   const nameOf = useCallback((id) => productById[id]?.name || '', [productById]);
@@ -242,7 +243,7 @@ export default function BillRegister({
     w.document.write(`<!doctype html><title>Purchase bills</title><style>body{font:12px/1.4 Manrope,Arial,sans-serif;margin:24px;color:#111}h1{font-size:16px;margin:0 0 4px}p{color:#555;margin:0 0 12px}table{border-collapse:collapse;width:100%}th,td{padding:6px 8px;border-bottom:1px solid #ddd;text-align:left}th{background:#f6f5f3}.r{text-align:right;font-variant-numeric:tabular-nums}tfoot td{font-weight:700}</style>
       <h1>Purchase bills · ${esc(tabDef.label)}</h1><p>${isOpenTab ? 'Every open bill, any date' : `${esc(range.label)} · ${esc(fmtDate(range.from))} – ${esc(fmtDate(range.to))}`} · ${billsWord(list.length)}</p>
       <table><thead><tr><th>Bill no.</th><th>Date</th><th>Supplier</th><th>Status</th><th class=r>Amount</th><th class=r>Paid</th><th class=r>Due</th></tr></thead><tbody>${rows}</tbody>
-      <tfoot><tr><td colspan=4>Total</td><td class=r>${money(t.total)}</td><td class=r>${money(t.paid)}</td><td class=r>${money(t.due)}</td></tr></tfoot></table><script>window.print()</' + 'script>`);
+      <tfoot><tr><td colspan=4>Total</td><td class=r>${money(t.total)}</td><td class=r>${money(t.paid)}</td><td class=r>${money(t.due)}</td></tr></tfoot></table><script>window.print()<\/script>`);
     w.document.close();
   };
 
@@ -316,8 +317,9 @@ export default function BillRegister({
             sub={`${fmtDate(month.monthStart, { year: false })} to ${fmtDate(today, { year: false })}, every bill`} />
         )}
         {month && (
-          <Figure label="ITC this month" value={<span className="text-good-text">{wholeRupee(month.itc)}</span>}
-            sub={month.itcUnverified > 0
+          <Figure label="ITC this month" value={month.itc === null ? <span className="text-mute">—</span> : <span className="text-good-text">{wholeRupee(month.itc)}</span>}
+            sub={month.itc === null ? 'from the GSTR-3B figures'
+              : month.itcUnverified > 0
               ? <span title={`${month.missingGstinSuppliers} supplier${month.missingGstinSuppliers === 1 ? '' : 's'} have no GSTIN on file`}>
                   + <b className="font-tight font-semibold text-ink-2">{wholeRupee(month.itcUnverified)}</b> pending · {month.missingGstinSuppliers} without GSTIN
                 </span>
@@ -354,6 +356,12 @@ export default function BillRegister({
         <button type="button" className="fbtn sm-only" aria-haspopup="menu" onClick={(e) => openMenu('view', e)}>
           <ArrowUpDown size={14} />View<ChevronDown size={14} className="chev" />
         </button>
+        {/* The bills GSTR-3B counts as "no GST recorded" (board wpgst-06). */}
+        {onNoGst && (
+          <button type="button" className="fbtn dflt" data-testid="no-gst-filter" onClick={onNoGst}>
+            <span className="v">No GST recorded</span>
+          </button>
+        )}
         <div className="tb-right">
           <button type="button" className="fbtn" aria-haspopup="menu" aria-expanded={menu?.kind === 'sort'} onClick={(e) => openMenu('sort', e)}>
             <span className="lbl">Sort</span><span>{SORTS[view.sort]?.label}</span><ChevronDown size={14} className="chev" />

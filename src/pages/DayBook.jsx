@@ -16,13 +16,14 @@ import { Eyebrow } from '../components/ui/FigureStrip';
 import { RowMenu, MenuItem } from '../components/ui/RowMenu';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '../components/ui/table';
 import WriteFailure from '../components/invoices/WriteFailure';
+import { mayHaveCommitted } from '../lib/serverReach';
 import DailyLedgerDetail from '../components/reports/DailyLedgerDetail';
 import BankReconciliation from '../components/daybook/BankReconciliation';
 import CloseDayDialog from '../components/daybook/CloseDayDialog';
 import DayBookHistory from '../components/daybook/DayBookHistory';
 import { Tile, Tiles, Box, Line, VarianceStrip, Banner, AmountField, money } from '../components/daybook/parts';
 import {
-  ALL_STORES, buildDayLedger, varianceOf, varianceLook, dayPills, methodLabel, entryPill,
+  ALL_STORES, buildDayLedger, closedDayVerdict, varianceOf, varianceLook, dayPills, methodLabel, entryPill,
   dayLabel, timeLabel, closedAtLabel, shiftDay,
 } from '../lib/dayBookView';
 import { todayISOInAppTZ, cn } from '../lib/utils';
@@ -45,7 +46,7 @@ const DayBook = () => {
   const [selectedDate, setSelectedDate] = useState(todayISOInAppTZ());
   const [storeFilter,    setStoreFilter]   = useState(ALL_STORES);
   const {
-    sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, dayBook, gap,
+    sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook, gap,
     loading: dbLoading, updateDayBook, getDayBookForDate, getPrevDayBook, refetch,
   } = useDayBookData(currentTenantId, selectedDate, storeFilter);
   const { addNotification } = useNotifications();
@@ -69,9 +70,9 @@ const DayBook = () => {
   const record = getDayBookForDate(selectedDate, storeFilter);
   const prevRecord = getPrevDayBook(selectedDate, storeFilter);
   const ledger = useMemo(() => buildDayLedger({
-    sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, dayBook,
+    sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook,
     selectedDate, storeFilter, record, prevRecord, gap,
-  }), [sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, dayBook, selectedDate, storeFilter, record, prevRecord, gap]);
+  }), [sales, expenses, clientPayments, purchases, supplierPayments, saleReceipts, clientRefunds, dayBook, selectedDate, storeFilter, record, prevRecord, gap]);
 
   const isDeficit  = ledger.closingBal < 0;
   const variance   = varianceOf(physicalCash, ledger.closingBal);
@@ -101,7 +102,9 @@ const DayBook = () => {
     setIsSaving(false);
     if (error) {
       fail('opening balance', error);
-      addNotification?.(`Could not save opening balance: ${error.message || 'error'}`, 'error');
+      addNotification?.(mayHaveCommitted(error)
+        ? `Couldn't confirm the opening balance: ${error.message || 'no answer'}. It may have been saved; check again before changing it.`
+        : `Could not save opening balance: ${error.message || 'error'}`, 'error');
       return; // keep the input so the user can retry
     }
     addNotification?.('Opening balance saved', 'success');
@@ -186,7 +189,7 @@ const DayBook = () => {
 
   if (showHistory) {
     return (
-      <DayBookHistory dayBook={dayBook || []} cy={cy} today={today} selectedDate={selectedDate}
+      <DayBookHistory bookNow={{ date: selectedDate, location: storeFilter, closing: ledger.closingBal }} dayBook={dayBook || []} cy={cy} today={today} selectedDate={selectedDate}
         onBack={() => setShowHistory(false)}
         onPick={(d) => { setSelectedDate(d); setShowHistory(false); }} />
     );
@@ -196,7 +199,11 @@ const DayBook = () => {
   const net = ledger.cashIn - ledger.cashOut;
   const noRows = ledger.entries.length === 0;
   const countLook = varianceLook(variance);
-  const savedLook = varianceLook(ledger.savedVariance);
+  const closedVerdict = ledger.isLocked ? closedDayVerdict({
+    savedCounted: ledger.savedPhysicalCash, savedVariance: ledger.savedVariance,
+    savedClosing: record?.closing_balance, bookNow: ledger.closingBal,
+  }) : null;
+  const savedLook = varianceLook(closedVerdict ? closedVerdict.variance : ledger.savedVariance);
   const varWords = (look, v) => look && (look.exact ? 'Exact match' : money(v, cy, { signed: true, plus: true }));
 
   return (
@@ -271,7 +278,7 @@ const DayBook = () => {
               <Badge tone="neutral">{ledger.txCount}</Badge>
               <span className="flex-1" />
               {!(isFuture && noRows) && (
-                <Badge tone={net >= 0 ? 'good' : 'bad'}>Net {money(Math.abs(net), cy)}</Badge>
+                <Badge tone={net >= 0 ? 'good' : 'bad'}>Net {money(net, cy, { signed: true, plus: true })}</Badge>
               )}
             </>
           )}>
@@ -393,8 +400,11 @@ const DayBook = () => {
             <Eyebrow className="mt-3.5 mb-1.5 block">Payments</Eyebrow>
             <Line label="Expenses" tone={ledger.totalExpenses > 0 ? 'bad' : 'plain'} value={money(ledger.totalExpenses, cy)} />
             <Line label="Purchase Payments" tone={ledger.totalPurchPaid > 0 ? 'amber' : 'plain'} value={money(ledger.totalPurchPaid, cy)} />
+            {ledger.totalRefunds > 0 && <Line label="Refunds paid back" value={money(ledger.totalRefunds, cy)} />}
+            {ledger.cashReversed > 0 && <Line label="Collections reversed (cash)" value={money(ledger.cashReversed, cy)} />}
             <Line label="Total Cash Out" total tone="bad" value={money(ledger.cashOut, cy)} />
             <Line label="+ Bank / UPI Purchases" value={money(ledger.bankPurchPaid, cy)} />
+            {ledger.bankReversed > 0 && <Line label="+ Bank / UPI collections reversed" value={money(ledger.bankReversed, cy)} />}
           </Box>
 
           <Box title="Cash Reconciliation" icon={Banknote}
@@ -405,7 +415,10 @@ const DayBook = () => {
             {ledger.isLocked ? (
               <>
                 <Line label="Counted" value={ledger.savedPhysicalCash != null ? money(ledger.savedPhysicalCash, cy) : '—'} />
-                <VarianceStrip look={savedLook} value={savedLook && !savedLook.exact ? varWords(savedLook, ledger.savedVariance) : null} />
+                <VarianceStrip look={savedLook} value={savedLook && !savedLook.exact ? varWords(savedLook, closedVerdict.variance) : null} />
+                {closedVerdict.closingWas != null && (
+                  <p className="mt-1.5 text-[12px] text-mute">Book balance was {money(closedVerdict.closingWas, cy)} when this day was closed</p>
+                )}
               </>
             ) : (
               <>

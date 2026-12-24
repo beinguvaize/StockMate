@@ -13,7 +13,10 @@ import { installMiniDom } from '../test/miniDom.js';
 
 const state = {};
 vi.mock('../context/OfflineContext', () => ({ useOffline: () => state.offline }));
-vi.mock('../lib/offline/mode', () => ({ isDesktopShell: () => !!state.desk }));
+vi.mock('../lib/offline/mode', () => ({
+  isDesktopShell: () => !!state.desk,
+  showsSyncControl: () => !!state.desk || !!state.localFirst,
+}));
 vi.mock('../lib/offline/useOfflineGrace', async () => {
   const actual = await vi.importActual('../lib/offline/useOfflineGrace.js');
   return { ...actual, useOfflineGrace: () => state.grace };
@@ -38,14 +41,22 @@ const label = (html) => html.match(/data-testid="sync-control-label">([^<]*)</)?
 
 beforeEach(() => {
   state.desk = true;
+  state.localFirst = false;
   state.grace = null;
   state.offline = offline();
 });
 
 describe('SyncControl: where it shows', () => {
-  it('renders nothing in a browser (the web top bar is unchanged)', () => {
+  it('renders nothing in an ordinary browser (WebSyncControl shows there)', () => {
     state.desk = false;
     expect(render()).toBe('');
+  });
+  it('a web shop with local-first saving switched on gets the full desktop control and menu', () => {
+    state.desk = false; state.localFirst = true;
+    const html = render({ defaultOpen: true });
+    expect(label(html)).toBe('Synced');
+    expect(text(html)).toContain('Waiting to send 0');
+    expect(text(html)).toContain('Sync Diagnostics');
   });
   it('renders one button on the desktop shell, menu closed', () => {
     const html = render();

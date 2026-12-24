@@ -9,6 +9,7 @@ import 'bl_icons.dart';
 import 'bl_tokens.dart';
 import 'package:mobile_app/core/utils/shop_text_style.dart';
 
+export 'bl_balance.dart';
 export 'bl_icons.dart';
 export 'bl_tokens.dart';
 
@@ -35,7 +36,8 @@ class BlTap extends StatelessWidget {
   }
 }
 
-enum BlButtonKind { primary, soft, danger, white }
+/// [dangerSolid]: the solid red main button of a refusal (`.btn.redb`).
+enum BlButtonKind { primary, soft, danger, dangerSolid, white }
 
 /// The pill button (`.btn`): 46 high, Inter Tight 600 15.
 class BlButton extends StatelessWidget {
@@ -61,6 +63,7 @@ class BlButton extends StatelessWidget {
       BlButtonKind.primary => (Bl.amber, Bl.white),
       BlButtonKind.soft => (const Color(0xFFEFEEEC), Bl.ink),
       BlButtonKind.danger => (const Color(0xFFFEF2F2), Bl.redDeep),
+      BlButtonKind.dangerSolid => (Bl.redDeep, Bl.white),
       BlButtonKind.white => (Bl.white, Bl.ink),
     };
     final enabled = onTap != null && !loading;
@@ -1086,6 +1089,13 @@ class BlStepFrame extends StatelessWidget {
   final VoidCallback? onNext;
   final VoidCallback onBack;
   final bool loading;
+
+  /// Shown above the button, outside the scroll (a running total).
+  final Widget? footer;
+
+  /// Shown under the header, above the step bars (where the form was
+  /// opened from).
+  final Widget? banner;
   const BlStepFrame({
     super.key,
     required this.title,
@@ -1097,6 +1107,8 @@ class BlStepFrame extends StatelessWidget {
     required this.onNext,
     required this.onBack,
     this.loading = false,
+    this.footer,
+    this.banner,
   });
 
   @override
@@ -1106,6 +1118,7 @@ class BlStepFrame extends StatelessWidget {
           child: Column(
             children: [
               BlBackHeader(title: title, onBack: onBack),
+              ?banner,
               Padding(
                 padding: const EdgeInsets.fromLTRB(18, 4, 18, 0),
                 child: Column(
@@ -1166,6 +1179,7 @@ class BlStepFrame extends StatelessWidget {
                   ),
                 ),
               ),
+              ?footer,
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
                 child:

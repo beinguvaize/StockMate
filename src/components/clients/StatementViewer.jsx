@@ -39,6 +39,7 @@ export function statementShareText({ client, shopName, from, to, w, cur, upi }) 
     ...(from ? [`Opening balance: ${money(w.opening, cur)}`] : []),
     `Billed: ${money(w.debit, cur)}`,
     `Received: ${money(w.credit, cur)}`,
+    ...(w.paidBack > 0 ? [`Paid back: ${money(w.paidBack, cur)}`] : []),
     `Balance due: ${money(w.closing, cur)}`,
     ...(upi ? ['', `UPI: ${upi}`] : []),
   ].join('\n');
@@ -59,6 +60,9 @@ export default function StatementViewer({ open, client, business = {}, rows = []
   const from = rangeStartFor(range, today);
   const w = useMemo(() => ledgerWindow(rows, from), [rows, from]);
   if (!open || !client) return null;
+  // Refunds (money paid back) get their own column whenever the statement
+  // has any, on screen and on paper.
+  const showBack = rows.some((r) => (r.paidBack || 0) > 0);
 
   const shopName = business?.businessName || business?.name || '';
   const shopGst = business?.gst_no || business?.gstin || '';
@@ -107,13 +111,13 @@ export default function StatementViewer({ open, client, business = {}, rows = []
             </div>
           </div>
           <table className="w-full border-collapse tabular-nums">
-            <thead><tr><th className={th}>Date</th><th className={th}>Details</th><th className={`${th} text-right`}>Billed</th><th className={`${th} text-right`}>Received</th><th className={`${th} text-right`}>Balance</th></tr></thead>
+            <thead><tr><th className={th}>Date</th><th className={th}>Details</th><th className={`${th} text-right`}>Billed</th><th className={`${th} text-right`}>Received</th>{showBack && <th className={`${th} text-right`}>Paid back</th>}<th className={`${th} text-right`}>Balance</th></tr></thead>
             <tbody>
               {from && (
-                <tr><td className={td}>{formatDate(from)}</td><td className={td}>Opening balance</td><td className={td} /><td className={td} /><td className={`${td} text-right`}>{n2(w.opening)}</td></tr>
+                <tr><td className={td}>{formatDate(from)}</td><td className={td}>Opening balance</td><td className={td} /><td className={td} />{showBack && <td className={td} />}<td className={`${td} text-right`}>{n2(w.opening)}</td></tr>
               )}
               {w.inRange.length === 0 && (
-                <tr><td colSpan={5} className={`${td} py-4 text-center text-[#80868d]`}>No bills or payments in this period.</td></tr>
+                <tr><td colSpan={showBack ? 6 : 5} className={`${td} py-4 text-center text-[#80868d]`}>No bills or payments in this period.</td></tr>
               )}
               {w.inRange.map((r) => (
                 <tr key={r.id}>
@@ -121,6 +125,7 @@ export default function StatementViewer({ open, client, business = {}, rows = []
                   <td className={td}>{r.description}</td>
                   <td className={`${td} text-right`}>{r.debit > 0 ? n2(r.debit) : ''}</td>
                   <td className={`${td} text-right`}>{r.credit > 0 ? n2(r.credit) : ''}</td>
+                  {showBack && <td className={`${td} text-right`}>{r.paidBack > 0 ? n2(r.paidBack) : ''}</td>}
                   <td className={`${td} text-right font-medium`}>{n2(r.balance)}</td>
                 </tr>
               ))}
@@ -130,6 +135,7 @@ export default function StatementViewer({ open, client, business = {}, rows = []
             {from && <div className="flex justify-between py-0.5"><span>Opening balance</span><span>{n2(w.opening)}</span></div>}
             <div className="flex justify-between py-0.5"><span>Billed</span><span>{n2(w.debit)}</span></div>
             <div className="flex justify-between py-0.5"><span>Received</span><span>{n2(w.credit)}</span></div>
+            {showBack && <div className="flex justify-between py-0.5"><span>Paid back</span><span>{n2(w.paidBack)}</span></div>}
             <div className="mt-1 flex justify-between border-t border-[#E3E4E6] pt-1.5 font-tight text-[12.5px] font-semibold text-[#111418]"><span>Balance due</span><span>{money(w.closing, cur, { paise: 'always' })}</span></div>
           </div>
           <div className="mt-[22px] flex justify-between border-t border-[#F0F0F1] pt-2.5 text-[10px] text-[#80868d]">

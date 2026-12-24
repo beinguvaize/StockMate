@@ -7,6 +7,8 @@ import 'package:mobile_app/features/clients_suppliers/data/models/client.dart';
 import 'package:mobile_app/main.dart' show syncServiceProvider;
 import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart';
 import 'package:mobile_app/core/utils/shop_text_style.dart';
+import 'package:mobile_app/features/clients_suppliers/data/duplicate_clients.dart';
+import 'package:mobile_app/features/clients_suppliers/presentation/duplicate_client_sheet.dart';
 
 // Mirrors web Clients.jsx form schema exactly.
 // DB columns written: id, tenant_id, name, contact, phone, email, address,
@@ -41,9 +43,15 @@ class _State {
 
 const _kCreditDayOptions = <int>[0, 7, 15, 30, 45, 60, 90];
 
+/// Pops with a [DupChoice] (kind open) when the user picks a client that is
+/// already there instead of adding one: the caller opens that client's
+/// account, or from New sale puts them on the bill. Otherwise pops with null.
 class AddClientScreen extends ConsumerStatefulWidget {
   final Client? client; // null = create, non-null = edit
-  const AddClientScreen({super.key, this.client});
+
+  /// Opened from New sale's client picker (canvas Phone 3).
+  final bool fromSale;
+  const AddClientScreen({super.key, this.client, this.fromSale = false});
 
   @override
   ConsumerState<AddClientScreen> createState() => _AddClientScreenState();
@@ -68,6 +76,45 @@ class _AddClientScreenState extends ConsumerState<AddClientScreen> {
   String? _formError;
 
   bool get _isEdit => widget.client != null;
+
+  /// Clients the user answered "Add anyway" for: never asked about again.
+  final _addAnyway = <String>{};
+  bool _checking = false;
+
+  /// The duplicate client warning. True: go on (no match, Add anyway, or the
+  /// check could not run, which is logged). False: stay, or this screen has
+  /// closed because an existing client was picked.
+  Future<bool> _duplicateCheckPasses() async {
+    if (_isEdit) return true;
+    List<DupMatch> matches;
+    setState(() => _checking = true);
+    try {
+      final src = await ref.read(duplicateClientSourceProvider)();
+      matches = findDuplicateClients(
+        name: _nameController.text,
+        phone: _phoneController.text,
+        tenantId: src.tenantId,
+        candidates: src.candidates,
+      ).where((m) => !_addAnyway.contains(m.id)).toList();
+    } catch (e, st) {
+      logDuplicateCheckFailure(e, st);
+      return true;
+    } finally {
+      if (mounted) setState(() => _checking = false);
+    }
+    if (matches.isEmpty || !mounted) return mounted;
+    FocusScope.of(context).unfocus();
+    final choice = await showDuplicateClientSheet(context,
+        matches: matches, forSale: widget.fromSale);
+    if (!mounted || choice == null) return false;
+    if (choice.kind == DupChoiceKind.addAnyway) {
+      _addAnyway.addAll(matches.map((m) => m.id));
+      return true;
+    }
+    // Leave without saving; the caller opens the client (or bills them).
+    Navigator.of(context).pop(choice);
+    return false;
+  }
 
   @override
   void initState() {
@@ -122,6 +169,9 @@ class _AddClientScreenState extends ConsumerState<AddClientScreen> {
       return;
     }
 
+    if (!await _duplicateCheckPasses()) return;
+    if (!mounted) return;
+
     setState(() => _isLoading = true);
     try {
       final data = <String, dynamic>{
@@ -168,11 +218,14 @@ class _AddClientScreenState extends ConsumerState<AddClientScreen> {
 
   int _step = 0;
 
-  void _next() {
+  Future<void> _next() async {
     setState(() => _formError = null);
     if (_step == 0 && _nameController.text.trim().length < 2) {
       setState(() => _formError = 'Business / client name is required.');
       return;
+    }
+    if (_step == 0) {
+      if (!await _duplicateCheckPasses() || !mounted) return;
     }
     if (_step == 1) {
       final g = _gstinController.text.trim();
@@ -415,8 +468,9 @@ class _AddClientScreenState extends ConsumerState<AddClientScreen> {
           'How do you bill them?',
         ][_step],
         onBack: _back,
-        loading: _isLoading,
-        onNext: _isLoading ? null : _next,
+        loading: _isLoading || _checking,
+        onNext: _isLoading || _checking ? null : _next,
+        banner: widget.fromSale && !_isEdit ? const _FromSaleBanner() : null,
         buttonLabel: switch (_step) {
           0 => 'Next: address',
           1 => 'Next: billing',
@@ -430,4 +484,27 @@ class _AddClientScreenState extends ConsumerState<AddClientScreen> {
       ),
     );
   }
+}
+
+/// Canvas Phone 3: "From New sale. The client goes on this bill."
+class _FromSaleBanner extends StatelessWidget {
+  const _FromSaleBanner();
+
+  @override
+  Widget build(BuildContext context) => Container(
+        margin: const EdgeInsets.fromLTRB(18, 6, 18, 0),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        decoration: BoxDecoration(
+            color: Bl.tile, borderRadius: BorderRadius.circular(10)),
+        child: Row(
+          children: [
+            const BlIcon(BlIcons.bill, size: 14, color: Bl.mute),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text('From New sale. The client goes on this bill.',
+                  style: Bl.inter(12, w: FontWeight.w500, c: Bl.body)),
+            ),
+          ],
+        ),
+      );
 }

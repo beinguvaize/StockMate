@@ -14,9 +14,10 @@ import { Input } from '../../../components/ui/input';
 import { FilterPills } from '../../../components/ui/Tabs';
 import { FigureStrip, Figure } from '../../../components/ui/FigureStrip';
 import SidePanel from '../../../components/ui/SidePanel';
-import { supabase } from '../../../lib/supabase';
+import { useCashierNames } from '../lib/cashierNames';
 import { formatCurrency, formatShortDateTime, formatTime as timeOf, todayISOInAppTZ, getAppTimezone, getAppLocale } from '../../../lib/utils';
 import { surplusLabel } from '../lib/checkoutMoney';
+import { canDispatch, isPendingDispatch, returnHeldReason } from '../lib/billDispatch';
 import { Card } from '../../../components/ui/card';
 import { rankTopSelling } from '../../../lib/topSelling';
 import { minutesOfDay, revenueComparison, inComparison, revenueChange } from '../../../lib/salesComparison';
@@ -104,28 +105,8 @@ const NO_BLOCKS = { edit: '', del: '' };
 const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [], returnedSaleIds = null, onDelete, onPrint, onSettle, onReturn, onEdit, onDispatch, onConvertToInvoice, blocksFor = null, initialDetailId = null }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL'); // ALL | PAID | PENDING
-  // Resolves cross-tenant cashier names (GLOBAL_ADMIN impersonation, etc.).
-  const [extraCashiers, setExtraCashiers] = useState({}); // id -> {name, email}
-
-  useEffect(() => {
-    const knownIds = new Set(staff.map(s => s.id));
-    const missing = [...new Set(
-      sales
-        .map(s => s.bookedBy || s.salesRepId)
-        .filter(id => id && !knownIds.has(id) && !extraCashiers[id])
-    )];
-    if (!missing.length) return;
-    let cancelled = false;
-    supabase.rpc('get_cashier_names', { user_ids: missing }).then(({ data, error }) => {
-      if (cancelled || error || !data) return;
-      setExtraCashiers(prev => {
-        const next = { ...prev };
-        for (const row of data) next[row.id] = { name: row.name, email: row.email };
-        return next;
-      });
-    });
-    return () => { cancelled = true; };
-  }, [sales, staff]);
+  // Cashier names, including accounts from another shop (lib/cashierNames).
+  const getCashier = useCashierNames(sales, staff);
   const [dateFilter, setDateFilter] = useState('TODAY');   // ALL | TODAY | 7D | 30D | CUSTOM — default Today
   const [customRange, setCustomRange] = useState({ from: '', to: '' });
   const [payFilter, setPayFilter] = useState('ALL');        // ALL | CASH | UPI | CARD | BANK | CREDIT
@@ -148,15 +129,6 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
     return clients.find(c => c.id === cid)?.name || 'Walk-in';
   }, [clients]);
   const getStatus = (sale) => (sale.paymentStatus ?? sale.status ?? 'PENDING').toUpperCase();
-  const getCashier = useCallback((sale) => {
-    const uid = sale.bookedBy || sale.salesRepId || sale.user_id;
-    if (!uid) return null;
-    const s = staff.find(u => u.id === uid);
-    if (s?.name || s?.email) return s.name || s.email;
-    const extra = extraCashiers[uid];
-    if (extra?.name || extra?.email) return extra.name || extra.email;
-    return uid.slice(0, 6);
-  }, [staff, extraCashiers]);
   const getProductName = useCallback((pid) => {
     return products.find(p => p.id === pid)?.name || 'Unknown';
   }, [products]);
@@ -361,9 +333,12 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
       del:      !!onDelete,
       delWhy:   blocks.del,
       settle:   !paid && !voided && !!onSettle,
-      dispatch: !!onDispatch && sale.fulfillment_status === 'PENDING_DISPATCH',
+      // Not on a voided bill: dispatch_sale refuses it (BILL_IS_VOIDED).
+      dispatch: !!onDispatch && canDispatch(sale),
       edit:     canEdit,
-      ret:      !!onReturn && Array.isArray(sale.items) && sale.items.length > 0 && !isReturned,
+      // Not before dispatch: process_sales_return refuses it (RETURN_BEFORE_DISPATCH).
+      ret:      !!onReturn && Array.isArray(sale.items) && sale.items.length > 0 && !isReturned && !isPendingDispatch(sale),
+      retWhy:   onReturn ? returnHeldReason(sale) : '',
       convert:  !!onConvertToInvoice,
       converted: !!sale.invoice_id,
     };
@@ -686,6 +661,7 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
               )}
             </div>
             {can.del && can.delWhy && <p className="mt-2 text-[12.5px] leading-snug text-body" data-testid="delete-held-reason">{can.delWhy}</p>}
+            {can.retWhy && <p className="mt-2 text-[12.5px] leading-snug text-body" data-testid="return-held-reason">{can.retWhy}</p>}
           </SidePanel>
         );
       })()}

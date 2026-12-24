@@ -1,11 +1,16 @@
-import React, { useState } from 'react';
-import { Check, Mail } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Check, Mail, CreditCard } from 'lucide-react';
 import { useTenant } from '../../context/TenantContext';
+import { useAuth } from '../../context/AuthContext';
+import { onlinePaymentSwitchedOff, canBuyPlan } from '../../lib/billing';
+import { onlinePaymentAvailable } from '../../lib/razorpayCheckout';
 import { usePlanLimits } from '../../hooks/usePlanLimits';
 import { PLANS } from '../../lib/tenancy';
 import { Button } from '../../components/ui/button';
 import { PanelHead, Stack, SCard, FormRow, Pill } from './parts';
-import UpgradeDialog from './UpgradeDialog';
+import UpgradeDialog, { PlanChangeNote } from './UpgradeDialog';
+import { setPlanAfterPeriod, getOpenRefunds } from '../../lib/razorpayCheckout';
+import { shortDate, refundNoteText } from '../../lib/billing';
 import { trialDaysLeft } from './lib/settingsLib';
 import { cn } from '../../lib/utils';
 
@@ -33,9 +38,40 @@ const splitPrice = (price = '') => {
 };
 
 export default function PlanPanel() {
-  const { currentTenant } = useTenant();
+  const { currentTenant, reloadTenant } = useTenant();
   const { userCount, maxUsers, loading } = usePlanLimits();
   const [upgrade, setUpgrade] = useState(false);
+  // Online payment shows only when the server says this shop's owner may pay
+  // (the same question UpgradeDialog asks); any failure means no.
+  const { currentUser } = useAuth() || {};
+  const mayAsk = !onlinePaymentSwitchedOff() && canBuyPlan(currentUser?.roles);
+  const [payOn, setPayOn] = useState(false);
+  useEffect(() => {
+    if (!mayAsk) { setPayOn(false); return undefined; }
+    let live = true;
+    onlinePaymentAvailable().then((ok) => { if (live) setPayOn(ok); }).catch(() => { if (live) setPayOn(false); });
+    return () => { live = false; };
+  }, [mayAsk, currentTenant?.id]);
+  // Payments that bought nothing and are being refunded (20270182). Owner
+  // only; any failure just shows nothing.
+  const [refundNote, setRefundNote] = useState(null);
+  useEffect(() => {
+    if (!canBuyPlan(currentUser?.roles)) { setRefundNote(null); return undefined; }
+    let live = true;
+    getOpenRefunds().then((rows) => { if (live) setRefundNote(refundNoteText(rows)); });
+    return () => { live = false; };
+  }, [currentUser?.roles, currentTenant?.id, currentTenant?.plan, currentTenant?.plan_paid_until]);
+  const [undoing, setUndoing] = useState(false);
+  const [undoError, setUndoError] = useState(null);
+  const undoChange = async () => {
+    setUndoing(true); setUndoError(null);
+    try { await setPlanAfterPeriod(null); await reloadTenant(); }
+    catch (e) {
+      console.warn('[plan] undo scheduled change failed:', e?.message || e);
+      setUndoError(e?.message || 'Could not undo the change. Try again.');
+    } finally { setUndoing(false); }
+  };
+  const paidUntil = currentTenant?.status !== 'TRIAL' ? shortDate(currentTenant?.plan_paid_until) : null;
   const plan = currentTenant?.plan || 'STARTER';
   const daysLeft = trialDaysLeft(currentTenant?.trial_end_date);
   const pct = maxUsers > 0 ? Math.min(100, Math.round((userCount / maxUsers) * 100)) : null;
@@ -45,7 +81,9 @@ export default function PlanPanel() {
       <PanelHead title="Plan & billing" sub="Your plan, the trial, and what each plan includes." />
       <Stack>
         <SCard title="Current plan" sub="What this shop has, and how long the trial runs."
-          footer={<Button variant="outline" size="sm" onClick={() => setUpgrade(true)}><Mail aria-hidden="true" />Contact us</Button>}>
+          footer={payOn
+            ? <Button size="sm" onClick={() => setUpgrade(true)}><CreditCard aria-hidden="true" />Upgrade or renew</Button>
+            : <Button variant="outline" size="sm" onClick={() => setUpgrade(true)}><Mail aria-hidden="true" />Contact us</Button>}>
           <FormRow label="Plan" text>
             <span className="inline-flex flex-wrap items-center gap-2">
               <b className="font-tight text-[14px] font-semibold text-ink">{PLANS[plan]?.label || plan}</b>
@@ -54,6 +92,17 @@ export default function PlanPanel() {
               )}
             </span>
           </FormRow>
+          {paidUntil && (
+            <FormRow label="Paid until" text>
+              <span className="tabular-nums">{paidUntil}</span>
+              {currentTenant?.plan_after_period && (
+                <div className="mt-1.5">
+                  <PlanChangeNote tenant={currentTenant} canChange={canBuyPlan(currentUser?.roles)} onUndo={undoChange} busy={undoing} />
+                  {undoError && <p role="alert" className="mt-1 text-[12.5px] text-bad">{undoError}</p>}
+                </div>
+              )}
+            </FormRow>
+          )}
           <FormRow label="Logins used" hint={maxUsers === -1 ? 'This plan has no login limit.' : maxUsers > 0 ? `This plan allows ${maxUsers} login${maxUsers === 1 ? '' : 's'}.` : undefined} text>
             {loading ? '—' : maxUsers > 0 ? (
               <>
@@ -64,7 +113,14 @@ export default function PlanPanel() {
               </>
             ) : <span className="tabular-nums">{userCount}</span>}
           </FormRow>
-          <FormRow label="Billing" hint="Online payments are coming soon." text>Contact us to upgrade or change plans.</FormRow>
+          {refundNote && (
+            <FormRow label="Refund" text>
+              <p role="status" className="text-[12.5px] text-ink-2">{refundNote}</p>
+            </FormRow>
+          )}
+          {payOn
+            ? <FormRow label="Billing" hint="You pay once; nothing is taken next year unless you pay again." text>Pay online for one year by UPI or card.</FormRow>
+            : <FormRow label="Billing" hint="Online payments are coming soon." text>Contact us to upgrade or change plans.</FormRow>}
         </SCard>
 
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">

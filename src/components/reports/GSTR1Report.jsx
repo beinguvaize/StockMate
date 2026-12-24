@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { isCountableSale } from './reportUtils';
 import { useTenant } from '../../context/TenantContext';
-import useReportData from './useReportData';
+import { useGstr1Outward } from './useGstr3bOutward';
 import { loadError } from '../../lib/reportsView';
 import PremiumReportView from './PremiumReportView';
 import ReportPeriodBar, { useReportPeriod } from './ReportPeriodBar';
@@ -11,8 +10,8 @@ import {
   Building2, Hash, Receipt, Calendar, Tag, Download, ChevronDown, FileSpreadsheet, Share2, AlertTriangle
 } from 'lucide-react';
 import { formatINR, round2 } from '../../utils/financialCalculations';
-import { buildGSTR1, downloadGSTR1JSON, downloadGSTR1Excel, shareGSTWithCA, rateLabel } from '../../utils/gstReporting';
-import { gstFetchWindow, keepInShopPeriod, invoiceDateOf, filingPeriod } from '../../lib/gstPeriod';
+import { gstr1FromServer, downloadGSTR1JSON, downloadGSTR1Excel, shareGSTWithCA, rateLabel } from '../../utils/gstReporting';
+import { filingPeriod } from '../../lib/gstPeriod';
 
 // ── Export dropdown ──
 // `fp` is the return period of the dates on screen ("MMYYYY"). It used to be
@@ -118,30 +117,14 @@ const GSTR1Report = () => {
 
   // Period scoping — GST returns are filed per period. Defaults to This Month.
   const period = useReportPeriod('THIS_MONTH');
-  const taxMode = businessProfile?.tax_mode || 'EXCLUSIVE';
-  // Asked one day wider each side, then kept by the shop's own day.
-  const dateRange = gstFetchWindow(period.range.from, period.range.to);
   const fp = filingPeriod(period.range);
 
-  const { data: salesRaw,    loading: l1, error: rdErr1, refetch: rdRe1 } = useReportData({ table: 'sales',    select: '*', dateColumn: 'date', filters: { dateRange } });
-  // Voided and cancelled sales are not revenue and were being counted here.
-  const sales = useMemo(() => keepInShopPeriod(salesRaw, period.range).filter(isCountableSale), [salesRaw, period.range]);
-  const { data: clients,  loading: l2, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'clients',  select: '*', nullFilters: { deleted_at: null } });
-  // Invoices have pre-computed cgst_amount/sgst_amount/igst_amount — use as primary source
-  const { data: invoicesRaw, loading: l3, error: rdErr3, refetch: rdRe3 } = useReportData({
-    table: 'invoices',
-    select: 'id, sale_id, client_id, client_name, invoice_number, invoice_date, date, taxable_amount, cgst_amount, sgst_amount, igst_amount, grand_total, is_interstate, items',
-    dateColumn: 'date',
-    filters: { dateRange },
-  });
-  const invoices = useMemo(() => keepInShopPeriod(invoicesRaw, period.range, invoiceDateOf), [invoicesRaw, period.range]);
+  // One entry per bill from get_gstr1_outward: the GST each bill charged, the
+  // same rule as GSTR-3B 3.1 (the phone reads the same function). The
+  // automatic "INV-<sale>" copies are never read as the bill.
+  const { gstr1: g1Raw, loading, error: rdErr1, refetch: rdRe1 } = useGstr1Outward(period.range.from, period.range.to);
 
-  const loading = l1 || l2 || l3;
-
-  const gstr1 = useMemo(
-    () => buildGSTR1(sales, { businessState, clients, invoices, taxMode }),
-    [sales, clients, invoices, businessState, taxMode]
-  );
+  const gstr1 = useMemo(() => gstr1FromServer(g1Raw), [g1Raw]);
 
   // Shared KPIs for all tabs
   const kpis = useMemo(() => {
@@ -357,7 +340,7 @@ const GSTR1Report = () => {
     ],
   };
 
-  const gstLoadError = loadError(rdErr1, rdErr2, rdErr3);
+  const gstLoadError = loadError(rdErr1);
   return (
     <div>
       {/* Period selector — matches the P&L / accounting reports */}
@@ -393,7 +376,11 @@ const GSTR1Report = () => {
         </Banner>
       )}
 
-      <PremiumReportView error={gstLoadError} onRetry={() => { rdRe1(); rdRe2(); rdRe3(); }} title="GSTR-1" tabs={[b2bTab, b2clTab, b2csTab, hsnTab, docsTab]} />
+      {!gstLoadError && !loading && gstr1.note && (
+        <p className="no-print mb-3 text-[12.5px] leading-snug text-mute">{gstr1.note}</p>
+      )}
+
+      <PremiumReportView error={gstLoadError} onRetry={rdRe1} title="GSTR-1" tabs={[b2bTab, b2clTab, b2csTab, hsnTab, docsTab]} />
     </div>
   );
 };

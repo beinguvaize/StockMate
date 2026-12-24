@@ -63,7 +63,10 @@ rpc_array_all() {
   while :; do
     chunk=$(rpc_array "$url" "$key" "$fn?order=$order&limit=$page&offset=$offset") || return 1
     n=$(printf '%s' "$chunk" | jq 'length')
-    all=$(jq -cn --argjson a "$all" --argjson b "$chunk" '$a + $b')
+    # Through stdin, never as arguments: two pages of a grown schema are
+    # larger than the kernel allows on a command line ("Argument list too
+    # long"), which failed the guard before it compared anything.
+    all=$(printf '%s\n%s\n' "$all" "$chunk" | jq -cs 'add') || return 1
     [ "$n" -lt "$page" ] && break
     offset=$((offset + page))
     if [ "$offset" -gt 1000000 ]; then

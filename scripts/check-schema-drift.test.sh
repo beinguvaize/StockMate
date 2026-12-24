@@ -91,5 +91,22 @@ run "a malformed allow-list owner is an error" 2 "PR-<number>" "${base[@]}" DEV_
   [ "$n" = 2500 ] && echo "ok   - rpc_array_all returns all 2500 rows across 3 pages" || { echo "FAIL - rpc_array_all returned $n rows"; exit 1; }
 ) || fails=$((fails + 1))
 
+# ...and still does when the pages are far larger than a command line may be
+# (the real schema outgrew that: "jq: Argument list too long").
+(
+  # shellcheck source=scripts/lib/supabase_rpc.sh
+  . "$DIR/lib/supabase_rpc.sh"
+  curl() { # 2,500 rows of ~2 KB each: about 5 MB in all
+    local url="" a
+    for a in "$@"; do case "$a" in http*) url="$a" ;; esac; done
+    local lim off
+    lim=$(sed -E 's/.*limit=([0-9]+).*/\1/' <<<"$url"); off=$(sed -E 's/.*offset=([0-9]+).*/\1/' <<<"$url")
+    jq -cn --argjson o "$off" --argjson l "$lim" '[range($o; [$o+$l, 2500] | min) | {entry: ("e" + tostring + ":" + ("x" * 2000))}]'
+    printf '\n200'
+  }
+  n=$(rpc_array_all "https://x.supabase.co" "k" schema_signature entry 1000 | jq length)
+  [ "$n" = 2500 ] && echo "ok   - rpc_array_all carries 5 MB of rows without an argument-size failure" || { echo "FAIL - large pages: rpc_array_all returned '$n' rows"; exit 1; }
+) || fails=$((fails + 1))
+
 if [ "$fails" -gt 0 ]; then echo "$fails test(s) failed"; exit 1; fi
 echo "all tests passed"

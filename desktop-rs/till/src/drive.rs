@@ -1,0 +1,1213 @@
+//! --selftest and --shots: drive the real window headlessly with synthetic key events
+//! through the software renderer. Same code paths as a real keyboard, minus winit.
+//!
+//! The self-test runs on a real encrypted database file in a temp folder (key from a
+//! test key file: the OS credential store is probed separately), and restarts the store
+//! mid-flow. The screenshots use the in-memory sample store.
+
+use crate::app::Till;
+use crate::clock::{Clock, FixedClock, Stamp};
+use crate::headless;
+use crate::money::{GST, INR};
+use crate::secure::{open_till_store, probe_os_store, KeySource, OpenFail};
+use crate::store::{MemoryStore, TillStore};
+use crate::ui::{self, Ui};
+use crate::{TillWindow, S};
+use slint::platform::software_renderer::MinimalSoftwareWindow;
+use slint::platform::{Key as SK, WindowEvent};
+use slint::{ComponentHandle, Model, SharedString};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+pub struct Driver {
+    pub win: Rc<MinimalSoftwareWindow>,
+    pub ui: TillWindow,
+    pub h: Rc<Ui>,
+    pub clock: Rc<FixedClock>,
+    pub w: u32,
+    pub h_px: u32,
+}
+
+pub fn sample_clock() -> Rc<FixedClock> {
+    Rc::new(FixedClock::at(Stamp::civil(2026, 12, 12, 9, 2, 330)))
+}
+
+pub fn start(store: Box<dyn TillStore>, clock: Rc<FixedClock>) -> Driver {
+    // tests see settled frames only, unless a motion check turned motion on
+    if crate::motion::test_mode() == crate::motion::TestMode::Real {
+        crate::motion::set_test_mode(crate::motion::TestMode::Off);
+    }
+    crate::fonts::install();
+    let platform = headless::install();
+    let ui = TillWindow::new().expect("window");
+    let mut till = Till::new(store, clock.clone(), INR, GST);
+    till.demo_keys = true;
+    let h = ui::wire(&ui, till);
+    let win = platform.windows.borrow().last().expect("window").clone();
+    win.set_size(slint::PhysicalSize::new(1366, 768));
+    ui.show().expect("show");
+    ui.invoke_refocus();
+    Driver { win, ui, h, clock, w: 1366, h_px: 768 }
+}
+
+impl Driver {
+    pub fn ev(&self, text: SharedString, down: bool) {
+        let e = if down { WindowEvent::KeyPressed { text } } else { WindowEvent::KeyReleased { text } };
+        self.win.dispatch_event(e);
+    }
+    pub fn key(&self, k: SK) {
+        self.ev(k.into(), true);
+        self.ev(k.into(), false);
+    }
+    pub fn text(&self, t: &str) {
+        self.ev(t.into(), true);
+        self.ev(t.into(), false);
+    }
+    /// Types one code point at a time (as a keyboard or IME commit would).
+    pub fn typ(&self, s: &str) {
+        for c in s.chars() {
+            self.text(&c.to_string());
+        }
+    }
+    fn with(&self, m: SK, t: &str) {
+        self.ev(m.into(), true);
+        self.text(t);
+        self.ev(m.into(), false);
+    }
+    pub fn alt(&self, t: &str) {
+        self.with(SK::Alt, t);
+    }
+    pub fn ctrl(&self, t: &str) {
+        self.with(SK::Control, t);
+    }
+    pub fn shift_key(&self, k: SK) {
+        self.ev(SK::Shift.into(), true);
+        self.key(k);
+        self.ev(SK::Shift.into(), false);
+    }
+    pub fn s(&self) -> S<'_> {
+        self.ui.global::<S>()
+    }
+    pub fn shot(&self, dir: &std::path::Path, name: &str) {
+        let p = dir.join(format!("{name}.png"));
+        headless::snapshot(&self.win, self.w, self.h_px, &p).expect("write png");
+        println!("shot {}", p.display());
+    }
+    pub fn size(&mut self, w: u32, h: u32) {
+        self.w = w;
+        self.h_px = h;
+        self.win.set_size(slint::PhysicalSize::new(w, h));
+    }
+    /// Adds an item the way a cashier does: type, Enter.
+    pub fn add(&self, q: &str) {
+        self.typ(q);
+        self.key(SK::Return);
+    }
+}
+
+// ---------------------------------------------------------------------------- selftest
+
+struct Checks {
+    pass: u32,
+    fail: u32,
+}
+
+impl Checks {
+    fn check(&mut self, name: &str, ok: bool, detail: impl AsRef<str>) {
+        if ok {
+            self.pass += 1;
+        } else {
+            self.fail += 1;
+        }
+        println!("{} {name}  {}", if ok { "PASS" } else { "FAIL" }, detail.as_ref());
+    }
+}
+
+fn selftest_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("bookledger-till-selftest-{}", std::process::id()))
+}
+
+fn open_selftest_store(clock: &FixedClock) -> Result<crate::store::SqlStore, OpenFail> {
+    let dir = selftest_dir();
+    open_till_store(&dir, &KeySource::TestFile(dir.join("test.key")), clock.now().unix)
+}
+
+pub fn selftest() -> i32 {
+    let mut c = Checks { pass: 0, fail: 0 };
+    // The OS credential store (Windows Credential Manager / macOS Keychain): write,
+    // read back, delete a throwaway entry. TILL_KEYRING_OPTIONAL=1 (CI without a
+    // logged-in user session) reports a failure without failing the run.
+    match probe_os_store() {
+        Ok(()) => c.check("OS credential store: write, read back, delete", true, ""),
+        Err(e) if std::env::var("TILL_KEYRING_OPTIONAL").as_deref() == Ok("1") => println!("SKIP OS credential store unusable here: {e}"),
+        Err(e) => c.check("OS credential store: write, read back, delete", false, e),
+    }
+    let _ = std::fs::remove_dir_all(selftest_dir());
+    let clock = sample_clock();
+    let store = match open_selftest_store(&clock) {
+        Ok(st) => st,
+        Err(e) => {
+            println!("FAIL open encrypted test database  {e:?}");
+            return 1;
+        }
+    };
+    let d = start(Box::new(store), clock);
+    d.h.till.borrow_mut().demo_keys = false;
+    let s = d.s();
+    let t0 = std::time::Instant::now();
+
+    // ---- sign in
+    c.check("starts on sign in, key sink focused", s.get_screen() == 0 && d.ui.get_sink_has_focus(), format!("screen={}", s.get_screen()));
+    d.text("1");
+    d.typ("2222");
+    d.key(SK::Return);
+    c.check("wrong PIN refused", s.get_screen() == 0 && s.get_msg() == 1 && s.get_pin_len() == 0, format!("screen={} msg={}", s.get_screen(), s.get_msg()));
+    d.typ("1111");
+    d.key(SK::Return);
+    c.check("PIN 1111 opens the open-shift screen", s.get_screen() == 1, format!("screen={}", s.get_screen()));
+    c.check("shift figures empty before the shift opens", !s.get_shift_open(), format!("shift_open={}", s.get_shift_open()));
+
+    // ---- open shift: 6 x 500, 5 x 200, coins 140
+    d.typ("6");
+    d.key(SK::Tab);
+    d.typ("5");
+    for _ in 0..5 {
+        d.key(SK::Tab);
+    }
+    d.typ("140");
+    c.check("note count adds up", s.get_opening_total() == "₹4,140.00", s.get_opening_total());
+    d.key(SK::Return);
+    c.check("Enter starts the shift: billing, search focused", s.get_screen() == 2 && d.ui.get_search_has_focus(), format!("screen={} search_focus={}", s.get_screen(), d.ui.get_search_has_focus()));
+    c.check("top bar shift figures are real (zero)", s.get_shift_open() && s.get_shift_total() == "₹0.00" && s.get_shift_bills() == 0, format!("{} / {}", s.get_shift_total(), s.get_shift_bills()));
+
+    // ---- Alt+digit must not type into the search box
+    d.alt("1");
+    c.check("Alt+1 on billing does not type into search", s.get_search_text().is_empty(), format!("search='{}'", s.get_search_text()));
+
+    // ---- add 5 items, one Malayalam, one by barcode, one with the 2* prefix
+    d.typ("atta 5");
+    c.check("typing opens the result list", s.get_drop_open() && s.get_drop().row_count() >= 1, format!("rows={}", s.get_drop().row_count()));
+    d.key(SK::Return);
+    d.add("വെളിച്ചെ");
+    let toor = d.h.till.borrow().store.search_products("Toor dal 1 kg", 1).0[0].barcode.clone();
+    d.typ(&toor);
+    c.check("a barcode opens no list", !s.get_drop_open(), format!("drop_open={}", s.get_drop_open()));
+    d.key(SK::Return);
+    d.add("2*sugar 1");
+    d.add("tea powder 250");
+    let lines = s.get_lines();
+    c.check("5 lines in the cart", lines.row_count() == 5, format!("lines={}", lines.row_count()));
+    c.check("Malayalam line added", lines.row_data(1).map(|l| l.name == "വെളിച്ചെണ്ണ 1L").unwrap_or(false), lines.row_data(1).map(|l| l.name.to_string()).unwrap_or_default());
+    c.check("barcode line added", lines.row_data(2).map(|l| l.code == "DAL-TR1").unwrap_or(false), lines.row_data(2).map(|l| l.code.to_string()).unwrap_or_default());
+    c.check("2* prefix gives qty 2", lines.row_data(3).map(|l| l.qty == "2").unwrap_or(false), lines.row_data(3).map(|l| l.qty.to_string()).unwrap_or_default());
+    c.check("search cleared and still focused after adds", s.get_search_text().is_empty() && d.ui.get_search_has_focus(), format!("search='{}'", s.get_search_text()));
+    c.check("total after 5 items", s.get_total() == "₹897.00", s.get_total());
+
+    // ---- change qty of line 1 with F4
+    for _ in 0..4 {
+        d.key(SK::UpArrow);
+    }
+    c.check("arrow keys move the cart cursor", s.get_cart_cur() == 0, format!("cur={}", s.get_cart_cur()));
+    d.key(SK::F4);
+    c.check("F4 opens the qty dialog, focus leaves the search box", s.get_dialog() == 1 && !d.ui.get_search_has_focus() && d.ui.get_sink_has_focus(), format!("dialog={} search_focus={}", s.get_dialog(), d.ui.get_search_has_focus()));
+    d.key(SK::F8);
+    c.check("F8 is swallowed while a dialog is open", s.get_dialog() == 1 && s.get_held_count() == 0, format!("dialog={} held={}", s.get_dialog(), s.get_held_count()));
+    d.key(SK::Tab);
+    d.key(SK::Tab);
+    d.typ("3");
+    c.check("typing replaces the selected quantity", s.get_q_qty() == "3" && s.get_search_text().is_empty(), format!("q_qty={} search='{}'", s.get_q_qty(), s.get_search_text()));
+    d.key(SK::Return);
+    c.check("Enter applies qty 3 and closes", s.get_dialog() == 0 && s.get_lines().row_data(0).map(|l| l.qty == "3").unwrap_or(false), format!("dialog={}", s.get_dialog()));
+    c.check("focus back in search after the dialog", d.ui.get_search_has_focus(), "");
+    c.check("total after qty change", s.get_total() == "₹1,467.00", s.get_total());
+
+    // ---- Tab: the highlighted line's quantity edited in place
+    let qty_of = |i: usize| s.get_lines().row_data(i).map(|l| l.qty.to_string()).unwrap_or_default();
+    d.add("onion loose");
+    c.check("the line just added is highlighted", s.get_cart_cur() == 5 && s.get_lines().row_count() == 6, format!("cur={}", s.get_cart_cur()));
+    d.key(SK::Tab);
+    c.check(
+        "Tab edits that line's quantity in place, selected, focus off the search box",
+        s.get_qe_active() && s.get_qe_line() == 5 && s.get_qe_text() == "1" && s.get_qe_fresh() && !d.ui.get_search_has_focus() && d.ui.get_sink_has_focus(),
+        format!("active={} line={} text={} fresh={}", s.get_qe_active(), s.get_qe_line(), s.get_qe_text(), s.get_qe_fresh()),
+    );
+    d.typ("0.5");
+    d.key(SK::Return);
+    c.check(
+        "a weighed item takes 0.5; Enter confirms, focus back in search",
+        !s.get_qe_active() && qty_of(5) == "0.5" && d.ui.get_search_has_focus() && s.get_search_text().is_empty(),
+        format!("qty={} active={} search='{}'", qty_of(5), s.get_qe_active(), s.get_search_text()),
+    );
+    d.key(SK::Tab);
+    d.typ("1.250");
+    d.key(SK::Tab);
+    c.check("thousandths taken, Tab confirms too", !s.get_qe_active() && qty_of(5) == "1.25", qty_of(5));
+    d.key(SK::Tab);
+    d.typ("7");
+    d.key(SK::Escape);
+    c.check("Esc puts the old quantity back", !s.get_qe_active() && qty_of(5) == "1.25" && d.ui.get_search_has_focus(), qty_of(5));
+    d.key(SK::UpArrow);
+    d.key(SK::Tab);
+    d.typ("1.5");
+    d.key(SK::Return);
+    c.check(
+        "a packet item refuses a decimal: stays editing with a message",
+        s.get_qe_active() && s.get_qe_line() == 4 && s.get_qe_msg() == 1 && s.get_qe_text() == "1.5" && qty_of(4) == "1",
+        format!("active={} line={} msg={} text={} qty={}", s.get_qe_active(), s.get_qe_line(), s.get_qe_msg(), s.get_qe_text(), qty_of(4)),
+    );
+    for _ in 0..3 {
+        d.key(SK::Backspace);
+    }
+    d.typ("0");
+    d.key(SK::Return);
+    c.check("0 is refused with the Del hint, still editing", s.get_qe_active() && s.get_qe_msg() == 2 && qty_of(4) == "1", format!("msg={} qty={}", s.get_qe_msg(), qty_of(4)));
+    d.key(SK::Backspace);
+    d.typ("2");
+    d.key(SK::UpArrow);
+    c.check(
+        "Up confirms and moves to the line above, still editing",
+        qty_of(4) == "2" && s.get_qe_active() && s.get_qe_line() == 3 && s.get_cart_cur() == 3 && s.get_qe_fresh(),
+        format!("qty={} line={} cur={}", qty_of(4), s.get_qe_line(), s.get_cart_cur()),
+    );
+    d.key(SK::DownArrow);
+    d.typ("1");
+    d.key(SK::DownArrow);
+    c.check("Down confirms and moves to the line below", qty_of(4) == "1" && s.get_qe_active() && s.get_qe_line() == 5, format!("qty={} line={}", qty_of(4), s.get_qe_line()));
+    d.key(SK::Escape);
+    c.check("focus back in search after the edit", !s.get_qe_active() && d.ui.get_search_has_focus(), "");
+    s.invoke_pick("line-qty".into(), 1);
+    c.check("a click on a quantity starts the same edit", s.get_qe_active() && s.get_qe_line() == 1 && s.get_cart_cur() == 1, format!("line={}", s.get_qe_line()));
+    d.key(SK::Escape);
+    d.typ("sun");
+    d.key(SK::Tab);
+    c.check("Tab with the result list showing does not edit", !s.get_qe_active() && s.get_drop_open() && s.get_search_text() == "sun", format!("active={} search='{}'", s.get_qe_active(), s.get_search_text()));
+    d.key(SK::Escape);
+    d.key(SK::F4);
+    d.key(SK::Tab);
+    c.check("Tab in a dialog keeps the dialog's meaning", s.get_dialog() == 1 && !s.get_qe_active() && s.get_q_field() == 1, format!("dialog={} q_field={}", s.get_dialog(), s.get_q_field()));
+    d.key(SK::Escape);
+    let lines_before = s.get_lines().row_count();
+    d.typ(&toor);
+    d.key(SK::Return);
+    c.check(
+        "a scanner's digits + Enter still add the item",
+        !s.get_qe_active() && s.get_lines().row_count() == lines_before && qty_of(2) == "2" && s.get_cart_cur() == 2,
+        format!("lines={} toor qty={}", s.get_lines().row_count(), qty_of(2)),
+    );
+    d.text("-");
+    for _ in 0..3 {
+        d.key(SK::DownArrow);
+    }
+    d.key(SK::Delete);
+    c.check("back to the 5-line bill", s.get_lines().row_count() == 5 && s.get_total() == "₹1,467.00", format!("lines={} total={}", s.get_lines().row_count(), s.get_total()));
+
+    // ---- hold, start another bill, recall
+    d.key(SK::F8);
+    c.check("F8 holds the bill", s.get_lines().row_count() == 0 && s.get_held_count() == 1, format!("lines={} held={}", s.get_lines().row_count(), s.get_held_count()));
+    d.text("x");
+    c.check("next key hides the toast", !s.get_toast(), format!("toast={}", s.get_toast()));
+    d.key(SK::Escape);
+    d.add("glucose biscuits 100");
+    d.key(SK::F7);
+    c.check("F7 opens held bills", s.get_dialog() == 3 && s.get_held().row_count() == 1, format!("dialog={}", s.get_dialog()));
+    d.key(SK::Return);
+    c.check("recall brings the 5-line bill back", s.get_lines().row_count() == 5 && s.get_total() == "₹1,467.00", format!("lines={} total={}", s.get_lines().row_count(), s.get_total()));
+    c.check("the open bill was held first, nothing lost", s.get_held_count() == 1 && s.get_held().row_data(0).map(|h| h.items == 1).unwrap_or(false), format!("held={}", s.get_held_count()));
+
+    // ---- pay: UPI 1,000 + cash 500 tendered, in the payment panel (no dialog)
+    let bill_view = |d: &Driver| {
+        let s = d.s();
+        let lines: Vec<String> = s.get_lines().iter().map(|l| format!("{} {} {}", l.name, l.qty, l.amount)).collect();
+        format!("{lines:?} cur={} total={} search='{}' held={} cust={}", s.get_cart_cur(), s.get_total(), s.get_search_text(), s.get_held_count(), s.get_cust_name())
+    };
+    d.key(SK::UpArrow);
+    d.typ("sun");
+    let before = bill_view(&d);
+    d.key(SK::F10);
+    c.check(
+        "F10 opens the payment panel in the rail's place: nothing dimmed, bill locked",
+        s.get_dialog() == 2 && s.get_p_total() == "₹1,467.00" && d.ui.get_dim_opacity() == 0.0 && d.ui.get_bill_locked() && !s.get_drop_open() && d.ui.get_sink_has_focus(),
+        format!("dialog={} total={} dim={} locked={} drop={}", s.get_dialog(), s.get_p_total(), d.ui.get_dim_opacity(), d.ui.get_bill_locked(), s.get_drop_open()),
+    );
+    c.check(
+        "an empty amount: no change due, Save bill (no printer set)",
+        s.get_p_state() == 0 && d.ui.get_pay_save_label() == "Save bill" && s.get_p_change() == "₹0.00",
+        format!("state={} label='{}'", s.get_p_state(), d.ui.get_pay_save_label()),
+    );
+    for k in [SK::Delete, SK::UpArrow, SK::DownArrow, SK::Tab, SK::F4, SK::F6, SK::F8, SK::F3] {
+        d.key(k);
+    }
+    d.text("-");
+    d.typ("x");
+    c.check("paying: keys do not edit, move, hold or search the bill", bill_view(&d) == before && s.get_dialog() == 2 && !s.get_qe_active(), bill_view(&d));
+    s.invoke_pick("line".into(), 0);
+    s.invoke_pick("line-qty".into(), 2);
+    s.invoke_press("Del".into());
+    s.invoke_press("F8".into());
+    c.check("paying: clicks on rows, quantities and buttons change nothing", bill_view(&d) == before && s.get_dialog() == 2 && !s.get_qe_active(), bill_view(&d));
+    d.key(SK::Escape);
+    c.check(
+        "Esc: back to the bill exactly as it was, rail back, search and its list back",
+        s.get_dialog() == 0 && bill_view(&d) == before && !d.ui.get_bill_locked() && d.ui.get_search_has_focus() && s.get_drop_open(),
+        format!("dialog={} {}", s.get_dialog(), bill_view(&d)),
+    );
+    d.key(SK::Escape); // clears "sun"
+    d.key(SK::F10);
+    d.alt("2");
+    c.check("Alt+2 picks UPI", s.get_p_method() == 1, format!("method={}", s.get_p_method()));
+    d.typ("1000");
+    c.check(
+        "less than the total: part payment shown, Save says keep it and take the rest",
+        s.get_p_state() == 2 && s.get_p_after() == "₹467.00" && d.ui.get_pay_save_label() == "Keep ₹1,000.00, take the rest",
+        format!("state={} after={} label='{}'", s.get_p_state(), s.get_p_after(), d.ui.get_pay_save_label()),
+    );
+    d.text("+");
+    c.check(
+        "+ adds a UPI split, back to cash; the split bar shows what is left",
+        s.get_p_splits().row_count() >= 1 && s.get_p_method() == 0 && s.get_p_split_count() == 1 && s.get_p_left_before() == "₹467.00" && s.get_p_state() == 0,
+        format!("splits={} method={} left={}", s.get_p_splits().row_count(), s.get_p_method(), s.get_p_left_before()),
+    );
+    d.typ("500");
+    c.check(
+        "change shown for cash: customer gave, change to give, Save bill",
+        s.get_p_change() == "₹33.00" && s.get_p_left() == "₹0.00" && s.get_p_state() == 1 && s.get_p_gave() == "₹500.00" && d.ui.get_pay_save_label() == "Save bill",
+        format!("change={} left={} state={} gave={} label='{}'", s.get_p_change(), s.get_p_left(), s.get_p_state(), s.get_p_gave(), d.ui.get_pay_save_label()),
+    );
+    d.alt("4");
+    c.check("credit refused without a customer", s.get_p_method() == 0 && s.get_msg() == 6, format!("method={} msg={}", s.get_p_method(), s.get_msg()));
+    d.key(SK::Return);
+    c.check("Enter saves: panel closed, rail back, cart empty", s.get_dialog() == 0 && !d.ui.get_bill_locked() && s.get_lines().row_count() == 0, format!("dialog={} lines={}", s.get_dialog(), s.get_lines().row_count()));
+    c.check("saved toast with bill number, total and change", s.get_toast() && s.get_toast_kind() == 0 && s.get_toast_bill() == "C1/26-27/1" && s.get_toast_total() == "₹1,467.00" && s.get_toast_change() == "₹33.00", format!("{} {} {}", s.get_toast_bill(), s.get_toast_total(), s.get_toast_change()));
+    c.check("next bill number shown", s.get_bill_no() == "C1/26-27/2", s.get_bill_no());
+    c.check("shift figures count the saved bill", s.get_shift_total() == "₹1,467.00" && s.get_shift_bills() == 1, format!("{} / {}", s.get_shift_total(), s.get_shift_bills()));
+    c.check("search focused for the next customer", d.ui.get_search_has_focus(), "");
+    {
+        let t = d.h.till.borrow();
+        let b = &t.store.shift_bills()[0];
+        c.check("stored payments: UPI 1,000 + cash 467, change 33", b.payments == vec![(crate::store::Method::Upi, 100_000), (crate::store::Method::Cash, 46_700)] && b.change == 3_300, format!("{:?} change={}", b.payments, b.change));
+    }
+
+    // ---- customer, close shift
+    d.key(SK::F3);
+    d.typ("ra");
+    c.check("customer search filters", s.get_dialog() == 4 && s.get_c_rows().row_count() == 3, format!("rows={}", s.get_c_rows().row_count()));
+    d.key(SK::Return);
+    c.check("Enter uses the customer", s.get_dialog() == 0 && s.get_has_customer() && s.get_cust_name() == "Ramesh K.", s.get_cust_name());
+    d.key(SK::F12);
+    c.check("F12 opens close shift", s.get_screen() == 3 && d.ui.get_sink_has_focus(), format!("screen={}", s.get_screen()));
+    c.check("expected cash = opening + cash sales", s.get_cs_expected() == "₹4,607.00", s.get_cs_expected());
+    d.key(SK::Escape);
+    c.check("Esc goes back to billing with search focused", s.get_screen() == 2 && d.ui.get_search_has_focus(), "");
+
+    c.check("top bar counts 1 bill waiting to send", s.get_sync_state() == 1 && s.get_sync_waiting() == 1, format!("state={} waiting={}", s.get_sync_state(), s.get_sync_waiting()));
+
+    // ---- a loose item by weight, and a packet that cannot be halved
+    d.add("0.5*tomato loose");
+    c.check("0.5* adds half a kilo of a loose item", s.get_lines().row_data(0).map(|l| l.qty == "0.5" && l.amount == "₹22.63").unwrap_or(false), s.get_lines().row_data(0).map(|l| format!("{} {}", l.qty, l.amount)).unwrap_or_default());
+    d.add("0.5*sugar 1");
+    c.check("a packet is not halved", s.get_lines().row_count() == 1 && s.get_toast_msg() == 25, format!("lines={} toast={}", s.get_lines().row_count(), s.get_toast_msg()));
+    d.key(SK::Escape);
+    d.add("3*sunrise cream");
+    c.check("stock below zero is marked, not blocked", s.get_lines().row_count() == 2 && s.get_lines().row_data(1).map(|l| l.below_zero).unwrap_or(false), format!("lines={}", s.get_lines().row_count()));
+    d.key(SK::F10);
+    d.key(SK::Return);
+    c.check("bill 2 saved", s.get_toast_bill() == "C1/26-27/2" && s.get_sync_waiting() == 2, format!("{} waiting={}", s.get_toast_bill(), s.get_sync_waiting()));
+    d.add("sugar 1");
+    d.key(SK::F10);
+    d.key(SK::Return);
+    c.check("bill 3 saved, 3 waiting", s.get_toast_bill() == "C1/26-27/3" && s.get_sync_waiting() == 3, format!("{} waiting={}", s.get_toast_bill(), s.get_sync_waiting()));
+
+    // ---- hold one bill and leave another in progress, then restart the store
+    d.add("tea powder 100");
+    d.key(SK::F8);
+    d.add("2*sugar 1");
+    let held_before = s.get_held_count();
+    c.check("held bills before restart", held_before == 2, format!("held={held_before}"));
+    {
+        let mut t = d.h.till.borrow_mut();
+        // close the database (drop the store), then open the same file again
+        t.store = Box::new(MemoryStore::sample());
+        let clock = d.clock.clone();
+        match open_selftest_store(&clock) {
+            Ok(st) => {
+                let mut fresh = Till::new(Box::new(st), clock, INR, GST);
+                fresh.demo_keys = false;
+                *t = fresh;
+            }
+            Err(e) => {
+                drop(t);
+                c.check("reopen the encrypted database", false, format!("{e:?}"));
+                return 1;
+            }
+        }
+    }
+    d.h.after();
+    c.check("after restart: sign in again, data still there", s.get_screen() == 0, format!("screen={}", s.get_screen()));
+    c.check("after restart: 3 bills waiting to send", s.get_sync_waiting() == 3 && s.get_sync_state() == 1, format!("waiting={}", s.get_sync_waiting()));
+    c.check("after restart: held bills still there", s.get_held_count() == held_before && s.get_held().row_data(1).map(|h| h.items == 1).unwrap_or(false), format!("held={}", s.get_held_count()));
+    d.text("1");
+    d.typ("1111");
+    d.key(SK::Return);
+    c.check("after restart: the open shift goes straight to billing", s.get_screen() == 2 && s.get_shift_bills() == 3, format!("screen={} bills={}", s.get_screen(), s.get_shift_bills()));
+    c.check("after restart: bill in progress restored", s.get_lines().row_count() == 1 && s.get_toast() && s.get_toast_msg() == 39, format!("lines={} toast={}", s.get_lines().row_count(), s.get_toast_msg()));
+    c.check("after restart: numbers continue", s.get_bill_no() == "C1/26-27/4", s.get_bill_no());
+    d.key(SK::F10);
+    d.key(SK::Return);
+    c.check("bill 4 saved after restart", s.get_toast_bill() == "C1/26-27/4" && s.get_sync_waiting() == 4, format!("{} waiting={}", s.get_toast_bill(), s.get_sync_waiting()));
+
+    // ---- void bill 4 (newest) with the supervisor PIN
+    d.key(SK::F9);
+    c.check("F9 lists the bills on this PC", s.get_dialog() == 7 && s.get_b_rows().row_count() == 4, format!("dialog={} rows={}", s.get_dialog(), s.get_b_rows().row_count()));
+    d.key(SK::Delete);
+    d.typ("2222");
+    d.key(SK::Return);
+    c.check("a cashier PIN cannot void", s.get_dialog() == 8 && s.get_msg() == 30, format!("dialog={} msg={}", s.get_dialog(), s.get_msg()));
+    d.typ("9999");
+    d.typ("customer left");
+    d.key(SK::Return);
+    c.check("supervisor voids a waiting bill", s.get_dialog() == 0 && s.get_toast_msg() == 32 && s.get_toast_arg() == "C1/26-27/4", format!("toast={} {}", s.get_toast_msg(), s.get_toast_arg()));
+    c.check("the voided bill leaves the shift total", s.get_shift_bills() == 3, format!("bills={}", s.get_shift_bills()));
+
+    // ---- return 1 sugar from bill 3: F9 shows the voided bill refused at once, the
+    // bill number typed finds bill 3, return mode, the limit, the confirm, done
+    d.key(SK::F9);
+    c.check("F9 on a voided bill says it at once", s.get_dialog() == 7 && s.get_msg() == 36, format!("dialog={} msg={}", s.get_dialog(), s.get_msg()));
+    d.typ("3");
+    c.check("a typed bill number finds the bill", s.get_b_rows().row_count() == 1 && s.get_b_rows().row_data(0).map(|b| b.number == "C1/26-27/3").unwrap_or(false), format!("rows={}", s.get_b_rows().row_count()));
+    d.key(SK::Return);
+    c.check("Enter opens return mode for bill 3", s.get_dialog() == 9 && s.get_r_number() == "C1/26-27/3", format!("dialog={} {}", s.get_dialog(), s.get_r_number()));
+    d.typ("9");
+    c.check("more than is left: the line is red, pay out is off", s.get_r_bad() == 0 && !s.get_r_can_pay(), format!("bad={} can={}", s.get_r_bad(), s.get_r_can_pay()));
+    d.key(SK::Return);
+    c.check("Enter over the limit pays nothing out", s.get_dialog() == 9, format!("dialog={}", s.get_dialog()));
+    d.key(SK::Backspace);
+    d.typ("1");
+    c.check("refund shown as typed", s.get_r_total() == "₹46.00" && s.get_r_bad() == -1 && s.get_r_can_pay(), s.get_r_total());
+    d.key(SK::Return);
+    c.check("Enter asks once: pay out cash?", s.get_dialog() == 12, format!("dialog={}", s.get_dialog()));
+    d.key(SK::Return);
+    c.check("return saved with its own number, done screen", s.get_dialog() == 13 && s.get_rd_number() == "C1/26-27/R1" && s.get_rd_amount() == "₹46.00" && s.get_rd_has_slip(), format!("dialog={} {} {}", s.get_dialog(), s.get_rd_number(), s.get_rd_amount()));
+    d.key(SK::Return);
+    c.check("Enter on done: back to billing", s.get_dialog() == 0, format!("dialog={}", s.get_dialog()));
+    d.key(SK::F9);
+    d.typ("3");
+    let mark = s.get_b_rows().row_data(0).map(|b| (b.ret, b.ret_amount.to_string()));
+    c.check("the bill list marks the bill returned", mark == Some((2, "₹46.00".to_string())), format!("{mark:?}"));
+    d.key(SK::Escape);
+    d.key(SK::Escape);
+    d.key(SK::F12);
+    c.check("close shift: expected cash = opening + cash - refund", s.get_cs_expected() == "₹4,719.63" && s.get_cs_refunds() == "\u{2212}₹46.00", format!("{} {}", s.get_cs_expected(), s.get_cs_refunds()));
+    d.typ("4719.63");
+    d.key(SK::F10);
+    c.check("shift closed", s.get_screen() == 0, format!("screen={}", s.get_screen()));
+    {
+        let t = d.h.till.borrow();
+        c.check("closed shift kept with counted cash", t.store.shift().is_none() && t.store.last_close_cash() == Some(471_963), format!("{:?}", t.store.last_close_cash()));
+    }
+
+    // ---- printing: receipt + drawer through a pretend network printer (fakeprinter.rs)
+    print_flow(&d, &mut c);
+
+    // ---- linked shop vs the local mock server: sign in, register, pull, bill offline,
+    // come online, all sent (synccheck.rs)
+    crate::synccheck::linked_flow(&mut |name, ok, detail| c.check(&format!("sync: {name}"), ok, detail));
+    crate::synccheck::tax_mode_flow(&mut |name, ok, detail| c.check(&format!("sync: {name}"), ok, detail));
+
+    // ---- motion on, on the test clock (motioncheck.rs): first-frame keys, type-ahead,
+    // settled frames, idle; then the software renderer's frame times
+    crate::motioncheck::checks(&mut |name, ok, detail| c.check(name, ok, detail));
+    crate::motioncheck::timing();
+
+    // ---- last: a data file from a newer till shows the blocking screen, and keys do nothing
+    *d.h.till.borrow_mut() = Till::blocked(OpenFail::NewerFile { db: PathBuf::from("till.db"), file: 9, known: 3 }, Box::new(MemoryStore::sample()), d.clock.clone(), INR, GST);
+    d.h.after();
+    d.key(SK::Return);
+    d.key(SK::Escape);
+    c.check("a newer till's file: the out-of-date screen with both versions, and it stays", s.get_screen() == 4 && s.get_block_kind() == 6 && s.get_block_file_version() == "9" && s.get_block_known_version() == "3", format!("screen={} kind={}", s.get_screen(), s.get_block_kind()));
+
+    // the first-setup marker would not go away: said, and the till is not blocked
+    *d.h.till.borrow_mut() = Till::new(Box::new(MemoryStore::sample()), d.clock.clone(), INR, GST);
+    d.h.till.borrow_mut().note_setup_file("first-setup stays");
+    d.h.after();
+    c.check("a first-setup file that stays: said, and the till still starts", s.get_toast() && s.get_toast_kind() == 1 && s.get_toast_msg() == 60 && s.get_screen() != 4, format!("screen={} msg={}", s.get_screen(), s.get_toast_msg()));
+
+    // an emptied or missing data file of a used till: its own screen, and it stays
+    for (fail, kind, name) in [
+        (OpenFail::EmptyFile { db: PathBuf::from("till.db"), finished: true }, 8, "an empty data file of a used till: refused, and it stays"),
+        (OpenFail::MissingFile { db: PathBuf::from("till.db"), finished: false }, 9, "a missing data file of a used till: refused, and it stays"),
+        (OpenFail::StillClosing(PathBuf::from("till.db")), 14, "the last till is still closing: said, and it stays"),
+        (OpenFail::WalNotOurs(PathBuf::from("till.db")), 10, "a -wal that is not the data file's: refused, and it stays"),
+        (OpenFail::Behind { db: PathBuf::from("till.db"), printed: "C1/26-27/4".into(), has: "C1/26-27/1".into() }, 11, "data older than the last printed bill: refused, and it stays"),
+    ] {
+        *d.h.till.borrow_mut() = Till::blocked(fail, Box::new(MemoryStore::sample()), d.clock.clone(), INR, GST);
+        d.h.after();
+        d.key(SK::Return);
+        d.key(SK::Escape);
+        c.check(name, s.get_screen() == 4 && s.get_block_kind() == kind && (kind > 9 || s.get_block_unsure() == (kind == 9)) && s.get_block_detail() == "till.db", format!("screen={} kind={}", s.get_screen(), s.get_block_kind()));
+    }
+
+    // last-bill was made again: asked until F10; a scanner's Enter does not answer it
+    let mut m = MemoryStore::sample();
+    m.set_setting("last_bill_remade", "C1/26-27/3").expect("setting");
+    *d.h.till.borrow_mut() = Till::new(Box::new(m), d.clock.clone(), INR, GST);
+    d.h.till.borrow_mut().ask_last_bill();
+    d.h.after();
+    d.key(SK::Return);
+    d.key(SK::Escape);
+    c.check("a last-bill that was made again: asked, with the last number", s.get_screen() == 4 && s.get_block_kind() == 12 && s.get_block_has() == "C1/26-27/3", format!("screen={} kind={}", s.get_screen(), s.get_block_kind()));
+    d.key(SK::F10);
+    let left = d.h.till.borrow().store.last_bill_remade();
+    c.check("F10 answers it and the till starts", s.get_screen() == 0 && left.is_none(), format!("screen={} left={left:?}", s.get_screen()));
+
+    busy_data_flow(None, &mut |name, ok, detail| c.check(name, ok, detail));
+
+    let ms = t0.elapsed().as_millis();
+    let _ = std::fs::remove_dir_all(selftest_dir());
+    println!("selftest: {} passed, {} failed ({} ms, {})", c.pass, c.fail, ms, headless::mem_line());
+    if c.fail == 0 {
+        0
+    } else {
+        1
+    }
+}
+
+/// A real file, opened beside the window as after a crash; then something else holds its write
+/// lock while the last-bill question is answered and while a bill is saved. `shots`: also
+/// PNGs of the three screens.
+fn busy_data_flow(shots: Option<&std::path::Path>, check: &mut dyn FnMut(&str, bool, String)) {
+    use crate::opening::Opening;
+    let shot = |d: &Driver, name: &str| shots.iter().for_each(|dir| d.shot(dir, name));
+    let clock = sample_clock();
+    let base = std::env::temp_dir().join(format!("bookledger-till-busy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (used, dir) = (base.join("used"), base.join("till"));
+    let unix = clock.now().unix;
+    // a till that was stopped suddenly: its files as they are while it is open
+    {
+        let mut s = open_till_store(&used, &KeySource::TestFile(used.join("test.key")), unix).expect("open");
+        s.set_setting("last_bill_remade", "C1/26-27/987").expect("setting");
+        std::fs::create_dir_all(&dir).expect("folder");
+        for f in ["till.db", "till.db-wal", "test.key", "setup-done", "last-bill"] {
+            std::fs::copy(used.join(f), dir.join(f)).expect("copy");
+        }
+    }
+    let d = start(Box::new(MemoryStore::sample()), clock.clone());
+    let src = || KeySource::TestFile(dir.join("test.key"));
+    let opened = Rc::new(std::cell::RefCell::new(None));
+    let to = opened.clone();
+    let timer = match Opening::start(dir.clone(), src(), unix) {
+        Ok(o) => crate::opening::checking(&d.ui, Rc::new(o), move |_, r| *to.borrow_mut() = Some(r)),
+        Err(e) => return check("the data opens beside the window", false, format!("{e:?}")),
+    };
+    let s = d.s();
+    check("while the data is opened: the checking screen", s.get_screen() == 4 && s.get_block_kind() == 13, format!("screen={} kind={}", s.get_screen(), s.get_block_kind()));
+    shot(&d, "24o-checking-the-data");
+    let t = std::time::Instant::now();
+    while opened.borrow().is_none() && t.elapsed().as_secs() < 60 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        headless::install().advance(40);
+    }
+    let store = match opened.take() {
+        Some(Ok(s)) => s,
+        other => return check("the data opens beside the window", false, format!("{:?}", other.map(|r| r.err()))),
+    };
+    check("the data opens beside the window, and the waiting ends", !timer.running(), String::new());
+    let other = open_till_store(&dir, &src(), unix).expect("second connection");
+    *d.h.till.borrow_mut() = Till::new(Box::new(store), clock, INR, GST);
+    d.h.till.borrow_mut().ask_last_bill();
+    d.h.after();
+    check("then what it has to ask", s.get_block_kind() == 12 && s.get_block_problem().is_empty(), format!("kind={}", s.get_block_kind()));
+    let hold = |on: bool| other.conn().execute_batch(if on { "BEGIN IMMEDIATE" } else { "COMMIT" }).expect("lock");
+    hold(true);
+    d.key(SK::F10);
+    let why = s.get_block_problem();
+    check("the answer cannot be saved: the reason is on the screen, and it stays", s.get_screen() == 4 && why.contains("database is locked"), format!("screen={} why={why}", s.get_screen()));
+    shot(&d, "24p-answer-not-saved");
+    hold(false);
+    d.key(SK::F10);
+    check("F10 again: saved, and the till starts", s.get_screen() == 0, format!("screen={}", s.get_screen()));
+    d.text("1");
+    d.typ("1111");
+    d.key(SK::Return);
+    d.key(SK::Escape); // skip the count: billing
+    d.add("sugar 1");
+    d.key(SK::F10);
+    hold(true);
+    d.key(SK::Return);
+    let bills = || other.conn().query_row("SELECT COUNT(*) FROM bills", [], |r| r.get::<_, i64>(0)).unwrap_or(-1);
+    check(
+        "the data is in use for 5 s: the bill is not saved, is still on screen, and the till says both",
+        s.get_dialog() == 2 && s.get_msg() == 23 && s.get_msg_arg().contains("database is locked") && s.get_lines().row_count() == 1 && bills() == 0,
+        format!("dialog={} msg={} arg={} lines={} bills={}", s.get_dialog(), s.get_msg(), s.get_msg_arg(), s.get_lines().row_count(), bills()),
+    );
+    shot(&d, "36-bill-not-saved-data-in-use");
+    hold(false);
+    d.key(SK::Return);
+    check("Enter again saves it, once", s.get_dialog() == 0 && s.get_lines().row_count() == 0 && bills() == 1, format!("dialog={} lines={} bills={}", s.get_dialog(), s.get_lines().row_count(), bills()));
+    drop((other, d));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Waits for the print queue, then lets the UI read it (as its 300 ms timer does).
+fn settle_print(d: &Driver) -> bool {
+    let idle = d.h.till.borrow().spool.wait_idle(20_000);
+    d.h.poll_print();
+    idle
+}
+
+fn print_flow(d: &Driver, c: &mut Checks) {
+    use crate::fakeprinter::{Behaviour, FakePrinter};
+    let s = d.s();
+    c.check("receipt words from the screens' translations match the English source", ui::receipt_words(&d.ui) == crate::receipt::Words::english(), "");
+    c.check("About: a till with no shop link says its products are sample data", !s.get_shop_linked(), "");
+    // a new shift (the last one was closed above)
+    d.text("1");
+    d.typ("1111");
+    d.key(SK::Return);
+    d.typ("2");
+    d.key(SK::Return);
+    c.check("print: billing again, no printer set", s.get_screen() == 2 && !s.get_printer_set(), format!("screen={} set={}", s.get_screen(), s.get_printer_set()));
+
+    // set a network printer from the top-bar printer icon
+    let mut fake = FakePrinter::start(Behaviour::Normal);
+    let port = fake.port();
+    s.invoke_pick("device".into(), 0);
+    c.check("print: the printer icon opens printer settings", s.get_dialog() == 10, format!("dialog={}", s.get_dialog()));
+    d.key(SK::RightArrow);
+    d.key(SK::RightArrow);
+    d.key(SK::Tab);
+    d.typ("127.0.0.1");
+    d.key(SK::Tab);
+    for _ in 0..4 {
+        d.key(SK::Backspace);
+    }
+    d.typ(&port.to_string());
+    d.key(SK::Return);
+    c.check("print: network printer saved", s.get_dialog() == 0 && s.get_toast_msg() == 47 && s.get_printer_set(), format!("dialog={} toast={} set={}", s.get_dialog(), s.get_toast_msg(), s.get_printer_set()));
+
+    // save -> drawer kick + receipt queued -> bytes at the printer
+    let waiting = s.get_sync_waiting();
+    d.add("sugar 1");
+    d.key(SK::F10);
+    c.check("print: with a printer set, the panel's button says Save and print", d.ui.get_pay_save_label() == "Save and print", d.ui.get_pay_save_label());
+    d.key(SK::Return);
+    let bill = s.get_toast_bill().to_string();
+    c.check("print: bill saved first", s.get_toast_kind() == 0 && s.get_sync_waiting() == waiting + 1, format!("{bill} waiting={}", s.get_sync_waiting()));
+    c.check("print: queue empties", settle_print(d), "");
+    let jobs = fake.wait_jobs(2);
+    c.check(
+        "print: printer got the drawer kick, then the receipt picture",
+        jobs.len() == 2 && jobs[0] == crate::printer::DRAWER_KICK_PIN2.to_vec() && jobs[1].starts_with(&[0x1B, 0x40, 0x1D, 0x76, 0x30, 0x00, 72, 0]) && jobs[1].ends_with(&[0x1D, 0x56, 0x41, 0x00]),
+        format!("jobs={} sizes={:?}", jobs.len(), jobs.iter().map(Vec::len).collect::<Vec<_>>()),
+    );
+    c.check("print: no problem shown", !s.get_printer_bad() && !s.get_drawer_bad(), "");
+
+    // the printer is switched off: the bill still saves, the problem shows with its reason
+    drop(fake);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    d.add("sugar 1");
+    d.key(SK::F10);
+    d.key(SK::Return);
+    let bill2 = s.get_toast_bill().to_string();
+    c.check("print: printer off, bill saved anyway", s.get_toast_kind() == 0 && s.get_sync_waiting() == waiting + 2 && bill2 != bill, format!("{bill2} waiting={}", s.get_sync_waiting()));
+    settle_print(d);
+    c.check(
+        "print: printer problem shown with the real reason and the bill to print",
+        s.get_printer_bad() && s.get_printer_fault() == 2 && s.get_printer_job() == bill2.as_str() && !s.get_printer_detail().is_empty() && s.get_drawer_bad(),
+        format!("bad={} fault={} job={} detail={}", s.get_printer_bad(), s.get_printer_fault(), s.get_printer_job(), s.get_printer_detail()),
+    );
+
+    // back on: Ctrl+P prints that bill (once), Ctrl+D tries the drawer again
+    fake = match FakePrinter::start_on(port, Behaviour::Normal) {
+        Ok(f) => f,
+        Err(e) => {
+            c.check("print: printer back on the same port", false, e.to_string());
+            return;
+        }
+    };
+    d.ctrl("p");
+    c.check("print: Ctrl+P reprints the bill that did not print", s.get_toast_msg() == 48 && s.get_toast_arg() == bill2.as_str(), format!("toast={} {}", s.get_toast_msg(), s.get_toast_arg()));
+    d.ctrl("d");
+    c.check("print: Ctrl+D tries the failed drawer again", s.get_toast_msg() == 18, format!("toast={}", s.get_toast_msg()));
+    settle_print(d);
+    let jobs = fake.wait_jobs(2);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let jobs_after = fake.jobs();
+    c.check(
+        "print: retry delivered once (receipt + kick), problem cleared",
+        jobs.len() == 2 && jobs_after.len() == 2 && jobs.iter().filter(|j| j.len() > 5).count() == 1 && !s.get_printer_bad() && !s.get_drawer_bad(),
+        format!("jobs={} bad={}/{}", jobs_after.len(), s.get_printer_bad(), s.get_drawer_bad()),
+    );
+
+    // no sale: supervisor PIN + reason, kept on this PC, then the drawer opens
+    let mark = d.h.till.borrow().store.outbox_mark();
+    d.ctrl("d");
+    c.check("print: Ctrl+D opens 'no sale'", s.get_dialog() == 11, format!("dialog={}", s.get_dialog()));
+    d.typ("9999");
+    d.typ("change for 500");
+    d.key(SK::Return);
+    settle_print(d);
+    let opens = d.h.till.borrow().store.no_sales(5);
+    c.check(
+        "print: no sale recorded locally (not queued for the server), drawer kicked",
+        s.get_toast_msg() == 49 && opens.len() == 1 && d.h.till.borrow().store.outbox_mark() == mark && fake.wait_jobs(3).len() == 3,
+        format!("toast={} opens={} jobs={}", s.get_toast_msg(), opens.len(), fake.jobs().len()),
+    );
+
+    // F9: reprint a chosen bill
+    d.key(SK::F9);
+    d.ctrl("p");
+    settle_print(d);
+    d.key(SK::Escape);
+    c.check("print: F9 + Ctrl+P reprints the chosen bill", fake.wait_jobs(4).len() == 4 && s.get_toast_msg() == 48, format!("jobs={} toast={}", fake.jobs().len(), s.get_toast_msg()));
+
+    // close shift, Ctrl+P: the shift summary with the screen's own figures; nothing closes
+    d.key(SK::F12);
+    let expected = s.get_cs_expected().to_string();
+    d.typ("1");
+    d.key(SK::Tab);
+    d.typ("drawer check");
+    let net = s.get_cs_net().to_string();
+    d.ctrl("p");
+    settle_print(d);
+    let jobs = fake.wait_jobs(5);
+    // the printer is in picture mode: the job is a picture; its rows are checked as text
+    let rows = {
+        let t = d.h.till.borrow();
+        t.shift_summary().map(|sum| crate::receipt::shift_rows(&sum, &t.spool.words(), &t.cur)).unwrap_or_default()
+    };
+    let has = |label: &str, value: &str| rows.iter().any(|r| matches!(r, crate::receipt::Row::Pair { left, right, .. } if left == label && right == value));
+    let note = rows.iter().any(|r| matches!(r, crate::receipt::Row::Center { text, .. } if text == "Note: drawer check"));
+    c.check(
+        "print: close shift Ctrl+P prints the summary with the screen's own figures",
+        s.get_toast_msg() == 50 && jobs.len() == 5 && jobs[4].starts_with(&[0x1B, 0x40, 0x1D, 0x76, 0x30]) && has("Expected in drawer", &expected) && has("NET", &net) && has("Counted", "₹1.00") && note,
+        format!("toast={} jobs={} expected={expected} net={net} rows={}", s.get_toast_msg(), jobs.len(), rows.len()),
+    );
+    c.check("print: printing the summary leaves the shift open", s.get_screen() == 3 && d.h.till.borrow().store.shift().is_some(), format!("screen={}", s.get_screen()));
+    d.key(SK::Escape);
+}
+
+// ---------------------------------------------------------------------------- shots
+
+pub fn shots(dir: PathBuf) -> i32 {
+    std::fs::create_dir_all(&dir).expect("create shots dir");
+    let mut d = start(Box::new(MemoryStore::sample()), sample_clock());
+
+    d.shot(&dir, "01-sign-in");
+    d.text("1");
+    d.typ("11");
+    d.shot(&dir, "01b-sign-in-pin");
+    d.typ("11");
+    d.key(SK::Return);
+    // count the opening cash: 6x500 5x200 10x100 8x50 10x20 10x10 + 140 coins = 5,840 (matches last close)
+    for (i, v) in ["6", "5", "10", "8", "10", "10", "140"].iter().enumerate() {
+        if i > 0 {
+            d.key(SK::Tab);
+        }
+        d.typ(v);
+    }
+    d.key(SK::UpArrow);
+    d.key(SK::UpArrow);
+    d.shot(&dir, "02-open-shift");
+    d.key(SK::Return);
+    d.shot(&dir, "03-billing-empty");
+
+    // the mockup's mid-bill
+    for q in ["wheat atta 5", "बासमती", "2*വെളിച്ചെ", "toor dal 1", "2*sugar 1", "iodised", "tea powder 250", "4*glucose biscuits 250", "detergent powder 1 kg"] {
+        d.add(q);
+    }
+    d.key(SK::F6);
+    d.typ("20");
+    d.key(SK::Return);
+    d.key(SK::F3);
+    d.typ("ram");
+    d.key(SK::Return);
+    d.shot(&dir, "04-billing-mid-bill");
+    d.size(1920, 1080);
+    d.shot(&dir, "04b-billing-mid-bill-1920x1080");
+    d.size(1366, 768);
+
+    d.typ("sun");
+    d.shot(&dir, "05-search-results");
+    d.size(1920, 1080);
+    d.shot(&dir, "05b-search-results-1920x1080");
+    d.size(1366, 768);
+    d.key(SK::Escape);
+
+    for _ in 0..6 {
+        d.key(SK::UpArrow);
+    }
+    d.key(SK::F4);
+    d.shot(&dir, "06-qty-rate-dialog");
+    d.key(SK::Escape);
+    // Tab: the quantity edited in place (selected: typing replaces it)
+    d.key(SK::Tab);
+    d.shot(&dir, "06b-qty-inline-edit");
+    d.typ("2.5");
+    d.key(SK::Return);
+    d.shot(&dir, "06c-qty-inline-edit-refused");
+    d.key(SK::Escape);
+
+    d.key(SK::F10);
+    d.alt("2");
+    d.typ("1000");
+    d.text("+");
+    d.typ("1000");
+    d.shot(&dir, "07-payment");
+    d.key(SK::Return);
+    d.shot(&dir, "08-bill-saved");
+
+    // three held bills at different times, then one on screen
+    d.clock.advance_minutes(100);
+    d.add("3*glucose biscuits 100");
+    d.add("tea powder 100");
+    d.add("sugar 1");
+    d.key(SK::F8);
+    d.clock.advance_minutes(23);
+    d.key(SK::F3);
+    d.typ("meena");
+    d.key(SK::Return);
+    for q in ["rice premium 5", "toor dal 1", "2*sugar 1", "milk 1", "bread 400", "eggs 12"] {
+        d.add(q);
+    }
+    d.key(SK::F8);
+    d.clock.advance_minutes(26);
+    d.add("2*iodised");
+    d.key(SK::F8);
+    d.text("x");
+    d.key(SK::Escape);
+    for q in ["wheat atta 5", "ചായപ്പൊടി", "हल्दी"] {
+        d.add(q);
+    }
+    d.key(SK::F7);
+    d.shot(&dir, "09-held-bills");
+    d.key(SK::Escape);
+
+    d.key(SK::F3);
+    d.typ("ra");
+    d.shot(&dir, "10-customer");
+    d.ctrl("n");
+    d.key(SK::Tab);
+    d.typ("9000012345");
+    d.shot(&dir, "10b-customer-quick-add");
+    d.key(SK::Escape);
+    d.key(SK::Escape);
+
+    for (i, name) in ["11a-offline", "11b-sending", "11c-checking", "11d-needs-owner"].iter().enumerate() {
+        let _ = i;
+        d.key(SK::F11);
+        d.shot(&dir, name);
+    }
+    d.key(SK::F11); // back to synced
+    d.shift_key(SK::F11);
+    d.shot(&dir, "15-printer-drawer-problem");
+    d.shift_key(SK::F11);
+    // printer settings (a network printer typed in) and "no sale"
+    d.s().invoke_pick("device".into(), 0);
+    d.key(SK::RightArrow);
+    d.key(SK::RightArrow);
+    d.key(SK::Tab);
+    d.typ("192.168.1.50");
+    d.shot(&dir, "15b-printer-settings");
+    d.key(SK::Escape); // not saved: nothing is sent to that address
+    // "no sale" needs a printer: a folder one for the picture, removed again after
+    let set = |p: crate::printer::Settings| {
+        let mut t = d.h.till.borrow_mut();
+        t.store.save_print_settings(&p).expect("print settings");
+        t.spool.set_settings(p);
+    };
+    set(crate::printer::Settings { target: crate::printer::Target::Folder(dir.join("prints").to_string_lossy().into()), ..Default::default() });
+    d.ctrl("d");
+    d.typ("99");
+    d.shot(&dir, "15c-no-sale");
+    d.key(SK::Escape);
+    set(crate::printer::Settings::default());
+    d.h.till.borrow_mut().hide_toast();
+    d.h.after();
+
+    d.clock.advance_minutes(560);
+    d.key(SK::F12);
+    d.typ("5000");
+    d.key(SK::Tab);
+    d.typ("Gave change twice on one bill");
+    d.shot(&dir, "13-close-shift");
+    d.key(SK::Escape);
+
+    d.ev(SK::Control.into(), true);
+    d.ev(SK::Shift.into(), true);
+    d.text("A");
+    d.ev(SK::Shift.into(), false);
+    d.ev(SK::Control.into(), false);
+    d.shot(&dir, "16-about");
+    d.key(SK::Escape);
+
+    // bills on this PC, void, return
+    d.key(SK::F9);
+    d.shot(&dir, "17-bills-on-this-pc");
+    d.key(SK::Delete);
+    d.typ("99");
+    d.key(SK::Tab);
+    d.typ("Customer changed mind");
+    d.shot(&dir, "18-void");
+    d.key(SK::Escape);
+    d.key(SK::Escape);
+    return_shots(&d, &dir);
+
+    // loose item by weight + a line that takes stock below zero
+    d.key(SK::F8);
+    d.text("x");
+    d.key(SK::Escape);
+    for q in ["0.75*onion loose", "1.250*raw rice loose", "3*sunrise cream", "sugar 1"] {
+        d.add(q);
+    }
+    d.shot(&dir, "20-loose-and-below-zero");
+
+    // offline banners from the real rules: 2 days without the server, then the limit
+    d.clock.advance_minutes(2 * 24 * 60);
+    d.h.after();
+    d.shot(&dir, "21-offline-2-days");
+    d.clock.advance_minutes(29 * 24 * 60);
+    d.h.after();
+    d.shot(&dir, "22-offline-limit-reached");
+    d.clock.set(Stamp::civil(2026, 12, 12, 1, 0, 330)); // 8 h before the last bill
+    d.h.after();
+    d.shot(&dir, "23-clock-behind");
+
+    // the server link: shop sign-in (first link), then a signed-out banner
+    {
+        let mut t = d.h.till.borrow_mut();
+        let clock = d.clock.clone();
+        clock.set(Stamp::civil(2026, 12, 12, 9, 2, 330));
+        *t = Till::new(Box::new(MemoryStore::sample()), clock, INR, GST);
+        t.set_net(crate::app::NetView { phase: crate::sync::Phase::NeedSignIn, ready: true, ..Default::default() });
+    }
+    d.typ("owner@shop.in");
+    d.key(SK::Return);
+    d.typ("secret12");
+    d.shot(&dir, "25-shop-sign-in");
+    {
+        let mut t = d.h.till.borrow_mut();
+        t.set_net(crate::app::NetView { phase: crate::sync::Phase::NeedSignIn, ready: true, sign_in_error: "sign-in refused: HTTP 400: Invalid login credentials".into(), ..Default::default() });
+    }
+    d.h.after();
+    d.shot(&dir, "26-shop-sign-in-refused");
+
+    // the blocking screen when the key is missing
+    {
+        let mut t = d.h.till.borrow_mut();
+        let clock = d.clock.clone();
+        *t = Till::blocked(OpenFail::KeyMissing(PathBuf::from("%LOCALAPPDATA%\\bookledger\\till\\till.db")), Box::new(MemoryStore::sample()), clock, INR, GST);
+    }
+    d.h.after();
+    d.shot(&dir, "24-blocked-key-missing");
+
+    // a second till started on a data folder that is already open
+    {
+        let mut t = d.h.till.borrow_mut();
+        let clock = d.clock.clone();
+        *t = Till::blocked(OpenFail::AlreadyOpen(PathBuf::from("%LOCALAPPDATA%\\bookledger\\till")), Box::new(MemoryStore::sample()), clock, INR, GST);
+    }
+    d.h.after();
+    d.shot(&dir, "24b-blocked-already-open");
+    *d.h.till.borrow_mut() = Till::blocked(OpenFail::StillClosing(PathBuf::from("%LOCALAPPDATA%\\bookledger\\till")), Box::new(MemoryStore::sample()), d.clock.clone(), INR, GST);
+    d.h.after();
+    d.shot(&dir, "24q-still-closing");
+
+    // the data file was last used by a newer till; then one whose version is unreadable
+    let db = PathBuf::from("%LOCALAPPDATA%\\bookledger\\till\\till.db");
+    for (fail, name) in [
+        (OpenFail::NewerFile { db: db.clone(), file: 4, known: 3 }, "24c-blocked-newer-file"),
+        (OpenFail::VersionUnreadable { db: db.clone(), why: "the version record is damaged".into() }, "24d-blocked-version-unreadable"),
+        (OpenFail::KeyWrong(db.clone()), "24e-blocked-wrong-key-or-damaged"),
+        (OpenFail::EmptyFile { db: db.clone(), finished: true }, "24f-blocked-empty-file"),
+        (OpenFail::MissingFile { db: db.clone(), finished: true }, "24g-blocked-missing-file"),
+        (OpenFail::MissingFile { db: db.clone(), finished: false }, "24h-blocked-missing-file-unsure"),
+        (OpenFail::WalNotOurs(db.clone()), "24j-blocked-files-do-not-belong"),
+        (OpenFail::Behind { db: db.clone(), printed: "C1/26-27/1042".into(), has: "C1/26-27/987".into() }, "24k-blocked-older-than-last-bill"),
+        (OpenFail::Behind { db: db.clone(), printed: "C1/26-27/1042".into(), has: "none".into() }, "24l-blocked-older-than-last-bill-none"),
+        (OpenFail::Behind { db, printed: "C1/26-27/1042".into(), has: crate::secure::UNREADABLE.into() }, "24m-blocked-numbers-unreadable"),
+    ] {
+        *d.h.till.borrow_mut() = Till::blocked(fail, Box::new(MemoryStore::sample()), d.clock.clone(), INR, GST);
+        d.h.after();
+        d.shot(&dir, name);
+    }
+
+    // a good start, but the first-setup marker would not go away
+    *d.h.till.borrow_mut() = Till::new(Box::new(MemoryStore::sample()), d.clock.clone(), INR, GST);
+    d.h.till.borrow_mut().note_setup_file("first-setup stays");
+    d.h.after();
+    d.shot(&dir, "24i-setup-file-stays");
+
+    // last-bill was gone and was made again
+    let mut m = MemoryStore::sample();
+    m.set_setting("last_bill_remade", "C1/26-27/987, C1/26-27/R12").expect("setting");
+    *d.h.till.borrow_mut() = Till::new(Box::new(m), d.clock.clone(), INR, GST);
+    d.h.till.borrow_mut().ask_last_bill();
+    d.h.after();
+    d.shot(&dir, "24n-check-the-last-bill");
+
+    let mut bad = 0;
+    busy_data_flow(Some(&dir), &mut |name, ok, detail| {
+        if !ok {
+            println!("FAIL {name}  {detail}");
+            bad = 1;
+        }
+    });
+
+    pay_shots(&dir);
+    return_refused_shots(&dir);
+
+    println!("shots: done ({})", headless::mem_line());
+    bad
+}
+
+/// Return mode (mockups/till-return-refund.html, option 2B) on the 9-line bill saved
+/// above: the bill list, return mode, the limit, the confirm, done, the second return
+/// and the marks, a voided bill refused.
+fn return_shots(d: &Driver, dir: &std::path::Path) {
+    d.key(SK::F9);
+    // the 9-line bill is the oldest: type its number
+    d.typ("1");
+    d.shot(dir, "19-return-find-bill");
+    d.key(SK::Return);
+    d.typ("1");
+    d.shot(dir, "19b-return-mode");
+    // the 4 glucose biscuits line: 5 is more than sold
+    for _ in 0..7 {
+        d.key(SK::DownArrow);
+    }
+    d.typ("5");
+    d.shot(dir, "19c-return-over-the-limit");
+    d.key(SK::Backspace);
+    d.typ("2");
+    d.key(SK::Return);
+    d.shot(dir, "19d-return-confirm");
+    d.key(SK::Return);
+    d.shot(dir, "19e-return-done");
+    d.key(SK::Return);
+    // the same bill again: earlier returns counted, a line locked after all of it is back
+    d.key(SK::F9);
+    d.typ("1");
+    d.key(SK::Return);
+    d.text("+");
+    d.text("+");
+    d.shot(dir, "19f-return-second");
+    d.alt("2");
+    d.key(SK::Return);
+    d.key(SK::Return);
+    d.key(SK::Return);
+    d.key(SK::F9);
+    d.shot(dir, "19g-bill-list-marks");
+    d.key(SK::Escape);
+}
+
+/// On a fresh till: a return with no internet (the done screen says so), then a fully
+/// returned bill and a voided one side by side in the list, the voided one refused.
+fn return_refused_shots(dir: &std::path::Path) {
+    let d = start(Box::new(MemoryStore::sample()), sample_clock());
+    d.text("1");
+    d.typ("1111");
+    d.key(SK::Return);
+    d.key(SK::Escape); // skip the count: billing
+    // linked to a shop, no internet now (no sender runs here: nothing is sent)
+    d.h.till.borrow_mut().set_net(crate::app::NetView { phase: crate::sync::Phase::Linked, online: false, ready: true, linked: true, ..Default::default() });
+    d.add("3*sugar 1");
+    d.add("tea powder 250");
+    d.key(SK::F10);
+    d.key(SK::Return);
+    d.key(SK::F9);
+    d.key(SK::Return);
+    d.ctrl("a");
+    d.key(SK::Return);
+    d.key(SK::Return);
+    d.shot(dir, "19i-return-done-offline");
+    d.key(SK::Return);
+    d.add("2*sugar 1");
+    d.key(SK::F10);
+    d.key(SK::Return);
+    d.key(SK::F9);
+    d.key(SK::Delete);
+    d.typ("9999");
+    d.typ("Rang up twice");
+    d.key(SK::Return);
+    d.add("sugar 1");
+    d.key(SK::F10);
+    d.key(SK::Return);
+    d.key(SK::F9);
+    d.key(SK::DownArrow);
+    d.shot(dir, "19h-voided-bill-refused");
+    d.key(SK::DownArrow);
+    d.key(SK::Return);
+    d.shot(dir, "19j-fully-returned-refused");
+    d.key(SK::Escape);
+}
+
+/// The payment panel (F10) in the approved mockup's states (payment-rework option E):
+/// a 9-line bill with a customer paid exact, with change, as a split; then a 30-line
+/// bill; plus a narrow window, a refused method and a long customer name.
+fn pay_shots(dir: &std::path::Path) {
+    let mut d = start(Box::new(MemoryStore::sample()), sample_clock());
+    d.text("1");
+    d.typ("1111");
+    d.key(SK::Return);
+    d.key(SK::Escape); // skip the count: billing
+    for q in ["wheat atta 5", "sona masoori rice 5", "toor dal 1", "2*sugar 1", "groundnut oil 1", "tea powder 250", "4*glucose biscuits 100", "matchbox 1", "2*coriander powder 100"] {
+        d.add(q);
+    }
+    d.key(SK::F3);
+    d.typ("ram");
+    d.key(SK::Return);
+    d.key(SK::F10);
+    d.shot(dir, "30-pay-exact");
+    // the customer hands over the next ₹500 note above the total
+    let total = d.h.till.borrow().bill.totals().total;
+    let gave = (total / 50_000 + 1) * 500;
+    d.typ(&gave.to_string());
+    d.shot(dir, "31-pay-change-due");
+    d.size(1920, 1080);
+    d.shot(dir, "31b-pay-change-due-1920x1080");
+    d.size(1366, 768);
+    // split: ₹800 by UPI kept, ₹300 cash being typed
+    d.key(SK::Escape);
+    d.key(SK::F10);
+    d.alt("2");
+    d.typ("800");
+    d.text("+");
+    d.typ("300");
+    d.shot(dir, "32-pay-split");
+    d.size(1280, 720);
+    d.shot(dir, "32b-pay-split-1280x720");
+    d.size(1366, 768);
+    d.key(SK::Escape);
+    d.shot(dir, "33-pay-esc-back-to-bill");
+
+    // a 30-line wholesale bill, no customer
+    d.key(SK::F8);
+    d.text("x");
+    d.key(SK::Escape);
+    for q in [
+        "6*atta 10", "4*sona masoori rice 25", "20*toor dal 1", "10*moong dal 1", "10*chana dal 1", "8*urad dal 1", "10*masoor dal 1", "2*groundnut oil 5",
+        "24*sunflower oil 1", "12*coconut oil 500", "5*tea powder 1 kg", "4*filter coffee 500", "30*iodised", "10*jaggery 1", "10*poha 1", "10*rava 1",
+        "10*maida 1", "6*besan 1", "10*turmeric powder 200", "10*chilli powder 200", "10*coriander powder 200", "12*mustard seeds 100", "12*cumin seeds 100",
+        "48*glucose biscuits 100", "10*detergent powder 2", "36*toilet soap 100", "10*matchbox 10", "6*tamarind 500", "10*marie biscuits 250", "12*milk 1",
+    ] {
+        d.add(q);
+    }
+    println!("pay shots: long bill has {} lines", d.s().get_lines().row_count());
+    d.key(SK::F10);
+    d.shot(dir, "34-pay-long-bill");
+    // where the mockup is silent: a refused method, a long customer name
+    d.alt("4");
+    d.shot(dir, "35-pay-credit-refused");
+    d.key(SK::Escape);
+    d.key(SK::F3);
+    d.ctrl("n");
+    d.typ("Sri Venkateswara Wholesale Provisions and General Stores");
+    d.key(SK::Tab);
+    d.typ("9000012345");
+    d.key(SK::Return);
+    d.key(SK::F10);
+    d.alt("4");
+    d.shot(dir, "36-pay-long-customer-name-credit");
+    d.key(SK::Escape);
+}

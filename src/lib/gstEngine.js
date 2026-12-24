@@ -5,6 +5,7 @@
  * and Number-to-Words conversion for GST Compliance.
  */
 import { computeLineTax } from './taxLine';
+import { noNegZero } from './utils';
 
 /**
  * Formats a number as Indian Rupee (INR)
@@ -16,7 +17,7 @@ export const formatINR = (amount) => {
     currency: 'INR',
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
-  }).format(amount);
+  }).format(noNegZero(Number(amount)));
 };
 
 /**
@@ -54,6 +55,18 @@ export const amountToWords = (amount) => {
 };
 
 /**
+ * The GST rate a sale line charges: the rate it carries (the product's own
+ * `taxRate`, copied onto the line), else 0. Never an assumed rate -- until
+ * Dec 2026 a line with no rate was charged 18%, GST nobody chose (owner's
+ * decision: no GST is ever invented). An explicit 0 stays 0. The phone's
+ * cart does the same (product.taxRate, default 0).
+ */
+export const lineTaxRate = (raw) => {
+  const r = parseFloat(raw);
+  return Number.isFinite(r) && r >= 0 ? r : 0;
+};
+
+/**
  * Comprehensive GST Calculation
  * Returns all tax components and summaries for an invoice.
  */
@@ -69,16 +82,23 @@ export const amountToWords = (amount) => {
  * are already positional and a caller passing 'INCLUSIVE' into the wrong slot
  * would silently become a client state.
  */
+/**
+ * Inter-state only when BOTH states are known and differ. If the seller's
+ * state isn't set (common when the business profile is incomplete), default
+ * to intra-state (CGST+SGST) instead of dumping everything into IGST. The one
+ * place-of-supply rule: calculateGST and the POS totals both read it.
+ */
+export const isInterstateSupply = (businessState = '', clientState = '') => {
+  const b = typeof businessState === 'string' ? businessState.trim().toLowerCase() : '';
+  const c = typeof clientState === 'string' ? clientState.trim().toLowerCase() : '';
+  return b !== '' && c !== '' && b !== c;
+};
+
 export const calculateGST = (items = [], businessState = '', clientState = '', opts = {}) => {
   const mode = String(opts.taxMode || 'EXCLUSIVE').toUpperCase();
   const inclusive = mode === 'INCLUSIVE';
   const noTax = mode === 'NONE';
-  const safeBusinessState = typeof businessState === 'string' ? businessState.trim().toLowerCase() : '';
-  const safeClientState = typeof clientState === 'string' ? clientState.trim().toLowerCase() : '';
-  // Inter-state only when BOTH states are known and differ. If the seller's
-  // state isn't set (common when the business profile is incomplete), default
-  // to intra-state (CGST+SGST) instead of dumping everything into IGST.
-  const isInterstate = safeBusinessState !== '' && safeClientState !== '' && safeBusinessState !== safeClientState;
+  const isInterstate = isInterstateSupply(businessState, clientState);
   
   let subtotal = 0;
   let totalDiscount = 0;
@@ -94,16 +114,16 @@ export const calculateGST = (items = [], businessState = '', clientState = '', o
     const qty = parseFloat(item.qty || item.quantity || 0);
     const rate = parseFloat(item.rate || item.sellingPrice || 0);
     const discPercent = parseFloat(item.discountPercent || 0);
-    // Honour an explicit 0% — `|| 18` wrongly treated 0 as "missing" and taxed
-    // GST-exempt items at 18%. Only fall back to 18 when truly absent.
-    const _tr = parseFloat(item.taxRate);
     // NONE: the shop does not file GST, so nothing is split out and the price
     // stands as the final figure -- the same rule the POS applies.
-    const taxRate = noTax ? 0 : (Number.isFinite(_tr) ? _tr : 18);
+    const taxRate = noTax ? 0 : lineTaxRate(item.taxRate);
     const hsn = item.hsn_code || item.sku || 'N/A';
 
     // Shared per-line math (same primitive the report engine uses).
-    const L = computeLineTax({ qty, rate, discountPercent: discPercent, taxRate, interstate: isInterstate, inclusive });
+    // discountAbs: a flat rupee amount off this line (a bill's order
+    // discount shared over its lines, lib/counterInvoice). A percent wins.
+    const discAbs = discPercent ? 0 : (parseFloat(item.discountAbs || 0) || 0);
+    const L = computeLineTax({ qty, rate, discountAbs: discAbs, discountPercent: discPercent, taxRate, interstate: isInterstate, inclusive });
     const itemSubtotal = L.gross;
     const itemDiscount = L.discount;
     const itemTaxable = L.taxable;

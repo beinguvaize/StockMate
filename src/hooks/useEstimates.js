@@ -2,10 +2,12 @@
 // Mirrors invoice fields but never touches stock or payments. Status flow:
 // DRAFT → SENT → ACCEPTED → CONVERTED (or REJECTED/EXPIRED).
 import { useState, useEffect, useCallback } from 'react';
-import { supabase, restInsert } from '../lib/supabase';
+import { supabase, restInsert, restRpc } from '../lib/supabase';
+import { invoiceOnlySaveResult } from '../lib/invoiceOnly';
 import { normalizeNumericRows } from '../lib/numeric';
 import { generateRef } from '../lib/utils';
 import { isElectron, queueFirst, upsertCachedRow, readCacheThenRevalidate } from '../lib/offline/hookAdapter';
+import { withStatus } from '../lib/serverReach';
 
 const NUMERIC = ['taxable_amount','tax_total','cgst_amount','sgst_amount','igst_amount','discount_total','round_off','grand_total'];
 
@@ -39,7 +41,9 @@ export function useEstimates(tenantId) {
   const create = async (est) => {
     // Was EST-<time> with no random part: two estimates in one millisecond
     // (or on two tills) shared an id.
-    const id = generateRef('EST');
+    // The caller's id when it gives one (New document keeps one per form, so
+    // a second press after an unclear answer is the same estimate).
+    const id = est.id || generateRef('EST');
     const row = {
       id, tenant_id: tenantId,
       doc_type: est.doc_type || 'QUOTATION',
@@ -86,6 +90,21 @@ export function useEstimates(tenantId) {
     }
   };
 
+  /**
+   * "Invoice only" (doc_type MANUAL_INVOICE): saved by the server, which gives
+   * the shop's next MB-0001 number (create_invoice_only, migration 20270177).
+   * Never queued, on any platform: an invoice handed to a customer carries
+   * its real number, so with no server the save fails and says so.
+   * `id` is made once per document by the caller and sent again on a retry;
+   * the server then answers with the row it already has (created: false).
+   */
+  const createInvoiceOnly = async (id, doc) => {
+    const { data, error } = await restRpc('create_invoice_only', { p_id: id, p_doc: doc });
+    const out = invoiceOnlySaveResult(id, data, error);
+    if (!out.error) fetchAll(); // refresh in background — don't block Save
+    return out;
+  };
+
   const update = async (id, patch) => {
     try {
       if (isElectron()) {
@@ -96,9 +115,9 @@ export function useEstimates(tenantId) {
           return { error: null, queued: true };
         }
       }
-      const { error } = await supabase.from('estimates')
+      const { error } = withStatus(await supabase.from('estimates')
         .update({ ...patch, updated_at: new Date().toISOString() })
-        .eq('id', id).eq('tenant_id', tenantId);
+        .eq('id', id).eq('tenant_id', tenantId));
       if (!error) await fetchAll();
       return { error };
     } catch (e) { return { error: e }; }
@@ -113,9 +132,9 @@ export function useEstimates(tenantId) {
         return { error: null, queued: true };
       }
     }
-    const { error } = await supabase.from('estimates')
+    const { error } = withStatus(await supabase.from('estimates')
       .update({ status, updated_at: new Date().toISOString(), ...extra })
-      .eq('id', id).eq('tenant_id', tenantId);
+      .eq('id', id).eq('tenant_id', tenantId));
     if (!error) await fetchAll();
     return { error };
   };
@@ -129,12 +148,12 @@ export function useEstimates(tenantId) {
         return { error: null, queued: true };
       }
     }
-    const { error } = await supabase.from('estimates')
+    const { error } = withStatus(await supabase.from('estimates')
       .update({ deleted_at: new Date().toISOString() })
-      .eq('id', id).eq('tenant_id', tenantId);
+      .eq('id', id).eq('tenant_id', tenantId));
     if (!error) await fetchAll();
     return { error };
   };
 
-  return { estimates, loading, refetch: fetchAll, nextNumber, create, update, setStatus, remove };
+  return { estimates, loading, refetch: fetchAll, nextNumber, create, createInvoiceOnly, update, setStatus, remove };
 }

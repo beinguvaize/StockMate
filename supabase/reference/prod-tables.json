@@ -1,0 +1,4660 @@
+{
+ "note": "Read-only reference copy of production table DEFINITIONS (no rows). Not a migration; never apply.",
+ "captured_at": "2026-12-05",
+ "source": "information_schema.columns, pg_get_triggerdef, pg_get_constraintdef on production",
+ "verification": {
+  "columns": {
+   "count": 509,
+   "md5": "4601de64632b93d426d5aa9143a632aa",
+   "of": "string_agg(table|column|type|coalesce(default,'<null>')|nullable, newline order by table, ordinal_position)"
+  },
+  "triggers_md5": "d47efa4c47fa5e8266327def3220775f",
+  "constraints_md5": "a27e3624b728dbb27bb0899d6ab17687",
+  "constraints_note": "20 tables md5-checked at first capture; the other 6 (and the 5 extra tables) captured in step 1b."
+ },
+ "tables": {
+  "account_transactions": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "account_id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "date",
+     "type": "date",
+     "default": "CURRENT_DATE",
+     "nullable": false
+    },
+    {
+     "name": "direction",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "amount",
+     "type": "numeric",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "mode",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "ref_type",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "ref_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "counter_account_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "note",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "location_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_gl_sale_receipts AFTER INSERT OR DELETE OR UPDATE ON public.account_transactions FOR EACH ROW EXECUTE FUNCTION gl_post_sale_receipts()"
+   ],
+   "constraints": [
+    {
+     "name": "account_transactions_account_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE"
+    },
+    {
+     "name": "account_transactions_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    }
+   ]
+  },
+  "accounts": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "name",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "type",
+     "type": "text",
+     "default": "'BANK'::text",
+     "nullable": false
+    },
+    {
+     "name": "bank_name",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "account_no",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "ifsc",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "opening_balance",
+     "type": "numeric",
+     "default": "0",
+     "nullable": false
+    },
+    {
+     "name": "is_default",
+     "type": "boolean",
+     "default": "false",
+     "nullable": false
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "loan_principal",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "loan_rate",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "loan_tenure_months",
+     "type": "integer",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "loan_start",
+     "type": "date",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "loan_emi",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "lender",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "linked_bank_account_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "upi_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [],
+   "constraints": [
+    {
+     "name": "accounts_linked_bank_account_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (linked_bank_account_id) REFERENCES accounts(id)"
+    },
+    {
+     "name": "accounts_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    }
+   ]
+  },
+  "business_profile": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "name",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "address",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "phone",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "email",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "website",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "country",
+     "type": "text",
+     "default": "'India'::text",
+     "nullable": true
+    },
+    {
+     "name": "currency",
+     "type": "text",
+     "default": "'INR'::text",
+     "nullable": true
+    },
+    {
+     "name": "currencySymbol",
+     "type": "text",
+     "default": "'₹'::text",
+     "nullable": true
+    },
+    {
+     "name": "taxId",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "logo",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "lowStockThreshold",
+     "type": "numeric",
+     "default": "10",
+     "nullable": true
+    },
+    {
+     "name": "pan_no",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "bank_name",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "account_no",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "ifsc_code",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "upi_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "gst_no",
+     "type": "text",
+     "default": "''::text",
+     "nullable": true
+    },
+    {
+     "name": "state",
+     "type": "text",
+     "default": "''::text",
+     "nullable": true
+    },
+    {
+     "name": "state_code",
+     "type": "text",
+     "default": "''::text",
+     "nullable": true
+    },
+    {
+     "name": "logo_url",
+     "type": "text",
+     "default": "''::text",
+     "nullable": true
+    },
+    {
+     "name": "invoice_prefix",
+     "type": "text",
+     "default": "'INV'::text",
+     "nullable": true
+    },
+    {
+     "name": "invoice_counter",
+     "type": "integer",
+     "default": "1",
+     "nullable": true
+    },
+    {
+     "name": "invoice_terms",
+     "type": "text",
+     "default": "'Payment due within 30 days. Goods once sold will not be taken back. Subject to local jurisdiction.'::text",
+     "nullable": true
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": "'a0000000-0000-0000-0000-000000000001'::uuid",
+     "nullable": false
+    },
+    {
+     "name": "timezone",
+     "type": "text",
+     "default": "'Asia/Kolkata'::text",
+     "nullable": true
+    },
+    {
+     "name": "locale",
+     "type": "text",
+     "default": "'en-IN'::text",
+     "nullable": true
+    },
+    {
+     "name": "theme",
+     "type": "text",
+     "default": "'signature'::text",
+     "nullable": true
+    },
+    {
+     "name": "bill_settings",
+     "type": "jsonb",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "tax_mode",
+     "type": "text",
+     "default": "'EXCLUSIVE'::text",
+     "nullable": false
+    },
+    {
+     "name": "auto_irn_enabled",
+     "type": "boolean",
+     "default": "false",
+     "nullable": true
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "signature_url",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "print_settings",
+     "type": "jsonb",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "block_negative_stock",
+     "type": "boolean",
+     "default": "false",
+     "nullable": false
+    },
+    {
+     "name": "address_line1",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "address_area",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "address_landmark",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "address_city",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "address_pin",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_business_profile_address_parts BEFORE INSERT OR UPDATE ON public.business_profile FOR EACH ROW EXECUTE FUNCTION business_profile_address_parts()",
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.business_profile FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER trg_sync_record_delete AFTER DELETE ON public.business_profile FOR EACH ROW EXECUTE FUNCTION sync_record_delete()"
+   ],
+   "constraints": [
+    {
+     "name": "business_profile_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "business_profile_tax_mode_check",
+     "kind": "check",
+     "def": "CHECK ((tax_mode = ANY (ARRAY['INCLUSIVE'::text, 'EXCLUSIVE'::text, 'NONE'::text])))"
+    },
+    {
+     "name": "business_profile_tenant_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id)"
+    },
+    {
+     "name": "business_profile_tenant_id_key",
+     "kind": "unique",
+     "def": "UNIQUE (tenant_id)"
+    }
+   ]
+  },
+  "client_payments": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "client_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "amount",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "date",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "notes",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": true
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": "'a0000000-0000-0000-0000-000000000001'::uuid",
+     "nullable": false
+    },
+    {
+     "name": "payment_method",
+     "type": "text",
+     "default": "'CASH'::text",
+     "nullable": true
+    },
+    {
+     "name": "recorded_by",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_client_payments_post_ledger AFTER INSERT OR UPDATE ON public.client_payments FOR EACH ROW EXECUTE FUNCTION post_client_payment_to_ledger()",
+    "CREATE TRIGGER trg_gl_client_payments AFTER INSERT OR DELETE OR UPDATE ON public.client_payments FOR EACH ROW EXECUTE FUNCTION gl_post_client_payments()",
+    "CREATE TRIGGER trg_payments_outstanding AFTER INSERT OR DELETE OR UPDATE ON public.client_payments FOR EACH ROW EXECUTE FUNCTION _trg_payments_recalc_outstanding()",
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.client_payments FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER trg_sync_record_delete AFTER DELETE ON public.client_payments FOR EACH ROW EXECUTE FUNCTION sync_record_delete()"
+   ],
+   "constraints": [
+    {
+     "name": "client_payments_client_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (client_id) REFERENCES clients(id)"
+    },
+    {
+     "name": "client_payments_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "client_payments_tenant_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id)"
+    }
+   ]
+  },
+  "clients": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "name",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "contact",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "phone",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "address",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": true
+    },
+    {
+     "name": "balance",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "outstanding_balance",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "email",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "credit_limit",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "gstin",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "gst_no",
+     "type": "text",
+     "default": "''::text",
+     "nullable": true
+    },
+    {
+     "name": "billing_address",
+     "type": "text",
+     "default": "''::text",
+     "nullable": true
+    },
+    {
+     "name": "shipping_address",
+     "type": "text",
+     "default": "''::text",
+     "nullable": true
+    },
+    {
+     "name": "state",
+     "type": "text",
+     "default": "''::text",
+     "nullable": true
+    },
+    {
+     "name": "state_code",
+     "type": "text",
+     "default": "''::text",
+     "nullable": true
+    },
+    {
+     "name": "is_seed",
+     "type": "boolean",
+     "default": "false",
+     "nullable": true
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": "'a0000000-0000-0000-0000-000000000001'::uuid",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "client_type",
+     "type": "text",
+     "default": "'B2C'::text",
+     "nullable": false
+    },
+    {
+     "name": "price_tier",
+     "type": "text",
+     "default": "'RETAIL'::text",
+     "nullable": false
+    },
+    {
+     "name": "credit_days",
+     "type": "integer",
+     "default": "0",
+     "nullable": false
+    },
+    {
+     "name": "pin_code",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "group_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "pan_number",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "opening_balance",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "opening_balance_type",
+     "type": "text",
+     "default": "'debit'::text",
+     "nullable": true
+    },
+    {
+     "name": "loyalty_points",
+     "type": "integer",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "aadhaar",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.clients FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER trg_soft_delete BEFORE DELETE ON public.clients FOR EACH ROW EXECUTE FUNCTION soft_delete_row()"
+   ],
+   "constraints": [
+    {
+     "name": "clients_group_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (group_id) REFERENCES client_groups(id)"
+    },
+    {
+     "name": "clients_tenant_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id)"
+    },
+    {
+     "name": "shops_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    }
+   ]
+  },
+  "day_book": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "date",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "opening_balance",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "closing_balance",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "total_sales",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "total_expenses",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": true
+    },
+    {
+     "name": "is_closed",
+     "type": "boolean",
+     "default": "false",
+     "nullable": true
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": "'a0000000-0000-0000-0000-000000000001'::uuid",
+     "nullable": false
+    },
+    {
+     "name": "closed_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "physical_cash",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "variance",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "location_id",
+     "type": "uuid",
+     "default": "'00000000-0000-0000-0000-000000000000'::uuid",
+     "nullable": false
+    },
+    {
+     "name": "closed_by",
+     "type": "uuid",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.day_book FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER trg_sync_record_delete AFTER DELETE ON public.day_book FOR EACH ROW EXECUTE FUNCTION sync_record_delete()"
+   ],
+   "constraints": [
+    {
+     "name": "day_book_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "day_book_tenant_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id)"
+    }
+   ]
+  },
+  "inventory_balances": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "uuid",
+     "default": "gen_random_uuid()",
+     "nullable": false
+    },
+    {
+     "name": "location_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "product_id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "quantity",
+     "type": "double precision",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": true
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": "'a0000000-0000-0000-0000-000000000001'::uuid",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.inventory_balances FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER trg_skip_service_balance BEFORE INSERT ON public.inventory_balances FOR EACH ROW EXECUTE FUNCTION skip_stock_rows_for_services()",
+    "CREATE TRIGGER trg_sync_product_stock AFTER INSERT OR DELETE OR UPDATE ON public.inventory_balances FOR EACH ROW EXECUTE FUNCTION sync_product_stock_sum()",
+    "CREATE TRIGGER trg_sync_record_delete AFTER DELETE ON public.inventory_balances FOR EACH ROW EXECUTE FUNCTION sync_record_delete()"
+   ],
+   "constraints": [
+    {
+     "name": "inventory_balances_location_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (location_id) REFERENCES inventory_locations(id) ON DELETE CASCADE"
+    },
+    {
+     "name": "inventory_balances_location_id_product_id_tenant_id_key",
+     "kind": "unique",
+     "def": "UNIQUE (location_id, product_id, tenant_id)"
+    },
+    {
+     "name": "inventory_balances_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "inventory_balances_tenant_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id)"
+    },
+    {
+     "name": "uq_inventory_balances_product_location",
+     "kind": "unique",
+     "def": "UNIQUE (product_id, location_id)"
+    }
+   ]
+  },
+  "inventory_locations": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "uuid",
+     "default": "gen_random_uuid()",
+     "nullable": false
+    },
+    {
+     "name": "name",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "type",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "reference_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": true
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": "'a0000000-0000-0000-0000-000000000001'::uuid",
+     "nullable": false
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.inventory_locations FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER trg_soft_delete BEFORE DELETE ON public.inventory_locations FOR EACH ROW EXECUTE FUNCTION soft_delete_row()"
+   ],
+   "constraints": [
+    {
+     "name": "inventory_locations_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "inventory_locations_tenant_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id)"
+    },
+    {
+     "name": "inventory_locations_type_check",
+     "kind": "check",
+     "def": "CHECK ((type = ANY (ARRAY['WAREHOUSE'::text, 'VEHICLE'::text])))"
+    }
+   ]
+  },
+  "invoice_counters": {
+   "columns": [
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "series",
+     "type": "text",
+     "default": "'DEFAULT'::text",
+     "nullable": false
+    },
+    {
+     "name": "fy",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "last_number",
+     "type": "bigint",
+     "default": "0",
+     "nullable": false
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.invoice_counters FOR EACH ROW EXECUTE FUNCTION set_updated_at()"
+   ],
+   "constraints": [
+    {
+     "name": "invoice_counters_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (tenant_id, series, fy)"
+    }
+   ]
+  },
+  "invoices": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "date",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": true
+    },
+    {
+     "name": "client_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "sale_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "amount",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "status",
+     "type": "text",
+     "default": "'DRAFT'::text",
+     "nullable": true
+    },
+    {
+     "name": "due_date",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "is_seed",
+     "type": "boolean",
+     "default": "false",
+     "nullable": true
+    },
+    {
+     "name": "invoice_number",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "grand_total",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "taxable_amount",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "tax_total",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "discount_total",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "payment_status",
+     "type": "text",
+     "default": "'UNPAID'::text",
+     "nullable": true
+    },
+    {
+     "name": "invoice_date",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "client_name",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "cgst_amount",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "sgst_amount",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "igst_amount",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "round_off",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "items",
+     "type": "jsonb",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "paid_amount",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": true
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": "current_tenant_id()",
+     "nullable": false
+    },
+    {
+     "name": "delivery_required",
+     "type": "boolean",
+     "default": "false",
+     "nullable": true
+    },
+    {
+     "name": "delivery_status",
+     "type": "text",
+     "default": "'PENDING'::text",
+     "nullable": true
+    },
+    {
+     "name": "vehicle_route_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "delivery_address",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "delivery_date",
+     "type": "date",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "delivery_notes",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "delivery_fee",
+     "type": "numeric",
+     "default": "0",
+     "nullable": false
+    },
+    {
+     "name": "delivery_zone",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "delivery_proof",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "failed_delivery_reason",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "is_interstate",
+     "type": "boolean",
+     "default": "false",
+     "nullable": false
+    },
+    {
+     "name": "irn",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "signed_qr",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "ack_no",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "ack_date",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "irn_status",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "client_gstin",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "client_address",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "client_phone",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "place_of_supply",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "vehicle_no",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "eway_no",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "transport",
+     "type": "jsonb",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_invoices_auto_irn BEFORE INSERT ON public.invoices FOR EACH ROW EXECUTE FUNCTION tg_auto_enqueue_irn()",
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.invoices FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER trg_soft_delete BEFORE DELETE ON public.invoices FOR EACH ROW EXECUTE FUNCTION soft_delete_row()"
+   ],
+   "constraints": [
+    {
+     "name": "invoices_client_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (client_id) REFERENCES clients(id)"
+    },
+    {
+     "name": "invoices_delivery_status_check",
+     "kind": "check",
+     "def": "CHECK ((delivery_status = ANY (ARRAY['PENDING'::text, 'IN_TRANSIT'::text, 'DELIVERED'::text, 'FAILED'::text])))"
+    },
+    {
+     "name": "invoices_irn_status_check",
+     "kind": "check",
+     "def": "CHECK (((irn_status IS NULL) OR (irn_status = ANY (ARRAY['NOT_APPLICABLE'::text, 'PENDING'::text, 'PROCESSING'::text, 'SUCCESS'::text, 'FAILED'::text, 'CANCELLED'::text]))))"
+    },
+    {
+     "name": "invoices_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "invoices_sale_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (sale_id) REFERENCES sales(id)"
+    },
+    {
+     "name": "invoices_tenant_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id)"
+    }
+   ]
+  },
+  "movement_log": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "date",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "product_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "product_name",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "type",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "quantity",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "reason",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "user_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": true
+    },
+    {
+     "name": "is_seed",
+     "type": "boolean",
+     "default": "false",
+     "nullable": true
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": "'a0000000-0000-0000-0000-000000000001'::uuid",
+     "nullable": false
+    },
+    {
+     "name": "warehouse_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "batch_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "serial_number",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.movement_log FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER trg_skip_service_movement BEFORE INSERT ON public.movement_log FOR EACH ROW EXECUTE FUNCTION skip_stock_rows_for_services()"
+   ],
+   "constraints": [
+    {
+     "name": "movement_log_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "movement_log_tenant_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id)"
+    },
+    {
+     "name": "movement_log_warehouse_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (warehouse_id) REFERENCES warehouses(id)"
+    }
+   ]
+  },
+  "processed_ops": {
+   "columns": [
+    {
+     "name": "fn",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "op_id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "claimed_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    }
+   ],
+   "triggers": [],
+   "constraints": [
+    {
+     "name": "processed_ops_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (fn, op_id)"
+    }
+   ]
+  },
+  "product_batches": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "uuid",
+     "default": "gen_random_uuid()",
+     "nullable": false
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "product_id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "purchase_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "supplier_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "received_date",
+     "type": "date",
+     "default": "CURRENT_DATE",
+     "nullable": false
+    },
+    {
+     "name": "unit_cost",
+     "type": "numeric",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "qty_received",
+     "type": "numeric",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "qty_remaining",
+     "type": "numeric",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "expiry_date",
+     "type": "date",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "note",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "warehouse_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "manufacturing_date",
+     "type": "date",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "origin",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "cost_basis",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_product_batches_classify BEFORE INSERT ON public.product_batches FOR EACH ROW EXECUTE FUNCTION tg_product_batches_classify()",
+    "CREATE TRIGGER trg_product_batches_log_movement AFTER INSERT ON public.product_batches FOR EACH ROW EXECUTE FUNCTION tg_product_batches_log_movement()",
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.product_batches FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER trg_sync_record_delete AFTER DELETE ON public.product_batches FOR EACH ROW EXECUTE FUNCTION sync_record_delete()"
+   ],
+   "constraints": [
+    {
+     "name": "product_batches_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "product_batches_product_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE"
+    },
+    {
+     "name": "product_batches_purchase_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (purchase_id) REFERENCES purchases(id) ON DELETE SET NULL"
+    },
+    {
+     "name": "product_batches_qty_received_check",
+     "kind": "check",
+     "def": "CHECK ((qty_received > (0)::numeric))"
+    },
+    {
+     "name": "product_batches_qty_remaining_check",
+     "kind": "check",
+     "def": "CHECK ((qty_remaining >= (0)::numeric))"
+    },
+    {
+     "name": "product_batches_unit_cost_check",
+     "kind": "check",
+     "def": "CHECK ((unit_cost >= (0)::numeric))"
+    },
+    {
+     "name": "product_batches_warehouse_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (warehouse_id) REFERENCES warehouses(id)"
+    }
+   ]
+  },
+  "products": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "sku",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "name",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "category",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "unit",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "costPrice",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "sellingPrice",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "stock",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "taxRate",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "taxSlab",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "tags",
+     "type": "ARRAY",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "image",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": true
+    },
+    {
+     "name": "lowStockThreshold",
+     "type": "numeric",
+     "default": "10",
+     "nullable": true
+    },
+    {
+     "name": "hsn_code",
+     "type": "text",
+     "default": "''::text",
+     "nullable": true
+    },
+    {
+     "name": "tax_rate",
+     "type": "numeric",
+     "default": "18",
+     "nullable": true
+    },
+    {
+     "name": "tax_type",
+     "type": "text",
+     "default": "'GST'::text",
+     "nullable": true
+    },
+    {
+     "name": "is_seed",
+     "type": "boolean",
+     "default": "false",
+     "nullable": true
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": "'a0000000-0000-0000-0000-000000000001'::uuid",
+     "nullable": false
+    },
+    {
+     "name": "min_margin",
+     "type": "numeric",
+     "default": "0",
+     "nullable": false
+    },
+    {
+     "name": "barcode",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "min_stock",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "max_stock",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "reorder_qty",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "track_serial",
+     "type": "boolean",
+     "default": "false",
+     "nullable": true
+    },
+    {
+     "name": "batch_tracking",
+     "type": "boolean",
+     "default": "false",
+     "nullable": true
+    },
+    {
+     "name": "tax_rate_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "secondary_unit",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "conversion_rate",
+     "type": "numeric",
+     "default": "1",
+     "nullable": true
+    },
+    {
+     "name": "barcode_type",
+     "type": "text",
+     "default": "'EAN13'::text",
+     "nullable": true
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "product_type",
+     "type": "text",
+     "default": "'STANDARD'::text",
+     "nullable": false
+    },
+    {
+     "name": "conversion_factor",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "food_type",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "is_available",
+     "type": "boolean",
+     "default": "true",
+     "nullable": false
+    },
+    {
+     "name": "station",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "modifier_groups",
+     "type": "jsonb",
+     "default": "'[]'::jsonb",
+     "nullable": false
+    },
+    {
+     "name": "duration_min",
+     "type": "integer",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "cess_rate",
+     "type": "numeric",
+     "default": "0",
+     "nullable": false
+    },
+    {
+     "name": "wholesale_price",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "distributor_price",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "price_inclusive",
+     "type": "boolean",
+     "default": "false",
+     "nullable": false
+    },
+    {
+     "name": "tax_status",
+     "type": "text",
+     "default": "'TAXABLE'::text",
+     "nullable": false
+    },
+    {
+     "name": "attributes",
+     "type": "jsonb",
+     "default": "'{}'::jsonb",
+     "nullable": false
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.products FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER trg_soft_delete BEFORE DELETE ON public.products FOR EACH ROW EXECUTE FUNCTION soft_delete_row()"
+   ],
+   "constraints": [
+    {
+     "name": "products_food_type_chk",
+     "kind": "check",
+     "def": "CHECK (((food_type IS NULL) OR (food_type = ANY (ARRAY['VEG'::text, 'NONVEG'::text, 'EGG'::text]))))"
+    },
+    {
+     "name": "products_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "products_tax_rate_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (tax_rate_id) REFERENCES tax_rates(id)"
+    },
+    {
+     "name": "products_tenant_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id)"
+    }
+   ]
+  },
+  "purchase_returns": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "purchase_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "supplier_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "supplier_name",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "product_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "product_name",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "quantity",
+     "type": "numeric",
+     "default": "0",
+     "nullable": false
+    },
+    {
+     "name": "unit_price",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "total_amount",
+     "type": "numeric",
+     "default": "0",
+     "nullable": false
+    },
+    {
+     "name": "reason",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "date",
+     "type": "date",
+     "default": "CURRENT_DATE",
+     "nullable": false
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.purchase_returns FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER trg_sync_record_delete AFTER DELETE ON public.purchase_returns FOR EACH ROW EXECUTE FUNCTION sync_record_delete()"
+   ],
+   "constraints": [
+    {
+     "name": "purchase_returns_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "purchase_returns_purchase_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (purchase_id) REFERENCES purchases(id) ON DELETE SET NULL"
+    },
+    {
+     "name": "purchase_returns_tenant_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE"
+    }
+   ]
+  },
+  "purchases": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "business_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "quantity",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "total_amount",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "date",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp without time zone",
+     "default": "now()",
+     "nullable": true
+    },
+    {
+     "name": "linked_product_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "supplier_name",
+     "type": "character varying",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "payment_type",
+     "type": "character varying",
+     "default": "'cash'::character varying",
+     "nullable": true
+    },
+    {
+     "name": "notes",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "supplier_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": "'a0000000-0000-0000-0000-000000000001'::uuid",
+     "nullable": false
+    },
+    {
+     "name": "status",
+     "type": "text",
+     "default": "'RECEIVED'::text",
+     "nullable": true
+    },
+    {
+     "name": "place_of_supply",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "billing_address",
+     "type": "jsonb",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "terms_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "tds_amount",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "tcs_amount",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "round_off",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "paid_amount",
+     "type": "numeric",
+     "default": "0",
+     "nullable": false
+    },
+    {
+     "name": "bill_no",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "bill_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "taxable_amount",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "tax_rate",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "cgst_amount",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "sgst_amount",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "igst_amount",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "itc_eligible",
+     "type": "boolean",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "supplier_gstin",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_gl_purchases AFTER INSERT OR DELETE OR UPDATE ON public.purchases FOR EACH ROW EXECUTE FUNCTION gl_post_purchases()",
+    "CREATE TRIGGER trg_purchases_assign_bill_id BEFORE INSERT ON public.purchases FOR EACH ROW EXECUTE FUNCTION purchases_assign_bill_id()",
+    "CREATE TRIGGER trg_purchases_post_ledger AFTER INSERT OR UPDATE ON public.purchases FOR EACH ROW EXECUTE FUNCTION post_purchase_to_ledger()",
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.purchases FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER trg_soft_delete BEFORE DELETE ON public.purchases FOR EACH ROW EXECUTE FUNCTION soft_delete_row()"
+   ],
+   "constraints": [
+    {
+     "name": "purchases_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "purchases_status_check",
+     "kind": "check",
+     "def": "CHECK ((status = ANY (ARRAY['PENDING'::text, 'ORDERED'::text, 'RECEIVED'::text, 'CANCELLED'::text])))"
+    },
+    {
+     "name": "purchases_tax_figures_sane",
+     "kind": "check",
+     "def": "CHECK ((((tax_rate IS NULL) OR ((tax_rate >= (0)::numeric) AND (tax_rate <= (100)::numeric))) AND ((taxable_amount IS NULL) OR (taxable_amount >= (0)::numeric)) AND ((cgst_amount IS NULL) OR (cgst_amount >= (0)::numeric)) AND ((sgst_amount IS NULL) OR (sgst_amount >= (0)::numeric)) AND ((igst_amount IS NULL) OR (igst_amount >= (0)::numeric))))"
+    },
+    {
+     "name": "purchases_tenant_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id)"
+    },
+    {
+     "name": "purchases_terms_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (terms_id) REFERENCES payment_terms(id)"
+    }
+   ]
+  },
+  "sale_batch_consumption": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "uuid",
+     "default": "gen_random_uuid()",
+     "nullable": false
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "sale_id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "product_id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "batch_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "qty_taken",
+     "type": "numeric",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "unit_cost",
+     "type": "numeric",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.sale_batch_consumption FOR EACH ROW EXECUTE FUNCTION set_updated_at()"
+   ],
+   "constraints": [
+    {
+     "name": "sale_batch_consumption_batch_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (batch_id) REFERENCES product_batches(id) ON DELETE CASCADE"
+    },
+    {
+     "name": "sale_batch_consumption_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "sale_batch_consumption_qty_taken_check",
+     "kind": "check",
+     "def": "CHECK ((qty_taken > (0)::numeric))"
+    }
+   ]
+  },
+  "sale_item_serials": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "uuid",
+     "default": "gen_random_uuid()",
+     "nullable": false
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "sale_item_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "serial",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [],
+   "constraints": [
+    {
+     "name": "sale_item_serials_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "sale_item_serials_sale_item_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (sale_item_id) REFERENCES sale_items(id) ON DELETE CASCADE"
+    },
+    {
+     "name": "sale_item_serials_sale_item_id_serial_key",
+     "kind": "unique",
+     "def": "UNIQUE (sale_item_id, serial)"
+    },
+    {
+     "name": "sale_item_serials_serial_check",
+     "kind": "check",
+     "def": "CHECK ((length(TRIM(BOTH FROM serial)) > 0))"
+    }
+   ]
+  },
+  "sale_items": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "uuid",
+     "default": "gen_random_uuid()",
+     "nullable": false
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "sale_id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "line_no",
+     "type": "integer",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "product_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "product_name",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "hsn_code",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "quantity",
+     "type": "numeric",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "rate",
+     "type": "numeric",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "tax_rate",
+     "type": "numeric",
+     "default": "0",
+     "nullable": false
+    },
+    {
+     "name": "cess_rate",
+     "type": "numeric",
+     "default": "0",
+     "nullable": false
+    },
+    {
+     "name": "line_total",
+     "type": "numeric",
+     "default": null,
+     "nullable": true,
+     "generated": "(quantity * rate)"
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "discount",
+     "type": "numeric",
+     "default": "0",
+     "nullable": false
+    },
+    {
+     "name": "unit",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "sell_unit_name",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "sell_qty",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "sell_unit_price",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.sale_items FOR EACH ROW EXECUTE FUNCTION set_updated_at()"
+   ],
+   "constraints": [
+    {
+     "name": "sale_items_cess_rate_check",
+     "kind": "check",
+     "def": "CHECK ((cess_rate >= (0)::numeric))"
+    },
+    {
+     "name": "sale_items_discount_check",
+     "kind": "check",
+     "def": "CHECK ((discount >= (0)::numeric))"
+    },
+    {
+     "name": "sale_items_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "sale_items_product_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (product_id) REFERENCES products(id)"
+    },
+    {
+     "name": "sale_items_quantity_check",
+     "kind": "check",
+     "def": "CHECK ((quantity > (0)::numeric))"
+    },
+    {
+     "name": "sale_items_rate_check",
+     "kind": "check",
+     "def": "CHECK ((rate >= (0)::numeric))"
+    },
+    {
+     "name": "sale_items_sale_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (sale_id) REFERENCES sales(id) ON DELETE CASCADE DEFERRABLE"
+    },
+    {
+     "name": "sale_items_sale_id_line_no_key",
+     "kind": "unique",
+     "def": "UNIQUE (sale_id, line_no)"
+    },
+    {
+     "name": "sale_items_sell_qty_check",
+     "kind": "check",
+     "def": "CHECK (((sell_qty IS NULL) OR (sell_qty > (0)::numeric)))"
+    },
+    {
+     "name": "sale_items_sell_unit_price_check",
+     "kind": "check",
+     "def": "CHECK (((sell_unit_price IS NULL) OR (sell_unit_price >= (0)::numeric)))"
+    },
+    {
+     "name": "sale_items_tax_rate_check",
+     "kind": "check",
+     "def": "CHECK ((tax_rate >= (0)::numeric))"
+    },
+    {
+     "name": "sale_items_tenant_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id)"
+    }
+   ]
+  },
+  "sales": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "shopId",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "customerInfo",
+     "type": "jsonb",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "paymentMethod",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "paymentStatus",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "routeId",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "items",
+     "type": "jsonb",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "subtotal",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "discount",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "tax",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "totalAmount",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "totalCogs",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "date",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "salesRepId",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "bookedBy",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "status",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "scheduledDate",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "deliveredBy",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "note",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "paidAmount",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "lastPaymentDate",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": true
+    },
+    {
+     "name": "payment_type",
+     "type": "character varying",
+     "default": "'cash'::character varying",
+     "nullable": true
+    },
+    {
+     "name": "is_seed",
+     "type": "boolean",
+     "default": "false",
+     "nullable": true
+    },
+    {
+     "name": "vehicleid",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "vehicleId",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": "'a0000000-0000-0000-0000-000000000001'::uuid",
+     "nullable": false
+    },
+    {
+     "name": "delivery_method",
+     "type": "text",
+     "default": "'PICKUP'::text",
+     "nullable": false
+    },
+    {
+     "name": "fulfillment_status",
+     "type": "text",
+     "default": "'FULFILLED'::text",
+     "nullable": false
+    },
+    {
+     "name": "sale_type",
+     "type": "text",
+     "default": "'POS'::text",
+     "nullable": true
+    },
+    {
+     "name": "route_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "invoice_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "place_of_supply",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "billing_address",
+     "type": "jsonb",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "shipping_address",
+     "type": "jsonb",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "terms_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "eway_bill_number",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "transport_name",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "vehicle_number",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "lr_number",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "tds_amount",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "tcs_amount",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "round_off",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "is_pos",
+     "type": "boolean",
+     "default": "false",
+     "nullable": true
+    },
+    {
+     "name": "cashier_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "source_app",
+     "type": "text",
+     "default": "'WEB'::text",
+     "nullable": false
+    },
+    {
+     "name": "voided_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "void_reason",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "location_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "amount_received",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "appointment_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "sold_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_gl_sales AFTER INSERT OR DELETE OR UPDATE ON public.sales FOR EACH ROW EXECUTE FUNCTION gl_post_sales()",
+    "CREATE TRIGGER trg_sales_outstanding AFTER INSERT OR DELETE OR UPDATE ON public.sales FOR EACH ROW EXECUTE FUNCTION _trg_sales_recalc_outstanding()",
+    "CREATE TRIGGER trg_sales_post_ledger AFTER INSERT OR UPDATE ON public.sales FOR EACH ROW EXECUTE FUNCTION post_sale_to_ledger()",
+    "CREATE TRIGGER trg_sales_snapshot_customer_info BEFORE INSERT ON public.sales FOR EACH ROW EXECUTE FUNCTION tg_sales_snapshot_customer_info()",
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.sales FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER trg_soft_delete BEFORE DELETE ON public.sales FOR EACH ROW EXECUTE FUNCTION soft_delete_row()"
+   ],
+   "constraints": [
+    {
+     "name": "orders_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "sales_cashier_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (cashier_id) REFERENCES auth.users(id)"
+    },
+    {
+     "name": "sales_tenant_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id)"
+    },
+    {
+     "name": "sales_terms_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (terms_id) REFERENCES payment_terms(id)"
+    }
+   ]
+  },
+  "sales_return_items": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "uuid",
+     "default": "gen_random_uuid()",
+     "nullable": false
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "return_id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "line_no",
+     "type": "integer",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "product_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "product_name",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "hsn_code",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "quantity",
+     "type": "numeric",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "rate",
+     "type": "numeric",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "tax_rate",
+     "type": "numeric",
+     "default": "0",
+     "nullable": false
+    },
+    {
+     "name": "cess_rate",
+     "type": "numeric",
+     "default": "0",
+     "nullable": false
+    },
+    {
+     "name": "line_total",
+     "type": "numeric",
+     "default": null,
+     "nullable": true,
+     "generated": "(quantity * rate)"
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "cost_price",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [],
+   "constraints": [
+    {
+     "name": "sales_return_items_cost_price_check",
+     "kind": "check",
+     "def": "CHECK (((cost_price IS NULL) OR (cost_price >= (0)::numeric)))"
+    },
+    {
+     "name": "sales_return_items_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "sales_return_items_product_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (product_id) REFERENCES products(id)"
+    },
+    {
+     "name": "sales_return_items_quantity_check",
+     "kind": "check",
+     "def": "CHECK ((quantity > (0)::numeric))"
+    },
+    {
+     "name": "sales_return_items_rate_check",
+     "kind": "check",
+     "def": "CHECK ((rate >= (0)::numeric))"
+    },
+    {
+     "name": "sales_return_items_return_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (return_id) REFERENCES sales_returns(id) ON DELETE CASCADE DEFERRABLE"
+    },
+    {
+     "name": "sales_return_items_return_id_line_no_key",
+     "kind": "unique",
+     "def": "UNIQUE (return_id, line_no)"
+    },
+    {
+     "name": "sales_return_items_tenant_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id)"
+    }
+   ]
+  },
+  "sales_returns": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "sale_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "invoice_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "client_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "client_name",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "items",
+     "type": "jsonb",
+     "default": "'[]'::jsonb",
+     "nullable": false
+    },
+    {
+     "name": "total_amount",
+     "type": "numeric",
+     "default": "0",
+     "nullable": false
+    },
+    {
+     "name": "reason",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "date",
+     "type": "date",
+     "default": "CURRENT_DATE",
+     "nullable": false
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "batch_restores",
+     "type": "jsonb",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "cost_reversed",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_gl_sales_returns AFTER INSERT OR DELETE OR UPDATE ON public.sales_returns FOR EACH ROW EXECUTE FUNCTION gl_post_sales_returns()",
+    "CREATE TRIGGER trg_sales_returns_outstanding AFTER INSERT OR DELETE OR UPDATE ON public.sales_returns FOR EACH ROW EXECUTE FUNCTION _trg_sales_returns_recalc_outstanding()",
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.sales_returns FOR EACH ROW EXECUTE FUNCTION set_updated_at()"
+   ],
+   "constraints": [
+    {
+     "name": "sales_returns_invoice_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE SET NULL"
+    },
+    {
+     "name": "sales_returns_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "sales_returns_sale_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (sale_id) REFERENCES sales(id) ON DELETE SET NULL"
+    },
+    {
+     "name": "sales_returns_tenant_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE"
+    }
+   ]
+  },
+  "supplier_payments": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "supplier_id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "supplier_name",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "amount",
+     "type": "numeric",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "payment_method",
+     "type": "text",
+     "default": "'CASH'::text",
+     "nullable": false
+    },
+    {
+     "name": "reference_no",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "date",
+     "type": "date",
+     "default": "CURRENT_DATE",
+     "nullable": false
+    },
+    {
+     "name": "note",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "purchase_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_gl_supplier_payments AFTER INSERT OR DELETE OR UPDATE ON public.supplier_payments FOR EACH ROW EXECUTE FUNCTION gl_post_supplier_payments()",
+    "CREATE TRIGGER trg_supplier_payments_post_ledger AFTER INSERT OR UPDATE ON public.supplier_payments FOR EACH ROW EXECUTE FUNCTION post_supplier_payment_to_ledger()"
+   ],
+   "constraints": [
+    {
+     "name": "supplier_payments_amount_check",
+     "kind": "check",
+     "def": "CHECK ((amount > (0)::numeric))"
+    },
+    {
+     "name": "supplier_payments_payment_method_check",
+     "kind": "check",
+     "def": "CHECK ((payment_method = ANY (ARRAY['CASH'::text, 'BANK'::text, 'UPI'::text, 'CHEQUE'::text, 'OTHER'::text, 'CREDIT_NOTE'::text])))"
+    },
+    {
+     "name": "supplier_payments_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "supplier_payments_tenant_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE"
+    }
+   ]
+  },
+  "suppliers": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "name",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "contact_person",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "phone",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "email",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "address",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "balance",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": true
+    },
+    {
+     "name": "notes",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": "'a0000000-0000-0000-0000-000000000001'::uuid",
+     "nullable": false
+    },
+    {
+     "name": "credit_limit",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "credit_days",
+     "type": "integer",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "pan_number",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "opening_balance",
+     "type": "numeric",
+     "default": "0",
+     "nullable": true
+    },
+    {
+     "name": "opening_balance_type",
+     "type": "text",
+     "default": "'credit'::text",
+     "nullable": true
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "gstin",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.suppliers FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER trg_soft_delete BEFORE DELETE ON public.suppliers FOR EACH ROW EXECUTE FUNCTION soft_delete_row()"
+   ],
+   "constraints": [
+    {
+     "name": "suppliers_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "suppliers_tenant_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id)"
+    }
+   ]
+  },
+  "users": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "name",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "email",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "roles",
+     "type": "ARRAY",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "status",
+     "type": "text",
+     "default": "'ACTIVE'::text",
+     "nullable": true
+    },
+    {
+     "name": "created_at",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "permissions",
+     "type": "jsonb",
+     "default": "'{}'::jsonb",
+     "nullable": true
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": "'a0000000-0000-0000-0000-000000000001'::uuid",
+     "nullable": false
+    },
+    {
+     "name": "avatar_url",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.users FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER trg_sync_record_delete AFTER DELETE ON public.users FOR EACH ROW EXECUTE FUNCTION sync_record_delete()"
+   ],
+   "constraints": [
+    {
+     "name": "users_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "users_tenant_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id)"
+    }
+   ]
+  },
+  "vehicle_stock_movements": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "text",
+     "default": "((('VSM-'::text || floor(EXTRACT(epoch FROM now()))) || '-'::text) || substr(md5((random())::text), 1, 6))",
+     "nullable": false
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "vehicle_id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "product_id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "movement_type",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "qty_delta",
+     "type": "numeric",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "qty_after",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "reference_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "reference_type",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "batch_number",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "expiry_date",
+     "type": "date",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "notes",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "recorded_by",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.vehicle_stock_movements FOR EACH ROW EXECUTE FUNCTION set_updated_at()"
+   ],
+   "constraints": [
+    {
+     "name": "vehicle_stock_movements_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "vehicle_stock_movements_tenant_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE"
+    }
+   ]
+  },
+  "_sync_tombstones": {
+   "columns": [
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "tbl",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "row_id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    }
+   ],
+   "triggers": [],
+   "constraints": []
+  },
+  "e_invoice_irn": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "invoice_id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "status",
+     "type": "text",
+     "default": "'PENDING'::text",
+     "nullable": false
+    },
+    {
+     "name": "attempts",
+     "type": "integer",
+     "default": "0",
+     "nullable": false
+    },
+    {
+     "name": "last_attempt_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "next_attempt_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "leased_until",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "irn",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "ack_no",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "ack_date",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "signed_qr",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "signed_invoice",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "error_code",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "error_message",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "request_payload",
+     "type": "jsonb",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "response_payload",
+     "type": "jsonb",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.e_invoice_irn FOR EACH ROW EXECUTE FUNCTION set_updated_at()"
+   ],
+   "constraints": [
+    {
+     "name": "e_invoice_irn_invoice_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE CASCADE"
+    },
+    {
+     "name": "e_invoice_irn_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "e_invoice_irn_status_check",
+     "kind": "check",
+     "def": "CHECK ((status = ANY (ARRAY['PENDING'::text, 'PROCESSING'::text, 'SUCCESS'::text, 'FAILED'::text, 'CANCELLED'::text])))"
+    }
+   ]
+  },
+  "gl_accounts": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "uuid",
+     "default": "uuid_generate_v4()",
+     "nullable": false
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "code",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "name",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "type",
+     "type": "USER-DEFINED",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "category",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "normal_balance",
+     "type": "USER-DEFINED",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": true
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": true
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.gl_accounts FOR EACH ROW EXECUTE FUNCTION set_updated_at()"
+   ],
+   "constraints": [
+    {
+     "name": "gl_accounts_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "gl_accounts_tenant_id_code_key",
+     "kind": "unique",
+     "def": "UNIQUE (tenant_id, code)"
+    },
+    {
+     "name": "gl_accounts_tenant_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE"
+    }
+   ]
+  },
+  "gl_journals": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "uuid",
+     "default": "uuid_generate_v4()",
+     "nullable": false
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "date",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "reference_type",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "reference_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "description",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": true
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.gl_journals FOR EACH ROW EXECUTE FUNCTION set_updated_at()"
+   ],
+   "constraints": [
+    {
+     "name": "gl_journals_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "gl_journals_tenant_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE"
+    }
+   ]
+  },
+  "gl_lines": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "uuid",
+     "default": "uuid_generate_v4()",
+     "nullable": false
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "journal_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "account_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "debit",
+     "type": "numeric",
+     "default": "0",
+     "nullable": false
+    },
+    {
+     "name": "credit",
+     "type": "numeric",
+     "default": "0",
+     "nullable": false
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": true
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE CONSTRAINT TRIGGER trg_gl_assert_balanced AFTER INSERT OR DELETE OR UPDATE ON public.gl_lines DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION gl_assert_journal_balanced()",
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.gl_lines FOR EACH ROW EXECUTE FUNCTION set_updated_at()"
+   ],
+   "constraints": [
+    {
+     "name": "gl_lines_account_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (account_id) REFERENCES gl_accounts(id) ON DELETE RESTRICT"
+    },
+    {
+     "name": "gl_lines_credit_check",
+     "kind": "check",
+     "def": "CHECK ((credit >= (0)::numeric))"
+    },
+    {
+     "name": "gl_lines_debit_check",
+     "kind": "check",
+     "def": "CHECK ((debit >= (0)::numeric))"
+    },
+    {
+     "name": "gl_lines_journal_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (journal_id) REFERENCES gl_journals(id) ON DELETE CASCADE"
+    },
+    {
+     "name": "gl_lines_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "gl_lines_tenant_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE"
+    }
+   ]
+  },
+  "appointments": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "uuid",
+     "default": "gen_random_uuid()",
+     "nullable": false
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "client_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "client_name",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "service_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "service_name",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "staff_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "start_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "duration_min",
+     "type": "integer",
+     "default": "30",
+     "nullable": false
+    },
+    {
+     "name": "status",
+     "type": "text",
+     "default": "'BOOKED'::text",
+     "nullable": false
+    },
+    {
+     "name": "price",
+     "type": "numeric",
+     "default": "0",
+     "nullable": false
+    },
+    {
+     "name": "notes",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "sale_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.appointments FOR EACH ROW EXECUTE FUNCTION set_updated_at()",
+    "CREATE TRIGGER trg_soft_delete BEFORE DELETE ON public.appointments FOR EACH ROW EXECUTE FUNCTION soft_delete_row()"
+   ],
+   "constraints": [
+    {
+     "name": "appointments_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "appointments_status_check",
+     "kind": "check",
+     "def": "CHECK ((status = ANY (ARRAY['BOOKED'::text, 'COMPLETED'::text, 'CANCELLED'::text, 'NOSHOW'::text])))"
+    }
+   ]
+  },
+  "platform_error_logs": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "uuid",
+     "default": "gen_random_uuid()",
+     "nullable": false
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "user_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "user_role",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "module",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "action",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "error_code",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "error_message",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "stack_trace",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "severity",
+     "type": "text",
+     "default": "'Medium'::text",
+     "nullable": true
+    },
+    {
+     "name": "status",
+     "type": "text",
+     "default": "'New'::text",
+     "nullable": true
+    },
+    {
+     "name": "plan_tier",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": true
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "reference_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "outcome",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "platform",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "app_version",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "occurred_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [
+    "CREATE TRIGGER trg_set_updated_at BEFORE UPDATE ON public.platform_error_logs FOR EACH ROW EXECUTE FUNCTION set_updated_at()"
+   ],
+   "constraints": [
+    {
+     "name": "platform_error_logs_outcome_check",
+     "kind": "check",
+     "def": "CHECK (((outcome IS NULL) OR (outcome = ANY (ARRAY['NOT_SENT'::text, 'MAY_HAVE_SAVED'::text, 'NOT_SAVED'::text, 'NO_CHANGE'::text]))))"
+    },
+    {
+     "name": "platform_error_logs_pkey",
+     "kind": "primary key",
+     "def": "PRIMARY KEY (id)"
+    },
+    {
+     "name": "platform_error_logs_reference_format",
+     "kind": "check",
+     "def": "CHECK (((reference_id IS NULL) OR (reference_id ~ '^[2-9A-HJ-NP-Z]{8}$'::text)))"
+    },
+    {
+     "name": "platform_error_logs_severity_check",
+     "kind": "check",
+     "def": "CHECK ((severity = ANY (ARRAY['Critical'::text, 'High'::text, 'Medium'::text, 'Low'::text])))"
+    },
+    {
+     "name": "platform_error_logs_status_check",
+     "kind": "check",
+     "def": "CHECK ((status = ANY (ARRAY['New'::text, 'Acknowledged'::text, 'Resolved'::text])))"
+    },
+    {
+     "name": "platform_error_logs_tenant_id_fkey",
+     "kind": "foreign key",
+     "def": "FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE SET NULL"
+    }
+   ],
+   "captured_at": "2026-12-06",
+   "note": "added for write_sale_lines failure logging (fault 13); catalog read only"
+  },
+  "expenses": {
+   "columns": [
+    {
+     "name": "id",
+     "type": "text",
+     "default": null,
+     "nullable": false
+    },
+    {
+     "name": "category",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "amount",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "note",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "date",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "route_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "created_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": true
+    },
+    {
+     "name": "split_type",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "is_seed",
+     "type": "boolean",
+     "default": "false",
+     "nullable": true
+    },
+    {
+     "name": "tenant_id",
+     "type": "uuid",
+     "default": "'a0000000-0000-0000-0000-000000000001'::uuid",
+     "nullable": false
+    },
+    {
+     "name": "updated_at",
+     "type": "timestamp with time zone",
+     "default": "now()",
+     "nullable": false
+    },
+    {
+     "name": "deleted_at",
+     "type": "timestamp with time zone",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "payment_method",
+     "type": "text",
+     "default": "'CASH'::text",
+     "nullable": false
+    },
+    {
+     "name": "gst_rate",
+     "type": "numeric",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "gst_amount",
+     "type": "numeric",
+     "default": "0",
+     "nullable": false
+    },
+    {
+     "name": "vendor_gstin",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "recurring_template_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "location_id",
+     "type": "uuid",
+     "default": null,
+     "nullable": true
+    },
+    {
+     "name": "exclude_from_pl",
+     "type": "boolean",
+     "default": "false",
+     "nullable": true
+    },
+    {
+     "name": "payroll_id",
+     "type": "text",
+     "default": null,
+     "nullable": true
+    }
+   ],
+   "triggers": [],
+   "constraints": [],
+   "captured_at": "2026-12-06",
+   "note": "columns only (catalog read), so get_pl_ranged can run locally; triggers and constraints NOT captured"
+  }
+ },
+ "extra_tables_note": "_sync_tombstones, e_invoice_irn, gl_accounts, gl_journals, gl_lines added in step 1b (same capture method; gl_accounts.type and normal_balance are enum types on production, not captured). appointments added in step 4 (void_sale writes it).",
+ "generated_columns_note": "sale_items.line_total and sales_return_items.line_total are GENERATED ALWAYS AS (quantity * rate) STORED (information_schema.columns.is_generated, captured step 3)."
+}

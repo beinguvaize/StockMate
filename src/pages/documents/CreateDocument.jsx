@@ -1,25 +1,33 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ChevronLeft, AlertCircle, FileText, FileCheck, Wallet,
   RotateCcw, ReceiptText, Truck, FileSpreadsheet, FilePen, Copy,
 } from 'lucide-react';
+import {
+  isLegacyManualType, invoiceOnlyPartyMissing, invoiceOnlyClient, invoiceOnlyDoc,
+} from '../../lib/invoiceOnly';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
-import { Seg } from '../../components/documents/DocParts';
-import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { Seg, Switch } from '../../components/documents/DocParts';
+import { classifyWrite } from '../../lib/serverReach';
+import { supabase } from '../../lib/supabase';
 import { duplicateInvoiceDraft } from '../../lib/duplicateInvoice';
+import { sameIdOutcome } from '../../lib/sameIdResend';
+import { checkPayment, checkedText, unsurePayment } from '../../lib/clientPaymentCheck';
 import { formatShortDateTime, todayISOInAppTZ, generateRef } from '../../lib/utils';
 import { saleFailureMessage } from '../sales/lib/saleSaveOutcome';
 import InvoiceTemplate from '../../components/invoice/InvoiceTemplate';
 import { useTenant } from '../../context/TenantContext';
 import { useNotifications } from '../../context/NotificationContext';
 import { useSales } from '../../hooks/useSales';
+import { isElectron } from '../../lib/offline/hookAdapter';
+import { localFirstEnabled } from '../../lib/offline/mode';
 import { useInventory } from '../../hooks/useInventory';
 import { useEstimates } from '../../hooks/useEstimates';
 import { usePeople } from '../../hooks/usePeople';
 import { shareToWhatsApp } from '../../lib/gstEngine';
-import { documentGst, documentFinalTotal, documentPaidNow, estimateGrandTotal } from '../../lib/documentTotals';
+import { documentGst, documentFinalTotal, documentPaidNow, estimateGrandTotal, blankDocLine } from '../../lib/documentTotals';
 import { tierPrice } from '../../lib/priceResolver';
 import { collectionGoesToClientSettlement, clientSettlementBlocker, creditInvoiceTakesMoney, CREDIT_INVOICE_PAID_MSG } from '../../lib/documentLedger';
 import { PartyPicker, DocItemGrid, TotalsPanel, Field, SaveToast, inr } from '../../components/documents/DocParts';
@@ -40,14 +48,22 @@ const DOC_TYPES = {
   CREDIT_NOTE:     { label: 'Credit note',      prefix: 'CN',  icon: ReceiptText,     gst: true,  stock: 'NONE', party: 'Credit to', save: 'return' },
   DELIVERY_CHALLAN:{ label: 'Delivery challan', prefix: 'DC',  icon: Truck,           gst: false, stock: 'OUT',  party: 'Ship to',   save: 'estimate' },
   PROFORMA:        { label: 'Proforma',         prefix: 'PI',  icon: FileSpreadsheet, gst: true,  stock: 'NONE', party: 'Bill to',   save: 'estimate' },
-  MANUAL_INVOICE:  { label: 'Manual bill',      prefix: 'MB',  icon: FilePen,         gst: true,  stock: 'NONE', party: 'Bill to',   save: 'manual', manual: true },
 };
+
+// "Invoice only" (approved Dec 2026): the switch on Sales invoice. It is the
+// old Manual bill type, merged: same save path (an estimates row, doc_type
+// MANUAL_INVOICE, status ACCEPTED), so no stock, payment, customer balance,
+// books or GST return changes. Not a chip of its own any more.
+const INVOICE_ONLY = { label: 'Invoice', prefix: 'MB', icon: FilePen, gst: true, stock: 'NONE', party: 'Bill to', save: 'manual', manual: true };
 
 // Where each save path's documents are listed: the page a successful save
 // already goes to, offered when a save could not be confirmed so the user can
 // look before saving again.
+// Where "Check if it saved" looks for the id a save tried (payments have none).
+const TABLE_FOR_SAVE = { invoice: 'sales', estimate: 'estimates', return: 'sales_returns' };
+
 const LIST_FOR_SAVE = {
-  invoice: ['/invoices', 'Invoices'], estimate: ['/estimates', 'Estimates'], manual: ['/estimates', 'Estimates'],
+  invoice: ['/invoices', 'Invoices'], estimate: ['/estimates', 'Estimates'], manual: ['/invoices', 'Invoices'],
   return: ['/sales', 'Sales'], payment: ['/clients', 'Clients'],
 };
 
@@ -57,7 +73,6 @@ const totalsNote = (docType, party) => {
   if (docType === 'CREDIT_NOTE' && party?.name) return `Credits ${party.name}'s account. The items go back into stock.`;
   if (docType === 'SALES_RETURN' && party?.name) return `Goes back into stock and is credited to ${party.name}'s account.`;
   if (docType === 'DELIVERY_CHALLAN') return 'A challan goes with the goods. No GST and no bill: make the invoice later.';
-  if (docType === 'MANUAL_INVOICE') return 'A manual bill is not a sale: no stock, GST return or ledger entry.';
   return undefined;
 };
 
@@ -71,16 +86,22 @@ const CreateDocument = () => {
   const [params] = useSearchParams();
   const { currentTenantId, currentTenant, businessProfile = {} } = useTenant();
   const { addNotification } = useNotifications();
-  const { clients = [], sales = [], invoices = [], placeSale, processSalesReturn, settleSale } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
+  const { clients = [], sales = [], invoices = [], placeSale, addWaitingInvoice, processSalesReturn, settleSale } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
   const { products = [] } = useInventory(currentTenantId);
-  const { create: createEstimate } = useEstimates(currentTenantId);
+  const { create: createEstimate, createInvoiceOnly } = useEstimates(currentTenantId);
   // Collect Payment's own call (settle_client_payment), reused for a payment
   // in against a credit sale. No second copy of that write lives here.
   const { recordClientPayment } = usePeople(currentTenantId);
 
-  const initialType = DOC_TYPES[params.get('type')] ? params.get('type') : 'SALES_INVOICE';
+  // An old Manual bill link (?type=MANUAL_INVOICE, or MANUAL_BILL) opens
+  // Sales invoice with Invoice only on. Otherwise the switch always opens off.
+  const typeParam = params.get('type');
+  const legacyManual = isLegacyManualType(typeParam);
+  const initialType = DOC_TYPES[typeParam] ? typeParam : 'SALES_INVOICE';
   const [docType, setDocType] = useState(initialType);
-  const cfg = DOC_TYPES[docType];
+  const [invoiceOnly, setInvoiceOnly] = useState(legacyManual);
+  const onlyOn = docType === 'SALES_INVOICE' && invoiceOnly;
+  const cfg = onlyOn ? INVOICE_ONLY : DOC_TYPES[docType];
 
   const [party, setParty] = useState(null);
   const [date, setDate] = useState(todayISO());
@@ -93,10 +114,33 @@ const CreateDocument = () => {
   const [received, setReceived] = useState('');     // partial amount received
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  // A second press before `saving` re-renders the button would place a second
+  // bill (each press makes a new id). The ref answers at once.
+  const inFlight = useRef(false);
+  // Invoice only: one id per document, sent again on a retry, so a save that
+  // did land (connection dropped after) is answered with its number instead
+  // of making a second invoice with a second number.
+  const onlyDocId = useRef(null);
   const [printBill, setPrintBill] = useState(null); // manual bill → invoice template preview
   // A failed save, said in a toast (approved newdoc-09, 10): the server's
   // reason, or "may have saved" with a way to the list.
   const [failure, setFailure] = useState(null);
+  // A save that may have gone through: Save stays held for this form even
+  // after the toast is closed (a second press could make a second document).
+  const [unsure, setUnsure] = useState(false);
+  // The id the last save tried, kept until it is known to be saved, so a
+  // second press sends the SAME id and "Check if it saved" can look for it.
+  const triedId = useRef(null);
+  // Another document type is another document: its own id, and no hold or
+  // note left over from the last type's unclear save.
+  const forgetTry = () => {
+    triedId.current = null;
+    setUnsure(false);
+    setFailure(null);
+    setCheckNote('');
+  };
+  const [checking, setChecking] = useState(false);
+  const [checkNote, setCheckNote] = useState('');
   // Save pressed before the document is complete (approved newdoc-08).
   const [tried, setTried] = useState(false);
 
@@ -123,12 +167,15 @@ const CreateDocument = () => {
   const tenantTaxMode = String(businessProfile?.tax_mode || 'EXCLUSIVE').toUpperCase();
   const [taxMode, setTaxMode] = useState(tenantTaxMode);
   useEffect(() => { setTaxMode(tenantTaxMode); }, [tenantTaxMode]);
-  const taxModeLocked = cfg.save === 'invoice';
+  // Invoice only shows the same GST as the sales invoice would: the shop's
+  // own mode, not changeable here (as drawn).
+  const taxModeLocked = cfg.save === 'invoice' || onlyOn;
+  const docTaxMode = onlyOn ? tenantTaxMode : taxMode;
 
   // Live GST totals — single source of truth, recomputed from the lines.
   // (lib/documentTotals: the same expressions, moved there unchanged.)
-  const gst = useMemo(() => documentGst(lines, cfg.gst, businessState, party?.state, taxMode),
-    [lines, cfg.gst, businessState, party, taxMode]);
+  const gst = useMemo(() => documentGst(lines, cfg.gst, businessState, party?.state, docTaxMode),
+    [lines, cfg.gst, businessState, party, docTaxMode]);
 
   // Final payable = line totals + extra charges − bill discount.
   const finalTotal = documentFinalTotal(gst, charges, billDiscount);
@@ -139,10 +186,7 @@ const CreateDocument = () => {
     hsn: p.hsn_code || p.hsn || '', qty: 1, rate: tierPrice(p, party?.price_tier),
     disc: 0, taxRate: Number(p.taxRate) || 0,
   }]);
-  const addBlankLine = () => setLines((prev) => [...prev, {
-    uid: `MB-${Date.now()}-${prev.length}`, productId: null, name: '',
-    hsn: '', qty: 1, rate: 0, disc: 0, taxRate: cfg.gst ? 18 : 0,
-  }]);
+  const addBlankLine = () => setLines((prev) => [...prev, blankDocLine(prev.length)]);
   const patchLine = (uid, patch) => setLines((prev) => prev.map((l) => l.uid === uid ? { ...l, ...patch } : l));
   const removeLine = (uid) => setLines((prev) => prev.filter((l) => l.uid !== uid));
 
@@ -154,25 +198,52 @@ const CreateDocument = () => {
     discountPercent: Number(l.disc) || 0,
   }));
 
-  const canSave = !saving && party?.name && (
+  // Invoice only needs a real customer: blank or "Walk-in" is not one.
+  const partyMissing = onlyOn ? invoiceOnlyPartyMissing(party) : !party?.name;
+  const canSave = !saving && !partyMissing && (
     cfg.save === 'payment' ? Number(payAmount) > 0 : lines.length > 0
   );
 
   const handleSave = async () => {
     if (!canSave) { setTried(true); return; }
+    if (inFlight.current || unsure) return;
+    inFlight.current = true;
+    try { await saveDocument(); } finally { inFlight.current = false; }
+  };
+
+  const saveDocument = async () => {
     setFailure(null);
+    setCheckNote('');
     setSaving(true);
     // A refusal says "Not saved" and the server's reason. A dropped connection
     // may still have committed, so it says it could not confirm instead.
-    const fail = (m) => {
-      const f = classifyWriteFailure(typeof m === 'string' ? new Error(m) : m, { noun: cfg.label.toLowerCase() });
+    // sameId: the save resends the same id (Invoice only), so pressing again
+    // cannot make a second document and Save stays offered.
+    // maySaved: the caller already knows the answer was unclear (placeSale's
+    // own `unconfirmed`), whatever the words say.
+    const fail = (m, { sameId = false, maySaved = false } = {}) => {
+      const read = classifyWrite(typeof m === 'string' ? new Error(m) : m, { noun: cfg.label.toLowerCase() });
+      const f = maySaved && !read.maySaved
+        ? { ...read, kind: 'UNCONFIRMED', maySaved: true, title: `Couldn't confirm this ${cfg.label.toLowerCase()}` }
+        : read;
       setFailure({
         title: f.title,
-        detail: f.maySaved ? `It may have been saved: check the list before saving again. ${f.detail}` : f.detail,
+        detail: !f.maySaved ? f.detail
+          : sameId ? `It may have been saved. Saving again is safe: the same invoice is sent, never a second one. ${f.detail}`
+          : `It may have been saved: check the list before saving again. ${f.detail}`,
         maySaved: f.maySaved,
         list: LIST_FOR_SAVE[cfg.save],
       });
+      if (f.maySaved && !sameId) setUnsure(true);
       setSaving(false);
+    };
+    // The same id came back as a duplicate and reading it back found it: the
+    // earlier, unclear try saved it. Say so; never "Not saved: duplicate key".
+    const savedEarlier = () => {
+      triedId.current = null;
+      setSaving(false);
+      addNotification(`This ${cfg.label.toLowerCase()} was already saved by the earlier try. Nothing was saved twice.`, 'success');
+      return navigate(LIST_FOR_SAVE[cfg.save][0]);
     };
     try {
       let res;
@@ -180,16 +251,36 @@ const CreateDocument = () => {
         // A Credit invoice with money received: the ledger trigger posts
         // nothing for CREDIT, so the money would land nowhere. Refuse it.
         if (creditInvoiceTakesMoney({ payMethod, paidNow })) return fail(CREDIT_INVOICE_PAID_MSG);
+        if (!triedId.current) triedId.current = genId('SAL');
         res = await placeSale({
+          id: triedId.current,
           clientId: party.id, items: lineItems(), totalAmount: finalTotal,
           paymentMethod: payMethod,
           status: markPaid ? 'COMPLETED' : (paidNow > 0 ? 'PARTIAL' : 'PENDING'),
           paidAmount: paidNow, date, discount: Number(billDiscount) || 0, note: notes || null,
         });
         // Not saved / could not confirm get the till's plain words.
-        if (res?.error) return fail(saleFailureMessage(res) || res.error.message);
+        // The error itself (not only its words) goes on, so a gateway status
+        // still reads "may have saved"; placeSale's own unconfirmed flag too.
+        if (res?.error) {
+          const plain = saleFailureMessage(res);
+          if (res.unconfirmed) return fail(plain || res.error, { maySaved: true });
+          return fail(plain || res.error);
+        }
         // No ledger write here: post_sale_to_ledger posted the paid amount
         // when process_sale inserted the sale.
+        if (res?.queued) {
+          // Kept on this device (desktop, or local-first web) and sent by the
+          // sync engine. The server writes the invoice and its number then;
+          // until that, the Invoices list shows it as waiting
+          // (lib/waitingInvoice), with no number.
+          await addWaitingInvoice({
+            saleId: res.id, clientId: party.id, items: lineItems(),
+            totalAmount: finalTotal, paidAmount: paidNow, date,
+          });
+          addNotification('Sales invoice saved on this device. It gets its number when it syncs.', 'success');
+          return navigate('/invoices');
+        }
         addNotification('Sales invoice saved', 'success');
         return navigate('/invoices');
       }
@@ -197,7 +288,9 @@ const CreateDocument = () => {
       if (cfg.save === 'estimate') {
         // Quotation / Proforma / Delivery Challan — non-posting documents
         // stored in the estimates table, tagged by doc_type.
+        if (!triedId.current) triedId.current = genId('EST');
         res = await createEstimate({
+          id: triedId.current,
           doc_type: docType,
           client_id: party.id, client_name: party.name, client_gstin: party.gstin || null,
           client_address: party.address || null, place_of_supply: party.state || businessState || null,
@@ -208,27 +301,36 @@ const CreateDocument = () => {
           round_off: gst.roundOff, grand_total: estimateGrandTotal(cfg.gst, gst, finalTotal, charges, billDiscount),
           notes: notes || null, status: 'DRAFT',
         });
-        if (res?.error) return fail(res.error.message);
+        if (res?.error) {
+          const again = await sameIdOutcome(res.error, { table: 'estimates', id: triedId.current });
+          if (again === 'saved') return savedEarlier();
+          return fail(res.error, { maySaved: again === 'unknown' });
+        }
         addNotification(`${cfg.label} saved`, 'success');
         return navigate('/estimates');
       }
 
       if (cfg.save === 'manual') {
-        // Manual bill — non-posting. Stored in estimates (excluded from GST
-        // reports / sales / stock); printed on the invoice template.
-        const num = `MB-${Date.now().toString(36).toUpperCase()}`;
-        res = await createEstimate({
-          doc_type: 'MANUAL_INVOICE', estimate_number: num,
-          client_id: party.id || null, client_name: party.name, client_gstin: party.gstin || null,
-          place_of_supply: party.state || businessState || null, is_interstate: interstate,
-          items: gst.items, taxable_amount: gst.taxable, tax_total: gst.totalTax,
-          cgst_amount: gst.cgst, sgst_amount: gst.sgst, igst_amount: gst.igst,
-          discount_total: (gst.totalDiscount || 0) + (Number(billDiscount) || 0),
-          round_off: gst.roundOff, grand_total: finalTotal, notes: notes || null,
-          status: 'ACCEPTED',
-        });
-        if (res?.error) return fail(res.error.message);
-        addNotification('Manual bill saved', 'success');
+        // Invoice only (was Manual bill) — non-posting. Stored in estimates
+        // (excluded from GST reports / sales / stock); printed on the invoice
+        // template. Never placeSale: nothing here touches stock or money.
+        // The server saves it and gives the shop's next MB- number; it needs
+        // the server (no number, no invoice), so offline it is not saved.
+        if (!onlyDocId.current) onlyDocId.current = genId('EST');
+        res = await createInvoiceOnly(onlyDocId.current, invoiceOnlyDoc({
+          party, date, businessState, interstate, gst, billDiscount, finalTotal, notes,
+        }));
+        if (res?.error) { console.error('[invoice only] create_invoice_only failed', res.error); return fail(res.error, { sameId: true }); }
+        onlyDocId.current = null;
+        const num = res.number;
+        if (!res.created) {
+          // A resend of an invoice that was already saved: show the list, where
+          // the saved one is, not this screen's copy.
+          addNotification(`This invoice was already saved as ${num}.`, 'success');
+          setSaving(false);
+          return navigate('/invoices');
+        }
+        addNotification(`Invoice ${num} created`, 'success');
         // Show the printable invoice (no navigation — keep it on screen).
         setPrintBill({
           invoice_number: num, invoice_date: date, client_name: party.name,
@@ -245,13 +347,18 @@ const CreateDocument = () => {
       if (cfg.save === 'return') {
         // Sales Return + Credit Note both go through process_sales_return,
         // which restocks goods and credits the client (mints a credit note).
+        if (!triedId.current) triedId.current = genId(cfg.prefix);
         res = await processSalesReturn({
-          id: genId(cfg.prefix), sale_id: null, invoice_id: null,
+          id: triedId.current, sale_id: null, invoice_id: null,
           client_id: party.id, client_name: party.name,
           items: lineItems(), total_amount: gst.grandTotal,
           reason: cfg.label, date,
         });
-        if (res?.error) return fail(res.error.message);
+        if (res?.error) {
+          const again = await sameIdOutcome(res.error, { table: 'sales_returns', id: triedId.current });
+          if (again === 'saved') return savedEarlier();
+          return fail(res.error, { maySaved: again === 'unknown' });
+        }
         addNotification(`${cfg.label} saved`, 'success');
         return navigate('/sales');
       }
@@ -269,9 +376,14 @@ const CreateDocument = () => {
           // settle_client_payment spreads the amount over the client's open
           // bills, oldest first, and its client_payments row is posted to the
           // ledger by the database.
+          // One recorded elsewhere that may have saved: checked first.
+          const inDoubt = unsurePayment(currentTenantId, party.id);
+          if (inDoubt) return fail(inDoubt);
           const blocked = clientSettlementBlocker(party, open[0]);
           if (blocked) return fail(blocked);
           const r = await recordClientPayment(party.id, Number(payAmount), date, notes, [], payMethod);
+          // The error itself, with its status: a bare 504 may have saved.
+          if (r?.cause) return fail(r.cause);
           if (!r || r.success === false) return fail(r?.error || 'The server gave no reason.');
           addNotification(r.queued
             ? `Payment of ${inr(payAmount)} saved on this device; it will sync when online`
@@ -280,12 +392,61 @@ const CreateDocument = () => {
         }
         // Non-credit sale: settle_sale_payment's trigger posts the collection.
         res = await settleSale(open[0].id, Number(payAmount));
-        if (res?.error) return fail(res.error.message || res.error);
+        if (res?.error) return fail(res.error);
         addNotification(`Payment of ${inr(payAmount)} recorded`, 'success');
         return navigate('/clients');
       }
     } catch (e) {
       return fail(e.message);
+    }
+  };
+
+  // "Check if it saved": look for the id the save tried. Found: it saved,
+  // so say so and open the list. Not there: it did not, so the typed
+  // document stays and Save is offered again (same id: never a second one).
+  // Could not look: nothing changes.
+  const checksPayment = cfg.save === 'payment' && !!party && !!unsurePayment(currentTenantId, party.id);
+  const canCheck = checksPayment || !!(triedId.current && TABLE_FOR_SAVE[cfg.save]);
+  // The hold is about one client's payment: another party is not held by it,
+  // and one left in doubt on any screen is held here from the start.
+  const holdForPayment = useCallback(
+    () => setUnsure(!!party && !!unsurePayment(currentTenantId, party.id)), [party, currentTenantId]);
+  useEffect(() => { if (cfg.save === 'payment') holdForPayment(); }, [cfg.save, holdForPayment]);
+
+  const checkSaved = async () => {
+    if (!canCheck || checking) return;
+    setChecking(true);
+    try {
+      if (checksPayment) {
+        const result = await checkPayment(supabase, currentTenantId, party.id);
+        if (result.state === 'failed') {
+          return setFailure({ title: "Couldn't check yet", detail: 'It is still not known whether this payment saved. Try Check if it saved in a moment.', maySaved: true });
+        }
+        if (result.state !== 'missing') {
+          addNotification(checkedText(result), 'success');
+          return navigate('/clients');
+        }
+        setFailure(null);
+        holdForPayment();   // checked now: Save comes back
+        return setCheckNote(checkedText(result));
+      }
+      const { data, error } = await supabase.from(TABLE_FOR_SAVE[cfg.save]).select('id')
+        .eq('id', triedId.current).maybeSingle();
+      if (error) throw error;
+      if (data) {
+        triedId.current = null;
+        addNotification(`It was saved. ${cfg.label} is in the list.`, 'success');
+        return navigate(LIST_FOR_SAVE[cfg.save][0]);
+      }
+      setFailure(null);
+      setUnsure(false);
+      setCheckNote('It did not save. Your document is still here: press Save.');
+    } catch (err) {
+      console.error('[documents] check after an unclear save failed', err);
+      setCheckNote('');
+      setFailure((f) => f || { title: "Couldn't check yet", detail: 'Your document is still here. Try Check if it saved in a moment.', maySaved: true });
+    } finally {
+      setChecking(false);
     }
   };
 
@@ -325,7 +486,7 @@ const CreateDocument = () => {
   const goBack = () => navigate(-1);
   const partyMeta = cfg.noItems ? 'Payment' : cfg.label;
   // What is missing, said beside Save once Save was pressed (newdoc-08).
-  const missingParty = !party?.name;
+  const missingParty = partyMissing;
   const missingBody = cfg.save === 'payment' ? !(Number(payAmount) > 0) : lines.length === 0;
   const showMissing = tried && !saving && (missingParty || missingBody);
   const missingWords = cfg.save === 'payment'
@@ -342,7 +503,26 @@ const CreateDocument = () => {
           <ChevronLeft size={15} /> {backLabel}
         </button>
         <h3 className="font-tight text-[20px] font-semibold tracking-[-0.02em] text-ink">Create {cfg.label.toLowerCase()}</h3>
+        {onlyOn && (
+          <span className="rounded-pill bg-ink px-2.5 py-[3px] font-tight text-[11.5px] font-semibold text-white">Invoice only</span>
+        )}
         <span className="flex-1" />
+        {unsure && (
+          <span role="status" className="inline-flex items-center gap-2 text-[12.5px] text-amber-text">
+            <AlertCircle size={15} /> It may already be saved. Your document is kept here.
+            {canCheck && (
+              <button type="button" disabled={checking} onClick={checkSaved} className="font-semibold underline underline-offset-2">
+                {checking ? 'Checking…' : 'Check if it saved'}
+              </button>
+            )}
+            {LIST_FOR_SAVE[cfg.save] ? (
+              <button type="button" onClick={() => navigate(LIST_FOR_SAVE[cfg.save][0])} className="font-semibold underline underline-offset-2">Open {LIST_FOR_SAVE[cfg.save][1]}</button>
+            ) : 'Check the list.'}
+          </span>
+        )}
+        {checkNote && !unsure && (
+          <span role="status" className="text-[12.5px] text-amber-text">{checkNote}</span>
+        )}
         {showMissing && (
           <span role="status" className="inline-flex items-center gap-2 text-[12.5px] text-bad-text">
             <AlertCircle size={15} /> {missingWords}
@@ -351,9 +531,11 @@ const CreateDocument = () => {
         <Button variant="secondary" onClick={goBack}>Cancel</Button>
         {/* Looks disabled until the document is complete, but still answers a
             press: it then says what is missing instead of doing nothing. */}
-        <Button aria-disabled={!canSave} disabled={saving} onClick={handleSave}
+        {/* After a save that may have gone through, Save again could make a
+            second document: the failure offers the list to check instead. */}
+        <Button aria-disabled={!canSave} disabled={saving || unsure} onClick={handleSave}
           className={!canSave && !saving ? 'opacity-40' : undefined}>
-          {saving ? 'Saving…' : `Save ${cfg.label.toLowerCase()}`}
+          {saving ? 'Saving…' : onlyOn ? 'Create invoice' : `Save ${cfg.label.toLowerCase()}`}
         </Button>
       </div>
 
@@ -375,22 +557,50 @@ const CreateDocument = () => {
       )}
 
       {/* Doc-type switch */}
-      <div role="group" aria-label="Document type" className="m-rise mb-4 flex flex-wrap gap-1.5" style={{ '--i': 1 }}>
+      <div role="group" aria-label="Document type" className={`m-rise ${docType === 'SALES_INVOICE' ? 'mb-3' : 'mb-4'} flex flex-wrap gap-1.5`} style={{ '--i': 1 }}>
         {Object.entries(DOC_TYPES).map(([k, d]) => (
-          <button key={k} type="button" aria-pressed={docType === k} onClick={() => { setDocType(k); setTried(false); }}
+          <button key={k} type="button" aria-pressed={docType === k} onClick={() => {
+              if (k !== docType) forgetTry();
+              setDocType(k); setTried(false);
+              // A party typed for an invoice only is not one of the shop's
+              // clients: on any other document it would save as walk-in (a
+              // sales invoice with no invoice). Pick a client again.
+              if (party?.manual && !(k === 'SALES_INVOICE' && invoiceOnly)) setParty(null);
+            }}
             className={`m-press whitespace-nowrap rounded-pill px-3.5 py-[7px] font-tight text-[13px] font-semibold ${
               docType === k ? 'bg-ink text-white' : 'text-ink-2 shadow-[inset_0_0_0_1px_var(--color-line)] hover:bg-tile'
             }`}>{d.label}</button>
         ))}
       </div>
 
+      {/* Invoice only switch (approved drawing, board 1 and 2): Sales invoice only. */}
+      {docType === 'SALES_INVOICE' && (
+        <div className={`m-rise mb-4 flex max-w-[760px] items-center gap-3.5 rounded-[14px] px-4 py-3 ${
+          onlyOn ? 'border-[1.5px] border-ink bg-surface' : 'border border-line bg-tile'}`} style={{ '--i': 1 }}>
+          <Switch id="invoice-only" checked={onlyOn} label="Invoice only" onChange={(v) => {
+            if (v !== invoiceOnly) forgetTry();
+            setInvoiceOnly(v); setTried(false);
+            // Back to a real sale: a typed customer is not a client. Items stay.
+            if (!v && party?.manual) setParty(null);
+          }} />
+          <label htmlFor="invoice-only" className="min-w-0 cursor-pointer">
+            <b className="block font-tight text-[14px] font-semibold text-ink">Invoice only</b>
+            <span className={`text-[12.5px] ${onlyOn ? 'font-medium text-ink-2' : 'text-body'}`}>
+              {onlyOn ? 'Stock and payments will not change.' : 'Make and print the invoice without changing stock or payments.'}
+            </span>
+          </label>
+        </div>
+      )}
+
       <div className="flex flex-col gap-4">
         {/* Party + meta */}
         <div className="m-rise grid gap-4 md:grid-cols-2" style={{ '--i': 2 }}>
-          <PartyPicker label={cfg.party} party={party} clients={clients} onChange={setParty} manual={cfg.manual} invalid={showMissing && missingParty} />
+          <PartyPicker label={cfg.party} party={party} clients={clients} onChange={setParty} manual={cfg.manual} invalid={showMissing && missingParty}
+            hint={onlyOn ? 'Needed for an invoice' : undefined} />
 
           <div className="grid grid-cols-2 content-start gap-x-4 gap-y-3 rounded-[14px] border border-line bg-surface px-5 py-[18px]">
-            <Field label={`${partyMeta} no.`} value="Given on save" muted />
+            <Field label={`${partyMeta} no.`} muted
+              value={cfg.save === 'invoice' && (isElectron() || localFirstEnabled()) ? 'Given when it syncs' : 'Given on save'} />
             <label className="block">
               <span className="block font-tight text-[11px] font-semibold uppercase tracking-[0.07em] text-mute">Date</span>
               <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="mt-[3px] h-8" aria-label="Date" />
@@ -439,28 +649,37 @@ const CreateDocument = () => {
             markPaid={markPaid} setMarkPaid={setMarkPaid} payMethod={payMethod} setPayMethod={setPayMethod}
             charges={charges} setCharges={setCharges} billDiscount={billDiscount} setBillDiscount={setBillDiscount}
             received={received} setReceived={setReceived}
-            taxMode={taxMode} setTaxMode={setTaxMode} taxModeLocked={taxModeLocked}
-            taxModeHint={taxModeLocked
-              ? 'Set by your GST settings; a sales invoice is taxed when it is saved.'
-              : undefined}
-            note={totalsNote(docType, party)} />
+            taxMode={docTaxMode} setTaxMode={setTaxMode} taxModeLocked={taxModeLocked}
+            taxModeHint={onlyOn
+              ? 'Set by your GST settings.'
+              : taxModeLocked
+                ? 'Set by your GST settings; a sales invoice is taxed when it is saved.'
+                : undefined}
+            note={onlyOn ? undefined : totalsNote(docType, party)}
+            footer={onlyOn ? (
+              <div role="note" className="mt-3 rounded-xl border border-dashed border-faint px-3.5 py-3 text-[12.5px] text-body">
+                <b className="block font-tight text-[13px] font-semibold text-ink">No payment is kept on this invoice</b>
+                Nothing goes to the cash book or to {party?.name && !partyMissing ? `${party.name}'s` : "the customer's"} balance. Stock stays as it is.
+              </div>
+            ) : null} />
         </div>
         )}
       </div>
 
-      {/* Manual bill: the saved bill on the shop's invoice layout (approved
-          newdoc-07). The template is its own full-screen viewer. */}
+      {/* Invoice only, created (approved drawing, board 3): the saved bill on
+          the shop's invoice layout, Print first, Share on WhatsApp beside it.
+          The template is its own full-screen viewer. */}
       {printBill && (
         <InvoiceTemplate
           invoice={printBill}
           businessProfile={businessProfile}
-          client={{ name: printBill.client_name, gst_no: printBill.client_gstin, state: printBill.place_of_supply }}
-          title={`Manual bill ${printBill.invoice_number}`}
-          subtitle="Saved. Shown on your invoice layout."
+          client={invoiceOnlyClient(printBill)}
+          title="Invoice created"
+          subtitle={`Invoice only · ${printBill.invoice_number} · ${printBill.client_name} · Stock not changed · No payment recorded`}
           printLabel="Print"
           onPrint={() => window.print()}
-          onShare={() => shareToWhatsApp(printBill, { name: printBill.client_name, gst_no: printBill.client_gstin, state: printBill.place_of_supply }, businessProfile)}
-          onClose={() => { setPrintBill(null); navigate('/estimates'); }}
+          onShare={() => shareToWhatsApp(printBill, invoiceOnlyClient(printBill), businessProfile)}
+          onClose={() => { setPrintBill(null); navigate('/invoices'); }}
         />
       )}
 

@@ -1,7 +1,7 @@
 import React from 'react';
 import { Badge } from '../ui/badge';
 import { statusOf } from '../../lib/estimateView';
-import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { classifyWrite } from '../../lib/serverReach';
 import { money } from '../../lib/clientView';
 
 /** Small shared pieces for the Estimates and Orders pages (web redesign). */
@@ -46,7 +46,7 @@ export const SectionHead = ({ children }) => (
 
 /** One line for a toast after a failed write: the server's reason, or "may have saved". */
 export function failWords(error, noun) {
-  const f = classifyWriteFailure(error, { noun });
+  const f = classifyWrite(error, { noun });
   return f.maySaved
     ? `${f.title}. It may have been saved: check the list before trying again. ${f.detail}`
     : `${f.title}: ${f.detail}`;

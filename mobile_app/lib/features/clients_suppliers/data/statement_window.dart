@@ -2,6 +2,10 @@
 /// received (credit).
 typedef LedgerEntry = ({String date, double debit, double credit});
 
+/// What a ledger line is, for the statement's summary. A return is a credit
+/// that is not money received; a refund is a debit that is not a bill.
+enum LedgerKind { bill, payment, ret, refund }
+
 /// What a statement shows for one date range.
 class StatementWindow {
   final double opening;
@@ -9,15 +13,25 @@ class StatementWindow {
   final double received;
   final int bills;
   final int payments;
+
+  /// Sales returns in the range (credit notes), and money paid back.
+  final double returned;
+  final int returns;
+  final double paidBack;
+  final int refunds;
   const StatementWindow({
     this.opening = 0,
     this.billed = 0,
     this.received = 0,
     this.bills = 0,
     this.payments = 0,
+    this.returned = 0,
+    this.returns = 0,
+    this.paidBack = 0,
+    this.refunds = 0,
   });
 
-  double get closing => opening + billed - received;
+  double get closing => opening + billed - received - returned + paidBack;
 }
 
 String _day(String d) => d.length >= 10 ? d.substring(0, 10) : d;
@@ -46,20 +60,37 @@ List<double> runningBalances(List<LedgerEntry> asc, double owedNow) {
 }
 
 /// Opening balance, totals and counts for one date range.
+///
+/// [kinds], when given, runs alongside [asc] and sorts returns and refunds
+/// into their own totals; without it every debit is a bill and every credit
+/// a payment, as before.
 StatementWindow statementWindow(
   List<LedgerEntry> asc,
   double owedNow,
   String fromIso,
-  String toIso,
-) {
+  String toIso, {
+  List<LedgerKind>? kinds,
+}) {
   var opening = carriedBalance(asc, owedNow);
-  double billed = 0, received = 0;
-  var bills = 0, payments = 0;
-  for (final e in asc) {
+  double billed = 0, received = 0, returned = 0, paidBack = 0;
+  var bills = 0, payments = 0, returns = 0, refunds = 0;
+  for (var i = 0; i < asc.length; i++) {
+    final e = asc[i];
+    final kind = kinds == null || i >= kinds.length ? null : kinds[i];
     final d = _day(e.date);
     if (d.compareTo(fromIso) < 0) {
       opening += e.debit - e.credit;
     } else if (d.compareTo(toIso) <= 0) {
+      if (kind == LedgerKind.ret) {
+        returned += e.credit - e.debit;
+        returns++;
+        continue;
+      }
+      if (kind == LedgerKind.refund) {
+        paidBack += e.debit - e.credit;
+        refunds++;
+        continue;
+      }
       if (e.debit > 0) {
         billed += e.debit;
         bills++;
@@ -76,5 +107,9 @@ StatementWindow statementWindow(
     received: received,
     bills: bills,
     payments: payments,
+    returned: returned,
+    returns: returns,
+    paidBack: paidBack,
+    refunds: refunds,
   );
 }

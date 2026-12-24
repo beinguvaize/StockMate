@@ -105,3 +105,15 @@ describe('tabFromSearch', () => {
     expect(tabFromSearch('')).toBe('account');
   });
 });
+
+import { businessFormFrom as bff } from './settingsLib';
+describe('business form: GST registration type', () => {
+  it('absent on a database without the column, so the save never names it', () => {
+    expect(bff({ name: 'x' })).not.toHaveProperty('gst_registration_type');
+  });
+  it('carried when the column exists; blank is null (worked out)', () => {
+    expect(bff({ gst_registration_type: 'COMPOSITION' }).gst_registration_type).toBe('COMPOSITION');
+    expect(bff({ gst_registration_type: null }).gst_registration_type).toBe(null);
+    expect(bff({ gst_registration_type: '' }).gst_registration_type).toBe(null);
+  });
+});

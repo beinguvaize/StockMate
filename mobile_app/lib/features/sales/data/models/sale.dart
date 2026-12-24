@@ -9,6 +9,9 @@ class Sale {
   final List<dynamic>? items;
   final double? subtotal;
   final double? discount;
+  /// Made by the GST-after-the-order-discount rule (20270170 / 20270171).
+  /// False when the row does not say (the phone's saved copy does not keep it).
+  final bool gstAfterDiscount;
   final double? tax;
   final double? totalAmount;
   final double? paidAmount;
@@ -23,6 +26,12 @@ class Sale {
   final String? status;
   final DateTime? createdAt;
   final String? invoiceId; // back-link if this sale has been converted to a GST invoice
+  /// sales.fulfillment_status: 'FULFILLED' (a counter bill), or for a
+  /// Delivery bill made on the web 'PENDING_DISPATCH' until it is dispatched,
+  /// then 'DISPATCHED'. Read from the server row (every sales read is
+  /// `select *`); null when the row does not carry it (the phone's old offline
+  /// table, a sale still queued on this phone).
+  final String? fulfillmentStatus;
   /// Null for a sale the server has. 'pending' = rung on this phone and still
   /// queued; 'refused' = the server said no on replay (NOT in the books).
   final String? syncState;
@@ -38,6 +47,7 @@ class Sale {
     this.items,
     this.subtotal,
     this.discount,
+    this.gstAfterDiscount = false,
     this.tax,
     this.totalAmount,
     this.paidAmount,
@@ -47,6 +57,7 @@ class Sale {
     this.status,
     this.createdAt,
     this.invoiceId,
+    this.fulfillmentStatus,
     this.syncState,
   });
 
@@ -72,6 +83,7 @@ class Sale {
       items: json['items'] as List<dynamic>?,
       subtotal: (json['subtotal'] as num?)?.toDouble(),
       discount: (json['discount'] as num?)?.toDouble(),
+      gstAfterDiscount: json['gst_after_discount'] == true,
       tax: (json['tax'] as num?)?.toDouble(),
       totalAmount: (json['totalAmount'] as num?)?.toDouble(),
       paidAmount: (json['paidAmount'] as num?)?.toDouble(),
@@ -85,6 +97,7 @@ class Sale {
       createdAt: DateTime.tryParse(
           '${json['sold_at'] ?? json['created_at'] ?? ''}'),
       invoiceId: json['invoice_id'] as String?,
+      fulfillmentStatus: json['fulfillment_status'] as String?,
       syncState: json['_sync'] == 'synced' ? null : json['_sync'] as String?,
     );
   }

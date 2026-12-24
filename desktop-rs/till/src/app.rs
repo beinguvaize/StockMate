@@ -1,0 +1,3958 @@
+//! The till's behaviour: one state machine driven by key presses (and mouse clicks that
+//! are turned into the same actions). It owns no UI types; `ui.rs` copies its state into
+//! the Slint window after every event.
+//!
+//! Visible text is never built here. Messages are numeric codes (`Msg`) that the .slint
+//! side turns into translated strings; Rust only supplies data (names, numbers, money).
+
+use crate::bill::{accepts_qty_typing, format_qty, parse_qty, refund_share, Bill, Line, MILLI};
+use crate::clock::{Clock, Stamp};
+use crate::money::{Currency, TaxConfig};
+use crate::secure::OpenFail;
+use crate::printer::{Mode, Pin, Settings as PrintSettings, Target};
+use crate::receipt::Paper;
+use crate::spool::{Spool, Status as PrintStatus};
+use crate::store::{left_to_return, over_limit, Cashier, Method, Product, Role, SavedBill, SavedReturn, SendState, Shift, StoreError, TillStore};
+use std::rc::Rc;
+
+/// A key press, already decoded from the UI toolkit's representation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Key {
+    Char(String),
+    Enter,
+    Esc,
+    Tab,
+    BackTab,
+    Up,
+    Down,
+    Left,
+    Right,
+    Backspace,
+    Delete,
+    F(u8),
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mods {
+    pub alt: bool,
+    pub ctrl: bool,
+    pub shift: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    SignIn = 0,
+    OpenShift = 1,
+    Billing = 2,
+    CloseShift = 3,
+    /// The data file cannot be opened: a blocking message, nothing else works.
+    Blocked = 4,
+    /// The shop's sign-in (email + password), once per PC, before the first link.
+    ShopSignIn = 5,
+}
+
+/// Why an inline quantity is not taken (shown under the cell; the edit stays open).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum QtyEditMsg {
+    #[default]
+    None = 0,
+    /// A packet item: whole numbers only.
+    WholeOnly = 1,
+    /// Zero: press Del to remove the line instead.
+    Zero = 2,
+    /// Not a quantity (empty, or more than 3 decimals on a weighed item).
+    Bad = 3,
+}
+
+/// The inline quantity edit on the billing screen (Tab, or a click on a quantity).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QtyEdit {
+    pub line: usize,
+    /// What is typed (starts as the current quantity).
+    pub text: String,
+    /// The text is selected: the next digit replaces it.
+    pub fresh: bool,
+    pub msg: QtyEditMsg,
+}
+
+/// The payment panel's result block (see [`Till::p_result`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayResult {
+    /// Nothing to hand back: exact, or not cash.
+    NoChange,
+    /// Cash above what is left: `change` to give back, the customer gave `gave`.
+    Change { change: i64, gave: i64 },
+    /// Less than what is left: Enter keeps `take` as a split, `after` is still to take.
+    Part { take: i64, after: i64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dialog {
+    None = 0,
+    Qty = 1,
+    /// Not a dialog on screen: the payment panel takes the bill rail's place and the bill
+    /// is locked (no key or click edits it) until Esc goes back.
+    Pay = 2,
+    Held = 3,
+    Customer = 4,
+    Discount = 5,
+    About = 6,
+    /// Bills on this PC (F9): pick one to return items from, or to void.
+    Bills = 7,
+    Void = 8,
+    /// Return mode (Enter on a bill in F9). Not a dialog on screen: the bill's lines take
+    /// the item table's place and the rail becomes "Money back" (like Payment).
+    Return = 9,
+    /// Printer settings (top-bar printer icon, Ctrl+Shift+P).
+    Printer = 10,
+    /// "No sale": open the drawer with a supervisor's PIN and a reason (Ctrl+D).
+    NoSale = 11,
+    /// "Pay out ₹X cash?": the one question before a return is saved (over return mode).
+    ReturnConfirm = 12,
+    /// The return is saved: what to hand over, the slip; Ctrl P prints it. A mode too.
+    ReturnDone = 13,
+}
+
+/// Message codes. The .slint side owns the (translated) wording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Msg {
+    None = 0,
+    WrongPin = 1,
+    PinShort = 2,
+    NoMatch = 3,
+    OutOfStock = 4,
+    BelowCost = 5,
+    CreditNeedsCustomer = 6,
+    MoreThanLeft = 7,
+    QtyMin = 9,
+    DiscountTooBig = 10,
+    NothingToHold = 11,
+    BillEmpty = 12,
+    NameNeeded = 13,
+    ShiftClosed = 14,
+    BillHeld = 15,
+    Recalled = 16,
+    NoPrinter = 17,
+    DrawerRetry = 18,
+    HeldDeleted = 19,
+    DelAgain = 20,
+    NoHeld = 21,
+    BadRate = 22,
+    /// arg: SQLite's own reason
+    SaveFailed = 23,
+    DiskFull = 24,
+    /// arg: item name
+    WholeOnly = 25,
+    /// arg: days
+    OfflineTooLong = 26,
+    ClockBehind = 27,
+    VoidNeedsInternet = 28,
+    AlreadyVoid = 29,
+    NotSupervisor = 30,
+    ReasonNeeded = 31,
+    /// arg: bill number
+    Voided = 32,
+    /// arg: quantity still returnable
+    TooMuchReturn = 34,
+    NothingToReturn = 35,
+    BillIsVoid = 36,
+    DuesNeedInternet = 37,
+    /// arg: SQLite's own reason
+    WriteFailed = 38,
+    /// arg: number of items
+    CartRestored = 39,
+    NoBills = 41,
+    HasReturns = 42,
+    CreditRefundNeedsCustomer = 44,
+    RetryRefused = 45,
+    /// arg: the reason
+    ServerSetup = 46,
+    PrinterSaved = 47,
+    /// arg: bill number
+    Reprinting = 48,
+    NoSaleDone = 49,
+    ShiftPrinting = 50,
+    PickPrinter = 51,
+    NeedAddress = 52,
+    NeedFolder = 53,
+    TestSent = 54,
+    /// arg: bill number
+    ReceiptUnreadable = 55,
+    NoSaleReason = 56,
+    /// Every unit on the bill has come back already.
+    AllReturned = 57,
+    /// arg: return number
+    PrintingSlip = 58,
+    /// The return was not saved. arg: SQLite's own reason ("" = the disk is full)
+    ReturnNotSaved = 59,
+    /// The first-setup marker could not be removed. arg: its name
+    SetupFileStays = 60,
+    /// Something beside the saved bill failed. arg: what
+    BesideTheBill = 61,
+}
+
+/// Local setting keys for the Animations choice and auto mode's verdict.
+pub const MOTION_KEY: &str = "ui_motion";
+pub const MOTION_SLOW_KEY: &str = "ui_motion_slow_ms";
+
+fn motion_from_str(v: &str) -> Option<u8> {
+    match v {
+        "auto" => Some(0),
+        "on" => Some(1),
+        "off" => Some(2),
+        _ => None,
+    }
+}
+
+fn motion_to_str(p: u8) -> &'static str {
+    match p {
+        1 => "on",
+        2 => "off",
+        _ => "auto",
+    }
+}
+
+/// Printer settings dialog fields.
+pub mod pf {
+    pub const KIND: usize = 0;
+    pub const NAME: usize = 1;
+    pub const HOST: usize = 2;
+    pub const PORT: usize = 3;
+    pub const FOLDER: usize = 4;
+    pub const PAPER: usize = 5;
+    pub const MODE: usize = 6;
+    pub const DRAWER: usize = 7;
+    pub const PIN: usize = 8;
+    /// Not the printer's: the till's Animations choice (0 auto, 1 on, 2 off).
+    pub const MOTION: usize = 9;
+}
+
+/// The printer settings dialog as typed (saved only on Enter).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PrintForm {
+    /// 0 none, 1 Windows printer, 2 network, 3 folder
+    pub kind: usize,
+    /// Printers Windows lists (empty off Windows).
+    pub printers: Vec<String>,
+    pub pick: usize,
+    /// Why the list could not be read (the system's words).
+    pub list_error: String,
+    pub host: String,
+    pub port: String,
+    pub folder: String,
+    /// 0 = 80 mm, 1 = 58 mm
+    pub paper: usize,
+    /// 0 = picture (raster), 1 = text
+    pub mode: usize,
+    pub drawer: bool,
+    /// 0 = pin 2, 1 = pin 5
+    pub pin: usize,
+    pub field: usize,
+    /// Animations: 0 auto, 1 on, 2 off (saved with the printer settings, on this PC only).
+    pub motion: usize,
+}
+
+impl PrintForm {
+    pub fn from_settings(s: &PrintSettings, printers: Vec<String>, list_error: String) -> PrintForm {
+        let mut f = PrintForm {
+            printers,
+            list_error,
+            port: "9100".into(),
+            paper: usize::from(s.paper == Paper::Mm58),
+            mode: usize::from(s.mode == Mode::Text),
+            drawer: s.drawer_on_cash,
+            pin: usize::from(s.pin == Pin::Five),
+            ..Default::default()
+        };
+        match &s.target {
+            Target::None => {}
+            Target::Windows(n) => {
+                f.kind = 1;
+                match f.printers.iter().position(|p| p == n) {
+                    Some(i) => f.pick = i,
+                    None => {
+                        // set before but not listed now: keep it (it may be off)
+                        f.printers.insert(0, n.clone());
+                        f.pick = 0;
+                    }
+                }
+            }
+            Target::Tcp { host, port } => {
+                f.kind = 2;
+                f.host = host.clone();
+                f.port = port.to_string();
+            }
+            Target::Folder(d) => {
+                f.kind = 3;
+                f.folder = d.clone();
+            }
+        }
+        f
+    }
+
+    /// Fields shown, in order.
+    pub fn fields(&self) -> Vec<usize> {
+        let mut v = vec![pf::KIND];
+        match self.kind {
+            1 => v.push(pf::NAME),
+            2 => v.extend([pf::HOST, pf::PORT]),
+            3 => v.push(pf::FOLDER),
+            _ => {}
+        }
+        if self.kind != 0 {
+            v.extend([pf::PAPER, pf::MODE, pf::DRAWER]);
+            if self.drawer {
+                v.push(pf::PIN);
+            }
+        }
+        v.push(pf::MOTION);
+        v
+    }
+
+    /// The settings, or why they are not complete.
+    pub fn settings(&self) -> Result<PrintSettings, (Msg, usize)> {
+        let target = match self.kind {
+            1 => Target::Windows(self.printers.get(self.pick).cloned().ok_or((Msg::PickPrinter, pf::NAME))?),
+            2 => {
+                let port: u16 = self.port.trim().parse().ok().filter(|p| *p > 0).ok_or((Msg::NeedAddress, pf::PORT))?;
+                if self.host.trim().is_empty() {
+                    return Err((Msg::NeedAddress, pf::HOST));
+                }
+                Target::Tcp { host: self.host.trim().to_string(), port }
+            }
+            3 => {
+                if self.folder.trim().is_empty() {
+                    return Err((Msg::NeedFolder, pf::FOLDER));
+                }
+                Target::Folder(self.folder.trim().to_string())
+            }
+            _ => Target::None,
+        };
+        Ok(PrintSettings {
+            target,
+            paper: if self.paper == 1 { Paper::Mm58 } else { Paper::Mm80 },
+            mode: if self.mode == 1 { Mode::Text } else { Mode::Raster },
+            drawer_on_cash: self.drawer,
+            pin: if self.pin == 1 { Pin::Five } else { Pin::Two },
+        })
+    }
+
+    /// Left / Right on a choice field.
+    fn step(&mut self, field: usize, fwd: bool) {
+        let cyc = |v: usize, n: usize| if n == 0 { 0 } else if fwd { (v + 1) % n } else { (v + n - 1) % n };
+        match field {
+            pf::KIND => self.kind = cyc(self.kind, 4),
+            pf::NAME => self.pick = cyc(self.pick, self.printers.len()),
+            pf::PAPER => self.paper = 1 - self.paper,
+            pf::MODE => self.mode = 1 - self.mode,
+            pf::DRAWER => self.drawer = !self.drawer,
+            pf::PIN => self.pin = 1 - self.pin,
+            pf::MOTION => self.motion = cyc(self.motion, 3),
+            _ => {}
+        }
+    }
+}
+
+/// The strip under the search box (offline limits, clock, waiting list).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Banner {
+    None = 0,
+    /// the server cannot be reached and bills are waiting (under 24 h)
+    Offline = 1,
+    Sending = 2,
+    Checking = 3,
+    Refused = 4,
+    /// no contact with the server for 24 h or more
+    Offline24 = 5,
+    /// offline past the plan's limit: new bills stopped
+    HardStop = 6,
+    /// PC clock is behind the last bill time (less than 6 h): warning
+    ClockWarn = 7,
+    /// PC clock is more than 6 h behind: new bills stopped
+    ClockStop = 8,
+    /// The server ended this PC's sign-in: bills wait until the owner signs in again
+    SignedOut = 9,
+}
+
+/// Offline-limit and clock figures for the banner (decision 2, clock rule).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OfflineView {
+    pub banner: Banner,
+    /// Whole days since the till last reached the server (or since install).
+    pub days: i64,
+    pub plan_days: i64,
+    /// When the till last reached the server (or was installed).
+    pub since: Stamp,
+}
+
+/// A clock more than this far behind the latest bill time stops new bills.
+pub const CLOCK_STOP_SECS: i64 = 6 * 3600;
+/// Behind by more than this (but under 6 h): a warning only.
+pub const CLOCK_WARN_SECS: i64 = 5 * 60;
+pub const BANNER_AFTER_SECS: i64 = 24 * 3600;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Toast {
+    Saved { number: String, total: i64, change: i64 },
+    Msg(Msg, String),
+}
+
+/// What has come back on a bill (the F9 list's Returns column).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReturnMark {
+    /// 0 nothing back, 1 part returned, 2 every unit back
+    pub kind: u8,
+    /// refunded so far (minor units)
+    pub amount: i64,
+}
+
+/// What the sync thread last said (copied in by the UI twice a second).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NetView {
+    pub phase: crate::sync::Phase,
+    pub online: bool,
+    /// (sent in this burst, owed when it started)
+    pub sending: Option<(u32, u32)>,
+    pub sign_in_error: String,
+    pub link_error: String,
+    pub error: String,
+    /// The sync thread has read the file; `linked` is known.
+    pub ready: bool,
+    pub linked: bool,
+}
+
+/// Pretend connection states, cycled with F11 (demo keys only: debug builds,
+/// `--demo-keys` and `--shots`, and only on a till with no server configured) so the
+/// banners can be reviewed. Nothing here sends anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncDemo {
+    Synced = 0,
+    Offline = 1,
+    Sending = 2,
+    Checking = 3,
+    NeedsOwner = 4,
+}
+
+pub struct Till {
+    pub store: Box<dyn TillStore>,
+    pub clock: Rc<dyn Clock>,
+    pub cur: Currency,
+    pub tax: TaxConfig,
+
+    pub screen: Screen,
+    pub dialog: Dialog,
+    /// Inline message on the current screen or dialog.
+    pub msg: (Msg, String),
+    pub toast: Option<Toast>,
+    /// Bumped whenever a new toast is shown, so the UI can restart its 4 s timer.
+    pub toast_seq: u64,
+    /// Bumped when a scan lands on a cart line (added, or the same item again, or +):
+    /// the UI washes that line once (decoration only; the line is final already).
+    pub flash_seq: u64,
+    pub flash_line: usize,
+    /// Animations on this PC: 0 auto, 1 on, 2 off (local setting `ui_motion`).
+    pub motion_pref: u8,
+    /// Auto mode turned motion off on this PC: the measured ms per frame (0 = not).
+    pub motion_slow_ms: u32,
+
+    // sign in
+    pub cashiers: Vec<Cashier>,
+    pub cashier_sel: usize,
+    pub pin_step: bool,
+    pub pin: String,
+    pub cashier: Option<Cashier>,
+
+    // open shift: one count per note, then the coins amount as typed
+    pub counts: Vec<String>,
+    pub count_sel: usize,
+    pub count_fresh: bool,
+
+    // billing
+    pub bill: Bill,
+    pub cart_cur: usize,
+    pub search: String,
+    /// Set when Rust changed `search`, so the UI text box is overwritten once.
+    pub search_dirty: bool,
+    pub drop: Vec<Product>,
+    pub drop_total: usize,
+    pub drop_cur: usize,
+    /// Tab: the highlighted line's quantity edited in place (None = not editing).
+    pub qty_edit: Option<QtyEdit>,
+
+    // qty / rate dialog
+    pub q_qty: String,
+    pub q_rate: String,
+    pub q_field: usize,
+    pub q_fresh: bool,
+
+    // payment dialog
+    pub p_method: Method,
+    pub p_input: String,
+    pub p_fresh: bool,
+    pub p_splits: Vec<(Method, i64)>,
+
+    // held bills dialog
+    pub h_cur: usize,
+    pub h_confirm: bool,
+
+    // customer dialog
+    pub c_query: String,
+    pub c_cur: usize,
+    pub c_quick: bool,
+    pub c_field: usize,
+    pub qa: [String; 3],
+
+    // discount dialog
+    pub d_input: String,
+
+    // close shift
+    pub cs_counted: String,
+    pub cs_note: String,
+    pub cs_field: usize,
+
+    // bills on this PC (F9), void, return
+    pub b_rows: Vec<SavedBill>,
+    pub b_cur: usize,
+    /// bill number typed or scanned in F9 ("" = the newest bills)
+    pub b_query: String,
+    /// per row of `b_rows`: what has come back on it
+    pub b_marks: Vec<ReturnMark>,
+    pub v_pin: String,
+    pub v_reason: String,
+    pub v_field: usize,
+    pub r_bill: Option<SavedBill>,
+    /// already returned per line (thousandths)
+    pub r_before: Vec<i64>,
+    /// typed return quantity per line
+    pub r_qty: Vec<String>,
+    pub r_cur: usize,
+    pub r_fresh: bool,
+    pub r_method: Method,
+    /// The saved return's slip as it prints (the done screen's preview), and a counter
+    /// that changes with it.
+    pub r_slip: Option<crate::raster::Bitmap>,
+    pub r_slip_seq: u64,
+    /// The drawer was told to open when the return was saved.
+    pub r_kicked: bool,
+    ts: Option<crate::raster::Typesetter>,
+
+    // device and connection demo states (F11 / Shift+F11, demo keys only)
+    pub demo_keys: bool,
+    pub sync_demo: SyncDemo,
+    pub printer_bad: bool,
+    pub drawer_bad: bool,
+
+    // printing (spool.rs): the queue, what it last reported, the dialogs
+    pub spool: Spool,
+    pub print_status: PrintStatus,
+    pub pform: PrintForm,
+    pub ns_pin: String,
+    pub ns_reason: String,
+    pub ns_field: usize,
+
+    pub last_saved: Option<SavedBill>,
+    pub last_return: Option<SavedReturn>,
+    /// The bill in progress as last written to the database.
+    saved_cart: Bill,
+    /// Items in a bill in progress found at start (toast once billing opens).
+    restored: usize,
+    /// Why the data could not be opened (Screen::Blocked).
+    pub blocked: Option<OpenFail>,
+    /// The last numbers in the data, to compare with the last printed bill (Screen::Blocked).
+    pub last_bill_remade: Option<String>,
+    /// Why the answer to that could not be saved.
+    pub last_bill_error: Option<String>,
+
+    // server link (None: no server configured; the till works on its own)
+    pub net: Option<NetView>,
+    /// Something new is on the waiting list: the UI wakes the sender.
+    pub wake: bool,
+    outbox_mark: i64,
+    /// Shop sign-in screen: typed email and password (password never stored).
+    pub si_email: String,
+    pub si_password: String,
+    pub si_field: usize,
+    /// Typed sign-in for the UI to hand to the sync thread (taken once).
+    pub si_submit: Option<(String, String)>,
+    /// The owner asked for refused items to be sent again (taken once by the UI).
+    pub retry_refused: bool,
+}
+
+const DROP_ROWS: usize = 8;
+
+impl Till {
+    pub fn new(store: Box<dyn TillStore>, clock: Rc<dyn Clock>, cur: Currency, tax: TaxConfig) -> Till {
+        let motion_pref = store.local_setting(MOTION_KEY).and_then(|v| motion_from_str(&v)).unwrap_or(0);
+        let motion_slow_ms = store.local_setting(MOTION_SLOW_KEY).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let cashiers = store.cashiers();
+        let notes = cur.notes.len();
+        let spool = Spool::new(store.print_settings(), cur.clone(), tax.label);
+        Till {
+            store,
+            clock,
+            cur,
+            tax,
+            screen: Screen::SignIn,
+            dialog: Dialog::None,
+            msg: (Msg::None, String::new()),
+            toast: None,
+            toast_seq: 0,
+            flash_seq: 0,
+            flash_line: 0,
+            motion_pref,
+            motion_slow_ms,
+            cashiers,
+            cashier_sel: 0,
+            pin_step: false,
+            pin: String::new(),
+            cashier: None,
+            counts: vec![String::new(); notes + 1],
+            count_sel: 0,
+            count_fresh: true,
+            bill: Bill::default(),
+            cart_cur: 0,
+            search: String::new(),
+            search_dirty: false,
+            drop: vec![],
+            drop_total: 0,
+            drop_cur: 0,
+            qty_edit: None,
+            q_qty: String::new(),
+            q_rate: String::new(),
+            q_field: 0,
+            q_fresh: true,
+            p_method: Method::Cash,
+            p_input: String::new(),
+            p_fresh: true,
+            p_splits: vec![],
+            h_cur: 0,
+            h_confirm: false,
+            c_query: String::new(),
+            c_cur: 0,
+            c_quick: false,
+            c_field: 0,
+            qa: Default::default(),
+            d_input: String::new(),
+            cs_counted: String::new(),
+            cs_note: String::new(),
+            cs_field: 0,
+            b_rows: vec![],
+            b_cur: 0,
+            b_query: String::new(),
+            b_marks: vec![],
+            v_pin: String::new(),
+            v_reason: String::new(),
+            v_field: 0,
+            r_bill: None,
+            r_before: vec![],
+            r_qty: vec![],
+            r_cur: 0,
+            r_fresh: true,
+            r_method: Method::Cash,
+            r_slip: None,
+            r_slip_seq: 0,
+            r_kicked: false,
+            ts: None,
+            demo_keys: cfg!(debug_assertions),
+            sync_demo: SyncDemo::Synced,
+            printer_bad: false,
+            drawer_bad: false,
+            spool,
+            print_status: PrintStatus::default(),
+            pform: PrintForm::default(),
+            ns_pin: String::new(),
+            ns_reason: String::new(),
+            ns_field: 0,
+            last_saved: None,
+            last_return: None,
+            saved_cart: Bill::default(),
+            restored: 0,
+            blocked: None,
+            last_bill_remade: None,
+            last_bill_error: None,
+            net: None,
+            wake: false,
+            outbox_mark: 0,
+            si_email: String::new(),
+            si_password: String::new(),
+            si_field: 0,
+            si_submit: None,
+            retry_refused: false,
+        }
+        .restore_cart()
+    }
+
+    /// A till that cannot open its data: shows why and does nothing else.
+    pub fn blocked(fail: OpenFail, store: Box<dyn TillStore>, clock: Rc<dyn Clock>, cur: Currency, tax: TaxConfig) -> Till {
+        let mut t = Till::new(store, clock, cur, tax);
+        t.bill = Bill::default();
+        t.restored = 0;
+        t.screen = Screen::Blocked;
+        t.blocked = Some(fail);
+        t
+    }
+
+    /// A power cut must not lose a half-scanned cart: it is kept after every change
+    /// and put back on screen at start.
+    fn restore_cart(mut self) -> Till {
+        if let Some(b) = self.store.load_cart() {
+            self.restored = b.lines.len();
+            self.saved_cart = b.clone();
+            self.bill = b;
+            self.cart_cur = self.bill.lines.len().saturating_sub(1);
+        }
+        self
+    }
+
+    /// Writes the bill in progress if it changed since the last write.
+    fn persist_cart(&mut self) {
+        if self.screen == Screen::Blocked || self.bill == self.saved_cart {
+            return;
+        }
+        let now = self.clock.now();
+        match self.store.save_cart(now, &self.bill) {
+            Ok(()) => self.saved_cart = self.bill.clone(),
+            Err(e) => {
+                let (m, a) = err_msg(&e);
+                self.show_toast(Toast::Msg(if m == Msg::DiskFull { m } else { Msg::WriteFailed }, a));
+            }
+        }
+    }
+
+    /// Offline days, clock check and the banner to show (real state; F11 demo overrides).
+    pub fn offline_view(&self) -> OfflineView {
+        let oc = self.store.offline_clock();
+        let now = self.clock.now().unix;
+        let behind = oc.high_water_unix - now;
+        // Moving the clock back never adds days: count from the latest time seen.
+        let eff = now.max(oc.high_water_unix);
+        let since_unix = oc.last_sync_unix.unwrap_or(oc.install_unix);
+        let secs = (eff - since_unix).max(0);
+        let days = secs / 86_400;
+        let w = self.store.waiting();
+        let net = self.net.as_ref();
+        let signed_out = net.map(|n| n.phase == crate::sync::Phase::SignedOut).unwrap_or(false);
+        let sending = net.and_then(|n| n.sending).is_some();
+        let offline = net.map(|n| !n.online).unwrap_or(false);
+        let banner = if behind > CLOCK_STOP_SECS {
+            Banner::ClockStop
+        } else if days >= oc.plan_days {
+            Banner::HardStop
+        } else if behind > CLOCK_WARN_SECS {
+            Banner::ClockWarn
+        } else if signed_out {
+            Banner::SignedOut
+        } else if w.refused > 0 {
+            Banner::Refused
+        } else if sending && w.bills > 0 {
+            Banner::Sending
+        } else if w.unconfirmed > 0 && !offline {
+            Banner::Checking
+        } else if offline && w.bills > 0 && secs < BANNER_AFTER_SECS {
+            Banner::Offline
+        } else if secs >= BANNER_AFTER_SECS {
+            Banner::Offline24
+        } else {
+            Banner::None
+        };
+        OfflineView { banner, days, plan_days: oc.plan_days, since: Stamp::from_unix(since_unix, self.clock.offset_minutes()) }
+    }
+
+    /// Why a new bill cannot be saved right now, if it cannot (offline too long, clock).
+    pub fn bill_stop(&self) -> Option<(Msg, String)> {
+        let v = self.offline_view();
+        match v.banner {
+            Banner::ClockStop => Some((Msg::ClockBehind, String::new())),
+            Banner::HardStop => Some((Msg::OfflineTooLong, v.days.to_string())),
+            _ => None,
+        }
+    }
+
+    fn set_msg(&mut self, m: Msg, arg: impl Into<String>) {
+        self.msg = (m, arg.into());
+    }
+    fn clear_msg(&mut self) {
+        self.msg = (Msg::None, String::new());
+    }
+    fn show_toast(&mut self, t: Toast) {
+        self.toast = Some(t);
+        self.toast_seq += 1;
+    }
+    pub fn hide_toast(&mut self) {
+        self.toast = None;
+    }
+
+    /// True when the search box should own keyboard focus (typing goes to it).
+    pub fn search_focused(&self) -> bool {
+        self.screen == Screen::Billing && self.dialog == Dialog::None && self.qty_edit.is_none()
+    }
+
+    // ------------------------------------------------------------------ keys
+
+    /// Handles one key press. Returns true if the till used it; false lets the focused
+    /// search box type it (only ever false on the billing screen with no dialog open).
+    pub fn key(&mut self, k: Key, m: Mods) -> bool {
+        let used = self.key_inner(k, m);
+        self.persist_cart();
+        self.note_outbox();
+        self.note_store_problem();
+        used
+    }
+
+    /// A start-up problem (server settings unusable ...): shown, never swallowed.
+    pub fn note_problem(&mut self, why: &str) {
+        eprintln!("bookledger till: {why}");
+        self.show_toast(Toast::Msg(Msg::ServerSetup, why.to_string()));
+    }
+
+    /// The first-setup marker would not go away (`secure::setup_problem`): said at every start.
+    pub fn note_setup_file(&mut self, why: &str) {
+        eprintln!("bookledger till: {why}");
+        self.show_toast(Toast::Msg(Msg::SetupFileStays, crate::secure::SETUP_FILE.into()));
+    }
+
+    /// Shows the question about a `last-bill` that was made again, until it is answered.
+    pub fn ask_last_bill(&mut self) {
+        self.last_bill_remade = self.store.last_bill_remade();
+        if self.last_bill_remade.is_some() {
+            self.screen = Screen::Blocked;
+        }
+    }
+
+    /// What the store has to say beside a save that worked (`TillStore::take_problem`).
+    pub fn note_store_problem(&mut self) {
+        if let Some(why) = self.store.take_problem() {
+            eprintln!("bookledger till: {why}");
+            self.show_toast(Toast::Msg(Msg::BesideTheBill, why));
+        }
+    }
+
+    /// Sets `wake` when a save put something new on the waiting list.
+    pub fn note_outbox(&mut self) {
+        if self.net.is_none() || self.screen == Screen::Blocked {
+            return;
+        }
+        let mark = self.store.outbox_mark();
+        if mark != self.outbox_mark {
+            self.outbox_mark = mark;
+            self.wake = true;
+        }
+    }
+
+    /// The sync thread's latest state. Moves to the shop sign-in screen when this PC
+    /// has no sign-in and is not linked yet (nothing may be billed before the link).
+    pub fn set_net(&mut self, v: NetView) {
+        use crate::sync::Phase;
+        // Not linked yet: nothing may be billed before the link (the sample shop's bills
+        // would block it), so the shop sign-in screen stays until linked.
+        let first_link = v.ready && !v.linked && v.phase != Phase::Failed;
+        if first_link && matches!(self.screen, Screen::SignIn | Screen::OpenShift) {
+            self.screen = Screen::ShopSignIn;
+            self.pin_step = false;
+            self.pin.clear();
+        }
+        if self.screen == Screen::ShopSignIn && v.linked && v.phase != Phase::SignedOut {
+            self.screen = Screen::SignIn;
+            self.si_email.clear();
+            self.si_field = 0;
+            self.cashiers = self.store.cashiers();
+        }
+        let was_failed = self.net.as_ref().map(|n| n.phase == Phase::Failed).unwrap_or(false);
+        if v.phase == Phase::Failed && !was_failed {
+            // the network thread could not start: say why (bills still save on this PC)
+            self.show_toast(Toast::Msg(Msg::ServerSetup, v.error.clone()));
+        }
+        self.net = Some(v);
+    }
+
+    fn key_shop_sign_in(&mut self, k: Key, m: Mods) {
+        use crate::sync::Phase;
+        let busy = self.net.as_ref().map(|n| n.phase == Phase::SigningIn).unwrap_or(false);
+        if busy {
+            return;
+        }
+        match k {
+            Key::Tab | Key::BackTab | Key::Up | Key::Down => self.si_field = 1 - self.si_field.min(1),
+            Key::Backspace => {
+                if self.si_field == 0 {
+                    self.si_email.pop();
+                } else {
+                    self.si_password.pop();
+                }
+            }
+            Key::Char(ref c) if !m.ctrl && !m.alt => {
+                if self.si_field == 0 {
+                    if self.si_email.chars().count() < 120 && !c.chars().any(char::is_whitespace) {
+                        self.si_email.push_str(c);
+                    }
+                } else if self.si_password.chars().count() < 200 {
+                    self.si_password.push_str(c);
+                }
+            }
+            Key::Enter => {
+                if self.si_field == 0 {
+                    self.si_field = 1;
+                } else if !self.si_email.trim().is_empty() && !self.si_password.is_empty() {
+                    // handed to the sync thread once; this copy is cleared now
+                    self.si_submit = Some((self.si_email.trim().to_string(), std::mem::take(&mut self.si_password)));
+                }
+            }
+            // Linked before and only signed out: back to billing (bills keep waiting).
+            Key::Esc if self.net.as_ref().map(|n| n.phase == Phase::SignedOut).unwrap_or(false) => {
+                self.si_password.clear();
+                self.screen = Screen::SignIn;
+            }
+            _ => {}
+        }
+    }
+
+    fn key_inner(&mut self, k: Key, m: Mods) -> bool {
+        if self.screen == Screen::Blocked {
+            // F10, not Enter: a barcode scanner sends Enter
+            if self.last_bill_remade.is_some() && k == Key::F(10) {
+                match self.store.confirm_last_bill() {
+                    Ok(()) => {
+                        self.last_bill_remade = None;
+                        self.last_bill_error = None;
+                        self.screen = Screen::SignIn;
+                    }
+                    Err(e) => {
+                        eprintln!("bookledger till: {e:?}");
+                        self.last_bill_error = Some(not_saved_reason(&e));
+                    }
+                }
+            }
+            return true;
+        }
+        // A toast goes away on the next key (it also times out after 4 s).
+        let had_toast = self.toast.is_some();
+        self.hide_toast();
+        // Demo keys (debug builds, --demo-keys, --shots only), anywhere.
+        if k == Key::F(11) && self.demo_keys {
+            if m.shift {
+                // printer + drawer faults on/off
+                let bad = !(self.printer_bad || self.drawer_bad);
+                self.printer_bad = bad;
+                self.drawer_bad = bad;
+            } else {
+                self.sync_demo = match self.sync_demo {
+                    SyncDemo::Synced => SyncDemo::Offline,
+                    SyncDemo::Offline => SyncDemo::Sending,
+                    SyncDemo::Sending => SyncDemo::Checking,
+                    SyncDemo::Checking => SyncDemo::NeedsOwner,
+                    SyncDemo::NeedsOwner => SyncDemo::Synced,
+                };
+            }
+            return true;
+        }
+        if m.ctrl && m.shift && is_char(&k, "r") && self.net.is_some() && self.store.waiting().refused > 0 {
+            // the owner has the refused items sent again (contract: only when asked)
+            self.retry_refused = true;
+            self.show_toast(Toast::Msg(Msg::RetryRefused, String::new()));
+            return true;
+        }
+        if m.ctrl && m.shift && is_char(&k, "p") && self.screen == Screen::Billing && self.dialog == Dialog::None && self.qty_edit.is_none() {
+            self.open_printer();
+            return true;
+        }
+        if m.ctrl && m.shift && is_char(&k, "a") {
+            self.dialog = if self.dialog == Dialog::About { Dialog::None } else { Dialog::About };
+            return true;
+        }
+        let _ = had_toast;
+        match self.screen {
+            Screen::SignIn => {
+                // F8: the shop sign-in, when the server asks for it
+                let need = self.net.as_ref().map(|n| matches!(n.phase, crate::sync::Phase::SignedOut | crate::sync::Phase::NeedSignIn)).unwrap_or(false);
+                if k == Key::F(8) && need {
+                    self.screen = Screen::ShopSignIn;
+                    self.si_field = if self.si_email.is_empty() { 0 } else { 1 };
+                } else {
+                    self.key_sign_in(k, m);
+                }
+                true
+            }
+            Screen::ShopSignIn => {
+                self.key_shop_sign_in(k, m);
+                true
+            }
+            Screen::OpenShift => {
+                self.key_open_shift(k, m);
+                true
+            }
+            Screen::CloseShift => {
+                self.key_close_shift(k, m);
+                true
+            }
+            Screen::Blocked => true,
+            Screen::Billing => match self.dialog {
+                Dialog::None if self.qty_edit.is_some() => {
+                    self.key_qty_edit(k, m);
+                    true
+                }
+                Dialog::None => self.key_billing(k, m),
+                Dialog::Qty => {
+                    self.key_qty(k, m);
+                    true
+                }
+                Dialog::Pay => {
+                    self.key_pay(k, m);
+                    true
+                }
+                Dialog::Held => {
+                    self.key_held(k, m);
+                    true
+                }
+                Dialog::Customer => {
+                    self.key_customer(k, m);
+                    true
+                }
+                Dialog::Discount => {
+                    self.key_discount(k, m);
+                    true
+                }
+                Dialog::About => {
+                    if matches!(k, Key::Esc | Key::Enter) {
+                        self.dialog = Dialog::None;
+                    }
+                    true
+                }
+                Dialog::Bills => {
+                    self.key_bills(k, m);
+                    true
+                }
+                Dialog::Void => {
+                    self.key_void(k, m);
+                    true
+                }
+                Dialog::Return => {
+                    self.key_return(k, m);
+                    true
+                }
+                Dialog::ReturnConfirm => {
+                    self.key_return_confirm(k, m);
+                    true
+                }
+                Dialog::ReturnDone => {
+                    self.key_return_done(k, m);
+                    true
+                }
+                Dialog::Printer => {
+                    self.key_printer(k, m);
+                    true
+                }
+                Dialog::NoSale => {
+                    self.key_no_sale(k, m);
+                    true
+                }
+            },
+        }
+    }
+
+    // ------------------------------------------------------------------ sign in
+
+    fn key_sign_in(&mut self, k: Key, m: Mods) {
+        let n = self.cashiers.len();
+        match k {
+            Key::Up if self.cashier_sel > 0 => {
+                self.cashier_sel -= 1;
+                self.pin.clear();
+                self.clear_msg();
+            }
+            Key::Down if self.cashier_sel + 1 < n => {
+                self.cashier_sel += 1;
+                self.pin.clear();
+                self.clear_msg();
+            }
+            Key::Char(ref c) if !m.ctrl && digit(c).is_some() => {
+                let d = digit(c).unwrap();
+                if !self.pin_step || m.alt {
+                    if d >= 1 && (d as usize) <= n {
+                        self.cashier_sel = d as usize - 1;
+                        self.pin_step = true;
+                        self.pin.clear();
+                        self.clear_msg();
+                    }
+                } else if self.pin.len() < 4 {
+                    self.pin.push_str(c);
+                    self.clear_msg();
+                }
+            }
+            Key::Backspace => {
+                self.pin.pop();
+            }
+            Key::Esc => {
+                if self.pin.is_empty() {
+                    self.pin_step = false;
+                }
+                self.pin.clear();
+                self.clear_msg();
+            }
+            Key::Enter => {
+                if !self.pin_step {
+                    self.pin_step = true;
+                } else {
+                    self.try_sign_in();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn pick_cashier(&mut self, i: usize) {
+        if i < self.cashiers.len() {
+            self.cashier_sel = i;
+            self.pin_step = true;
+            self.pin.clear();
+            self.clear_msg();
+        }
+    }
+
+    fn try_sign_in(&mut self) {
+        if self.pin.len() < 4 {
+            self.set_msg(Msg::PinShort, "");
+            return;
+        }
+        let c = self.cashiers[self.cashier_sel].clone();
+        if !self.store.check_pin(c.id, &self.pin) {
+            self.pin.clear();
+            self.set_msg(Msg::WrongPin, "");
+            return;
+        }
+        self.pin.clear();
+        self.pin_step = false;
+        self.clear_msg();
+        self.cashier = Some(c);
+        if self.store.shift().is_some() {
+            self.go_billing();
+        } else {
+            self.counts = vec![String::new(); self.cur.notes.len() + 1];
+            self.count_sel = 0;
+            self.count_fresh = true;
+            self.screen = Screen::OpenShift;
+        }
+    }
+
+    // ------------------------------------------------------------------ open shift
+
+    /// Value of each count row in minor units (notes: count x note; last row: coins amount).
+    pub fn count_values(&self) -> Vec<i64> {
+        let notes = self.cur.notes;
+        self.counts
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                if i < notes.len() {
+                    s.parse::<i64>().unwrap_or(0) * notes[i]
+                } else {
+                    self.cur.parse(s).unwrap_or(0)
+                }
+            })
+            .collect()
+    }
+
+    pub fn opening_total(&self) -> i64 {
+        self.count_values().iter().sum()
+    }
+
+    fn key_open_shift(&mut self, k: Key, m: Mods) {
+        let rows = self.counts.len();
+        let coins = self.count_sel == rows - 1;
+        match k {
+            Key::Tab | Key::Down => {
+                self.count_sel = (self.count_sel + 1).min(rows - 1);
+                self.count_fresh = true;
+            }
+            Key::BackTab | Key::Up => {
+                self.count_sel = self.count_sel.saturating_sub(1);
+                self.count_fresh = true;
+            }
+            Key::Enter => self.start_shift(false),
+            Key::Esc => self.start_shift(true),
+            Key::Backspace => {
+                self.counts[self.count_sel].pop();
+                self.count_fresh = false;
+            }
+            Key::Char(ref c) if !m.ctrl && !m.alt => {
+                let mut next = if self.count_fresh { String::new() } else { self.counts[self.count_sel].clone() };
+                next.push_str(c);
+                let ok = if coins { self.cur.accepts_typing(&next) } else { next.len() <= 5 && next.chars().all(|c| c.is_ascii_digit()) };
+                if ok {
+                    self.counts[self.count_sel] = next;
+                    self.count_fresh = false;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn start_shift(&mut self, skipped: bool) {
+        let opening = if skipped { 0 } else { self.opening_total() };
+        let cashier_id = self.cashier.as_ref().map(|c| c.id).unwrap_or(0);
+        let now = self.clock.now();
+        match self.store.open_shift(Shift { id: String::new(), cashier_id, opened_at: now, opening_cash: opening, count_skipped: skipped }) {
+            Ok(_) => self.go_billing(),
+            Err(e) => {
+                let (m, a) = err_msg(&e);
+                self.set_msg(if m == Msg::DiskFull { m } else { Msg::WriteFailed }, a);
+            }
+        }
+    }
+
+    fn go_billing(&mut self) {
+        self.screen = Screen::Billing;
+        self.dialog = Dialog::None;
+        self.clear_msg();
+        if self.restored > 0 {
+            self.show_toast(Toast::Msg(Msg::CartRestored, self.restored.to_string()));
+            self.restored = 0;
+        }
+    }
+
+    // ------------------------------------------------------------------ billing
+
+    pub fn search_edited(&mut self, text: &str) {
+        self.search = text.to_string();
+        self.refresh_drop();
+    }
+
+    fn refresh_drop(&mut self) {
+        let (_, q) = split_qty_prefix(&self.search);
+        let q = q.trim();
+        // A pure number is probably a barcode being scanned: no list.
+        if q.is_empty() || (q.len() >= 8 && q.chars().all(|c| c.is_ascii_digit())) {
+            self.drop.clear();
+            self.drop_total = 0;
+        } else {
+            let (rows, total) = self.store.search_products(q, DROP_ROWS);
+            self.drop = rows;
+            self.drop_total = total;
+        }
+        self.drop_cur = 0;
+    }
+
+    pub fn drop_open(&self) -> bool {
+        let (_, q) = split_qty_prefix(&self.search);
+        let q = q.trim();
+        // No list while a barcode is being scanned (a run of 8+ digits).
+        self.search_focused() && !q.is_empty() && !(q.len() >= 8 && q.chars().all(|c| c.is_ascii_digit()))
+    }
+
+    fn set_search(&mut self, s: &str) {
+        self.search = s.to_string();
+        self.search_dirty = true;
+        self.refresh_drop();
+    }
+
+    fn key_billing(&mut self, k: Key, m: Mods) -> bool {
+        // Alt+digit never types into the search box at the till.
+        if m.alt {
+            return matches!(k, Key::Char(_));
+        }
+        if m.ctrl {
+            if is_char(&k, "p") {
+                self.reprint_last();
+            } else if is_char(&k, "d") {
+                self.drawer_key();
+            }
+            // Other Ctrl keys (copy/paste/select-all) go to the search box.
+            return is_char(&k, "p") || is_char(&k, "d");
+        }
+        let searching = !self.search.trim().is_empty();
+        match k {
+            Key::F(1) | Key::F(2) => {
+                self.clear_msg();
+                true
+            }
+            Key::F(3) => {
+                self.open_customer();
+                true
+            }
+            Key::F(4) => {
+                self.open_qty();
+                true
+            }
+            Key::F(6) => {
+                if self.bill.is_empty() {
+                    self.show_toast(Toast::Msg(Msg::BillEmpty, String::new()));
+                } else {
+                    self.d_input = if self.bill.discount > 0 { self.cur.plain(self.bill.discount) } else { String::new() };
+                    self.dialog = Dialog::Discount;
+                    self.clear_msg();
+                }
+                true
+            }
+            Key::F(7) => {
+                self.open_held();
+                true
+            }
+            Key::F(8) => {
+                self.hold_current(true);
+                true
+            }
+            Key::F(9) => {
+                self.open_bills();
+                true
+            }
+            Key::F(10) => {
+                self.open_pay();
+                true
+            }
+            Key::F(12) => {
+                self.open_close_shift();
+                true
+            }
+            Key::F(_) => true,
+            Key::Esc => {
+                if searching {
+                    self.set_search("");
+                }
+                true
+            }
+            Key::Enter => {
+                if searching {
+                    self.add_from_search();
+                }
+                true
+            }
+            Key::Up => {
+                if self.drop_open() {
+                    self.drop_cur = self.drop_cur.saturating_sub(1);
+                } else {
+                    self.cart_cur = self.cart_cur.saturating_sub(1);
+                }
+                true
+            }
+            Key::Down => {
+                if self.drop_open() {
+                    if self.drop_cur + 1 < self.drop.len() {
+                        self.drop_cur += 1;
+                    }
+                } else if self.cart_cur + 1 < self.bill.lines.len() {
+                    self.cart_cur += 1;
+                }
+                true
+            }
+            Key::Delete if !searching => {
+                if !self.bill.lines.is_empty() {
+                    self.remove_line(self.cart_cur);
+                }
+                true
+            }
+            // Tab: edit the highlighted line's quantity in place. With the result list
+            // showing, Tab keeps its old meaning (goes to the search box); an empty
+            // cart: nothing happens.
+            Key::Tab if !m.shift => {
+                if self.drop_open() && !self.drop.is_empty() {
+                    return false;
+                }
+                if !self.bill.lines.is_empty() {
+                    self.start_qty_edit(self.cart_cur);
+                }
+                true
+            }
+            Key::Char(ref c) if !searching && (c == "+" || c == "-") && !self.bill.lines.is_empty() => {
+                let l = &mut self.bill.lines[self.cart_cur];
+                if c == "+" {
+                    l.qty += MILLI;
+                    self.flash_seq += 1;
+                    self.flash_line = self.cart_cur;
+                } else if l.qty > MILLI {
+                    l.qty -= MILLI;
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn add_from_search(&mut self) {
+        let (qty, q) = split_qty_prefix(&self.search);
+        let q = q.trim().to_string();
+        let product = if q.chars().all(|c| c.is_ascii_digit()) && q.len() >= 8 {
+            match self.store.find_barcode(&q) {
+                Some(p) => Some(p),
+                None => {
+                    self.show_toast(Toast::Msg(Msg::NoMatch, q.clone()));
+                    None
+                }
+            }
+        } else if let Some(p) = self.drop.get(self.drop_cur).cloned() {
+            Some(p)
+        } else {
+            self.show_toast(Toast::Msg(Msg::NoMatch, q.clone()));
+            None
+        };
+        if let Some(p) = product {
+            if !p.loose && qty % MILLI != 0 {
+                self.show_toast(Toast::Msg(Msg::WholeOnly, p.name.clone()));
+                return;
+            }
+            // Never blocked: the goods are in the customer's hand (decision 3).
+            if p.stock - self.qty_in_bill(p.id) < qty {
+                self.show_toast(Toast::Msg(Msg::OutOfStock, p.name.clone()));
+            }
+            self.add_product(&p, qty);
+            self.set_search("");
+        }
+    }
+
+    /// Quantity of a product already on the bill (thousandths).
+    pub fn qty_in_bill(&self, product_id: u32) -> i64 {
+        self.bill.lines.iter().filter(|l| l.product_id == product_id).map(|l| l.qty).sum()
+    }
+
+    /// True if this line takes this till's stock figure below zero.
+    pub fn line_below_zero(&self, i: usize) -> bool {
+        let Some(l) = self.bill.lines.get(i) else { return false };
+        match self.store.product(l.product_id) {
+            Some(p) => p.stock - self.qty_in_bill(l.product_id) < 0,
+            None => false,
+        }
+    }
+
+    /// `qty` in thousandths. The price is copied onto the line here and never re-read.
+    pub fn add_product(&mut self, p: &Product, qty: i64) {
+        if self.bill.lines.is_empty() {
+            // A bill keeps the shop's tax mode from its first line on.
+            self.bill.mode = self.store.tax_mode();
+        }
+        let i = self.bill.add(Line {
+            product_id: p.id,
+            name: p.name.clone(),
+            code: p.code.clone(),
+            qty,
+            loose: p.loose,
+            rate: p.rate,
+            tax_bp: p.tax_bp,
+            cost: p.cost,
+        });
+        self.cart_cur = i;
+        self.flash_seq += 1;
+        self.flash_line = i;
+    }
+
+    /// Saves the Animations choice (0 auto, 1 on, 2 off). Choosing again re-measures:
+    /// a PC that auto turned off is tried again.
+    pub fn save_motion_pref(&mut self, pref: u8) -> Result<(), StoreError> {
+        let pref = pref.min(2);
+        self.store.save_local_setting(MOTION_KEY, motion_to_str(pref))?;
+        if pref != self.motion_pref {
+            self.store.save_local_setting(MOTION_SLOW_KEY, "0")?;
+            self.motion_slow_ms = 0;
+        }
+        self.motion_pref = pref;
+        Ok(())
+    }
+
+    /// Auto mode measured slow drawing: motion stays off on this PC (kept across restarts).
+    pub fn note_motion_slow(&mut self, ms: u32) {
+        self.motion_slow_ms = ms.max(1);
+        // best effort: if it cannot be kept it is simply measured again next start
+        let _ = self.store.save_local_setting(MOTION_SLOW_KEY, &self.motion_slow_ms.to_string());
+    }
+
+    /// Mouse: click a dropdown row.
+    pub fn pick_drop(&mut self, i: usize) {
+        if i < self.drop.len() {
+            self.drop_cur = i;
+            self.add_from_search();
+        }
+    }
+
+    fn remove_line(&mut self, i: usize) {
+        if i < self.bill.lines.len() {
+            self.bill.lines.remove(i);
+            if self.cart_cur >= self.bill.lines.len() {
+                self.cart_cur = self.bill.lines.len().saturating_sub(1);
+            }
+        }
+    }
+
+    fn hold_current(&mut self, toast: bool) -> bool {
+        if self.bill.is_empty() {
+            if toast {
+                self.show_toast(Toast::Msg(Msg::NothingToHold, String::new()));
+            }
+            return false;
+        }
+        let at = self.clock.now();
+        if let Err(e) = self.store.hold(at, self.bill.clone()) {
+            let (m, a) = err_msg(&e);
+            self.show_toast(Toast::Msg(if m == Msg::DiskFull { m } else { Msg::WriteFailed }, a));
+            return false;
+        }
+        self.bill = Bill::default();
+        self.saved_cart = Bill::default();
+        self.cart_cur = 0;
+        self.set_search("");
+        if toast {
+            self.show_toast(Toast::Msg(Msg::BillHeld, String::new()));
+        }
+        true
+    }
+
+    // ------------------------------------------------------------------ inline qty
+
+    /// Starts the inline quantity edit on line `i`, the quantity selected.
+    pub fn start_qty_edit(&mut self, i: usize) {
+        if self.screen != Screen::Billing || self.dialog != Dialog::None {
+            return;
+        }
+        if let Some(l) = self.bill.lines.get(i) {
+            self.cart_cur = i;
+            self.qty_edit = Some(QtyEdit { line: i, text: format_qty(l.qty), fresh: true, msg: QtyEditMsg::None });
+        }
+    }
+
+    /// Takes the typed quantity onto the line. False (and the reason shown) if it is
+    /// not a quantity this item can have; the edit then stays open.
+    fn commit_qty_edit(&mut self) -> bool {
+        let Some(e) = self.qty_edit.as_mut() else { return true };
+        let Some(l) = self.bill.lines.get_mut(e.line) else {
+            self.qty_edit = None;
+            return true;
+        };
+        match parse_qty(&e.text, l.loose) {
+            Some(q) => {
+                l.qty = q;
+                e.msg = QtyEditMsg::None;
+                true
+            }
+            None => {
+                let zero = !e.text.is_empty() && e.text.chars().all(|c| c == '0' || c == '.') && e.text.chars().any(|c| c == '0');
+                e.msg = if zero {
+                    QtyEditMsg::Zero
+                } else if !l.loose && e.text.contains('.') {
+                    QtyEditMsg::WholeOnly
+                } else {
+                    QtyEditMsg::Bad
+                };
+                e.fresh = false;
+                false
+            }
+        }
+    }
+
+    fn key_qty_edit(&mut self, k: Key, m: Mods) {
+        let n = self.bill.lines.len();
+        let Some(line) = self.qty_edit.as_ref().map(|e| e.line) else { return };
+        if line >= n {
+            self.qty_edit = None;
+            return;
+        }
+        match k {
+            // the old value stays: nothing was changed on the line yet
+            Key::Esc => self.qty_edit = None,
+            Key::Enter | Key::Tab | Key::BackTab => {
+                if self.commit_qty_edit() {
+                    self.qty_edit = None;
+                }
+            }
+            Key::Up | Key::Down => {
+                if self.commit_qty_edit() {
+                    let next = if k == Key::Up { line.saturating_sub(1) } else { (line + 1).min(n - 1) };
+                    self.start_qty_edit(next);
+                }
+            }
+            Key::Delete => {
+                self.qty_edit = None;
+                self.remove_line(line);
+            }
+            Key::Backspace => {
+                let loose = self.bill.lines[line].loose;
+                if let Some(e) = self.qty_edit.as_mut() {
+                    if e.fresh {
+                        e.text.clear();
+                    } else {
+                        e.text.pop();
+                    }
+                    e.fresh = false;
+                    e.msg = if !loose && e.text.contains('.') { QtyEditMsg::WholeOnly } else { QtyEditMsg::None };
+                }
+            }
+            Key::Char(ref c) if !m.ctrl && !m.alt => {
+                let loose = self.bill.lines[line].loose;
+                if let Some(e) = self.qty_edit.as_mut() {
+                    let base = if e.fresh { String::new() } else { e.text.clone() };
+                    let next = format!("{base}{c}");
+                    // A packet item's decimal point is typed and SHOWN refused (never a
+                    // silently dropped key: "2.5" must not become 25); Enter keeps the edit.
+                    if accepts_qty_typing(&next, true) {
+                        e.msg = if !loose && next.contains('.') { QtyEditMsg::WholeOnly } else { QtyEditMsg::None };
+                        e.text = next;
+                        e.fresh = false;
+                    } else if c.chars().all(|x| x.is_ascii_digit() || x == '.') {
+                        e.msg = if !loose && next.contains('.') { QtyEditMsg::WholeOnly } else { QtyEditMsg::Bad };
+                    }
+                }
+            }
+            // everything else (F keys, Alt+digit ...) waits until the edit is done
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------------ qty / rate
+
+    fn open_qty(&mut self) {
+        if self.bill.lines.is_empty() {
+            self.show_toast(Toast::Msg(Msg::BillEmpty, String::new()));
+            return;
+        }
+        let l = &self.bill.lines[self.cart_cur];
+        self.q_qty = format_qty(l.qty);
+        self.q_rate = self.cur.plain(l.rate);
+        self.q_field = 0;
+        self.q_fresh = true;
+        self.dialog = Dialog::Qty;
+        self.clear_msg();
+    }
+
+    /// Quantity (thousandths, 0 if not valid) and rate as currently typed.
+    pub fn q_values(&self) -> (i64, i64) {
+        let l = &self.bill.lines[self.cart_cur];
+        (parse_qty(&self.q_qty, l.loose).unwrap_or(0), self.cur.parse(&self.q_rate).unwrap_or(l.rate))
+    }
+
+    fn key_qty(&mut self, k: Key, m: Mods) {
+        match k {
+            Key::Esc => self.dialog = Dialog::None,
+            Key::Tab | Key::BackTab => {
+                self.q_field = 1 - self.q_field;
+                self.q_fresh = true;
+            }
+            Key::Delete => {
+                self.remove_line(self.cart_cur);
+                self.dialog = Dialog::None;
+            }
+            Key::Backspace => {
+                let f = if self.q_field == 0 { &mut self.q_qty } else { &mut self.q_rate };
+                if self.q_fresh {
+                    f.clear();
+                } else {
+                    f.pop();
+                }
+                self.q_fresh = false;
+            }
+            Key::Enter => {
+                let (qty, rate) = self.q_values();
+                if qty <= 0 {
+                    self.set_msg(Msg::QtyMin, "");
+                    return;
+                }
+                if self.cur.parse(&self.q_rate).is_none() || rate <= 0 {
+                    self.set_msg(Msg::BadRate, "");
+                    return;
+                }
+                let owner = self.cashier.as_ref().map(|c| c.role == Role::Owner).unwrap_or(false);
+                let l = &self.bill.lines[self.cart_cur];
+                if rate < l.cost && rate != l.rate && !owner {
+                    self.set_msg(Msg::BelowCost, "");
+                    return;
+                }
+                let l = &mut self.bill.lines[self.cart_cur];
+                l.qty = qty;
+                l.rate = rate;
+                self.dialog = Dialog::None;
+                self.clear_msg();
+            }
+            Key::Char(ref c) if !m.ctrl && !m.alt => {
+                let base = if self.q_fresh { String::new() } else if self.q_field == 0 { self.q_qty.clone() } else { self.q_rate.clone() };
+                let next = format!("{base}{c}");
+                let loose = self.bill.lines[self.cart_cur].loose;
+                let ok = if self.q_field == 0 { accepts_qty_typing(&next, loose) } else { self.cur.accepts_typing(&next) };
+                if ok {
+                    if self.q_field == 0 {
+                        self.q_qty = next
+                    } else {
+                        self.q_rate = next
+                    }
+                    self.q_fresh = false;
+                    self.clear_msg();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------------ discount
+
+    fn key_discount(&mut self, k: Key, m: Mods) {
+        match k {
+            Key::Esc => self.dialog = Dialog::None,
+            Key::Backspace => {
+                self.d_input.pop();
+            }
+            Key::Enter => {
+                let d = if self.d_input.is_empty() { 0 } else { self.cur.parse(&self.d_input).unwrap_or(-1) };
+                let gross = self.bill.totals().gross;
+                if d < 0 || d > gross {
+                    self.set_msg(Msg::DiscountTooBig, "");
+                    return;
+                }
+                self.bill.discount = d;
+                self.dialog = Dialog::None;
+                self.clear_msg();
+            }
+            Key::Char(ref c) if !m.ctrl && !m.alt => {
+                let next = format!("{}{c}", self.d_input);
+                if self.cur.accepts_typing(&next) {
+                    self.d_input = next;
+                    self.clear_msg();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------------ payment
+
+    fn open_pay(&mut self) {
+        if self.bill.is_empty() {
+            self.show_toast(Toast::Msg(Msg::BillEmpty, String::new()));
+            return;
+        }
+        if let Some((m, a)) = self.bill_stop() {
+            self.show_toast(Toast::Msg(m, a));
+            return;
+        }
+        self.p_method = Method::Cash;
+        self.p_input.clear();
+        self.p_fresh = true;
+        self.p_splits.clear();
+        self.dialog = Dialog::Pay;
+        self.clear_msg();
+    }
+
+    /// Amount still owed before the row being typed.
+    pub fn p_left_before(&self) -> i64 {
+        self.bill.totals().total - self.p_splits.iter().map(|s| s.1).sum::<i64>()
+    }
+
+    /// (amount taken by the current row, change to give, left after it)
+    pub fn p_current(&self) -> (i64, i64, i64) {
+        let left = self.p_left_before();
+        let typed = self.cur.parse(&self.p_input);
+        match (self.p_method, typed) {
+            (_, None) => (left, 0, 0),
+            (Method::Cash, Some(t)) => {
+                let take = t.min(left);
+                (take, (t - left).max(0), left - take)
+            }
+            (_, Some(t)) => (t, 0, left - t),
+        }
+    }
+
+    /// What the payment panel's result block shows, read from [`Self::p_current`] (no
+    /// figures of its own): change to give (cash handed over above what is left), a part
+    /// payment (Enter keeps it as a split and asks for the rest), or nothing due.
+    pub fn p_result(&self) -> PayResult {
+        let (take, change, after) = self.p_current();
+        if self.p_method == Method::Cash && change > 0 {
+            PayResult::Change { change, gave: take + change }
+        } else if take > 0 && after > 0 {
+            PayResult::Part { take, after }
+        } else {
+            PayResult::NoChange
+        }
+    }
+
+    /// Round amounts a customer is likely to hand over: next ₹100, ₹500 and ₹2,000
+    /// (scaled to the currency's minor unit). Distinct and above `left`.
+    pub fn p_chips(&self) -> Vec<i64> {
+        let left = self.p_left_before();
+        let u = self.cur.unit();
+        let mut v: Vec<i64> = vec![];
+        for step in [100 * u, 500 * u, 2000 * u] {
+            let c = (left + step - 1) / step * step;
+            if c > left && !v.contains(&c) {
+                v.push(c);
+            }
+        }
+        v.truncate(2);
+        v
+    }
+
+    fn select_method(&mut self, m: Method) {
+        if m == Method::Credit && self.bill.customer_id.is_none() {
+            self.set_msg(Msg::CreditNeedsCustomer, "");
+            return;
+        }
+        self.p_method = m;
+        self.p_fresh = true;
+        self.clear_msg();
+    }
+
+    fn commit_split(&mut self) -> bool {
+        let (take, _, after) = self.p_current();
+        if take <= 0 || after <= 0 {
+            return false;
+        }
+        self.p_splits.push((self.p_method, take));
+        self.p_input.clear();
+        self.p_fresh = true;
+        if self.p_method != Method::Cash {
+            self.p_method = Method::Cash;
+        }
+        true
+    }
+
+    fn key_pay(&mut self, k: Key, m: Mods) {
+        if m.alt {
+            if let Key::Char(ref c) = k {
+                if let Some(d @ 1..=4) = digit(c) {
+                    self.select_method(Method::from_index(d as i32 - 1));
+                }
+            }
+            return;
+        }
+        match k {
+            Key::Esc => {
+                self.dialog = Dialog::None;
+                self.clear_msg();
+            }
+            Key::Backspace => {
+                self.p_input.pop();
+                self.p_fresh = false;
+            }
+            Key::Char(ref c) if c == "+" => {
+                self.commit_split();
+            }
+            Key::Char(ref c) if !m.ctrl => {
+                let base = if self.p_fresh { String::new() } else { self.p_input.clone() };
+                let next = format!("{base}{c}");
+                if self.cur.accepts_typing(&next) {
+                    self.p_input = next;
+                    self.p_fresh = false;
+                    self.clear_msg();
+                }
+            }
+            Key::Enter => self.pay_enter(),
+            _ => {}
+        }
+    }
+
+    pub fn pay_chip(&mut self, amount: i64) {
+        self.p_input = self.cur.plain(amount);
+        self.p_fresh = true;
+        self.clear_msg();
+    }
+
+    pub fn pay_method_click(&mut self, i: usize) {
+        self.select_method(Method::from_index(i as i32));
+    }
+
+    fn pay_enter(&mut self) {
+        let (take, change, after) = self.p_current();
+        if after < 0 {
+            self.set_msg(Msg::MoreThanLeft, self.cur.format(self.p_left_before()));
+            return;
+        }
+        if take <= 0 {
+            return;
+        }
+        if after > 0 {
+            // Part payment: keep it as a split and ask for the rest.
+            self.commit_split();
+            return;
+        }
+        if let Some((m, a)) = self.bill_stop() {
+            self.set_msg(m, a);
+            return;
+        }
+        let mut payments = self.p_splits.clone();
+        payments.push((self.p_method, take));
+        let at = self.clock.now();
+        // Save first: nothing is shown as saved (and nothing will print) until the bill,
+        // its number and its waiting-list row are on this PC's disk.
+        match self.store.save_bill(at, self.bill.clone(), payments, change) {
+            Ok(saved) => {
+                self.show_toast(Toast::Saved { number: saved.number.clone(), total: saved.totals.total, change });
+                // Saved: now (and only now) the drawer and the receipt, off this thread.
+                let cash = saved.payments.iter().any(|p| p.0 == Method::Cash && p.1 > 0);
+                self.print_after_save(&saved.id, &saved.number, cash);
+                self.last_saved = Some(saved);
+                self.bill = Bill::default();
+                self.saved_cart = Bill::default();
+                self.dialog = Dialog::None;
+                self.cart_cur = 0;
+                self.set_search("");
+                self.clear_msg();
+            }
+            Err(e) => {
+                // The bill stays on screen and in the payment panel, with the real reason.
+                let (m, a) = err_msg(&e);
+                self.set_msg(m, a);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ held bills
+
+    fn open_held(&mut self) {
+        if self.store.held().is_empty() {
+            self.show_toast(Toast::Msg(Msg::NoHeld, String::new()));
+            return;
+        }
+        self.h_cur = 0;
+        self.h_confirm = false;
+        self.dialog = Dialog::Held;
+        self.clear_msg();
+    }
+
+    fn key_held(&mut self, k: Key, m: Mods) {
+        let held = self.store.held();
+        let n = held.len();
+        if k != Key::Delete {
+            self.h_confirm = false;
+            if self.msg.0 == Msg::DelAgain {
+                self.clear_msg();
+            }
+        }
+        match k {
+            Key::Esc => self.dialog = Dialog::None,
+            Key::Up => self.h_cur = self.h_cur.saturating_sub(1),
+            Key::Down if self.h_cur + 1 < n => self.h_cur += 1,
+            Key::Char(ref c) if !m.ctrl && !m.alt => {
+                if let Some(d @ 1..=9) = digit(c) {
+                    if (d as usize) <= n {
+                        self.h_cur = d as usize - 1;
+                    }
+                }
+            }
+            Key::Enter => self.recall(self.h_cur),
+            Key::Delete => {
+                if self.h_confirm {
+                    if let Err(e) = self.store.delete_held(held[self.h_cur].id) {
+                        let (_, a) = err_msg(&e);
+                        self.set_msg(Msg::WriteFailed, a);
+                        return;
+                    }
+                    self.h_confirm = false;
+                    self.clear_msg();
+                    if self.store.held().is_empty() {
+                        self.dialog = Dialog::None;
+                        self.show_toast(Toast::Msg(Msg::HeldDeleted, String::new()));
+                    } else {
+                        self.h_cur = self.h_cur.min(self.store.held().len() - 1);
+                    }
+                } else {
+                    self.h_confirm = true;
+                    self.set_msg(Msg::DelAgain, "");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn recall(&mut self, i: usize) {
+        let held = self.store.held();
+        let Some(h) = held.get(i) else { return };
+        let id = h.id;
+        // Recalling while a bill is open holds that one first, so nothing is lost.
+        if !self.bill.is_empty() && !self.hold_current(false) {
+            return;
+        }
+        match self.store.take_held(id) {
+            Ok(Some(h)) => {
+                self.bill = h.bill;
+                self.saved_cart = self.bill.clone();
+                self.cart_cur = self.bill.lines.len().saturating_sub(1);
+                self.dialog = Dialog::None;
+                self.show_toast(Toast::Msg(Msg::Recalled, String::new()));
+            }
+            Ok(None) => {}
+            Err(e) => {
+                let (_, a) = err_msg(&e);
+                self.set_msg(Msg::WriteFailed, a);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ customer
+
+    fn open_customer(&mut self) {
+        self.c_query.clear();
+        self.c_cur = 0;
+        self.c_quick = false;
+        self.c_field = 0;
+        self.qa = Default::default();
+        self.dialog = Dialog::Customer;
+        self.clear_msg();
+    }
+
+    pub fn use_customer(&mut self, id: Option<u32>) {
+        self.bill.customer_id = id;
+        self.dialog = Dialog::None;
+        self.clear_msg();
+    }
+
+    fn key_customer(&mut self, k: Key, m: Mods) {
+        if m.ctrl && is_char(&k, "w") {
+            self.use_customer(None);
+            return;
+        }
+        if m.ctrl && is_char(&k, "r") {
+            // Old dues are spread over open bills by the server: online only (decision 8).
+            self.set_msg(Msg::DuesNeedInternet, "");
+            return;
+        }
+        if m.ctrl && is_char(&k, "n") {
+            self.c_quick = true;
+            self.c_field = 0;
+            if !self.c_query.trim().is_empty() && self.qa[0].is_empty() {
+                self.qa[0] = self.c_query.trim().to_string();
+            }
+            return;
+        }
+        if self.c_quick {
+            match k {
+                Key::Esc => self.c_quick = false,
+                Key::Tab => self.c_field = (self.c_field + 1) % 3,
+                Key::BackTab => self.c_field = (self.c_field + 2) % 3,
+                Key::Backspace => {
+                    self.qa[self.c_field].pop();
+                }
+                Key::Enter => {
+                    if self.qa[0].trim().is_empty() {
+                        self.set_msg(Msg::NameNeeded, "");
+                        return;
+                    }
+                    let now = self.clock.now();
+                    match self.store.add_customer(&self.qa[0], &self.qa[1], &self.qa[2], now) {
+                        Ok(c) => self.use_customer(Some(c.id)),
+                        Err(e) => {
+                            let (_, a) = err_msg(&e);
+                            self.set_msg(Msg::WriteFailed, a);
+                        }
+                    }
+                }
+                Key::Char(ref c) if !m.ctrl && !m.alt => {
+                    let f = &mut self.qa[self.c_field];
+                    if f.chars().count() < 40 {
+                        f.push_str(c);
+                    }
+                    self.clear_msg();
+                }
+                _ => {}
+            }
+            return;
+        }
+        let rows = self.store.customers(&self.c_query);
+        match k {
+            Key::Esc => self.dialog = Dialog::None,
+            Key::Up => self.c_cur = self.c_cur.saturating_sub(1),
+            Key::Down if self.c_cur + 1 < rows.len() => self.c_cur += 1,
+            Key::Backspace => {
+                self.c_query.pop();
+                self.c_cur = 0;
+            }
+            Key::Enter => {
+                if let Some(c) = rows.get(self.c_cur) {
+                    self.use_customer(Some(c.id));
+                }
+            }
+            Key::Char(ref c) if !m.ctrl && !m.alt => {
+                if self.c_query.chars().count() < 40 {
+                    self.c_query.push_str(c);
+                    self.c_cur = 0;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------------ close shift
+
+    fn open_close_shift(&mut self) {
+        self.cs_counted.clear();
+        self.cs_note.clear();
+        self.cs_field = 0;
+        self.screen = Screen::CloseShift;
+        self.dialog = Dialog::None;
+        self.clear_msg();
+    }
+
+    /// Per-method takings this shift (voided bills left out): [cash, upi, card, credit].
+    pub fn by_method(&self) -> [i64; 4] {
+        let mut v = [0i64; 4];
+        for b in self.store.shift_bills().iter().filter(|b| !b.voided) {
+            for (m, a) in &b.payments {
+                v[*m as usize] += a;
+            }
+        }
+        v
+    }
+
+    /// Refunds this shift per method: [cash, upi, card, credit].
+    pub fn refunds_by_method(&self) -> [i64; 4] {
+        let mut v = [0i64; 4];
+        for r in self.store.shift_returns() {
+            v[r.method as usize] += r.amount;
+        }
+        v
+    }
+
+    /// (sales total, bill count) for the open shift, voided bills left out.
+    pub fn shift_figures(&self) -> (i64, usize) {
+        let bills: Vec<_> = self.store.shift_bills().into_iter().filter(|b| !b.voided).collect();
+        (bills.iter().map(|b| b.totals.total).sum(), bills.len())
+    }
+
+    /// Opening cash + cash kept on this shift's bills - cash refunds (from saved bills).
+    pub fn expected_cash(&self) -> i64 {
+        self.store.expected_cash()
+    }
+
+    /// The open shift's figures for the close shift screen AND its printed summary (one
+    /// place, so the slip always says what the screen says). None with no open shift.
+    pub fn shift_summary(&self) -> Option<crate::receipt::ShiftSummary> {
+        let shift = self.store.shift()?;
+        let by = self.by_method();
+        let refunds = self.refunds_by_method();
+        let bills: Vec<_> = self.store.shift_bills().into_iter().filter(|b| !b.voided).collect();
+        Some(crate::receipt::ShiftSummary {
+            shop: self.store.shop(),
+            counter: self.store.till_name(),
+            cashier: self.cashier.as_ref().map(|c| c.name.clone()).unwrap_or_default(),
+            opened_at: shift.opened_at,
+            printed_at: self.clock.now(),
+            bills: bills.len(),
+            returns: self.store.shift_returns().len(),
+            expected: [self.expected_cash(), by[1] - refunds[1], by[2] - refunds[2], by[3] - refunds[3]],
+            opening_cash: shift.opening_cash,
+            cash_sales: by[0],
+            cash_refunds: refunds[0],
+            counted: self.cur.parse(&self.cs_counted),
+            note: self.cs_note.clone(),
+            sales: bills.iter().map(|b| b.totals.total).sum(),
+            refunds: refunds.iter().sum(),
+            discounts: bills.iter().map(|b| b.totals.discount).sum(),
+            waiting: self.store.waiting().bills,
+            held: self.store.held().len(),
+        })
+    }
+
+    /// Ctrl+P on close shift: the summary slip, with what is on screen now.
+    fn print_shift_summary(&mut self) {
+        if !self.printer_set() {
+            self.show_toast(Toast::Msg(Msg::NoPrinter, String::new()));
+            return;
+        }
+        let Some(sum) = self.shift_summary() else { return };
+        let rows = crate::receipt::shift_rows(&sum, &self.spool.words(), &self.cur);
+        self.spool.slip("shift-summary", rows);
+        self.show_toast(Toast::Msg(Msg::ShiftPrinting, String::new()));
+    }
+
+    fn key_close_shift(&mut self, k: Key, m: Mods) {
+        match k {
+            Key::Esc => self.go_billing(),
+            Key::Tab | Key::BackTab => self.cs_field = 1 - self.cs_field,
+            Key::F(10) => {
+                let counted = self.cur.parse(&self.cs_counted).unwrap_or(self.expected_cash());
+                let note = self.cs_note.clone();
+                let now = self.clock.now();
+                if let Err(e) = self.store.close_shift(counted, &note, now) {
+                    let (_, a) = err_msg(&e);
+                    self.show_toast(Toast::Msg(Msg::WriteFailed, a));
+                    return;
+                }
+                self.cashier = None;
+                self.bill = Bill::default();
+                self.screen = Screen::SignIn;
+                self.pin_step = false;
+                self.show_toast(Toast::Msg(Msg::ShiftClosed, String::new()));
+            }
+            Key::F(1) => self.go_billing(),
+            Key::Char(ref c) if m.ctrl && c.eq_ignore_ascii_case("p") => self.print_shift_summary(),
+            Key::Backspace => {
+                if self.cs_field == 0 {
+                    self.cs_counted.pop();
+                } else {
+                    self.cs_note.pop();
+                }
+            }
+            Key::Char(ref c) if !m.ctrl && !m.alt => {
+                if self.cs_field == 0 {
+                    let next = format!("{}{c}", self.cs_counted);
+                    if self.cur.accepts_typing(&next) {
+                        self.cs_counted = next;
+                    }
+                } else if self.cs_note.chars().count() < 120 {
+                    self.cs_note.push_str(c);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------------ mouse
+
+    /// Mouse clicks on things that are not keys (rows, chips, tiles).
+    pub fn pick(&mut self, what: &str, i: usize) {
+        if self.screen == Screen::Blocked {
+            return;
+        }
+        self.pick_inner(what, i);
+        self.persist_cart();
+    }
+
+    fn pick_inner(&mut self, what: &str, i: usize) {
+        self.hide_toast();
+        match what {
+            "cashier" => self.pick_cashier(i),
+            "si-field" if self.screen == Screen::ShopSignIn => self.si_field = i.min(1),
+            "count" => {
+                if i < self.counts.len() {
+                    self.count_sel = i;
+                    self.count_fresh = true;
+                }
+            }
+            // only while the list is on screen (never while paying: the bill is locked)
+            "drop" if self.drop_open() => self.pick_drop(i),
+            // (not while paying: the bill is locked, a click on a row does nothing)
+            "line" => {
+                if i < self.bill.lines.len() && self.dialog == Dialog::None {
+                    if self.qty_edit.is_some() && !self.commit_qty_edit() {
+                        return;
+                    }
+                    self.qty_edit = None;
+                    self.cart_cur = i;
+                }
+            }
+            // a click on a line's quantity: the same inline edit as Tab
+            "line-qty" => {
+                if i < self.bill.lines.len() && self.dialog == Dialog::None {
+                    if self.qty_edit.is_some() && !self.commit_qty_edit() {
+                        return;
+                    }
+                    self.start_qty_edit(i);
+                }
+            }
+            "qty-field" => {
+                self.q_field = i.min(1);
+                self.q_fresh = true;
+            }
+            "method" => self.pay_method_click(i),
+            "chip" => {
+                if i == 0 {
+                    let left = self.p_left_before();
+                    self.pay_chip(left);
+                } else if let Some(a) = self.p_chips().get(i - 1).copied() {
+                    self.pay_chip(a);
+                }
+            }
+            "split" => {
+                self.commit_split();
+            }
+            "held" => self.recall(i),
+            "customer" => {
+                let rows = self.store.customers(&self.c_query);
+                if let Some(c) = rows.get(i) {
+                    self.use_customer(Some(c.id));
+                }
+            }
+            "qa-field" => {
+                self.c_quick = true;
+                self.c_field = i.min(2);
+            }
+            "cs-field" => self.cs_field = i.min(1),
+            "bill" if self.dialog == Dialog::Bills => {
+                if i < self.b_rows.len() {
+                    self.b_cur = i;
+                    self.clear_msg();
+                    self.open_return();
+                }
+            }
+            "ret-line" if self.dialog == Dialog::Return => {
+                if self.r_left().get(i).copied().unwrap_or(0) > 0 {
+                    self.r_cur = i;
+                    self.r_fresh = true;
+                }
+            }
+            "ret-method" if self.dialog == Dialog::Return => self.select_refund_method(Method::from_index(i as i32)),
+            "void-field" => self.v_field = i.min(1),
+            "ns-field" => self.ns_field = i.min(1),
+            // top bar: 0 printer icon (settings), 1 drawer icon (as Ctrl+D)
+            "device" if self.screen == Screen::Billing && self.dialog == Dialog::None => {
+                if i == 0 {
+                    self.open_printer();
+                } else {
+                    self.drawer_key();
+                }
+            }
+            "pf-field" if self.dialog == Dialog::Printer => {
+                if self.pform.fields().contains(&i) {
+                    self.pform.field = i;
+                }
+            }
+            // a click on a choice: field * 16 + option
+            "pf-choice" if self.dialog == Dialog::Printer => {
+                let (field, opt) = (i / 16, i % 16);
+                self.pform.field = field;
+                match field {
+                    pf::KIND => self.pform.kind = opt.min(3),
+                    pf::NAME if opt < self.pform.printers.len() => self.pform.pick = opt,
+                    pf::PAPER => self.pform.paper = opt.min(1),
+                    pf::MODE => self.pform.mode = opt.min(1),
+                    pf::DRAWER => self.pform.drawer = opt == 1,
+                    pf::PIN => self.pform.pin = opt.min(1),
+                    pf::MOTION => self.pform.motion = opt.min(2),
+                    _ => {}
+                }
+                self.clear_msg();
+            }
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------------ bills on this PC (F9)
+
+    fn open_bills(&mut self) {
+        self.b_query.clear();
+        self.load_bills();
+        if self.b_rows.is_empty() {
+            self.show_toast(Toast::Msg(Msg::NoBills, String::new()));
+            return;
+        }
+        self.b_cur = self.b_cur.min(self.b_rows.len() - 1);
+        self.dialog = Dialog::Bills;
+        self.clear_msg();
+        self.note_bill_cur();
+    }
+
+    /// The bills matching what is typed (the newest when nothing is), with their marks.
+    fn load_bills(&mut self) {
+        self.b_rows = self.store.find_bills(&self.b_query, 50);
+        self.b_marks = self.b_rows.iter().map(|b| self.return_mark(b)).collect();
+        self.b_cur = self.b_cur.min(self.b_rows.len().saturating_sub(1));
+    }
+
+    /// What has come back on a bill: nothing, part, or every unit (and the refunds).
+    pub fn return_mark(&self, b: &SavedBill) -> ReturnMark {
+        let before = self.store.returned_qty(&b.id);
+        if before.iter().all(|q| *q <= 0) {
+            return ReturnMark::default();
+        }
+        let sold: Vec<i64> = b.bill.lines.iter().map(|l| l.qty).collect();
+        let all = left_to_return(&sold, &before).iter().all(|l| *l == 0);
+        ReturnMark { kind: if all { 2 } else { 1 }, amount: self.store.returned_amount(&b.id) }
+    }
+
+    /// The cursor is on a voided bill: it is known on this PC, so say so at once.
+    fn note_bill_cur(&mut self) {
+        if self.msg.0 == Msg::None && self.b_rows.get(self.b_cur).map(|b| b.voided).unwrap_or(false) {
+            self.set_msg(Msg::BillIsVoid, "");
+        }
+    }
+
+    fn key_bills(&mut self, k: Key, m: Mods) {
+        let n = self.b_rows.len();
+        if !matches!(k, Key::Enter | Key::Delete) {
+            self.clear_msg();
+        }
+        match k {
+            // a typed number is cleared first, then the list closes
+            Key::Esc if !self.b_query.is_empty() => {
+                self.b_query.clear();
+                self.b_cur = 0;
+                self.load_bills();
+            }
+            Key::Esc => self.dialog = Dialog::None,
+            Key::Up => self.b_cur = self.b_cur.saturating_sub(1),
+            Key::Down if self.b_cur + 1 < n => self.b_cur += 1,
+            Key::Enter => self.open_return(),
+            Key::Delete => self.open_void(),
+            Key::Backspace => {
+                if self.b_query.pop().is_some() {
+                    self.b_cur = 0;
+                    self.load_bills();
+                }
+            }
+            Key::Char(ref c) if m.ctrl && c.eq_ignore_ascii_case("p") => {
+                if let Some(b) = self.b_rows.get(self.b_cur).map(|b| b.id.clone()) {
+                    self.reprint(&b);
+                }
+            }
+            // the bill number, typed or scanned from the receipt
+            Key::Char(ref c) if !m.ctrl && !m.alt => {
+                if c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '/' || ch == '-') && self.b_query.len() + c.len() <= 24 {
+                    self.b_query.push_str(c);
+                    self.b_cur = 0;
+                    self.load_bills();
+                }
+            }
+            _ => {}
+        }
+        if self.dialog == Dialog::Bills {
+            self.note_bill_cur();
+        }
+    }
+
+    fn open_void(&mut self) {
+        let Some(b) = self.b_rows.get(self.b_cur) else { return };
+        if b.voided {
+            self.set_msg(Msg::AlreadyVoid, "");
+            return;
+        }
+        if b.send != SendState::Waiting {
+            self.set_msg(Msg::VoidNeedsInternet, "");
+            return;
+        }
+        if !self.store.returned_qty(&b.id).iter().all(|q| *q == 0) {
+            self.set_msg(Msg::HasReturns, "");
+            return;
+        }
+        self.v_pin.clear();
+        self.v_reason.clear();
+        self.v_field = 0;
+        self.dialog = Dialog::Void;
+        self.clear_msg();
+    }
+
+    fn back_to_bills(&mut self) {
+        self.load_bills();
+        self.dialog = Dialog::Bills;
+    }
+
+    fn key_void(&mut self, k: Key, m: Mods) {
+        match k {
+            Key::Esc => {
+                self.back_to_bills();
+                self.clear_msg();
+            }
+            Key::Tab | Key::BackTab => self.v_field = 1 - self.v_field,
+            Key::Backspace => {
+                if self.v_field == 0 {
+                    self.v_pin.pop();
+                } else {
+                    self.v_reason.pop();
+                }
+            }
+            Key::Enter => self.do_void(),
+            Key::Char(ref c) if !m.ctrl && !m.alt => {
+                if self.v_field == 0 {
+                    if digit(c).is_some() && self.v_pin.len() < 4 {
+                        self.v_pin.push_str(c);
+                        if self.v_pin.len() == 4 {
+                            self.v_field = 1;
+                        }
+                    }
+                } else if self.v_reason.chars().count() < 80 {
+                    self.v_reason.push_str(c);
+                }
+                self.clear_msg();
+            }
+            _ => {}
+        }
+    }
+
+    fn do_void(&mut self) {
+        let Some(b) = self.b_rows.get(self.b_cur).cloned() else { return };
+        let Some(sup) = self.store.supervisor_for_pin(&self.v_pin) else {
+            self.v_pin.clear();
+            self.v_field = 0;
+            self.set_msg(Msg::NotSupervisor, "");
+            return;
+        };
+        if self.v_reason.trim().is_empty() {
+            self.v_field = 1;
+            self.set_msg(Msg::ReasonNeeded, "");
+            return;
+        }
+        let now = self.clock.now();
+        let reason = self.v_reason.trim().to_string();
+        match self.store.void_bill(&b.id, &sup, &reason, now) {
+            Ok(()) => {
+                self.v_pin.clear();
+                self.dialog = Dialog::None;
+                self.clear_msg();
+                self.show_toast(Toast::Msg(Msg::Voided, b.number));
+            }
+            Err(e) => {
+                let (m, a) = err_msg(&e);
+                self.set_msg(m, a);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ return mode
+
+    /// Enter on a bill in F9: return mode (the bill's lines with what is left on each).
+    fn open_return(&mut self) {
+        let Some(b) = self.b_rows.get(self.b_cur).cloned() else { return };
+        if b.voided {
+            self.set_msg(Msg::BillIsVoid, "");
+            return;
+        }
+        let n = b.bill.lines.len();
+        let mut before = self.store.returned_qty(&b.id);
+        before.resize(n, 0);
+        let sold: Vec<i64> = b.bill.lines.iter().map(|l| l.qty).collect();
+        let left = left_to_return(&sold, &before);
+        if left.iter().all(|l| *l == 0) {
+            self.set_msg(Msg::AllReturned, "");
+            return;
+        }
+        self.r_before = before;
+        self.r_qty = vec![String::new(); n];
+        self.r_cur = left.iter().position(|l| *l > 0).unwrap_or(0);
+        self.r_fresh = true;
+        self.r_method = Method::Cash;
+        self.r_bill = Some(b);
+        self.dialog = Dialog::Return;
+        self.clear_msg();
+    }
+
+    /// Typed return quantity per line (thousandths; 0 where blank or not valid).
+    pub fn r_values(&self) -> Vec<i64> {
+        let Some(b) = &self.r_bill else { return vec![] };
+        b.bill.lines.iter().zip(&self.r_qty).map(|(l, s)| parse_qty(s, l.loose).unwrap_or(0)).collect()
+    }
+
+    fn r_sold(&self) -> Vec<i64> {
+        self.r_bill.as_ref().map(|b| b.bill.lines.iter().map(|l| l.qty).collect()).unwrap_or_default()
+    }
+
+    /// Still to come back per line (sold less returned before).
+    pub fn r_left(&self) -> Vec<i64> {
+        left_to_return(&self.r_sold(), &self.r_before)
+    }
+
+    /// The first line asking for more than is left on it (the red line), with what is left.
+    /// The same rule the store refuses a save by.
+    pub fn r_over(&self) -> Option<(usize, i64)> {
+        over_limit(&self.r_sold(), &self.r_before, &self.r_values())
+    }
+
+    /// Refund per line for what is typed, worked out like the store does (0 on a line
+    /// asking for more than is left: nothing is paid for it).
+    pub fn r_refunds(&self) -> Vec<i64> {
+        let Some(b) = &self.r_bill else { return vec![] };
+        let nets = b.bill.line_nets();
+        let want = self.r_values();
+        let left = self.r_left();
+        b.bill
+            .lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| if want[i] > left[i] { 0 } else { refund_share(nets[i], l.qty, self.r_before[i], want[i]) })
+            .collect()
+    }
+
+    pub fn r_total(&self) -> i64 {
+        self.r_refunds().iter().sum()
+    }
+
+    /// Pay out is allowed: something typed, every line within what is left.
+    pub fn r_can_pay(&self) -> bool {
+        self.r_over().is_none() && self.r_values().iter().any(|q| *q > 0)
+    }
+
+    /// The drawer opens when this return is saved (cash out, a printer with the drawer).
+    pub fn r_will_kick(&self) -> bool {
+        let s = self.spool.settings();
+        self.r_method == Method::Cash && s.is_set() && s.drawer_on_cash
+    }
+
+    fn select_refund_method(&mut self, m: Method) {
+        let has_customer = self.r_bill.as_ref().and_then(|b| b.bill.customer_id).is_some();
+        if m == Method::Credit && !has_customer {
+            self.set_msg(Msg::CreditRefundNeedsCustomer, "");
+            return;
+        }
+        self.r_method = m;
+        self.clear_msg();
+    }
+
+    /// Moves the cursor to the next line (dir 1) or the one before (-1) with something
+    /// left to return; lines that have all come back are passed over.
+    fn r_move(&mut self, dir: i64) {
+        let left = self.r_left();
+        let mut i = self.r_cur as i64 + dir;
+        while i >= 0 && (i as usize) < left.len() {
+            if left[i as usize] > 0 {
+                self.r_cur = i as usize;
+                break;
+            }
+            i += dir;
+        }
+        self.r_fresh = true;
+    }
+
+    /// + / −: one unit more or less on the line, from 0 up to what is left.
+    fn r_step(&mut self, dir: i64) {
+        let Some(b) = &self.r_bill else { return };
+        let i = self.r_cur;
+        let Some(l) = b.bill.lines.get(i) else { return };
+        let left = self.r_left()[i];
+        if left <= 0 {
+            return;
+        }
+        let now = parse_qty(&self.r_qty[i], l.loose).unwrap_or(0);
+        let next = (now + dir * MILLI).clamp(0, left);
+        self.r_qty[i] = if next > 0 { format_qty(next) } else { String::new() };
+        self.r_fresh = true;
+        self.clear_msg();
+    }
+
+    fn key_return(&mut self, k: Key, m: Mods) {
+        let Some(b) = self.r_bill.clone() else {
+            self.dialog = Dialog::None;
+            return;
+        };
+        let n = b.bill.lines.len();
+        if m.alt {
+            if let Key::Char(ref c) = k {
+                if let Some(d @ 1..=4) = digit(c) {
+                    self.select_refund_method(Method::from_index(d as i32 - 1));
+                }
+            }
+            return;
+        }
+        if m.ctrl && is_char(&k, "a") {
+            // everything that is left on every line
+            let left = self.r_left();
+            for (i, l) in left.iter().enumerate().take(n) {
+                self.r_qty[i] = if *l > 0 { format_qty(*l) } else { String::new() };
+            }
+            self.r_fresh = true;
+            self.clear_msg();
+            return;
+        }
+        match k {
+            Key::Esc => {
+                self.back_to_bills();
+                self.clear_msg();
+            }
+            Key::Up | Key::BackTab => self.r_move(-1),
+            Key::Down | Key::Tab => self.r_move(1),
+            Key::Backspace => {
+                if self.r_fresh {
+                    self.r_qty[self.r_cur].clear();
+                } else {
+                    self.r_qty[self.r_cur].pop();
+                }
+                self.r_fresh = false;
+                self.clear_msg();
+            }
+            Key::Enter => self.ask_pay_out(),
+            Key::Char(ref c) if !m.ctrl && c == "+" => self.r_step(1),
+            Key::Char(ref c) if !m.ctrl && (c == "-" || c == "\u{2212}") => self.r_step(-1),
+            Key::Char(ref c) if !m.ctrl => {
+                // a line that has all come back takes nothing
+                if self.r_left().get(self.r_cur).copied().unwrap_or(0) <= 0 {
+                    return;
+                }
+                let base = if self.r_fresh { String::new() } else { self.r_qty[self.r_cur].clone() };
+                let next = format!("{base}{c}");
+                if accepts_qty_typing(&next, b.bill.lines[self.r_cur].loose) {
+                    self.r_qty[self.r_cur] = next;
+                    self.r_fresh = false;
+                    self.clear_msg();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Enter in return mode: the confirm, unless a line is red or nothing is typed.
+    fn ask_pay_out(&mut self) {
+        let Some(b) = self.r_bill.clone() else { return };
+        for (i, (l, s)) in b.bill.lines.iter().zip(&self.r_qty).enumerate() {
+            if !s.is_empty() && parse_qty(s, l.loose).is_none() {
+                self.r_cur = i;
+                self.set_msg(Msg::QtyMin, "");
+                return;
+            }
+        }
+        if let Some((i, _)) = self.r_over() {
+            // the red line already says why; nothing is paid out until it is fixed
+            self.r_cur = i;
+            self.r_fresh = true;
+            return;
+        }
+        if !self.r_can_pay() {
+            self.set_msg(Msg::NothingToReturn, "");
+            return;
+        }
+        self.clear_msg();
+        self.dialog = Dialog::ReturnConfirm;
+    }
+
+    fn key_return_confirm(&mut self, k: Key, _m: Mods) {
+        match k {
+            // back with the quantities kept
+            Key::Esc => {
+                self.dialog = Dialog::Return;
+                self.clear_msg();
+            }
+            Key::Enter => self.do_return(),
+            _ => {}
+        }
+    }
+
+    fn do_return(&mut self) {
+        let Some(b) = self.r_bill.clone() else { return };
+        let now = self.clock.now();
+        let qty = self.r_values();
+        match self.store.save_return(now, &b.id, &qty, self.r_method) {
+            Ok(r) => {
+                // the drawer opens on the pay-out key, like a cash sale; the slip prints
+                // only when asked (Ctrl P)
+                self.r_kicked = r.method == Method::Cash && r.amount > 0 && self.r_will_kick();
+                if self.r_kicked {
+                    self.spool.kick();
+                }
+                self.r_slip = self.slip_picture(&r.id);
+                self.r_slip_seq += 1;
+                self.last_return = Some(r);
+                self.dialog = Dialog::ReturnDone;
+                self.clear_msg();
+            }
+            Err(StoreError::TooMuch(i, _)) => {
+                // this PC's records moved under the screen: read them again, show the red line
+                self.r_before = self.store.returned_qty(&b.id);
+                self.r_before.resize(b.bill.lines.len(), 0);
+                self.r_cur = i;
+                self.r_fresh = true;
+                self.dialog = Dialog::Return;
+                self.clear_msg();
+            }
+            Err(e) => {
+                // nothing was written (one transaction) and nothing paid out (the drawer
+                // opens only after a save): the real reason, logged, the quantities kept
+                eprintln!("bookledger till: return against bill {} not saved: {e:?}", b.number);
+                self.set_msg(Msg::ReturnNotSaved, not_saved_reason(&e));
+            }
+        }
+    }
+
+    /// The saved return's slip, drawn as the printer gets it (the done screen's preview).
+    fn slip_picture(&mut self, return_id: &str) -> Option<crate::raster::Bitmap> {
+        let r = self.store.return_receipt(return_id)?;
+        let words = self.spool.words();
+        let paper = self.spool.settings().paper;
+        let look = crate::printer::Look { words: &words, currency: &self.cur, tax_label: self.tax.label };
+        let ts = self.ts.get_or_insert_with(crate::raster::Typesetter::new);
+        Some(crate::printer::receipt_picture(&r, &look, paper, ts))
+    }
+
+    fn key_return_done(&mut self, k: Key, m: Mods) {
+        match k {
+            Key::Enter | Key::Esc => self.finish_return(),
+            Key::F(9) => {
+                self.finish_return();
+                self.open_bills();
+            }
+            Key::Char(ref c) if m.ctrl && c.eq_ignore_ascii_case("p") => self.print_return_slip(),
+            _ => {}
+        }
+    }
+
+    fn finish_return(&mut self) {
+        self.r_bill = None;
+        self.r_slip = None;
+        self.dialog = Dialog::None;
+        self.clear_msg();
+    }
+
+    /// Ctrl P on the done screen: the return slip, once per press.
+    fn print_return_slip(&mut self) {
+        if !self.printer_set() {
+            self.show_toast(Toast::Msg(Msg::NoPrinter, String::new()));
+            return;
+        }
+        let Some(r) = self.last_return.clone() else { return };
+        match self.store.return_receipt(&r.id) {
+            Some(rc) => {
+                self.spool.print(rc);
+                self.show_toast(Toast::Msg(Msg::PrintingSlip, r.number));
+            }
+            None => self.show_toast(Toast::Msg(Msg::ReceiptUnreadable, r.number)),
+        }
+    }
+}
+
+/// Why something was not saved, in the store's own words.
+fn not_saved_reason(e: &StoreError) -> String {
+    match e {
+        StoreError::DiskFull => "the disk is full".into(),
+        StoreError::Db(why) => why.clone(),
+        StoreError::NoShift => "no open shift".into(),
+        StoreError::NotFound => "that bill is not on this PC".into(),
+        StoreError::AlreadyVoided => "the bill is void".into(),
+        StoreError::NothingToReturn => "nothing to return".into(),
+        other => format!("{other:?}"),
+    }
+}
+
+// ---------------------------------------------------------------------- printing
+
+impl Till {
+    /// The queue's latest state, copied in by the UI's timer. True if it changed.
+    pub fn poll_print(&mut self) -> bool {
+        let st = self.spool.status();
+        if st.seq == self.print_status.seq {
+            return false;
+        }
+        self.printer_bad = st.printer.is_some();
+        self.drawer_bad = st.drawer.is_some();
+        self.print_status = st;
+        true
+    }
+
+    pub fn printer_set(&self) -> bool {
+        self.spool.settings().is_set()
+    }
+
+    /// After a bill is saved: drawer (cash, if set) then the receipt. (A return opens the
+    /// drawer in `do_return` and prints its slip only on Ctrl P.)
+    fn print_after_save(&mut self, id: &str, number: &str, cash: bool) {
+        let s = self.spool.settings();
+        if !s.is_set() {
+            return;
+        }
+        if cash && s.drawer_on_cash {
+            self.spool.kick();
+        }
+        match self.store.bill_receipt(id) {
+            Some(r) => {
+                self.spool.print(r);
+            }
+            None => self.show_toast(Toast::Msg(Msg::ReceiptUnreadable, number.to_string())),
+        }
+    }
+
+    /// Ctrl+P: the receipt that did not print, else the last bill again.
+    fn reprint_last(&mut self) {
+        if !self.printer_set() {
+            self.show_toast(Toast::Msg(Msg::NoPrinter, String::new()));
+            return;
+        }
+        if let Some(n) = self.spool.retry_failed() {
+            self.show_toast(Toast::Msg(Msg::Reprinting, n));
+            return;
+        }
+        let id = self.last_saved.as_ref().map(|b| b.id.clone()).or_else(|| self.store.recent_bills(1).first().map(|b| b.id.clone()));
+        match id {
+            Some(id) => self.reprint(&id),
+            None => self.show_toast(Toast::Msg(Msg::NoBills, String::new())),
+        }
+    }
+
+    /// Prints a saved bill again (a voided one shows VOIDED).
+    fn reprint(&mut self, bill_id: &str) {
+        if !self.printer_set() {
+            self.show_toast(Toast::Msg(Msg::NoPrinter, String::new()));
+            return;
+        }
+        match self.store.bill_receipt(bill_id) {
+            Some(r) => {
+                let n = r.number.clone();
+                self.spool.print(r);
+                self.show_toast(Toast::Msg(Msg::Reprinting, n));
+            }
+            None => self.show_toast(Toast::Msg(Msg::ReceiptUnreadable, String::new())),
+        }
+    }
+
+    /// Ctrl+D / the drawer icon: try the failed kick again, else "no sale".
+    fn drawer_key(&mut self) {
+        if !self.printer_set() {
+            self.show_toast(Toast::Msg(Msg::NoPrinter, String::new()));
+            return;
+        }
+        if self.print_status.drawer.is_some() {
+            self.spool.kick();
+            self.show_toast(Toast::Msg(Msg::DrawerRetry, String::new()));
+            return;
+        }
+        self.ns_pin.clear();
+        self.ns_reason.clear();
+        self.ns_field = 0;
+        self.dialog = Dialog::NoSale;
+        self.clear_msg();
+    }
+
+    fn key_no_sale(&mut self, k: Key, m: Mods) {
+        match k {
+            Key::Esc => {
+                self.ns_pin.clear();
+                self.dialog = Dialog::None;
+                self.clear_msg();
+            }
+            Key::Tab | Key::BackTab => self.ns_field = 1 - self.ns_field,
+            Key::Backspace => {
+                if self.ns_field == 0 {
+                    self.ns_pin.pop();
+                } else {
+                    self.ns_reason.pop();
+                }
+            }
+            Key::Enter => self.do_no_sale(),
+            Key::Char(ref c) if !m.ctrl && !m.alt => {
+                if self.ns_field == 0 {
+                    if digit(c).is_some() && self.ns_pin.len() < 4 {
+                        self.ns_pin.push_str(c);
+                        if self.ns_pin.len() == 4 {
+                            self.ns_field = 1;
+                        }
+                    }
+                } else if self.ns_reason.chars().count() < 80 {
+                    self.ns_reason.push_str(c);
+                }
+                self.clear_msg();
+            }
+            _ => {}
+        }
+    }
+
+    fn do_no_sale(&mut self) {
+        let Some(sup) = self.store.supervisor_for_pin(&self.ns_pin) else {
+            self.ns_pin.clear();
+            self.ns_field = 0;
+            self.set_msg(Msg::NotSupervisor, "");
+            return;
+        };
+        if self.ns_reason.trim().is_empty() {
+            self.ns_field = 1;
+            self.set_msg(Msg::NoSaleReason, "");
+            return;
+        }
+        let who = self.cashier.as_ref().map(|c| c.id).unwrap_or(sup.id);
+        let now = self.clock.now();
+        // recorded first: the drawer opens only once the record is on disk
+        match self.store.record_no_sale(now, who, sup.id, self.ns_reason.trim()) {
+            Ok(()) => {
+                self.spool.kick();
+                self.ns_pin.clear();
+                self.ns_reason.clear();
+                self.dialog = Dialog::None;
+                self.clear_msg();
+                self.show_toast(Toast::Msg(Msg::NoSaleDone, String::new()));
+            }
+            Err(e) => {
+                let (m, a) = err_msg(&e);
+                self.set_msg(m, a);
+            }
+        }
+    }
+
+    fn open_printer(&mut self) {
+        let (list, err) = match crate::transport::installed_printers() {
+            Ok(v) => (v, String::new()),
+            Err(f) => (vec![], f.detail),
+        };
+        self.pform = PrintForm::from_settings(&self.spool.settings(), list, err);
+        self.pform.motion = self.motion_pref as usize;
+        self.dialog = Dialog::Printer;
+        self.clear_msg();
+    }
+
+    fn close_printer(&mut self) {
+        // a test with unsaved choices is undone
+        self.spool.set_settings(self.store.print_settings());
+        self.dialog = Dialog::None;
+        self.clear_msg();
+    }
+
+    fn key_printer(&mut self, k: Key, m: Mods) {
+        let fields = self.pform.fields();
+        let at = fields.iter().position(|f| *f == self.pform.field).unwrap_or(0);
+        let field = fields[at];
+        let text = matches!(field, pf::HOST | pf::PORT | pf::FOLDER);
+        match k {
+            Key::Esc => self.close_printer(),
+            Key::Tab | Key::Down => self.pform.field = fields[(at + 1) % fields.len()],
+            Key::BackTab | Key::Up => self.pform.field = fields[(at + fields.len() - 1) % fields.len()],
+            Key::Left | Key::Right if !text => {
+                self.pform.step(field, k == Key::Right);
+                self.clear_msg();
+            }
+            Key::Backspace if text => {
+                match field {
+                    pf::HOST => self.pform.host.pop(),
+                    pf::PORT => self.pform.port.pop(),
+                    _ => self.pform.folder.pop(),
+                };
+            }
+            Key::Char(ref c) if text && !m.ctrl && !m.alt => {
+                match field {
+                    pf::HOST if self.pform.host.len() < 100 && !c.chars().any(char::is_whitespace) => self.pform.host.push_str(c),
+                    pf::PORT if self.pform.port.len() < 5 && c.chars().all(|x| x.is_ascii_digit()) => self.pform.port.push_str(c),
+                    pf::FOLDER if self.pform.folder.chars().count() < 260 => self.pform.folder.push_str(c),
+                    _ => {}
+                }
+                self.clear_msg();
+            }
+            // F5: a test slip with the choices on screen (not saved yet)
+            Key::F(5) => match self.pform.settings() {
+                Ok(s) if s.is_set() => {
+                    let paper = s.paper;
+                    self.spool.set_settings(s);
+                    let rows = crate::receipt::test_rows(&self.store.shop(), &self.spool.words(), &self.cur, paper);
+                    self.spool.test(rows);
+                    self.set_msg(Msg::TestSent, "");
+                }
+                Ok(_) => self.set_msg(Msg::NoPrinter, ""),
+                Err((msg, f)) => {
+                    self.pform.field = f;
+                    self.set_msg(msg, "");
+                }
+            },
+            Key::Enter => match self.pform.settings() {
+                Ok(s) => match self.store.save_print_settings(&s).and_then(|()| self.save_motion_pref(self.pform.motion as u8)) {
+                    Ok(()) => {
+                        self.spool.set_settings(s);
+                        self.dialog = Dialog::None;
+                        self.clear_msg();
+                        self.show_toast(Toast::Msg(Msg::PrinterSaved, String::new()));
+                    }
+                    Err(e) => {
+                        let (_, a) = err_msg(&e);
+                        self.set_msg(Msg::WriteFailed, a);
+                    }
+                },
+                Err((msg, f)) => {
+                    self.pform.field = f;
+                    self.set_msg(msg, "");
+                }
+            },
+            _ => {}
+        }
+    }
+}
+
+/// A store failure as a message code + its argument (the real reason, never hidden).
+pub fn err_msg(e: &StoreError) -> (Msg, String) {
+    match e {
+        StoreError::DiskFull => (Msg::DiskFull, String::new()),
+        StoreError::Db(why) => (Msg::SaveFailed, why.clone()),
+        StoreError::Empty => (Msg::BillEmpty, String::new()),
+        StoreError::NoShift => (Msg::SaveFailed, "no open shift".into()),
+        StoreError::Payments => (Msg::SaveFailed, "the payments do not add up to the bill total".into()),
+        StoreError::NotFound => (Msg::SaveFailed, "that bill is not on this PC".into()),
+        StoreError::AlreadyVoided => (Msg::AlreadyVoid, String::new()),
+        StoreError::NotWaiting => (Msg::VoidNeedsInternet, String::new()),
+        StoreError::HasReturns => (Msg::HasReturns, String::new()),
+        StoreError::TooMuch(_, left) => (Msg::TooMuchReturn, format_qty(*left)),
+        StoreError::NothingToReturn => (Msg::NothingToReturn, String::new()),
+    }
+}
+
+fn is_char(k: &Key, c: &str) -> bool {
+    matches!(k, Key::Char(s) if s.eq_ignore_ascii_case(c))
+}
+
+fn digit(s: &str) -> Option<u32> {
+    let mut it = s.chars();
+    let c = it.next()?;
+    if it.next().is_some() {
+        return None;
+    }
+    c.to_digit(10)
+}
+
+/// "3*sun" -> (3000, "sun"); "0.5*onion" -> (500, "onion"); "sun" -> (1000, "sun").
+/// The web's "*" quantity prefix, in thousandths. Whether the item may take a part
+/// quantity is checked when it is added.
+pub fn split_qty_prefix(s: &str) -> (i64, &str) {
+    if let Some((n, rest)) = s.split_once('*') {
+        if let Some(q) = parse_qty(n, true) {
+            return (q, rest);
+        }
+    }
+    (MILLI, s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::FixedClock;
+    use crate::money::{GST, INR};
+    use crate::store::MemoryStore;
+
+    #[test]
+    fn shop_sign_in_hands_over_once_and_keeps_no_password() {
+        use crate::sync::Phase;
+        let mut t = till();
+        t.set_net(NetView { phase: Phase::NeedSignIn, ready: true, ..Default::default() });
+        assert_eq!(t.screen, Screen::ShopSignIn, "not linked: the shop sign-in comes first");
+        for c in "owner@shop.in".chars() {
+            press(&mut t, ch(&c.to_string()));
+        }
+        press(&mut t, Key::Enter);
+        for c in "pw-123".chars() {
+            press(&mut t, ch(&c.to_string()));
+        }
+        assert_eq!(t.si_password.len(), 6);
+        press(&mut t, Key::Esc);
+        assert_eq!(t.screen, Screen::ShopSignIn, "no way round the first link");
+        press(&mut t, Key::Enter);
+        assert_eq!(t.si_submit, Some(("owner@shop.in".into(), "pw-123".into())));
+        assert!(t.si_password.is_empty(), "the screen's copy is cleared at once");
+        t.si_submit = None;
+        t.set_net(NetView { phase: Phase::SigningIn, ready: true, ..Default::default() });
+        assert_eq!(t.screen, Screen::ShopSignIn);
+        t.set_net(NetView { phase: Phase::Linked, online: true, ready: true, linked: true, ..Default::default() });
+        assert_eq!(t.screen, Screen::SignIn, "linked: on to the cashier PIN");
+        // signed out later: billing carries on, F8 opens the sign-in, Esc goes back
+        t.set_net(NetView { phase: Phase::SignedOut, ready: true, linked: true, ..Default::default() });
+        assert_eq!(t.screen, Screen::SignIn);
+        assert_eq!(t.offline_view().banner, Banner::SignedOut);
+        press(&mut t, Key::F(8));
+        assert_eq!(t.screen, Screen::ShopSignIn);
+        press(&mut t, Key::Esc);
+        assert_eq!(t.screen, Screen::SignIn);
+    }
+
+    #[test]
+    fn a_save_wakes_the_sender() {
+        let mut t = till();
+        t.net = Some(NetView::default());
+        t.note_outbox();
+        t.wake = false;
+        t.store.open_shift(crate::store::Shift { id: String::new(), cashier_id: 1, opened_at: t.clock.now(), opening_cash: 0, count_skipped: false }).unwrap();
+        t.note_outbox();
+        assert!(t.wake);
+    }
+
+    fn till() -> Till {
+        till_with_clock().0
+    }
+    fn till_with_clock() -> (Till, Rc<FixedClock>) {
+        let clock = Rc::new(FixedClock::at(Stamp::civil(2026, 12, 12, 9, 2, 330)));
+        (Till::new(Box::new(MemoryStore::sample()), clock.clone(), INR, GST), clock)
+    }
+    fn ch(s: &str) -> Key {
+        Key::Char(s.into())
+    }
+    fn press(t: &mut Till, k: Key) -> bool {
+        t.key(k, Mods::default())
+    }
+    fn typ(t: &mut Till, s: &str) {
+        for c in s.chars() {
+            if !press(t, ch(&c.to_string())) {
+                // the search box would have typed it
+                let mut q = t.search.clone();
+                q.push(c);
+                t.search_edited(&q);
+            }
+        }
+    }
+    fn signed_in() -> Till {
+        signed_in_with(till())
+    }
+    fn signed_in_with(mut t: Till) -> Till {
+        press(&mut t, ch("1"));
+        typ(&mut t, "1111");
+        press(&mut t, Key::Enter);
+        assert_eq!(t.screen, Screen::OpenShift);
+        press(&mut t, ch("2")); // 2 x ₹500
+        press(&mut t, Key::Enter);
+        assert_eq!(t.screen, Screen::Billing);
+        t
+    }
+
+    #[test]
+    fn wrong_pin_stays_on_sign_in() {
+        let mut t = till();
+        press(&mut t, ch("2"));
+        typ(&mut t, "1111");
+        press(&mut t, Key::Enter);
+        assert_eq!(t.screen, Screen::SignIn);
+        assert_eq!(t.msg.0, Msg::WrongPin);
+        assert!(t.pin.is_empty());
+    }
+
+    #[test]
+    fn opening_count_and_shift() {
+        let t = signed_in();
+        assert_eq!(t.store.shift().unwrap().opening_cash, 100_000);
+    }
+
+    #[test]
+    fn search_add_qty_prefix_and_barcode() {
+        let mut t = signed_in();
+        typ(&mut t, "3*sun");
+        assert!(t.drop_open());
+        press(&mut t, Key::Down);
+        press(&mut t, Key::Enter);
+        assert_eq!(t.bill.lines.len(), 1);
+        assert_eq!(t.bill.lines[0].qty, 3 * MILLI);
+        assert!(t.search.is_empty() && t.search_dirty);
+        let bc = t.store.search_products("Toor dal 1", 1).0[0].barcode.clone();
+        typ(&mut t, &bc);
+        assert!(!t.drop_open() || t.drop.is_empty());
+        press(&mut t, Key::Enter);
+        assert_eq!(t.bill.lines.len(), 2);
+        assert_eq!(t.bill.lines[1].code, "DAL-TR1");
+        // + and - on the selected line when the search box is empty
+        press(&mut t, ch("+"));
+        assert_eq!(t.bill.lines[1].qty, 2 * MILLI);
+        press(&mut t, ch("-"));
+        press(&mut t, ch("-"));
+        assert_eq!(t.bill.lines[1].qty, MILLI);
+        press(&mut t, Key::Delete);
+        assert_eq!(t.bill.lines.len(), 1);
+    }
+
+    #[test]
+    fn split_payment_cash_change() {
+        let mut t = signed_in();
+        typ(&mut t, "Wheat atta 5");
+        press(&mut t, Key::Enter); // ₹285
+        press(&mut t, Key::F(10));
+        assert_eq!(t.dialog, Dialog::Pay);
+        t.key(ch("2"), Mods { alt: true, ..Default::default() });
+        assert_eq!(t.p_method, Method::Upi);
+        typ(&mut t, "100");
+        press(&mut t, ch("+"));
+        assert_eq!(t.p_splits, vec![(Method::Upi, 10_000)]);
+        assert_eq!(t.p_method, Method::Cash);
+        typ(&mut t, "200");
+        let (take, change, after) = t.p_current();
+        assert_eq!((take, change, after), (18_500, 1_500, 0));
+        press(&mut t, Key::Enter);
+        assert_eq!(t.dialog, Dialog::None);
+        assert!(t.bill.is_empty());
+        match &t.toast {
+            Some(Toast::Saved { total, change, .. }) => assert_eq!((*total, *change), (28_500, 1_500)),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(t.shift_figures(), (28_500, 1));
+        assert_eq!(t.by_method(), [18_500, 10_000, 0, 0]);
+    }
+
+    /// The payment panel (F10) locks the bill: no key or click changes a line, the
+    /// cursor, the held list or the search; Esc gives the bill back exactly as it was.
+    #[test]
+    fn paying_locks_the_bill_against_keys_and_clicks() {
+        let mut t = signed_in();
+        for q in ["sugar 1", "Tea powder 250", "Toor dal 1"] {
+            typ(&mut t, q);
+            press(&mut t, Key::Enter);
+        }
+        press(&mut t, Key::Up);
+        typ(&mut t, "sun");
+        let (bill, cur, search) = (t.bill.clone(), t.cart_cur, t.search.clone());
+        assert_eq!(cur, 1);
+        press(&mut t, Key::F(10));
+        assert_eq!(t.dialog, Dialog::Pay);
+        assert!(!t.drop_open(), "no result list while paying");
+        for k in [Key::Delete, Key::Up, Key::Down, Key::Tab, Key::F(4), Key::F(6), Key::F(8), Key::F(3), Key::F(7), ch("-"), ch("x")] {
+            assert!(press(&mut t, k.clone()), "{k:?} is the panel's, never the search box's");
+            assert_eq!(t.dialog, Dialog::Pay, "{k:?} leaves the panel open");
+        }
+        t.key(ch("d"), Mods { ctrl: true, ..Default::default() });
+        // clicks on a row, on a quantity, on the customer and hold buttons
+        t.pick("line", 0);
+        t.pick("line-qty", 2);
+        t.pick("drop", 0);
+        assert_eq!((t.dialog, t.qty_edit.is_none()), (Dialog::Pay, true));
+        assert_eq!(t.bill, bill, "no line changed");
+        assert_eq!(t.cart_cur, cur, "the cursor did not move");
+        assert!(t.store.held().is_empty(), "nothing was held");
+        assert_eq!(t.search, search);
+        // Esc: back to the bill, everything as it was
+        press(&mut t, Key::Esc);
+        assert_eq!(t.dialog, Dialog::None);
+        assert_eq!((t.bill.clone(), t.cart_cur, t.search.clone()), (bill.clone(), cur, search));
+        assert!(t.search_focused() && t.drop_open(), "the search box and its list are back");
+        // and the bill is editable again: a click on a row moves the cursor
+        t.pick("line", 0);
+        assert_eq!(t.cart_cur, 0);
+    }
+
+    /// Esc after a part payment: the bill is unchanged and nothing was saved; F10 starts
+    /// the payment afresh.
+    #[test]
+    fn esc_from_payment_restores_the_bill_unchanged() {
+        let mut t = signed_in();
+        typ(&mut t, "Wheat atta 5");
+        press(&mut t, Key::Enter);
+        let bill = t.bill.clone();
+        press(&mut t, Key::F(10));
+        t.key(ch("2"), Mods { alt: true, ..Default::default() });
+        typ(&mut t, "100");
+        press(&mut t, Key::Enter); // part payment: kept as a split, asks for the rest
+        assert_eq!(t.p_splits, vec![(Method::Upi, 10_000)]);
+        assert_eq!(t.p_method, Method::Cash);
+        press(&mut t, Key::Esc);
+        assert_eq!(t.dialog, Dialog::None);
+        assert_eq!(t.bill, bill);
+        assert!(t.store.shift_bills().is_empty(), "nothing saved");
+        press(&mut t, Key::F(10));
+        assert!(t.p_splits.is_empty() && t.p_input.is_empty() && t.p_method == Method::Cash);
+    }
+
+    /// The result block: no change due, change to give, a part payment (and the split
+    /// that follows), from the same figures as before.
+    #[test]
+    fn pay_result_no_change_change_due_and_part() {
+        let mut t = signed_in();
+        typ(&mut t, "Wheat atta 5");
+        press(&mut t, Key::Enter); // ₹285
+        press(&mut t, Key::F(10));
+        assert_eq!(t.p_result(), PayResult::NoChange, "empty box: exact");
+        typ(&mut t, "285");
+        assert_eq!(t.p_result(), PayResult::NoChange);
+        for _ in 0..3 {
+            press(&mut t, Key::Backspace);
+        }
+        typ(&mut t, "500");
+        assert_eq!(t.p_result(), PayResult::Change { change: 21_500, gave: 50_000 });
+        for _ in 0..3 {
+            press(&mut t, Key::Backspace);
+        }
+        typ(&mut t, "100");
+        assert_eq!(t.p_result(), PayResult::Part { take: 10_000, after: 18_500 });
+        // UPI below what is left is a part too; above it is refused, nothing due shown
+        t.key(ch("2"), Mods { alt: true, ..Default::default() });
+        typ(&mut t, "100");
+        assert_eq!(t.p_result(), PayResult::Part { take: 10_000, after: 18_500 });
+        press(&mut t, ch("+"));
+        assert_eq!(t.p_left_before(), 18_500);
+        assert_eq!(t.p_result(), PayResult::NoChange);
+        t.key(ch("3"), Mods { alt: true, ..Default::default() });
+        typ(&mut t, "200");
+        assert_eq!(t.p_result(), PayResult::NoChange);
+        press(&mut t, Key::Enter);
+        assert_eq!(t.msg.0, Msg::MoreThanLeft);
+        assert_eq!(t.dialog, Dialog::Pay);
+        // cash after the split: change against what is left
+        t.key(ch("1"), Mods { alt: true, ..Default::default() });
+        typ(&mut t, "200");
+        assert_eq!(t.p_result(), PayResult::Change { change: 1_500, gave: 20_000 });
+    }
+
+    #[test]
+    fn credit_needs_customer() {
+        let mut t = signed_in();
+        typ(&mut t, "sugar 1");
+        press(&mut t, Key::Enter);
+        press(&mut t, Key::F(10));
+        t.key(ch("4"), Mods { alt: true, ..Default::default() });
+        assert_eq!(t.p_method, Method::Cash);
+        assert_eq!(t.msg.0, Msg::CreditNeedsCustomer);
+    }
+
+    #[test]
+    fn hold_and_recall_keeps_both_bills() {
+        let mut t = signed_in();
+        typ(&mut t, "sugar 1");
+        press(&mut t, Key::Enter);
+        press(&mut t, Key::F(8));
+        assert!(t.bill.is_empty());
+        typ(&mut t, "Tea powder 250");
+        press(&mut t, Key::Enter);
+        press(&mut t, Key::F(7));
+        assert_eq!(t.dialog, Dialog::Held);
+        press(&mut t, Key::Enter);
+        assert_eq!(t.bill.lines[0].code, "SUG-1");
+        assert_eq!(t.store.held().len(), 1);
+        assert_eq!(t.store.held()[0].bill.lines[0].code, "TEA-250");
+    }
+
+    #[test]
+    fn qty_dialog_and_below_cost() {
+        let mut t = signed_in();
+        typ(&mut t, "sugar 1");
+        press(&mut t, Key::Enter);
+        press(&mut t, Key::F(4));
+        typ(&mut t, "3");
+        press(&mut t, Key::Tab);
+        typ(&mut t, "10");
+        press(&mut t, Key::Enter);
+        assert_eq!(t.msg.0, Msg::BelowCost);
+        press(&mut t, Key::Tab);
+        press(&mut t, Key::Tab);
+        typ(&mut t, "50");
+        press(&mut t, Key::Enter);
+        assert_eq!(t.dialog, Dialog::None);
+        assert_eq!((t.bill.lines[0].qty, t.bill.lines[0].rate), (3 * MILLI, 5_000));
+    }
+
+    #[test]
+    fn qty_prefix() {
+        assert_eq!(split_qty_prefix("3*sun"), (3000, "sun"));
+        assert_eq!(split_qty_prefix("0.5*onion"), (500, "onion"));
+        assert_eq!(split_qty_prefix("1.250*rice"), (1250, "rice"));
+        assert_eq!(split_qty_prefix("sun"), (1000, "sun"));
+        assert_eq!(split_qty_prefix("x*sun"), (1000, "x*sun"));
+    }
+
+    fn pay_cash_exact(t: &mut Till) {
+        press(t, Key::F(10));
+        press(t, Key::Enter);
+    }
+
+    #[test]
+    fn loose_items_take_part_quantities_packets_do_not() {
+        let mut t = signed_in();
+        typ(&mut t, "0.5*tomato loose");
+        press(&mut t, Key::Enter);
+        assert_eq!(t.bill.lines.len(), 1);
+        assert_eq!((t.bill.lines[0].qty, t.bill.lines[0].amount()), (500, 2_263));
+        typ(&mut t, "0.5*sugar 1");
+        press(&mut t, Key::Enter);
+        assert_eq!(t.bill.lines.len(), 1, "a packet is not halved");
+        assert!(matches!(t.toast, Some(Toast::Msg(Msg::WholeOnly, _))));
+        t.set_search("");
+        // the qty dialog takes 1.250 for the loose line
+        t.cart_cur = 0;
+        press(&mut t, Key::F(4));
+        typ(&mut t, "1.250");
+        press(&mut t, Key::Enter);
+        assert_eq!(t.bill.lines[0].qty, 1250);
+        pay_cash_exact(&mut t);
+        assert!(t.bill.is_empty(), "{:?}", t.msg);
+        assert_eq!(t.store.waiting().bills, 1);
+    }
+
+    #[test]
+    fn cart_survives_a_restart_of_the_controller() {
+        let mut t = signed_in();
+        typ(&mut t, "sugar 1");
+        press(&mut t, Key::Enter);
+        // the cart is written after the key; a new controller on the same store finds it
+        let store = std::mem::replace(&mut t.store, Box::new(MemoryStore::sample()));
+        let clock = Rc::new(FixedClock::at(Stamp::civil(2026, 12, 12, 9, 5, 330)));
+        let t2 = Till::new(store, clock, INR, GST);
+        assert_eq!(t2.bill.lines.len(), 1);
+        assert_eq!(t2.restored, 1);
+    }
+
+    #[test]
+    fn stock_below_zero_is_marked_never_blocked() {
+        let mut t = signed_in();
+        typ(&mut t, "3*Sunrise cream");
+        press(&mut t, Key::Enter);
+        assert_eq!(t.bill.lines.len(), 1);
+        assert!(t.line_below_zero(0));
+        assert!(matches!(t.toast, Some(Toast::Msg(Msg::OutOfStock, _))));
+        pay_cash_exact(&mut t);
+        assert!(t.bill.is_empty());
+    }
+
+    #[test]
+    fn void_needs_a_supervisor_and_a_reason() {
+        let mut t = signed_in();
+        typ(&mut t, "sugar 1");
+        press(&mut t, Key::Enter);
+        pay_cash_exact(&mut t);
+        press(&mut t, Key::F(9));
+        assert_eq!(t.dialog, Dialog::Bills);
+        press(&mut t, Key::Delete);
+        assert_eq!(t.dialog, Dialog::Void);
+        typ(&mut t, "1111"); // a cashier, not a supervisor
+        press(&mut t, Key::Enter);
+        assert_eq!(t.msg.0, Msg::NotSupervisor);
+        typ(&mut t, "9999");
+        press(&mut t, Key::Enter);
+        assert_eq!(t.msg.0, Msg::ReasonNeeded);
+        typ(&mut t, "wrong item");
+        press(&mut t, Key::Enter);
+        assert_eq!(t.dialog, Dialog::None);
+        assert!(matches!(&t.toast, Some(Toast::Msg(Msg::Voided, n)) if n == "C1/26-27/1"));
+        assert_eq!(t.shift_figures(), (0, 0));
+        assert_eq!(t.store.peek_bill_number(&t.clock.now()), "C1/26-27/2");
+    }
+
+    /// Sells `qty` sugar for cash, then opens F9 on the newest bill (return mode).
+    fn sold_then_return_mode(t: &mut Till, item: &str) {
+        typ(t, item);
+        press(t, Key::Enter);
+        pay_cash_exact(t);
+        press(t, Key::F(9));
+        press(t, Key::Enter);
+        assert_eq!(t.dialog, Dialog::Return);
+    }
+
+    /// Enter (confirm), Enter (pay out): the done screen.
+    fn pay_out(t: &mut Till) {
+        press(t, Key::Enter);
+        assert_eq!(t.dialog, Dialog::ReturnConfirm, "msg {:?}", t.msg);
+        press(t, Key::Enter);
+        assert_eq!(t.dialog, Dialog::ReturnDone, "msg {:?}", t.msg);
+    }
+
+    #[test]
+    fn return_part_of_a_bill_refunds_cash() {
+        let mut t = signed_in();
+        typ(&mut t, "3*sugar 1");
+        press(&mut t, Key::Enter);
+        pay_cash_exact(&mut t);
+        let before = t.expected_cash();
+        press(&mut t, Key::F(9));
+        press(&mut t, Key::Enter);
+        assert_eq!(t.dialog, Dialog::Return);
+        assert_eq!(t.r_left(), vec![3 * MILLI]);
+        // more than is left: the line is red at once, Enter pays nothing out
+        typ(&mut t, "5");
+        assert_eq!(t.r_over(), Some((0, 3 * MILLI)));
+        assert_eq!(t.r_total(), 0);
+        assert!(!t.r_can_pay());
+        press(&mut t, Key::Enter);
+        assert_eq!(t.dialog, Dialog::Return, "no confirm over the limit");
+        assert_eq!(t.store.waiting().bills, 1, "nothing saved");
+        press(&mut t, Key::Backspace);
+        typ(&mut t, "1");
+        assert_eq!(t.r_over(), None);
+        assert_eq!(t.r_refunds(), vec![4_600]);
+        // the confirm: Esc goes back with the quantity kept
+        press(&mut t, Key::Enter);
+        assert_eq!(t.dialog, Dialog::ReturnConfirm);
+        press(&mut t, Key::Esc);
+        assert_eq!(t.dialog, Dialog::Return);
+        assert_eq!(t.r_values(), vec![MILLI]);
+        pay_out(&mut t);
+        let r = t.last_return.clone().expect("saved");
+        assert_eq!((r.number.as_str(), r.amount, r.method), ("C1/26-27/R1", 4_600, Method::Cash));
+        assert!(t.r_slip.is_some(), "the slip preview is drawn");
+        assert_eq!(t.expected_cash(), before - 4_600);
+        assert_eq!(t.store.waiting().bills, 2, "the return waits behind its bill");
+        press(&mut t, Key::Enter);
+        assert_eq!(t.dialog, Dialog::None, "Enter: back to billing");
+    }
+
+    #[test]
+    fn a_second_return_on_the_same_bill_counts_the_first() {
+        let mut t = signed_in();
+        sold_then_return_mode(&mut t, "3*sugar 1");
+        typ(&mut t, "1");
+        pay_out(&mut t);
+        press(&mut t, Key::Enter);
+        // the bill again: 1 of 3 back, 2 left
+        press(&mut t, Key::F(9));
+        assert_eq!(t.b_marks[0], ReturnMark { kind: 1, amount: 4_600 }, "part returned");
+        press(&mut t, Key::Enter);
+        assert_eq!(t.r_before, vec![MILLI]);
+        assert_eq!(t.r_left(), vec![2 * MILLI]);
+        typ(&mut t, "3");
+        assert_eq!(t.r_over(), Some((0, 2 * MILLI)), "3 is more than the 2 left");
+        press(&mut t, Key::Enter);
+        assert_eq!(t.dialog, Dialog::Return);
+        // − brings it back to what is left; + never goes above it
+        t.key(ch("-"), Mods::default());
+        assert_eq!(t.r_qty[0], "2");
+        t.key(ch("+"), Mods::default());
+        assert_eq!(t.r_qty[0], "2");
+        assert_eq!(t.r_over(), None);
+        pay_out(&mut t);
+        assert_eq!(t.last_return.as_ref().map(|r| r.number.as_str()), Some("C1/26-27/R2"));
+        assert_eq!(t.store.returned_qty(&t.last_return.as_ref().unwrap().bill_id), vec![3 * MILLI]);
+    }
+
+    #[test]
+    fn a_fully_returned_bill_takes_no_more() {
+        let mut t = signed_in();
+        typ(&mut t, "2*sugar 1");
+        press(&mut t, Key::Enter);
+        typ(&mut t, "tea powder 250");
+        press(&mut t, Key::Enter);
+        pay_cash_exact(&mut t);
+        press(&mut t, Key::F(9));
+        press(&mut t, Key::Enter);
+        ctrl(&mut t, "a");
+        assert_eq!(t.r_values(), t.r_left(), "Ctrl A: everything left");
+        let total = t.r_total();
+        pay_out(&mut t);
+        assert_eq!(t.last_return.as_ref().map(|r| r.amount), Some(total));
+        let bill_id = t.last_return.as_ref().unwrap().bill_id.clone();
+        press(&mut t, Key::Enter);
+        press(&mut t, Key::F(9));
+        assert_eq!(t.b_marks[0], ReturnMark { kind: 2, amount: total }, "returned");
+        press(&mut t, Key::Enter);
+        assert_eq!(t.dialog, Dialog::Bills, "nothing left to open");
+        assert_eq!(t.msg.0, Msg::AllReturned);
+        // the store refuses it too, whatever the screen did
+        let now = t.clock.now();
+        assert_eq!(t.store.save_return(now, &bill_id, &[MILLI, 0], Method::Cash), Err(StoreError::TooMuch(0, 0)));
+    }
+
+    #[test]
+    fn a_voided_bill_is_refused_on_sight() {
+        let mut t = signed_in();
+        typ(&mut t, "sugar 1");
+        press(&mut t, Key::Enter);
+        pay_cash_exact(&mut t);
+        typ(&mut t, "2*sugar 1");
+        press(&mut t, Key::Enter);
+        pay_cash_exact(&mut t);
+        // void the newest
+        press(&mut t, Key::F(9));
+        press(&mut t, Key::Delete);
+        typ(&mut t, "9999");
+        typ(&mut t, "wrong");
+        press(&mut t, Key::Enter);
+        assert!(matches!(&t.toast, Some(Toast::Msg(Msg::Voided, _))));
+        // F9 opens on it: the refusal shows before Enter
+        press(&mut t, Key::F(9));
+        assert!(t.b_rows[0].voided);
+        assert_eq!(t.msg.0, Msg::BillIsVoid, "said at once");
+        press(&mut t, Key::Enter);
+        assert_eq!((t.dialog, t.msg.0), (Dialog::Bills, Msg::BillIsVoid));
+        press(&mut t, Key::Down);
+        assert_eq!(t.msg.0, Msg::None, "the bill below is not void");
+        press(&mut t, Key::Up);
+        assert_eq!(t.msg.0, Msg::BillIsVoid);
+        let id = t.b_rows[0].id.clone();
+        let now = t.clock.now();
+        assert_eq!(t.store.save_return(now, &id, &[MILLI], Method::Cash), Err(StoreError::AlreadyVoided));
+    }
+
+    #[test]
+    fn a_typed_bill_number_finds_the_bill() {
+        let mut t = signed_in();
+        for _ in 0..3 {
+            typ(&mut t, "sugar 1");
+            press(&mut t, Key::Enter);
+            pay_cash_exact(&mut t);
+        }
+        press(&mut t, Key::F(9));
+        assert_eq!(t.b_rows.len(), 3);
+        typ(&mut t, "2");
+        assert_eq!(t.b_rows.iter().map(|b| b.number.as_str()).collect::<Vec<_>>(), vec!["C1/26-27/2"]);
+        press(&mut t, Key::Backspace);
+        assert_eq!(t.b_rows.len(), 3);
+        typ(&mut t, "c1/26-27/1");
+        assert_eq!(t.b_rows.len(), 1);
+        press(&mut t, Key::Enter);
+        assert_eq!(t.dialog, Dialog::Return);
+        assert_eq!(t.r_bill.as_ref().map(|b| b.number.as_str()), Some("C1/26-27/1"));
+    }
+
+    #[test]
+    fn locked_lines_take_no_typing_and_the_cursor_passes_them() {
+        let mut t = signed_in();
+        typ(&mut t, "sugar 1");
+        press(&mut t, Key::Enter);
+        typ(&mut t, "tea powder 250");
+        press(&mut t, Key::Enter);
+        pay_cash_exact(&mut t);
+        press(&mut t, Key::F(9));
+        press(&mut t, Key::Enter);
+        typ(&mut t, "1");
+        pay_out(&mut t);
+        press(&mut t, Key::Enter);
+        press(&mut t, Key::F(9));
+        press(&mut t, Key::Enter);
+        assert_eq!(t.r_cur, 1, "starts on the first line with something left");
+        press(&mut t, Key::Up);
+        assert_eq!(t.r_cur, 1, "the line that is all back is passed over");
+        t.r_cur = 0;
+        typ(&mut t, "1");
+        assert_eq!(t.r_qty[0], "", "a locked line takes nothing");
+    }
+
+    #[test]
+    fn a_cash_return_opens_the_drawer_and_prints_only_on_ctrl_p() {
+        let fake = crate::fakeprinter::FakePrinter::start(crate::fakeprinter::Behaviour::Normal);
+        let mut t = signed_in();
+        typ(&mut t, "2*sugar 1");
+        press(&mut t, Key::Enter);
+        press(&mut t, Key::F(10));
+        t.key(ch("2"), Mods { alt: true, ..Default::default() }); // UPI: no drawer, no printer yet
+        press(&mut t, Key::Enter);
+        set_tcp(&mut t, fake.port(), crate::printer::Mode::Raster);
+        press(&mut t, Key::F(9));
+        press(&mut t, Key::Enter);
+        typ(&mut t, "1");
+        assert!(t.r_will_kick());
+        pay_out(&mut t);
+        assert!(t.r_kicked);
+        settle(&mut t);
+        let jobs = fake.wait_jobs(1);
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert_eq!(fake.jobs().len(), 1, "the drawer only: no slip unless asked");
+        assert_eq!(jobs[0], crate::printer::DRAWER_KICK_PIN2.to_vec());
+        ctrl(&mut t, "p");
+        assert!(matches!(&t.toast, Some(Toast::Msg(Msg::PrintingSlip, n)) if n == "C1/26-27/R1"));
+        settle(&mut t);
+        let jobs = fake.wait_jobs(2);
+        assert_eq!(&jobs[1][..5], &[0x1B, 0x40, 0x1D, 0x76, 0x30], "the slip, as a picture");
+    }
+
+    #[test]
+    fn a_failed_return_save_says_why_and_keeps_the_quantities() {
+        let mut t = signed_in();
+        sold_then_return_mode(&mut t, "sugar 1");
+        typ(&mut t, "1");
+        press(&mut t, Key::Enter);
+        assert_eq!(t.dialog, Dialog::ReturnConfirm);
+        // the shift is gone under the screen (closed elsewhere): the store refuses
+        t.store.close_shift(0, "", t.clock.now()).unwrap();
+        press(&mut t, Key::Enter);
+        assert_eq!(t.dialog, Dialog::ReturnConfirm, "still asking");
+        assert_eq!(t.msg, (Msg::ReturnNotSaved, "no open shift".to_string()));
+        assert_eq!(t.r_values(), vec![MILLI]);
+        assert!(t.last_return.is_none());
+    }
+
+    #[test]
+    fn offline_limits_and_clock_rules() {
+        let (t, clock) = till_with_clock();
+        let mut t = signed_in_with(t);
+        // installed 08:00 today: no banner yet
+        assert_eq!(t.offline_view().banner, Banner::None);
+        // 25 hours without reaching the server: banner, billing carries on
+        clock.set(Stamp::civil(2026, 12, 13, 9, 2, 330));
+        assert_eq!(t.offline_view().banner, Banner::Offline24);
+        assert_eq!(t.bill_stop(), None);
+        typ(&mut t, "sugar 1");
+        press(&mut t, Key::Enter);
+        pay_cash_exact(&mut t);
+        assert!(t.bill.is_empty());
+        // clock moved back 1 hour: warning only
+        clock.advance_minutes(-60);
+        assert_eq!(t.offline_view().banner, Banner::ClockWarn);
+        // 7 hours back: new bills stopped, waiting bills untouched, never renumbered
+        clock.advance_minutes(-6 * 60);
+        assert_eq!(t.offline_view().banner, Banner::ClockStop);
+        typ(&mut t, "sugar 1");
+        press(&mut t, Key::Enter);
+        press(&mut t, Key::F(10));
+        assert_eq!(t.dialog, Dialog::None);
+        assert!(matches!(t.toast, Some(Toast::Msg(Msg::ClockBehind, _))));
+        assert_eq!(t.store.waiting().bills, 1);
+        // 30 days after install (default plan): hard stop with the day count
+        clock.set(Stamp::civil(2027, 1, 11, 9, 0, 330));
+        assert_eq!(t.offline_view().banner, Banner::HardStop);
+        assert_eq!(t.bill_stop(), Some((Msg::OfflineTooLong, "30".into())));
+        // a week after install: still billing on the default 30-day plan
+        clock.set(Stamp::civil(2026, 12, 19, 9, 0, 330));
+        assert_eq!(t.offline_view().banner, Banner::Offline24);
+    }
+
+    #[test]
+    fn demo_keys_are_off_unless_asked() {
+        let mut t = till();
+        t.demo_keys = false;
+        press(&mut t, Key::F(11));
+        assert_eq!(t.sync_demo, SyncDemo::Synced);
+        t.demo_keys = true;
+        press(&mut t, Key::F(11));
+        assert_eq!(t.sync_demo, SyncDemo::Offline);
+    }
+
+    // ------------------------------------------------------------------ printing
+
+    fn ctrl_shift(t: &mut Till, c: &str) {
+        t.key(ch(c), Mods { ctrl: true, shift: true, alt: false });
+    }
+    fn ctrl(t: &mut Till, c: &str) {
+        t.key(ch(c), Mods { ctrl: true, shift: false, alt: false });
+    }
+    fn set_tcp(t: &mut Till, port: u16, mode: crate::printer::Mode) {
+        let s = PrintSettings { target: Target::Tcp { host: "127.0.0.1".into(), port }, mode, ..PrintSettings::default() };
+        t.store.save_print_settings(&s).unwrap();
+        t.spool.set_settings(s);
+    }
+    fn settle(t: &mut Till) {
+        assert!(t.spool.wait_idle(20_000));
+        t.poll_print();
+    }
+
+    #[test]
+    fn no_printer_set_nothing_prints_and_keys_say_so() {
+        let mut t = signed_in();
+        assert!(!t.printer_set());
+        ctrl(&mut t, "p");
+        assert!(matches!(t.toast, Some(Toast::Msg(Msg::NoPrinter, _))));
+        ctrl(&mut t, "d");
+        assert!(matches!(t.toast, Some(Toast::Msg(Msg::NoPrinter, _))));
+        typ(&mut t, "sugar 1");
+        press(&mut t, Key::Enter);
+        pay_cash_exact(&mut t);
+        assert!(matches!(t.toast, Some(Toast::Saved { .. })));
+        assert_eq!(t.spool.status().pending, 0);
+    }
+
+    #[test]
+    fn printer_dialog_sets_a_network_printer_and_a_cash_sale_kicks_then_prints() {
+        let fake = crate::fakeprinter::FakePrinter::start(crate::fakeprinter::Behaviour::Normal);
+        let mut t = signed_in();
+        ctrl_shift(&mut t, "P");
+        assert_eq!(t.dialog, Dialog::Printer);
+        press(&mut t, Key::Right); // Windows printer
+        press(&mut t, Key::Right); // Network
+        assert_eq!(t.pform.kind, 2);
+        press(&mut t, Key::Enter);
+        assert_eq!(t.msg.0, Msg::NeedAddress, "no address yet");
+        assert_eq!(t.pform.field, pf::HOST);
+        typ(&mut t, "127.0.0.1");
+        press(&mut t, Key::Tab);
+        for _ in 0..4 {
+            press(&mut t, Key::Backspace);
+        }
+        typ(&mut t, &fake.port().to_string());
+        press(&mut t, Key::Enter);
+        assert_eq!(t.dialog, Dialog::None);
+        assert!(matches!(t.toast, Some(Toast::Msg(Msg::PrinterSaved, _))));
+        assert_eq!(t.store.print_settings().target, Target::Tcp { host: "127.0.0.1".into(), port: fake.port() });
+        assert!(t.printer_set());
+
+        typ(&mut t, "sugar 1");
+        press(&mut t, Key::Enter);
+        pay_cash_exact(&mut t);
+        assert!(matches!(t.toast, Some(Toast::Saved { .. })));
+        settle(&mut t);
+        let jobs = fake.wait_jobs(2);
+        assert_eq!(jobs[0], crate::printer::DRAWER_KICK_PIN2.to_vec(), "drawer first");
+        assert_eq!(&jobs[1][..5], &[0x1B, 0x40, 0x1D, 0x76, 0x30], "then the receipt, as a picture");
+        assert!(!t.printer_bad && !t.drawer_bad);
+
+        // a UPI bill: no drawer
+        typ(&mut t, "sugar 1");
+        press(&mut t, Key::Enter);
+        press(&mut t, Key::F(10));
+        t.key(ch("2"), Mods { alt: true, ..Default::default() });
+        press(&mut t, Key::Enter);
+        settle(&mut t);
+        let jobs = fake.wait_jobs(3);
+        assert_eq!(jobs.len(), 3, "receipt only");
+        assert!(jobs[2].len() > 100);
+    }
+
+    #[test]
+    fn printer_down_bill_saved_problem_shown_ctrl_p_prints_it_once() {
+        let port = crate::fakeprinter::FakePrinter::closed_port();
+        let mut t = signed_in();
+        set_tcp(&mut t, port, crate::printer::Mode::Text);
+        typ(&mut t, "sugar 1");
+        press(&mut t, Key::Enter);
+        pay_cash_exact(&mut t);
+        // saved whatever the printer does
+        assert!(matches!(&t.toast, Some(Toast::Saved { number, .. }) if number == "C1/26-27/1"));
+        assert_eq!(t.store.recent_bills(5).len(), 1);
+        settle(&mut t);
+        assert!(t.printer_bad && t.drawer_bad);
+        assert_eq!(t.print_status.printer.as_ref().map(|f| f.kind), Some(crate::transport::FaultKind::Unreachable));
+        assert_eq!(t.print_status.failed.as_ref().map(|r| r.number.as_str()), Some("C1/26-27/1"));
+        let fake = crate::fakeprinter::FakePrinter::start_on(port, crate::fakeprinter::Behaviour::Normal).unwrap();
+        ctrl(&mut t, "p");
+        assert!(matches!(&t.toast, Some(Toast::Msg(Msg::Reprinting, n)) if n == "C1/26-27/1"));
+        ctrl(&mut t, "d"); // the drawer failed too: Ctrl D tries it again
+        assert!(matches!(t.toast, Some(Toast::Msg(Msg::DrawerRetry, _))));
+        settle(&mut t);
+        assert!(!t.printer_bad && !t.drawer_bad);
+        let jobs = fake.wait_jobs(2);
+        assert_eq!(jobs.len(), 2);
+        let slip = jobs.iter().find(|j| j.len() > 5).unwrap();
+        let text = String::from_utf8_lossy(slip);
+        assert!(text.contains("Bill #C1/26-27/1"), "{text}");
+        assert_eq!(text.matches("TOTAL").count(), 1);
+    }
+
+    #[test]
+    fn close_shift_ctrl_p_prints_the_summary_the_screen_shows_and_closes_nothing() {
+        let mut t = signed_in();
+        // no printer: says so, prints nothing
+        typ(&mut t, "sugar 1");
+        press(&mut t, Key::Enter);
+        pay_cash_exact(&mut t);
+        press(&mut t, Key::F(12));
+        assert_eq!(t.screen, Screen::CloseShift);
+        ctrl(&mut t, "p");
+        assert!(matches!(t.toast, Some(Toast::Msg(Msg::NoPrinter, _))));
+        // a printer: the slip carries the screen's figures and the typed count and note
+        let fake = crate::fakeprinter::FakePrinter::start(crate::fakeprinter::Behaviour::Normal);
+        set_tcp(&mut t, fake.port(), crate::printer::Mode::Text);
+        press(&mut t, Key::F(12));
+        let sum = t.shift_summary().expect("open shift");
+        let short = sum.expected[0] - 1_000;
+        let typed = t.cur.format_number(short).replace(',', "");
+        typ(&mut t, &typed);
+        press(&mut t, Key::Tab);
+        typ(&mut t, "counted twice");
+        let mark = t.store.outbox_mark();
+        ctrl(&mut t, "p");
+        assert!(matches!(t.toast, Some(Toast::Msg(Msg::ShiftPrinting, _))));
+        settle(&mut t);
+        let jobs = fake.wait_jobs(1);
+        let text = String::from_utf8_lossy(jobs.last().unwrap()).to_string();
+        let sum = t.shift_summary().unwrap();
+        assert_eq!(sum.counted, Some(short));
+        assert_eq!(sum.difference(), Some(-1_000));
+        assert!(text.contains("SHIFT SUMMARY"), "{text}");
+        assert!(text.contains("Short by Rs.10.00"), "{text}");
+        assert!(text.contains("Note: counted twice"), "{text}");
+        let ascii = crate::receipt::ascii(&t.cur.format(sum.expected[0]));
+        assert!(text.contains(&ascii), "expected cash {ascii} in {text}");
+        assert!(text.contains(&crate::receipt::ascii(&t.cur.format(sum.net()))), "{text}");
+        // printing changes nothing: still on close shift, shift open, nothing queued
+        assert_eq!(t.screen, Screen::CloseShift);
+        assert!(t.store.shift().is_some());
+        assert_eq!(t.store.outbox_mark(), mark);
+        assert_eq!(t.cs_note, "counted twice");
+    }
+
+    #[test]
+    fn no_sale_needs_a_supervisor_and_a_reason_and_is_kept_on_this_pc() {
+        let fake = crate::fakeprinter::FakePrinter::start(crate::fakeprinter::Behaviour::Normal);
+        let mut t = signed_in();
+        set_tcp(&mut t, fake.port(), crate::printer::Mode::Text);
+        let mark = t.store.outbox_mark();
+        ctrl(&mut t, "d");
+        assert_eq!(t.dialog, Dialog::NoSale);
+        typ(&mut t, "1111");
+        press(&mut t, Key::Enter);
+        assert_eq!(t.msg.0, Msg::NotSupervisor);
+        typ(&mut t, "9999");
+        press(&mut t, Key::Enter);
+        assert_eq!(t.msg.0, Msg::NoSaleReason);
+        assert!(fake.jobs().is_empty(), "no kick before the record");
+        typ(&mut t, "change for 500");
+        press(&mut t, Key::Enter);
+        assert_eq!(t.dialog, Dialog::None);
+        assert!(matches!(t.toast, Some(Toast::Msg(Msg::NoSaleDone, _))));
+        let rows = t.store.no_sales(5);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].reason, "change for 500");
+        assert_eq!(rows[0].cashier_id, t.cashier.as_ref().unwrap().id);
+        assert_ne!(rows[0].supervisor_id, 0);
+        assert!(rows[0].shift_id.is_some());
+        assert_eq!(t.store.outbox_mark(), mark, "nothing queued for the server");
+        settle(&mut t);
+        assert_eq!(fake.wait_jobs(1), vec![crate::printer::DRAWER_KICK_PIN2.to_vec()]);
+    }
+
+    #[test]
+    fn receipt_figures_are_the_saved_bill_in_every_tax_mode() {
+        for mode in ["INCLUSIVE", "EXCLUSIVE", "NONE"] {
+            let mut st = MemoryStore::sample();
+            st.set_setting("tax_mode", mode).unwrap();
+            let clock = Rc::new(FixedClock::at(Stamp::civil(2026, 12, 12, 9, 2, 330)));
+            let mut t = signed_in_with(Till::new(Box::new(st), clock, INR, GST));
+            typ(&mut t, "sugar 1");
+            press(&mut t, Key::Enter);
+            typ(&mut t, "0.35*tomato");
+            press(&mut t, Key::Enter);
+            press(&mut t, Key::F(6));
+            typ(&mut t, "7.5");
+            press(&mut t, Key::Enter);
+            press(&mut t, Key::F(10));
+            t.key(ch("2"), Mods { alt: true, ..Default::default() }); // UPI
+            press(&mut t, Key::Enter);
+            let saved = t.last_saved.clone().expect("saved");
+            let r = t.store.bill_receipt(&saved.id).expect("receipt");
+            assert_eq!((r.gross, r.discount, r.tax, r.total), (saved.totals.gross, saved.bill.discount, saved.totals.tax, saved.totals.total), "{mode}");
+            assert_eq!(r.lines.len(), saved.bill.lines.len());
+            for (d, l) in r.lines.iter().zip(&saved.bill.lines) {
+                assert_eq!((d.qty, d.rate, d.amount), (l.qty, l.rate, l.amount()), "{mode}");
+            }
+            assert_eq!(r.payments, saved.payments);
+            assert_eq!(r.mode.code(), saved.bill.mode.code());
+            let rows = crate::receipt::rows(&r, &crate::receipt::Words::english(), &INR, "GST");
+            let total_row = rows.iter().find_map(|x| match x {
+                crate::receipt::Row::Pair { left, right, .. } if left == "TOTAL" => Some(right.clone()),
+                _ => None,
+            });
+            assert_eq!(total_row, Some(INR.format(saved.totals.total)), "{mode}");
+        }
+    }
+}

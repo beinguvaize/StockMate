@@ -392,3 +392,76 @@ describe('client payment hold (Client Account ⋮ menu)', () => {
     expect(holdGate(env.store.freshness(T, clientPaymentSalesKeys('sales:nested'))).held).toBe(true);
   });
 });
+
+describe('"Refresh now" and "Last updated" (web top-bar menu)', () => {
+  const owner = () => ({});
+  it('re-reads every list a screen is showing, from the server, and hands the rows to the screens', async () => {
+    const { store, tick } = setup();
+    const a = owner(); const gotA = vi.fn();
+    const products = server(rows('p1'));
+    const clients = server(rows('c1'));
+    const offScreen = server(rows('x'));
+    await store.read('products', { table: 'products', tenantId: T, fetch: products, reuse: true, owner: a, onRefresh: gotA });
+    await store.read('clients', { table: 'clients', tenantId: T, fetch: clients, reuse: true, owner: a, onRefresh: () => {} });
+    const gone = owner();
+    await store.read('suppliers', { table: 'suppliers', tenantId: T, fetch: offScreen, reuse: true, owner: gone, onRefresh: () => {} });
+    store.releaseOwner(gone);   // that screen closed
+    tick(5_000);
+    const res = await store.reloadOnScreen();
+    expect(res).toEqual({ ok: true, error: null, count: 2 });
+    expect(products).toHaveBeenCalledTimes(2);   // read again although well inside FRESH_MS
+    expect(clients).toHaveBeenCalledTimes(2);
+    expect(offScreen).toHaveBeenCalledTimes(1);  // not on screen: not read
+    expect(gotA).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failed re-read hands back the server reason and turns the status to not up to date', async () => {
+    const { store } = setup();
+    let fail = false;
+    const fetch = vi.fn(async () => (fail ? { data: null, error: { message: 'Failed to fetch' } } : { data: rows('a'), error: null }));
+    await store.read('products', { table: 'products', tenantId: T, fetch, reuse: true, owner: owner(), onRefresh: () => {} });
+    fail = true;
+    const res = await store.reloadOnScreen();
+    expect(res.ok).toBe(false);
+    expect(res.error).toBe('Failed to fetch');
+    expect(store.status().state).toBe('stale');
+    expect(store.status().error).toBe('Failed to fetch');
+    expect(store.entry('products').rows.map((r) => r.id)).toEqual(['a']);   // the copy stays on screen
+  });
+
+  it('Last updated is the oldest successful read on screen, and moves when a refresh lands', async () => {
+    const { store, tick } = setup();
+    const o = owner();
+    expect(store.status().readAt).toBeNull();   // nothing on screen: say nothing
+    const t0 = setup().clock;
+    await store.read('products', { table: 'products', tenantId: T, fetch: server(rows('a')), reuse: true, owner: o, onRefresh: () => {} });
+    tick(60_000);
+    await store.read('clients', { table: 'clients', tenantId: T, fetch: server(rows('c')), reuse: true, owner: o, onRefresh: () => {} });
+    expect(store.status().readAt).toBe(t0);        // the older of the two
+    tick(30_000);
+    await store.reloadOnScreen();
+    expect(store.status().readAt).toBe(t0 + 90_000);
+  });
+
+  it('Last updated is unknown (null) while any list on screen has never been read', async () => {
+    const { store } = setup();
+    const o = owner();
+    await store.read('products', { table: 'products', tenantId: T, fetch: server(rows('a')), reuse: true, owner: o, onRefresh: () => {} });
+    const never = vi.fn(() => new Promise(() => {}));   // first read still in flight
+    store.read('clients', { table: 'clients', tenantId: T, fetch: never, reuse: true, owner: o, onRefresh: () => {} });
+    await flush();
+    expect(store.status().readAt).toBeNull();
+  });
+
+  it('a failed refresh does not move Last updated', async () => {
+    const { store, tick } = setup();
+    const t0 = setup().clock;
+    let fail = false;
+    const fetch = vi.fn(async () => (fail ? { data: null, error: { message: 'boom' } } : { data: rows('a'), error: null }));
+    await store.read('products', { table: 'products', tenantId: T, fetch, reuse: true, owner: owner(), onRefresh: () => {} });
+    tick(120_000);
+    fail = true;
+    await store.reloadOnScreen();
+    expect(store.status().readAt).toBe(t0);
+  });
+});

@@ -2,6 +2,10 @@ import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { supabase, restRpc, restUpdate, restInsert } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { readCacheThenRevalidate, queueFirst, queueAfterTransportFailure, isOfflineError, decrementCachedStock, isElectron, upsertCachedRow, upsertCachedRows, removeCachedRows } from '../lib/offline/hookAdapter';
+import { localFirstEnabled } from '../lib/offline/mode';
+import { allOps } from '../lib/offline/outbox';
+import { billsHeld } from '../lib/offline/cache';
+import { sendReturnAfterBill, sendAfterBill, isBillWaitingError } from '../lib/returnWaitsForBill';
 import { generateRef, todayISOInAppTZ } from '../lib/utils';
 import { sendSale } from '../lib/saleWrite';
 import useRefetchOnFocus from './useRefetchOnFocus';
@@ -13,7 +17,10 @@ import { readStore, sharedProbe } from '../lib/readStore';
 import { useFreshness, useReadOwner } from './useFreshness';
 import { holdGate, heldResult, clientPaymentSalesKeys } from '../lib/moneyGate';
 import { createResendKeys, sendSalePayment } from '../lib/resendKeys';
+import { sendInvoicePayment, optimisticAfterPayment } from '../lib/invoicePayment';
 import { withTimeLimit } from '../lib/writeOutcome';
+import { waitingInvoiceRow, saleItemsForInvoice } from '../lib/waitingInvoice';
+import { writeDeliveryDetails } from '../lib/deliveryDetails';
 
 // The reads, the merge rules and the column lists live in lib/salesStore.js.
 //
@@ -36,20 +43,26 @@ import { withTimeLimit } from '../lib/writeOutcome';
 export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
   const { currentUser } = useAuth();
   const owner = useReadOwner();
-  const web = !isElectron();
+  // Bills from the copy on this device: desktop, or a web shop with
+  // local-first saving on (lib/offline/mode.js). Such a shop reads and keeps
+  // the full rows exactly as desktop does, so a sale still waiting to be sent
+  // shows in History and survives a reload. Every other web shop: unchanged.
+  const localCopy = isElectron() || localFirstEnabled();
+  const web = !localCopy;
   const store = useMemo(() => createSalesStore({
     client: supabase,
     tenantId,
     lean,
-    electron: isElectron(),
+    electron: localCopy,
     readCacheThenRevalidate,
     cache: { put: upsertCachedRows, remove: removeCachedRows },
+    billsHeld,
     today: todayISOInAppTZ,
     owner,
     // Web: a return to the tab asks the shared probe first (lib/syncProbe).
     probe: web && readStore.handles(tenantId, 'sales') ? sharedProbe : null,
     learnRestore: (v) => (readStore.handles(tenantId, 'sales') ? readStore.learnRestore(v) : Promise.resolve(false)),
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- owner and web are stable
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- owner is stable; web follows tenantId
   }), [tenantId, lean]);
   // The snapshot remembers which store it came from: after a shop switch the
   // first render already shows the new (empty) store, never the old shop's rows.
@@ -97,6 +110,23 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
         && String(s.paymentMethod || '').toUpperCase() === 'CREDIT'
         && (Number(s.paidAmount) || 0) < (Number(s.totalAmount) || 0)).map((s) => s.id).slice(0, 200)
     : []);
+
+  // A write that names a bill waits while that bill is still in this
+  // device's outbox (lib/returnWaitsForBill): the EXISTING sync is asked to
+  // send it, and the write goes once it has left. Nothing here changes the
+  // queue, the sync or what is queued.
+  const billDeps = () => ({
+    localCopy: isElectron() || localFirstEnabled(),
+    readOps: allOps,
+    flush: async () => (await import('../lib/offline/syncEngine.js')).syncNow(),
+    online: () => !(typeof navigator !== 'undefined' && navigator.onLine === false),
+  });
+  // "Still being saved" for the server's "Sale ... not found" only when this
+  // device has the bill; else the server's words stand.
+  const knownHere = (saleId) => !!saleId && data.some((s) => s.id === saleId);
+  const afterBill = (saleId, rpc, send) => sendAfterBill(billDeps(), saleId, send, {
+    rpc, label: 'sales', mapMissing: knownHere(saleId),
+  });
 
   // Back to the tab after 30 s: rows changed since the last read, not all rows.
   const onFocus = useCallback(() => { store.refreshChanged(); }, [store]);
@@ -168,12 +198,16 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
   // error is handed back as is. It needs the server (no offline queue): a
   // bill's stock and money are reversed there and nowhere else. A stall reads
   // as "could not confirm" (withTimeLimit), never as not deleted.
+  //
+  // A bill still in this device's outbox is uploaded first (afterBill), then
+  // deleted; it is never cancelled out of the queue. The time limit covers
+  // the delete only, not the wait for the bill.
   const remove = async (id) => {
     let res;
     try {
-      res = await withTimeLimit(restRpc('delete_sale', {
+      res = await afterBill(id, 'delete_sale', () => withTimeLimit(restRpc('delete_sale', {
         p_id: id, p_tenant_id: tenantId, p_user_id: currentUser?.id || null,
-      }));
+      })));
     } catch (err) {
       console.error('[sales] delete_sale failed:', err);
       return { error: err };
@@ -193,7 +227,9 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
      // One op id per payment (lib/resendKeys): pressing Pay again for the
      // same amount after an error resends the same id, and the server records
      // it once even if the first try had landed.
-     const { error } = await sendSalePayment(restRpc, settleKeys, { saleId, amount, tenantId });
+     // A bill still in the outbox is uploaded first (afterBill).
+     const { error } = await afterBill(saleId, 'settle_sale_payment',
+       () => sendSalePayment(restRpc, settleKeys, { saleId, amount, tenantId }));
      if (!error) {
        const clientId = clientOfSale(saleId);
        const ids = [...new Set([saleId, ...creditBillsOf(clientId)])];
@@ -280,6 +316,10 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
         p_delivery_method: sale.fulfillmentType === 'DELIVERY' ? 'DELIVERY' : 'PICKUP',
         p_source_app: sourceApp,
         p_paid_amount: paidAmount,   // null when not set — RPC recomputes from payment_status
+        // GST worked out after the order discount (EXCLUSIVE, 20270170). Sent
+        // only when it is so, so a bill with nothing to say keeps the call
+        // every server version accepts.
+        ...(sale.gstAfterDiscount === true ? { p_gst_after_discount: true } : {}),
       };
 
       // Desktop is offline-first: never wait for the network at the counter.
@@ -304,8 +344,11 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
           ? { table: 'sales', type: 'update', payload: { id, amount_received: tendered } } : null,
       ].filter(Boolean);
 
+      // Queue first wherever bills are kept on the device: desktop (as
+      // before) or a web shop with local-first saving on. Ordinary web: the
+      // server first, unchanged.
       const out = await sendSale(
-        { isElectron, queueFirst, queueAfterTransportFailure, restRpc, isOfflineError },
+        { isElectron: () => isElectron() || localFirstEnabled(), queueFirst, queueAfterTransportFailure, restRpc, isOfflineError },
         { id, rpcParams, saleOps },
       );
       if (out.kind === 'notSaved') return { ...out.stop, id, notSaved: true };
@@ -351,15 +394,10 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
       if (out.kind === 'unconfirmed') return { error: out.error, id, unconfirmed: true };
       if (out.kind === 'rejected') return { error: out.error };
 
-      // source_app is now persisted by process_sale itself — no follow-up update needed.
-      // Discount is stored separately (process_sale takes the already-net total);
-      // a tiny follow-up UPDATE records the discount amount for reporting/receipts.
-      if (discountAmt > 0) {
-        try {
-          const { error: dErr } = await restUpdate('sales', { discount: discountAmt }, { id });
-          if (dErr) console.error('placeSale: discount persist failed:', dErr);
-        } catch (e) { console.error('placeSale: discount persist threw:', e); }
-      }
+      // source_app and the discount are saved by process_sale itself, in the
+      // same call as the bill (p_discount -> sales.discount). There is no
+      // second write: it used to be a follow-up UPDATE whose failure was only
+      // logged while the screen said the sale saved.
       // Read back this one sale (lines, totals, totalCogs, paid, status,
       // invoice_id), the invoice process_sale may have written, and the
       // client whose balance moved. Fire-and-forget: the checkout button does
@@ -416,16 +454,19 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
         p_shop_id:        clientId,
         p_user_id:        currentUser.id,
         p_tenant_id:      tenantId || null,
+        // The edited total's rule (see placeSale). Not sent: the old rule.
+        ...(sale.gstAfterDiscount === true ? { p_gst_after_discount: true } : {}),
+        // Saved by edit_sale in the same call (20270179). Always sent: 0
+        // clears a discount taken off on the edit.
+        p_discount:       Number(sale.discount) || 0,
       };
-      // Desktop offline-first: queue the edit RPC (+ discount) all or nothing;
-      // sync engine replays it. Local write failed: online -> server below,
+      // Desktop offline-first: queue the edit RPC (discount inside it); sync
+      // engine replays it. Local write failed: online -> server below,
       // offline -> "Not saved".
       if (isElectron()) {
-        const editDiscount = Number(sale.discount) || 0;
         const q = await queueFirst([
           { table: 'edit_sale', type: 'rpc', payload: editParams },
-          editDiscount > 0 ? { table: 'sales', type: 'update', payload: { id, discount: editDiscount } } : null,
-        ].filter(Boolean), `editSale ${id}`);
+        ], `editSale ${id}`);
         if (q.stop) return { ...q.stop, id, notSaved: true };
         if (q.queued) {
           // Unchanged: desktop re-reads its local cache (and revalidates).
@@ -433,12 +474,23 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
           return { success: true, id, queued: true };
         }
       }
-      const { error } = await restRpc('edit_sale', editParams);
-      if (error) { console.error('editSale RPC Error:', error); return { error }; }
-      // Record discount for reporting/receipts (edit_sale takes the net total).
-      const discountAmt = Number(sale.discount) || 0;
-      try { await restUpdate('sales', { discount: discountAmt }, { id, tenant_id: tenantId }); }
-      catch (e) { console.warn('discount persist skipped:', e?.message); }
+      // A bill still in the outbox (web local-first) is uploaded first, else
+      // edit_sale is refused for a sale it does not have (afterBill).
+      const { error } = await afterBill(id, 'edit_sale', () => restRpc('edit_sale', editParams));
+      if (error) {
+        console.error('editSale RPC Error:', error);
+        // Not sent, or refused for a bill not on the server yet: nothing was
+        // written. Before isOfflineError, which reads ANY error as "may have
+        // gone through" while the browser is offline.
+        if (isBillWaitingError(error)) return { error, id };
+        // No answer from the server: the edit may have committed. Say so and
+        // re-read the bill, never "Not saved".
+        if (isOfflineError(error)) {
+          refreshRecords({ saleIds: [id], invoiceSaleIds: [id], clientIds: [clientId, clientOfSale(id)] });
+          return { error, id, unconfirmed: true };
+        }
+        return { error };
+      }
       // The client may have changed on the edit: both balances moved.
       await refreshRecords({ saleIds: [id], invoiceSaleIds: [id], clientIds: [clientId, clientOfSale(id)] });
       return { success: true, id };
@@ -455,17 +507,50 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
     // Delivery details for an invoice process_sale already wrote. Updating that
     // row is what keeps a credit delivery to ONE invoice -- writing a second
     // document just to carry the address is how the duplicates started.
-    updateInvoiceDelivery: async (invoiceId, fields) => {
+    //
+    // The bill may still be in this device's outbox: the write waits for it
+    // (the existing sync sends it), and a PATCH that matched no invoice is a
+    // failure, not a quiet success (lib/deliveryDetails).
+    updateInvoiceDelivery: async (invoiceId, fields, { saleId = null } = {}) => {
       if (!tenantId) return { error: new Error('updateInvoiceDelivery: no tenant') };
-      const { error } = await restUpdate('invoices', fields, { id: invoiceId, tenant_id: tenantId });
-      if (error) {
-        console.error('updateInvoiceDelivery error:', error);
-        return { error };
-      }
-      // Delivery fields only, no money: shown from what was sent.
+      const billId = saleId || (String(invoiceId || '').startsWith('INV-') ? String(invoiceId).slice(4) : null);
+      const { error } = await writeDeliveryDetails({
+        billDeps: billDeps(),
+        patch: (id, f) => restUpdate('invoices', f, { id, tenant_id: tenantId }, { expectRow: true }),
+      }, { invoiceId, saleId: billId, fields });
+      if (error) return { error };
+      // Delivery fields only, no money: shown from what was sent. An invoice
+      // not on screen yet (its bill was just uploaded) is read back.
       const cur = invoices.find((i) => i.id === invoiceId);
       if (cur) store.patchLocal('invoices', [{ ...cur, ...fields }]);
+      else if (billId) {
+        Promise.resolve(refreshRecords({ invoiceSaleIds: [billId] }))
+          .catch((err) => console.warn('[delivery] reading the invoice back failed:', err));
+      }
       return { success: true };
+    },
+
+    // The invoice of a bill placeSale just QUEUED on this device (New invoice
+    // screen): the row the server will write on sync, without its number
+    // (lib/waitingInvoice). Put in the device copy and on screen so the
+    // Invoices list shows it at once. Nothing is sent: the queued bill
+    // carries it. Returns the row, or null when the server will write none.
+    addWaitingInvoice: async ({ saleId, clientId, items, totalAmount, paidAmount, date }) => {
+      const client = clientId ? (clients.find((c) => c.id === clientId) || null) : null;
+      const row = waitingInvoiceRow({
+        saleId, tenantId, client, items: saleItemsForInvoice(items || []),
+        totalAmount, paidAmount, date: date || todayISOInAppTZ(),
+      });
+      if (!row) return null;
+      try {
+        await upsertCachedRow('invoices', row);
+      } catch (err) {
+        // The bill is queued either way; only the device copy of its invoice
+        // is missing, so it shows after the sync instead of now.
+        console.error('[addWaitingInvoice] could not keep the waiting invoice on this device:', err);
+      }
+      store.patchLocal('invoices', [row]);
+      return row;
     },
 
     createInvoice: async (draft) => {
@@ -577,7 +662,8 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
     convertSaleToInvoice: async (saleId, opts = {}) => {
       if (!saleId) return { error: new Error('convertSaleToInvoice: saleId required') };
       if (!currentUser?.id) return { error: new Error('convertSaleToInvoice: not authenticated') };
-      const { data, error } = await restRpc('convert_sale_to_invoice', {
+      // A bill still in the outbox is uploaded first (afterBill).
+      const { data, error } = await afterBill(saleId, 'convert_sale_to_invoice', () => restRpc('convert_sale_to_invoice', {
         p_sale_id:         saleId,
         p_user_id:         currentUser.id,
         p_client_id:       opts.client_id        ?? null,
@@ -589,14 +675,17 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
         p_due_days:        opts.due_days         ?? 0,
         p_notes:           opts.notes            ?? null,
         p_phone:           opts.phone            ?? null,
-      });
+      }));
       if (error) return { error };
       await refreshRecords({ saleIds: [saleId], invoiceSaleIds: [saleId], clientIds: [opts.client_id, clientOfSale(saleId)] });
       return { success: true, ...data };
     },
     processSalesReturn: async (ret) => {
       if (!tenantId) return { error: new Error('processSalesReturn: no tenant') };
-      const { error: rpcErr } = await restRpc('process_sales_return', {
+      // A bill still in this device's outbox is sent first (the existing
+      // sync), else the server refuses the return for a missing sale
+      // (lib/returnWaitsForBill).
+      const { error: rpcErr } = await sendReturnAfterBill(billDeps(), ret.sale_id || null, () => restRpc('process_sales_return', {
         p_id:           ret.id,
         p_tenant_id:    tenantId,
         p_sale_id:      ret.sale_id || null,
@@ -607,8 +696,29 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
         p_total_amount: ret.total_amount,
         p_reason:       ret.reason || null,
         p_date:         ret.date,
-      });
-      if (rpcErr) return { error: rpcErr };
+        // Cash return and refund (20270189). Sent only when money goes back:
+        // a named client's return with neither stays all credit, as before;
+        // a walk-in's is refunded in full by the server (method as chosen).
+        ...(ret.refund_amount > 0 ? { p_refund_amount: ret.refund_amount } : {}),
+        ...(ret.refund_method ? { p_refund_method: ret.refund_method } : {}),
+      }));
+      if (rpcErr) {
+        console.error('[sales] process_sales_return failed:', rpcErr);
+        // Not sent, or refused for a bill not on the server yet: nothing was
+        // written. Checked before isOfflineError, which reads ANY error as
+        // "may have gone through" while the browser is offline.
+        if (isBillWaitingError(rpcErr)) return { error: rpcErr };
+        // No answer: it may have committed. Read the return back (the id is
+        // the form's own, so a resend cannot make a second one).
+        if (isOfflineError(rpcErr)) {
+          refreshRecords({
+            returnIds: [ret.id], saleIds: [ret.sale_id], invoiceIds: [ret.invoice_id],
+            invoiceSaleIds: [ret.sale_id], clientIds: [ret.client_id, clientOfSale(ret.sale_id)],
+          });
+          return { error: rpcErr, unconfirmed: true };
+        }
+        return { error: rpcErr };
+      }
       await refreshRecords({
         returnIds: [ret.id], saleIds: [ret.sale_id], invoiceIds: [ret.invoice_id],
         invoiceSaleIds: [ret.sale_id], clientIds: [ret.client_id, clientOfSale(ret.sale_id)],
@@ -634,26 +744,60 @@ export const useSales = (tenantId, { plan = 'STARTER', lean = false } = {}) => {
       });
       return { success: true };
     },
-    markInvoicePaid: async (id) => {
-      if (!id) return { error: new Error('markInvoicePaid: id required') };
-      // Read grand_total first so paid_amount stays in sync with total.
-      const { data: inv, error: readErr } = await supabase
-        .from('invoices')
-        .select('grand_total')
-        .is('deleted_at', null)   // never mark a deleted invoice paid
-        .eq('id', id)
-        .eq('tenant_id', tenantId)
-        .single();
-      if (readErr) return { error: readErr };
-      const { error: updErr } = await restUpdate('invoices', {
-        status: 'PAID',
-        payment_status: 'PAID',
-        paid_amount: inv?.grand_total ?? 0,
-      }, { id, tenant_id: tenantId });
-      if (updErr) return { error: updErr };
-      // Paid amount and status read back from the server, with the client's
-      // balance, rather than set from this screen's copy.
-      await refreshRecords({ invoiceIds: [id], clientIds: [invoices.find((i) => i.id === id)?.client_id] });
+    // Record payment on an invoice (Invoices page and Invoice detail), full or
+    // part: ONE call to the server's payment function (lib/invoicePayment) --
+    // settle_client_payment on the bill for a client's invoice, else
+    // settle_sale_payment -- never a write of the invoice row. Queued first
+    // where bills are kept on the device; held online on an unconfirmed figure.
+    recordInvoicePayment: async (invoice, amount) => {
+      if (!tenantId) return { error: new Error('recordInvoicePayment: no tenant') };
+      const sale = invoice?.sale_id ? (data.find((s) => s.id === invoice.sale_id) || null) : null;
+      const out = await sendInvoicePayment({
+        localCopy: isElectron() || localFirstEnabled(),
+        offline: () => typeof navigator !== 'undefined' && navigator.onLine === false,
+        gate: moneyGate,
+        keys: settleKeys,
+        restRpc,
+        queueFirst,
+        queueAfterTransportFailure,
+        isOfflineError,
+      }, {
+        invoice, sale, amount, tenantId,
+        userId: currentUser?.id || null,
+        today: todayISOInAppTZ(),
+      });
+
+      if (out.kind === 'held') return { error: out.error, held: true };
+      if (out.kind === 'refused' || out.kind === 'rejected') return { error: out.error };
+      if (out.kind === 'notSaved') return { ...out.stop, notSaved: true };
+      // The server may have it: said as "could not confirm", with a re-read.
+      if (out.kind === 'unconfirmed') return { error: out.error, unconfirmed: true };
+
+      const clientId = out.plan.clientId;
+      if (out.kind === 'queued') {
+        // On the device: move the invoice, its bill and the client on screen
+        // AND in the device copy, so a reload or an offline read keeps them.
+        const client = clientId ? (clients.find((c) => c.id === clientId) || null) : null;
+        const rows = optimisticAfterPayment({ invoice, sale, client, amount: out.plan.amount });
+        await upsertCachedRow('invoices', rows.invoice);
+        store.patchLocal('invoices', [rows.invoice]);
+        if (rows.sale) {
+          await upsertCachedRow('sales', rows.sale);
+          store.patchLocal('sales', [rows.sale]);
+        }
+        if (rows.client) {
+          await upsertCachedRow('clients', rows.client);
+          store.patchLocal('clients', [rows.client]);
+        }
+        return { success: true, queued: true };
+      }
+      if (out.kind === 'queuedAfterDrop') return { success: true, queued: true };
+
+      // Sent: read back what the server wrote -- the bill, its invoices, the
+      // client, and the client's other open credit bills (a receipt can move
+      // them too).
+      const ids = [...new Set([out.plan.saleId, ...creditBillsOf(clientId)])];
+      await refreshRecords({ saleIds: ids, invoiceSaleIds: ids, invoiceIds: [invoice.id], clientIds: [clientId] });
       return { success: true };
     },
   };

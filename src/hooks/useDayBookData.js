@@ -10,7 +10,9 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { fetchWithCache } from '../lib/offline/hookAdapter';
 import { supabase } from '../lib/supabase';
 import useRefetchOnFocus from './useRefetchOnFocus';
+import { usePageRead } from './usePageRead';
 import { carryAnchor } from '../lib/dayBook';
+import { withStatus } from '../lib/serverReach';
 
 const ALL_STORES = '00000000-0000-0000-0000-000000000000';
 
@@ -43,11 +45,19 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
   const [clientPayments, setClientPayments]   = useState([]);
   const [supplierPayments, setSupplierPayments] = useState([]);
   const [saleReceipts, setSaleReceipts]       = useState([]); // ledger rows for sales, by day received
+  // Money paid back to customers (cash return and refund): the cash-book
+  // rows the refund trigger posts, ref_type CLIENT_REFUND, direction OUT.
+  const [clientRefunds, setClientRefunds]     = useState([]);
   const [dayBook, setDayBook]                 = useState([]); // day_book records (for lookups)
   // Money rows of the days between the drawer's last count and selectedDate,
   // so a carried opening adds every one of them (not only days with a row).
   const [gap, setGap]                         = useState({});
   const [loading, setLoading]                 = useState(false);
+  // The server's reason when a read of the day failed. It used to be dropped
+  // (a failed read showed as a day with no transactions); now Refresh now in
+  // the top bar can say it.
+  const [error, setError]                     = useState(null);
+  const bookError = useRef(null);
   const fetchRef = useRef(null);
   const firstLoad = useRef(true);
 
@@ -62,12 +72,13 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
     // delete looked like it worked and changed nothing.
     const PAGE = 1000;
     const all = [];
+    bookError.current = null;
     for (let from = 0; ; from += PAGE) {
       const { data, error } = await supabase
         .from('day_book').select('*').eq('tenant_id', tenantId)
         .is('deleted_at', null)
         .order('date', { ascending: false }).range(from, from + PAGE - 1);
-      if (error) { console.error('[daybook] day_book read failed', error); break; }
+      if (error) { console.error('[daybook] day_book read failed', error); bookError.current = error; break; }
       all.push(...(data || []));
       if (!data || data.length < PAGE) break;
     }
@@ -99,19 +110,24 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
       // One read of every money table for the dates `on` picks: `q` narrows
       // the server query, `test` the same range again over cached rows.
       const readRows = async (q, test) => {
-        const [sRes, eRes, pRes, cpRes, spRes, stRes] = await Promise.all([
+        const [sRes, eRes, pRes, cpRes, spRes, stRes, rfRes] = await Promise.all([
           fetchWithCache('sales', () => q(supabase.from('sales').select(SEL_SALES).is('deleted_at', null).eq('tenant_id', tenantId))),
           fetchWithCache('expenses', () => q(supabase.from('expenses').select(SEL_EXPENSE).is('deleted_at', null).eq('tenant_id', tenantId))),
           fetchWithCache('purchases', () => q(supabase.from('purchases').select(SEL_PURCHASE).is('deleted_at', null).eq('tenant_id', tenantId))),
           fetchWithCache('client_payments', () => q(supabase.from('client_payments').select(SEL_CLIENTPAY).is('deleted_at', null).eq('tenant_id', tenantId))),
           fetchWithCache('supplier_payments', () => q(supabase.from('supplier_payments').select(SEL_SUPPLIERPAY).eq('tenant_id', tenantId).is('deleted_at', null))),
           fetchWithCache('account_transactions', () => q(supabase.from('account_transactions').select(SEL_SALETXN).eq('tenant_id', tenantId).eq('ref_type', 'SALE'))),
+          fetchWithCache('account_transactions', () => q(supabase.from('account_transactions').select(SEL_SALETXN).eq('tenant_id', tenantId).eq('ref_type', 'CLIENT_REFUND'))),
         ]);
         const k = keep(test);
+        const failed = [sRes, eRes, pRes, cpRes, spRes, stRes, rfRes].find((r) => r?.error);
+        if (failed) console.error('[daybook] a read of the day failed:', failed.error);
         return {
+          error: failed ? failed.error : null,
           sales: k(sRes.data), expenses: k(eRes.data), purchases: k(pRes.data),
           clientPayments: k(cpRes.data), supplierPayments: k(spRes.data),
           saleReceipts: keepTxn(test)(stRes.data).filter(r => r.tenant_id === tenantId && r.ref_type === 'SALE'),
+          clientRefunds: keepTxn(test)(rfRes.data).filter(r => r.tenant_id === tenantId && r.ref_type === 'CLIENT_REFUND'),
         };
       };
 
@@ -132,9 +148,13 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
       setClientPayments(day.clientPayments);
       setSupplierPayments(day.supplierPayments);
       setSaleReceipts(day.saleReceipts);
+      setClientRefunds(day.clientRefunds);
       setGap(between);
+      const readErr = bookError.current || day.error || between.error || null;
+      setError(readErr ? (readErr.message || String(readErr)) : null);
     } catch (err) {
       console.error('useDayBookData error:', err);
+      setError(err?.message || 'The server did not answer.');
     } finally {
       setLoading(false);
       firstLoad.current = false;
@@ -144,6 +164,8 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
   fetchRef.current = fetchDay;
   useEffect(() => { fetchRef.current?.(); }, [tenantId, selectedDate, locationId]);
   useRefetchOnFocus(fetchDay);
+  // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).
+  usePageRead(fetchDay, { loading, error, enabled: !!tenantId });
 
   const getDayBookForDate = (date, locationId = ALL_STORES) =>
     dayBook.find(d => d.date === date && (d.location_id || ALL_STORES) === (locationId || ALL_STORES));
@@ -165,15 +187,16 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
       location_id: loc,
       tenant_id: tenantId,
     };
-    const { error } = await supabase
-      .from('day_book').upsert(payload, { onConflict: 'tenant_id,date,location_id' });
+    const { error } = withStatus(await supabase
+      .from('day_book').upsert(payload, { onConflict: 'tenant_id,date,location_id' }));
     if (!error) await fetchDayBookRecords();
     return { error };
   };
 
   return {
-    sales, expenses, purchases, clientPayments, supplierPayments, saleReceipts, dayBook, gap,
+    sales, expenses, purchases, clientPayments, supplierPayments, saleReceipts, clientRefunds, dayBook, gap,
     loading,
+    error,
     refetch: fetchDay,
     updateDayBook, getDayBookForDate, getPrevDayBook,
   };

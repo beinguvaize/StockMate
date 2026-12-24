@@ -21,7 +21,7 @@ final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async 
       (supabase.auth.currentSession?.user.userMetadata?['tenant_id'] as String?);
   if (tenantId == null) return null;
 
-  final Map<String, dynamic>? res;
+  Map<String, dynamic>? res;
   try {
     res = await supabase
       .from('business_profile')
@@ -30,11 +30,14 @@ final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async 
       // missing from this select, so _taxMode always fell back to
       // EXCLUSIVE and an INCLUSIVE tenant's checkout added tax on top of
       // a price that already contained it.
-      .select('currencySymbol, name, country, upi_id, bank_name, account_no, ifsc_code, tax_mode, bill_settings, gst_no, state')
+      .select('currencySymbol, name, country, upi_id, bank_name, account_no, ifsc_code, tax_mode, bill_settings, gst_no, state, state_code')
       .eq('tenant_id', tenantId)
       .maybeSingle()
       .timeout(const Duration(seconds: 8));
-    if (res != null) await OfflineContextCache.saveBusinessProfile(tenantId, res);
+    if (res != null) {
+      res = {...res, ...await _registrationType(tenantId)};
+      await OfflineContextCache.saveBusinessProfile(tenantId, res);
+    }
   } catch (e) {
     // Offline: the checkout still needs tax_mode and the UPI id. Without this
     // an INCLUSIVE shop's offline checkout added tax on top of the price.
@@ -52,6 +55,27 @@ final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async 
     'businessName': res['name'],
   };
 });
+
+/// business_profile.gst_registration_type (REGULAR / COMPOSITION /
+/// UNREGISTERED), read on its own: the column arrives with 20270162 and is
+/// missing before it, which must not break the profile. Empty when missing
+/// or unset; PurchaseGstShop.fromProfile then falls back to tax mode and
+/// GSTIN, as the server does.
+Future<Map<String, dynamic>> _registrationType(String tenantId) async {
+  try {
+    final r = await supabase
+        .from('business_profile')
+        .select('gst_registration_type')
+        .eq('tenant_id', tenantId)
+        .maybeSingle()
+        .timeout(const Duration(seconds: 8));
+    final v = r?['gst_registration_type'];
+    return v == null ? const {} : {'gst_registration_type': v};
+  } catch (e) {
+    debugPrint('[tenantProfileProvider] no registration type: $e');
+    return const {};
+  }
+}
 
 /// Convenience: just the currency symbol, falls back to empty string.
 final currencySymbolProvider = Provider<AsyncValue<String>>((ref) {

@@ -13,6 +13,8 @@ class Invoice {
   final double paidAmount;    // amount already paid (partial or full)
   /// Bill-level discount in money, when the source sale carried one.
   final double discount;
+  /// The source sale was made by the GST-after-the-order-discount rule.
+  final bool gstAfterDiscount;
   /// Actual tender, when recorded. Null on historical sales and on
   /// anything rung from a phone older than v1.5.73.
   final double? amountReceived;
@@ -44,6 +46,9 @@ class Invoice {
   // already been converted to a real invoice, this carries the linked
   // invoice id so the UI can flip the action button to 'View GST Invoice'.
   final String? linkedInvoiceIdFromSale;
+  /// The bill's sales.fulfillment_status, when known (see Sale). Null on a
+  /// row from the invoices table: the screen then reads it from the bill.
+  final String? fulfillmentStatus;
 
   Invoice({
     required this.id,
@@ -55,6 +60,7 @@ class Invoice {
     this.grandTotal = 0,
     this.paidAmount = 0,
     this.discount = 0,
+    this.gstAfterDiscount = false,
     this.amountReceived,
     this.paymentStatus = 'UNPAID',
     this.taxableAmount,
@@ -77,6 +83,7 @@ class Invoice {
     this.placeOfSupply,
     this.saleId,
     this.linkedInvoiceIdFromSale,
+    this.fulfillmentStatus,
   });
 
   /// Amount still owed — matches web's outstandingOf(inv)
@@ -126,6 +133,7 @@ class Invoice {
       // Payment sheet then showed the full total, not the remaining due).
       paidAmount:    s.paidAmount ?? ((s.paymentStatus?.toUpperCase() == 'PAID') ? total : 0.0),
       discount:      s.discount ?? 0.0,
+      gstAfterDiscount: s.gstAfterDiscount,
       amountReceived: s.amountReceived,
       paymentStatus: s.paymentStatus?.toUpperCase() ?? 'UNPAID',
       taxableAmount: taxable,
@@ -135,6 +143,7 @@ class Invoice {
       // Carry the back-link so the UI can flip the Convert button to
       // 'View GST Invoice' when the sale has already been promoted.
       linkedInvoiceIdFromSale: s.invoiceId,
+      fulfillmentStatus: s.fulfillmentStatus,
     );
   }
 
@@ -174,6 +183,7 @@ class Invoice {
       clientPhone:   j['client_phone']    as String?,
       placeOfSupply: j['place_of_supply'] as String?,
       saleId:        j['sale_id']         as String?,
+      fulfillmentStatus: j['fulfillment_status'] as String?,
     );
   }
 }
