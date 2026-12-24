@@ -431,12 +431,17 @@ impl Till {
         }
     }
 
-    fn close_people(&mut self) {
+    pub(super) fn forget_open_list(&mut self) {
         self.staff.opened = None;
         self.staff.ask = None;
         self.staff.form = None;
+        self.staff.sure = false;
         self.staff.rows.clear();
         self.clear_msg();
+    }
+
+    fn close_people(&mut self) {
+        self.forget_open_list();
         if self.cashier.is_some() {
             self.go_billing();
         } else {
@@ -480,7 +485,11 @@ impl Till {
         }
         if !self.still_open() {
             // nobody was here for some minutes
-            self.close_people();
+            if self.setup.is_some() {
+                self.pins_again();
+            } else {
+                self.close_people();
+            }
             self.show_toast(Toast::Msg(Msg::TookTooLong, String::new()));
             return;
         }
@@ -495,6 +504,9 @@ impl Till {
         }
         let sure = std::mem::take(&mut self.staff.sure);
         match k {
+            // in the setup there is nothing to go back to
+            Key::Esc if self.setup.is_some() => self.clear_msg(),
+            Key::F(10) if self.setup.is_some() => self.pins_done(),
             Key::Esc => self.close_people(),
             Key::Up => {
                 self.staff.cur = self.staff.cur.saturating_sub(1);
@@ -577,6 +589,9 @@ impl Till {
             self.staff.online = seen;
             self.staff.follow = true;
         }
+        if self.setup.is_some_and(|s| s != setup::Step::Pins) {
+            return; // not their turn yet (`pins_after_sign_in`)
+        }
         let Some(who) = self.staff.online.clone().filter(|w| self.staff.follow && w.counts()) else { return };
         if !matches!(self.screen, Screen::SignIn | Screen::ShopSignIn) || (self.screen == Screen::ShopSignIn && !self.si_confirm) {
             return;
@@ -604,6 +619,21 @@ impl Till {
             }
             _ => self.staff.follow = false,
         }
+    }
+
+    /// In the setup: whoever has just signed in goes on with the PINs. False: the password is needed.
+    pub(super) fn pins_after_sign_in(&mut self) -> bool {
+        let Some(who) = self.staff.online.clone().filter(OnlineSignIn::counts) else { return false };
+        self.staff.follow = false;
+        let there = self.store.people().iter().any(|p| p.on && p.user_id == who.user_id() && (p.may_bill() || p.rights.owner()));
+        if there {
+            self.si_confirm = false;
+            self.staff.opened = Some(Opened::Online(who));
+            self.open_people();
+        } else {
+            self.set_msg(Msg::NotOnThisPc, "");
+        }
+        there
     }
 
     /// F8 on the sign-in screen: the password once more, for a first or a forgotten PIN.

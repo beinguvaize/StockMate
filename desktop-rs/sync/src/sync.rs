@@ -104,6 +104,8 @@ pub enum Cmd {
     SignIn { email: String, password: String },
     /// The owner asks for refused items to be sent again.
     RetryRefused,
+    /// Read the shop's lists now, not only when they are due.
+    ReadNow,
     Quit,
 }
 
@@ -140,8 +142,9 @@ pub struct SyncStatus {
     pub stopped: String,
     pub sign_in_error: String,
     pub link_error: String,
-    /// Completed pull rounds in this run.
+    /// Completed pull rounds in this run, and why the last one was not ("" = it was).
     pub pulls: u64,
+    pub pull_problem: String,
     /// Finished rounds of the shop's copy (`shop`) in this run, and what could not be read.
     pub shop_rounds: u64,
     pub shop_problems: Vec<String>,
@@ -186,6 +189,9 @@ impl SyncHandle {
     }
     pub fn retry_refused(&self) {
         let _ = self.tx.send(Cmd::RetryRefused);
+    }
+    pub fn read_now(&self) {
+        let _ = self.tx.send(Cmd::ReadNow);
     }
     pub fn status(&self) -> SyncStatus {
         self.status.lock().map(|s| s.clone()).unwrap_or_default()
@@ -440,7 +446,7 @@ impl Worker {
             match w.wait(&mut rx, delay, reach).await {
                 Some(Cmd::Quit) => return,
                 Some(c) => {
-                    if matches!(c, Cmd::Wake) {
+                    if matches!(c, Cmd::Wake | Cmd::ReadNow) {
                         backoff.reset();
                     }
                     if w.command(c).await {
@@ -457,6 +463,7 @@ impl Worker {
         match c {
             Cmd::Quit => return true,
             Cmd::Wake => {}
+            Cmd::ReadNow => (self.last_pull, self.last_people) = (None, None),
             Cmd::RetryRefused => {
                 if let Err(e) = outbox::requeue_refused(self.store.conn(), None) {
                     set(&self.st, |s| s.error = format!("could not mark refused items to send again: {e}"));
@@ -755,7 +762,10 @@ impl Worker {
             Ok(rep) => {
                 self.last_pull = Some(Instant::now());
                 self.touch(rep.server_now);
-                set(&self.st, |s| s.pulls += 1);
+                set(&self.st, |s| {
+                    s.pulls += 1;
+                    s.pull_problem.clear();
+                });
                 Ok(())
             }
             Err(PullError::Auth(w)) => {
@@ -766,7 +776,7 @@ impl Worker {
             Err(w @ (PullError::Other(_) | PullError::DiskFull)) => {
                 // Not a reason to stop sending: try again at the next pull.
                 self.last_pull = Some(Instant::now());
-                set(&self.st, |s| s.error = format!("reading the shop's data: {w}"));
+                set(&self.st, |s| s.pull_problem = w.to_string());
                 Ok(())
             }
         }

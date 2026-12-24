@@ -7,6 +7,7 @@ import { TopBar } from "topbar.slint";
 import { SignInScreen, OpenShiftScreen, BillingScreen, CloseShiftScreen, BlockedScreen, ShopSignInScreen } from "screens.slint";
 import { QtyDialog, HeldDialog, CustomerDialog, DiscountDialog, AboutDialog, BillsDialog, VoidDialog, PrinterDialog, NoSaleDialog } from "dialogs.slint";
 import { BackupScreen } from "backups.slint";
+import { StepBar, SetupScreen } from "setup.slint";
 import { ReturnScreen, ReturnConfirmDialog } from "returnmode.slint";
 import { RcptWords } from "receipt.slint";
 import { PayWords } from "paypanel.slint";
@@ -124,9 +125,13 @@ export component TillWindow inherits Window {
                     if root.ret-up: ReturnScreen { }
                     if S.screen == 3: CloseShiftScreen { }
                     if S.screen == 4: BlockedScreen { }
-                    if S.screen == 5: ShopSignInScreen { }
-                    if S.screen == 6: BackupScreen { }
-                    if S.screen == 7: PeopleScreen { }
+                    // the first start has its steps on the left
+                    property <length> side: S.setup != 0 ? 264px : 0px;
+                    if S.setup != 0: StepBar { x: 0; width: stage.side; }
+                    if S.screen == 5: ShopSignInScreen { x: stage.side; width: parent.width - self.x; }
+                    if S.screen == 6: BackupScreen { x: stage.side; width: parent.width - self.x; }
+                    if S.screen == 7: PeopleScreen { x: stage.side; width: parent.width - self.x; }
+                    if S.screen == 8: SetupScreen { x: stage.side; width: parent.width - self.x; }
                 }
             }
         }
@@ -171,7 +176,7 @@ export component TillWindow inherits Window {
             tick: S.toast-kind != 1;
             x: parent.width - self.width - 24px;
             // above the footer of the list of PINs, which has "Done" there
-            y: parent.height - self.height - (S.screen == 7 ? 88px : 24px) + (1 - self.a) * (S.toast ? 16px : 8px);
+            y: parent.height - self.height - (S.screen == 7 || S.screen == 8 ? 88px : 24px) + (1 - self.a) * (S.toast ? 16px : 8px);
                 good: S.toast-kind != 1;
                 text: S.toast-kind == 0
                     ? (S.toast-has-change

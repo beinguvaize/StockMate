@@ -311,7 +311,8 @@ export component PeopleScreen inherits Rectangle {
                     if S.ask-open || S.pf-open: Btn { text: @tr("Cancel"); key: @tr("Esc"); kind: 1; clicked => { S.press("Esc"); } }
                     if S.ask-open: Btn { text: @tr("Open"); key: @tr("Enter"); clicked => { S.press("Enter"); } }
                     if S.pf-open: Btn { text: S.pin-field == 2 ? @tr("Save PIN") : @tr("Next"); key: @tr("Enter"); clicked => { S.press("Enter"); } }
-                    if !S.ask-open && !S.pf-open: Btn { text: @tr("Done"); key: @tr("Esc"); clicked => { S.press("Esc"); } }
+                    if !S.ask-open && !S.pf-open && S.setup == 0: Btn { text: @tr("Done"); key: @tr("Esc"); clicked => { S.press("Esc"); } }
+                    if !S.pf-open && S.setup != 0: Btn { text: @tr("Continue"); key: "F10"; clicked => { S.press("F10"); } }
                 }
             }
         }

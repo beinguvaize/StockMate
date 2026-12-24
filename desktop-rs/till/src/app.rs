@@ -20,6 +20,8 @@ use std::rc::Rc;
 
 #[path = "people.rs"]
 pub mod people;
+#[path = "setup.rs"]
+pub mod setup;
 use people::StaffUi;
 
 /// A key press, already decoded from the UI toolkit's representation.
@@ -61,6 +63,8 @@ pub enum Screen {
     Backups = 6,
     /// Who has a PIN on this PC.
     People = 7,
+    /// A step of the first start that has no screen of its own (`setup`).
+    Setup = 8,
 }
 
 /// Why an inline quantity is not taken (shown under the cell; the edit stays open).
@@ -229,6 +233,14 @@ pub enum Msg {
     ApprovalsWait = 83,
     TookTooLong = 84,
     NoApprover = 85,
+    /// Setup: the owner needs a PIN before it goes on.
+    OwnerPinFirst = 86,
+    OnePinFirst = 87,
+    /// Setup: no printer is chosen.
+    ChooseOrLater = 88,
+    DrawerTest = 89,
+    /// Setup: the printer was not tried.
+    TestFirst = 90,
 }
 
 /// Local setting keys for the Animations choice and auto mode's verdict.
@@ -466,6 +478,10 @@ pub struct NetView {
     pub signed_in: Option<bookledger_store::staff::OnlineSignIn>,
     /// The server is asked whether a password is right.
     pub confirming: bool,
+    /// How often the shop's products and customers were read in this run.
+    pub pulls: u64,
+    /// Why they, or the people, could not be read.
+    pub read_problem: String,
 }
 
 /// Pretend connection states, cycled with F11 (demo keys only: debug builds,
@@ -626,6 +642,14 @@ pub struct Till {
     pub si_confirm: bool,
     /// The owner asked for refused items to be sent again (taken once by the UI).
     pub retry_refused: bool,
+    /// The first start: at which step (None: it is behind us).
+    pub setup: Option<setup::Step>,
+    /// The end was seen, and one thing that was left is done now.
+    setup_left: bool,
+    /// Where a test slip was sent on the printer step.
+    pub setup_tested: Option<Target>,
+    /// The shop's lists are wanted now (taken once by the UI).
+    pub read_now: bool,
 
     // the daily backup (None: not on a real till: screenshots, the blocked screen)
     pub backup: Option<BackupView>,
@@ -751,6 +775,10 @@ impl Till {
             si_submit: None,
             si_confirm: false,
             retry_refused: false,
+            setup: None,
+            setup_left: false,
+            setup_tested: None,
+            read_now: false,
             backup: None,
             bk_back: Screen::SignIn,
             bk_pick: false,
@@ -817,6 +845,9 @@ impl Till {
             Ok(plan) => {
                 self.bk_error = None;
                 self.bk_pick = false;
+                if self.setup == Some(setup::Step::Backup) {
+                    self.drive_done();
+                }
                 Some(plan)
             }
             Err(e) => {
@@ -826,11 +857,20 @@ impl Till {
         }
     }
 
+    fn pick_drive(&mut self) {
+        self.bk_pick = true;
+        self.bk_cur = 0;
+        self.bk_error = None;
+        self.bk_ask.push(BackupAsk::Drives);
+    }
+
     // F10 and F5, not Enter: a barcode scanner sends Enter
     fn key_backups(&mut self, k: Key) {
         let Some(v) = &self.backup else { return };
         let (chosen, running, broken) = (v.chosen, v.running, v.broken.is_some());
         match k {
+            Key::F(4) if self.setup.is_some() && !self.bk_busy => self.drive_done(),
+            Key::Esc if self.setup.is_some() => {}
             Key::Esc if self.bk_pick => {
                 self.bk_pick = false;
                 self.bk_error = None;
@@ -850,12 +890,7 @@ impl Till {
                     self.bk_error = None;
                 }
             }
-            Key::F(3) if !self.bk_pick => {
-                self.bk_pick = true;
-                self.bk_cur = 0;
-                self.bk_error = None;
-                self.bk_ask.push(BackupAsk::Drives);
-            }
+            Key::F(3) if !self.bk_pick => self.pick_drive(),
             Key::F(5) if chosen && !running => self.bk_ask.push(BackupAsk::Now),
             _ => {}
         }
@@ -1030,6 +1065,9 @@ impl Till {
             self.pin_step = false;
             self.pin.clear();
         }
+        if first_link && self.screen == Screen::ShopSignIn {
+            self.begin_setup();
+        }
         if self.screen == Screen::ShopSignIn && !self.si_confirm && v.linked && v.phase != Phase::SignedOut {
             self.leave_shop_sign_in();
         }
@@ -1045,6 +1083,7 @@ impl Till {
         let seen = v.signed_in.clone();
         self.net = Some(v);
         self.follow_sign_in(seen);
+        self.follow_setup();
     }
 
     fn key_shop_sign_in(&mut self, k: Key, m: Mods) {
@@ -1081,6 +1120,7 @@ impl Till {
                 }
             }
             // Linked before: back to billing (bills keep waiting).
+            Key::Esc if self.setup.is_some() => {}
             Key::Esc if self.si_confirm || self.net.as_ref().map(|n| n.phase == Phase::SignedOut).unwrap_or(false) => {
                 self.leave_shop_sign_in();
             }
@@ -1184,6 +1224,10 @@ impl Till {
             }
             Screen::Backups => {
                 self.key_backups(k);
+                true
+            }
+            Screen::Setup => {
+                self.key_setup(k, m);
                 true
             }
             Screen::Blocked => true,
@@ -2471,13 +2515,13 @@ impl Till {
                     self.drawer_key();
                 }
             }
-            "pf-field" if self.dialog == Dialog::Printer => {
+            "pf-field" if self.dialog == Dialog::Printer || self.screen == Screen::Setup => {
                 if self.pform.fields().contains(&i) {
                     self.pform.field = i;
                 }
             }
             // a click on a choice: field * 16 + option
-            "pf-choice" if self.dialog == Dialog::Printer => {
+            "pf-choice" if self.dialog == Dialog::Printer || self.screen == Screen::Setup => {
                 let (field, opt) = (i / 16, i % 16);
                 self.pform.field = field;
                 match field {
@@ -3129,13 +3173,17 @@ impl Till {
         }
     }
 
-    fn open_printer(&mut self) {
+    fn load_printer_form(&mut self) {
         let (list, err) = match crate::transport::installed_printers() {
             Ok(v) => (v, String::new()),
             Err(f) => (vec![], f.detail),
         };
         self.pform = PrintForm::from_settings(&self.spool.settings(), list, err);
         self.pform.motion = self.motion_pref as usize;
+    }
+
+    fn open_printer(&mut self) {
+        self.load_printer_form();
         self.dialog = Dialog::Printer;
         self.clear_msg();
     }
@@ -3191,26 +3239,36 @@ impl Till {
                     self.set_msg(msg, "");
                 }
             },
-            Key::Enter => match self.pform.settings() {
-                Ok(s) => match self.store.save_print_settings(&s).and_then(|()| self.save_motion_pref(self.pform.motion as u8)) {
-                    Ok(()) => {
-                        self.spool.set_settings(s);
-                        self.dialog = Dialog::None;
-                        self.clear_msg();
-                        self.show_toast(Toast::Msg(Msg::PrinterSaved, String::new()));
-                    }
-                    Err(e) => {
-                        let (_, a) = err_msg(&e);
-                        self.set_msg(Msg::WriteFailed, a);
-                    }
-                },
-                Err((msg, f)) => {
-                    self.pform.field = f;
-                    self.set_msg(msg, "");
+            Key::Enter => {
+                if self.save_printer_form() {
+                    self.dialog = Dialog::None;
+                    self.clear_msg();
+                    self.show_toast(Toast::Msg(Msg::PrinterSaved, String::new()));
                 }
-            },
+            }
             _ => {}
         }
+    }
+
+    /// Keeps the choices on screen; or says why not.
+    fn save_printer_form(&mut self) -> bool {
+        match self.pform.settings() {
+            Ok(s) => match self.store.save_print_settings(&s).and_then(|()| self.save_motion_pref(self.pform.motion as u8)) {
+                Ok(()) => {
+                    self.spool.set_settings(s);
+                    return true;
+                }
+                Err(e) => {
+                    let (_, a) = err_msg(&e);
+                    self.set_msg(Msg::WriteFailed, a);
+                }
+            },
+            Err((msg, f)) => {
+                self.pform.field = f;
+                self.set_msg(msg, "");
+            }
+        }
+        false
     }
 }
 
@@ -3338,7 +3396,9 @@ mod tests {
         t.set_net(NetView { phase: Phase::SigningIn, ready: true, ..Default::default() });
         assert_eq!(t.screen, Screen::ShopSignIn);
         t.set_net(NetView { phase: Phase::Linked, online: true, ready: true, linked: true, ..Default::default() });
-        assert_eq!(t.screen, Screen::SignIn, "linked: on to the cashier PIN");
+        assert_eq!((t.screen, t.setup), (Screen::Setup, Some(setup::Step::Data)), "linked: on with the first start");
+        t.setup = None;
+        t.screen = Screen::SignIn;
         // signed out later: billing carries on, F8 opens the sign-in, Esc goes back
         t.set_net(NetView { phase: Phase::SignedOut, ready: true, linked: true, ..Default::default() });
         assert_eq!(t.screen, Screen::SignIn);

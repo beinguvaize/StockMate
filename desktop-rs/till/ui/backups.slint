@@ -245,10 +245,12 @@ component PickDrive inherits VerticalLayout {
         color: Tok.body;
         wrap: word-wrap;
     }
+    if S.setup != 0: UiText { text: @tr("You can go on without it. Until then the top bar says “No backup”, and if this PC breaks, what was not sent to the shop yet is lost."); color: Tok.body; wrap: word-wrap; }
     Rectangle { height: 8px; }
     HorizontalLayout {
         spacing: 8px;
-        Btn { text: @tr("Back"); key: @tr("Esc"); kind: 1; clicked => { S.press("Esc"); } }
+        if S.setup == 0: Btn { text: @tr("Back"); key: @tr("Esc"); kind: 1; clicked => { S.press("Esc"); } }
+        if S.setup != 0: Btn { text: @tr("Do this later"); key: "F4"; kind: 1; disabled: S.bk-busy; clicked => { S.press("F4"); } }
         Btn { text: @tr("Look again"); key: "F5"; kind: 1; disabled: S.bk-busy; clicked => { S.press("F5"); } }
         Rectangle { horizontal-stretch: 1; }
         Btn { text: S.bk-busy ? @tr("Checking the drive…") : @tr("Save and back up now"); key: "F10"; disabled: S.bk-busy || S.bk-looking || S.bk-drives.length == 0; clicked => { S.press("F10"); } }
@@ -262,14 +264,14 @@ export component BackupScreen inherits Rectangle {
         padding-bottom: Tok.gap;
         Pane {
             VerticalLayout {
-                HorizontalLayout {
+                if S.setup == 0: HorizontalLayout {
                     height: 52px;
                     padding-left: 20px;
                     padding-right: 20px;
                     TightText { text: @tr("Backups"); font-size: 18px; font-weight: 600; color: Tok.ink; vertical-alignment: center; horizontal-stretch: 1; }
                     if !S.bk-pick: VerticalLayout { alignment: center; Btn { text: @tr("Back"); key: @tr("Esc"); kind: 1; size: 1; clicked => { S.press("Esc"); } } }
                 }
-                Rectangle { height: 1px; background: Tok.line; }
+                if S.setup == 0: Rectangle { height: 1px; background: Tok.line; }
                 if !S.bk-pick: VerticalLayout {
                     vertical-stretch: 1;
                     padding: 20px;

@@ -1,0 +1,269 @@
+//! The first start through the real window: a clean data folder, the mock server on this PC, a folder
+//! for a printer and one for a USB drive. The till is closed and started again at every step.
+//! And a look at each step in every size.
+
+use crate::app::setup::Step;
+use crate::app::{NetView, Till};
+use crate::autobackup::{Plan, DEFAULT_AT};
+use crate::backups::{BackupView, Backups};
+use crate::clock::{Clock, FixedClock, Stamp};
+use crate::drive::{start, start_with, Driver};
+use crate::fitcheck::{on_the_border, pixels, SIZES};
+use crate::mock::{Mock, EMAIL, PASSWORD};
+use crate::money::{GST, INR};
+use crate::secure::open_till_store;
+use crate::store::MemoryStore;
+use crate::sync::Phase;
+use crate::synccheck::{fast_knobs, key_source, test_spec};
+use bookledger_store::staff::{take_list, OnlineSignIn, Person};
+use slint::platform::Key as SK;
+use slint::Model;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+type Check<'a> = &'a mut dyn FnMut(&str, bool, String);
+
+/// The user the mock server signs in.
+const OWNER: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+const ANIL: &str = "aaaaaaaa-0000-4000-8000-000000000002";
+
+pub fn run(shots: Option<&Path>, check: Check) {
+    flow(check);
+    looks(shots, check);
+}
+
+/// The page is cut off above its buttons: is the last line there empty?
+fn at_the_footer(d: &Driver) -> Option<String> {
+    // the gap, the pane's border, 14 + 40 + 14 for the buttons, the line above them
+    let y = d.h_px - 10 - 1 - 68 - 1 - 2;
+    let px = pixels(d);
+    let row: Vec<_> = (300..d.w - 40).map(|x| px[(y * d.w + x) as usize]).collect();
+    row.iter().position(|p| *p != row[0]).map(|x| format!("something is drawn at {},{y}, on the buttons' line", x + 300))
+}
+
+/// One run of the till on `dir`.
+struct Run {
+    d: Driver,
+    backups: Rc<Backups>,
+}
+
+impl Run {
+    fn open(dir: &Path, usb: &Path, url: &str) -> Run {
+        let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let clock = Rc::new(FixedClock::at(Stamp::from_unix(unix, 330)));
+        let store = open_till_store(dir, &key_source(dir), unix).expect("open");
+        let root: PathBuf = usb.to_path_buf();
+        let drives = std::sync::Arc::new(move || if root.is_dir() { vec![root.clone()] } else { vec![] });
+        let backups = Rc::new(Backups::with_drives(dir, key_source(dir), Plan::load(&store), 330, drives));
+        let sync = crate::sync::start(test_spec(dir, url, fast_knobs()).expect("settings")).expect("the network thread");
+        Run { d: start_with(Box::new(store), clock, Some(sync), Some(backups.clone())), backups }
+    }
+
+    fn at(&self) -> (i32, i32) {
+        (self.d.s().get_setup(), self.d.s().get_screen())
+    }
+
+    fn until(&self, ok: impl Fn(&Run) -> bool) -> bool {
+        let t = Instant::now();
+        while !ok(self) && t.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(20));
+            self.d.h.poll_sync();
+            self.d.h.poll_backup();
+            self.d.h.poll_print();
+        }
+        ok(self)
+    }
+
+    fn sign_in(&self) {
+        if self.d.s().get_si_field() == 0 {
+            self.d.typ(EMAIL);
+            self.d.key(SK::Return);
+        }
+        self.d.typ(PASSWORD);
+        self.d.key(SK::Return);
+    }
+
+    fn close(self) -> bool {
+        if let Some(h) = &self.d.h.sync {
+            h.shutdown(Duration::from_secs(10));
+        }
+        self.backups.stop(Duration::from_secs(20))
+    }
+}
+
+fn flow(check: Check) {
+    let base = std::env::temp_dir().join(format!("bookledger-till-setup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (dir, usb, paper) = (base.join("till"), base.join("SHOP BACKUP"), base.join("paper"));
+    for p in [&usb, &paper] {
+        std::fs::create_dir_all(p).expect("folder");
+    }
+    let m = Mock::start(9);
+    m.seed_catalogue(5);
+    m.seed_people(&[(OWNER, "Meera", "OWNER"), (ANIL, "Anil", "SALES")]);
+    let open = || Run::open(&dir, &usb, &m.url);
+    let printed = || std::fs::read_dir(&paper).map_or(0, |d| d.count());
+
+    let r = open();
+    check("a clean data folder begins with the sign-in", r.until(|r| r.at() == (1, 5)), format!("{:?}", r.at()));
+    r.close();
+    let r = open();
+    check("closed there: the sign-in again", r.until(|r| r.at() == (1, 5)), format!("{:?}", r.at()));
+    r.sign_in();
+    check("signed in, linked, and the shop's data is here: the PINs, with no second password", r.until(|r| r.at() == (3, 7)), format!("{:?} {:?}", r.at(), r.d.h.till.borrow().net));
+    r.close();
+
+    let r = open();
+    check("closed there: the password once more", r.until(|r| r.at() == (3, 5) && r.d.s().get_si_confirm()), format!("{:?}", r.at()));
+    r.sign_in();
+    check("and the PINs", r.until(|r| r.at() == (3, 7)), format!("{:?} {}", r.at(), r.d.s().get_si_error()));
+    r.d.key(SK::F10);
+    check("without a PIN it does not go on", r.at() == (3, 7) && r.d.s().get_msg() != 0, format!("{:?}", r.at()));
+    for pin in ["4071", "482913"] {
+        for _ in 0..2 {
+            if !r.d.s().get_pf_open() {
+                r.d.key(SK::Return);
+            }
+            r.d.typ(pin);
+            r.d.key(SK::Return);
+        }
+    }
+    r.d.key(SK::F10);
+    check("two PINs, then the printer", r.at() == (4, 8), format!("{:?} msg={}", r.at(), r.d.s().get_msg()));
+    r.close();
+
+    let r = open();
+    check("closed there: the printer, and no password", r.until(|r| r.at() == (4, 8)), format!("{:?}", r.at()));
+    r.d.s().invoke_pick("pf-choice".into(), 3);
+    r.d.s().invoke_pick("pf-field".into(), 4);
+    r.d.typ(&paper.to_string_lossy());
+    r.d.key(SK::F5);
+    check("F5 prints a test", r.until(|_| printed() == 1), format!("{} msg={}", printed(), r.d.s().get_msg()));
+    r.d.key(SK::F6);
+    check("F6 opens the drawer", r.until(|_| printed() == 2), format!("{}", printed()));
+    r.d.key(SK::F10);
+    check("then the backup", r.at() == (5, 6), format!("{:?} msg={}", r.at(), r.d.s().get_msg()));
+    r.close();
+
+    let r = open();
+    check("closed there: the backup, and it looks for drives", r.until(|r| r.at() == (5, 6) && r.d.s().get_bk_drives().row_count() == 1), format!("{:?}", r.at()));
+    r.d.key(SK::F10);
+    // the copy is made after the clock of this run stood still
+    let now = r.d.clock.now().unix;
+    r.d.clock.set(Stamp::from_unix(now + 120, 330));
+    check("F10 keeps the drive: this PC is ready", r.until(|r| r.at() == (6, 8) && r.d.s().get_bk_chosen()), format!("{:?} error={}", r.at(), r.d.s().get_bk_error()));
+    check("with the shop's products and the two people", r.d.s().get_su_products() == 5 && r.d.s().get_su_names() == "Anil, Meera", format!("{} {}", r.d.s().get_su_products(), r.d.s().get_su_names()));
+    check("and the first copy is made", r.until(|r| r.d.s().get_bk_state() == 1), format!("state={}", r.d.s().get_bk_state()));
+    r.close();
+
+    let r = open();
+    check("closed there: the same", r.until(|r| r.at() == (6, 8)), format!("{:?}", r.at()));
+    r.d.key(SK::F1);
+    check("F1: the till's own sign-in", r.at() == (0, 0), format!("{:?}", r.at()));
+    r.d.text("1");
+    r.d.typ("4071");
+    r.d.key(SK::Return);
+    r.d.key(SK::Escape);
+    r.d.add("item 1");
+    r.d.key(SK::F10);
+    r.d.key(SK::Return);
+    let bills = r.d.h.till.borrow().store.shift_bills().len();
+    check("the first bill is saved", bills == 1, format!("{bills} {:?}", r.at()));
+    check("its receipt and the drawer", r.until(|_| printed() >= 3), format!("{}", printed()));
+    check("and it reaches the server", r.until(|_| m.with(|s| s.sales.len()) == 1), String::new());
+    r.close();
+
+    let r = open();
+    r.until(|r| r.d.h.till.borrow().net.as_ref().is_some_and(|n| n.linked));
+    check("the setup is over for good", r.at() == (0, 0), format!("{:?}", r.at()));
+    check("the backup thread ends with the till", r.close(), String::new());
+    drop(m);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+fn looks(shots: Option<&Path>, check: Check) {
+    let clock = Rc::new(FixedClock::at(Stamp::civil(2026, 12, 24, 10, 52, 330)));
+    let someone = |id: &str, name: &str, role: &str| Person { user_id: id.into(), name: name.into(), roles: vec![role.into()], permissions: None, on: true };
+    let mut s = MemoryStore::sample();
+    s.set_setting("link_tenant", "t1").expect("setting");
+    take_list(&mut s, &[someone("u1", "Meera", "OWNER"), someone("u2", "Anil", "SALES"), someone("u3", "Fathima", "SALES")], clock.now()).expect("people");
+    let mut d = start(Box::new(MemoryStore::sample()), clock.clone());
+    let mut t = Till::new(Box::new(s), clock, INR, GST);
+    t.net = Some(NetView::default());
+    let none = BackupView { at: DEFAULT_AT, ..Default::default() };
+    t.set_backup(none.clone());
+    *d.h.till.borrow_mut() = t;
+
+    let mut cut: Vec<String> = Vec::new();
+    let mut look = |d: &mut Driver, name: &str| {
+        d.h.after();
+        for (w, h) in SIZES {
+            d.size(w, h);
+            cut.extend(on_the_border(d).map(|why| format!("{w} x {h}, {name}: {why}")));
+            if d.s().get_screen() == 8 {
+                cut.extend(at_the_footer(d).map(|why| format!("{w} x {h}, {name}: {why}")));
+            }
+            if let (Some(dir), true) = (shots, w != 1920) {
+                d.shot(dir, &format!("80-{name}-{w}"));
+            }
+        }
+    };
+    let net = |d: &Driver, v: NetView| d.h.till.borrow_mut().set_net(v);
+    let linked = NetView { phase: Phase::Linked, online: true, ready: true, linked: true, ..Default::default() };
+    net(&d, NetView { phase: Phase::NeedSignIn, ready: true, ..Default::default() });
+    look(&mut d, "01-sign-in");
+    net(&d, NetView { phase: Phase::NeedSignIn, ready: true, sign_in_error: "sign-in refused: HTTP 400: Invalid login credentials".into(), ..Default::default() });
+    look(&mut d, "02-sign-in-refused");
+    net(&d, NetView { people: 1, signed_in: Some(OnlineSignIn::just_now("u1")), ..linked.clone() });
+    look(&mut d, "03-data");
+    net(&d, NetView { people: 1, online: false, error: "reading the shop's data: connection refused".into(), ..linked.clone() });
+    look(&mut d, "04-data-no-answer");
+    net(&d, NetView { people: 2, pulls: 1, ..linked.clone() });
+    look(&mut d, "05-pins");
+    d.key(SK::F10);
+    look(&mut d, "06-pins-owner-first");
+    for pin in ["4071", "5820", "482913"] {
+        for _ in 0..2 {
+            if !d.s().get_pf_open() {
+                d.key(SK::Return);
+            }
+            d.typ(pin);
+            d.key(SK::Return);
+        }
+    }
+    d.h.till.borrow_mut().hide_toast();
+    look(&mut d, "07-pins-set");
+    d.key(SK::F10);
+    {
+        let mut t = d.h.till.borrow_mut();
+        t.pform.kind = 0;
+    }
+    look(&mut d, "08-printer-none");
+    {
+        let mut t = d.h.till.borrow_mut();
+        t.pform.kind = 1;
+        t.pform.printers = ["EPSON TM-T82", "Kitchen printer", "HP LaserJet M126", "Microsoft Print to PDF", "Fax", "OneNote", "A seventh printer"].map(String::from).to_vec();
+        t.pform.pick = 5;
+        t.pform.drawer = true;
+    }
+    look(&mut d, "09-printer-seven");
+    d.key(SK::F10);
+    look(&mut d, "10-printer-test-first");
+    (d.h.till.borrow_mut().printer_bad, d.h.till.borrow_mut().drawer_bad) = (true, false);
+    look(&mut d, "11-printer-fault");
+    d.h.till.borrow_mut().printer_bad = false;
+    d.key(SK::F4);
+    look(&mut d, "12-backup-looking");
+    d.h.till.borrow_mut().set_backup(BackupView { drives: Some(vec![]), ..none.clone() });
+    look(&mut d, "13-backup-no-drive");
+    let drive = |name: &str, root: &str| crate::usb::Drive { root: root.into(), name: name.into(), free: Some(25_100_000_000) };
+    d.h.till.borrow_mut().set_backup(BackupView { drives: Some(vec![drive("SHOP BACKUP", "E:\\"), drive("", "F:\\")]), ..none.clone() });
+    d.h.till.borrow_mut().bk_error = Some(crate::backup::BackupFail::ReadOnly);
+    look(&mut d, "14-backup-refused");
+    d.key(SK::F4);
+    look(&mut d, "15-ready-two-left");
+    let end = d.h.till.borrow().setup;
+    check("every step was looked at", end == Some(Step::Ready), format!("{end:?}"));
+    check("the first start fits in every size", cut.is_empty(), format!("{cut:?}"));
+}

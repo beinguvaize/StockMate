@@ -478,11 +478,9 @@ component PfRow inherits HorizontalLayout {
     VerticalLayout { horizontal-stretch: 1; alignment: center; @children }
 }
 
-export component PrinterDialog inherits DialogShell {
-    title: @tr("Receipt printer");
-    subtitle: @tr("Bills always save first. Printing never stops a sale.");
-    card-width: 640px;
-    close => { S.press("Esc"); }
+// The printer's choices: in the dialog, and as a step of the first start (setup.slint).
+export component PrinterRows inherits VerticalLayout {
+    spacing: 12px;
     PfRow {
         label: @tr("Printer");
         Seg { field: 0; focused: S.pf-field == 0; selected: S.pf-kind; options: [@tr("None"), @tr("Windows printer"), @tr("Network"), @tr("Folder")]; }
@@ -497,7 +495,14 @@ export component PrinterDialog inherits DialogShell {
                 border-color: S.pf-field == 1 ? Tok.ink : Tok.line;
                 VerticalLayout {
                     padding: 4px;
-                    for p[i] in S.pf-printers: Rectangle {
+                    // a few at a time; the chosen one is always among them
+                    if S.pf-printers.length > 0: Flickable {
+                        property <int> page: S.setup != 0 ? 3 : 5;
+                        height: min(S.pf-printers.length, self.page) * 30px;
+                        content-height: S.pf-printers.length * 30px;
+                        content-y: -1 * max(0, min(S.pf-pick - 1, S.pf-printers.length - self.page)) * 30px;
+                        for p[i] in S.pf-printers: Rectangle {
+                        y: i * 30px;
                         height: 30px;
                         border-radius: Tok.r-input - 2px;
                         background: i == S.pf-pick ? Tok.amber-tint : pta.has-hover ? Tok.tile : transparent;
@@ -506,6 +511,7 @@ export component PrinterDialog inherits DialogShell {
                             padding-left: 10px;
                             padding-right: 10px;
                             UiText { text: p; font-size: 13px; color: Tok.ink; vertical-alignment: center; overflow: elide; font-weight: i == S.pf-pick ? 600 : 400; }
+                        }
                         }
                     }
                     if S.pf-printers.length == 0: UiText {
@@ -564,6 +570,14 @@ export component PrinterDialog inherits DialogShell {
         label: @tr("Drawer cable");
         Seg { field: 8; focused: S.pf-field == 8; selected: S.pf-pin; options: [@tr("Pin 2 (most drawers)"), @tr("Pin 5")]; }
     }
+}
+
+export component PrinterDialog inherits DialogShell {
+    title: @tr("Receipt printer");
+    subtitle: @tr("Bills always save first. Printing never stops a sale.");
+    card-width: 640px;
+    close => { S.press("Esc"); }
+    PrinterRows { }
     // not the printer's: how the till moves (spec 8). One row, saved with the rest.
     Rectangle { height: 1px; background: Tok.sep; }
     PfRow {
