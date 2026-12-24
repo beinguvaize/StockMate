@@ -20,14 +20,21 @@ export function fakePostgrest(tables = {}, { rpc = {}, other = {}, latencyMs = 0
   const opts = { ignoreTenantFilter: false };
 
   const unq = (v) => v.replace(/^"(.*)"$/, '$1').replace(/\\"/g, '"');
-  const parseList = (v) => v.replace(/^\(|\)$/g, '').split(',').map((x) => unq(x.trim())).filter(Boolean);
+  // Each filter text is taken apart once, not once per row: 1,500 rows against
+  // a list of 250 ids is 375,000 pieces, and on a loaded machine that alone
+  // passed the 5 s test limit.
+  const once = (parse) => {
+    const seen = new Map();
+    return (v) => { if (!seen.has(v)) seen.set(v, parse(v)); return seen.get(v); };
+  };
+  const parseList = once((v) => new Set(v.replace(/^\(|\)$/g, '').split(',').map((x) => unq(x.trim())).filter(Boolean)));
 
   const test = (row, col, expr) => {
     const [op, ...restParts] = expr.split('.');
     const val = restParts.join('.');
     const cell = row[col];
     if (op === 'eq') return String(cell) === unq(val);
-    if (op === 'in') return parseList(val).includes(String(cell));
+    if (op === 'in') return parseList(val).has(String(cell));
     if (op === 'gt') {
       if (cell == null) return false;
       const a = Date.parse(cell); const b = Date.parse(unq(val));
@@ -54,7 +61,7 @@ export function fakePostgrest(tables = {}, { rpc = {}, other = {}, latencyMs = 0
   };
 
   // Split "a,b(c,d),e" at top-level commas only.
-  const splitTop = (inner) => {
+  const splitTop = once((inner) => {
     const out = []; let depth = 0; let cur = '';
     for (const ch of inner) {
       if (ch === '(') depth += 1;
@@ -63,7 +70,7 @@ export function fakePostgrest(tables = {}, { rpc = {}, other = {}, latencyMs = 0
     }
     if (cur) out.push(cur);
     return out;
-  };
+  });
   // One item of an or/and list: and(...), or(...), or col.op.value.
   const itemMatch = (row, item) => {
     const nested = item.match(/^(and|or)\((.*)\)$/s);

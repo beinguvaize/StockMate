@@ -1,0 +1,9 @@
+/* dark theme only: fixes where a section style was written for the white page */
+.art .note{color:#E8D5B8}
+.nav .links a.on{color:#fff}
+.cmp{background:var(--surf)}
+.cmp thead th.pro,.cmp td:nth-child(4){background:rgba(232,137,12,.07)}
+.cmp tbody tr:not(.g):hover th,.cmp tbody tr:not(.g):hover td{background:rgba(255,255,255,.03)}
+.cmp tbody tr:not(.g):hover td:nth-child(4){background:rgba(232,137,12,.12)}
+.cmp td.n{color:#5B6678}
+.route{background:var(--surf2)}

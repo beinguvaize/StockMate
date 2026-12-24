@@ -3,7 +3,7 @@ import { Trash2, Clock } from 'lucide-react';
 import Dialog from '../ui/Dialog';
 import { Button } from '../ui/button';
 import WriteFailure from '../invoices/WriteFailure';
-import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { classifyWrite } from '../../lib/serverReach';
 import { purchaseDeleteFacts } from '../../lib/purchaseDelete';
 import { runPaymentWrite } from '../clients/paymentActions';
 import { fmtDate } from '../../pages/purchases/lib/register';
@@ -54,7 +54,7 @@ export default function DeletePurchaseDialog({ target, cur = '₹', owed = null,
 
 export function DeletePurchaseView({ target, facts: f, cur, productName, busy, failure, onConfirm, onClose, onReread }) {
   const b = target.bill;
-  const unconfirmed = !!failure && classifyWriteFailure(failure).maySaved;
+  const unconfirmed = !!failure && classifyWrite(failure).maySaved;
   const refused = !!failure && !unconfirmed;
   const ref = b.bill_no || `#${String(b.id || '').slice(-8).toUpperCase()}`;
   const supplier = b.supplier_name || 'the supplier';
@@ -117,7 +117,7 @@ export function DeletePurchaseView({ target, facts: f, cur, productName, busy, f
       {refused && (
         <div role="alert" className="mt-3 rounded-[10px] bg-bad-soft px-3 py-2.5 text-[12.5px] text-bad-text">
           <b className="block font-tight font-semibold">Not deleted</b>
-          <span className="block break-words">{classifyWriteFailure(failure, { noun: 'delete' }).detail}</span>
+          <span className="block break-words">{classifyWrite(failure, { noun: 'delete' }).detail}</span>
         </div>
       )}
       {unconfirmed && <WriteFailure error={failure} noun="delete" className="mt-3" onReread={onReread} />}

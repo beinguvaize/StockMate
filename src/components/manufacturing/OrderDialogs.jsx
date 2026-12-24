@@ -6,7 +6,7 @@ import { Label } from '../suppliers/parts';
 import MfgDialog, { Note } from './MfgDialog';
 import { FailNote } from './NewBomDialog';
 import { draftEstimate, lossOf, qtyText, isQty } from '../../lib/manufacturingView';
-import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { classifyWrite } from '../../lib/serverReach';
 
 /**
  * Complete build (mockups manufacturing-06 and 09).
@@ -52,7 +52,7 @@ export function CompleteDialog({ open, onClose, card, data, money, setProducedQt
         const { error } = await setProducedQty(order.id, a);
         if (error) {
           console.error('[manufacturing] set produced quantity failed:', error);
-          const f = classifyWriteFailure(error, { noun: 'quantity' });
+          const f = classifyWrite(error, { noun: 'quantity' });
           setFail(f.maySaved ? f : { ...f, title: 'Quantity not changed' });
           return;
         }
@@ -60,7 +60,7 @@ export function CompleteDialog({ open, onClose, card, data, money, setProducedQt
       const r = await completeOrder(order.id);
       if (r?.success) { onDone?.(r, a); onClose(); return; }
       console.error('[manufacturing] complete build failed:', r?.error);
-      setFail(classifyWriteFailure(r?.error, { noun: 'build' }));
+      setFail(classifyWrite(r?.error, { noun: 'build' }));
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -175,7 +175,7 @@ export function EditQtyDialog({ open, onClose, card, setProducedQty, onSaved, on
       const { error } = await setProducedQty(card.id, q);
       if (!error) { onSaved?.(); onClose(); return; }
       console.error('[manufacturing] edit quantity failed:', error);
-      setFail(classifyWriteFailure(error, { noun: 'quantity' }));
+      setFail(classifyWrite(error, { noun: 'quantity' }));
     } finally {
       setBusy(false);
     }

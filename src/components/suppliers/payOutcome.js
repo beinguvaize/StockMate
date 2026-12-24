@@ -1,4 +1,4 @@
-import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { classifyWrite } from '../../lib/serverReach';
 
 /**
  * What the Pay dialog says when a payment call fails.
@@ -13,7 +13,7 @@ import { classifyWriteFailure } from '../../lib/writeOutcome';
  *          no replay guard yet, so it must not invite a retry.
  */
 export function payOutcome(error, { line = false } = {}) {
-  const f = classifyWriteFailure(error, { noun: 'payment' });
+  const f = classifyWrite(error, { noun: 'payment' });
   if (f.maySaved) {
     return {
       unconfirmed: true,

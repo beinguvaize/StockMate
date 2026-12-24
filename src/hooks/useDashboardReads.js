@@ -1,8 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { supabase } from '../lib/supabase';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { normalizeNumericRows } from '../lib/numeric';
 import { windowOrFilter, windowsKey, windowsFromKey } from '../lib/dashboardWindow';
+import { readLane } from '../lib/readLane';
+import { listKey, listRead, onListRead } from '../lib/listAnswers';
+import { readSavedFigure, saveFigure } from '../lib/dashboardSaved';
+import { localFirstEnabled } from '../lib/offline/mode';
+import { isElectron } from '../lib/offline/hookAdapter';
+import { todayISOInAppTZ } from '../lib/utils';
 import { usePageRead } from './usePageRead';
 
 /**
@@ -101,11 +107,11 @@ export function useRecentRows(tenantId, table, { columns, limit = 10, numeric = 
  * never shows 0, and never the previous answer as if it were current.
  */
 export function useDashboardBalances(tenantId, today) {
-  const [state, setState] = useState({ cash: null, cashError: null, owed: null, owedError: null, settled: false });
+  const [state, setState] = useState({ cash: null, cashError: null, owed: null, owedAt: null, owedError: null, settled: false });
   const seq = useRef(0);
 
   const load = useCallback(async () => {
-    if (!tenantId) { setState({ cash: null, cashError: null, owed: null, owedError: null, settled: false }); return; }
+    if (!tenantId) { setState({ cash: null, cashError: null, owed: null, owedAt: null, owedError: null, settled: false }); return; }
     const mine = ++seq.current;
     setState((s) => ({ ...s, cash: null, owed: null, settled: false }));
     const call = (fn, args) => Promise.resolve(supabase.rpc(fn, args)).catch((error) => ({ data: null, error }));
@@ -114,7 +120,7 @@ export function useDashboardBalances(tenantId, today) {
       call('get_supplier_owed', { p_tenant_id: tenantId }),
     ]);
     if (mine !== seq.current) return;
-    const next = { cash: null, cashError: null, owed: null, owedError: null, settled: true };
+    const next = { cash: null, cashError: null, owed: null, owedAt: null, owedError: null, settled: true };
     if (c.error || !c.data) {
       next.cashError = c.error ? reasonOf(c.error) : 'The server returned no balance';
       console.error('[dashboard] get_account_balances failed:', next.cashError, c.error);
@@ -125,6 +131,7 @@ export function useDashboardBalances(tenantId, today) {
       next.owedError = o.error ? reasonOf(o.error) : 'The server returned no figure';
       console.error('[dashboard] get_supplier_owed failed:', next.owedError, o.error);
     } else {
+      next.owedAt = Date.now();
       next.owed = {
         total: Number(o.data.total) || 0,
         count: Number(o.data.count) || 0,
@@ -145,7 +152,7 @@ export function useDashboardBalances(tenantId, today) {
  * `maxWaitMs`, whichever is first; then stays true. Reads behind it start
  * after the page's first figures instead of queueing in front of them.
  */
-export function useAfterFirstFigures(ready, maxWaitMs = 2000) {
+export function useAfterFirstFigures(ready, maxWaitMs = 8000) {
   const [go, setGo] = useState(false);
   useEffect(() => {
     if (go) return undefined;
@@ -154,4 +161,120 @@ export function useAfterFirstFigures(ready, maxWaitMs = 2000) {
     return () => clearTimeout(t);
   }, [ready, go, maxWaitMs]);
   return go;
+}
+
+/**
+ * Whole-list reads wait for the figures at the top (lib/readLane). Call the
+ * first one BEFORE the page's data hooks, so the hold is on when they ask, and
+ * the second with `ready` once the figures have answered or failed.
+ */
+export function useHoldListReads() {
+  useEffect(() => {
+    readLane.arrive();
+    return () => readLane.leave();
+  }, []);
+}
+export function useReleaseListReads(ready) {
+  useEffect(() => { if (ready) readLane.release(); }, [ready]);
+}
+
+const subscribeLane = (fn) => readLane.subscribe(fn);
+const laneBusy = () => readLane.busy;
+/** true while lists on this page are still being read again from the server. */
+export const useListsUpdating = () => useSyncExternalStore(subscribeLane, laneBusy, laneBusy);
+
+/** Today's business date, and a re-render when it changes (page left open past midnight). */
+export function useBusinessToday() {
+  const [, setDay] = useState(todayISOInAppTZ);
+  useEffect(() => {
+    const check = () => setDay(todayISOInAppTZ());     // same day: no re-render
+    const t = setInterval(check, 20_000);
+    const vis = () => { if (document.visibilityState !== 'hidden') check(); };
+    if (typeof document !== 'undefined') document.addEventListener?.('visibilitychange', vis);
+    return () => { clearInterval(t); if (typeof document !== 'undefined') document.removeEventListener?.('visibilitychange', vis); };
+  }, []);
+  return todayISOInAppTZ();
+}
+
+/** How long after the server's answer the rows may take to reach the screen. */
+export const LANDING_MS = 10_000;
+/** How soon after the page opens, or the internet returns, a list is asked for. */
+export const ASK_MS = 5_000;
+
+/**
+ * Has the server answered for this whole list since the page opened?
+ *
+ *   'waiting'   not yet, and a read is out (or about to be): empty means nothing
+ *   'answered'  yes, and the rows on screen are that answer: empty is empty
+ *   'failed'    offline, the read failed, or nothing is being read: what is on
+ *               screen is the device's copy, and "Try again" asks
+ *
+ * A local-first shop's hooks hand out the device's copy at once and re-read
+ * behind it. What counts is the server's own answer (lib/listAnswers): the
+ * whole read succeeded, and every row it gave is on screen. So the device's
+ * empty copy, which a retry puts back first, is never taken for "none" unless
+ * the server said none. A shop that is not local-first has `loading` and
+ * `freshness` to go by. The desktop app is always 'answered': it works from its
+ * own copy, as before.
+ */
+export function useListAnswer(table, tenantId, rows, { loading = false, freshness = null, online = true } = {}) {
+  const key = listKey(table, tenantId);
+  const read = useSyncExternalStore(onListRead, () => listRead(key), () => listRead(key));
+  const [atOpen] = useState(read);            // an earlier visit's answer says nothing now
+  const ids = read === atOpen ? null : read.ids;
+  const shown = useMemo(() => {
+    if (!ids) return false;
+    if (!ids.size) return true;
+    const here = new Set((rows || []).map((r) => r?.id));
+    return [...ids].every((id) => here.has(id));
+  }, [ids, rows]);
+  // Once answered it stays so, whatever a later refresh puts up, unless the
+  // server gave rows and the screen has none.
+  const [done, setDone] = useState(null);     // { key, none: the server said there are none }
+  const none = shown && !ids.size;
+  useEffect(() => { if (shown) setDone({ key, none }); }, [shown, key, none]);
+  const answered = shown || (done?.key === key && (!!rows?.length || (done.none && !ids?.size)));
+
+  // Read, but its rows never reached the screen.
+  const landing = read !== atOpen && !read.out && read.ok && !answered;
+  const [late, setLate] = useState(null);     // the read that never landed
+  const busy = useSyncExternalStore(subscribeLane, laneBusy, laneBusy);
+  useEffect(() => {
+    if (!landing || busy) return undefined;
+    const t = setTimeout(() => setLate(read), LANDING_MS);
+    return () => clearTimeout(t);
+  }, [landing, busy, read]);
+
+  // Nothing asked for it in the time a page needs to ask: do not claim to be loading.
+  const askKey = online && !loading ? key : null;
+  const [unasked, setUnasked] = useState(null);
+  useEffect(() => {
+    setUnasked(null);
+    if (!askKey) return undefined;
+    const t = setTimeout(() => setUnasked(askKey), ASK_MS);
+    return () => clearTimeout(t);
+  }, [askKey]);
+
+  if (isElectron()) return 'answered';
+  if (!localFirstEnabled()) {
+    if (freshness?.error) return 'failed';
+    return loading || freshness?.savedCopy ? 'waiting' : 'answered';
+  }
+  if (answered) return 'answered';
+  if (!online) return 'failed';
+  if (read.out) return 'waiting';
+  if (read !== atOpen) return landing && late !== read ? 'waiting' : 'failed';
+  return unasked === key ? 'failed' : 'waiting';
+}
+
+/**
+ * A server figure with its saved copy: `fresh`, which the server gave at `at`
+ * (ms), is saved with that time; until it arrives `saved` is { value, at } from
+ * this device, or null. Never once the read has `failed`: the page then says so.
+ */
+export function useSavedFigure(userId, tenantId, part, key, fresh, at, failed = false) {
+  useEffect(() => { if (fresh) saveFigure(userId, tenantId, part, key, fresh, at); }, [userId, tenantId, part, key, fresh, at]);
+  // Read again when `fresh` goes (a refresh): the answer it just had is saved by then.
+  const saved = useMemo(() => (fresh ? null : readSavedFigure(userId, tenantId, part, key)), [userId, tenantId, part, key, fresh]);
+  return failed ? null : saved;
 }

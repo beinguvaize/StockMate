@@ -7,12 +7,13 @@ import { useNotifications } from '../context/NotificationContext';
 import { MODULES_CONFIG } from '../lib/constants';
 import { staffCreateSchema, passwordStrength } from '../lib/validation';
 import { effectivePlan } from '../lib/tenancy';
-import { cn } from '../lib/utils';
+import { cn, generateUUID } from '../lib/utils';
 import {
   templatesFor, seatsFull, blankForm, formFromUser, pickTemplate, togglePermission, visibleUsers,
   rolesOf, primaryRole, roleLabel, canOpenWords, userRowActions, initialsOf, avatarTone, seatNote, strengthWords,
 } from '../lib/usersView';
 import { canManageUsers } from '../lib/userPermissions';
+import { classifyWrite } from '../lib/serverReach';
 import Dialog from '../components/ui/Dialog';
 import OptionCard, { OptionGroup } from '../components/ui/OptionCard';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '../components/ui/table';
@@ -20,6 +21,7 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import WriteFailure from '../components/invoices/WriteFailure';
 import { Toggle, Pill, Label, Hint } from '../components/expenses/parts';
+import { syncLoginAccess, allowSignIn, pendingUnbans, markUnban, syncAllLogins } from '../lib/loginAccess';
 
 /**
  * Users & roles (web redesign, approved mockups users-01 to 08).
@@ -76,13 +78,36 @@ const Users = () => {
   const [confirmError, setConfirmError] = useState(null);
   const [busy, setBusy] = useState(false);
   const [rowFailure, setRowFailure] = useState(null);
+  // Logins switched on whose sign-in could not be allowed yet (this device).
+  const [unbanPending, setUnbanPending] = useState(() => pendingUnbans(currentTenantId));
+  const [retrying, setRetrying] = useState(null);
+  // Opening Users with a failed switch-on left over: ask the server to put
+  // every login in step once (idempotent); clear the list when it is done.
+  React.useEffect(() => {
+    if (!currentTenantId || !canChange) return undefined;
+    const left = pendingUnbans(currentTenantId);
+    setUnbanPending(left);
+    if (!left.length) return undefined;
+    let live = true;
+    syncAllLogins().then((done) => {
+      if (!live || !done) return;
+      left.forEach((id) => markUnban(currentTenantId, id, false));
+      setUnbanPending(pendingUnbans(currentTenantId));
+    });
+    return () => { live = false; };
+  }, [currentTenantId, canChange]);
   const [seatBlock, setSeatBlock] = useState(null);   // refused before any write: every seat is in use
+  // One id per opened "New login" form: a second press after an unclear
+  // answer writes the same staff row again instead of a second one.
+  const [addId, setAddId] = useState(null);
+  // The last save may have gone through: Create stays held, like ClientForm.
+  const unconfirmed = !editingUser && !!formError && !formError.validation && classifyWrite(formError).maySaved;
 
   const closeForm = () => { setIsAdding(false); setEditingUser(null); setFormError(null); };
   const openAdd = () => {
     if (!canChange) return;
     if (full) { setSeatBlock(seatsFullMessage()); return; }
-    setEditingUser(null); setFormData(blankForm()); setFormError(null); setIsAdding(true); };
+    setEditingUser(null); setFormData(blankForm()); setFormError(null); setAddId(generateUUID()); setIsAdding(true); };
   const openEdit = (user) => { if (!canChange) return; setEditingUser(user); setFormData(formFromUser(user)); setFormError(null); setIsAdding(true); };
 
   // Body scroll lock while the form is open, as before.
@@ -93,7 +118,7 @@ const Users = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (isSaving || !canChange) return;
+    if (isSaving || !canChange || unconfirmed) return;
     setFormError(null);
     if (!editingUser && full) { setFormError({ validation: seatsFullMessage() }); return; }
     setIsSaving(true);
@@ -117,7 +142,7 @@ const Users = () => {
           return;
         }
         let failure = null;
-        const success = await addUser(formData, { onError: (err) => { failure = err; } });
+        const success = await addUser({ ...formData, id: addId }, { onError: (err) => { failure = err; } });
         if (!success) { setFormError(failure || new Error('The login was not created.')); return; }
       }
       setIsAdding(false);
@@ -142,22 +167,45 @@ const Users = () => {
     if (!canChange) return;
     if (full) { setSeatBlock(seatsFullMessage()); return; }
     const err = await setStatus(user, 'ACTIVE');
-    if (err) setRowFailure(err);
+    if (err) { setRowFailure(err); return; }
+    // Allow signing in again (login-access). The switch-on already stands;
+    // a failure is remembered so the row offers a retry.
+    const later = await allowSignIn(currentTenantId, user.id);
+    setUnbanPending(pendingUnbans(currentTenantId));
+    if (later) addNotification(later, 'warning', 9000);
+  };
+
+  const retrySignIn = async (user) => {
+    if (!canChange || retrying) return;
+    setRetrying(user.id);
+    const later = await allowSignIn(currentTenantId, user.id);
+    setRetrying(null);
+    setUnbanPending(pendingUnbans(currentTenantId));
+    addNotification(later || `${user.name || 'This login'} can sign in again.`, later ? 'warning' : 'success', 9000);
   };
 
   const runConfirm = async () => {
     if (!confirm || busy || !canChange) return;
     setBusy(true); setConfirmError(null);
     let err = null;
+    let queued = false;
     try {
       if (confirm.kind === 'deactivate') err = await setStatus(confirm.user, 'INACTIVE');
       else {
         const res = await deleteUser(confirm.user.id);
         if (!res?.success) err = res?.error || new Error('The server refused the removal.');
+        // Desktop offline: the removal is queued, not on the server yet, so
+        // there is no session to end now (see login-access for replays).
+        else if (res.queued) queued = true;
       }
     } catch (ex) { err = ex; }
+    if (err) { setBusy(false); setConfirmError(err); return; }
+    // The switch-off stands. End its sessions too; if that fails, say so.
+    const later = queued ? null : await syncLoginAccess(confirm.user.id, false);
+    markUnban(currentTenantId, confirm.user.id, false);
+    setUnbanPending(pendingUnbans(currentTenantId));
     setBusy(false);
-    if (err) { setConfirmError(err); return; }
+    if (later) addNotification(later, 'warning', 9000);
     setConfirm(null);
   };
   const closeConfirm = () => { if (!busy) { setConfirm(null); setConfirmError(null); } };
@@ -247,6 +295,10 @@ const Users = () => {
                           {acts.canEdit && (
                             <Button variant="ghost" size="icon-sm" aria-label={`Edit ${user.name}`} title="Edit permissions" onClick={() => openEdit(user)}><Pencil /></Button>
                           )}
+                          {acts.canToggle && acts.active && unbanPending.includes(user.id) && (
+                            <Button variant="ghost" size="xs" disabled={retrying === user.id} onClick={() => retrySignIn(user)}
+                              title="Switched on, but signing in was not allowed yet">Let them sign in again</Button>
+                          )}
                           {acts.canToggle && (acts.active
                             ? <Button variant="ghost" size="xs" onClick={() => { setConfirmError(null); setConfirm({ kind: 'deactivate', user }); }}>Deactivate</Button>
                             : <Button variant="ghost" size="xs" onClick={() => activate(user)}>Activate</Button>)}
@@ -293,7 +345,7 @@ const Users = () => {
         footer={(
           <div className="flex w-full items-center gap-2 border-t border-sep pt-3.5">
             <Button variant="secondary" onClick={closeForm}>Cancel</Button>
-            <Button type="submit" form="login-form" disabled={isSaving} className="ml-auto">
+            <Button type="submit" form="login-form" disabled={isSaving || unconfirmed} className="ml-auto">
               {isSaving ? 'Saving…' : editingUser ? 'Save permissions' : 'Create login'}
             </Button>
           </div>

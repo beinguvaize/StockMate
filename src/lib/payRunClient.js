@@ -13,6 +13,7 @@
  * to the anon key under Electron's file://.
  */
 import { supabase } from './supabase';
+import { UNREACHABLE_TEXT } from './serverReach.js';
 
 const TIMEOUT_MS = 25000;
 
@@ -56,10 +57,9 @@ export async function fetchPayRun({ tenantId, from, to, includeOnLeave = [], adj
         adjustments: cleanAdjustments(adjustments),
       }),
     });
-  } catch (e) {
-    throw new PayRunError('connection', e?.name === 'AbortError'
-      ? 'The server took too long to answer.'
-      : 'Could not reach the server. Check the connection.');
+  } catch {
+    // No answer at all: no connection, or our own 25 s limit ran out.
+    throw new PayRunError('connection', UNREACHABLE_TEXT);
   } finally {
     clearTimeout(timer);
   }
@@ -71,6 +71,13 @@ export async function readReply(res) {
   let json = null;
   try { json = await res.json(); } catch { /* a gateway error can have no JSON body */ }
   if (!res.ok || !json?.run) {
+    // A gateway answering for a stalled database (502/503/504), or the
+    // function saying it could not read: the server did not answer. Said
+    // plainly, never as a refusal. payroll-run saves nothing, so "Nothing was
+    // changed" is true.
+    if ([502, 503, 504].includes(res.status) || json?.reason === 'read_failed') {
+      throw new PayRunError('connection', UNREACHABLE_TEXT, json?.reason || null);
+    }
     const why = json?.message || (res.status === 401 ? 'Sign in again.' : `The server answered ${res.status}.`);
     throw new PayRunError('reason', why, json?.reason || null);
   }

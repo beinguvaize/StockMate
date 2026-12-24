@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
 import { realtimeEnabled } from '../lib/realtime';
+import { withStatus } from '../lib/serverReach';
 
 const APP_VERSION = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_APP_VERSION) || 'dev';
 
@@ -84,12 +85,12 @@ export const useBugReports = (tenantId, { adminMode = false, enabled = true } = 
       page_url:    typeof window !== 'undefined' ? window.location.href : null,
       user_agent:  typeof navigator !== 'undefined' ? navigator.userAgent : null,
     };
-    const { error } = await supabase.from('bug_reports').insert(payload);
+    const { error } = withStatus(await supabase.from('bug_reports').insert(payload));
     return { error };
   };
 
   const updateStatus = async (id, patch) => {
-    const { error } = await supabase.from('bug_reports').update(patch).eq('id', id);
+    const { error } = withStatus(await supabase.from('bug_reports').update(patch).eq('id', id));
     if (!error) await fetchAll();
     return { error };
   };
@@ -108,7 +109,7 @@ export const useBugReports = (tenantId, { adminMode = false, enabled = true } = 
       return { error: new Error(`addNote: unknown visibility ${visibility}`) };
     }
     const { data: { user } } = await supabase.auth.getUser();
-    const { error } = await supabase.from('bug_report_notes').insert({
+    const { error } = withStatus(await supabase.from('bug_report_notes').insert({
       report_id: reportId,
       // Overwritten by the trigger from the report itself; sent so the insert
       // satisfies NOT NULL.
@@ -117,14 +118,14 @@ export const useBugReports = (tenantId, { adminMode = false, enabled = true } = 
       body: text.slice(0, 4000),
       author_id: user?.id || null,
       author_name: user?.email || null,
-    });
+    }));
     if (!error) await fetchAll();
     return { error };
   };
 
   const deleteNote = async (noteId) => {
-    const { error } = await supabase.from('bug_report_notes')
-      .update({ deleted_at: new Date().toISOString() }).eq('id', noteId);
+    const { error } = withStatus(await supabase.from('bug_report_notes')
+      .update({ deleted_at: new Date().toISOString() }).eq('id', noteId));
     if (!error) await fetchAll();
     return { error };
   };

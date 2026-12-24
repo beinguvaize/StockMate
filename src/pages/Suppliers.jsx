@@ -8,7 +8,7 @@ import { usePeople } from '../hooks/usePeople';
 import { usePurchases } from '../hooks/usePurchases';
 import { RefreshFailedStrip } from '../components/UpdatingState';
 import { todayISOInAppTZ } from '../lib/utils';
-import { classifyWriteFailure } from '../lib/writeOutcome';
+import { classifyWrite } from '../lib/serverReach';
 import { decoratedSupplierBills, supplierRows, supplierKpis } from '../lib/supplierView';
 import SupplierWorkspace from '../components/suppliers/SupplierWorkspace';
 import SupplierPanel from '../components/suppliers/SupplierPanel';
@@ -106,7 +106,7 @@ export default function Suppliers() {
             return null;
           }
           console.error('[suppliers] delete failed:', res?.error);
-          const f = classifyWriteFailure(res?.error || 'The server gave no reason.', { noun: 'delete' });
+          const f = classifyWrite(res?.error || 'The server gave no reason.', { noun: 'delete' });
           return f.maySaved
             ? { tone: 'warn', message: `${f.title}. It may have gone through: reload the list to check. (${f.detail})` }
             : { tone: 'bad', message: `Not deleted: ${f.detail}` };

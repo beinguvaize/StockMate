@@ -5,6 +5,7 @@
  * TenantSetup, exactly as it was.
  */
 import { INDIAN_STATES } from './gstStates';
+import { PLANS } from './tenancy';
 
 export const SETUP_STEPS = ['Plan', 'Type', 'Name', 'Phone', 'Address', 'State'];
 
@@ -158,26 +159,38 @@ export const filterStates = (query, list = INDIAN_STATES) => {
   return list.filter((s) => s.name.toLowerCase().includes(q) || s.code === q);
 };
 
-/** Plan cards on step 1. Prices and limits match tenancy.js PLANS. */
+// Card numbers come from tenancy.js PLANS, so a price, bill cap or seat cap
+// changed there shows here without a second edit.
+const priceOf = (id) => PLANS[id].price.replace('/yr', '');
+/** "300 bills a month" / "Unlimited bills". */
+export const billsLine = (id) => (PLANS[id].maxInvoices < 0 ? 'Unlimited bills' : `${PLANS[id].maxInvoices} bills a month`);
+/** "1 user" / "3 users" / "Unlimited users". */
+export const usersLine = (id) => {
+  const n = PLANS[id].maxUsers;
+  if (n < 0) return 'Unlimited users';
+  return `${n} user${n === 1 ? '' : 's'}`;
+};
+
+/** Plan cards on step 1. Prices and limits read from tenancy.js PLANS. */
 export const SETUP_PLANS = [
   {
-    id: 'FREE', label: 'Free', price: '₹0', per: '', tagline: 'Try everything a single shop needs.',
-    features: ['Dashboard, inventory', 'Sales and counter', 'GST invoices', 'Clients, expenses', '100 invoices a month', '1 user'],
+    id: 'FREE', label: 'Free', price: priceOf('FREE'), per: '', tagline: 'Try everything a single shop needs.',
+    features: ['Dashboard, inventory', 'Sales and counter', 'GST invoices', 'Clients, expenses', billsLine('FREE'), usersLine('FREE')],
     locked: ['Purchases, suppliers', 'Reports, payroll'],
   },
   {
-    id: 'GROWTH', label: 'Growth', price: '₹1,999', per: '/ year', tagline: 'For a shop finding its feet.', badge: 'Most popular',
-    features: ['All Free features', 'Purchases and suppliers', 'Reports', 'GSTR export', '1,000 invoices a month', '3 users'],
-    locked: ['Payroll', 'Vehicles, manufacturing', 'Multi-location stock'],
+    id: 'GROWTH', label: 'Growth', price: priceOf('GROWTH'), per: '/ year', tagline: 'For a shop finding its feet.', badge: 'Most popular',
+    features: ['All Free features', 'Purchases and suppliers', 'Estimates', 'Basic reports, Profit & Loss', 'GSTR export', billsLine('GROWTH'), usersLine('GROWTH')],
+    locked: ['Detailed reports', 'Payroll', 'Vehicles, manufacturing', 'Multi-location stock'],
   },
   {
-    id: 'PRO', label: 'Pro', price: '₹2,999', per: '/ year', tagline: 'For growing teams.',
-    features: ['All Growth features', 'Payroll and attendance', 'Vehicles and routes', 'Estimates, manufacturing', 'Multi-location stock', 'Price lists, WAC costing', 'Unlimited invoices, 5 users'],
-    locked: ['White label, API'],
+    id: 'PRO', label: 'Pro', price: priceOf('PRO'), per: '/ year', tagline: 'For growing teams.',
+    features: ['All Growth features', 'Detailed reports', 'Payroll and attendance', 'Vehicles and routes', 'Manufacturing', 'Multi-location stock', 'Price lists, WAC costing', `${billsLine('PRO')}, ${usersLine('PRO')}`],
+    locked: ['Audit log', 'Barcode labels'],
   },
   {
-    id: 'ENTERPRISE', label: 'Enterprise', price: '₹7,999', per: '/ year', tagline: 'For several locations.',
-    features: ['All Pro features', 'User management', 'Audit log', 'API access, white label', 'Priority support', 'Unlimited users'],
+    id: 'ENTERPRISE', label: 'Enterprise', price: priceOf('ENTERPRISE'), per: '/ year', tagline: 'For several locations.',
+    features: ['All Pro features', 'Audit log', 'Barcode labels', 'Priority support', usersLine('ENTERPRISE')],
     locked: [],
   },
 ];
@@ -191,19 +204,19 @@ export const planLabel = (id) =>
  */
 const INCLUDES = {
   FREE: {
-    items: ['Dashboard', 'Inventory', 'Sales, counter and GST invoices', 'Clients', 'Expenses and Day Book', '100 invoices a month'],
+    items: ['Dashboard', 'Inventory', 'Sales, counter and GST invoices', 'Clients', 'Expenses and Day Book', billsLine('FREE')],
     more: 'Purchases, suppliers and reports come with Growth; payroll with Pro.',
   },
   GROWTH: {
-    items: ['Dashboard and reports', 'Inventory and purchases', 'Sales, counter and GST invoices', 'Clients and suppliers', 'Expenses and Day Book', 'GSTR export', '1,000 invoices a month'],
-    more: 'Payroll, vehicles, manufacturing and multi-location stock come with Pro.',
+    items: ['Dashboard and basic reports', 'Inventory and purchases', 'Sales, counter and GST invoices', 'Clients and suppliers', 'Estimates', 'Expenses and Day Book', 'GSTR export', billsLine('GROWTH')],
+    more: 'Detailed reports, payroll, vehicles, manufacturing and multi-location stock come with Pro.',
   },
   PRO: {
-    items: ['Everything in Growth', 'Payroll and attendance', 'Vehicles and routes', 'Estimates and manufacturing', 'Multi-location stock', 'Price lists and WAC costing', 'Unlimited invoices'],
-    more: 'API access, white label and audit log come with Enterprise.',
+    items: ['Everything in Growth', 'Detailed reports', 'Payroll and attendance', 'Vehicles and routes', 'Manufacturing', 'Multi-location stock', 'Price lists and WAC costing', billsLine('PRO')],
+    more: 'Audit log and barcode labels come with Enterprise.',
   },
   ENTERPRISE: {
-    items: ['Everything in Pro', 'User management', 'Audit log', 'API access and white label', 'Priority support', 'Unlimited users'],
+    items: ['Everything in Pro', 'Audit log', 'Barcode labels', 'Priority support', usersLine('ENTERPRISE')],
     more: null,
   },
 };

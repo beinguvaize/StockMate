@@ -5,7 +5,7 @@ import { useDialogClose } from '../../hooks/useDialogClose';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import WriteFailure from '../invoices/WriteFailure';
-import { classifyWriteFailure } from '../../lib/writeOutcome';
+import { classifyWrite } from '../../lib/serverReach';
 import { cn } from '../../lib/utils';
 import { money } from '../../lib/clientView';
 import { Pill } from '../payroll/parts';
@@ -71,7 +71,7 @@ export default function ClientForm({ client = null, addClient, updateClient, onC
   useDialogClose(() => { if (!saving) onCancel(); }, { lockScroll: false });
 
   const set = (k) => (e) => setF((p) => ({ ...p, [k]: e?.target ? e.target.value : e }));
-  const unconfirmed = failure && classifyWriteFailure(failure).maySaved;
+  const unconfirmed = failure && classifyWrite(failure).maySaved;
 
   const submit = async (e) => {
     e?.preventDefault();
