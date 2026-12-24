@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { todayISOInAppTZ } from '../../../../lib/utils';
 import { Button } from '../../../../components/ui/button';
 import { Input } from '../../../../components/ui/input';
 import OptionCard from '../../../../components/ui/OptionCard';
@@ -18,7 +19,6 @@ export default function OutstandingPromptModal({ clientId, clientName, outstandi
   const [busy, setBusy]               = useState(false);
   const [collectErr, setCollectErr]   = useState('');
   const collectState = useSaveStatus();
-  const today = new Date().toISOString().slice(0, 10);
   const fmt   = (v) => `${currency}${Number(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
   const collect = async (amount) => {
@@ -27,7 +27,7 @@ export default function OutstandingPromptModal({ clientId, clientName, outstandi
     setCollectErr('');
     collectState.start();
     let r;
-    try { r = await onRecordPayment(clientId, amount, today, 'Collected at POS', [], method); }
+    try { r = await onRecordPayment(clientId, amount, todayISOInAppTZ(), 'Collected at POS', [], method); }
     catch (e) { r = { success: false, error: e }; }
     setBusy(false);
     if (r && r.success === false) {
