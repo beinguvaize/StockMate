@@ -887,6 +887,7 @@ fn render_backup(t: &Till, s: &S, now: &Stamp) {
     s.set_bk_copies(model(rows));
     // choosing a drive
     s.set_bk_pick(t.bk_pick);
+    s.set_bk_pin(t.bk_pin.as_ref().map_or(-1, |p| p.len() as i32));
     s.set_bk_cur(t.bk_cur as i32);
     s.set_bk_busy(t.bk_busy);
     s.set_bk_looking(v.drives.is_none());

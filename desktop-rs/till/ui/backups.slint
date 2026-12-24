@@ -3,7 +3,8 @@
 import { Tok } from "tokens.slint";
 import { Icon, Icons, Kbd, Pill, Btn, Th, UiText, TightText, NumText, UiNumText, Hint } from "components.slint";
 import { S, Words, DriveRow } from "state.slint";
-import { Pane } from "screens.slint";
+import { Pane, ErrorLine } from "screens.slint";
+import { PinBox } from "people.slint";
 
 component Box inherits Rectangle {
     background: Tok.surface;
@@ -276,6 +277,24 @@ export component BackupScreen inherits Rectangle {
                     padding-top: 16px;
                     spacing: 12px;
                     StateCard { }
+                    if S.bk-pin == -1 && S.msg != 0: ErrorLine { code: S.msg; }
+                    if S.bk-pin != -1: Box {
+                        height: ask.preferred-height;
+                        ask := VerticalLayout {
+                            padding: 16px;
+                            spacing: 8px;
+                            TightText { text: @tr("Your PIN, {}", S.cashier-name); font-size: 14px; font-weight: 600; color: Tok.ink; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                PinBox { width: 300px; len: S.bk-pin; least: 6; focused: true; }
+                                VerticalLayout { alignment: center; Btn { text: @tr("Go on"); key: @tr("Enter"); clicked => { S.press("Enter"); } } }
+                                VerticalLayout { alignment: center; Btn { text: @tr("Cancel"); key: @tr("Esc"); kind: 1; clicked => { S.press("Esc"); } } }
+                            }
+                            UiText { text: @tr("Another drive takes the place of this one. Only an owner can do that."); font-size: 12.5px; color: Tok.body; }
+                            ErrorLine { code: S.msg; }
+                        }
+                    }
                     if S.bk-chosen: PlaceCard { }
                     if S.bk-state == 4 || S.bk-state == 5 || S.bk-state == 6: ToDo {
                         todo: S.bk-state == 6 || S.bk-fail == 0 ? "" : BackupWords.to-do(S.bk-fail);

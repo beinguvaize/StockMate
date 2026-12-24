@@ -352,6 +352,7 @@ export global S {
     in property <DriveRow> bk-drive;
     in property <[CopyRow]> bk-copies;
     in property <int> bk-damaged;
+    in property <int> bk-pin: -1;          // the owner's PIN is asked: digits typed (-1 = no)
     in property <bool> bk-pick;            // choosing a drive
     in property <bool> bk-looking;
     in property <[DriveRow]> bk-drives;
@@ -551,6 +552,7 @@ export global Words {
         if (code == 83) { return @tr("Too many wrong PINs. {} An owner can sign in (Ctrl L) and do it.", wait(arg.to-float())); }
         if (code == 84) { return @tr("Closed: nothing was typed for some minutes."); }
         if (code == 85) { return @tr("No owner has a PIN on this PC yet."); }
+        if (code == 92) { return @tr("Only the owner changes the backup drive. The owner signs in on this PC and opens this page."); }
         return "";
     }
     pure function tries(left: int) -> string {
