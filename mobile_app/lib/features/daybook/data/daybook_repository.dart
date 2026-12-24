@@ -75,17 +75,18 @@ class DaybookRepository {
     required List<DayBookRecord> dayBookList,
   }) async {
     final stamp = await readStamp(tenantId, date);
-    // The list holds the newest 60 rows. A day not in it is asked for by
-    // date: not finding it in the list does not mean it was never opened.
-    var rec = dayBookList.where((r) => r.date == date).firstOrNull;
-    var dayUnknown = false;
-    if (rec == null) {
-      try {
-        rec = await readDay(tenantId, date);
-      } catch (e) {
-        debugPrint('[daybook] the row of $date could not be read: $e');
-        dayUnknown = true;
-      }
+    // The day's own row, always asked for after the stamp: the list can be
+    // older, and its count would then be closed over the newer one the stamp
+    // covers. Unread, the list's row is only shown: no count and no close.
+    DayBookRecord? rec;
+    var dayUnknown = false, rowUnread = false;
+    try {
+      rec = await readDay(tenantId, date);
+    } catch (e) {
+      debugPrint('[daybook] the row of $date could not be read: $e');
+      rec = dayBookList.where((r) => r.date == date).firstOrNull;
+      dayUnknown = rec == null;
+      rowUnread = true;
     }
     final hasOpening = rec != null;
     final openingBal = rec?.openingBalance ?? 0.0;
@@ -115,7 +116,7 @@ class DaybookRepository {
     // never synced to the phone. Null when it could not be read, and the
     // screen then says the day's cash out may be missing refunds.
     List<Map<String, dynamic>>? refunds;
-    var servedFromCache = false;
+    var servedFromCache = rowUnread;
     try {
       final results = await Future.wait([
         _client.from('sales').select('id, totalAmount, paymentMethod, paymentStatus, paidAmount, shopId, date, updated_at, customerInfo, items, created_at')

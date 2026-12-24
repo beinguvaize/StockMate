@@ -254,6 +254,33 @@ void main() {
     }
   });
 
+  test("the day's row is read after its stamp: a count saved after the list was read is the one shown and closed", () async {
+    final paths = <String>[];
+    final client = SupabaseClient('http://standin.localhost', 'standin-key',
+        httpClient: MockClient((req) async {
+      final what = req.url.pathSegments.last;
+      paths.add(what);
+      return http.Response(
+          what == 'day_book_stamp'
+              ? '"with 480"'
+              : what == 'day_book'
+                  ? jsonEncode([{'id': 'D', 'tenant_id': 'T1', 'date': day, 'opening_balance': 500, 'physical_cash': 480, 'variance': -20}])
+                  : '[]',
+          200, request: req, headers: {'content-type': 'application/json'});
+    }));
+    addTearDown(client.dispose);
+    // Read before the other device saved 480.
+    final list = [
+      DayBookRecord.fromMap({'id': 'D', 'tenant_id': 'T1', 'date': day, 'opening_balance': 500, 'physical_cash': 510, 'variance': 10}),
+    ];
+    for (final old in [list, const <DayBookRecord>[]]) {
+      paths.clear();
+      final l = await DaybookRepository(client).buildLedger(tenantId: 'T1', date: day, dayBookList: old);
+      expect([l.savedPhysicalCash, l.savedVariance, l.stamp], [480, -20, 'with 480']);
+      expect(paths.indexOf('day_book'), greaterThan(paths.indexOf('day_book_stamp')));
+    }
+  });
+
   // ── the screen ──────────────────────────────────────────────────────────
   Future<void> show(WidgetTester t, _Saves s, DayBookLedger Function() read) async {
     t.view.physicalSize = const Size(1200, 6000);

@@ -46,7 +46,9 @@ Future<DayBookLedger> day({
         ? purchases
         : table == 'supplier_payments'
             ? supplierPayments
-            : <Map<String, dynamic>>[];
+            : table == 'day_book'
+                ? [{'id': 'DB', 'tenant_id': 't1', 'date': today, 'opening_balance': 1000}]
+                : <Map<String, dynamic>>[];
     return http.Response(jsonEncode(body), 200,
         request: req, headers: {'content-type': 'application/json'});
   }));
