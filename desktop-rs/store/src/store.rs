@@ -171,13 +171,43 @@ pub struct RefusedItem {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OfflineClock {
     pub install_unix: i64,
-    /// None until the sender exists and reaches the server once.
+    /// The last contact, in the server's time. None until the server was reached once.
     pub last_sync_unix: Option<i64>,
+    /// The server's clock minus this PC's, at that contact.
+    pub server_offset_secs: i64,
+    /// Was the clock put right since? Decided at the first bill after the contact, and kept until
+    /// the next contact. None: no bill yet.
+    pub put_right: Option<bool>,
     /// 7 or 30, by plan. Local setting for now; default 30.
     pub plan_days: i64,
     /// Latest bill time this PC has seen. Goes down only to the server's time, at a contact
     /// (`SqlStore::server_time_is`).
     pub high_water_unix: i64,
+}
+
+impl OfflineClock {
+    /// How long ago the last contact was, when this PC's clock says `now`.
+    ///
+    /// The contact is in the server's time, the clock may be wrong: it is read either as it is,
+    /// or with the difference it had at the contact (see [`looks_put_right`]).
+    pub fn secs_without_contact(&self, now: i64) -> i64 {
+        // Moving the clock back never adds days: count from the latest time seen.
+        let seen = now.max(self.high_water_unix);
+        let Some(contact) = self.last_sync_unix else { return (seen - self.install_unix).max(0) };
+        let put_right = self.put_right.unwrap_or_else(|| looks_put_right(contact, self.server_offset_secs, now));
+        (seen - contact + if put_right { 0 } else { self.server_offset_secs }).max(0)
+    }
+}
+
+/// Has a clock that was wrong at the last contact been put right since, or is it still wrong?
+/// A time before the contact is impossible, so it rules one of the two out. If both are possible
+/// it is the one with the shorter time since the contact: a wrong clock alone does not stop a shop.
+///
+/// Asked anew every day this would change its answer once the days since the contact are more than
+/// the clock was off, and give those days away. So it is asked at the first bill, and kept.
+fn looks_put_right(contact: i64, offset: i64, now: i64) -> bool {
+    let (as_it_is, as_it_was) = (now - contact, now + offset - contact);
+    as_it_was < 0 || (as_it_is >= 0 && as_it_is < as_it_was)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1037,15 +1067,28 @@ impl SqlStore {
         Ok(())
     }
 
-    /// The server has just said what time it is. No bill was made after that, so a "latest bill
-    /// time" from a clock that ran ahead ends here. Only ever lowers it, and never below the
-    /// server's time: a clock that is behind that still stops new bills.
-    pub fn server_time_is(&mut self, unix: i64) -> Result<(), StoreError> {
-        // looked at first: nearly always there is nothing to write
-        if self.setting_i64("clock_high_water_unix").is_some_and(|high| high > unix) {
-            self.conn
-                .execute("UPDATE settings SET value = ?1 WHERE key = 'clock_high_water_unix' AND CAST(value AS INTEGER) > ?2", params![unix.to_string(), unix])
-                .map_err(db_err)?;
+    /// A contact: the server has just said what time it is, and this PC's clock said `pc`.
+    /// The contact is kept in the server's time, never in this PC's.
+    ///
+    /// No bill was made after that, so a "latest bill time" from a clock that ran ahead ends
+    /// here. It is only ever lowered, and never below the server's time: a clock that is behind
+    /// that still stops new bills.
+    pub fn server_time_is(&mut self, unix: i64, pc: i64) -> Result<(), StoreError> {
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_err)?;
+        note_contact(&tx, unix, pc).map_err(db_err)?;
+        tx.commit().map_err(db_err)
+    }
+
+    /// This PC's clock says `pc`, and the server cannot be reached. If the clock was ahead at the
+    /// contact and is now behind that time, or behind the last bill, somebody has put it right,
+    /// whatever was decided before. Later on nobody could tell. (Five minutes: a clock that sets
+    /// itself a little is not put right.)
+    pub fn clock_says(&mut self, pc: i64) -> Result<(), StoreError> {
+        let offset = self.setting_i64("server_offset_secs").unwrap_or(0);
+        let Some(contact) = self.setting_i64("last_sync_unix").filter(|_| offset < 0) else { return Ok(()) };
+        let before = (contact - offset).max(self.setting_i64("clock_high_water_unix").unwrap_or(0));
+        if pc < before - 300 && self.setting_i64("clock_put_right") != Some(1) {
+            self.set_setting("clock_put_right", "1")?;
         }
         Ok(())
     }
@@ -1233,7 +1276,29 @@ fn next_number(tx: &rusqlite::Transaction, series: &str, fy: &str) -> rusqlite::
     )
 }
 
+/// `SqlStore::server_time_is`, inside a write that is already open.
+pub fn note_contact(tx: &rusqlite::Transaction, unix: i64, pc: i64) -> rusqlite::Result<()> {
+    let mut put = tx.prepare_cached("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)")?;
+    put.execute(["last_sync_unix", &unix.to_string()])?;
+    put.execute(["server_offset_secs", &(unix - pc).to_string()])?;
+    tx.prepare_cached("DELETE FROM settings WHERE key = 'clock_put_right'")?.execute([])?;
+    tx.prepare_cached("UPDATE settings SET value = ?1 WHERE key = 'clock_high_water_unix' AND CAST(value AS INTEGER) > ?2")?.execute(params![unix.to_string(), unix])?;
+    Ok(())
+}
+
+/// At the first bill after a contact: see [`looks_put_right`].
+fn decide_put_right(tx: &rusqlite::Transaction, now: i64) -> rusqlite::Result<()> {
+    let mut read = tx.prepare_cached("SELECT CAST(value AS INTEGER) FROM settings WHERE key = ?1")?;
+    let mut get = |key: &str| read.query_row([key], |r| r.get::<_, i64>(0)).optional();
+    if let (None, Some(contact)) = (get("clock_put_right")?, get("last_sync_unix")?) {
+        let right = looks_put_right(contact, get("server_offset_secs")?.unwrap_or(0), now);
+        tx.execute("INSERT INTO settings (key, value) VALUES ('clock_put_right', ?1)", [i64::from(right).to_string()])?;
+    }
+    Ok(())
+}
+
 fn raise_high_water(tx: &rusqlite::Transaction, unix: i64) -> rusqlite::Result<()> {
+    decide_put_right(tx, unix)?;
     tx.execute(
         "INSERT INTO settings (key, value) VALUES ('clock_high_water_unix', ?1)
          ON CONFLICT (key) DO UPDATE SET value = CAST(MAX(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER)) AS TEXT)",
@@ -1637,6 +1702,8 @@ impl TillStore for SqlStore {
         OfflineClock {
             install_unix: install,
             last_sync_unix: self.setting_i64("last_sync_unix"),
+            server_offset_secs: self.setting_i64("server_offset_secs").unwrap_or(0),
+            put_right: self.setting_i64("clock_put_right").map(|v| v != 0),
             plan_days: self.setting_i64("plan_offline_days").unwrap_or(30),
             high_water_unix: self.setting_i64("clock_high_water_unix").unwrap_or(install),
         }

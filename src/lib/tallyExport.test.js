@@ -42,6 +42,15 @@ describe('a voucher balances, or nothing is written', () => {
     expect(voucherImbalance(buildSaleVoucher(sale({ roundOff: -0.35 })))).toBe(0);
   });
 
+  it('a damaged bill, its GST and round-off above its total: Sales is a debit, and it balances', () => {
+    const v = buildSaleVoucher(sale({ taxable: -30.5, cgst: 65, sgst: 65, roundOff: 0.5 })); // total 100
+    expect(v.entries.map((e) => [e.ledger, e.amount, e.deemedPositive])).toEqual([
+      ['Acme Traders', -100, true], ['Sales', -30.5, true], ['CGST', 65, false], ['SGST', 65, false], ['Round Off', 0.5, false],
+    ]);
+    expect(voucherImbalance(v)).toBe(0);
+    expect(() => buildTallyXml({ vouchers: [buildSaleVoucher(sale()), v] })).not.toThrow();
+  });
+
   it('balances a purchase', () => {
     expect(voucherImbalance(buildPurchaseVoucher({
       id: 'PUR-1', date: '2026-10-12', partyName: 'Hassan Traders',
