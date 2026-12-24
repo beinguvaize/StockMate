@@ -2,8 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/dashboard/presentation/dashboard_logic.dart' show compactRupees;
+import 'package:supabase_flutter/supabase_flutter.dart'
+    show PostgrestFilterBuilder, PostgrestList;
 import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter/services.dart';
+import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/clients_suppliers/data/models/supplier.dart';
@@ -15,40 +18,50 @@ import 'package:mobile_app/features/purchases/presentation/purchases_screen.dart
 
 // ─── Supplier transactions provider ──────────────────────────────────────────
 // Provider key: "supplierId|supplierName"
+//
+// The web's rule (src/lib/supplierMatch.js): a bill with a supplier_id belongs
+// to that supplier and nobody else; a bill with none goes by name, and only
+// when exactly one supplier has the name.
 final supplierTransactionsProvider =
     FutureProvider.family<List<_SupplierTxn>, String>((ref, key) async {
-  final parts = key.split('|');
-  final supplierId = parts.isNotEmpty ? parts[0] : '';
-  final supplierName = parts.length > 1 ? parts[1] : '';
-  if (supplierId.isEmpty && supplierName.isEmpty) return [];
+  final cut = key.indexOf('|');
+  final supplierId = cut < 0 ? key : key.substring(0, cut);
+  final supplierName = cut < 0 ? '' : key.substring(cut + 1);
+  if (supplierId.isEmpty) return [];
+  final ctx = await ref.watch(tenantContextProvider.future);
+  if (ctx == null) return [];
 
-  List data = [];
-  // Try supplier_id first (more reliable)
-  if (supplierId.isNotEmpty) {
+  // Without the supplier list nobody can say the name is this supplier's alone.
+  var nameIsTheirsAlone = false;
+  if (supplierName.isNotEmpty) {
     try {
-      final result = await supabase
-          .from('purchases')
-          .select('id, total_amount, date, payment_type, status').isFilter('deleted_at', null)
-          .eq('supplier_id', supplierId)
-          .order('date', ascending: false)
-          .limit(50);
-      data = result as List;
-    } catch (_) {}
-  }
-  // Fallback to name match if no results or supplier_id query failed
-  if (data.isEmpty && supplierName.isNotEmpty) {
-    final result = await supabase
-        .from('purchases')
-        .select('id, total_amount, date, payment_type, status').isFilter('deleted_at', null)
-        .eq('supplier_name', supplierName)
-        .order('date', ascending: false)
-        .limit(50);
-    data = result as List;
+      final all = await ref.watch(suppliersProvider.future);
+      nameIsTheirsAlone =
+          all.where((s) => s.name == supplierName).length == 1;
+    } catch (e) {
+      debugPrint('[supplierBills] supplier list unread: $e');
+    }
   }
 
-  return data
-      .map((row) => _SupplierTxn.fromMap(row as Map<String, dynamic>))
-      .toList();
+  PostgrestFilterBuilder<PostgrestList> bills() => supabase
+      .from('purchases')
+      .select('id, total_amount, date, payment_type, status')
+      .isFilter('deleted_at', null)
+      .eq('tenant_id', ctx.tenantId);
+  final data = <Map<String, dynamic>>[
+    ...await bills()
+        .eq('supplier_id', supplierId)
+        .order('date', ascending: false)
+        .limit(50),
+    if (nameIsTheirsAlone)
+      ...await bills()
+          .isFilter('supplier_id', null)
+          .eq('supplier_name', supplierName)
+          .order('date', ascending: false)
+          .limit(50),
+  ]..sort((a, b) => '${b['date'] ?? ''}'.compareTo('${a['date'] ?? ''}'));
+
+  return data.take(50).map(_SupplierTxn.fromMap).toList();
 });
 
 class _SupplierTxn {
