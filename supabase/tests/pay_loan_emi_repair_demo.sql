@@ -2,8 +2,14 @@
 -- REPAIR (NOT APPLIED; owner's call): past loan EMIs of the DEMO shop only
 -- ==============================================================
 -- Needs 20270220 first. Touches one shop: 3d666d92-f5b4-44c3-a811-270557ad2fc6.
--- Prod read-only count (17 Dec): 7 LOAN_EMI rows; their interest was paid
--- out twice, 2,569 in all. This file stops if it finds anything else.
+-- Read-only listing (24 Dec): 7 old LOAN_EMI rows. ONE of them had its
+-- interest paid out of the bank twice, 2,569. Only that one is repaired.
+-- The other six are listed and left exactly as they are:
+--   * the interest expense has no cash-book row of its own: paid once;
+--   * the note names interest, but no expense exists: interest is missing
+--     from the P&L, and inventing an expense is not this file's job;
+--   * the note names no interest (rows put in when the shop was set up).
+-- This file stops if it finds anything else.
 --
 -- TWO RUNS.
 --   1. As it is: LIST ONLY. It pairs every old EMI row with its interest
@@ -18,36 +24,39 @@
 --   the interest amount (the EMI note's "int ₹<n>");
 --   the date; the payment mode (expense payment_method = EMI mode);
 --   created within a day of each other.
--- Every pair must be one-to-one, every old EMI with interest above 0 must
--- have exactly one expense, and the totals must be the counted 7 / 2,569;
--- anything else stops with nothing changed.
+-- A pair is repaired only when its expense has its own EXPENSE cash-book OUT
+-- row (that row is the second payment). Every pair must be one-to-one, one
+-- cash row to one expense, and the totals must be the counted 7 old EMIs,
+-- 1 to repair, 2,569; anything else stops with nothing changed.
 --
 -- What run 2 does, in one statement:
 --   a. Snapshots, kept until the owner drops them:
---        public._repair_20270220_pairs  the matched pairs
---        public._repair_20270220_emi    the old EMI rows it posts
---        public._repair_20270220_exp    the interest expenses, before
---        public._repair_20270220_txn    the EXPENSE cash rows it removes
---        public._repair_20270220_glj / _gll  their interest journals, before
---   b. Each matched interest expense is re-marked payment_method LOAN_EMI
+--        public._repair_20270220_pairs  the repaired pair
+--        public._repair_20270220_emi    its old EMI row, which it posts
+--        public._repair_20270220_exp    its interest expense, before
+--        public._repair_20270220_txn    the EXPENSE cash row it removes
+--        public._repair_20270220_glj / _gll  the interest journal, before
+--   b. That interest expense is re-marked payment_method LOAN_EMI
 --      (under the pay_loan_emi marker): post_expense_to_ledger removes its
 --      second cash/bank OUT row; gl_post_expenses re-posts it Dr 5200 /
 --      Cr 2300 instead of Cr 1000.
---   c. Each old EMI row gets its journal Dr 2300 / Cr 1000, written here
+--   c. That old EMI row gets its journal Dr 2300 / Cr 1000, written here
 --      (20270220's trigger posts only rows pay_loan_emi wrote).
--- After: cash book and GL cash each go up by the interest that was paid
--- twice; P&L unchanged; 2300 carries the principal paid. The repaired rows
--- become read-only like new ones (trg_loan_emi_guard).
+-- After: the cash book and GL cash each get back the interest that was paid
+-- twice, less the EMI the GL never had; P&L unchanged; 2300 carries that
+-- EMI's principal. The repaired rows become read-only like new ones
+-- (trg_loan_emi_guard). The other six EMIs still have no journal.
 -- Undo: supabase/tests/pay_loan_emi_repair_demo_undo.sql.
 
 DO $repair$
 DECLARE
   v_tenant      uuid    := '3d666d92-f5b4-44c3-a811-270557ad2fc6';
   v_want_emis   int     := 7;
+  v_want_fix    int     := 1;
   v_want_double numeric := 2569;
   v_apply       boolean := COALESCE(current_setting('repair.apply', true), '') = 'yes';
-  v_emis int; v_pairs int; v_dup int; v_unpaired int; v_double numeric; v_left int; v_j int; v_bad int;
-  v_cash_before numeric; v_cash_after numeric; v_list text;
+  v_emis int; v_pairs int; v_dup int; v_fix int; v_rows int; v_double numeric; v_left int; v_j int; v_bad int;
+  v_cash_before numeric; v_cash_after numeric; v_list text; v_rest text;
   v_row record; v_journal uuid;
 BEGIN
   PERFORM set_config('lock_timeout', '10s', true);
@@ -81,37 +90,46 @@ BEGIN
   SELECT count(*) INTO v_dup FROM (
     SELECT emi_id FROM _emi_pairs GROUP BY 1 HAVING count(*) > 1
     UNION ALL SELECT exp_id FROM _emi_pairs GROUP BY 1 HAVING count(*) > 1) x;
-  SELECT count(*) INTO v_unpaired FROM _emi_old m
-   WHERE COALESCE(m.note_interest, 0) > 0 AND NOT EXISTS (SELECT 1 FROM _emi_pairs p WHERE p.emi_id = m.id);
-  SELECT COALESCE(sum(t.amount), 0) INTO v_double FROM public.account_transactions t
-   WHERE t.tenant_id = v_tenant AND t.ref_type = 'EXPENSE' AND t.direction = 'OUT'
-     AND t.ref_id IN (SELECT exp_id FROM _emi_pairs);
+  -- paid twice = the interest expense has its own cash-book row
+  CREATE TEMP TABLE _emi_fix ON COMMIT DROP AS
+    SELECT p.* FROM _emi_pairs p WHERE EXISTS (
+      SELECT 1 FROM public.account_transactions t
+       WHERE t.tenant_id = v_tenant AND t.ref_type = 'EXPENSE' AND t.direction = 'OUT' AND t.ref_id = p.exp_id);
+  SELECT count(*) INTO v_fix FROM _emi_fix;
+  SELECT count(*), COALESCE(sum(t.amount), 0) INTO v_rows, v_double FROM public.account_transactions t
+   WHERE t.tenant_id = v_tenant AND t.ref_type = 'EXPENSE' AND t.ref_id IN (SELECT exp_id FROM _emi_fix);
   SELECT string_agg(format('[%s %s EMI %s ↔ %s interest %s %s]', p.emi_date, p.loan_name, p.emi_id, p.exp_id, p.interest, p.payment_method),
                     ' ' ORDER BY p.emi_date, p.emi_id)
-    INTO v_list FROM _emi_pairs p;
+    INTO v_list FROM _emi_fix p;
+  SELECT string_agg(format('[%s %s EMI %s: %s]', m.date, m.loan_name, m.id,
+           CASE WHEN EXISTS (SELECT 1 FROM _emi_pairs p WHERE p.emi_id = m.id) THEN 'interest ' || m.note_interest || ' paid once'
+                WHEN COALESCE(m.note_interest, 0) > 0 THEN 'interest ' || m.note_interest || ', no expense exists'
+                ELSE 'no interest in its note' END), ' ' ORDER BY m.date, m.id)
+    INTO v_rest FROM _emi_old m WHERE m.id NOT IN (SELECT emi_id FROM _emi_fix);
 
-  IF v_dup > 0 OR v_unpaired > 0 OR v_emis <> v_want_emis OR v_double <> v_want_double THEN
-    RAISE EXCEPTION 'repair: expected % old EMIs and % paid twice; found % old EMIs, % pairs, % ambiguous, % EMIs with no interest expense, % paid twice; nothing changed. Pairs: %',
-      v_want_emis, v_want_double, v_emis, v_pairs, v_dup, v_unpaired, v_double, COALESCE(v_list, 'none');
+  IF v_dup > 0 OR v_emis <> v_want_emis OR v_fix <> v_want_fix OR v_rows <> v_fix OR v_double <> v_want_double THEN
+    RAISE EXCEPTION 'repair: expected % old EMIs, % to repair, % paid twice; found % old EMIs, % pairs, % ambiguous, % to repair with % cash rows, % paid twice; nothing changed. To repair: %. Not repaired: %',
+      v_want_emis, v_want_fix, v_want_double, v_emis, v_pairs, v_dup, v_fix, v_rows, v_double, COALESCE(v_list, 'none'), COALESCE(v_rest, 'none');
   END IF;
   IF NOT v_apply THEN
-    RAISE EXCEPTION 'LIST ONLY, nothing changed: % old EMIs, % pairs, % paid twice. %', v_emis, v_pairs, v_double, v_list
-      USING HINT = 'Check the pairs with the owner, then run again after: SET repair.apply = ''yes'';';
+    RAISE EXCEPTION 'LIST ONLY, nothing changed: % old EMIs, % to repair, % paid twice. To repair: %. Not repaired: %',
+      v_emis, v_fix, v_double, v_list, COALESCE(v_rest, 'none')
+      USING HINT = 'Check the lists with the owner, then run again after: SET repair.apply = ''yes'';';
   END IF;
 
   -- a. snapshots
   PERFORM public.gl_loans_account(v_tenant);
-  CREATE TABLE public._repair_20270220_pairs AS SELECT * FROM _emi_pairs;
+  CREATE TABLE public._repair_20270220_pairs AS SELECT * FROM _emi_fix;
   CREATE TABLE public._repair_20270220_emi AS
-    SELECT t.* FROM public.account_transactions t WHERE t.tenant_id = v_tenant AND t.id IN (SELECT id FROM _emi_old);
+    SELECT t.* FROM public.account_transactions t WHERE t.tenant_id = v_tenant AND t.id IN (SELECT emi_id FROM _emi_fix);
   CREATE TABLE public._repair_20270220_exp AS
-    SELECT e.* FROM public.expenses e WHERE e.tenant_id = v_tenant AND e.id IN (SELECT exp_id FROM _emi_pairs);
+    SELECT e.* FROM public.expenses e WHERE e.tenant_id = v_tenant AND e.id IN (SELECT exp_id FROM _emi_fix);
   CREATE TABLE public._repair_20270220_txn AS
     SELECT t.* FROM public.account_transactions t
-     WHERE t.tenant_id = v_tenant AND t.ref_type = 'EXPENSE' AND t.ref_id IN (SELECT exp_id FROM _emi_pairs);
+     WHERE t.tenant_id = v_tenant AND t.ref_type = 'EXPENSE' AND t.ref_id IN (SELECT exp_id FROM _emi_fix);
   CREATE TABLE public._repair_20270220_glj AS
     SELECT j.* FROM public.gl_journals j
-     WHERE j.tenant_id = v_tenant AND j.reference_type = 'EXPENSE' AND j.reference_id IN (SELECT exp_id FROM _emi_pairs);
+     WHERE j.tenant_id = v_tenant AND j.reference_type = 'EXPENSE' AND j.reference_id IN (SELECT exp_id FROM _emi_fix);
   CREATE TABLE public._repair_20270220_gll AS
     SELECT l.* FROM public.gl_lines l WHERE l.journal_id IN (SELECT id FROM public._repair_20270220_glj);
   REVOKE ALL ON public._repair_20270220_pairs, public._repair_20270220_emi, public._repair_20270220_exp,
@@ -124,10 +142,10 @@ BEGIN
   -- b. interest: no second cash row; accrues on the loan
   PERFORM set_config('app.loan_emi', 'on', true);
   UPDATE public.expenses SET payment_method = 'LOAN_EMI'
-   WHERE tenant_id = v_tenant AND id IN (SELECT exp_id FROM _emi_pairs);
+   WHERE tenant_id = v_tenant AND id IN (SELECT exp_id FROM _emi_fix);
   PERFORM set_config('app.loan_emi', '', true);
 
-  -- c. EMI journals for the old rows
+  -- c. the EMI journal for its old row
   FOR v_row IN SELECT * FROM public._repair_20270220_emi WHERE direction = 'OUT' AND COALESCE(amount, 0) > 0 LOOP
     PERFORM public.gl_drop_source_journal(v_tenant, 'LOAN_EMI', v_row.id);
     INSERT INTO public.gl_journals (tenant_id, date, reference_type, reference_id, description)
@@ -141,20 +159,20 @@ BEGIN
 
   -- checks
   SELECT count(*) INTO v_left FROM public.account_transactions
-   WHERE tenant_id = v_tenant AND ref_type = 'EXPENSE' AND ref_id IN (SELECT exp_id FROM _emi_pairs);
+   WHERE tenant_id = v_tenant AND ref_type = 'EXPENSE' AND ref_id IN (SELECT exp_id FROM _emi_fix);
   SELECT count(*) INTO v_j FROM public.gl_journals
    WHERE tenant_id = v_tenant AND reference_type = 'LOAN_EMI' AND reference_id IN (SELECT id FROM _emi_old);
   SELECT COALESCE(sum(l.credit - l.debit), 0) INTO v_cash_after
     FROM public.gl_lines l WHERE l.tenant_id = v_tenant AND l.account_id = public.gl_account_id(v_tenant, '1000');
   SELECT count(*) INTO v_bad FROM (
     SELECT l.journal_id FROM public.gl_lines l WHERE l.tenant_id = v_tenant GROUP BY 1 HAVING sum(l.debit) <> sum(l.credit)) x;
-  IF v_left <> 0 OR v_j <> v_emis OR v_bad <> 0
+  IF v_left <> 0 OR v_j <> v_fix OR v_bad <> 0
      OR v_cash_after - v_cash_before
         <> (SELECT COALESCE(sum(amount), 0) FROM public._repair_20270220_emi WHERE direction = 'OUT')
            - (SELECT COALESCE(sum(amount), 0) FROM public._repair_20270220_exp) THEN
     RAISE EXCEPTION 'repair self-check failed: cash rows left %, EMI journals %, unbalanced %, GL cash credit change % (want EMIs - interest)',
       v_left, v_j, v_bad, v_cash_after - v_cash_before;
   END IF;
-  RAISE NOTICE 'repair done: % EMIs posted, % interest expenses re-marked, % cash paid twice removed', v_emis, v_pairs, v_double;
+  RAISE NOTICE 'repair done: % EMI posted, % interest expense re-marked, % paid twice removed. Not repaired: %', v_fix, v_fix, v_double, COALESCE(v_rest, 'none');
 END
 $repair$;

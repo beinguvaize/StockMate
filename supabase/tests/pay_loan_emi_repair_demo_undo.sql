@@ -2,10 +2,10 @@
 -- UNDO the demo-shop EMI repair (pay_loan_emi_repair_demo.sql)
 -- ==============================================================
 -- Puts back exactly what the snapshots hold, in one statement:
---   * the EMI journals the repair wrote for the old rows are dropped;
---   * the interest expenses get their old payment method AND updated_at;
---   * the removed EXPENSE cash rows come back with their own ids;
---   * the interest journals come back as they were (same ids and lines).
+--   * the EMI journal the repair wrote is dropped;
+--   * the interest expense gets its old payment method AND updated_at;
+--   * the removed EXPENSE cash row comes back with its own id;
+--   * the interest journal comes back as it was (same id and lines).
 -- Rows go back with the triggers standing aside (app.restoring) and the
 -- updated_at trigger on expenses switched off for that one update.
 -- Drops the snapshot tables at the end.
