@@ -7,6 +7,7 @@ import 'dart:io';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/core/database/database.dart';
+import 'package:mobile_app/core/database/mirror_tables.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 void main() {
@@ -49,5 +50,10 @@ void main() {
     expect((await db.select(db.syncMutations).getSingle()).payload, contains('S-OFFLINE'));
     final marks = await db.customSelect('SELECT tbl FROM sync_marks').get();
     expect(marks.map((r) => r.data['tbl']), ['clients']);
+
+    // The sync that follows writes barcodes into the upgraded table.
+    await db.into(db.products).insertOnConflictUpdate(productFromServer(
+        {'id': 'P1', 'tenant_id': 'T1', 'name': 'Soap', 'barcode': '8901234567894'}));
+    expect((await db.select(db.products).getSingle()).barcode, '8901234567894');
   });
 }

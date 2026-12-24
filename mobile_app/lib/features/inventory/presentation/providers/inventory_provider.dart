@@ -3,6 +3,7 @@ import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:mobile_app/core/database/database.dart';
 import 'package:mobile_app/core/database/delta_sync.dart';
+import 'package:mobile_app/core/utils/barcode.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/inventory/data/repositories/product_repository.dart';
 import 'package:mobile_app/main.dart';
@@ -78,10 +79,12 @@ final filteredProductsProvider = Provider<AsyncValue<List<Product>>>((ref) {
 
   return productsAsync.whenData((products) {
     if (searchQuery.isEmpty) return products;
+    // The scan button puts the code in this box, so a barcode finds here too.
+    final byCode = findByCode(products, searchQuery);
     return products.where((p) {
       final matchName = p.name.toLowerCase().contains(searchQuery);
       final matchSku = p.sku?.toLowerCase().contains(searchQuery) ?? false;
-      return matchName || matchSku;
+      return matchName || matchSku || p.id == byCode?.id;
     }).toList();
   });
 });

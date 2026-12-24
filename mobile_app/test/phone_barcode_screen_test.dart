@@ -7,6 +7,7 @@
 //  - The scan on a purchase finds it by the same rules.
 
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:drift/native.dart';
@@ -21,8 +22,10 @@ import 'package:mobile_app/core/database/database.dart' hide Tenant, Client;
 import 'package:mobile_app/core/database/mirror_tables.dart';
 import 'package:mobile_app/core/database/sync_service.dart';
 import 'package:mobile_app/core/database/sync_status_pill.dart' show connectivityProvider;
+import 'package:mobile_app/core/utils/barcode.dart';
 import 'package:mobile_app/core/widgets/barcode_scanner_screen.dart';
 import 'package:mobile_app/features/inventory/presentation/add_product_screen.dart';
+import 'package:mobile_app/features/inventory/presentation/inventory_screen.dart';
 import 'package:mobile_app/features/inventory/presentation/providers/inventory_provider.dart';
 import 'package:mobile_app/features/logistics/presentation/providers/driver_provider.dart';
 import 'package:mobile_app/features/purchases/presentation/purchases_screen.dart';
@@ -76,7 +79,9 @@ void main() {
     }
   }
 
-  Future<void> open(WidgetTester t, Widget screen, List<Map<String, dynamic>> rows) async {
+  // [watchProducts] false: nothing else on screen has loaded the product list.
+  Future<void> open(WidgetTester t, Widget screen, List<Map<String, dynamic>> rows,
+      {bool watchProducts = true}) async {
     t.view.physicalSize = const Size(900, 1800);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
@@ -97,6 +102,8 @@ void main() {
       tenantProfileProvider.overrideWith((ref) async => {'tax_mode': 'NONE'}),
       posStoresProvider.overrideWith((ref) async => const []),
       topSellingQtyProvider.overrideWith((ref) async => const {}),
+      // No realtime socket: its retry timer outlives the test.
+      productsRealtimeSubscriberProvider.overrideWith((ref) {}),
     ]);
     addTearDown(() async {
       await t.pumpWidget(const SizedBox());
@@ -109,7 +116,7 @@ void main() {
       child: Consumer(builder: (context, ref, _) {
         ref.watch(tenantContextProvider);
         ref.watch(tenantProfileProvider);
-        ref.watch(productsProvider);
+        if (watchProducts) ref.watch(productsProvider);
         return MaterialApp(home: screen);
       }),
     ));
@@ -128,6 +135,22 @@ void main() {
         .toList();
     expect(codes, hasLength(1));
     expect(codes.single, startsWith('29'));
+  });
+
+  testWidgets('"Make one" passes over a code a product already has', (t) async {
+    final used = '290000000000${ean13CheckDigit('290000000000')}';
+    barcodeRandom = _Digits([...List.filled(10, 0), ...List.filled(10, 1)]);
+    addTearDown(() => barcodeRandom = Random());
+    await open(t, const AddProductScreen(), [row('P9', 'Salt', barcode: used)], watchProducts: false);
+    await t.ensureVisible(find.text('Make one'));
+    await t.tap(find.text('Make one'));
+    await pumps(t);
+    final codes = t
+        .widgetList<EditableText>(find.byType(EditableText))
+        .map((e) => e.controller.text)
+        .where((v) => v.length == 13)
+        .toList();
+    expect(codes, ['291111111111${ean13CheckDigit('291111111111')}']);
   });
 
   Future<void> scan(WidgetTester t, String code) async {
@@ -194,4 +217,31 @@ void main() {
       expect(find.text(name == 'Soap' ? 'Rice' : 'Soap'), findsNothing);
     });
   }
+
+  for (final (what, code, name) in [
+    ('a barcode', '8901234567894', 'Soap'),
+    ('13 digits of a stored 12', '1234567890135', 'Rice'),
+    ('a SKU, as before', 'RICE-5', 'Rice'),
+  ]) {
+    testWidgets('an Inventory scan of $what shows that product', (t) async {
+      await open(t, const Scaffold(body: InventoryScreen()), shop);
+      t.takeException(); // the test font overflows the stock card by 4 px
+      await scan(t, code);
+      expect(find.text(name), findsOneWidget);
+      expect(find.text(name == 'Soap' ? 'Rice' : 'Soap'), findsNothing);
+    });
+  }
+}
+
+/// A Random that hands out [digits] in turn.
+class _Digits implements Random {
+  _Digits(this.digits);
+  final List<int> digits;
+  var _i = 0;
+  @override
+  int nextInt(int max) => digits[_i++];
+  @override
+  bool nextBool() => false;
+  @override
+  double nextDouble() => 0;
 }

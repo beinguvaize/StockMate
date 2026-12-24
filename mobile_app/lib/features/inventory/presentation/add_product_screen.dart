@@ -139,8 +139,12 @@ class _AddProductScreenState extends ConsumerState<AddProductScreen> {
   }
 
   // An in-store code no product on this phone carries already.
-  void _assignBarcode() {
-    final products = ref.read(productsProvider).valueOrNull ?? const [];
+  // Read from the phone's own table: the screen may open before anything has
+  // loaded the product list.
+  Future<void> _assignBarcode() async {
+    final tenantId = ref.read(tenantContextProvider).valueOrNull?.tenantId;
+    final products = await ref.read(productRepositoryProvider).getCachedProducts(tenantId: tenantId);
+    if (!mounted) return;
     final taken = {for (final p in products) if ((p.barcode ?? '').isNotEmpty) p.barcode!};
     setState(() => _barcodeController.text = makeInStoreBarcode(taken));
   }
