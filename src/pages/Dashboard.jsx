@@ -59,6 +59,10 @@ import {
 import { DashboardQuickActions } from '../components/AppLayout';
 import { formatShortDateTime, getAppTimezone, getAppLocale } from '../lib/utils';
 import { realtimeEnabled } from '../lib/realtime';
+import useGoneSupplierBills from '../hooks/useGoneSupplierBills';
+import useSupplierBillsAnswer from '../hooks/useSupplierBillsAnswer';
+import { decoratedSupplierBills, goneSupplierBills } from '../lib/supplierView';
+import { GoneNote, WarnBox } from '../components/suppliers/parts';
 import {
  ResponsiveContainer,
  AreaChart,
@@ -311,7 +315,7 @@ const Dashboard = () => {
 
   // Desktop: returns and supplier payments are read for "You owe": it is the
   // supplier ledger's closing balance (lib/supplierOwed), which needs both.
-  const { purchases: deskPurchases, purchaseReturns, supplierPayments, suppliers, refetch: refetchDeskPurchases, error: deskPurError } = usePurchases(deskTenant);
+  const { purchases: deskPurchases, purchaseReturns, supplierPayments, suppliers, refetch: refetchDeskPurchases, error: deskPurError, loading: deskPurLoading, freshness: deskPurFresh } = usePurchases(deskTenant);
   // Desktop: only the two lists this page reads.
   const { expenses: deskExpenses, refetch: refetchDeskFinance, loading: deskFinLoading, error: deskFinError } = useFinance(deskTenant, { only: FINANCE_LISTS });
   const { accounts, balances: accountBalances, error: accountsError, ledgerError, ledgerLoading, refetch: refetchAccounts } = useAccounts(deskTenant);
@@ -411,6 +415,9 @@ const Dashboard = () => {
  const { refetch: refetchWinPurchases } = winPurchases;
  const { refetch: refetchBalances } = serverBalances;
  const { refetch: refetchRecent } = recentExp;
+ // Web: the unpaid bills of suppliers no longer listed, after the top figures.
+ const webGone = useGoneSupplierBills(desk ? null : belowTenant, todayStr);
+ const { refetch: refetchGone } = webGone;
 
  const { pl: priorPlRead, forKey: priorPlFor, error: priorPlReadError, refetch: refetchPriorPl } = usePLRanged(
    profitCmpWhole ? cmp.range.start : null, profitCmpWhole ? cmp.range.end : null);
@@ -442,8 +449,8 @@ const Dashboard = () => {
     refetchInventory(); refetchSales(); refetchPurchases();
     refetchFinance(); refetchPeople(); refetchOps(); refetchStaffDue();
     fetchKpis(); refetchPl(); refetchPriorPl(); refetchTop();
-    if (!desk) { refetchBalances(); refetchRecent(); } else refetchAccounts();
-  }, [desk, refetchInventory, refetchSales, refetchPurchases, refetchFinance, refetchPeople, refetchOps, refetchStaffDue, fetchKpis, refetchPl, refetchPriorPl, refetchTop, refetchBalances, refetchRecent, refetchAccounts]);
+    if (!desk) { refetchBalances(); refetchRecent(); refetchGone(); } else refetchAccounts();
+  }, [desk, refetchInventory, refetchSales, refetchPurchases, refetchFinance, refetchPeople, refetchOps, refetchStaffDue, fetchKpis, refetchPl, refetchPriorPl, refetchTop, refetchBalances, refetchRecent, refetchGone, refetchAccounts]);
 
   // Back to the tab: inventory, sales, purchases, finance, people, operations
   // and staff dues each refresh themselves on focus (sales only what changed). This
@@ -454,8 +461,8 @@ const Dashboard = () => {
   // period rows and the server balances are read again here.
   const refetchUnwatched = useCallback(() => {
     fetchKpis(); refetchPl(); refetchPriorPl(); refetchTop();
-    if (!desk) { refetchWinExpenses(); refetchWinPurchases(); refetchBalances(); refetchRecent(); }
-  }, [desk, fetchKpis, refetchPl, refetchPriorPl, refetchTop, refetchWinExpenses, refetchWinPurchases, refetchBalances, refetchRecent]);
+    if (!desk) { refetchWinExpenses(); refetchWinPurchases(); refetchBalances(); refetchRecent(); refetchGone(); }
+  }, [desk, fetchKpis, refetchPl, refetchPriorPl, refetchTop, refetchWinExpenses, refetchWinPurchases, refetchBalances, refetchRecent, refetchGone]);
   useRefetchOnFocus(refetchUnwatched, 15_000);
 
   // The internet came back: what the server has not answered is asked again by
@@ -566,6 +573,18 @@ const Dashboard = () => {
  const owed = desk ? deskOwed : (serverBalances.owed || savedOwed?.value || null);
  const owedError = desk ? deskPurError : serverBalances.owedError;
  const owing = owed ? owed.owing : [];
+
+ // Unpaid bills of a supplier no longer listed are not in "You owe": said on
+ // its card, by the Suppliers page's rule (lib/supplierView).
+ // The Suppliers page's rule for both lists. The web figures come from their
+ // own server reads (useGoneSupplierBills), which show nothing until read.
+ const deskBuys = { purchases: deskPurchases, suppliers, loading: deskPurLoading, freshness: deskPurFresh };
+ const deskAnswer = useSupplierBillsAnswer(deskTenant, deskBuys, deskBuys);
+ const deskReady = desk && deskAnswer === 'answered' && !deskPurLoading && !deskPurError;
+ const deskGone = useMemo(() => (!deskReady ? []
+   : goneSupplierBills(decoratedSupplierBills({ suppliers, purchases: deskPurchases, today: todayStr }), suppliers)),
+ [deskReady, suppliers, deskPurchases, todayStr]);
+ const gone = desk ? deskGone : webGone.gone;
 
  // null until attendance and pay runs have been read: the tile shows a dash
  // rather than a 0 nobody checked.
@@ -1175,6 +1194,7 @@ const Dashboard = () => {
            ))}
          </div>
        )}
+       {gone.length > 0 && <WarnBox className="mx-4 mb-3 mt-2"><GoneNote gone={gone} cur={businessProfile?.currencySymbol || '₹'} /></WarnBox>}
        {!owedError && owing.length > 0 && (
          <CardFooter>
            <span>Top {Math.min(LIST_ROWS, owing.length)} of {plural(owed.count, 'supplier')}</span>

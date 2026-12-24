@@ -23,6 +23,8 @@ import InvoiceStatusPills from '../../components/invoices/InvoiceStatusPills';
 import RecordPaymentDialog from '../../components/invoices/RecordPaymentDialog';
 import WriteFailure from '../../components/invoices/WriteFailure';
 import ScaledSheet from '../../components/invoices/ScaledSheet';
+import { RefusedPaymentBand } from '../../components/invoices/RefusedPayment';
+import { useRefusedPayments } from '../../hooks/useRefusedPayments';
 import { useInvoiceActions } from '../../components/invoices/useInvoiceActions';
 import InvoiceTemplate from '../../components/invoice/InvoiceTemplate';
 import POSReceipt from '../../components/invoice/POSReceipt';
@@ -60,6 +62,8 @@ const InvoiceDetail = () => {
   const { invoices, salesReturns = [], loading, recordInvoicePayment, enqueueIrn, refetch } = useSales(currentTenantId, { plan: currentTenant?.plan || 'STARTER' });
   const { clients = [], users: staff = [] } = usePeople(currentTenantId);
   const actions = useInvoiceActions({ recordInvoicePayment, enqueueIrn, refetch, businessProfile, notify: addNotification });
+
+  const refused = useRefusedPayments(currentTenantId);
 
   const inv = useMemo(() => (invoices || []).find((i) => String(i.id) === String(invoiceId)) || null, [invoices, invoiceId]);
   const client = useMemo(() => (inv ? (clients.find((c) => c.id === inv.client_id) || { name: inv.client_name || 'Walk-in' }) : null), [inv, clients]);
@@ -191,6 +195,8 @@ const InvoiceDetail = () => {
       {waiting && (
         <p role="status" className="m-rise mb-3.5 rounded-xl border border-line bg-tile px-3.5 py-2.5 text-[13px] text-body">{WAITING_REASON}</p>
       )}
+
+      <RefusedPaymentBand payments={refused.get(String(inv.sale_id))} number={inv.invoice_number} customer={client?.name} />
 
       {/* Total / paid / balance */}
       <div className="m-rise mb-[18px] grid grid-cols-2 overflow-hidden rounded-[14px] border border-line lg:grid-cols-4" style={{ '--i': 1 }}>

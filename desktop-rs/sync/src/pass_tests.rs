@@ -21,7 +21,7 @@ fn iso(unix: i64) -> String {
 }
 
 fn signed(k: &Ed25519KeyPair, issued: i64, days: i64, over: Value) -> Value {
-    let mut p = json!({"v": 2, "kid": "k1", "tenant": T, "device": D, "plan": "PRO", "status": "ACTIVE", "modules": ["payroll"], "server_now": iso(issued), "expires_at": iso(issued + days * DAY)});
+    let mut p = json!({"v": 2, "kid": "k1", "tenant": T, "device": D, "plan": "PRO", "status": "ACTIVE", "modules": ["payroll"], "request": "", "server_now": iso(issued), "expires_at": iso(issued + days * DAY)});
     for (f, v) in over.as_object().unwrap() {
         p[f] = v.clone();
     }
@@ -80,7 +80,13 @@ fn pc(name: &str) -> Pc {
 
 impl Pc {
     fn contact(&mut self, server: i64, days: i64) {
-        self.k.take(&mut self.s, &signed(&self.key, server, days, json!({})), self.clock, self.up).unwrap();
+        let a = self.answer(server, days);
+        self.k.take(&mut self.s, &a, self.clock, self.up).unwrap();
+    }
+    /// The server's, to a request that the app sends now.
+    fn answer(&mut self, server: i64, days: i64) -> Value {
+        let n = self.k.ask(self.up).unwrap();
+        signed(&self.key, server, days, json!({"request": n}))
     }
     /// The app runs for so long.
     fn run(&mut self, secs: i64) {
@@ -342,7 +348,8 @@ fn child_of_the_pass_kill_test() {
     loop {
         n += 1;
         let at = NOW + n * 3600;
-        k.take(&mut s, &signed(&key, at, 30, json!({})), at - n, Duration::ZERO).unwrap();
+        let asked = k.ask(Duration::ZERO).unwrap();
+        k.take(&mut s, &signed(&key, at, 30, json!({"request": asked})), at - n, Duration::ZERO).unwrap();
         println!("\nTOOK {n}");
     }
 }
@@ -408,16 +415,131 @@ fn the_store_waits_for_the_disk() {
 #[test]
 fn a_pass_that_was_kept_aside_changes_nothing() {
     let mut p = pc("aside");
-    let first = signed(&p.key, NOW, 30, json!({}));
+    let first = p.answer(NOW, 30);
     p.k.take(&mut p.s, &first, NOW, p.up).unwrap();
+    assert_eq!(p.k.take(&mut p.s, &first, p.clock, p.up), Err(PassError::NotAsked), "one answer, once");
     p.off(10 * DAY);
-    assert_eq!(p.k.take(&mut p.s, &first, p.clock, p.up), Err(PassError::Old));
+    // even one that answers: it says a time that is over
+    let old = p.answer(NOW, 30);
+    assert_eq!(p.k.take(&mut p.s, &old, p.clock, p.up), Err(PassError::Old));
     assert_eq!(p.days(), 20);
     // a shorter one counts too: the plan ends
     p.contact(NOW + 10 * DAY, 2);
     assert_eq!(p.days(), 2);
     p.off(0);
     assert_eq!(p.days(), 2);
+}
+
+type InFile = Vec<(&'static str, Option<String>)>;
+
+fn file(p: &Pc) -> InFile {
+    [PASS, TIMES, SEAL].map(|k| (k, p.s.setting(k))).to_vec()
+}
+
+fn put_back(p: &mut Pc, old: &InFile) {
+    for (k, v) in old {
+        match v {
+            Some(v) => p.s.set_setting(k, v).unwrap(),
+            None => drop(p.s.conn().execute("DELETE FROM settings WHERE key = ?1", [k]).unwrap()),
+        }
+    }
+}
+
+/// The second Tester's way past the pass (#595): the clock is right, an old copy of the file is put
+/// back with any note, and a real answer that was kept is given to the app once more. It gave 348
+/// days for 30. The copy is made while the app waits for that very answer.
+#[test]
+fn a_kept_answer_wins_no_days_with_an_old_file() {
+    for f in ["first contact", "before the first pass"] {
+        for n in ["old", "none", "damaged", "of another till", "of now"] {
+            for asks in [false, true] {
+                let mut p = pc("kept");
+                let mut copy = file(&p);
+                if f == "first contact" {
+                    p.contact(NOW, 30);
+                    p.off(DAY);
+                }
+                let number = p.k.ask(p.up).unwrap();
+                if f == "first contact" {
+                    copy = file(&p);
+                }
+                let everything: String = p.s.conn().query_row("SELECT group_concat(value) FROM settings", [], |r| r.get(0)).unwrap();
+                let note = p.beside.load().unwrap();
+                assert!(!everything.contains(&number) && !note.iter().any(|n| n.contains(&number)), "the number is in memory only");
+                let kept = signed(&p.key, p.clock, 30, json!({"request": number}));
+                p.k.take(&mut p.s, &kept, p.clock, p.up).unwrap();
+                p.off(29 * DAY);
+                assert_eq!(p.days(), 1);
+
+                let of_now = p.beside.load().unwrap().unwrap();
+                put_back(&mut p, &copy);
+                match n {
+                    "old" => *p.beside.0.lock().unwrap() = note.clone(),
+                    "none" => p.beside.clear().unwrap(),
+                    "damaged" => p.beside.save(&format!("{of_now}0")).unwrap(),
+                    "of another till" => p.beside.save(&of_now.replace(D, "dddddddd-0000-4000-8000-000000000002")).unwrap(),
+                    _ => {}
+                }
+                p.off(2 * DAY);
+                if asks {
+                    p.k.ask(p.up).unwrap();
+                }
+                let before = (p.k.pass().cloned(), p.k.times);
+                let said = p.k.take(&mut p.s, &kept, p.clock, p.up);
+                assert_eq!(said, Err(PassError::NotAsked), "{f}, note {n}, asks {asks}");
+                assert_eq!((p.k.pass().cloned(), p.k.times), before);
+                assert!(!p.at().may_write(AFTER_END), "{f}, note {n}: {:?}", p.at());
+            }
+        }
+    }
+}
+
+/// Stopped while it waits: the next start asks anew, and the answer to the old number is no answer.
+#[test]
+fn stopped_while_it_waits_for_the_answer() {
+    let mut p = pc("waits");
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..50 {
+        let late = p.answer(NOW, 30);
+        p.off(5);
+        assert_eq!(p.k.take(&mut p.s, &late, p.clock, p.up), Err(PassError::NotAsked), "nothing asked yet");
+        let now = p.k.ask(p.up).unwrap();
+        assert!(seen.insert(now.clone()) && now.len() == 32);
+        assert_eq!(p.k.take(&mut p.s, &late, p.clock, p.up), Err(PassError::NotAsked), "the answer to the old one");
+        assert_eq!(p.at(), Standing::NoPass);
+    }
+    p.contact(p.clock, 30);
+    assert_eq!(p.days(), 30);
+}
+
+/// The time is set by the answer, so one that was held back would set it back by so much.
+#[test]
+fn an_answer_that_comes_late_is_refused() {
+    let within = ANSWER_WITHIN.as_secs();
+    for (after, good) in [(0, true), (within, true), (within + 1, false), (25 * DAY as u64, false)] {
+        let mut p = pc("late");
+        p.up = Duration::from_secs(1000);
+        let a = p.answer(NOW, 30);
+        p.up += Duration::from_secs(after);
+        p.clock += after as i64;
+        assert_eq!(p.k.take(&mut p.s, &a, p.clock, p.up).is_ok(), good, "{after} s");
+    }
+    // a newer request, a wrong answer: the first one's is not waited for any more
+    let mut p = pc("late2");
+    let a = p.answer(NOW, 30);
+    let b = p.answer(NOW, 30);
+    assert_eq!(p.k.take(&mut p.s, &a, NOW, p.up), Err(PassError::NotAsked));
+    assert_eq!(p.k.take(&mut p.s, &b, NOW, p.up), Err(PassError::NotAsked), "one request, one answer");
+    let (other, _) = key(9);
+    let n = p.k.ask(p.up).unwrap();
+    assert_eq!(p.k.take(&mut p.s, &signed(&other, NOW, 30, json!({"request": n})), NOW, p.up), Err(PassError::BadSignature));
+    // and one without a number is no pass
+    let mut none = serde_json::from_str::<Value>(a["payload"].as_str().unwrap()).unwrap();
+    none.as_object_mut().unwrap().remove("request");
+    let payload = none.to_string();
+    let none = json!({"kid": "k1", "sig": hex(p.key.sign(payload.as_bytes()).as_ref()), "payload": payload});
+    p.k.ask(p.up).unwrap();
+    assert_eq!(p.k.take(&mut p.s, &none, NOW, p.up), Err(PassError::Unreadable("request")));
 }
 
 /// Clocks are wrong without any bad will. One contact must always be enough.
