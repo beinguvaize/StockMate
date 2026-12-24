@@ -11,7 +11,7 @@ import useReportData from './useReportData';
 import { loadError } from '../../lib/reportsView';
 import ReportHeader from './ReportHeader';
 import { KPI, SectionHead } from './ReportBits';
-import { isCountableSale, presetRange } from './reportUtils';
+import { presetRange } from './reportUtils';
 import { formatCurrency } from '../../lib/utils';
 import { useTenant } from '../../context/TenantContext';
 import { shadowStatementReport } from '../../lib/rustcore/statementShadow';
@@ -37,8 +37,7 @@ const ClientStatementReport = () => {
   // Data fetching
   const { data: clients,  loading: cLoading, error: rdErr1, refetch: rdRe1 } = useReportData({ table: 'clients',         select: 'id, name, phone, outstanding_balance' });
   const { data: salesRaw,    loading: sLoading, error: rdErr2, refetch: rdRe2 } = useReportData({ table: 'sales',            select: 'id, date, totalAmount, paidAmount, paymentMethod, customerInfo, shopId, status, paymentStatus, voided_at', dateColumn: 'date', filters: dateFilters });
-  const sales = useMemo(() => salesRaw.filter(isCountableSale), [salesRaw]);
-  const { data: invoices, loading: iLoading, error: rdErr3, refetch: rdRe3 } = useReportData({ table: 'invoices',         select: 'id, client_id, client_name, grand_total, paid_amount, payment_status, date, sale_id', dateColumn: 'date', filters: dateFilters });
+  const { data: invoices, loading: iLoading, error: rdErr3, refetch: rdRe3 } = useReportData({ table: 'invoices',         select: 'id, client_id, client_name, grand_total, paid_amount, payment_status, status, date, sale_id', dateColumn: 'date', filters: dateFilters });
   const { data: payments, loading: pLoading, error: rdErr4, refetch: rdRe4 } = useReportData({ table: 'client_payments',  select: 'id, client_id, amount, date, payment_method', dateColumn: 'date', filters: dateFilters });
 
   const loading = cLoading || sLoading || iLoading || pLoading;
@@ -65,7 +64,7 @@ const ClientStatementReport = () => {
   );
 
   // Build ledger rows for selected client
-  const { ledgerRows, kpis } = useMemo(() => clientStatementRows(clientId, sales, invoices), [clientId, sales, invoices]);
+  const { ledgerRows, kpis } = useMemo(() => clientStatementRows(clientId, salesRaw, invoices), [clientId, salesRaw, invoices]);
 
   // The Rust core's second opinion (lib/rustcore/statementShadow): shows and changes nothing.
   const { currentTenantId } = useTenant();
