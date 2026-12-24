@@ -35,7 +35,7 @@ One rule, as Postgres `ROUND(numeric)`: nearest, a half away from zero. Use `mon
 A sum of saved figures (balance, day book, P&L) adds figures that are already rounded. Do not work them out again from the lines unless the server function does.
 
 ## Pack prices
-A quotation, proforma, challan or Invoice only keeps the price of one piece: 926.50 for 3 as 308.8333333333333. `packPriceOf` (`src/lib/rustcore/estimateShadow.js`) finds the fraction with the smallest `price_per` those digits can have come from, and the core works on that. It covers packs of 2 to 1,000 pieces, part packs to the gram (0.15 kg), a price with GST taken out (divided by 1.18), and both together: `price_per` up to 140,000. A pack may cost over Rs 10 crore; one piece must be under it. In `packPrice.test.js`, 20,000 documents of each kind, the core's total and GST are right on all of them.
+A quotation, proforma, challan or Invoice only keeps the price of one piece: 926.50 for 3 as 308.8333333333333. `packPriceOf` (`src/lib/rustcore/estimateShadow.js`) finds the fraction with the smallest `price_per` those digits can have come from, and the core works on that. It covers packs of 2 to 1,000 pieces, part packs to the gram (0.15 kg), a price with GST taken out (divided by 1.18), and both together: `price_per` up to 140,000. A pack may cost over Rs 10 crore; one piece must be under it. In `packPrice.test.js`, 20,000 documents of each kind, the core's total and GST are right on every one it compares, and the web's total too, but for 8 in the run of packs over Rs 10 crore: on totals of Rs 400 crore and more it can fall a rupee short.
 
 A number has 15 to 17 digits, so for very dear goods two packs can fit the same digits:
 

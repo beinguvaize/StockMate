@@ -83,6 +83,13 @@ export function packPriceOf(price) {
   return (per <= PACK_SIZES && alone(PACK_SIZES)) || alone(MAX_PER) ? { paise, per } : { unsure: true };
 }
 
+/** corePrice, but a price of Rs 1 crore to 10 crore for one piece goes as text: the core takes `price_e4` only to Rs 1 crore. */
+function documentPrice(rate) {
+  const p = corePrice(rate);
+  if (!(p?.price_e4 > 1e11)) return p;
+  return Number(rate) < 1e8 ? { price: String(Number(rate)) } : null;
+}
+
 /** The builder's lines as the core's JSON, or { skip: reason }. */
 export function toCoreEstimate(lines, { gstOn = true, taxMode = 'EXCLUSIVE', charges = 0, billDiscount = 0 } = {}) {
   const mode = gstOn ? String(taxMode || 'EXCLUSIVE').toUpperCase() : 'NONE';
@@ -96,7 +103,7 @@ export function toCoreEstimate(lines, { gstOn = true, taxMode = 'EXCLUSIVE', cha
     if (bp == null || bp < 0 || bp > 10000) return { skip: 'gst-rate' };
     const pack = packPriceOf(l?.rate || 0);
     if (pack?.unsure) return { skip: 'pack-price' };
-    const price = pack ? { price: (pack.paise / 100).toFixed(2), price_per: pack.per } : corePrice(l?.rate || 0);
+    const price = pack ? { price: (pack.paise / 100).toFixed(2), price_per: pack.per } : documentPrice(l?.rate || 0);
     if (!price) return { skip: 'price' };
     const pct = typed(l?.disc, 3);
     if (pct === null || Number(pct) > 100) return { skip: 'line-discount' };

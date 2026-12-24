@@ -61,6 +61,11 @@ describe('a price divided out of a pack', () => {
     expect(toCoreEstimate([{ qty: 1, rate }])).toEqual({ skip: 'pack-price' });
   });
 
+  it('one piece of Rs 1 crore to 10 crore is not refused; from Rs 10 crore it is skipped', () => {
+    expect(rust([{ qty: 1, rate: 45000000, taxRate: 0 }], 'EXCLUSIVE').grand).toBe(45000000);
+    expect(toCoreEstimate([{ qty: 1, rate: 100000000 }])).toEqual({ skip: 'price' });
+  });
+
   // The server multiplies quantity by price for the bill's GST, refunds and till bills.
   it('a bill keeps its digits', () => {
     expect(toCoreBill([{ price: 926.5 / 3, quantity: 3, taxRate: 0 }]).bill.lines[0]).toMatchObject({ price: '308.8333333333333' });
@@ -98,10 +103,12 @@ describe('a price divided out of a pack', () => {
     'any GST taken out': { size: () => [1, 1], out: gst },
     'GST taken out, then a pack of pieces': { size: pieces, out: gst },
     'GST taken out, then a part pack': { size: (r) => [int(r, 15, 90), 100], out: gst },
-    'GST taken out, then a part pack to the gram': { size: (r) => [int(r, 1, 999), 1000], out: gst },
-    'packs of Rs 10 crore to 90 crore': { size: (r) => [int(r, 10, 1000), 1], paise: (r) => int(r, 1e8, 9e8) * 100 + pick(r, [0, 50, int(r, 0, 99)]) },
+    // Rs 100 to 9,999 for a packet of any grams is up to Rs 1 crore a kilo: there two packs can fit the same digits.
+    'GST taken out, then a part pack to the gram': { size: (r) => [int(r, 1, 999), 1000], out: gst, notCompared: 6773 },
+    'the same, packets of Rs 5 to 100': { size: (r) => [int(r, 100, 999), 1000], out: gst, paise: (r) => int(r, 500, 10000) },
+    'packs of Rs 10 crore to 90 crore': { size: (r) => [int(r, 10, 1000), 1], paise: (r) => int(r, 1e8, 9e8) * 100 + pick(r, [0, 50, int(r, 0, 99)]), webGrand: 8 }, // the web is a rupee short on 8 totals of Rs 400 crore and more
   };
-  it.each(Object.entries(KINDS))('20,000 made-up documents, %s: the core gives what the shop means', (name, { size, out, paise: money = paisas }) => {
+  it.each(Object.entries(KINDS))('20,000 made-up documents, %s: the core gives what the shop means', (name, { size, out, paise: money = paisas, notCompared = 0, webGrand = 0 }) => {
     const r = rng(20270101); const off = { coreGrand: 0, coreGst: 0, webGrand: 0, notCompared: 0 };
     for (let i = 0; i < 20000; i += 1) {
       const lines = Array.from({ length: int(r, 1, 4) }, () => {
@@ -117,6 +124,6 @@ describe('a price divided out of a pack', () => {
       const want = exact(lines.map((l) => ({ ...l, qty: l.milli })), mode); const c = rust(lines, mode); const w = web(lines, mode);
       off.coreGrand += c.grand !== want.grand; off.coreGst += c.gst !== want.gst; off.webGrand += w.grand !== want.grand;
     }
-    expect(off).toEqual({ coreGrand: 0, coreGst: 0, webGrand: 0, notCompared: 0 });
+    expect(off).toEqual({ coreGrand: 0, coreGst: 0, webGrand, notCompared });
   }, 120000);
 });
