@@ -13,7 +13,7 @@ DECLARE
   v_meta text;
 BEGIN
   FOR r IN SELECT * FROM (VALUES
-    (1, 'convert_sale_to_invoice', 'adda038cde9bf3def7ea6b3654b1bb86 80e8e5110122f4201e98f3c4544f14cd', '5f6115b4637598b4d61f3a24264ccc75 090174a441a52f047715afcdc9966a23',
+    (1, 'convert_sale_to_invoice', 'adda038cde9bf3def7ea6b3654b1bb86 80e8e5110122f4201e98f3c4544f14cd 0fc0b97d6a541f4c8766c7430eb9390b', '5f6115b4637598b4d61f3a24264ccc75 090174a441a52f047715afcdc9966a23 10b6dae02b7b5b31bfd68dc06abeaeff',
 $was$  SELECT * INTO v_sale FROM public.sales WHERE id = p_sale_id AND tenant_id = v_tenant_id LIMIT 1;
 $was$,
 $new$  -- one_invoice_per_bill (20270279): the bill's customer (and the one it is given to), in one order,
@@ -44,7 +44,7 @@ $new$  -- one_invoice_per_bill (20270279): the open bills first, then the suppli
 
   -- Lock the supplier before anything reads their bills. Without this, two
 $new$),
-    (4, 'settle_purchase_payment', '6605ff6702e84b8b1933586c8392a030', 'f5ddc0a013abbf602b0eca48ff2c888b',
+    (4, 'settle_purchase_payment', '6605ff6702e84b8b1933586c8392a030 594415b7e4e435df5e0711441c4ae40b', 'f5ddc0a013abbf602b0eca48ff2c888b 6e3a4deca27d1455a6041089f127bc95',
 $was$  -- Lock the supplier first: everything below moves its balance, and holding
 $was$,
 $new$  -- one_invoice_per_bill (20270279): the bill before the supplier: the order a delete or an edit of
