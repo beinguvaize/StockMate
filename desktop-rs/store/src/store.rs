@@ -647,6 +647,7 @@ CREATE TABLE drawer_opens (
     // Was the copy of the shop, before any till was given out with it: see version 5.
     (4, "-- nothing"),
     (5, include_str!("shop.sql")),
+    (6, include_str!("staff.sql")),
 ];
 
 /// The newest data version this build knows (its last migration).
@@ -2362,7 +2363,7 @@ mod tests {
         }).collect();
         assert_eq!(
             now,
-            ["1 539d9d0aec83fbaf", "2 35c6f49e2a72218c", "3 74cb766db2ffc874", "4 908e8dce021b9a3e", "5 ea2138aec0f87e69"],
+            ["1 539d9d0aec83fbaf", "2 35c6f49e2a72218c", "3 74cb766db2ffc874", "4 908e8dce021b9a3e", "5 ea2138aec0f87e69", "6 4ae5b314a60ee4cb"],
             "make a new data version instead"
         );
     }
