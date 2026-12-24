@@ -974,8 +974,14 @@ pub fn wire_with_sync(win: &TillWindow, mut till: Till, sync: Option<crate::sync
     }
     if ui.sync.is_some() {
         let me = Rc::downgrade(&ui);
+        let started = std::time::Instant::now();
         ui.sync_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(500), move || {
             let Some(me) = me.upgrade() else { return };
+            {
+                let mut t = me.till.borrow_mut();
+                let pc = t.clock.now().unix;
+                t.clock_moved(pc, started.elapsed());
+            }
             let Some(st) = me.sync.as_ref().map(|h| h.status()) else { return };
             if st.seq != me.sync_seq.get() {
                 me.sync_seq.set(st.seq);

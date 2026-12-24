@@ -539,6 +539,8 @@ pub struct Till {
 
     // device and connection demo states (F11 / Shift+F11, demo keys only)
     pub demo_keys: bool,
+    /// The clock and the counter at the last look (`clock_moved`).
+    clock_seen: Option<(i64, std::time::Duration)>,
     pub sync_demo: SyncDemo,
     pub printer_bad: bool,
     pub drawer_bad: bool,
@@ -655,6 +657,7 @@ impl Till {
             r_kicked: false,
             ts: None,
             demo_keys: cfg!(debug_assertions),
+            clock_seen: None,
             sync_demo: SyncDemo::Synced,
             printer_bad: false,
             drawer_bad: false,
@@ -755,6 +758,17 @@ impl Till {
             Banner::None
         };
         OfflineView { banner, days, plan_days: oc.plan_days, since: Stamp::from_unix(since_unix, self.clock.offset_minutes()) }
+    }
+
+    /// To be called often while the app is open: this PC's clock, and a counter that nobody can set.
+    /// If the clock moves by more than the time that went by, somebody has set it. A clock that was
+    /// behind at the last contact and is put right would look like so many days without a contact.
+    pub fn clock_moved(&mut self, pc: i64, up: std::time::Duration) {
+        let jump = self.clock_seen.map_or(0, |(was, at)| (pc - was) - (up.saturating_sub(at).as_secs() as i64));
+        if jump > CLOCK_WARN_SECS && self.store.clock_jumped(jump).is_err() {
+            return; // seen again at the next call
+        }
+        self.clock_seen = Some((pc, up));
     }
 
     /// Why a new bill cannot be saved right now, if it cannot (offline too long, clock).
@@ -3859,6 +3873,7 @@ mod tests {
             // put right on this day; 99 = left as it was
             for put_right in [0, 99, 5] {
                 real += 300 * DAY;
+                t.clock_seen = None;
                 link.server_time_is(real, real + off * DAY).unwrap();
                 let (mut bills, mut last) = (0, -1);
                 for day in 0..limit + off.abs() + 3 {
@@ -3867,6 +3882,7 @@ mod tests {
                     if put_right == 5 {
                         // the app is open while the clock is put right, an hour before the bill
                         link.clock_says(now - 3600).unwrap();
+                        t.clock_moved(now - 3600, std::time::Duration::from_secs((day * DAY) as u64));
                     }
                     if t.bill_stop().is_some() {
                         continue;
@@ -3877,14 +3893,65 @@ mod tests {
                     t.store.save_bill(clock.now(), bill, vec![(Method::Cash, total)], 0).unwrap();
                     (bills, last) = (bills + 1, day);
                 }
-                // put right only after bills were made: the till may stop earlier, never later
-                let good = if put_right == 5 { last < limit } else { (bills, last) == (limit, limit - 1) };
+                // ahead, and put right only after bills were made: those bills are in the future now,
+                // and the till waits for one contact (`Banner::ClockStop`)
+                let good = if put_right == 5 && off > 0 { last < limit } else { (bills, last) == (limit, limit - 1) };
                 if !good {
                     wrong.push(format!("plan {limit}, {off} days ahead, put right on day {put_right}: {bills} days with bills, the last on day {last}"));
                 }
             }
         }
         assert!(wrong.is_empty(), "{} are wrong:\n{}", wrong.len(), wrong.join("\n"));
+        drop((t, link));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A clock that was behind and is put right while the app is closed cannot be told from days that
+    /// went by. The till stops, but not with a number that is not true.
+    #[test]
+    fn a_count_that_a_wrong_clock_spoiled_is_not_shown_as_days() {
+        const DAY: i64 = 86_400;
+        let mut oc = till().store.offline_clock();
+        (oc.last_sync_unix, oc.plan_days, oc.put_right) = (Some(oc.install_unix), 30, Some(false));
+        for (offset, days, spoiled) in [
+            (365 * DAY, 5, true),
+            (10 * DAY, 25, true),
+            // still a year behind, and the days are real
+            (365 * DAY, 31 - 365, false),
+            (0, 31, false),
+            (-10 * DAY, 41, false),
+        ] {
+            oc.server_offset_secs = offset;
+            let now = oc.install_unix + days * DAY;
+            oc.high_water_unix = now;
+            assert!(oc.secs_without_contact(now) >= 30 * DAY);
+            assert_eq!(oc.days_are_uncertain(now), spoiled, "{} days off, day {days}", offset / DAY);
+        }
+    }
+
+    /// Only a jump as large as the clock was behind is one that puts it right.
+    #[test]
+    fn a_jump_of_the_clock_counts_once_and_only_if_it_fits() {
+        const DAY: i64 = 86_400;
+        let dir = std::env::temp_dir().join(format!("till-jump-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let real = Stamp::civil(2026, 12, 12, 9, 0, 330).unix;
+        let src = crate::synccheck::key_source(&dir);
+        let clock = Rc::new(FixedClock::at(Stamp::from_unix(real, 330)));
+        let mut t = Till::new(Box::new(crate::secure::open_till_store(&dir, &src, real).unwrap()), clock, INR, GST);
+        let mut link = crate::secure::open_till_store(&dir, &src, real).unwrap();
+        let up = |days: i64| std::time::Duration::from_secs((days * DAY) as u64);
+        // how far behind, how far the clock jumps, what is left of the difference
+        for (behind, jump, left) in [(10 * DAY, 10 * DAY, 0), (10 * DAY, 10 * DAY - 7200, 7200), (10 * DAY, 3 * DAY, 10 * DAY), (10 * DAY, 20 * DAY, 10 * DAY), (-10 * DAY, 10 * DAY, -10 * DAY), (0, DAY, 0)] {
+            t.clock_seen = None;
+            link.server_time_is(real, real - behind).unwrap();
+            t.clock_moved(real - behind, up(0));
+            // time that goes by is no jump
+            t.clock_moved(real - behind + 2 * DAY, up(2));
+            assert_eq!(t.store.offline_clock().server_offset_secs, behind);
+            t.clock_moved(real - behind + 2 * DAY + jump, up(2));
+            assert_eq!(t.store.offline_clock().server_offset_secs, left, "{behind} s behind, a jump of {jump} s");
+        }
         drop((t, link));
         let _ = std::fs::remove_dir_all(&dir);
     }

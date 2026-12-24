@@ -197,6 +197,16 @@ impl OfflineClock {
         let put_right = self.put_right.unwrap_or_else(|| looks_put_right(contact, self.server_offset_secs, now));
         (seen - contact + if put_right { 0 } else { self.server_offset_secs }).max(0)
     }
+
+    /// The clock was behind at the contact. If it was put right while the app was closed, the days
+    /// it was behind are counted as days without a contact, and nothing can tell: then a number
+    /// of days on the screen may be far from the truth. (The till stops all the same.)
+    pub fn days_are_uncertain(&self, now: i64) -> bool {
+        let seen = now.max(self.high_water_unix);
+        let as_it_is = self.last_sync_unix.map_or(-1, |contact| seen - contact);
+        let limit = self.plan_days * 86_400;
+        self.server_offset_secs > 300 && as_it_is >= 0 && as_it_is < limit && self.secs_without_contact(now) >= limit
+    }
 }
 
 /// Has a clock that was wrong at the last contact been put right since, or is it still wrong?
@@ -319,6 +329,10 @@ pub trait TillStore {
 
     fn waiting(&self) -> Waiting;
     fn offline_clock(&self) -> OfflineClock;
+    /// This PC's clock was moved forward by so many seconds while the app was open.
+    fn clock_jumped(&mut self, _secs: i64) -> Result<(), StoreError> {
+        Ok(())
+    }
     /// What prices mean on a new bill: the linked shop's tax mode (INCLUSIVE before).
     fn tax_mode(&self) -> TaxMode;
     /// What the server refused, oldest first ("Needs the owner").
@@ -1707,6 +1721,19 @@ impl TillStore for SqlStore {
             plan_days: self.setting_i64("plan_offline_days").unwrap_or(30),
             high_water_unix: self.setting_i64("clock_high_water_unix").unwrap_or(install),
         }
+    }
+
+    fn clock_jumped(&mut self, secs: i64) -> Result<(), StoreError> {
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_err)?;
+        let get = |key: &str| tx.query_row("SELECT CAST(value AS INTEGER) FROM settings WHERE key = ?1", [key], |r| r.get::<_, i64>(0)).optional();
+        let behind = get("server_offset_secs").map_err(db_err)?.unwrap_or(0);
+        // About as much as it was behind (somebody may set the day and leave the hour). What is
+        // left of the difference still counts, so nothing is won by it.
+        let fits = behind > 300 && secs > behind / 2 && (secs - behind).abs() <= 12 * 3600;
+        if fits && get("clock_put_right").map_err(db_err)? != Some(1) {
+            tx.execute("UPDATE settings SET value = ?1 WHERE key = 'server_offset_secs'", [(behind - secs).to_string()]).map_err(db_err)?;
+        }
+        tx.commit().map_err(db_err)
     }
 
     fn recent_bills(&self, limit: usize) -> Vec<SavedBill> {

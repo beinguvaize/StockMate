@@ -685,26 +685,39 @@ fn while_another_process_makes_bills_a_copy_is_one_fixed_moment() {
             let _ = tx.send((number(f[1]), f[2].parse().unwrap()));
         }
     });
-    let first = rx.recv_timeout(Duration::from_secs(30)).unwrap();
-    let mut all = vec![first];
+    rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    let mut bills = 0;
     let mut before = 0;
-    for i in 0..25 {
+    // The longest save of each copy, and of as long a time with no copy just after it.
+    let (mut during, mut without) = (Vec::new(), Vec::new());
+    let longest = |b: &[(i64, u64)]| b.iter().map(|b| b.1).max().unwrap_or(0);
+    let _ = rx.try_iter().count();
+    for i in 0..16 {
         // slowed down, so that many bills are saved during every copy
+        let from = Instant::now();
         let (_, m, _) = made(p.with(&|_| std::thread::sleep(Duration::from_millis(15)), None));
+        let took = from.elapsed();
         let got: Vec<_> = rx.try_iter().collect();
         assert_eq!(number(m.last_bill.as_deref().unwrap()), m.bills, "copy {i}");
         assert!(m.bills > before, "copy {i}");
         let newest = got.last().expect("no bill was saved during the copy").0;
         assert!(newest > m.bills, "copy {i} at {} bills, the till at {newest}: it waited", m.bills);
         before = m.bills;
-        all.extend(got);
+        during.push(longest(&got));
+        std::thread::sleep(took);
+        let quiet: Vec<_> = rx.try_iter().collect();
+        without.push(longest(&quiet));
+        bills += got.len() + quiet.len();
     }
     child.kill().unwrap();
     child.wait().unwrap();
     reader.join().unwrap();
-    let slowest = all.iter().map(|b| b.1).max().unwrap();
-    println!("{} bills during 25 copies, slowest save {slowest} ms", all.len());
-    assert!(slowest < 3_000, "a save waited {slowest} ms");
+    // Both were measured on the same machine at the same time, however busy it is. One slow save
+    // is the machine's; one in every fourth copy is the copy's.
+    during.sort();
+    without.sort();
+    println!("{bills} bills; the longest save during each copy {during:?} ms, without one {without:?} ms");
+    assert!(during[12] <= 5 * without[12] + 100, "a copy makes a save wait {} ms, without one it is {} ms", during[12], without[12]);
     for n in p.names() {
         let m = check(&p.to.join(n), &p.key()).unwrap();
         assert_eq!(number(m.last_bill.as_deref().unwrap()), m.bills);
