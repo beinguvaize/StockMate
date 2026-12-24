@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { billNumbers, monthsOf, readTallyBills, tallyReads } from './tallyBills';
 import { supabaseReads } from '../../pwaCaching.js';
 import { tallyVouchers } from '../components/documents/TallyExportPanel';
-import { voucherImbalance } from './tallyExport';
+import { buildTallyXml, voucherImbalance } from './tallyExport';
 import { rng, pick, int } from './rustcore/genBills';
 
 const sale = (id, over = {}) => ({ id, date: '2026-06-10', totalAmount: 1180, tax: 180, customerInfo: { name: 'Asha' }, ...over });
@@ -74,6 +74,25 @@ describe('the bills in the Tally file', () => {
       const off = tallyVouchers({ ...period, sales }, bills).map((v, i) => [sales[i], v])
         .filter(([s, v]) => v.entries[0].amount !== -s.totalAmount || voucherImbalance(v) !== 0);
       expect(off.length, JSON.stringify(off[0])).toBe(0);
+    }
+  });
+
+  it('4,000 bills above and below zero: each voucher is the bill\'s total, on the right side, and the file is written', () => {
+    const r = rng(20261229);
+    const p = (n) => Math.round(n * 100) / 100;
+    const gst = new Map();
+    const sales = Array.from({ length: 4000 }, (_, i) => {
+      const tax = p(int(r, -5000, 5000) / 100);
+      if (r() < 0.6) gst.set(`S${i}`, r() < 0.3 ? { cgst: 0, sgst: 0, igst: tax } : { cgst: p(tax / 2), sgst: p(tax - p(tax / 2)), igst: 0 });
+      return sale(`S${i}`, { totalAmount: p(int(r, -99999, 99999) / 100), round_off: pick(r, [0, int(r, -50, 50) / 100]), tax: r() < 0.3 ? null : tax });
+    });
+    for (const bills of [null, { numbers: new Map(), gst }]) {
+      const vouchers = tallyVouchers({ ...period, sales }, bills);
+      const off = vouchers.map((v, i) => [sales[i], v]).filter(([s, v]) => v.entries[0].amount !== -s.totalAmount
+        || voucherImbalance(v) !== 0
+        || v.entries.some((e) => e.amount !== 0 && e.deemedPositive !== (e.amount < 0)));
+      expect(off.length, JSON.stringify(off[0])).toBe(0);
+      expect(() => buildTallyXml({ vouchers })).not.toThrow();
     }
   });
 
