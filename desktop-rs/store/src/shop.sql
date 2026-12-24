@@ -34,13 +34,14 @@ DROP TABLE IF EXISTS shop_orders;
 DROP TABLE IF EXISTS shop_movement_log;
 CREATE TABLE shop_marks (
   tbl        TEXT PRIMARY KEY,
-  -- changes after this server time are still to be read; NULL = never read to the end
+  -- complete at this server time, changes after it are still to be read; NULL = never complete
   since      TEXT,
   -- a read that has not finished goes on here (a whole one: by id only)
   cur_upd    TEXT,
   cur_id     TEXT,
   gen        INTEGER NOT NULL DEFAULT 0,
-  -- 0 = only changes, 1 = every row is being read again, 2 = what the server has no more goes
+  -- 0 = only changes, 1 = every row is being read again, 2 = what the server has no more goes,
+  -- 3 = what changed since that read began is being read
   whole      INTEGER NOT NULL DEFAULT 0,
   -- the first read: rows that are here, and all there are (NULL = the server did not say)
   seen       INTEGER NOT NULL DEFAULT 0,
@@ -49,7 +50,7 @@ CREATE TABLE shop_marks (
   whole_unix INTEGER,
   -- the server has rows, and gives this login none
   denied     INTEGER NOT NULL DEFAULT 0,
-  -- the rows are of two times: 2 = a read goes on, 1 = only the deletions are still to come
+  -- 1 = the rows are of more than one time: a read goes on
   mixed      INTEGER NOT NULL DEFAULT 0,
   -- the columns the rows were read with (`shop::layout`). Others now: all is read again
   layout     INTEGER NOT NULL DEFAULT 0

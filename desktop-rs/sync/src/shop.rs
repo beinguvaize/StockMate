@@ -96,7 +96,8 @@ pub fn table(name: &str) -> Option<&'static Table> {
 /// Where the reading of a table stands.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Mark {
-    /// Changes after this server time are still to be read. None = it was never read to the end.
+    /// It was complete then (server time), and changes after it are still to be read. None = it was
+    /// never complete.
     pub since: Option<String>,
     /// The last row of a read that is not finished: (updated_at, id). A whole read goes by the id
     /// alone: a row without an `updated_at` is read too.
@@ -121,8 +122,6 @@ pub struct Mark {
 pub enum Mixed {
     #[default]
     No,
-    /// All changes are read; which rows were deleted is still to be asked.
-    Deletions,
     /// Some rows are new and some are old.
     Reading,
 }
@@ -136,6 +135,8 @@ pub enum Whole {
     Reading,
     /// All are read; those that no read saw have to go.
     Sweeping,
+    /// That is done, and what changed since it began is being read.
+    Changes,
 }
 
 /// One column: its name and how it is kept (the declared type in `shop.sql`).
@@ -229,6 +230,7 @@ pub fn mark(s: &SqlStore, table: &str) -> Result<Mark, StoreError> {
                 whole: match r.get(4)? {
                     1 => Whole::Reading,
                     2 => Whole::Sweeping,
+                    3 => Whole::Changes,
                     _ => Whole::No,
                 },
                 whole_unix: r.get(5)?,
@@ -237,7 +239,6 @@ pub fn mark(s: &SqlStore, table: &str) -> Result<Mark, StoreError> {
                 denied: r.get(8)?,
                 mixed: match r.get(9)? {
                     0 => Mixed::No,
-                    1 => Mixed::Deletions,
                     _ => Mixed::Reading,
                 },
                 layout: r.get(10)?,
@@ -369,6 +370,17 @@ pub fn any(s: &SqlStore, t: &Table) -> Result<bool, StoreError> {
     s.conn().query_row(&format!("SELECT EXISTS (SELECT 1 FROM shop_{})", t.name), [], |r| r.get(0)).map_err(other)
 }
 
+/// Is any row of this table here that is not one of these?
+pub fn any_but(s: &SqlStore, t: &Table, ids: &[&str]) -> Result<bool, StoreError> {
+    let all: i64 = s.conn().query_row(&format!("SELECT COUNT(*) FROM shop_{}", t.name), [], |r| r.get(0)).map_err(other)?;
+    let mut q = s.conn().prepare_cached(&format!("SELECT EXISTS (SELECT 1 FROM shop_{} WHERE id = ?1)", t.name)).map_err(other)?;
+    let mut these = 0;
+    for id in ids {
+        these += q.query_row([id], |r| r.get::<_, i64>(0)).map_err(other)?;
+    }
+    Ok(all > these)
+}
+
 /// After a whole read that found everything: rows that were left out before and are gone now.
 pub fn forget_left_out(s: &mut SqlStore, t: &Table, gen: i64) -> Result<(), StoreError> {
     write(s, |tx| tx.execute("DELETE FROM shop_left_out WHERE tbl = ?1 AND gen < ?2", params![t.name, gen]).map(drop).map_err(other))
@@ -446,7 +458,7 @@ pub fn arrival(s: &SqlStore, t: &Table) -> Result<Arrival, StoreError> {
             Arrival::Here { as_of, left_out }
         }
         Some(was) => Arrival::Refreshing { was },
-        None if m.cursor.is_some() => Arrival::Arriving { rows: m.seen, of: m.total },
+        None if m.cursor.is_some() || matches!(m.whole, Whole::Sweeping | Whole::Changes) => Arrival::Arriving { rows: m.seen, of: m.total },
         None => Arrival::Waiting,
     })
 }

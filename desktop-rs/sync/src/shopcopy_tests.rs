@@ -10,6 +10,9 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::time::Duration;
 
+#[path = "shopcopy_moment_tests.rs"]
+mod moment;
+
 struct Shop {
     m: Mock,
     s: SqlStore,

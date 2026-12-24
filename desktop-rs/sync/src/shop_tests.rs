@@ -36,7 +36,7 @@ fn the_first_day_is_the_start_of_the_last_financial_year_in_utc_too() {
 fn nothing_else_reads_the_copy() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     // these write it, or check it against the mock
-    let its_own = ["shop.rs", "shop_tests.rs", "shopcopy.rs", "shopcopy_tests.rs", "synccheck.rs"];
+    let its_own = ["shop.rs", "shop_tests.rs", "shopcopy.rs", "shopcopy_tests.rs", "shopcopy_moment_tests.rs", "synccheck.rs"];
     let mut wrong = Vec::new();
     let mut folders = vec![root.clone()];
     let mut seen = 0;
