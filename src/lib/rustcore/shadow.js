@@ -55,7 +55,8 @@ export const SHOP_STATS_KEY = 'bl.rustShadow.shopStats';
  *   pos         the slip printed right after a POS sale (CashBillPrint)
  *   receipt     a saved sale's receipt (POSReceipt: sales list, phone print)
  *   invoice     an invoice that follows a saved sale (InvoiceTemplate)
- * A saved return is counted as 'return' (returnShadow.js); the report adds its
+ * A saved return is counted as 'return' (returnShadow.js), a quotation, proforma,
+ * challan or Invoice only as 'estimate' (estimateShadow.js); the report adds the
  * row once there is one.
  */
 export const WHERE = ['pos-screen', 'pos', 'receipt', 'invoice'];
@@ -68,6 +69,7 @@ export const WHERE = ['pos-screen', 'pos', 'receipt', 'invoice'];
  */
 export const CLASSES = {
   'float-half-paisa': { known: true, label: 'Half a paisa rounded on a binary number (web shows x.xx5 one paisa down)' },
+  'float-half-rupee': { known: false, label: 'A quotation, proforma or challan whose sum is exactly 50 paise: the web rounded a binary number down, one rupee less' },
   'none-subpaisa-discount': { known: true, label: 'No-GST shop: a discount typed with 3 decimals comes off unrounded' },
   'whole-bill-discount-half-paisa': { known: true, label: 'A discount of the whole bill on goods ending in half a paisa (core: -0.01)' },
   'print-gst-halves': { known: false, label: 'The print halves the GST into CGST and SGST and rounds each half on its own' },

@@ -45,6 +45,6 @@ describe('a return: the Rust core gives the server\'s answer', () => {
       const k = r.status === 'different' ? r.cls : r.status;
       n[k] = (n[k] || 0) + 1;
     }
-    expect(n).toEqual({ same: 3985, 'float-half-paisa': 15 });
+    expect(n).toEqual({ same: 4785, 'float-half-paisa': 15 });
   }, 60000);
 });

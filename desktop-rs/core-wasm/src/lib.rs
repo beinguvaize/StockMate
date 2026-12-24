@@ -1,6 +1,6 @@
-//! Browser binding for `bookledger-core`. Two functions, JSON in and JSON out:
-//! `bill_totals` (a bill's totals, below) and `return_totals` (what a return gives back,
-//! see [`return_totals_json`]). It only converts and calls the core; there is no
+//! Browser binding for `bookledger-core`. JSON in and JSON out:
+//! `bill_totals` (a bill's totals, below), `return_totals` (what a return gives back,
+//! see [`return_totals_json`]) and `estimate_totals` (see [`estimate_totals_json`]). It only converts and calls the core; there is no
 //! arithmetic here. It never panics across the boundary: bad input comes back as
 //! `{"ok":false,"error":{"code":..,"message":..}}`, and the bounds below keep every
 //! figure inside the core's integer types.
@@ -38,6 +38,7 @@
 //! the inputs stage 1 accepted (tested in the core).
 
 use bookledger_core::bill::TaxMode;
+use bookledger_core::estimate::{estimate_totals as estimate, EstimateLine};
 use bookledger_core::money::halves;
 use bookledger_core::returns::{refund, refund_limit, ReturnLine};
 use bookledger_core::wide::{wide_rule, Charges, Dec, WideLine};
@@ -69,7 +70,12 @@ struct BillIn {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LineIn {
-    qty_milli: i64,
+    /// Thousandths: a bill's or an estimate's line.
+    #[serde(default)]
+    qty_milli: Option<i64>,
+    /// Millionths: a return's line.
+    #[serde(default)]
+    qty_micro: Option<i64>,
     #[serde(default)]
     price_e4: Option<i64>,
     #[serde(default)]
@@ -80,6 +86,32 @@ struct LineIn {
     /// A return's lines only.
     #[serde(default)]
     product: Option<u32>,
+    /// An estimate's lines only: percent off the line, plain decimal text, 0 to 100.
+    #[serde(default)]
+    discount_pct: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EstimateIn {
+    tax_mode: String,
+    lines: Vec<LineIn>,
+    #[serde(default)]
+    charges: Option<String>,
+    #[serde(default)]
+    bill_discount: Option<String>,
+}
+
+#[derive(Serialize)]
+struct EstimateOut {
+    subtotal: String,
+    discount: String,
+    taxable: String,
+    gst: String,
+    half: String,
+    grand: String,
+    round_off: String,
+    total: String,
 }
 
 #[derive(Serialize)]
@@ -139,6 +171,7 @@ struct RefundOut {
 enum Reply {
     Ok { ok: bool, totals: TotalsOut },
     Refund { ok: bool, refund: RefundOut },
+    Estimate { ok: bool, estimate: EstimateOut },
     Err { ok: bool, error: ErrorOut },
 }
 
@@ -157,11 +190,25 @@ fn mode_of(s: &str) -> Option<TaxMode> {
     }
 }
 
-/// The quantity, price and GST rate every kind of line has, checked.
-fn price_of(i: usize, qty_milli: i64, price_e4: Option<i64>, price: &Option<String>, gst_bp: u32) -> Result<Dec, Reply> {
-    if !(1..=MAX_QTY_MILLI).contains(&qty_milli) {
-        return Err(err("BAD_INPUT", format!("line {i}: qty_milli out of range")));
+/// A bill's or an estimate's quantity, in thousandths. One with more decimals has no
+/// place here: the caller cannot send it, and must not round it.
+fn milli(i: usize, l: &LineIn) -> Result<i64, Reply> {
+    match (l.qty_milli, l.qty_micro) {
+        (Some(q), None) if (1..=MAX_QTY_MILLI).contains(&q) => Ok(q),
+        _ => Err(err("BAD_INPUT", format!("line {i}: give qty_milli, in range, and no qty_micro"))),
     }
+}
+
+/// A return's quantity, in millionths.
+fn micro(i: usize, l: &LineIn) -> Result<i64, Reply> {
+    match (l.qty_micro, l.qty_milli) {
+        (Some(q), None) if (1..=MAX_QTY_MILLI * 1000).contains(&q) => Ok(q),
+        _ => Err(err("BAD_INPUT", format!("line {i}: give qty_micro, in range, and no qty_milli"))),
+    }
+}
+
+/// The price and GST rate every kind of line has, checked.
+fn price_of(i: usize, price_e4: Option<i64>, price: &Option<String>, gst_bp: u32) -> Result<Dec, Reply> {
     if gst_bp > 10_000 {
         return Err(err("BAD_INPUT", format!("line {i}: gst_bp above 10000")));
     }
@@ -172,6 +219,14 @@ fn price_of(i: usize, qty_milli: i64, price_e4: Option<i64>, price: &Option<Stri
             Dec::parse(s, MAX_PRICE_INT_DIGITS).ok_or_else(|| err("BAD_INPUT", format!("line {i}: price is not a plain decimal of at most 18 decimals")))
         }
         _ => Err(err("BAD_INPUT", format!("line {i}: give price_e4 or price, not both or neither"))),
+    }
+}
+
+/// Optional plain decimal text; left out is 0.
+fn amount(s: &Option<String>, max_int_digits: usize, what: &str) -> Result<Dec, Reply> {
+    match s {
+        None => Ok(Dec::zero()),
+        Some(s) => Dec::parse(s, max_int_digits).ok_or_else(|| err("BAD_INPUT", format!("{what} is not a plain decimal of at most 18 decimals"))),
     }
 }
 
@@ -187,23 +242,20 @@ fn convert(input: &str) -> Result<(Vec<WideLine>, i64, TaxMode, Charges), Reply>
     if bill.service_charge_bp > 10_000 {
         return Err(err("BAD_INPUT", "service_charge_bp above 10000"));
     }
-    let delivery_fee = match &bill.delivery_fee {
-        None => Dec::zero(),
-        Some(s) => Dec::parse(s, MAX_FEE_INT_DIGITS).ok_or_else(|| err("BAD_INPUT", "delivery_fee is not a plain decimal of at most 18 decimals"))?,
-    };
+    let delivery_fee = amount(&bill.delivery_fee, MAX_FEE_INT_DIGITS, "delivery_fee")?;
     let mut lines = Vec::with_capacity(bill.lines.len());
     for (i, l) in bill.lines.iter().enumerate() {
-        let price = price_of(i, l.qty_milli, l.price_e4, &l.price, l.gst_bp)?;
+        let price = price_of(i, l.price_e4, &l.price, l.gst_bp)?;
         if l.price.is_some() && l.line_discount_paise != 0 {
             return Err(err("BAD_INPUT", format!("line {i}: a `price` line takes no line_discount_paise")));
         }
         if !(0..=MAX_PAISE).contains(&l.line_discount_paise) {
             return Err(err("BAD_INPUT", format!("line {i}: line_discount_paise out of range")));
         }
-        if l.product.is_some() {
-            return Err(err("BAD_INPUT", format!("line {i}: a bill's line takes no product")));
+        if l.product.is_some() || l.discount_pct.is_some() {
+            return Err(err("BAD_INPUT", format!("line {i}: a bill's line takes no product or discount_pct")));
         }
-        lines.push(WideLine { qty_milli: l.qty_milli, price, line_discount: l.line_discount_paise, gst_bp: l.gst_bp });
+        lines.push(WideLine { qty_milli: milli(i, l)?, price, line_discount: l.line_discount_paise, gst_bp: l.gst_bp });
     }
     Ok((lines, bill.bill_discount_paise, mode, Charges { delivery_fee, service_charge_bp: bill.service_charge_bp }))
 }
@@ -250,8 +302,8 @@ fn return_lines(lines: &[LineIn]) -> Result<Vec<ReturnLine>, Reply> {
         .iter()
         .enumerate()
         .map(|(i, l)| match l.product {
-            Some(product) if l.line_discount_paise == 0 => {
-                Ok(ReturnLine { product, qty_milli: l.qty_milli, price: price_of(i, l.qty_milli, l.price_e4, &l.price, l.gst_bp)?, gst_bp: l.gst_bp })
+            Some(product) if l.line_discount_paise == 0 && l.discount_pct.is_none() => {
+                Ok(ReturnLine { product, qty_micro: micro(i, l)?, price: price_of(i, l.price_e4, &l.price, l.gst_bp)?, gst_bp: l.gst_bp })
             }
             _ => Err(err("BAD_INPUT", format!("line {i}: a return's line needs a product and takes no line_discount_paise"))),
         })
@@ -282,8 +334,8 @@ fn convert_return(input: &str) -> Result<Reply, Reply> {
 /// What a return gives back (`bookledger_core::returns`). In:
 /// ```json
 /// { "tax_mode": "EXCLUSIVE", "after_discount": true, "bill_discount_paise": 10000,
-///   "bill": [ { "product": 1, "qty_milli": 2000, "price_e4": 2500000, "gst_bp": 1800 } ],
-///   "back": [ { "product": 1, "qty_milli": 1000, "price_e4": 2500000, "gst_bp": 1800 } ],
+///   "bill": [ { "product": 1, "qty_micro": 2000000, "price_e4": 2500000, "gst_bp": 1800 } ],
+///   "back": [ { "product": 1, "qty_micro": 1000000, "price_e4": 2500000, "gst_bp": 1800 } ],
 ///   "balance_paise": 0 }
 /// ```
 /// `product` is any number that is the same on both sides; a line may give `price` as in
@@ -291,6 +343,54 @@ fn convert_return(input: &str) -> Result<Reply, Reply> {
 /// "limit" } }`; `limit` is the most that may be paid back in money.
 pub fn return_totals_json(input: &str) -> String {
     write(&convert_return(input).unwrap_or_else(|e| e))
+}
+
+fn convert_estimate(input: &str) -> Result<Reply, Reply> {
+    let e: EstimateIn = serde_json::from_str(input).map_err(|e| err("BAD_JSON", e.to_string()))?;
+    let mode = mode_of(&e.tax_mode).ok_or_else(|| err("BAD_INPUT", format!("tax_mode {:?} is not INCLUSIVE, EXCLUSIVE or NONE", e.tax_mode)))?;
+    if e.lines.len() > MAX_LINES {
+        return Err(err("BAD_INPUT", format!("more than {MAX_LINES} lines")));
+    }
+    let mut lines = Vec::with_capacity(e.lines.len());
+    for (i, l) in e.lines.iter().enumerate() {
+        let price = price_of(i, l.price_e4, &l.price, l.gst_bp)?;
+        let discount_pct = amount(&l.discount_pct, 3, "discount_pct")?;
+        if l.product.is_some() || l.line_discount_paise != 0 || discount_pct.rounded_e4() > 1_000_000 {
+            return Err(err("BAD_INPUT", format!("line {i}: an estimate's line takes a discount_pct up to 100, no product, no line_discount_paise")));
+        }
+        lines.push(EstimateLine { qty_milli: milli(i, l)?, price, discount_pct, gst_bp: l.gst_bp });
+    }
+    let r = estimate(&lines, &amount(&e.charges, MAX_FEE_INT_DIGITS, "charges")?, &amount(&e.bill_discount, MAX_FEE_INT_DIGITS, "bill_discount")?, mode);
+    Ok(Reply::Estimate {
+        ok: true,
+        estimate: EstimateOut {
+            subtotal: r.subtotal.to_string(),
+            discount: r.discount.to_string(),
+            taxable: r.taxable.to_string(),
+            gst: r.gst.to_string(),
+            half: r.half.to_string(),
+            grand: r.grand.to_string(),
+            round_off: r.round_off.to_string(),
+            total: r.total.to_string(),
+        },
+    })
+}
+
+/// The totals of a quotation, proforma or challan (`bookledger_core::estimate`). In:
+/// ```json
+/// { "tax_mode": "EXCLUSIVE", "charges": "50", "bill_discount": "10.5",
+///   "lines": [ { "qty_milli": 2000, "price_e4": 999900, "discount_pct": "10", "gst_bp": 1800 } ] }
+/// ```
+/// Out, paise as strings: `{ "ok": true, "estimate": { "subtotal", "discount", "taxable",
+/// "gst", "half", "grand", "round_off", "total" } }`; `half` is CGST and SGST alike.
+pub fn estimate_totals_json(input: &str) -> String {
+    write(&convert_estimate(input).unwrap_or_else(|e| e))
+}
+
+/// `estimate_totals(json) -> json`. See [`estimate_totals_json`].
+#[wasm_bindgen]
+pub fn estimate_totals(input: &str) -> String {
+    estimate_totals_json(input)
 }
 
 /// `bill_totals(json) -> json`. See the crate notes for both shapes.
@@ -311,25 +411,50 @@ mod tests {
 
     #[test]
     fn a_return() {
-        let bill = r#"{"product":1,"qty_milli":2000,"price_e4":2500000,"gst_bp":1800},{"product":2,"qty_milli":1000,"price":"500","gst_bp":500}"#;
-        let one = r#"{"product":1,"qty_milli":1000,"price":"250","gst_bp":0}"#;
+        let bill = r#"{"product":1,"qty_micro":2000000,"price_e4":2500000,"gst_bp":1800},{"product":2,"qty_micro":1000000,"price":"500","gst_bp":500}"#;
+        let one = r#"{"product":1,"qty_micro":1000000,"price":"250","gst_bp":0}"#;
         let ask = |balance: &str| return_totals_json(&format!(r#"{{"tax_mode":"EXCLUSIVE","after_discount":true,"bill_discount_paise":10000,"bill":[{bill}],"back":[{one}]{balance}}}"#));
         assert_eq!(ask(""), r#"{"ok":true,"refund":{"total":"26550","gst":"4050","shares":["2500"],"limit":"26550"}}"#);
         assert!(ask(r#","balance_paise":20000"#).ends_with(r#""limit":"6550"}}"#));
         for bad in [
             r#"{"tax_mode":"NONE","bill":[],"back":[]}"#.to_string(),
             r#"{"tax_mode":"none","after_discount":true,"bill":[],"back":[]}"#.to_string(),
-            r#"{"tax_mode":"NONE","after_discount":true,"bill":[],"back":[{"product":1,"qty_milli":0,"price_e4":1,"gst_bp":0}]}"#.to_string(),
-            r#"{"tax_mode":"NONE","after_discount":true,"bill":[],"back":[{"qty_milli":1,"price_e4":1,"gst_bp":0}]}"#.to_string(),
-            r#"{"tax_mode":"NONE","after_discount":true,"bill":[],"back":[{"product":-1,"qty_milli":1,"price_e4":1,"gst_bp":0}]}"#.to_string(),
+            r#"{"tax_mode":"NONE","after_discount":true,"bill":[],"back":[{"product":1,"qty_micro":0,"price_e4":1,"gst_bp":0}]}"#.to_string(),
+            // thousandths, or both: refused, not read as millionths
+            r#"{"tax_mode":"NONE","after_discount":true,"bill":[],"back":[{"product":1,"qty_milli":1000,"price_e4":1,"gst_bp":0}]}"#.to_string(),
+            r#"{"tax_mode":"NONE","after_discount":true,"bill":[],"back":[{"product":1,"qty_milli":1,"qty_micro":1000,"price_e4":1,"gst_bp":0}]}"#.to_string(),
+            r#"{"tax_mode":"NONE","after_discount":true,"bill":[],"back":[{"product":1,"qty_micro":0.5,"price_e4":1,"gst_bp":0}]}"#.to_string(),
+            r#"{"tax_mode":"NONE","after_discount":true,"bill":[],"back":[{"qty_micro":1000,"price_e4":1,"gst_bp":0}]}"#.to_string(),
+            r#"{"tax_mode":"NONE","after_discount":true,"bill":[],"back":[{"product":-1,"qty_micro":1000,"price_e4":1,"gst_bp":0}]}"#.to_string(),
         ] {
             assert!(return_totals_json(&bad).starts_with(r#"{"ok":false"#), "{bad}");
         }
         // The largest return allowed does not overflow.
-        let big = vec![r#"{"product":1,"qty_milli":100000000,"price":"99999999.999999999999999999","gst_bp":2800}"#; MAX_LINES].join(",");
+        let big = vec![r#"{"product":1,"qty_micro":100000000000,"price":"99999999.999999999999999999","gst_bp":2800}"#; MAX_LINES].join(",");
         for mode in ["INCLUSIVE", "EXCLUSIVE", "NONE"] {
             let out = return_totals_json(&format!(r#"{{"tax_mode":"{mode}","after_discount":true,"bill_discount_paise":{MAX_PAISE},"bill":[{big}],"back":[{big}]}}"#));
             assert!(out.starts_with(r#"{"ok":true"#), "{mode}");
+        }
+    }
+
+    #[test]
+    fn an_estimate() {
+        let ask = |line: &str, rest: &str| estimate_totals_json(&format!(r#"{{"tax_mode":"EXCLUSIVE","lines":[{{"qty_milli":2000,"price_e4":999900,"gst_bp":1800{line}}}]{rest}}}"#));
+        assert_eq!(
+            ask(r#","discount_pct":"10""#, r#","charges":"50.25","bill_discount":"10.5""#),
+            r#"{"ok":true,"estimate":{"subtotal":"19998","discount":"2000","taxable":"17998","gst":"3240","half":"1620","grand":"21200","round_off":"-38","total":"25175"}}"#
+        );
+        for (line, rest) in [(r#","discount_pct":"100.1""#, ""), (r#","discount_pct":"-1""#, ""), (r#","discount_pct":5"#, ""), (r#","product":1"#, ""), (r#","line_discount_paise":5"#, ""), ("", r#","charges":"-1""#), ("", r#","x":1"#)] {
+            assert!(ask(line, rest).starts_with(r#"{"ok":false"#), "{line}{rest}");
+        }
+        // The other two functions refuse a percent.
+        assert!(bill_totals_json(r#"{"tax_mode":"NONE","lines":[{"qty_milli":1,"price_e4":1,"gst_bp":0,"discount_pct":"5"}]}"#).starts_with(r#"{"ok":false"#));
+        assert!(return_totals_json(r#"{"tax_mode":"NONE","after_discount":true,"bill":[],"back":[{"product":1,"qty_micro":1000,"price_e4":1,"gst_bp":0,"discount_pct":"5"}]}"#).starts_with(r#"{"ok":false"#));
+        // The largest estimate allowed does not overflow.
+        let big = vec![r#"{"qty_milli":100000000,"price":"99999999.999999999999999999","discount_pct":"0.000000000000000001","gst_bp":10000}"#; MAX_LINES].join(",");
+        for mode in ["INCLUSIVE", "EXCLUSIVE", "NONE"] {
+            let out = estimate_totals_json(&format!(r#"{{"tax_mode":"{mode}","lines":[{big}],"charges":"99999999999.99"}}"#));
+            assert!(out.starts_with(r#"{"ok":true"#) && !out.contains("9223372036854775807"), "{mode}");
         }
     }
 
@@ -356,6 +481,7 @@ mod tests {
             r#"{"tax_mode":"NONE","lines":[{"qty_milli":1,"price_e4":1,"gst_bp":10001}]}"#,
             r#"{"tax_mode":"NONE","lines":[{"qty_milli":1,"price_e4":1,"gst_bp":-5}]}"#,
             r#"{"tax_mode":"NONE","lines":[{"qty_milli":1.5,"price_e4":1,"gst_bp":0}]}"#,
+            r#"{"tax_mode":"NONE","lines":[{"qty_micro":1500,"price_e4":1,"gst_bp":0}]}"#,
             r#"{"tax_mode":"NONE","bill_discount_paise":-1,"lines":[]}"#,
             r#"{"tax_mode":"NONE","lines":[],"extra":1}"#,
             r#"{"tax_mode":"NONE","lines":[{"qty_milli":99999999999999999999,"price_e4":1,"gst_bp":0}]}"#,

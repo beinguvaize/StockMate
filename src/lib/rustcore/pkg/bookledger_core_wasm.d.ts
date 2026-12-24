@@ -7,6 +7,11 @@
 export function bill_totals(input: string): string;
 
 /**
+ * `estimate_totals(json) -> json`. See [`estimate_totals_json`].
+ */
+export function estimate_totals(input: string): string;
+
+/**
  * `return_totals(json) -> json`. See [`return_totals_json`].
  */
 export function return_totals(input: string): string;
@@ -16,6 +21,7 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly bill_totals: (a: number, b: number, c: number) => void;
+    readonly estimate_totals: (a: number, b: number, c: number) => void;
     readonly return_totals: (a: number, b: number, c: number) => void;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_add_to_stack_pointer: (a: number) => number;

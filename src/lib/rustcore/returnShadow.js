@@ -29,13 +29,14 @@ export function toCoreReturn(sale, lines, taxMode = 'EXCLUSIVE') {
   const map = (list, pid) => {
     const out = [];
     for (const it of list) {
-      const qty = exactScaled(it?.quantity, 1000);
+      // Millionths: the server keeps a returned quantity exactly as sent.
+      const qty = exactScaled(it?.quantity, 1e6);
       const bp = exactScaled(it?.taxRate ?? it?.tax_rate ?? 0, 100);
       const price = corePrice(it?.rate ?? it?.price ?? it?.unitPrice);
       if (qty == null || qty <= 0) return { skip: 'quantity' };
       if (bp == null || bp < 0 || bp > 10000) return { skip: 'gst-rate' };
       if (!price) return { skip: 'price' };
-      out.push({ product: numberOf(pid(it)), qty_milli: qty, ...price, gst_bp: bp });
+      out.push({ product: numberOf(pid(it)), qty_micro: qty, ...price, gst_bp: bp });
     }
     return { out };
   };
