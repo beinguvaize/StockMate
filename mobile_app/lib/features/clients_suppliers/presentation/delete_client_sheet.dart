@@ -43,11 +43,14 @@ ClientDeleteState clientDeleteState(double balance) => balance > 0.5
 /// Returns true once the client is deleted. [onCollect] opens Collect
 /// payment (the blocked sheet's button). [unpaidBills] says "on N bills".
 Future<bool> confirmDeleteClient(BuildContext context, WidgetRef ref,
-    {required Client client, int? unpaidBills, VoidCallback? onCollect}) async {
+    {required Client client,
+    int? unpaidBills,
+    String? billsNote,
+    VoidCallback? onCollect}) async {
   final r = await showBlSheet<String>(
     context: context,
-    builder: (_) =>
-        DeleteClientSheet(client: client, unpaidBills: unpaidBills),
+    builder: (_) => DeleteClientSheet(
+        client: client, unpaidBills: unpaidBills, billsNote: billsNote),
   );
   if (r == 'collect') {
     onCollect?.call();
@@ -61,7 +64,10 @@ Future<bool> confirmDeleteClient(BuildContext context, WidgetRef ref,
 class DeleteClientSheet extends ConsumerStatefulWidget {
   final Client client;
   final int? unpaidBills;
-  const DeleteClientSheet({super.key, required this.client, this.unpaidBills});
+  /// Why [unpaidBills] may be short; null when every bill was read.
+  final String? billsNote;
+  const DeleteClientSheet(
+      {super.key, required this.client, this.unpaidBills, this.billsNote});
 
   @override
   ConsumerState<DeleteClientSheet> createState() => _DeleteClientSheetState();
@@ -236,7 +242,8 @@ class _DeleteClientSheetState extends ConsumerState<DeleteClientSheet> {
               heading: 'They still owe you ${Money.inr(b)}'
                   '${n > 0 ? ' on $n bill${n == 1 ? '' : 's'}' : ''}',
               reason: 'Collect it or settle the account first, so the amount '
-                  'is not lost from Owed to you and the reminders.',
+                  'is not lost from Owed to you and the reminders.'
+                  '${widget.billsNote == null || n == 0 ? '' : ' ${widget.billsNote}'}',
               next: BlNextStep(
                   'Collect payment', () => Navigator.of(context).pop('collect')),
               onClose: () => Navigator.of(context).pop(),
