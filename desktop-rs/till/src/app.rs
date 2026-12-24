@@ -765,7 +765,7 @@ impl Till {
     /// behind at the last contact and is put right would look like so many days without a contact.
     pub fn clock_moved(&mut self, pc: i64, up: std::time::Duration) {
         let jump = self.clock_seen.map_or(0, |(was, at)| (pc - was) - (up.saturating_sub(at).as_secs() as i64));
-        if jump > CLOCK_WARN_SECS && self.store.clock_jumped(jump).is_err() {
+        if jump > CLOCK_WARN_SECS && self.store.clock_jumped(jump, pc).is_err() {
             return; // seen again at the next call
         }
         self.clock_seen = Some((pc, up));
@@ -3950,6 +3950,36 @@ mod tests {
         }
         drop((t, link));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Put right for a moment while the app is open, and turned back again.
+    #[test]
+    fn a_clock_put_right_for_a_moment_wins_no_days() {
+        const DAY: i64 = 86_400;
+        let real = Stamp::civil(2026, 12, 12, 9, 0, 330).unix;
+        // the clock is 29 days behind; the second time the hour is wrong for a moment too
+        for too_far in [0, 11 * 3600] {
+            let dir = bookledger_store::scratch::folder(&format!("moment-{too_far}"));
+            let src = crate::synccheck::key_source(&dir);
+            let clock = Rc::new(FixedClock::at(Stamp::from_unix(real - 29 * DAY, 330)));
+            let mut t = Till::new(Box::new(crate::secure::open_till_store(&dir, &src, real - 29 * DAY).unwrap()), clock.clone(), INR, GST);
+            let mut link = crate::secure::open_till_store(&dir, &src, real - 29 * DAY).unwrap();
+            link.server_time_is(real, real - 29 * DAY).unwrap();
+            let set = |t: &mut Till, unix: i64| {
+                clock.set(Stamp::from_unix(unix, 330));
+                t.clock_moved(unix, std::time::Duration::ZERO);
+            };
+            set(&mut t, real - 29 * DAY);
+            assert!(t.bill_stop().is_none());
+            set(&mut t, real + too_far);
+            set(&mut t, real);
+            assert!(t.bill_stop().is_none(), "put right, {too_far} s too far at first");
+            assert_eq!(t.offline_view().days, 0);
+            set(&mut t, real - 29 * DAY);
+            assert!(matches!(t.bill_stop(), Some((Msg::ClockBehind, _))), "turned back, {too_far}");
+            drop((t, link));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]

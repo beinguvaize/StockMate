@@ -678,13 +678,18 @@ fn kills_while_selling(name: &str, most: usize, small: bool) {
     r.plan.save(&mut s).unwrap();
     fatten(&p, 3);
     // so many that every backup has one to remove
-    let mut longest = Duration::from_millis(100);
+    let mut took = Vec::new();
     for n in 0..most as i64 {
         let t = Instant::now();
         sell(&mut s);
         one(&r.host(&p), &r.plan.places[0], day(n - 40), &AtomicBool::new(false)).unwrap();
-        longest = longest.max(t.elapsed());
+        took.push(t.elapsed());
     }
+    // The middle one: a single slow backup must not make each of the kills wait for it.
+    took.sort();
+    let mut usual = took[took.len() / 2].max(Duration::from_millis(100));
+    // If backups never end, this has to fail at the last check, not wait until the job is stopped.
+    let longest = usual * 8;
     drop(s);
     let (mut parts, mut over, mut bills, mut before) = (0, 0, 0, most);
     let mut saves: Vec<(u64, String)> = Vec::new();
@@ -719,7 +724,7 @@ fn kills_while_selling(name: &str, most: usize, small: bool) {
         }
         hear(&line);
         // up to four times as long as a backup takes on this disk
-        std::thread::sleep(longest * 4 * (i as u32 * 37 % 100) / 100);
+        std::thread::sleep(usual * 4 * (i as u32 * 37 % 100) / 100);
         child.kill().unwrap();
         child.wait().unwrap();
         out.lines().map_while(Result::ok).for_each(|l| hear(&l));
@@ -744,7 +749,7 @@ fn kills_while_selling(name: &str, most: usize, small: bool) {
         newest = there.last().cloned();
         // The disk may be slower now than when it was measured: too few get to their end, so kill later.
         if i % 10 == 9 && number_of(newest.as_deref().unwrap()) < most + i / 2 {
-            longest = longest * 3 / 2;
+            usual = longest.min(usual * 3 / 2);
         }
         before = there.len();
         over += usize::from(if small { there.len() < most } else { there.len() > most });

@@ -329,8 +329,8 @@ pub trait TillStore {
 
     fn waiting(&self) -> Waiting;
     fn offline_clock(&self) -> OfflineClock;
-    /// This PC's clock was moved forward by so many seconds while the app was open.
-    fn clock_jumped(&mut self, _secs: i64) -> Result<(), StoreError> {
+    /// This PC's clock was moved forward by so many seconds, to `_now`, while the app was open.
+    fn clock_jumped(&mut self, _secs: i64, _now: i64) -> Result<(), StoreError> {
         Ok(())
     }
     /// What prices mean on a new bill: the linked shop's tax mode (INCLUSIVE before).
@@ -1315,6 +1315,11 @@ fn decide_put_right(tx: &rusqlite::Transaction, now: i64) -> rusqlite::Result<()
 
 fn raise_high_water(tx: &rusqlite::Transaction, unix: i64) -> rusqlite::Result<()> {
     decide_put_right(tx, unix)?;
+    not_before(tx, unix)
+}
+
+/// The latest time ever seen; it only goes up.
+fn not_before(tx: &rusqlite::Transaction, unix: i64) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO settings (key, value) VALUES ('clock_high_water_unix', ?1)
          ON CONFLICT (key) DO UPDATE SET value = CAST(MAX(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER)) AS TEXT)",
@@ -1725,7 +1730,7 @@ impl TillStore for SqlStore {
         }
     }
 
-    fn clock_jumped(&mut self, secs: i64) -> Result<(), StoreError> {
+    fn clock_jumped(&mut self, secs: i64, now: i64) -> Result<(), StoreError> {
         let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_err)?;
         let get = |key: &str| tx.query_row("SELECT CAST(value AS INTEGER) FROM settings WHERE key = ?1", [key], |r| r.get::<_, i64>(0)).optional();
         let behind = get("server_offset_secs").map_err(db_err)?.unwrap_or(0);
@@ -1734,6 +1739,9 @@ impl TillStore for SqlStore {
         let fits = behind > 300 && secs > behind / 2 && (secs - behind).abs() <= 12 * 3600;
         if fits && get("clock_put_right").map_err(db_err)? != Some(1) {
             tx.execute("UPDATE settings SET value = ?1 WHERE key = 'server_offset_secs'", [(behind - secs).to_string()]).map_err(db_err)?;
+            // The right time was seen: turned back again, the clock is behind it. Not the time
+            // that the clock shows, which can be ahead until the hour is set too.
+            not_before(&tx, now - (secs - behind).max(0)).map_err(db_err)?;
         }
         tx.commit().map_err(db_err)
     }
