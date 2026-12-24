@@ -6,6 +6,7 @@
 //! mid-flow. The screenshots use the in-memory sample store.
 
 use crate::app::Till;
+use crate::backups::Backups;
 use crate::clock::{Clock, FixedClock, Stamp};
 use crate::headless;
 use crate::money::{GST, INR};
@@ -33,6 +34,10 @@ pub fn sample_clock() -> Rc<FixedClock> {
 }
 
 pub fn start(store: Box<dyn TillStore>, clock: Rc<FixedClock>) -> Driver {
+    start_with(store, clock, None)
+}
+
+fn start_with(store: Box<dyn TillStore>, clock: Rc<FixedClock>, backups: Option<Rc<Backups>>) -> Driver {
     // tests see settled frames only, unless a motion check turned motion on
     if crate::motion::test_mode() == crate::motion::TestMode::Real {
         crate::motion::set_test_mode(crate::motion::TestMode::Off);
@@ -42,7 +47,7 @@ pub fn start(store: Box<dyn TillStore>, clock: Rc<FixedClock>) -> Driver {
     let ui = TillWindow::new().expect("window");
     let mut till = Till::new(store, clock.clone(), INR, GST);
     till.demo_keys = true;
-    let h = ui::wire(&ui, till);
+    let h = ui::wire_with(&ui, till, None, backups);
     let win = platform.windows.borrow().last().expect("window").clone();
     win.set_size(slint::PhysicalSize::new(1366, 768));
     ui.show().expect("show");
@@ -79,6 +84,11 @@ impl Driver {
     }
     pub fn ctrl(&self, t: &str) {
         self.with(SK::Control, t);
+    }
+    pub fn ctrl_shift(&self, t: &str) {
+        self.ev(SK::Control.into(), true);
+        self.with(SK::Shift, t);
+        self.ev(SK::Control.into(), false);
     }
     pub fn shift_key(&self, k: SK) {
         self.ev(SK::Shift.into(), true);
@@ -560,6 +570,7 @@ pub fn selftest() -> i32 {
     c.check("F10 answers it and the till starts", s.get_screen() == 0 && left.is_none(), format!("screen={} left={left:?}", s.get_screen()));
 
     busy_data_flow(None, &mut |name, ok, detail| c.check(name, ok, detail));
+    backup_flow(&mut c);
 
     let ms = t0.elapsed().as_millis();
     let _ = std::fs::remove_dir_all(selftest_dir());
@@ -646,6 +657,139 @@ fn busy_data_flow(shots: Option<&std::path::Path>, check: &mut dyn FnMut(&str, b
     check("Enter again saves it, once", s.get_dialog() == 0 && s.get_lines().row_count() == 0 && bills() == 1, format!("dialog={} lines={} bills={}", s.get_dialog(), s.get_lines().row_count(), bills()));
     drop((other, d));
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The daily backup from the keys to the files: a folder stands for the USB drive, all else is
+/// real (the scheduler, the copy, its check, the drive's mark).
+fn backup_flow(c: &mut Checks) {
+    use crate::autobackup::Plan;
+    let base = std::env::temp_dir().join(format!("bookledger-till-backup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (dir, usb, away) = (base.join("till"), base.join("SHOP BACKUP"), base.join("away"));
+    std::fs::create_dir_all(&usb).expect("folder");
+    let key = || KeySource::TestFile(dir.join("test.key"));
+    // the scheduler goes by the PC's clock
+    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let clock = Rc::new(FixedClock::at(Stamp::from_unix(unix, 330)));
+    let store = open_till_store(&dir, &key(), unix).expect("open");
+    let root = usb.clone();
+    let drives = std::sync::Arc::new(move || if root.is_dir() { vec![root.clone()] } else { vec![] });
+    let backups = Rc::new(Backups::with_drives(&dir, key(), Plan::load(&store), 330, drives));
+    let d = start_with(Box::new(store), clock, Some(backups.clone()));
+    let s = d.s();
+    let until = |ok: &dyn Fn() -> bool| {
+        let t = std::time::Instant::now();
+        while !ok() && t.elapsed().as_secs() < 60 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            d.h.poll_backup();
+        }
+        ok()
+    };
+    let now = || format!("screen={} state={} fail={} look={} copies={} alarm={} error={}", s.get_screen(), s.get_bk_state(), s.get_bk_fail(), s.get_bk_look(), s.get_bk_copies().row_count(), s.get_bk_alarm(), s.get_bk_error());
+    d.ctrl_shift("B");
+    c.check("Ctrl Shift B: the backup screen, no place chosen", s.get_screen() == 6 && s.get_bk_state() == 0 && !s.get_bk_chosen(), now());
+    d.key(SK::F3);
+    until(&|| !s.get_bk_looking());
+    let name = s.get_bk_drives().row_data(0).map(|r| r.name.to_string()).unwrap_or_default();
+    c.check("F3 lists the USB drives by name", s.get_bk_pick() && s.get_bk_drives().row_count() == 1 && name == "SHOP BACKUP", format!("{} name={name}", now()));
+    d.key(SK::Return);
+    c.check("Enter (a barcode scanner sends it) chooses nothing", s.get_bk_pick() && !s.get_bk_busy(), now());
+    d.key(SK::F10);
+    let made = until(&|| s.get_bk_state() == 1 && s.get_bk_look() == 1 && s.get_bk_copies().row_count() == 1);
+    c.check("F10: the drive is kept, and a copy is made at once and is good", made && !s.get_bk_pick() && s.get_bk_copies().row_data(0).is_some_and(|r| r.good) && s.get_bk_when() == 0, now());
+    let kept = open_till_store(&dir, &key(), unix).map(|s| Plan::load(&s).places.len());
+    c.check("the place is in the till's data", matches!(kept, Ok(1)), "");
+    std::fs::rename(&usb, &away).expect("unplug");
+    d.key(SK::F5);
+    let told = until(&|| s.get_bk_state() == 4);
+    c.check("without the drive, F5 fails and says so; today has its copy, so no alarm while billing", told && s.get_bk_fail() == 1 && !s.get_bk_alarm() && s.get_bk_has_good(), now());
+    std::fs::rename(&away, &usb).expect("plug in");
+    d.key(SK::F5);
+    c.check("plugged in again, F5 works", until(&|| s.get_bk_state() == 1 && s.get_bk_look() == 1), now());
+    d.key(SK::Escape);
+    c.check("Esc goes back to where it was opened", s.get_screen() == 0, now());
+    c.check("the backup thread ends with the till", backups.stop(std::time::Duration::from_secs(20)), "");
+    drop((d, backups));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// The backup screen in each of its states, and the strip while billing.
+fn backup_shots(dir: &std::path::Path) {
+    use crate::backup::{BackupFail, Copy, Moment};
+    use crate::backups::{BackupView, Look};
+    use crate::usb::Drive;
+    let clock = Rc::new(FixedClock::at(Stamp::civil(2026, 12, 24, 10, 52, 330)));
+    let mut d = start(Box::new(MemoryStore::sample()), clock);
+    let drive = |name: &str, root: &str, free| Drive { root: root.into(), name: name.into(), free: Some(free) };
+    let shop = drive("SHOP BACKUP", "E:\\", 25_100_000_000);
+    let copy = |day: u32, bill: u32, mb: u64| Copy {
+        file: PathBuf::new(),
+        number: day.into(),
+        made: format!("2026-12-{day} 21:30"),
+        bytes: mb * 100_000,
+        digest: true,
+        checked: String::new(),
+        state: Ok(Moment { version: 1, bills: 1, last_bill: Some(format!("C1/26-27/{bill}")), returns: 0, last_op: 1 }),
+    };
+    let mut copies = vec![copy(23, 168, 942), copy(22, 141, 940), copy(21, 118, 937), copy(20, 97, 935), copy(19, 71, 932), copy(18, 52, 929)];
+    let at = |day| Some(Stamp::civil(2026, 12, day, 21, 30, 330).unix);
+    let view = |done: u32, fail: Option<BackupFail>| BackupView {
+        at: crate::autobackup::DEFAULT_AT,
+        chosen: true,
+        done: at(done),
+        good: Some(format!("2026-12-{done} 21:30")),
+        days: 24 - i64::from(done),
+        alarm: fail.is_some(),
+        fail,
+        ..Default::default()
+    };
+    let show = |d: &Driver, v: BackupView, name: &str| {
+        d.h.till.borrow_mut().set_backup(v);
+        d.h.after();
+        d.shot(dir, name);
+    };
+    show(&d, BackupView { at: crate::autobackup::DEFAULT_AT, ..Default::default() }, "40-sign-in-no-backup-place");
+    d.ctrl_shift("B");
+    d.shot(dir, "40b-backup-not-set");
+    d.key(SK::F3);
+    show(&d, BackupView { at: crate::autobackup::DEFAULT_AT, drives: Some(vec![shop.clone(), drive("", "F:\\", 3_200_000_000)]), ..Default::default() }, "40c-backup-choose-a-drive");
+    d.h.till.borrow_mut().bk_error = Some(BackupFail::ReadOnly);
+    d.h.after();
+    d.shot(dir, "40d-backup-drive-refused");
+    show(&d, BackupView { at: crate::autobackup::DEFAULT_AT, drives: Some(vec![]), ..Default::default() }, "40e-backup-no-drive-found");
+    d.key(SK::Escape);
+    let good = BackupView { copies: Some(Look { drive: Some(shop.clone()), copies: Ok(copies.clone()) }), ..view(23, None) };
+    show(&d, good.clone(), "41-backup-good");
+    show(&d, view(23, None), "41b-backup-reading-the-drive");
+    show(&d, BackupView { running: true, ..good.clone() }, "41c-backup-running");
+    copies[3].state = Err(BackupFail::Damaged("it was found damaged at its last full check".into()));
+    show(&d, BackupView { copies: Some(Look { drive: Some(shop.clone()), copies: Ok(copies) }), ..view(23, None) }, "41d-backup-one-damaged");
+    let gone = Some(Look { drive: None, copies: Err(BackupFail::NoDrive) });
+    show(&d, BackupView { copies: gone.clone(), ..view(23, Some(BackupFail::NoDrive)) }, "42-backup-no-drive");
+    show(&d, BackupView { copies: gone, ..view(21, Some(BackupFail::NoDrive)) }, "42b-backup-3-days-old");
+    show(&d, BackupView { fail: Some(BackupFail::Full), alarm: true, ..good.clone() }, "42c-backup-full");
+    show(&d, BackupView { fail: Some(BackupFail::Io("E:\\bookledger-backup: The device is not ready. (os error 21)".into())), alarm: true, ..good }, "42d-backup-other-failure");
+    show(&d, BackupView { at: crate::autobackup::DEFAULT_AT, broken: Some("Resource temporarily unavailable (os error 35)".into()), alarm: true, ..Default::default() }, "42e-backup-not-running");
+    d.key(SK::Escape);
+    d.text("1");
+    d.typ("1111");
+    d.key(SK::Return);
+    d.key(SK::Escape);
+    d.add("sugar 1");
+    // on the day the sample shop last reached the server, or that strip would come first
+    d.clock.set(Stamp::civil(2026, 12, 12, 9, 2, 330));
+    let gone = |days| BackupView { days, alarm: true, chosen: true, done: Some(0), fail: Some(BackupFail::NoDrive), at: crate::autobackup::DEFAULT_AT, ..Default::default() };
+    show(&d, gone(3), "43-billing-no-backup-3-days");
+    d.size(1280, 720);
+    show(&d, gone(1), "43b-billing-backup-failed-1280");
+    {
+        let mut t = d.h.till.borrow_mut();
+        (t.printer_bad, t.drawer_bad) = (true, true);
+    }
+    show(&d, gone(1), "43c-billing-three-faults-1280");
+    d.h.till.borrow_mut().backup = None;
+    d.h.after();
+    d.shot(dir, "43d-billing-two-faults-1280");
 }
 
 /// Waits for the print queue, then lets the UI read it (as its 300 ms timer does).
@@ -1055,6 +1199,7 @@ pub fn shots(dir: PathBuf) -> i32 {
     });
 
     pay_shots(&dir);
+    backup_shots(&dir);
     return_refused_shots(&dir);
 
     println!("shots: done ({})", headless::mem_line());
