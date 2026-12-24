@@ -4,6 +4,8 @@ import { useTenant } from '../../context/TenantContext';
 import { realtimeEnabled } from '../../lib/realtime';
 import { usePageRead } from '../../hooks/usePageRead';
 import { fetchAllPages } from '../../lib/fetchAllPages';
+import { inPageOrder } from '../../lib/pageOrder';
+import { useShortRead, shortMessage, countRows, REPORT_CEILING } from './reportReads';
 
 /**
  * useReportData - Custom hook for premium report data fetching with Database Sync (Realtime)
@@ -34,13 +36,12 @@ const useReportData = ({
   params = {}, // Additional static equality params
   nullFilters = {}, // Columns that must be NULL e.g. { deleted_at: null }
   skipTenantFilter = false, // Opt-out for global/admin reports
-  rowLimit = 5000, // Hard cap; nothing in the report layer was bounded before
-  allPages = false // Every matching row, a page at a time (a read with no date range)
 }) => {
   const { currentTenantId } = useTenant();
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [short, setShort] = useState(null); // not every row could be read
   const [lastUpdated, setLastUpdated] = useState(null);
 
   // Ref to track if component is mounted to prevent state updates on unmount
@@ -61,8 +62,8 @@ const useReportData = ({
     if (!isSilent) setLoading(true);
     if (isMounted.current) setError(null);
 
-    const build = () => {
-      let query = supabase.from(table).select(select);
+    const build = (options) => {
+      let query = supabase.from(table).select(select, options);
 
       // Tenant scoping (defence-in-depth; RLS still enforces at DB level).
       if (!skipTenantFilter && currentTenantId) {
@@ -101,29 +102,28 @@ const useReportData = ({
     };
 
     try {
-      // Nothing in the report layer was bounded, so a report over a wide date
-      // range could ask for the entire table. Cap it, and surface truncation
-      // rather than silently showing a partial total as if it were complete.
-      const { data: result, error: fetchError } = allPages
-        ? await fetchAllPages(() => build().order('id'), { label: table })
-        : await build().limit(rowLimit);
+      // The server answers at most 1,000 rows a request, whatever is asked:
+      // every report read goes a page at a time to the end.
+      const res = await fetchAllPages(
+        () => inPageOrder(build(), table),
+        { label: table, ceiling: REPORT_CEILING },
+      );
+      if (res.error && !res.data.length) throw res.error;
 
-      if (fetchError) throw fetchError;
-
-      if (!allPages && result && result.length === rowLimit) {
-        console.warn(
-          `[useReportData] ${table} hit the ${rowLimit}-row cap — figures on this report may be incomplete. Narrow the date range or raise rowLimit.`
-        );
-      }
-
+      // Part of the rows is not an answer: none are handed to the report.
+      const problem = res.complete ? null
+        : shortMessage(table, res.data.length, await countRows(build));
       if (current()) {
-        setData(result || []);
-        setLastUpdated(new Date().toISOString());
+        setShort(problem);
+        setError(problem);
+        setData(problem ? [] : res.data);
+        if (!problem) setLastUpdated(new Date().toISOString());
       }
 
     } catch (err) {
       console.error(`[Matrix-Sync] Error synchronizing ${table}:`, err);
       if (current()) {
+        setShort(null);
         setError(err.message || 'Synchronization conflict. Please check terminal connection.');
       }
     } finally {
@@ -131,7 +131,7 @@ const useReportData = ({
         setLoading(false);
       }
     }
-  }, [allPages, table, select, JSON.stringify(filters), dateColumn, JSON.stringify(params), JSON.stringify(nullFilters), currentTenantId, skipTenantFilter, rowLimit]);
+  }, [table, select, JSON.stringify(filters), dateColumn, JSON.stringify(params), JSON.stringify(nullFilters), currentTenantId, skipTenantFilter]);
 
   // Initial Fetch on Perspective Change
   useEffect(() => {
@@ -185,6 +185,9 @@ const useReportData = ({
     // long as the page stayed open.
     return () => { supabase.removeChannel(channel); };
   }, [table, currentTenantId, skipTenantFilter]);
+
+  const retry = useCallback(() => fetchDataRef.current?.(), []);
+  useShortRead(short, retry);
 
   // Refresh now in the web top bar, and its "Last updated" (lib/refreshNow).
   usePageRead(fetchData, { loading, error, enabled: skipTenantFilter || !!currentTenantId });

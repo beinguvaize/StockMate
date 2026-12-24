@@ -62,7 +62,6 @@ describe('the report dates an invoice by its invoice date', () => {
     const src = readFileSync(new URL('./ClientStatementReport.jsx', import.meta.url), 'utf8');
     const read = src.split('\n').find((l) => l.includes("table: 'invoices'"));
     expect(read).toContain('invoice_date');
-    expect(read).toContain('allPages: true');
     expect(read).not.toContain('dateFilters');
     expect(src).toContain('statementPeriod(salesRaw, invoicesRaw, range)');
   });
