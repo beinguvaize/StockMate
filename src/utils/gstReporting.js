@@ -505,7 +505,7 @@ const HEADS = ['igst', 'cgst', 'sgst', 'cess'];
 const byHead = (o) => Object.fromEntries(HEADS.map((h) => [h, m2(o?.[h])]));
 export const setoffFromServer = (s) => {
   if (!s || typeof s !== 'object' || !s.cash) {
-    return { loaded: false, liability: null, viaItc: null, itcUsed: null, cash: null, itcClosing: null, cashTotal: null, leftoverTotal: null };
+    return { loaded: false, liability: null, viaItc: null, itcUsed: null, cash: null, itcClosing: null, reversalOwed: null, cashTotal: null, leftoverTotal: null };
   }
   return {
     loaded: true,
@@ -514,6 +514,7 @@ export const setoffFromServer = (s) => {
     itcUsed: byHead(s.itc_used),
     cash: byHead(s.cash),
     itcClosing: byHead(s.leftover),
+    reversalOwed: byHead(s.reversal_owed),
     cashTotal: m2(s.cash_total),
     leftoverTotal: m2(s.leftover_total),
   };
@@ -526,11 +527,13 @@ export const setoffFromServer = (s) => {
  * The phone reads the same functions.
  */
 // ITC ledger, like the electronic credit ledger, per credit head:
-// Opening + Availed - Reversed - Utilised = Closing. Opening is 0 (no prior
+// Opening + Availed - Reversed + Owed - Utilised = Closing. Opening is 0 (no prior
 // period balance is carried yet). "Utilised" is the server's itc_used: the
 // credit that came OUT of this head (IGST credit paying CGST counts under
-// IGST), so with opening 0 the closing equals the server's leftover. Before
-// the server set-off has loaded (or when it failed) Utilised and Closing are
+// IGST). "Owed" is the server's reversal_owed: when more credit is reversed
+// than was claimed in a head, the excess is added to that head's tax and is
+// not carried as credit below 0. Closing is the server's leftover. Before the
+// server set-off has loaded (or when it failed) Owed, Utilised and Closing are
 // null, shown as a dash; nothing is worked out locally in their place.
 export const buildItcLedger = (gstr3b) => {
   const A = gstr3b?.section4?.[0] || {};
@@ -547,8 +550,9 @@ export const buildItcLedger = (gstr3b) => {
     const availed = round2(A[k] || 0);
     const reversed = round2(B[k] || 0);
     const utilised = setoff.loaded ? round2(setoff.itcUsed?.[uk] || 0) : null;
-    const closing = utilised === null ? null : round2(opening + availed - reversed - utilised);
-    return { head, key: uk, opening, availed, reversed, utilised, closing };
+    const owed = setoff.loaded ? round2(setoff.reversalOwed?.[uk] || 0) : null;
+    const closing = setoff.loaded ? round2(setoff.itcClosing?.[uk] || 0) : null;
+    return { head, key: uk, opening, availed, reversed, owed, utilised, closing };
   });
 };
 
