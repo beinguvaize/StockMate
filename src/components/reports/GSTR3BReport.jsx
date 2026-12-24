@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Section4Reminders } from './gstr3bReminders';
 import { useTenant } from '../../context/TenantContext';
@@ -10,11 +10,12 @@ import { Printer, Share2, AlertTriangle, Info } from 'lucide-react';
 import { formatINR, round2 } from '../../utils/financialCalculations';
 import { buildGSTR3B, buildItcLedger, gstr1FromServer, downloadGSTR3BJSON, downloadGSTR3BExcel, shareGSTWithCA } from '../../utils/gstReporting';
 import { filingPeriod } from '../../lib/gstPeriod';
+import { shadowGstr3b } from '../../lib/rustcore/gstShadow';
 import { printReport, letterheadFrom } from '../../lib/reportExport';
 import { reminderLines } from './gstr3bReminders';
 import {
   heroSum, heroLabel, periodDates, stepperLabel, stepMonth, presetFor, periodMenuLabel,
-  sectionFigures, returnPrintHtml,
+  sectionFigures, returnPrintHtml, tieoutRowsOf, outwardTotals, interTotals, ledgerTotals,
 } from './gstr3bScreen';
 import { PeriodControls, DownloadMenu, Hero, SectionRow, SectionGroup } from './Gstr3bParts';
 
@@ -34,7 +35,7 @@ import { PeriodControls, DownloadMenu, Hero, SectionRow, SectionGroup } from './
  *   Section 6.1: Tax payable vs Tax paid
  */
 const GSTR3BReport = () => {
-  const { businessProfile, currentTenant } = useTenant();
+  const { businessProfile, currentTenant, currentTenantId } = useTenant();
   const navigate = useNavigate();
 
   // Period scoping — GSTR-3B is a monthly return. Defaults to This Month.
@@ -73,32 +74,17 @@ const GSTR3BReport = () => {
   // table yet, so its bills less the period's returns are compared with
   // 3.1(a) + (c) (taxable) and 3.1(a) (tax).
   const gstr1 = useMemo(() => gstr1FromServer(g1Raw), [g1Raw]);
-  const tieoutRows = useMemo(() => {
-    const a = gstr3b.section3_1?.[0] || {};
-    const c = gstr3b.section3_1?.[2] || {};
-    const out = { ...a, taxable: (a.taxable || 0) + (c.taxable || 0) };
-    const t = gstr1.totals || {};
-    const r = gstr1.returns || {};
-    const g1 = {
-      taxable: (t.taxable || 0) - (r.taxable || 0), igst: (t.igst || 0) - (r.igst || 0),
-      cgst: (t.cgst || 0) - (r.cgst || 0), sgst: (t.sgst || 0) - (r.sgst || 0),
-    };
-    const row = (metric, a, b) => {
-      const variance = round2((a || 0) - (b || 0));
-      return { metric, gstr1: round2(a || 0), gstr3b: round2(b || 0), variance, status: Math.abs(variance) < 1 ? 'MATCHED' : 'REVIEW' };
-    };
-    return [
-      row('Taxable Value (3.1 a + c)', g1.taxable, out.taxable),
-      row('IGST', g1.igst, out.integratedTax),
-      row('CGST', g1.cgst, out.centralTax),
-      row('SGST / UTGST', g1.sgst, out.stateTax),
-      row('Total Tax', (g1.igst || 0) + (g1.cgst || 0) + (g1.sgst || 0),
-                       (out.integratedTax || 0) + (out.centralTax || 0) + (out.stateTax || 0)),
-    ];
-  }, [gstr3b, gstr1]);
+  const tieoutRows = useMemo(() => tieoutRowsOf(gstr3b, gstr1), [gstr3b, gstr1]);
 
   // ITC ledger per credit head; Utilised = server itc_used (see buildItcLedger).
   const itcLedgerRows = useMemo(() => buildItcLedger(gstr3b), [gstr3b]);
+
+  // The Rust core's silent second opinion (demo shop and switch only); never waited for.
+  const returnRead = !loading && !rdErr1 && !rdErr2 && !rdErr3 && !rdErr4;
+  useEffect(() => {
+    if (returnRead) shadowGstr3b(currentTenantId, outward, inward, g1Raw, setoffRaw, { gstr3b, tieoutRows, itcLedgerRows });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [returnRead, gstr3b, tieoutRows]);
 
   // --- Section 3.1: Outward supplies ---
   const section3_1Tab = {
@@ -108,16 +94,7 @@ const GSTR3BReport = () => {
     loading,
     // The "rate not recorded" and "from saved bill tax" rows are information,
     // not part of the return (the second is already inside row (a)).
-    totals: (() => {
-      const rows = gstr3b.section3_1.filter((r) => !r.notRecorded && !r.info);
-      return {
-        taxable: round2(rows.reduce((a, r) => a + r.taxable, 0)),
-        integratedTax: round2(rows.reduce((a, r) => a + r.integratedTax, 0)),
-        centralTax: round2(rows.reduce((a, r) => a + r.centralTax, 0)),
-        stateTax: round2(rows.reduce((a, r) => a + r.stateTax, 0)),
-        cess: 0,
-      };
-    })(),
+    totals: outwardTotals(gstr3b.section3_1),
     columns: [
       { key: 'row', label: 'Nature of Supply', width: 380,
         render: (val) => <span className="font-semibold text-ink uppercase tracking-tight text-[12px]">{val}</span> },
@@ -135,10 +112,7 @@ const GSTR3BReport = () => {
     label: '3.2 — Inter-State',
     data: gstr3b.section3_2,
     loading,
-    totals: {
-      taxable: round2(gstr3b.section3_2.reduce((a, r) => a + r.taxable, 0)),
-      igst: round2(gstr3b.section3_2.reduce((a, r) => a + r.igst, 0)),
-    },
+    totals: interTotals(gstr3b.section3_2),
     columns: [
       { key: 'recipientType', label: 'Recipient Type', width: 180,
         render: (val) => <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-[12px] font-semibold uppercase bg-accent-signature/10 text-amber-text">{val}</span> },
@@ -275,13 +249,7 @@ const GSTR3BReport = () => {
     label: 'ITC Ledger',
     data: itcLedgerRows,
     loading,
-    totals: {
-      opening:  round2(itcLedgerRows.reduce((a, r) => a + r.opening, 0)),
-      availed:  round2(itcLedgerRows.reduce((a, r) => a + r.availed, 0)),
-      reversed: round2(itcLedgerRows.reduce((a, r) => a + r.reversed, 0)),
-      utilised: setoff.loaded ? round2(itcLedgerRows.reduce((a, r) => a + r.utilised, 0)) : null,
-      closing:  setoff.loaded ? round2(itcLedgerRows.reduce((a, r) => a + r.closing, 0)) : null,
-    },
+    totals: ledgerTotals(itcLedgerRows, setoff.loaded),
     columns: [
       { key: 'head', label: 'Tax Head', width: 240,
         render: (val) => <span className="font-semibold text-ink uppercase tracking-tight text-[12px]">{val}</span> },
