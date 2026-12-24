@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:mobile_app/features/logistics/data/van_load_words.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
@@ -140,7 +141,7 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
         vehicleLocId = ins['id'].toString();
       }
 
-      final errors = <String>[];
+      final errors = <({bool clean, String text})>[];
       for (final entry in _qty.entries) {
         final pid = entry.key;
         final qty = entry.value;
@@ -160,7 +161,8 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
             'p_op_id': _opId(outKey),
           });
         } catch (e) {
-          errors.add('Deduct $pid: $e');
+          debugPrint('[load-van] deduct of $pid failed: $e');
+          errors.add((clean: refusedBusy(e), text: 'Deduct $pid: $e'));
           continue;
         }
         // Add to vehicle
@@ -192,7 +194,11 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
             debugPrint('[load-van] rollback of $pid failed: $re');
             putBack = '; putting it back failed too: $re';
           }
-          errors.add('Add $pid: $e$putBack');
+          debugPrint('[load-van] add of $pid failed: $e');
+          errors.add((
+            clean: putBack.isEmpty && refusedBusy(e),
+            text: 'Add $pid: $e$putBack'
+          ));
         }
       }
 
@@ -200,8 +206,7 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
       if (errors.isNotEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(
-                '${errors.length} product${errors.length == 1 ? '' : 's'} may not have moved. Check the van stock before loading again. (${errors.first})'),
+            content: Text(vanLoadFailureWords(errors)),
             behavior: SnackBarBehavior.floating,
             duration: const Duration(seconds: 8),
           ),
@@ -220,8 +225,11 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(
-                'May not have loaded. Check the van stock before trying again. ($e)'),
+            // Only the van's own stock place is made before the products, and
+            // their errors do not come here.
+            content: Text(refusedBusy(e)
+                ? 'Nothing was loaded: the server was busy. Try again. (SRV-02)'
+                : 'May not have loaded. Check the van stock before trying again. ($e)'),
             behavior: SnackBarBehavior.floating,
             duration: const Duration(seconds: 8),
           ),
