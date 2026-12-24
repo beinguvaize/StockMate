@@ -1,6 +1,6 @@
-source_branch=feat/rust-core-payroll
-source_commit=7139018198c2e499597d84146a310714d7cbf1be
-workflow_run=https://github.com/beinguvaize/StockMate/actions/runs/51572451186
-build_command=cd desktop-rs && wasm-pack build core-wasm --target web --release
+source_branch=build/wasm-for-size
+source_commit=7dc4788aaf90cfcc61b8dd10d211b2a54cd688d4
+workflow_run=https://github.com/beinguvaize/StockMate/actions/runs/51573451603
+build_command=cd desktop-rs && CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 wasm-pack build core-wasm --target web --release
 wasm_pack=wasm-pack 0.15.2
 rustc=rustc 1.100.1 (20ddd0171 2026-11-25)
