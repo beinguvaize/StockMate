@@ -44,6 +44,8 @@ pub enum PullError {
     Auth(String),
     /// No answer, or a server error: try again next round.
     Transport(String),
+    /// This PC's disk is full: nothing was written.
+    DiskFull,
     /// Anything else, with the reason.
     Other(String),
 }
@@ -52,6 +54,7 @@ impl std::fmt::Display for PullError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             PullError::Auth(m) | PullError::Transport(m) | PullError::Other(m) => write!(f, "{m}"),
+            PullError::DiskFull => write!(f, "the disk of this PC is full"),
         }
     }
 }
@@ -65,9 +68,10 @@ pub struct PullReport {
     pub server_now: Option<i64>,
 }
 
-fn answer(reply: Reply) -> Result<Value, PullError> {
+pub(crate) fn answer(reply: Reply) -> Result<Value, PullError> {
     match reply {
-        Reply::Http(200, b) => serde_json::from_str(&b).map_err(|e| PullError::Transport(format!("unreadable answer: {e}"))),
+        // 206: PostgREST's word for a page of a counted list
+        Reply::Http(200 | 206, b) => serde_json::from_str(&b).map_err(|e| PullError::Transport(format!("unreadable answer: {e}"))),
         Reply::Http(401, b) => Err(PullError::Auth(reason(&b))),
         Reply::Http(s, b) if s == 408 || s == 429 || s >= 500 => Err(PullError::Transport(format!("HTTP {s}: {}", reason(&b)))),
         Reply::Http(s, b) => {
@@ -331,6 +335,7 @@ pub async fn pull(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, pa
             Ok(n) => rep.rows.push((tbl.to_string(), n)),
             Err(PullError::Auth(m)) => return Err(PullError::Auth(m)),
             Err(PullError::Transport(m)) => return Err(PullError::Transport(m)),
+            Err(PullError::DiskFull) => return Err(PullError::DiskFull),
             // A table this server does not have (or cannot be read by updated_at): skip it.
             Err(PullError::Other(m)) => rep.skipped.push(format!("{tbl}: {m}")),
         }

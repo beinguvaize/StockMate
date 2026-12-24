@@ -153,6 +153,15 @@ describe('the XML itself', () => {
     expect(xml).not.toContain('PARTYGSTIN');
   });
 
+  it('puts each party under the group it is given: a supplier is a creditor', () => {
+    const xml = buildTallyXml({ parties: [
+      { name: 'Asha Stores', group: 'Sundry Debtors' }, { name: 'Wholesale Foods', group: 'Sundry Creditors' }, { name: 'No group' },
+    ] });
+    expect([...xml.matchAll(/<NAME>(.*?)<\/NAME>\s*<PARENT>(.*?)<\/PARENT>/g)].map((m) => [m[1], m[2]])).toEqual([
+      ['Asha Stores', 'Sundry Debtors'], ['Wholesale Foods', 'Sundry Creditors'], ['No group', 'Sundry Debtors'],
+    ]);
+  });
+
   it('escapes names in masters too', () => {
     expect(ledgerXml({ name: 'A & B' })).toContain('A &amp; B');
   });

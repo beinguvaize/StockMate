@@ -258,8 +258,7 @@ fn an_honest_shop_with_a_wrong_clock_goes_on() {
         p.off(-wrong);
         assert_eq!(p.days(), 29, "{wrong}");
         p.off(DAY);
-        // 7 hours: both readings are possible, and the earlier counts
-        assert_eq!(p.days(), if wrong == 7 * 3600 { 29 } else { 28 }, "{wrong}");
+        assert_eq!(p.days(), 28, "{wrong}");
     }
     // a year ahead for a moment, without the internet: the time was seen, so it counts ...
     let mut p = pc("ahead");
@@ -286,6 +285,50 @@ fn a_changed_pass_in_the_file_is_no_pass() {
     p.beside.clear().unwrap();
     p.off(5 * DAY);
     assert_eq!(p.days(), 25, "the times were lost: by the clock, not before the pass");
+}
+
+/// A clock that is wrong at the contact by 1 to 60 days, and a shop that opens every day but
+/// Sunday: exactly the days of the pass, never more.
+#[test]
+fn a_shop_that_opens_every_day_gets_exactly_the_days_of_the_pass() {
+    let _alone = crate::alone();
+    let mut p = pc("daily");
+    let mut real = NOW;
+    let mut wrong = Vec::new();
+    for off in (1..=60).flat_map(|d| [d, -d]) {
+        // the day on which it is put right, at night; 99 = never; 0 = right after the contact
+        for put_right in [0, 99, 5] {
+            real += 400 * DAY;
+            p.clock = real + off * DAY;
+            p.contact(real, 30);
+            if put_right == 0 {
+                p.clock = real;
+            }
+            let (mut open, mut last) = (0, -1);
+            for day in 0..30 + off.abs() + 3 {
+                if day == put_right && day > 0 {
+                    p.clock -= off * DAY;
+                }
+                if put_right != 5 && day % 7 == 6 {
+                    p.clock += DAY; // Sunday
+                    continue;
+                }
+                p.off(3600);
+                if p.at().may_write(AFTER_END) {
+                    (open, last) = (open + 1, day);
+                }
+                p.run(9 * 3600);
+                p.clock += 14 * 3600;
+            }
+            let all = if put_right == 5 { 30 } else { 26 };
+            // behind by less than a week and put right while the app was closed: earlier, not later
+            let good = if put_right == 5 && (-6..0).contains(&off) { last == 29 + off } else { (open, last) == (all, 29) };
+            if !good {
+                wrong.push(format!("{off} days ahead, put right on day {put_right}: open on {open} days, the last is {last}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} are wrong:\n{}", wrong.len(), wrong.join("\n"));
 }
 
 /// Any order of running, closing, contacts and turning the clock: the app never runs longer

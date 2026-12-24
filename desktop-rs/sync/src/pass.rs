@@ -56,6 +56,8 @@ const DAY: i64 = 86_400;
 const LONGEST: i64 = 366 * DAY;
 /// How often the time is written down.
 const WRITE_EVERY: i64 = 300;
+/// See [`Times::is_put_right`].
+const LONG_CLOSED: i64 = 7 * DAY;
 
 const PASS: &str = "pass";
 const TIMES: &str = "pass_times";
@@ -168,35 +170,52 @@ pub struct Times {
     latest: i64,
     /// How long the app has run since the contact.
     ran: i64,
+    /// Was a clock that was wrong at the contact put right since? None = not looked at yet.
+    put_right: Option<bool>,
 }
 
 impl Times {
     fn at_contact(server: i64, pc: i64) -> Times {
-        Times { contact: server, offset: server - pc, latest: server, ran: 0 }
+        Times { contact: server, offset: server - pc, latest: server, ran: 0, put_right: None }
     }
 
     fn least(&self) -> i64 {
         self.latest.max(self.contact + self.ran)
     }
 
-    /// The server's time, as well as it can be known, and by how much this PC's clock is behind
-    /// what is certain. The clock is read as it differed from the server's at the contact. If it was
-    /// far off then, also as it is, for someone may have put it right since; the earlier of the
-    /// two counts. (A clock that stays slow by days can win those days once, no more than
-    /// setting it back while the app is closed.)
-    fn read(&self, pc: i64) -> (i64, i64) {
-        let least = self.least();
-        let as_is = if self.offset.abs() > CLOCK_WARN { pc } else { pc + self.offset };
-        let (a, b) = (as_is.min(pc + self.offset), as_is.max(pc + self.offset));
-        match [a, b].into_iter().find(|t| *t >= least) {
-            Some(t) => (t, 0),
-            None => (least, least - b),
+    /// A clock that was far off at the contact is either still wrong by as much, or somebody put it
+    /// right since. The answer is kept: asked anew each time, the one with the shorter time would
+    /// come out as soon as the PC was closed for longer than the clock was off, and give those days
+    /// away. It changes from "still wrong" to "put right", and only when the time says so:
+    /// - a clock that was ahead now gives a time before the latest one seen;
+    /// - a clock that was behind by a week or more gives, as it is, a time after the latest one seen.
+    ///   (Else the PC was closed for that whole week. Less than a week behind and put right while the app
+    ///   was closed is not noticed: the pass ends by so many days earlier, until the next contact.)
+    fn is_put_right(&self, pc: i64) -> bool {
+        let (as_it_was, least) = (pc + self.offset, self.least());
+        match self.put_right {
+            _ if self.offset.abs() <= CLOCK_WARN => false,
+            Some(true) => true,
+            // both possible: the shorter time, for a wrong clock alone does not stop a shop
+            None => as_it_was < least || (pc >= least && pc < as_it_was),
+            Some(false) if self.offset < 0 => as_it_was < least && pc >= least,
+            Some(false) => self.offset >= LONG_CLOSED && pc >= least,
         }
+    }
+
+    /// The server's time, as well as it can be known, and by how much this PC's clock is behind
+    /// what is certain.
+    fn read(&self, pc: i64) -> (i64, i64) {
+        let now = if self.is_put_right(pc) { pc } else { pc + self.offset };
+        let least = self.least();
+        (now.max(least), (least - now).max(0))
     }
 
     fn go_on(&mut self, pc: i64, ran: i64) {
         self.ran += ran.max(0);
+        let right = self.is_put_right(pc);
         self.latest = self.read(pc).0;
+        self.put_right = Some(right);
     }
 
     /// Of two notes the one with the later contact; of the same contact the later times.
@@ -204,19 +223,19 @@ impl Times {
         match self.contact.cmp(&other.contact) {
             std::cmp::Ordering::Greater => self,
             std::cmp::Ordering::Less => other,
-            std::cmp::Ordering::Equal => Times { latest: self.latest.max(other.latest), ran: self.ran.max(other.ran), ..self },
+            std::cmp::Ordering::Equal => Times { latest: self.latest.max(other.latest), ran: self.ran.max(other.ran), put_right: self.put_right.max(other.put_right), ..self },
         }
     }
 
     fn write(&self) -> String {
-        format!("{} {} {} {}", self.contact, self.offset, self.latest, self.ran)
+        format!("{} {} {} {} {}", self.contact, self.offset, self.latest, self.ran, self.put_right.map_or(-1, i64::from))
     }
 
     fn parse(s: &str) -> Option<Times> {
         let n: Vec<i64> = s.split(' ').map(|n| n.parse().ok()).collect::<Option<_>>()?;
         // far from any overflow
-        let [contact, offset, latest, ran] = n[..] else { return None };
-        (n.iter().all(|n| n.abs() < 1 << 40)).then_some(Times { contact, offset, latest, ran })
+        let [contact, offset, latest, ran, right] = n[..] else { return None };
+        (n.iter().all(|n| n.abs() < 1 << 40)).then_some(Times { contact, offset, latest, ran, put_right: (right >= 0).then_some(right == 1) })
     }
 }
 
@@ -297,7 +316,7 @@ impl Keeper {
         };
         // a pass without its times (they were lost): it was issued then, and it is not before that
         if let (None, Some(p)) = (times, &pass) {
-            times = Some(Times { contact: p.issued, offset: 0, latest: p.issued, ran: 0 });
+            times = Some(Times { contact: p.issued, offset: 0, latest: p.issued, ran: 0, put_right: None });
         }
         Keeper {
             keys: keys.iter().map(|k| (k.0.into(), k.1.into())).collect(),
@@ -340,7 +359,7 @@ impl Keeper {
         let Some(t) = &mut self.times else { return };
         t.go_on(pc, ran.as_secs() as i64);
         let t = *t;
-        if self.written.is_none_or(|w| t.latest - w.latest >= WRITE_EVERY || t.ran - w.ran >= WRITE_EVERY) {
+        if self.written.is_none_or(|w| t.put_right != w.put_right || t.latest - w.latest >= WRITE_EVERY || t.ran - w.ran >= WRITE_EVERY) {
             match store.set_setting(TIMES, &t.write()) {
                 Ok(()) => self.written = Some(t),
                 Err(e) => self.problem = Some(format!("the time could not be written down: {e:?}")),

@@ -29,6 +29,7 @@
  */
 
 import { barcodeKeys, skuNorm } from '../offline/normalise.js';
+import { isValidEan13 } from '../labelPrint';
 
 /**
  * Build the lookup for one catalogue.
@@ -41,16 +42,17 @@ import { barcodeKeys, skuNorm } from '../offline/normalise.js';
  * to is indexed, via the same normalise.js rules the local database uses, so
  * the two cannot disagree about what a scan means.
  *
- * FIRST ENTRY WINS on a duplicate code. Two products sharing a barcode is a
- * data problem that wants fixing in inventory, and silently preferring the
- * later one would make which product gets sold depend on catalogue ordering.
- * Duplicates are returned so a caller can say so out loud.
+ * EVERY PRODUCT on a code is kept. Nothing stops two products carrying one
+ * barcode, and the list's order changes with each sync, so "the first" would
+ * be a different product from one customer to the next. The phone has the same
+ * rules (mobile_app/lib/core/utils/barcode.dart): change them together.
  */
 export function buildCatalogIndex(products = []) {
   const byBarcode = new Map();
   const bySku = new Map();
   const byId = new Map();
   const duplicateCodes = new Set();
+  const put = (map, key, p) => { const at = map.get(key); if (at) at.push(p); else map.set(key, [p]); };
 
   for (const p of products) {
     if (!p?.id) continue;
@@ -58,52 +60,55 @@ export function buildCatalogIndex(products = []) {
 
     for (const key of barcodeKeys(p.barcode)) {
       if (byBarcode.has(key)) duplicateCodes.add(key);
-      else byBarcode.set(key, p);
+      put(byBarcode, key, p);
     }
 
     const sku = skuNorm(p.sku);
-    if (sku && !bySku.has(sku)) bySku.set(sku, p);
+    if (sku) put(bySku, sku, p);
   }
 
   return { byBarcode, bySku, byId, duplicateCodes, size: products.length };
 }
 
 /**
- * Resolve what the scanner (or the cashier) just typed.
+ * Which products a scanned (or typed) code means: none, one, or several. With
+ * several the caller asks; it never picks.
  *
  * Barcode before SKU, because that is the order of frequency at a counter and
- * because a scanner emits a barcode. Returns null rather than throwing on a
- * miss: "not found" is an ordinary outcome at a till and the caller has a
- * better message for it than this file does.
+ * because a scanner emits a barcode.
  */
-export function resolveScan(index, code) {
-  if (!index || !code) return null;
-  const keys = barcodeKeys(code);
-  for (const key of keys) {
-    const hit = index.byBarcode.get(key);
-    if (hit) return hit;
-  }
-  const sku = skuNorm(code);
-  if (sku) {
-    const hit = index.bySku.get(sku);
-    if (hit) return hit;
-  }
-  return null;
+export function findByCode(index, code) {
+  if (!index || !code) return [];
+  const onBarcode = new Set(barcodeKeys(code).flatMap((key) => index.byBarcode.get(key) || []));
+  if (onBarcode.size) return [...onBarcode];
+  const onSku = index.bySku.get(skuNorm(code));
+  if (onSku) return onSku;
+  // Labels printed before labelPrint's 12-digit rule: a product with 12 digits
+  // was printed as an EAN-13, whose 13th digit is only a check digit. Last, so
+  // a product that carries the scanned code itself always comes first.
+  const text = String(code).trim();
+  if (!isValidEan13(text)) return [];
+  const head = text.slice(0, 12);
+  return (index.byBarcode.get(head) || []).filter((p) => skuNorm(p.barcode) === head);
 }
 
 /**
  * The weighing-scale PLU, matched against barcode OR sku.
  *
  * Shops put the PLU in whichever field they already use, which is why this
- * looks in both. Separate from resolveScan because the code it is given is NOT
+ * looks in both. Separate from findByCode because the code it is given is NOT
  * what was scanned: it is the item part extracted from a scale label, and
  * keeping the two apart stops a future change to one quietly altering the
  * other.
  */
-export function resolvePlu(index, itemCode) {
-  if (!index || !itemCode) return null;
-  const code = String(itemCode);
-  const byBarcode = index.byBarcode.get(skuNorm(code));
-  if (byBarcode) return byBarcode;
-  return index.bySku.get(skuNorm(code)) || null;
+export function findByPlu(index, itemCode) {
+  if (!index || !itemCode) return [];
+  const code = skuNorm(String(itemCode));
+  return index.byBarcode.get(code) || index.bySku.get(code) || [];
 }
+
+const only = (hits) => (hits.length === 1 ? hits[0] : null);
+
+/** The one product a code means; null when there is none, or more than one. */
+export const resolveScan = (index, code) => only(findByCode(index, code));
+export const resolvePlu = (index, itemCode) => only(findByPlu(index, itemCode));

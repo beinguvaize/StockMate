@@ -1,7 +1,7 @@
 # Rust desktop apps for bookledger. Each app is a member package.
 [workspace]
 resolver = "2"
-members = ["core", "core-wasm", "print", "store", "sync", "till"]
+members = ["core", "core-wasm", "page", "print", "store", "sync", "till"]
 
 [profile.release]
 strip = true

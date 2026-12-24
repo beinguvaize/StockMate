@@ -9,6 +9,7 @@
 pub mod config;
 pub mod mock;
 pub mod pass;
+pub mod shop;
 pub mod sync;
 pub mod synccheck;
 
@@ -18,6 +19,7 @@ mod keycopy;
 mod link;
 mod outbox;
 mod pull;
+mod shopcopy;
 mod wire;
 
 // The modules above were written inside the till and name the core's and the store's
