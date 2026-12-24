@@ -57,6 +57,8 @@ class Products extends Table {
   RealColumn get cessRate => real().withDefault(const Constant(0))();
   TextColumn get hsnCode => text().nullable()();
   TextColumn get image => text().nullable()();
+  // v9: what the camera reads off the pack. A scan looks here before the SKU.
+  TextColumn get barcode => text().nullable()();
   DateTimeColumn get updatedAt => dateTime().nullable()();
 
   @override
@@ -438,7 +440,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.connect(QueryExecutor e) : super(e);
 
   @override
-  int get schemaVersion => 8;
+  int get schemaVersion => 9;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -513,6 +515,13 @@ class AppDatabase extends _$AppDatabase {
         await _addColumnIfMissing(
             m, clientPayments, clientPayments.allocatedToJson);
         await _addColumnIfMissing(m, clientPayments, clientPayments.forSaleId);
+      }
+      if (from < 9) {
+        // Barcodes. Products already held have none and have not changed on
+        // the server, so the next round reloads products in full. The rows
+        // stay: offline, the screens show them as before.
+        await _addColumnIfMissing(m, products, products.barcode);
+        await customStatement("DELETE FROM sync_marks WHERE tbl = 'products'");
       }
     },
   );

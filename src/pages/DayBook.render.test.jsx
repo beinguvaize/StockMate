@@ -52,6 +52,18 @@ describe('Day Book page', () => {
     expect(out).not.toContain('Opening not set');
   });
 
+  it('says "Voided" on the line of a voided bill that still has cash in the book', () => {
+    expect(html()).not.toContain('Voided');
+    const base = data();
+    state.data = data({
+      sales: [{ ...base.sales[0], paymentStatus: 'VOIDED' }],
+      saleReceipts: [{ ...base.saleReceipts[0], ref_id: 's1' }],
+    });
+    const out = html();
+    expect(out).toContain('Voided');
+    expect(out).toContain('+₹1,240.00');
+  });
+
   it('marks a day nobody opened', () => {
     const out = html();
     expect(out).toContain('Opening not set');

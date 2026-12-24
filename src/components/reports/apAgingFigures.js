@@ -1,3 +1,6 @@
+import { parseLocalDate } from '../../lib/utils';
+import { daysBetween, getAgingBucket, AGING_BUCKETS, round2 } from '../../utils/financialCalculations';
+
 /**
  * What AP ageing ages on one bill line: what is still unpaid on it, not the
  * whole bill. A credit bill part-paid at the counter or settled later by a
@@ -13,3 +16,80 @@ export const billOutstanding = (p) =>
 
 /** Below this a line is settled (rounding paise). */
 export const SETTLED = 0.01;
+
+// Default supplier payment terms (days). Matches industry-standard net-30.
+// If the project later adds a per-supplier `payment_terms_days` column, swap
+// this constant for `supplier.payment_terms_days ?? DEFAULT_PAYMENT_TERMS_DAYS`.
+export const DEFAULT_PAYMENT_TERMS_DAYS = 30;
+
+// Which `payment_type` values indicate an unpaid (credit) purchase.
+// Case-insensitive check below handles `Credit`, `CREDIT`, `credit`, etc.
+const CREDIT_VALUES = new Set(['credit', 'on_credit', 'unpaid', 'due']);
+
+const isCreditPurchase = (p) => {
+  const t = (p.payment_type || '').toString().trim().toLowerCase();
+  if (!t) return false;
+  return CREDIT_VALUES.has(t);
+};
+
+/** Every credit bill that still owes something, aged from its implied due date; moved from APAgingReport unchanged. */
+export function ageCreditBills(purchases, suppliers, now = new Date()) {
+  if (!purchases || !purchases.length) return { rows: [], bucketTotals: {}, total: 0 };
+
+  const rows = purchases
+    .filter(isCreditPurchase)
+    // Only what is still unpaid is aged; a settled bill drops out.
+    .filter((p) => billOutstanding(p) > SETTLED)
+    .map((p) => {
+      const supplier = suppliers.find((s) => s.id === p.supplier_id);
+      const purchaseDate = p.date;
+      const parsed = purchaseDate ? parseLocalDate(purchaseDate) : null;
+      const impliedDue = parsed && !isNaN(parsed.getTime())
+        ? new Date(parsed.getTime() + DEFAULT_PAYMENT_TERMS_DAYS * 86400000)
+        : null;
+      const daysOverdue = impliedDue ? daysBetween(impliedDue, now) : null;
+      const bucket = getAgingBucket(daysOverdue);
+      const amount = billOutstanding(p);
+
+      return {
+        id: p.id,
+        bill_ref: (p.id || '').slice(0, 8).toUpperCase(),
+        supplier_name: supplier?.name || p.supplier_name || 'Unknown Supplier',
+        phone: supplier?.phone || '',
+        date: purchaseDate,
+        due_date: impliedDue ? impliedDue.toISOString().split('T')[0] : null,
+        days_overdue: daysOverdue && daysOverdue > 0 ? daysOverdue : 0,
+        bucket,
+        amount: round2(amount),
+        product_hint: p.notes || p.supplier_name || '',
+      };
+    });
+
+  const bucketTotals = AGING_BUCKETS.reduce((acc, b) => ({ ...acc, [b]: 0 }), {});
+  let total = 0;
+  rows.forEach((r) => {
+    bucketTotals[r.bucket] = (bucketTotals[r.bucket] || 0) + r.amount;
+    total += r.amount;
+  });
+
+  return { rows, bucketTotals, total };
+}
+
+/** Those bills added up by supplier name, biggest first; moved from APAgingReport unchanged. */
+export function bySupplierName(rows) {
+  const bySupplier = {};
+  rows.forEach((r) => {
+    const key = r.supplier_name;
+    if (!bySupplier[key]) {
+      bySupplier[key] = {
+        supplier_name: key,
+        phone: r.phone,
+        total: 0,
+        CURRENT: 0, '1-30': 0, '31-60': 0, '61-90': 0, '91-120': 0, '120+': 0,
+      };
+    }
+    bySupplier[key][r.bucket] += r.amount;
+    bySupplier[key].total += r.amount;
+  });
+  return Object.values(bySupplier).sort((a, b) => b.total - a.total);
+}

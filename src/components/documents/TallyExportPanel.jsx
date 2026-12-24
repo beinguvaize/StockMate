@@ -4,10 +4,8 @@ import { Button } from '../ui/button';
 import {
   buildSaleVoucher, buildPurchaseVoucher, buildTallyXml, tallyFileName, voucherImbalance,
 } from '../../lib/tallyExport';
-import { readTallyBills, saleForTally } from '../../lib/tallyBills';
-import { fetchAllPages } from '../../lib/fetchAllPages';
+import { readTallyBills, saleForTally, tallyReads } from '../../lib/tallyBills';
 import { supabase } from '../../lib/supabase';
-import { readGstr1Outward } from '../reports/useGstr3bOutward';
 
 /**
  * The year, in a file the accountant's Tally will import.
@@ -37,13 +35,15 @@ const inWindow = (date, from, to) => {
   return !!d && d >= from && d <= to;
 };
 
+/** A voided bill is not a voucher. */
+const saleInFile = (s, from, to) => !s?.deleted_at && !s?.voided_at && inWindow(s?.date, from, to);
+
 /** The period's vouchers. `bills`: readTallyBills' answer (lib/tallyBills), once read. */
 export function tallyVouchers({ sales = [], purchases = [], clients = [], suppliers = [], from, to }, bills = null) {
   const partyName = (id, list) => list.find((c) => c.id === id)?.name || '';
   const out = [];
   for (const s of sales) {
-    if (s?.deleted_at || s?.voided_at) continue;      // a voided bill is not a voucher
-    if (!inWindow(s.date, from, to)) continue;
+    if (!saleInFile(s, from, to)) continue;
     out.push(buildSaleVoucher(saleForTally(s, s.customerInfo?.name || partyName(s.shopId, clients), bills)));
   }
   for (const p of purchases) {
@@ -64,21 +64,13 @@ export function tallyVouchers({ sales = [], purchases = [], clients = [], suppli
   return out;
 }
 
-/** The export's own reads, for one shop. */
-const readsFor = (tenantId) => ({
-  invoices: () => fetchAllPages(() => supabase.from('invoices')
-    .select('id, sale_id, invoice_number, created_at, cgst_amount, sgst_amount, igst_amount')
-    .eq('tenant_id', tenantId).is('deleted_at', null).not('sale_id', 'is', null).order('id'), { label: 'tally invoices' }),
-  sales: () => fetchAllPages(() => supabase.from('sales')
-    .select('id, bill_no').eq('tenant_id', tenantId).not('bill_no', 'is', null).order('id'), { label: 'tally bills' }),
-  gstr1: (a, b) => readGstr1Outward((fn, args) => supabase.rpc(fn, args), tenantId, a, b),
-});
-
 const TallyExportPanel = ({ sales = [], purchases = [], clients = [], suppliers = [], shopName = 'shop', tenantId, reads }) => {
   const fy = financialYear();
   const [from, setFrom] = useState(fy.from);
   const [to, setTo] = useState(fy.to);
   const [error, setError] = useState('');
+  // Bills in the file just made whose GST was never saved; it goes with the period.
+  const [unsaved, setUnsaved] = useState({ count: 0, period: '' });
 
   const [busy, setBusy] = useState(false);
   const vouchers = useMemo(
@@ -94,9 +86,10 @@ const TallyExportPanel = ({ sales = [], purchases = [], clients = [], suppliers 
   const download = async () => {
     if (busy) return;
     setError('');
+    setUnsaved({ count: 0, period: '' });
     setBusy(true);
     try {
-      const bills = await readTallyBills(reads || readsFor(tenantId), from, to);
+      const bills = await readTallyBills(reads || tallyReads(supabase, tenantId), from, to);
       const full = tallyVouchers({ sales, purchases, clients, suppliers, from, to }, bills);
       const parties = [
         ...clients.map((c) => ({ ...c, group: 'Sundry Debtors' })),
@@ -111,6 +104,7 @@ const TallyExportPanel = ({ sales = [], purchases = [], clients = [], suppliers 
       a.download = tallyFileName(shopName, from, to);
       a.click();
       URL.revokeObjectURL(url);
+      setUnsaved({ count: sales.filter((s) => saleInFile(s, from, to) && bills.unsaved.has(s.id)).length, period: `${from} ${to}` });
     } catch (err) {
       console.error('[tally] export failed:', err);
       setError(err.message || String(err));
@@ -169,6 +163,16 @@ const TallyExportPanel = ({ sales = [], purchases = [], clients = [], suppliers 
             <b className="font-tight text-[13px] font-semibold">{unbalanced.length} voucher{unbalanced.length === 1 ? '' : 's'} would not balance</b>
             {' '}(first: {unbalanced[0].v.number}, off by {unbalanced[0].off.toFixed(2)}).
             Tally would stop part way through the import, so nothing is downloaded until this is fixed.
+          </span>
+        </div>
+      )}
+
+      {unsaved.count > 0 && unsaved.period === `${from} ${to}` && (
+        <div role="status" className="mt-3.5 flex items-start gap-2.5 rounded-xl bg-tile px-3.5 py-[11px] text-[12.5px] text-ink-2">
+          <AlertTriangle size={16} className="mt-px shrink-0" aria-hidden="true" />
+          <span>
+            {unsaved.count.toLocaleString('en-IN')} bill{unsaved.count === 1 ? '' : 's'} in this file {unsaved.count === 1 ? 'has' : 'have'} GST that was never saved.
+            {' '}It is inside Sales in the file. Tell your accountant.
           </span>
         </div>
       )}
