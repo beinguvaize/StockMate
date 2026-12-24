@@ -304,7 +304,10 @@ const DayBook = () => {
                     <TableRow key={tx.id || i} className={isCreditSale ? '[&>td]:text-mute' : ''}>
                       <TableCell className="whitespace-nowrap">{timeLabel(tx.createdAt) || '—'}</TableCell>
                       <TableCell className="max-w-[260px]">
-                        <b className="block truncate font-tight font-semibold">{tx.title}</b>
+                        <span className="flex items-center gap-1.5">
+                          <b className="truncate font-tight font-semibold">{tx.title}</b>
+                          {tx.voided && <Badge tone="warn" className="shrink-0">Voided</Badge>}
+                        </span>
                         {tx.note && <small className="block truncate text-[12px] text-mute">{tx.note}</small>}
                       </TableCell>
                       <TableCell><Badge tone={pill.tone}>{pill.label}</Badge></TableCell>
