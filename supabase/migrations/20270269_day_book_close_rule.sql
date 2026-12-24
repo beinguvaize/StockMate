@@ -21,7 +21,8 @@
 --        transaction, once. The account is the one a cash sale goes to
 --        (post_sale_to_ledger). A close without a count posts nothing, as before.
 --    The closing balance is the app's own figure, as before; the difference is
---    worked out here, from it and the count.
+--    worked out here, from it and the count. A count never changes the opening of a
+--    day that is already there.
 -- 2. A trigger refuses any other change of a closed day by a signed-in app: an older
 --    app's upsert, or a delete. Closing an open day by an older app still works. It
 --    stands aside for a restore (app.restoring), and for the database's own
@@ -63,6 +64,7 @@ DECLARE
   v_txn    text := 'DCV-' || md5(p_tenant_id::text || ':' || p_op_id);
   v_day    public.day_book;
   v_diff   numeric;
+  v_new    boolean;
   v_acc    public.accounts;
   v_acc_id text;
 BEGIN
@@ -107,6 +109,7 @@ BEGIN
   INSERT INTO public.day_book (id, tenant_id, date, location_id)
   VALUES (left('DB-' || v_date || '-' || left(v_loc::text, 8) || '-' || p_tenant_id::text, 60), p_tenant_id, v_date, v_loc)
   ON CONFLICT DO NOTHING;
+  v_new := FOUND;
   SELECT * INTO STRICT v_day FROM public.day_book
    WHERE tenant_id = p_tenant_id AND date = v_date AND location_id = v_loc
      FOR UPDATE;
@@ -116,8 +119,17 @@ BEGIN
        SET deleted_at = NULL, is_closed = false, closed_at = NULL, closed_by = NULL, opening_balance = 0,
            closing_balance = 0, total_sales = 0, total_expenses = 0, physical_cash = NULL, variance = NULL
      WHERE id = v_day.id RETURNING * INTO v_day;
+    v_new := true;
   ELSIF v_day.is_closed THEN
     RAISE EXCEPTION 'This day is already closed. Nothing was changed.' USING HINT = 'DAY_CLOSED';
+  END IF;
+
+  -- A count is only a count: a day that is there keeps the opening it has, which
+  -- another device may have changed since this page was read, and the expected cash
+  -- moves with it.
+  IF p_action = 'COUNT' AND NOT v_new AND p_opening IS NOT NULL THEN
+    p_closing := p_closing - p_opening + v_day.opening_balance;
+    p_opening := NULL;
   END IF;
 
   IF p_action <> 'OPENING' THEN

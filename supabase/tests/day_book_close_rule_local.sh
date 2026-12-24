@@ -108,6 +108,10 @@ is "2. opening row" "$(q "SELECT opening_balance::float8, closing_balance::float
 as a1 "SELECT save_day_book($T, 'COUNT', '2026-01-03', 'o2', p_opening => 100, p_closing => 500, p_physical => 510.5)" > /dev/null
 is "2. count row" "$(q "SELECT opening_balance::float8, closing_balance::float8, is_closed, physical_cash::float8, variance::float8 FROM day_book WHERE date = '2026-01-03'")" "100|0|f|510.5|10.5"
 is "2. a count posts nothing" "$(posted 2026-01-03)" "0:0"
+as a1 "SELECT save_day_book($T, 'COUNT', '2026-02-01', 'p1', p_opening => 40, p_closing => 60, p_physical => 61)" > /dev/null
+as a1 "SELECT save_day_book($T, 'OPENING', '2026-02-01', 'p2', p_opening => 100)" > /dev/null
+as a1 "SELECT save_day_book($T, 'COUNT', '2026-02-01', 'p3', p_opening => 40, p_closing => 60, p_physical => 118)" > /dev/null
+is "2. a count from an old page keeps the opening saved since" "$(q "SELECT opening_balance::float8, physical_cash::float8, variance::float8 FROM day_book WHERE date = '2026-02-01'")" "100|118|-2"
 r=$(as a1 "SELECT save_day_book($T, 'CLOSE', '2026-01-03', 'o3', p_opening => 100, p_closing => 700.10, p_physical => 649.95, p_total_sales => 900, p_total_expenses => 300) ->> 'difference_posted'")
 is "2. close" "$r" "-50.15"
 row() { q "SELECT replace(id, date, ''), tenant_id, location_id, opening_balance::float8, closing_balance::float8, total_sales::float8, total_expenses::float8, is_closed, closed_at IS NOT NULL, closed_by, physical_cash::float8, variance::float8 FROM day_book WHERE date = '$1'"; }
