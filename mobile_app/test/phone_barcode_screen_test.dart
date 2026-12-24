@@ -89,7 +89,11 @@ void main() {
   // [van]: product ids loaded on van 'V'.
   // [watchProducts] false: nothing else on screen has loaded the product list.
   Future<void> open(WidgetTester t, Widget screen, List<Map<String, dynamic>> rows,
-      {bool watchProducts = true, List<String> van = const []}) async {
+      {bool watchProducts = true,
+      List<String> van = const [],
+      List<String> emptied = const [],
+      // Null: the app's own van stock, read from what [seed] saved.
+      Future<void> Function(AppDatabase db)? seed}) async {
     t.view.physicalSize = const Size(900, 1800);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
@@ -97,6 +101,7 @@ void main() {
     for (final r in rows) {
       await db.into(db.products).insert(productFromServer(r));
     }
+    await seed?.call(db);
     final svc = SyncService(db, transport: FakeSyncTransport(online: false), autoStart: false);
     final c = ProviderContainer(overrides: [
       tenantContextProvider.overrideWith((ref) async => const TenantContext(
@@ -110,10 +115,11 @@ void main() {
       tenantProfileProvider.overrideWith((ref) async => {'tax_mode': 'NONE'}),
       posStoresProvider.overrideWith((ref) async => const []),
       topSellingQtyProvider.overrideWith((ref) async => const {}),
-      vanStockProvider.overrideWith((ref, id) => Stream.value([
-            for (final p in van)
-              VanStockItem(productId: p, productName: p, quantity: 5, sellingPrice: 40, locationId: 'L'),
-          ])),
+      if (seed == null)
+        vanStockProvider.overrideWith((ref, id) => Stream.value([
+              for (final p in [...van, ...emptied])
+                VanStockItem(productId: p, productName: p, quantity: van.contains(p) ? 5 : 0, sellingPrice: 40, locationId: 'L'),
+            ])),
       // No realtime socket: its retry timer outlives the test.
       productsRealtimeSubscriberProvider.overrideWith((ref) {}),
     ]);
@@ -327,6 +333,33 @@ void main() {
       expect(find.text('Not on your van'), findsOneWidget);
       expect(find.textContaining('Add to basket'), findsNothing);
       expect(find.bySemanticsLabel(RegExp('^Checkout, [1-9]')), findsNothing);
+    });
+  }
+
+  testWidgets('van sale: a product the van holds 0 of is not on the van', (t) async {
+    await open(t, const AddSaleScreen(vehicleId: 'V', locationId: 'L'), shop, van: ['P2'], emptied: ['P1']);
+    await scan(t, '8901234567894');
+    expect(find.text('Not on your van'), findsOneWidget);
+    expect(find.textContaining('Add to basket'), findsNothing);
+  });
+
+  // What the phone saved, with the server out of reach.
+  Future<void> saveVan(AppDatabase db) => db.into(db.inventoryLocations).insert(inventoryLocationFromServer(
+      {'id': 'L', 'tenant_id': tenant, 'name': 'Van', 'type': 'VEHICLE', 'reference_id': 'V'}));
+
+  for (final (what, seed, said) in <(String, Future<void> Function(AppDatabase), String)>[
+    ('saved van stock of 0', (db) async {
+      await saveVan(db);
+      await db.into(db.inventoryBalances).insert(inventoryBalanceFromServer(
+          {'id': 'B1', 'tenant_id': tenant, 'product_id': 'P1', 'location_id': 'L', 'quantity': 0}));
+    }, 'No stock on your van'),
+    ('no van saved', (db) async {}, 'No van is set for you'),
+  ]) {
+    testWidgets('van sale scan, $what: says so', (t) async {
+      await open(t, const AddSaleScreen(vehicleId: 'V', locationId: 'L'), shop, seed: seed);
+      await scan(t, '8901234567894');
+      expect(find.text(said), findsOneWidget);
+      expect(find.textContaining('Add to basket'), findsNothing);
     });
   }
 
