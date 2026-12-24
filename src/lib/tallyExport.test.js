@@ -51,6 +51,17 @@ describe('a voucher balances, or nothing is written', () => {
     expect(() => buildTallyXml({ vouchers: [buildSaleVoucher(sale()), v] })).not.toThrow();
   });
 
+  it('a bill below zero: the customer is a credit and Sales a debit', () => {
+    const v = buildSaleVoucher(sale({ taxable: -100, cgst: 0, sgst: 0 }));
+    expect(v.entries.map((e) => [e.ledger, e.amount, e.deemedPositive])).toEqual([['Acme Traders', 100, false], ['Sales', -100, true]]);
+    expect(() => buildTallyXml({ vouchers: [buildSaleVoucher(sale()), v] })).not.toThrow();
+  });
+
+  it('GST below zero is a debit', () => {
+    const v = buildSaleVoucher(sale({ taxable: -100, cgst: -9, sgst: -9 }));
+    expect(v.entries.map((e) => [e.ledger, e.amount])).toEqual([['Acme Traders', 118], ['Sales', -100], ['CGST', -9], ['SGST', -9]]);
+  });
+
   it('balances a purchase', () => {
     expect(voucherImbalance(buildPurchaseVoucher({
       id: 'PUR-1', date: '2026-10-12', partyName: 'Hassan Traders',
