@@ -299,6 +299,9 @@ class SupplierDetailScreen extends ConsumerWidget {
                                       ls: -0.04,
                                       h: 1.05,
                                       c: owed > 0.5 ? Bl.redDeep : Bl.ink)),
+                              if (supplierOwedNote(derived) != null)
+                                Text(supplierOwedNote(derived)!,
+                                    style: Bl.inter(12, c: Bl.redDeep)),
                             ],
                           ),
                         ),
@@ -436,7 +439,9 @@ class SupplierDetailScreen extends ConsumerWidget {
                     // Only a figure worked out from the bills; the stored
                     // column is a stale fallback and is never shown as
                     // "you owe after".
-                    owedNow: derived == null ? null : owed,
+                    owedNow: derived == null || derived is StoredSupplierOwed
+                        ? null
+                        : owed,
                   ),
                 ]),
               ),

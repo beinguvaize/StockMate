@@ -30,6 +30,7 @@ final book = [
 /// 2,500 bills of one client, a server answering 1,000 rows at most.
 /// Refuses the question "what is this day's row"; and the writes made.
 bool dayRowDown = false;
+String? deletedDay;
 int writes = 0;
 
 Future<http.Response> serve(http.Request r) async {
@@ -45,6 +46,12 @@ Future<http.Response> serve(http.Request r) async {
     return json(rows);
   }
   if (table == 'day_book') {
+    // A deleted day is answered only to a read that does not leave it out.
+    if (deletedDay != null && r.method == 'GET' && q['deleted_at'] != 'is.null') {
+      return json([
+        {...book[10], 'date': deletedDay, 'deleted_at': '2026-05-02T00:00:00Z'}
+      ]);
+    }
     if (r.method != 'GET') {
       writes++;
       return json(const []);
@@ -90,6 +97,7 @@ void main() {
 
   setUp(() {
     dayRowDown = false;
+    deletedDay = null;
     writes = 0;
   });
 
@@ -121,6 +129,13 @@ void main() {
   test('a day with no row is known to have none', () async {
     final l = await ledger('2026-05-01');
     expect(l.dayUnknown, isFalse);
+    expect(l.hasOpening, isFalse);
+  });
+
+  test('a closed day that was deleted is not "already closed"', () async {
+    deletedDay = '2026-05-01';
+    final l = await ledger('2026-05-01');
+    expect(l.isLocked, isFalse);
     expect(l.hasOpening, isFalse);
   });
 

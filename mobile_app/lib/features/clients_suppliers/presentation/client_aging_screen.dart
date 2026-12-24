@@ -135,6 +135,14 @@ class ClientAgingScreen extends ConsumerWidget {
                       : ListView(
                           padding: const EdgeInsets.only(bottom: 20),
                           children: [
+                            if (billsShortNote(salesAsync.valueOrNull) != null)
+                              Padding(
+                                padding:
+                                    const EdgeInsets.fromLTRB(18, 8, 18, 0),
+                                child: Text(
+                                    billsShortNote(salesAsync.valueOrNull)!,
+                                    style: Bl.inter(12.5, c: Bl.redDeep)),
+                              ),
                             if (salesAsync.hasError)
                               Padding(
                                 padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),

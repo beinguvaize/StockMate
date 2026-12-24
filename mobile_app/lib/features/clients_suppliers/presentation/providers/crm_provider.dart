@@ -1,4 +1,5 @@
 import 'dart:collection';
+import 'package:mobile_app/core/database/sync_errors.dart' show requestNeverLeft;
 import 'package:mobile_app/features/clients_suppliers/data/party_aging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -175,37 +176,60 @@ final supplierOutstandingProvider =
     return out;
   } catch (e) {
     debugPrint('[supplierOutstanding] falling back to suppliers.balance: $e');
-    return null;
+    return StoredSupplierOwed(offline: requestNeverLeft(e));
   }
 });
+
+/// Stands for [supplierOutstandingProvider] when its read failed: the stored
+/// column is used, and the screen says so.
+class StoredSupplierOwed extends UnmodifiableMapView<String, double> {
+  final bool offline;
+  StoredSupplierOwed({required this.offline}) : super(const {});
+}
+
+/// The line to show by what is owed to suppliers; null when it was worked out.
+String? supplierOwedNote(Map<String, double>? owed) => owed is StoredSupplierOwed
+    ? (owed.offline
+        ? 'Offline: what you owe is the last saved figure.'
+        : 'Could not read all bills: what you owe is the last saved figure.')
+    : null;
 
 /// Outstanding for one supplier. Derived when available; the stored column only
 /// as the offline fallback. A supplier absent from a loaded map genuinely owes
 /// nothing -- do not read the column in that case, that is the stale path.
 double supplierOutstanding(Supplier s, Map<String, double>? derived) =>
-    derived == null ? (s.balance ?? 0) : (derived[s.id] ?? 0);
+    derived == null || derived is StoredSupplierOwed
+        ? (s.balance ?? 0)
+        : (derived[s.id] ?? 0);
 
 final clientPaymentsProvider = FutureProvider<List<ClientPayment>>((ref) async {
   final ctx = await requireShop(ref, 'clientPaymentsProvider');
+  Object? failed;
   return loadShopList<ClientPayment>(
     tag: 'clientPaymentsProvider',
     online: () async {
-      // To the end: the screen totals what was collected.
-      final rows = await readAllRows(
-          'payments received',
-          (from, to) => supabase
-              .from('client_payments')
-              .select()
-              .eq('tenant_id', ctx.tenantId)
-              .isFilter('deleted_at', null)
-              .order('created_at', ascending: false)
-              .order('id')
-              .range(from, to));
-      return rows.map(ClientPayment.fromJson).toList();
+      try {
+        // To the end: the screen totals what was collected.
+        final rows = await readAllRows(
+            'payments received',
+            (from, to) => supabase
+                .from('client_payments')
+                .select()
+                .eq('tenant_id', ctx.tenantId)
+                .isFilter('deleted_at', null)
+                .order('created_at', ascending: false)
+                .order('id')
+                .range(from, to));
+        return rows.map(ClientPayment.fromJson).toList();
+      } catch (e) {
+        failed = e;
+        rethrow;
+      }
     },
     cache: () async {
       final rows = await cachedClientPayments(ref.read(databaseProvider), ctx.tenantId);
-      return rows.map(ClientPayment.fromJson).toList();
+      return PartialPayments(rows.map(ClientPayment.fromJson).toList(),
+          offline: failed != null && requestNeverLeft(failed!));
     },
   );
 });
@@ -213,7 +237,8 @@ final clientPaymentsProvider = FutureProvider<List<ClientPayment>>((ref) async {
 /// The payments this phone holds, standing in for a read that failed: some
 /// may be missing.
 class PartialPayments extends UnmodifiableListView<ClientPayment> {
-  PartialPayments(super.source);
+  final bool offline;
+  PartialPayments(super.source, {this.offline = false});
 }
 
 final clientPaymentsForClientProvider =

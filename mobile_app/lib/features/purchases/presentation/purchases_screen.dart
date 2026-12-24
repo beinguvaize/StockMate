@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:mobile_app/core/utils/ids.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/money.dart';
-import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart' show supplierOutstandingProvider;
+import 'package:mobile_app/features/clients_suppliers/presentation/providers/crm_provider.dart' show supplierOutstandingProvider, supplierOwedNote;
 import 'package:mobile_app/features/dashboard/presentation/dashboard_logic.dart' show compactRupees;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException, FunctionException;
@@ -442,7 +442,7 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
         final monthStart = DateTime(now.year, now.month, 1);
         final live =
             all.where((p) => p.resolvedStatus != 'CANCELLED').toList();
-        final owed = derived != null
+        final owed = derived != null && supplierOwedNote(derived) == null
             ? derived.values.fold<double>(0, (s, v) => s + (v > 0 ? v : 0))
             : live.fold<double>(0, (s, p) => s + p.due);
         final unpaid = live.where((p) => p.due > 0.5).length;
@@ -487,6 +487,12 @@ class _PurchasesScreenState extends ConsumerState<PurchasesScreen> {
                 Text(_compact(owed),
                     style: Bl.tight(36,
                         w: FontWeight.w700, ls: -0.04, h: 1.05)),
+                if (supplierOwedNote(derived) != null)
+                  Text(
+                      supplierOwedNote(derived)!.startsWith('Offline')
+                          ? 'Offline: from the bills listed here.'
+                          : 'Could not read all bills: from the bills listed here.',
+                      style: Bl.inter(12, c: Bl.redDeep)),
                 const SizedBox(height: 14),
                 Row(
                   children: [

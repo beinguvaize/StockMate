@@ -25,6 +25,7 @@ class DaybookRepository {
       final data = await _client.from('day_book')
           .select()
           .eq('tenant_id', tenantId)
+          .isFilter('deleted_at', null)
           .order('date', ascending: false)
           .limit(dayBookListSize);
       return (data as List).map((m) => DayBookRecord.fromMap(m as Map<String, dynamic>)).toList();
@@ -41,13 +42,15 @@ class DaybookRepository {
   Future<DayBookRecord?> readDay(String tenantId, String date) async {
     final rows = await _client.from('day_book').select()
         .eq('tenant_id', tenantId).eq('date', date)
-        .eq('location_id', allStoresLocationId).limit(1);
+        .eq('location_id', allStoresLocationId)
+        .isFilter('deleted_at', null).limit(1);
     return rows.isEmpty ? null : DayBookRecord.fromMap(rows.first);
   }
 
   Future<DayBookRecord?> _dayBefore(String tenantId, String date) async {
     final rows = await _client.from('day_book').select()
         .eq('tenant_id', tenantId).lt('date', date)
+        .isFilter('deleted_at', null)
         .order('date', ascending: false).limit(1);
     return rows.isEmpty ? null : DayBookRecord.fromMap(rows.first);
   }

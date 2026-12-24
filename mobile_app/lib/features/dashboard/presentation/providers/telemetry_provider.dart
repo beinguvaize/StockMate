@@ -333,7 +333,8 @@ Future<DashboardMetrics> fetchOnlineMetrics(
     }),
     guarded('day book', () async {
       final dbData = await client.from('day_book').select('closing_balance')
-          .eq('tenant_id', tenantId).eq('date', todayStr).limit(1);
+          .eq('tenant_id', tenantId).eq('date', todayStr)
+          .isFilter('deleted_at', null).limit(1);
       if (dbData.isNotEmpty) {
         hasDayBook = true;
         cashBal = double.tryParse(dbData[0]['closing_balance']?.toString() ?? '0') ?? 0;
