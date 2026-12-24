@@ -252,7 +252,8 @@ const DayBook = () => {
       {/* ── Date + status ─────────────────────────────────────────────────── */}
       <div className="m-rise -mt-1 mb-3.5 flex flex-wrap items-center gap-2.5" style={{ '--i': 1 }}>
         <b className="font-tight text-[15px] font-semibold">{dayLabel(selectedDate)}</b>
-        {!dbLoading && dayPills({ isLocked: ledger.isLocked, hasOpening: ledger.hasOpening, isFuture }).map(p => (
+        {/* A day that was not read is not said to be unopened. */}
+        {!dbLoading && dayPills({ isLocked: ledger.isLocked, hasOpening: ledger.hasOpening || unread, isFuture }).map(p => (
           <Badge key={p.label} tone={p.tone}>{p.label}</Badge>
         ))}
       </div>

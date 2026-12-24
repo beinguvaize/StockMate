@@ -249,7 +249,17 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
 
   const updateDayBook = async (record) => {
     const loc = record.location_id || ALL_STORES;
-    const existing = dayBook.find(d => d.date === record.date && (d.location_id || ALL_STORES) === loc);
+    // The row as the server has it now: this page's list can be old, and a day
+    // closed since then (another device, another tab) is never written again.
+    const notWritten = (message) => ({ error: Object.assign(new Error(message), { code: 'DAY_NOT_WRITTEN' }) });
+    const now = await supabase.from('day_book').select('id, is_closed')
+      .eq('tenant_id', tenantId).eq('date', record.date).eq('location_id', loc).is('deleted_at', null).limit(1);
+    if (now.error) return notWritten('Could not check whether this day is already closed, so nothing was saved. Try again.');
+    const existing = now.data?.[0];
+    if (existing?.is_closed) {
+      await fetchDayBookRecords();
+      return notWritten('This day is already closed. Nothing was changed.');
+    }
     const payload = {
       id: existing?.id || `DB-${record.date}-${loc.slice(0, 8)}-${tenantId}`.slice(0, 60),
       ...record,
