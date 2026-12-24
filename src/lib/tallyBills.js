@@ -1,6 +1,6 @@
 /**
  * What the Tally export needs about its bills that the sales list does not
- * hold: the number the customer has, and whether the bill went out of state.
+ * hold: the number the customer has, and its GST as GSTR-1 has it.
  * Read only when the file is downloaded; the sales list is not widened.
  */
 import { refTail } from './utils';
@@ -59,7 +59,8 @@ export function monthsOf(from, to) {
  *
  * @param {object} read { invoices(), sales(), gstr1(from, to) }: the first two
  *        answer { data, error, complete }, gstr1 answers GSTR-1's JSON
- * @returns {{ numbers: Map, interstate: Map }} interstate: bill id -> { cgst, sgst, igst }
+ * @returns {{ numbers: Map, gst: Map }} gst: bill id -> { cgst, sgst, igst }, for every bill
+ *          GSTR-1 counts. It leaves out one with no saved figure and a line without a rate.
  */
 export async function readTallyBills(read, from, to) {
   const rows = async (res, what) => {
@@ -70,7 +71,7 @@ export async function readTallyBills(read, from, to) {
   };
   const invoices = await rows(read.invoices(), 'invoice numbers');
   const sales = await rows(read.sales(), 'bill numbers');
-  const interstate = new Map();
+  const gst = new Map();
   for (const [a, b] of monthsOf(from, to)) {
     let g;
     try {
@@ -79,21 +80,21 @@ export async function readTallyBills(read, from, to) {
       throw new Error(`The GST of these bills could not be read: ${err?.message || err}. Nothing was downloaded.`);
     }
     for (const x of g.bills) {
-      if (x.inter) interstate.set(x.id, { cgst: Number(x.cgst) || 0, sgst: Number(x.sgst) || 0, igst: Number(x.igst) || 0 });
+      gst.set(x.id, { cgst: Number(x.cgst) || 0, sgst: Number(x.sgst) || 0, igst: Number(x.igst) || 0 });
     }
   }
-  return { numbers: billNumbers(invoices, sales), interstate };
+  return { numbers: billNumbers(invoices, sales), gst };
 }
 
 /**
  * One bill of the sales list as buildSaleVoucher takes it. `bills` is
  * readTallyBills' answer; without it (the count on the page) the number is the
- * slip's and the GST is halved, which changes no total.
+ * slip's and the GST is halved. Same for a bill GSTR-1 leaves out.
  */
 export function saleForTally(s, partyName, bills = null) {
   const total = Number(s.totalAmount || 0);
   const tax = Number(s.tax || 0);
-  const out = bills?.interstate.get(s.id);
+  const out = bills?.gst.get(s.id);
   const number = numberOnBill(s.id, bills?.numbers);
   return {
     id: s.id,
