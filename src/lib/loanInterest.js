@@ -8,3 +8,11 @@
  */
 export const monthInterest = (balance, annualRatePct) =>
   Math.round(Math.round((Number(balance) || 0) * (Number(annualRatePct) || 0) * 1e6) / 12e8);
+
+/**
+ * The same as it was worked out before this file (divided by 12 first). Only to
+ * know a loan that was paid off by it (useAccounts.loanStats). Never for a new
+ * payment.
+ */
+export const monthInterestBefore = (balance, annualRatePct) =>
+  Math.round((Number(balance) || 0) * ((Number(annualRatePct) || 0) / 12 / 100));

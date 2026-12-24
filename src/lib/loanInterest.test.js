@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('./supabase', () => ({ supabase: {}, restInsert: vi.fn(), restUpdate: vi.fn() }));
-const { loanStats } = await import('../hooks/useAccounts');
+const { loanStats, emiOf } = await import('../hooks/useAccounts');
 const { emiPreview } = await import('./accountsView');
 
 // Whole numbers only: balance in paise, rate in hundredths of a percent.
@@ -31,5 +31,40 @@ describe('one month of loan interest, when it is exactly on 50 paise', () => {
   it('no rate, no interest', () => {
     expect(emiPreview({}, { outstanding: 75000 }, 100).interest).toBe(0);
     expect(loanStats({ loan_principal: 1000, loan_tenure_months: 10 }, [{ amount: 100 }]).interestPaid).toBe(0);
+  });
+});
+
+describe('a loan paid off before the interest was put right', () => {
+  // The page as it was: each payment held to what it showed as owed plus interest.
+  const oldInterest = (b, rate) => Math.round(b * (rate / 12 / 100));
+  const payOffTheOldWay = (loan) => {
+    const paid = []; let bal = loan.loan_principal;
+    while (bal > 0) {
+      const i = oldInterest(bal, loan.loan_rate); const amount = Math.min(loan.loan_emi, bal + i);
+      paid.push({ amount }); bal -= amount - i;
+    }
+    return paid;
+  };
+
+  it('stays paid off: 75,000 at 13%, and 5,000 other loans', () => {
+    const one = { loan_principal: 75000, loan_rate: 13, loan_tenure_months: 12, loan_emi: 6699 };
+    const s = loanStats(one, payOffTheOldWay(one));
+    expect([s.outstanding, s.principalPaid, s.rows[0].interest, s.rows.at(-1).balanceAfter]).toEqual([0, 75000, 812, 0]);
+    const open = [];
+    for (let k = 0; k < 5000; k += 1) {
+      const rate = [8, 8.75, 9.5, 10.25, 13][k % 5]; const months = 6 + (k % 55);
+      const principal = 10000 + 50 * ((k * 7919) % 9000);
+      const loan = { loan_principal: principal, loan_rate: rate, loan_tenure_months: months, loan_emi: emiOf(principal, rate, months) };
+      if (loanStats(loan, payOffTheOldWay(loan)).outstanding !== 0) open.push(loan);
+    }
+    expect(open).toEqual([]);
+  });
+
+  it('a loan that was not paid off keeps the right figures', () => {
+    const loan = { loan_principal: 75000, loan_rate: 13, loan_tenure_months: 12, loan_emi: 6699 };
+    const allButOne = payOffTheOldWay(loan).slice(0, -1);
+    expect(loanStats(loan, allButOne).rows[0].interest).toBe(813);
+    expect(loanStats(loan, allButOne).outstanding).toBeGreaterThan(6000);
+    expect(loanStats(loan, []).outstanding).toBe(75000);
   });
 });
