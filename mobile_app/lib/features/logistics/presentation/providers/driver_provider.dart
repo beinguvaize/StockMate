@@ -8,6 +8,7 @@ import 'package:mobile_app/main.dart' show databaseProvider;
 import 'package:mobile_app/features/logistics/data/models/route.dart';
 import 'package:mobile_app/features/logistics/data/models/route_stop.dart';
 import 'package:mobile_app/features/logistics/data/models/van_stock.dart';
+import 'package:mobile_app/features/finance/data/recurring.dart' show todayIst;
 
 // ── Tenant business profile (currency symbol, etc.) ──────────────────────────
 final tenantProfileProvider = FutureProvider<Map<String, dynamic>?>((ref) async {
@@ -164,6 +165,10 @@ final routeStopsProvider = StreamProvider.family<List<RouteStop>, String>((ref, 
       .map((rows) => rows.map(RouteStop.fromJson).toList());
 });
 
+/// Van stock when this phone knows of no stock location for the vehicle: the
+/// same empty list on screen, told apart (by identity) in what a scan says.
+final noVanSaved = <VanStockItem>[];
+
 // ── Van stock for active route's vehicle ─────────────────────────────────────
 // StreamProvider: live-updates whenever inventory_balances change so VanSaleScreen
 // always shows fresh quantities after a sale without needing a manual refresh.
@@ -190,7 +195,7 @@ final vanStockProvider = StreamProvider.family<List<VanStockItem>, String>((ref,
     final locs = await cachedInventoryLocations(
         ref.read(databaseProvider), ctx.tenantId, type: 'VEHICLE');
     final match = locs.where((l) => l['reference_id'] == vehicleId);
-    if (match.isEmpty) { yield []; return; }
+    if (match.isEmpty) { yield noVanSaved; return; }
     locationId = match.first['id'] as String;
     final locId = locationId;
 
@@ -200,6 +205,8 @@ final vanStockProvider = StreamProvider.family<List<VanStockItem>, String>((ref,
         ref.read(databaseProvider), ctx.tenantId, locationId: locationId);
     final withStock =
         balances.where((r) => ((r['quantity'] as num?)?.toDouble() ?? 0) > 0).toList();
+    // Saved, and all of it at 0: an empty van, not one still loading.
+    if (balances.isNotEmpty && withStock.isEmpty) yield [];
     if (withStock.isNotEmpty) {
       final db = ref.read(databaseProvider);
       final prods = await db.select(db.products).get();
@@ -324,7 +331,7 @@ Future<({bool success, String? error})> placeVanSale({
       'p_total_amount':   totalAmount,
       'p_payment_method': paymentMethod,
       'p_payment_status': paymentMethod == 'CREDIT' ? 'PENDING' : 'PAID',
-      'p_date':           DateTime.now().toIso8601String().substring(0, 10),
+      'p_date':           todayIst(),
       'p_user_id':        userId,
       'p_location_id':    locationId,
       'p_tenant_id':      tenantId,

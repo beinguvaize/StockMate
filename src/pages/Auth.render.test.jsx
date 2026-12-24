@@ -112,7 +112,7 @@ describe('first-time setup', () => {
     expect(out).toContain('Welcome, Test Shop');
     expect(out).toContain('Growth plan');
     expect(out).toContain('trial ends');
-    expect(out).toContain('1,000 invoices a month');
+    expect(out).toContain('300 bills a month');
     expect(out).toContain('Get started');
     expect(out).toContain('Skip, go to the Dashboard');
   });

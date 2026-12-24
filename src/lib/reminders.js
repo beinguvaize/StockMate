@@ -7,14 +7,13 @@ import { formatINR } from './gstEngine';
 
 export function buildReminderMessage(invoice, client, businessProfile) {
   const due = invoice.balance_due ?? (Number(invoice.grand_total || 0) - Number(invoice.paid_amount || 0));
-  const origin = (typeof window !== 'undefined' && window.location?.origin) || '';
-  const link = (origin && invoice.id) ? `\nView/Pay: ${origin}/embed/invoice/${invoice.id}` : '';
+  // No link: /embed/invoice opens only for the shop's signed-in staff, never for the customer.
   const upi = businessProfile?.upi_id ? `\nUPI: ${businessProfile.upi_id}` : '';
   return (
     `${businessProfile?.name || ''}\n` +
     `Reminder: Invoice ${invoice.invoice_number} has ${formatINR(due)} due.\n` +
     `Dear ${client?.name || 'Customer'}, kindly clear the pending amount.` +
-    upi + link
+    upi
   ).trim();
 }
 

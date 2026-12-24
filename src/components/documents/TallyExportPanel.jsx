@@ -4,6 +4,8 @@ import { Button } from '../ui/button';
 import {
   buildSaleVoucher, buildPurchaseVoucher, buildTallyXml, tallyFileName, voucherImbalance,
 } from '../../lib/tallyExport';
+import { readTallyBills, saleForTally, tallyReads } from '../../lib/tallyBills';
+import { supabase } from '../../lib/supabase';
 
 /**
  * The year, in a file the accountant's Tally will import.
@@ -33,66 +35,68 @@ const inWindow = (date, from, to) => {
   return !!d && d >= from && d <= to;
 };
 
-const TallyExportPanel = ({ sales = [], purchases = [], clients = [], suppliers = [], shopName = 'shop' }) => {
+/** A voided bill is not a voucher. */
+const saleInFile = (s, from, to) => !s?.deleted_at && !s?.voided_at && inWindow(s?.date, from, to);
+
+/** The period's vouchers. `bills`: readTallyBills' answer (lib/tallyBills), once read. */
+export function tallyVouchers({ sales = [], purchases = [], clients = [], suppliers = [], from, to }, bills = null) {
+  const partyName = (id, list) => list.find((c) => c.id === id)?.name || '';
+  const out = [];
+  for (const s of sales) {
+    if (!saleInFile(s, from, to)) continue;
+    out.push(buildSaleVoucher(saleForTally(s, s.customerInfo?.name || partyName(s.shopId, clients), bills)));
+  }
+  for (const p of purchases) {
+    if (p?.deleted_at) continue;
+    if (!inWindow(p.date, from, to)) continue;
+    const tax = Number(p.tax_amount || p.tax || 0);
+    out.push(buildPurchaseVoucher({
+      id: p.bill_no || p.id,
+      number: p.bill_no || p.id,
+      date: p.date,
+      partyName: p.supplier_name || partyName(p.supplier_id, suppliers),
+      taxable: Number(p.taxable_amount ?? ((Number(p.total_amount || 0)) - tax)),
+      cgst: Number(p.cgst_amount ?? (tax / 2)) || 0,
+      sgst: Number(p.sgst_amount ?? (tax / 2)) || 0,
+      igst: Number(p.igst_amount || 0),
+    }));
+  }
+  return out;
+}
+
+const TallyExportPanel = ({ sales = [], purchases = [], clients = [], suppliers = [], shopName = 'shop', tenantId, reads }) => {
   const fy = financialYear();
   const [from, setFrom] = useState(fy.from);
   const [to, setTo] = useState(fy.to);
   const [error, setError] = useState('');
+  // Bills in the file just made whose GST was never saved; it goes with the period.
+  const [unsaved, setUnsaved] = useState({ count: 0, period: '' });
 
-  const partyName = (id, list) => list.find((c) => c.id === id)?.name || '';
-
-  const vouchers = useMemo(() => {
-    const out = [];
-    for (const s of sales) {
-      if (s?.deleted_at || s?.voided_at) continue;      // a voided bill is not a voucher
-      if (!inWindow(s.date, from, to)) continue;
-      out.push(buildSaleVoucher({
-        id: s.invoice_number || s.id,
-        number: s.invoice_number || s.id,
-        date: s.date,
-        partyName: s.customerInfo?.name || partyName(s.shopId, clients),
-        // The figures the bill was raised with, never recomputed here: the
-        // file has to agree with the invoice the customer holds.
-        taxable: Number(s.subtotal ?? 0) || (Number(s.totalAmount || 0) - Number(s.tax || 0)),
-        cgst: Number(s.cgst_amount ?? (s.place_of_supply_interstate ? 0 : (Number(s.tax || 0) / 2))) || 0,
-        sgst: Number(s.sgst_amount ?? (s.place_of_supply_interstate ? 0 : (Number(s.tax || 0) / 2))) || 0,
-        igst: Number(s.igst_amount ?? (s.place_of_supply_interstate ? Number(s.tax || 0) : 0)) || 0,
-        roundOff: Number(s.round_off || 0),
-        narration: s.note || '',
-      }));
-    }
-    for (const p of purchases) {
-      if (p?.deleted_at) continue;
-      if (!inWindow(p.date, from, to)) continue;
-      const tax = Number(p.tax_amount || p.tax || 0);
-      out.push(buildPurchaseVoucher({
-        id: p.bill_no || p.id,
-        number: p.bill_no || p.id,
-        date: p.date,
-        partyName: p.supplier_name || partyName(p.supplier_id, suppliers),
-        taxable: Number(p.taxable_amount ?? ((Number(p.total_amount || 0)) - tax)),
-        cgst: Number(p.cgst_amount ?? (tax / 2)) || 0,
-        sgst: Number(p.sgst_amount ?? (tax / 2)) || 0,
-        igst: Number(p.igst_amount || 0),
-      }));
-    }
-    return out;
-  }, [sales, purchases, clients, suppliers, from, to]);
+  const [busy, setBusy] = useState(false);
+  const vouchers = useMemo(
+    () => tallyVouchers({ sales, purchases, clients, suppliers, from, to }),
+    [sales, purchases, clients, suppliers, from, to],
+  );
 
   const unbalanced = useMemo(
     () => vouchers.map((v) => ({ v, off: voucherImbalance(v) })).filter(({ off }) => off !== 0),
     [vouchers],
   );
 
-  const download = () => {
+  const download = async () => {
+    if (busy) return;
     setError('');
+    setUnsaved({ count: 0, period: '' });
+    setBusy(true);
     try {
+      const bills = await readTallyBills(reads || tallyReads(supabase, tenantId), from, to);
+      const full = tallyVouchers({ sales, purchases, clients, suppliers, from, to }, bills);
       const parties = [
         ...clients.map((c) => ({ ...c, group: 'Sundry Debtors' })),
         ...suppliers.map((s) => ({ ...s, group: 'Sundry Creditors' })),
       ].filter((p) => p?.name);
 
-      const xml = buildTallyXml({ vouchers, parties });
+      const xml = buildTallyXml({ vouchers: full, parties });
       const blob = new Blob([xml], { type: 'application/xml' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -100,8 +104,12 @@ const TallyExportPanel = ({ sales = [], purchases = [], clients = [], suppliers 
       a.download = tallyFileName(shopName, from, to);
       a.click();
       URL.revokeObjectURL(url);
+      setUnsaved({ count: sales.filter((s) => saleInFile(s, from, to) && bills.unsaved.has(s.id)).length, period: `${from} ${to}` });
     } catch (err) {
+      console.error('[tally] export failed:', err);
       setError(err.message || String(err));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -159,6 +167,16 @@ const TallyExportPanel = ({ sales = [], purchases = [], clients = [], suppliers 
         </div>
       )}
 
+      {unsaved.count > 0 && unsaved.period === `${from} ${to}` && (
+        <div role="status" className="mt-3.5 flex items-start gap-2.5 rounded-xl bg-tile px-3.5 py-[11px] text-[12.5px] text-ink-2">
+          <AlertTriangle size={16} className="mt-px shrink-0" aria-hidden="true" />
+          <span>
+            {unsaved.count.toLocaleString('en-IN')} bill{unsaved.count === 1 ? '' : 's'} in this file {unsaved.count === 1 ? 'has' : 'have'} GST that was never saved.
+            {' '}It is inside Sales in the file. Tell your accountant.
+          </span>
+        </div>
+      )}
+
       {error && (
         <div role="alert" className="mt-3.5 flex items-start gap-2.5 rounded-xl bg-bad-soft px-3.5 py-[11px] text-[12.5px] text-bad-text">
           <AlertTriangle size={16} className="mt-px shrink-0" aria-hidden="true" /> {error}
@@ -167,8 +185,8 @@ const TallyExportPanel = ({ sales = [], purchases = [], clients = [], suppliers 
 
       <div className="mt-4 flex flex-wrap items-center gap-2.5">
         <span className="min-w-0 flex-1 text-[12px] text-mute">Voided bills are left out. Figures are the ones each bill was raised with.</span>
-        <Button onClick={download} disabled={vouchers.length === 0 || unbalanced.length > 0}>
-          <Download aria-hidden="true" /> Download Tally XML
+        <Button onClick={download} disabled={busy || vouchers.length === 0 || unbalanced.length > 0}>
+          <Download aria-hidden="true" /> {busy ? 'Preparing…' : 'Download Tally XML'}
         </Button>
       </div>
     </section>

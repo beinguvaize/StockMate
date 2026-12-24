@@ -107,6 +107,11 @@ class Element extends Node {
   removeAttributeNS(_ns, k) { this._attrs.delete(k); }
   get attributes() { return [...this._attrs].map(([name, value]) => ({ name, value })); }
   get children() { return this.childNodes.filter((c) => c.nodeType === 1); }
+  /** A <select>'s options (react-dom reads them to set the chosen one). */
+  get options() {
+    const under = (el) => el.children.flatMap((c) => (c.nodeName === 'OPTION' ? [c] : under(c)));
+    return this.nodeName === 'SELECT' ? under(this) : undefined;
+  }
   get className() { return this.getAttribute('class') || ''; }
   set className(v) { this.setAttribute('class', v); }
   set innerHTML(v) { this.textContent = String(v).replace(/<[^>]+>/g, ''); }

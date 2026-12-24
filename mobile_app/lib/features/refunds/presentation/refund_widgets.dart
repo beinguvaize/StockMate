@@ -10,6 +10,7 @@
 // phone-made fallback slip: if the page is missing or unreachable the phone
 // says so plainly, and the refund itself is unaffected.
 
+import 'package:mobile_app/core/utils/shop_time.dart';
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -433,7 +434,7 @@ class RefundDoneScreen extends StatelessWidget {
 
 /// "₹860 goes out of the cash book today." (or of the bank / UPI account).
 String cashBookLine(double amount, RefundMethod method, String date) {
-  final when = date == isoDay(DateTime.now()) ? 'today' : 'on ${shortDay(date)}';
+  final when = date == isoDay(shopNow()) ? 'today' : 'on ${shortDay(date)}';
   final book = method == RefundMethod.cash
       ? 'the cash book'
       : method == RefundMethod.upi

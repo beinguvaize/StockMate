@@ -1,4 +1,3 @@
-import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/features/reports/data/gstr1_outward.dart';
 import 'package:mobile_app/features/reports/data/gstr3b_inward.dart';
@@ -6,16 +5,6 @@ import 'package:mobile_app/features/reports/data/gstr3b_setoff.dart';
 import 'package:mobile_app/features/reports/data/gstr3b_outward.dart';
 import 'package:mobile_app/features/reports/data/report_params.dart';
 import 'package:mobile_app/features/reports/data/reports_data_service.dart';
-
-// ---------------------------------------------------------------------------
-// Date range state
-// ---------------------------------------------------------------------------
-final reportDateRangeProvider = StateProvider<DateTimeRange>(
-  (ref) => DateTimeRange(
-    start: DateTime.now().subtract(const Duration(days: 30)),
-    end: DateTime.now(),
-  ),
-);
 
 // ---------------------------------------------------------------------------
 // Data providers — keyed by ReportParams
