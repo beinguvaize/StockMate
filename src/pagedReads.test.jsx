@@ -136,13 +136,17 @@ describe('every row, past one answer', () => {
   });
 
   it('Client account: the receipts of all their bills', async () => {
-    seen.sales = rows({ shopId: 'c1', totalAmount: 100, paidAmount: 100, paymentMethod: 'CREDIT', paymentStatus: 'PAID' });
+    // Ids as long as a real one.
+    seen.sales = rows({ shopId: 'c1', totalAmount: 100, paidAmount: 100, paymentMethod: 'CREDIT', paymentStatus: 'PAID' })
+      .map((r, i) => ({ ...r, id: `SAL-00000000-0000-0000-0000-${String(i).padStart(8, '0')}` }));
     serve({ account_transactions: rows({ ref_type: 'SALE', amount: 100 }).map((r, i) => ({ ...r, ref_id: seen.sales[i].id })) });
     const { default: ClientSettlement } = await import('./pages/ClientSettlement.jsx');
     await show(<MemoryRouter initialEntries={['/c/c1']}><Routes><Route path="/c/:id" element={<ClientSettlement />} /></Routes></MemoryRouter>);
     expect(seen.statement.saleReceipts).toHaveLength(MANY);
-    // Ids go in groups, so the request address stays short.
+    // Ids go in groups, so the request address stays short, and a big client
+    // still costs a handful of requests.
     expect(Math.max(...pg.requests.map((r) => r.url.length))).toBeLessThan(6000);
+    expect(pg.requests.filter((r) => r.table === 'account_transactions').length).toBeLessThanOrEqual(8);
   });
 
   it('pending delivery invoices', async () => {
