@@ -143,8 +143,10 @@ function differences(web, rust) {
   return out;
 }
 
-/** The same rows on every day, only in another order within one, and the same totals. */
+/** The same rows on every day, only in another order within one, and the same totals; the page's own balances follow its order. */
 function sameDays(web, rust) {
+  let at = 0;
+  if (web.rows.some(([, debit, credit, back, balance]) => (at += debit + back - credit) !== balance)) return false;
   const sorted = (rows) => JSON.stringify(rows.map((r) => r.slice(0, 4).join()).sort());
   return String(web.window) === String(rust.window) && sorted(web.rows) === sorted(rust.rows);
 }

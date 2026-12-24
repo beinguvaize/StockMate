@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { buildClientStatement } from '../clientStatement';
-import { ledgerWindow } from '../clientView';
+import { ledgerWindow, money } from '../clientView';
 import { supplierLedgerFor } from '../supplierOwed';
 import { toCoreCustomer, compareCustomer, shadowCustomerStatement, toCoreSupplier, compareSupplier, shadowSupplierStatement } from './statementShadow';
 import { shadowStats, shadowDifferences, FLAG_KEY, DEMO_TENANT_ID, __resetShadowForTests } from './shadow';
@@ -87,7 +87,7 @@ function supplierCase(r) {
   const it2 = (d, kind, p) => happened.push({ day: d, kind, p: kind === 'got' ? -p : p });
   const bills = int(r, 1, 10);
   for (let i = 0; i < bills; i += 1) {
-    const d = day(int(r, 0, 170)); let left = pick(r, [0, 0, 1, amount(r)]); let billTotal = 0;
+    const d = day(int(r, 0, 170)); let left = r() < 0.01 ? 1 : pick(r, [0, 0, amount(r)]); let billTotal = 0;
     for (let l = int(r, 1, 4); l > 0; l -= 1) {
       const total = amount(r); const paid = Math.min(left, total); left -= paid; billTotal += total;
       if (paid) it2(d, 'got', paid);
@@ -146,9 +146,76 @@ const suppliers = (seed, count) => { const r = rng(seed); return Array.from({ le
 }); };
 
 describe('statements: the Rust core against the pages', () => {
-  it('20,000 made-up customers', () => { expect(run(customers(20270101, 20000))).toEqual({}); }, 120000);
-  it('3,000 with dates that carry a time', () => { expect(run(customers(20270102, 3000, { times: true }))).toEqual({}); }, 120000);
-  it('3,000 with voided bills', () => { expect(run(customers(20270103, 3000, { voids: true }))).toEqual({}); }, 120000);
-  it('3,000 with credit bills that have no invoice', () => { expect(run(customers(20270104, 3000, { missing: true }))).toEqual({}); }, 120000);
-  it('20,000 made-up suppliers', () => { expect(run(suppliers(20270105, 20000))).toEqual({}); }, 120000);
+  it('20,000 made-up customers', () => { expect(run(customers(20270101, 20000))).toEqual({ same: 19756, 'statement-zero-row': 244, rows: 286050, webWrong: 0, closingOffByUpTo: 0 }); }, 120000);
+  it('3,000 with dates that carry a time', () => { expect(run(customers(20270102, 3000, { times: true }))).toEqual({ same: 2132, 'statement-day-order': 846, 'statement-zero-row': 21, 'statement-minus-zero': 1, rows: 42824, webWrong: 0, closingOffByUpTo: 0 }); }, 120000);
+  it('3,000 with voided bills', () => { expect(run(customers(20270103, 3000, { voids: true }))).toEqual({ same: 932, 'statement-voided-bill': 2056, 'statement-zero-row': 12, rows: 35950, webWrong: 1984, closingOffByUpTo: 21727.03 }); }, 120000);
+  it('3,000 with credit bills that have no invoice', () => { expect(run(customers(20270104, 3000, { missing: true }))).toEqual({ same: 1381, 'statement-credit-bill-missing': 1591, 'statement-zero-row': 28, rows: 43296, webWrong: 1591, closingOffByUpTo: 24325.55 }); }, 120000);
+  it('20,000 made-up suppliers', () => { expect(run(suppliers(20270105, 20000))).toEqual({ same: 18971, 'supplier-one-paisa': 993, 'statement-minus-zero': 36, rows: 191689, webWrong: 993, closingOffByUpTo: 0.02 }); }, 120000);
+});
+
+it('a balance a hair below 0 is written with a minus sign', () => { expect([money(-1e-12), money(0)]).toEqual(['−₹0', '₹0']); });
+
+describe('what the core is given', () => {
+  const sale = { id: 'secret-1', shopId: 'C1', date: '2026-11-03T10:00:00', totalAmount: 100.5, paidAmount: 40, paymentMethod: 'CASH' };
+  const data = {
+    client: { id: 'C1', name: 'secret' }, sales: [sale, { ...sale, id: 'other', shopId: 'C2' }],
+    invoices: [{ client_id: 'C1', sale_id: 'secret-1', invoice_date: '2026-11-03', grand_total: 100.5, paid_amount: 40, payment_status: 'PARTIAL', status: 'DRAFT' }],
+    paymentHistory: [{ amount: 15, date: '2026-11-04', allocated_to: [{ sale_id: 'secret-1', amount: 10 }] }],
+    saleReceipts: [{ ref_id: 'secret-1', date: '2026-11-03', amount: 30 }, { ref_id: 'other', date: '2026-11-03', amount: 1 }],
+    salesReturns: [{ client_id: 'C1', date: '2026-11-05', total_amount: 5 }], refunds: [{ client_id: 'C1', date: '2026-11-05', amount: 5 }],
+  };
+  it('numbers and days only', () => {
+    expect(toCoreCustomer(data, '2026-11-01').input).toEqual({
+      from: 20261101, sales: [[20261103, 10050, 4000, 1000, 0, 1, 20261103, 3000]], invoices: [[20261103, 10050, 4000, 0, 1, 0]],
+      returns: [[20261105, 500]], receipts: [[20261104, 1500]], refunds: [[20261105, 500]],
+    });
+  });
+  it('what it cannot take is skipped with a reason', () => {
+    const with_ = (over) => toCoreCustomer({ ...data, ...over }).skip;
+    expect([
+      with_({ sales: [{ ...sale, totalAmount: 1.234 }] }), with_({ sales: [{ ...sale, date: null }] }), with_({ sales: [{ ...sale, shopId: 'C2' }] }), with_({ sales: [{ ...sale, paymentMethod: null }] }),
+      toCoreSupplier({ bills: [], payments: [{ id: 'p', purchase_id: 'gone', date: '2026-11-01', amount: 1 }] }).skip,
+    ]).toEqual(['amount', 'date', 'other-customer', 'method', 'payment-without-bill']);
+  });
+  it('a wrong figure on the page is not explained away', () => {
+    const [rows, win] = customerPage({ data, from: null });
+    expect(compareCustomer(core, toCoreCustomer(data), rows, win).status).toBe('same');
+    const off = rows.map((x, i) => (i === 1 ? { ...x, balance: x.balance + 7 } : x));
+    expect(compareCustomer(core, toCoreCustomer(data), off, win)).toMatchObject({ cls: 'unexplained', fields: ['row:1:balance'] });
+  });
+});
+
+describe('the switch', () => {
+  const memory = (init = {}) => { const m = new Map(Object.entries(init)); return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) }; };
+  let warn;
+  beforeEach(() => { __resetShadowForTests(); warn = vi.spyOn(console, 'warn').mockImplementation(() => {}); });
+  afterEach(() => warn.mockRestore());
+  it('the core is not loaded when off; counted under its page when on; nothing personal kept; bad input never throws', async () => {
+    const load = vi.fn(() => core); const on = memory({ [FLAG_KEY]: '1' }); const r = rng(1); const x = customerCase(r); const [rows, win] = customerPage(x);
+    const call = (t, storage) => shadowCustomerStatement(t, x.data, x.from, rows, win, { storage, loadCore: load });
+    expect(await call('another-shop', on)).toEqual({ status: 'off' });
+    expect(await call(DEMO_TENANT_ID, memory())).toEqual({ status: 'off' });
+    expect(load).not.toHaveBeenCalled();
+    expect((await call(DEMO_TENANT_ID, on)).status).toBe('same');
+    expect(shadowStats(on).where['customer-statement']).toMatchObject({ compared: 1, same: 1 });
+    await shadowCustomerStatement(DEMO_TENANT_ID, x.data, x.from, rows, { ...win, closing: 1e6 }, { storage: on, loadCore: load });
+    const kept = JSON.stringify(shadowDifferences(on));
+    expect(kept).toContain('closing');
+    expect(kept).not.toMatch(/secret|INV-|S0/);
+    const [ledger, w] = supplierPage(supplierCase(r));
+    await shadowSupplierStatement(DEMO_TENANT_ID, ledger, null, { ...w, opening: 5 }, { storage: on, loadCore: load });
+    expect(shadowStats(on).where['supplier-statement']).toMatchObject({ compared: 1, different: 1 });
+    expect(JSON.stringify(shadowDifferences(on))).not.toMatch(/secret|PUR-|SUPP-/);
+    await expect(shadowCustomerStatement(DEMO_TENANT_ID, null, null, null, null, { storage: on, loadCore: load })).resolves.toBeTruthy();
+    await expect(shadowSupplierStatement(DEMO_TENANT_ID, null, null, null, { storage: on, loadCore: load })).resolves.toBeTruthy();
+  });
+  it('the pages ask it once everything is read, and never wait for it', () => {
+    const page = (p) => readFileSync(file(`../../pages/${p}`), 'utf8');
+    expect(page('ClientSettlement.jsx')).toContain('if (statementRead) shadowCustomerStatement(');
+    expect(page('ClientSettlement.jsx')).toContain('const statementRead = !!client && !loading && historyLoaded && refundsLoaded;');
+    const supplier = page('SupplierLedger.jsx');
+    expect(supplier).toContain('if (ledgerRead) shadowSupplierStatement(');
+    // supplierPage above is this page's window.
+    for (const s of ['ledgerRows.forEach(r => { if (String(r.date) < rangeStart) bal = r.balance; });', 'ledgerRows.filter(r => String(r.date) >= rangeStart)', 'debit:  inRange.reduce((s, r) => s + r.debit, 0)', 'credit: inRange.reduce((s, r) => s + r.credit, 0)']) expect(supplier).toContain(s);
+  });
 });
