@@ -13,7 +13,8 @@ export const rustCoreFile = {
   options: {
     cacheName: 'rust-core',
     expiration: { maxEntries: 2 },
-    cacheableResponse: { statuses: [200] },
+    // The host answers a missing file with the home page and status 200.
+    cacheableResponse: { statuses: [200], headers: { 'Content-Type': 'application/wasm' } },
   },
 };
 

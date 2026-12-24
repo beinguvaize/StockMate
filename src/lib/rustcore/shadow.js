@@ -40,6 +40,7 @@
  */
 
 import { DEMO_TENANT_ID, FLAG_KEY, shadowEnabled, shopCheckEnabled, SHOP_CHECK_ON, browserStorage } from './flag';
+import { quietImport } from './quietLoad';
 
 export { DEMO_TENANT_ID, FLAG_KEY, shadowEnabled };
 export const RING_KEY = 'bl.rustShadow.diffs';
@@ -83,16 +84,18 @@ const APP_VERSION = (typeof import.meta !== 'undefined' && import.meta.env?.VITE
 
 // ── Mapping the web's bill to the core's integers ───────────────────────────
 
-/** `v` × `scale` as an exact integer, or null if `v` has more decimals than that. */
+/**
+ * `v` × `scale` (a power of ten) as an exact integer, or null if `v` has more
+ * decimals than that. Read off the number's own text, which is what the server
+ * is sent and keeps: a typed 0.335 is "0.335", but a worked-out
+ * 0.30000000000000004 is not 0.3 there either, so it is refused, not rounded.
+ */
 export function exactScaled(v, scale) {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return null;
-  const s = Math.round(n * scale);
-  if (!Number.isSafeInteger(s)) return null;
-  // A typed 0.335 is 0.33500000000000002 as a double: within a millionth of a
-  // step is the same number; further away it has more decimals than the core takes.
-  if (Math.abs(n * scale - s) > 1e-6) return null;
-  return s;
+  const m = /^(-?\d+)(?:\.(\d+))?$/.exec(String(Number(v)));
+  const places = Math.round(Math.log10(scale));
+  if (!m || (m[2] || '').length > places) return null;
+  const s = Number(m[1] + (m[2] || '').padEnd(places, '0'));
+  return Number.isSafeInteger(s) ? s || 0 : null;
 }
 
 /**
@@ -434,15 +437,27 @@ function logOnce(kind, err) {
 /** False once the core failed to load on this page. */
 export const coreUsable = () => !broken;
 
+/** The service worker's cache of the .wasm (pwaCaching.js). */
+export const CORE_CACHE = 'rust-core';
+
+/** Starts the core. A kept .wasm that does not start is thrown away, so the next page fetches it again. */
+export async function startCore(m) {
+  try {
+    await m.default();
+  } catch (e) {
+    // Best effort, not waited for: the failure must be told at once.
+    Promise.resolve().then(() => globalThis.caches?.delete(CORE_CACHE)).catch(() => {});
+    throw e;
+  }
+  return m;
+}
+
 /** Loads the core once (a separate chunk + .wasm); shared with drive.js. */
 export function loadCore() {
   if (!corePromise) {
     // A separate chunk and a separate .wasm asset: nothing of the core is in the
     // main bundle, and nothing is fetched until the switch is on.
-    corePromise = import('./pkg/bookledger_core_wasm.js').then(async (m) => {
-      await m.default();
-      return m;
-    });
+    corePromise = quietImport('bookledger_core_wasm', () => import('./pkg/bookledger_core_wasm.js')).then(startCore);
   }
   return corePromise;
 }
@@ -540,7 +555,8 @@ export function runShadow(where, storage, deps, input, compare, countsOnly = fal
         }
       },
       (err) => {
-        broken = true;
+        broken = true; // off until the page is opened again, so this counts once
+        countOutcome(where, 'failed', {}, storage, statsKey);
         logOnce('the Rust core did not load', err);
         return { status: 'failed' };
       },
