@@ -678,6 +678,7 @@ dependencies = [
  "typst",
  "typst-layout",
  "typst-pdf",
+ "unicode-segmentation",
 ]
 
 [[package]]

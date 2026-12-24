@@ -39,7 +39,7 @@ vi.mock('../hooks/useEstimates', () => ({ useEstimates: () => ({}) }));
 
 globalThis.React = React;
 const { supabase } = await import('../lib/supabase');
-const doubt = await import('../lib/clientPaymentCheck');
+const doubt = { ...await import('../lib/clientPaymentCheck'), ...await import('../lib/unsurePayments') };
 const { MemoryRouter, Routes, Route } = await import('react-router-dom');
 const { default: ClientSettlement } = await import('./ClientSettlement.jsx');
 const { default: CreateDocument } = await import('./documents/CreateDocument.jsx');
@@ -60,7 +60,7 @@ beforeEach(async () => {
     doubt.keepPending('t1', clientId, { id: 'p1', amount, method: 'CASH', date: '2026-12-01', error: GATEWAY });
     return answer(GATEWAY);
   });
-  doubt.clearPending('t1', 'c1');
+  doubt.clearAllPending();
   Object.assign(server, { paid: 1000, balance: 2000, down: false, gate: null });
   reread = vi.fn(async () => {});
   closed = vi.fn();
@@ -154,6 +154,30 @@ describe('client account page', () => {
     await open();
     expect(text()).toContain('Not saved');
     expect(text()).toContain('Amount is more than the client owes');
+    expect(props(button('Record ₹')).disabled).toBeFalsy();
+  });
+});
+
+describe('its own payment on its way is not in doubt', () => {
+  const sent = { id: 'p1', amount: 1000, method: 'CASH', date: '2026-12-01' };
+  /** As usePeople: written before it is sent, taken back when the server refuses. */
+  const sendThenRefuse = () => {
+    let go; const gate = new Promise((r) => { go = r; });
+    record = vi.fn(async () => { const refused = doubt.keepSending('t1', 'c1', sent); await gate; refused(); return answer(REFUSED); });
+    return go;
+  };
+
+  it('client account page: "Saving…" and no doubt; then the refusal', async () => {
+    const go = sendThenRefuse();
+    await show(<MemoryRouter initialEntries={['/clients/settle/c1']}><Routes><Route path="/clients/settle/:id" element={<ClientSettlement />} /></Routes></MemoryRouter>);
+    await type('acct-amount', '1000');
+    await submitForm('acct-amount');
+    let saving;
+    await act(async () => { saving = props(button('Confirm ₹')).onClick(ev); await Promise.resolve(); });
+    expect(text()).toContain('Saving…');
+    expect(text()).not.toContain("Couldn't confirm");
+    await act(async () => { go(); await saving; });
+    expect(text()).toContain('Not saved');
     expect(props(button('Record ₹')).disabled).toBeFalsy();
   });
 });
