@@ -98,28 +98,54 @@ describe('Contact itself as the Phone column', () => {
     { Name: 'C', Contact: 'Flat 4, 9000000003' },
     { Name: 'D', Contact: '1) 9000000004' },
     { Name: 'E', Contact: '0484-234 5678' },
-    { Name: 'F', Contact: num(6) },
+    { Name: 'F', Contact: 'Ravi (9000000006)' },
     { Name: 'G', Contact: num(7) },
     { Name: 'H', Contact: num(8) },
     { Name: 'I', Contact: num(9) },
     { Name: 'J', Contact: num(10) },
     { Name: 'K', Contact: num(11) },
-    { Name: 'L', Contact: 'Ravi' },
+    { Name: 'L', Contact: 'Meena' },
+    { Name: 'M', Contact: 'Shop Lane - 9000000013' },
+    { Name: 'N', Contact: 'Door 98, MG Road' },
   ];
-  it('saves a clean phone or the single mobile; otherwise the text stays in contact, counted and visible', async () => {
+  const by = () => Object.fromEntries(saved().map(([n, phone, contact]) => [n, [phone, contact]]));
+
+  it('saves the number, keeps a name beside it, and keeps no other text', async () => {
     await open(rows);
-    expect(text()).toContain('3 rows: Contact is not a phone number');
+    await press('Check'); await press('Import');
+    expect(by()).toMatchObject({
+      A: [num(1), null], B: ['9000000002', null], E: ['0484-234 5678', null],
+      F: ['9000000006', 'Ravi'], L: [null, 'Meena'],
+      C: [null, null], D: [null, null], M: ['9000000013', null], N: [null, null],
+    });
+  });
+
+  it('counts and shows, before saving, the text that is not imported', async () => {
+    await open(rows);
+    expect(text()).toContain('4 rows: Contact is not a phone number');
+    expect(text()).toContain('4 rows have text in Contact that will not be imported');
     await press('Check');
     await press('Phone left empty');
-    expect(bodyRows()).toHaveLength(3);
-    expect(text()).toContain('Flat 4, 9000000003');
-    await press('Import');
-    expect(saved().slice(0, 5)).toEqual([
-      ['A', num(1), null], ['B', '9000000002', null], ['C', null, 'Flat 4, 9000000003'],
-      ['D', null, '1) 9000000004'], ['E', '0484-234 5678', null],
-    ]);
-    expect(saved()[11]).toEqual(['L', null, 'Ravi']);
+    expect(bodyRows()).toHaveLength(4);
+    expect(text()).toContain('Not imported: Flat 4, 9000000003');
+    expect(text()).toContain('Kept as contact: Meena');
+    await press('Text not imported');
+    expect(bodyRows()).toHaveLength(4);
+    expect(text()).toContain('Not imported: Shop Lane - 9000000013');
   });
+
+  it('a Contact Person column supplies the person, and the name beside the number does not replace it', async () => {
+    await open([
+      { Name: 'A', Contact: 'Ravi 9000000001', 'Contact Person': 'Suresh' },
+      { Name: 'B', Contact: 'Ravi 9000000002', 'Contact Person': '' },
+    ]);
+    // Cells with names are not "mostly numbers": the user picks Contact as the phone.
+    await act(async () => { props(find((n) => n.getAttribute?.('aria-label') === 'Field for Contact')).onChange({ target: { value: 'phone' } }); });
+    expect(notRead()).toBe('');
+    await press('Check'); await press('Import');
+    expect(saved()).toEqual([['A', '9000000001', 'Suresh'], ['B', '9000000002', 'Ravi']]);
+  });
+
   it('leaves a column the sheet calls Phone as typed', async () => {
     await open([{ Name: 'A', Phone: 'Flat 4, 9000000003' }]);
     await press('Check'); await press('Import');

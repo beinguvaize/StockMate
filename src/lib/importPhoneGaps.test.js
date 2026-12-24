@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
-import { resolveHeaders, planPhones, PARTY_COLUMNS } from './importSheet';
+import { resolveHeaders, planPhones, personIn, PARTY_COLUMNS } from './importSheet';
 import { applyMapping, defaultMapping } from './importMapping';
 
 // Made-up sheets.
@@ -40,5 +40,14 @@ describe('a client whose Phone cell is empty', () => {
   });
   it('is not filled when the user takes Phone out altogether', () => {
     expect(phones([{ Name: 'A', Phone: '9000000001', Contact: '9000000002' }], { Phone: '' })).toEqual(['']);
+  });
+});
+
+describe('text beside a number that may be a contact person', () => {
+  it.each(['Ravi', 'Meena Kumari', 'K. P. Nair', "D'Souza", 'രവി'])('%s is a name', (t) => {
+    expect(personIn(t)).toBe(t);
+  });
+  it.each(['Flat 4,', 'Shop', 'Door 98', 'A/c', 'A/c Ravi', 'MG Road', 'Anna Nagar', 'Near Temple', 'Kochi, Kerala', 'Ravi 2', 'Mob:', 'Ph no', 'M', ''])('%j is not', (t) => {
+    expect(personIn(t)).toBe('');
   });
 });

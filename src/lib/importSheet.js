@@ -208,16 +208,44 @@ const contactPhone = (cell) => {
   return isOnePhone(cell) && /^0\d{10}$/.test(cell.replace(/\D/g, '')) ? cell : '';
 };
 
+/** Words written in front of a number: not a person, and nothing lost. */
+const PHONE_WORDS = /\b(mobile|mob|phone|ph|tel|cell|contact|whatsapp|wa|number|num|no)\b[.:]?/gi;
+/** What an address or an account line is made of. */
+const ADDRESS_WORDS = /(^|[^\p{L}])(flat|shop|door|house|plot|room|floor|block|building|bldg|road|rd|street|st|nagar|lane|near|opp|post|po|dist|a\s*\/\s*c|c\/o|ac|account)($|[^\p{L}])/iu;
+const trimMarks = (t) => t.replace(/\(\s*\)/g, '').replace(/^[\s,;:/|().-]+|[\s,;:/|(.-]+$/g, '').trim();
+
+/**
+ * `text` when it reads as a person's name, else ''. It becomes the contact
+ * person, whom reminders greet by the first word, so anything with a digit, a
+ * comma or an address word is not one.
+ */
+export const personIn = (text) => {
+  const t = trimMarks(String(text ?? ''));
+  if (!/^[\p{L}\p{M}\s.'&/]+$/u.test(t) || ADDRESS_WORDS.test(t)) return '';
+  return (t.replace(PHONE_WORDS, '').match(/\p{L}/gu) || []).length >= 2 ? t : '';
+};
+
+/** A "Contact" cell without the number in it and the words that announce one. */
+const besideNumber = (cell, phone) => trimMarks(
+  (phone ? cell.replace(/[+(]*\d[\d\s().+-]*\d\)?/, ' ') : cell).replace(PHONE_WORDS, ' ').replace(/\s+/g, ' '),
+);
+
+/** Columns a sheet uses for the person, when "Contact" is its phone. */
+const PERSON_HEADERS = ['contactperson', 'contactname', 'person'];
+
 /**
  * The phone of every client row (`rows` are the mapped rows of `raw`).
  *
  * - A "Contact" column mapped to Phone holds a person as often as a number:
- *   what is not plainly a number is left out of Phone and kept in `contact`.
+ *   what is not plainly a number is left out of Phone. The person (`contact`)
+ *   comes from a Contact Person column, else from a name in the cell; other
+ *   text is not imported, and is kept in `skipped` to be shown.
  * - With `fill`, a row with no phone takes the single mobile from another
  *   phone column or Contact.
  *
- * `filled` and `left` are row positions; `from` names the columns that gave a
- * number, `sources` the ones that could.
+ * `filled`, `left` and `skipped` rows are given as positions; `from` names the
+ * columns that gave a number, `sources` the ones that could, and `people` the
+ * columns that gave a contact person.
  */
 export function planPhones(rows, raw, headers, mapping, fill = true) {
   const sources = phoneSources(headers, mapping);
@@ -226,13 +254,32 @@ export function planPhones(rows, raw, headers, mapping, fill = true) {
   const filled = new Set();
   const left = new Set();
   const used = new Set();
+  const skipped = new Set();
+  const people = new Set();
+  const personColumns = checked
+    ? headers.filter((h) => !mapping[h] && PERSON_HEADERS.includes(headerKey(h)))
+    : [];
   const out = rows.map((row, i) => {
     let next = row;
     const cell = String(row.phone ?? '').trim();
     let phone = cell;
-    if (checked && cell) {
-      phone = contactPhone(cell);
-      next = phone ? { ...row, phone } : { ...row, phone: '', contact: cell };
+    if (checked) {
+      const column = personColumns.find((h) => String(raw[i]?.[h] ?? '').trim());
+      if (column) people.add(column);
+      let person = column ? String(raw[i][column]).trim() : '';
+      if (cell) {
+        phone = contactPhone(cell);
+        const rest = besideNumber(cell, phone);
+        const name = personIn(rest);
+        person = person || name;
+        next = { ...row, phone };
+        // Text that is neither the number nor a name is shown, never saved.
+        if (rest && !name && /[\p{L}\d]/u.test(rest)) {
+          skipped.add(i);
+          next.skipped = cell;
+        }
+      }
+      if (person) next = { ...next, contact: person };
     }
     if (!phone && fill) {
       for (const h of sources) {
@@ -246,5 +293,8 @@ export function planPhones(rows, raw, headers, mapping, fill = true) {
     if (checked && cell && !phone) left.add(i);
     return next;
   });
-  return { rows: out, filled, left, sources, from: sources.filter((h) => used.has(h)) };
+  return {
+    rows: out, filled, left, skipped, sources,
+    from: sources.filter((h) => used.has(h)), people: [...people],
+  };
 }

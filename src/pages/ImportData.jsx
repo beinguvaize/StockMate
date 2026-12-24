@@ -155,9 +155,10 @@ const PreviewTable = ({ validated, cols, phoneFrom = [] }) => {
   const errs = validated.filter(v => v.errors.length);
   const filled = validated.filter(v => v.filled);
   const left = validated.filter(v => v.left);
-  const list = only === 'errors' ? errs : only === 'filled' ? filled : only === 'left' ? left : validated;
+  const skipped = validated.filter(v => v.skipped);
+  const list = only === 'errors' ? errs : only === 'filled' ? filled : only === 'left' ? left : only === 'skipped' ? skipped : validated;
   // Rows whose phone the importer changed are all listed, to be checked.
-  const show = only === 'filled' || only === 'left' ? list : list.slice(0, 10);
+  const show = ['filled', 'left', 'skipped'].includes(only) ? list : list.slice(0, 10);
   const hiddenErrs = errs.filter(e => !show.includes(e));
   return (
     <>
@@ -168,6 +169,7 @@ const PreviewTable = ({ validated, cols, phoneFrom = [] }) => {
             { key: 'errors', label: 'Only errors', count: errs.length },
             ...(filled.length ? [{ key: 'filled', label: `Filled from ${phoneFrom.join(', ')}`, count: filled.length }] : []),
             ...(left.length ? [{ key: 'left', label: 'Phone left empty', count: left.length }] : []),
+            ...(skipped.length ? [{ key: 'skipped', label: 'Text not imported', count: skipped.length }] : []),
           ]} />
         <span className="flex-1" />
         <span className="text-[12px] text-mute">Row numbers match your Excel sheet</span>
@@ -193,6 +195,7 @@ const PreviewTable = ({ validated, cols, phoneFrom = [] }) => {
                   <td key={c.key} className={cn('max-w-[160px] truncate whitespace-nowrap px-3 py-[9px] text-[13px] text-ink', c.type === 'number' && 'text-right tabular-nums')}>
                     {String(row[c.key] ?? '')}
                     {c.key === 'phone' && row.contact && <span className="block w-[150px] whitespace-normal text-[12px] text-amber-text">Kept as contact: {row.contact}</span>}
+                    {c.key === 'phone' && row.skipped && <span className="block w-[150px] whitespace-normal text-[12px] text-amber-text">Not imported: {row.skipped}</span>}
                   </td>
                 ))}
                 <td className="px-3 py-[9px]">
@@ -275,7 +278,7 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
     const rows = applyMapping(s.raw, s.mapping);
     return type === 'clients'
       ? planPhones(rows, s.raw, s.headers, s.mapping, fill)
-      : { rows, filled: new Set(), left: new Set(), from: [] };
+      : { rows, filled: new Set(), left: new Set(), skipped: new Set(), from: [], people: [] };
   };
 
   const checkRows = () => {
@@ -284,7 +287,7 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
     const plan = planFor(sheet, fillPhones);
     setFilledFrom(plan.from);
     const cased = caseImportRows(plan.rows, CASED_COLS[type] || [], getShopTextStyle());
-    setValidated(validate(cased, cols).map((v, i) => ({ ...v, filled: plan.filled.has(i), left: plan.left.has(i) })));
+    setValidated(validate(cased, cols).map((v, i) => ({ ...v, filled: plan.filled.has(i), left: plan.left.has(i), skipped: plan.skipped.has(i) })));
     setStatus('previewing');
   };
 
@@ -448,7 +451,7 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
   // `offer` is what ticking would do, so the box and its count stay when unticked.
   const offer = sheet && status === 'mapping' ? planFor(sheet, true) : null;
   const plan = offer && (fillPhones ? offer : planFor(sheet, false));
-  const inUse = new Set(plan?.from || []);
+  const inUse = new Set([...(plan?.from || []), ...(plan?.people || [])]);
   const read = mapped + inUse.size;
   const notRead = sheet ? sheet.headers.filter(h => !sheet.mapping[h] && !inUse.has(h)) : [];
   const field = 'h-[34px] w-full appearance-none rounded-[10px] bg-surface pl-3 pr-8 text-[13px] shadow-[inset_0_0_0_1px_var(--color-line)] outline-none focus:shadow-[inset_0_0_0_2px_var(--color-ink)]';
@@ -517,7 +520,7 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
                 <ArrowRight size={16} className="text-faint" aria-hidden="true" />
                 <div className="relative">
                   <select value={key} onChange={e => setMap(h, e.target.value)} aria-label={`Field for ${h}`} className={cn(field, key ? 'text-ink' : 'text-mute')}>
-                    <option value="">{inUse.has(h) ? 'Empty phones' : 'Do not import'}</option>
+                    <option value="">{inUse.has(h) ? (plan.people.includes(h) ? 'Contact person' : 'Empty phones') : 'Do not import'}</option>
                     {cols.map(c => <option key={c.key} value={c.key}>{c.label}</option>)}
                   </select>
                   <ChevronDown size={14} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-mute" aria-hidden="true" />
@@ -541,7 +544,12 @@ const ImportPanel = ({ type, cols, tenantId, onDone }) => {
           )}
           {plan?.left.size > 0 && (
             <Note tone="a" className="mt-3">
-              {plan.left.size} {plan.left.size === 1 ? 'row' : 'rows'}: Contact is not a phone number. Phone is left empty and the text is kept as the contact person.
+              {plan.left.size} {plan.left.size === 1 ? 'row' : 'rows'}: Contact is not a phone number. Phone is left empty; a name in it is kept as the contact person.
+            </Note>
+          )}
+          {plan?.skipped.size > 0 && (
+            <Note tone="a" className="mt-3">
+              {plan.skipped.size} {plan.skipped.size === 1 ? 'row has' : 'rows have'} text in Contact that will not be imported. The next step shows it.
             </Note>
           )}
           {problems.length > 0 && (
