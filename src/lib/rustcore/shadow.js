@@ -57,8 +57,8 @@ export const SHOP_STATS_KEY = 'bl.rustShadow.shopStats';
  *   receipt     a saved sale's receipt (POSReceipt: sales list, phone print)
  *   invoice     an invoice that follows a saved sale (InvoiceTemplate)
  * A saved return is counted as 'return' (returnShadow.js), a quotation, proforma,
- * challan or Invoice only as 'estimate' (estimateShadow.js); the report adds the
- * row once there is one.
+ * challan or Invoice only as 'estimate' (estimateShadow.js), a purchase bill as
+ * 'purchase' (purchaseShadow.js); the report adds the row once there is one.
  */
 export const WHERE = ['pos-screen', 'pos', 'receipt', 'invoice'];
 
