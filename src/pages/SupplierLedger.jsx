@@ -19,12 +19,13 @@ import {
 } from 'lucide-react';
 import { formatDate, todayISOInAppTZ, cn } from '../lib/utils';
 import { supplierLedgerFor, owedFromClosing } from '../lib/supplierOwed';
+import { sharedNames, unplacedRows } from '../lib/supplierMatch';
 import { shadowSupplierStatement } from '../lib/rustcore/statementShadow';
 import { decorateBills } from './purchases/lib/register';
 import { supplierDue, shortDay } from '../lib/supplierView';
 import PaySupplierDialog from '../components/suppliers/PaySupplierDialog';
 import { EditPaymentDialog, DeletePaymentDialog } from '../components/suppliers/PaymentDialogs';
-import { Pill, BillPill, Eyebrow, EmptyCard, money, rupees, num2 } from '../components/suppliers/parts';
+import { Pill, BillPill, Eyebrow, EmptyCard, UnplacedNote, WarnBox, money, rupees, num2 } from '../components/suppliers/parts';
 import DeletePurchaseDialog from '../components/suppliers/DeletePurchaseDialog';
 import PaymentRowMenu from '../components/clients/PaymentRowMenu';
 import { RowMenu, MenuItem } from '../components/ui/RowMenu';
@@ -101,14 +102,17 @@ const SupplierLedger = () => {
   // all come from lib/supplierOwed (supplierLedgerFor), the one place that
   // builds them, so the closing balance here is the same "you owe" figure the
   // Suppliers list and the Dashboard show. The rules are the ones this page
-  // had: rows belong by supplier_id or, on older rows, supplier_name; spent
+  // had: rows belong by supplier_id or, on older rows with no id, by a name no
+  // other supplier has (lib/supplierMatch); spent
   // (soft-deleted) advances are left out; a payment with no purchase_id is
   // on account; one physical bill (one purchases row per product) is grouped
   // into one bill by lib/bills; the ledger is one dated debit/credit list
   // with a running balance (buildSupplierLedger).
+  const shared = useMemo(() => sharedNames(suppliers), [suppliers]);
   const ledger = useMemo(
-    () => supplierLedgerFor(supplier, { purchases, purchaseReturns, supplierPayments }),
-    [supplier, purchases, purchaseReturns, supplierPayments]);
+    () => supplierLedgerFor(supplier, { purchases, purchaseReturns, supplierPayments }, shared),
+    [supplier, purchases, purchaseReturns, supplierPayments, shared]);
+  const sameName = !!supplier && shared.has(supplier.name);
   const { supplierPurchases, supplierReturns, payments, onAccountPayments, bills, rows: ledgerRows } = ledger;
 
   // ── Period ───────────────────────────────────────────────────────────────
@@ -322,6 +326,13 @@ const SupplierLedger = () => {
           <span key={i} className="inline-flex items-center gap-1.5 tabular-nums"><Icon size={14} strokeWidth={1.8} className="text-mute" />{v}</span>
         )) : <span className="text-mute">No contact details on file</span>}
       </div>
+
+      {sameName && (
+        <WarnBox className="no-print mb-4">
+          Another supplier is also called {supplier.name}. This page shows only what was recorded for this one.
+          <UnplacedNote unplaced={unplacedRows(purchases, suppliers).filter((u) => u.name === supplier.name)} cur={cur} />
+        </WarnBox>
+      )}
 
       <div className="supplier-ledger-print">
         <FigureStrip cols={4} className="m-rise mb-5 print:[&_small]:whitespace-normal" style={{ '--i': 1 }}>

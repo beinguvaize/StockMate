@@ -19,14 +19,12 @@
  * Pure functions, no React. `today` is 'YYYY-MM-DD' in the shop's time zone.
  */
 import { owedBySupplier, purchaseTotal, purchasePaid } from './supplierOwed';
+import { supplierOf, sharedNames } from './supplierMatch';
 import { groupPurchasesIntoBills } from './bills';
 import { decorateBills, daysBetween, fmtDate } from '../pages/purchases/lib/register';
 
 const DAY = 86400000;
 const daysSince = (d, now = Date.now()) => (d ? Math.floor((now - new Date(d).getTime()) / DAY) : null);
-
-/** A purchase or bill belongs to a supplier by id, or by name on older rows. */
-const matches = (s, p) => s.id === p.supplier_id || s.name === p.supplier_name;
 
 /**
  * Every bill (one per physical bill, as the ledger and Purchases group them)
@@ -36,8 +34,9 @@ export function decoratedSupplierBills({ suppliers = [], purchases = [], payment
   const bills = decorateBills(groupPurchasesIntoBills(purchases || []), {
     suppliers: suppliers || [], payments: payments || [], today,
   });
+  const shared = sharedNames(suppliers);
   return bills.map((b) => {
-    const sup = (suppliers || []).find((s) => matches(s, b)) || null;
+    const sup = supplierOf(b, suppliers, shared);
     return { ...b, supplierKey: sup?.id || null };
   });
 }
@@ -118,8 +117,9 @@ export function supplierRows({ suppliers = [], purchases = [], supplierPayments 
     by[s.id] = { bills: [], payments: [], payable: 0, advance: 0, billCount: 0, lastBill: null, lastBillNo: null, oldestUnpaid: null, purchased: 0, decorated: [] };
   });
 
+  const shared = sharedNames(suppliers);
   (purchases || []).forEach((p) => {
-    const sup = (suppliers || []).find((s) => matches(s, p));
+    const sup = supplierOf(p, suppliers, shared);
     if (!sup) return;
     const f = by[sup.id];
     const total = purchaseTotal(p);

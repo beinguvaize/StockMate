@@ -228,3 +228,23 @@ describe('one ±0.50 rule for the filters and counts', () => {
     expect(k.owingCount).toBe(1);
   });
 });
+
+describe('last activity leaves out bills that are not live', () => {
+  const dead = { id: 'v2', shopId: 'c1', date: '2026-10-25', totalAmount: 50, paidAmount: 0 };
+  it.each([
+    ['voided_at', { voided_at: '2026-10-26T10:00:00Z' }],
+    ['status VOIDED', { status: 'VOIDED' }],
+    ['paymentStatus VOIDED', { paymentStatus: 'VOIDED' }],
+    ['deleted_at', { deleted_at: '2026-10-26T10:00:00Z' }],
+    ['a UPI payment that failed', { paymentStatus: 'FAILED' }],
+  ])('%s: a client whose only bill it is has none', (_, over) => {
+    const facts = clientFacts([clients[0]], [{ ...dead, ...over }], [], NOW);
+    expect(facts.c1.lastActivity).toBeNull();
+    expect(facts.c1.lastKind).toBe('');
+  });
+
+  it('an earlier payment stays the last activity', () => {
+    const facts = clientFacts([clients[0]], [{ ...dead, date: '2026-12-01', voided_at: 'x' }], pays, NOW);
+    expect([facts.c1.lastKind, facts.c1.lastActivity]).toEqual(['Payment', '2026-11-22']);
+  });
+});
