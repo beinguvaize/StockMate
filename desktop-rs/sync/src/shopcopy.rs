@@ -12,7 +12,7 @@
 use crate::api::Api;
 use crate::clock::Stamp;
 use crate::pull::{answer, enc, PullError, OVERLAP_SECS};
-use crate::shop::{self, Mark, Table, Whole, EPOCH, TABLES};
+use crate::shop::{self, Mark, Mixed, Table, Whole, EPOCH, TABLES};
 use crate::store::SqlStore;
 use crate::wire::{iso, js, parse_ts};
 use serde_json::{Map, Value};
@@ -127,7 +127,12 @@ impl ShopCopy {
         };
         if let Some(t) = round.queue.front().copied() {
             let page = if t.lines.is_some() { page.min(WITH_LINES) } else { page };
-            match read_page(api, token, store, tenant, t, page, &round).await {
+            let mut r = read_page(api, token, store, tenant, t, page, &round).await;
+            // At once and not at the end of the round, which can be long: until then it is not complete.
+            if r == Ok(true) && shop::mark(store, t.name).map_err(db)?.mixed == Mixed::Deletions {
+                r = deletions(api, token, store, tenant, &round, &[t]).await.map(|()| true);
+            }
+            match r {
                 Ok(true) => drop(round.queue.pop_front()),
                 Ok(false) => {}
                 Err(PullError::Other(why)) => {
@@ -143,7 +148,7 @@ impl ShopCopy {
             self.round = Some(round);
             return Ok(Slice::More);
         }
-        match deletions(api, token, store, tenant, &round).await {
+        match everything_deleted(api, token, store, tenant, &round).await {
             Ok(()) => {}
             Err(PullError::Other(why)) => round.problems.push(format!("deleted rows: {why}")),
             Err(e) => {
@@ -189,6 +194,19 @@ async fn begin(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, offse
         shop::save_mark(store, DELETIONS, &Mark { since: Some(next.clone()), ..Mark::default() }).map_err(db)?;
     }
     let deleted = deleted.since.as_deref().and_then(parse_ts).unwrap_or(now);
+    // This till keeps other columns than the one that read the rows: they are not complete.
+    let mut other_columns = Vec::new();
+    // Nothing tells whether an empty table is empty or not for this login: all of it is asked for,
+    // so that a right that is given later brings the old rows too.
+    let mut empty = Vec::new();
+    for (t, m) in &marks {
+        if m.since.is_some() && m.layout != shop::layout(store, t).map_err(db)? {
+            other_columns.push(t.name);
+        }
+        if !t.probed && m.whole == Whole::No && !shop::any(store, t).map_err(db)? {
+            empty.push(t.name);
+        }
+    }
     let forgotten = |m: &Mark| now - m.whole_unix.unwrap_or(0).max(deleted) > DELETIONS_KEPT;
     let again: Vec<&Table> = marks
         .iter()
@@ -196,11 +214,13 @@ async fn begin(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, offse
             let never = m.since.is_none() && m.whole == Whole::No;
             let stale = m.whole == Whole::No && t.whole_every.is_some_and(|every| m.whole_unix.is_none_or(|w| now - w >= every || w > now));
             // asked again every round: a right that is given later brings the old rows too
-            never || m.denied || is_restored || stale || (new_year && t.day.is_some()) || (t.deletions && forgotten(m))
+            never || m.denied || is_restored || other_columns.contains(&t.name) || empty.contains(&t.name) || stale || (new_year && t.day.is_some()) || (t.deletions && forgotten(m))
         })
         .map(|(t, _)| *t)
         .collect();
-    shop::read_whole(store, &again, now).map_err(db)?;
+    let (untrue, true_yet): (Vec<&Table>, Vec<&Table>) = again.iter().partition(|t| is_restored || other_columns.contains(&t.name));
+    shop::read_whole(store, &untrue, now, true).map_err(db)?;
+    shop::read_whole(store, &true_yet, now, false).map_err(db)?;
     // after the marks: a stop between the two only does it once more
     store.set_setting(RESTORED, &restored).map_err(db)?;
     store.set_setting(FIRST_DAY, &first_day).map_err(db)?;
@@ -247,6 +267,8 @@ async fn read_page(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, t
     // end only if the count that came with it agrees; else an empty one is. Not the count of the
     // first page: rows that were added since would make up for old ones that were not read yet.
     let end = rows.is_empty() || (rows.len() < page && counted.is_some_and(|left| n >= left));
+    // One page that is all there is goes in in one step. Else rows of two times are side by side.
+    let mixed = if rows.is_empty() { m.mixed } else { Mixed::Reading };
     let next = if end {
         Mark {
             // a whole read may have begun many rounds ago
@@ -258,20 +280,24 @@ async fn read_page(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, t
             seen,
             total,
             denied: false,
+            mixed: if whole { mixed } else { read_to_its_end(t, mixed) },
+            layout: m.layout,
         }
     } else {
         let last = &rows[rows.len() - 1];
-        Mark { cursor: Some((text(last, "updated_at").into(), text(last, "id").into())), seen, total, denied: false, ..m }
+        Mark { cursor: Some((text(last, "updated_at").into(), text(last, "id").into())), seen, total, denied: false, mixed, ..m }
     };
     let sweeping = next.whole == Whole::Sweeping;
-    // first: a stop between the two reads this page again
     let old: Vec<String> = old.iter().map(|r| text(r, "id").to_string()).collect();
-    if !old.is_empty() {
-        shop::remove(store, t, &old).map_err(db)?;
-    }
-    shop::save_page(store, t, &keep, &lines, &next).map_err(db)?;
+    shop::save_page(store, t, &keep, &lines, &old, &next).map_err(db)?;
     store.fold_in_when_long();
     Ok(end && !sweeping)
+}
+
+/// All changes of a table are here. Of some tables, rows that were deleted have to go too, and that
+/// is asked at the end of the round.
+fn read_to_its_end(t: &Table, mixed: Mixed) -> Mixed {
+    if t.deletions && mixed != Mixed::No { Mixed::Deletions } else { Mixed::No }
 }
 
 /// Some of the rows that a whole read did not see: gone from the server, or from before the first
@@ -283,7 +309,9 @@ async fn sweep(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, t: &'
         shop::forget_left_out(store, t, m.gen).map_err(db)?;
         // Begun in an earlier round: what changed since then is still to be read, now.
         let read = m.whole_unix.is_some_and(|began| began >= round.now);
-        shop::save_mark(store, t.name, &Mark { whole: Whole::No, ..m }).map_err(db)?;
+        // what was deleted was not in the answers either
+        let mixed = if read { Mixed::No } else { m.mixed };
+        shop::save_mark(store, t.name, &Mark { whole: Whole::No, mixed, ..m }).map_err(db)?;
         return Ok(read);
     }
     let day = t.day.map(|d| format!("&and={}", enc(&format!("(or({d}.gte.{},{d}.is.null))", round.first_day)))).unwrap_or_default();
@@ -291,13 +319,13 @@ async fn sweep(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, t: &'
     answer(api.rpc(token, "phone_sync_probe", &format!("{{\"p_tenant_id\":{},\"p_since\":{{}}}}", js(tenant))).await)?;
     if !there.is_empty() {
         // The whole read was not whole. Again, in the next round.
-        shop::read_whole(store, &[t], round.now).map_err(db)?;
+        shop::read_whole(store, &[t], round.now, true).map_err(db)?;
         return Err(PullError::Other(format!("{} rows were missing in the answers", there.len())));
     }
     if taken_away(api, token, store, tenant, t, &m).await? {
         return Ok(true);
     }
-    shop::remove(store, t, &ids).map_err(db)?;
+    shop::remove(store, t, &ids, &Mark { mixed: Mixed::Reading, ..m }).map_err(db)?;
     Ok(false)
 }
 
@@ -324,8 +352,8 @@ async fn there(api: &Api, token: &str, tenant: &str, t: &Table, ids: &[String], 
 /// may have lost the right to read it: the server says so with no error. Then nothing is removed,
 /// and what is here is not called complete. true = that is so, and the mark says it.
 async fn taken_away(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, t: &Table, m: &Mark) -> Result<bool, PullError> {
-    if !t.probed && m.whole == Whole::No {
-        return Ok(false); // no changes, most of the time
+    if !t.probed && !shop::any(store, t).map_err(db)? {
+        return Ok(false); // nothing here, and nothing can tell
     }
     let any = rows_of(answer(api.get(token, &format!("{}?select=id&tenant_id=eq.{}&limit=1", t.name, enc(tenant))).await)?)?;
     if !any.is_empty() {
@@ -337,9 +365,9 @@ async fn taken_away(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, 
         let probe = answer(api.rpc(token, "phone_sync_probe", &format!("{{\"p_tenant_id\":{},\"p_since\":{{{}:{}}}}}", js(tenant), js(t.name), js(EPOCH))).await)?;
         probe.pointer(&format!("/t/{}/c", t.name)).and_then(Value::as_i64).unwrap_or(0) > 0
     } else {
-        // Nothing tells. But rows were here, and a deleted one is still given out with its
+        // Nothing tells. But rows are here, and a deleted one is still given out with its
         // `deleted_at`, or is named in `sync_deletions`: they do not all go without a word.
-        shop::any(store, t).map_err(db)?
+        true
     };
     if has_rows {
         shop::save_mark(store, t.name, &Mark { cursor: None, whole: Whole::No, denied: true, ..m.clone() }).map_err(db)?;
@@ -370,20 +398,23 @@ async fn read_lines(api: &Api, token: &str, store: &SqlStore, tenant: &str, l: &
     Ok(all)
 }
 
-/// Rows that were deleted for good since the last time. A row can be deleted and written again
-/// under the same id, so the server is asked which of them are really gone.
-async fn deletions(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, round: &Round) -> Result<(), PullError> {
-    let m = shop::mark(store, DELETIONS).map_err(db)?;
-    let next = Mark { since: Some(round.next.clone()), ..Mark::default() };
-    let since = m.since.unwrap_or_else(|| round.next.clone());
+/// The deleted rows of all tables; the next round asks from here on.
+async fn everything_deleted(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, round: &Round) -> Result<(), PullError> {
     let tables: Vec<&'static Table> = TABLES.iter().filter(|t| t.deletions).collect();
+    deletions(api, token, store, tenant, round, &tables).await?;
+    shop::save_mark(store, DELETIONS, &Mark { since: Some(round.next.clone()), ..Mark::default() }).map_err(db)
+}
+
+/// Rows of these tables that were deleted for good since the last round. A row can be deleted and
+/// written again under the same id, so the server is asked which of them are really gone.
+async fn deletions(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, round: &Round, tables: &[&'static Table]) -> Result<(), PullError> {
+    let since = shop::mark(store, DELETIONS).map_err(db)?.since.unwrap_or_else(|| round.next.clone());
     let names: Vec<String> = tables.iter().map(|t| js(t.name)).collect();
     let v = answer(api.rpc(token, "sync_deletions", &format!("{{\"p_since\":{},\"p_tables\":[{}]}}", js(&since), names.join(","))).await)?;
     let rows = v.get("rows").and_then(Value::as_array).cloned().ok_or_else(|| PullError::Other("no list of deleted rows".into()))?;
     if v.get("more").and_then(Value::as_bool).unwrap_or(false) {
         // too many to be told one by one
-        shop::read_whole(store, &tables, round.now).map_err(db)?;
-        return shop::save_mark(store, DELETIONS, &next).map_err(db);
+        return shop::read_whole(store, tables, round.now, true).map_err(db);
     }
     for t in tables {
         let ids: Vec<&str> = rows.iter().filter(|r| r[0].as_str() == Some(t.name)).filter_map(|r| r[1].as_str()).collect();
@@ -391,10 +422,17 @@ async fn deletions(api: &Api, token: &str, store: &mut SqlStore, tenant: &str, r
         for some in held.chunks(DOCS) {
             let there = there(api, token, tenant, t, some, "").await?;
             let gone: Vec<String> = some.iter().filter(|id| !there.contains(id)).cloned().collect();
-            shop::remove(store, t, &gone).map_err(db)?;
+            if !gone.is_empty() {
+                let m = shop::mark(store, t.name).map_err(db)?;
+                shop::remove(store, t, &gone, &Mark { mixed: m.mixed.max(Mixed::Deletions), ..m }).map_err(db)?;
+            }
+        }
+        let m = shop::mark(store, t.name).map_err(db)?;
+        if m.mixed == Mixed::Deletions {
+            shop::save_mark(store, t.name, &Mark { mixed: Mixed::No, ..m }).map_err(db)?;
         }
     }
-    shop::save_mark(store, DELETIONS, &next).map_err(db)
+    Ok(())
 }
 
 #[cfg(test)]

@@ -614,7 +614,9 @@ CREATE TABLE drawer_opens (
 );
 "#,
     ),
-    (4, include_str!("shop.sql")),
+    // Was the copy of the shop, before any till was given out with it: see version 5.
+    (4, "-- nothing"),
+    (5, include_str!("shop.sql")),
 ];
 
 /// The newest data version this build knows (its last migration).
@@ -2279,5 +2281,22 @@ mod tests {
         assert_eq!(offset_of(&at()), 330);
         assert_eq!(offset_of(&Stamp::from_unix(1_797_046_345, 330)), 330);
         assert_eq!(offset_of(&Stamp::civil(2026, 1, 1, 0, 0, 240)), 240);
+    }
+
+    /// A till that has a data version never runs its SQL again: a change to it would reach new tills
+    /// only. So a version that is here stays as it is, and every change (a new column of the copy
+    /// too) is a new version, with its own line here.
+    #[test]
+    fn a_data_version_is_never_changed() {
+        use sha2::{Digest, Sha256};
+        let now: Vec<String> = MIGRATIONS.iter().map(|(v, sql)| {
+            let sql = sql.replace("\r\n", "\n"); // a checkout on Windows
+            format!("{v} {}", Sha256::digest(sql).iter().take(8).map(|b| format!("{b:02x}")).collect::<String>())
+        }).collect();
+        assert_eq!(
+            now,
+            ["1 539d9d0aec83fbaf", "2 35c6f49e2a72218c", "3 74cb766db2ffc874", "4 908e8dce021b9a3e", "5 0af9568fae3711f4"],
+            "make a new data version instead"
+        );
     }
 }

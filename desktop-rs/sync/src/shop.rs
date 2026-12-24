@@ -22,9 +22,10 @@
 use crate::store::{SqlStore, StoreError};
 use crate::wire::scaled;
 use rusqlite::types::Value as Sql;
-use rusqlite::{params, params_from_iter, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{params, params_from_iter, OptionalExtension, Params, Row, Transaction, TransactionBehavior};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 
 /// `gt.` this = everything.
 pub const EPOCH: &str = "1970-01-01T00:00:00+00:00";
@@ -109,6 +110,21 @@ pub struct Mark {
     pub total: Option<i64>,
     /// The server has rows, and gave this login none.
     pub denied: bool,
+    pub mixed: Mixed,
+    /// `layout` of the table when its last whole read began.
+    pub layout: i64,
+}
+
+/// Are the rows that are here all of one time? Saved with every page, so it is known after a
+/// stop too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Mixed {
+    #[default]
+    No,
+    /// All changes are read; which rows were deleted is still to be asked.
+    Deletions,
+    /// Some rows are new and some are old.
+    Reading,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -205,7 +221,7 @@ pub fn columns(s: &SqlStore, table: &str) -> Result<Vec<String>, StoreError> {
 pub fn mark(s: &SqlStore, table: &str) -> Result<Mark, StoreError> {
     let found = s
         .conn()
-        .query_row("SELECT since, cur_upd, cur_id, gen, whole, whole_unix, seen, total, denied FROM shop_marks WHERE tbl = ?1", [table], |r| {
+        .query_row("SELECT since, cur_upd, cur_id, gen, whole, whole_unix, seen, total, denied, mixed, layout FROM shop_marks WHERE tbl = ?1", [table], |r| {
             Ok(Mark {
                 since: r.get(0)?,
                 cursor: r.get::<_, Option<String>>(1)?.zip(r.get(2)?),
@@ -219,6 +235,12 @@ pub fn mark(s: &SqlStore, table: &str) -> Result<Mark, StoreError> {
                 seen: r.get(6)?,
                 total: r.get(7)?,
                 denied: r.get(8)?,
+                mixed: match r.get(9)? {
+                    0 => Mixed::No,
+                    1 => Mixed::Deletions,
+                    _ => Mixed::Reading,
+                },
+                layout: r.get(10)?,
             })
         })
         .optional()
@@ -228,7 +250,7 @@ pub fn mark(s: &SqlStore, table: &str) -> Result<Mark, StoreError> {
 
 fn put_mark(tx: &Transaction, table: &str, m: &Mark) -> rusqlite::Result<()> {
     let (upd, id) = m.cursor.as_ref().map(|(u, i)| (u, i)).unzip();
-    tx.execute("INSERT OR REPLACE INTO shop_marks (tbl, since, cur_upd, cur_id, gen, whole, whole_unix, seen, total, denied) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)", params![table, m.since, upd, id, m.gen, m.whole as i64, m.whole_unix, m.seen, m.total, m.denied])?;
+    tx.execute("INSERT OR REPLACE INTO shop_marks (tbl, since, cur_upd, cur_id, gen, whole, whole_unix, seen, total, denied, mixed, layout) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)", params![table, m.since, upd, id, m.gen, m.whole as i64, m.whole_unix, m.seen, m.total, m.denied, m.mixed as i64, m.layout])?;
     Ok(())
 }
 
@@ -239,24 +261,42 @@ fn write<T>(s: &mut SqlStore, f: impl FnOnce(&Transaction) -> Result<T, StoreErr
     Ok(r)
 }
 
+/// The columns of a table and of its lines, as one number. A later version of the till that keeps
+/// one more column has it empty in all rows that are here, so then all of them are read again
+/// (`begin`), and until that is done the table is not called complete.
+pub fn layout(s: &SqlStore, t: &Table) -> Result<i64, StoreError> {
+    let mut all = String::new();
+    for table in std::iter::once(t.name).chain(t.lines.as_ref().map(|l| l.name)) {
+        for (name, kind) in columns_of(s.conn(), table).map_err(other)? {
+            all += &format!("{table}.{name} {kind};");
+        }
+    }
+    // FNV-1a: the same in every build of the till
+    Ok(all.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)) as i64)
+}
+
 /// Every row of these tables is to be read again, from the start. The rows that are here stay
-/// until that is done. `now`: server time.
-pub fn read_whole(s: &mut SqlStore, tables: &[&Table], now: i64) -> Result<(), StoreError> {
+/// until that is done. `now`: server time. `untrue`: what is here is known to be wrong, so from now
+/// on it is not called complete. Else it is as true as before until the first new row comes.
+pub fn read_whole(s: &mut SqlStore, tables: &[&Table], now: i64, untrue: bool) -> Result<(), StoreError> {
     let mut marks = Vec::new();
     for t in tables {
         let m = mark(s, t.name)?;
-        marks.push((t.name, Mark { cursor: None, gen: m.gen + 1, whole: Whole::Reading, whole_unix: Some(now), seen: 0, total: None, ..m }));
+        let mixed = if untrue { Mixed::Reading } else { m.mixed };
+        marks.push((t.name, Mark { cursor: None, gen: m.gen + 1, whole: Whole::Reading, whole_unix: Some(now), seen: 0, total: None, mixed, layout: layout(s, t)?, ..m }));
     }
     write(s, |tx| marks.iter().try_for_each(|(t, m)| put_mark(tx, t, m)).map_err(other))
 }
 
 /// One page of a table, all lines of its documents, and where to go on: in one step, so a stop
-/// at any moment costs this page at most. `next`: the mark to go on from.
+/// at any moment costs this page at most. `next`: the mark to go on from. `old`: ids of rows that are
+/// from before the first day now, and go.
 /// A row with a value that cannot be kept is left out, with all its lines, and named in
 /// `left_out`: one such row must not keep the rest of the table away. A document with one such
 /// line is left out as a whole.
-pub fn save_page(s: &mut SqlStore, t: &'static Table, rows: &[Value], lines: &[Value], next: &Mark) -> Result<(), StoreError> {
+pub fn save_page(s: &mut SqlStore, t: &'static Table, rows: &[Value], lines: &[Value], old: &[String], next: &Mark) -> Result<(), StoreError> {
     write(s, |tx| {
+        remove_in(tx, t, old)?;
         let mut bad_docs: HashMap<&str, String> = HashMap::new();
         let mut good_lines = Vec::with_capacity(lines.len());
         if let Some(l) = &t.lines {
@@ -339,24 +379,32 @@ pub fn left_out(s: &SqlStore) -> Result<Vec<(String, String, String)>, StoreErro
     s.conn().prepare_cached("SELECT tbl, id, why FROM shop_left_out ORDER BY tbl, id").and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()).map_err(other)
 }
 
-/// Removes documents and their lines.
-pub fn remove(s: &mut SqlStore, t: &'static Table, ids: &[String]) -> Result<(), StoreError> {
+/// Removes documents and their lines. `mark`: how the table stands after it, in the same step.
+pub fn remove(s: &mut SqlStore, t: &'static Table, ids: &[String], mark: &Mark) -> Result<(), StoreError> {
     write(s, |tx| {
-        let mut row = tx.prepare_cached(&format!("DELETE FROM shop_{} WHERE id = ?1", t.name)).map_err(other)?;
-        let mut out = tx.prepare_cached("DELETE FROM shop_left_out WHERE tbl = ?1 AND id = ?2").map_err(other)?;
-        let mut lines = match &t.lines {
-            Some(l) => Some(tx.prepare_cached(&format!("DELETE FROM shop_{} WHERE {} = ?1", l.name, l.of)).map_err(other)?),
-            None => None,
-        };
-        for id in ids {
-            row.execute([id]).map_err(other)?;
-            out.execute([t.name, id]).map_err(other)?;
-            if let Some(l) = &mut lines {
-                l.execute([id]).map_err(other)?;
-            }
-        }
-        Ok(())
+        remove_in(tx, t, ids)?;
+        put_mark(tx, t.name, mark).map_err(other)
     })
+}
+
+fn remove_in(tx: &Transaction, t: &Table, ids: &[String]) -> Result<(), StoreError> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut row = tx.prepare_cached(&format!("DELETE FROM shop_{} WHERE id = ?1", t.name)).map_err(other)?;
+    let mut out = tx.prepare_cached("DELETE FROM shop_left_out WHERE tbl = ?1 AND id = ?2").map_err(other)?;
+    let mut lines = match &t.lines {
+        Some(l) => Some(tx.prepare_cached(&format!("DELETE FROM shop_{} WHERE {} = ?1", l.name, l.of)).map_err(other)?),
+        None => None,
+    };
+    for id in ids {
+        row.execute([id]).map_err(other)?;
+        out.execute([t.name, id]).map_err(other)?;
+        if let Some(l) = &mut lines {
+            l.execute([id]).map_err(other)?;
+        }
+    }
+    Ok(())
 }
 
 /// Which of these ids are here, or known as left out.
@@ -369,19 +417,17 @@ pub fn held(s: &SqlStore, t: &Table, ids: &[&str]) -> Result<Vec<String>, StoreE
     Ok(out)
 }
 
-/// For a screen: is this table complete, and how fresh. None = never read to the end yet, or this
-/// login may not read it, so nothing may be worked out from it. See `left_out` too.
-pub fn as_of(s: &SqlStore, table: &str) -> Option<String> {
-    mark(s, table).ok().filter(|m| !m.denied)?.since
-}
-
 /// How far a table has come.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Arrival {
     /// All of it is here, as the server had it at this time, but for the rows that are `left_out`.
     Here { as_of: String, left_out: i64 },
-    /// The server has rows, and this login is given none.
-    NotAllowed,
+    /// It was all here at `was`, and is being read again: some rows are new, some are old, and some
+    /// may be gone from the server. Nothing may be added up from it.
+    Refreshing { was: String },
+    /// The server has rows, and this login is given none. What is here is as it was at `as_of`;
+    /// None = nothing, or not all of one time.
+    NotAllowed { as_of: Option<String> },
     /// The first read goes on, or stands still: some rows are here, in no order of time. Nothing
     /// may be added up from it. `of`: all there are, if the server said so.
     Arriving { rows: i64, of: Option<i64> },
@@ -389,21 +435,98 @@ pub enum Arrival {
     Waiting,
 }
 
-/// Every table in the order they come. Read from the file: right after a start too.
+/// Read from the file: right after a start too.
+pub fn arrival(s: &SqlStore, t: &Table) -> Result<Arrival, StoreError> {
+    let m = mark(s, t.name)?;
+    let whole = m.mixed == Mixed::No && m.layout == layout(s, t)?;
+    Ok(match m.since {
+        since if m.denied => Arrival::NotAllowed { as_of: since.filter(|_| whole) },
+        Some(as_of) if whole => {
+            let left_out = s.conn().query_row("SELECT COUNT(*) FROM shop_left_out WHERE tbl = ?1", [t.name], |r| r.get(0)).map_err(other)?;
+            Arrival::Here { as_of, left_out }
+        }
+        Some(was) => Arrival::Refreshing { was },
+        None if m.cursor.is_some() => Arrival::Arriving { rows: m.seen, of: m.total },
+        None => Arrival::Waiting,
+    })
+}
+
+/// Every table in the order they come.
 pub fn arrivals(s: &SqlStore) -> Result<Vec<(&'static str, Arrival)>, StoreError> {
-    TABLES
-        .iter()
-        .map(|t| {
-            let m = mark(s, t.name)?;
-            let left_out = |c: &rusqlite::Connection| c.query_row("SELECT COUNT(*) FROM shop_left_out WHERE tbl = ?1", [t.name], |r| r.get(0)).map_err(other);
-            Ok((t.name, match m.since {
-                _ if m.denied => Arrival::NotAllowed,
-                Some(as_of) => Arrival::Here { as_of, left_out: left_out(s.conn())? },
-                None if m.cursor.is_some() => Arrival::Arriving { rows: m.seen, of: m.total },
-                None => Arrival::Waiting,
-            }))
-        })
-        .collect()
+    TABLES.iter().map(|t| Ok((t.name, arrival(s, t)?))).collect()
+}
+
+/// The one door to the rows, for screens and figures. All that is read in `f` is of one moment, and
+/// comes back with how far each table in it has come: see [`Seen`].
+/// (`tests::nothing_else_reads_the_copy` keeps it the only one.)
+pub fn look<T>(s: &SqlStore, f: impl FnOnce(&Look) -> Result<T, StoreError>) -> Result<Seen<T>, StoreError> {
+    // a download that goes on beside it is not seen half
+    let tx = s.conn().unchecked_transaction().map_err(other)?;
+    let look = Look { tx, tables: RefCell::default() };
+    let value = f(&look)?;
+    let states = TABLES.iter().filter(|t| look.tables.borrow().contains(t.name)).map(|t| Ok((t.name, arrival(s, t)?))).collect::<Result<_, StoreError>>()?;
+    Ok(Seen { states, value })
+}
+
+pub struct Look<'a> {
+    tx: Transaction<'a>,
+    tables: RefCell<BTreeSet<&'static str>>,
+}
+
+impl Look<'_> {
+    /// The answer to one question. The tables are taken from its text.
+    pub fn rows<T>(&self, sql: &str, params: impl Params, row: impl FnMut(&Row) -> rusqlite::Result<T>) -> Result<Vec<T>, StoreError> {
+        for word in sql.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+            let Some(name) = word.get(..5).filter(|p| p.eq_ignore_ascii_case("shop_")).map(|_| word[5..].to_ascii_lowercase()) else { continue };
+            if name == "left_out" {
+                continue;
+            }
+            let t = TABLES.iter().find(|t| t.name == name || t.lines.as_ref().is_some_and(|l| l.name == name));
+            self.tables.borrow_mut().insert(t.ok_or_else(|| bad(format!("{word} is not a table of the copy")))?.name);
+        }
+        let mut q = self.tx.prepare_cached(sql).map_err(other)?;
+        if !q.readonly() {
+            return Err(bad("only the download writes the copy"));
+        }
+        let rows = q.query_map(params, row).and_then(|r| r.collect()).map_err(other);
+        rows
+    }
+}
+
+/// What was read, and how far its tables have come. The one is not given without the other.
+#[derive(Debug)]
+pub struct Seen<T> {
+    states: Vec<(&'static str, Arrival)>,
+    value: T,
+}
+
+impl<T> Seen<T> {
+    /// To show rows as they are, with what is said about each table.
+    pub fn with_states(self) -> (Vec<(&'static str, Arrival)>, T) {
+        (self.states, self.value)
+    }
+
+    /// To add something up: only if every table is all here. The time is that of the oldest;
+    /// `left_out`: rows that could not be kept. Else the tables that are not.
+    pub fn complete(self) -> Result<Complete<T>, Vec<(&'static str, Arrival)>> {
+        let (mut as_of, mut missing) = (None::<String>, 0);
+        for (_, state) in &self.states {
+            let Arrival::Here { as_of: at, left_out } = state else {
+                return Err(self.states.into_iter().filter(|s| !matches!(s.1, Arrival::Here { .. })).collect());
+            };
+            missing += left_out;
+            as_of = Some(as_of.map_or(at.clone(), |was| was.min(at.clone())));
+        }
+        Ok(Complete { value: self.value, as_of, left_out: missing })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Complete<T> {
+    pub value: T,
+    /// None = nothing of the copy was asked for.
+    pub as_of: Option<String>,
+    pub left_out: i64,
 }
 
 /// The first day that is kept: the start of the last financial year, and one day more, because
