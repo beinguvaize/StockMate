@@ -44,6 +44,22 @@ describe('Sales history renders', () => {
     expect(t).toContain('same time');
   });
 
+  it('a bill that does not count says why: voided, refunded, cancelled or failed', () => {
+    const bill = (over) => render([{ id: 'SAL-1', date: today, totalAmount: 1200, items: [], ...over }]);
+    const badge = (over) => bill(over).match(/₹1,200(?:\.00)? (Paid|Pending|Voided|Refunded|Cancelled|Failed)\b/)?.[1];
+    expect(badge({ paymentStatus: 'PAID' })).toBe('Paid');
+    expect(badge({ paymentStatus: 'VOIDED' })).toBe('Voided');
+    expect(badge({ paymentStatus: 'PAID', status: 'VOIDED' })).toBe('Voided');
+    expect(badge({ paymentStatus: 'PAID', voided_at: `${today}T10:00:00Z` })).toBe('Voided');
+    expect(badge({ paymentStatus: 'REFUNDED' })).toBe('Refunded');
+    expect(badge({ paymentStatus: 'PAID', status: 'REFUNDED' })).toBe('Refunded');
+    expect(badge({ paymentStatus: 'CANCELLED' })).toBe('Cancelled');
+    expect(badge({ paymentStatus: 'FAILED' })).toBe('Failed');
+    // The filter button above the list holds all of them.
+    expect(bill({ paymentStatus: 'VOIDED' })).toContain('Voided / refunded 1');
+    expect(bill({ paymentStatus: 'PAID' })).not.toContain('Voided / refunded');
+  });
+
   it('nothing to compare with keeps the plain caption', () => {
     const t = render([{ id: 'SAL-1', date: today, totalAmount: 1200, paymentStatus: 'PAID', items: [] }]);
     expect(t).toContain('failed bills left out');
