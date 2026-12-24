@@ -83,6 +83,7 @@ export const CLASSES = {
   'ageing-part-day': { known: false, label: 'Ageing: the page counts whole 24 hours, so a bill dated with a time, or a clock change (none in India), can put it a day off the calendar' },
   'gst-reversed-above-credit': { known: false, label: 'GSTR-3B: more credit reversed than claimed in a tax head; the credit ledger closes below 0, while the server owes it as tax and carries 0' },
   'gst-bills-rounded': { known: true, label: 'GSTR-1: each bill is rounded to the paisa, the period\'s total once, so the bills add up to a few paise more or less' },
+  'day-deficit-of-nothing': { known: false, label: 'Day Book: a closing of 0 is a hair below 0 on the web, which then calls it a cash deficit' },
   'none-subpaisa-discount': { known: true, label: 'No-GST shop: a discount typed with 3 decimals comes off unrounded' },
   'whole-bill-discount-half-paisa': { known: true, label: 'A discount of the whole bill on goods ending in half a paisa (core: -0.01)' },
   'print-gst-halves': { known: false, label: 'The print halves the GST into CGST and SGST and rounds each half on its own' },
