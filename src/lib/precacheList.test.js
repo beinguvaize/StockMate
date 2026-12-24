@@ -27,17 +27,14 @@ const KEPT = [
   // icons and the other brand files at the root
   'favicon-256.ico', 'favicon-256.png', 'favicon-32.png', 'favicon.png', 'vite.svg', 'logo-white.png',
   'ledgrpro-icon.png', 'ledgrpro-icon-white.png', 'ledgrpro-logo-white.png', 'ledgrpro-mark.png', 'ledgrpro-mark-amber.png',
-  // sample product pictures: an older version wrote these paths as a product's photo,
-  // so a shop's saved products may still point at them
-  ...['juice_cup', 'packet_cover', 'packing_sheet', 'paper_cup', 'paper_plate', 'paper_straw', 'plastic_cover']
-    .map((n) => `assets/products/${n}.png`),
-  ...['juice_cups', 'packing_sheets', 'paper_cups_bio', 'paper_cups_white', 'paper_plates', 'paper_straws', 'plastic_covers']
-    .map((n) => `images/${n}.png`),
 ].sort();
 
-const UNUSED_IMAGES = ['dashboard_showcase', 'ledger_logo', 'ledgr_final_logo', 'ledgr_logo_transparent',
-  'ledgr_metallic_logo', 'van'].map((n) => `images/${n}.png`);
-const leftOut = (f) => IMAGE.test(f) && (f.startsWith('landing/') || f.startsWith('screens/') || UNUSED_IMAGES.includes(f));
+/**
+ * Left out: the marketing pages' pictures, and the folders of pictures nothing
+ * in the app names (assets/products/ and images/ held sample product pictures;
+ * no saved product points at them, counted read-only on 24 Dec 2026).
+ */
+const leftOut = (f) => IMAGE.test(f) && ['landing/', 'screens/', 'assets/products/', 'images/'].some((d) => f.startsWith(d));
 
 describe('the offline download', () => {
   it('holds exactly these pictures from public/', async () => {
