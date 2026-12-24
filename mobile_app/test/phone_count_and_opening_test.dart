@@ -1,0 +1,96 @@
+// The delete-client sheet counts a client's bills on the server, and the Day
+// Book finds the closing before a date older than the 60 rows it lists.
+
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_app/core/sync/money_actions.dart';
+import 'package:mobile_app/features/daybook/data/daybook_repository.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+/// day_book rows, one a day from 1 January 2026; the last is 100 days on.
+final book = [
+  for (var i = 0; i < 100; i++)
+    {
+      'id': 'd$i',
+      'tenant_id': 'T1',
+      'date': DateTime.utc(2026, 1, 1 + i).toIso8601String().substring(0, 10),
+      'opening_balance': i,
+      'closing_balance': i + 1,
+      'is_closed': true,
+    }
+];
+
+/// 2,500 bills of one client, a server answering 1,000 rows at most.
+Future<http.Response> serve(http.Request r) async {
+  http.Response json(Object? body, [Map<String, String> more = const {}]) => http.Response(
+      jsonEncode(body), 200,
+      request: r, headers: {'content-type': 'application/json', ...more});
+  final table = r.url.pathSegments.last;
+  final q = r.url.queryParameters;
+  final limit = int.tryParse(q['limit'] ?? '') ?? 1000;
+  if (table == 'sales') {
+    if (r.method == 'HEAD') return json(null, {'content-range': '0-999/2500'});
+    final rows = q['date'] != null ? const [] : List.filled(limit < 1000 ? limit : 1000, {'date': '2026-12-20'});
+    return json(rows);
+  }
+  if (table == 'day_book') {
+    var rows = [...book]..sort((a, b) => '${b['date']}'.compareTo('${a['date']}'));
+    final f = q['date'];
+    if (f != null) {
+      final v = f.substring(f.indexOf('.') + 1);
+      rows = [
+        for (final row in rows)
+          if (f.startsWith('eq.') ? row['date'] == v : '${row['date']}'.compareTo(v) < 0) row
+      ];
+    }
+    return json(rows.take(limit).toList());
+  }
+  return json(const []);
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUpAll(() async {
+    SharedPreferences.setMockInitialValues({});
+    await Supabase.initialize(
+      url: 'http://fake.local',
+      anonKey: 'anon',
+      httpClient: MockClient(serve),
+      authOptions: const FlutterAuthClientOptions(autoRefreshToken: false, detectSessionInUri: false),
+      debug: false,
+    );
+  });
+
+  test('a client with 2,500 bills is counted as 2,500', () async {
+    final c = ProviderContainer();
+    addTearDown(c.dispose);
+    final kept = await c.read(moneyActionsProvider).clientBillsKept('T1', 'C1');
+    expect(kept.count, 2500);
+    expect(kept.last, '2026-12-20');
+  });
+
+  Future<dynamic> ledger(String date) async {
+    final repo = DaybookRepository(Supabase.instance.client);
+    final list = await repo.fetchDayBookList('T1');
+    expect(list, hasLength(60));
+    return repo.buildLedger(tenantId: 'T1', date: date, dayBookList: list);
+  }
+
+  test('a day older than the list has its opening, its lock and the closing before it', () async {
+    final l = await ledger('2026-01-11');
+    expect(l.openingBal, 10);
+    expect(l.isLocked, isTrue);
+    expect(l.prevClosing, 10);
+  });
+
+  test('the oldest day in the list has the closing before it', () async {
+    final l = await ledger(book[40]['date'] as String);
+    expect(l.prevClosing, 40);
+  });
+}

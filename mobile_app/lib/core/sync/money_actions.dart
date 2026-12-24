@@ -24,7 +24,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/database/sync_errors.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:supabase_flutter/supabase_flutter.dart'
-    show PostgrestException, AuthException;
+    show PostgrestException, AuthException, CountOption;
 
 /// Said when a write's outcome is not known.
 String mayHaveGoneThrough([String where = 'the statement']) =>
@@ -371,17 +371,24 @@ class SupabaseMoneyActions implements MoneyActionsApi {
   @override
   Future<({int count, String? last})> clientBillsKept(
       String tenantId, String clientId) async {
-    final rows = await supabase
+    // The server counts: rows asked for stop at 1,000 an answer.
+    final count = await supabase
+        .from('sales')
+        .count(CountOption.exact)
+        .eq('tenant_id', tenantId)
+        .eq('shopId', clientId)
+        .isFilter('deleted_at', null)
+        .timeout(_t);
+    final newest = await supabase
         .from('sales')
         .select('date')
         .eq('tenant_id', tenantId)
         .eq('shopId', clientId)
         .isFilter('deleted_at', null)
         .order('date', ascending: false)
-        .limit(10000)
+        .limit(1)
         .timeout(_t);
-    final l = (rows as List).cast<Map<String, dynamic>>();
-    return (count: l.length, last: l.isEmpty ? null : l.first['date']?.toString());
+    return (count: count, last: newest.isEmpty ? null : newest.first['date']?.toString());
   }
 
   @override

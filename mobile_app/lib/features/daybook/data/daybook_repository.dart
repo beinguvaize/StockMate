@@ -7,6 +7,9 @@ import 'package:mobile_app/core/utils/money.dart';
 import 'daybook_models.dart';
 import 'day_book_rules.dart';
 
+/// How many day_book rows the list holds.
+const dayBookListSize = 60;
+
 /// The store id that means "all stores" on a day_book row.
 const allStoresLocationId = '00000000-0000-0000-0000-000000000000';
 
@@ -23,7 +26,7 @@ class DaybookRepository {
           .select()
           .eq('tenant_id', tenantId)
           .order('date', ascending: false)
-          .limit(60);
+          .limit(dayBookListSize);
       return (data as List).map((m) => DayBookRecord.fromMap(m as Map<String, dynamic>)).toList();
     } catch (e) {
       if (_db == null) rethrow;
@@ -33,10 +36,38 @@ class DaybookRepository {
     }
   }
 
+  /// The day_book row of [date], if any, and the last one before it. Empty
+  /// when they cannot be read, as for a date the phone has nothing saved for.
+  Future<List<DayBookRecord>> _rowsAround(String tenantId, String date) async {
+    try {
+      final rows = await Future.wait([
+        _client.from('day_book').select()
+            .eq('tenant_id', tenantId).eq('date', date).limit(1),
+        _client.from('day_book').select()
+            .eq('tenant_id', tenantId).lt('date', date)
+            .order('date', ascending: false).limit(1),
+      ]);
+      return [
+        for (final part in rows)
+          for (final m in part) DayBookRecord.fromMap(m)
+      ];
+    } catch (e) {
+      debugPrint('[daybook] the rows around $date could not be read: $e');
+      return const [];
+    }
+  }
+
   Future<DayBookLedger> buildLedger({
     required String tenantId, required String date,
     required List<DayBookRecord> dayBookList,
   }) async {
+    // The list holds the newest 60 rows. A date with nothing older than it in
+    // there is past its end: its own row and the one before are asked for.
+    if (dayBookList.length >= dayBookListSize &&
+        !dayBookList.any((r) => r.date.compareTo(date) < 0)) {
+      dayBookList = [...dayBookList, ...await _rowsAround(tenantId, date)];
+    }
+
     // Find day_book record for this date
     final rec = dayBookList.where((r) => r.date == date).firstOrNull;
     final hasOpening = rec != null;
