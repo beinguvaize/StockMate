@@ -7,6 +7,7 @@
 //! the till's `--selftest` and `--sync-chaos`; both are used by tests too.
 
 pub mod config;
+pub mod figures;
 pub mod mock;
 pub mod shop;
 pub mod sync;

@@ -33,7 +33,7 @@ const DELETIONS_KEPT: i64 = 13 * 86_400;
 /// The mark of the deletions, beside those of the tables.
 const DELETIONS: &str = "_deletions";
 const RESTORED: &str = "shop_restored_at";
-const FIRST_DAY: &str = "shop_first_day";
+pub(crate) const FIRST_DAY: &str = "shop_first_day";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Slice {
