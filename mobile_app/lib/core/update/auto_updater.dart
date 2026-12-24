@@ -18,6 +18,8 @@ import 'package:ota_update/ota_update.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'distribution.dart';
+
 /// GitHub repo to poll. Releases must publish an asset whose name ends
 /// in `.apk` (release.yml does this on tag push).
 const _githubRepo = 'beinguvaize/StockMate';
@@ -131,6 +133,15 @@ class AutoUpdater {
 
   bool _checking = false;
 
+  /// False in the Google Play build (see distribution.dart): there Play
+  /// delivers updates and this class must never download or install an APK.
+  bool get enabled => _enabled;
+  bool _enabled = selfUpdateAllowedFor(kDistribution);
+
+  /// Settable only so a test can prove the guard holds.
+  @visibleForTesting
+  set enabled(bool v) => _enabled = v;
+
   /// Check GitHub for a newer mobile release. Pure read — safe to call on
   /// app start.
   ///
@@ -211,6 +222,8 @@ class AutoUpdater {
   /// from the "Check for Updates" button in Settings (verbose=true).
   /// In verbose mode the user always sees a toast describing the result.
   Future<void> checkForUpdate(BuildContext context, {bool verbose = false}) async {
+    // Before anything else, including the network: a Play build stays silent.
+    if (!enabled) return;
     if (_checking) return;
     if (!Platform.isAndroid) {
       if (verbose) _toast(context, 'Auto-update is Android-only for now.');
