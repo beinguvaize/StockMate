@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { moveVanStock } from './vanStockMove';
 import { createResendKeys } from './resendKeys';
 import { transferOutcome } from './vehiclesView';
@@ -7,6 +7,8 @@ const base = { fromLocId: 'WH', toLocId: 'VAN', tenantId: 'T', userId: 'U', note
 const line = (productId, quantity) => ({ productId, quantity, name: productId });
 const keysOf = () => { let n = 0; return createResendKeys(() => `id-${n += 1}`); };
 const move = (rpc, items, keys = keysOf()) => moveVanStock(rpc, keys, { ...base, items });
+
+beforeEach(() => sessionStorage.clear());   // unconfirmed moves are kept there
 
 describe('moveVanStock', () => {
   it('uses transfer_inventory_atomic, one call per line, each with its own id', async () => {
@@ -67,5 +69,15 @@ describe('moveVanStock', () => {
     const out = await move(async () => ({ error: broke }), [line('A', 2)]);
     expect(out.errors).toEqual([`Deduct error (A): ${broke.message}`]);
     expect(transferOutcome([line('A', 2)], { success: false, ...out }).unconfirmed).toHaveLength(1);
+  });
+});
+
+describe('a gateway page', () => {
+  it('is never a line\'s reason', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const out = await move(async () => ({ error: { message: '<html><h1>502 Bad Gateway</h1></html>', status: 502 } }), [line('H', 1)]);
+    expect(out.errors).toEqual(['Deduct error (H): The server did not answer.']);
+    expect(out.unconfirmed).toEqual(['H']);
+    vi.restoreAllMocks();
   });
 });

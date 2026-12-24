@@ -1,6 +1,61 @@
-import { classifyError } from './errorCodes';
-import { mayHaveCommitted, messageOf } from './serverReach';
+import { mayHaveCommitted } from './serverReach';
 import { stockMoveKey } from './resendKeys';
+import { BUSY_MOVE, BUSY_RESEND, isBusyRefusal, plainReason } from './transferRefusal';
+
+// Moves not yet confirmed, kept for the life of the tab: a reload or leaving
+// the page must not give the same move a new id, or it is made twice.
+const STORE = 'stockMoves';
+let spare = {};   // when the browser refuses storage
+const readMoves = () => {
+  try { return JSON.parse(sessionStorage.getItem(STORE)) || {}; } catch { return spare; }
+};
+const writeMoves = (all) => {
+  spare = all;
+  try { sessionStorage.setItem(STORE, JSON.stringify(all)); } catch (e) { console.warn('[vanStockMove] could not keep the move id:', e); }
+};
+const moveName = (tenantId, move) => `${tenantId}|${stockMoveKey(move)}`;
+
+/** A try of exactly this move got no answer, so sending it again cannot move it twice. */
+export const isUnconfirmedMove = (tenantId, move) => !!readMoves()[moveName(tenantId, move)]?.lost;
+
+/**
+ * The id to send a move with: the same as last time until the server confirms
+ * it. Sending a different move of the same product (another place or quantity)
+ * gives the old one up.
+ *
+ *   id        p_op_id
+ *   wasLost   an earlier try got no answer
+ *   failed(e) this try failed with `e`
+ *   done()    confirmed
+ */
+export function openMove(keys, tenantId, move) {
+  const name = moveName(tenantId, move);
+  const all = readMoves();
+  for (const other of Object.keys(all)) {
+    if (other !== name && other.startsWith(`${tenantId}|${move.productId}|`)) { delete all[other]; keys.done(other); }
+  }
+  const wasLost = !!all[name]?.lost;
+  const id = all[name]?.id || keys.take(name);
+  all[name] = { id, lost: true };   // until the server answers: a reload may come first
+  writeMoves(all);
+  return {
+    id,
+    wasLost,
+    failed(error) {
+      const now = readMoves();
+      // A refusal says nothing about an earlier try that got no answer.
+      if (!now[name] || wasLost || mayHaveCommitted(error)) return;
+      now[name].lost = false;
+      writeMoves(now);
+    },
+    done() {
+      keys.done(name);
+      const now = readMoves();
+      delete now[name];
+      writeMoves(now);
+    },
+  };
+}
 
 /**
  * Van load / unload: move each line from one location to another with
@@ -22,9 +77,10 @@ import { stockMoveKey } from './resendKeys';
  * unconfirmed / already are product ids, left out when there are none.
  */
 
-/** Why a line did not move. A busy server (a deadlock among them) refused it whole: said in plain words, with the support code. */
-const why = (error) => (classifyError(error).code === 'SRV-02' && !mayHaveCommitted(error)
-  ? 'The server was busy, so this did not move. Try again. (SRV-02)' : messageOf(error) || 'The server did not answer.');
+/** Why a line did not move, in words for the screen; never a gateway's HTML page. */
+const why = (error, wasLost) => (isBusyRefusal(error)
+  ? (wasLost ? BUSY_RESEND : BUSY_MOVE)
+  : plainReason(error) || 'The server did not answer.');
 
 export async function moveVanStock(rpc, keys, { items, fromLocId, toLocId, tenantId, userId = null, note }) {
   let transferred = 0;
@@ -33,7 +89,7 @@ export async function moveVanStock(rpc, keys, { items, fromLocId, toLocId, tenan
   const already = [];
   for (const { productId, quantity } of items || []) {
     if (!quantity || quantity <= 0) continue;
-    const key = stockMoveKey({ productId, fromLocId, toLocId, quantity });
+    const move = openMove(keys, tenantId, { productId, fromLocId, toLocId, quantity });
     const { data, error } = await rpc('transfer_inventory_atomic', {
       p_product_id:       productId,
       p_from_location_id: fromLocId,
@@ -42,15 +98,16 @@ export async function moveVanStock(rpc, keys, { items, fromLocId, toLocId, tenan
       p_tenant_id:        tenantId,
       p_user_id:          userId,
       p_note:             note,
-      p_op_id:            keys.take(key),
+      p_op_id:            move.id,
     });
     if (error) {
       console.error('[vanStockMove] transfer_inventory_atomic failed:', productId, error);
-      errors.push(`Deduct error (${productId}): ${why(error)}`);
-      if (mayHaveCommitted(error)) unconfirmed.push(productId);
+      move.failed(error);
+      errors.push(`Deduct error (${productId}): ${why(error, move.wasLost)}`);
+      if (mayHaveCommitted(error) || (move.wasLost && isBusyRefusal(error))) unconfirmed.push(productId);
       continue;
     }
-    keys.done(key);
+    move.done();
     transferred++;
     if (data === false) already.push(productId);
   }

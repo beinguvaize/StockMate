@@ -3,7 +3,8 @@ import { supabase, restInsert, restUpdate, restRpc } from '../lib/supabase';
 import useRefetchOnFocus from './useRefetchOnFocus';
 import { fetchWithCache, readCacheThenRevalidate, queueFirst, queueAfterTransportFailure, upsertCachedRow, upsertCachedRows, isOfflineError, isElectron } from '../lib/offline/hookAdapter';
 import { generateRef } from '../lib/utils';
-import { createResendKeys, stockAdjustKey, stockMoveKey } from '../lib/resendKeys';
+import { createResendKeys, stockAdjustKey } from '../lib/resendKeys';
+import { openMove, isUnconfirmedMove } from '../lib/vanStockMove';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { createLateCopyGuard } from '../lib/lateCopy';
 import { realtimeEnabled } from '../lib/realtime';
@@ -373,7 +374,7 @@ export const useInventory = (tenantId) => {
   if (!moveKeysRef.current) moveKeysRef.current = createResendKeys();
   const transferStock = async (productId, fromLocId, toLocId, quantity, { note, userId } = {}) => {
     if (stockGate.held) return { error: stockGate.error, held: true };
-    const moveKey = stockMoveKey({ productId, fromLocId, toLocId, quantity });
+    const move = openMove(moveKeysRef.current, tenantId, { productId, fromLocId, toLocId, quantity });
     const { data, error } = withStatus(await supabase.rpc('transfer_inventory_atomic', {
       p_product_id: productId,
       p_from_location_id: fromLocId,
@@ -382,15 +383,17 @@ export const useInventory = (tenantId) => {
       p_tenant_id: tenantId,
       p_user_id: userId ?? null,
       p_note: note?.trim() ? note.trim() : null,
-      p_op_id: moveKeysRef.current.take(moveKey),
+      p_op_id: move.id,
     }));
     if (error) {
       // Surfaced AND logged. A transfer that failed silently leaves the shop
       // believing stock is in a place it never reached.
       console.error('[useInventory] transfer_inventory_atomic failed:', error);
+      move.failed(error);
+      if (move.wasLost) error.lostBefore = true;
       return { error };
     }
-    moveKeysRef.current.done(moveKey);
+    move.done();
     await fetchInventory();
     return data === false ? { error: null, already: true } : { error: null };
   };
@@ -480,6 +483,8 @@ export const useInventory = (tenantId) => {
     refreshStock,
     adjustStock,
     transferStock,
+    moveUnconfirmed: (productId, fromLocId, toLocId, quantity) =>
+      isUnconfirmedMove(tenantId, { productId, fromLocId, toLocId, quantity }),
     addProductCategory,
     updateProductCategory,
     deleteProductCategory,

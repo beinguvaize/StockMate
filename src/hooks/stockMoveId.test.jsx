@@ -26,6 +26,7 @@ vi.mock('./useRefetchOnFocus', () => ({ default: () => {} }));
 globalThis.React = React;
 const { useOperations } = await import('./useOperations.js');
 const { useInventory } = await import('./useInventory.js');
+const { default: TransferStockModal } = await import('../pages/inventory/components/TransferStockModal.jsx');
 
 const LOST = { data: null, status: 504, error: { message: '' } };
 const MOVED = { data: true, status: 200, error: null };
@@ -34,12 +35,14 @@ const ALREADY = { data: false, status: 200, error: null };
 let dom; let root; let act;
 beforeEach(async () => {
   sent.length = 0;
+  sessionStorage.clear();
+  vi.spyOn(console, 'error').mockImplementation(() => {});
   dom = installMiniDom();
   ({ act } = await import('react'));
   const { createRoot } = await import('react-dom/client');
   root = createRoot(dom.container);
 });
-afterEach(async () => { await act(async () => root.unmount()); dom.cleanup(); });
+afterEach(async () => { await act(async () => root.unmount()); dom.cleanup(); vi.restoreAllMocks(); });
 
 const mount = async (hook) => {
   const out = {};
@@ -74,5 +77,113 @@ describe('one id per move, kept until the server answers', () => {
     const [a, b, c, d, e] = ids();
     expect(b).toBe(a);
     expect(new Set([a, c, d, e]).size).toBe(4);
+  });
+});
+
+const reload = async () => {
+  await act(async () => root.unmount());
+  const { createRoot } = await import('react-dom/client');
+  root = createRoot(dom.container);
+};
+const ten = (o) => o.transferStock('p1', 'L1', 'L2', 10, {});
+
+describe('the id outlives the screen', () => {
+  it('Transfer Stock after a reload sends the same id, and a new one once confirmed', async () => {
+    let go = await mount(useInventory);
+    await go(LOST, ten);
+    await reload();
+    go = await mount(useInventory);
+    expect(await go(ALREADY, ten)).toEqual({ error: null, already: true });
+    await go(MOVED, ten);
+    const [a, b, c] = ids();
+    expect(b).toBe(a);
+    expect(c).not.toBe(a);
+  });
+
+  it('a van line too', async () => {
+    let go = await mount(useOperations);
+    const run = (o) => o.loadVan('V1', [{ productId: 'p1', quantity: 3 }]);
+    await go(LOST, run);
+    await reload();
+    go = await mount(useOperations);
+    await go(ALREADY, run);
+    const [a, b] = ids();
+    expect(b).toBe(a);
+  });
+
+  it('another quantity of the product gives the old move up; another product does not', async () => {
+    const go = await mount(useInventory);
+    await go(LOST, ten);
+    await go(LOST, (o) => o.transferStock('p2', 'L1', 'L2', 10, {}));
+    await go(LOST, ten);
+    await go(MOVED, (o) => o.transferStock('p1', 'L1', 'L2', 5, {}));
+    await go(MOVED, ten);
+    const [a, , again, , after] = ids();
+    expect(again).toBe(a);
+    expect(after).not.toBe(a);
+  });
+});
+
+/** Transfer Stock on screen, with the real hook behind it. */
+describe('the Transfer Stock screen', () => {
+  const walk = (n, pred, out = []) => { if (pred(n)) out.push(n); for (const c of n.childNodes || []) walk(c, pred, out); return out; };
+  const props = (el) => el[Object.keys(el).find((k) => k.startsWith('__reactProps$'))];
+  const find = (pred) => walk(dom.document.body, (n) => n.nodeType === 1 && pred(n))[0];
+  const move = () => props(find((n) => n.nodeName === 'BUTTON' && n.textContent.trim() === 'Move stock'));
+  const text = () => dom.document.body.textContent;
+  let stock;
+  const Screen = () => {
+    const { transferStock, moveUnconfirmed } = useInventory('t1');
+    return <TransferStockModal products={[{ id: 'p1', name: 'Rice' }]} locations={[{ id: 'L1', name: 'Main' }, { id: 'L2', name: 'Back' }]}
+      balances={[{ location_id: 'L1', product_id: 'p1', quantity: stock }]} onTransfer={transferStock} isUnconfirmed={moveUnconfirmed} onClose={() => {}} />;
+  };
+  const show = () => act(async () => { root.render(<Screen />); });
+  const fill = async (qty) => {
+    await act(async () => { props(find((n) => props(n)?.['data-testid'] === 'transfer-candidate')).onClick(); });
+    await type(qty);
+  };
+  const type = (qty) => act(async () => { props(find((n) => props(n)?.['data-testid'] === 'transfer-qty')).onChange({ target: { value: qty } }); });
+  const press = async (reply) => { answer = reply; await act(async () => { await move().onClick(); }); };
+
+  it('the lost move took all the stock: Move stock stays usable for that move only', async () => {
+    stock = 10;
+    await show(); await fill('10'); await press(LOST);
+    stock = 0; await show();
+    expect(move().disabled).toBe(false);
+    await type('9');
+    expect(move().disabled).toBe(true);
+    await type('10');
+    await press(ALREADY);
+    expect(text()).toContain('It had already moved on the first try, so it was not moved again.');
+    const [a, b] = ids();
+    expect([b, sent.length]).toEqual([a, 2]);
+  });
+
+  it('a 502 page is never shown; the log keeps it', async () => {
+    stock = 10;
+    await show(); await fill('3');
+    const html = '<html><h1>502 Bad Gateway</h1></html>';
+    await press({ data: null, status: 502, error: { message: html } });
+    expect(text()).toContain("Couldn't confirm this move");
+    expect(text()).toContain('The server did not answer.');
+    expect(text()).not.toContain('<h1>');
+    expect(console.error.mock.calls.some((c) => c.some((v) => v?.message === html))).toBe(true);
+  });
+
+  it('a deadlock is said in the plain busy words', async () => {
+    stock = 10;
+    await show(); await fill('3');
+    await press({ data: null, status: 500, error: { code: '40P01', message: 'deadlock detected' } });
+    expect(text()).toContain('The server was busy, so this did not move. Try again. (SRV-02)');
+    expect(text()).not.toContain('deadlock');
+    expect(text()).not.toContain('Check the stock at both places');
+  });
+
+  it('busy on a resend does not say the first try did not move', async () => {
+    stock = 10;
+    await show(); await fill('3'); await press(LOST);
+    await press({ data: null, status: 500, error: { code: '40P01', message: 'deadlock detected' } });
+    expect(text()).toContain("Couldn't confirm this move");
+    expect(text()).not.toContain('did not move');
   });
 });

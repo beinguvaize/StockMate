@@ -16,6 +16,19 @@
  */
 
 import { mayHaveCommitted, messageOf } from './serverReach';
+import { classifyError } from './errorCodes';
+
+/** Said when a busy server (a deadlock among them) refused a move whole. */
+export const BUSY_MOVE = 'The server was busy, so this did not move. Try again. (SRV-02)';
+/** The same, when an earlier try of this move was never confirmed. */
+export const BUSY_RESEND = 'The server was busy. The first try is still not confirmed. (SRV-02)';
+export const isBusyRefusal = (error) => classifyError(error).code === 'SRV-02' && !mayHaveCommitted(error);
+
+/** The server's own words, or '' for a gateway's HTML page (it stays in the console log). */
+export const plainReason = (error) => {
+  const raw = messageOf(error);
+  return /<(!doctype|html|head|body|center|h1)\b/i.test(raw) ? '' : raw;
+};
 
 /** Every marker the function can raise, and the heading that goes with it. */
 export const TRANSFER_MARKERS = [
@@ -35,13 +48,19 @@ export const TRANSFER_MARKERS = [
  * thing that makes them fixable.
  */
 export function describeTransferError(error) {
-  const raw = messageOf(error);
+  const raw = plainReason(error);
 
   for (const [marker, title] of TRANSFER_MARKERS) {
     const at = raw.indexOf(`${marker}:`);
     if (at !== -1) {
       return { title, detail: raw.slice(at + marker.length + 1).trim(), refused: true };
     }
+  }
+
+  if (isBusyRefusal(error)) {
+    return error.lostBefore
+      ? { title: "Couldn't confirm this move", detail: BUSY_RESEND, refused: false, unconfirmed: true }
+      : { title: 'Not moved', detail: BUSY_MOVE, refused: false, busy: true };
   }
 
   if (mayHaveCommitted(error)) {

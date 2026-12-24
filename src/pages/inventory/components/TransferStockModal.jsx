@@ -22,12 +22,15 @@ import { ProductAvatar, Label, Hint, Select, BigQty, BeforeAfter, BASide } from 
  * It does not pre-empt the server's rule. The button is disabled for things
  * that are plainly wrong (no product, same place, zero), but the authority on
  * "is there enough" is `transfer_inventory_atomic`, which locks the row first.
+ * A move that got no answer can be sent again even when the source now reads
+ * too low: it carries the same id, so the server answers with the first result.
  */
 export default function TransferStockModal({
   products = [],
   locations = [],
   balances = [],
   onTransfer,
+  isUnconfirmed,
   onClose,
   userId,
 }) {
@@ -76,9 +79,10 @@ export default function TransferStockModal({
   const unit = (product?.unit || 'pcs').toUpperCase();
 
   const samePlace = Boolean(fromId) && fromId === toId;
+  const resend = Boolean(product) && qtyNum > 0 && Boolean(isUnconfirmed?.(product.id, fromId, toId, qtyNum));
   const overDraw = qtyNum > available;
   const canSubmit = Boolean(product) && Boolean(fromId) && Boolean(toId)
-    && !samePlace && qtyNum > 0 && !overDraw && !saving;
+    && !samePlace && qtyNum > 0 && (!overDraw || resend) && !saving;
 
   const swap = () => { setFromId(toId); setToId(fromId); setProductId(''); setQty(''); };
 
@@ -232,7 +236,7 @@ export default function TransferStockModal({
               onChange={(v) => { setQty(v); setProblem(null); }}
               onStep={(d) => { setQty(String(Math.max(0, (parseFloat(qty) || 0) + d))); setProblem(null); }}
               inputProps={{ 'data-testid': 'transfer-qty', step: 'any' }} />
-            {overDraw && (
+            {overDraw && !resend && (
               <p className="mt-2 flex items-center gap-1 text-[12.5px] font-medium text-bad-text">
                 <AlertCircle size={13} /> Only {available} {unit} at {locName(fromId)}
               </p>
@@ -259,7 +263,7 @@ export default function TransferStockModal({
             className={cn('mt-3 rounded-xl px-3.5 py-3 text-[12.5px]', problem.refused ? 'bg-amber-soft text-amber-text' : 'bg-bad-soft text-bad-text')}>
             <b className="flex items-center gap-1.5 font-tight text-[13px] font-semibold"><AlertCircle size={13} /> {problem.title}</b>
             {problem.detail && <span className="mt-1 block leading-relaxed">{problem.detail}</span>}
-            {!problem.refused && (
+            {!problem.refused && !problem.busy && (
               <Hint className="text-current opacity-80">
                 {problem.unconfirmed
                   ? 'It may have moved. Press Move stock again with the same amount: it will not be moved twice.'
