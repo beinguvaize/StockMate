@@ -166,3 +166,11 @@ describe('Daily Financial Ledger report', () => {
     expect(css).toContain('body:has(> .print-sheet) > :not(.print-sheet)');
   });
 });
+
+describe('the printed Daily Financial Ledger', () => {
+  it('says "Voided" beside the line of a voided bill, and only there', () => {
+    const line = (id, over) => ({ id, type: 'INCOME', category: 'Sale', title: 'Sale (Walk-in)', method: 'CASH', amount: 100, cash: 100, movesCash: true, runningBalance: 100, createdAt: '2026-12-10T09:00:00Z', ...over });
+    const html = renderToStaticMarkup(<DailyLedgerDetail date="2026-12-10" ledger={{ entries: [line('a', { voided: true }), line('b')] }} onClose={() => {}} />);
+    expect(html.match(/Voided/g)).toHaveLength(1);
+  });
+});

@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase, restInsert, restUpdate } from '../lib/supabase';
 import { isElectron, queueFirst, upsertCachedRow, fetchWithCache, readFromServer } from '../lib/offline/hookAdapter';
 import { useOnReconnect } from './useNeedsInternet';
-import { generateRef } from '../lib/utils';
+import { generateRef, todayISOInAppTZ } from '../lib/utils';
 import { fetchAllPages } from '../lib/fetchAllPages';
 import { caseRow, NAME_FIELDS } from '../lib/shopTextStyle';
+import { monthInterest, monthInterestBefore } from '../lib/loanInterest';
 import { usePageRead } from './usePageRead';
+import { shadowLoan } from '../lib/rustcore/loanShadow';
 
 // Resolve which account a payment lands in.
 // Pass an account ID directly (from dynamic POS buttons) → returns it as-is
@@ -51,14 +53,24 @@ export const emiOf = (principal, annualRatePct, months) => {
 // Replay actual repayments (each with its own amount, supports custom/prepay)
 // to get outstanding + interest/principal split. `payments` = [{amount,...}]
 // oldest-first. Returns per-payment interest/principal too (for history).
+//
+// A loan paid off while interest was still worked out the old way (a rupee low
+// at times, lib/loanInterest) stays paid off, with the figures it was paid off
+// by. Without this it would open again for the odd rupee.
 export const loanStats = (acc, payments = []) => {
+  const now = replayLoan(acc, payments, monthInterest);
+  if (now.outstanding === 0 || !payments.length) return now;
+  const before = replayLoan(acc, payments, monthInterestBefore);
+  return before.outstanding === 0 ? before : now;
+};
+
+const replayLoan = (acc, payments, monthInterestOf) => {
   const P = Number(acc.loan_principal) || 0;
-  const r = (Number(acc.loan_rate) || 0) / 12 / 100;
   const n = Number(acc.loan_tenure_months) || 0;
   const emi = Number(acc.loan_emi) || emiOf(P, acc.loan_rate, n);
   let bal = P, interestPaid = 0, principalPaid = 0;
   const rows = payments.map((p) => {
-    const interest = Math.round(bal * r);
+    const interest = monthInterestOf(bal, acc.loan_rate);
     const principal = Math.min(Math.round(Number(p.amount) || 0) - interest, Math.round(bal));
     bal -= principal; interestPaid += interest; principalPaid += principal;
     return { ...p, interest, principal: Math.max(0, principal), balanceAfter: Math.max(0, Math.round(bal)) };
@@ -163,7 +175,7 @@ export function useAccounts(tenantId) {
       loan_principal: isLoan ? Number(a.loan_principal) || 0 : null,
       loan_rate: isLoan ? Number(a.loan_rate) || 0 : null,
       loan_tenure_months: isLoan ? Number(a.loan_tenure_months) || 0 : null,
-      loan_start: isLoan ? (a.loan_start || new Date().toISOString().slice(0, 10)) : null,
+      loan_start: isLoan ? (a.loan_start || todayISOInAppTZ()) : null,
       loan_emi: isLoan ? emiOf(a.loan_principal, a.loan_rate, a.loan_tenure_months) : null,
     };
     if (isElectron()) {
@@ -176,6 +188,7 @@ export function useAccounts(tenantId) {
       }
     }
     const { error } = await restInsert('accounts', row);
+    if (!error && isLoan) shadowLoan(tenantId, { ...row, loan_emi: null }, [], null, { emi: row.loan_emi });
     if (!error) fetchAll();
     return { error };
   };
@@ -229,7 +242,7 @@ export function useAccounts(tenantId) {
   const addTxn = async (t) => {
     const row = {
       id: genId('ATX'), tenant_id: tenantId, account_id: t.account_id,
-      date: t.date || new Date().toISOString().slice(0, 10),
+      date: t.date || todayISOInAppTZ(),
       direction: t.direction, amount: Number(t.amount) || 0,
       mode: t.mode || null, ref_type: t.ref_type || 'MANUAL', ref_id: t.ref_id || null,
       counter_account_id: t.counter_account_id || null, note: t.note || null,
@@ -253,7 +266,7 @@ export function useAccounts(tenantId) {
     if (from === to) return { error: new Error('Pick two different accounts') };
     const amt = Number(amount) || 0;
     if (amt <= 0) return { error: new Error('Enter an amount') };
-    const d = date || new Date().toISOString().slice(0, 10);
+    const d = date || todayISOInAppTZ();
     const out = { id: genId('ATX'), tenant_id: tenantId, account_id: from, date: d, direction: 'OUT', amount: amt, ref_type: 'TRANSFER', counter_account_id: to, note: note || 'Transfer out' };
     const inn = { id: genId('ATX'), tenant_id: tenantId, account_id: to,   date: d, direction: 'IN',  amount: amt, ref_type: 'TRANSFER', counter_account_id: from, note: note || 'Transfer in' };
     if (isElectron()) {
@@ -284,11 +297,11 @@ export function useAccounts(tenantId) {
   const payEMI = async ({ loan, fromAccountId, date, amount, mode = 'BANK' }) => {
     const st = loanStats(loan, loanPayments[loan.id] || []);
     if (st.outstanding <= 0) return { error: new Error('Loan already cleared') };
-    const amt = Math.min(Math.round(Number(amount) || st.emi), st.outstanding + Math.round(st.outstanding * ((Number(loan.loan_rate) || 0) / 12 / 100)));
+    const interest = monthInterest(st.outstanding, loan.loan_rate);
+    const amt = Math.min(Math.round(Number(amount) || st.emi), st.outstanding + interest);
     if (amt <= 0) return { error: new Error('Enter an amount') };
-    const interest = Math.round(st.outstanding * ((Number(loan.loan_rate) || 0) / 12 / 100));
     const principal = Math.max(0, amt - interest);
-    const d = date || new Date().toISOString().slice(0, 10);
+    const d = date || todayISOInAppTZ();
     const row = {
       id: genId('ATX'), tenant_id: tenantId, account_id: fromAccountId, date: d,
       direction: 'OUT', amount: amt, mode, ref_type: 'LOAN_EMI', ref_id: loan.id,
@@ -296,6 +309,9 @@ export function useAccounts(tenantId) {
     };
     const { error } = await restInsert('account_transactions', row);
     if (error) return { error };
+    shadowLoan(tenantId, loan, loanPayments[loan.id], amount, {
+      emi: st.emi, outstanding: st.outstanding, interest_paid: st.interestPaid, principal_paid: st.principalPaid, amount: amt, interest, principal,
+    });
     // Book the interest portion as a finance-cost expense so it shows in P&L.
     // (Principal is a balance-sheet loan reduction, not an expense. The cash
     // already left via the ledger entry above, so this expense is NOT routed

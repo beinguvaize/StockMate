@@ -13,6 +13,10 @@
  *   is that figure to the paisa, with no rupee rounding, so it equals the
  *   sale's goods value.
  *
+ *   A shop that does not file GST (tax mode NONE): the same, with no GST,
+ *   whatever rate a product carries. Until 24 Dec 2026 such a bill took the
+ *   branch below: its discount was lost and GST was shown.
+ *
  *   Any other bill: exactly as before (the price is read as GST-inclusive
  *   and the GST is backed out, rounded to the rupee).
  */
@@ -42,13 +46,18 @@ export function counterInvoiceGst(saleData, { businessState = '', clientState = 
   const items = Array.isArray(saleData?.items) ? saleData.items : [];
   const mode = String(taxMode || 'EXCLUSIVE').toUpperCase();
 
-  if (saleData?.gstAfterDiscount === true && mode !== 'NONE') {
+  if (saleData?.gstAfterDiscount === true || mode === 'NONE') {
     const values = items.map((i) => num(i.price) * num(i.quantity));
-    const { shares } = orderDiscountShares(values, saleData.discount);
+    const { discount, shares } = orderDiscountShares(values, saleData.discount);
+    // The whole bill given away: the discount is held to the goods rounded to the
+    // paisa, which can be half a paisa more than the goods. Then each line's
+    // discount is its own value, so nothing is left, not minus one paisa.
+    const goods = values.reduce((a, b) => a + b, 0);
+    const givenAway = discount > 0 && discount >= goods;
     const draft = items.map((i, k) => ({
       ...baseLine(i),
       rate: num(i.price),
-      discountAbs: shares[k],
+      discountAbs: givenAway ? values[k] : shares[k],
     }));
     const gst = calculateGST(draft, businessState, clientState, { taxMode: mode });
     const grandTotal = roundPaisa(gst.taxable + gst.totalTax);

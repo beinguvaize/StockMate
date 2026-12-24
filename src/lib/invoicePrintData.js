@@ -24,6 +24,7 @@ import { lockedOptsFor, DOC_TYPE_KEYS } from './printSettings';
 import { invoiceDiscountTotals } from './invoiceBillDiscount';
 import { splitGst } from '../pages/sales/lib/posTotals';
 import { roundPaisa } from './orderDiscount';
+import { clientPhone } from './clientPhone';
 
 const num = (v) => {
   const n = parseFloat(v);
@@ -175,7 +176,7 @@ export function buildInvoicePrintData({ invoice = {}, business = {}, client = nu
       address: buyerAddress,
       gstin: buyerGstin,
       state: stateWithCode(cli.state || '', cli.state_code || ''),
-      phone: cli.contact || cli.phone || '',
+      phone: clientPhone(cli),
       shipAddress: inv.delivery_address || buyerAddress,
     },
     meta: {

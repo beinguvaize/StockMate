@@ -71,6 +71,18 @@ export const WHERE = ['pos-screen', 'pos', 'receipt', 'invoice'];
 export const CLASSES = {
   'float-half-paisa': { known: true, label: 'Half a paisa rounded on a binary number (web shows x.xx5 one paisa down)' },
   'float-half-rupee': { known: false, label: 'A quotation, proforma or challan whose sum is exactly 50 paise: the web rounded a binary number down, one rupee less' },
+  'pay-deduction-tie': { known: false, label: 'Pay: the last rupee of an earlier run\'s deduction total is on another deduction, where two had an equal claim; the net pay is the same' },
+  'loan-half-rupee': { known: false, label: 'Loan interest or instalment of exactly 50 paise: the web rounded a binary number down, one rupee less' },
+  'pay-half-rupee': { known: false, label: 'Pay of exactly 50 paise: the web and the payroll-run function rounded a binary number down, one rupee less' },
+  'statement-minus-zero': { known: false, label: 'Statement: a balance of 0 is a hair below 0 on the web, which writes it with a minus sign' },
+  'statement-zero-row': { known: false, label: 'Statement: an extra payment row of 0, from a binary number a hair above 0' },
+  'statement-voided-bill': { known: false, label: 'Statement: the page counts a voided bill or a cancelled invoice; the customer\'s balance does not' },
+  'statement-credit-bill-missing': { known: false, label: 'Statement: a credit bill without an invoice is not on the page' },
+  'statement-day-order': { known: false, label: 'Statement: rows of one day in another order, because some dates carry a time' },
+  'supplier-one-paisa': { known: false, label: 'Supplier ledger: exactly one paisa paid at the bill is not credited' },
+  'ageing-half-paisa': { known: true, label: 'Ageing: half a paisa, rounded on a binary number (one paisa down)' },
+  'ageing-one-paisa': { known: false, label: 'Supplier ageing: a bill with exactly one paisa left counts as settled, but a hair above it puts it on the list' },
+  'ageing-part-day': { known: false, label: 'Ageing: the page counts whole 24 hours, so a bill dated with a time, or a clock change (none in India), can put it a day off the calendar' },
   'none-subpaisa-discount': { known: true, label: 'No-GST shop: a discount typed with 3 decimals comes off unrounded' },
   'whole-bill-discount-half-paisa': { known: true, label: 'A discount of the whole bill on goods ending in half a paisa (core: -0.01)' },
   'print-gst-halves': { known: false, label: 'The print halves the GST into CGST and SGST and rounds each half on its own' },
@@ -78,7 +90,7 @@ export const CLASSES = {
   'slip-per-line-rounding': { known: false, label: 'The slip adds up line amounts each rounded to the paisa' },
   'print-ignores-bill-discount': { known: false, label: 'The print works taxable value and GST out before the bill discount, and does not show the discount' },
   'total-not-from-lines': { known: false, label: 'The printed total is the stored bill total; it holds a discount or a charge (delivery fee, service charge) the printed lines do not carry' },
-  unexplained: { known: false, label: 'Not explained: look at this bill' },
+  unexplained: { known: false, label: 'Not explained: look at this one' },
 };
 
 const APP_VERSION = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_APP_VERSION) || 'dev';
@@ -358,7 +370,7 @@ export function recordDifference(entry, storage = browserStorage()) {
   } catch {
     // storage full or blocked: the in-memory ring still has it
   }
-  console.warn('[rust-shadow] the Rust core and the web disagree on a bill', entry);
+  console.warn(`[rust-shadow] the Rust core and the web disagree (${entry.where})`, entry);
 }
 
 /** The differences recorded so far (newest last). */
@@ -507,12 +519,12 @@ export function runShadow(where, storage, deps, input, compare, countsOnly = fal
               fields: r.fields,
             }, storage);
           } else if (r.status === 'core-error') {
-            logOnce('the core refused a bill', r.error);
+            logOnce(`the core refused what it was given (${where})`, r.error);
           }
           return r;
         } catch (err) {
           countOutcome(where, 'failed', {}, storage, statsKey);
-          logOnce('a bill could not be compared', countsOnly ? undefined : err);
+          logOnce(`a comparison failed (${where})`, countsOnly ? undefined : err);
           return { status: 'failed' };
         }
       },

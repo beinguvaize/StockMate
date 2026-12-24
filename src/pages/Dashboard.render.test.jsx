@@ -54,7 +54,7 @@ vi.mock('../hooks/useDashboardReads', () => ({
   useWindowRows: (tenantId, table) => state.window[table],
   useRecentRows: () => state.recent,
   useDashboardBalances: () => state.balances,
-  useAfterFirstFigures: () => true,
+  useAfterFirstFigures: (...args) => { state.waits?.push(args); return true; },
 }));
 vi.mock('../hooks/useTopSellingItems', () => ({ useTopSellingItems: () => state.top }));
 vi.mock('../components/reports/usePLRanged', () => ({ default: (from, to) => (from ? { forKey: `${from}|${to}`, ...state.pl, ...state.plBy?.(from, to) } : { pl: null, loading: true, error: null, refetch: () => {} }) }));
@@ -123,6 +123,15 @@ describe('Dashboard renders', () => {
     expect(t).toContain('to 1 supplier');
     expect(t).toContain('Supplier One');
     expect(t).not.toContain('Set up your shop');
+  });
+
+  it('below the fold waits for the first figures, at most 2 seconds on desktop and 8 on the web', () => {
+    for (const [desk, limit] of [[true, 2000], [false, 8000]]) {
+      Object.assign(state, { desk, waits: [] });
+      render();
+      expect(state.waits.length).toBeGreaterThan(0);
+      for (const [, maxWaitMs] of state.waits) expect(maxWaitMs).toBe(limit);
+    }
   });
 
   it('a new shop shows the setup guide with steps ticked from its data', () => {
