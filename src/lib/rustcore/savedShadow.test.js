@@ -117,6 +117,26 @@ describe('the invoice the counter writes', () => {
     expect({ ...t.n, webWrong: t.webWrong() }).toEqual({ same: 2971, 'float-half-paisa': 29, webWrong: 29 });
   }, 60000);
 
+  it('a shop with no GST: 3,000 made-up bills, with and without a discount, whatever rate a product carries', () => {
+    const r = rng(20261229); const t = tally(); let minusOne = 0;
+    for (let i = 0; i < 3000; i += 1) {
+      const b = r() < 0.7 ? genBill(r) : genStage2(r);
+      const sale = { items: b.cart, discount: b.discount, gstAfterDiscount: pick(r, [true, false, undefined]) };
+      const c = compareCounterInvoice(core, sale, 'NONE', counterInvoiceGst(sale, { taxMode: 'NONE' }));
+      const goods = sum(b.cart.map((l) => mul(of(l.price), of(l.quantity))));
+      const left = sub(goods, F(BigInt(paisa(of(b.discount))), 100n));
+      const taxable = left.n > 0n ? paisa(left) : 0; // a discount of the whole bill, or more, leaves nothing
+      minusOne += c.web.total === -1;
+      t.add(c, { taxable, gst: 0, total: taxable, round_off: 0 }, sale);
+    }
+    expect(t.coreWrong.slice(0, 2)).toEqual([]);
+    expect(t.odd.slice(0, 2)).toEqual([]);
+    // The core is right on all. The web is a paisa off on goods that end in half a
+    // paisa; 5 of these are a bill given away whole, where its invoice says -0.01.
+    expect(minusOne).toBe(5);
+    expect({ ...t.n, webWrong: t.webWrong() }).toEqual({ same: 2953, 'float-half-paisa': 47, webWrong: 47 });
+  }, 60000);
+
   it('3,000 made-up bills of the old rule', () => {
     const r = rng(20261227); const t = tally();
     for (let i = 0; i < 3000; i += 1) {
