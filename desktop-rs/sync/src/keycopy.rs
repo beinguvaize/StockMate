@@ -223,8 +223,7 @@ mod live {
     }
 
     fn setup(name: &str, f: impl FnOnce(&mut mock::State)) -> T {
-        let dir = std::env::temp_dir().join(format!("till-keycopy-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = bookledger_store::scratch::folder(&format!("keycopy-{name}"));
         let m = Mock::start(3);
         m.seed_catalogue(20);
         m.with(f);

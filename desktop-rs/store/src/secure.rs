@@ -968,8 +968,7 @@ mod tests {
     use crate::store::TillStore;
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("till-secure-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let d = crate::scratch::folder(&format!("secure-{name}"));
         d
     }
 

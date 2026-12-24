@@ -89,8 +89,7 @@ mod tests {
 
     #[test]
     fn the_switches_need_a_data_folder_and_work_with_one() {
-        let root = std::env::temp_dir().join(format!("till-backupcli-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = bookledger_store::scratch::folder("backupcli");
         let (dir, to) = (root.join("data"), root.join("copies"));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::create_dir_all(&to).unwrap();

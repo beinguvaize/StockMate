@@ -60,8 +60,7 @@ fn nothing_else_reads_the_copy() {
 
 #[test]
 fn what_is_read_comes_with_how_far_its_tables_are() {
-    let dir = std::env::temp_dir().join(format!("shop-look-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = bookledger_store::scratch::folder("shop-look");
     let mut s = crate::secure::open_till_store(&dir, &crate::synccheck::key_source(&dir), 0).unwrap();
     let here = |s: &SqlStore, t: &str, since: &str| Mark { since: Some(since.into()), layout: layout(s, table(t).unwrap()).unwrap(), ..Mark::default() };
     let (a, b) = (here(&s, "sales", "2026-12-23T10:00:00+00:00"), here(&s, "clients", "2026-12-23T09:00:00+00:00"));

@@ -34,8 +34,7 @@ impl Drop for Shop {
 
 fn shop(name: &str) -> Shop {
     let _alone = crate::alone();
-    let dir = std::env::temp_dir().join(format!("till-shopcopy-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = bookledger_store::scratch::folder(&format!("shopcopy-{name}"));
     let s = crate::secure::open_till_store(&dir, &crate::synccheck::key_source(&dir), 0).unwrap();
     let m = Mock::start(11);
     // Not this PC's day. What the mock began with is from before.
@@ -414,6 +413,9 @@ fn whatever_happens_between_two_pages_the_copy_ends_the_same() {
 
 /// Bills beside the copy at full speed: a real shop's sizes, 1,000 rows and 200 bills with their
 /// lines at a time. Prints how long the cashier waits. `TILL_RACE_SECS=60` for a long run.
+///
+/// Half of the time nothing is written beside the bills, in turns, so that how long a bill takes on
+/// this machine, as busy as it is now, is known. Beside the copy it may wait for one page more.
 #[test]
 fn bills_go_first_while_the_copy_is_written() {
     use crate::store::{Method, Shift, TillStore};
@@ -438,46 +440,68 @@ fn bills_go_first_while_the_copy_is_written() {
             (docs, lines, (0..1000).map(|i| full("movement_log", format!("M{}", k * 1000 + i))).collect())
         })
         .collect();
-    let stop = AtomicBool::new(false);
-    let (mut times, mut refused, mut writes, mut longest) = (Vec::new(), 0, 0u64, Duration::ZERO);
+    let [stop, quiet, idle] = [const { AtomicBool::new(false) }; 3];
+    let (mut times, mut refused, mut writes) = (Vec::new(), 0, Vec::new());
+    // the longest bill of each turn: with the copy, without
+    let (mut beside, mut alone) = (Vec::new(), Vec::new());
     let s = &mut t.s;
     std::thread::scope(|scope| {
         let w = scope.spawn(|| {
-            let (mut n, mut longest) = (0u64, Duration::ZERO);
+            let mut took = Vec::new();
             'all: loop {
                 for (docs, lines, log) in &pages {
+                    while quiet.load(Relaxed) && !stop.load(Relaxed) {
+                        idle.store(true, Relaxed);
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    idle.store(false, Relaxed);
                     if stop.load(Relaxed) {
                         break 'all;
                     }
-                    let next = Mark { gen: n as i64, ..Mark::default() };
+                    let next = Mark { gen: took.len() as i64, ..Mark::default() };
                     for (table, rows, lines) in [(sales, docs, &lines[..]), (moves, log, &[][..])] {
                         let from = std::time::Instant::now();
                         shop::save_page(s, table, rows, lines, &[], &next).unwrap();
-                        longest = longest.max(from.elapsed());
-                        n += 1;
+                        took.push(from.elapsed());
                     }
                     s.fold_in_when_long();
                 }
             }
-            (n, longest)
+            took
         });
-        let end = std::time::Instant::now() + Duration::from_secs(secs);
-        while std::time::Instant::now() < end {
+        let start = std::time::Instant::now();
+        let turn = Duration::from_millis(250);
+        let (mut n, mut longest) = (0, Duration::ZERO);
+        // at least 8 turns of each, however slow the machine is
+        while start.elapsed() < Duration::from_secs(secs) || alone.len() < 8 {
+            if start.elapsed() > turn * (n + 1) && longest > Duration::ZERO {
+                let without = quiet.load(Relaxed);
+                if without { &mut alone } else { &mut beside }.push(std::mem::take(&mut longest));
+                quiet.store(!without, Relaxed);
+                // the page that is still being written is not of the quiet turn
+                while !without && !idle.load(Relaxed) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                n = (start.elapsed().as_millis() / turn.as_millis()) as u32;
+            }
             let b = crate::bill::Bill { lines: vec![crate::synccheck::line(&p[0], crate::bill::MILLI)], discount: 0, customer_id: None, mode: crate::bill::TaxMode::Inclusive };
             let total = b.totals().total;
             let from = std::time::Instant::now();
             refused += till.save_bill(at, b, vec![(Method::Cash, total)], 0).is_err() as u32;
             times.push(from.elapsed());
+            longest = longest.max(from.elapsed());
             std::thread::sleep(Duration::from_millis(times.len() as u64 % 7));
         }
         stop.store(true, Relaxed);
-        (writes, longest) = w.join().unwrap();
+        writes = w.join().unwrap();
     });
-    times.sort();
-    println!("{} bills beside {writes} pages: {refused} refused, median {:?}, 99% {:?}, longest {:?}; longest page {longest:?}", times.len(), times[times.len() / 2], times[times.len() * 99 / 100], times[times.len() - 1]);
+    [&mut times, &mut writes, &mut beside, &mut alone].into_iter().for_each(|v| v.sort());
+    // one slow bill is the machine's; one in every fourth turn is the copy's
+    let most = |v: &[Duration]| v[v.len() * 3 / 4];
+    println!("{} bills, {} pages: {refused} refused, median {:?}, longest {:?}; the longest of a turn beside the copy {:?}, alone {:?}; a page {:?}", times.len(), writes.len(), times[times.len() / 2], times[times.len() - 1], most(&beside), most(&alone), most(&writes));
     assert_eq!(refused, 0);
-    assert!(times[times.len() - 1] < Duration::from_secs(3), "a bill took {:?}", times[times.len() - 1]);
-    assert!(writes > 4 && times.len() > 20);
+    assert!(most(&beside) <= 3 * (most(&alone) + most(&writes)) + Duration::from_millis(100), "a bill waits {:?} beside the copy, {:?} without; a page takes {:?}", most(&beside), most(&alone), most(&writes));
+    assert!(writes.len() > 4 && times.len() > 20);
 }
 
 /// Billing begins while the old bills still come: what the counter needs is complete first, and a
