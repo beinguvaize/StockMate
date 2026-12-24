@@ -42,6 +42,15 @@ describe('a voucher balances, or nothing is written', () => {
     expect(voucherImbalance(buildSaleVoucher(sale({ roundOff: -0.35 })))).toBe(0);
   });
 
+  it('a damaged bill, its GST and round-off above its total: Sales is a debit, and it balances', () => {
+    const v = buildSaleVoucher(sale({ taxable: -30.5, cgst: 65, sgst: 65, roundOff: 0.5 })); // total 100
+    expect(v.entries.map((e) => [e.ledger, e.amount, e.deemedPositive])).toEqual([
+      ['Acme Traders', -100, true], ['Sales', -30.5, true], ['CGST', 65, false], ['SGST', 65, false], ['Round Off', 0.5, false],
+    ]);
+    expect(voucherImbalance(v)).toBe(0);
+    expect(() => buildTallyXml({ vouchers: [buildSaleVoucher(sale()), v] })).not.toThrow();
+  });
+
   it('balances a purchase', () => {
     expect(voucherImbalance(buildPurchaseVoucher({
       id: 'PUR-1', date: '2026-10-12', partyName: 'Hassan Traders',
@@ -151,6 +160,15 @@ describe('the XML itself', () => {
   it('leaves the GST fields out for a party without one', () => {
     const xml = ledgerXml({ name: 'Walk-in' });
     expect(xml).not.toContain('PARTYGSTIN');
+  });
+
+  it('puts each party under the group it is given: a supplier is a creditor', () => {
+    const xml = buildTallyXml({ parties: [
+      { name: 'Asha Stores', group: 'Sundry Debtors' }, { name: 'Wholesale Foods', group: 'Sundry Creditors' }, { name: 'No group' },
+    ] });
+    expect([...xml.matchAll(/<NAME>(.*?)<\/NAME>\s*<PARENT>(.*?)<\/PARENT>/g)].map((m) => [m[1], m[2]])).toEqual([
+      ['Asha Stores', 'Sundry Debtors'], ['Wholesale Foods', 'Sundry Creditors'], ['No group', 'Sundry Debtors'],
+    ]);
   });
 
   it('escapes names in masters too', () => {

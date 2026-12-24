@@ -3,6 +3,7 @@ import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:mobile_app/core/database/database.dart';
 import 'package:mobile_app/core/database/delta_sync.dart';
+import 'package:mobile_app/core/utils/barcode.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/inventory/data/repositories/product_repository.dart';
 import 'package:mobile_app/main.dart';
@@ -68,6 +69,11 @@ final productsRealtimeSubscriberProvider = Provider<void>((ref) {
   ref.watch(_productsRealtimeProvider);
 });
 
+/// The product list by code. Rebuilt only when the list itself changes, and
+/// only once something asks for it.
+final productCodesProvider = Provider<ProductCodes>((ref) =>
+    ProductCodes(ref.watch(productsProvider.select((a) => a.valueOrNull)) ?? const []));
+
 // Holds the current search query
 final searchQueryProvider = StateProvider<String>((ref) => '');
 
@@ -76,12 +82,18 @@ final filteredProductsProvider = Provider<AsyncValue<List<Product>>>((ref) {
   final productsAsync = ref.watch(productsProvider);
   final searchQuery = ref.watch(searchQueryProvider).toLowerCase();
 
+  // The scan button puts the code in this box, so a barcode finds here too:
+  // every product on it.
+  final onCode = searchQuery.isEmpty
+      ? const <String>{}
+      : {for (final p in ref.watch(productCodesProvider).find(searchQuery)) p.id};
+
   return productsAsync.whenData((products) {
     if (searchQuery.isEmpty) return products;
     return products.where((p) {
       final matchName = p.name.toLowerCase().contains(searchQuery);
       final matchSku = p.sku?.toLowerCase().contains(searchQuery) ?? false;
-      return matchName || matchSku;
+      return matchName || matchSku || onCode.contains(p.id);
     }).toList();
   });
 });

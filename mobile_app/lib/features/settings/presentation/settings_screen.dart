@@ -390,6 +390,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ),
                       ),
                     ]),
+                  // GitHub APK only: in the Play build, Play updates the app.
+                  if (AutoUpdater.instance.enabled)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
                     child: BlButton('Check for updates',
