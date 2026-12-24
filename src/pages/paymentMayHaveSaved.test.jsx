@@ -106,6 +106,9 @@ const checksForReal = async (word, stillHeld) => {
   expect(text()).not.toContain("Couldn't confirm");
 };
 
+/** A payment to this client left in doubt on another screen or in another tab. */
+const leftInDoubt = () => doubt.keepPending('t1', 'c1', { id: 'p0', amount: 1000, method: 'CASH', date: '2026-12-01', error: GATEWAY });
+
 const saysMayHaveSaved = () => {
   expect(text()).toMatch(/Couldn't confirm this/);
   expect(text()).toContain('It may have been saved');
@@ -206,6 +209,18 @@ describe('POS: collect older dues after a sale', () => {
     expect(record).toHaveBeenCalledTimes(1);
   });
 
+  it('one already in doubt when the prompt opens: held from the start, whichever button is pressed', async () => {
+    leftInDoubt();
+    for (const [excess, word] of [[0, 'Collect ₹'], [200, 'Apply ₹']]) {
+      await show(null);
+      await show(prompt(excess));
+      saysMayHaveSaved();
+      expect(props(button(word)).disabled).toBe(true);
+      await press(word);                                   // a press that got through anyway
+    }
+    expect(record).not.toHaveBeenCalled();
+  });
+
   it('not found: it can be collected again', async () => {
     Object.assign(server, { paid: null, balance: 3000 });
     await show(prompt(0));
@@ -257,5 +272,31 @@ describe('New document: payment in', () => {
     expect(text()).toContain('No payment found, so it was not saved');
     expect(props(amount()).value).toBe('1000');
     expect(props(save()).disabled).toBeFalsy();
+  });
+
+  const openDoc = () => show(<MemoryRouter initialEntries={['/documents/new?type=PAYMENT_IN&client=c1']}><CreateDocument /></MemoryRouter>);
+  const amountBox = () => find((n) => n.nodeName === 'INPUT' && props(n).type === 'number');
+  const saveButton = () => find((n) => n.nodeName === 'BUTTON' && /^(Save|Record)/.test(n.textContent.trim()));
+  const typeAmount = () => act(async () => { props(amountBox()).onChange({ target: { value: '1000' } }); });
+
+  it('one already in doubt: Save is held from the start, and comes back once checked', async () => {
+    leftInDoubt();
+    await openDoc();
+    await typeAmount();
+    expect(props(saveButton()).disabled).toBe(true);
+    Object.assign(server, { paid: null, balance: 3000 });
+    await press('Check if it saved');
+    expect(props(saveButton()).disabled).toBeFalsy();
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it('one left in doubt by another tab while this page is open: Save sends nothing and says why', async () => {
+    await openDoc();
+    await typeAmount();
+    leftInDoubt();
+    await press(saveButton());
+    expect(record).not.toHaveBeenCalled();
+    saysMayHaveSaved();
+    expect(props(saveButton()).disabled).toBe(true);
   });
 });
