@@ -109,19 +109,49 @@ function processedDay(stamp) {
   const d = new Date(stamp);
   return Number.isNaN(d.getTime()) ? null : SHOP_DAY.format(d);
 }
-function paidForWindow({ from, to, employeeId, records = [] } = {}) {
-  if (!from || !to || !employeeId) return 0;
+function settledOf(item) {
+  if (!item) return 0;
+  const earned = item.earnedNet == null ? NaN : Number(item.earnedNet);
+  if (Number.isFinite(earned)) return earned;
+  return Number(item.netPay || 0) + Number(item.advanceRecovered || 0);
+}
+function baseSettledOf(item) {
+  if (!item) return 0;
+  const base = item.basePay == null ? NaN : Number(item.basePay);
+  if (!Number.isFinite(base)) return settledOf(item);
+  return Math.max(0, base - (Number(item.alreadyPaid) || 0));
+}
+function shareOfDays(item, pFrom, pTo, lo, hi, dayCount) {
+  const dp = item?.dayPay;
+  if (dp && typeof dp === "object" && !Array.isArray(dp)) {
+    let all = 0, inside = 0;
+    for (const [day, v] of Object.entries(dp)) {
+      const w = Number(v) || 0;
+      if (w <= 0) continue;
+      all += w;
+      if (day >= lo && day <= hi) inside += w;
+    }
+    if (all > 0) return inside / all;
+  }
+  const runDays = dayCount(pFrom, pTo);
+  const shared = dayCount(lo, hi);
+  if (runDays <= 0 || shared <= 0) return 0;
+  return shared >= runDays ? 1 : shared / runDays;
+}
+function coveredForWindow({ from, to, employeeId, records = [] } = {}) {
+  const out = { base: 0, statutory: {} };
+  if (!from || !to || !employeeId) return out;
   const wFrom = parseISO(from), wTo = parseISO(to);
-  if (Number.isNaN(wFrom.getTime()) || Number.isNaN(wTo.getTime())) return 0;
+  if (Number.isNaN(wFrom.getTime()) || Number.isNaN(wTo.getTime())) return out;
   const dayCount = (a, b) => Math.round((parseISO(b) - parseISO(a)) / 864e5) + 1;
-  let total = 0;
+  let base = 0;
   for (const r of records || []) {
     if (!r || r.deleted_at) continue;
     const p = parsePeriod(r.period);
     if (!p) continue;
     const item = (r.items || []).find((i) => i.employeeId === employeeId);
-    const net = Number(item?.netPay || 0);
-    if (net <= 0) continue;
+    if (!item) continue;
+    const net = baseSettledOf(item);
     let pTo = p.to;
     if (["DAILY", "HOURLY"].includes(String(item.payType || "").toUpperCase())) {
       const done = processedDay(r.processed_at);
@@ -130,12 +160,23 @@ function paidForWindow({ from, to, employeeId, records = [] } = {}) {
     const lo = p.from > from ? p.from : from;
     const hi = pTo < to ? pTo : to;
     if (lo > hi) continue;
-    const runDays = dayCount(p.from, pTo);
-    const shared = dayCount(lo, hi);
-    if (runDays <= 0 || shared <= 0) continue;
-    total += shared >= runDays ? net : net * (shared / runDays);
+    const share = shareOfDays(item, p.from, pTo, lo, hi, dayCount);
+    if (!(share > 0)) continue;
+    if (net > 0) base += net * share;
+    if (!(Number(item.basePay) > 0)) continue;
+    const lines = Array.isArray(item.statutoryLines) ? item.statutoryLines : null;
+    if (lines && lines.length) {
+      for (const l of lines) {
+        const amt = Number(l?.amount) || 0;
+        if (amt > 0) out.statutory[l.label] = (out.statutory[l.label] || 0) + amt * share;
+      }
+    } else if (Number(item.statutoryTotal) > 0) {
+      out.statutory["*"] = (out.statutory["*"] || 0) + Number(item.statutoryTotal) * share;
+    }
   }
-  return Math.round(total);
+  out.base = Math.round(base);
+  for (const k of Object.keys(out.statutory)) out.statutory[k] = Math.round(out.statutory[k]);
+  return out;
 }
 
 // src/lib/statutory.js
@@ -325,6 +366,18 @@ function dayRateWage(days = {}, defaultRate, from, to) {
   }
   return total;
 }
+function dayPayOf(days = {}, defaultRate, from, to) {
+  const out = {};
+  for (const day of Object.keys(days || {}).sort()) {
+    if (!inWindow(day, from, to)) continue;
+    const a = days[day];
+    const weight = WORKED_WEIGHT[up(a?.status)] || 0;
+    const rate = a?.custom_rate != null ? num3(a.custom_rate) : num3(defaultRate);
+    const wage = weight * rate;
+    if (wage > 0) out[day] = wage;
+  }
+  return out;
+}
 function monthOf(dateISO) {
   const [y, m] = String(dateISO).split("-").map(Number);
   const last = new Date(y, m, 0).getDate();
@@ -338,6 +391,34 @@ function leaveUse({ days = {}, to, allowed } = {}) {
   const used = markCounts(days, month.from, month.to).leave;
   const over = limit > 0 ? Math.max(0, used - limit) : 0;
   return { used, allowed: limit, exceeded: over > 0, over };
+}
+function netStatutory(lines = [], already = {}) {
+  const left = { ...already || {} };
+  const out = lines.map((l) => {
+    const take = Math.min(l.amount, Math.max(0, num3(left[l.label])));
+    left[l.label] = num3(left[l.label]) - take;
+    return { ...l, amount: l.amount - take };
+  });
+  const pool = out.reduce((t, l) => t + l.amount, 0);
+  const rest = Math.min(pool, Math.max(0, Math.round(num3(left["*"]))));
+  if (rest > 0) {
+    const shares = out.map((l, i) => ({ i, raw: rest * l.amount / pool }));
+    let given = 0;
+    for (const s of shares) {
+      s.take = Math.floor(s.raw);
+      given += s.take;
+    }
+    shares.sort((a, b) => b.raw - b.take - (a.raw - a.take) || a.i - b.i);
+    for (const s of shares) {
+      if (given >= rest) break;
+      if (s.take < out[s.i].amount) {
+        s.take += 1;
+        given += 1;
+      }
+    }
+    for (const s of shares) out[s.i].amount -= s.take;
+  }
+  return out.filter((l) => l.amount > 0);
 }
 function netOf(item) {
   const net = num3(item.basePay) + num3(item.overtime) + num3(item.commission) + num3(item.bonus) - num3(item.deductions) - num3(item.alreadyPaid) - num3(item.statutoryTotal);
@@ -356,8 +437,9 @@ function payRunItem({ employee, days = {}, from, to, records = [], adjust = {} }
     days
   });
   const basePay = dayRate ? Math.round(dayRateWage(days, emp.daily_rate ?? emp.dailyRate, from, to)) : salaried.basePay;
-  const alreadyPaid = paidForWindow({ from, to, employeeId: emp.id, records });
-  const statutoryLines = statutoryDeductions({
+  const covered = coveredForWindow({ from, to, employeeId: emp.id, records });
+  const alreadyPaid = covered.base;
+  const statutoryFull = statutoryDeductions({
     gross: basePay,
     basic: basePay,
     config: {
@@ -368,6 +450,7 @@ function payRunItem({ employee, days = {}, from, to, records = [], adjust = {} }
       tdsMonthly: num3(emp.tds_monthly)
     }
   });
+  const statutoryLines = netStatutory(statutoryFull, covered.statutory);
   const statutoryTotal = Math.round(statutoryLines.reduce((t, l) => t + l.amount, 0));
   const leave = dayRate ? { used: counts.leave, allowed: 0, exceeded: false, over: 0 } : leaveUse({ days, to, allowed: emp.paid_leave_per_month ?? emp.paidLeavePerMonth });
   const item = {
@@ -376,6 +459,8 @@ function payRunItem({ employee, days = {}, from, to, records = [], adjust = {} }
     department: emp.department,
     payType,
     daysWorked: dayRate ? counts.worked : null,
+    // Day-rate only: which days the base pay was for (see dayPayOf).
+    ...dayRate ? { dayPay: dayPayOf(days, emp.daily_rate ?? emp.dailyRate, from, to) } : {},
     dailyRate: num3(emp.daily_rate ?? emp.dailyRate),
     basePay,
     salary: salaried ? salaried.salary : null,

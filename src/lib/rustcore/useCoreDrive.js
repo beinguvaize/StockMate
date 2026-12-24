@@ -14,8 +14,9 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import { driveEnabled } from './flag';
+import { quietImport } from './quietLoad';
 
-const loadDrive = () => import('./drive');
+const loadDrive = () => quietImport('drive', () => import('./drive'));
 
 export function useCoreDrive(tenantId, cart, opts, totals, rows) {
   const on = driveEnabled(tenantId);

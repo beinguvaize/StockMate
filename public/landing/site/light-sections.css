@@ -1,0 +1,5 @@
+/* white theme: section overrides that must load after pages.css. Switched with light.css */
+.ft-vis{background:radial-gradient(600px circle at 50% 110%,rgba(232,137,12,.16),transparent 60%),linear-gradient(160deg,#EEF2F8,#F8F4EE);border-color:var(--line)}
+.inv{background:#fff;box-shadow:var(--sh3)}
+.route{background:#fff;box-shadow:var(--sh3)}
+.art .note{color:#7A4A00;background:#FFF5E8;border-color:rgba(180,83,9,.22)}

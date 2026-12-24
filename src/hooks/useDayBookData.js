@@ -12,6 +12,7 @@ import { supabase } from '../lib/supabase';
 import useRefetchOnFocus from './useRefetchOnFocus';
 import { usePageRead } from './usePageRead';
 import { carryAnchor } from '../lib/dayBook';
+import { withStatus } from '../lib/serverReach';
 
 const ALL_STORES = '00000000-0000-0000-0000-000000000000';
 
@@ -186,8 +187,8 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
       location_id: loc,
       tenant_id: tenantId,
     };
-    const { error } = await supabase
-      .from('day_book').upsert(payload, { onConflict: 'tenant_id,date,location_id' });
+    const { error } = withStatus(await supabase
+      .from('day_book').upsert(payload, { onConflict: 'tenant_id,date,location_id' }));
     if (!error) await fetchDayBookRecords();
     return { error };
   };

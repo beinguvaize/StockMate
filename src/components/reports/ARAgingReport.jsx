@@ -8,6 +8,7 @@ import { supabase } from '../../lib/supabase';
 import { useTenant } from '../../context/TenantContext';
 import { todayISOInAppTZ } from '../../lib/utils';
 import { AGE_BUCKETS, buildAging } from '../../lib/receivableAging';
+import { withStatus } from '../../lib/serverReach';
 
 /**
  * Customer Aging: what customers owe, by how long it has been unpaid.
@@ -27,7 +28,7 @@ const ARAgingReport = () => {
     if (!currentTenantId) return;
     setUnpaidLoading(true);
     setFailure('');
-    const { data, error } = await supabase.rpc('get_unpaid_sales', { p_tenant_id: currentTenantId });
+    const { data, error } = withStatus(await supabase.rpc('get_unpaid_sales', { p_tenant_id: currentTenantId }));
     if (error) {
       console.error('[aging] get_unpaid_sales failed', error);
       setFailure(error.message || 'Could not load what customers owe');

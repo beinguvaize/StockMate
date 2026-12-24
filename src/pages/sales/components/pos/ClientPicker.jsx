@@ -9,6 +9,8 @@ import { formatCurrency, generateRef, cn } from '../../../../lib/utils';
 import { nameBlur } from '../../../../lib/shopTextStyle';
 import { useNotifications } from '../../../../context/NotificationContext';
 import Kbd from './Kbd';
+import BalanceFigure, { BalanceStrip } from '../../../../components/ui/BalanceFigure';
+import { editBillAccount } from '../../lib/editBillAccount';
 import DuplicateClientDialog from '../../../../components/clients/DuplicateClientDialog';
 import { safeFindDuplicateClients } from '../../../../lib/duplicateClient';
 
@@ -32,8 +34,24 @@ const matches = (c, q) => {
  *
  * `locked`: the payment step shows the client but does not change it.
  */
+/**
+ * The strip's figures. A new bill: the balance and balance + bill (nothing
+ * paid). Editing a saved bill of this client: the balance WITHOUT this bill
+ * and, after, that plus what this bill leaves unpaid if its saved payment
+ * stays (lib/editBillAccount, the payment step's own rule).
+ */
+function stripFigures(client, billTotal, editBill) {
+  const balance = Number(client?.outstanding_balance || 0);
+  if (!editBill) return { balance, billTotal };
+  const paid = Math.min(Math.max(0, Number(editBill.paid) || 0), Number(billTotal) || 0);
+  const a = editBillAccount({ balance, clientId: client?.id, edit: editBill, total: billTotal, paidNow: paid });
+  return a.withoutThisBill
+    ? { balance: a.owes, billTotal, after: a.after, nowNote: 'without this bill' }
+    : { balance, billTotal: Math.max(0, (Number(billTotal) || 0) - paid) };
+}
+
 export default function ClientPicker({
-  clients, selectedId, onSelect, open, onOpenChange, inputRef, currentTenantId, onAdded, onClosed, locked = false,
+  clients, selectedId, onSelect, open, onOpenChange, inputRef, currentTenantId, onAdded, onClosed, locked = false, billTotal = 0, editBill = null, cur = '₹',
 }) {
   const { addNotification } = useNotifications();
   const wrapRef = useRef(null);
@@ -50,7 +68,6 @@ export default function ClientPicker({
   useEffect(() => { setErr(''); }, [newCust]);
 
   const selected = selectedId !== 'WALKIN' ? clients.find((c) => c.id === selectedId) : null;
-  const owes = Number(selected?.outstanding_balance) || 0;
 
   const close = () => { onOpenChange(false); setQ(''); setShowAdd(false); onClosed?.(); };
   const pick = (id) => { onSelect(id); close(); };
@@ -130,10 +147,15 @@ export default function ClientPicker({
             <b className="block font-tight text-[13.5px] font-semibold text-ink truncate">{selected ? (selected.name || 'Unknown') : 'Walk-in customer'}</b>
             <small className="block text-[12px] text-mute truncate tabular-nums">
               {selected
-                ? [selected.phone, owes > 0 ? `owes ${formatCurrency(owes)}` : null].filter(Boolean).join(' · ') || 'No phone'
+                ? selected.phone || 'No phone'
                 : 'No client on this bill'}
             </small>
           </span>
+          {locked && selected && (
+            /* Payment step: the balance on the chip, red / green / grey. */
+            <BalanceFigure amount={selected.outstanding_balance} cur={cur} size="row" settledAs="pill"
+              fmt={(n) => formatCurrency(n, cur)} className="shrink-0 [&>b]:text-[14px]" />
+          )}
           {!locked && (
             <>
               <Button variant={selected ? 'link' : 'secondary'} size="xs" className={selected ? 'px-0 h-auto' : 'bg-surface'}
@@ -172,6 +194,10 @@ export default function ClientPicker({
           <button type="button" onClick={close} aria-label="Close client search"
             className="absolute right-3 top-1/2 -translate-y-1/2 text-mute hover:text-ink"><X size={12} /></button>
         </div>
+      )}
+
+      {selected && !open && !locked && (
+        <BalanceStrip {...stripFigures(selected, billTotal, editBill)} cur={cur} className="mt-1.5" />
       )}
 
       {open && (

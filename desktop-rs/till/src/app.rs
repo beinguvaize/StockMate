@@ -125,7 +125,6 @@ pub enum Msg {
     BelowCost = 5,
     CreditNeedsCustomer = 6,
     MoreThanLeft = 7,
-    NotBuilt = 8,
     QtyMin = 9,
     DiscountTooBig = 10,
     NothingToHold = 11,
@@ -173,7 +172,7 @@ pub enum Msg {
     /// arg: bill number
     Reprinting = 48,
     NoSaleDone = 49,
-    ShiftPrintNotBuilt = 50,
+    ShiftPrinting = 50,
     PickPrinter = 51,
     NeedAddress = 52,
     NeedFolder = 53,
@@ -187,6 +186,10 @@ pub enum Msg {
     PrintingSlip = 58,
     /// The return was not saved. arg: SQLite's own reason ("" = the disk is full)
     ReturnNotSaved = 59,
+    /// The first-setup marker could not be removed. arg: its name
+    SetupFileStays = 60,
+    /// Something beside the saved bill failed. arg: what
+    BesideTheBill = 61,
 }
 
 /// Local setting keys for the Animations choice and auto mode's verdict.
@@ -556,6 +559,10 @@ pub struct Till {
     restored: usize,
     /// Why the data could not be opened (Screen::Blocked).
     pub blocked: Option<OpenFail>,
+    /// The last numbers in the data, to compare with the last printed bill (Screen::Blocked).
+    pub last_bill_remade: Option<String>,
+    /// Why the answer to that could not be saved.
+    pub last_bill_error: Option<String>,
 
     // server link (None: no server configured; the till works on its own)
     pub net: Option<NetView>,
@@ -662,6 +669,8 @@ impl Till {
             saved_cart: Bill::default(),
             restored: 0,
             blocked: None,
+            last_bill_remade: None,
+            last_bill_error: None,
             net: None,
             wake: false,
             outbox_mark: 0,
@@ -787,6 +796,7 @@ impl Till {
         let used = self.key_inner(k, m);
         self.persist_cart();
         self.note_outbox();
+        self.note_store_problem();
         used
     }
 
@@ -794,6 +804,28 @@ impl Till {
     pub fn note_problem(&mut self, why: &str) {
         eprintln!("bookledger till: {why}");
         self.show_toast(Toast::Msg(Msg::ServerSetup, why.to_string()));
+    }
+
+    /// The first-setup marker would not go away (`secure::setup_problem`): said at every start.
+    pub fn note_setup_file(&mut self, why: &str) {
+        eprintln!("bookledger till: {why}");
+        self.show_toast(Toast::Msg(Msg::SetupFileStays, crate::secure::SETUP_FILE.into()));
+    }
+
+    /// Shows the question about a `last-bill` that was made again, until it is answered.
+    pub fn ask_last_bill(&mut self) {
+        self.last_bill_remade = self.store.last_bill_remade();
+        if self.last_bill_remade.is_some() {
+            self.screen = Screen::Blocked;
+        }
+    }
+
+    /// What the store has to say beside a save that worked (`TillStore::take_problem`).
+    pub fn note_store_problem(&mut self) {
+        if let Some(why) = self.store.take_problem() {
+            eprintln!("bookledger till: {why}");
+            self.show_toast(Toast::Msg(Msg::BesideTheBill, why));
+        }
     }
 
     /// Sets `wake` when a save put something new on the waiting list.
@@ -877,6 +909,20 @@ impl Till {
 
     fn key_inner(&mut self, k: Key, m: Mods) -> bool {
         if self.screen == Screen::Blocked {
+            // F10, not Enter: a barcode scanner sends Enter
+            if self.last_bill_remade.is_some() && k == Key::F(10) {
+                match self.store.confirm_last_bill() {
+                    Ok(()) => {
+                        self.last_bill_remade = None;
+                        self.last_bill_error = None;
+                        self.screen = Screen::SignIn;
+                    }
+                    Err(e) => {
+                        eprintln!("bookledger till: {e:?}");
+                        self.last_bill_error = Some(not_saved_reason(&e));
+                    }
+                }
+            }
             return true;
         }
         // A toast goes away on the next key (it also times out after 4 s).
@@ -2059,6 +2105,47 @@ impl Till {
         self.store.expected_cash()
     }
 
+    /// The open shift's figures for the close shift screen AND its printed summary (one
+    /// place, so the slip always says what the screen says). None with no open shift.
+    pub fn shift_summary(&self) -> Option<crate::receipt::ShiftSummary> {
+        let shift = self.store.shift()?;
+        let by = self.by_method();
+        let refunds = self.refunds_by_method();
+        let bills: Vec<_> = self.store.shift_bills().into_iter().filter(|b| !b.voided).collect();
+        Some(crate::receipt::ShiftSummary {
+            shop: self.store.shop(),
+            counter: self.store.till_name(),
+            cashier: self.cashier.as_ref().map(|c| c.name.clone()).unwrap_or_default(),
+            opened_at: shift.opened_at,
+            printed_at: self.clock.now(),
+            bills: bills.len(),
+            returns: self.store.shift_returns().len(),
+            expected: [self.expected_cash(), by[1] - refunds[1], by[2] - refunds[2], by[3] - refunds[3]],
+            opening_cash: shift.opening_cash,
+            cash_sales: by[0],
+            cash_refunds: refunds[0],
+            counted: self.cur.parse(&self.cs_counted),
+            note: self.cs_note.clone(),
+            sales: bills.iter().map(|b| b.totals.total).sum(),
+            refunds: refunds.iter().sum(),
+            discounts: bills.iter().map(|b| b.totals.discount).sum(),
+            waiting: self.store.waiting().bills,
+            held: self.store.held().len(),
+        })
+    }
+
+    /// Ctrl+P on close shift: the summary slip, with what is on screen now.
+    fn print_shift_summary(&mut self) {
+        if !self.printer_set() {
+            self.show_toast(Toast::Msg(Msg::NoPrinter, String::new()));
+            return;
+        }
+        let Some(sum) = self.shift_summary() else { return };
+        let rows = crate::receipt::shift_rows(&sum, &self.spool.words(), &self.cur);
+        self.spool.slip("shift-summary", rows);
+        self.show_toast(Toast::Msg(Msg::ShiftPrinting, String::new()));
+    }
+
     fn key_close_shift(&mut self, k: Key, m: Mods) {
         match k {
             Key::Esc => self.go_billing(),
@@ -2079,9 +2166,7 @@ impl Till {
                 self.show_toast(Toast::Msg(Msg::ShiftClosed, String::new()));
             }
             Key::F(1) => self.go_billing(),
-            Key::Char(ref c) if m.ctrl && c.eq_ignore_ascii_case("p") => {
-                self.show_toast(Toast::Msg(Msg::ShiftPrintNotBuilt, String::new()));
-            }
+            Key::Char(ref c) if m.ctrl && c.eq_ignore_ascii_case("p") => self.print_shift_summary(),
             Key::Backspace => {
                 if self.cs_field == 0 {
                     self.cs_counted.pop();
@@ -2640,7 +2725,7 @@ impl Till {
                 // nothing was written (one transaction) and nothing paid out (the drawer
                 // opens only after a save): the real reason, logged, the quantities kept
                 eprintln!("bookledger till: return against bill {} not saved: {e:?}", b.number);
-                self.set_msg(Msg::ReturnNotSaved, return_fail_reason(&e));
+                self.set_msg(Msg::ReturnNotSaved, not_saved_reason(&e));
             }
         }
     }
@@ -2691,8 +2776,8 @@ impl Till {
     }
 }
 
-/// Why a return was not saved, in the store's own words.
-fn return_fail_reason(e: &StoreError) -> String {
+/// Why something was not saved, in the store's own words.
+fn not_saved_reason(e: &StoreError) -> String {
     match e {
         StoreError::DiskFull => "the disk is full".into(),
         StoreError::Db(why) => why.clone(),
@@ -3643,6 +3728,51 @@ mod tests {
         assert_eq!(t.offline_view().banner, Banner::Offline24);
     }
 
+    /// The clock was a year ahead for one bill, then it was put right. Without the internet
+    /// that cannot be told from a clock that was set back. The server knows: one contact is enough.
+    #[test]
+    fn a_bill_from_a_clock_far_ahead_blocks_no_bills_after_the_next_contact() {
+        use crate::clock::SystemClock;
+        use crate::synccheck::{fast_knobs, key_source, test_spec, wait};
+        use std::time::Duration;
+        let dir = std::env::temp_dir().join(format!("till-clock-ahead-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let m = crate::mock::Mock::start(9);
+        m.seed_catalogue(5);
+        let now = SystemClock { offset_minutes: 330 }.now();
+        let ahead = Stamp::from_unix(now.unix + 365 * 86_400, 330);
+        let mut s = crate::secure::open_till_store(&dir, &key_source(&dir), now.unix).unwrap();
+        let contact = || {
+            let h = crate::sync::start(test_spec(&dir, &m.url, fast_knobs()).unwrap()).unwrap();
+            h.sign_in(crate::mock::EMAIL.into(), crate::mock::PASSWORD.into());
+            assert!(wait(&h, Duration::from_secs(10), |st| st.phase == crate::sync::Phase::Linked && st.pulls >= 1), "{:?}", h.status());
+            h.stop();
+        };
+        contact();
+
+        s.open_shift(crate::store::Shift { id: String::new(), cashier_id: 1, opened_at: ahead, opening_cash: 0, count_skipped: false }).unwrap();
+        let p = s.search_products("item", 1).0.remove(0);
+        let line = Line { product_id: p.id, name: p.name, code: p.code, qty: MILLI, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost };
+        let bill = Bill { lines: vec![line], discount: 0, customer_id: None, mode: s.tax_mode() };
+        let total = bill.totals().total;
+        s.save_bill(ahead, bill, vec![(Method::Cash, total)], 0).unwrap();
+
+        // put right, and no internet: it says so and makes no bill
+        let t = Till::new(Box::new(s), Rc::new(FixedClock::at(now)), INR, GST);
+        assert_eq!(t.offline_view().banner, Banner::ClockStop);
+        assert!(matches!(t.bill_stop(), Some((Msg::ClockBehind, _))));
+
+        contact();
+        assert_eq!(t.bill_stop(), None, "the server has confirmed the time");
+        assert!(!matches!(t.offline_view().banner, Banner::ClockStop | Banner::ClockWarn | Banner::HardStop));
+
+        // set back now, it is behind what the server said: stopped as before, connected or not
+        let t = Till::new(t.store, Rc::new(FixedClock::at(Stamp::from_unix(now.unix - 7 * 3600, 330))), INR, GST);
+        assert!(matches!(t.bill_stop(), Some((Msg::ClockBehind, _))));
+        drop(t);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn demo_keys_are_off_unless_asked() {
         let mut t = till();
@@ -3761,6 +3891,49 @@ mod tests {
         let text = String::from_utf8_lossy(slip);
         assert!(text.contains("Bill #C1/26-27/1"), "{text}");
         assert_eq!(text.matches("TOTAL").count(), 1);
+    }
+
+    #[test]
+    fn close_shift_ctrl_p_prints_the_summary_the_screen_shows_and_closes_nothing() {
+        let mut t = signed_in();
+        // no printer: says so, prints nothing
+        typ(&mut t, "sugar 1");
+        press(&mut t, Key::Enter);
+        pay_cash_exact(&mut t);
+        press(&mut t, Key::F(12));
+        assert_eq!(t.screen, Screen::CloseShift);
+        ctrl(&mut t, "p");
+        assert!(matches!(t.toast, Some(Toast::Msg(Msg::NoPrinter, _))));
+        // a printer: the slip carries the screen's figures and the typed count and note
+        let fake = crate::fakeprinter::FakePrinter::start(crate::fakeprinter::Behaviour::Normal);
+        set_tcp(&mut t, fake.port(), crate::printer::Mode::Text);
+        press(&mut t, Key::F(12));
+        let sum = t.shift_summary().expect("open shift");
+        let short = sum.expected[0] - 1_000;
+        let typed = t.cur.format_number(short).replace(',', "");
+        typ(&mut t, &typed);
+        press(&mut t, Key::Tab);
+        typ(&mut t, "counted twice");
+        let mark = t.store.outbox_mark();
+        ctrl(&mut t, "p");
+        assert!(matches!(t.toast, Some(Toast::Msg(Msg::ShiftPrinting, _))));
+        settle(&mut t);
+        let jobs = fake.wait_jobs(1);
+        let text = String::from_utf8_lossy(jobs.last().unwrap()).to_string();
+        let sum = t.shift_summary().unwrap();
+        assert_eq!(sum.counted, Some(short));
+        assert_eq!(sum.difference(), Some(-1_000));
+        assert!(text.contains("SHIFT SUMMARY"), "{text}");
+        assert!(text.contains("Short by Rs.10.00"), "{text}");
+        assert!(text.contains("Note: counted twice"), "{text}");
+        let ascii = crate::receipt::ascii(&t.cur.format(sum.expected[0]));
+        assert!(text.contains(&ascii), "expected cash {ascii} in {text}");
+        assert!(text.contains(&crate::receipt::ascii(&t.cur.format(sum.net()))), "{text}");
+        // printing changes nothing: still on close shift, shift open, nothing queued
+        assert_eq!(t.screen, Screen::CloseShift);
+        assert!(t.store.shift().is_some());
+        assert_eq!(t.store.outbox_mark(), mark);
+        assert_eq!(t.cs_note, "counted twice");
     }
 
     #[test]

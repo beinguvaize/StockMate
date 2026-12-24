@@ -345,6 +345,22 @@ export function varianceOf(physical, closingBal) {
   return (parseFloat(physical) || 0) - closingBal;
 }
 
+/**
+ * A CLOSED day's verdict: the SAVED count against the book as it reads NOW,
+ * the same way the phone does (counted - current closing). Saved rows are never
+ * rewritten. A day with no saved count keeps its saved variance as it is.
+ * `closingWas` is the saved closing when it differs from today's book, else null.
+ */
+export function closedDayVerdict({ savedCounted, savedVariance, savedClosing, bookNow }) {
+  const counted = savedCounted != null ? Number(savedCounted) : null;
+  const variance = counted != null
+    ? Math.round((counted - bookNow) * 100) / 100
+    : (savedVariance != null ? Number(savedVariance) : null);
+  const was = savedClosing != null ? Number(savedClosing) : null;
+  const closingWas = counted != null && was != null && Math.abs(was - bookNow) >= 0.01 ? was : null;
+  return { variance, closingWas };
+}
+
 /** How a count compares with the book: tone + words, as the page has always said them. */
 export function varianceLook(v, { surplusWord = 'Cash Over' } = {}) {
   if (v == null) return null;
@@ -431,9 +447,28 @@ export function closedAtLabel(v) {
   return time ? `${formatDate(v)}, ${time}` : formatDate(v);
 }
 
+/**
+ * One row's variance and closing for History and its summary. Only the
+ * selected closed, counted row of THIS drawer (same date AND same location)
+ * is judged against today's book; every other row keeps its saved figures.
+ */
+export function rowVerdict(rec, bookNow = null) {
+  const saved = rec.variance != null ? Number(rec.variance) : null;
+  const closing = rec.closing_balance;
+  if (bookNow && rec.is_closed && rec.date === bookNow.date && rec.physical_cash != null
+      && (rec.location_id || ALL_STORES) === (bookNow.location || ALL_STORES)) {
+    return {
+      variance: closedDayVerdict({ savedCounted: rec.physical_cash, savedVariance: rec.variance, savedClosing: closing, bookNow: bookNow.closing }).variance,
+      closing: bookNow.closing,
+    };
+  }
+  return { variance: saved, closing: closing == null ? null : Number(closing) || 0 };
+}
+
 /** History strip: the same counts and sums the page showed. */
-export function historySummary(dayBook = []) {
+export function historySummary(dayBook = [], { bookNow = null } = {}) {
   const rows = dayBook || [];
+  const vOf = (r) => rowVerdict(r, bookNow).variance;
   const totalSales = rows.reduce((s, r) => s + (Number(r.total_sales) || 0), 0);
   const totalExp = rows.reduce((s, r) => s + (Number(r.total_expenses) || 0), 0);
   return {
@@ -442,8 +477,8 @@ export function historySummary(dayBook = []) {
     totalSales,
     totalExp,
     net: totalSales - totalExp,
-    discrepDays: rows.filter(r => r.variance != null && Math.abs(Number(r.variance)) >= 0.01).length,
-    shortDays: rows.filter(r => r.variance != null && Number(r.variance) < -0.01).length,
+    discrepDays: rows.filter(r => vOf(r) != null && Math.abs(vOf(r)) >= 0.01).length,
+    shortDays: rows.filter(r => vOf(r) != null && vOf(r) < -0.01).length,
   };
 }
 
@@ -451,14 +486,16 @@ export function historySummary(dayBook = []) {
  * History table rows, newest first. A figure the day_book row does not
  * hold (an open day has no totals until it is closed) is null, drawn "—".
  */
-export function historyRows(dayBook = [], { today, selectedDate } = {}) {
+export function historyRows(dayBook = [], { today, selectedDate, bookNow = null } = {}) {
   const n = (v) => (v == null ? null : Number(v) || 0);
   return [...(dayBook || [])]
     .sort((a, b) => b.date.localeCompare(a.date))
     .map(rec => {
       const sales = n(rec.total_sales);
       const exp = n(rec.total_expenses);
-      const variance = rec.variance != null ? Number(rec.variance) : null;
+      const v = rowVerdict(rec, bookNow);
+      const variance = v.variance;
+      const closing = rec.closing_balance == null ? null : v.closing;
       return {
         key: rec.id || rec.date,
         date: rec.date,
@@ -468,7 +505,7 @@ export function historyRows(dayBook = [], { today, selectedDate } = {}) {
         opening: n(rec.opening_balance),
         sales,
         expenses: exp,
-        closing: n(rec.closing_balance),
+        closing,
         net: sales == null && exp == null ? null : (sales || 0) - (exp || 0),
         variance,
         hasDiscrep: variance != null && Math.abs(variance) >= 0.01,

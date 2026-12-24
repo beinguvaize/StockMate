@@ -66,6 +66,22 @@ function isNetworkError(err) {
   );
 }
 
+/** The row a queued entry makes when it is sent: a bill, or an insert's own row. */
+const rowMadeBy = (op) => (op.table === 'process_sale' ? `sales ${op.payload?.p_id}`
+  : op.type === 'insert' ? `${op.table} ${op.payload?.id}` : null);
+
+/** The rows still to be made by `ops`. */
+export const rowsToCome = (ops) => new Set(ops.map(rowMadeBy).filter(Boolean));
+
+/**
+ * Must this update match a row to be done? A bill's, always; any other only
+ * while the entry that makes its row is still queued. The rest: as sent.
+ */
+export const mustMatchRow = (op, toCome) => op.table === 'sales' || toCome.has(`${op.table} ${op.payload?.id}`);
+
+// restUpdate's words (lib/supabase.js) for an update that matched nothing.
+const NO_ROW = /^No matching row was updated/;
+
 // ─── Push outbox → Supabase ──────────────────────────────────────────────────
 
 /**
@@ -81,11 +97,21 @@ export async function pushOutbox() {
   if (!supabase) return result;
   try {
     const ops = await allOps();
+    const billsNotSent = new Set();
+    const toCome = rowsToCome(ops.filter((op) => opBelongsTo(op, getActiveOwner())));
     for (const op of ops) {
       if (!opBelongsTo(op, getActiveOwner())) {
         result.skipped += 1;
         continue;
       }
+      // Its bill was refused a moment ago: there is nothing to update yet.
+      // Kept, and not counted as a try of its own.
+      if (op.table === 'sales' && op.type === 'update' && billsNotSent.has(op.payload?.id)) continue;
+      // Given up on: the server kept having no such bill for this login, and
+      // the bill is not waiting here either. Sent again only when asked
+      // (Retry All or Replay in Sync Diagnostics).
+      if (op.table === 'sales' && op.type === 'update' && op.status === 'FAILED'
+        && NO_ROW.test(op.lastError || '') && !toCome.has(`sales ${op.payload?.id}`)) continue;
       try {
         // rest* helpers hit PostgREST directly with their own timeout guard —
         // never the supabase-js auth queue (which can deadlock and hang sync).
@@ -98,7 +124,9 @@ export async function pushOutbox() {
         } else if (op.type === 'insert') {
           res = await withTimeout(restInsert(op.table, op.payload), SYNC_CALL_TIMEOUT_MS, `insert ${op.table}`);
         } else if (op.type === 'update') {
-          res = await withTimeout(restUpdate(op.table, op.payload, { id: op.payload.id }), SYNC_CALL_TIMEOUT_MS, `update ${op.table}`);
+          // expectRow: an update that matched no row is not done. It stays
+          // queued with that reason instead of being dropped as sent.
+          res = await withTimeout(restUpdate(op.table, op.payload, { id: op.payload.id }, { expectRow: mustMatchRow(op, toCome) }), SYNC_CALL_TIMEOUT_MS, `update ${op.table}`);
         } else if (op.type === 'delete') {
           res = await withTimeout(
             restUpdate(op.table, { deleted_at: new Date().toISOString() }, { id: op.payload.id }),
@@ -110,9 +138,13 @@ export async function pushOutbox() {
         }
 
         await removeOp(op.opId);
+        toCome.delete(rowMadeBy(op));
         result.sent += 1;
       } catch (err) {
         console.warn(`[offline/sync] push failed for op ${op.opId} (${op.type} ${op.table}):`, err);
+        if (op.table === 'process_sale') billsNotSent.add(op.payload?.p_id);
+        // Its row is still to come from this queue: wait, and use up no try.
+        if (op.type === 'update' && NO_ROW.test(err?.message || '') && toCome.has(`${op.table} ${op.payload?.id}`)) continue;
 
         if (isNetworkError(err)) {
           // Don't burn an attempt for transient network failures — we'll

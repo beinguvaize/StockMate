@@ -15,46 +15,53 @@ export const REPORT_GROUPS = [
 ];
 
 /** Every report, in the order the hub listed them. `blurb` is the line the
- *  home cards carry (reports-03). */
+ *  home cards carry (reports-03).
+ *
+ *  `plan` is the reports split (owner, 16 Dec; Director, 17 Dec): GROWTH =
+ *  basic (run the day, file GST, Profit & Loss), PRO = detailed (analysis
+ *  and full accounts), opened by the `reports_detailed` plan feature.
+ *  `module` ties a report to a module instead (Deliveries = vehicles, Staff
+ *  & Payroll = payroll, which keeps the Growth grandfather rule). The Reports
+ *  module itself is Growth and up, so FREE never reaches this list. */
 export const REPORT_CATALOGUE = [
   // Operations
-  { id: 'BUSINESS', group: 'OPERATIONAL', label: 'Business Report', blurb: 'Did we make money, sales, cash position', permission: 'sales' },
-  { id: 'DAILY_SALES', group: 'OPERATIONAL', label: 'Daily Sales', blurb: 'Every bill by day, with filters', permission: 'sales' },
-  { id: 'INVENTORY', group: 'OPERATIONAL', label: 'Inventory', blurb: 'Stock value, dead and idle stock', permission: 'inventory' },
-  { id: 'PROFITABILITY', group: 'OPERATIONAL', label: 'Product Margins', blurb: 'Margin per item, loss makers', permission: 'inventory' },
-  { id: 'LOGISTICS', group: 'OPERATIONAL', label: 'Deliveries', blurb: 'Vehicles and territories', permission: 'inventory' },
-  { id: 'HR', group: 'OPERATIONAL', label: 'Staff & Payroll', blurb: 'Staff, salaries, pay runs', permission: 'reports' },
-  { id: 'CLIENTS', group: 'OPERATIONAL', label: 'Clients', blurb: 'Outstanding and credit use', permission: 'clients' },
-  { id: 'EXPENSES', group: 'OPERATIONAL', label: 'Expenses', blurb: 'Spending by category', permission: 'expenses' },
-  { id: 'CLIENT_STATEMENT', group: 'OPERATIONAL', label: 'Client Statement', blurb: 'One client, bills and payments', permission: 'clients' },
-  { id: 'BILL_PROFIT', group: 'OPERATIONAL', label: 'Bill Profit', blurb: 'Profit on every bill', permission: 'sales' },
-  { id: 'LOW_STOCK', group: 'OPERATIONAL', label: 'Low Stock', blurb: 'Items at or below reorder level', permission: 'inventory' },
-  { id: 'EXPIRY', group: 'OPERATIONAL', label: 'Expiry Tracking', blurb: 'Batches near expiry, write off', permission: 'inventory' },
-  { id: 'UNVERIFIED_COST', group: 'OPERATIONAL', label: 'Unverified Cost', blurb: 'Stock whose cost nobody confirmed', permission: 'inventory' },
-  { id: 'IMEI_SERIAL', group: 'OPERATIONAL', label: 'IMEI / Serial', blurb: 'Serial numbers sold', permission: 'inventory' },
-  { id: 'SALES_BY_PARTY', group: 'OPERATIONAL', label: 'Sales by Party', blurb: 'Sales and purchases per party', permission: 'sales' },
-  { id: 'PARTY_PROFIT', group: 'OPERATIONAL', label: 'Party Profit', blurb: 'Profit per customer', permission: 'reports' },
-  { id: 'CATEGORY_PROFIT', group: 'OPERATIONAL', label: 'Category Profit', blurb: 'Profit per category', permission: 'inventory' },
-  { id: 'ALL_TRANSACTIONS', group: 'OPERATIONAL', label: 'All Transactions', blurb: 'Every rupee in and out', permission: 'reports' },
-  { id: 'ITEM_PARTY', group: 'OPERATIONAL', label: 'Item × Party', blurb: 'Who buys what', permission: 'sales' },
-  { id: 'PRODUCT_SALES', group: 'OPERATIONAL', label: 'Product Sales', blurb: 'One item, buyers and trend', permission: 'sales' },
-  { id: 'PRODUCT_MOVEMENT', group: 'OPERATIONAL', label: 'Fast / Slow Movers', blurb: 'What sells, what sits', permission: 'inventory' },
-  { id: 'PURCHASES', group: 'OPERATIONAL', label: 'Purchases', blurb: 'Bought by supplier and item', permission: 'purchases' },
+  { id: 'BUSINESS', group: 'OPERATIONAL', label: 'Business Report', blurb: 'Did we make money, sales, cash position', permission: 'sales', plan: 'GROWTH' },
+  { id: 'DAILY_SALES', group: 'OPERATIONAL', label: 'Daily Sales', blurb: 'Every bill by day, with filters', permission: 'sales', plan: 'GROWTH' },
+  { id: 'INVENTORY', group: 'OPERATIONAL', label: 'Inventory', blurb: 'Stock value, dead and idle stock', permission: 'inventory', plan: 'GROWTH' },
+  { id: 'PROFITABILITY', group: 'OPERATIONAL', label: 'Product Margins', blurb: 'Margin per item, loss makers', permission: 'inventory', plan: 'PRO' },
+  { id: 'LOGISTICS', group: 'OPERATIONAL', label: 'Deliveries', blurb: 'Vehicles and territories', permission: 'inventory', plan: 'PRO', module: 'vehicles' },
+  { id: 'HR', group: 'OPERATIONAL', label: 'Staff & Payroll', blurb: 'Staff, salaries, pay runs', permission: 'reports', plan: 'PRO', module: 'payroll' },
+  { id: 'CLIENTS', group: 'OPERATIONAL', label: 'Clients', blurb: 'Outstanding and credit use', permission: 'clients', plan: 'GROWTH' },
+  { id: 'EXPENSES', group: 'OPERATIONAL', label: 'Expenses', blurb: 'Spending by category', permission: 'expenses', plan: 'GROWTH' },
+  { id: 'CLIENT_STATEMENT', group: 'OPERATIONAL', label: 'Client Statement', blurb: 'One client, bills and payments', permission: 'clients', plan: 'GROWTH' },
+  { id: 'BILL_PROFIT', group: 'OPERATIONAL', label: 'Bill Profit', blurb: 'Profit on every bill', permission: 'sales', plan: 'PRO' },
+  { id: 'LOW_STOCK', group: 'OPERATIONAL', label: 'Low Stock', blurb: 'Items at or below reorder level', permission: 'inventory', plan: 'GROWTH' },
+  { id: 'EXPIRY', group: 'OPERATIONAL', label: 'Expiry Tracking', blurb: 'Batches near expiry, write off', permission: 'inventory', plan: 'GROWTH' },
+  { id: 'UNVERIFIED_COST', group: 'OPERATIONAL', label: 'Unverified Cost', blurb: 'Stock whose cost nobody confirmed', permission: 'inventory', plan: 'GROWTH' },
+  { id: 'IMEI_SERIAL', group: 'OPERATIONAL', label: 'IMEI / Serial', blurb: 'Serial numbers sold', permission: 'inventory', plan: 'GROWTH' },
+  { id: 'SALES_BY_PARTY', group: 'OPERATIONAL', label: 'Sales by Party', blurb: 'Sales and purchases per party', permission: 'sales', plan: 'PRO' },
+  { id: 'PARTY_PROFIT', group: 'OPERATIONAL', label: 'Party Profit', blurb: 'Profit per customer', permission: 'reports', plan: 'PRO' },
+  { id: 'CATEGORY_PROFIT', group: 'OPERATIONAL', label: 'Category Profit', blurb: 'Profit per category', permission: 'inventory', plan: 'PRO' },
+  { id: 'ALL_TRANSACTIONS', group: 'OPERATIONAL', label: 'All Transactions', blurb: 'Every rupee in and out', permission: 'reports', plan: 'PRO' },
+  { id: 'ITEM_PARTY', group: 'OPERATIONAL', label: 'Item × Party', blurb: 'Who buys what', permission: 'sales', plan: 'PRO' },
+  { id: 'PRODUCT_SALES', group: 'OPERATIONAL', label: 'Product Sales', blurb: 'One item, buyers and trend', permission: 'sales', plan: 'PRO' },
+  { id: 'PRODUCT_MOVEMENT', group: 'OPERATIONAL', label: 'Fast / Slow Movers', blurb: 'What sells, what sits', permission: 'inventory', plan: 'PRO' },
+  { id: 'PURCHASES', group: 'OPERATIONAL', label: 'Purchases', blurb: 'Bought by supplier and item', permission: 'purchases', plan: 'GROWTH' },
   // Accounting
-  { id: 'BALANCE_SHEET', group: 'ACCOUNTING', label: 'Balance Sheet', blurb: 'Assets, liabilities, equity', permission: 'reports' },
-  { id: 'TRIAL_BALANCE', group: 'ACCOUNTING', label: 'Trial Balance', blurb: 'Debits and credits by account', permission: 'reports' },
-  { id: 'GENERAL_LEDGER', group: 'ACCOUNTING', label: 'General Ledger', blurb: 'Every journal entry', permission: 'reports' },
-  { id: 'CASH_FLOW', group: 'ACCOUNTING', label: 'Cash Flow', blurb: 'Operating, investing, financing', permission: 'reports' },
-  { id: 'AR_AGING', group: 'ACCOUNTING', label: 'Customer Aging', blurb: 'What customers owe, by age', permission: 'clients' },
-  { id: 'AP_AGING', group: 'ACCOUNTING', label: 'Supplier Aging', blurb: 'What you owe, by age', permission: 'inventory' },
-  { id: 'BUDGET_ACTUAL', group: 'ACCOUNTING', label: 'Budget vs Actual', blurb: 'Plan against what happened', permission: 'reports' },
-  { id: 'YOY', group: 'ACCOUNTING', label: 'Year Comparison', blurb: 'This year against last', permission: 'reports' },
-  { id: 'FINANCIALS', group: 'ACCOUNTING', label: 'Profit & Loss', blurb: 'Revenue, costs, net profit', permission: 'reports' },
+  { id: 'BALANCE_SHEET', group: 'ACCOUNTING', label: 'Balance Sheet', blurb: 'Assets, liabilities, equity', permission: 'reports', plan: 'PRO' },
+  { id: 'TRIAL_BALANCE', group: 'ACCOUNTING', label: 'Trial Balance', blurb: 'Debits and credits by account', permission: 'reports', plan: 'PRO' },
+  { id: 'GENERAL_LEDGER', group: 'ACCOUNTING', label: 'General Ledger', blurb: 'Every journal entry', permission: 'reports', plan: 'PRO' },
+  { id: 'CASH_FLOW', group: 'ACCOUNTING', label: 'Cash Flow', blurb: 'Operating, investing, financing', permission: 'reports', plan: 'PRO' },
+  { id: 'AR_AGING', group: 'ACCOUNTING', label: 'Customer Aging', blurb: 'What customers owe, by age', permission: 'clients', plan: 'GROWTH' },
+  { id: 'AP_AGING', group: 'ACCOUNTING', label: 'Supplier Aging', blurb: 'What you owe, by age', permission: 'inventory', plan: 'GROWTH' },
+  { id: 'BUDGET_ACTUAL', group: 'ACCOUNTING', label: 'Budget vs Actual', blurb: 'Plan against what happened', permission: 'reports', plan: 'PRO' },
+  { id: 'YOY', group: 'ACCOUNTING', label: 'Year Comparison', blurb: 'This year against last', permission: 'reports', plan: 'PRO' },
+  { id: 'FINANCIALS', group: 'ACCOUNTING', label: 'Profit & Loss', blurb: 'Revenue, costs, net profit', permission: 'reports', plan: 'GROWTH' },
   // GST
-  { id: 'GSTR1', group: 'COMPLIANCE', label: 'GSTR-1', blurb: 'Outward supplies, HSN, documents', permission: 'reports' },
-  { id: 'GSTR3B', group: 'COMPLIANCE', label: 'GSTR-3B', blurb: 'Monthly summary, set-off, ITC ledger', permission: 'reports' },
-  { id: 'PURCHASE_REGISTER', group: 'COMPLIANCE', label: 'Purchase Register', blurb: 'Bills with GST for ITC', permission: 'reports' },
-  { id: 'GSTR2B_RECON', group: 'COMPLIANCE', label: 'GSTR-2B Reconciliation', blurb: 'Match the portal 2B to your bills', permission: 'reports' },
+  { id: 'GSTR1', group: 'COMPLIANCE', label: 'GSTR-1', blurb: 'Outward supplies, HSN, documents', permission: 'reports', plan: 'GROWTH' },
+  { id: 'GSTR3B', group: 'COMPLIANCE', label: 'GSTR-3B', blurb: 'Monthly summary, set-off, ITC ledger', permission: 'reports', plan: 'GROWTH' },
+  { id: 'PURCHASE_REGISTER', group: 'COMPLIANCE', label: 'Purchase Register', blurb: 'Bills with GST for ITC', permission: 'reports', plan: 'GROWTH' },
+  { id: 'GSTR2B_RECON', group: 'COMPLIANCE', label: 'GSTR-2B Reconciliation', blurb: 'Match the portal 2B to your bills', permission: 'reports', plan: 'GROWTH' },
 ];
 
 /** The reports this person may open (the same `view` check as before). */
@@ -181,4 +188,23 @@ export const pageCount = (n, pageSize) => Math.ceil(n / pageSize);
 export function recordsLine(shown, total, noun = 'records') {
   const f = (n) => Number(n || 0).toLocaleString('en-IN');
   return `${f(shown)} of ${f(total)} ${noun}`;
+}
+
+/** The plan feature that opens the PRO (detailed) reports. */
+export const DETAILED_FEATURE = 'reports_detailed';
+
+/**
+ * Is this report locked for this shop? Returns null when it opens, else
+ * { plan } for the lock screen. `can.detailed` is hasFeature(plan in effect,
+ * 'reports_detailed') (a trial is PRO, so it sees everything);
+ * `can.module(key)` is the module gate (TenantContext.isModuleAllowed).
+ */
+export function reportLock(report, can = {}) {
+  if (!report) return null;
+  if (report.module) {
+    const allowed = typeof can.module === 'function' ? can.module(report.module) : true;
+    return allowed ? null : { plan: report.plan || 'PRO' };
+  }
+  if (report.plan === 'PRO' && can.detailed === false) return { plan: 'PRO' };
+  return null;
 }

@@ -21,6 +21,7 @@ import 'package:mobile_app/features/invoices/data/models/invoice.dart';
 import 'package:mobile_app/features/invoices/presentation/invoices_screen.dart';
 import 'package:mobile_app/features/sales/data/models/sale.dart';
 import 'package:mobile_app/features/sales/presentation/providers/sales_provider.dart';
+import 'package:mobile_app/features/finance/data/recurring.dart' show todayIst;
 
 class ClientSettlementScreen extends ConsumerStatefulWidget {
   final Client client;
@@ -55,12 +56,7 @@ class _ClientSettlementScreenState
   // is the server's and not a phone copy up to ten minutes old.
   final _openRead = OpenReadGate();
 
-  static String _todayIso() {
-    final now = DateTime.now();
-    return '${now.year.toString().padLeft(4, '0')}-'
-        '${now.month.toString().padLeft(2, '0')}-'
-        '${now.day.toString().padLeft(2, '0')}';
-  }
+  static String _todayIso() => todayIst();
 
   @override
   void initState() {
