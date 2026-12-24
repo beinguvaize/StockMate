@@ -40,11 +40,13 @@
  */
 
 import { DEMO_TENANT_ID, FLAG_KEY, shadowEnabled, shopCheckEnabled, SHOP_CHECK_ON, browserStorage } from './flag';
+import { quietImport } from './quietLoad';
+import { STATS_KEY, shadowStats, countOutcome } from './counts';
 
 export { DEMO_TENANT_ID, FLAG_KEY, shadowEnabled };
 export const RING_KEY = 'bl.rustShadow.diffs';
 export const RING_MAX = 50;
-export const STATS_KEY = 'bl.rustShadow.stats';
+export { STATS_KEY, shadowStats, countOutcome };
 /** The counts from real shops (flag.js SHOP_CHECK_ON), apart from the demo shop's. */
 export const SHOP_STATS_KEY = 'bl.rustShadow.shopStats';
 
@@ -54,7 +56,8 @@ export const SHOP_STATS_KEY = 'bl.rustShadow.shopStats';
  *   pos         the slip printed right after a POS sale (CashBillPrint)
  *   receipt     a saved sale's receipt (POSReceipt: sales list, phone print)
  *   invoice     an invoice that follows a saved sale (InvoiceTemplate)
- * A saved return is counted as 'return' (returnShadow.js); the report adds its
+ * A saved return is counted as 'return' (returnShadow.js), a quotation, proforma,
+ * challan or Invoice only as 'estimate' (estimateShadow.js); the report adds the
  * row once there is one.
  */
 export const WHERE = ['pos-screen', 'pos', 'receipt', 'invoice'];
@@ -67,6 +70,7 @@ export const WHERE = ['pos-screen', 'pos', 'receipt', 'invoice'];
  */
 export const CLASSES = {
   'float-half-paisa': { known: true, label: 'Half a paisa rounded on a binary number (web shows x.xx5 one paisa down)' },
+  'float-half-rupee': { known: false, label: 'A quotation, proforma or challan whose sum is exactly 50 paise: the web rounded a binary number down, one rupee less' },
   'none-subpaisa-discount': { known: true, label: 'No-GST shop: a discount typed with 3 decimals comes off unrounded' },
   'whole-bill-discount-half-paisa': { known: true, label: 'A discount of the whole bill on goods ending in half a paisa (core: -0.01)' },
   'print-gst-halves': { known: false, label: 'The print halves the GST into CGST and SGST and rounds each half on its own' },
@@ -81,16 +85,18 @@ const APP_VERSION = (typeof import.meta !== 'undefined' && import.meta.env?.VITE
 
 // ── Mapping the web's bill to the core's integers ───────────────────────────
 
-/** `v` × `scale` as an exact integer, or null if `v` has more decimals than that. */
+/**
+ * `v` × `scale` (a power of ten) as an exact integer, or null if `v` has more
+ * decimals than that. Read off the number's own text, which is what the server
+ * is sent and keeps: a typed 0.335 is "0.335", but a worked-out
+ * 0.30000000000000004 is not 0.3 there either, so it is refused, not rounded.
+ */
 export function exactScaled(v, scale) {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return null;
-  const s = Math.round(n * scale);
-  if (!Number.isSafeInteger(s)) return null;
-  // A typed 0.335 is 0.33500000000000002 as a double: within a millionth of a
-  // step is the same number; further away it has more decimals than the core takes.
-  if (Math.abs(n * scale - s) > 1e-6) return null;
-  return s;
+  const m = /^(-?\d+)(?:\.(\d+))?$/.exec(String(Number(v)));
+  const places = Math.round(Math.log10(scale));
+  if (!m || (m[2] || '').length > places) return null;
+  const s = Number(m[1] + (m[2] || '').padEnd(places, '0'));
+  return Number.isSafeInteger(s) ? s || 0 : null;
 }
 
 /**
@@ -362,45 +368,6 @@ export function shadowDifferences(storage = browserStorage()) {
 
 // ── The counts: every outcome, per place ────────────────────────────────────
 
-const emptyCounts = () => ({ compared: 0, same: 0, different: 0, coreError: 0, failed: 0, skipped: {}, classes: {} });
-
-/** { since, where: { [where]: counts } } from storage (never throws). */
-export function shadowStats(storage = browserStorage(), statsKey = STATS_KEY) {
-  try {
-    const v = JSON.parse(storage?.getItem(statsKey) || 'null');
-    if (v && typeof v === 'object' && v.where && typeof v.where === 'object') return v;
-  } catch {
-    // unreadable: start again
-  }
-  return { since: null, where: {} };
-}
-
-/** Counts one outcome. `extra` = { reason } for a skip, { cls } for a difference. */
-export function countOutcome(where, status, extra = {}, storage = browserStorage(), statsKey = STATS_KEY) {
-  try {
-    const st = shadowStats(storage, statsKey);
-    if (!st.since) st.since = new Date().toISOString();
-    const c = { ...emptyCounts(), ...(st.where[where] || {}) };
-    if (status === 'same' || status === 'different') c.compared += 1;
-    if (status === 'same') c.same += 1;
-    if (status === 'different') {
-      c.different += 1;
-      const k = extra.cls || 'unexplained';
-      c.classes = { ...c.classes, [k]: (c.classes[k] || 0) + 1 };
-    }
-    if (status === 'skipped') {
-      const k = extra.reason || 'unknown';
-      c.skipped = { ...c.skipped, [k]: (c.skipped[k] || 0) + 1 };
-    }
-    if (status === 'core-error') c.coreError += 1;
-    if (status === 'failed') c.failed += 1;
-    st.where[where] = c;
-    storage?.setItem(statsKey, JSON.stringify(st));
-  } catch {
-    // storage blocked or full: counting is best effort
-  }
-}
-
 /** Forgets the counts and the differences (the diagnostics page's Clear). */
 export function clearShadowRecord(storage = browserStorage()) {
   ring = [];
@@ -432,15 +399,27 @@ function logOnce(kind, err) {
 /** False once the core failed to load on this page. */
 export const coreUsable = () => !broken;
 
+/** The service worker's cache of the .wasm (pwaCaching.js). */
+export const CORE_CACHE = 'rust-core';
+
+/** Starts the core. A kept .wasm that does not start is thrown away, so the next page fetches it again. */
+export async function startCore(m) {
+  try {
+    await m.default();
+  } catch (e) {
+    // Best effort, not waited for: the failure must be told at once.
+    Promise.resolve().then(() => globalThis.caches?.delete(CORE_CACHE)).catch(() => {});
+    throw e;
+  }
+  return m;
+}
+
 /** Loads the core once (a separate chunk + .wasm); shared with drive.js. */
 export function loadCore() {
   if (!corePromise) {
     // A separate chunk and a separate .wasm asset: nothing of the core is in the
     // main bundle, and nothing is fetched until the switch is on.
-    corePromise = import('./pkg/bookledger_core_wasm.js').then(async (m) => {
-      await m.default();
-      return m;
-    });
+    corePromise = quietImport('bookledger_core_wasm', () => import('./pkg/bookledger_core_wasm.js')).then(startCore);
   }
   return corePromise;
 }
@@ -538,7 +517,11 @@ export function runShadow(where, storage, deps, input, compare, countsOnly = fal
         }
       },
       (err) => {
+        // Off until the page is opened again. Bills that waited for the same load
+        // all end here: one failure, counted once.
+        if (broken) return { status: 'off' };
         broken = true;
+        countOutcome(where, 'failed', {}, storage, statsKey);
         logOnce('the Rust core did not load', err);
         return { status: 'failed' };
       },

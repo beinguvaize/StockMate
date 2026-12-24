@@ -496,6 +496,10 @@ impl Worker {
         let now = now_unix();
         let _ = self.store.set_setting("last_sync_unix", &now.to_string());
         if let Some(t) = server_time {
+            if let Err(e) = self.store.server_time_is(t) {
+                // the next contact does it; until then new bills may stay stopped
+                set(&self.st, |s| s.error = format!("the server's time could not be written down: {e}"));
+            }
             let off = t - now;
             let old: i64 = self.store.setting("server_offset_secs").and_then(|v| v.parse().ok()).unwrap_or(i64::MIN);
             if (off - old).abs() > 30 {

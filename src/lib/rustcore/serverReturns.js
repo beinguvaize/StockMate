@@ -10,17 +10,17 @@ import { rng, genBill, genStage2, pick, int, RATES, MODES } from './genBills';
 const EACH = 800;
 
 /** A bill with ids, now and then the same product twice, and part of it back. */
-function withReturn(r, { cart, taxMode, discount }, { whole = false, exactRate = false } = {}) {
+function withReturn(r, { cart, taxMode, discount }, { whole = false, exactRate = false, step = 1000 } = {}) {
   const items = cart.map((c, i) => ({
     id: i > 0 && r() < 0.15 ? 'p0' : `p${i}`, quantity: c.quantity, rate: c.price, taxRate: c.taxRate,
   }));
   const chosen = whole ? items : items.filter(() => r() < 0.6);
   const lines = (chosen.length ? chosen : items.slice(0, 1)).map((it) => {
-    const milli = Math.round(it.quantity * 1000);
-    const loose = milli % 1000 !== 0;
-    const back = whole ? milli : loose ? int(r, 1, milli) : int(r, 1, milli / 1000) * 1000;
+    const n = Math.round(it.quantity * step);
+    const loose = n % step !== 0;
+    const back = whole ? n : loose ? int(r, 1, n) : int(r, 1, n / step) * step;
     // The return form sends the bill's rate rounded to the paisa.
-    return { id: it.id, quantity: back / 1000, rate: exactRate ? it.rate : Math.round(it.rate * 100) / 100, taxRate: it.taxRate };
+    return { id: it.id, quantity: back / step, rate: exactRate ? it.rate : Math.round(it.rate * 100) / 100, taxRate: it.taxRate };
   });
   const gst = taxMode !== 'NONE';
   return {
@@ -34,6 +34,12 @@ function typed(r) {
   return { cart, taxMode: pick(r, MODES), discount: pick(r, ['', '', String(int(r, 1, 50))]) };
 }
 
+/** A quantity with 4 to 6 decimals, as an import or another program can write it. */
+function fine(r) {
+  const b = typed(r);
+  return { ...b, cart: b.cart.map((c) => ({ ...c, quantity: int(r, 1, 9999999) / pick(r, [1e4, 1e5, 1e6]) })) };
+}
+
 export function serverReturns() {
   const set = (kind, seed, gen) => {
     const r = rng(seed);
@@ -45,6 +51,7 @@ export function serverReturns() {
     ...set('typed', 888003, (r) => withReturn(r, typed(r))),
     ...set('whole', 888004, (r) => withReturn(r, typed(r), { whole: true })),
     ...set('whole-any', 888005, (r) => withReturn(r, genBill(r), { whole: true, exactRate: true })),
+    ...set('fine', 888006, (r) => withReturn(r, fine(r), { whole: r() < 0.3, step: 1e6 })),
   ];
 }
 
