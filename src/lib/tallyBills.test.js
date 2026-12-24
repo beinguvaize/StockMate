@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { billNumbers, monthsOf, readTallyBills } from './tallyBills';
+import { billNumbers, monthsOf, readTallyBills, tallyReads } from './tallyBills';
+import { supabaseReads } from '../../pwaCaching.js';
 import { tallyVouchers } from '../components/documents/TallyExportPanel';
 import { voucherImbalance } from './tallyExport';
 
@@ -59,6 +60,52 @@ describe('the bills in the Tally file', () => {
     await expect(go({ invoices: async () => ({ data: [], error: { message: 'offline' } }) })).rejects.toThrow(/invoice numbers could not be read: offline/);
     await expect(go({ sales: async () => ({ data: [], error: null, complete: false }) })).rejects.toThrow(/shorter period/);
     await expect(go({ gstr1: async () => { throw new Error('timeout'); } })).rejects.toThrow(/GST of these bills could not be read: timeout/);
+  });
+
+  /** A server with rows, and a note of every request it got. */
+  const server = (tables, asked = []) => ({ asked, from: (table) => {
+    const q = { table, filters: [], headers: new Headers() };
+    const step = (test) => (...a) => { q.filters.push((r) => test(r, ...a)); return api; };
+    const api = {
+      select: () => api, order: () => api, is: step((r, c) => r[c] == null),
+      eq: step((r, c, v) => r[c] === v), gte: step((r, c, v) => r[c] >= v), lt: step((r, c, v) => r[c] < v), in: step((r, c, v) => v.includes(r[c])),
+      setHeader: (k, v) => { q.headers.set(k, v); return api; },
+      range: async (a, b) => { asked.push(q); return { data: tables[table].filter((r) => q.filters.every((f) => f(r))).slice(a, b + 1), error: null }; },
+    };
+    return api;
+  }, rpc: async () => ({ data: { bills: [], totals: {} }, error: null }) });
+
+  it('asks for the bills of the period only: 25,000 older ones do not stop a short export', async () => {
+    const old = Array.from({ length: 25_000 }, (_, i) => ({ id: `OLD-${i}`, tenant_id: 't', bill_no: `O-${i}`, date: '2025-01-05' }));
+    const client = server({
+      sales: [...old, ...SALES.map((s) => ({ id: s.id, tenant_id: 't', bill_no: s.id.endsWith('CCCC') ? 'T1-5' : null, date: `${s.date}T18:40:00+05:30` })), { id: 'SAL-9', tenant_id: 't', bill_no: 'N-1', date: '2026-06-11' }],
+      invoices: [...old.map((o) => ({ id: `INV-${o.id}`, tenant_id: 't', sale_id: o.id, invoice_number: 'x' })), ...INVOICES.map((i) => ({ ...i, tenant_id: 't' }))],
+    });
+    const { numbers } = await readTallyBills(tallyReads(client, 't'), '2026-06-10', '2026-06-10');
+    expect([...numbers].sort()).toEqual([['SAL-1-AAAA', 'INV-0007'], ['SAL-1-BBBB', 'MB/12'], ['SAL-1-CCCC', 'T1-5']]);
+    expect(client.asked.map((q) => q.table)).toEqual(['sales', 'invoices']);
+  });
+
+  it('many bills are asked for in parts, and one failed part stops the file', async () => {
+    const many = Array.from({ length: 1200 }, (_, i) => ({ id: `SAL-${i}`, tenant_id: 't', bill_no: null, date: '2026-06-10' }));
+    const client = server({ sales: many, invoices: many.map((s) => ({ id: `I-${s.id}`, tenant_id: 't', sale_id: s.id, invoice_number: `N-${s.id}` })) });
+    const reader = tallyReads(client, 't');
+    expect((await readTallyBills(reader, '2026-06-10', '2026-06-10')).numbers.size).toBe(1200);
+    const from = client.from; let n = 0;
+    client.from = (t) => { const q = from(t); if (t === 'invoices' && (n += 1) === 3) q.range = async () => ({ data: null, error: { message: 'Failed to fetch' } }); return q; };
+    await expect(readTallyBills(reader, '2026-06-10', '2026-06-10')).rejects.toThrow(/invoice numbers could not be read: Failed to fetch/);
+  });
+
+  it('is never answered from the browser\'s saved copy; other reads still are when the server is slow', async () => {
+    const client = server({ sales: SALES.map((s) => ({ ...s, tenant_id: 't' })), invoices: [] });
+    await readTallyBills(tallyReads(client, 't'), period.from, period.to);
+    expect(client.asked.length).toBeGreaterThan(1);
+    // As the service worker has it: the function's text, nothing around it.
+    const saved = new Function(`return (${supabaseReads.urlPattern})`)();
+    const url = new URL('https://x.supabase.co/rest/v1/sales?select=id');
+    for (const q of client.asked) expect(saved({ url, request: { headers: q.headers } })).toBe(false);
+    expect(saved({ url, request: { headers: new Headers({ 'X-Client-Info': 'supabase-js-web/2' }) } })).toBe(true);
+    expect(saved({ url: new URL('https://x.supabase.co/auth/v1/token'), request: { headers: new Headers() } })).toBe(false);
   });
 
   it('the newest of two GST invoices names the bill; an empty number does not', () => {
