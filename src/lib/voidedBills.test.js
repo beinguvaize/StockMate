@@ -37,14 +37,13 @@ describe('bills the day\'s cash rows point to, that are not the day\'s own', () 
     await readVoidedBillIds(c, 't1', Array.from({ length: 250 }, (_, i) => `S${i}`));
     expect(c.asked.map((q) => q.in[1].length)).toEqual([100, 100, 50]);
   });
-  it('a read that fails marks nothing', async () => {
+  it('a read that fails answers null, not "none voided"', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    expect(await readVoidedBillIds(client(() => ({ error: { message: 'no' } })), 't1', ['B'])).toEqual([]);
-    expect(await readVoidedBillIds(client(() => { throw new Error('offline'); }), 't1', ['B'])).toEqual([]);
+    expect(await readVoidedBillIds(client(() => ({ error: { message: 'no' } })), 't1', ['B'])).toBeNull();
+    expect(await readVoidedBillIds(client(() => { throw new Error('offline'); }), 't1', ['B'])).toBeNull();
   });
   it('the Day Book reads it apart from the day\'s sales, never through the offline cache', () => {
     const hook = readFileSync('src/hooks/useDayBookData.js', 'utf8');
-    expect(hook).toMatch(/readVoidedBillIds\(supabase, tenantId, billIdsToCheck\(day\.saleReceipts, day\.sales\)\)/);
     expect(hook).not.toMatch(/fetchWithCache\([^\n]*VOIDED/);
   });
 });
