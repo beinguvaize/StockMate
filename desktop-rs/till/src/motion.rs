@@ -275,7 +275,7 @@ impl Fx {
             drawer_bad: s.get_drawer_bad(),
             held: s.get_held_count(),
             msg: s.get_msg(),
-            pins: s.get_pin_len() + s.get_v_pin_len() + s.get_ns_pin_len(),
+            pins: s.get_pin_len() + s.get_v_pin_len() + s.get_ns_pin_len() + s.get_pf1_len() + s.get_pf2_len() + s.get_ask_len(),
             flash_seq: o.flash_seq,
             change_known: o.change_known,
         };
@@ -330,7 +330,7 @@ impl Fx {
         if (now.printer_bad && !p.printer_bad) || (now.drawer_bad && !p.drawer_bad) {
             self.device_pulse();
         }
-        let refused = matches!(now.msg, 1 | 30);
+        let refused = matches!(now.msg, 1 | 30 | 70 | 71 | 77 | 82 | 83);
         if from_key && refused && (p.msg != now.msg || (p.pins > 0 && now.pins == 0)) {
             self.shake();
         }

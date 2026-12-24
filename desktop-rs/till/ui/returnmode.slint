@@ -4,7 +4,7 @@
 // panel sits (option E). Then one confirm (dialog 12) and the done screen (13) with the
 // slip. Behaviour is in src/app.rs (return mode); this file only draws it.
 import { Tok, Motion, Ease } from "tokens.slint";
-import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, Avatar, Hint, SumRow, UiText, TightText, NumText, UiNumText, DialogShell, DialogFooter } from "components.slint";
+import { Icon, Icons, Kbd, Pill, Btn, Eyebrow, Th, RowBg, Avatar, Hint, HintRow, SumRow, UiText, TightText, NumText, UiNumText, DialogShell, DialogFooter } from "components.slint";
 import { S, Words, RetRow } from "state.slint";
 import { Pane } from "screens.slint";
 
@@ -221,8 +221,7 @@ component ReturnLines inherits Pane {
         VerticalLayout {
             spacing: 10px;
             Rectangle { height: 1px; background: Tok.sep; }
-            HorizontalLayout {
-                spacing: 16px;
+            HintRow {
                 Hint { key: "↑ ↓"; label: @tr("line"); }
                 Hint { key: "0–9"; label: @tr("quantity"); }
                 HorizontalLayout {
@@ -394,8 +393,7 @@ component SlipPane inherits Pane {
             vertical-stretch: 0;
             spacing: 10px;
             Rectangle { height: 1px; background: Tok.sep; }
-            HorizontalLayout {
-                spacing: 16px;
+            HintRow {
                 Hint { key: @tr("Ctrl P"); label: @tr("print slip"); }
                 Hint { key: @tr("Enter"); label: @tr("done, back to billing"); }
                 Hint { key: "F9"; label: @tr("another return"); }
