@@ -385,7 +385,7 @@ fn work(host: &Host, shared: &Shared) {
             (next, untidy)
         };
         if let Some(place) = untidy {
-            let r = on_place(host, &place, &shared.stop, &Knobs::NONE, |to, knobs| backup::tidy(&host.dir, &host.key, to, knobs));
+            let r = on_place(host, &place, &shared.stop, &Knobs::NONE, |to, knobs| backup::tidy(&host.dir, &host.key, to, (host.clock)(), knobs));
             tidy.insert(place.name(), r.err().map(|e| Instant::now() + pause_after(&e)));
             shared.lock().running = None;
             continue;

@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { readPosStore, writePosStore, onPosStoreChange } from '../../../lib/posStore';
-import { parseScaleBarcode, quantityFrom } from '../../../lib/scaleBarcode';
+import { scaleLabelOf, quantityFrom } from '../../../lib/scaleBarcode';
 import { buildCatalogIndex, resolveScan, resolvePlu } from '../../../lib/pos/catalog';
 import { cameraScanSupported } from '../../../lib/pos/cameraScan';
 import ScanSheet from '../../../components/pos/ScanSheet';
@@ -368,7 +368,7 @@ const InvoiceBuilder = ({ products, inventoryBalances = [], clients, onPlaceSale
     // products.barcode would never hit and the cashier would be left keying
     // the quantity in by hand -- the step the scale exists to remove.
     if (scaleOn) {
-      const weighed = parseScaleBarcode(q);
+      const weighed = scaleLabelOf(q, catalogIndex.byBarcode);
       if (weighed) {
         // The PLU is matched against barcode OR sku, because shops put it in
         // whichever field they already use.
