@@ -10,6 +10,9 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::time::Duration;
 
+#[path = "shopcopy_moment_tests.rs"]
+mod moment;
+
 struct Shop {
     m: Mock,
     s: SqlStore,
@@ -67,7 +70,7 @@ impl Shop {
     }
 
     fn arrival(&self, table: &str) -> shop::Arrival {
-        shop::arrivals(&self.s).unwrap().into_iter().find(|a| a.0 == table).unwrap().1
+        shop::arrival(&self.s, shop::table(table).unwrap()).unwrap()
     }
 
     /// One whole round; the tables that were asked for.
@@ -119,10 +122,10 @@ impl Shop {
 fn the_first_round_brings_everything_and_the_next_only_asks_for_changes() {
     let mut t = shop("first");
     t.fill(20);
-    assert!(TABLES.iter().all(|x| shop::as_of(&t.s, x.name).is_none()));
+    assert!(shop::arrivals(&t.s).unwrap().iter().all(|x| x.1 == shop::Arrival::Waiting));
     t.round();
     t.same();
-    assert!(TABLES.iter().all(|x| shop::as_of(&t.s, x.name).is_some()));
+    assert!(shop::arrivals(&t.s).unwrap().iter().all(|x| matches!(x.1, shop::Arrival::Here { .. })));
     // The overlap of two minutes would bring the same rows once more.
     t.clock(300);
     t.round();
@@ -285,7 +288,7 @@ fn a_table_that_cannot_be_read_is_named_and_the_others_are_read() {
     let problems = t.round_with_problems();
     assert_eq!(problems.len(), 1);
     assert!(problems[0].starts_with("suppliers: ") && problems[0].contains("HTTP 400"), "{problems:?}");
-    assert!(shop::as_of(&t.s, "suppliers").is_none() && shop::as_of(&t.s, "sales").is_some());
+    assert!(t.arrival("suppliers") == shop::Arrival::Waiting && matches!(t.arrival("sales"), shop::Arrival::Here { .. }));
     t.m.with(|s| s.broken = None);
     t.round();
     t.same();
@@ -458,7 +461,7 @@ fn bills_go_first_while_the_copy_is_written() {
                     let next = Mark { gen: took.len() as i64, ..Mark::default() };
                     for (table, rows, lines) in [(sales, docs, &lines[..]), (moves, log, &[][..])] {
                         let from = std::time::Instant::now();
-                        shop::save_page(s, table, rows, lines, &next).unwrap();
+                        shop::save_page(s, table, rows, lines, &[], &next).unwrap();
                         took.push(from.elapsed());
                     }
                     s.fold_in_when_long();
@@ -559,7 +562,8 @@ fn a_copy_that_was_emptied_by_a_wrong_first_day_is_filled_again() {
     t.clock(3600);
     // what such a round left behind
     let ids = t.ids("sales");
-    shop::remove(&mut t.s, shop::table("sales").unwrap(), &ids).unwrap();
+    let m = shop::mark(&t.s, "sales").unwrap();
+    shop::remove(&mut t.s, shop::table("sales").unwrap(), &ids, &m).unwrap();
     t.s.set_setting(FIRST_DAY, "2028-03-31").unwrap();
     t.round();
     assert_eq!(t.ids("sales").len(), 20);
@@ -642,8 +646,7 @@ fn a_table_this_login_may_not_read_is_not_an_empty_one() {
     });
     for _ in 0..3 {
         t.round();
-        assert_eq!((t.arrival("sales"), t.arrival("expenses")), (NotAllowed, NotAllowed));
-        assert_eq!(shop::as_of(&t.s, "sales"), None);
+        assert_eq!((t.arrival("sales"), t.arrival("expenses")), (NotAllowed { as_of: None }, NotAllowed { as_of: None }));
         assert!(matches!(t.arrival("purchases"), Here { .. }), "really empty");
         assert!(matches!(t.arrival("invoices"), Here { .. }), "none of these years");
         t.clock(3600);
@@ -658,7 +661,8 @@ fn a_table_this_login_may_not_read_is_not_an_empty_one() {
     t.m.with(|s| s.hidden.extend(["sales".to_string(), "expenses".into()]));
     t.bill("S0001", 1, 5);
     t.round();
-    assert_eq!((t.arrival("sales"), t.arrival("expenses")), (NotAllowed, NotAllowed));
+    // what is here is still that of the last time
+    assert!(matches!((t.arrival("sales"), t.arrival("expenses")), (NotAllowed { as_of: Some(_) }, NotAllowed { as_of: Some(_) })));
     assert_eq!((t.ids("sales").len(), t.ids("expenses").len()), (20, 20));
     t.m.with(|s| s.hidden.clear());
     t.round();
@@ -706,7 +710,7 @@ fn a_right_taken_away_during_a_whole_read_removes_nothing() {
                     assert!(t.ids(table).len() >= had.min(30), "{at}: {} rows of {had}", t.ids(table).len());
                     // only a table that nothing tells about, and of which nothing came, looks empty
                     let nothing_tells = table == "supplier_payments" && had == 0;
-                    assert!(done || nothing_tells || t.arrival(table) == shop::Arrival::NotAllowed, "{at}: {:?}", t.arrival(table));
+                    assert!(done || nothing_tells || matches!(t.arrival(table), shop::Arrival::NotAllowed { .. }), "{at}: {:?}", t.arrival(table));
                     t.clock(7 * 3600);
                 }
                 t.m.with(|s| s.hidden.clear());
@@ -742,4 +746,163 @@ fn rows_added_during_the_first_read_do_not_end_it() {
         t.round();
         t.same();
     }
+}
+
+/// Every step of a refresh, with a stop after it: a table that says it is all here is all as it was
+/// before, or all as the server has it now. A cash book half of each adds up to nothing true.
+#[test]
+fn a_table_that_is_half_read_never_says_it_is_here() {
+    let rows = |t: &Shop, name: &str| -> Vec<String> {
+        let x = shop::table(name).unwrap();
+        let mut all = Vec::new();
+        for (table, of) in std::iter::once((name, "id")).chain(x.lines.as_ref().map(|l| (l.name, l.of))) {
+            let names = shop::columns(&t.s, table).unwrap().iter().map(|c| format!("quote(\"{c}\")")).collect::<Vec<_>>().join("||'|'||");
+            all.extend(t.s.conn().prepare(&format!("SELECT {names} FROM shop_{table} ORDER BY {of}, id")).unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<Vec<String>, _>>().unwrap());
+        }
+        all
+    };
+    let everything = |t: &Shop| TABLES.iter().map(|x| (x.name, rows(t, x.name))).collect::<HashMap<_, _>>();
+    // what happens on the server
+    let restore = |t: &Shop| {
+        t.m.with(|s| {
+            s.restored_at = Some("2026-12-23T01:00:00+00:00".into());
+            for x in TABLES {
+                let rows = s.table_mut(x.name);
+                rows.truncate(rows.len().div_ceil(3));
+            }
+        })
+    };
+    let day = |t: &Shop| {
+        // edits of many rows, new ones, and some that are gone
+        t.clock(25 * 3600);
+        for n in 0..18 {
+            t.bill(&format!("S{n:04}"), 2, 7);
+        }
+        t.m.with(|s| {
+            let now = iso(s.time(), 0);
+            for x in TABLES {
+                for (n, r) in s.table_mut(x.name).iter_mut().enumerate() {
+                    if n % 2 == 0 && x.name != "sales" {
+                        r["updated_at"] = json!(now);
+                        r["deleted_at"] = json!(now);
+                    }
+                }
+            }
+        });
+        for x in ["account_transactions", "day_book", "client_payments", "inventory_balances"] {
+            t.m.with(|s| {
+                let id = s.table_mut(x)[3]["id"].as_str().unwrap().to_string();
+                s.delete_row(x, &id);
+            });
+        }
+    };
+    for (what, change) in [("restore", &restore as &dyn Fn(&Shop)), ("day", &day)] {
+        let mut t = shop(&format!("half-{what}"));
+        t.fill(30);
+        t.round();
+        let before = everything(&t);
+        change(&t);
+        // the same change on another PC, to its end
+        let mut steps = Vec::new();
+        loop {
+            // closed and started again a few times, always further on
+            if [1, 3, 10, 30, 60, 100].contains(&steps.len()) {
+                t.copy = ShopCopy::default();
+            }
+            let done = matches!(t.slice().unwrap(), Slice::Done { .. });
+            steps.push(TABLES.iter().filter(|x| matches!(t.arrival(x.name), shop::Arrival::Here { .. })).map(|x| (x.name, rows(&t, x.name))).collect::<Vec<_>>());
+            if done {
+                break;
+            }
+            assert!(steps.len() < 2000, "no end");
+        }
+        t.same();
+        let after = everything(&t);
+        let mut wrong = Vec::new();
+        for (n, here) in steps.iter().enumerate() {
+            for (name, rows) in here {
+                if *rows != before[name] && *rows != after[name] {
+                    wrong.push(format!("step {n}: {name} says Here with {} rows; {} before, {} after", rows.len(), before[name].len(), after[name].len()));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{what}: {} of {} steps:\n{}", wrong.len(), steps.len(), wrong[..wrong.len().min(12)].join("\n"));
+        assert_eq!(steps.last().unwrap().len(), TABLES.len());
+    }
+}
+
+/// The Tester's case: 4,000 lines of cash restored to 400, and the line drops on the way.
+#[test]
+fn a_restore_that_is_cut_off_says_so_also_after_a_new_start() {
+    let mut t = shop("cut-restore");
+    t.fill(100);
+    t.round();
+    t.m.with(|s| {
+        s.restored_at = Some("2026-12-23T01:00:00+00:00".into());
+        s.table_mut("account_transactions").truncate(20);
+    });
+    while t.ids("account_transactions").len() > 60 {
+        t.slice().unwrap();
+    }
+    t.copy = ShopCopy::default();
+    assert!(matches!(t.arrival("account_transactions"), shop::Arrival::Refreshing { .. }));
+    let sum = |t: &Shop| shop::look(&t.s, |l| l.rows("SELECT COALESCE(SUM(amount), 0) FROM shop_account_transactions", [], |r| r.get::<_, i64>(0))).unwrap().complete();
+    assert!(matches!(&sum(&t).unwrap_err()[..], [("account_transactions", shop::Arrival::Refreshing { .. })]));
+    t.round();
+    assert!(sum(&t).unwrap().as_of.is_some());
+    t.same();
+}
+
+/// A later version of the till keeps one more column: all rows get it, not only those that change.
+#[test]
+fn a_new_column_is_filled_in_all_rows() {
+    let mut t = shop("new-column");
+    t.fill(20);
+    t.m.with(|s| {
+        for table in ["sale_items", "suppliers"] {
+            s.table_mut(table).iter_mut().for_each(|r| r["new_one"] = json!("x"));
+        }
+    });
+    t.round();
+    t.s.conn().execute_batch("ALTER TABLE shop_sale_items ADD COLUMN new_one TEXT; ALTER TABLE shop_suppliers ADD COLUMN new_one TEXT").unwrap();
+    t.copy = ShopCopy::default();
+    for name in ["sales", "suppliers"] {
+        assert!(matches!(t.arrival(name), shop::Arrival::Refreshing { .. }), "{name}");
+    }
+    assert!(matches!(t.arrival("clients"), shop::Arrival::Here { .. }), "nothing new there");
+    t.round();
+    for name in ["sales", "suppliers"] {
+        assert!(matches!(t.arrival(name), shop::Arrival::Here { .. }), "{name}");
+    }
+    t.same();
+}
+
+/// A right that is lost between two rounds, of a table that nothing counts: said at the next round,
+/// and what changed meanwhile comes when the right is back. An empty table too.
+#[test]
+fn a_right_lost_between_rounds_is_seen_at_the_next() {
+    let uncounted: Vec<&str> = TABLES.iter().filter(|t| !t.probed).map(|t| t.name).collect();
+    assert!(uncounted.len() == 8 && uncounted.contains(&"movement_log"), "{uncounted:?}");
+    let mut t = shop("lost-right");
+    t.fill(10);
+    t.m.with(|s| s.table_mut("estimates").clear());
+    t.round();
+    t.clock(600);
+    t.round();
+    t.m.with(|s| s.hidden.extend(uncounted.iter().map(|x| x.to_string())));
+    for table in &uncounted {
+        t.put(table, json!({"id": "while-hidden"}));
+    }
+    for _ in 0..3 {
+        t.clock(600);
+        t.round();
+        for table in uncounted.iter().filter(|x| **x != "estimates") {
+            assert!(matches!(t.arrival(table), shop::Arrival::NotAllowed { as_of: Some(_) }), "{table}: {:?}", t.arrival(table));
+            assert_eq!(t.ids(table).len(), 10, "{table}");
+        }
+    }
+    t.m.with(|s| s.hidden.clear());
+    t.round();
+    assert!(shop::arrivals(&t.s).unwrap().iter().all(|x| matches!(x.1, shop::Arrival::Here { .. })));
+    t.same();
 }
