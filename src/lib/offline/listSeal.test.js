@@ -9,6 +9,13 @@ import { fetchAllPages } from '../fetchAllPages.js';
 // Real adapter, device database, outbox and supabase-js; the server is in memory.
 // Pages can be made short, so a long list need not be.
 vi.mock('../fetchAllPages.js', async (orig) => ({ ...(await orig()), get PAGE_SIZE() { return pageSize; } }));
+// A seal is written behind the screen: the tests wait for it, not for a time.
+let sealing = [];
+const sealed = async () => { while (sealing.length) await Promise.allSettled(sealing.splice(0)); };
+vi.mock('./listSeal.js', async (orig) => {
+  const real = await orig();
+  return { ...real, readList: async (o) => { const res = await real.readList(o); return { ...res, seal: () => { const p = res.seal(); sealing.push(p); return p; } }; } };
+});
 const T = '3d666d92-f5b4-44c3-a811-270557ad2fc6';
 const NOW = Date.parse('2026-12-10T06:00:00Z');
 const iso = (min) => new Date(NOW + min * 60000).toISOString();
@@ -31,7 +38,7 @@ const client = () => createClient('https://fake.supabase.co', 'anon', { global: 
 beforeAll(installMiniDom);
 beforeEach(async () => {
   vi.resetModules();
-  clock = 0; restoredAt = null; probeFails = false; tombs = {}; tooMany = null; pageSize = 1000;
+  sealing = []; clock = 0; restoredAt = null; probeFails = false; tombs = {}; tooMany = null; pageSize = 1000;
   vi.useFakeTimers({ toFake: ['Date'], now: NOW });
   Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Chrome/131', onLine: true }, configurable: true, writable: true });
   vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -58,7 +65,7 @@ const open = (table = 'products', { reuse = true } = {}) => new Promise((resolve
   const t = setTimeout(() => reject(new Error(`${table}: no answer`)), 2000);
   H.readCacheThenRevalidate(table,
     () => fetchAllPages(() => c.from(table).select('*').is('deleted_at', null).eq('tenant_id', T).order('name'), { label: table, pageSize }),
-    (rows) => { clearTimeout(t); setTimeout(() => resolve(rows), 80); },   // time for the seal
+    (rows) => { clearTimeout(t); sealed().then(() => resolve(rows)); },
     { key: table, tenantId: T, reuse, owner: {}, delta: { client: c, compare: byName } });
 });
 const asked = () => { const r = pg.requests.map((q) => (q.table.startsWith('rpc/') ? 'probe' : `${q.table}${q.url.includes('updated_at=gt') ? ' changes' : ' whole'}`)); pg.requests.length = 0; return r.sort(); };
@@ -244,6 +251,103 @@ describe('a list read in pages while rows were being changed', () => {
     await complete();
   });
 
+  /**
+   * The question is slow: `answerMs` after the read began the server gives its
+   * time, and the row left `deleteMs` after it. Device and server clocks both move.
+   */
+  const slowQuestion = (deleteMs, answerMs) => {
+    const real = pg.fetch; let paged = 0; let first = true;
+    let readDone; const read = new Promise((r) => { readDone = r; });
+    pg.fetch = async (...a) => {
+      const url = String(a[0]?.url ?? a[0]);
+      if (first && url.includes('phone_sync_probe')) { first = false; await read; later((answerMs - deleteMs) / 60000); return real(...a); }
+      const res = await real(...a);
+      if (url.includes('/products') && !url.includes('updated_at=gt')) {
+        paged += 1;
+        if (paged === 1) { later(deleteMs / 60000); if (server('products', 'k5')) Object.assign(server('products', 'k5'), { deleted_at: iso(clock), updated_at: iso(clock) }); }
+        if (paged === 2) readDone();
+      }
+      return res;
+    };
+  };
+  for (const [gone, answered] of [[1, 12], [5, 20], [1, 59]]) {
+    it(`is not sealed when the row left ${gone} s in and the question was answered at ${answered} s`, async () => {
+      many(); slowQuestion(gone * 1000, answered * 1000);
+      expect((await open()).some((r) => r.id === 'k10')).toBe(false);
+      await complete();
+    });
+  }
+  it('is not sealed when the answer took over a minute, whatever it says', async () => {
+    many(); slowQuestion(1000, 61_000); await open();
+    expect(await cache.getMeta('seal:products')).toBeFalsy();
+  });
+
+  it('exactly one full page is checked too', async () => {
+    // 11 rows; one leaves after page 1, so page 2 is empty and 10 come back.
+    pg.db.products = Array.from({ length: 11 }, (_, i) => row(`k${i}`, `Item ${String(i).padStart(4, '0')}`));
+    deleteDuringRead();
+    expect(await open()).toHaveLength(10);
+    later(30);
+    const rows = await open();
+    expect(rows.map((r) => r.id).sort()).toEqual(['k0', 'k1', 'k10', 'k2', 'k3', 'k4', 'k6', 'k7', 'k8', 'k9']);
+  });
+
+  it('a row deleted for good during the read counts as moved', async () => {
+    pg.db.users = Array.from({ length: 15 }, (_, i) => row(`k${i}`, `Item ${String(i).padStart(4, '0')}`));
+    const real = pg.fetch; let hit = false;
+    pg.fetch = async (...a) => {
+      const res = await real(...a);
+      if (!hit && String(a[0]?.url ?? a[0]).includes('/users')) { hit = true; pg.db.users = pg.db.users.filter((r) => r.id !== 'k5'); tombs.users = [['k5', iso(clock)]]; }
+      return res;
+    };
+    expect((await open('users')).some((r) => r.id === 'k10')).toBe(false);
+    later(30);
+    expect((await open('users')).some((r) => r.id === 'k10')).toBe(true);
+  });
+
+  it('two rows alike in the sort changed places between pages: not sealed', async () => {
+    many();
+    Object.assign(server('products', 'k9'), { name: 'Same' }); Object.assign(server('products', 'k10'), { name: 'Same' });
+    pg.db.products.sort((x, y) => (x.name < y.name ? -1 : 1));
+    for (const id of ['k9', 'k10']) pg.db.products.splice(pg.db.products.findIndex((r) => r.id === id), 1);
+    pg.db.products.splice(9, 0, row('k9', 'Item 0009'), row('k10', 'Item 0009'));
+    const swap = () => { const p = pg.db.products; const i = p.findIndex((r) => r.id === 'k9'); const j = p.findIndex((r) => r.id === 'k10'); [p[i], p[j]] = [p[j], p[i]]; };
+    const real = pg.fetch; let hit = false;
+    pg.fetch = async (...a) => { const res = await real(...a); if (!hit && String(a[0]?.url ?? a[0]).includes('/products')) { hit = true; swap(); } return res; };
+    const first = await open();
+    expect(first).toHaveLength(15);
+    expect(new Set(first.map((r) => r.id)).size).toBe(14);
+    later(30);
+    expect(new Set((await open()).map((r) => r.id)).size).toBe(15);
+  });
+
+  for (const how of ['fails', 'is cut short']) {
+    it(`a fallback read that ${how} leaves the old seal alone`, async () => {
+      many(); await open(); later(30); restoredAt = iso(clock); later(10);
+      const before = await cache.getMeta('seal:products');
+      const { readList } = await import('./listSeal.js');
+      const part = pg.db.products.slice(0, 10);
+      const res = await readList({
+        table: 'products', scope: { userId: 'u1', tenantId: T },
+        query: async () => (how === 'fails' ? { data: part, error: { message: 'x' }, complete: false } : { data: part, error: null, complete: false }),
+        opts: { key: 'products', tenantId: T, reuse: true, delta: { client: client(), compare: byName } },
+      });
+      await res.seal();
+      expect(await cache.getMeta('seal:products')).toEqual(before);
+    });
+  }
+
+  it("the seal carries the server's time, not this device's", async () => {
+    many();
+    vi.setSystemTime(NOW + 3 * 3600_000);                 // this computer is 3 hours fast
+    await open();
+    expect((await cache.getMeta('seal:products')).at).toBe(iso(0));
+    clock = 30;                                           // half an hour later a price changes
+    Object.assign(server('products', 'k3'), { stock: 1, updated_at: iso(clock) });
+    vi.setSystemTime(NOW + 3 * 3600_000 + 31 * 60000);
+    expect((await open()).find((r) => r.id === 'k3').stock).toBe(1);
+  });
+
   it('is sealed when nothing changed during the read', async () => {
     many(); await open(); asked(); later(30);
     expect(await open()).toHaveLength(15);
@@ -261,7 +365,7 @@ describe("the server's order is kept", () => {
     return new Promise((resolve) => {
       H.readCacheThenRevalidate('products',
         () => fetchAllPages(() => c.from('products').select('*').is('deleted_at', null).eq('tenant_id', T), { label: 'products' }),
-        (rows) => setTimeout(() => resolve(rows), 80),
+        (rows) => { sealed().then(() => resolve(rows)); },
         { key: 'products', tenantId: T, reuse: true, owner: {}, delta: { client: c, compare: byName } });
     });
   };
