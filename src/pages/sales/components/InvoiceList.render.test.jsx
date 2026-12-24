@@ -56,13 +56,22 @@ describe('Sales history renders', () => {
     expect(badge({ paymentStatus: 'CANCELLED' })).toBe('Cancelled');
     expect(badge({ paymentStatus: 'FAILED' })).toBe('Failed');
     // The filter button above the list holds all of them.
-    expect(bill({ paymentStatus: 'VOIDED' })).toContain('Voided / refunded 1');
-    expect(bill({ paymentStatus: 'PAID' })).not.toContain('Voided / refunded');
+    expect(bill({ paymentStatus: 'VOIDED' })).toMatch(/ Voided 1 /);
+    expect(bill({ paymentStatus: 'PAID' })).not.toMatch(/ Voided \d/);
+  });
+
+  it('Revenue leaves out a voided bill, but not one whose goods came back', () => {
+    const kept = { id: 'SAL-1', date: today, totalAmount: 1200, paymentStatus: 'PAID', items: [] };
+    const html = (extra, returned) => text(renderToStaticMarkup(
+      <MemoryRouter><InvoiceList sales={[kept, { ...kept, id: 'SAL-2', totalAmount: 500, ...extra }]} clients={[]} returnedSaleIds={new Set(returned)} /></MemoryRouter>,
+    ));
+    expect(html({ paymentStatus: 'VOIDED' }, [])).toMatch(/Revenue ₹1,200/);
+    expect(html({}, ['SAL-2'])).toMatch(/Revenue ₹1,700/);
   });
 
   it('nothing to compare with keeps the plain caption', () => {
     const t = render([{ id: 'SAL-1', date: today, totalAmount: 1200, paymentStatus: 'PAID', items: [] }]);
-    expect(t).toContain('failed bills left out');
+    expect(t).toContain('voided bills left out');
     expect(t).not.toContain('vs last');
   });
 });

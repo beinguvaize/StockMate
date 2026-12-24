@@ -195,7 +195,7 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
   }, [sales, inDateRange]);
 
   // ---------- Revenue compared with the period before ----------
-  // Same rule as Revenue above (failed bills left out), over the earlier
+  // Same rule as Revenue above (voided bills left out), over the earlier
   // window lib/salesComparison picks: today against the same weekday last
   // week up to the same time; a longer window against the one before it.
   const revenueCmp = useMemo(() => {
@@ -467,8 +467,8 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
       <FigureStrip cols={4} className="m-rise mb-5" style={{ '--i': 1 }}>
         <Figure label="Sales" value={summary.count} sub={`bills ${dateLabel}`} />
         <Figure label="Revenue" value={formatCurrency(summary.revenue)}
-          sub={revenueCmp?.change ? <RevenueChange change={revenueCmp.change} label={revenueCmp.label} /> : 'failed bills left out'}
-          cap={revenueCmp?.change ? `${revenueCmp.detail}: ${formatCurrency(revenueCmp.prior)} · failed bills left out` : null} />
+          sub={revenueCmp?.change ? <RevenueChange change={revenueCmp.change} label={revenueCmp.label} /> : 'voided bills left out'}
+          cap={revenueCmp?.change ? `${revenueCmp.detail}: ${formatCurrency(revenueCmp.prior)} · voided bills left out` : null} />
         <Figure label="Paid" value={<span className="text-good-text">{summary.paid}</span>} sub="bills" />
         <Figure
           label="Pending"
@@ -527,7 +527,7 @@ const InvoiceList = ({ sales, clients, staff = [], products = [], invoices = [],
             { key: 'ALL', label: 'All', count: summary.count },
             { key: 'PAID', label: 'Paid', count: summary.paid },
             { key: 'PENDING', label: 'Pending', count: summary.pending },
-            ...(summary.failed > 0 ? [{ key: 'FAILED', label: 'Voided / refunded', count: summary.failed }] : []),
+            ...(summary.failed > 0 ? [{ key: 'FAILED', label: 'Voided', count: summary.failed }] : []),
           ]}
         />
         <div className="relative w-full sm:w-[280px]">
