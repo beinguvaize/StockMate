@@ -158,11 +158,12 @@ export const interTotals = (rows) => ({
   igst: round2(rows.reduce((a, r) => a + r.igst, 0)),
 });
 
-/** The total row of the credit ledger. */
+/** The total row of the credit ledger; `owed` only when a head has any, as its column. */
 export const ledgerTotals = (rows, loaded) => ({
   opening:  round2(rows.reduce((a, r) => a + r.opening, 0)),
   availed:  round2(rows.reduce((a, r) => a + r.availed, 0)),
   reversed: round2(rows.reduce((a, r) => a + r.reversed, 0)),
+  ...(rows.some((r) => r.owed > 0) ? { owed: round2(rows.reduce((a, r) => a + r.owed, 0)) } : {}),
   utilised: loaded ? round2(rows.reduce((a, r) => a + r.utilised, 0)) : null,
   closing:  loaded ? round2(rows.reduce((a, r) => a + r.closing, 0)) : null,
 });

@@ -59,7 +59,7 @@ function ask(fn, input) {
 /** Names a line of the core: { 'name:key': number }. */
 const named = (name, keys, line) => keys.map((k, n) => [`${name}:${k}`, line[n]]);
 
-/** `why(fields, web, rust)` names a difference, or gives nothing. */
+/** `why(fields, web, rust)`, if given, names a difference, or gives nothing. */
 function compare(fn, mapped, webRows, rustRows, why) {
   if (mapped.skip) return { status: 'skipped', reason: mapped.skip };
   let lines;
@@ -73,7 +73,7 @@ function compare(fn, mapped, webRows, rustRows, why) {
   if (!all.length) return { status: 'same', fields: [] };
   const fields = all.slice(0, 20);
   const only = (o) => Object.fromEntries(fields.map((k) => [k, o[k]]));
-  return { status: 'different', fields, web: only(web), core: only(rust), cls: why(all, web, rust) || 'unexplained' };
+  return { status: 'different', fields, web: only(web), core: only(rust), cls: why?.(all, web, rust) || 'unexplained' };
 }
 
 const STEPS = ['liability', 'viaItc', 'itcUsed', 'cash', 'itcClosing'];
@@ -103,13 +103,7 @@ export function compareGstr3b(core, mapped, { gstr3b, tieoutRows, itcLedgerRows 
     // The ledger closes with what the set-off left.
     ...named('ledger', HEADS, l[6]), ['ledger:all', l[7][4]],
   ];
-  return compare(core.gstr3b, mapped, web, rust, (fields, w, r) => {
-    const net = mapped.input.lists[2][1];
-    const below = HEADS.filter((_, h) => net[h] < 0);
-    const extra = below.reduce((t, k) => t + net[HEADS.indexOf(k)], 0);
-    const explained = (f) => (f === 'ledger:all' ? w[f] === r[f] + extra : below.some((k) => f === `ledger:${k}` && w[f] === net[HEADS.indexOf(k)]));
-    return fields.every(explained) && 'gst-reversed-above-credit';
-  });
+  return compare(core.gstr3b, mapped, web, rust);
 }
 
 /** The server's GSTR-1 answer as the core's JSON, or { skip: reason }. */

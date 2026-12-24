@@ -58,7 +58,8 @@ export const initialsOf = (name) => {
  * first), the oldest unpaid bill's date and the last activity.
  * Moved from ClientWorkspace: sales are matched on `shopId`,
  * receipts on `client_id`, and a bill is unpaid when total − paid > 0.01.
- * A voided or deleted bill is never unpaid (isLiveBill).
+ * A voided, deleted or failed bill is never unpaid, nor a last activity
+ * (isLiveBill).
  */
 export function clientFacts(clients = [], sales = [], clientPayments = [], now = Date.now()) {
   const byClient = {};
@@ -77,7 +78,7 @@ export function clientFacts(clients = [], sales = [], clientPayments = [], now =
       f.unpaid.push({ id: s.id, date: s.date, createdAt: s.created_at || null, total, paid, due });
       if (!f.oldestUnpaid || String(s.date) < String(f.oldestUnpaid)) f.oldestUnpaid = s.date;
     }
-    if (!f.lastActivity || String(s.date) > String(f.lastActivity)) {
+    if (isLiveBill(s) && (!f.lastActivity || String(s.date) > String(f.lastActivity))) {
       f.lastActivity = s.date; f.lastActivityAt = s.created_at || null; f.lastKind = 'Sale';
     }
   });

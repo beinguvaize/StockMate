@@ -244,6 +244,9 @@ const GSTR3BReport = () => {
   };
 
   // --- ITC utilisation ledger (formal — no chart) ---
+  // "Owed as tax" shows only when a head has more credit reversed than claimed:
+  // the server adds that excess to the tax and carries no credit below 0.
+  const ledgerOwed = itcLedgerRows.some((r) => r.owed > 0);
   const itcLedgerTab = {
     id: 'GSTR3B_ITC_LEDGER',
     label: 'ITC Ledger',
@@ -259,6 +262,8 @@ const GSTR3BReport = () => {
         render: (val) => val > 0 ? <span className="font-semibold tabular-nums text-good-text">{formatINR(val)}</span> : '—' },
       { key: 'reversed', label: 'Reversed', type: 'currency', align: 'right', width: 140,
         render: (val) => val > 0 ? <span className="font-semibold tabular-nums text-bad-text">({formatINR(val)})</span> : '—' },
+      ...(ledgerOwed ? [{ key: 'owed', label: 'Owed as tax', type: 'currency', align: 'right', width: 140,
+        render: (val) => val > 0 ? <span className="font-semibold tabular-nums text-amber-text">{formatINR(val)}</span> : '—' }] : []),
       { key: 'utilised', label: 'Utilised', type: 'currency', align: 'right', width: 140,
         render: (val) => val > 0 ? <span className="font-semibold tabular-nums">({formatINR(val)})</span> : '—' },
       { key: 'closing',  label: 'Closing Balance', type: 'currency', align: 'right', width: 160,
@@ -323,7 +328,9 @@ const GSTR3BReport = () => {
     ] },
     { title: 'How it adds up', note: 'Working papers for you or your CA', sections: [
       { id: 'ledger', title: 'Credit ledger', no: 'ITC ledger', tab: itcLedgerTab,
-        desc: 'Opening + availed − reversed − utilised = closing, per tax head', bar: records(itcLedgerTab) },
+        desc: ledgerOwed
+          ? 'Opening + availed − reversed + owed as tax − utilised = closing, per tax head'
+          : 'Opening + availed − reversed − utilised = closing, per tax head', bar: records(itcLedgerTab) },
       { id: 'setoff', title: 'Set-off and cash payable', no: 'Sec 49', tab: setoffTab,
         desc: 'How the credit is used against each tax head', bar: records(setoffTab) },
       { id: 'tieout', title: 'Check against GSTR-1', no: '1 ↔ 3B', tab: tieoutTab,
