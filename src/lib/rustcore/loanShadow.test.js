@@ -4,6 +4,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vite
 
 vi.mock('../supabase', () => ({ supabase: {}, restInsert: async () => ({}), restUpdate: async () => ({}) }));
 import { emiOf, loanStats } from '../../hooks/useAccounts';
+import { monthInterest } from '../loanInterest';
 import { toCoreLoan, compareLoan, shadowLoan } from './loanShadow';
 import { shadowStats, FLAG_KEY, DEMO_TENANT_ID, __resetShadowForTests } from './shadow';
 import { rng, pick, int } from './genBills';
@@ -15,8 +16,8 @@ beforeAll(() => { core.initSync({ module: readFileSync(file('./pkg/bookledger_co
 /** payEMI's own sums, pinned to the source below. */
 function pay(loan, payments, amount) {
   const st = loanStats(loan, payments);
-  const amt = Math.min(Math.round(Number(amount) || st.emi), st.outstanding + Math.round(st.outstanding * ((Number(loan.loan_rate) || 0) / 12 / 100)));
-  const interest = Math.round(st.outstanding * ((Number(loan.loan_rate) || 0) / 12 / 100));
+  const interest = monthInterest(st.outstanding, loan.loan_rate);
+  const amt = Math.min(Math.round(Number(amount) || st.emi), st.outstanding + interest);
   return { emi: st.emi, outstanding: st.outstanding, interest_paid: st.interestPaid, principal_paid: st.principalPaid, amount: amt, interest, principal: Math.max(0, amt - interest) };
 }
 
@@ -88,14 +89,14 @@ describe('a loan: the Rust core against the page', () => {
       const payments = Array.from({ length: pick(r, [0, 1, 2, 5, 12, 40]) }, () => ({ amount: some() }));
       const amount = pick(r, [null, null, some()]);
       return { loan, payments, amount, saved: pay(loan, payments, amount), want: judgePayment(loan, payments, amount, loan.loan_emi * 100) };
-    }).filter((c) => c.saved.outstanding > 0))).toEqual({ same: 2657, 'loan-half-rupee': 2, webWrong: 2, mostRupees: 1 });
+    }).filter((c) => c.saved.outstanding > 0))).toEqual({ same: 2659, webWrong: 0, mostRupees: 0 });
   }, 60000);
 
   it('the page still works a repayment out that way', () => {
     const src = readFileSync(file('../../hooks/useAccounts.js'), 'utf8');
     for (const s of [
-      'const amt = Math.min(Math.round(Number(amount) || st.emi), st.outstanding + Math.round(st.outstanding * ((Number(loan.loan_rate) || 0) / 12 / 100)));',
-      'const interest = Math.round(st.outstanding * ((Number(loan.loan_rate) || 0) / 12 / 100));',
+      'const interest = monthInterest(st.outstanding, loan.loan_rate);',
+      'const amt = Math.min(Math.round(Number(amount) || st.emi), st.outstanding + interest);',
       'const principal = Math.max(0, amt - interest);',
     ]) expect(src).toContain(s);
   });
