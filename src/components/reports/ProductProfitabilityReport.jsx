@@ -44,7 +44,7 @@ const marginTier = (pct) => {
 };
 
 const ProductProfitabilityReport = () => {
-  // Financial year to date by default. The dated queries below passed
+  // This calendar year (from 1 January) by default. The dated queries below passed
   // dateColumn without filters, so they read the whole table each load.
   // ?from=&to= (an Ask answer's link) opens on the answer's own dates.
   const linked = useLinkedRange();

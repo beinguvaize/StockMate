@@ -8,10 +8,11 @@
 #let room = w - 2 * d.pad * um
 
 // One line: a little smaller if it is too long, and then cut, with an end that says so.
+// What must stay whole (a price, a barcode's number) is only made smaller.
 #let line-of(t) = context {
   let look(s, k) = text(size: t.size * 1pt * k, weight: if t.bold { 700 } else { 400 }, s)
   let whole = measure(look(t.text, 1)).width
-  if whole <= room { look(t.text, 1) } else if whole * 0.8 <= room { look(t.text, room / whole) } else {
+  if whole <= room { look(t.text, 1) } else if t.whole or whole * 0.8 <= room { look(t.text, room / whole) } else {
     let parts = t.text.clusters()
     let (lo, hi) = (0, parts.len())
     while lo + 1 < hi {

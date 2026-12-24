@@ -1,14 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:mobile_app/features/logistics/data/van_load_words.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/supabase/client.dart';
-import 'package:mobile_app/features/inventory/data/repositories/product_repository.dart'
-    show newAdjustOpId;
 
 /// LoadVanScreen — warehouse → vehicle stock transfer.
-/// Mirrors the web `loadVan` flow: per product, adjust_inventory_atomic
-/// deducts from the warehouse location and adds to the vehicle location.
+/// Mirrors the web `loadVan` flow: one transfer_inventory_atomic per product
+/// (moveOntoVan). What did not move stays picked, so it can be sent again.
 class LoadVanScreen extends ConsumerStatefulWidget {
   final String vehicleId;
   final String vehicleName;
@@ -33,17 +32,15 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
   bool _loading = true;
   bool _submitting = false;
   String? _error;
+
+  /// What the last try did not do. Above the button: a floating message would
+  /// cover it, and pressing it again is what the words ask for.
+  String? _notice;
   String _search = '';
   String? _warehouseLocId;
 
   List<_WarehouseItem> _items = [];
   final Map<String, int> _qty = {}; // productId → qty to load
-
-  /// One op id (`p_op_id`) per stock move, kept until the server confirms it.
-  /// Pressing Confirm again on this screen after an error resends the same
-  /// id for the same move, so the server applies it once.
-  final Map<String, String> _opIds = {};
-  String _opId(String key) => _opIds.putIfAbsent(key, newAdjustOpId);
 
   @override
   void initState() {
@@ -115,7 +112,7 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
 
   Future<void> _confirm() async {
     if (_submitting || _totalUnits <= 0) return;
-    setState(() => _submitting = true);
+    setState(() { _submitting = true; _notice = null; });
     try {
       final tenantId = ref.read(tenantContextProvider).value?.tenantId;
       if (tenantId == null) throw 'No tenant';
@@ -140,92 +137,58 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
         vehicleLocId = ins['id'].toString();
       }
 
-      final errors = <String>[];
-      for (final entry in _qty.entries) {
-        final pid = entry.key;
-        final qty = entry.value;
+      final results = <VanLineResult>[];
+      final onVan = <String, int>{};
+      for (final MapEntry(key: pid, value: qty) in Map.of(_qty).entries) {
         if (qty <= 0) continue;
-
-        final outKey = 'out|$pid|$qty';
-        final inKey = 'in|$pid|$qty|$vehicleLocId';
-        final backKey = 'back|$pid|$qty';
-        // Deduct from warehouse
-        try {
-          await supabase.rpc('adjust_inventory_atomic', params: {
-            'p_product_id': pid,
-            'p_location_id': _warehouseLocId,
-            'p_amount': -qty,
-            'p_reason': 'Van load',
-            'p_tenant_id': tenantId,
-            'p_op_id': _opId(outKey),
-          });
-        } catch (e) {
-          errors.add('Deduct $pid: $e');
-          continue;
-        }
-        // Add to vehicle
-        try {
-          await supabase.rpc('adjust_inventory_atomic', params: {
-            'p_product_id': pid,
-            'p_location_id': vehicleLocId,
-            'p_amount': qty,
-            'p_reason': 'Van load',
-            'p_tenant_id': tenantId,
-            'p_op_id': _opId(inKey),
-          });
-          _opIds..remove(outKey)..remove(inKey);
-        } catch (e) {
-          // Roll back the warehouse deduction
-          var putBack = '';
-          try {
-            await supabase.rpc('adjust_inventory_atomic', params: {
-              'p_product_id': pid,
-              'p_location_id': _warehouseLocId,
-              'p_amount': qty,
-              'p_reason': 'Van load rollback',
-              'p_tenant_id': tenantId,
-              'p_op_id': _opId(backKey),
-            });
-            _opIds..remove(outKey)..remove(inKey)..remove(backKey);
-          } catch (re) {
-            // Never swallowed: the warehouse may still be short.
-            debugPrint('[load-van] rollback of $pid failed: $re');
-            putBack = '; putting it back failed too: $re';
-          }
-          errors.add('Add $pid: $e$putBack');
+        final r = await moveOntoVan(
+          (fn, params) => supabase.rpc(fn, params: params),
+          productId: pid,
+          fromLocationId: _warehouseLocId!,
+          toLocationId: vehicleLocId,
+          quantity: qty,
+          tenantId: tenantId,
+        );
+        results.add(r);
+        if (r.line == VanLine.moved || r.line == VanLine.already) {
+          onVan[pid] = qty;
+        } else {
+          debugPrint('[load-van] $pid ${r.line.name}: ${r.text}');
         }
       }
 
       if (!mounted) return;
-      if (errors.isNotEmpty) {
+      final words = vanLoadWords(results,
+          units: onVan.values.fold(0, (s, q) => s + q),
+          vehicle: widget.vehicleName);
+      if (onVan.length == results.length) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-                '${errors.length} product${errors.length == 1 ? '' : 's'} may not have moved. Check the van stock before loading again. (${errors.first})'),
-            behavior: SnackBarBehavior.floating,
-            duration: const Duration(seconds: 8),
-          ),
+          SnackBar(content: Text(words), behavior: SnackBarBehavior.floating),
         );
-      } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-                'Loaded $_totalUnits units onto ${widget.vehicleName}'),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+        Navigator.pop(context, true);
+        return;
       }
-      Navigator.pop(context, errors.isEmpty);
+      // The rest stays picked, with its number, to be loaded again.
+      setState(() {
+        _notice = words;
+        _qty.removeWhere((pid, _) => onVan.containsKey(pid));
+        _items = [
+          for (final i in _items)
+            if (i.available > (onVan[i.productId] ?? 0))
+              _WarehouseItem(
+                  productId: i.productId,
+                  name: i.name,
+                  available: i.available - (onVan[i.productId] ?? 0)),
+        ];
+      });
     } catch (e) {
+      debugPrint('[load-van] failed before any product: $e');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-                'May not have loaded. Check the van stock before trying again. ($e)'),
-            behavior: SnackBarBehavior.floating,
-            duration: const Duration(seconds: 8),
-          ),
-        );
+        // Only the van's own stock place is made before the products, and
+        // their errors do not come here.
+        setState(() => _notice = refusedBusy(e)
+            ? 'Nothing was loaded: the server was busy. Try again. (SRV-02)'
+            : 'Nothing was loaded. Try again. ($e)');
       }
     } finally {
       if (mounted) setState(() => _submitting = false);
@@ -447,6 +410,15 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
                         ],
                       ),
                     ),
+                    if (_notice != null)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(2, 0, 2, 10),
+                        child: Semantics(
+                          liveRegion: true,
+                          child: Text(_notice!,
+                              style: Bl.inter(13, c: Bl.redDeep, h: 1.4)),
+                        ),
+                      ),
                     BlButton('Load vehicle',
                         loading: _submitting,
                         onTap: _totalUnits > 0 && !_submitting

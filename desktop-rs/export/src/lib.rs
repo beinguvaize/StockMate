@@ -3,6 +3,10 @@
 //! No figure is worked out here: the caller hands over settled ones, in paise and millionths. Tally
 //! is the one exception, where the parts of a bill are added up, to refuse a bill whose parts and
 //! total do not agree.
+//!
+//! Who may see what is not known here: everything handed over is written. The screen that calls this
+//! has to ask for the right to the report (cost, profit, other people's sales), and has to be tested
+//! for it.
 
 pub mod sheet;
 pub mod tally;

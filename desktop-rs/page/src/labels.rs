@@ -5,10 +5,14 @@
 //!   with few dots makes some bars thicker than others, and the scanner has trouble.
 //! * What does not fit is told in `problems`, and a barcode that would be too fine to scan is left out.
 //! * "MRP" is only printed for a price that the caller says IS the MRP.
+//! * A price is never cut: it is made smaller, and if that is not enough the label is not printed.
+//!
+//! Who may see or print a price is not known here. The screen that calls this has to ask, and has to
+//! be tested for it.
 
 use crate::barcode::Barcode;
 use crate::invoice::{letters, text_of, Pdf};
-use crate::world::Page;
+use crate::world::{width, Page};
 use bookledger_core::money::INR;
 use serde_json::{json, Value};
 use typst_layout::PagedDocument;
@@ -72,7 +76,7 @@ fn mm(um: i64) -> String {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
     pub on: bool,
-    /// Points.
+    /// Points, [`SIZES`] at most.
     pub size: f64,
     pub bold: bool,
 }
@@ -128,6 +132,10 @@ pub struct Job {
     pub skip: usize,
 }
 
+/// The smallest and the biggest letters, as the web offers them.
+pub const SIZES: (f64, f64) = (3.0, 14.0);
+/// A price that is too wide gets smaller, down to this. Below it nobody reads it at the shelf.
+const PRICE_FLOOR: f64 = 5.0;
 /// More would be a slip of the finger, and minutes of work.
 pub const MOST: usize = 10_000;
 /// Of one module. Finer ones do not scan well from paper; thicker ones than the standard's 0.33 are not needed.
@@ -146,23 +154,79 @@ const LOWEST_BARS: f64 = 4_000.0;
 const HIGHEST_BARS: f64 = 14_000.0;
 const DIGITS_PT: f64 = 6.0;
 
+struct Line {
+    text: String,
+    size: f64,
+    bold: bool,
+    /// Never cut with "…": half a price or half a number is a wrong one.
+    whole: bool,
+}
+
+impl Line {
+    fn high(&self) -> f64 {
+        high(&self.text, self.size)
+    }
+    /// At most, in thousandths of a millimetre.
+    fn wide(&self) -> f64 {
+        self.text.chars().map(width).sum::<f64>() * self.size * POINT
+    }
+}
+
+/// A name with a line break would run over what is below it.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().map(|w| w.chars().filter(|c| !c.is_control()).collect::<String>()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+fn has_break(text: &str) -> bool {
+    text.trim().chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+}
+
+/// One label, laid out.
+struct Drawn {
+    json: Value,
+    /// What is printed, from the label's left and top: (left, top, right, bottom).
+    ink: (f64, f64, f64, f64),
+    price: Option<(f64, f64, f64, f64)>,
+}
+
 /// Where things go in one label, from its left and top, in thousandths of a millimetre.
-fn arrange(l: &Label, job: &Job, problems: &mut Vec<String>) -> Value {
+/// None: it cannot be printed, and `problems` says why.
+fn arrange(l: &Label, job: &Job, problems: &mut Vec<String>) -> Option<Drawn> {
     let looks = &job.looks;
+    let name = one_line(&l.name);
+    for (what, text) in [("name", &l.name), ("code", &l.code)] {
+        if has_break(text) {
+            problems.push(format!("{name}: the {what} has a line break in it. It is printed in one line."));
+        }
+    }
+    let (w, h) = (job.sheet.label.0 as f64, job.sheet.label.1 as f64);
     let (price, tax) = match l.price {
         Some(Price::Mrp(p)) => (format!("MRP ₹{}", INR.format_number(p)), true),
         Some(Price::Ours { paise, with_tax }) => (format!("₹{}", INR.format_number(paise)), with_tax),
         None => (String::new(), false),
     };
-    let line = |look: Look, text: &str| (look.on && !text.trim().is_empty()).then(|| (text.trim().to_string(), look.size.clamp(3.0, 72.0), look.bold));
+    let line = |look: Look, text: &str| Some(Line { text: one_line(text), size: look.size.clamp(SIZES.0, SIZES.1), bold: look.bold, whole: false }).filter(|t| look.on && !t.text.is_empty());
     let above = [line(looks.shop, &job.shop), line(looks.name, &l.name), line(looks.code, &l.code)];
-    let below = [line(looks.price, &price), line(looks.tax, if tax { "Incl. of all taxes" } else { "" })];
-    let height = |lines: &[Option<(String, f64, bool)>]| lines.iter().flatten().map(|t| high(&t.0, t.1)).sum::<f64>();
-    let (w, h) = (job.sheet.label.0 as f64, job.sheet.label.1 as f64);
+    let mut price = line(looks.price, &price);
+    if let Some(p) = &mut price {
+        p.whole = true;
+        let fits = p.size * ((w - 2.0 * PAD.0) / p.wide()).min(1.0);
+        if fits < PRICE_FLOOR.min(p.size) {
+            problems.push(format!("{name}: the price {} is too wide for this label. The label is not printed.", p.text));
+            return None;
+        }
+        p.size = fits;
+    }
+    let below = [price, line(looks.tax, if tax { "Incl. of all taxes" } else { "" })];
+    let height = |lines: &[Option<Line>]| lines.iter().flatten().map(Line::high).sum::<f64>();
     let texts = height(&above) + height(&below);
     let mut free = h - 2.0 * PAD.1 - texts;
+    if texts > h {
+        problems.push(format!("{name}: the lines are too high for the label. The label is not printed."));
+        return None;
+    }
     if free < 0.0 {
-        problems.push(format!("{}: the lines are too high for the label.", l.name));
+        problems.push(format!("{name}: the lines are too high for the label, they come very near to its edge."));
         free = 0.0;
     }
 
@@ -170,15 +234,15 @@ fn arrange(l: &Label, job: &Job, problems: &mut Vec<String>) -> Value {
     if !l.barcode.is_empty() {
         let digits = high("", DIGITS_PT);
         match Barcode::new(&l.barcode) {
-            None => problems.push(format!("{}: {:?} cannot be a barcode, only plain letters and digits can.", l.name, l.barcode)),
-            Some(_) if free < LOWEST_BARS + digits => problems.push(format!("{}: no room for the barcode. Switch a line off or make it smaller.", l.name)),
+            None => problems.push(format!("{name}: {:?} cannot be a barcode, only plain letters and digits can.", l.barcode)),
+            Some(_) if free < LOWEST_BARS + digits => problems.push(format!("{name}: no room for the barcode. Switch a line off or make it smaller.")),
             Some(b) => {
                 let dot = 25_400.0 / f64::from(job.dpi.clamp(100, 2_400));
                 let (left, right) = b.quiet();
                 let room = w / f64::from(b.modules() + left + right);
                 let dots = (room.min(THICKEST) / dot).floor();
                 if dots * dot < FINEST {
-                    problems.push(format!("{}: the barcode {} is too long for this label and is left out.", l.name, l.barcode));
+                    problems.push(format!("{name}: the barcode {} is too long for this label and is left out.", l.barcode));
                 } else {
                     let tall = (free - digits).min(HIGHEST_BARS);
                     // the empty space counts too, or the bars could come too near to the edge
@@ -191,13 +255,23 @@ fn arrange(l: &Label, job: &Job, problems: &mut Vec<String>) -> Value {
 
     // all of it in the middle of the label
     let used = texts + bars.as_ref().map_or(0.0, |b| b.4 + b.5);
-    let mut y = ((h - used) / 2.0).max(PAD.1);
+    let mut y = (h - used) / 2.0;
     let mut lines = Vec::new();
-    let mut put = |t: &(String, f64, bool), y: &mut f64| {
-        lines.push(json!({"text": t.0, "size": t.1, "bold": t.2, "y": *y}));
-        *y += high(&t.0, t.1);
+    let mut ink = (w, y, 0.0_f64, y + used);
+    let room = w - 2.0 * PAD.0;
+    let mut put = |t: &Line, y: &mut f64| {
+        lines.push(json!({"text": t.text, "size": t.size, "bold": t.bold, "whole": t.whole, "y": *y}));
+        let from = (w - t.wide().min(room)) / 2.0;
+        // the figures themselves are not as high as their line
+        let em = t.size * POINT;
+        let at = (from, *y + 0.2 * em, w - from, *y + 1.1 * em);
+        ink = (ink.0.min(at.0), ink.1, ink.2.max(at.2), ink.3);
+        *y += t.high();
+        at
     };
-    above.iter().flatten().for_each(|t| put(t, &mut y));
+    above.iter().flatten().for_each(|t| {
+        put(t, &mut y);
+    });
     let mut code = Value::Null;
     if let Some((b, module, dot, x, tall, _)) = &bars {
         let mut at = 0u32;
@@ -210,13 +284,43 @@ fn arrange(l: &Label, job: &Job, problems: &mut Vec<String>) -> Value {
         }
         code = json!({"runs": runs, "module": module, "dot": dot, "x": x, "y": y, "high": tall});
         y += tall;
-        put(&(b.value.clone(), DIGITS_PT, false), &mut y);
+        put(&Line { text: b.value.clone(), size: DIGITS_PT, bold: false, whole: true }, &mut y);
     }
-    below.iter().flatten().for_each(|t| put(t, &mut y));
-    json!({"lines": lines, "bars": code})
+    let price = below[0].as_ref().map(|t| put(t, &mut y));
+    below[1].iter().for_each(|t| {
+        put(t, &mut y);
+    });
+    if let Some((b, module, _, x, ..)) = &bars {
+        ink = (ink.0.min(*x), ink.1, ink.2.max(x + f64::from(b.modules()) * module), ink.3);
+    }
+    Some(Drawn { json: json!({"lines": lines, "bars": code}), ink, price })
 }
 
-/// All labels, page by page, each as often as its `copies`.
+/// Does the shift for the printer push something over the edge of the paper? Err: a price.
+fn shifted_off(labels: &[Label], drawn: &[Option<Drawn>], order: &[Option<usize>], job: &Job, problems: &mut Vec<String>) -> Result<(), String> {
+    if job.shift == (0, 0) {
+        return Ok(());
+    }
+    let s = &job.sheet;
+    let mut told = vec![false; labels.len()];
+    for (i, which) in order.iter().enumerate().filter_map(|(i, w)| Some((i % s.per_page(), (*w)?))) {
+        let Some(d) = &drawn[which] else { continue };
+        let x = (s.margin.0 + job.shift.0 + (i % s.cols) as i64 * (s.label.0 + s.gap.0)) as f64;
+        let y = (s.margin.1 + job.shift.1 + (i / s.cols) as i64 * (s.label.1 + s.gap.1)) as f64;
+        let off = |b: (f64, f64, f64, f64)| x + b.0 < 0.0 || y + b.1 < 0.0 || x + b.2 > s.page.0 as f64 || y + b.3 > s.page.1 as f64;
+        let name = one_line(&labels[which].name);
+        if d.price.is_some_and(off) {
+            return Err(format!("{name}: the shift for the printer pushes the price over the edge of the paper. Nothing was made. Choose a smaller shift."));
+        }
+        if off(d.ink) && !std::mem::replace(&mut told[which], true) {
+            problems.push(format!("{name}: the shift for the printer pushes a part of the label over the edge of the paper."));
+        }
+    }
+    Ok(())
+}
+
+/// All labels, page by page, each as often as its `copies`. One that cannot be printed as it should be
+/// is left out and named in `problems`; Err if none is left.
 pub fn pdf(labels: &[Label], job: &Job) -> Result<Pdf, String> {
     if let Some(why) = job.sheet.fault() {
         return Err(why);
@@ -229,13 +333,20 @@ pub fn pdf(labels: &[Label], job: &Job) -> Result<Pdf, String> {
         return Err(format!("{count} labels are too many at once, {MOST} is the most."));
     }
     let mut problems = Vec::new();
-    let drawn: Vec<Value> = labels.iter().map(|l| if l.copies == 0 { Value::Null } else { arrange(l, job, &mut problems) }).collect();
+    if has_break(&job.shop) {
+        problems.push("The shop's name has a line break in it. It is printed in one line.".into());
+    }
+    let drawn: Vec<Option<Drawn>> = labels.iter().map(|l| if l.copies == 0 { None } else { arrange(l, job, &mut problems) }).collect();
+    if drawn.iter().all(Option::is_none) {
+        return Err(problems.join(" "));
+    }
     let used = job.skip % job.sheet.per_page();
-    let order: Vec<Option<usize>> = std::iter::repeat_n(None, used).chain(labels.iter().enumerate().flat_map(|(i, l)| std::iter::repeat_n(Some(i), l.copies))).collect();
+    let order: Vec<Option<usize>> = std::iter::repeat_n(None, used).chain(labels.iter().enumerate().filter(|(i, _)| drawn[*i].is_some()).flat_map(|(i, l)| std::iter::repeat_n(Some(i), l.copies))).collect();
+    shifted_off(labels, &drawn, &order, job, &mut problems)?;
     let s = &job.sheet;
     let d = json!({
         "page": [s.page.0, s.page.1], "label": [s.label.0, s.label.1], "cols": s.cols, "gap": [s.gap.0, s.gap.1],
-        "margin": [s.margin.0 + job.shift.0, s.margin.1 + job.shift.1], "labels": drawn,
+        "margin": [s.margin.0 + job.shift.0, s.margin.1 + job.shift.1], "labels": drawn.into_iter().map(|d| d.map_or(Value::Null, |d| d.json)).collect::<Vec<_>>(),
         "pages": order.chunks(s.per_page()).collect::<Vec<_>>(), "pad": PAD.0,
     });
     make(d, problems)
