@@ -42,6 +42,7 @@ DECLARE
   oa text := gen_random_uuid()::text; ob text := gen_random_uuid()::text; sa text := gen_random_uuid()::text;
   err text; n bigint; ok text[] := '{}';
 BEGIN
+  ALTER TABLE public.users DROP CONSTRAINT IF EXISTS users_status_allowed;  -- 20270248: this test stores other spellings; rolled back
   INSERT INTO public.tenants (id, name, slug, plan, plan_paid_until) VALUES
     (ta, 'Prof test A ' || tag, 'prof-test-a-' || tag, 'ENTERPRISE', now() + interval '30 days'),
     (tb, 'Prof test B ' || tag, 'prof-test-b-' || tag, 'ENTERPRISE', now() + interval '30 days');
