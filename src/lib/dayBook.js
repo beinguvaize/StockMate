@@ -27,6 +27,14 @@
 const num = (v) => Number(v || 0);
 const day = (v) => String(v || '').slice(0, 10);
 
+/**
+ * A voided bill. void_sale leaves the row (deleted_at empty) with its
+ * statuses VOIDED, so a read that filters only deleted_at still returns it.
+ */
+export function isVoidedBill(s = {}) {
+  return String(s.paymentStatus || '').toUpperCase() === 'VOIDED';
+}
+
 /** True when the sale was written to on a later day than it was made. */
 export function settledLater(s = {}) {
   const d = day(s.date);
