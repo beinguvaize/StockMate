@@ -33,6 +33,27 @@ describe('the bills in the Tally file', () => {
     expect(v.map(voucherImbalance)).toEqual([0, 0, 0, 0]);
   });
 
+  it('a bill with no saved GST figure takes the one the server reads off its saved lines, or none if a rate is missing', async () => {
+    const bare = [sale('SAL-1-AAAA', { tax: null }), sale('SAL-1-CCCC', { tax: undefined }), sale('SAL-1-DDDD', { tax: 0 })];
+    const month = [
+      { id: 'SAL-1-AAAA', source: 'LINES', inter: false, cgst: 45.01, sgst: 45, igst: 0 },
+      { id: 'SAL-1-DDDD', source: 'STORED', inter: false, cgst: 0, sgst: 0, igst: 0 },
+    ]; // CCCC: a line without a saved rate, so GSTR-1 leaves the bill out
+    const bills = await readTallyBills(reads({ gstr1: async (from) => ({ bills: from.startsWith('2026-06') ? month : [] }) }), period.from, period.to);
+    const v = tallyVouchers({ ...period, sales: bare }, bills);
+    const heads = (x) => Object.fromEntries(x.entries.map((e) => [e.ledger, e.amount]));
+    expect(v.map(heads)).toEqual([
+      { Asha: -1180, Sales: 1089.99, CGST: 45.01, SGST: 45 }, { Asha: -1180, Sales: 1180 }, { Asha: -1180, Sales: 1180 },
+    ]);
+  });
+
+  it('an odd paisa of GST is not doubled: the split is the server\'s', async () => {
+    const bills = await readTallyBills(reads({ gstr1: async (from) => ({ bills: from.startsWith('2026-06')
+      ? [{ id: 'SAL-1-AAAA', source: 'STORED', inter: false, cgst: 0.03, sgst: 0.02, igst: 0 }] : [] }) }), period.from, period.to);
+    const [v] = tallyVouchers({ ...period, sales: [sale('SAL-1-AAAA', { totalAmount: 1.05, tax: 0.05 })] }, bills);
+    expect(v.entries.map((e) => [e.ledger, e.amount])).toEqual([['Asha', -1.05], ['Sales', 1], ['CGST', 0.03], ['SGST', 0.02]]);
+  });
+
   it('a read that fails or is cut short stops the file, with the reason', async () => {
     const go = (over) => readTallyBills(reads(over), period.from, period.to);
     await expect(go({ invoices: async () => ({ data: [], error: { message: 'offline' } }) })).rejects.toThrow(/invoice numbers could not be read: offline/);
