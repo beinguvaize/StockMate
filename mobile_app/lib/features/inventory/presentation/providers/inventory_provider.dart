@@ -3,6 +3,7 @@ import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:mobile_app/core/database/database.dart';
 import 'package:mobile_app/core/database/delta_sync.dart';
+import 'package:mobile_app/core/utils/barcode.dart';
 import 'package:mobile_app/core/supabase/client.dart';
 import 'package:mobile_app/features/inventory/data/repositories/product_repository.dart';
 import 'package:mobile_app/main.dart';
@@ -67,6 +68,11 @@ final _productsRealtimeProvider = Provider<void>((ref) {
 final productsRealtimeSubscriberProvider = Provider<void>((ref) {
   ref.watch(_productsRealtimeProvider);
 });
+
+/// The product list by code. Rebuilt only when the list itself changes, and
+/// only once something asks for it.
+final productCodesProvider = Provider<ProductCodes>((ref) =>
+    ProductCodes(ref.watch(productsProvider.select((a) => a.valueOrNull)) ?? const []));
 
 // Holds the current search query
 final searchQueryProvider = StateProvider<String>((ref) => '');
