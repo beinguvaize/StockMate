@@ -9,7 +9,7 @@ import { failWords } from '../components/estimates/parts';
 import { getAppTimezone } from '../lib/utils';
 import {
   COLUMNS, LATE_MIN, POLL_SECONDS, ticketStatus, ageMinutes, isLate, ticketNo, tableLine, stationGroups,
-  foodMark, statusCounts, byColumn, liveLine, activeLine, servedTitle, wallClock,
+  foodMark, statusCounts, byColumn, liveLine, activeLine, servedTitle, wallClock, isRepeatPress,
 } from '../lib/kitchenView';
 
 /**
@@ -77,7 +77,7 @@ const Ticket = ({ tk, now, wall, stale, onBump }) => {
       </div>
       <div className="flex items-center gap-2.5 pt-3 pr-3.5 pb-3.5 pl-[18px]">
         <Badge tone={s.tone} className="px-2.5 py-1 text-[12.5px]">{s.label}</Badge>
-        <button type="button" onClick={() => onBump(tk)}
+        <button type="button" onClick={(e) => onBump(tk, e)}
           className={`m-press ml-auto inline-flex items-center gap-2 rounded-pill font-tight font-semibold text-white ${s.key === 'READY' ? 'bg-good hover:bg-good-text' : 'bg-ink hover:bg-[#2A2F35]'} ${wall ? 'px-[26px] py-3.5 text-[18px]' : 'px-[22px] py-3 text-[16px]'}`}>
           {s.action}
         </button>
@@ -105,9 +105,21 @@ const KDS = () => {
   const failing = !!error;
   const counts = statusCounts(tickets);
 
-  const bump = async (tk) => {
+  // A double press moves one step (isRepeatPress), and a ticket whose last
+  // change is not yet answered takes no press at all.
+  const lastPress = useRef(null);
+  const pressedAt = useRef(new Map());
+  const saving = useRef(new Set());
+
+  const bump = async (tk, e) => {
+    const press = { id: tk.id, at: Date.now(), x: e?.clientX || 0, y: e?.clientY || 0 };
+    if (saving.current.has(tk.id) || isRepeatPress(press, lastPress.current, pressedAt.current.get(tk.id))) return;
+    lastPress.current = press;
+    pressedAt.current.set(tk.id, press.at);
+    saving.current.add(tk.id);
     const s = ticketStatus(tk);
     const res = await updateStatus(tk.id, s.next);
+    saving.current.delete(tk.id);
     if (res?.error) { addNotification(failWords(res.error, 'ticket change'), 'error', 9000); return; }
     if (s.next === 'SERVED') {
       clearTimeout(servedTimer.current);
