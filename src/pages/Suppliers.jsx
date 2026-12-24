@@ -16,6 +16,7 @@ import SupplierWorkspace from '../components/suppliers/SupplierWorkspace';
 import SupplierPanel from '../components/suppliers/SupplierPanel';
 import SupplierForm from '../components/suppliers/SupplierForm';
 import PaySupplierDialog from '../components/suppliers/PaySupplierDialog';
+import { payHold } from '../components/suppliers/payOutcome';
 import { HoldConfirmDialog, DeleteSupplierWarning, UncheckedNote, rupees } from '../components/suppliers/parts';
 
 /**
@@ -61,9 +62,10 @@ export default function Suppliers() {
   const [panelId, setPanelId] = useState(null);
   const [form, setForm] = useState(null);          // { supplier|null }
   const [deleting, setDeleting] = useState(null);  // { id, name }; the row is looked up, so it is the one now on the list
-  const [paying, setPaying] = useState(null);      // row
+  const [paying, setPaying] = useState(null);      // { id, name }, looked up the same way
   const panelRow = rows.find((r) => r.id === panelId) || null;
   const deletingRow = deleting ? rows.find((r) => r.id === deleting.id) : null;
+  const payingRow = paying ? rows.find((r) => r.id === paying.id) : null;
 
   const ledger = (r) => navigate(`/suppliers/ledger/${r.id}`);
   // "New bill" opens the Purchases page, as it did before.
@@ -101,8 +103,9 @@ export default function Suppliers() {
 
       <PaySupplierDialog open={!!paying} onClose={() => setPaying(null)}
         supplierId={paying?.id} supplierName={paying?.name}
-        owed={paying ? { label: 'You owe', amount: paying._payable } : null}
-        cur={cur} paySupplier={paySupplier} onRecheck={refetch} hold={moneyHold}
+        owed={payingRow && answer === 'answered' ? { label: 'You owe', amount: payingRow._payable } : null}
+        cur={cur} paySupplier={paySupplier} onRecheck={refetch}
+        hold={payHold({ moneyHold, answer, gone: !payingRow && paying?.name })}
         onPaid={({ amount, queued }) => addNotification(queued
           ? `Payment of ${rupees(amount, cur)} to ${paying?.name} saved on this computer; it will sync when you are online.`
           : `Paid ${rupees(amount, cur)} to ${paying?.name}.`, 'success')} />

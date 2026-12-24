@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 
 const HRReport = () => {
-  // Financial year to date by default. The dated queries below passed
+  // This calendar year (from 1 January) by default. The dated queries below passed
   // dateColumn without filters, so they read the whole table each load.
   const win = useDateWindow('YEAR');
   // 1. Fetch Employees & Payroll Data

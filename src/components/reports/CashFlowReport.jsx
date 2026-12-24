@@ -4,6 +4,7 @@ import useReportData from './useReportData';
 import { loadError } from '../../lib/reportsView';
 import useDateWindow from './useDateWindow';
 import PremiumReportView from './PremiumReportView';
+import { shopDayOf, shopToday } from '../../lib/gstPeriod';
 import {
   ArrowDownCircle, ArrowUpCircle, Wallet, Briefcase,
   Building2, Droplets, TrendingUp, Calendar
@@ -26,7 +27,7 @@ const movesCash = (e) => !NO_CASH_METHODS.includes(String(e.payment_method || ''
  *   3. Financing activities (owner contributions, loans — placeholder)
  */
 const CashFlowReport = () => {
-  // Financial year to date by default. These queries were previously
+  // This calendar year (from 1 January) by default. These queries were previously
   // unfiltered and read the whole table on every load.
   const win = useDateWindow('YEAR');
   const { data: salesRaw, loading: l1, error: rdErr1, refetch: rdRe1 } = useReportData({ table: 'sales', select: 'totalAmount, paymentMethod, date, voided_at, status, paymentStatus', dateColumn: 'date', filters: win.filters });
@@ -87,17 +88,17 @@ const CashFlowReport = () => {
 
     // --- Monthly breakdown ---
     const monthly = {};
-    const now = new Date();
+    // Months are those of the shop's days, not of the browser's clock.
+    const monthName = (ym) => new Date(`${ym}-01T00:00:00Z`)
+      .toLocaleString('default', { month: 'short', year: '2-digit', timeZone: 'UTC' });
+    const [year, month] = shopToday().split('-').map(Number);
     for (let i = 5; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const key = d.toLocaleString('default', { month: 'short', year: '2-digit' });
+      const key = monthName(new Date(Date.UTC(year, month - 1 - i, 1)).toISOString().slice(0, 7));
       monthly[key] = { name: key, Inflow: 0, Outflow: 0, Net: 0 };
     }
     const getKey = (date) => {
-      if (!date) return null;
-      const d = new Date(date);
-      if (isNaN(d.getTime())) return null;
-      return d.toLocaleString('default', { month: 'short', year: '2-digit' });
+      const day = shopDayOf(date);
+      return day ? monthName(day.slice(0, 7)) : null;
     };
 
     sales.forEach((s) => {

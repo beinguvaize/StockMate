@@ -241,7 +241,7 @@ export function useAccounts(tenantId) {
   // Manual ledger entry (money in / out, not tied to a sale).
   const addTxn = async (t) => {
     const row = {
-      id: genId('ATX'), tenant_id: tenantId, account_id: t.account_id,
+      id: t.id || genId('ATX'), tenant_id: tenantId, account_id: t.account_id,
       date: t.date || todayISOInAppTZ(),
       direction: t.direction, amount: Number(t.amount) || 0,
       mode: t.mode || null, ref_type: t.ref_type || 'MANUAL', ref_id: t.ref_id || null,

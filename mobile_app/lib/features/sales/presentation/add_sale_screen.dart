@@ -1842,6 +1842,9 @@ class _CheckoutSheetState extends State<_CheckoutSheet> {
           _paymentMethod = (pick ?? accounts.first).id;
         }
       });
+    }, onError: (Object e) {
+      // The sale can still be taken on the plain payment methods.
+      debugPrint('[add sale] accounts could not be read: $e');
     });
   }
 
