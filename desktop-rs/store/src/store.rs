@@ -644,6 +644,7 @@ CREATE TABLE drawer_opens (
 );
 "#,
     ),
+    (4, include_str!("shop.sql")),
 ];
 
 /// The newest data version this build knows (its last migration).
