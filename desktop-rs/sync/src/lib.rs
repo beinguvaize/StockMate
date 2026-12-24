@@ -8,6 +8,7 @@
 
 pub mod config;
 pub mod mock;
+pub mod pass;
 pub mod sync;
 pub mod synccheck;
 

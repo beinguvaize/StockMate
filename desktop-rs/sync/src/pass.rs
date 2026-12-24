@@ -1,0 +1,376 @@
+//! The signed pass: how long this PC may go on without the internet, and what time it is.
+//!
+//! At every contact the server signs a pass for this shop and this PC, with the server's time and
+//! the time it runs out (the shop's offline days, or the end of what is paid, whichever is
+//! first: the server works that out). The app has public keys only, so a pass can be read and
+//! checked without the internet and cannot be made or changed on the PC.
+//!
+//! **Off until there is a key**: `KEYS` is empty and nothing calls this yet. The till goes on
+//! with its own rule (`Till::offline_view`).
+//!
+//! What a pass looks like (the server signs the text `payload`, byte for byte):
+//! ```json
+//! {"kid": "k1", "sig": "<128 hex digits>", "payload":
+//!   "{\"v\":2,\"kid\":\"k1\",\"tenant\":\"..\",\"device\":\"..\",\"plan\":\"PRO\",\"status\":\"ACTIVE\",
+//!     \"modules\":[\"payroll\"],\"server_now\":\"2026-12-24T10:00:00Z\",\"expires_at\":\"2027-01-23T10:00:00Z\"}"}
+//! ```
+//!
+//! **What time it is.** The clock of a PC can be set by anyone, so three things are kept, all in
+//! the server's time: the last contact, the latest time ever seen, and how long the app has run
+//! since the contact (counted by the PC's own counter, which nobody can set). The time can never
+//! be before any of them. They are kept in the encrypted file and in the credential store of the
+//! PC, so an old copy of the file does not bring an old time back.
+//!
+//! **What it cannot see**: a clock set back while the app is closed, together with an old copy of
+//! the file and an emptied credential store. The server marks bills made after a pass ran out.
+
+pub use crate::auth::SecretStore;
+use crate::store::{SqlStore, StoreError};
+use crate::wire::parse_ts;
+use ring::signature::{UnparsedPublicKey, ED25519};
+use serde_json::Value;
+use std::time::Duration;
+
+/// (key id, public key in hex). Two during a change of keys. Empty = passes are not used.
+pub const KEYS: &[(&str, &str)] = &[];
+
+/// What happens when the pass has run out. The owner has not decided: this is what the plan
+/// proposes, and what the till does today.
+pub const AFTER_END: AfterEnd = AfterEnd::ViewOnly;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AfterEnd {
+    /// Everything can be looked at, printed and sent; nothing new can be made.
+    ViewOnly,
+    /// As before for so many days more, then view only.
+    MoreDays(u32),
+    /// Only a warning.
+    Warn,
+}
+
+/// A clock further back than this stops new bills (the server's rule, `clock_back_limit_hours`).
+pub const CLOCK_STOP: i64 = 6 * 3600;
+pub const CLOCK_WARN: i64 = 10 * 60;
+const DAY: i64 = 86_400;
+/// No pass is longer, whatever it says.
+const LONGEST: i64 = 366 * DAY;
+/// How often the time is written down.
+const WRITE_EVERY: i64 = 300;
+
+const PASS: &str = "pass";
+const TIMES: &str = "pass_times";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pass {
+    pub tenant: String,
+    pub device: String,
+    pub plan: String,
+    pub modules: Vec<String>,
+    /// Server time.
+    pub issued: i64,
+    pub ends: i64,
+}
+
+/// Why something is not a pass for this PC.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PassError {
+    Unreadable(&'static str),
+    /// Signed with a key this version of the app does not have.
+    UnknownKey(String),
+    /// Changed, or not from the server.
+    BadSignature,
+    OtherShop,
+    OtherPc,
+    ShopNotActive(String),
+    /// Not newer than what this PC has.
+    Old,
+    Store(StoreError),
+}
+
+impl std::fmt::Display for PassError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PassError::Unreadable(w) => write!(f, "the pass cannot be read: {w}"),
+            PassError::UnknownKey(k) => write!(f, "the pass is signed with key {k}, which this version does not know"),
+            PassError::BadSignature => write!(f, "the pass is not signed by the server"),
+            PassError::OtherShop => write!(f, "the pass is for another shop"),
+            PassError::OtherPc => write!(f, "the pass is for another PC"),
+            PassError::ShopNotActive(s) => write!(f, "the shop is {s}"),
+            PassError::Old => write!(f, "the pass is not newer than the last one"),
+            PassError::Store(e) => write!(f, "the pass could not be kept: {e:?}"),
+        }
+    }
+}
+
+fn unhex<const N: usize>(s: &str) -> Option<[u8; N]> {
+    if s.len() != 2 * N || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = [0; N];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+/// Is this a pass from the server for this shop and this PC? Says nothing about the time.
+pub fn verify(answer: &Value, keys: &[(&str, &str)], tenant: &str, device: &str) -> Result<Pass, PassError> {
+    use PassError::Unreadable;
+    let field = |k: &'static str| answer[k].as_str().ok_or(Unreadable(k));
+    let (kid, payload, sig) = (field("kid")?, field("payload")?, field("sig")?);
+    let key = keys.iter().find(|k| k.0 == kid).ok_or_else(|| PassError::UnknownKey(kid.chars().take(32).collect()))?.1;
+    let key = unhex::<32>(key).ok_or(Unreadable("the app's key"))?;
+    let sig = unhex::<64>(sig).ok_or(PassError::BadSignature)?;
+    UnparsedPublicKey::new(&ED25519, key).verify(payload.as_bytes(), &sig).map_err(|_| PassError::BadSignature)?;
+
+    // Only now is it worth reading.
+    let p: Value = serde_json::from_str(payload).map_err(|_| Unreadable("payload"))?;
+    let text = |k: &'static str| p[k].as_str().ok_or(Unreadable(k));
+    if p["v"].as_i64() != Some(2) {
+        return Err(Unreadable("version"));
+    }
+    if text("kid")? != kid {
+        return Err(Unreadable("key id"));
+    }
+    if text("tenant")? != tenant {
+        return Err(PassError::OtherShop);
+    }
+    if !text("device")?.eq_ignore_ascii_case(device) {
+        return Err(PassError::OtherPc);
+    }
+    if !matches!(text("status")?, "ACTIVE" | "TRIAL") {
+        return Err(PassError::ShopNotActive(text("status")?.to_string()));
+    }
+    let issued = parse_ts(text("server_now")?).ok_or(Unreadable("server_now"))?;
+    let ends = parse_ts(text("expires_at")?).ok_or(Unreadable("expires_at"))?;
+    if ends - issued > LONGEST {
+        return Err(Unreadable("too long"));
+    }
+    let modules = p["modules"].as_array().ok_or(Unreadable("modules"))?;
+    Ok(Pass {
+        tenant: tenant.into(),
+        device: device.into(),
+        plan: text("plan")?.into(),
+        modules: modules.iter().map(|m| m.as_str().map(String::from)).collect::<Option<_>>().ok_or(Unreadable("modules"))?,
+        issued,
+        ends,
+    })
+}
+
+/// What is known about the time. All in seconds, in the server's time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Times {
+    /// The last contact.
+    contact: i64,
+    /// The server's clock minus this PC's, at the contact.
+    offset: i64,
+    /// The latest time seen.
+    latest: i64,
+    /// How long the app has run since the contact.
+    ran: i64,
+}
+
+impl Times {
+    fn at_contact(server: i64, pc: i64) -> Times {
+        Times { contact: server, offset: server - pc, latest: server, ran: 0 }
+    }
+
+    fn least(&self) -> i64 {
+        self.latest.max(self.contact + self.ran)
+    }
+
+    /// The server's time, as well as it can be known, and by how much this PC's clock is behind
+    /// what is certain. The clock is read as it differed from the server's at the contact. If it was
+    /// far off then, also as it is, for someone may have put it right since; the earlier of the
+    /// two counts. (A clock that stays slow by days can win those days once, no more than
+    /// setting it back while the app is closed.)
+    fn read(&self, pc: i64) -> (i64, i64) {
+        let least = self.least();
+        let as_is = if self.offset.abs() > CLOCK_WARN { pc } else { pc + self.offset };
+        let (a, b) = (as_is.min(pc + self.offset), as_is.max(pc + self.offset));
+        match [a, b].into_iter().find(|t| *t >= least) {
+            Some(t) => (t, 0),
+            None => (least, least - b),
+        }
+    }
+
+    fn go_on(&mut self, pc: i64, ran: i64) {
+        self.ran += ran.max(0);
+        self.latest = self.read(pc).0;
+    }
+
+    /// Of two notes the one with the later contact; of the same contact the later times.
+    fn newer(self, other: Times) -> Times {
+        match self.contact.cmp(&other.contact) {
+            std::cmp::Ordering::Greater => self,
+            std::cmp::Ordering::Less => other,
+            std::cmp::Ordering::Equal => Times { latest: self.latest.max(other.latest), ran: self.ran.max(other.ran), ..self },
+        }
+    }
+
+    fn write(&self) -> String {
+        format!("{} {} {} {}", self.contact, self.offset, self.latest, self.ran)
+    }
+
+    fn parse(s: &str) -> Option<Times> {
+        let n: Vec<i64> = s.split(' ').map(|n| n.parse().ok()).collect::<Option<_>>()?;
+        // far from any overflow
+        let [contact, offset, latest, ran] = n[..] else { return None };
+        (n.iter().all(|n| n.abs() < 1 << 40)).then_some(Times { contact, offset, latest, ran })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// None yet, or it was lost: one contact is needed.
+    NoPass,
+    /// Good for so many days more (the last one is 1). `clock_behind`: worth a warning.
+    Good { days_left: i64, ends: i64, clock_behind: Option<i64> },
+    /// Ran out so many days ago (0 = today).
+    Over { days_ago: i64, ends: i64 },
+    /// This PC's clock is this many seconds behind what is certain: put it right, or connect.
+    ClockBehind { secs: i64 },
+}
+
+impl Standing {
+    /// May something new be made: a bill, a payment, a product?
+    pub fn may_write(&self, after: AfterEnd) -> bool {
+        match *self {
+            Standing::Good { .. } => true,
+            Standing::NoPass | Standing::ClockBehind { .. } => false,
+            Standing::Over { days_ago, .. } => match after {
+                AfterEnd::ViewOnly => false,
+                AfterEnd::MoreDays(n) => days_ago < i64::from(n),
+                AfterEnd::Warn => true,
+            },
+        }
+    }
+}
+
+fn standing(pass: Option<&Pass>, times: Option<&Times>, pc: i64) -> Standing {
+    let (Some(p), Some(t)) = (pass, times) else { return Standing::NoPass };
+    let (now, behind) = t.read(pc);
+    if behind > CLOCK_STOP {
+        Standing::ClockBehind { secs: behind }
+    } else if now >= p.ends {
+        Standing::Over { days_ago: (now - p.ends) / DAY, ends: p.ends }
+    } else {
+        Standing::Good { days_left: (p.ends - now + DAY - 1) / DAY, ends: p.ends, clock_behind: (behind > CLOCK_WARN).then_some(behind) }
+    }
+}
+
+/// The pass and the time of this PC, kept over restarts.
+///
+/// `pc` is this PC's clock in seconds; `up` a counter that only goes forward while the app runs
+/// (`Instant` since the start of the app).
+pub struct Keeper {
+    keys: Vec<(String, String)>,
+    tenant: String,
+    device: String,
+    secret: Box<dyn SecretStore>,
+    pass: Option<Pass>,
+    times: Option<Times>,
+    up: Duration,
+    written: Option<Times>,
+    /// Something that went wrong beside the work, for the log. The pass goes on.
+    pub problem: Option<String>,
+}
+
+impl Keeper {
+    pub fn open(store: &SqlStore, secret: Box<dyn SecretStore>, keys: &[(&str, &str)], tenant: &str, device: &str, up: Duration) -> Keeper {
+        let mut problem = None;
+        let pass = store.setting(PASS).and_then(|p| {
+            // checked at every start: what is in the file is worth as much as its signature
+            let read = serde_json::from_str(&p).map_err(|_| PassError::Unreadable("json")).and_then(|v| verify(&v, keys, tenant, device));
+            read.map_err(|e| problem = Some(e.to_string())).ok()
+        });
+        let beside = secret.load().unwrap_or_else(|e| {
+            problem = Some(format!("the credential store could not be read: {e}"));
+            None
+        });
+        // "<shop> <pc> <times>": of another file on this PC it says nothing
+        let beside = beside.as_deref().and_then(|s| s.strip_prefix(&format!("{tenant} {device} "))).and_then(Times::parse);
+        let in_file = store.setting(TIMES).as_deref().and_then(Times::parse);
+        let mut times = match (in_file, beside) {
+            (Some(a), Some(b)) => Some(a.newer(b)),
+            (a, b) => a.or(b),
+        };
+        // a pass without its times (they were lost): it was issued then, and it is not before that
+        if let (None, Some(p)) = (times, &pass) {
+            times = Some(Times { contact: p.issued, offset: 0, latest: p.issued, ran: 0 });
+        }
+        Keeper {
+            keys: keys.iter().map(|k| (k.0.into(), k.1.into())).collect(),
+            tenant: tenant.into(),
+            device: device.into(),
+            secret,
+            pass,
+            times,
+            up,
+            written: None,
+            problem,
+        }
+    }
+
+    /// The server's answer. A pass that is not newer than the last contact changes nothing: one
+    /// that was kept aside cannot turn the time back.
+    pub fn take(&mut self, store: &mut SqlStore, answer: &Value, pc: i64) -> Result<(), PassError> {
+        let keys: Vec<(&str, &str)> = self.keys.iter().map(|k| (k.0.as_str(), k.1.as_str())).collect();
+        let pass = verify(answer, &keys, &self.tenant, &self.device)?;
+        if self.times.is_some_and(|t| pass.issued <= t.contact) {
+            return Err(PassError::Old);
+        }
+        // the server knows the time: a wrong later time that was seen here ends with this
+        let times = Times::at_contact(pass.issued, pc);
+        let tx = store.conn_mut().transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db)?;
+        for (k, v) in [(PASS, answer.to_string()), (TIMES, times.write())] {
+            tx.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)", [k, &v]).map_err(db)?;
+        }
+        tx.commit().map_err(db)?;
+        (self.pass, self.times, self.written) = (Some(pass), Some(times), Some(times));
+        self.write_beside(&times);
+        Ok(())
+    }
+
+    /// To be called now and then while the app runs (every minute is enough).
+    pub fn tick(&mut self, store: &mut SqlStore, pc: i64, up: Duration) {
+        let ran = up.saturating_sub(self.up);
+        // whole seconds; the rest is counted next time
+        self.up += Duration::from_secs(ran.as_secs());
+        let Some(t) = &mut self.times else { return };
+        t.go_on(pc, ran.as_secs() as i64);
+        let t = *t;
+        if self.written.is_none_or(|w| t.latest - w.latest >= WRITE_EVERY || t.ran - w.ran >= WRITE_EVERY) {
+            match store.set_setting(TIMES, &t.write()) {
+                Ok(()) => self.written = Some(t),
+                Err(e) => self.problem = Some(format!("the time could not be written down: {e:?}")),
+            }
+            self.write_beside(&t);
+        }
+    }
+
+    fn write_beside(&mut self, t: &Times) {
+        if let Err(e) = self.secret.save(&format!("{} {} {}", self.tenant, self.device, t.write())) {
+            self.problem = Some(format!("the credential store could not be written: {e}"));
+        }
+    }
+
+    pub fn standing(&self, pc: i64) -> Standing {
+        standing(self.pass.as_ref(), self.times.as_ref(), pc)
+    }
+
+    pub fn pass(&self) -> Option<&Pass> {
+        self.pass.as_ref()
+    }
+}
+
+fn db(e: rusqlite::Error) -> PassError {
+    PassError::Store(match e.sqlite_error_code() {
+        Some(rusqlite::ErrorCode::DiskFull) => StoreError::DiskFull,
+        _ => StoreError::Db(e.to_string()),
+    })
+}
+
+#[cfg(test)]
+#[path = "pass_tests.rs"]
+mod tests;

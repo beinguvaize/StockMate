@@ -1,0 +1,335 @@
+use super::*;
+use ring::signature::{Ed25519KeyPair, KeyPair};
+use serde_json::json;
+use std::sync::{Arc, Mutex};
+
+const T: &str = "shop-1";
+const D: &str = "dddddddd-0000-4000-8000-000000000001";
+/// 24 Dec 2026, 10:00 UTC
+const NOW: i64 = 1_798_106_400;
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// A key of this test only.
+fn key(n: u8) -> (Ed25519KeyPair, String) {
+    let k = Ed25519KeyPair::from_seed_unchecked(&[n; 32]).unwrap();
+    let public = hex(k.public_key().as_ref());
+    (k, public)
+}
+
+fn iso(unix: i64) -> String {
+    let s = crate::clock::Stamp::from_unix(unix, 0);
+    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", s.year, s.month, s.day, s.hour, s.minute, unix.rem_euclid(60))
+}
+
+fn signed(k: &Ed25519KeyPair, issued: i64, days: i64, over: Value) -> Value {
+    let mut p = json!({"v": 2, "kid": "k1", "tenant": T, "device": D, "plan": "PRO", "status": "ACTIVE", "modules": ["payroll"], "server_now": iso(issued), "expires_at": iso(issued + days * DAY)});
+    for (f, v) in over.as_object().unwrap() {
+        p[f] = v.clone();
+    }
+    let payload = p.to_string();
+    json!({"kid": p["kid"], "sig": hex(k.sign(payload.as_bytes()).as_ref()), "payload": payload})
+}
+
+#[derive(Clone, Default)]
+struct Beside(Arc<Mutex<Option<String>>>);
+
+impl SecretStore for Beside {
+    fn load(&self) -> Result<Option<String>, String> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+    fn save(&self, v: &str) -> Result<(), String> {
+        *self.0.lock().unwrap() = Some(v.into());
+        Ok(())
+    }
+    fn clear(&self) -> Result<(), String> {
+        *self.0.lock().unwrap() = None;
+        Ok(())
+    }
+}
+
+/// A PC: the file, the credential store, a clock that can be set, a counter that cannot.
+struct Pc {
+    s: SqlStore,
+    beside: Beside,
+    k: Keeper,
+    public: String,
+    key: Ed25519KeyPair,
+    clock: i64,
+    up: Duration,
+    dir: std::path::PathBuf,
+}
+
+impl Drop for Pc {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn pc(name: &str) -> Pc {
+    let dir = std::env::temp_dir().join(format!("till-pass-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let s = crate::secure::open_till_store(&dir, &crate::synccheck::key_source(&dir), 0).unwrap();
+    let (key, public) = key(1);
+    let beside = Beside::default();
+    let k = Keeper::open(&s, Box::new(beside.clone()), &[("k1", &public)], T, D, Duration::ZERO);
+    Pc { s, beside, k, public, key, clock: NOW, up: Duration::ZERO, dir }
+}
+
+impl Pc {
+    fn contact(&mut self, server: i64, days: i64) {
+        self.k.take(&mut self.s, &signed(&self.key, server, days, json!({})), self.clock).unwrap();
+    }
+    /// The app runs for so long.
+    fn run(&mut self, secs: i64) {
+        for step in std::iter::repeat_n(3600, (secs / 3600) as usize).chain([secs % 3600]) {
+            self.clock += step;
+            self.up += Duration::from_secs(step as u64);
+            self.k.tick(&mut self.s, self.clock, self.up);
+        }
+    }
+    /// The app is closed for so long, and started.
+    fn off(&mut self, secs: i64) {
+        self.clock += secs;
+        self.up = Duration::ZERO;
+        self.k = Keeper::open(&self.s, Box::new(self.beside.clone()), &[("k1", &self.public)], T, D, self.up);
+        self.k.tick(&mut self.s, self.clock, self.up);
+    }
+    fn at(&self) -> Standing {
+        self.k.standing(self.clock)
+    }
+    fn days(&self) -> i64 {
+        match self.at() {
+            Standing::Good { days_left, .. } => days_left,
+            s => panic!("{s:?}"),
+        }
+    }
+}
+
+#[test]
+fn passes_are_off_until_there_is_a_key() {
+    assert!(KEYS.is_empty(), "a key goes in only with the server's part and the owner's word");
+    assert_eq!(AFTER_END, AfterEnd::ViewOnly);
+}
+
+#[test]
+fn only_the_servers_pass_for_this_shop_and_pc_is_one() {
+    let (k, public) = key(1);
+    let (k0, public0) = key(2);
+    let keys = [("k0", public0.as_str()), ("k1", public.as_str())];
+    let check = |v: &Value| verify(v, &keys, T, D);
+    let good = signed(&k, NOW, 30, json!({}));
+    let p = check(&good).unwrap();
+    assert_eq!((p.plan.as_str(), p.modules.len(), p.issued, p.ends), ("PRO", 1, NOW, NOW + 30 * DAY));
+    assert!(check(&signed(&k0, NOW, 30, json!({"kid": "k0"}))).is_ok(), "the other key of a change");
+    assert!(verify(&good, &keys, T, &D.to_uppercase()).is_ok());
+
+    let mut changed = good.clone();
+    changed["payload"] = json!(good["payload"].as_str().unwrap().replace("PRO", "ENTERPRISE"));
+    assert_eq!(check(&changed), Err(PassError::BadSignature));
+    assert_eq!(check(&signed(&k0, NOW, 30, json!({}))), Err(PassError::BadSignature), "another key's signature");
+    assert_eq!(check(&signed(&k, NOW, 30, json!({"kid": "k9"}))), Err(PassError::UnknownKey("k9".into())));
+    let mut moved = signed(&k0, NOW, 30, json!({}));
+    moved["kid"] = json!("k0");
+    assert_eq!(check(&moved), Err(PassError::Unreadable("key id")));
+    assert_eq!(verify(&good, &keys, "shop-2", D), Err(PassError::OtherShop));
+    assert_eq!(verify(&good, &keys, T, "dddddddd-0000-4000-8000-000000000002"), Err(PassError::OtherPc));
+    assert_eq!(check(&signed(&k, NOW, 30, json!({"status": "SUSPENDED"}))), Err(PassError::ShopNotActive("SUSPENDED".into())));
+    assert_eq!(check(&signed(&k, NOW, 400, json!({}))), Err(PassError::Unreadable("too long")));
+    assert_eq!(check(&signed(&k, NOW, 30, json!({"v": 1}))), Err(PassError::Unreadable("version")));
+    assert_eq!(check(&signed(&k, NOW, 30, json!({"modules": [1]}))), Err(PassError::Unreadable("modules")));
+    for bad in [json!(null), json!({}), json!([1]), json!({"kid": "k1", "payload": "{}", "sig": "zz"}), json!({"kid": "k1", "payload": "{}", "sig": "é".repeat(64)})] {
+        assert!(check(&bad).is_err());
+    }
+}
+
+#[test]
+fn thirty_days_and_then_what_the_owner_decides() {
+    let mut p = pc("days");
+    assert_eq!(p.at(), Standing::NoPass);
+    assert!(!p.at().may_write(AfterEnd::Warn));
+    p.contact(NOW, 30);
+    assert_eq!(p.days(), 30);
+    p.run(10 * 3600);
+    p.off(14 * 3600);
+    assert_eq!(p.days(), 29);
+    p.off(28 * DAY);
+    assert_eq!(p.days(), 1);
+    p.off(DAY - 1);
+    assert_eq!(p.days(), 1);
+    assert!(p.at().may_write(AFTER_END));
+    p.run(1);
+    assert_eq!(p.at(), Standing::Over { days_ago: 0, ends: NOW + 30 * DAY });
+    let may = |p: &Pc| [AfterEnd::ViewOnly, AfterEnd::MoreDays(3), AfterEnd::Warn].map(|a| p.at().may_write(a));
+    assert_eq!(may(&p), [false, true, true]);
+    p.off(3 * DAY - 1);
+    assert_eq!(may(&p), [false, true, true]);
+    p.off(1);
+    assert_eq!(may(&p), [false, false, true]);
+    // one contact and all is as before
+    p.contact(NOW + 33 * DAY, 30);
+    assert_eq!(p.days(), 30);
+    assert_eq!(p.k.problem, None);
+}
+
+#[test]
+fn turning_the_clock_back_gains_nothing() {
+    let mut p = pc("back");
+    p.contact(NOW, 30);
+    p.off(20 * DAY);
+    // back to the day of the contact
+    p.off(-20 * DAY);
+    assert_eq!(p.at(), Standing::ClockBehind { secs: 20 * DAY });
+    assert!(!p.at().may_write(AfterEnd::Warn));
+    // put right: ten days are left, as they were
+    p.off(20 * DAY);
+    assert_eq!(p.days(), 10);
+    // a little behind: a warning, and the days go by the latest time
+    p.off(-3600);
+    assert_eq!(p.at(), Standing::Good { days_left: 10, ends: NOW + 30 * DAY, clock_behind: Some(3600) });
+}
+
+/// Set back a little every evening, so that it never looks wrong: the app's own running time.
+#[test]
+fn a_clock_that_is_held_still_does_not_hold_the_days() {
+    let mut p = pc("still");
+    p.contact(NOW, 7);
+    let mut days = 0;
+    while p.at().may_write(AFTER_END) {
+        p.run(12 * 3600);
+        p.off(-12 * 3600);
+        days += 1;
+        assert!(days < 30);
+    }
+    assert!(days <= 14, "7 days of running, 12 hours a day: {days}");
+}
+
+#[test]
+fn an_old_copy_of_the_file_brings_no_old_time() {
+    let mut p = pc("copy");
+    p.contact(NOW, 30);
+    let old = (p.s.setting(PASS).unwrap(), p.s.setting(TIMES).unwrap());
+    p.off(25 * DAY);
+    // the old file, and the clock of that day
+    p.s.set_setting(PASS, &old.0).unwrap();
+    p.s.set_setting(TIMES, &old.1).unwrap();
+    p.off(-25 * DAY);
+    assert_eq!(p.at(), Standing::ClockBehind { secs: 25 * DAY });
+    // the other way round: the credential store was emptied, the file knows
+    p.off(25 * DAY);
+    p.beside.clear().unwrap();
+    p.off(-25 * DAY);
+    assert_eq!(p.at(), Standing::ClockBehind { secs: 25 * DAY });
+    // what another file on this PC wrote there says nothing about this one
+    p.off(25 * DAY);
+    p.beside.save(&format!("{T} another-pc {}", Times::at_contact(NOW + 900 * DAY, NOW).write())).unwrap();
+    p.off(0);
+    assert_eq!(p.days(), 5);
+}
+
+#[test]
+fn a_pass_that_was_kept_aside_changes_nothing() {
+    let mut p = pc("aside");
+    let first = signed(&p.key, NOW, 30, json!({}));
+    p.k.take(&mut p.s, &first, NOW).unwrap();
+    p.off(10 * DAY);
+    assert_eq!(p.k.take(&mut p.s, &first, p.clock), Err(PassError::Old));
+    assert_eq!(p.days(), 20);
+    // a shorter one counts too: the plan ends
+    p.contact(NOW + 10 * DAY, 2);
+    assert_eq!(p.days(), 2);
+    p.off(0);
+    assert_eq!(p.days(), 2);
+}
+
+/// Clocks are wrong without any bad will. One contact must always be enough.
+#[test]
+fn an_honest_shop_with_a_wrong_clock_goes_on() {
+    // wrong by a year at the contact, in either direction, and it stays wrong
+    for wrong in [-365 * DAY, 365 * DAY, -40, 7 * 3600] {
+        let mut p = pc("honest");
+        p.clock += wrong;
+        p.contact(NOW, 30);
+        p.off(DAY);
+        assert_eq!(p.days(), 29, "{wrong}");
+        // someone puts it right
+        p.off(-wrong);
+        assert_eq!(p.days(), 29, "{wrong}");
+        p.off(DAY);
+        // 7 hours: both readings are possible, and the earlier counts
+        assert_eq!(p.days(), if wrong == 7 * 3600 { 29 } else { 28 }, "{wrong}");
+    }
+    // a year ahead for a moment, without the internet: the time was seen, so it counts ...
+    let mut p = pc("ahead");
+    p.contact(NOW, 30);
+    p.off(365 * DAY);
+    p.off(-364 * DAY);
+    assert!(!p.at().may_write(AFTER_END));
+    // ... until the next contact
+    p.contact(NOW + DAY, 30);
+    assert_eq!(p.days(), 30);
+}
+
+#[test]
+fn a_changed_pass_in_the_file_is_no_pass() {
+    let mut p = pc("changed");
+    p.contact(NOW, 30);
+    let v = p.s.setting(PASS).unwrap();
+    p.s.set_setting(PASS, &v.replace("2027", "2028")).unwrap();
+    p.off(0);
+    assert_eq!(p.at(), Standing::NoPass);
+    assert!(p.k.problem.as_deref().unwrap().contains("not signed"), "{:?}", p.k.problem);
+    p.s.set_setting(PASS, &v).unwrap();
+    p.s.set_setting(TIMES, "1 2 x").unwrap();
+    p.beside.clear().unwrap();
+    p.off(5 * DAY);
+    assert_eq!(p.days(), 25, "the times were lost: by the clock, not before the pass");
+}
+
+/// Any order of running, closing, contacts and turning the clock: the app never runs longer
+/// after a contact than the pass is long, and a clock that nobody touched is never stopped.
+#[test]
+fn whatever_is_done_with_the_clock() {
+    let mut seed = 7u64;
+    let mut any = |n: i64| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((seed >> 33) as i64) % n
+    };
+    for run in 0..60 {
+        let mut p = pc("any");
+        let honest = run % 2 == 0;
+        let (mut real, mut contact, mut ran) = (NOW, NOW, 0i64);
+        p.contact(real, 30);
+        for _ in 0..40 {
+            match any(if honest { 3 } else { 4 }) {
+                0 => {
+                    let t = any(20 * 3600);
+                    let before = p.at().may_write(AFTER_END);
+                    p.run(t);
+                    (real, ran) = (real + t, ran + t);
+                    if before && p.at().may_write(AFTER_END) {
+                        assert!(ran < 30 * DAY, "ran {ran} s on one pass");
+                    }
+                }
+                1 => {
+                    let t = any(6 * DAY);
+                    p.off(t);
+                    real += t;
+                }
+                2 if any(6) == 0 && real > contact => {
+                    p.contact(real, 30);
+                    (contact, ran) = (real, 0);
+                    assert_eq!(p.days(), 30);
+                }
+                2 => {}
+                _ => p.off(any(60 * DAY) - 45 * DAY),
+            }
+            if honest {
+                let left = contact + 30 * DAY - real;
+                assert_eq!(p.at().may_write(AFTER_END), left > 0, "{:?} with {left} s left", p.at());
+            }
+        }
+    }
+}
