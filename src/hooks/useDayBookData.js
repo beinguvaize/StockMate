@@ -122,7 +122,8 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
     return all;
   }, [tenantId]);
 
-  const fetchDay = useCallback(async () => {
+  // Resolves once the rows are on screen; `late` is set while a slow read is still out.
+  const readDay = useCallback(async () => {
     // A refresh still held for a day already left reads nothing.
     if (!tenantId || !selectedDate || key !== onScreen.current) return;
     const mine = ++dayReads.current;
@@ -231,16 +232,29 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
       show(day, between, bookError.current || day.error || between.error || null);
 
       if (day.error || between.error) {
-        Promise.all([day.late || day, between.late || between]).then(([lateDay, lateBetween]) => {
+        const late = Promise.all([day.late || day, between.late || between]).then(([lateDay, lateBetween]) => {
           if (!lateDay || !lateBetween || !current()) return;
           show({ ...lateDay, error: null }, { ...lateBetween, error: null }, bookError.current);
         });
+        return { late }; // wrapped, so this read does not wait for it
       }
     } catch (err) {
       console.error('useDayBookData error:', err);
       if (current()) setFailed({ key, message: err?.message || 'The server did not answer.', book: !!bookError.current });
     }
   }, [tenantId, selectedDate, locationId, fetchDayBookRecords, key]);
+
+  const newestRead = useRef(null);
+  const fetchDay = useCallback(() => (newestRead.current = readDay()), [readDay]);
+  // Until the newest read has landed: a focus or refresh read started meanwhile
+  // takes over from an earlier one, which then ends without showing anything.
+  const readLanded = async () => {
+    let read;
+    do {
+      read = newestRead.current;
+      await (await read)?.late;
+    } while (read !== newestRead.current);
+  };
 
   const mineNow = read.key === key ? read : UNREAD;
   const error = failed.key === key ? failed.message : null;
@@ -297,11 +311,16 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
     const { data, error } = withStatus(await supabase.rpc('save_day_book', { ...params, p_op_id: lastTry.current.id }));
     if (!error) lastTry.current = null;
     // Refused because another device closed or changed the day: the page must show that.
-    if (!error || ['DAY_CLOSED', 'OPENING_CHANGED', 'DAY_CHANGED'].includes(error.hint)) await fetchDay();
-    // Already closed: the row that stands, so the page can say which count was used.
-    const closed = error?.hint === 'DAY_CLOSED'
-      ? book.current.find(d => d.date === date && (d.location_id || ALL_STORES) === (loc || ALL_STORES) && d.is_closed) : null;
-    return { error, closed, differencePosted: Number(data?.difference_posted) || 0 };
+    if (!error || ['DAY_CLOSED', 'OPENING_CHANGED', 'DAY_CHANGED'].includes(error.hint)) {
+      await fetchDay();
+      // The next close sends what this read saw, so a save is not done before it.
+      if (action !== 'CLOSE') await readLanded();
+    }
+    // Refused: the row that stands, so the page can say which count is on it.
+    const stands = error
+      ? book.current.find(d => d.date === date && (d.location_id || ALL_STORES) === (loc || ALL_STORES)) : null;
+    const closed = error?.hint === 'DAY_CLOSED' && stands?.is_closed ? stands : null;
+    return { error, stands, closed, differencePosted: Number(data?.difference_posted) || 0 };
   };
 
   return {

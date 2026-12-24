@@ -13,8 +13,14 @@ import { todayISOInAppTZ } from '../lib/utils';
  */
 const server = vi.hoisted(() => ({ client: null }));
 vi.mock('../lib/supabase', () => ({ supabase: { from: (...a) => server.client.from(...a), rpc: (...a) => server.client.rpc(...a) } }));
-vi.mock('../lib/offline/hookAdapter', () => ({ fetchWithCache: async (_, run) => ({ ...(await run()), error: null }) }));
-vi.mock('../hooks/useRefetchOnFocus', () => ({ default: () => {} }));
+// `slowRows`: as the saved copy does after 3 seconds, answer with an error while the server's own answer is still out.
+vi.mock('../lib/offline/hookAdapter', () => ({ fetchWithCache: async (table, run) => {
+  if (table !== server.slowRows) return { ...(await run()), error: null };
+  run();
+  return { data: [], error: new Error('slow') };
+} }));
+let reread;
+vi.mock('../hooks/useRefetchOnFocus', () => ({ default: (f) => { reread = f; } }));
 vi.mock('../hooks/usePageRead', () => ({ usePageRead: () => {} }));
 vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ hasPermission: () => true, currentUser: { id: 'u1' } }) }));
 vi.mock('../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId: 't1', businessProfile: { currencySymbol: '₹' } }) }));
@@ -29,7 +35,7 @@ const OLD_OPENING = 'The opening balance changed since this page read it, so the
 const OLD_ENTRIES = 'A bill, a payment, an expense or a cash count was saved while you were closing, so the day was not closed. Check the figures and press Close again.';
 const today = todayISOInAppTZ();
 const said = [];
-let dom; let root; let act; let pg; let posted; let answer;
+let dom; let root; let act; let pg; let posted; let answer; let stampHolds;
 
 // Also the day's own opening and count, so saving one makes the page's last answer old.
 const stamp = (_, db) => JSON.stringify([db.day_book[0]?.opening_balance ?? 'none', db.day_book[0]?.physical_cash ?? null, db.sales, db.expenses, db.account_transactions]);
@@ -81,7 +87,7 @@ const open = async () => {
 const reopen = async () => { await act(async () => { root.unmount(); }); await open(); };
 
 beforeEach(async () => {
-  said.length = 0; posted = new Map(); answer = null;
+  said.length = 0; posted = new Map(); answer = null; stampHolds = []; server.slowRows = null;
   vi.spyOn(console, 'error').mockImplementation(() => {});
   dom = installMiniDom();
   pg = fakePostgrest({
@@ -91,6 +97,12 @@ beforeEach(async () => {
   const { createClient } = await import('@supabase/supabase-js');
   // Refuses as PostgREST answers a raised error; `answer` changes the reply after the write.
   const fetch = async (url, init) => {
+    // A stamp is taken as asked and its answer held back, as a slow one is.
+    if (String(url).includes('/rpc/day_book_stamp')) {
+      const res = await pg.fetch(url, init);
+      await stampHolds.shift();
+      return res;
+    }
     if (!String(url).includes('/rpc/save_day_book')) return pg.fetch(url, init);
     const no = refusal(JSON.parse(init.body), pg.db);
     if (no) return new Response(JSON.stringify({ code: 'P0001', message: no[1], hint: no[0], details: null }), { status: 400 });
@@ -250,5 +262,91 @@ describe('a saved count and the close', () => {
     Object.assign(day(), { physical_cash: 80, opening_balance: 102 });
     await close();
     expect(field(FIELD)).toBe('95');
+  });
+});
+
+describe('a close waits for the page\'s own save', () => {
+  const closeButton = () => props(button(/Lock Day/));
+  const wait = (ms) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+  const click = (words) => act(async () => { props(button(words)).onClick({}); });
+  // The stamp answers only when let go, as a slow one does.
+  const slowStamp = () => {
+    let release;
+    stampHolds.push(new Promise((r) => { release = r; }));
+    return () => release();
+  };
+
+  for (const [name, start] of [
+    ['Save Count', async () => { await type(FIELD, '90'); await click(/Save Count/); }],
+    ['Save Opening', async () => { await type('Enter opening amount', '120'); await click(/Save Opening Balance/); }],
+  ]) {
+    it(`${name}: Close is off until the day is read again, then closes on the first press`, async () => {
+      const held = slowStamp();
+      await start();
+      await wait(30);
+      expect(closeButton().disabled).toBe(true);
+      await act(async () => { held(); });
+      await settle(60);
+      expect(closeButton().disabled).toBe(false);
+      await close('90');
+      expect(said.filter((m) => m.startsWith('Close failed'))).toEqual([]);
+      expect(day().is_closed).toBe(true);
+    });
+  }
+
+  it('a focus or refresh read that takes over is waited for too', async () => {
+    const first = slowStamp();
+    await type(FIELD, '90');
+    await click(/Save Count/);
+    await wait(30);
+    const second = slowStamp();
+    await act(async () => { reread(); });
+    await act(async () => { first(); });
+    await settle(60);
+    expect(closeButton().disabled).toBe(true);
+    await act(async () => { second(); });
+    await settle(60);
+    expect(closeButton().disabled).toBe(false);
+  });
+
+  it('rows slower than the saved copy waits are waited for too', async () => {
+    server.slowRows = 'sales';
+    const release = pg.hold((r) => r.table === 'sales');
+    await type(FIELD, '90');
+    await click(/Save Count/);
+    await wait(30);
+    expect(closeButton().disabled).toBe(true);
+    server.slowRows = null;
+    await act(async () => { release(); });
+    await settle(60);
+    expect(closeButton().disabled).toBe(false);
+    await close('90');
+    expect(day().is_closed).toBe(true);
+  });
+
+  it('another date is not held, and coming back after the save closes', async () => {
+    const held = slowStamp();
+    await type(FIELD, '90');
+    await click(/Save Count/);
+    await wait(30);
+    const dayField = () => props(all(document.body, (e) => props(e)?.['aria-label'] === 'Day')[0]);
+    await act(async () => { dayField().onChange({ target: { value: '2000-01-01' } }); });
+    await act(async () => { held(); });
+    await settle(60);
+    await act(async () => { dayField().onChange({ target: { value: today } }); });
+    await settle(60);
+    expect(closeButton().disabled).toBe(false);
+    await close('90');
+    expect(day().is_closed).toBe(true);
+  });
+});
+
+describe('another device saved a count while one is typed here', () => {
+  it('the refusal names the other count, and the typed one stays', async () => {
+    await type(FIELD, '290');
+    Object.assign(day(), { physical_cash: 285, variance: 185 });
+    await close();
+    expect(said).toEqual(['Close failed: Another device saved a count of ₹285.00, so the day was not closed. Check the figures and press Close again.']);
+    expect([field(FIELD), day().is_closed]).toEqual(['290', false]);
   });
 });

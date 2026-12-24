@@ -105,6 +105,22 @@ const DayBook = () => {
     setPhysicalCash(savedCount);
   }, [selectedDate, storeFilter, savedCount]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Days with an opening or count save still out. Closing one waits: until the
+  // day is read again the page holds what it saw before its own save, and the
+  // server would refuse the close as changed.
+  const [savingDays, setSavingDays] = useState([]);
+  const dayOnScreen = `${selectedDate}|${storeFilter}`;
+  const closeHeld = savingDays.includes(dayOnScreen);
+  const save = async (action, record) => {
+    const day = dayOnScreen;
+    setSavingDays(days => [...days, day]);
+    try {
+      return await saveDayBook(action, record);
+    } finally {
+      setSavingDays(days => days.filter((_, i) => i !== days.indexOf(day)));
+    }
+  };
+
   const fail = (noun, error) => { console.error(`[daybook] ${noun} failed`, error); setFailure({ noun, error }); };
 
   // ── Actions (the same writes as before the redesign) ──────────────────────
@@ -112,7 +128,7 @@ const DayBook = () => {
     if (!canEdit || isSaving || !openingInput) return;
     setIsSaving(true);
     setFailure(null);
-    const { error } = await saveDayBook('OPENING', { date: selectedDate, locationId: storeFilter, opening: parseFloat(openingInput) });
+    const { error } = await save('OPENING', { date: selectedDate, locationId: storeFilter, opening: parseFloat(openingInput) });
     setIsSaving(false);
     if (error) {
       fail('opening balance', error);
@@ -129,7 +145,7 @@ const DayBook = () => {
     if (!canEdit || !ledger.prevClosing) return;
     setIsSaving(true);
     setFailure(null);
-    const { error } = await saveDayBook('OPENING', { date: selectedDate, locationId: storeFilter, opening: ledger.prevClosing });
+    const { error } = await save('OPENING', { date: selectedDate, locationId: storeFilter, opening: ledger.prevClosing });
     if (error) fail('opening balance', error);
     setIsSaving(false);
   };
@@ -138,13 +154,14 @@ const DayBook = () => {
     const pc = parseFloat(physicalCash);
     if (!canEdit || isNaN(pc)) return;
     setFailure(null);
-    const res = await saveDayBook('COUNT', { date: selectedDate, locationId: storeFilter, opening: ledger.openingBal, closing: ledger.closingBal, physical: pc });
+    const res = await save('COUNT', { date: selectedDate, locationId: storeFilter, opening: ledger.openingBal, closing: ledger.closingBal, physical: pc });
     if (res?.error) fail('cash count', res.error);
   };
 
   // `physicalCount` null: no count in the dialog. `cleared`: there was one, and it was taken out.
   const handleCloseDay = async (physicalCount, note, cleared) => {
-    if (!canEdit || isClosing) return;
+    if (!canEdit || isClosing || closeHeld) return;
+    const typed = physicalCash !== '' && parseFloat(physicalCash) !== parseFloat(shownCount.current);
     setIsClosing(true);
     setFailure(null);
     const res = await saveDayBook('CLOSE', {
@@ -162,6 +179,11 @@ const DayBook = () => {
     if (res.closed && physicalCount !== null && Number(res.closed.physical_cash ?? NaN) !== physicalCount) {
       const kept = res.closed.physical_cash == null ? 'without a count' : `with a count of ${money(Number(res.closed.physical_cash), cy)}`;
       error = { ...error, message: `This day is already closed, ${kept}. The count you entered, ${money(physicalCount, cy)}, was not used.` };
+    }
+    // Another device saved a count while this page holds an unsaved one: name theirs.
+    const theirs = res.stands?.physical_cash == null ? null : Number(res.stands.physical_cash);
+    if (error?.hint === 'DAY_CHANGED' && typed && theirs !== null && theirs !== ledger.savedPhysicalCash) {
+      error = { ...error, message: `Another device saved a count of ${money(theirs, cy)}, so the day was not closed. Check the figures and press Close again.` };
     }
     if (error) {
       fail('day close', error);
@@ -441,8 +463,8 @@ const DayBook = () => {
             </Box>
 
             {!ledger.isLocked && ledger.hasOpening && canEdit && !isFuture && (
-              <Button size="lg" className="w-full" onClick={() => setCloseModal({ count: shownCount.current })} disabled={isClosing}>
-                {isClosing ? <RefreshCcw className="animate-spin" /> : <Lock />} Close &amp; Lock Day
+              <Button size="lg" className="w-full" onClick={() => setCloseModal({ count: shownCount.current })} disabled={isClosing || closeHeld}>
+                {isClosing || closeHeld ? <RefreshCcw className="animate-spin" /> : <Lock />} Close &amp; Lock Day
               </Button>
             )}
             {ledger.isLocked && (
@@ -468,7 +490,7 @@ const DayBook = () => {
             closingBal={ledger.closingBal}
             cy={cy}
             initialPhysical={physicalCash}
-            isClosing={isClosing}
+            isClosing={isClosing || closeHeld}
             onCancel={() => setCloseModal(null)}
             onConfirm={(pc, note) => { setCloseModal(null); handleCloseDay(pc, note, pc === null && closeModal.count !== ''); }}
           />
