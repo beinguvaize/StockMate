@@ -48,6 +48,8 @@ export const STATS_KEY = 'bl.rustShadow.stats';
  *   pos         the slip printed right after a POS sale (CashBillPrint)
  *   receipt     a saved sale's receipt (POSReceipt: sales list, phone print)
  *   invoice     an invoice that follows a saved sale (InvoiceTemplate)
+ * A saved return is counted as 'return' (returnShadow.js); the report adds its
+ * row once there is one.
  */
 export const WHERE = ['pos-screen', 'pos', 'receipt', 'invoice'];
 
@@ -74,7 +76,7 @@ const APP_VERSION = (typeof import.meta !== 'undefined' && import.meta.env?.VITE
 // ── Mapping the web's bill to the core's integers ───────────────────────────
 
 /** `v` × `scale` as an exact integer, or null if `v` has more decimals than that. */
-function exactScaled(v, scale) {
+export function exactScaled(v, scale) {
   const n = Number(v);
   if (!Number.isFinite(n)) return null;
   const s = Math.round(n * scale);
@@ -90,7 +92,7 @@ function exactScaled(v, scale) {
  * (sale_order_discount_shares, till_bill_totals); the core takes that, in paise.
  * Half away from zero on the typed decimal text, so 0.005 is 1 paisa.
  */
-function discountPaise(raw) {
+export function discountPaise(raw) {
   const n = parseFloat(raw);
   if (!Number.isFinite(n) || n <= 0) return 0;
   const p = Math.round(Number((n * 100).toPrecision(15)));
@@ -111,6 +113,19 @@ function plainDecimal(v, maxIntDigits) {
   const m = /^(\d+)(?:\.(\d{1,18}))?$/.exec(t);
   if (!m || m[1].replace(/^0+/, '').length > maxIntDigits) return null;
   return t;
+}
+
+/**
+ * A price for the core: { price_e4 }, { price } or null when it cannot take it.
+ * Up to 4 decimals go as an integer. Anything longer goes as text, even a hair
+ * off a short price (67.94500000000001): the server keeps the price as sent,
+ * and that hair decides which way an exact half paisa rounds.
+ */
+export function corePrice(v) {
+  const e4 = /\.\d{5,}|e/.test(String(Number(v ?? 0))) ? null : exactScaled(v ?? 0, 10000);
+  if (e4 != null) return e4 < 0 ? null : { price_e4: e4 };
+  const text = plainDecimal(v ?? 0, 8);
+  return text == null ? null : { price: text };
 }
 
 /**
@@ -144,18 +159,9 @@ export function toCoreBill(cart, { taxMode = 'EXCLUSIVE', deliveryFee = 0, servi
     const bp = exactScaled(item?.taxRate ?? 0, 100);
     if (qty == null || qty <= 0) return { skip: 'quantity' };
     if (bp == null || bp < 0 || bp > 10000) return { skip: 'gst-rate' };
-    // Up to 4 decimals go as an integer. Anything longer goes as text, even a hair
-    // off a short price (67.94500000000001): the server keeps the price as sent,
-    // and that hair decides which way an exact half paisa rounds.
-    const priceE4 = /\.\d{5,}|e/.test(String(Number(item?.price ?? 0))) ? null : exactScaled(item?.price ?? 0, 10000);
-    if (priceE4 != null) {
-      if (priceE4 < 0) return { skip: 'price' };
-      out.push({ qty_milli: qty, price_e4: priceE4, line_discount_paise: 0, gst_bp: bp });
-    } else {
-      const text = plainDecimal(item?.price ?? 0, 8);
-      if (text == null) return { skip: 'price' };
-      out.push({ qty_milli: qty, price: text, line_discount_paise: 0, gst_bp: bp });
-    }
+    const price = corePrice(item?.price);
+    if (!price) return { skip: 'price' };
+    out.push({ qty_milli: qty, ...price, line_discount_paise: 0, gst_bp: bp });
   }
   const d = discountPaise(discount);
   if (d == null) return { skip: 'discount' };
@@ -416,6 +422,9 @@ function logOnce(kind, err) {
   }
 }
 
+/** False once the core failed to load on this page. */
+export const coreUsable = () => !broken;
+
 /** Loads the core once (a separate chunk + .wasm); shared with drive.js. */
 export function loadCore() {
   if (!corePromise) {
@@ -471,7 +480,7 @@ export function shadowBillTotals(tenantId, cart, opts, webTotals, deps = {}) {
  * Loads the core (once), runs `compare(core)`, counts the outcome under `where`
  * and records a difference. Never throws, never rejects.
  */
-function runShadow(where, storage, deps, input, compare) {
+export function runShadow(where, storage, deps, input, compare) {
   const load = deps.loadCore || loadCore;
   return Promise.resolve()
     .then(load)
