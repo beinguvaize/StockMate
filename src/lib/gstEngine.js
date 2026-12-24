@@ -7,6 +7,7 @@
 import { computeLineTax } from './taxLine';
 import { noNegZero } from './utils';
 import { roundPaisa } from './orderDiscount';
+import { clientPhone } from './clientPhone';
 
 /**
  * Formats a number as Indian Rupee (INR)
@@ -237,7 +238,7 @@ export const shareToWhatsApp = (invoice, client, businessProfile) => {
 Date: ${formatDate(invoice.invoice_date)}
 
 *Bill To:* ${client.name}
-${client.gst_no ? `GSTIN: ${client.gst_no}` : 'GSTIN: URD'}
+GSTIN: ${client.gstin || client.gst_no || 'URD'}
 
 *Items:*
 ${(invoice.items || []).map(i => {
@@ -270,7 +271,7 @@ Thank you for your business! 🙏
   `.trim();
 
   const encoded = encodeURIComponent(msg);
-  const phone = client.contact?.replace(/[^0-9]/g, '');
+  const phone = clientPhone(client).replace(/[^0-9]/g, '');
   
   // Use 91 prefix for Indian numbers if it's 10 digits
   const targetPhone = (phone && phone.length === 10) ? `91${phone}` : phone;
