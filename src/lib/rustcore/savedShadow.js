@@ -84,6 +84,8 @@ export function compareCounterInvoice(core, sale, taxMode, gst) {
     ? { taxable, gst: f.gst, total: taxable + f.gst, round_off: 0 }
     : { taxable: f.taxable, gst: f.gst, total: f.grand, round_off: f.round_off };
   return outcome(web, rust, (fields) => {
+    // The whole bill given away: the core can say -0.01 where the invoice, like the till, says 0.
+    if (mapped.bill && rust.total < 0 && web.total === 0) return 'whole-bill-discount-half-paisa';
     // Taxable value and GST each half a paisa off: their sum can be two paise off.
     if (mapped.bill) return fields.every((k) => Math.abs(web[k] - rust[k]) <= (k === 'total' ? 2 : 1)) ? 'float-half-paisa' : 'unexplained';
     return classOf(fields, web, rust);
