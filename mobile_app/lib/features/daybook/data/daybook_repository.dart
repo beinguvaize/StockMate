@@ -49,6 +49,9 @@ class DaybookRepository {
 
     // Fetch all transactions for this date in parallel.
     List<Map<String, dynamic>> sales, expenses, collections, purchases;
+    // Money paid to suppliers. Not synced to the phone: a day shown from the
+    // local copy has none, and says it is not complete (no Close Day).
+    var supplierPayments = const <Map<String, dynamic>>[];
     // The day's sale money from the cash book (day_book_rules.dart). Null
     // when it could not be read: the bills alone decide, as before.
     List<Map<String, dynamic>>? saleLedger;
@@ -67,11 +70,14 @@ class DaybookRepository {
             .eq('tenant_id', tenantId).eq('date', date).isFilter('deleted_at', null),
         _client.from('purchases').select('id, total_amount, payment_type, supplier_id, created_at').isFilter('deleted_at', null)
             .eq('tenant_id', tenantId).eq('date', date),
+        _client.from('supplier_payments').select('id, amount, payment_method, purchase_id, supplier_name, created_at')
+            .eq('tenant_id', tenantId).eq('date', date).isFilter('deleted_at', null),
       ]);
       sales = (results[0] as List).cast<Map<String, dynamic>>();
       expenses = (results[1] as List).cast<Map<String, dynamic>>();
       collections = (results[2] as List).cast<Map<String, dynamic>>();
       purchases = (results[3] as List).cast<Map<String, dynamic>>();
+      supplierPayments = (results[4] as List).cast<Map<String, dynamic>>();
       try {
         saleLedger = ((await _client
                 .from('account_transactions')
@@ -162,6 +168,7 @@ class DaybookRepository {
       expenses: expenses,
       collections: collections,
       purchases: purchases,
+      supplierPayments: supplierPayments,
       saleLedger: saleLedger,
       refunds: refunds,
       servedFromCache: servedFromCache,
@@ -207,6 +214,7 @@ DayBookLedger computeDayBookLedger({
   required List<Map<String, dynamic>> expenses,
   required List<Map<String, dynamic>> collections,
   required List<Map<String, dynamic>> purchases,
+  List<Map<String, dynamic>> supplierPayments = const [],
   required List<Map<String, dynamic>>? saleLedger,
   required List<Map<String, dynamic>>? refunds,
   bool servedFromCache = false,
@@ -282,12 +290,21 @@ DayBookLedger computeDayBookLedger({
     if (m == 'CASH') cashExpenses += amt;
   }
 
+  // The web's rule (dayBookView.js): a purchase is cash or bank by its payment
+  // type, and one on credit is neither.
   double cashPurchPaid = 0, bankPurchPaid = 0;
   for (final p in purchases) {
-    final method = ((p['payment_type'] as String?) ?? '').toUpperCase();
     final amt = (p['total_amount'] as num?)?.toDouble() ?? 0;
-    if (bankMethods.contains(method)) { bankPurchPaid += amt; }
-    else { cashPurchPaid += amt; }
+    if (_isCash(p['payment_type'])) { cashPurchPaid += amt; }
+    else if (isBankMethod(p['payment_type'] as String?)) { bankPurchPaid += amt; }
+  }
+
+  // Money paid to suppliers: cash, else bank.
+  double cashSupPay = 0, bankSupPay = 0;
+  for (final p in supplierPayments) {
+    final amt = (p['amount'] as num?)?.toDouble() ?? 0;
+    if (_isCash(p['payment_method'])) { cashSupPay += amt; }
+    else { bankSupPay += amt; }
   }
 
   // Refunds: cash ones leave the drawer; UPI and bank ones do not.
@@ -303,8 +320,8 @@ DayBookLedger computeDayBookLedger({
 
   final cashIn = cashSales + cashCollect;
   final bankIn = bankSales + bankCollect;
-  final cashOut = cashExpenses + cashPurchPaid + cashRefunds + cashReversed;
-  final totalPurchPaid = cashPurchPaid + bankPurchPaid;
+  final cashOut = cashExpenses + cashPurchPaid + cashSupPay + cashRefunds + cashReversed;
+  final totalPurchPaid = cashPurchPaid + bankPurchPaid + cashSupPay + bankSupPay;
   final closingBal = openingBal + cashIn - cashOut;
 
   // Build entries list sorted by createdAt. Each line's drawer effect (cash
@@ -456,7 +473,6 @@ DayBookLedger computeDayBookLedger({
   }
 
   for (final p in purchases) {
-    final pt = ((p['payment_type'] as String?) ?? '').toUpperCase();
     add(DayBookEntry(
       id: p['id'] as String? ?? '',
       type: EntryType.expense,
@@ -467,7 +483,23 @@ DayBookLedger computeDayBookLedger({
       methodLabel: ((p['payment_type'] as String?) ?? 'CASH').toUpperCase(),
       amount: (p['total_amount'] as num?)?.toDouble() ?? 0,
       createdAt: DateTime.tryParse(p['created_at'] as String? ?? '') ?? DateTime.now(),
-    ), bankMethods.contains(pt) ? 0 : -((p['total_amount'] as num?)?.toDouble() ?? 0));
+    ), _isCash(p['payment_type']) ? -((p['total_amount'] as num?)?.toDouble() ?? 0) : 0);
+  }
+
+  for (final p in supplierPayments) {
+    final name = (p['supplier_name'] as String?) ?? '';
+    final amt = (p['amount'] as num?)?.toDouble() ?? 0;
+    add(DayBookEntry(
+      id: p['id'] as String? ?? '',
+      type: EntryType.expense,
+      category: 'Supplier Payment',
+      title: name.isNotEmpty ? 'Supplier — $name' : 'Supplier Payment',
+      note: p['purchase_id'] != null ? 'Order settlement' : 'On-account',
+      method: methodKindFromString(p['payment_method'] as String?),
+      methodLabel: ((p['payment_method'] as String?) ?? 'CASH').toUpperCase(),
+      amount: amt,
+      createdAt: DateTime.tryParse(p['created_at'] as String? ?? '') ?? DateTime.now(),
+    ), _isCash(p['payment_method']) ? -amt : 0);
   }
 
   for (final r in refunds ?? const <Map<String, dynamic>>[]) {
@@ -505,6 +537,7 @@ DayBookLedger computeDayBookLedger({
     cashIn: cashIn, bankIn: bankIn,
     totalExpenses: totalExpenses,
     cashPurchPaid: cashPurchPaid, bankPurchPaid: bankPurchPaid,
+    cashSupPay: cashSupPay, bankSupPay: bankSupPay,
     totalPurchPaid: totalPurchPaid, cashOut: cashOut,
     cashRefunds: cashRefunds, bankRefunds: bankRefunds,
     cashReversed: cashReversed, bankReversed: bankReversed,
@@ -517,6 +550,12 @@ DayBookLedger computeDayBookLedger({
     prevClosing: prevClosing,
     entries: entries,
   );
+}
+
+/// No method on a row reads as cash, as on the web.
+bool _isCash(dynamic method) {
+  final m = (method ?? '').toString().toUpperCase();
+  return m.isEmpty || m == 'CASH';
 }
 
 double _amount(dynamic v) =>
