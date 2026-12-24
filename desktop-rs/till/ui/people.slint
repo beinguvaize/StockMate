@@ -6,7 +6,7 @@ import { S } from "state.slint";
 import { ErrorLine } from "screens.slint";
 
 // One PIN box with dots. `least`: that many places are drawn before anything is typed.
-component PinBox inherits Rectangle {
+export component PinBox inherits Rectangle {
     in property <int> len;
     in property <int> least: 4;
     in property <bool> focused;

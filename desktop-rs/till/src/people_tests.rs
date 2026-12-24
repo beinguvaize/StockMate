@@ -423,3 +423,51 @@ fn the_sample_shop_keeps_its_cashiers() {
     press(&mut t, Key::Enter);
     assert_eq!((t.dialog, at_till(&t)), (Dialog::None, t.cashiers[1].name.clone().as_str()));
 }
+
+#[test]
+fn another_backup_drive_needs_the_owners_pin() {
+    let drives = |t: &mut Till, chosen: bool| {
+        let d = crate::usb::Drive { root: "E:/".into(), name: "NEW".into(), free: None };
+        t.set_backup(BackupView { chosen, drives: Some(vec![d]), ..Default::default() });
+        t.key(Key::Char("B".into()), Mods { ctrl: true, shift: true, ..Default::default() });
+        assert_eq!(t.screen, Screen::Backups);
+        press(t, Key::F(3));
+    };
+    // the first one: a shop with no backup is worse off
+    let mut t = billing();
+    drives(&mut t, false);
+    assert!(t.bk_pick && t.bk_pin.is_none());
+    // Anil, a cashier
+    let mut t = billing();
+    drives(&mut t, true);
+    assert_eq!((t.bk_pick, t.bk_pin.is_some(), t.msg.0), (false, false, Msg::OwnersDrive));
+    press(&mut t, Key::F(10));
+    assert!(!t.bk_ask.iter().any(|a| matches!(a, BackupAsk::Choose(_))));
+    // nobody signed in
+    let mut t = till(store(true));
+    drives(&mut t, true);
+    assert_eq!((t.bk_pick, t.msg.0), (false, Msg::OwnersDrive));
+    // Meera, the owner
+    let mut t = till(store(true));
+    typ(&mut t, "2");
+    typ(&mut t, MEERA);
+    press(&mut t, Key::Enter);
+    press(&mut t, Key::Esc);
+    drives(&mut t, true);
+    assert_eq!((t.bk_pick, t.bk_pin.clone()), (false, Some(String::new())));
+    typ(&mut t, ANIL);
+    press(&mut t, Key::Enter);
+    assert_eq!((t.bk_pick, t.msg.clone()), (false, (Msg::NotTheirPin, "4".into())));
+    assert_eq!(t.pin_name(), "Meera");
+    typ(&mut t, MEERA);
+    press(&mut t, Key::Enter);
+    assert!(t.bk_pick && t.bk_pin.is_none());
+    press(&mut t, Key::F(10));
+    assert!(t.bk_ask.iter().any(|a| matches!(a, BackupAsk::Choose(_))));
+    // left and come back: the PIN again
+    t.bk_busy = false;
+    press(&mut t, Key::Esc);
+    press(&mut t, Key::Esc);
+    drives(&mut t, true);
+    assert_eq!((t.bk_pick, t.bk_pin.is_some()), (false, true));
+}
