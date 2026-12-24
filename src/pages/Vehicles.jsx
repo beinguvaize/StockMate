@@ -9,6 +9,7 @@ import { useNotifications } from '../context/NotificationContext';
 import { useOperations } from '../hooks/useOperations';
 import { useInventory } from '../hooks/useInventory';
 import { usePeople } from '../hooks/usePeople';
+import { useStaffNames } from '../hooks/useStaffNames';
 import { todayISOInAppTZ } from '../lib/utils';
 import { money } from '../lib/clientView';
 import { Tabs } from '../components/ui/Tabs';
@@ -55,7 +56,8 @@ const Vehicles = () => {
     markFailedDelivery, loadVan, unloadVan,
   } = useOperations(currentTenantId);
   const { products, inventoryLocations, inventoryBalances, refetch: refetchInventory } = useInventory(currentTenantId);
-  const { employees, clients } = usePeople(currentTenantId);
+  const { clients } = usePeople(currentTenantId);
+  const { staff: employees, error: staffError, refetch: retryStaff } = useStaffNames(currentTenantId);
 
   // ── State ──────────────────────────────────────────────────────────────────
   const [activeTab, setActiveTab] = useState('DELIVERIES');
@@ -148,7 +150,7 @@ const Vehicles = () => {
   // ── Full-page flows (dispatch, load, unload) ───────────────────────────────
   if (screen?.kind === 'dispatch') {
     return (
-      <DispatchScreen vehicles={vehicles} employees={employees} pending={pending} deliveryInvoices={deliveryInvoices}
+      <DispatchScreen vehicles={vehicles} employees={employees} staffError={staffError} onRetryStaff={retryStaff} pending={pending} deliveryInvoices={deliveryInvoices}
         vanStockFor={(id) => vanCurrentStock(id, inventoryLocations, inventoryBalances, products)} today={today} sym={sym}
         onDispatch={dispatchRoute} onReread={reread} onClose={() => setScreen(null)}
         onDone={() => { setScreen(null); setActiveTab('DELIVERIES'); setDeliverySub('ACTIVE'); }} />

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Check } from 'lucide-react';
 import { Button } from '../ui/button';
+import StaffNamesNote from '../StaffNamesNote';
 import WriteFailure from '../invoices/WriteFailure';
 import { rupees2 } from '../estimates/parts';
 import { money } from '../../lib/clientView';
@@ -20,13 +21,14 @@ const Mini = ({ left, right }) => (
  * here, loaded from the Fleet tab.
  */
 export default function DispatchScreen({
-  vehicles, employees, pending, deliveryInvoices, vanStockFor, today, sym, onDispatch, onClose, onDone, onReread,
+  vehicles, employees, staffError, onRetryStaff, pending, deliveryInvoices, vanStockFor, today, sym, onDispatch, onClose, onDone, onReread,
 }) {
   const [form, setForm] = useState({ vehicleId: vehicles[0]?.id || '', driverId: '', location: '' });
   const [selected, setSelected] = useState(() => pending.map((i) => i.id));
   const [problem, setProblem] = useState(null);
   const [failure, setFailure] = useState(null);
   const [busy, setBusy] = useState(false);
+  const noNames = !!staffError && !employees.length;
   const vanStock = vanStockFor(form.vehicleId);
   const vehicle = vehicles.find((v) => v.id === form.vehicleId);
   const total = selectedTotal(selected, deliveryInvoices);
@@ -75,12 +77,13 @@ export default function DispatchScreen({
                 {vehicles.map((v) => <option key={v.id} value={v.id}>{v.name}{v.plate ? ` · ${v.plate}` : ''}</option>)}
               </select>
             </Field>
-            <Field label="Driver" req hint="Any staff member from Payroll" className="mb-3">
+            <Field label="Driver" req hint={noNames ? undefined : 'Any staff member from Payroll'} className="mb-3">
               <select className={cn(inputCls(problem?.field === 'driver'), 'appearance-none')} value={form.driverId} onChange={set('driverId')}>
                 <option value="">Pick a driver</option>
                 {employees.map((emp) => <option key={emp.id} value={emp.id}>{emp.name}{emp.position ? ` · ${emp.position}` : ''}</option>)}
               </select>
             </Field>
+            {noNames && <StaffNamesNote onRetry={onRetryStaff} className="mb-3" />}
             <Field label="Route or area">
               <input className={inputCls()} placeholder="e.g. North Zone" value={form.location} onChange={set('location')} />
             </Field>

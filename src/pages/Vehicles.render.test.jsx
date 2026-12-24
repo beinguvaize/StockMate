@@ -14,7 +14,8 @@ vi.mock('../context/TenantContext', () => ({ useTenant: () => ({ currentTenantId
 vi.mock('../context/NotificationContext', () => ({ useNotifications: () => ({ addNotification() {} }) }));
 vi.mock('../hooks/useOperations', () => ({ useOperations: () => state.ops }));
 vi.mock('../hooks/useInventory', () => ({ useInventory: () => state.inv }));
-vi.mock('../hooks/usePeople', () => ({ usePeople: () => ({ employees: [{ id: 'd1', name: 'Driver A', position: 'Driver' }], clients: [{ id: 'c1', name: 'Client A' }] }) }));
+vi.mock('../hooks/usePeople', () => ({ usePeople: () => ({ clients: [{ id: 'c1', name: 'Client A' }] }) }));
+vi.mock('../hooks/useStaffNames', () => ({ useStaffNames: () => ({ staff: [{ id: 'd1', name: 'Driver A', position: 'Driver' }], error: null }) }));
 
 globalThis.React = React;
 const { default: Vehicles } = await import('./Vehicles.jsx');
@@ -125,6 +126,14 @@ describe('Vehicles parts', () => {
     expect(out).toContain('₹12,170.00');
     expect(out).toContain('54 units on van');
     expect(out).toContain('Send Van 1 out');
+  });
+  it('dispatch screen: staff names that could not be read are said, with a retry; names that are there stay', () => {
+    const screen = (employees) => render(<DispatchScreen vehicles={vehicles} employees={employees} staffError="Failed to fetch" onRetryStaff={() => {}} pending={[]} deliveryInvoices={invoices}
+      vanStockFor={() => []} today="2026-11-28" sym="₹" onDispatch={noop} onClose={() => {}} onDone={() => {}} />);
+    expect(screen([])).toContain('Staff names could not be read');
+    expect(screen([])).toContain('Try again');
+    expect(screen([])).not.toContain('Any staff member from Payroll');
+    expect(screen([{ id: 'd1', name: 'Driver A' }])).not.toContain('could not be read');
   });
   it('load and unload pick screens', () => {
     const load = render(<VanLoadBuilder vehicle={vehicles[1]} warehouseItems={[{ productId: 'p1', productName: 'Item One', available: 118 }]} onSubmit={noop} onClose={() => {}} />);
