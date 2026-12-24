@@ -7,7 +7,7 @@ import { counterInvoiceGst } from '../counterInvoice';
 import {
   toCoreCounterInvoice, compareEstimateEdit, compareCounterInvoice, compareExpense, shadowEstimateEdit, shadowCounterInvoice, shadowExpense,
 } from './savedShadow';
-import { shadowEstimate } from './estimateShadow';
+import { shadowEstimate, packPriceOf } from './estimateShadow';
 import { shadowStats, FLAG_KEY, DEMO_TENANT_ID, __resetShadowForTests } from './shadow';
 import { rng, pick, int, genPrice, genQty, genDiscount, genBill, genStage2, RATES, MODES } from './genBills';
 import * as core from './pkg/bookledger_core_wasm.js';
@@ -21,6 +21,8 @@ const of = (v) => { // a number as the text it is sent and stored as
   const [i, f = ''] = String(Number(v) || 0).split('.');
   return F(BigInt(i + f), 10n ** BigInt(f.length));
 };
+/** A document's price: the pack's price over its size when it was divided out of a pack. */
+const priceOf = (v) => { const p = packPriceOf(v); return p ? F(BigInt(p.paise), 100n * BigInt(p.per)) : of(v); };
 const add = (a, b) => F(a.n * b.d + b.n * a.d, a.d * b.d);
 const sub = (a, b) => add(a, F(-b.n, b.d));
 const mul = (a, b) => F(a.n * b.n, a.d * b.d);
@@ -145,12 +147,12 @@ describe('the invoice the counter writes', () => {
       const { cart } = r() < 0.7 ? genBill(r) : genStage2(r);
       const sale = { items: cart, discount: '' };
       const c = compareCounterInvoice(core, sale, 'EXCLUSIVE', counterInvoiceGst(sale));
-      const j = judge(cart.map((l) => ({ net: mul(of(l.price), of(l.quantity)), rate: l.taxRate })), 'INCLUSIVE');
+      const j = judge(cart.map((l) => ({ net: mul(priceOf(l.price), of(l.quantity)), rate: l.taxRate })), 'INCLUSIVE');
       t.add(c, { taxable: j.taxable, gst: j.gst, total: j.grand, round_off: j.round_off }, sale);
     }
     expect(t.coreWrong.slice(0, 2)).toEqual([]);
     expect(t.odd.slice(0, 2)).toEqual([]);
-    expect({ ...t.n, webWrong: t.webWrong() }).toEqual({ same: 2942, 'float-half-paisa': 55, 'float-half-rupee': 3, webWrong: 58 });
+    expect({ ...t.n, webWrong: t.webWrong() }).toEqual({ same: 2947, 'float-half-paisa': 53, webWrong: 53 });
   }, 60000);
 });
 

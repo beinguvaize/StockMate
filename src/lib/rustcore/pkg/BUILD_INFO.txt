@@ -1,6 +1,6 @@
-source_branch=feat/rust-core-loan
-source_commit=e170eaf4732f205204ae7f67a9b9e798dfe7ef2f
-workflow_run=https://github.com/beinguvaize/StockMate/actions/runs/51549164404
+source_branch=feat/rust-core-pack-price
+source_commit=543c563484d1323773a18dafa7f80a011cc01858
+workflow_run=https://github.com/beinguvaize/StockMate/actions/runs/51551430127
 build_command=cd desktop-rs && wasm-pack build core-wasm --target web --release
 wasm_pack=wasm-pack 0.15.2
 rustc=rustc 1.100.1 (20ddd0171 2026-11-25)
