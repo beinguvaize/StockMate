@@ -630,8 +630,8 @@ fn killed_at_any_moment_no_real_name_is_ever_torn() {
         let (data, before) = (p.data(), p.names());
         let newest = before.iter().rfind(|n| n.ends_with(".db")).unwrap().clone();
         let mut child = start_child(&p, "copy");
-        // kill after the n-th step line, 0 to 3.5 ms later; every 11th after the last one
-        let steps = if i % 11 == 10 { usize::MAX - 1 } else { i % 11 };
+        // kill after the n-th step line, 0 to 3.5 ms later; every 13th after the last one
+        let steps = if i % 13 == 12 { usize::MAX - 1 } else { i % 13 };
         let mut last = "Start".to_string();
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
         for l in lines.map_while(Result::ok).filter(|l| l.starts_with("STEP ")).take(steps + 1) {
@@ -1119,6 +1119,104 @@ fn a_copy_cut_by_less_than_a_page_or_with_something_added_is_not_good() {
     }
 }
 
+fn list_file(p: &Place) -> PathBuf {
+    std::fs::read_dir(&p.to).unwrap().map(|e| e.unwrap().path()).find(|f| f.extension().is_some_and(|x| x == "made")).unwrap()
+}
+
+/// The Tester's case: 70 of 83 such copies passed every other check.
+#[test]
+fn a_page_of_an_older_copy_in_the_place_of_the_same_page_is_seen() {
+    let (p, mut s) = place("swapped");
+    sell(&mut s);
+    let old = std::fs::read(made(p.back_up(day(0))).0).unwrap();
+    sell(&mut s);
+    let (file, ..) = made(p.back_up(day(1)));
+    let new = std::fs::read(&file).unwrap();
+    let (mut tried, mut passed_before) = (0, 0);
+    for at in (0..new.len().min(old.len())).step_by(4096).filter(|&at| new[at..at + 4096] != old[at..at + 4096]) {
+        let mut b = new.clone();
+        b[at..at + 4096].copy_from_slice(&old[at..at + 4096]);
+        std::fs::write(&file, b).unwrap();
+        tried += 1;
+        passed_before += usize::from(full_check(&file, &p.key()).is_ok());
+        assert!(matches!(check(&file, &p.key()), Err(BackupFail::Damaged(_))), "page {}", at / 4096);
+    }
+    println!("{tried} pages; without the digest {passed_before} are not seen");
+    assert!(passed_before > 0, "this test proves nothing now");
+    // a whole older copy under the newer one's name
+    std::fs::write(&file, &old).unwrap();
+    assert!(full_check(&file, &p.key()).is_ok());
+    assert!(matches!(check(&file, &p.key()), Err(BackupFail::Damaged(_))));
+    std::fs::write(&file, &new).unwrap();
+    assert!(check(&file, &p.key()).is_ok());
+}
+
+/// A list from an older till, and one that is damaged itself: the copy gets the full check.
+#[test]
+fn a_digest_that_is_missing_or_damaged_never_speaks_against_a_good_copy() {
+    let (p, mut s) = place("digest-lines");
+    sell(&mut s);
+    let (file, ..) = made(p.back_up(day(0)));
+    let name = text_name(&file).to_string();
+    let text = std::fs::read_to_string(list_file(&p)).unwrap();
+    let line = text.lines().find(|l| l.starts_with(&format!("{name} "))).unwrap().to_string();
+    let digest = || copies(&p.dir, &p.src, &p.to, false).unwrap()[0].digest;
+    assert!(digest());
+    // every place in the line with another letter, and every shorter line
+    for at in name.len() + 1..line.len() {
+        let mut other = line.clone().into_bytes();
+        other[at] = if other[at] == b'0' { b'1' } else { b'0' };
+        for l in [String::from_utf8(other).unwrap(), line[..at].to_string()] {
+            std::fs::write(list_file(&p), text.replace(&line, &l)).unwrap();
+            assert!(!digest() && check(&file, &p.key()).is_ok(), "{l}");
+        }
+    }
+    // as an older till writes it
+    std::fs::write(list_file(&p), format!("{name}\n")).unwrap();
+    assert!(!digest() && check(&file, &p.key()).is_ok());
+    assert!(matches!(p.back_up(day(1)), Ok(Outcome::Unchanged { .. })));
+    // and the next copy has one again
+    sell(&mut s);
+    made(p.back_up(day(1)));
+    assert_eq!(copies(&p.dir, &p.src, &p.to, false).unwrap().iter().map(|c| c.digest).collect::<Vec<_>>(), [true, false]);
+}
+
+#[test]
+#[ignore = "a measurement, about 2.5 GB"]
+fn an_evening_with_thirty_big_copies() {
+    let (p, mut s) = place("evening");
+    fatten(&p, 70);
+    for n in 0..34 {
+        sell(&mut s);
+        let t = Instant::now();
+        let at = Cell::new(Duration::ZERO);
+        made(run(&p.dir, &p.src, &p.to, day(n), &Knobs { at: &|step| if step == Step::Renamed { at.set(t.elapsed()) }, ..Knobs::NONE }));
+        if n > 29 {
+            println!("day {n}: {:?}, of it the old copies after the new one {:?}", t.elapsed(), t.elapsed() - at.get());
+        }
+    }
+}
+
+/// With 30 copies there, how many old ones an evening reads.
+#[test]
+fn an_evening_reads_few_of_the_old_copies_and_nine_evenings_read_all() {
+    let _alone = alone();
+    let (p, mut s) = place("turns");
+    for n in 0..30 {
+        sell(&mut s);
+        made(p.back_up(day(n)));
+    }
+    let mut all = Vec::new();
+    for n in 30..39 {
+        sell(&mut s);
+        let looked = Cell::new(0);
+        made(run(&p.dir, &p.src, &p.to, day(n), &Knobs { at: &|at| looked.set(looked.get() + usize::from(at == Step::Looking)), ..Knobs::NONE }));
+        all.push(looked.get());
+    }
+    println!("old copies read each evening: {all:?}");
+    assert!(all.iter().all(|n| *n <= LAST + 4), "{all:?}");
+}
+
 /// The room that deleted rows leave is in the file, but no table uses it.
 #[test]
 fn damage_in_a_page_that_nothing_uses_is_seen_too() {
@@ -1165,7 +1263,7 @@ fn a_part_that_is_in_no_list_is_removed_if_it_can_be_told_as_ours() {
         let list = std::fs::read_dir(&p.to).unwrap().map(|e| e.unwrap().path()).find(|f| f.extension().is_some_and(|x| x == "made")).unwrap();
         std::fs::remove_file(list).unwrap();
         if go == "tidy" {
-            tidy(&p.dir, &p.src, &p.to, &Knobs { at: &|_| {}, stop: &|| false, max_pages: &|| None, ..Knobs::NONE }).unwrap();
+            tidy(&p.dir, &p.src, &p.to, day(0), &Knobs { at: &|_| {}, stop: &|| false, max_pages: &|| None, ..Knobs::NONE }).unwrap();
         } else {
             sell(&mut s);
             made(p.back_up(day(1)));
@@ -1204,4 +1302,83 @@ fn on_a_full_drive_damaged_copies_go_too() {
     sell(&mut s);
     made(p.small(&|| one * 9 / 2, 12));
     assert_eq!(good(), 1);
+}
+
+#[test]
+fn the_list_does_not_grow_for_ever() {
+    let _alone = alone();
+    let (p, mut s) = place("list-short");
+    let mut longest = 0;
+    let mut last = String::new();
+    for n in 0..80 {
+        sell(&mut s);
+        last = text_name(&made(p.back_up(day(n))).0).to_owned();
+        longest = longest.max(std::fs::metadata(list_file(&p)).unwrap().len());
+    }
+    let till = last.split('-').nth(2).unwrap().to_owned();
+    let list = read_list(&p.to, &till).unwrap();
+    let there = p.names();
+    assert!(longest < 16_000, "the list was {longest} bytes long, for {} copies", there.len());
+    assert!(list.names.len() < there.len() + 20, "{} names for {} copies", list.names.len(), there.len());
+    for name in &there {
+        assert!(list.names.contains(name) && list.digests.contains_key(name), "{name} is not in the list with its digest");
+    }
+
+    // all copies are taken away by hand: the numbers still go on
+    let number = parse_name(&last, &till).unwrap().number;
+    for name in &there {
+        std::fs::remove_file(p.to.join(name)).unwrap();
+    }
+    for _ in 0..60 {
+        p.list_as_made(&file_name(&till, 1, &day(0)));
+    }
+    let _ = tidy(&p.dir, &p.src, &p.to, day(80), &Knobs::NONE).unwrap();
+    let list = read_list(&p.to, &till).unwrap();
+    assert_eq!(list.names.iter().collect::<Vec<_>>(), [&last]);
+    let next = made(p.back_up(day(81))).0;
+    assert_eq!(parse_name(text_name(&next), &till).unwrap().number, number + 1);
+}
+
+/// What the list says about a copy that is there is the same before, after, and at every byte
+/// at which the power can go.
+#[test]
+fn a_list_that_is_cut_off_while_it_is_made_short_forgets_no_copy() {
+    let (p, _s) = place("list-cut");
+    let name = |n: u64| file_name("ab12", n, &day(n as i64));
+    let digest = |n: u64| format!("{n:064x}");
+    let mut long = String::new();
+    for n in 1..=40 {
+        long += &format!("\n{0}\n\n{0} {1}\n", name(n), sealed(&name(n), &digest(n)));
+        // 8 was bad and is right again, 16 was right and is bad now
+        let (ok, bad) = (format!("\n{} {}\n", name(n), sealed(&name(n), "ok 2026-12-20 12:00")), format!("\n{} bad\n", name(n)));
+        long += &match n { 8 => bad + &ok, 16 => ok + &bad, _ => String::new() };
+    }
+    for n in [8, 16, 24] {
+        std::fs::write(p.to.join(name(n)), b"x").unwrap();
+    }
+    std::fs::write(p.to.join(format!("{}.part", name(30))), b"x").unwrap();
+    let says = |text: &[u8]| {
+        let m = Made::parse(text);
+        [8, 16, 24, 30, 40].map(|n| (m.names.contains(&name(n)), m.digests.get(&name(n)).cloned(), m.bad.contains(&name(n)), m.checked.get(&name(n)).filter(|_| !m.bad.contains(&name(n))).cloned()))
+    };
+    let before = says(long.as_bytes());
+    let path = made_file(&p.to, "ab12");
+    std::fs::write(&path, &long).unwrap();
+    let mut open = MadeHere::open(path.clone()).unwrap();
+    open.shorten(&p.to, "ab12").unwrap();
+    open.add("one more").unwrap();
+    drop(open);
+    let after = std::fs::read(&path).unwrap();
+    let short = after.strip_suffix(b"\none more\n").expect("what comes next goes to the end");
+    assert!(short.len() < 1500, "{} bytes", short.len());
+    let known = says(short);
+    assert_eq!(known[..4], before[..4]);
+    assert!(known[4].0, "the highest number stays");
+    assert_eq!(Made::parse(short).names.len(), 5);
+
+    let long = long.as_bytes();
+    for cut in 0..=short.len() {
+        assert_eq!(says(&[long, b"\n", &short[..cut]].concat())[..4], before[..4], "added to {cut}");
+        assert_eq!(says(&[&short[..cut], &long[cut..], b"\n", short].concat())[..4], before[..4], "written over to {cut}");
+    }
 }
