@@ -30,7 +30,8 @@ export const billIsFlagged = (sale) => sale?.gst_after_discount === true || sale
 
 /**
  * Per product on the bill: the GST rate it was charged (its first line's)
- * and its discount share per unit sold.
+ * and its discount share per unit sold; `byRate` the same for each rate the
+ * product was sold at (one product can be on two lines at two rates).
  */
 export function billProductTerms(sale) {
   const items = Array.isArray(sale?.items) ? sale.items : [];
@@ -42,18 +43,39 @@ export function billProductTerms(sale) {
   items.forEach((it, i) => {
     const pid = pidOf(it);
     if (pid == null) return;
-    const cur = byPid.get(pid) || { qty: 0, share: 0, taxRate: num(it.taxRate ?? it.tax_rate) };
+    const taxRate = num(it.taxRate ?? it.tax_rate);
+    const cur = byPid.get(pid) || { qty: 0, share: 0, taxRate, byRate: [] };
     cur.qty += num(it.quantity);
     cur.share += shares[i];
+    let own = cur.byRate.find((r) => r.taxRate === taxRate);
+    if (!own) { own = { qty: 0, share: 0, taxRate }; cur.byRate.push(own); }
+    own.qty += num(it.quantity);
+    own.share += shares[i];
     byPid.set(pid, cur);
   });
   return byPid;
 }
 
 /**
+ * The terms one return line takes (sales_return_line_terms, 20270253): those
+ * of the rate it says while that rate has the units; else the first rate, in
+ * bill order, that has them; else the product's. `used` counts the units this
+ * return already placed. Units returned earlier are the server's to count.
+ */
+function termsFor(t, line, qty, used) {
+  if (!t || t.byRate.length < 2) return t;
+  const said = num(line.taxRate);
+  const fits = t.byRate.filter((r) => r.qty - (used.get(r) || 0) >= qty - 0.0005);
+  const own = fits.find((r) => r.taxRate === said) || fits[0];
+  if (!own) return t;
+  used.set(own, (used.get(own) || 0) + qty);
+  return own;
+}
+
+/**
  * @param sale   the bill: items [{id, quantity, rate, taxRate}], discount,
  *               gst_after_discount
- * @param lines  what is going back: [{id, quantity, rate}]
+ * @param lines  what is going back: [{id, quantity, rate, taxRate}]
  * @param taxMode the shop's tax mode
  * @returns {{ total, gst, flagged, lines: [{id, quantity, rate, taxRate, share}] }}
  */
@@ -61,13 +83,14 @@ export function returnRefund(sale, lines, taxMode = 'EXCLUSIVE') {
   const flagged = billIsFlagged(sale);
   const mode = String(taxMode || 'EXCLUSIVE').toUpperCase();
   const terms = flagged ? billProductTerms(sale) : new Map();
+  const used = new Map();
   let net = 0;
   let gstOnTop = 0;
   let gstInside = 0;
   const out = (Array.isArray(lines) ? lines : []).map((l) => {
     const qty = num(l.quantity);
     const value = qty * num(l.rate);
-    const t = terms.get(l.id);
+    const t = qty > 0 ? termsFor(terms.get(l.id), l, qty, used) : terms.get(l.id);
     const taxRate = t ? t.taxRate : num(l.taxRate);
     const share = t && t.qty > 0 && t.share > 0 ? Math.min(roundPaisa((qty * t.share) / t.qty), value) : 0;
     const lineNet = value - share;
