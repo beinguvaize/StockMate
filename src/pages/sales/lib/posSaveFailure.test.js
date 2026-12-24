@@ -33,6 +33,13 @@ describe('POS save failure card', () => {
     expect(c.sentence).toBe('Salt has 2 in stock');
   });
 
+  it('a plan limit names the rule and shows the sentence without its tag', () => {
+    const c = posSaveFailure({ error: { code: '23514', message: 'PLAN_BILL_LIMIT: This shop has made 300 of its 300 bills for December 2026 on the Growth plan.' } });
+    expect(c).toMatchObject({ code: 'PLAN-01', refusal: 'Monthly bill limit reached', mayHaveSaved: false });
+    expect(c.sentence).toBe('This shop has made 300 of its 300 bills for December 2026 on the Growth plan.');
+    expect(c.sentence).not.toMatch(/PLAN_/);
+  });
+
   it('a throw while saving: May have saved', () => {
     expect(posSaveFailure(null, { thrown: new Error('boom') }).headline).toBe('May have saved');
   });

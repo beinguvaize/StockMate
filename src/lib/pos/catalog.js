@@ -29,6 +29,7 @@
  */
 
 import { barcodeKeys, skuNorm } from '../offline/normalise.js';
+import { isValidEan13 } from '../labelPrint';
 
 /**
  * Build the lookup for one catalogue.
@@ -87,6 +88,14 @@ export function resolveScan(index, code) {
   if (sku) {
     const hit = index.bySku.get(sku);
     if (hit) return hit;
+  }
+  // Labels printed before labelPrint's 12-digit rule: a product with 12 digits
+  // was printed as an EAN-13, whose 13th digit is only a check digit. Last, so
+  // a product that carries the scanned code itself always comes first.
+  const text = String(code).trim();
+  if (isValidEan13(text)) {
+    const hit = index.byBarcode.get(text.slice(0, 12));
+    if (hit && skuNorm(hit.barcode) === text.slice(0, 12)) return hit;
   }
   return null;
 }

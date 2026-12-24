@@ -274,5 +274,22 @@ describe('AuthContext during a stall', () => {
     await flush();
     expect(sb.usersReads).toEqual(['users']);
   });
-});
 
+  it('signing out forgets the client payments in doubt on this device; a session that merely ended does not', async () => {
+    sb.getSession = async () => ({ data: { session: SESSION }, error: null });
+    sb.users = async () => ({ data: PROFILE, error: null });
+    const { keepPending, pendingPayment } = await import('../lib/unsurePayments');
+    const lost = { id: 'p1', amount: 500, method: 'CASH', date: '2026-12-01', error: new TypeError('Failed to fetch') };
+    keepPending('t1', 'c1', lost);
+    keepPending('t1', 'c2', lost);
+    window.localStorage.setItem('other', 'kept');
+    await mount();
+    await flush();
+    await act(async () => { await sb.listener('SIGNED_OUT', null); });
+    expect(pendingPayment('t1', 'c1')?.id).toBe('p1');
+    await act(async () => { await seen.ctx.logout({ force: true }); });
+    expect(pendingPayment('t1', 'c1')).toBe(null);
+    expect(pendingPayment('t1', 'c2')).toBe(null);
+    expect(window.localStorage.getItem('other')).toBe('kept');
+  });
+});

@@ -16,7 +16,7 @@ import { FreshBackupNote } from '../components/backup/FreshBackupNotice';
 import {
   replacedGroups, restoreSteps, fmtSize, fmtWhen, pickedLine,
 } from '../lib/backupView';
-import { mayHaveCommitted } from '../lib/serverReach';
+import { mayHaveCommitted, withStatus } from '../lib/serverReach';
 import { Button } from '../components/ui/button';
 import Dialog from '../components/ui/Dialog';
 import {
@@ -119,7 +119,7 @@ const BackupRestore = ({ inRail = false } = {}) => {
 
   const loadLast = useCallback(async () => {
     if (!currentTenantId || !isOwner) return;
-    const { data, error } = await supabase.rpc('restore_last', { p_tenant_id: currentTenantId });
+    const { data, error } = withStatus(await supabase.rpc('restore_last', { p_tenant_id: currentTenantId }));
     if (!error) setLast(data || null);
   }, [currentTenantId, isOwner]);
 
@@ -157,7 +157,7 @@ const BackupRestore = ({ inRail = false } = {}) => {
   // ── google drive ────────────────────────────────────────────────────────
   const loadDrive = useCallback(async () => {
     if (!currentTenantId || !isOwner) return;
-    const { data, error } = await supabase.rpc('drive_backup_status');
+    const { data, error } = withStatus(await supabase.rpc('drive_backup_status'));
     if (error) { console.error('[drive] status failed:', error); return; }
     setDrive(data);
   }, [currentTenantId, isOwner]);
@@ -283,10 +283,10 @@ const BackupRestore = ({ inRail = false } = {}) => {
     setOutcome(null);
     let jobId = null;
     try {
-      const { data: job, error: bErr } = await supabase.rpc('restore_begin', {
+      const { data: job, error: bErr } = withStatus(await supabase.rpc('restore_begin', {
         p_tenant_id: currentTenantId,
         p_meta: { takenAt: check.parsed.takenAt, rows: check.summary.rows, file: 'upload' },
-      });
+      }));
       if (bErr) throw bErr;
       jobId = job;
 
@@ -296,16 +296,16 @@ const BackupRestore = ({ inRail = false } = {}) => {
       for (let i = 0; i < plan.length; i += 1) {
         const c = plan[i];
         setProgress(`Uploading ${i + 1} of ${plan.length}`);
-        const { error } = await supabase.rpc('restore_stage', {
+        const { error } = withStatus(await supabase.rpc('restore_stage', {
           p_job_id: jobId, p_table: c.table, p_chunk_no: c.chunkNo, p_rows: c.rows,
-        });
+        }));
         if (error) throw error;
         setPct((i + 1) / plan.length);
       }
 
       setPhase('apply');
       setProgress('Restoring, this replaces the shop in one step');
-      const { data: res, error: aErr } = await supabase.rpc('restore_apply', { p_job_id: jobId });
+      const { data: res, error: aErr } = withStatus(await supabase.rpc('restore_apply', { p_job_id: jobId }));
       if (aErr) throw aErr;
 
       const rows = Object.values(res?.restored || {}).reduce((a, b) => a + Number(b || 0), 0);
@@ -323,7 +323,7 @@ const BackupRestore = ({ inRail = false } = {}) => {
       if (mayHaveCommitted(err) && jobId) {
         // The connection dropped. The restore may have committed or not;
         // the server knows, so ask it instead of guessing either way.
-        const { data } = await supabase.rpc('restore_last', { p_tenant_id: currentTenantId });
+        const { data } = withStatus(await supabase.rpc('restore_last', { p_tenant_id: currentTenantId }));
         if (data?.id === jobId) {
           await afterChange('Restored.', 'The connection dropped, but the server confirms the restore finished.', data.rows);
         } else {
@@ -347,7 +347,7 @@ const BackupRestore = ({ inRail = false } = {}) => {
     setBusy('undo');
     setOutcome(null);
     try {
-      const { data: res, error } = await supabase.rpc('restore_undo', { p_job_id: last.id });
+      const { data: res, error } = withStatus(await supabase.rpc('restore_undo', { p_job_id: last.id }));
       if (error) throw error;
       const rows = Object.values(res?.restored || {}).reduce((a, b) => a + Number(b || 0), 0);
       await afterChange('Restore undone.', 'The shop is back exactly as it was just before that restore.', rows);

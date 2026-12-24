@@ -188,8 +188,8 @@ describe('New invoice, device first: shows in Invoices at once', () => {
     const store = openInvoices();
     await store.loadAll();
     // The revalidate (server without it) must not take it off the screen.
-    await vi.waitFor(() => expect(pg.requests.some((r) => r.method === 'GET' && r.table === 'invoices')).toBe(true));
-    await new Promise((r) => setTimeout(r, 20));
+    // INV-OLD is only on the server: once it shows, that answer has landed.
+    await vi.waitFor(() => expect(inv(store, 'INV-OLD')).toBeTruthy(), { timeout: 4000 });
     expect(invIds(store)).toEqual(['INV-OLD', 'INV-S-2']);
     expect(waiting.isWaitingInvoice(inv(store, 'INV-S-2'))).toBe(true);
     expect(inv(store, 'INV-S-2').invoice_number).toBeNull();

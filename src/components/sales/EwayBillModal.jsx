@@ -8,6 +8,7 @@ import Dialog from '../ui/Dialog';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import WriteFailure from '../invoices/WriteFailure';
+import { withStatus } from '../../lib/serverReach';
 
 // e-Way bill for one invoice: collect transport details → download the NIC
 // bulk-upload JSON → user uploads on ewaybillgst.gov.in → paste the EWB
@@ -42,11 +43,11 @@ const EwayBillModal = ({ invoice, business, client, onClose, onSaved }) => {
 
   const persist = async (extra = {}) => {
     setFailure(null);
-    const { error } = await supabase.from('invoices').update({
+    const { error } = withStatus(await supabase.from('invoices').update({
       vehicle_no: t.vehicleNo ? String(t.vehicleNo).toUpperCase().replace(/[\s-]/g, '') : null,
       transport: { mode: t.mode, distanceKm: t.distanceKm, transporterName: t.transporterName, transporterId: t.transporterId, toPincode: t.toPincode, toPlace: t.toPlace },
       ...extra,
-    }).eq('id', invoice.id);
+    }).eq('id', invoice.id));
     if (error) { setFailure(error); onSaved?.(); return false; }
     onSaved?.();
     return true;

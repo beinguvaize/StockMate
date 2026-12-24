@@ -1,9 +1,11 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { clearReadStore } from '../lib/readStore';
+import { clearAllPending } from '../lib/unsurePayments';
 import { dropShell } from '../lib/shellCache';
 import { supabase } from '../lib/supabase';
+import { askLoginState, isOffRow, missingRowUser, signInErrorWords } from '../lib/loginState';
 import { realtimeEnabled } from '../lib/realtime';
-import { isRetryableAuthFailure } from '../lib/serverReach';
+import { isRetryableAuthFailure, isServerUnreachable, withStatus } from '../lib/serverReach';
 import { storedSignInUserId } from '../lib/storedSignIn';
 import { BLOCKED_STATUSES, blockedStatus, blockedMessage, actOnBlockedStatus, leaveSignOutReason } from '../lib/offline/statusBlock.js';
 
@@ -17,7 +19,7 @@ const withTimeout = (promise, ms = 15000, label = 'request') =>
     ),
   ]);
 
-const AuthContext = createContext();
+export const AuthContext = createContext();
 
 /**
  * Every sign-in (restored session or fresh login): tag the outbox with the
@@ -265,6 +267,16 @@ export const AuthProvider = ({ children }) => {
           });
         }
 
+        // Switched off, and its own row is still readable: same screen.
+        if (!isSuperUser && isOffRow(profile)) {
+          if (!stillSignedIn(session.user.id)) { markProfile(session.user.id, null); return; }
+          setProfileReadFailure(null);
+          needsProfileRef.current = false;
+          markProfile(session.user.id, 'loaded');
+          setCurrentUser(missingRowUser(session.user, 'OFF'));
+          return;
+        }
+
         if (profile) {
           setProfileReadFailure(null);
           needsProfileRef.current = false;
@@ -307,7 +319,7 @@ export const AuthProvider = ({ children }) => {
             roles: ['GLOBAL_ADMIN', 'OWNER'],
             status: 'ACTIVE',
           };
-          const { error: provErr } = await supabase.from('users').upsert(newUserProfile);
+          const { error: provErr } = withStatus(await supabase.from('users').upsert(newUserProfile));
           markProfile(session.user.id, 'loaded');
           if (provErr) {
             console.error('[auth] superuser provisioning failed:', provErr);
@@ -328,17 +340,22 @@ export const AuthProvider = ({ children }) => {
           // A signed-in account the database does not know about is not a
           // working account, and pretending otherwise is what made this take a
           // customer report and three fixes to find.
-          console.error('[auth] signed in as %s but no users row exists — account not provisioned',
-            session.user.email);
+          // Since 20270212 a switched-off or removed login cannot read its own
+          // row either; the server says which (my_login_state, caller only).
+          const { state, error: stateErr } = await askLoginState(
+            () => withTimeout(supabase.rpc('my_login_state'), 15000, 'login state'));
+          if (!stillSignedIn(session.user.id)) { markProfile(session.user.id, null); return; }
+          if (isServerUnreachable(stateErr)) {
+            // No answer: not "removed", not "not set up".
+            markProfile(session.user.id, null);
+            needsProfileRef.current = true;
+            setProfileReadFailure(stateErr);
+            return;
+          }
+          console.error('[auth] signed in as %s but no readable users row (state %s)',
+            session.user.email, state);
           markProfile(session.user.id, 'loaded');
-          setCurrentUser({
-            id: session.user.id,
-            email: session.user.email,
-            name: session.user.email.split('@')[0],
-            roles: [],
-            status: 'NO_PROFILE',
-            profileMissing: true,
-          });
+          setCurrentUser(missingRowUser(session.user, state));
         }
       }
     };
@@ -456,6 +473,15 @@ export const AuthProvider = ({ children }) => {
           return;
         }
 
+        if (!isSuperUser && isOffRow(profile)) {
+          setProfileReadFailure(null);
+          setSessionStalled(null);
+          needsProfileRef.current = false;
+          markProfile(uid, null);
+          setCurrentUser(missingRowUser(session.user, 'OFF'));
+          return;
+        }
+
         if (profile) {
           setProfileReadFailure(null);
           setSessionStalled(null);
@@ -478,6 +504,24 @@ export const AuthProvider = ({ children }) => {
             refreshOfflineBootstrap(session.user, enrichedProfile.tenant_id);
           }
         } else {
+          // A switched-off or removed login reads no row (20270212): show
+          // that, never a working-looking app. No answer: say only that.
+          if (!isSuperUser) {
+            const { state, error: stateErr } = await askLoginState(
+              () => withTimeout(supabase.rpc('my_login_state'), 15000, 'login state'));
+            if (!stillSignedIn(uid)) { markProfile(uid, null); return; }
+            if (isServerUnreachable(stateErr)) {
+              markProfile(uid, null);
+              needsProfileRef.current = true;
+              setProfileReadFailure(stateErr);
+              return;
+            }
+            if (state === 'OFF' || state === 'REMOVED') {
+              markProfile(uid, null);
+              setCurrentUser(missingRowUser(session.user, state));
+              return;
+            }
+          }
           markProfile(uid, 'loaded');
           setCurrentUser({
             id: session.user.id,
@@ -571,10 +615,10 @@ export const AuthProvider = ({ children }) => {
 
   const updateAvatar = async (avatarUrl) => {
     if (!currentUser?.id) return { error: 'Not logged in' };
-    const { error } = await supabase
+    const { error } = withStatus(await supabase
       .from('users')
       .update({ avatar_url: avatarUrl })
-      .eq('id', currentUser.id);
+      .eq('id', currentUser.id));
     if (!error) setCurrentUser(prev => ({ ...prev, avatar_url: avatarUrl }));
     return { error: error?.message || null };
   };
@@ -590,7 +634,8 @@ export const AuthProvider = ({ children }) => {
     } catch (_) {/* storage unavailable — ignore */}
 
     const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) return { success: false, error: error.message };
+    // A switched-off login is banned by login-access: say so in plain words.
+    if (error) return { success: false, error: signInErrorWords(error) };
 
     // Subscription gate: any sign-in (web, desktop, mobile) must hit the
     // server. If the tenant is SUSPENDED / CANCELLED / EXPIRED, sign the
@@ -683,6 +728,7 @@ export const AuthProvider = ({ children }) => {
     // Saved copies of what this user read, and the saved shop shell: gone
     // before the next person signs in on this device.
     try { await clearReadStore(); } catch (err) { console.error('[auth] clearing saved copies failed:', err); }
+    clearAllPending();   // only here: a session that merely ended keeps them
     dropShell();
     setCurrentUser(null);
     setProfileReadFailure(null);

@@ -114,8 +114,8 @@ const AuthRoute = ({ children }) => {
   // Only a REMOVED account is turned away here. This route exists for users who
   // have no profile yet — turning them away for the very condition the route is
   // meant to resolve is what broke signup.
-  if (currentUser.accountRemoved) {
-    return <AccountNotProvisioned email={currentUser.email} onSignOut={logout} removed />;
+  if (currentUser.accountRemoved || currentUser.accountOff) {
+    return <AccountNotProvisioned email={currentUser.email} onSignOut={logout} removed={!!currentUser.accountRemoved} off={!!currentUser.accountOff} />;
   }
   // Already has workspace → skip setup
   if (currentTenant) return <Navigate to="/dashboard" replace />;
@@ -262,8 +262,8 @@ function AppRoutes() {
   // one page that would have provisioned them. Signup could not complete at
   // all. A removed account is still blocked here — that one has a profile and
   // lost it, which is not the same thing as never having had one.
-  if (currentUser?.profileMissing && !(isWorkspaceSetup && !currentUser.accountRemoved)) {
-    return <AccountNotProvisioned email={currentUser.email} onSignOut={logout} removed={!!currentUser.accountRemoved} />;
+  if (currentUser?.profileMissing && !(isWorkspaceSetup && !currentUser.accountRemoved && !currentUser.accountOff)) {
+    return <AccountNotProvisioned email={currentUser.email} onSignOut={logout} removed={!!currentUser.accountRemoved} off={!!currentUser.accountOff} />;
   }
 
   return (

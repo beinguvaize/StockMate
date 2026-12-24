@@ -10,34 +10,74 @@ import { useAuth } from '../context/AuthContext';
 import { todayISOInAppTZ, cn } from '../lib/utils';
 import { classifyWrite } from '../lib/serverReach';
 import { money } from '../lib/clientView';
+import { checkedText } from '../lib/clientPaymentCheck';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Skeleton } from '../components/ui/States';
 import { Seg } from '../components/documents/DocParts';
-import WriteFailure from '../components/invoices/WriteFailure';
+import PaymentFailure from '../components/clients/PaymentFailure';
 import { Eyebrow } from '../components/payroll/parts';
 import { ClientAvatar } from '../components/clients/parts';
+import BalanceFigure from '../components/ui/BalanceFigure';
+import { balanceState } from '../lib/balanceState';
 
 /**
  * Collect Payments (web redesign, approved mockup clients-13), the page the
  * top bar's "Collect payment" opens: everyone who owes, biggest first, and a
  * collect form that opens in place.
  *
- * Today's rules, unchanged: Cash · Bank · UPI, an amount from 1 up to what
- * the client owes, today's date, a confirm step, and usePeople's
+ * Today's rules, unchanged: Cash · Bank · UPI, any amount up to what the
+ * client owes, today's date, a confirm step, and usePeople's
  * recordClientPayment with no invoice ids (settle_client_payment).
+ *
+ * A client collected from stays in the list, marked, while they still owe
+ * anything; they leave when the balance is settled.
  */
 const PAYMENT_METHODS = [['CASH', 'Cash'], ['BANK', 'Bank'], ['UPI', 'UPI']];
 const METHOD_WORDS = { CASH: 'cash', BANK: 'bank', UPI: 'UPI' };
 
-function CollectForm({ client, currencySymbol, onCancel, onSubmit, onReread, hold = null, fresh = null }) {
+const r2 = (n) => Math.round(n * 100) / 100;
+
+// Is this row still the one from before the payment? The payment changes the
+// client's row on the server, so a row read after it has a newer updated_at.
+const fromBefore = (row, taken) => row.updated_at === taken.updatedAt
+  && (row.updated_at != null || Number(row.outstanding_balance) === taken.balance);
+
+/**
+ * The rows as they stand after this visit's payments. Until the server's row
+ * is read again the list can hold the one from before the payment (the
+ * device's copy, a failed re-read, a payment waiting to be sent), and that
+ * balance would be wrong. Display only; the server's newer row always wins.
+ */
+function afterVisit(clients, collected) {
+  return (clients || []).map((c) => {
+    const taken = collected[c.id];
+    if (!taken || !fromBefore(c, taken)) return c;
+    return { ...c, outstanding_balance: Math.max(0, r2(taken.balance - taken.since)) };
+  });
+}
+
+/**
+ * `unsure` is a payment to this client that could not be confirmed: it may
+ * have saved, so closing the form or leaving the page must not forget it.
+ * `onCheck` asks the server; found, the page closes the form, and not found,
+ * the form stays as typed and may be sent again.
+ */
+function CollectForm({ client, currencySymbol, onCancel, onSubmit, onCheck, onFound, unsure = null, hold = null, fresh = null }) {
   const [amount, setAmount]         = useState('');
   const [method, setMethod]         = useState('CASH');
   const [notes, setNotes]           = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [failure, setFailure]       = useState(null);
+  const [failure, setFailure]       = useState(unsure);
   const [confirming, setConfirming] = useState(false);
+  const [notFound, setNotFound]     = useState('');
   const inFlight = useRef(false);
+
+  const handleChecked = (result) => {
+    if (result.state !== 'missing') { onFound(result); return; }
+    setFailure(null);
+    setNotFound(checkedText(result, currencySymbol));
+  };
 
   const parsedAmount = Number.parseFloat(amount);
   const validAmount  =
@@ -49,6 +89,7 @@ function CollectForm({ client, currencySymbol, onCancel, onSubmit, onReread, hol
   const handleReview = useCallback(() => {
     if (!validAmount || unconfirmed) return;
     setFailure(null);
+    setNotFound('');
     setConfirming(true);
   }, [validAmount, unconfirmed]);
 
@@ -62,22 +103,21 @@ function CollectForm({ client, currencySymbol, onCancel, onSubmit, onReread, hol
     if (!result?.success) {
       setSubmitting(false);
       setConfirming(false);
-      setFailure(result?.error || 'The server gave no reason.');
+      setFailure(result?.cause || result?.error || 'The server gave no reason.');
     }
   }, [validAmount, submitting, onSubmit, client.id, parsedAmount, method, notes]);
 
   const owes = Number(client.outstanding_balance) || 0;
   return (
     <div className="rounded-[14px] bg-surface shadow-[inset_0_0_0_2px_var(--color-ink)]">
-      <div className="flex items-center gap-3 px-4 py-3">
+      <div className="flex items-center gap-3 rounded-t-[12px] bg-bad-soft px-4 py-3">
         <ClientAvatar name={client.name} />
         <div className="min-w-0 flex-1">
           <b className="block truncate font-tight text-[14px] font-semibold">{client.name}</b>
           {client.phone && <small className="block truncate text-[12px] text-mute tabular-nums">{client.phone}</small>}
         </div>
         <div className="text-right">
-          <Eyebrow>Owes you</Eyebrow>
-          <b className={cn('font-tight text-[15px] font-semibold tabular-nums', hold?.held && '!text-body')}>{money(owes, currencySymbol)}</b>
+          <BalanceFigure amount={owes} cur={currencySymbol} size="header" className={cn(hold?.held && '!text-body')} />
           {hold?.held && <span className="mt-1 block"><SavedTag f={fresh} /></span>}
         </div>
       </div>
@@ -94,8 +134,15 @@ function CollectForm({ client, currencySymbol, onCancel, onSubmit, onReread, hol
           </div>
           <span className={cn('mt-1 flex items-center gap-1 text-[12px]', amount !== '' && !validAmount ? 'text-bad-text' : 'text-mute')}>
             {amount !== '' && !validAmount && <AlertCircle size={13} />}
-            Between {currencySymbol}1 and {money(owes, currencySymbol)}
+            Any amount up to {money(owes, currencySymbol)}
           </span>
+          {validAmount && (
+            <span data-testid="still-owes" className={cn('mt-1 block text-[12.5px] font-medium tabular-nums', balanceState(owes - parsedAmount).state === 'owes' ? 'text-bad-text' : 'text-good-text')}>
+              {balanceState(owes - parsedAmount).state === 'owes'
+                ? `Still owes you after this ${money(owes - parsedAmount, currencySymbol)}`
+                : 'Settled after this'}
+            </span>
+          )}
         </div>
         <div>
           <span className="mb-[5px] block text-[12px] font-medium text-ink-2">Paid by</span>
@@ -111,9 +158,10 @@ function CollectForm({ client, currencySymbol, onCancel, onSubmit, onReread, hol
       </div>
       {failure && (
         <div className="px-4 pb-3">
-          <WriteFailure error={failure} noun="payment" onReread={onReread ? async () => { await onReread(); setFailure(null); onCancel(); } : undefined} />
+          <PaymentFailure error={failure} onCheck={onCheck} onChecked={handleChecked} />
         </div>
       )}
+      {notFound && <p role="status" className="px-4 pb-3 text-[12.5px] text-body">{notFound}</p>}
       {confirming ? (
         <div className="flex flex-wrap items-center gap-2.5 rounded-b-[14px] bg-amber-soft px-4 py-3">
           <div className="min-w-0 flex-1">
@@ -138,15 +186,20 @@ function CollectForm({ client, currencySymbol, onCancel, onSubmit, onReread, hol
   );
 }
 
-function DueRow({ client, currencySymbol, onExpand }) {
+function DueRow({ client, currencySymbol, onExpand, collected = 0 }) {
   return (
     <div className="flex items-center gap-3 rounded-[14px] border border-line bg-surface px-4 py-3">
       <ClientAvatar name={client.name} />
       <div className="min-w-0 flex-1">
         <b className="block truncate font-tight text-[14px] font-semibold">{client.name}</b>
         {client.phone && <small className="block truncate text-[12px] text-mute tabular-nums">{client.phone}</small>}
+        {collected > 0 && (
+          <small className="flex items-center gap-1 text-[12px] font-medium text-good-text tabular-nums">
+            <CheckCircle2 size={13} className="shrink-0" /> {money(collected, currencySymbol)} collected on this visit
+          </small>
+        )}
       </div>
-      <span className="font-tight text-[14px] font-semibold tabular-nums">{money(client.outstanding_balance, currencySymbol)}</span>
+      <BalanceFigure amount={client.outstanding_balance} cur={currencySymbol} size="row" />
       <Button variant="secondary" size="xs" onClick={() => onExpand(client.id)}>Collect</Button>
     </div>
   );
@@ -156,7 +209,7 @@ export default function CashCollection() {
   const navigate = useNavigate();
   const { currentTenantId, businessProfile } = useTenant();
   const { hasPermission } = useAuth();
-  const { clients, recordClientPayment, refetch, loading, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = usePeople(currentTenantId);
+  const { clients, recordClientPayment, unsurePayment, checkClientPayment, refetch, loading, freshness = NO_FRESHNESS, moneyHold = NO_HOLD } = usePeople(currentTenantId);
 
   const currencySymbol = businessProfile?.currencySymbol || '₹';
   const today          = todayISOInAppTZ();
@@ -164,37 +217,80 @@ export default function CashCollection() {
 
   const [search, setSearch]         = useState('');
   const [expandedId, setExpandedId] = useState(null);
-  const [collected, setCollected]   = useState({}); // { [clientId]: { id, name, amount } }
+  // { [clientId]: { id, name, amount, updatedAt, balance, since } }: amount is
+  // the visit's total; balance and updatedAt are the client's row when it was
+  // taken, and since is what was collected on top of that row.
+  const [collected, setCollected]   = useState({});
+  const [found, setFound]           = useState(''); // what "Check again" found
 
   const normalizedSearch = search.trim().toLowerCase();
 
-  const dueClients = useMemo(() => (clients || [])
-    .filter(c =>
-      c.status !== 'INACTIVE' &&
-      Number(c.outstanding_balance) > 0 &&
-      !collected[c.id]
-    )
+  // Everyone who still owes, collected from on this visit or not.
+  const owing = useMemo(() => afterVisit(clients, collected)
+    .filter(c => c.status !== 'INACTIVE' && balanceState(c.outstanding_balance).state === 'owes'),
+  [clients, collected]);
+
+  const dueClients = useMemo(() => owing
     .filter(c => normalizedSearch ? (c.name || '').toLowerCase().includes(normalizedSearch) : true)
     .sort((a, b) => Number(b.outstanding_balance) - Number(a.outstanding_balance)),
-  [clients, collected, normalizedSearch]);
+  [owing, normalizedSearch]);
+
+  // Owed to you, from the balances on this screen.
+  const owedTotal = useMemo(() => owing.reduce((s, c) => s + Number(c.outstanding_balance), 0), [owing]);
+
+  // Skeletons for the first load only. usePeople is `loading` while it saves a
+  // payment too; swapping the list out then closed the form, and a failed
+  // payment came back as an empty form with no word of what went wrong.
+  const firstLoad = loading && !(clients || []).length;
 
   const collectedEntries = useMemo(() => Object.values(collected), [collected]);
   const sessionTotal     = useMemo(() => collectedEntries.reduce((s, e) => s + e.amount, 0), [collectedEntries]);
   const sessionCount     = collectedEntries.length;
 
-  const handleExpand = useCallback(clientId =>
-    setExpandedId(prev => prev === clientId ? null : clientId), []);
+  // Closing the form on a payment that may have saved: read the balances again.
+  const recheck = useCallback(() => {
+    if (expandedId && unsurePayment(expandedId)) refetch();
+  }, [expandedId, unsurePayment, refetch]);
 
-  const handleCancel = useCallback(() => setExpandedId(null), []);
+  const handleExpand = useCallback(clientId => {
+    recheck();
+    setFound('');
+    setExpandedId(prev => prev === clientId ? null : clientId);
+  }, [recheck]);
+
+  const handleCancel = useCallback(() => { recheck(); setExpandedId(null); }, [recheck]);
+
+  // "Check again" found the payment: it counts on this visit, and the balance
+  // is the server's own, read after it.
+  const handleFound = useCallback((result) => {
+    const name = (clients || []).find(c => c.id === expandedId)?.name || 'Client';
+    if (result.state === 'found') {
+      setCollected(prev => ({
+        ...prev,
+        [expandedId]: { id: expandedId, name, amount: r2((prev[expandedId]?.amount || 0) + result.amount), updatedAt: result.row?.updated_at, balance: result.balance, since: 0 },
+      }));
+    }
+    setFound(`${name}: ${checkedText(result, currencySymbol)}`);
+    setExpandedId(null);
+  }, [clients, expandedId, currencySymbol]);
 
   const handleRecord = useCallback(async ({ clientId, amount, method, notes }) => {
     const client = (clients || []).find(c => c.id === clientId);
     const result = await recordClientPayment(clientId, amount, today, notes, [], method);
     if (result?.success) {
-      setCollected(prev => ({
-        ...prev,
-        [clientId]: { id: clientId, name: client?.name || 'Client', amount },
-      }));
+      // Already saved by an earlier try: the row may have it in already.
+      const added = result.duplicate ? 0 : amount;
+      setCollected(prev => {
+        const had = prev[clientId];
+        const row = had && client && fromBefore(client, had)
+          ? { updatedAt: had.updatedAt, balance: had.balance, since: r2(had.since + added) }
+          : { updatedAt: client?.updated_at, balance: Number(client?.outstanding_balance) || 0, since: added };
+        return {
+          ...prev,
+          [clientId]: { id: clientId, name: client?.name || 'Client', amount: r2((had?.amount || 0) + amount), ...row },
+        };
+      });
+      setFound(result.duplicate ? `${client?.name || 'Client'}: this payment had already been saved by the earlier try. Nothing was saved twice.` : '');
       setExpandedId(null);
     }
     return result;
@@ -220,6 +316,7 @@ export default function CashCollection() {
         </button>
         <span className="text-[13px] text-mute">{dayWords}</span>
         <div className="flex-1" />
+        <BalanceFigure amount={owedTotal} cur={currencySymbol} size="strip" className="mr-2" />
         <span className={cn('rounded-pill px-3 py-1.5 text-[12.5px]', sessionCount > 0 ? 'bg-good-soft text-good-text' : 'bg-well text-body')}>
           <b className="font-tight font-semibold tabular-nums">{money(sessionTotal, currencySymbol)}</b> from {sessionCount} {sessionCount === 1 ? 'client' : 'clients'} on this visit
         </span>
@@ -238,8 +335,9 @@ export default function CashCollection() {
         </label>
 
         <div className="mt-5"><RefreshFailedStrip f={freshness} what="the latest balances" /></div>
-        <Eyebrow className="m-rise mb-2 mt-5 flex items-center gap-2">Outstanding{!loading && ` · ${dueClients.length}`} <SavedTag f={freshness} /></Eyebrow>
-        {loading ? (
+        {found && <p role="status" className="mt-5 rounded-[10px] bg-good-soft px-3 py-2.5 text-[12.5px] text-good-text">{found}</p>}
+        <Eyebrow className="m-rise mb-2 mt-5 flex items-center gap-2">Outstanding{!firstLoad && ` · ${dueClients.length}`} <SavedTag f={freshness} /></Eyebrow>
+        {firstLoad ? (
           <div className="grid gap-2">{[0, 1, 2].map(i => <Skeleton key={i} className="h-[58px] w-full rounded-[14px]" />)}</div>
         ) : dueClients.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-[#D9DADC] bg-surface px-6 py-12 text-center">
@@ -261,9 +359,10 @@ export default function CashCollection() {
             {dueClients.map(client =>
               expandedId === client.id ? (
                 <CollectForm key={client.id} client={client} currencySymbol={currencySymbol} hold={moneyHold} fresh={freshness}
-                  onCancel={handleCancel} onSubmit={handleRecord} onReread={refetch} />
+                  unsure={unsurePayment(client.id)} onCancel={handleCancel} onSubmit={handleRecord}
+                  onCheck={() => checkClientPayment(client.id)} onFound={handleFound} />
               ) : (
-                <DueRow key={client.id} client={client} currencySymbol={currencySymbol} onExpand={handleExpand} />
+                <DueRow key={client.id} client={client} currencySymbol={currencySymbol} onExpand={handleExpand} collected={collected[client.id]?.amount} />
               )
             )}
           </div>

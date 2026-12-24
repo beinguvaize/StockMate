@@ -1,3 +1,4 @@
+import 'package:mobile_app/core/utils/shop_time.dart';
 import 'package:mobile_app/core/database/realtime_sync.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -72,7 +73,8 @@ class _DashboardHomeState extends ConsumerState<DashboardHome> {
   bool _can(TenantContext? ctx, String feature) =>
       ctx != null &&
       canAccess(feature,
-          roles: ctx.roles, plan: ctx.plan, permissions: ctx.permissions);
+          roles: ctx.roles, plan: ctx.plan, permissions: ctx.permissions,
+          payrollKept: payrollKeptFor(ctx, ref.read(payrollKeptProvider).valueOrNull));
 
   Widget _in(int index, Widget child) => BlEntrance(index: index, child: child);
 
@@ -87,7 +89,7 @@ class _DashboardHomeState extends ConsumerState<DashboardHome> {
     final ctx = ref.watch(tenantContextProvider).value;
     final tele = ref.watch(telemetryProvider);
     final m = tele.valueOrNull;
-    final now = DateTime.now();
+    final now = shopNow();
     final period = _periods[_periodIdx];
 
     final r = periodRange(now, period);
