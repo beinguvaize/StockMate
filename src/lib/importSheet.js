@@ -169,8 +169,14 @@ export function resolveHeaders(headers = [], columns = ITEM_COLUMNS, labels = []
   const headerToKey = {};
   const taken = new Set();
   for (const [field, hits] of byField) {
-    let pick = hits.find((h) => !isWeak(h, field)) ?? hits.find(mostlyPhones);
-    if (field === 'gstin') pick = hits.reduce((best, h) => (gstins(h) > gstins(best) ? h : best));
+    // A column that holds nothing does not win over one that holds something.
+    const holds = (h) => filled(h).length > 0;
+    const strong = hits.filter((h) => !isWeak(h, field));
+    const weak = hits.filter((h) => isWeak(h, field) && mostlyPhones(h));
+    let pick = strong.find(holds) ?? weak.find(holds) ?? strong[0] ?? weak[0];
+    if (field === 'gstin') {
+      pick = hits.reduce((best, h) => (gstins(h) > gstins(best) || (gstins(h) === gstins(best) && holds(h) && !holds(best)) ? h : best));
+    }
     if (pick !== undefined) { headerToKey[pick] = field; taken.add(field); }
   }
   const ignored = headers.filter((h) => !headerToKey[h] && String(h ?? '').trim());

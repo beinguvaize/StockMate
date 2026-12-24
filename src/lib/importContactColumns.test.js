@@ -21,6 +21,21 @@ describe('a "Contact" column in a client sheet', () => {
   });
 });
 
+describe('a column that holds nothing', () => {
+  it('does not win over a Contact column full of numbers', () => {
+    expect(map([{ Name: 'A', Phone: '', Contact: '9000000001' }, { Name: 'B', Phone: '', Contact: '9000000002' }]))
+      .toEqual({ Name: 'name', Contact: 'phone' });
+  });
+  it('does not win over another column of the same kind', () => {
+    expect(map([{ Name: 'A', Phone: '', Mobile: '9000000001' }])).toEqual({ Name: 'name', Mobile: 'phone' });
+    expect(map([{ Name: 'A', 'GST No': '', GSTIN: 'applied for' }])).toEqual({ Name: 'name', GSTIN: 'gstin' });
+  });
+  it('is still matched when it is the only one', () => {
+    expect(map([{ Name: 'A', Phone: '' }])).toEqual({ Name: 'name', Phone: 'phone' });
+    expect(map([{ Name: 'A', Phone: '', Contact: 'Ravi' }])).toEqual({ Name: 'name', Phone: 'phone' });
+  });
+});
+
 describe('two GSTIN columns', () => {
   const g = '32AAAAA0000A1Z5';
   it('takes the one holding a GSTIN, whichever comes first', () => {
@@ -43,5 +58,11 @@ describe('an old row with a number in contact', () => {
     for (const n of ['Shop 12, 560001 4455', '12, 560001 4455', '9000000001 / 9000000002', '9000000001 9000000002']) {
       expect(clientPhone({ contact: n })).toBe('');
     }
+  });
+  it('takes the one number out of a contact with a word beside it', () => {
+    for (const c of ['9000000001 Ravi', 'Mob: 9000000001', 'Ravi - 9000000001.', 'Ph.9000000001']) {
+      expect(clientPhone({ contact: c })).toBe('9000000001');
+    }
+    expect(clientPhone({ contact: 'Meena +91 90000 00002' })).toBe('+91 90000 00002');
   });
 });

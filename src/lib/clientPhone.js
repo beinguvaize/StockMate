@@ -9,10 +9,19 @@ export const isOnePhone = (value) => {
 };
 
 /**
- * A client's phone number. `phone` holds it; `contact` is the contact
- * person's name, and is used only when it is plainly a number (old rows).
+ * The one phone number written in a free-text field ("Mob: 9000000001",
+ * "9000000001 Ravi"), or ''. Nothing is taken when there is a second run of
+ * digits: which one is the number would be a guess.
  */
-export const clientPhone = (client) => {
-  if (client?.phone) return client.phone;
-  return isOnePhone(client?.contact) ? String(client.contact) : '';
+export const phoneIn = (value) => {
+  const runs = (String(value ?? '').match(/[\d\s()+.-]+/g) || []).filter((r) => /\d/.test(r));
+  if (runs.length !== 1) return '';
+  const run = runs[0].replace(/^[^\d+(]+|\D+$/g, '');
+  return isOnePhone(run) ? run : '';
 };
+
+/**
+ * A client's phone number. `phone` holds it; `contact` is the contact
+ * person's name, and is used only for the number plainly in it (old rows).
+ */
+export const clientPhone = (client) => client?.phone || phoneIn(client?.contact);
