@@ -1214,7 +1214,7 @@ export component BlockedScreen inherits Rectangle {
                         alignment: start;
                         VerticalLayout { alignment: center; Icon { commands: S.block-kind == 13 ? Icons.clock : Icons.lock; size: 20px; stroke: S.block-kind == 13 ? Tok.ink2 : Tok.red-text; } }
                         TightText {
-                            text: S.block-kind == 13 ? @tr("Checking this till's data") : S.block-kind == 5 ? @tr("The till is already open") : S.block-kind == 6 ? @tr("This till is out of date") : S.block-kind == 11 ? @tr("Data is missing on this till") : S.block-kind == 12 ? @tr("Check the last printed bill") : S.block-kind == 1 || S.block-kind == 2 ? @tr("The till's data is locked") : @tr("The till cannot open its data");
+                            text: S.block-kind == 13 ? @tr("Checking this till's data") : S.block-kind == 5 ? @tr("The till is already open") : S.block-kind == 14 ? @tr("The till is still closing") : S.block-kind == 6 ? @tr("This till is out of date") : S.block-kind == 11 ? @tr("Data is missing on this till") : S.block-kind == 12 ? @tr("Check the last printed bill") : S.block-kind == 1 || S.block-kind == 2 ? @tr("The till's data is locked") : @tr("The till cannot open its data");
                             font-weight: 600;
                             font-size: 22px;
                             color: Tok.ink;
@@ -1227,6 +1227,7 @@ export component BlockedScreen inherits Rectangle {
                         text: S.block-kind == 13 ? @tr("The till checks its data before billing starts. After a power cut or a sudden stop this can take from a few seconds to a minute. Please wait, and do not switch off this PC.")
                             : S.block-kind == 1 ? @tr("This till's data file is encrypted, and its key is missing from this PC's safe store (Windows Credential Manager). The till will not start a new, empty file over it, so no saved or waiting bill is lost.")
                             : S.block-kind == 2 ? @tr("The key in this PC's safe store does not open this till's data file, or the data file is damaged. Nothing was changed, and the till will not start a new, empty file over it.")
+                            : S.block-kind == 14 ? @tr("The till was closed a moment ago and is still finishing with its data, for example a check after a power cut. Close this window, wait a moment, then start the till again. Nothing was changed.")
                             : S.block-kind == 5 ? @tr("The till is already open on this computer. Close the other window first, then start the till again. Nothing was changed.")
                             : S.block-kind == 6 ? @tr("The data on this PC was last used by a newer version of the bookledger till, so this older version did not open it. No data was changed. Install the newer bookledger till on this PC, then start it. Do not delete the data file.")
                             : S.block-kind == 7 ? @tr("The till could not tell which version of bookledger wrote its data file, so it did not open it. No data was changed.")
@@ -1241,7 +1242,7 @@ export component BlockedScreen inherits Rectangle {
                             : @tr("The till's data file could not be opened. Nothing was changed.");
                     }
                     // not for "already open" or "out of date": nothing is wrong with the data
-                    if S.block-kind != 5 && S.block-kind != 6 && S.block-kind != 12 && S.block-kind != 13: Rectangle {
+                    if S.block-kind != 5 && S.block-kind != 6 && S.block-kind != 12 && S.block-kind != 13 && S.block-kind != 14: Rectangle {
                         background: Tok.red-soft;
                         border-radius: Tok.r-card;
                         VerticalLayout {
@@ -1250,7 +1251,7 @@ export component BlockedScreen inherits Rectangle {
                         }
                     }
                     if S.block-kind != 13: UiText {
-                        text: S.block-kind <= 2 || S.block-kind >= 8 ? @tr("File: {}", S.block-detail) : S.block-kind == 6 ? @tr("File: {0} (data version {1}; this till knows up to {2})", S.block-detail, S.block-file-version, S.block-known-version) : S.block-kind == 5 ? @tr("Data folder: {}", S.block-detail) : @tr("Reason: {}", S.block-detail);
+                        text: S.block-kind == 5 || S.block-kind == 14 ? @tr("Data folder: {}", S.block-detail) : S.block-kind <= 2 || S.block-kind >= 8 ? @tr("File: {}", S.block-detail) : S.block-kind == 6 ? @tr("File: {0} (data version {1}; this till knows up to {2})", S.block-detail, S.block-file-version, S.block-known-version) : @tr("Reason: {}", S.block-detail);
                         wrap: word-wrap;
                         font-size: 12.5px;
                         color: Tok.mute;
