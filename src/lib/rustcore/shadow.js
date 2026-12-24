@@ -81,7 +81,7 @@ export const CLASSES = {
   'supplier-one-paisa': { known: false, label: 'Supplier ledger: exactly one paisa paid at the bill is not credited' },
   'ageing-half-paisa': { known: true, label: 'Ageing: half a paisa, rounded on a binary number (one paisa down)' },
   'ageing-one-paisa': { known: false, label: 'Supplier ageing: a bill with exactly one paisa left counts as settled, but a hair above it puts it on the list' },
-  'ageing-part-day': { known: false, label: 'Ageing: the page counts whole 24 hours, so a bill dated with a time can be a day younger than by the calendar' },
+  'ageing-part-day': { known: false, label: 'Ageing: the page counts whole 24 hours, so a bill dated with a time, or a clock change (none in India), can put it a day off the calendar' },
   'none-subpaisa-discount': { known: true, label: 'No-GST shop: a discount typed with 3 decimals comes off unrounded' },
   'whole-bill-discount-half-paisa': { known: true, label: 'A discount of the whole bill on goods ending in half a paisa (core: -0.01)' },
   'print-gst-halves': { known: false, label: 'The print halves the GST into CGST and SGST and rounds each half on its own' },

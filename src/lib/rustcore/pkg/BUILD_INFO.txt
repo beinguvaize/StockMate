@@ -1,6 +1,6 @@
 source_branch=feat/rust-core-statements
-source_commit=d2dc0254da126e0154949f8bf0b8024ff7bf23b4
-workflow_run=https://github.com/beinguvaize/StockMate/actions/runs/51576713345
+source_commit=fe48a3b6219597b586279b9acec4ef91cc3fe81e
+workflow_run=https://github.com/beinguvaize/StockMate/actions/runs/51581824106
 build_command=cd desktop-rs && CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 wasm-pack build core-wasm --target web --release
 wasm_pack=wasm-pack 0.15.2
 rustc=rustc 1.100.1 (20ddd0171 2026-11-25)

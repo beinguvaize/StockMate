@@ -15,7 +15,7 @@ beforeAll(() => { core.initSync({ module: readFileSync(file('./pkg/bookledger_co
  * that. The judge knows the ages and the amounts in 1/10,000 rupee, and never
  * reads a date, so it shares nothing with the page or with the core.
  */
-const EDGES = [0, 1, 29, 30, 31, 59, 60, 61, 89, 90, 91, 119, 120, 121, 365, 1461];
+const EDGES = [0, 1, 29, 30, 31, 59, 60, 61, 89, 90, 91, 119, 120, 121, 150, 151, 365, 1461];
 function shop(r, fine) {
   const now = Date.UTC(int(r, 2020, 2032), int(r, 0, 11), int(r, 1, 28));
   const people = int(r, 1, 12);
@@ -31,8 +31,8 @@ function shop(r, fine) {
   };
 }
 function judge({ truth }) {
-  const group = (a) => (a > 120 ? 5 : a > 90 ? 4 : a > 60 ? 3 : a > 30 ? 2 : 1);
-  const row = (ts) => ts.reduce((o, t) => { const p = Number((BigInt(t.e4) + 50n) / 100n); o[0] += p; o[group(t.age)] += p; o[6] += 1; o[7] = Math.max(o[7], t.age); return o; }, [0, 0, 0, 0, 0, 0, 0, 0]).map(String);
+  const group = (a) => (a > 150 ? 6 : a > 120 ? 5 : a > 90 ? 4 : a > 60 ? 3 : a > 30 ? 2 : 1);
+  const row = (ts) => ts.reduce((o, t) => { const p = Number((BigInt(t.e4) + 50n) / 100n); o[0] += p; o[group(t.age)] += p; o[7] += 1; o[8] = Math.max(o[8], t.age); return o; }, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).map(String);
   const order = [...new Set(truth.map((t) => t.who))];
   return { ok: true, customers: order.map((w) => row(truth.filter((t) => t.who === w))), all: row(truth) };
 }

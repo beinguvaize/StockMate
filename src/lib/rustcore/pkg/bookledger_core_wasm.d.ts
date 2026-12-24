@@ -22,6 +22,11 @@ export function estimate_totals(input: string): string;
 export function loan_figures(input: string): string;
 
 /**
+ * `pay_run(json) -> json`. See [`pay_run_json`].
+ */
+export function pay_run(input: string): string;
+
+/**
  * `purchase_totals(json) -> json`. See [`purchase_totals_json`].
  */
 export function purchase_totals(input: string): string;
@@ -49,6 +54,7 @@ export interface InitOutput {
     readonly customer_statement: (a: number, b: number, c: number) => void;
     readonly estimate_totals: (a: number, b: number, c: number) => void;
     readonly loan_figures: (a: number, b: number, c: number) => void;
+    readonly pay_run: (a: number, b: number, c: number) => void;
     readonly purchase_totals: (a: number, b: number, c: number) => void;
     readonly receivable_ageing: (a: number, b: number, c: number) => void;
     readonly return_totals: (a: number, b: number, c: number) => void;

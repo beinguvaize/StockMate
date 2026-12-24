@@ -87,13 +87,18 @@ const suppliers = (seed, count, opts) => { const r = rng(seed); return runs(coun
 }); };
 
 describe('the Clients list: the Rust core against the page', () => {
-  it('20,000 made-up shops', () => { expect(clients(20270301, 20000)).toEqual({ same: 0 }); }, 120000);
-  it('3,000 with bills dated with a time', () => { expect(clients(20270302, 3000, { times: true })).toEqual({ same: 0 }); }, 120000);
+  it('20,000 made-up shops', () => { expect(clients(20270301, 20000)).toEqual({ same: 20000 }); }, 120000);
+  it('3,000 with bills dated with a time', () => { expect(clients(20270302, 3000, { times: true })).toEqual({ same: 1957, 'ageing-part-day': 1043 }); }, 120000);
+  it('an overdue part of exactly half a paisa, which the page rounds down', () => {
+    const now = +new Date(2026, 11, 24, 9); const bill = (date, p) => ({ shopId: 'C1', date, totalAmount: p / 100, paidAmount: 0 });
+    const s = { now, sales: [bill('2026-12-20', 2685), bill('2026-11-10', 2463)], clients: [{ id: 'C1', outstanding_balance: 77.22 }] }; const rows = clientPage(s);
+    expect(compareClientAgeing(core, toCoreClientAgeing(s.sales, rows, now), rows)).toEqual({ status: 'different', fields: ['customer:0:overdue'], web: { 'customer:0:overdue': 3694 }, core: { 'customer:0:overdue': 3695 }, cls: 'ageing-half-paisa' });
+  });
 });
 describe('supplier ageing: the Rust core against the report', () => {
-  it('20,000 made-up shops', () => { expect(suppliers(20270303, 20000)).toEqual({ same: 0 }); }, 120000);
-  it('3,000 with half a paisa unpaid', () => { expect(suppliers(20270304, 3000, { fine: true })).toEqual({ same: 0 }); }, 120000);
-  it('3,000 with one paisa left on a bill', () => { expect(suppliers(20270305, 3000, { crumbs: true })).toEqual({ same: 0 }); }, 120000);
+  it('20,000 made-up shops', () => { expect(suppliers(20270303, 20000)).toEqual({ same: 19476, 'no-bills': 524 }); }, 120000);
+  it('3,000 with half a paisa unpaid', () => { expect(suppliers(20270304, 3000, { fine: true })).toEqual({ same: 1961, 'ageing-half-paisa': 986, 'no-bills': 53 }); }, 120000);
+  it('3,000 with one paisa left on a bill', () => { expect(suppliers(20270305, 3000, { crumbs: true })).toEqual({ same: 785, 'ageing-one-paisa': 2152, 'no-bills': 63 }); }, 120000);
 });
 
 describe('what the core is given', () => {
