@@ -35,12 +35,13 @@ import 'support/fake_sync_transport.dart';
 
 const tenant = 'T1';
 
-Map<String, dynamic> row(String id, String name, {String? sku, String? barcode}) => {
+Map<String, dynamic> row(String id, String name, {String? sku, String? barcode, String? category}) => {
       'id': id,
       'tenant_id': tenant,
       'name': name,
       'sku': sku,
       'barcode': barcode,
+      'category': category,
       'sellingPrice': 40,
       'stock': 100,
     };
@@ -210,6 +211,45 @@ void main() {
       await scan(t, '8901234567894');
       expect(find.text(said), findsOneWidget);
       expect(find.textContaining('SKU: '), findsNothing);
+    });
+  }
+
+  testWidgets('a shared code clears the category filter, so both are listed', (t) async {
+    await open(t, const AddSaleScreen(), [
+      row('P1', 'Soap 40', sku: 'S40', barcode: '8901234567894', category: 'Bath'),
+      row('P2', 'Soap 55', sku: 'S55', barcode: '8901234567894', category: 'Bath'),
+      row('P3', 'Rice', sku: 'RICE-5', category: 'Grocery'),
+    ]);
+    await t.tap(find.text('Grocery'));
+    await pumps(t);
+    expect(find.text('Soap 40'), findsNothing);
+    await scan(t, '8901234567894');
+    expectBothToChooseFrom();
+  });
+
+  // The shop holds 100 of each; the van carries 5 Soap and no Rice.
+  Future<void> vanScan(WidgetTester t, String code) async {
+    await open(t, const AddSaleScreen(vehicleId: 'V', locationId: 'L'), shop, van: ['P1']);
+    await scan(t, code);
+  }
+
+  for (final (what, code) in [('barcode', '8901234567894'), ('SKU', 'soap-1')]) {
+    testWidgets('van sale: a scanned $what opens the product with the van\'s stock', (t) async {
+      await vanScan(t, code);
+      expect(find.text('Low · 5'), findsOneWidget);
+      expect(find.text('In Stock · 100'), findsNothing);
+      await t.tap(find.textContaining('Add to basket'));
+      await pumps(t);
+      expect(find.bySemanticsLabel(RegExp('^Checkout, 1 item')), findsOneWidget);
+    });
+  }
+
+  for (final (what, code) in [('barcode', '123456789013'), ('SKU', 'RICE-5')]) {
+    testWidgets('van sale: a scanned $what that is not on the van adds nothing', (t) async {
+      await vanScan(t, code);
+      expect(find.text('Not on your van'), findsOneWidget);
+      expect(find.textContaining('Add to basket'), findsNothing);
+      expect(find.bySemanticsLabel(RegExp('^Checkout, [1-9]')), findsNothing);
     });
   }
 
