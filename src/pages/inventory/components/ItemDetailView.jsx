@@ -347,12 +347,19 @@ const ItemDetailView = ({
         <div className="border-t border-sep px-[22px] pt-3.5 pb-[18px]">
           <WriteFailure error={deleteError} noun="delete" onReread={onReread} className="mb-2.5" />
           <div className="flex flex-wrap items-center gap-[5px]">
-            <HoldButton onConfirm={del} disabled={deleting} title="Hold to delete this product"
-              className="h-8 rounded-pill bg-surface px-3 font-tight text-[12.5px] font-semibold text-bad-text shadow-[inset_0_0_0_1px_#F5C2C2] disabled:opacity-50">
-              {deleting ? 'Deleting…' : 'Hold to delete'}
-            </HoldButton>
+            {/* The page hands these down only when the role matrix grants the
+                action, so a missing handler means the user may not do it and
+                the control is left out rather than failing at the server. */}
+            {onDelete && (
+              <HoldButton onConfirm={del} disabled={deleting} title="Hold to delete this product"
+                className="h-8 rounded-pill bg-surface px-3 font-tight text-[12.5px] font-semibold text-bad-text shadow-[inset_0_0_0_1px_#F5C2C2] disabled:opacity-50">
+                {deleting ? 'Deleting…' : 'Hold to delete'}
+              </HoldButton>
+            )}
             <Button variant="secondary" size="xs" className="h-8 px-[11px]" onClick={() => onPrintBarcode?.(product)}>Print barcode</Button>
-            <Button variant="secondary" size="xs" className="h-8 px-[11px]" onClick={() => onEdit?.(product)}>Edit</Button>
+            {onEdit && (
+              <Button variant="secondary" size="xs" className="h-8 px-[11px]" onClick={() => onEdit(product)}>Edit</Button>
+            )}
             {onAdjust && !svc && (
               <HeldButton held={!!adjustHold?.held} reason={adjustHold?.reason}>
                 <Button variant="secondary" size="xs" className="h-8 px-[11px]" onClick={() => onAdjust(product)}>Adjust stock</Button>

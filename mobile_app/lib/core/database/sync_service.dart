@@ -140,12 +140,20 @@ class SupabaseSyncTransport implements SyncTransport {
   }
 
   @override
-  Future<void> softDelete(String table, String id) => supabase
-      .from(table)
-      // Soft delete — rows are flagged, never dropped (recoverable + audit).
-      .update({'deleted_at': DateTime.now().toUtc().toIso8601String()})
-      .eq('id', id)
-      .timeout(_netTimeout);
+  Future<void> softDelete(String table, String id) async {
+    // A soft delete is a PATCH, and PostgREST answers a PATCH that RLS let
+    // match nothing with 204 No Content — indistinguishable from success, so a
+    // refused delete was recorded as synced and the row came back on the next
+    // pull. select('id') makes that refusal visible, same as update() above.
+    final rows = await supabase
+        .from(table)
+        // Soft delete — rows are flagged, never dropped (recoverable + audit).
+        .update({'deleted_at': DateTime.now().toUtc().toIso8601String()})
+        .eq('id', id)
+        .select('id')
+        .timeout(_netTimeout);
+    if ((rows as List).isEmpty) throw ZeroRowsException(table, id);
+  }
 }
 
 /// An action that needs a bill on the server could not get it there.
