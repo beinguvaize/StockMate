@@ -4,6 +4,7 @@ import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/supabase/client.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 /// LoadVanScreen — warehouse → vehicle stock transfer.
 /// Mirrors the web `loadVan` flow: one transfer_inventory_atomic per product
@@ -122,23 +123,32 @@ class _LoadVanScreenState extends ConsumerState<LoadVanScreen> {
       if (tenantId == null) throw 'No tenant';
 
       // Resolve / create the vehicle inventory location
-      final vRows = await supabase
+      Future<List<Map<String, dynamic>>> vanPlace() => supabase
           .from('inventory_locations')
           .select('id').isFilter('deleted_at', null)
           .eq('tenant_id', tenantId)
           .eq('type', 'VEHICLE')
           .eq('reference_id', widget.vehicleId);
+      final vRows = await vanPlace();
       String vehicleLocId;
       if (vRows.isNotEmpty) {
         vehicleLocId = vRows[0]['id'].toString();
       } else {
-        final ins = await supabase.from('inventory_locations').insert({
-          'type': 'VEHICLE',
-          'reference_id': widget.vehicleId,
-          'name': 'Van – ${widget.vehicleName}',
-          'tenant_id': tenantId,
-        }).select('id').single();
-        vehicleLocId = ins['id'].toString();
+        try {
+          final ins = await supabase.from('inventory_locations').insert({
+            'type': 'VEHICLE',
+            'reference_id': widget.vehicleId,
+            'name': 'Van – ${widget.vehicleName}',
+            'tenant_id': tenantId,
+          }).select('id').single();
+          vehicleLocId = ins['id'].toString();
+        } on PostgrestException catch (e) {
+          // Made elsewhere since the read above (20270281): use that one.
+          if (e.hint != 'VAN_PLACE_EXISTS') rethrow;
+          final made = await vanPlace();
+          if (made.isEmpty) rethrow;
+          vehicleLocId = made[0]['id'].toString();
+        }
       }
 
       final results = <VanLineResult>[];

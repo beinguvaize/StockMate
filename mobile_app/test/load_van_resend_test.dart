@@ -25,6 +25,9 @@ final calls = <String>[];
 /// The order the warehouse was asked for in.
 String? warehouseOrder;
 
+/// The van has no place when first asked for; another device makes one meanwhile.
+bool madeElsewhere = false;
+
 /// The kind of place that cannot be read.
 String? placeDown;
 
@@ -37,6 +40,11 @@ http.Response _json(Object? body, http.Request r, [int status = 200]) =>
 Future<http.Response> server(http.Request r) async {
   final path = r.url.path;
   if (path.endsWith('/inventory_locations')) {
+    if (r.method == 'POST') {
+      madeElsewhere = false;
+      return _json({'code': '23505', 'hint': 'VAN_PLACE_EXISTS', 'message': 'This van already has its stock place. Try again.'}, r, 409);
+    }
+    if (madeElsewhere && r.url.queryParameters['type'] == 'eq.VEHICLE') return _json([], r);
     if (r.url.queryParameters['type'] == 'eq.$placeDown') return _json({'code': 'XX000', 'message': 'down'}, r, 400);
     if (r.url.queryParameters['type'] == 'eq.WAREHOUSE') warehouseOrder = r.url.queryParameters['order'];
     return _json([{'id': r.url.queryParameters['type'] == 'eq.VEHICLE' ? 'VAN' : 'WH'}], r);
@@ -87,6 +95,7 @@ void main() {
     calls.clear();
     next = [];
     placeDown = null;
+    madeElsewhere = false;
   });
 
   Future<void> pumps(WidgetTester t) async {
@@ -281,6 +290,16 @@ void main() {
     placeDown = null;
     await load(t);
     expect((warehouse, van), (8, 2));
+  });
+
+  testWidgets("the van's place was made elsewhere in the same moment: the load goes on it", (t) async {
+    madeElsewhere = true;
+    await open(t);
+    await pick(t, 2);
+    await load(t);
+    expect(calls, hasLength(1));
+    expect((warehouse, van), (8, 2));
+    expect(find.text('Load Van'), findsNothing);
   });
 
   testWidgets('refused: nothing moves, the reason is shown, the number stays', (t) async {
