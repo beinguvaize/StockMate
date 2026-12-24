@@ -8,10 +8,6 @@ const D: &str = "dddddddd-0000-4000-8000-000000000001";
 /// 24 Dec 2026, 10:00 UTC
 const NOW: i64 = 1_798_106_400;
 
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
 /// A key of this test only.
 fn key(n: u8) -> (Ed25519KeyPair, String) {
     let k = Ed25519KeyPair::from_seed_unchecked(&[n; 32]).unwrap();
@@ -59,6 +55,7 @@ struct Pc {
     key: Ed25519KeyPair,
     clock: i64,
     up: Duration,
+    this_pc: i64,
     dir: std::path::PathBuf,
 }
 
@@ -77,13 +74,13 @@ fn pc(name: &str) -> Pc {
     s.conn().pragma_update(None, "synchronous", "OFF").unwrap();
     let (key, public) = key(1);
     let beside = Beside::default();
-    let k = Keeper::open(&s, Box::new(beside.clone()), &[("k1", &public)], T, D, Duration::ZERO);
-    Pc { s, beside, k, public, key, clock: NOW, up: Duration::ZERO, dir }
+    let k = Keeper::open(&s, Box::new(beside.clone()), &[("k1", &public)], T, D, 1);
+    Pc { s, beside, k, public, key, clock: NOW, up: Duration::ZERO, this_pc: 1, dir }
 }
 
 impl Pc {
     fn contact(&mut self, server: i64, days: i64) {
-        self.k.take(&mut self.s, &signed(&self.key, server, days, json!({})), self.clock).unwrap();
+        self.k.take(&mut self.s, &signed(&self.key, server, days, json!({})), self.clock, self.up).unwrap();
     }
     /// The app runs for so long.
     fn run(&mut self, secs: i64) {
@@ -93,11 +90,19 @@ impl Pc {
             self.k.tick(&mut self.s, self.clock, self.up);
         }
     }
-    /// The app is closed for so long, and started.
+    /// The PC is shut down for so long, and started.
     fn off(&mut self, secs: i64) {
-        self.clock += secs;
         self.up = Duration::ZERO;
-        self.k = Keeper::open(&self.s, Box::new(self.beside.clone()), &[("k1", &self.public)], T, D, self.up);
+        self.opened(secs);
+    }
+    /// The app is closed for so long while the PC is on or asleep; the clock moves by `clock`.
+    fn closed(&mut self, secs: i64, clock: i64) {
+        self.up += Duration::from_secs(secs as u64);
+        self.opened(clock);
+    }
+    fn opened(&mut self, clock: i64) {
+        self.clock += clock;
+        self.k = Keeper::open(&self.s, Box::new(self.beside.clone()), &[("k1", &self.public)], T, D, self.this_pc);
         self.k.tick(&mut self.s, self.clock, self.up);
     }
     fn at(&self) -> Standing {
@@ -209,6 +214,49 @@ fn a_clock_that_is_held_still_does_not_hold_the_days() {
     assert!(days <= 14, "7 days of running, 12 hours a day: {days}");
 }
 
+/// The nights of a PC that sleeps count, those of one that is shut down do not.
+#[test]
+fn a_pc_that_sleeps_counts_the_nights() {
+    // the clock stands still each night
+    let nights = |asleep: bool, clock: i64| {
+        let mut p = pc("asleep");
+        p.contact(NOW, 7);
+        // as far behind as is let through
+        p.clock -= 5 * 3600;
+        let mut days = 0;
+        while p.at().may_write(AFTER_END) {
+            p.run(12 * 3600);
+            if asleep {
+                p.closed(12 * 3600, clock);
+            } else {
+                p.off(clock);
+            }
+            days += 1;
+            assert!(days < 30);
+        }
+        (days, p.at())
+    };
+    // 12 hours of each day are lost: what this cannot see
+    assert_eq!(nights(false, 0).0, 14);
+    // asleep: the first morning the clock is behind what is certain
+    assert_eq!(nights(true, 0), (1, Standing::ClockBehind { secs: 17 * 3600 }));
+    // so it has to go with the time, and the days are the days of the pass
+    let (days, end) = nights(true, 12 * 3600);
+    assert_eq!(days, 7);
+    assert!(matches!(end, Standing::Over { .. }), "{end:?}");
+    // shut down on some nights: what the PC was on counts, and a counter that began again is no
+    // way back
+    let mut p = pc("mixed");
+    p.contact(NOW, 7);
+    for (ran, slept) in [(3600, 0), (100, 50), (0, 7200)] {
+        let before = p.k.times.unwrap().ran;
+        p.off(0);
+        p.run(ran);
+        p.closed(slept, 0);
+        assert_eq!(p.k.times.unwrap().ran - before, ran + slept);
+    }
+}
+
 #[test]
 fn an_old_copy_of_the_file_brings_no_old_time() {
     let mut p = pc("copy");
@@ -227,18 +275,143 @@ fn an_old_copy_of_the_file_brings_no_old_time() {
     assert_eq!(p.at(), Standing::ClockBehind { secs: 25 * DAY });
     // what another file on this PC wrote there says nothing about this one
     p.off(25 * DAY);
-    p.beside.save(&format!("{T} another-pc {}", Times::at_contact(NOW + 900 * DAY, NOW).write())).unwrap();
+    p.beside.save(&format!("{T} another-pc {}", Times::at_contact(NOW + 900 * DAY, NOW, Duration::ZERO, 1).write())).unwrap();
     p.off(0);
     assert_eq!(p.days(), 5);
+    assert_eq!(p.k.problem, None);
+}
+
+/// The note says: the last contact was today, by a clock that is 25 days back.
+#[test]
+fn an_edited_note_is_refused() {
+    let mut p = pc("edited");
+    p.contact(NOW, 30);
+    p.off(25 * DAY);
+    let ours = p.beside.load().unwrap().unwrap();
+    let words: Vec<&str> = ours.split(' ').collect();
+    let forged = Times::at_contact(NOW + 25 * DAY, NOW, Duration::ZERO, 1).write();
+    let another = hmac::Key::new(hmac::HMAC_SHA256, &[7; 32]);
+    let edited = [
+        format!("{T} {D} {forged}"),
+        format!("{T} {D} {forged} {}", words.last().unwrap()),
+        sealed(&another, &format!("{T} {D} {forged}")),
+        format!("{ours} {}", words.last().unwrap()),
+        ours[..ours.len() - 2].to_string(),
+        format!("{T} {D} "),
+    ];
+    for note in &edited {
+        p.beside.save(note).unwrap();
+        p.off(-25 * DAY);
+        assert_eq!(p.at(), Standing::ClockBehind { secs: 25 * DAY }, "{note}");
+        assert!(p.k.problem.as_deref().unwrap().contains("credential store"), "{note}");
+        p.off(25 * DAY);
+        assert_eq!(p.days(), 5, "{note}");
+    }
+    // the next time it is written it is ours again
+    p.run(600);
+    p.off(0);
+    assert_eq!(p.k.problem, None);
+    // the true note still brings the time back when the file is an old one
+    p.s.set_setting(TIMES, &Times::at_contact(NOW, NOW, Duration::ZERO, 1).write()).unwrap();
+    p.off(-25 * DAY);
+    assert!(matches!(p.at(), Standing::ClockBehind { .. }));
+    // and the key of the seal is not in the note
+    assert!(!p.beside.load().unwrap().unwrap().contains(&p.s.setting(SEAL).unwrap()));
+}
+
+// ---- killed while a pass is saved ----
+
+fn kill_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("TILL_PASS_KILL_DIR").map(Into::into)
+}
+
+fn kill_keeper(dir: &std::path::Path) -> (SqlStore, Keeper, Ed25519KeyPair) {
+    let s = crate::secure::open_till_store(dir, &crate::synccheck::key_source(dir), 0).unwrap();
+    let (key, public) = key(1);
+    let k = Keeper::open(&s, Box::new(crate::auth::FileSecret(dir.join("beside"))), &[("k1", &public)], T, D, 1);
+    (s, k, key)
+}
+
+/// Not a test by itself: the till that is killed. Takes one pass after the other, each an hour
+/// later than the last, on a clock that is wrong by another amount each time.
+#[test]
+fn child_of_the_pass_kill_test() {
+    let Some(dir) = kill_dir() else { return };
+    let (mut s, mut k, key) = kill_keeper(&dir);
+    let mut n = k.times.map_or(0, |t| (t.contact - NOW) / 3600);
+    loop {
+        n += 1;
+        let at = NOW + n * 3600;
+        k.take(&mut s, &signed(&key, at, 30, json!({})), at - n, Duration::ZERO).unwrap();
+        println!("\nTOOK {n}");
+    }
+}
+
+/// A pass and its times are saved together or not at all, and one that the till said it took is
+/// there. `TILL_KILLS=400` for a long run.
+#[test]
+fn killed_while_a_pass_is_saved() {
+    use std::io::BufRead;
+    let _alone = crate::alone();
+    let kills = std::env::var("TILL_KILLS").ok().and_then(|n| n.parse().ok()).unwrap_or(25u64);
+    let dir = std::env::temp_dir().join(format!("till-pass-kill-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (mut last, mut unsaid, mut behind) = (0, 0, 0);
+    for i in 0..kills {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["pass::tests::child_of_the_pass_kill_test", "--exact", "--nocapture"])
+            .env("TILL_PASS_KILL_DIR", &dir)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok).filter_map(|l| l.strip_prefix("TOOK ")?.parse::<i64>().ok());
+        let mut said = lines.next().unwrap_or_else(|| panic!("kill {i}: the till did not start"));
+        std::thread::sleep(Duration::from_micros(i * 7919 % 40_000));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        said = lines.last().unwrap_or(said);
+
+        let (s, k, _) = kill_keeper(&dir);
+        assert_eq!(k.problem, None, "kill {i}");
+        let (pass, times) = (k.pass.as_ref().unwrap(), k.times.unwrap());
+        let n = (times.contact - NOW) / 3600;
+        assert_eq!((pass.issued, pass.ends, times.offset), (NOW + n * 3600, NOW + n * 3600 + 30 * DAY, n), "kill {i}: a pass with the times of another");
+        assert!(n >= said && n > last, "kill {i}: pass {n}, the till said {said}, before it was {last}");
+        assert_eq!(k.standing(pass.issued - n), Standing::Good { days_left: 30, ends: pass.ends, clock_behind: None }, "kill {i}");
+        // the note is written after the file: never ahead of it
+        let in_file = Times::parse(&s.setting(TIMES).unwrap()).unwrap();
+        assert_eq!(in_file, times, "kill {i}");
+        let note = std::fs::read_to_string(dir.join("beside")).unwrap();
+        let note = Times::parse(&unsealed(k.seal.as_ref().unwrap(), &note).unwrap()[T.len() + D.len() + 2..]).unwrap();
+        assert!(note.contact <= times.contact, "kill {i}");
+        unsaid += u32::from(n > said);
+        behind += u32::from(note.contact < times.contact);
+        last = n;
+    }
+    println!("{kills} kills: {last} passes; {unsaid} times one was saved that the till had not said, {behind} times the note was one behind");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What was saved is on the disk when the till says so, also if the power goes.
+#[test]
+fn the_store_waits_for_the_disk() {
+    let dir = std::env::temp_dir().join(format!("till-pass-full-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let s = crate::secure::open_till_store(&dir, &crate::synccheck::key_source(&dir), 0).unwrap();
+    let full: i64 = s.conn().query_row("PRAGMA synchronous", [], |r| r.get(0)).unwrap();
+    assert_eq!(full, 2, "2 is FULL");
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn a_pass_that_was_kept_aside_changes_nothing() {
     let mut p = pc("aside");
     let first = signed(&p.key, NOW, 30, json!({}));
-    p.k.take(&mut p.s, &first, NOW).unwrap();
+    p.k.take(&mut p.s, &first, NOW, p.up).unwrap();
     p.off(10 * DAY);
-    assert_eq!(p.k.take(&mut p.s, &first, p.clock), Err(PassError::Old));
+    assert_eq!(p.k.take(&mut p.s, &first, p.clock, p.up), Err(PassError::Old));
     assert_eq!(p.days(), 20);
     // a shorter one counts too: the plan ends
     p.contact(NOW + 10 * DAY, 2);
@@ -362,7 +535,12 @@ fn whatever_is_done_with_the_clock() {
                 }
                 1 => {
                     let t = any(6 * DAY);
-                    p.off(t);
+                    if any(2) == 0 {
+                        p.off(t);
+                    } else {
+                        p.closed(t, t);
+                        ran += t;
+                    }
                     real += t;
                 }
                 2 if any(6) == 0 && real > contact => {
@@ -373,10 +551,86 @@ fn whatever_is_done_with_the_clock() {
                 2 => {}
                 _ => p.off(any(60 * DAY) - 45 * DAY),
             }
+            assert!(p.k.times.unwrap().ran <= real - contact, "more than the time that passed");
             if honest {
                 let left = contact + 30 * DAY - real;
                 assert_eq!(p.at().may_write(AFTER_END), left > 0, "{:?} with {left} s left", p.at());
             }
         }
+    }
+}
+
+/// Somebody puts a wrong clock right by hand, a little slow or fast. It is seen, whether the PC was
+/// shut down, asleep or on (the second Tester of #600: two seconds slow stopped the shop for good).
+#[test]
+fn a_clock_put_right_by_hand_need_not_be_exact() {
+    for wrong in [12 * 3600, 30 * DAY, -8 * DAY, -30 * DAY] {
+        for pc_was in ["shut down", "asleep", "on"] {
+            for off_by in [-300, -2, 0, 60] {
+                let mut p = pc("byhand");
+                p.clock += wrong;
+                p.up = Duration::from_secs(5000);
+                p.contact(NOW, 30);
+                p.run(3600);
+                let corrected = off_by - wrong;
+                match pc_was {
+                    "shut down" => p.off(2 * DAY + corrected),
+                    "asleep" => p.closed(2 * DAY, 2 * DAY + corrected),
+                    _ => {
+                        p.run(2 * DAY);
+                        p.clock += corrected;
+                        p.run(60);
+                    }
+                }
+                let what = format!("{wrong} s wrong, PC {pc_was}, put right {off_by} s off");
+                // up to half a day more: 12 hours ahead and shut down may as well be a clock that is
+                // still ahead, and the shorter time counts
+                let near = |days: i64| (days..=days + 1).contains(&p.days());
+                assert!(near(28), "{what}: {:?}", p.at());
+                for _ in 0..5 {
+                    p.closed(DAY, DAY);
+                }
+                assert!((23..=24).contains(&p.days()), "{what}, five days on: {:?}", p.at());
+            }
+        }
+    }
+}
+
+/// The other way round: a clock that stays wrong, and goes a little wrong in its sleep, is not
+/// taken for one that was put right. That would cost a shop with a clock a year ahead its pass.
+#[test]
+fn a_clock_that_drifts_is_not_put_right() {
+    for wrong in [365 * DAY, 12 * 3600, -30 * DAY] {
+        let mut p = pc("drifts");
+        p.clock += wrong;
+        p.contact(NOW, 30);
+        p.run(3600);
+        for _ in 0..10 {
+            p.closed(DAY, DAY - 3);
+        }
+        assert_eq!(p.days(), 20, "{wrong}");
+    }
+}
+
+/// The data of a broken PC goes on another one, which has been on for 40 days: they are not days of
+/// the pass. There the counting begins, and goes on with that PC's counter.
+#[test]
+fn another_pcs_counter_is_not_time() {
+    for note in [true, false] {
+        let mut p = pc("moved");
+        p.up = Duration::from_secs(5 * 3600);
+        p.contact(NOW, 30);
+        p.run(3600);
+        if !note {
+            p.beside.clear().unwrap();
+        }
+        p.this_pc = 2;
+        p.up = Duration::from_secs(40 * DAY as u64);
+        p.opened(DAY);
+        assert_eq!((p.days(), p.k.times.unwrap().ran), (29, 3600));
+        // asleep there with the clock standing still: seen
+        p.closed(2 * DAY, 0);
+        assert_eq!(p.k.times.unwrap().ran, 2 * DAY + 3600);
+        assert_eq!(p.at(), Standing::ClockBehind { secs: DAY });
     }
 }
