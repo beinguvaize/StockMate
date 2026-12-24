@@ -13,6 +13,7 @@ import useRefetchOnFocus from './useRefetchOnFocus';
 import { usePageRead } from './usePageRead';
 import { carryAnchor } from '../lib/dayBook';
 import { withStatus } from '../lib/serverReach';
+import { billIdsToCheck, readVoidedBillIds } from '../lib/voidedBills';
 
 const ALL_STORES = '00000000-0000-0000-0000-000000000000';
 
@@ -49,6 +50,8 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
   // rows the refund trigger posts, ref_type CLIENT_REFUND, direction OUT.
   const [clientRefunds, setClientRefunds]     = useState([]);
   const [dayBook, setDayBook]                 = useState([]); // day_book records (for lookups)
+  // Voided bills of OTHER days that today's cash rows belong to: a label only.
+  const [voided, setVoided]                   = useState({ date: null, ids: [] });
   // Money rows of the days between the drawer's last count and selectedDate,
   // so a carried opening adds every one of them (not only days with a row).
   const [gap, setGap]                         = useState({});
@@ -150,6 +153,9 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
       setSaleReceipts(day.saleReceipts);
       setClientRefunds(day.clientRefunds);
       setGap(between);
+      // Not awaited: the page does not wait for a label.
+      readVoidedBillIds(supabase, tenantId, billIdsToCheck(day.saleReceipts, day.sales))
+        .then((ids) => setVoided({ date: selectedDate, ids }));
       const readErr = bookError.current || day.error || between.error || null;
       setError(readErr ? (readErr.message || String(readErr)) : null);
     } catch (err) {
@@ -195,6 +201,7 @@ export function useDayBookData(tenantId, selectedDate, locationId = ALL_STORES) 
 
   return {
     sales, expenses, purchases, clientPayments, supplierPayments, saleReceipts, clientRefunds, dayBook, gap,
+    voidedBillIds: voided.date === selectedDate ? voided.ids : undefined,
     loading,
     error,
     refetch: fetchDay,
