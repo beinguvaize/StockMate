@@ -13,6 +13,8 @@ import { supabase } from '../../../lib/supabase';
 import { formatCurrency, cn } from '../../../lib/utils';
 import { productPill, dayMonth } from '../../../lib/inventoryView';
 import { ProductAvatar } from './parts';
+import { fetchAllPages } from '../../../lib/fetchAllPages';
+import { inPageOrder } from '../../../lib/pageOrder';
 
 /**
  * The product panel (approved inventory-07, -08): figures, stock by
@@ -50,6 +52,7 @@ const ItemDetailView = ({
   const [batches, setBatches] = useState([]);
   const [movements, setMovements] = useState([]);
   const [sales, setSales] = useState([]);
+  const [salesUnread, setSalesUnread] = useState(false);
   const [clients, setClients] = useState({});
   const [suppliers, setSuppliers] = useState({});
   const [prices, setPrices] = useState([]);
@@ -76,8 +79,8 @@ const ItemDetailView = ({
         supabase.from('product_batches').select('id, unit_cost, qty_remaining, qty_received, received_date, expiry_date, supplier_id, purchase_id, note')
           .eq('product_id', pid).eq('tenant_id', tenantId).is('deleted_at', null)
           .order('received_date', { ascending: false }),
-        supabase.from('sales').select('"shopId", items, date, "totalAmount"')
-          .eq('tenant_id', tenantId).is('deleted_at', null).limit(1000),
+        fetchAllPages(() => inPageOrder(supabase.from('sales').select('"shopId", items, date, "totalAmount"')
+          .eq('tenant_id', tenantId).is('deleted_at', null), 'sales'), { label: 'sales (item history)' }),
         supabase.from('clients').select('id, name').eq('tenant_id', tenantId).is('deleted_at', null),
         supabase.from('price_lists').select('*').eq('product_id', pid).eq('tenant_id', tenantId),
         supabase.from('suppliers').select('id, name').eq('tenant_id', tenantId).is('deleted_at', null),
@@ -92,7 +95,9 @@ const ItemDetailView = ({
       setBatches(b.data || []);
       setMovements(mv.data || []);
       // Keep only sales that contain this product.
-      setSales((s.data || []).filter(row =>
+      // Bills read only in part would give each client too little: none then.
+      setSalesUnread(!!s.error || s.complete === false);
+      setSales((s.error || s.complete === false ? [] : s.data).filter(row =>
         Array.isArray(row.items) && row.items.some(it => (it.id || it.productId) === pid)));
       setClients(Object.fromEntries((c.data || []).map(x => [x.id, x.name])));
       setSuppliers(Object.fromEntries((sup.data || []).map(x => [x.id, x.name])));
@@ -321,7 +326,7 @@ const ItemDetailView = ({
           )}
 
           {tab === 'CLIENTS' && (
-            loading ? <Muted>Loading…</Muted> : partyReport.length === 0 ? <Muted>No sales for this item yet</Muted> : (
+            loading ? <Muted>Loading…</Muted> : salesUnread ? <Muted>This page could not read all bills, so sales by client are not shown</Muted> : partyReport.length === 0 ? <Muted>No sales for this item yet</Muted> : (
               <MiniTable head={['Client', 'Bills', 'Qty', 'Value']}
                 rows={partyReport.map(p => ({ key: p.party, cells: [p.party, p.count, p.qty, money(p.value)] }))} />
             )
