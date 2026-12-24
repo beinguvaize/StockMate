@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/database/offline_sales_ui.dart' show OfflineSalesBanner;
 import 'package:mobile_app/core/design/bl_widgets.dart';
+import 'package:mobile_app/core/errors/error_codes.dart';
 import 'package:mobile_app/core/utils/money.dart';
 import 'package:mobile_app/features/daybook/data/daybook_models.dart';
 import 'package:mobile_app/features/daybook/presentation/daybook_history_screen.dart';
@@ -25,6 +26,19 @@ const _reuseIcon =
     '<path d="M4 12a8 8 0 018-8 8 8 0 017 4M20 4v4h-4M20 12a8 8 0 01-15 4M4 20v-4"/>';
 const _inIcon = '<path d="M12 5v14M6 13l6 6 6-6"/>';
 const _outIcon = '<path d="M12 19V5M6 11l6-6 6 6"/>';
+
+/// What the page says when a Day Book write did not come back as saved.
+String dayBookFailureWords(Object e) {
+  if (dayAlreadyClosed(e)) {
+    return 'This day is already closed. Nothing was changed.';
+  }
+  final r = classifyError(e);
+  return switch (r.outcome) {
+    ErrorOutcome.mayHaveSaved =>
+      'Could not confirm it was saved. Press it again to check: it is saved only once. (${r.chip})',
+    _ => '${plainMessage(r, noun: 'day', checkWhere: 'the Day Book')} (${r.chip})',
+  };
+}
 
 String _iso(DateTime d) =>
     '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
@@ -138,8 +152,7 @@ class _DayBookScreenState extends ConsumerState<DayBookScreen> {
       debugPrint('[daybook] write failed: $e');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(
-              'May not have saved. Check the Day Book before trying again. ($e)'),
+          content: Text(dayBookFailureWords(e)),
           behavior: SnackBarBehavior.floating,
           duration: const Duration(seconds: 8),
         ));

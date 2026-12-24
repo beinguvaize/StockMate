@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/shop_list.dart';
@@ -6,6 +8,8 @@ import 'package:mobile_app/features/daybook/data/day_book_rules.dart';
 import 'package:mobile_app/features/daybook/data/daybook_models.dart';
 import 'package:mobile_app/features/daybook/data/daybook_repository.dart';
 import 'package:mobile_app/main.dart' show databaseProvider;
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
+import 'package:uuid/uuid.dart';
 
 /// The day on screen; opens on the shop's day, which bills are dated by.
 /// The day picked in the Day Book. Null is "today", so that a Day Book opened
@@ -33,67 +37,58 @@ final dayLedgerProvider = FutureProvider.autoDispose
   );
 });
 
+/// The server refused the write because the day is closed.
+bool dayAlreadyClosed(Object e) => e is PostgrestException && e.hint == 'DAY_CLOSED';
+
 class DaybookMutations extends AsyncNotifier<void> {
   @override Future<void> build() async {}
 
   DaybookRepository get _repo => ref.read(daybookRepositoryProvider);
 
-  Future<void> saveOpening({required String date, required double amount}) async {
+  /// The last request the server has not confirmed. The same request pressed
+  /// again carries the same id, so it is written once; a changed one is new.
+  ({String key, String opId})? _lastTry;
+
+  Future<void> _save(Map<String, dynamic> request) async {
     final ctx = await ref.read(tenantContextProvider.future);
-    if (ctx == null) return;
-    final list = await ref.read(dayBookListProvider.future);
-    final existing = list.where((r) => r.date == date).firstOrNull;
-    await _repo.upsertDayBook(
-      tenantId: ctx.tenantId, date: date, existingId: existing?.id,
-      payload: {'opening_balance': amount},
-    );
+    if (ctx == null) throw StateError('no shop is open');
+    final full = {'p_tenant_id': ctx.tenantId, ...request};
+    final key = jsonEncode(full);
+    final again = _lastTry;
+    final opId = again != null && again.key == key ? again.opId : const Uuid().v4();
+    _lastTry = (key: key, opId: opId);
+    try {
+      await _repo.saveDay(full, opId: opId);
+      _lastTry = null;
+    } on PostgrestException catch (e) {
+      // Closed on another device: the page must show it closed.
+      if (dayAlreadyClosed(e)) ref.invalidate(dayBookListProvider);
+      rethrow;
+    }
     ref.invalidate(dayBookListProvider);
   }
+
+  Future<void> saveOpening({required String date, required double amount}) =>
+      _save({'p_action': 'OPENING', 'p_date': date, 'p_opening': amount});
 
   Future<void> savePhysicalCash({
     required String date, required double physical,
     required double closingBal, required double openingBal,
-  }) async {
-    final ctx = await ref.read(tenantContextProvider.future);
-    if (ctx == null) return;
-    final list = await ref.read(dayBookListProvider.future);
-    final existing = list.where((r) => r.date == date).firstOrNull;
-    final variance = ((physical - closingBal) * 100).round() / 100.0;
-    await _repo.upsertDayBook(
-      tenantId: ctx.tenantId, date: date, existingId: existing?.id,
-      payload: {
-        'opening_balance': openingBal,
-        'physical_cash': physical,
-        'variance': variance,
-      },
-    );
-    ref.invalidate(dayBookListProvider);
-  }
+  }) =>
+      _save({
+        'p_action': 'COUNT', 'p_date': date, 'p_opening': openingBal,
+        'p_closing': closingBal, 'p_physical': physical,
+      });
 
   Future<void> closeDay({
     required String date, required DayBookLedger ledger, double? physicalCash,
-  }) async {
-    final ctx = await ref.read(tenantContextProvider.future);
-    if (ctx == null) return;
-    final list = await ref.read(dayBookListProvider.future);
-    final existing = list.where((r) => r.date == date).firstOrNull;
-    final payload = <String, dynamic>{
-      'opening_balance': ledger.openingBal,
-      'closing_balance': ledger.closingBal,
-      'total_sales': addUp([ledger.cashSales, ledger.bankSales, ledger.creditSales]),
-      'total_expenses': addUp([ledger.totalExpenses, ledger.totalPurchPaid]),
-      'is_closed': true,
-      'closed_at': DateTime.now().toUtc().toIso8601String(),
-    };
-    if (physicalCash != null) {
-      payload['physical_cash'] = physicalCash;
-      payload['variance'] = ((physicalCash - ledger.closingBal) * 100).round() / 100.0;
-    }
-    await _repo.upsertDayBook(
-      tenantId: ctx.tenantId, date: date, existingId: existing?.id, payload: payload,
-    );
-    ref.invalidate(dayBookListProvider);
-  }
+  }) =>
+      _save({
+        'p_action': 'CLOSE', 'p_date': date, 'p_opening': ledger.openingBal,
+        'p_closing': ledger.closingBal, 'p_physical': physicalCash,
+        'p_total_sales': addUp([ledger.cashSales, ledger.bankSales, ledger.creditSales]),
+        'p_total_expenses': addUp([ledger.totalExpenses, ledger.totalPurchPaid]),
+      });
 }
 
 final daybookMutationsProvider =

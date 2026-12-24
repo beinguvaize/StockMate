@@ -205,28 +205,16 @@ class DaybookRepository {
     return found;
   }
 
-  Future<void> upsertDayBook({
-    required String tenantId,
-    required String date,
-    String? existingId,
-    required Map<String, dynamic> payload,
-  }) async {
-    final raw = 'DB-$date-$tenantId';
-    final id = existingId ?? (raw.length > 40 ? raw.substring(0, 40) : raw);
-    // day_book has been one row per (tenant, date, store) since the
-    // 20260601_day_book_per_store migration, and that triple is its only
-    // unique key. The phone has no store picker, so it writes the all-stores
-    // row, the same one web uses when no store is chosen. Naming the old
-    // (tenant_id, date) pair here made Postgres reject every write with
-    // 42P10, so nothing the phone saved to the Day Book ever landed.
-    await _client.from('day_book').upsert({
-      'id': id,
-      'tenant_id': tenantId,
-      'date': date,
-      'location_id': allStoresLocationId,
-      ...payload,
-    }, onConflict: 'tenant_id,date,location_id');
-  }
+  /// Saves the opening, the cash count or the close through the server's own
+  /// rule (`save_day_book`, 20270269): a closed day is refused, [opId] sent
+  /// again is written once, and a close posts its cash difference with it. The
+  /// phone has no store picker, so it writes the all-stores day.
+  Future<void> saveDay(Map<String, dynamic> request, {required String opId}) =>
+      _client.rpc('save_day_book', params: {
+        ...request,
+        'p_location_id': allStoresLocationId,
+        'p_op_id': opId,
+      });
 }
 
 
