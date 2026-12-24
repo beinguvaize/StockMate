@@ -37,7 +37,7 @@ const payroll = (over = {}) => ({
   loadAttendance() {}, saveAttendanceBatch() {}, ...over,
 });
 const { offlineError, timeoutError } = await import('../lib/needsInternet');
-const plain = (h) => h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+const plain = (h) => h.replace(/<[^>]+>/g, ' ').replace(/&#x27;/g, "'").replace(/\s+/g, ' ');
 const html = (path, el, route = '/payroll') => renderToStaticMarkup(
   <MemoryRouter initialEntries={[path]}><Routes><Route path={route} element={el} /></Routes></MemoryRouter>);
 
@@ -60,6 +60,25 @@ describe('Payroll page', () => {
   it('shows the empty state for a shop with no staff', () => {
     state.payroll = payroll({ employees: [] });
     expect(html('/payroll', <Payroll />)).toContain('No employees yet');
+  });
+
+  // A server stall (gateway 504) is not an empty shop and not a refusal.
+  it('a staff list that could not be read shows the error, never "No employees yet"', () => {
+    state.payroll = payroll({ employees: [], error: "Couldn't reach the server. Nothing was changed. Try again." });
+    const out = plain(html('/payroll', <Payroll />));
+    expect(out).toContain("Couldn't reach the server. Nothing was changed. Try again.");
+    expect(out).toContain('Try again');
+    expect(out).not.toContain('No employees yet');
+    expect(out).not.toContain('No staff yet');
+    expect(out).not.toMatch(/upgrade|access|permission|plan/i);
+    expect(plain(html('/payroll?tab=ATTENDANCE', <Payroll />))).not.toContain('No active employees');
+  });
+
+  it('pay figures the server could not work out say so plainly, with Try again', () => {
+    state.preview = { data: null, loading: false, error: Object.assign(new Error("Couldn't reach the server. Nothing was changed. Try again."), { kind: 'connection' }), reload() {} };
+    const out = plain(html('/payroll', <Payroll />));
+    expect(out).toContain("Couldn't reach the server , so days, earned and pending are not shown. Nothing was changed. Try again.");
+    expect(out).not.toMatch(/upgrade|access|permission/i);
   });
 
   it('opens on a deep-linked tab', () => {

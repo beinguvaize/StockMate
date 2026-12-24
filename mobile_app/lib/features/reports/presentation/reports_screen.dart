@@ -1,3 +1,4 @@
+import 'package:mobile_app/core/utils/shop_time.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/feature_gate.dart';
@@ -322,7 +323,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                           t +
                           ((p['stock'] as num?)?.toDouble() ?? 0) *
                               ((p['costPrice'] as num?)?.toDouble() ?? 0));
-                  final now = DateTime.now();
+                  final now = shopNow();
                   // The month the GST screens open on.
                   final gstMonth = '${reportMonths[now.month - 1]} ${now.year}';
 

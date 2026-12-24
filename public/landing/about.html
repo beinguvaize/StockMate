@@ -1,163 +1,98 @@
-<!DOCTYPE html>
-<html lang="en"><head>
-<meta charset="utf-8"/>
-<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
-<title>About bookledger — Software built for Indian business</title>
-<meta name="description" content="bookledger builds offline-first GST billing, inventory and POS software for Indian retailers, distributors and van-sales operations."/>
-<link rel="stylesheet" href="tw.css?v=00e960bc83"/>
-<link rel="icon" href="favicon-256.png"/>
-<link rel="canonical" href="https://bookledger.in/about"/>
-<meta property="og:type" content="website"/>
-<meta property="og:site_name" content="bookledger"/>
-<meta property="og:locale" content="en_IN"/>
-<meta property="og:url" content="https://bookledger.in/about"/>
-<meta property="og:title" content="About bookledger — Software built for Indian business"/>
-<meta property="og:description" content="bookledger builds offline-first GST billing, inventory and POS software for Indian retailers, distributors and van-sales operations."/>
-<meta property="og:image" content="https://bookledger.in/og.webp"/>
-<meta name="twitter:card" content="summary_large_image"/>
-<meta name="twitter:title" content="About bookledger — Software built for Indian business"/>
-<meta name="twitter:description" content="bookledger builds offline-first GST billing, inventory and POS software for Indian retailers, distributors and van-sales operations."/>
-<meta name="twitter:image" content="https://bookledger.in/og.webp"/>
-<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL@20..48,100..700,0..1&display=swap" rel="stylesheet"/>
-<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet"/>
-<link rel="stylesheet" href="reveal.css"/>
-<script>document.documentElement.classList.add('js')</script>
+<!doctype html>
+<html lang="en-IN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>About bookledger: software built for how Indian shops run</title>
+<meta name="description" content="Why bookledger exists: offline billing, GST that adds up and one set of books for the counter, the godown and the van.">
+<link rel="canonical" href="https://bookledger.in/about">
+<meta name="theme-color" content="#FFFFFF">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="bookledger">
+<meta property="og:locale" content="en_IN">
+<meta property="og:url" content="https://bookledger.in/about">
+<meta property="og:title" content="About bookledger: software built for how Indian shops run">
+<meta property="og:description" content="Why bookledger exists: offline billing, GST that adds up and one set of books for the counter, the godown and the van.">
+<meta property="og:image" content="https://bookledger.in/site/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="About bookledger: software built for how Indian shops run">
+<meta name="twitter:description" content="Why bookledger exists: offline billing, GST that adds up and one set of books for the counter, the godown and the van.">
+<meta name="twitter:image" content="https://bookledger.in/site/og.jpg">
+<link rel="icon" href="/favicon-32.png" sizes="32x32">
+<link rel="icon" href="/favicon-256.png" sizes="256x256">
+<link rel="apple-touch-icon" href="/favicon-256.png">
+<link rel="preload" href="/site/fonts/geist-latin-1.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/site/fonts.css?v=d914522ccd">
+<link rel="stylesheet" href="/site/base.css?v=d914522ccd">
+<link rel="stylesheet" href="/site/light.css?v=d914522ccd" id="theme-light">
+<link rel="stylesheet" href="/site/pages.css?v=d914522ccd">
+<link rel="stylesheet" href="/site/light-sections.css?v=d914522ccd" id="theme-light2">
+<link rel="stylesheet" href="/site/dark.css?v=d914522ccd" id="theme-dark" media="not all">
+<link rel="stylesheet" href="/site/resp.css?v=d914522ccd">
+<script>document.documentElement.classList.add('js');try{if(localStorage.getItem('bl-theme')==='dark'){document.getElementById('theme-light').media='not all';document.getElementById('theme-light2').media='not all';document.getElementById('theme-dark').media='all';document.documentElement.classList.add('dark')}}catch(e){}</script>
 </head>
-<body class="bg-canvas text-primary font-sans antialiased">
-
-<!-- Nav -->
-<nav class="bg-canvas/80 backdrop-blur-md border-b border-line w-full sticky top-0 z-50">
-  <div class="flex justify-between items-center w-full px-6 lg:px-8 py-4 max-w-[1200px] mx-auto">
-    <a href="/" class="flex items-center gap-2"><img src="bookledger-logo.png" alt="bookledger" class="h-8 w-auto"/></a>
-    <div class="hidden md:flex gap-7 items-center">
-      <a class="text-sm font-medium text-secondary hover:text-primary transition-colors" href="features.html">Features</a>
-      <a class="text-sm font-medium text-secondary hover:text-primary transition-colors" href="pricing.html">Pricing</a>
-      <a class="text-sm font-medium text-secondary hover:text-primary transition-colors" href="download.html">Download</a>
-      <a class="text-sm font-medium text-secondary hover:text-primary transition-colors" href="integrations.html">Integrations</a>
-      <a class="text-sm font-medium text-primary" href="about.html">About</a>
-    </div>
-    <div class="hidden md:flex gap-3 items-center">
-      <a href="https://app.bookledger.in/login" class="text-sm font-semibold text-secondary hover:text-primary transition-colors">Sign In</a>
-      <a href="https://app.bookledger.in/register" class="bg-accent-solid text-white text-sm font-semibold px-5 py-2 rounded-full hover:bg-accent-hover transition-colors">Get Started</a>
-    </div>
-    <a href="https://app.bookledger.in/register" class="md:hidden bg-accent-solid text-white text-sm font-semibold px-4 py-2 rounded-full">Start</a>
-  
-    <button id="navToggle" type="button" class="md:hidden inline-flex items-center justify-center w-11 h-11 -mr-2 rounded-full text-primary hover:bg-surface transition-colors" aria-label="Menu" aria-expanded="false" aria-controls="navPanel">
-      <svg data-icon="open" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
-      <svg data-icon="close" hidden width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
-    </button>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<nav class="nav" aria-label="Main"><div class="wrap">
+  <a href="/" class="brand" aria-label="bookledger home"><img class="lg-l" src="/site/img/logo.png" alt="bookledger" width="139" height="28"><img class="lg-d" src="/site/img/logo-white.png" alt="bookledger" width="139" height="28"></a>
+  <div class="links"><a href="/features">Features</a><a href="/pricing">Pricing</a><a href="/download">Download</a><a href="/blog">Guides</a><a href="/about" class="on" aria-current="page">About</a></div>
+  <div class="right">
+    <button class="theme-btn" type="button" aria-label="Switch to dark theme" data-theme-toggle><svg class="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 019.5 4 8 8 0 1020 14.5z"/></svg><svg class="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></button>
+    <a class="signin" href="https://app.bookledger.in/login">Sign in</a><a class="btn btn-amber" href="https://app.bookledger.in/register">Start free trial</a>
+    <button class="burger" type="button" aria-label="Menu" aria-expanded="false" aria-controls="navPanel"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 7h18M3 12h18M3 17h18"/></svg></button>
   </div>
-  <div id="navPanel" hidden class="md:hidden border-t border-line bg-canvas">
-    <div class="px-6 py-2 max-w-[1200px] mx-auto flex flex-col">
-      <a class="flex items-center min-h-[44px] px-2 text-base font-medium text-secondary hover:text-primary border-b border-line" href="features.html">Features</a>
-      <a class="flex items-center min-h-[44px] px-2 text-base font-medium text-secondary hover:text-primary border-b border-line" href="pricing.html">Pricing</a>
-      <a class="flex items-center min-h-[44px] px-2 text-base font-medium text-secondary hover:text-primary border-b border-line" href="download.html">Download</a>
-      <a class="flex items-center min-h-[44px] px-2 text-base font-medium text-secondary hover:text-primary border-b border-line" href="integrations.html">Integrations</a>
-      <a class="flex items-center min-h-[44px] px-2 text-base font-medium text-secondary hover:text-primary border-b border-line" href="about.html">About</a>
-      <a class="flex items-center min-h-[44px] px-2 text-base font-semibold text-primary" href="https://app.bookledger.in/login">Sign in</a>
-    </div>
-  </div>
+</div>
+<div class="nav-panel" id="navPanel" hidden><div class="wrap"><a href="/features">Features</a><a href="/pricing">Pricing</a><a href="/download">Download</a><a href="/blog">Guides</a><a href="/about">About</a><button class="panel-theme" type="button" data-theme-toggle><svg class="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 019.5 4 8 8 0 1020 14.5z"/></svg><svg class="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><span>Dark theme</span></button><a href="https://app.bookledger.in/login">Sign in</a></div></div>
 </nav>
-
-<main class="w-full">
-  <!-- Hero -->
-  <section class="max-w-[1200px] mx-auto px-6 lg:px-8 pt-20 lg:pt-28 pb-12">
-    <span class="mono text-[11px] font-semibold uppercase tracking-[0.18em] text-accent-text">About</span>
-    <h1 class="mt-4 text-4xl md:text-5xl font-light tracking-tight max-w-3xl leading-tight">Software that respects how Indian shops actually run.</h1>
-    <p class="mt-6 max-w-2xl text-base text-secondary font-light leading-relaxed">Patchy internet, GST deadlines, cash drawers, van routes, udhaar. We built bookledger for that reality — offline-first, GST-correct, and fast enough to use at the counter.</p>
-  </section>
-
-  <!-- Story -->
-  <section class="w-full bg-surface border-y border-line">
-    <div class="max-w-[820px] mx-auto px-6 lg:px-8 py-20 space-y-6 text-secondary font-light leading-relaxed">
-      <p>Most billing apps assume a perfect connection and a desktop. Indian retail doesn't work like that. A sale happens whether or not the network is up. Stock moves across stores and vehicles. Dues pile up. Returns need the original rate. GST has to tie out at month-end.</p>
-      <p>bookledger is one ledger for all of it — billing, POS, inventory, expenses, receivables, payroll and reporting — that works the same on web, desktop and a free mobile app. Everything runs locally and syncs when you reconnect, so the counter never waits.</p>
-      <p>No bloat, no per-feature upsells, no surprise lock-ins. Just a quiet, fast back office that keeps your books honest.</p>
+<main id="main" class="page">
+<header class="pg-hero"><div class="wrap">
+  <p class="sub">About bookledger</p>
+  <h1>Software built for how Indian shops really run.</h1>
+  <p class="lede">Patchy internet, GST deadlines, a cash drawer, van routes and udhaar. We built bookledger for that: it keeps billing offline, keeps GST in order, and is quick enough to use at the counter.</p>
+</div></header>
+<section style="padding:20px 0 60px"><div class="wrap">
+  <div class="ab-grid">
+    <div>
+      <p>Most billing apps assume a steady connection and a desk. Shops in India don't work like that. A sale happens whether or not the network is up. Stock moves between the shop, the godown and the van. Credit customers run up balances. A return needs the rate it was sold at. And at the end of the month, the GST has to match.</p>
+      <p>bookledger keeps all of it in one set of books: billing, the counter, stock, expenses, money owed to you, payroll and reports. It works on the web, on a Windows or Mac desktop and in a free Android app. The phone and desktop apps save each bill on the device first and sync when you reconnect, so the counter never waits for the network.</p>
+      <p>No fee on any bill, and your records export to Excel or Tally whenever you want them. Just a quick, quiet back office that keeps your books honest.</p>
     </div>
-  </section>
-
-  <!-- Values -->
-  <section class="max-w-[1200px] mx-auto px-6 lg:px-8 py-20">
-    <h2 class="text-2xl md:text-3xl font-light tracking-tight mb-10">What we optimise for</h2>
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-px bg-line rounded-2xl overflow-hidden border border-line">
-      <div class="bg-canvas p-7"><span class="material-symbols-outlined text-accent-text" style="font-size:24px">bolt</span><h3 class="mt-4 text-lg font-medium">Speed at the counter</h3><p class="mt-2 text-sm text-secondary font-light leading-relaxed">Ring a sale in seconds. Every screen is built for daily, high-volume use.</p></div>
-      <div class="bg-canvas p-7"><span class="material-symbols-outlined text-accent-text" style="font-size:24px">cloud_off</span><h3 class="mt-4 text-lg font-medium">Offline by default</h3><p class="mt-2 text-sm text-secondary font-light leading-relaxed">Your data is yours, on your device, synced safely — never blocked by the network.</p></div>
-      <div class="bg-canvas p-7"><span class="material-symbols-outlined text-accent-text" style="font-size:24px">verified</span><h3 class="mt-4 text-lg font-medium">Books that tie out</h3><p class="mt-2 text-sm text-secondary font-light leading-relaxed">Double-entry accuracy, FIFO costing and GST that reconciles — audit-ready.</p></div>
-    </div>
-  </section>
-
-  <!-- Stats -->
-  <section class="w-full bg-primary text-white">
-    <div class="max-w-[1200px] mx-auto px-6 lg:px-8 py-16 grid grid-cols-2 lg:grid-cols-4 gap-8 text-center">
-      <div><div class="mono text-3xl font-bold">3</div><div class="mt-1 text-xs uppercase tracking-widest text-white/50">Platforms</div></div>
-      <div><div class="mono text-3xl font-bold">28</div><div class="mt-1 text-xs uppercase tracking-widest text-white/50">Reports</div></div>
-      <div><div class="mono text-3xl font-bold">100%</div><div class="mt-1 text-xs uppercase tracking-widest text-white/50">Offline-ready</div></div>
-      <div><div class="mono text-3xl font-bold">GST</div><div class="mt-1 text-xs uppercase tracking-widest text-white/50">Compliant</div></div>
-    </div>
-  </section>
-
-  <!-- CTA -->
-  <section class="max-w-[1200px] mx-auto px-6 lg:px-8 py-20 text-center">
-    <h2 class="text-3xl md:text-4xl font-light tracking-tight">Built for your shop. Try it free.</h2>
-    <a href="https://app.bookledger.in/register" class="inline-block mt-7 bg-accent-solid text-white text-sm font-semibold px-7 py-3.5 rounded-full hover:bg-accent-hover transition-colors shadow-lg shadow-accent/20">Create your workspace</a>
-  </section>
-</main>
-
-<footer class="bg-canvas border-t border-line w-full">
-  <div class="max-w-[1200px] mx-auto px-6 lg:px-8 py-12">
-    <div class="grid gap-10 sm:grid-cols-2 lg:grid-cols-5">
-      <div class="lg:col-span-1">
-        <img src="bookledger-logo.png" alt="bookledger" class="h-8 w-auto"/>
-        <p class="mt-4 text-[13px] text-secondary font-light leading-relaxed">
-          GST billing, stock and books for Indian shops — built to keep working when the line drops.
-        </p>
-      </div>
-      <div>
-        <h3 class="text-[11px] font-bold uppercase tracking-widest text-primary">Product</h3>
-        <div class="mt-3 flex flex-col">
-          <a class="inline-flex items-center min-h-[30px] text-[13px] text-secondary hover:text-primary transition-colors" href="features.html">Features</a>
-          <a class="inline-flex items-center min-h-[30px] text-[13px] text-secondary hover:text-primary transition-colors" href="pricing.html">Pricing</a>
-          <a class="inline-flex items-center min-h-[30px] text-[13px] text-secondary hover:text-primary transition-colors" href="download.html">Download</a>
-          <a class="inline-flex items-center min-h-[30px] text-[13px] text-secondary hover:text-primary transition-colors" href="integrations.html">Integrations</a>
-          <a class="inline-flex items-center min-h-[30px] text-[13px] text-secondary hover:text-primary transition-colors" href="changelog.html">Changelog</a>
-        </div>
-      </div>
-      <div>
-        <h3 class="text-[11px] font-bold uppercase tracking-widest text-primary">Guides</h3>
-        <div class="mt-3 flex flex-col">
-          <a class="inline-flex items-center min-h-[30px] text-[13px] text-secondary hover:text-primary transition-colors" href="blog.html">All guides</a>
-          <a class="inline-flex items-center min-h-[30px] text-[13px] text-secondary hover:text-primary transition-colors" href="blog/how-to-file-gstr-1.html">How to file GSTR-1</a>
-          <a class="inline-flex items-center min-h-[30px] text-[13px] text-secondary hover:text-primary transition-colors" href="blog/why-your-itc-was-rejected.html">Why ITC gets rejected</a>
-        </div>
-      </div>
-      <div>
-        <h3 class="text-[11px] font-bold uppercase tracking-widest text-primary">Company</h3>
-        <div class="mt-3 flex flex-col">
-          <a class="inline-flex items-center min-h-[30px] text-[13px] text-secondary hover:text-primary transition-colors" href="about.html">About</a>
-          <a class="inline-flex items-center min-h-[30px] text-[13px] text-secondary hover:text-primary transition-colors" href="careers.html">Careers</a>
-          <a class="inline-flex items-center min-h-[30px] text-[13px] text-secondary hover:text-primary transition-colors" href="contact.html">Contact</a>
-          <a class="inline-flex items-center min-h-[30px] text-[13px] text-secondary hover:text-primary transition-colors" href="security.html">Security</a>
-        </div>
-      </div>
-      <div>
-        <h3 class="text-[11px] font-bold uppercase tracking-widest text-primary">Talk to us</h3>
-        <div class="mt-3 flex flex-col">
-          <a class="inline-flex items-center min-h-[30px] text-[13px] text-secondary hover:text-primary transition-colors" href="https://wa.me/919495770736">WhatsApp +91 94957 70736</a>
-          <a class="inline-flex items-center min-h-[30px] text-[13px] text-secondary hover:text-primary transition-colors" href="mailto:hello@bookledger.in">hello@bookledger.in</a>
-          <span class="inline-flex items-center min-h-[30px] text-[13px] text-secondary font-light">Mon–Sat · 9am–7pm IST</span>
-        </div>
-      </div>
-    </div>
-
-    <div class="mt-10 pt-6 border-t border-line flex flex-col sm:flex-row justify-between gap-3">
-      <div class="text-xs text-secondary font-light">© 2026 bookledger. Built for Indian business.</div>
-      <div class="flex flex-wrap gap-5">
-        <a class="inline-flex items-center min-h-[30px] text-xs text-secondary hover:text-primary" href="privacy.html">Privacy</a>
-        <a class="inline-flex items-center min-h-[30px] text-xs text-secondary hover:text-primary" href="terms.html">Terms</a>
-      </div>
+    <div class="ab-facts">
+      <div><span>Works on</span><b>Android, Windows, macOS, browser</b></div>
+      <div><span>Reports</span><b>35, out to Excel or CSV</b></div>
+      <div><span>Without internet</span><b>Billing keeps working on phone and desktop</b></div>
+      <div><span>GST</span><b>GSTR-1, 3B figures, 2B matching</b></div>
+      <div><span>Talk to us</span><b><a href="https://wa.me/919778707474">WhatsApp +91 97787 07474</a></b></div>
+      <div><span>Email</span><b><a href="mailto:hello@bookledger.in">hello@bookledger.in</a></b></div>
     </div>
   </div>
-</footer>
-<script defer src="reveal.js"></script>
-<script src="nav.js" defer></script>
-</body></html>
+
+  <h2 class="sec-h" style="margin-top:80px">What we care about most</h2>
+  <div class="ab-vals">
+    <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2L4 14h7l-1 8 9-12h-7z"></path></svg><h3>Speed at the counter</h3><p>A sale in seconds. Every screen is made for busy, all-day use.</p></div>
+    <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 3l18 18M8.5 8.5A6 6 0 0018 13M5 13a7 7 0 012.3-5.2M12 5a7 7 0 017 7"></path></svg><h3>Offline first</h3><p>On the phone and desktop, each bill is saved on the device and synced later. The network does not stop a sale.</p></div>
+    <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg><h3>Books that add up</h3><p>Double-entry accounts, FIFO batch costing and GST figures ready for your CA.</p></div>
+  </div>
+
+  <div class="cta" style="margin-top:72px">
+    <div><h2>Built for your shop. Try it free.</h2><p>Everything in Pro for 60 days, no card needed.</p></div>
+    <a class="btn btn-amber" style="height:58px;padding:0 30px" href="https://app.bookledger.in/register">Create your shop</a>
+  </div>
+</div></section>
+</main>
+<footer><div class="wrap">
+  <div class="fg">
+    <div><img src="/site/img/logo-white.png" alt="bookledger" width="139" height="28" style="height:28px;width:auto"><p style="margin-top:16px;max-width:280px">GST billing, stock and books for Indian shops, built to keep working when the line drops.</p></div>
+    <div><h2 class="fh">Product</h2><a href="/features">Features</a><a href="/pricing">Pricing</a><a href="/download">Download</a><a href="/security">Security</a></div>
+    <div><h2 class="fh">Guides</h2><a href="/blog">All guides</a><a href="/blog/how-to-file-gstr-1">How to file GSTR-1</a><a href="/blog/why-your-itc-was-rejected">Why ITC gets rejected</a></div>
+    <div><h2 class="fh">Company</h2><a href="/about">About</a><a href="/contact">Contact</a><a href="/careers">Careers</a></div>
+    <div><h2 class="fh">Talk to us</h2><a href="https://wa.me/919778707474">WhatsApp +91 97787 07474</a><a href="mailto:hello@bookledger.in">hello@bookledger.in</a><span class="fhours">Mon–Sat · 9am–7pm IST</span></div>
+  </div>
+  <div class="fb"><span>© 2026 bookledger. Built for Indian business.</span><span><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a> · <a href="/terms#refunds">Refunds</a></span></div>
+</div></footer>
+<script src="/site/site.js?v=d914522ccd" defer></script>
+
+</body>
+</html>

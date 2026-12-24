@@ -88,6 +88,11 @@ class DayBookLedger {
   final double cashRefunds;
   final double bankRefunds;
   final bool refundsRead;
+
+  /// Later collections taken back off a bill that day (20270230): cash ones
+  /// are in [cashOut]; UPI and bank ones are shown but not from the drawer.
+  final double cashReversed;
+  final double bankReversed;
   final double closingBal;
   final bool isLocked;
   final DateTime? closedAt;
@@ -118,6 +123,7 @@ class DayBookLedger {
     this.totalExpenses = 0, this.cashPurchPaid = 0, this.bankPurchPaid = 0,
     this.totalPurchPaid = 0, this.cashOut = 0,
     this.cashRefunds = 0, this.bankRefunds = 0, this.refundsRead = true,
+    this.cashReversed = 0, this.bankReversed = 0,
     required this.closingBal,
     required this.isLocked,
     this.closedAt,

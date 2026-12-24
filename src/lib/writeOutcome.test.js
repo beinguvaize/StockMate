@@ -103,7 +103,7 @@ describe('one definition of the rule', () => {
   });
 
   it('the attendance screen classifies instead of assuming', () => {
-    expect(ATT_HOOK).toContain('classifyWriteFailure(error');
+    expect(ATT_HOOK).toContain('classifyWrite(error');
     // The old line asserted the write was lost whatever had happened.
     expect(ATT_HOOK).not.toMatch(/Could not save attendance/);
   });

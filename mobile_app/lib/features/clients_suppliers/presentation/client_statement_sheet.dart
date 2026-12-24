@@ -1,3 +1,4 @@
+import 'package:mobile_app/core/utils/shop_time.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -196,7 +197,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
   }
 
   void _applyPreset(int i) {
-    final now = DateTime.now();
+    final now = shopNow(); // bills carry the shop's day
     final today = DateTime(now.year, now.month, now.day);
     _preset = i;
     switch (i) {
@@ -213,12 +214,13 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
   }
 
   Future<void> _pickRange() async {
-    final now = DateTime.now();
+    final now = shopNow();
     final picked = await showDateRangePicker(
       context: context,
       firstDate: DateTime(2020),
       lastDate: DateTime(now.year, now.month, now.day),
       initialDateRange: DateTimeRange(start: _from, end: _to),
+      currentDate: now,
       builder: (ctx, child) => Theme(
         data: Theme.of(ctx).copyWith(
           colorScheme: const ColorScheme.light(

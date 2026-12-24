@@ -1,3 +1,5 @@
+import 'package:mobile_app/core/utils/shop_time.dart';
+import 'package:mobile_app/features/finance/data/recurring.dart' show todayIst;
 import 'package:flutter/material.dart';
 import 'package:mobile_app/core/design/bl_widgets.dart';
 import 'package:mobile_app/core/utils/ids.dart';
@@ -57,10 +59,7 @@ class _PurchaseReturnFormScreenState
   }
 
   // ── Helpers ────────────────────────────────────────────────────────────────
-  static String _todayStr() {
-    final n = DateTime.now();
-    return '${n.year}-${n.month.toString().padLeft(2, '0')}-${n.day.toString().padLeft(2, '0')}';
-  }
+  static String _todayStr() => todayIst();
 
   static String _fmtDate(String? d) {
     if (d == null || d.isEmpty) return '—';
@@ -99,12 +98,13 @@ class _PurchaseReturnFormScreenState
   }
 
   Future<void> _pickDate() async {
-    final current = DateTime.tryParse(_date) ?? DateTime.now();
+    final current = DateTime.tryParse(_date) ?? shopNow();
     final picked = await showDatePicker(
       context: context,
       initialDate: current,
       firstDate: DateTime(2020),
-      lastDate: DateTime.now(),
+      lastDate: shopNow(),
+      currentDate: shopNow(),
       builder: (ctx, child) => Theme(
         data: Theme.of(ctx).copyWith(
           colorScheme: const ColorScheme.light(

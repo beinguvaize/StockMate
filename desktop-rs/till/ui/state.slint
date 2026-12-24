@@ -29,9 +29,21 @@ export global S {
     // 10 printer, 11 no sale, 12 return confirm (over return mode), 13 return done (screen)
     in property <int> dialog;
     // blocked: 1 key missing, 2 key does not open the file, 3 safe store unusable, 4 file unusable,
-    // 5 another till on this computer has the data folder open
+    // 5 another till on this computer has the data folder open, 6 a newer till wrote the file,
+    // 7 the file's version cannot be read, 8 the file is empty but its key is stored,
+    // 9 the file is missing but its key is stored, 10 till.db and its -wal do not belong together,
+    // 11 the data ends before the last number given out, 12 the record of that number was made
+    // again (not an error: F10 goes on), 13 the data is being opened and checked (no error),
+    // 14 the last till on this folder has no window any more but is still finishing
     in property <int> block-kind;
     in property <string> block-detail;
+    // kind 11: the last number given out, and the last one in the data ("" = none, "?" = unreadable)
+    in property <string> block-printed;
+    in property <string> block-has;
+    in property <string> block-problem;        // kind 12: why the answer could not be saved ("" = no problem)
+    in property <bool> block-unsure;           // kinds 8, 9: no proof that the first setup ever finished
+    in property <string> block-file-version;   // kind 6: the file's data version, and
+    in property <string> block-known-version;  // the newest this till knows
     in property <string> shop-name;
     in property <string> till-name;
     in property <string> cashier-name;
@@ -42,6 +54,7 @@ export global S {
     // 0 nothing waiting, 1 bills waiting, 2 sending (demo), 3 checking, 4 needs owner
     in property <int> sync-state;
     in property <bool> sync-ever;          // the till has reached the server at least once
+    in property <bool> shop-linked;        // linked to a shop (About says where products come from)
     in property <int> sync-waiting;
     // strip under the search box: 0 none, 1-4 sending states (demo), 5 offline 24 h+,
     // 6 offline limit reached, 7 clock behind (warning), 8 clock behind 6 h+ (stop)
@@ -384,7 +397,6 @@ export global Words {
         if (code == 5) { return @tr("Rate below cost needs the owner's PIN."); }
         if (code == 6) { return @tr("Pick a customer first (F3) to put this on credit."); }
         if (code == 7) { return @tr("That is more than the {} left to take.", arg); }
-        if (code == 8) { return @tr("Returns are not in this build yet."); }
         if (code == 9) { return @tr("Type a quantity above zero (whole numbers for packed items)."); }
         if (code == 10) { return @tr("The discount can't be more than the bill."); }
         if (code == 11) { return @tr("Nothing to hold: the bill is empty."); }
@@ -423,7 +435,7 @@ export global Words {
         if (code == 47) { return @tr("Printer settings saved."); }
         if (code == 48) { return @tr("Printing bill {} again.", arg); }
         if (code == 49) { return @tr("Drawer opened. Recorded on this PC."); }
-        if (code == 50) { return @tr("Printing the shift summary is not in this build yet."); }
+        if (code == 50) { return @tr("Printing the shift summary."); }
         if (code == 51) { return @tr("Pick a printer from the list."); }
         if (code == 52) { return @tr("Type the printer's address and port (usually 9100)."); }
         if (code == 53) { return @tr("Type a folder for the print files."); }
@@ -433,6 +445,8 @@ export global Words {
         if (code == 57) { return @tr("Everything on this bill has come back already."); }
         if (code == 58) { return @tr("Printing return slip {}.", arg); }
         if (code == 59) { return @tr("Return not saved on this PC: {}. Nothing was paid out. The quantities are still on screen.", arg); }
+        if (code == 61) { return @tr("Billing works, but {}. Tell bookledger support.", arg); }
+        if (code == 60) { return @tr("The file \"{}\" could not be removed from the till's folder. Billing works. Tell bookledger support.", arg); }
         return "";
     }
 }

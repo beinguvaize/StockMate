@@ -1,3 +1,4 @@
+import 'package:mobile_app/features/finance/data/recurring.dart' show todayIst;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mobile_app/core/auth/tenant_provider.dart';
 import 'package:mobile_app/core/database/shop_list.dart';
@@ -6,10 +7,8 @@ import 'package:mobile_app/features/daybook/data/daybook_models.dart';
 import 'package:mobile_app/features/daybook/data/daybook_repository.dart';
 import 'package:mobile_app/main.dart' show databaseProvider;
 
-final selectedDayBookDateProvider = StateProvider<String>((ref) {
-  final now = DateTime.now();
-  return '${now.year}-${now.month.toString().padLeft(2,'0')}-${now.day.toString().padLeft(2,'0')}';
-});
+/// The day on screen; opens on the shop's day, which bills are dated by.
+final selectedDayBookDateProvider = StateProvider<String>((ref) => todayIst());
 
 final physicalCashInputProvider = StateProvider.family<String, String>((ref, date) => '');
 

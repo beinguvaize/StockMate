@@ -1,3 +1,4 @@
+import 'package:mobile_app/core/utils/shop_time.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:mobile_app/core/utils/ids.dart';
@@ -31,6 +32,7 @@ import 'package:mobile_app/features/purchases/data/purchase_bill.dart';
 import 'package:mobile_app/features/purchases/data/purchase_gst_server.dart';
 import 'package:mobile_app/features/purchases/presentation/bill_read_check_screen.dart';
 import 'package:mobile_app/features/purchases/presentation/purchase_gst_widgets.dart';
+import 'package:mobile_app/core/sync/money_actions.dart';
 
 // ─── Model ────────────────────────────────────────────────────────────────────
 
@@ -733,7 +735,7 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
   // Header
   String? _supplierId;
   String _paymentType = 'CASH';
-  DateTime _date = DateTime.now();
+  DateTime _date = shopNow();
   final _notesCtrl = TextEditingController();
   final _billNoCtrl = TextEditingController(); // supplier bill no — GSTR-2B match
   // Money down on a credit bill. The web form has had this since the start
@@ -1021,7 +1023,10 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Create failed: $e'), backgroundColor: AppColors.danger));
+          // A new product id on every tap: after one that may have saved,
+          // check the list before tapping again.
+          content: Text((isUnclearFailure(e) ? writeFailureText(e, where: 'the product list') : 'Could not create the product: ${writeFailureText(e)}')),
+          backgroundColor: AppColors.danger));
       }
     }
   }
@@ -1418,9 +1423,10 @@ class _AddPurchaseSheetState extends ConsumerState<_AddPurchaseSheet> {
         final gst = e is PostgrestException ? purchaseGstRefusal(e.message) : null;
         final msg = gst != null
             ? '${gst.title}. ${gst.whatToDo}'
-            : e is PostgrestException
-                ? 'Could not save: ${e.message}'
-                : 'Could not save. Check your internet and try again.';
+            // A bare gateway 504/502 or a dropped reply may have saved:
+            // never "Could not save" then. Each line keeps its id (opId), so
+            // a second Save cannot book a line twice.
+            : (isUnclearFailure(e) ? writeFailureText(e, where: 'the purchase list') : 'Could not save: ${writeFailureText(e)}');
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(msg),
           backgroundColor: AppColors.danger,

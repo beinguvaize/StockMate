@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { readCacheThenRevalidate, queueFirst, queueAfterTransportFailure, isOfflineError, decrementCachedStock, isElectron, upsertCachedRow, upsertCachedRows, removeCachedRows } from '../lib/offline/hookAdapter';
 import { localFirstEnabled } from '../lib/offline/mode';
 import { allOps } from '../lib/offline/outbox';
+import { billsHeld } from '../lib/offline/cache';
 import { sendReturnAfterBill, sendAfterBill, isBillWaitingError } from '../lib/returnWaitsForBill';
 import { generateRef, todayISOInAppTZ } from '../lib/utils';
 import { sendSale } from '../lib/saleWrite';
@@ -53,6 +54,7 @@ export const useSales = (tenantId, { lean = false } = {}) => {
     electron: localCopy,
     readCacheThenRevalidate,
     cache: { put: upsertCachedRows, remove: removeCachedRows },
+    billsHeld,
     today: todayISOInAppTZ,
     owner,
     // Web: a return to the tab asks the shared probe first (lib/syncProbe).

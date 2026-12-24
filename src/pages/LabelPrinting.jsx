@@ -7,7 +7,7 @@ import { Button } from '../components/ui/button';
 import Dialog from '../components/ui/Dialog';
 import { Note, Eyebrow, EmptyCard } from '../components/tools/parts';
 import LabelSheet from '../components/labels/LabelSheet';
-import { isTransportFailure } from '../lib/writeOutcome';
+import { mayHaveCommitted, withStatus } from '../lib/serverReach';
 import { cn } from '../lib/utils';
 import {
   LABEL_TEMPLATES, barcodeFormat, genInternalBarcode, printLabels, paginate,
@@ -150,11 +150,11 @@ const LabelPrinting = () => {
     let failed = null;
     try {
       for (const { p, code } of plan) {
-        const { error } = await supabase
+        const { error } = withStatus(await supabase
           .from('products')
           .update({ barcode: code, barcode_type: 'EAN13' })
           .eq('id', p.id)
-          .eq('tenant_id', currentTenantId);
+          .eq('tenant_id', currentTenantId));
         if (error) { failed = { p, error }; break; }
         saved.push({ p, code });
       }
@@ -172,7 +172,7 @@ const LabelPrinting = () => {
       setGenResult({
         total: plan.length,
         saved,
-        failed: { name: failed.p?.name || 'A product', reason: String(failed.error?.message || failed.error || ''), unsure: isTransportFailure(failed.error) },
+        failed: { name: failed.p?.name || 'A product', reason: String(failed.error?.message || failed.error || ''), unsure: mayHaveCommitted(failed.error) },
         notTried: plan.length - saved.length - 1,
       });
     }

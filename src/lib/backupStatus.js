@@ -1,3 +1,4 @@
+import { withStatus } from './serverReach';
 /**
  * The "take a fresh backup" notice: when the shop has no backup that the
  * current restore would accept.
@@ -31,7 +32,7 @@ export async function fetchBackupStatus(supabase, tenantId, file = null) {
     args.p_tables = file.tables;
     args.p_format = file.format ?? null;
   }
-  const { data, error } = await supabase.rpc('backup_status', args);
+  const { data, error } = withStatus(await supabase.rpc('backup_status', args));
   if (error) {
     if (!isMissingRpc(error)) console.error('[backup] status failed:', error);
     return null;
@@ -45,12 +46,12 @@ export async function fetchBackupStatus(supabase, tenantId, file = null) {
  * saved, but the notice would keep asking for one.
  */
 export async function recordDownload(supabase, tenantId, payload) {
-  const { error } = await supabase.rpc('record_shop_backup', {
+  const { error } = withStatus(await supabase.rpc('record_shop_backup', {
     p_tenant_id: tenantId,
     p_kind: 'download',
     p_format: payload.format,
     p_tables: Object.keys(payload.tables || {}),
-  });
+  }));
   if (!error) return { ok: true };
   if (isMissingRpc(error)) return { ok: false, missing: true };
   console.error('[backup] could not record the download:', error);
