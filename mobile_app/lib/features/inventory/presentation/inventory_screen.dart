@@ -1140,7 +1140,8 @@ class _AdjustStockDialogState extends State<_AdjustStockDialog> {
         // Each press sends exactly one. A minus that would take stock from
         // zero or more to below zero does nothing: it is not cut to a part.
         final count = _cur + _adjustment;
-        if (by < 0 && count >= 0 && _cur + next < 0) return;
+        // Taking back a plus is always allowed, even from negative stock.
+        if (by < 0 && next < 0 && count >= 0 && _cur + next < 0) return;
         _adjustment = next;
         _unreadable = false;
         _stockCtrl.text = _exact(_count);

@@ -62,6 +62,10 @@ bool _matches(Map<String, dynamic> row, String column, String filter) {
   return true;
 }
 
+/// How often each table was asked, and one that refuses every request.
+final reads = <String, int>{};
+String? downTable;
+
 Future<http.Response> serve(http.Request r) async {
   http.Response json(Object? body, [int code = 200]) => http.Response(jsonEncode(body), code,
       request: r, headers: {'content-type': 'application/json'});
@@ -71,6 +75,9 @@ Future<http.Response> serve(http.Request r) async {
     return json({'code': 'PGRST202', 'message': 'no function'}, 404);
   }
   final q = r.url.queryParameters;
+  reads[name] = (reads[name] ?? 0) + 1;
+  if (q.containsKey('shopId')) reads['one client'] = (reads['one client'] ?? 0) + 1;
+  if (name == downTable) return json({'message': 'down'}, 500);
   final offset = int.parse(q['offset'] ?? '0');
   if (name == failLaterPages && offset > 0) return json({'message': 'down'}, 500);
   var rows = tables[name] ?? const <Map<String, dynamic>>[];
@@ -115,6 +122,8 @@ void main() {
     tables.clear();
     balances = null;
     failLaterPages = null;
+    downTable = null;
+    reads.clear();
     db = AppDatabase.connect(NativeDatabase.memory());
     c = ProviderContainer(overrides: [
       databaseProvider.overrideWithValue(db),
@@ -225,4 +234,63 @@ void main() {
     expect(m.todayExpenses, 1100);
     expect(m.todayPurchases, 1100);
   });
+
+  test('a client\'s bills are not read again once the screen has closed', () async {
+    tables['sales'] = many(10, (i) => bill(i, client: 'C$i'));
+    final open = [
+      for (var i = 0; i < 10; i++) c.listen(clientSalesProvider('C$i'), (_, _) {}),
+      for (var i = 0; i < 10; i++) c.listen(saleReceiptsForClientProvider('C$i'), (_, _) {}),
+    ];
+    for (var i = 0; i < 10; i++) {
+      await c.read(saleReceiptsForClientProvider('C$i').future);
+    }
+    for (final s in open) {
+      s.close();
+    }
+    await c.pump();
+    await read(recentSalesProvider.future, recentSalesProvider);
+    reads.clear();
+    c.invalidate(recentSalesProvider);
+    await c.read(recentSalesProvider.future);
+    await c.pump();
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    // Nothing is read for the closed statements.
+    expect(reads['one client'] ?? 0, 0);
+    expect(reads['account_transactions'] ?? 0, 0);
+  });
+
+  test('bills standing in for a read the server failed say so, not "offline"', () async {
+    tables['sales'] = many(3, (i) => bill(i));
+    await read(recentSalesProvider.future, recentSalesProvider);
+    downTable = 'sales';
+    final got = await read(clientSalesProvider('C1').future, clientSalesProvider('C1'));
+    expect(billsShortNote(got), 'Could not read all bills: older ones may be missing.');
+  });
+
+  test('receipts read only in part are an error, not an empty list', () async {
+    tables['sales'] = many(2, (i) => bill(i));
+    tables['account_transactions'] = many(1500, (i) => {'ref_type': 'SALE', 'ref_id': 'r00000', 'amount': 1});
+    failLaterPages = 'account_transactions';
+    await expectLater(
+        read(saleReceiptsForClientProvider('C1').future, saleReceiptsForClientProvider('C1')),
+        throwsA(isA<ReportReadIncomplete>()));
+  });
+
+  test('every payment of a client is read; part of them is an error', () async {
+    tables['client_payments'] = many(1500, (i) => {'client_id': 'C1', 'amount': 1, 'date': '2026-01-01'});
+    final provider = clientPaymentsForClientProvider('C1');
+    expect(await read(provider.future, provider), hasLength(1500));
+    failLaterPages = 'client_payments';
+    c.invalidate(provider);
+    await expectLater(c.read(provider.future), throwsA(isA<ReportReadIncomplete>()));
+  });
+
+  test('Home: expenses read only in part are marked unread, not 0', () async {
+    tables['expenses'] = many(1500, (i) => {'amount': 1, 'date': '2026-12-20'});
+    failLaterPages = 'expenses';
+    final m = await fetchOnlineMetrics(Supabase.instance.client, 'T1', DateTime(2026, 12, 20));
+    expect(m.expensesRead, isFalse);
+    expect(m.purchasesRead, isTrue);
+  });
+
 }

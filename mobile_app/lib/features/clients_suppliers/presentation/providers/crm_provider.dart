@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'package:mobile_app/features/clients_suppliers/data/party_aging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -209,25 +210,37 @@ final clientPaymentsProvider = FutureProvider<List<ClientPayment>>((ref) async {
   );
 });
 
+/// The payments this phone holds, standing in for a read that failed: some
+/// may be missing.
+class PartialPayments extends UnmodifiableListView<ClientPayment> {
+  PartialPayments(super.source);
+}
+
 final clientPaymentsForClientProvider =
-    FutureProvider.family<List<ClientPayment>, String>((ref, clientId) async {
+    FutureProvider.autoDispose.family<List<ClientPayment>, String>((ref, clientId) async {
   final ctx = await requireShop(ref, 'clientPaymentsForClient');
   try {
-    final response = await supabase
-        .from('client_payments')
-        .select()
-        .eq('client_id', clientId)
-        .eq('tenant_id', ctx.tenantId)
-        .isFilter('deleted_at', null)
-        .order('date', ascending: true);
-    return (response as List).map((d) => ClientPayment.fromJson(d as Map<String, dynamic>)).toList();
+    final rows = await readAllRows(
+        'payments',
+        (from, to) => supabase
+            .from('client_payments')
+            .select()
+            .eq('client_id', clientId)
+            .eq('tenant_id', ctx.tenantId)
+            .isFilter('deleted_at', null)
+            .order('date', ascending: true)
+            .order('id')
+            .range(from, to));
+    return rows.map(ClientPayment.fromJson).toList();
+  } on ReportReadIncomplete {
+    rethrow;
   } catch (e) {
     // One client with no payments is ordinary, so an empty cache here is
     // shown as empty (the statement still lists the bills).
     debugPrint('[clientPaymentsForClient] online failed, using Drift cache: $e');
     final rows = await cachedClientPayments(
         ref.read(databaseProvider), ctx.tenantId, clientId: clientId);
-    return rows.map(ClientPayment.fromJson).toList();
+    return PartialPayments(rows.map(ClientPayment.fromJson).toList());
   }
 });
 
@@ -241,37 +254,31 @@ final clientPaymentsForClientProvider =
 /// these rows decide the dates. Web does the same (ClientSettlement.jsx).
 ///
 /// Queried by sale id because account_transactions references the SALE and has
-/// no client column. Returns [] on any failure so the statement falls back to
-/// the single credit on the sale's date rather than rendering empty — still
-/// correct whenever nothing was collected late, which is the ordinary case.
+/// no client column. A failed read is an error: the statement then credits each
+/// sale on its own date and says it is not complete.
 final saleReceiptsForClientProvider =
-    FutureProvider.family<List<Map<String, dynamic>>, String>((ref, clientId) async {
+    FutureProvider.autoDispose.family<List<Map<String, dynamic>>, String>((ref, clientId) async {
   final ctx = await ref.watch(tenantContextProvider.future);
   if (ctx == null) return [];
-  try {
-    final sales = await ref.watch(clientSalesProvider(clientId).future);
-    final saleIds = sales.map((s) => s.id).toList();
-    final out = <Map<String, dynamic>>[];
-    // A group of ids a request, so the address stays short.
-    for (var i = 0; i < saleIds.length; i += 100) {
-      final ids = saleIds.skip(i).take(100).toList();
-      out.addAll(await readAllRows(
-          'sale receipts',
-          (from, to) => supabase
-              .from('account_transactions')
-              .select('id, date, amount, mode, ref_type, ref_id, note')
-              .eq('tenant_id', ctx.tenantId)
-              .eq('ref_type', 'SALE')
-              .inFilter('ref_id', ids)
-              .order('date')
-              .order('id')
-              .range(from, to)));
-    }
-    return out;
-  } catch (e) {
-    debugPrint('[saleReceiptsForClient] failed, statement falls back to sale dates: $e');
-    return [];
+  final sales = await ref.watch(clientSalesProvider(clientId).future);
+  final saleIds = sales.map((s) => s.id).toList();
+  final out = <Map<String, dynamic>>[];
+  // A group of ids a request, so the address stays short.
+  for (var i = 0; i < saleIds.length; i += 100) {
+    final ids = saleIds.skip(i).take(100).toList();
+    out.addAll(await readAllRows(
+        'sale receipts',
+        (from, to) => supabase
+            .from('account_transactions')
+            .select('id, date, amount, mode, ref_type, ref_id, note')
+            .eq('tenant_id', ctx.tenantId)
+            .eq('ref_type', 'SALE')
+            .inFilter('ref_id', ids)
+            .order('date')
+            .order('id')
+            .range(from, to)));
   }
+  return out;
 });
 
 /// How old each supplier's unpaid bills are, keyed by supplier id. Null when

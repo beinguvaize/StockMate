@@ -65,6 +65,10 @@ class DashboardMetrics {
   /// False when today's sales could not be read from the server.
   final bool salesRead;
 
+  /// False when that total could not be read: shown as a dash, not 0.
+  final bool expensesRead;
+  final bool purchasesRead;
+
   DashboardMetrics({
     this.todaySales = 0,
     this.todayExpenses = 0,
@@ -79,6 +83,8 @@ class DashboardMetrics {
     this.purchaseCount = 0,
     this.fromCache = false,
     this.salesRead = true,
+    this.expensesRead = true,
+    this.purchasesRead = true,
   });
 
   /// Yesterday against today, as a percentage. Null when there is nothing to
@@ -227,6 +233,7 @@ Future<DashboardMetrics> fetchOnlineMetrics(
   double salesSum = 0, expensesSum = 0, purchasesSum = 0, cashBal = 0;
   int billCount = 0, expenseCount = 0, purchaseCount = 0;
   bool hasDayBook = false, salesRead = false;
+  bool expensesRead = false, purchasesRead = false;
   double yesterdaySoFar = 0;
   List<double> hourly = const [];
   final List<DayTotals> weekly = [];
@@ -307,6 +314,7 @@ Future<DashboardMetrics> fetchOnlineMetrics(
       }
       expensesSum = sum;
       expenseCount = expData.length;
+      expensesRead = true;
     }),
     guarded('purchases', () async {
       final pchData = await readAllRows(
@@ -321,6 +329,7 @@ Future<DashboardMetrics> fetchOnlineMetrics(
       }
       purchasesSum = sum;
       purchaseCount = pchData.length;
+      purchasesRead = true;
     }),
     guarded('day book', () async {
       final dbData = await client.from('day_book').select('closing_balance')
@@ -346,6 +355,8 @@ Future<DashboardMetrics> fetchOnlineMetrics(
     purchaseCount: purchaseCount,
     fromCache: false,
     salesRead: salesRead,
+    expensesRead: expensesRead,
+    purchasesRead: purchasesRead,
   );
 }
 
@@ -422,6 +433,8 @@ final telemetryProvider = FutureProvider<DashboardMetrics>((ref) async {
         hasDayBook: m.hasDayBook,
         expenseCount: m.expenseCount,
         purchaseCount: m.purchaseCount,
+        expensesRead: m.expensesRead,
+        purchasesRead: m.purchasesRead,
         fromCache: true,
       );
     } catch (e) {

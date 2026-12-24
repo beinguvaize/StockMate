@@ -160,6 +160,12 @@ class ClientDetailSheet extends ConsumerWidget {
                 ].join(' · ')
               : null,
         ),
+        if (billsShortNote(billsRead.valueOrNull) != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 14),
+            child: Text(billsShortNote(billsRead.valueOrNull)!,
+                style: Bl.inter(12.5, c: Bl.redDeep)),
+          ),
         if (billsRead.hasError)
           Padding(
             padding: const EdgeInsets.only(top: 14),

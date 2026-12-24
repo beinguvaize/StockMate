@@ -601,6 +601,11 @@ class _ClientSettlementScreenState
                                     overflow: TextOverflow.ellipsis,
                                     style: Bl.inter(12.5,
                                         c: const Color(0xFF7A8088))),
+                                if (billsShortNote(salesRead.valueOrNull) !=
+                                    null)
+                                  Text(billsShortNote(salesRead.valueOrNull)!,
+                                      style:
+                                          Bl.inter(11.5, c: Bl.redDeep)),
                               ],
                             ),
                           ),

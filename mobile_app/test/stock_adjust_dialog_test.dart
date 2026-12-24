@@ -165,6 +165,21 @@ void main() {
     await close(t);
   });
 
+  testWidgets('from -3 up to 0, minus still takes a plus back', (t) async {
+    serverStock = null;
+    await open(t, -3);
+    for (var i = 0; i < 3; i++) {
+      await t.tap(find.bySemanticsLabel('One more'));
+      await t.pump();
+    }
+    await t.tap(find.bySemanticsLabel('One less'));
+    await t.pump();
+    await apply(t);
+    expect(await sent(), [2.0]);
+    expect(await onPhone(), -1);
+    await close(t);
+  });
+
   testWidgets('minus never sends a part of one', (t) async {
     serverStock = null;
     await open(t, 0.5);

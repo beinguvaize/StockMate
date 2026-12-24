@@ -1,4 +1,6 @@
+import 'dart:collection';
 import 'dart:convert';
+import 'package:mobile_app/core/database/sync_errors.dart' show requestNeverLeft;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart'
@@ -91,16 +93,32 @@ final recentSalesProvider = FutureProvider<List<Sale>>((ref) async {
 // unpaid bills or a statement built from it misses older ones, so those read
 // the bills they need to the end.
 
-/// Every unpaid bill of the shop, for how old the money owed is.
-final openBillsProvider = FutureProvider<List<Sale>>((ref) => _allBills(
+/// The recent list standing in for a whole read that failed: older bills may
+/// not be in it. [offline] when the request never reached the server.
+class PartialBills extends UnmodifiableListView<Sale> {
+  final bool offline;
+  PartialBills(super.source, {required this.offline});
+}
+
+/// The line to show by figures made from [bills]; null when all were read.
+String? billsShortNote(List<Sale>? bills) => bills is PartialBills
+    ? (bills.offline
+        ? 'Offline: older bills may be missing.'
+        : 'Could not read all bills: older ones may be missing.')
+    : null;
+
+/// Every unpaid bill of the shop, for how old the money owed is. Released when
+/// nothing shows it, or every refresh would go on reading it.
+final openBillsProvider = FutureProvider.autoDispose<List<Sale>>((ref) => _allBills(
     ref,
     'unpaid bills',
     (q) => q.or(
         'paymentStatus.is.null,paymentStatus.not.in.(PAID,VOIDED,FAILED)'),
     (s) => true));
 
-/// Every bill of one client.
-final clientSalesProvider = FutureProvider.family<List<Sale>, String>(
+/// Every bill of one client. Released when the screen showing it closes.
+final clientSalesProvider =
+    FutureProvider.autoDispose.family<List<Sale>, String>(
     (ref, clientId) => _allBills(ref, 'this client\'s bills',
         (q) => q.eq('shopId', clientId), (s) => s.shopId == clientId));
 
@@ -134,7 +152,8 @@ Future<List<Sale>> _allBills(
     rethrow;
   } catch (e) {
     debugPrint('[sales] could not read $what, using the recent list: $e');
-    return recent.where(keep).toList();
+    return PartialBills(recent.where(keep).toList(),
+        offline: requestNeverLeft(e));
   }
   try {
     final db = ref.read(databaseProvider);

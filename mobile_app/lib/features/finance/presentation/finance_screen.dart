@@ -528,7 +528,7 @@ class _FinanceScreenState extends ConsumerState<FinanceScreen> {
                             if (expensesCut[all] == true) ...[
                               const SizedBox(height: 6),
                               Text(
-                                  'Offline: only the newest 100 expenses are on this phone, so totals may be short.',
+                                  'Could not read all expenses: only the newest 100 on this phone are listed, so totals may be short.',
                                   style: Bl.inter(12, c: Bl.redDeep)),
                             ],
                             const SizedBox(height: 14),

@@ -39,7 +39,10 @@ final expensesProvider = FutureProvider<List<Expense>>((ref) async {
           'expenses',
           (from, to) => supabase
               .from('expenses')
-              .select()
+              // What Expense.fromJson reads, no more.
+              .select('id, category, amount, note, date, route_id, split_type, '
+                  'created_at, gst_amount, gst_rate, vendor_gstin, '
+                  'exclude_from_pl, payment_method, location_id')
               .eq('tenant_id', ctx.tenantId)
               .isFilter('deleted_at', null)
               .order('created_at', ascending: false)

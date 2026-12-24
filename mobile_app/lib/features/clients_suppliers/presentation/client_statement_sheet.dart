@@ -247,6 +247,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
 
   /// The rows and window of the last build, so a statement made after a
   /// send uses the re-read figures.
+  String? _shortNote;
   List<_StatementRow>? _lastRows;
   StatementWindow? _lastWindow;
 
@@ -291,6 +292,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
         data: StatementPdfData(
           shopName: shop.isEmpty ? 'Statement' : shop,
           shopLines: [
+            ?_shortNote,
             if ((biz?.address ?? '').trim().isNotEmpty) biz!.address!.trim(),
             if (gst.isNotEmpty || shopPhone.isNotEmpty)
               [if (gst.isNotEmpty) 'GSTIN $gst', if (shopPhone.isNotEmpty) shopPhone]
@@ -433,7 +435,9 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
           bills = await ref.read(clientSalesProvider(client.id).future);
         } catch (e) {
           debugPrint('[delete client] bills could not be read: $e');
-          bills = ref.read(recentSalesProvider).valueOrNull ?? const [];
+          bills = PartialBills(
+              ref.read(recentSalesProvider).valueOrNull ?? const [],
+              offline: false);
         }
         if (!mounted) return;
         final unpaid = bills
@@ -447,6 +451,7 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
         final gone = await confirmDeleteClient(context, ref,
             client: client,
             unpaidBills: unpaid,
+            billsNote: billsShortNote(bills),
             onCollect: () => nav
                 .push(MaterialPageRoute(
                     builder: (_) => ClientSettlementScreen(client: client)))
@@ -687,6 +692,16 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
         (moneyBackAsync.isLoading && !moneyBackAsync.hasValue && !moneyBackAsync.hasError);
 
     final error = invoicesAsync.error ?? paymentsAsync.error ?? salesAsync.error;
+
+    // Said on the statement and its PDF when part of it could not be read.
+    final shortNote = billsShortNote(salesAsync.valueOrNull) ??
+        (paymentsAsync.valueOrNull is PartialPayments
+            ? 'This statement is not complete: some payments may be missing.'
+            : null) ??
+        (receiptsAsync.hasError
+            ? 'This statement is not complete: when some money was received could not be read, so it is shown on the bill date.'
+            : null);
+    _shortNote = shortNote;
 
     // ── Build statement rows (mirrors web ClientSettlement.jsx exactly) ──────
     final rows = <_StatementRow>[];
@@ -1264,6 +1279,15 @@ class _ClientStatementSheetState extends ConsumerState<ClientStatementSheet> {
                             // not their effect; recomputing over what is
                             // visible would show a balance this client never
                             // had.
+                            if (shortNote != null)
+                              Padding(
+                                key: const ValueKey('statement-incomplete'),
+                                padding:
+                                    const EdgeInsets.fromLTRB(18, 10, 18, 0),
+                                child: Text(shortNote,
+                                    style: Bl.inter(12,
+                                        c: Bl.redDeep, h: 1.4)),
+                              ),
                             if (moneyBackAsync.hasError &&
                                 !moneyBackAsync.hasValue)
                               Padding(
