@@ -2,6 +2,7 @@ import { useCallback } from 'react';
 import { supabase } from '../../lib/supabase';
 import { sendPaymentReminder } from '../../lib/reminders';
 import { formatCurrency } from '../../lib/utils';
+import { billShortfall, clientShortfall } from '../../lib/paymentShortfall';
 import { classifyWrite, withStatus } from '../../lib/serverReach';
 
 /**
@@ -16,13 +17,18 @@ import { classifyWrite, withStatus } from '../../lib/serverReach';
  * refusal is returned in its own words, so the dialog shows it.
  */
 export function useInvoiceActions({ recordInvoicePayment, enqueueIrn, refetch, businessProfile, notify }) {
-  const say = useCallback((msg, type) => notify?.(msg, type), [notify]);
+  const say = useCallback((...args) => notify?.(...args), [notify]);
 
   const recordPayment = useCallback(async (inv, amt) => {
     const res = await recordInvoicePayment(inv, amt);
     if (res?.error) return { error: res.error };
     const where = inv.invoice_number || 'the invoice';
-    say(res?.queued
+    // Less than typed went on this bill: said in full, and it stays until closed.
+    const short = Array.isArray(res?.answer?.on_bills) || (res?.answer?.duplicate && !res.answer.sale_id)
+      ? clientShortfall(res.answer, amt, inv.sale_id, where)
+      : billShortfall(res?.answer, amt, { paid: inv.paid_amount, total: inv.grand_total });
+    if (short) say(short, 'error', 0);
+    else say(res?.queued
       ? `Payment of ${formatCurrency(amt)} saved on ${where}. It goes to the server with the next sync.`
       : `Payment of ${formatCurrency(amt)} recorded on ${where}`, 'success');
     return { ok: true, queued: !!res?.queued };
