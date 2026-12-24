@@ -1,0 +1,145 @@
+-- Take a PC out of the shop: till_unregister
+-- ============================================================================
+--
+-- DRAFT. Not applied anywhere. It is applied only when the owner says so.
+--
+-- Why: an owner who links a new PC to the wrong shop cannot undo it today.
+-- Nothing on the server ends a till's registration.
+--
+-- WHAT IT DOES
+--   till_unregister(p_device_id): the shop's OWNER, signed in within the last
+--   10 minutes (or with a second factor, the same rule as till_key_fetch),
+--   takes a till out of the shop. Only one that never did anything: it is
+--   refused if the server has seen any bill, shift, refused entry or payment
+--   of it, resolved ones included. Its spare key is revoked.
+--
+-- BILL NUMBERS NEVER REPEAT AFTER A REMOVAL
+--   The row in _shop_devices is never deleted, only marked. register_device
+--   gives out "highest prefix of the shop + 1" over all rows, so a removed
+--   C2 is never given to another PC, and the same PC linked again is a new
+--   device with a new prefix.
+--
+-- HOW THE MARK WORKS
+--   The till's kind becomes 'REMOVED' (removed_at, removed_by say when and by
+--   whom). Every place that takes something from a till asks for
+--   kind = 'DESKTOP' already, so a removed one is refused there without a
+--   change to these functions:
+--     till_process_sale, till_shift_open   TILL_DEVICE_UNKNOWN
+--     till_key_deposit                     device_unknown
+--     register_device, till_register       DEVICE_INVALID (never revived)
+--     till_status                          device.kind = 'REMOVED'
+--   So process_sale and the others stay byte for byte as they are.
+--
+-- ANSWERS
+--   {ok: true, removed: true, duplicate, device_id, prefix, removed_at}
+--     Asked again it gives the same answer with duplicate = true, to anybody
+--     of the shop and without a fresh sign-in: a till that lost the first
+--     answer has to be able to find out.
+--   {ok: false, reason, registered}
+--     registered = true is a definite "nothing was changed".
+--     not_owner, reauth_required, has_entries, not_a_till, device_unknown
+--     (the last with registered = false: not a device of this shop).
+--
+-- NOT CLOSED: a bill of the same till that is being saved in the very same
+-- moment. The till makes no bill from the moment it asks for its removal, and
+-- asks only if it never made one.
+--
+-- Undo: supabase/tests/till_unregister_undo.sql (refuses once a till was removed).
+
+DO $chk$
+BEGIN
+  IF to_regclass('public._shop_devices') IS NULL OR to_regclass('public._till_key_escrow') IS NULL
+     OR to_regclass('public.till_shift_sessions') IS NULL OR to_regprocedure('public._escrow_owner_tenant()') IS NULL THEN
+    RAISE EXCEPTION '20270120, 20270123, 20270184 and 20270185 must be applied first';
+  END IF;
+  IF to_regprocedure('public.till_unregister(uuid)') IS NOT NULL THEN
+    RAISE EXCEPTION 'till_unregister already exists: this migration has run';
+  END IF;
+  IF (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND column_name = 'device_id'
+         AND table_name IN ('sales', 'client_payments')) <> 2 THEN
+    RAISE EXCEPTION '20270121 (device_id on sales and client_payments) must be applied first';
+  END IF;
+  -- the mark only works while each of these asks for the kind
+  IF EXISTS (SELECT 1 FROM unnest(ARRAY['till_process_sale(jsonb)', 'till_shift_open(jsonb)',
+                                        'till_key_deposit(uuid,text,integer,text)']) f
+              WHERE to_regprocedure('public.' || f) IS NULL
+                 OR pg_get_functiondef(to_regprocedure('public.' || f)) !~ 'kind = ''DESKTOP''')
+     OR pg_get_functiondef('public.register_device(uuid,text,text)'::regprocedure) !~ 'v_row\.kind <> v_kind' THEN
+    RAISE EXCEPTION 'a function no longer checks the kind of the device: a removed till would still be let in';
+  END IF;
+END
+$chk$;
+
+ALTER TABLE public._shop_devices
+  ADD COLUMN removed_at timestamptz,
+  ADD COLUMN removed_by text,
+  DROP CONSTRAINT _shop_devices_kind_check,
+  ADD CONSTRAINT _shop_devices_kind_check CHECK (kind IN ('DESKTOP', 'PHONE', 'REMOVED')),
+  ADD CONSTRAINT _shop_devices_removed_check CHECK ((kind = 'REMOVED') = (removed_at IS NOT NULL));
+
+CREATE FUNCTION public.till_unregister(p_device_id uuid)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_tenant uuid := public.current_tenant_id();
+  v_claims jsonb := NULLIF(current_setting('request.jwt.claims', true), '')::jsonb;
+  v_row    public._shop_devices;
+  v_last   bigint;
+  v_no     text;
+BEGIN
+  IF v_tenant IS NULL OR auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'Access denied' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- the lock of register_device: never both at once in one shop
+  PERFORM pg_advisory_xact_lock(hashtextextended('shop_devices:' || v_tenant::text, 0));
+  SELECT * INTO v_row FROM public._shop_devices WHERE tenant_id = v_tenant AND device_id = p_device_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('ok', false, 'reason', 'device_unknown', 'registered', false, 'server_time', now());
+  END IF;
+  IF v_row.kind = 'REMOVED' THEN
+    RETURN jsonb_build_object('ok', true, 'removed', true, 'duplicate', true, 'device_id', v_row.device_id,
+                              'prefix', v_row.prefix, 'removed_at', v_row.removed_at, 'server_time', now());
+  END IF;
+
+  SELECT max((e ->> 'timestamp')::bigint) INTO v_last
+    FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v_claims -> 'amr') = 'array' THEN v_claims -> 'amr' ELSE '[]'::jsonb END) e
+   WHERE e ->> 'timestamp' ~ '^[0-9]{1,12}$';
+  v_no := CASE
+    WHEN public._escrow_owner_tenant() IS DISTINCT FROM v_tenant THEN 'not_owner'
+    WHEN v_row.kind <> 'DESKTOP' THEN 'not_a_till'
+    WHEN COALESCE(v_claims ->> 'aal', '') <> 'aal2'
+         AND (v_last IS NULL OR v_last < extract(epoch FROM now()) - 600) THEN 'reauth_required'
+    WHEN EXISTS (SELECT 1 FROM public.till_sales WHERE tenant_id = v_tenant AND device_id = p_device_id)
+      OR EXISTS (SELECT 1 FROM public.till_shift_sessions WHERE tenant_id = v_tenant AND device_id = p_device_id)
+      -- a refused shift is kept without the till's own column: it stands in what was sent
+      OR EXISTS (SELECT 1 FROM public.till_bill_exceptions
+                  WHERE tenant_id = v_tenant AND (device_id = p_device_id OR lower(payload ->> 'device_id') = p_device_id::text))
+      -- any bill number of its series, however it came
+      OR EXISTS (SELECT 1 FROM public.invoice_counters
+                  WHERE tenant_id = v_tenant AND series = 'BILL:' || v_row.prefix AND last_number > 0)
+      OR EXISTS (SELECT 1 FROM public.sales WHERE tenant_id = v_tenant AND device_id = p_device_id)
+      OR EXISTS (SELECT 1 FROM public.client_payments WHERE tenant_id = v_tenant AND device_id = p_device_id)
+      THEN 'has_entries'
+  END;
+  IF v_no IS NOT NULL THEN
+    PERFORM public._till_key_log(v_tenant, p_device_id, 'unregister', NULL, v_no);
+    RETURN jsonb_build_object('ok', false, 'reason', v_no, 'registered', true, 'server_time', now());
+  END IF;
+
+  UPDATE public._shop_devices SET kind = 'REMOVED', removed_at = now(), removed_by = (auth.uid())::text
+   WHERE tenant_id = v_tenant AND device_id = p_device_id
+   RETURNING * INTO v_row;
+  UPDATE public._till_key_escrow SET revoked_at = now(), revoked_by = (auth.uid())::text
+   WHERE tenant_id = v_tenant AND device_id = p_device_id AND revoked_at IS NULL;
+  PERFORM public._till_key_log(v_tenant, p_device_id, 'unregister', NULL, 'ok');
+  RETURN jsonb_build_object('ok', true, 'removed', true, 'duplicate', false, 'device_id', v_row.device_id,
+                            'prefix', v_row.prefix, 'removed_at', v_row.removed_at, 'server_time', now());
+END
+$function$;
+REVOKE ALL ON FUNCTION public.till_unregister(uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.till_unregister(uuid) TO authenticated, service_role;
+
+NOTIFY pgrst, 'reload schema';
