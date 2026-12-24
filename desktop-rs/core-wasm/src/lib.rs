@@ -189,10 +189,11 @@ struct CustomerIn {
     /// `[day, total, paid, on_receipts, credit, live, (day, amount)...]`
     sales: Vec<Vec<i64>>,
     /// `[day, total, paid, settled, live, sale]`, sale: its place in `sales`, or -1
-    invoices: Vec<[i64; 6]>,
-    returns: Vec<Dated>,
-    receipts: Vec<Dated>,
-    refunds: Vec<Dated>,
+    invoices: Vec<Vec<i64>>,
+    /// `[day, amount]`, as the two below
+    returns: Vec<Vec<i64>>,
+    receipts: Vec<Vec<i64>>,
+    refunds: Vec<Vec<i64>>,
 }
 
 #[derive(Deserialize)]
@@ -202,18 +203,19 @@ struct SupplierIn {
     /// `[day, (total, paid)...]`
     bills: Vec<Vec<i64>>,
     /// `[day, amount, bill, handover]`
-    linked: Vec<[i64; 4]>,
-    returns: Vec<Dated>,
-    on_account: Vec<Dated>,
+    linked: Vec<Vec<i64>>,
+    /// `[day, amount]`, as the one below
+    returns: Vec<Vec<i64>>,
+    on_account: Vec<Vec<i64>>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AgeingIn {
     today: i64,
-    customers: usize,
-    /// `[customer, day, unpaid in 1/10,000 rupee]`
-    bills: Vec<[i64; 3]>,
+    customers: i64,
+    /// `[day, customer, unpaid in 1/10,000 rupee]`
+    bills: Vec<Vec<i64>>,
 }
 
 #[derive(Serialize)]
@@ -601,29 +603,24 @@ fn texts(v: &[i64]) -> Vec<String> {
     v.iter().map(|n| n.to_string()).collect()
 }
 
-/// Rows in bounds: not too many, days that are days, amounts the core can add up.
-fn rows_ok<'a>(rows: impl ExactSizeIterator<Item = (i64, &'a [i64])>) -> Result<(), Reply> {
+/// A list in bounds: not too many rows, each at least `len` long (exactly, unless pairs may
+/// follow), first a day, then numbers the core can add up.
+fn rows_ok(rows: &[Vec<i64>], len: usize, pairs: bool) -> Result<(), Reply> {
     let day = |d: i64| (10_000_101..=99_991_231).contains(&d) && (1..=12).contains(&(d / 100 % 100)) && (1..=31).contains(&(d % 100));
-    if rows.len() > MAX_ROWS {
-        return Err(err("BAD_INPUT", format!("more than {MAX_ROWS} rows")));
-    }
-    for (d, money) in rows {
-        if !day(d) || money.iter().any(|v| v.abs() > MAX_PAISE) {
-            return Err(err("BAD_INPUT", "a day or an amount is out of range"));
-        }
+    let long = |n: usize| n == len || pairs && n > len && n <= MAX_LINES && (n - len) % 2 == 0;
+    if rows.len() > MAX_ROWS || rows.iter().any(|r| !long(r.len()) || !day(r[0]) || r.iter().any(|v| v.abs() > MAX_PAISE)) {
+        return Err(err("BAD_INPUT", "a row is too long, too short or out of range, or there are too many"));
     }
     Ok(())
 }
 
-fn dated_ok(lists: &[&Vec<Dated>]) -> Result<(), Reply> {
-    lists.iter().try_for_each(|l| rows_ok(l.iter().map(|d| (d.0, std::slice::from_ref(&d.1)))))
+fn dated(rows: &[Vec<i64>]) -> Result<Vec<Dated>, Reply> {
+    rows_ok(rows, 2, false)?;
+    Ok(rows.iter().map(|r| (r[0], r[1])).collect())
 }
 
-fn pairs(v: &[i64]) -> Result<Vec<Dated>, Reply> {
-    if v.len() % 2 != 0 || v.len() > MAX_LINES {
-        return Err(err("BAD_INPUT", "a row has numbers left over"));
-    }
-    Ok(v.chunks(2).map(|c| (c[0], c[1])).collect())
+fn pairs(v: &[i64]) -> Vec<Dated> {
+    v.chunks(2).map(|c| (c[0], c[1])).collect()
 }
 
 fn statement_reply(rows: &[Row], from: i64) -> Reply {
@@ -637,51 +634,38 @@ fn statement_reply(rows: &[Row], from: i64) -> Reply {
 
 fn convert_customer(input: &str) -> Result<Reply, Reply> {
     let c: CustomerIn = serde_json::from_str(input).map_err(|e| err("BAD_JSON", e.to_string()))?;
-    if c.sales.iter().any(|s| s.len() < 6) {
-        return Err(err("BAD_INPUT", "a bill is too short"));
-    }
-    rows_ok(c.sales.iter().map(|s| (s[0], &s[1..4])))?;
-    rows_ok(c.invoices.iter().map(|i| (i[0], &i[1..3])))?;
-    dated_ok(&[&c.returns, &c.receipts, &c.refunds])?;
-    let mut sales = Vec::with_capacity(c.sales.len());
-    for s in &c.sales {
-        let taken = pairs(&s[6..])?;
-        dated_ok(&[&taken])?;
-        sales.push(Sale { day: s[0], total: s[1], paid: s[2], on_receipts: s[3], credit: s[4] == 1, live: s[5] == 1, taken });
-    }
+    rows_ok(&c.sales, 6, true)?;
+    rows_ok(&c.invoices, 6, false)?;
+    let sales: Vec<Sale> = c.sales.iter()
+        .map(|s| Sale { day: s[0], total: s[1], paid: s[2], on_receipts: s[3], credit: s[4] == 1, live: s[5] == 1, taken: pairs(&s[6..]) })
+        .collect();
     let invoices: Vec<Invoice> = c.invoices.iter()
         .map(|i| Invoice { day: i[0], total: i[1], paid: i[2], settled: i[3] == 1, live: i[4] == 1, sale: usize::try_from(i[5]).ok() })
         .collect();
-    Ok(statement_reply(&customer(&sales, &invoices, &c.returns, &c.receipts, &c.refunds), c.from))
+    Ok(statement_reply(&customer(&sales, &invoices, &dated(&c.returns)?, &dated(&c.receipts)?, &dated(&c.refunds)?), c.from))
 }
 
 fn convert_supplier(input: &str) -> Result<Reply, Reply> {
     let s: SupplierIn = serde_json::from_str(input).map_err(|e| err("BAD_JSON", e.to_string()))?;
-    if s.bills.iter().any(|b| b.is_empty()) {
-        return Err(err("BAD_INPUT", "a bill is too short"));
+    rows_ok(&s.bills, 1, true)?;
+    rows_ok(&s.linked, 4, false)?;
+    if s.linked.iter().any(|p| !(0..s.bills.len() as i64).contains(&p[2])) {
+        return Err(err("BAD_INPUT", "a payment is on no bill"));
     }
-    rows_ok(s.bills.iter().map(|b| (b[0], &b[1..])))?;
-    rows_ok(s.linked.iter().map(|p| (p[0], &p[1..2])))?;
-    dated_ok(&[&s.returns, &s.on_account])?;
-    let bills = s.bills.iter()
-        .map(|b| Ok(SupplierBill { day: b[0], lines: pairs(&b[1..])? }))
-        .collect::<Result<Vec<_>, Reply>>()?;
-    let linked = s.linked.iter()
-        .map(|p| usize::try_from(p[2]).ok().filter(|b| *b < bills.len()).map(|bill| Linked { day: p[0], amount: p[1], bill, handover: p[3] }))
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| err("BAD_INPUT", "a payment is on no bill"))?;
-    Ok(statement_reply(&supplier(&bills, &linked, &s.returns, &s.on_account), s.from))
+    let bills: Vec<SupplierBill> = s.bills.iter().map(|b| SupplierBill { day: b[0], lines: pairs(&b[1..]) }).collect();
+    let linked: Vec<Linked> = s.linked.iter().map(|p| Linked { day: p[0], amount: p[1], bill: p[2] as usize, handover: p[3] }).collect();
+    Ok(statement_reply(&supplier(&bills, &linked, &dated(&s.returns)?, &dated(&s.on_account)?), s.from))
 }
 
 fn convert_ageing(input: &str) -> Result<Reply, Reply> {
     let a: AgeingIn = serde_json::from_str(input).map_err(|e| err("BAD_JSON", e.to_string()))?;
-    dated_ok(&[&vec![(a.today, 0)]])?;
-    rows_ok(a.bills.iter().map(|b| (b[1], &b[2..])))?;
-    if a.customers > MAX_ROWS || a.bills.iter().any(|b| !(0..a.customers as i64).contains(&b[0])) {
+    rows_ok(&[vec![a.today]], 1, false)?;
+    rows_ok(&a.bills, 3, false)?;
+    if !(0..=MAX_ROWS as i64).contains(&a.customers) || a.bills.iter().any(|b| !(0..a.customers).contains(&b[1])) {
         return Err(err("BAD_INPUT", "a bill is nobody's"));
     }
-    let bills: Vec<Unpaid> = a.bills.iter().map(|b| Unpaid { who: b[0] as usize, day: b[1], unpaid_e4: b[2] }).collect();
-    let (each, all) = ageing(&bills, a.customers, a.today);
+    let bills: Vec<Unpaid> = a.bills.iter().map(|b| Unpaid { day: b[0], who: b[1] as usize, unpaid_e4: b[2] }).collect();
+    let (each, all) = ageing(&bills, a.customers as usize, a.today);
     let row = |o: &Owed| {
         let [a, b, c, d, e] = o.groups;
         texts(&[o.total, a, b, c, d, e, o.bills, o.oldest])
@@ -938,7 +922,7 @@ mod tests {
         let pay = |bill: i64| supplier_statement_json(&format!(r#"{{"from":0,"bills":[[20261101,1000,300]],"linked":[[20261102,200,{bill},1]],"returns":[],"on_account":[]}}"#));
         assert_eq!(pay(0), r#"{"ok":true,"rows":[["20261101","1000","100","0","900"],["20261102","0","200","0","700"]],"window":["0","700","1000","300","0"]}"#);
         assert!(pay(1).contains("BAD_INPUT") && pay(-1).contains("BAD_INPUT"));
-        let old = |who: i64| receivable_ageing_json(&format!(r#"{{"today":20261224,"customers":1,"bills":[[{who},20261101,10050]]}}"#));
+        let old = |who: i64| receivable_ageing_json(&format!(r#"{{"today":20261224,"customers":1,"bills":[[20261101,{who},10050]]}}"#));
         assert_eq!(old(0), r#"{"ok":true,"customers":[["101","0","101","0","0","0","1","53"]],"all":["101","0","101","0","0","0","1","53"]}"#);
         assert!(old(1).contains("BAD_INPUT"));
     }

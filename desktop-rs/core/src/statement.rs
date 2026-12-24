@@ -73,8 +73,13 @@ fn credit((day, credit): Dated) -> Row {
 }
 
 /// Oldest first; within a day in the order given, refunds last.
-fn balanced(mut rows: Vec<Row>) -> Vec<Row> {
-    rows.sort_by_key(|r| (r.day, r.paid_back != 0));
+fn balanced(given: Vec<Row>) -> Vec<Row> {
+    // Put in place one by one: the library's sort would add 4 KB to every download.
+    let key = |r: &Row| (r.day, r.paid_back != 0);
+    let mut rows: Vec<Row> = Vec::with_capacity(given.len());
+    for r in given {
+        rows.insert(rows.partition_point(|o| key(o) <= key(&r)), r);
+    }
     let mut balance = 0i64;
     for r in &mut rows {
         balance = balance.saturating_add(r.debit + r.paid_back - r.credit);
