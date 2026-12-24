@@ -301,7 +301,7 @@ mod kills {
     use super::*;
     use crate::store::TillStore;
     use std::cell::Cell;
-    use std::io::{BufRead, BufReader};
+    use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
 
     fn pins(r: &Run) {
@@ -337,6 +337,12 @@ mod kills {
                     println!("\nNOW printer");
                     r.d.key(SK::F10);
                 }
+                // it did not print: said, and tried again, as a person would
+                (4, 8) if r.d.h.till.borrow().print_status.printer.is_some() && r.d.h.till.borrow().print_status.pending == 0 => {
+                    println!("\nFAULT {:?}", r.d.h.till.borrow().print_status.printer);
+                    std::thread::sleep(Duration::from_millis(500));
+                    r.d.key(SK::F5);
+                }
                 (5, 6) if r.d.s().get_bk_pin() >= 0 => {
                     r.d.typ("482913");
                     r.d.key(SK::Return);
@@ -353,7 +359,7 @@ mod kills {
             }
             r.at() == (0, 0) && r.d.h.till.borrow().net.as_ref().is_some_and(|n| n.linked)
         });
-        println!("\n{}", if over { "OVER".to_string() } else { format!("STUCK {:?} msg={} net={:?}", r.at(), r.d.s().get_msg(), r.d.h.till.borrow().net) });
+        println!("\n{}", if over { "OVER".to_string() } else { format!("STUCK {:?} msg={} print={:?} net={:?}", r.at(), r.d.s().get_msg(), r.d.h.till.borrow().print_status, r.d.h.till.borrow().net) });
     }
 
     fn copy(from: &Path, to: &Path) {
@@ -415,6 +421,10 @@ mod kills {
                             std::hint::spin_loop();
                         }
                         let _ = c.kill();
+                    }
+                    if line.starts_with("FAULT") {
+                        // straight to the log: a test that passes keeps its own output to itself
+                        let _ = writeln!(std::io::stderr(), "round {round}, killed: {}: {line}", kill.is_some());
                     }
                     if line == "OVER" || line.starts_with("STUCK") {
                         last = line;
