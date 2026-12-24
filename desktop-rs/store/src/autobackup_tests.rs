@@ -355,15 +355,17 @@ fn thirty_good_copies_stay_and_damaged_ones_do_not_count() {
     // copies 4 to 33 are there. The quick list sees at least the one that is cut off, the slow one all.
     assert!(bad(false).contains(&14));
     assert_eq!(bad(true), [33, 14, 7]);
-    for n in 33..36 {
-        let Outcome::Made { bad, removed, .. } = go(n).0 else { panic!() };
-        assert_eq!(removed, 0, "day {n}: 27 good ones and the new");
-        // an old one is only read when one would have to go: each day finds one more
-        assert_eq!(bad.len() as i64, n - 32);
+    // The newest are read every evening, the others in turn: copy 34 is made, and 33 and 7 are
+    // found, 14 seven days later. What was found is not forgotten.
+    let mut found = Vec::new();
+    for n in 33..45 {
+        let Outcome::Made { bad, .. } = go(n).0 else { panic!() };
+        found.push(bad.len());
+        assert!(r.copies().iter().filter(|n| good(n)).count() as i64 >= (n - 5).min(30) - 1, "day {n}: 27 good ones and the new, one less while 14 is not found");
     }
-    assert_eq!((r.copies().len(), r.copies().iter().filter(|n| good(n)).count()), (33, 30));
-    let Outcome::Made { removed: 1, .. } = go(36).0 else { panic!() };
-    assert!(!r.copies().contains(&all[0]) && r.copies().iter().filter(|n| good(n)).count() == 30);
+    // 7 goes when 30 good ones are newer, 14 too: a bad one goes no later than a good one
+    assert_eq!(found, [2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 1]);
+    assert_eq!((r.copies().len(), r.copies().iter().filter(|n| good(n)).count()), (31, 30));
 }
 
 #[test]
@@ -747,7 +749,13 @@ fn kills_while_selling(name: &str, most: usize, small: bool) {
     let a = r.start(&p);
     until("the next copy", || has_made(&a, &r));
     assert!(r.parts().is_empty() && r.copies().len() <= MOST);
-    assert!(copies(&p.dir, &p.src, &r.folder(), true).unwrap().iter().all(|c| c.state.is_ok()));
+    // Windows lets nobody read the list while that backup still tidies up after its copy
+    let all = std::cell::RefCell::new(Err(BackupFail::Busy));
+    until("the list is free", || {
+        *all.borrow_mut() = copies(&p.dir, &p.src, &r.folder(), true);
+        !matches!(*all.borrow(), Err(BackupFail::Busy))
+    });
+    assert!(all.into_inner().unwrap().iter().all(|c| c.state.is_ok()));
 }
 
 // ---- a real drive ----
@@ -955,6 +963,9 @@ fn a_real_drive_with_not_one_byte_left() {
             };
             said = format!("{:?}, {e}", e.kind());
         }
+        // what is still left at the end goes to files of one byte
+        let small = (0..).take_while(|n| std::fs::write(d.at.join(format!("small {n}")), "x").is_ok()).count();
+        println!("{fs}: {small} more files of one byte");
         println!("{fs}: another program that fills it gets: {said}; at the flush: {:?}", other.sync_all());
         sell(&mut s);
         let filled = other.metadata().unwrap().len();
@@ -962,7 +973,8 @@ fn a_real_drive_with_not_one_byte_left() {
             other.set_len(filled - room).and_then(|()| other.sync_all()).unwrap();
             let r = one(&host, &to, day(n), &AtomicBool::new(false));
             println!("{fs}, room for {room} bytes: {r:?}");
-            assert!(r.is_err());
+            // in plain words, not "disk I/O error"
+            assert_eq!(r.err(), Some(BackupFail::Full), "{fs}, {room}");
             assert_eq!(names(&folder, ".db"), before);
         }
         check(&folder.join(&before[0]), &p.key()).unwrap();
