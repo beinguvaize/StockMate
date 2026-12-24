@@ -230,7 +230,7 @@ export component TopBar inherits Rectangle {
                             }
                         }
                         Text {
-                            text: S.sync-state == 0 ? (S.sync-ever ? @tr("All bills sent") : @tr("Nothing waiting to send"))
+                            text: S.sync-state == 0 ? (S.sync-ever ? @tr("All bills sent") : @tr("No bills waiting to send"))
                                 : S.sync-state == 1 ? @tr("{n} bill waiting to send" | "{n} bills waiting to send" % S.sync-waiting)
                                 : S.sync-state == 2 ? @tr("Sending {} / {}", S.sync-sent, S.sync-waiting)
                                 : S.sync-state == 3 ? @tr("Checking · {} waiting", S.sync-waiting)

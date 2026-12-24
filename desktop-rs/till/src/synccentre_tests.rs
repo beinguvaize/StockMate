@@ -92,10 +92,9 @@ fn f5_asks_the_server_now() {
 #[test]
 fn signed_out_f8_signs_in_and_the_bill_stays() {
     let mut t = till();
-    for c in "sugar 1".chars() {
-        press(&mut t, Key::Char(c.to_string()));
-    }
+    t.search_edited("sugar 1");
     press(&mut t, Key::Enter);
+    assert_eq!(t.bill.lines.len(), 1);
     open_page(&mut t);
     press(&mut t, Key::F(8));
     assert_eq!(t.screen, Screen::SyncCentre, "nothing to sign in to while the line is good");

@@ -158,14 +158,16 @@ component SendList inherits Box {
             }
         }
         Rectangle { height: 1px; background: Tok.line; }
-        UiNumText {
+        HorizontalLayout {
             height: 36px;
-            x: 16px;
-            color: Tok.body;
-            font-size: 13px;
-            vertical-alignment: center;
-            text: S.sy-tab == 2 ? @tr("{0} of {1} shown, newest first.", S.sy-rows.length, S.sy-sent)
-                : @tr("{0} of {1} shown, oldest first. They are sent in this order.", S.sy-rows.length, S.sy-waiting);
+            padding-left: 16px;
+            UiNumText {
+                color: Tok.body;
+                font-size: 13px;
+                vertical-alignment: center;
+                text: S.sy-tab == 2 ? @tr("{0} of {1} shown, newest first.", S.sy-rows.length, S.sy-sent)
+                    : @tr("{0} of {1} shown, oldest first. They are sent in this order.", S.sy-rows.length, S.sy-waiting);
+            }
         }
     }
 }

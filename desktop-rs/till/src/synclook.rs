@@ -98,7 +98,7 @@ pub fn looks(shots: Option<&Path>, check: &mut dyn FnMut(&str, bool, String)) {
     let good = NetView { phase: Phase::Linked, online: true, ready: true, linked: true, ..Default::default() };
     let next = Stamp::civil(2026, 12, 24, 10, 56, 330).unix;
     let begin = |s: SqlStore| {
-        let mut d = start(Box::new(s), clock());
+        let d = start(Box::new(s), clock());
         net(&d, good.clone());
         let done = Some(Stamp::civil(2026, 12, 23, 21, 30, 330).unix);
         d.h.till.borrow_mut().set_backup(BackupView { at: crate::autobackup::DEFAULT_AT, chosen: true, done, good: Some("2026-12-23 21:30".into()), days: 1, ..Default::default() });
@@ -143,7 +143,8 @@ pub fn looks(shots: Option<&Path>, check: &mut dyn FnMut(&str, bool, String)) {
     look(&mut d, "13-first-shift");
     check("the opened shift waits too", waiting == 1, format!("{waiting}"));
     let s = shop(false);
-    s.conn().execute_batch("UPDATE outbox SET state = 'sent', done_unix = 1").expect("sent");
+    let yesterday = Stamp::civil(2026, 12, 23, 20, 40, 330).unix;
+    s.conn().execute("UPDATE outbox SET state = 'sent', done_unix = ?1", [yesterday]).expect("sent");
     let mut d = begin(s);
     d.ctrl_shift("S");
     look(&mut d, "14-everything-sent");
