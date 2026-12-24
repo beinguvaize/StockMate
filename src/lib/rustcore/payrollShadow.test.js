@@ -142,6 +142,31 @@ describe('a pay run: the Rust core against the web, and both against exact fract
   }, 120000);
 });
 
+/** An earlier run of a few days saved with only the sum of its deductions, everybody with several. */
+const onlySums = (r) => {
+  const input = genRun(r); const from = '2026-04-01'; const to = '2026-04-30';
+  const employees = input.employees.map((e) => ({ ...e, status: 'ACTIVE', pay_type: 'MONTHLY', salary: int(r, 20, 300) * 100, epf_enabled: true, esi_enabled: true, tds_monthly: int(r, 1, 300) }));
+  const old = buildPayRun({ employees, attendance: {}, records: [], from, to: day(numOf(from) + int(r, 0, 20)) });
+  const items = old.items.map((i) => ({ ...i, statutoryLines: undefined, statutoryTotal: int(r, 1, 400) }));
+  return { ...input, employees, attendance: Object.fromEntries(employees.map((e) => [e.id, {}])), from, to, records: [{ id: 'p', period: `${old.from}/${old.to}`, items, processed_at: `${old.to}T12:00:00Z` }] };
+};
+
+describe('an earlier run saved with only a deduction total', () => {
+  it('20,000 made-up runs: a tie for the last rupee has its own name', () => {
+    expect(tally(20000, 20261226, onlySums)).toEqual({ same: 19940, 'pay-deduction-tie': 58, 'pay-half-rupee': 2, people: 59897, webWrong: 60 });
+  }, 120000);
+
+  it('a rupee on another line is a tie only when it is one', () => {
+    const r = rng(20261226); let i; let run; let c; let tries = 0;
+    do { i = onlySums(r); run = buildPayRun(i); c = comparePayRun(core, toCorePayRun(run, i), run); } while (c.cls !== 'pay-deduction-tie' && (tries += 1) < 20000);
+    expect(c.cls).toBe('pay-deduction-tie');
+    expect(c.fields.every((f) => /:(pf|esi|tax|tds)$/.test(f))).toBe(true);
+    const at = Number(c.fields[0].split(':')[1]);
+    const moved = (n) => ({ ...run, items: run.items.map((x, k) => (k === at ? { ...x, statutoryLines: x.statutoryLines.map((l, j) => ({ ...l, amount: l.amount + (j === 0 ? n : j === 1 ? -n : 0) })) } : x)) });
+    for (const n of [5, -5]) expect(comparePayRun(core, toCorePayRun(run, i), moved(n)).cls).toBe('unexplained');
+  });
+});
+
 describe('what the core is told', () => {
   const emp = { id: 'a', name: 'A Person', status: 'ACTIVE', pay_type: 'MONTHLY', salary: 15000, epf_enabled: true, esi_enabled: true, professional_tax_state: 'Kerala' };
   const input = (e = {}, more = {}) => ({ employees: [{ ...emp, ...e }], attendance: {}, records: [], from: '2026-11-01', to: '2026-11-30', ...more });
