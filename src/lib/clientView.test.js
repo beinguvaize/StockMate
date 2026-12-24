@@ -29,8 +29,8 @@ describe('clientFacts / clientRows (today\'s rules, moved)', () => {
   const facts = clientFacts(clients, sales, pays, NOW);
   const rows = clientRows(clients, facts, NOW);
 
-  it('lists unpaid bills oldest first and dates the oldest', () => {
-    expect(facts.c1.unpaid.map((b) => b.id)).toEqual(['s1', 's2', 's5']);
+  it('lists unpaid bills oldest first and dates the oldest, without the voided s5', () => {
+    expect(facts.c1.unpaid.map((b) => b.id)).toEqual(['s1', 's2']);
     expect(facts.c1.oldestUnpaid).toBe('2026-10-01');
     expect(facts.c3.unpaid).toEqual([]);
   });
@@ -67,6 +67,35 @@ describe('clientFacts / clientRows (today\'s rules, moved)', () => {
     expect(k.oldestName).toBe('Shop One');
     expect(k.collected).toBe(300);
     expect(k.receipts).toBe(1);
+  });
+});
+
+describe('a voided bill is not an unpaid bill', () => {
+  // The oldest and the biggest, so it would lead every one of these screens.
+  const dead = { id: 'v1', shopId: 'c1', date: '2026-08-01', totalAmount: 5000, paidAmount: 0 };
+  it.each([
+    ['voided_at', { voided_at: '2026-08-02T10:00:00Z' }],
+    ['status VOIDED', { status: 'VOIDED' }],
+    ['paymentStatus VOIDED', { paymentStatus: 'VOIDED' }],
+    ['deleted_at', { deleted_at: '2026-08-02T10:00:00Z' }],
+    ['a UPI payment that failed', { paymentStatus: 'FAILED' }],
+  ])('%s: not listed, not the oldest, not in the reminder', (_, over) => {
+    const withDead = [{ ...dead, ...over }, ...sales];
+    const facts = clientFacts(clients, withDead, pays, NOW);
+    expect(facts.c1.unpaid.map((b) => b.id)).toEqual(['s1', 's2']);
+    expect(facts.c1.oldestUnpaid).toBe('2026-10-01');
+    expect(clientRows(clients, facts, NOW)[0]._age).toBe(56);
+    expect(clientKpis(clients, facts, pays, { now: NOW, monthStart: '2026-11-01' }).oldest).toBe(56);
+    const text = reminderText({ client: clients[0], amount: 1000, bills: facts.c1.unpaid });
+    expect(text).toContain('the oldest bill from 1 Oct');
+    expect(text).not.toContain('v1');
+  });
+
+  it('a client whose only bill was voided has none and no age', () => {
+    const facts = clientFacts([clients[0]], [{ ...dead, voided_at: 'x' }], [], NOW);
+    expect(facts.c1.unpaid).toEqual([]);
+    expect(facts.c1.oldestUnpaid).toBeNull();
+    expect(clientRows([clients[0]], facts, NOW)[0]._age).toBeNull();
   });
 });
 

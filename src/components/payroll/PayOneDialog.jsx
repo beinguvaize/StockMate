@@ -6,6 +6,7 @@ import OptionCard, { OptionGroup } from '../ui/OptionCard';
 import { fetchPayRun } from '../../lib/payRunClient';
 import { payOne, payFailureText, costFailureText } from '../../lib/payrollCommit';
 import { monthBounds, monthWords } from '../../lib/payrollView';
+import { shadowPayRun } from '../../lib/rustcore/payrollShadow';
 import { inr } from './parts';
 
 /**
@@ -17,7 +18,7 @@ import { inr } from './parts';
  */
 const ICON = { CASH: <Banknote />, UPI: <Smartphone />, BANK: <Landmark /> };
 
-export default function PayOneDialog({ open, onClose, tenantId, employee, month, amount, accountFor, processPayroll, onPaid }) {
+export default function PayOneDialog({ open, onClose, tenantId, employee, month, amount, accountFor, processPayroll, onPaid, employees = [], records = null }) {
   const [method, setMethod] = useState('CASH');
   const [shown, setShown] = useState(amount);
   const [busy, setBusy] = useState(false);
@@ -41,7 +42,12 @@ export default function PayOneDialog({ open, onClose, tenantId, employee, month,
     setBusy(true);
     setMsg(null);
     const out = await payOne({
-      cost: (ids) => fetchPayRun({ tenantId, from: win.from, to: win.to, includeOnLeave: ids }),
+      cost: async (ids) => {
+        const data = await fetchPayRun({ tenantId, from: win.from, to: win.to, includeOnLeave: ids });
+        // The Rust core's second opinion (hooks/usePayRunCheck says when): not waited for, changes nothing.
+        shadowPayRun(tenantId, data?.run, { employees, records });
+        return data;
+      },
       save: processPayroll,
       runId: runId.current,
       method,

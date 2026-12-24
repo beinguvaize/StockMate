@@ -1,6 +1,6 @@
 //! One invoice, with its figures settled, and the PDF of it.
 
-use crate::world::{can_show, Page};
+use crate::world::{can_show, Page, width};
 use bookledger_core::money::{round_div, INR};
 use serde_json::{json, Value};
 use typst::layout::{Abs, Frame, FrameItem, Point, Transform};
@@ -259,14 +259,17 @@ fn plain(m: Micro) -> String {
     Qty::from(m).to_string()
 }
 
-/// `s` with places to break in every word of more than `most` letters: a word with no spaces that is
+/// How long a word may be to stay whole: letters, and their width in sizes of the text.
+type Most = (usize, f64);
+
+/// `s` with places to break in every word that is longer than `most`: a word with no spaces that is
 /// wider than its column would run over the next one, or off the paper. Never inside a letter with
 /// its signs.
-fn breakable(s: &str, most: usize) -> String {
+fn breakable(s: &str, most: Most) -> String {
     s.split_inclusive(char::is_whitespace)
         .map(|w| {
             let letters: Vec<&str> = w.graphemes(true).collect();
-            if letters.len() <= most {
+            if letters.len() <= most.0 && w.trim_end().chars().map(width).sum::<f64>() <= most.1 {
                 return w.to_string();
             }
             // after a virama the next letter belongs to this one
@@ -275,12 +278,16 @@ fn breakable(s: &str, most: usize) -> String {
         .collect()
 }
 
-/// The longest word that surely has room: in a column of the items or a small field, a name, a line of its own.
-const IN_COLUMN: usize = 20;
-/// An HSN code or a unit. With a longer one the column gets a fixed width, so that the description keeps its room.
-const IN_CODE: usize = 10;
-const IN_NAME: usize = 24;
-const IN_LINE: usize = 40;
+/// The longest word that surely has room, in every design: in a column of the items or a small field ...
+const IN_COLUMN: Most = (20, 13.0);
+/// ... the number of the invoice, which is printed larger ...
+const IN_NUMBER: Most = (20, 11.0);
+/// ... an HSN code or a unit. With a longer one the column gets a fixed width, so that the description keeps its room ...
+const IN_CODE: Most = (10, 7.0);
+/// ... a name ...
+const IN_NAME: Most = (24, 18.0);
+/// ... a line of its own.
+const IN_LINE: Most = (40, 26.5);
 /// More letters than this in one cell, and the row may go on over the page.
 const LONG: usize = 600;
 
@@ -372,7 +379,7 @@ fn data(inv: &Invoice, model: Model, logo: bool, signature: bool, qr: bool) -> V
     let rupees = |p| INR.format(p);
     // The law wants the GSTINs, the HSN code and the buyer's address on a tax invoice.
     let locked = |on: bool| on || tax_doc;
-    let wide = |of: fn(&Line) -> &String| inv.lines.iter().any(|l| of(l).chars().count() > IN_CODE);
+    let wide = |of: fn(&Line) -> &String| inv.lines.iter().any(|l| of(l).chars().count() > IN_CODE.0 || breakable(of(l), IN_CODE) != *of(l));
     let (small, name, line) = (|s: &str| breakable(s, IN_COLUMN), |s: &str| breakable(s, IN_NAME), |s: &str| breakable(s, IN_LINE));
     let lines: Vec<Value> = inv.lines.iter().map(|l| json!({
         "name": small(&l.name), "note": if p.note { small(&l.note) } else { String::new() },
@@ -413,7 +420,7 @@ fn data(inv: &Invoice, model: Model, logo: bool, signature: bool, qr: bool) -> V
         "declaration": if inv.kind == DocKind::BillOfSupply { COMPOSITION } else { "" },
         "logo": logo, "signature": signature, "qr": qr,
         "shop": shop, "buyer": buyer,
-        "number": small(&inv.number), "file_title": inv.number, "file_author": inv.shop.name, "date": inv.date, "due": inv.due, "place": small(&inv.place_of_supply),
+        "number": breakable(&inv.number, IN_NUMBER), "file_title": inv.number, "file_author": inv.shop.name, "date": inv.date, "due": inv.due, "place": small(&inv.place_of_supply),
         "reverse": if inv.reverse_charge { "Yes" } else { "No" },
         "eway": small(&inv.eway), "vehicle": small(&inv.vehicle),
         "wide_hsn": wide(|l| &l.hsn), "wide_unit": wide(|l| &l.unit),
@@ -549,3 +556,78 @@ pub fn pdf(inv: &Invoice, model: Model) -> Result<Pdf, String> {
     Ok(Pdf { bytes, pages: doc.pages().len(), text, problems })
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every piece of text with its place: page, left, right, base line, size.
+    fn places(f: &Frame, at: Transform, out: &mut Vec<(f64, f64, f64, f64, String)>) {
+        for (pos, item) in f.items() {
+            match item {
+                FrameItem::Text(t) => {
+                    let (from, to) = (pos.transform(at), (*pos + Point::with_x(t.width())).transform(at));
+                    if !t.text.replace("\u{200b}", "").trim().is_empty() {
+                        out.push((from.x.to_pt(), to.x.to_pt(), from.y.to_pt(), t.size.to_pt(), t.text.to_string()));
+                    }
+                }
+                FrameItem::Group(g) => places(&g.frame, at.pre_concat(Transform::translate(pos.x, pos.y)).pre_concat(g.transform), out),
+                _ => {}
+            }
+        }
+    }
+
+    /// Texts that are printed over each other.
+    fn over_each_other(inv: &Invoice, model: Model) -> Vec<String> {
+        let (doc, _) = lay_out(inv, model).unwrap();
+        let mut found = Vec::new();
+        for p in doc.pages() {
+            let mut all = Vec::new();
+            places(&p.frame, Transform::identity(), &mut all);
+            for (i, a) in all.iter().enumerate() {
+                for b in &all[i + 1..] {
+                    // letters stand on the base line and are about 0.7 of their size high
+                    let high = a.2 - a.3 * 0.7 < b.2 - 0.5 && b.2 - b.3 * 0.7 < a.2 - 0.5;
+                    if high && a.0 < b.1 - 0.5 && b.0 < a.1 - 0.5 {
+                        found.push(format!("{}: {:?} and {:?}", model.id(), a.4, b.4));
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// Words without a space, of wide letters, in every field: the longest that stays whole, and
+    /// one of as many letters as may stay whole if they are narrow.
+    #[test]
+    fn wide_words_run_over_nothing() {
+        let mut wrong = Vec::new();
+        for letter in ["W", "M", "m", "@", "A", "8", "\u{d28}", "\u{d13}", "\u{915}"] {
+            for (logo, whole) in [(true, true), (true, false), (false, true)] {
+                let w = |most: Most| {
+                    let n = if whole { most.0.min((most.1 / width(letter.chars().next().unwrap())) as usize) } else { most.0 };
+                    let word = letter.repeat(n);
+                    assert!(!whole || breakable(&word, most) == word);
+                    word
+                };
+                let inv = Invoice {
+                    kind: DocKind::TaxInvoice,
+                    shop: Shop { name: w(IN_NAME), address: w(IN_LINE), phone: w(IN_LINE), email: w(IN_LINE), gstin: "32ABCDE1234F1Z5".into(), state: "Kerala".into(), upi: w(IN_COLUMN), bank_name: w(IN_COLUMN), account_no: "123456789012345678".into(), ifsc: "ABCD0123456".into(), logo: logo.then(|| include_bytes!("../tests/pixel.png").to_vec()), signature: None },
+                    buyer: Buyer { name: w(IN_NAME), address: w(IN_LINE), ship_address: w(IN_LINE), gstin: "32ABCDE1234F1Z5".into(), state: "Kerala".into(), phone: w(IN_LINE) },
+                    number: w(IN_COLUMN), date: "24 Dec 2026".into(), due: "24 Dec 2026".into(), place_of_supply: w(IN_COLUMN), eway: w(IN_COLUMN), vehicle: w(IN_COLUMN),
+                    lines: vec![Line { name: w(IN_COLUMN), note: w(IN_COLUMN), hsn: w(IN_CODE), unit: w(IN_CODE), qty: Qty::from(1_500_000), rate: 100_000_000, taxable: 15_000, tax_pct: 5_000_000, total: 15_750, ..Default::default() }],
+                    sign_label: w(IN_COLUMN), terms: vec![w(IN_COLUMN)], footer: w(IN_LINE), custom: vec![(w(IN_COLUMN), w(IN_COLUMN))],
+                    reverse_charge: false, rows: None, union_territory: false, upi_uri: "upi://pay?pa=shop@bank".into(), accent: "#1e3a5f".into(),
+                    rates: vec![Rate { pct: 5_000_000, taxable: 15_000, tax: By::CentralState { central: 375, state: 375 }, total: 750 }],
+                    totals: Totals { taxable: 15_000, tax: By::CentralState { central: 375, state: 375 }, total_tax: 750, round_off: 0, payable: 15_750, paid: 5_000, balance: 10_750, previous: 20_000 },
+                    parts: Parts { note: true, party_balance: true, ..Default::default() },
+                };
+                for model in Model::ALL {
+                    wrong.extend(over_each_other(&inv, model));
+                    wrong.extend(pdf(&inv, model).unwrap().problems);
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} places:\n{}", wrong.len(), wrong.join("\n"));
+    }
+}

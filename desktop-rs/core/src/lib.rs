@@ -3,11 +3,16 @@
 //! "now" comes in through the `clock::Clock` trait, whose system-time reader stays in
 //! the till.
 
+pub mod ageing;
 pub mod bill;
 pub mod clock;
 pub mod estimate;
+pub mod loan;
 pub mod method;
 pub mod money;
+pub mod payroll;
+pub mod purchase;
 pub mod receipt;
 pub mod returns;
+pub mod statement;
 pub mod wide;

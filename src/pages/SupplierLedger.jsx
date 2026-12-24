@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { NO_FRESHNESS, NO_HOLD } from '../lib/moneyGate';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { formatDate, todayISOInAppTZ, cn } from '../lib/utils';
 import { supplierLedgerFor, owedFromClosing } from '../lib/supplierOwed';
+import { shadowSupplierStatement } from '../lib/rustcore/statementShadow';
 import { decorateBills } from './purchases/lib/register';
 import { supplierDue, shortDay } from '../lib/supplierView';
 import PaySupplierDialog from '../components/suppliers/PaySupplierDialog';
@@ -199,6 +200,12 @@ const SupplierLedger = () => {
     debit:  inRange.reduce((s, r) => s + r.debit, 0),
     credit: inRange.reduce((s, r) => s + r.credit, 0),
   }), [inRange]);
+  // The Rust core's second opinion (lib/rustcore/statementShadow): shows and changes nothing.
+  const ledgerRead = !!supplier && !loading;
+  useEffect(() => {
+    if (ledgerRead) shadowSupplierStatement(currentTenantId, ledger, rangeStart, { opening, closing, ...ledgerTotals });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ledgerRead, ledger, rangeStart]);
 
   const metrics = useMemo(() => {
     const amt = (p) => Number(p.total_amount ?? p.total_cost ?? 0);

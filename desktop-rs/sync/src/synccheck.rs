@@ -37,6 +37,7 @@ pub fn fast_knobs() -> Knobs {
         page: 50,
         auth_margin: Duration::from_millis(500),
         key_slow: Duration::from_millis(300),
+        shop_copy: true,
     }
 }
 
@@ -66,7 +67,7 @@ pub fn owed(s: &SqlStore) -> i64 {
     n + re
 }
 
-fn line(p: &crate::store::Product, qty: i64) -> Line {
+pub(crate) fn line(p: &crate::store::Product, qty: i64) -> Line {
     Line { product_id: p.id, name: p.name.clone(), code: p.code.clone(), qty, loose: p.loose, rate: p.rate, tax_bp: p.tax_bp, cost: p.cost }
 }
 
@@ -279,6 +280,9 @@ pub fn linked_flow(check: &mut dyn FnMut(&str, bool, String)) {
     );
     // ---- another shop's login is refused for this file
     let other = test_spec(&dir, &m.url, fast_knobs());
+    // two more rounds of the shop's copy: the second began after the last change
+    let rounds = h.status().shop_rounds;
+    let round = wait(&h, Duration::from_secs(20), |s| s.shop_rounds >= rounds + 2);
     drop(h);
     std::thread::sleep(Duration::from_millis(100));
     let _ = std::fs::remove_file(dir.join("session.test"));
@@ -291,6 +295,8 @@ pub fn linked_flow(check: &mut dyn FnMut(&str, bool, String)) {
             h2.stop();
         }
     }
+    let differ = copy_differences(&m, &s, &now);
+    check("the shop's copy holds the server's rows", round && differ.is_empty() && count(s.conn(), "SELECT COUNT(*) FROM shop_products") == 120, format!("{differ:?}"));
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -410,7 +416,8 @@ pub fn chaos_child(dir: &Path, url: &str, seed: u64, mode: &str) -> i32 {
             if matches!(st.phase, Phase::SignedOut | Phase::LinkRefused | Phase::Failed) {
                 return true;
             }
-            st.phase == Phase::Linked && owed(&s) == 0
+            // and the shop's copy went round once since this start
+            st.phase == Phase::Linked && owed(&s) == 0 && st.shop_rounds > 0
         });
         let st = h.status();
         let left = owed(&s);
@@ -477,6 +484,142 @@ pub fn chaos_child(dir: &Path, url: &str, seed: u64, mode: &str) -> i32 {
     }
 }
 
+/// The shop's copy on this PC against the server's rows, every column of every row.
+pub fn copy_differences(m: &Mock, s: &SqlStore, today: &crate::clock::Stamp) -> Vec<String> {
+    use crate::shop::{columns_of, to_sql, TABLES};
+    use rusqlite::types::Value as Sql;
+    use serde_json::Value;
+    let first = crate::shop::first_day(today);
+    let mut out = Vec::new();
+    let compare = |table: &str, rows: Vec<Value>| -> Result<(), String> {
+        let cols = columns_of(s.conn(), table).map_err(|e| e.to_string())?;
+        let mut want: Vec<Vec<Sql>> = Vec::new();
+        for r in &rows {
+            want.push(cols.iter().map(|c| to_sql(c, Some(r.get(&c.0).unwrap_or(&Value::Null)))).collect::<Result<_, _>>()?);
+        }
+        let names: Vec<String> = cols.iter().map(|c| format!("\"{}\"", c.0)).collect();
+        let mut have: Vec<Vec<Sql>> = s
+            .conn()
+            .prepare(&format!("SELECT {} FROM shop_{table}", names.join(",")))
+            .and_then(|mut q| q.query_map([], |r| (0..cols.len()).map(|i| r.get(i)).collect())?.collect())
+            .map_err(|e| e.to_string())?;
+        let id = cols.iter().position(|c| c.0 == "id").unwrap_or(0);
+        let key = |r: &Vec<Sql>| format!("{:?}", r[id]);
+        want.sort_by_key(key);
+        have.sort_by_key(key);
+        if want != have {
+            let (w, h): (Vec<String>, Vec<String>) = (want.iter().map(key).collect(), have.iter().map(key).collect());
+            let less = |a: &[String], b: &[String]| a.iter().filter(|x| !b.contains(x)).take(3).cloned().collect::<Vec<_>>();
+            return Err(format!("server {} rows, here {}; not here {:?}; too many {:?}", w.len(), h.len(), less(&w, &h), less(&h, &w)));
+        }
+        Ok(())
+    };
+    let mut say = |table: &str, r: Result<(), String>| out.extend(r.err().map(|e| format!("{table}: {e}")));
+    for t in TABLES {
+        let rows: Vec<Value> = m.with(|x| x.table_mut(t.name).clone()).into_iter().filter(|r| t.day.and_then(|d| r[d].as_str()).is_none_or(|d| d >= first.as_str())).collect();
+        if let Some(l) = &t.lines {
+            let lines = m.with(|x| x.table_mut(l.name).clone());
+            say(l.name, compare(l.name, lines.into_iter().filter(|x| rows.iter().any(|r| r["id"] == x[l.of])).collect()));
+        }
+        say(t.name, compare(t.name, rows));
+    }
+    out
+}
+
+pub(crate) type Rows = Vec<String>;
+pub(crate) type Columns = std::collections::BTreeMap<&'static str, Vec<crate::shop::Column>>;
+
+pub(crate) fn all_columns(s: &SqlStore) -> Columns {
+    crate::shop::TABLES.iter().flat_map(|x| std::iter::once(x.name).chain(x.lines.as_ref().map(|l| l.name))).map(|n| (n, crate::shop::columns_of(s.conn(), n).expect("columns of the copy"))).collect()
+}
+
+/// All of a table and its lines in the copy, to be compared with [`on_server`].
+pub(crate) fn here(s: &SqlStore, x: &crate::shop::Table, cols: &Columns) -> Rows {
+    let mut all = Vec::new();
+    for name in std::iter::once(x.name).chain(x.lines.as_ref().map(|l| l.name)) {
+        let names: Vec<String> = cols[name].iter().map(|c| format!("\"{}\"", c.0)).collect();
+        let mut q = s.conn().prepare(&format!("SELECT {} FROM shop_{name}", names.join(","))).expect("a table of the copy");
+        let rows = q.query_map([], |r| (0..names.len()).map(|i| r.get::<_, rusqlite::types::Value>(i)).collect::<Result<Vec<_>, _>>()).expect("its rows");
+        all.extend(rows.map(|r| format!("{name} {:?}", r.expect("a row"))));
+    }
+    all.sort();
+    all
+}
+
+/// The same of the mock, as it is now.
+pub(crate) fn on_server(s: &mut mock::State, x: &crate::shop::Table, cols: &Columns) -> Rows {
+    use serde_json::Value;
+    let first = crate::shop::first_day(&crate::clock::Stamp::from_unix(s.time(), 330));
+    let rows: Vec<Value> = s.table_mut(x.name).iter().filter(|r| x.day.and_then(|d| r[d].as_str()).is_none_or(|d| d >= first.as_str())).cloned().collect();
+    let mut all = Vec::new();
+    let mut add = |name: &str, rows: &[Value]| {
+        for r in rows {
+            all.push(format!("{name} {:?}", cols[name].iter().map(|c| crate::shop::to_sql(c, Some(r.get(&c.0).unwrap_or(&Value::Null))).expect("a value that can be kept")).collect::<Vec<_>>()));
+        }
+    };
+    if let Some(l) = &x.lines {
+        let lines: Vec<Value> = s.table_mut(l.name).iter().filter(|y| rows.iter().any(|r| r["id"] == y[l.of])).cloned().collect();
+        add(l.name, &lines);
+    }
+    add(x.name, &rows);
+    all.sort();
+    all
+}
+
+/// The tables that others change at any time while the till is killed again and again, and all that
+/// they ever were on the server.
+struct Moments {
+    cols: Columns,
+    past: std::collections::HashMap<&'static str, std::collections::HashSet<Rows>>,
+    changes: u64,
+    requests: u64,
+    here: u64,
+}
+
+impl Moments {
+    const TABLES: [&'static str; 3] = ["account_transactions", "purchases", "client_payments"];
+
+    fn remember(&mut self, s: &mut mock::State) {
+        for name in Self::TABLES {
+            let rows = on_server(s, crate::shop::table(name).expect("a table"), &self.cols);
+            self.past.entry(name).or_default().insert(rows);
+        }
+    }
+
+    /// Before every tenth request: a line is deleted and written anew, in one step, or a new one comes.
+    fn others(&mut self, s: &mut mock::State) {
+        self.requests += 1;
+        if self.requests % 10 != 0 {
+            return;
+        }
+        self.changes += 1;
+        let (n, name) = (self.changes, Self::TABLES[self.changes as usize % 3]);
+        let at = (n * 7919) as usize % s.table_mut(name).len().max(1);
+        let old = s.table_mut(name).get(at).and_then(|r| r["id"].as_str()).map(str::to_string);
+        if let Some(old) = old.filter(|_| name != "purchases") {
+            s.delete_row(name, &old);
+        }
+        s.upsert(name, serde_json::json!({"id": format!("new-{n:05}"), "tenant_id": mock::TENANT, "date": "2026-12-02", "amount": n}));
+        self.remember(s);
+    }
+
+    /// A table that says it is all here must be as the server had it at one moment.
+    fn check(&mut self, s: &SqlStore) -> Vec<String> {
+        let mut wrong = Vec::new();
+        for name in Self::TABLES {
+            let t = crate::shop::table(name).expect("a table");
+            if matches!(crate::shop::arrival(s, t), Ok(crate::shop::Arrival::Here { .. })) {
+                self.here += 1;
+                let rows = here(s, t, &self.cols);
+                if !self.past[name].contains(&rows) {
+                    wrong.push(format!("the shop's copy: {name} says it is here and never was so on the server ({} rows)", rows.len()));
+                }
+            }
+        }
+        wrong
+    }
+}
+
 fn count(c: &rusqlite::Connection, sql: &str) -> i64 {
     c.query_row(sql, [], |r| r.get(0)).unwrap_or(-1)
 }
@@ -487,6 +630,9 @@ pub fn chaos_run(n: usize, dir: &Path) -> ChaosReport {
     let mut rep = ChaosReport::default();
     let m = Mock::start(0x5EED_0F5E_ED00 ^ n as u64);
     m.seed_catalogue(150);
+    m.seed_shop(120);
+    // the run checks that a customer is sent before the first bill that names them: only new ones
+    m.with(|s| s.table_mut("clients").clear());
     // The shop's tax mode for the whole run (a bill keeps the mode it was rung up in).
     // INCLUSIVE by default: most shops, and the mode with weighed lines to round.
     let mode = std::env::var("TILL_CHAOS_TAX_MODE").ok().filter(|v| ["INCLUSIVE", "EXCLUSIVE", "NONE"].contains(&v.as_str())).unwrap_or_else(|| "INCLUSIVE".into());
@@ -501,6 +647,20 @@ pub fn chaos_run(n: usize, dir: &Path) -> ChaosReport {
         for k in [17, 230, 731, 1999] {
             s.take_bill_no(&format!("C1/{fy}/{k}"));
         }
+    });
+    // Other PCs and phones change things between any two requests of the till.
+    let moments = open_till_store(dir, &key_source(dir), SystemClock { offset_minutes: 330 }.now().unix).map(|s| all_columns(&s));
+    let moments = match moments {
+        Ok(cols) => std::sync::Arc::new(std::sync::Mutex::new(Moments { cols, past: Default::default(), changes: 0, requests: 0, here: 0 })),
+        Err(e) => {
+            rep.problems.push(format!("the file does not open before the run: {e:?}"));
+            return rep;
+        }
+    };
+    let others = moments.clone();
+    m.with(|s| {
+        others.lock().expect("moments").remember(s);
+        s.before = Some(Box::new(move |s, _| others.lock().expect("moments").others(s)));
     });
     let exe = std::env::current_exe().expect("own exe");
     let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -529,6 +689,18 @@ pub fn chaos_run(n: usize, dir: &Path) -> ChaosReport {
         let _ = child.kill(); // SIGKILL / TerminateProcess
         let _ = child.wait();
         rep.runs += 1;
+        // the shop's other PCs and phones do things too: the copy has to follow
+        m.with(|s| {
+            let k = (seed >> 13) % 120;
+            s.put_bill(&format!("S{k:04}"), (seed >> 20) as usize % 6, i as u64 + 2);
+            s.delete_row("account_transactions", &format!("account_transactions-{:04}", (seed >> 25) % 120));
+            s.upsert("purchases", serde_json::json!({"id": format!("PUR-{i}"), "tenant_id": mock::TENANT, "date": "2026-12-02"}));
+            moments.lock().expect("moments").remember(s);
+        });
+        match open_till_store(dir, &key_source(dir), SystemClock { offset_minutes: 330 }.now().unix) {
+            Ok(s) => rep.problems.extend(moments.lock().expect("moments").check(&s).into_iter().map(|p| format!("run {i}: {p}"))),
+            Err(e) => rep.problems.push(format!("run {i}: the file does not open: {e:?}")),
+        }
         if exited {
             rep.problems.push(format!("run {i}: the child stopped by itself (see its error output)"));
             break;
@@ -540,26 +712,47 @@ pub fn chaos_run(n: usize, dir: &Path) -> ChaosReport {
             println!("sync-chaos: {} / {n} kills, server writes {} faults {} sales {} ({} s)", i + 1, w.0, w.1, w.2, t0.elapsed().as_secs());
         }
     }
-    // drain: no kills, no new work, the same faults: everything must still get through.
-    m.with(|s| s.faults = Faults::heavy(1200));
-    let backlog = match open_till_store(dir, &key_source(dir), SystemClock { offset_minutes: 330 }.now().unix) {
-        Ok(s) => count(s.conn(), "SELECT COUNT(*) FROM outbox WHERE state IN ('waiting','unconfirmed')"),
-        Err(_) => -1,
-    };
-    let td = Instant::now();
-    let out = std::process::Command::new(&exe).args(["--sync-chaos-child"]).arg(dir).arg(&m.url).arg("1").arg("drain").output();
-    println!("sync-chaos: drain of {backlog} owed rows took {} ms", td.elapsed().as_millis());
+    // drain: no kills, no new work, the same faults: everything must still get through. Others go on
+    // changing things the first time, so the copy is compared while they do; then nothing moves, and
+    // it must be the same as the server.
     let mut drain_text = String::new();
-    match out {
-        Ok(o) => {
-            let text = String::from_utf8_lossy(&o.stdout);
-            drain_text = format!("{text}{}", String::from_utf8_lossy(&o.stderr));
-            print!("{text}");
-            if !o.status.success() {
-                rep.problems.push(format!("drain did not finish ({}): {} {}", o.status, text.trim(), String::from_utf8_lossy(&o.stderr).trim()));
+    for others in [true, false] {
+        m.with(|s| {
+            s.faults = Faults::heavy(1200);
+            if !others {
+                s.before = None;
+            }
+        });
+        let backlog = match open_till_store(dir, &key_source(dir), SystemClock { offset_minutes: 330 }.now().unix) {
+            Ok(s) => count(s.conn(), "SELECT COUNT(*) FROM outbox WHERE state IN ('waiting','unconfirmed')"),
+            Err(_) => -1,
+        };
+        let td = Instant::now();
+        let out = std::process::Command::new(&exe).args(["--sync-chaos-child"]).arg(dir).arg(&m.url).arg("1").arg("drain").output();
+        println!("sync-chaos: drain of {backlog} owed rows took {} ms", td.elapsed().as_millis());
+        match out {
+            Ok(o) => {
+                let text = String::from_utf8_lossy(&o.stdout);
+                drain_text += &format!("{text}{}", String::from_utf8_lossy(&o.stderr));
+                print!("{text}");
+                if !o.status.success() {
+                    rep.problems.push(format!("drain did not finish ({}): {} {}", o.status, text.trim(), String::from_utf8_lossy(&o.stderr).trim()));
+                }
+            }
+            Err(e) => rep.problems.push(format!("drain could not start: {e}")),
+        }
+        if others {
+            let mut w = moments.lock().expect("moments");
+            let in_kills = w.here;
+            match open_till_store(dir, &key_source(dir), SystemClock { offset_minutes: 330 }.now().unix) {
+                Ok(s) => rep.problems.extend(w.check(&s)),
+                Err(e) => rep.problems.push(format!("the file does not open after the drain: {e:?}")),
+            }
+            println!("sync-chaos: the shop's copy beside {} changes of others: {in_kills} times a table said after a kill that it is here, {} of {} after the drain", w.changes, w.here - in_kills, Moments::TABLES.len());
+            if w.changes < 10 || w.here == 0 {
+                rep.problems.push(format!("the check of the shop's copy saw too little: {} changes, {} times here", w.changes, w.here));
             }
         }
-        Err(e) => rep.problems.push(format!("drain could not start: {e}")),
     }
     let now = SystemClock { offset_minutes: 330 }.now();
     match open_till_store(dir, &key_source(dir), now.unix) {
@@ -595,6 +788,9 @@ pub fn chaos_run(n: usize, dir: &Path) -> ChaosReport {
             if versions != 1 || bad != 0 || echoed != 0 || direct != 0 || s.setting(crate::keycopy::DONE_UNIX).is_none() {
                 rep.problems.push(format!("spare key copy: versions={versions} malformed={bad} echoed={echoed} direct_rpc={direct} recorded={:?}", s.setting(crate::keycopy::DONE_UNIX)));
             }
+            let differ = copy_differences(&m, &s, &now);
+            println!("sync-chaos: the shop's copy: {} rows of bills, {} tables differ", count(c, "SELECT COUNT(*) FROM shop_sale_items"), differ.len());
+            rep.problems.extend(differ.into_iter().map(|d| format!("the shop's copy: {d}")));
             let rep_text = status_report(&s, dir, &m.url, true, now.unix);
             if key_forms(dir).iter().any(|k| rep_text.contains(k.as_str()) || drain_text.contains(k.as_str())) {
                 rep.problems.push("the database key appears in --status or the till's output".into());
