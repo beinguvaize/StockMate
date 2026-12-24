@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { DEFAULT_PERMISSIONS } from './constants';
 import {
   blankForm, formFromUser, pickTemplate, togglePermission, templatePermissions, visibleUsers, canOpenWords,
-  userRowActions, initialsOf, avatarTone, seatNote, roleLabel, strengthWords, primaryRole,
+  userRowActions, initialsOf, avatarTone, seatNote, seatsFullWords, roleLabel, strengthWords, primaryRole,
 } from './usersView';
 
 const me = { id: 'u1', roles: ['OWNER'] };
@@ -79,5 +79,16 @@ describe('list', () => {
     expect(seatNote(us, 'PRO').words).toBe('2 active logins of 3 on Pro');
     expect(seatNote(us, 'ENTERPRISE').words).toMatch(/no limit$/);
     expect(seatNote([{ status: 'ACTIVE' }], null).words).toBe('1 active login');
+  });
+  it('over the cap: says what the plan includes, under its own name', () => {
+    const two = [{ status: 'ACTIVE' }, { status: 'ACTIVE' }];
+    expect(seatNote(two, 'FREE').words).toBe('2 active logins. Free includes 1; these keep working');
+    expect(seatNote(two, 'GROWTH').words).toBe('2 active logins. Growth includes 1; these keep working');
+    expect(seatsFullWords(two, 'GROWTH')).toBe('Growth includes 1 login and this shop has 2. To add or switch on another, upgrade to a plan with more logins.');
+  });
+  it('exactly full: the words as before', () => {
+    const one = [{ status: 'ACTIVE' }];
+    expect(seatNote(one, 'FREE').words).toBe('1 active login of 1 on Free');
+    expect(seatsFullWords(one, 'FREE')).toBe('Every seat on this plan is in use (1 active login of 1 on Free). Deactivate a login or upgrade the plan first.');
   });
 });

@@ -152,7 +152,20 @@ export function seatNote(users, plan) {
   const s = active === 1 ? '' : 's';
   if (!meta) return { active, max: null, planLabel: null, words: `${active} active login${s}` };
   if (max === -1) return { active, max, planLabel: meta.label, words: `${active} active login${s} on ${meta.label}, no limit` };
+  // Over the cap (more logins than the plan now includes): "2 of 1" alone
+  // explains nothing, so say what the plan includes.
+  if (active > max) return { active, max, planLabel: meta.label, words: `${active} active logins. ${meta.label} includes ${max}; these keep working` };
   return { active, max, planLabel: meta.label, words: `${active} active login${s} of ${max} on ${meta.label}` };
+}
+
+/** What is said when another login is added or switched on and there is no room. */
+export function seatsFullWords(users, plan) {
+  const { active, max, planLabel, words } = seatNote(users, plan);
+  // Over: switching one off would still leave it full, so do not suggest it.
+  if (typeof max === 'number' && max !== -1 && active > max) {
+    return `${planLabel} includes ${max} login${max === 1 ? '' : 's'} and this shop has ${active}. To add or switch on another, upgrade to a plan with more logins.`;
+  }
+  return `Every seat on this plan is in use (${words}). Deactivate a login or upgrade the plan first.`;
 }
 
 /** Password strength segments to light (0 to 4) and the word for them. */

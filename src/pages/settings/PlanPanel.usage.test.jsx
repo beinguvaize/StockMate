@@ -61,4 +61,24 @@ describe('Plan & billing: what this shop has used', () => {
     expect(t).toContain('300 bills a month');
     expect(t).not.toContain('invoices a month');
   });
+
+  // Made-up counts. Over the plan's numbers, the line under each count says so.
+  it('a Free shop over its numbers: what Free includes and what this shop has', async () => {
+    const t = await open({ data: { plan: 'FREE', enforced: false, bills_used: 120, bills_limit: 100, users_active: 2, users_limit: 1 } });
+    expect(t).toContain('2 of 1');
+    expect(t).toContain('Free includes 1 login. You have 2, and they keep working. Adding another needs a plan with more logins.');
+    expect(t).toContain('120 of 100');
+    expect(t).toContain('Free includes 100 bills a month. You have made 20 more this month. Counter bills and invoices both count.');
+  });
+  it('a Growth shop over says Growth and its own numbers', async () => {
+    const t = await open({ data: { ...growth, users_active: 3, bills_used: 301 } });
+    expect(t).toContain('Growth includes 1 login. You have 3, and they keep working.');
+    expect(t).toContain('Growth includes 300 bills a month. You have made 1 more this month.');
+  });
+  it('at the numbers, not over them, the lines are as before', async () => {
+    const t = await open({ data: { ...growth, bills_used: 300 } });
+    expect(t).toContain('This plan allows 1 login.');
+    expect(t).toContain('This plan includes 300 bills a month.');
+    expect(t).not.toContain('keep working');
+  });
 });
