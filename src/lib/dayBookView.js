@@ -220,10 +220,12 @@ export function buildDayLedger({
   // Each line carries `cash`: what it put into (+) or took out of (−) the
   // drawer, by the same rule as dayCashFlow. The running balance adds these.
   const cashIfM = (m, v) => (isCash(m) ? v : 0);
+  // The day's bills as listed (here, and in Bank Reconciliation's match
+  // list): a voided bill only while the cash book still holds money for it.
+  // That money is in the totals, so the bill stays.
+  const shownSales = daySales.filter(s => !isVoidedBill(s) || tillBySale.has(String(s.id)));
   const entries = [
-    // A voided bill has no line, unless the cash book still holds money for
-    // it: that money is in the totals, so its line stays.
-    ...daySales.filter(s => !isVoidedBill(s) || tillBySale.has(String(s.id))).map(s => {
+    ...shownSales.map(s => {
       const tot = Number(s.totalAmount) || 0;
       const isCredit = (s.paymentMethod || '').toUpperCase() === 'CREDIT';
       const inBook = tillBySale.has(String(s.id));
@@ -335,7 +337,7 @@ export function buildDayLedger({
     cashReversed, bankReversed, totalReversed,
     totalReceipts, totalExpenses, cashPurchPaid, totalPurchPaid, totalPayments,
     entries: entriesWithBal,
-    sales: daySales, expenses: dayExpenses, collect: dayCollect,
+    sales: shownSales, expenses: dayExpenses, collect: dayCollect,
     txCount: entries.filter(e => e.type !== 'CREDIT_SALE').length,
     prevClosing: Number(prevRecord?.closing_balance) || null,
     expenseCount: dayExpenses.length,

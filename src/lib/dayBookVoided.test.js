@@ -39,4 +39,17 @@ describe('a voided bill on the Day Book', () => {
     });
     expect(shown(l)).toEqual({ creditSales: 0, cashIn: 500, closing: 500, lines: [['SAL-1', 500]] });
   });
+
+  // ledger.sales is what Bank Reconciliation builds its match list from.
+  it('the match list leaves out a voided UPI or bank bill the cash book has no row for', () => {
+    for (const paymentMethod of ['UPI', 'BANK']) {
+      expect(build([bill({ paymentMethod })]).sales).toEqual([]);
+    }
+  });
+  it('and keeps one the cash book still holds a row for', () => {
+    const l = build([bill({ paymentMethod: 'UPI', paidAmount: 500 })], {
+      saleReceipts: [{ id: 'ATX-1', ref_id: 'SAL-1', date: D, direction: 'IN', mode: 'UPI', amount: 500, note: 'POS sale' }],
+    });
+    expect(l.sales.map(s => s.id)).toEqual(['SAL-1']);
+  });
 });
