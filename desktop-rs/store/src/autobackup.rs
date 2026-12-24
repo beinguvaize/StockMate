@@ -258,6 +258,9 @@ impl Good {
 pub struct Status {
     pub place: Place,
     pub running: bool,
+    /// How often something was at the drives and ended. One may begin and end between two looks at
+    /// `running`.
+    pub ended: u64,
     /// The last good copy, also from before this start.
     pub done: Option<Done>,
     /// The newest good copy there, to show beside a failure ("Full"). Until a try has looked at
@@ -272,12 +275,20 @@ struct Inner {
     /// "Back up now" was pressed, and these have not begun yet.
     asked: Vec<Place>,
     running: Option<Place>,
+    runs: u64,
     done: State,
     pauses: Pauses,
     /// As the last try that got that far found it.
     good: BTreeMap<String, Option<Good>>,
     last: BTreeMap<String, Result<Outcome, BackupFail>>,
     ended: bool,
+}
+
+impl Inner {
+    fn end(&mut self) {
+        self.running = None;
+        self.runs += 1;
+    }
 }
 
 struct Shared {
@@ -298,7 +309,7 @@ pub struct AutoBackup(Arc<Shared>);
 impl AutoBackup {
     pub fn start(host: Host, plan: Plan) -> std::io::Result<AutoBackup> {
         let (done, pauses) = read_state(&host.dir);
-        let inner = Inner { plan, asked: Vec::new(), running: None, done, pauses, good: BTreeMap::new(), last: BTreeMap::new(), ended: false };
+        let inner = Inner { plan, asked: Vec::new(), running: None, runs: 0, done, pauses, good: BTreeMap::new(), last: BTreeMap::new(), ended: false };
         let shared = Arc::new(Shared { inner: Mutex::new(inner), wake: Condvar::new(), stop: AtomicBool::new(false) });
         let mine = shared.clone();
         std::thread::Builder::new().name("till-daily-backup".into()).spawn(move || {
@@ -330,7 +341,7 @@ impl AutoBackup {
             let name = p.name();
             let done = i.done.get(&name).cloned();
             let good = i.good.get(&name).cloned().unwrap_or_else(|| Good::new(&done.as_ref()?.file, None));
-            Status { place: p.clone(), running: i.running.as_ref() == Some(p), done, good, last: i.last.get(&name).cloned() }
+            Status { place: p.clone(), running: i.running.as_ref() == Some(p), ended: i.runs, done, good, last: i.last.get(&name).cloned() }
         };
         i.plan.places.iter().map(of).collect()
     }
@@ -387,7 +398,7 @@ fn work(host: &Host, shared: &Shared) {
         if let Some(place) = untidy {
             let r = on_place(host, &place, &shared.stop, &Knobs::NONE, |to, knobs| backup::tidy(&host.dir, &host.key, to, (host.clock)(), knobs));
             tidy.insert(place.name(), r.err().map(|e| Instant::now() + pause_after(&e)));
-            shared.lock().running = None;
+            shared.lock().end();
             continue;
         }
         let Some(place) = next else {
@@ -436,7 +447,7 @@ fn work(host: &Host, shared: &Shared) {
             }
         }
         let state = r.is_ok().then(|| (i.done.clone(), i.pauses.clone()));
-        i.running = None;
+        i.end();
         i.last.insert(name, r);
         drop(i);
         if let Some((done, pauses)) = state {
