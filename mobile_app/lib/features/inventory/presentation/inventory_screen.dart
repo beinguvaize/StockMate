@@ -78,6 +78,8 @@ class _InventoryScreenState extends ConsumerState<InventoryScreen> {
       MaterialPageRoute(builder: (_) => const BarcodeScannerScreen()),
     );
     if (code != null && code.isNotEmpty && mounted) {
+      // Low or Out would hide some of the products on the code.
+      setState(() => _filterIndex = 0);
       _searchController.text = code;
     }
   }

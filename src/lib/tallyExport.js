@@ -61,6 +61,9 @@ export const debit = (ledger, amount) => ({ ledger, amount: -Math.abs(money(amou
 /** A credit entry: positive amount, not deemed positive. */
 export const credit = (ledger, amount) => ({ ledger, amount: Math.abs(money(amount)), deemedPositive: false });
 
+/** What a sale credits: a credit, or a debit when the amount is below zero. */
+const sold = (ledger, amount) => (amount < 0 ? debit(ledger, amount) : credit(ledger, amount));
+
 /** How far from balanced a voucher is. Zero is the only acceptable answer. */
 export function voucherImbalance(voucher) {
   const sum = (voucher?.entries || []).reduce((a, e) => a + (Number(e.amount) || 0), 0);
@@ -92,16 +95,15 @@ export function buildSaleVoucher(sale, { salesLedger = 'Sales', cashLedger = 'Ca
   const roundOff = money(sale.roundOff || 0);
   const total = money(taxable + cgst + sgst + igst + roundOff);
 
-  // Below zero only on a damaged bill (its GST and round off are more than its
-  // total): Sales is then a debit, so one such bill does not stop the whole file.
-  const entries = [debit(party, total), taxable < 0 ? debit(salesLedger, taxable) : credit(salesLedger, taxable)];
-  if (cgst) entries.push(credit('CGST', cgst));
-  if (sgst) entries.push(credit('SGST', sgst));
-  if (igst) entries.push(credit('IGST', igst));
-  if (roundOff) {
-    // Round-off can go either way and must still balance.
-    entries.push(roundOff > 0 ? credit('Round Off', roundOff) : debit('Round Off', roundOff));
-  }
+  // Below zero only on a damaged bill: each amount then takes the other side
+  // (the customer a credit, Sales a debit), so one such bill does not stop the
+  // whole file.
+  const entries = [total < 0 ? credit(party, total) : debit(party, total), sold(salesLedger, taxable)];
+  if (cgst) entries.push(sold('CGST', cgst));
+  if (sgst) entries.push(sold('SGST', sgst));
+  if (igst) entries.push(sold('IGST', igst));
+  // Round-off can go either way and must still balance.
+  if (roundOff) entries.push(sold('Round Off', roundOff));
 
   return {
     type: 'Sales',
@@ -167,9 +169,11 @@ export function ledgerXml(party, { group = 'Sundry Debtors' } = {}) {
     `   <NAME>${esc(party.name)}</NAME>`,
     `   <PARENT>${esc(group)}</PARENT>`,
   ];
-  if (party.gst_no) {
+  // Clients and suppliers hold it in `gstin`; imported clients in `gst_no`.
+  const gstin = party.gstin || party.gst_no;
+  if (gstin) {
     lines.push('   <ISGSTAPPLICABLE>Yes</ISGSTAPPLICABLE>');
-    lines.push(`   <PARTYGSTIN>${esc(party.gst_no)}</PARTYGSTIN>`);
+    lines.push(`   <PARTYGSTIN>${esc(gstin)}</PARTYGSTIN>`);
   }
   if (party.state) lines.push(`   <LEDSTATENAME>${esc(party.state)}</LEDSTATENAME>`);
   if (party.address) lines.push(`   <ADDRESS>${esc(party.address)}</ADDRESS>`);
