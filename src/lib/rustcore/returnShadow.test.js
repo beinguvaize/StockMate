@@ -60,7 +60,8 @@ describe('the check on a saved return', () => {
 
   it('skips only what the core cannot take exactly', () => {
     expect(toCoreReturn(SALE, [], 'EXCLUSIVE')).toEqual({ skip: 'empty' });
-    expect(toCoreReturn(SALE, [{ ...BACK[0], quantity: 0.0005 }], 'EXCLUSIVE')).toEqual({ skip: 'quantity' });
+    expect(toCoreReturn(SALE, [{ ...BACK[0], quantity: 0.0000005 }], 'EXCLUSIVE')).toEqual({ skip: 'quantity' });
+    expect(toCoreReturn(SALE, [{ ...BACK[0], quantity: 0.0005 }], 'EXCLUSIVE').ret.back[0].qty_micro).toBe(500);
     // A bill made before the rule: units x rate, its lines are not needed.
     expect(toCoreReturn({ ...SALE, gst_after_discount: false }, BACK, 'EXCLUSIVE').ret).toMatchObject({ after_discount: false, bill_discount_paise: 0, bill: [] });
   });

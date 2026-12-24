@@ -25,8 +25,9 @@ use num_traits::{Signed, Zero};
 #[derive(Clone, Debug)]
 pub struct ReturnLine {
     pub product: u32,
-    /// Thousandths.
-    pub qty_milli: i64,
+    /// Millionths. The server keeps a returned quantity as sent, and its till call takes
+    /// up to 6 decimals, so three are not enough here. Never round to fit: refuse.
+    pub qty_micro: i64,
     pub price: Dec,
     pub gst_bp: u32,
 }
@@ -42,7 +43,7 @@ pub struct Refund {
 
 struct Terms {
     product: u32,
-    qty: i64,
+    qty: i128,
     share: BigInt,
     gst_bp: u32,
 }
@@ -51,9 +52,9 @@ struct Terms {
 /// `gst_after_discount` mark; without it the refund is units × rate and nothing more.
 pub fn refund(bill: &[ReturnLine], bill_discount: i64, after_discount: bool, back: &[ReturnLine], mode: TaxMode) -> Refund {
     let dp = bill.iter().chain(back).map(|l| l.price.dp).chain([4]).max().unwrap_or(4);
-    let paisa = pow10(dp + 1); // a value is qty (3 decimals) × price (dp decimals)
+    let paisa = pow10(dp + 4); // a value is qty (6 decimals) × price (dp decimals)
     let ten4 = BigInt::from(10_000);
-    let value = |l: &ReturnLine| BigInt::from(l.qty_milli) * l.price.at(dp);
+    let value = |l: &ReturnLine| BigInt::from(l.qty_micro) * l.price.at(dp);
 
     let mut terms: Vec<Terms> = Vec::new();
     if after_discount {
@@ -72,11 +73,11 @@ pub fn refund(bill: &[ReturnLine], bill_discount: i64, after_discount: bool, bac
             given += &share;
             match terms.iter_mut().find(|t| t.product == l.product) {
                 Some(t) => {
-                    t.qty += l.qty_milli;
+                    t.qty += l.qty_micro as i128;
                     t.share += share;
                 }
                 // The GST rate is the product's first line's.
-                None => terms.push(Terms { product: l.product, qty: l.qty_milli, share, gst_bp: l.gst_bp }),
+                None => terms.push(Terms { product: l.product, qty: l.qty_micro as i128, share, gst_bp: l.gst_bp }),
             }
         }
     }
@@ -91,7 +92,7 @@ pub fn refund(bill: &[ReturnLine], bill_discount: i64, after_discount: bool, bac
         // never more than the line is worth.
         let share = match t {
             Some(t) if t.qty > 0 && t.share.is_positive() => {
-                let part = round_big(&(BigInt::from(l.qty_milli) * &t.share), &(BigInt::from(t.qty) * &paisa));
+                let part = round_big(&(BigInt::from(l.qty_micro) * &t.share), &(BigInt::from(t.qty) * &paisa));
                 (BigInt::from(part) * &paisa).min(v.clone())
             }
             _ => BigInt::zero(),
@@ -136,7 +137,7 @@ mod tests {
     use super::*;
 
     fn l(product: u32, qty_milli: i64, price: &str, gst_bp: u32) -> ReturnLine {
-        ReturnLine { product, qty_milli, price: Dec::parse(price, 8).unwrap(), gst_bp }
+        ReturnLine { product, qty_micro: qty_milli * 1000, price: Dec::parse(price, 8).unwrap(), gst_bp }
     }
 
     /// The DEV sample bill of the web's returnRefund.test.js: 2 × 250 at 18% and
@@ -188,6 +189,17 @@ mod tests {
     fn nothing_bad_happens_on_empty_input() {
         assert_eq!(refund(&[], 500, true, &[], TaxMode::Inclusive), Refund::default());
         assert_eq!(refund(&[], 500, true, &[l(9, 1000, "10", 0)], TaxMode::None).total, 1_000);
+    }
+
+    #[test]
+    fn a_quantity_with_more_than_three_decimals_is_not_rounded() {
+        // As DEV stored it: 0.3335 sold at 100 + 18%, 0.1235 back -> 12.35 + 2.22.
+        // Thousandths would give 0.124 (14.63) or 0.123 (14.51).
+        let q = |qty_micro| ReturnLine { qty_micro, ..l(1, 0, "100", 1800) };
+        let r = refund(&[q(333_500)], 0, true, &[q(123_500)], TaxMode::Exclusive);
+        assert_eq!((r.total, r.gst), (1_457, 222));
+        // One millionth is a quantity, worth nothing.
+        assert_eq!(refund(&[q(333_500)], 0, true, &[q(1)], TaxMode::None).total, 0);
     }
 
     #[test]
